@@ -13,14 +13,21 @@ impl Scrollback {
     }
 
     pub fn push(&mut self, data: &[u8]) {
-        if data.len() >= self.cap {
-            self.buf.clear();
-            self.buf.extend(&data[data.len() - self.cap..]);
-            return;
-        }
+        let data = &data[data.len().saturating_sub(self.cap)..];
         let overflow = (self.buf.len() + data.len()).saturating_sub(self.cap);
         self.buf.drain(..overflow);
+        self.grow_for(self.buf.len() + data.len());
         self.buf.extend(data);
+    }
+
+    /// Grows geometrically (amortized O(1) pushes) but never past `cap`, so a full buffer holds
+    /// exactly `cap` bytes of allocation instead of the next power of two.
+    fn grow_for(&mut self, len: usize) {
+        let have = self.buf.capacity();
+        if len > have {
+            let target = len.max(have.saturating_mul(2)).min(self.cap);
+            self.buf.reserve_exact(target - self.buf.len());
+        }
     }
 
     pub fn snapshot(&self) -> Vec<u8> {
@@ -64,7 +71,39 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    fn push_of_exactly_capacity_replaces_a_non_empty_buffer() {
+        let mut s = Scrollback::new(4);
+        s.push(b"xy");
+        s.push(b"abcd");
+        assert_eq!(s.snapshot(), b"abcd");
+    }
+
+    #[test]
+    fn many_small_pushes_keep_the_tail_of_the_stream() {
+        let mut s = Scrollback::new(7);
+        let mut all = Vec::new();
+        for i in 0..200u32 {
+            let chunk: Vec<u8> = (0..(i % 5)).map(|j| b'a' + ((i + j) % 26) as u8).collect();
+            s.push(&chunk);
+            all.extend_from_slice(&chunk);
+            let keep = all.len().min(7);
+            assert_eq!(s.snapshot(), &all[all.len() - keep..], "after push {i}");
+        }
+    }
+
+    #[test]
+    fn memory_stays_bounded_by_capacity() {
+        let cap = 100_000; // above the initial allocation, so the buffer has to grow
+        let mut s = Scrollback::new(cap);
+        for _ in 0..300 {
+            s.push(&[b'x'; 1000]);
+            assert!(s.buf.capacity() <= cap, "capacity {} exceeds cap {cap}", s.buf.capacity());
+        }
+        assert_eq!(s.snapshot().len(), cap);
+    }
+
+    #[test]
+    #[should_panic(expected = "scrollback capacity must be positive")]
     fn zero_capacity_is_a_bug() {
         Scrollback::new(0);
     }
