@@ -3,6 +3,13 @@ name = "kaava-supervisor"
 version.workspace = true
 edition.workspace = true
 
+# Test-only helper for tests/pty_session.rs (a [[bin]] so integration tests get CARGO_BIN_EXE_*).
+[[bin]]
+name = "kaava-test-ctrl-close"
+path = "tests/helpers/ctrl_close.rs"
+test = false
+doc = false
+
 [dependencies]
 kaava-ipc = { path = "../kaava-ipc" }
 anyhow.workspace = true

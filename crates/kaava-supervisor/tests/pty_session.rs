@@ -1,14 +1,19 @@
 use std::{
     ffi::OsString,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
 use kaava_ipc::Program;
 use kaava_supervisor::{
-    pty::{self, SpawnSpec},
+    pty::{self, CLOSE_GRACE, SpawnSpec},
     session::{Attachment, Event, SessionManager},
 };
-use tokio::{sync::mpsc::error::TryRecvError, time::timeout_at};
+use tokio::{
+    sync::mpsc::error::TryRecvError,
+    time::{timeout, timeout_at},
+};
 
 const T: Duration = Duration::from_secs(30);
 
@@ -22,6 +27,15 @@ fn spec(program: &str, args: &[&str]) -> SpawnSpec {
         env: None,
     }
 }
+
+/// The CTRL_CLOSE_EVENT test helper (`tests/helpers/ctrl_close.rs`): on close it creates `marker`,
+/// then exits with 42 (`graceful`) or hangs forever (`ignore`).
+fn ctrl_close_helper(mode: &str, marker: &Path) -> SpawnSpec {
+    spec(env!("CARGO_BIN_EXE_kaava-test-ctrl-close"), &[mode, marker.to_str().unwrap()])
+}
+
+/// Exit code of a process ended by our TerminateProcess fallback.
+const TERMINATED: Option<u32> = Some(1);
 
 /// Kills every session when a test ends, pass or fail, so no shell outlives its test.
 struct Mgr(SessionManager);
@@ -98,8 +112,9 @@ fn start(m: &SessionManager, s: SpawnSpec) -> (u32, Collector) {
     (info.session_id, Collector::new(att))
 }
 
+/// Exit ordering under a race is covered by the slow-reader test below; this checks the plain case.
 #[tokio::test]
-async fn final_output_arrives_before_exit_event_and_exit_code_zero() {
+async fn short_lived_command_output_and_exit_code_zero_are_reported() {
     let m = Mgr::new(1 << 20);
     let (_, mut c) = start(&m, spec("cmd.exe", &["/c", "echo kaava-pty-marker"]));
     let (out, code) = c.until_exit(T).await;
@@ -211,7 +226,11 @@ async fn attachments_taken_mid_stream_see_the_whole_stream_exactly_once_and_befo
     // Anything still arriving now would be output delivered after the exit event.
     tokio::time::sleep(Duration::from_millis(300)).await;
     for a in &mut atts {
-        assert!(matches!(a.events.try_recv(), Err(TryRecvError::Empty)), "event after Exited for subscriber {}", a.subscriber);
+        assert!(
+            matches!(a.events.try_recv(), Err(TryRecvError::Disconnected)),
+            "event after Exited, or channel still open, for subscriber {}",
+            a.subscriber
+        );
     }
 
     let full = m.attach(id).expect("attach after exit").snapshot;
@@ -230,7 +249,7 @@ async fn attachments_taken_mid_stream_see_the_whole_stream_exactly_once_and_befo
 }
 
 #[tokio::test]
-async fn session_gets_exactly_its_environment_plus_kaava_terminal_variables_and_no_term() {
+async fn session_sees_a_spec_variable_and_the_kaava_terminal_variables_but_no_term() {
     let m = Mgr::new(1 << 20);
     let mut s = spec("powershell.exe", &["-NoLogo", "-NoProfile"]);
     let mut env: Vec<(OsString, OsString)> = std::env::vars_os().filter(|(k, _)| !k.eq_ignore_ascii_case("TERM")).collect();
@@ -308,4 +327,111 @@ fn unknown_session_is_an_error() {
     assert!(m.write(999, b"x").is_err());
     assert!(m.resize(999, 80, 24).is_err());
     assert!(m.kill(999).is_err());
+}
+
+/// Closing a tab must let the program clean up (Claude shuts down the MCP servers it started), as
+/// Windows Terminal does: ClosePseudoConsole delivers CTRL_CLOSE_EVENT; TerminateProcess would not.
+#[tokio::test]
+async fn kill_closes_the_console_so_the_program_can_shut_down_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("closed");
+    let m = Mgr::new(1 << 20);
+    let (id, mut c) = start(&m, ctrl_close_helper("graceful", &marker));
+    c.until_contains("ready").await;
+    m.kill(id).unwrap();
+    let (_, code) = c.until_exit(T).await;
+    assert!(marker.exists(), "program was not sent CTRL_CLOSE_EVENT before it ended");
+    assert_eq!(code, Some(42), "program did not end through its own close handler");
+}
+
+#[tokio::test]
+async fn kill_terminates_a_program_that_ignores_the_close_after_the_grace_period_without_blocking() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("closed");
+    let m = Mgr::new(1 << 20);
+    let (id, mut c) = start(&m, ctrl_close_helper("ignore", &marker));
+    c.until_contains("ready").await;
+    let t0 = Instant::now();
+    m.kill(id).unwrap();
+    assert!(t0.elapsed() < Duration::from_millis(500), "kill blocked its caller for {:?}", t0.elapsed());
+    let (_, code) = c.until_exit(CLOSE_GRACE + Duration::from_secs(10)).await;
+    let took = t0.elapsed();
+    assert!(marker.exists(), "the close was never delivered");
+    assert_eq!(code, TERMINATED, "not ended by the TerminateProcess fallback");
+    assert!(took >= CLOSE_GRACE - Duration::from_millis(200), "terminated before the grace period ended: {took:?}");
+    assert!(took < CLOSE_GRACE + Duration::from_secs(2), "Exited came {took:?} after kill");
+}
+
+/// Supervisor stop: every session gets the close at once, so stopping costs one grace period, not
+/// one per session; programs that hang are terminated, those that exit are not waited for.
+#[tokio::test]
+async fn kill_all_closes_every_session_in_parallel_then_terminates_stragglers() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = Mgr::new(1 << 20);
+    let mut sessions = Vec::new();
+    for (i, mode) in ["ignore", "ignore", "ignore", "graceful"].into_iter().enumerate() {
+        let marker = dir.path().join(format!("closed-{i}"));
+        let (_, mut c) = start(&m, ctrl_close_helper(mode, &marker));
+        c.until_contains("ready").await;
+        sessions.push((mode, marker, c));
+    }
+    let t0 = Instant::now();
+    m.kill_all();
+    let took = t0.elapsed();
+    assert!(took >= CLOSE_GRACE - Duration::from_millis(200), "stragglers were not given the grace period: {took:?}");
+    assert!(took < CLOSE_GRACE + Duration::from_secs(2), "kill_all took {took:?}; sessions were not closed in parallel");
+    for (mode, marker, c) in &mut sessions {
+        let (_, code) = c.until_exit(Duration::from_secs(5)).await;
+        assert!(marker.exists(), "{mode} session was not sent the close");
+        let expected = if *mode == "graceful" { Some(42) } else { TERMINATED };
+        assert_eq!(code, expected, "{mode} session");
+    }
+}
+
+/// A session's event channel ends once it has exited, so a forwarding loop
+/// (`while let Some(ev) = events.recv().await`) finishes; attaching afterwards ends at once too.
+#[tokio::test]
+async fn event_channels_close_after_exit() {
+    let m = Mgr::new(1 << 20);
+    let (id, mut c) = start(&m, spec("cmd.exe", &["/c", "echo done"]));
+    c.until_exit(T).await;
+    assert!(matches!(timeout(T, c.att.events.recv()).await, Ok(None)), "live subscriber's channel still open after Exited");
+    let mut late = m.attach(id).unwrap();
+    assert!(!late.info.alive);
+    assert!(matches!(timeout(T, late.events.recv()).await, Ok(None)), "channel of an attach after exit never closes");
+}
+
+/// The session is registered before its process starts (so the first byte has somewhere to go).
+/// A kill or write that lands in that window must not be lost or told the session exited.
+#[test]
+fn kill_and_write_during_startup_are_not_lost() {
+    let m = Mgr::new(1 << 20);
+    let spawned = AtomicBool::new(false);
+    let (landed_in_window, write_error) = std::thread::scope(|scope| {
+        let spinner = scope.spawn(|| {
+            // A fresh manager's first session is 1. Spin until it is registered.
+            let deadline = Instant::now() + T;
+            let write_error = loop {
+                assert!(Instant::now() < deadline, "session never appeared");
+                match m.write(1, b"") {
+                    Err(e) if e.to_string().contains("no session") => continue,
+                    Err(e) => break Some(e.to_string()),
+                    Ok(()) => break None,
+                }
+            };
+            m.kill(1).expect("kill during startup");
+            (!spawned.load(Ordering::SeqCst), write_error)
+        });
+        m.spawn(Program::Shell, spec("cmd.exe", &[])).expect("spawn");
+        spawned.store(true, Ordering::SeqCst);
+        spinner.join().unwrap()
+    });
+    assert!(landed_in_window, "kill landed after spawn returned; the test did not exercise the startup window");
+    if let Some(e) = write_error {
+        assert!(!e.contains("exited"), "write during startup claimed the session exited: {e}");
+    }
+    let mut c = Collector::new(m.attach(1).unwrap());
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    let (_, code) = rt.block_on(c.until_exit(T));
+    assert!(code.is_some(), "no exit code");
 }
