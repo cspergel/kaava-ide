@@ -15,7 +15,7 @@ const EXITS_AT_ONCE: &str = r"C:\Windows\System32\whoami.exe";
 fn reuses_live_supervisor_without_spawning() {
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let ep = Endpoint { port: listener.local_addr().unwrap().port(), token: "t".into(), pid: 1 };
+    let ep = Endpoint { port: listener.local_addr().unwrap().port(), token: "t".into(), pid: std::process::id() };
     endpoint::write(dir.path(), &ep).unwrap();
     // A spawn attempt would fail (bogus exe), so Ok proves no spawn happened.
     let got = ensure_supervisor(dir.path(), Path::new(NO_SUCH_EXE), Duration::from_secs(1));
