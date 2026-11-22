@@ -43,7 +43,7 @@ Sessions must behave exactly as if started from Windows Terminal, so everything 
 
 1. **Ordinary processes in your desktop session.** Sessions run as you, at your normal integrity level, on your interactive desktop (the supervisor is detached from any console but not from your desktop). Screen capture and input automation behave as in any terminal. Like any non-elevated terminal, they cannot drive elevated (admin) windows — that is Windows' UIPI rule, not a Kaava limit.
 2. **Fresh environment per session.** Each new session gets its environment built from your current Windows profile (`CreateEnvironmentBlock`, as Windows Terminal does), not copied from the supervisor. A PATH change (e.g. installing a tool) shows up in the next new tab without restarting anything, and build-tool variables (`CARGO_*`, `TAURI_*`) never leak into your sessions (Task 5b).
-3. **Your Claude config, untouched.** Kaava passes no flags and writes no config; Claude reads `~/.claude` exactly as it does in Windows Terminal. Kaava adds only `TERM`, `COLORTERM` and `TERM_PROGRAM=kaava` (so tools can detect Kaava later).
+3. **Your Claude config, untouched.** Kaava passes no flags and writes no config; Claude reads `~/.claude` exactly as it does in Windows Terminal. Kaava adds only `COLORTERM=truecolor` and `TERM_PROGRAM=kaava` (so tools can detect Kaava later). It does not set `TERM` (Windows Terminal doesn't either) and does not fake `WT_SESSION`; any tool feature gated on `WT_SESSION` is noted in Task 13 row ★14.
 4. **Verified by hand** in Task 13: `/mcp` and `/doctor` match Windows Terminal; `start notepad` opens a window; a user env var set after Kaava started is visible in a new tab.
 
 ---
@@ -1342,7 +1342,7 @@ where
             cmd.env(k, v);
         }
     }
-    cmd.env("TERM", "xterm-256color");
+    // No TERM: Windows Terminal doesn't set it, and setting it changes Git-for-Windows tools (less, vim).
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "kaava");
     cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
@@ -3071,7 +3071,7 @@ Record PASS / FAIL + notes for each (items marked ★ are the gate):
 | ★11 | Survival | With Claude mid-conversation: `Stop-Process -Name kaava-desktop`; relaunch the exe → tabs reappear with history; Claude responds to a new prompt |
 | 12 | Exit | `/exit` in Claude → "[process exited with code 0]"; × closes the tab |
 | 13 | Stop | `target\debug\kaava-supervisor.exe stop` → all sessions end; Kaava shows "Disconnected" |
-| ★14 | Claude config parity | `/mcp`, `/doctor`, and `/status` in Kaava match the same commands in Windows Terminal (same MCP servers connected, same settings/plugins) |
+| ★14 | Claude config parity | `/mcp`, `/doctor`, and `/status` in Kaava match the same commands in Windows Terminal (same MCP servers connected, same settings/plugins). Note anything Windows Terminal shows that Kaava lacks because a tool keys off `WT_SESSION` |
 | ★15 | Desktop access | In a Kaava shell tab: `start notepad` opens a window. If Claude in Chrome / computer-use tools are configured, one action works from Claude in Kaava exactly as in Windows Terminal |
 | ★16 | Fresh environment | With Kaava running: `[Environment]::SetEnvironmentVariable('KAAVA_PROBE','1','User')` in any terminal → open a **new** Kaava tab → `$env:KAAVA_PROBE` prints `1`. Also `$env:TERM_PROGRAM` prints `kaava`, and no `CARGO_*`/`TAURI_*` variables appear in `Get-ChildItem env:` |
 | ★17 | Speed budgets | Task 12 numbers meet the proposed budgets (echo p95/p99, overhead CPU, 1→8 hidden delta, supervisor memory); Kaava overhead below VS Code's on the same load |
