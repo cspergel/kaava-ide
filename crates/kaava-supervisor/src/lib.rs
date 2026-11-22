@@ -1,3 +1,4 @@
+pub mod dll_search;
 pub mod environment;
 pub mod programs;
 pub mod pty;

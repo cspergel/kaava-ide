@@ -2102,6 +2102,7 @@ const SCROLLBACK_CAP: usize = 4 * 1024 * 1024;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    kaava_supervisor::dll_search::harden_dll_search()?;
     let state_dir = paths::state_dir()?;
     std::fs::create_dir_all(&state_dir)?;
     match std::env::args().nth(1).as_deref() {
@@ -2150,6 +2151,8 @@ async fn stop(state_dir: &Path) -> Result<()> {
     bail!("supervisor (pid {}) did not stop within 5s", ep.pid)
 }
 ```
+
+`main` must call `dll_search::harden_dll_search()` before anything else (in particular before any session or other DLL load): it limits bare-name DLL loads to the exe's directory and System32, so portable-pty can never pick up a `conpty.dll` from PATH (DLL planting; WezTerm's on this machine). `pty::spawn` also calls it, but `main` should not depend on that.
 
 Note: `serve` is given a fresh `Notify` here, and `ClientMsg::Shutdown` is handled per-connection with the *same* `Notify` passed to `handle_conn` — confirm `serve` threads its own `shutdown` into each connection (it does in Task 8), so a `Shutdown` from any client stops the accept loop.
 
@@ -3076,6 +3079,8 @@ Record PASS / FAIL + notes for each (items marked ★ are the gate):
 | ★16 | Fresh environment | With Kaava running: `[Environment]::SetEnvironmentVariable('KAAVA_PROBE','1','User')` in any terminal → open a **new** Kaava tab → `$env:KAAVA_PROBE` prints `1`. Also `$env:TERM_PROGRAM` prints `kaava`, and no `CARGO_*`/`TAURI_*` variables appear in `Get-ChildItem env:` |
 | ★17 | Speed budgets | Task 12 numbers meet the proposed budgets (echo p95/p99, overhead CPU, 1→8 hidden delta, supervisor memory); Kaava overhead below VS Code's on the same load |
 | ★18 | Feel under load | With 8 Claude-like + 1 flood running in hidden tabs, typing in a real Claude tab feels instant and tab switching is immediate |
+
+ConPTY note for every row: sessions use the inbox ConPTY (kernel32, hosted by System32's `conhost.exe`) unless Kaava bundles a `conpty.dll` + `OpenConsole.exe` next to `kaava-supervisor.exe`; a `conpty.dll` on PATH is never used (`dll_search::harden_dll_search`). Windows Terminal bundles its own OpenConsole, so part of each side-by-side comparison is noting any difference that comes from inbox conhost vs. Windows Terminal's newer OpenConsole (check which host a Kaava session runs under in Task Manager / `Get-CimInstance Win32_Process`).
 
 Clean up after ★16: `[Environment]::SetEnvironmentVariable('KAAVA_PROBE',$null,'User')`.
 

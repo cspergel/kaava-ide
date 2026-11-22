@@ -255,6 +255,8 @@ where
     O: FnMut(&[u8]) + Send + 'static,
     E: FnOnce(Option<u32>) + Send + 'static,
 {
+    // Before portable-pty's first use: it loads conpty.dll on the first pseudoconsole.
+    crate::dll_search::harden_dll_search().context("restrict DLL search path")?;
     enable_ctrl_c_for_children();
     let pair = native_pty_system()
         .openpty(PtySize { rows: spec.rows, cols: spec.cols, pixel_width: 0, pixel_height: 0 })
