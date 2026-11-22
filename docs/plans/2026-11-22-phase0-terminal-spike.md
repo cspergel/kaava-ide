@@ -1,0 +1,3084 @@
+# Phase 0 · Experiment 1 — Terminal Spike Implementation Plan
+
+> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
+
+**Goal:** Run interactive Claude Code inside a Kaava (Tauri) window on Windows with full terminal parity, with sessions living in a separate supervisor process so they survive the UI being killed and reattach with history.
+
+**Architecture:** Two processes. `kaava-supervisor` is a long-lived, headless Rust process that owns ConPTY sessions (via `portable-pty`), keeps a per-session scrollback ring buffer, and serves a token-authenticated WebSocket on `127.0.0.1`. The Tauri app (`kaava-desktop`) only locates or launches the supervisor and hands its endpoint to the webview; the webview (xterm.js) talks to the supervisor directly over WebSocket: JSON text frames for control, binary frames (4-byte LE session id + raw bytes) for PTY output. A shared crate `kaava-ipc` holds the wire types, frame codec, endpoint file and launcher so both sides agree by construction.
+
+**Tech Stack:** Rust 1.100 (edition 2024), Tauri 2.12, portable-pty 0.9 (ConPTY), tokio + tokio-tungstenite 0.30, TypeScript + Vite 8 + Vitest 5, xterm.js 6 (fit, webgl, unicode11 addons), pnpm.
+
+**Scope (decided 2026-11-22):** Windows only. Claude Code + PowerShell only. No multi-provider anything. No SQLite yet (scrollback is in-memory in the supervisor; persistence across *supervisor* restarts is Phase 1). No binder rail, no agent rail.
+
+**Pass / fail for this experiment** (recorded in `docs/spikes/2026-11-22-terminal-spike-results.md`, Task 13):
+truecolor + box drawing correct · smooth streaming and typing · resize reflows · Ctrl+C interrupts when nothing is selected · permission prompts are navigable · copy/paste work · **kill the UI process → relaunch → tab reappears with history and Claude is still alive** · **speed budgets met under 9 busy sessions, with lower overhead than VS Code** · **Claude behaves identically to Windows Terminal (MCP, plugins, desktop access, fresh environment)**.
+
+**Known spike limitations (accepted, revisit in Phase 1):**
+- Reattach replays raw bytes from a 4 MiB ring buffer; if the buffer wrapped mid-escape-sequence the first screen may glitch until the app redraws. Phase 1 candidate fix: headless VT state in the supervisor (`vt100`/`alacritty_terminal`) and replay a screen snapshot.
+- Single-instance check has a startup race if two launchers start the supervisor at the same instant.
+- Output to a stalled client is buffered unboundedly in memory.
+
+## Performance principles (added 2026-11-22 — speed is a top requirement)
+
+Many-session slowdowns in VS Code come from work happening in the UI/extension-host processes: every terminal rendering, file watchers, language servers, and output being shuttled through several process hops. Kaava's rules:
+
+1. **The UI process only renders what's visible.** PTY I/O, buffering and session state live in the Rust supervisor (no GC, no UI thread). xterm.js pauses rendering for hidden terminals, so hidden tabs cost parsing only.
+2. **One WebGL context, on the visible terminal.** Browsers cap WebGL contexts (~16 per page); hidden tabs dispose theirs and fall back to nothing until shown (Task 11).
+3. **One hop, binary frames.** PTY bytes go supervisor → webview directly over a local WebSocket as raw binary — no JSON/base64, no Tauri IPC in the hot path.
+4. **Coalesce under load, never delay when idle.** The supervisor merges output already queued for a client into one frame; a lone keystroke echo is sent immediately (Task 8).
+5. **Nothing runs that you didn't open.** No file watching, indexing, or background services in Phase 0.
+6. **Measured, not assumed.** Task 12 adds a load generator, an echo-latency benchmark, and a CPU/memory sampler that separates *Kaava overhead* from *workload* (Claude, shells), and runs the same sampler against VS Code.
+
+Kaava cannot make Claude Code itself lighter — each Claude session is its own process with its own memory, wherever it runs. The goal is that Kaava's own overhead is small and does not grow meaningfully as sessions are added.
+
+**Proposed budgets (validate in Task 12, adjust with evidence):** with 8 Claude-like sessions + 1 output flood running and one visible tab —
+- keystroke echo through the supervisor: p95 ≤ 15 ms, p99 ≤ 50 ms;
+- Kaava overhead (UI + WebView2 + supervisor): ≤ 10 % of one core with a Claude-like tab visible;
+- going from 1 to 8 hidden busy sessions adds ≤ 3 percentage points of UI CPU;
+- supervisor memory ≤ 50 MB + scrollback (≤ 4 MiB per session).
+
+## Native process parity (added 2026-11-22)
+
+Sessions must behave exactly as if started from Windows Terminal, so everything Claude Code can do there — MCP servers, plugins, hooks, skills, Claude in Chrome, computer use, git credentials, ssh-agent, launching GUI apps — works in Kaava.
+
+1. **Ordinary processes in your desktop session.** Sessions run as you, at your normal integrity level, on your interactive desktop (the supervisor is detached from any console but not from your desktop). Screen capture and input automation behave as in any terminal. Like any non-elevated terminal, they cannot drive elevated (admin) windows — that is Windows' UIPI rule, not a Kaava limit.
+2. **Fresh environment per session.** Each new session gets its environment built from your current Windows profile (`CreateEnvironmentBlock`, as Windows Terminal does), not copied from the supervisor. A PATH change (e.g. installing a tool) shows up in the next new tab without restarting anything, and build-tool variables (`CARGO_*`, `TAURI_*`) never leak into your sessions (Task 5b).
+3. **Your Claude config, untouched.** Kaava passes no flags and writes no config; Claude reads `~/.claude` exactly as it does in Windows Terminal. Kaava adds only `TERM`, `COLORTERM` and `TERM_PROGRAM=kaava` (so tools can detect Kaava later).
+4. **Verified by hand** in Task 13: `/mcp` and `/doctor` match Windows Terminal; `start notepad` opens a window; a user env var set after Kaava started is visible in a new tab.
+
+---
+
+## Conventions for every task
+
+- All paths are relative to the repo root `C:\Users\drcra\Documents\Coding Projects\kaava-IDE`.
+- Shell is PowerShell. If `cargo` is not found in a fresh tool shell, prefix with `$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path";`.
+- Tests must earn their pass: assert on real output of the unit for inputs that matter, include a boundary and a failing case. Never assert on a value you constructed yourself.
+- PTY tests are Windows-only by nature (they launch `cmd.exe` / `powershell.exe`); that is fine — Windows is the only target.
+
+---
+
+### Task 0: Repository skeleton
+
+**Files:**
+- Create: `.gitignore`
+- Create: `Cargo.toml` (workspace)
+- Create: `README.md`
+
+**Step 1: Write the files**
+
+`.gitignore`
+```gitignore
+/target/
+node_modules/
+/apps/desktop/dist/
+/apps/desktop/src-tauri/gen/
+*.log
+```
+
+`Cargo.toml`
+```toml
+[workspace]
+resolver = "3"
+members = ["crates/kaava-ipc", "crates/kaava-supervisor", "apps/desktop/src-tauri"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+
+[workspace.dependencies]
+anyhow = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+portable-pty = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tokio-tungstenite = "0.30"
+uuid = { version = "1", features = ["v4"] }
+```
+
+`README.md`
+```markdown
+# Kaava
+
+Terminal-first AI development command center. Canonical product spec: `planning docs/Kaava_Master_Product_Blueprint.docx`.
+
+## Layout
+- `crates/kaava-ipc` — wire protocol, output frame codec, endpoint file, supervisor launcher
+- `crates/kaava-supervisor` — headless process that owns PTY sessions
+- `apps/desktop` — Tauri 2 shell + xterm.js frontend
+
+## Dev
+    cargo test --workspace
+    cd apps/desktop; pnpm install; pnpm test; pnpm tauri dev
+```
+
+**Step 2: Commit** (workspace members don't exist yet; that's fine until Task 1 — do not run cargo yet)
+
+```powershell
+git add .gitignore Cargo.toml README.md "planning docs" docs
+git commit -m "chore: repo skeleton, planning docs, phase 0 plan"
+```
+
+---
+
+### Task 1: `kaava-ipc` wire messages + shared contract fixture
+
+The TypeScript frontend and the Rust supervisor must agree on JSON shapes. One fixture file is asserted by **both** test suites.
+
+**Files:**
+- Create: `crates/kaava-ipc/Cargo.toml`
+- Create: `crates/kaava-ipc/src/lib.rs`
+- Create: `crates/kaava-ipc/src/messages.rs`
+- Create: `crates/kaava-ipc/fixtures/client_msgs.json`
+- Test: `crates/kaava-ipc/tests/contract.rs`
+
+Temporarily drop `crates/kaava-supervisor` and `apps/desktop/src-tauri` from the workspace `members` until their tasks (re-add each when created), or cargo refuses to run.
+
+**Step 1: Write the fixture and the failing test**
+
+`crates/kaava-ipc/fixtures/client_msgs.json`
+```json
+[
+  { "name": "hello",        "json": { "type": "hello", "token": "t0k" } },
+  { "name": "spawn",        "json": { "type": "spawn", "program": "claude", "cwd": "C:\\work", "cols": 120, "rows": 40 } },
+  { "name": "spawn_no_cwd", "json": { "type": "spawn", "program": "shell", "cwd": null, "cols": 80, "rows": 24 } },
+  { "name": "list",         "json": { "type": "list" } },
+  { "name": "attach",       "json": { "type": "attach", "session_id": 3 } },
+  { "name": "detach",       "json": { "type": "detach", "session_id": 3 } },
+  { "name": "input",        "json": { "type": "input", "session_id": 3, "data": "\u0003" } },
+  { "name": "resize",       "json": { "type": "resize", "session_id": 3, "cols": 100, "rows": 30 } },
+  { "name": "kill",         "json": { "type": "kill", "session_id": 3 } },
+  { "name": "shutdown",     "json": { "type": "shutdown" } }
+]
+```
+
+`crates/kaava-ipc/tests/contract.rs`
+```rust
+use kaava_ipc::{ClientMsg, Program, ServerMsg, SessionInfo};
+use serde_json::{Value, json};
+
+fn fixture() -> Vec<(String, Value)> {
+    let raw: Value = serde_json::from_str(include_str!("../fixtures/client_msgs.json")).unwrap();
+    raw.as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["name"].as_str().unwrap().to_string(), e["json"].clone()))
+        .collect()
+}
+
+fn expected(name: &str) -> ClientMsg {
+    match name {
+        "hello" => ClientMsg::Hello { token: "t0k".into() },
+        "spawn" => ClientMsg::Spawn { program: Program::Claude, cwd: Some("C:\\work".into()), cols: 120, rows: 40 },
+        "spawn_no_cwd" => ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24 },
+        "list" => ClientMsg::List,
+        "attach" => ClientMsg::Attach { session_id: 3 },
+        "detach" => ClientMsg::Detach { session_id: 3 },
+        "input" => ClientMsg::Input { session_id: 3, data: "\u{3}".into() },
+        "resize" => ClientMsg::Resize { session_id: 3, cols: 100, rows: 30 },
+        "kill" => ClientMsg::Kill { session_id: 3 },
+        "shutdown" => ClientMsg::Shutdown,
+        other => panic!("fixture entry {other:?} has no expected value"),
+    }
+}
+
+#[test]
+fn client_messages_match_shared_fixture_in_both_directions() {
+    let fx = fixture();
+    assert_eq!(fx.len(), 10, "every ClientMsg variant needs a fixture entry");
+    for (name, json) in fx {
+        let want = expected(&name);
+        let parsed: ClientMsg =
+            serde_json::from_value(json.clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(parsed, want, "{name}: deserialize");
+        assert_eq!(serde_json::to_value(&want).unwrap(), json, "{name}: serialize");
+    }
+}
+
+#[test]
+fn unknown_message_type_is_rejected() {
+    assert!(serde_json::from_str::<ClientMsg>(r#"{"type":"format_disk"}"#).is_err());
+}
+
+#[test]
+fn spawn_with_wrong_field_type_is_rejected() {
+    let bad = r#"{"type":"spawn","program":"claude","cwd":null,"cols":-1,"rows":24}"#;
+    assert!(serde_json::from_str::<ClientMsg>(bad).is_err());
+}
+
+#[test]
+fn server_messages_have_the_shape_the_frontend_switches_on() {
+    let info = SessionInfo {
+        session_id: 2,
+        title: "S02 · Shell".into(),
+        program: Program::Shell,
+        alive: false,
+        exit_code: Some(7),
+    };
+    assert_eq!(
+        serde_json::to_value(ServerMsg::Spawned { session: info }).unwrap(),
+        json!({"type":"spawned","session":{"session_id":2,"title":"S02 · Shell","program":"shell","alive":false,"exit_code":7}})
+    );
+    assert_eq!(
+        serde_json::to_value(ServerMsg::Exited { session_id: 3, exit_code: None }).unwrap(),
+        json!({"type":"exited","session_id":3,"exit_code":null})
+    );
+    assert_eq!(
+        serde_json::to_value(ServerMsg::Error { message: "x".into() }).unwrap(),
+        json!({"type":"error","message":"x"})
+    );
+}
+```
+
+`crates/kaava-ipc/Cargo.toml`
+```toml
+[package]
+name = "kaava-ipc"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+```
+
+`crates/kaava-ipc/src/lib.rs` (empty modules for now)
+```rust
+//! Everything a client needs to reach the Kaava supervisor: wire messages, the
+//! output frame codec, the endpoint file, and the supervisor launcher.
+pub mod messages;
+
+pub use messages::{ClientMsg, Program, ServerMsg, SessionId, SessionInfo};
+```
+and an empty `crates/kaava-ipc/src/messages.rs`.
+
+**Step 2: Run test to verify it fails**
+
+Run: `cargo test -p kaava-ipc --test contract`
+Expected: FAIL to compile — `ClientMsg`, `Program`, … not found.
+
+**Step 3: Implement `messages.rs`**
+
+```rust
+use serde::{Deserialize, Serialize};
+
+pub type SessionId = u32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Program {
+    Claude,
+    Shell,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub session_id: SessionId,
+    pub title: String,
+    pub program: Program,
+    pub alive: bool,
+    pub exit_code: Option<u32>,
+}
+
+/// Client → supervisor, sent as WebSocket text frames.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMsg {
+    Hello { token: String },
+    Spawn { program: Program, cwd: Option<String>, cols: u16, rows: u16 },
+    List,
+    Attach { session_id: SessionId },
+    Detach { session_id: SessionId },
+    Input { session_id: SessionId, data: String },
+    Resize { session_id: SessionId, cols: u16, rows: u16 },
+    /// Kills a live session; removes an already-exited session from the list.
+    Kill { session_id: SessionId },
+    Shutdown,
+}
+
+/// Supervisor → client text frames. PTY output travels as binary frames (see `frame`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMsg {
+    Welcome { supervisor_version: String },
+    Spawned { session: SessionInfo },
+    Sessions { sessions: Vec<SessionInfo> },
+    Attached { session: SessionInfo },
+    Exited { session_id: SessionId, exit_code: Option<u32> },
+    Error { message: String },
+}
+```
+
+**Step 4: Run tests — expect PASS (4 tests).** `cargo test -p kaava-ipc --test contract`
+
+**Step 5: Commit** `git add crates/kaava-ipc Cargo.toml; git commit -m "feat(ipc): wire messages with shared contract fixture"`
+
+---
+
+### Task 2: Output frame codec
+
+**Files:**
+- Create: `crates/kaava-ipc/src/frame.rs` (tests inline)
+- Modify: `crates/kaava-ipc/src/lib.rs` — add `pub mod frame; pub use frame::{decode_output, encode_output};`
+
+**Step 1: Write failing tests** (bottom of `frame.rs`, with stub fns that `todo!()`)
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_id_is_little_endian_and_payload_follows() {
+        let frame = encode_output(0x0102_0304, b"hi");
+        assert_eq!(frame, vec![4, 3, 2, 1, b'h', b'i']);
+        assert_eq!(decode_output(&frame), Some((0x0102_0304, &b"hi"[..])));
+    }
+
+    #[test]
+    fn header_only_frame_is_empty_output() {
+        assert_eq!(decode_output(&[7, 0, 0, 0]), Some((7, &[][..])));
+    }
+
+    #[test]
+    fn frame_shorter_than_header_is_rejected() {
+        assert_eq!(decode_output(&[1, 0, 0]), None);
+        assert_eq!(decode_output(&[]), None);
+    }
+}
+```
+
+**Step 2:** `cargo test -p kaava-ipc frame` → FAIL (`todo!` panics).
+
+**Step 3: Implement**
+
+```rust
+//! PTY output frames: `[session_id: u32 LE][raw bytes…]`, sent as WebSocket binary messages.
+use crate::SessionId;
+
+pub fn encode_output(session_id: SessionId, data: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(4 + data.len());
+    frame.extend_from_slice(&session_id.to_le_bytes());
+    frame.extend_from_slice(data);
+    frame
+}
+
+pub fn decode_output(frame: &[u8]) -> Option<(SessionId, &[u8])> {
+    let header: [u8; 4] = frame.get(..4)?.try_into().ok()?;
+    Some((SessionId::from_le_bytes(header), &frame[4..]))
+}
+```
+
+**Step 4:** PASS. **Step 5:** commit `feat(ipc): output frame codec`.
+
+---
+
+### Task 3: State dir + endpoint file
+
+The supervisor writes `{port, token, pid}` to `%LOCALAPPDATA%\Kaava\supervisor.json` (override: `KAAVA_STATE_DIR`). "Live" means the file parses **and** the port accepts a TCP connection.
+
+**Files:**
+- Create: `crates/kaava-ipc/src/paths.rs`
+- Create: `crates/kaava-ipc/src/endpoint.rs` (tests inline)
+- Modify: `crates/kaava-ipc/src/lib.rs` — `pub mod paths; pub mod endpoint; pub use endpoint::Endpoint;`
+
+**Step 1: Failing tests** (in `endpoint.rs`)
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    fn ep(port: u16, pid: u32) -> Endpoint {
+        Endpoint { port, token: "tok".into(), pid }
+    }
+
+    #[test]
+    fn write_then_read_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), &ep(4242, 9)).unwrap();
+        assert_eq!(read(dir.path()), Some(ep(4242, 9)));
+    }
+
+    #[test]
+    fn missing_or_garbage_file_reads_as_none() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read(dir.path()), None);
+        std::fs::write(endpoint_path(dir.path()), b"not json").unwrap();
+        assert_eq!(read(dir.path()), None);
+    }
+
+    #[test]
+    fn read_live_requires_a_listening_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        write(dir.path(), &ep(port, 1)).unwrap();
+        assert_eq!(read_live(dir.path()), Some(ep(port, 1)));
+        drop(listener);
+        assert_eq!(read_live(dir.path()), None, "stale endpoint must not count as live");
+    }
+
+    #[test]
+    fn remove_if_owned_only_removes_for_matching_pid() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), &ep(1, 100)).unwrap();
+        remove_if_owned(dir.path(), 101);
+        assert!(endpoint_path(dir.path()).exists(), "another pid's file must survive");
+        remove_if_owned(dir.path(), 100);
+        assert!(!endpoint_path(dir.path()).exists());
+    }
+}
+```
+
+**Step 2:** run `cargo test -p kaava-ipc endpoint` → FAIL (compile).
+
+**Step 3: Implement**
+
+`paths.rs`
+```rust
+use std::{io, path::PathBuf};
+
+/// Where the supervisor keeps its endpoint file and log. `KAAVA_STATE_DIR` overrides (tests use it).
+pub fn state_dir() -> io::Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("KAAVA_STATE_DIR") {
+        return Ok(PathBuf::from(dir));
+    }
+    std::env::var_os("LOCALAPPDATA")
+        .map(|d| PathBuf::from(d).join("Kaava"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA is not set"))
+}
+```
+
+`endpoint.rs`
+```rust
+use std::{
+    fs, io,
+    net::{SocketAddr, TcpStream},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Endpoint {
+    pub port: u16,
+    pub token: String,
+    pub pid: u32,
+}
+
+pub fn endpoint_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("supervisor.json")
+}
+
+pub fn read(state_dir: &Path) -> Option<Endpoint> {
+    let bytes = fs::read(endpoint_path(state_dir)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// The endpoint, but only if something is actually accepting connections on its port.
+pub fn read_live(state_dir: &Path) -> Option<Endpoint> {
+    let ep = read(state_dir)?;
+    let addr = SocketAddr::from(([127, 0, 0, 1], ep.port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok()?;
+    Some(ep)
+}
+
+/// Atomic write (temp file + rename) so readers never see a half-written file.
+pub fn write(state_dir: &Path, ep: &Endpoint) -> io::Result<()> {
+    fs::create_dir_all(state_dir)?;
+    let path = endpoint_path(state_dir);
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(ep)?)?;
+    fs::rename(tmp, path)
+}
+
+pub fn remove_if_owned(state_dir: &Path, pid: u32) {
+    if read(state_dir).is_some_and(|ep| ep.pid == pid) {
+        let _ = fs::remove_file(endpoint_path(state_dir));
+    }
+}
+```
+
+**Step 4:** PASS. **Step 5:** commit `feat(ipc): endpoint file with liveness check`.
+
+---
+
+### Task 4: Supervisor launcher
+
+`ensure_supervisor(state_dir, exe, timeout)`: reuse a live supervisor; otherwise delete a stale endpoint file, launch `exe` detached (no console window, own process group, break away from the parent's job object when allowed so it outlives the UI), and wait for a live endpoint. The happy path is exercised for real in Task 9 against the real binary.
+
+**Files:**
+- Create: `crates/kaava-ipc/src/launcher.rs`
+- Modify: `crates/kaava-ipc/src/lib.rs` — `pub mod launcher;`
+- Test: `crates/kaava-ipc/tests/launcher.rs`
+
+**Step 1: Failing tests**
+
+```rust
+use std::{net::TcpListener, path::Path, time::Duration};
+
+use kaava_ipc::{Endpoint, endpoint, launcher::ensure_supervisor};
+
+const NO_SUCH_EXE: &str = r"C:\definitely\not\here\kaava-supervisor.exe";
+
+#[test]
+fn reuses_live_supervisor_without_spawning() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ep = Endpoint { port: listener.local_addr().unwrap().port(), token: "t".into(), pid: 1 };
+    endpoint::write(dir.path(), &ep).unwrap();
+    // A spawn attempt would fail (bogus exe), so Ok proves no spawn happened.
+    let got = ensure_supervisor(dir.path(), Path::new(NO_SUCH_EXE), Duration::from_secs(1));
+    assert_eq!(got, Ok(ep));
+}
+
+#[test]
+fn missing_executable_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = ensure_supervisor(dir.path(), Path::new(NO_SUCH_EXE), Duration::from_secs(1)).unwrap_err();
+    assert!(err.contains("failed to start supervisor"), "{err}");
+}
+
+#[test]
+fn stale_endpoint_file_is_removed_before_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(); // closed immediately
+    endpoint::write(dir.path(), &Endpoint { port, token: "old".into(), pid: 1 }).unwrap();
+    let _ = ensure_supervisor(dir.path(), Path::new(NO_SUCH_EXE), Duration::from_secs(1));
+    assert!(!endpoint::endpoint_path(dir.path()).exists());
+}
+```
+
+**Step 2:** `cargo test -p kaava-ipc --test launcher` → FAIL (compile).
+
+**Step 3: Implement**
+
+```rust
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use crate::endpoint::{self, Endpoint};
+
+pub fn ensure_supervisor(state_dir: &Path, exe: &Path, timeout: Duration) -> Result<Endpoint, String> {
+    if let Some(ep) = endpoint::read_live(state_dir) {
+        return Ok(ep);
+    }
+    let _ = fs::remove_file(endpoint::endpoint_path(state_dir));
+    fs::create_dir_all(state_dir).map_err(|e| format!("cannot create {}: {e}", state_dir.display()))?;
+    spawn_detached(exe, state_dir)
+        .map_err(|e| format!("failed to start supervisor {}: {e}", exe.display()))?;
+
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if let Some(ep) = endpoint::read_live(state_dir) {
+            return Ok(ep);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!(
+        "supervisor did not become ready within {timeout:?}; see {}",
+        state_dir.join("supervisor.log").display()
+    ))
+}
+
+fn spawn_detached(exe: &Path, state_dir: &Path) -> std::io::Result<()> {
+    let log = fs::File::create(state_dir.join("supervisor.log"))?;
+    let mut cmd = Command::new(exe);
+    cmd.env("KAAVA_STATE_DIR", state_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(log));
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // Breakaway lets the supervisor outlive a parent job (e.g. a terminal that kills its job on close).
+        // It fails with ACCESS_DENIED when the job forbids breakaway; retry without it.
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
+        if cmd.spawn().is_ok() {
+            return Ok(());
+        }
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+    }
+    cmd.spawn().map(|_| ())
+}
+```
+
+Note: with a missing exe, the first spawn fails, the retry fails with NotFound, and the `Err` propagates — which is what `missing_executable_is_reported` asserts.
+
+**Step 4:** PASS (3 tests). **Step 5:** commit `feat(ipc): detached supervisor launcher`.
+
+---
+
+### Task 5: Supervisor crate + scrollback ring buffer
+
+**Files:**
+- Create: `crates/kaava-supervisor/Cargo.toml`
+- Create: `crates/kaava-supervisor/src/lib.rs`
+- Create: `crates/kaava-supervisor/src/scrollback.rs` (tests inline)
+- Modify: root `Cargo.toml` — re-add `crates/kaava-supervisor` to members
+
+`Cargo.toml`
+```toml
+[package]
+name = "kaava-supervisor"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+kaava-ipc = { path = "../kaava-ipc" }
+anyhow.workspace = true
+futures-util.workspace = true
+portable-pty.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+```
+
+`src/lib.rs`
+```rust
+pub mod programs;
+pub mod pty;
+pub mod scrollback;
+pub mod server;
+pub mod session;
+```
+(Create the other modules as empty files for now so the crate compiles.)
+
+**Step 1: Failing tests** (`scrollback.rs`)
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::Scrollback;
+
+    #[test]
+    fn keeps_everything_under_capacity() {
+        let mut s = Scrollback::new(8);
+        s.push(b"abc");
+        s.push(b"de");
+        assert_eq!(s.snapshot(), b"abcde");
+    }
+
+    #[test]
+    fn exactly_at_capacity_drops_nothing() {
+        let mut s = Scrollback::new(4);
+        s.push(b"abcd");
+        assert_eq!(s.snapshot(), b"abcd");
+    }
+
+    #[test]
+    fn one_over_capacity_drops_exactly_the_oldest_byte() {
+        let mut s = Scrollback::new(4);
+        s.push(b"abcd");
+        s.push(b"e");
+        assert_eq!(s.snapshot(), b"bcde");
+    }
+
+    #[test]
+    fn single_push_larger_than_capacity_keeps_its_tail() {
+        let mut s = Scrollback::new(3);
+        s.push(b"xy");
+        s.push(b"123456");
+        assert_eq!(s.snapshot(), b"456");
+    }
+
+    #[test]
+    #[should_panic]
+    fn zero_capacity_is_a_bug() {
+        Scrollback::new(0);
+    }
+}
+```
+
+**Step 2:** `cargo test -p kaava-supervisor scrollback` → FAIL.
+
+**Step 3: Implement**
+
+```rust
+use std::collections::VecDeque;
+
+/// Bounded byte history of a PTY's output, replayed to clients on attach.
+pub struct Scrollback {
+    buf: VecDeque<u8>,
+    cap: usize,
+}
+
+impl Scrollback {
+    pub fn new(cap: usize) -> Self {
+        assert!(cap > 0, "scrollback capacity must be positive");
+        Self { buf: VecDeque::with_capacity(cap.min(64 * 1024)), cap }
+    }
+
+    pub fn push(&mut self, data: &[u8]) {
+        if data.len() >= self.cap {
+            self.buf.clear();
+            self.buf.extend(&data[data.len() - self.cap..]);
+            return;
+        }
+        let overflow = (self.buf.len() + data.len()).saturating_sub(self.cap);
+        self.buf.drain(..overflow);
+        self.buf.extend(data);
+    }
+
+    pub fn snapshot(&self) -> Vec<u8> {
+        self.buf.iter().copied().collect()
+    }
+}
+```
+
+**Step 4:** PASS. **Step 5:** commit `feat(supervisor): scrollback ring buffer`.
+
+---
+
+### Task 5b: Fresh per-session environment (native parity)
+
+Build each session's environment from the user's current Windows profile (`CreateEnvironmentBlock` on our own token) instead of inheriting the supervisor's. This crate is Windows-only for now.
+
+**Files:**
+- Modify: `crates/kaava-supervisor/Cargo.toml` — add
+  ```toml
+  [target.'cfg(windows)'.dependencies]
+  windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Environment", "Win32_System_Threading"] }
+  ```
+- Create: `crates/kaava-supervisor/src/environment.rs` (unit tests inline)
+- Modify: `crates/kaava-supervisor/src/lib.rs` — `pub mod environment;`
+- Test: `crates/kaava-supervisor/tests/environment.rs`
+
+**Step 1: Failing tests**
+
+Inline in `environment.rs`:
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(entries: &[&str]) -> Vec<u16> {
+        let mut b: Vec<u16> = Vec::new();
+        for e in entries {
+            b.extend(e.encode_utf16());
+            b.push(0);
+        }
+        b.push(0);
+        b
+    }
+
+    fn pairs(v: &[(OsString, OsString)]) -> Vec<(String, String)> {
+        v.iter().map(|(k, v)| (k.to_string_lossy().into(), v.to_string_lossy().into())).collect()
+    }
+
+    #[test]
+    fn parses_entries_and_keeps_equals_signs_in_values() {
+        let got = parse_env_block(&block(&["A=1", "OPTS=x=y", "=C:=C:\\work"]));
+        assert_eq!(
+            pairs(&got),
+            vec![
+                ("A".into(), "1".into()),
+                ("OPTS".into(), "x=y".into()),
+                ("=C:".into(), "C:\\work".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_block_has_no_entries() {
+        assert!(parse_env_block(&[0, 0]).is_empty());
+    }
+
+    #[test]
+    fn lookup_is_case_insensitive_like_windows() {
+        let env = parse_env_block(&block(&["Path=C:\\bin"]));
+        assert_eq!(get(&env, "PATH"), Some(OsString::from("C:\\bin")));
+        assert_eq!(get(&env, "PATHEXT"), None);
+    }
+}
+```
+
+`tests/environment.rs`:
+```rust
+use std::process::Command;
+
+use kaava_supervisor::environment::{get, user_environment};
+
+#[test]
+fn session_environment_comes_from_the_profile_not_this_process() {
+    let env = user_environment().expect("CreateEnvironmentBlock");
+    // cargo sets this for the test process; a fresh profile environment must not contain it.
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    assert_eq!(get(&env, "CARGO_MANIFEST_DIR"), None, "process-only variable leaked into session env");
+    // Same user, so the profile directory must match.
+    assert_eq!(get(&env, "USERPROFILE"), std::env::var_os("USERPROFILE"));
+}
+
+#[test]
+fn session_path_contains_the_users_registry_path_entries() {
+    let env = user_environment().unwrap();
+    let path = get(&env, "PATH").expect("PATH present").to_string_lossy().to_lowercase();
+    // Independent source: ask .NET for the user-scope PATH stored in the registry.
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", "[Environment]::GetEnvironmentVariable('Path','User')"])
+        .output()
+        .unwrap();
+    let user_path = String::from_utf8_lossy(&out.stdout).trim().to_lowercase();
+    for entry in user_path.split(';').filter(|e| !e.is_empty() && !e.contains('%')) {
+        assert!(path.contains(entry.trim_end_matches('\\')), "PATH is missing user entry {entry:?}");
+    }
+}
+```
+
+**Step 2:** `cargo test -p kaava-supervisor environment` → FAIL (compile).
+
+**Step 3: Implement `environment.rs`**
+
+```rust
+//! Builds a new session's environment the way Windows Terminal does: fresh from the user's
+//! profile (CreateEnvironmentBlock), not inherited from the supervisor process.
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
+
+pub type EnvVars = Vec<(OsString, OsString)>;
+
+/// Parses a Windows environment block: UTF-16 `NAME=value\0` entries terminated by an extra `\0`.
+/// Names may start with '=' (per-drive cwd entries), so the separator is the first '=' after index 0.
+pub fn parse_env_block(block: &[u16]) -> EnvVars {
+    let mut out = Vec::new();
+    for entry in block.split(|&c| c == 0) {
+        if entry.is_empty() {
+            break;
+        }
+        let Some(eq) = entry.iter().skip(1).position(|&c| c == u16::from(b'=')).map(|p| p + 1) else {
+            continue;
+        };
+        out.push((OsString::from_wide(&entry[..eq]), OsString::from_wide(&entry[eq + 1..])));
+    }
+    out
+}
+
+/// Case-insensitive lookup, matching Windows semantics.
+pub fn get(env: &EnvVars, name: &str) -> Option<OsString> {
+    env.iter()
+        .find(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.clone())
+}
+
+/// The current user's environment as Windows would give a freshly logged-on process.
+pub fn user_environment() -> std::io::Result<EnvVars> {
+    use core::ffi::c_void;
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, HANDLE},
+        Security::{TOKEN_DUPLICATE, TOKEN_QUERY},
+        System::{
+            Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
+            Threading::{GetCurrentProcess, OpenProcessToken},
+        },
+    };
+
+    // SAFETY: standard Win32 calls; every handle/block is released on all paths, and the
+    // block is read only up to its documented double-NUL terminator.
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut block: *mut c_void = std::ptr::null_mut();
+        let ok = CreateEnvironmentBlock(&mut block, token, 0);
+        let err = std::io::Error::last_os_error();
+        CloseHandle(token);
+        if ok == 0 {
+            return Err(err);
+        }
+        let ptr = block as *const u16;
+        let mut len = 0usize;
+        while !(*ptr.add(len) == 0 && *ptr.add(len + 1) == 0) {
+            len += 1;
+        }
+        let vars = parse_env_block(std::slice::from_raw_parts(ptr, len + 2));
+        DestroyEnvironmentBlock(block);
+        Ok(vars)
+    }
+}
+```
+
+**Step 4:** PASS (5 tests). **Step 5:** commit `feat(supervisor): fresh per-session environment from the user profile`.
+
+---
+
+### Task 6: Program resolution (Claude Code, shell, cwd)
+
+npm installs Claude Code as `claude.cmd` → `node_modules\@anthropic-ai\claude-code\bin\claude.exe`. Launching through the `.cmd` puts `cmd.exe` between ConPTY and Claude, so Ctrl+C produces "Terminate batch job (Y/N)?". Resolve to the native exe. `KAAVA_CLAUDE_PATH` overrides.
+
+**Files:**
+- Create: `crates/kaava-supervisor/src/programs.rs` (tests inline)
+- Create: `crates/kaava-supervisor/src/pty.rs` — just the `SpawnSpec` struct for now:
+
+```rust
+use std::path::PathBuf;
+
+use crate::environment::EnvVars;
+
+#[derive(Debug, Clone)]
+pub struct SpawnSpec {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub cols: u16,
+    pub rows: u16,
+    /// `Some`: the exact environment (normal sessions — built by `spawn_spec`).
+    /// `None`: inherit the supervisor's (tests only).
+    pub env: Option<EnvVars>,
+}
+```
+
+**Step 1: Failing tests**
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{ffi::OsString, fs};
+
+    fn touch(p: &Path) {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, b"").unwrap();
+    }
+
+    fn native_under(dir: &Path) -> PathBuf {
+        dir.join("node_modules").join("@anthropic-ai").join("claude-code").join("bin").join("claude.exe")
+    }
+
+    fn path_of(dirs: &[&Path]) -> OsString {
+        std::env::join_paths(dirs).unwrap()
+    }
+
+    #[test]
+    fn npm_shim_resolves_to_the_native_exe_it_wraps() {
+        let npm = tempfile::tempdir().unwrap();
+        touch(&npm.path().join("claude.cmd"));
+        touch(&native_under(npm.path()));
+        assert_eq!(resolve_claude(&path_of(&[npm.path()]), None), Some(native_under(npm.path())));
+    }
+
+    #[test]
+    fn shim_without_native_exe_is_not_a_match() {
+        let npm = tempfile::tempdir().unwrap();
+        touch(&npm.path().join("claude.cmd"));
+        assert_eq!(resolve_claude(&path_of(&[npm.path()]), None), None);
+    }
+
+    #[test]
+    fn earlier_path_entry_wins() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        touch(&first.path().join("claude.exe"));
+        touch(&second.path().join("claude.cmd"));
+        touch(&native_under(second.path()));
+        let got = resolve_claude(&path_of(&[first.path(), second.path()]), None);
+        assert_eq!(got, Some(first.path().join("claude.exe")));
+    }
+
+    #[test]
+    fn existing_override_wins_and_missing_override_falls_back() {
+        let npm = tempfile::tempdir().unwrap();
+        touch(&npm.path().join("claude.exe"));
+        let custom = tempfile::tempdir().unwrap();
+        let custom_exe = custom.path().join("my-claude.exe");
+        touch(&custom_exe);
+        let path = path_of(&[npm.path()]);
+        assert_eq!(resolve_claude(&path, Some(&custom_exe)), Some(custom_exe.clone()));
+        let missing = custom.path().join("nope.exe");
+        assert_eq!(resolve_claude(&path, Some(&missing)), Some(npm.path().join("claude.exe")));
+    }
+
+    #[test]
+    fn spawn_spec_rejects_missing_working_directory() {
+        let err = spawn_spec(Program::Shell, Some(r"C:\no\such\dir\kaava".into()), 80, 24).unwrap_err();
+        assert!(err.contains("does not exist"), "{err}");
+    }
+
+    #[test]
+    fn spawn_spec_uses_given_directory_and_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = spawn_spec(Program::Shell, Some(dir.path().display().to_string()), 132, 41).unwrap();
+        assert_eq!((spec.cwd.as_path(), spec.cols, spec.rows), (dir.path(), 132, 41));
+    }
+
+    #[test]
+    fn spawn_spec_uses_fresh_profile_environment() {
+        let spec = spawn_spec(Program::Shell, None, 80, 24).unwrap();
+        let env = spec.env.expect("sessions must get an explicit environment");
+        assert_eq!(crate::environment::get(&env, "CARGO_MANIFEST_DIR"), None);
+        assert_eq!(spec.cwd, PathBuf::from(std::env::var_os("USERPROFILE").unwrap()), "blank cwd = home");
+    }
+}
+```
+
+**Step 2:** `cargo test -p kaava-supervisor programs` → FAIL.
+
+**Step 3: Implement**
+
+```rust
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
+
+use kaava_ipc::Program;
+
+use crate::{environment, pty::SpawnSpec};
+
+pub fn find_on_path(path_var: &OsStr, file: &str) -> Option<PathBuf> {
+    std::env::split_paths(path_var).map(|d| d.join(file)).find(|p| p.is_file())
+}
+
+/// Finds the native Claude Code executable (see module docs in the plan for why not the .cmd shim).
+pub fn resolve_claude(path_var: &OsStr, override_path: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = override_path.filter(|p| p.is_file()) {
+        return Some(p.to_path_buf());
+    }
+    for dir in std::env::split_paths(path_var) {
+        let direct = dir.join("claude.exe");
+        if direct.is_file() {
+            return Some(direct);
+        }
+        if dir.join("claude.cmd").is_file() {
+            let wrapped = dir
+                .join("node_modules")
+                .join("@anthropic-ai")
+                .join("claude-code")
+                .join("bin")
+                .join("claude.exe");
+            if wrapped.is_file() {
+                return Some(wrapped);
+            }
+        }
+    }
+    None
+}
+
+pub fn spawn_spec(program: Program, cwd: Option<String>, cols: u16, rows: u16) -> Result<SpawnSpec, String> {
+    // Fresh from the user's profile, so programs are resolved against the *current* PATH.
+    let env = environment::user_environment().map_err(|e| format!("cannot build session environment: {e}"))?;
+    let cwd = match cwd.filter(|c| !c.trim().is_empty()) {
+        Some(c) => {
+            let p = PathBuf::from(c.trim());
+            if !p.is_dir() {
+                return Err(format!("working directory does not exist: {c}"));
+            }
+            p
+        }
+        None => environment::get(&env, "USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")),
+    };
+    let path_var = environment::get(&env, "PATH").unwrap_or_default();
+    let (exe, args) = match program {
+        Program::Shell => (
+            find_on_path(&path_var, "pwsh.exe").unwrap_or_else(|| PathBuf::from("powershell.exe")),
+            vec!["-NoLogo".to_string()],
+        ),
+        Program::Claude => {
+            let override_path = std::env::var_os("KAAVA_CLAUDE_PATH").map(PathBuf::from);
+            let exe = resolve_claude(&path_var, override_path.as_deref()).ok_or_else(|| {
+                "Claude Code CLI not found on PATH (set KAAVA_CLAUDE_PATH to claude.exe)".to_string()
+            })?;
+            (exe, Vec::new())
+        }
+    };
+    Ok(SpawnSpec { program: exe, args, cwd, cols, rows, env: Some(env) })
+}
+```
+
+**Step 4:** PASS (7 tests). **Step 5:** commit `feat(supervisor): resolve claude.exe behind npm shim; spawn specs`.
+
+---
+
+### Task 7: PTY sessions + session manager
+
+Key invariants, each covered by a test:
+1. The exit event is delivered **after** the final output bytes (the waiter closes the pseudoconsole, waits for the reader to drain, then reports exit).
+2. Attach is atomic: snapshot + subscription are taken under one lock, so no bytes are lost or duplicated between replay and live output.
+3. Exit codes are real (0 and non-zero); resize changes the console width the child sees; `\x03` interrupts; kill terminates.
+
+**Files:**
+- Modify: `crates/kaava-supervisor/src/pty.rs`
+- Create: `crates/kaava-supervisor/src/session.rs`
+- Test: `crates/kaava-supervisor/tests/pty_session.rs`
+
+**Step 1: Failing tests** — `tests/pty_session.rs`
+
+```rust
+use std::time::{Duration, Instant};
+
+use kaava_ipc::Program;
+use kaava_supervisor::{
+    pty::SpawnSpec,
+    session::{Attachment, Event, SessionManager},
+};
+use tokio::time::timeout_at;
+
+const T: Duration = Duration::from_secs(30);
+
+fn spec(program: &str, args: &[&str]) -> SpawnSpec {
+    SpawnSpec {
+        program: program.into(),
+        args: args.iter().map(|s| s.to_string()).collect(),
+        cwd: std::env::temp_dir(),
+        cols: 80,
+        rows: 24,
+        env: None,
+    }
+}
+
+/// Accumulates a session's output (snapshot first, then live events).
+struct Collector {
+    att: Attachment,
+    buf: String,
+    cursor: usize,
+}
+
+impl Collector {
+    fn new(att: Attachment) -> Self {
+        let buf = String::from_utf8_lossy(&att.snapshot).into_owned();
+        Self { att, buf, cursor: 0 }
+    }
+
+    /// Waits until `needle` appears after the previous match.
+    async fn until_contains(&mut self, needle: &str) {
+        let deadline = tokio::time::Instant::now() + T;
+        loop {
+            if let Some(pos) = self.buf[self.cursor..].find(needle) {
+                self.cursor += pos + needle.len();
+                return;
+            }
+            match timeout_at(deadline, self.att.events.recv()).await {
+                Ok(Some(Event::Output(_, b))) => self.buf.push_str(&String::from_utf8_lossy(&b)),
+                Ok(Some(Event::Exited(_, code))) => panic!("exited ({code:?}) before {needle:?}; output:\n{}", self.buf),
+                Ok(None) => panic!("event channel closed; output:\n{}", self.buf),
+                Err(_) => panic!("timed out waiting for {needle:?}; output:\n{}", self.buf),
+            }
+        }
+    }
+
+    /// Waits for the exit event; returns (all output seen before it, exit code).
+    async fn until_exit(&mut self, limit: Duration) -> (String, Option<u32>) {
+        if !self.att.info.alive {
+            return (self.buf.clone(), self.att.info.exit_code);
+        }
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            match timeout_at(deadline, self.att.events.recv()).await {
+                Ok(Some(Event::Output(_, b))) => self.buf.push_str(&String::from_utf8_lossy(&b)),
+                Ok(Some(Event::Exited(_, code))) => return (self.buf.clone(), code),
+                Ok(None) => panic!("event channel closed; output:\n{}", self.buf),
+                Err(_) => panic!("timed out waiting for exit; output:\n{}", self.buf),
+            }
+        }
+    }
+}
+
+fn start(m: &SessionManager, s: SpawnSpec) -> (u32, Collector) {
+    let info = m.spawn(Program::Shell, s).expect("spawn");
+    let att = m.attach(info.session_id).expect("attach");
+    (info.session_id, Collector::new(att))
+}
+
+#[tokio::test]
+async fn final_output_arrives_before_exit_event_and_exit_code_zero() {
+    let m = SessionManager::new(1 << 20);
+    let (_, mut c) = start(&m, spec("cmd.exe", &["/c", "echo kaava-pty-marker"]));
+    let (out, code) = c.until_exit(T).await;
+    assert!(out.contains("kaava-pty-marker"), "output before exit: {out:?}");
+    assert_eq!(code, Some(0));
+}
+
+#[tokio::test]
+async fn non_zero_exit_code_is_reported() {
+    let m = SessionManager::new(1 << 20);
+    let (_, mut c) = start(&m, spec("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", "exit 7"]));
+    assert_eq!(c.until_exit(T).await.1, Some(7));
+}
+
+#[tokio::test]
+async fn resize_changes_the_width_the_child_sees() {
+    let m = SessionManager::new(1 << 20);
+    let (id, mut c) = start(&m, spec("powershell.exe", &["-NoLogo", "-NoProfile"]));
+    m.write(id, b"'W=' + [Console]::WindowWidth\r").unwrap();
+    c.until_contains("W=80").await;
+    m.resize(id, 132, 40).unwrap();
+    m.write(id, b"'W=' + [Console]::WindowWidth\r").unwrap();
+    c.until_contains("W=132").await;
+    m.kill(id).unwrap();
+}
+
+#[tokio::test]
+async fn ctrl_c_byte_interrupts_the_foreground_process() {
+    let m = SessionManager::new(1 << 20);
+    let (id, mut c) = start(
+        &m,
+        spec("powershell.exe", &["-NoProfile", "-Command", "Write-Output ('rea'+'dy'); Start-Sleep -Seconds 60"]),
+    );
+    c.until_contains("ready").await;
+    let sent = Instant::now();
+    m.write(id, b"\x03").unwrap();
+    c.until_exit(Duration::from_secs(10)).await; // panics if ^C did not interrupt the 60 s sleep
+    assert!(sent.elapsed() < Duration::from_secs(10));
+}
+
+#[tokio::test]
+async fn kill_ends_session_then_second_kill_removes_it() {
+    let m = SessionManager::new(1 << 20);
+    let (id, mut c) = start(&m, spec("powershell.exe", &["-NoLogo", "-NoProfile"]));
+    m.kill(id).unwrap();
+    c.until_exit(T).await;
+    let listed = m.list().into_iter().find(|s| s.session_id == id).expect("still listed after exit");
+    assert!(!listed.alive);
+    let err = m.write(id, b"x").unwrap_err().to_string();
+    assert!(err.contains("exited"), "{err}");
+    m.kill(id).unwrap();
+    assert!(m.list().iter().all(|s| s.session_id != id), "second kill must remove the exited session");
+}
+
+#[tokio::test]
+async fn reattach_replays_history_from_scrollback() {
+    let m = SessionManager::new(1 << 20);
+    let (id, mut first) = start(&m, spec("powershell.exe", &["-NoLogo", "-NoProfile"]));
+    m.write(id, b"Write-Output ('kaava-' + 'replay')\r").unwrap();
+    first.until_contains("kaava-replay").await;
+    m.detach(id, first.att.subscriber);
+    drop(first);
+
+    let second = m.attach(id).unwrap();
+    assert!(String::from_utf8_lossy(&second.snapshot).contains("kaava-replay"));
+    m.kill(id).unwrap();
+}
+
+#[test]
+fn unknown_session_is_an_error() {
+    let m = SessionManager::new(1024);
+    assert!(m.attach(999).is_err());
+    assert!(m.write(999, b"x").is_err());
+    assert!(m.resize(999, 80, 24).is_err());
+    assert!(m.kill(999).is_err());
+}
+```
+
+**Step 2:** `cargo test -p kaava-supervisor --test pty_session` → FAIL (compile).
+
+**Step 3: Implement `pty.rs`** (keep `SpawnSpec` from Task 6)
+
+```rust
+use std::{
+    io::{Read, Write},
+    path::PathBuf,
+    sync::{Arc, Mutex, mpsc},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, anyhow};
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+
+// SpawnSpec as in Task 6 …
+
+pub struct PtyHandles {
+    master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
+    writer: Mutex<Box<dyn Write + Send>>,
+    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+}
+
+impl PtyHandles {
+    pub fn write(&self, data: &[u8]) -> Result<()> {
+        let mut w = self.writer.lock().unwrap();
+        w.write_all(data)?;
+        w.flush()?;
+        Ok(())
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+        let guard = self.master.lock().unwrap();
+        let master = guard.as_ref().ok_or_else(|| anyhow!("session has exited"))?;
+        master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+    }
+
+    pub fn kill(&self) -> Result<()> {
+        self.killer.lock().unwrap().kill().context("failed to kill process")
+    }
+}
+
+/// Starts `spec` in a new pseudoconsole. `on_output` runs on a reader thread for every chunk;
+/// `on_exit` runs exactly once, only after the reader has drained all output.
+pub fn spawn<O, E>(spec: &SpawnSpec, mut on_output: O, on_exit: E) -> Result<PtyHandles>
+where
+    O: FnMut(&[u8]) + Send + 'static,
+    E: FnOnce(Option<u32>) + Send + 'static,
+{
+    let pair = native_pty_system()
+        .openpty(PtySize { rows: spec.rows, cols: spec.cols, pixel_width: 0, pixel_height: 0 })
+        .context("openpty")?;
+    let mut cmd = CommandBuilder::new(&spec.program);
+    for a in &spec.args {
+        cmd.arg(a);
+    }
+    cmd.cwd(&spec.cwd);
+    if let Some(env) = &spec.env {
+        cmd.env_clear();
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+    }
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd.env("TERM_PROGRAM", "kaava");
+    cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+    let mut child = pair
+        .slave
+        .spawn_command(cmd)
+        .with_context(|| format!("failed to start {}", spec.program.display()))?;
+    drop(pair.slave);
+
+    let killer = child.clone_killer();
+    let mut reader = pair.master.try_clone_reader().context("pty reader")?;
+    let writer = pair.master.take_writer().context("pty writer")?;
+    let master = Arc::new(Mutex::new(Some(pair.master)));
+
+    let (drained_tx, drained_rx) = mpsc::channel::<()>();
+    std::thread::Builder::new().name("pty-reader".into()).spawn(move || {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => on_output(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = drained_tx.send(());
+    })?;
+
+    let master_for_waiter = Arc::clone(&master);
+    std::thread::Builder::new().name("pty-waiter".into()).spawn(move || {
+        let code = child.wait().ok().map(|s| s.exit_code());
+        // Closing the pseudoconsole makes ConPTY flush and the reader hit EOF.
+        let closed = master_for_waiter.lock().unwrap().take();
+        drop(closed);
+        // Bounded so a misbehaving pipe can never swallow the exit event.
+        let _ = drained_rx.recv_timeout(Duration::from_secs(3));
+        on_exit(code);
+    })?;
+
+    Ok(PtyHandles { master, writer: Mutex::new(writer), killer: Mutex::new(killer) })
+}
+```
+
+**Step 3b: Implement `session.rs`**
+
+```rust
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, AtomicU64, Ordering},
+    },
+};
+
+use anyhow::{Result, anyhow};
+use kaava_ipc::{Program, SessionId, SessionInfo};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use crate::{
+    pty::{self, PtyHandles, SpawnSpec},
+    scrollback::Scrollback,
+};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Output(SessionId, Arc<[u8]>),
+    Exited(SessionId, Option<u32>),
+}
+
+pub struct Attachment {
+    pub info: SessionInfo,
+    pub snapshot: Vec<u8>,
+    pub events: UnboundedReceiver<Event>,
+    pub subscriber: u64,
+}
+
+struct Session {
+    info: SessionInfo,
+    scrollback: Scrollback,
+    subscribers: HashMap<u64, UnboundedSender<Event>>,
+    handles: Option<Arc<PtyHandles>>,
+}
+
+impl Session {
+    fn broadcast(&mut self, ev: Event) {
+        self.subscribers.retain(|_, tx| tx.send(ev.clone()).is_ok());
+    }
+}
+
+type Sessions = Arc<Mutex<HashMap<SessionId, Session>>>;
+
+pub struct SessionManager {
+    sessions: Sessions,
+    next_id: AtomicU32,
+    next_subscriber: AtomicU64,
+    scrollback_cap: usize,
+}
+
+impl SessionManager {
+    pub fn new(scrollback_cap: usize) -> Self {
+        Self {
+            sessions: Arc::default(),
+            next_id: AtomicU32::new(1),
+            next_subscriber: AtomicU64::new(1),
+            scrollback_cap,
+        }
+    }
+
+    pub fn spawn(&self, program: Program, spec: SpawnSpec) -> Result<SessionInfo> {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let label = match program {
+            Program::Claude => "Claude Code",
+            Program::Shell => "Shell",
+        };
+        let info = SessionInfo { session_id: id, title: format!("S{id:02} · {label}"), program, alive: true, exit_code: None };
+        // Registered before the PTY starts so the very first output byte has somewhere to go.
+        self.sessions.lock().unwrap().insert(
+            id,
+            Session {
+                info: info.clone(),
+                scrollback: Scrollback::new(self.scrollback_cap),
+                subscribers: HashMap::new(),
+                handles: None,
+            },
+        );
+
+        let on_output = {
+            let sessions = Arc::clone(&self.sessions);
+            move |bytes: &[u8]| {
+                if let Some(s) = sessions.lock().unwrap().get_mut(&id) {
+                    s.scrollback.push(bytes);
+                    s.broadcast(Event::Output(id, Arc::from(bytes)));
+                }
+            }
+        };
+        let on_exit = {
+            let sessions = Arc::clone(&self.sessions);
+            move |code: Option<u32>| {
+                let released = {
+                    let mut map = sessions.lock().unwrap();
+                    map.get_mut(&id).and_then(|s| {
+                        s.info.alive = false;
+                        s.info.exit_code = code;
+                        s.broadcast(Event::Exited(id, code));
+                        s.handles.take()
+                    })
+                };
+                drop(released); // outside the lock
+            }
+        };
+
+        match pty::spawn(&spec, on_output, on_exit) {
+            Ok(handles) => {
+                if let Some(s) = self.sessions.lock().unwrap().get_mut(&id) {
+                    if s.info.alive {
+                        s.handles = Some(Arc::new(handles));
+                    }
+                }
+                Ok(info)
+            }
+            Err(e) => {
+                self.sessions.lock().unwrap().remove(&id);
+                Err(e)
+            }
+        }
+    }
+
+    /// Snapshot and subscription are taken under one lock: nothing lost, nothing duplicated.
+    pub fn attach(&self, id: SessionId) -> Result<Attachment> {
+        let mut map = self.sessions.lock().unwrap();
+        let s = map.get_mut(&id).ok_or_else(|| anyhow!("no session {id}"))?;
+        let (tx, rx) = unbounded_channel();
+        let subscriber = self.next_subscriber.fetch_add(1, Ordering::SeqCst);
+        s.subscribers.insert(subscriber, tx);
+        Ok(Attachment { info: s.info.clone(), snapshot: s.scrollback.snapshot(), events: rx, subscriber })
+    }
+
+    pub fn detach(&self, id: SessionId, subscriber: u64) {
+        if let Some(s) = self.sessions.lock().unwrap().get_mut(&id) {
+            s.subscribers.remove(&subscriber);
+        }
+    }
+
+    fn handles(&self, id: SessionId) -> Result<Arc<PtyHandles>> {
+        let map = self.sessions.lock().unwrap();
+        let s = map.get(&id).ok_or_else(|| anyhow!("no session {id}"))?;
+        s.handles.clone().ok_or_else(|| anyhow!("session {id} has exited"))
+    }
+
+    pub fn write(&self, id: SessionId, data: &[u8]) -> Result<()> {
+        self.handles(id)?.write(data)
+    }
+
+    pub fn resize(&self, id: SessionId, cols: u16, rows: u16) -> Result<()> {
+        self.handles(id)?.resize(cols, rows)
+    }
+
+    /// Kills a live session; removes an exited one.
+    pub fn kill(&self, id: SessionId) -> Result<()> {
+        let handles = {
+            let mut map = self.sessions.lock().unwrap();
+            let s = map.get(&id).ok_or_else(|| anyhow!("no session {id}"))?;
+            if !s.info.alive {
+                map.remove(&id);
+                return Ok(());
+            }
+            s.handles.clone()
+        };
+        match handles {
+            Some(h) => h.kill(),
+            None => Ok(()), // exiting right now; the exit event is on its way
+        }
+    }
+
+    pub fn kill_all(&self) {
+        let all: Vec<_> = self.sessions.lock().unwrap().values().filter_map(|s| s.handles.clone()).collect();
+        for h in all {
+            let _ = h.kill();
+        }
+    }
+
+    pub fn list(&self) -> Vec<SessionInfo> {
+        let mut v: Vec<_> = self.sessions.lock().unwrap().values().map(|s| s.info.clone()).collect();
+        v.sort_by_key(|s| s.session_id);
+        v
+    }
+}
+```
+
+**Step 4:** `cargo test -p kaava-supervisor --test pty_session` → PASS (7 tests). If `ctrl_c_byte_interrupts…` fails, investigate before adjusting — Ctrl+C reaching Claude is a hard requirement (use @superpowers:systematic-debugging).
+
+**Step 5:** commit `feat(supervisor): ConPTY sessions with ordered exit, atomic attach, scrollback replay`.
+
+---
+
+### Task 8: WebSocket server
+
+**Files:**
+- Create: `crates/kaava-supervisor/src/server.rs`
+- Create: `crates/kaava-supervisor/tests/common/mod.rs`
+- Test: `crates/kaava-supervisor/tests/server_e2e.rs`
+
+**Step 1: Test client helper** — `tests/common/mod.rs`
+
+```rust
+#![allow(dead_code)]
+use std::{collections::HashMap, time::Duration};
+
+use futures_util::{SinkExt, StreamExt};
+use kaava_ipc::{ClientMsg, ServerMsg, SessionId, decode_output};
+use tokio::{net::TcpStream, time::timeout_at};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+
+pub const T: Duration = Duration::from_secs(30);
+
+pub enum Frame {
+    Msg(ServerMsg),
+    Output(SessionId, Vec<u8>),
+    Closed,
+}
+
+pub struct Client {
+    ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    output: HashMap<SessionId, String>,
+    cursor: HashMap<SessionId, usize>,
+}
+
+impl Client {
+    pub async fn connect_raw(port: u16) -> Self {
+        let (ws, _) = connect_async(format!("ws://127.0.0.1:{port}")).await.expect("connect");
+        Self { ws, output: HashMap::new(), cursor: HashMap::new() }
+    }
+
+    pub async fn connect(port: u16, token: &str) -> Self {
+        let mut c = Self::connect_raw(port).await;
+        c.send(&ClientMsg::Hello { token: token.into() }).await;
+        c.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await;
+        c
+    }
+
+    pub async fn send(&mut self, m: &ClientMsg) {
+        self.ws.send(Message::Text(serde_json::to_string(m).unwrap().into())).await.unwrap();
+    }
+
+    pub async fn next(&mut self) -> Frame {
+        match tokio::time::timeout(T, self.ws.next()).await.expect("timed out waiting for a frame") {
+            Some(Ok(Message::Text(t))) => Frame::Msg(serde_json::from_str(t.as_str()).unwrap()),
+            Some(Ok(Message::Binary(b))) => {
+                let (id, data) = decode_output(&b).expect("valid output frame");
+                Frame::Output(id, data.to_vec())
+            }
+            Some(Ok(Message::Close(_))) | None | Some(Err(_)) => Frame::Closed,
+            Some(Ok(_)) => Box::pin(self.next()).await,
+        }
+    }
+
+    /// Next server message matching `pred`; output frames seen meanwhile are buffered, not lost.
+    pub async fn expect(&mut self, pred: impl Fn(&ServerMsg) -> bool) -> ServerMsg {
+        let deadline = tokio::time::Instant::now() + T;
+        loop {
+            let frame = timeout_at(deadline, self.next()).await.expect("timed out in expect");
+            match frame {
+                Frame::Msg(m) if pred(&m) => return m,
+                Frame::Msg(m) => {
+                    if let ServerMsg::Error { message } = &m {
+                        panic!("unexpected error from supervisor: {message}");
+                    }
+                }
+                Frame::Output(id, data) => self.output.entry(id).or_default().push_str(&String::from_utf8_lossy(&data)),
+                Frame::Closed => panic!("connection closed while waiting"),
+            }
+        }
+    }
+
+    /// Waits until `needle` appears in session `id`'s output after the previous match.
+    pub async fn output_until(&mut self, id: SessionId, needle: &str) {
+        let deadline = tokio::time::Instant::now() + T;
+        loop {
+            let seen = self.output.get(&id).map(String::as_str).unwrap_or("");
+            let start = *self.cursor.get(&id).unwrap_or(&0);
+            if let Some(pos) = seen[start..].find(needle) {
+                self.cursor.insert(id, start + pos + needle.len());
+                return;
+            }
+            match timeout_at(deadline, self.next()).await {
+                Ok(Frame::Output(sid, data)) => self.output.entry(sid).or_default().push_str(&String::from_utf8_lossy(&data)),
+                Ok(Frame::Msg(ServerMsg::Error { message })) => panic!("supervisor error: {message}"),
+                Ok(Frame::Msg(_)) => {}
+                Ok(Frame::Closed) => panic!("closed before {needle:?}; output: {seen}"),
+                Err(_) => panic!("timed out waiting for {needle:?}; output: {seen}"),
+            }
+        }
+    }
+
+    pub async fn close(mut self) {
+        let _ = self.ws.close(None).await;
+    }
+}
+```
+
+**Step 2: Failing tests** — `tests/server_e2e.rs`
+
+```rust
+mod common;
+
+use std::sync::Arc;
+
+use common::{Client, Frame};
+use kaava_ipc::{ClientMsg, Program, ServerMsg};
+use kaava_supervisor::{server::serve, session::SessionManager};
+use tokio::{net::TcpListener, sync::Notify};
+
+const TOKEN: &str = "secret";
+
+async fn start() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let manager = Arc::new(SessionManager::new(1 << 20));
+    tokio::spawn(serve(listener, TOKEN.into(), manager, Arc::new(Notify::new())));
+    port
+}
+
+#[tokio::test]
+async fn wrong_token_gets_unauthorized_and_is_disconnected() {
+    let port = start().await;
+    let mut c = Client::connect_raw(port).await;
+    c.send(&ClientMsg::Hello { token: "nope".into() }).await;
+    match c.next().await {
+        Frame::Msg(ServerMsg::Error { message }) => assert_eq!(message, "unauthorized"),
+        _ => panic!("expected an unauthorized error"),
+    }
+    assert!(matches!(c.next().await, Frame::Closed));
+}
+
+#[tokio::test]
+async fn commands_before_hello_are_unauthorized() {
+    let port = start().await;
+    let mut c = Client::connect_raw(port).await;
+    c.send(&ClientMsg::List).await;
+    match c.next().await {
+        Frame::Msg(ServerMsg::Error { message }) => assert_eq!(message, "unauthorized"),
+        _ => panic!("expected an unauthorized error"),
+    }
+}
+
+#[tokio::test]
+async fn spawn_in_missing_directory_reports_an_error() {
+    let port = start().await;
+    let mut c = Client::connect(port, TOKEN).await;
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(r"C:\no\such\dir\kaava".into()), cols: 80, rows: 24 }).await;
+    match c.next().await {
+        Frame::Msg(ServerMsg::Error { message }) => assert!(message.contains("does not exist"), "{message}"),
+        _ => panic!("expected an error"),
+    }
+}
+
+#[tokio::test]
+async fn session_outlives_its_client_and_replays_history_on_reattach() {
+    let port = start().await;
+
+    let mut a = Client::connect(port, TOKEN).await;
+    a.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 100, rows: 30 }).await;
+    let ServerMsg::Spawned { session } = a.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    let id = session.session_id;
+    a.send(&ClientMsg::Attach { session_id: id }).await;
+    a.send(&ClientMsg::Input { session_id: id, data: "Write-Output ('kaava-' + 'e2e')\r".into() }).await;
+    a.output_until(id, "kaava-e2e").await;
+    // Native parity: the session sees Kaava's TERM_PROGRAM (concatenation keeps the echo from matching).
+    a.send(&ClientMsg::Input { session_id: id, data: "Write-Output ('tp=' + $env:TERM_PROGRAM)\r".into() }).await;
+    a.output_until(id, "tp=kaava").await;
+    a.close().await;
+
+    let mut b = Client::connect(port, TOKEN).await;
+    b.send(&ClientMsg::List).await;
+    let ServerMsg::Sessions { sessions } = b.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await else { unreachable!() };
+    assert!(sessions.iter().any(|s| s.session_id == id && s.alive), "{sessions:?}");
+
+    b.send(&ClientMsg::Attach { session_id: id }).await;
+    b.expect(|m| matches!(m, ServerMsg::Attached { .. })).await;
+    b.output_until(id, "kaava-e2e").await; // replay only: b never sent input
+
+    b.send(&ClientMsg::Kill { session_id: id }).await;
+    let ServerMsg::Exited { session_id, .. } = b.expect(|m| matches!(m, ServerMsg::Exited { .. })).await else { unreachable!() };
+    assert_eq!(session_id, id);
+}
+```
+
+**Step 3:** `cargo test -p kaava-supervisor --test server_e2e` → FAIL (compile).
+
+**Step 4: Implement `server.rs`**
+
+```rust
+use std::{collections::HashMap, sync::Arc};
+
+use anyhow::{Result, anyhow, bail};
+use futures_util::{SinkExt, StreamExt};
+use kaava_ipc::{ClientMsg, ServerMsg, SessionId, encode_output};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::{
+        Notify,
+        mpsc::{UnboundedSender, unbounded_channel},
+    },
+    task::JoinHandle,
+};
+use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+use crate::{
+    programs,
+    session::{Event, SessionManager},
+};
+
+fn text(m: &ServerMsg) -> Message {
+    Message::Text(serde_json::to_string(m).expect("ServerMsg serializes").into())
+}
+
+/// Accepts clients until `shutdown` is notified, then kills all sessions and returns.
+pub async fn serve(listener: TcpListener, token: Arc<str>, manager: Arc<SessionManager>, shutdown: Arc<Notify>) -> Result<()> {
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (stream, _) = accepted?;
+                let (token, manager, shutdown) = (token.clone(), manager.clone(), shutdown.clone());
+                tokio::spawn(async move {
+                    if let Err(e) = handle_conn(stream, token, manager, shutdown).await {
+                        eprintln!("connection error: {e:#}");
+                    }
+                });
+            }
+            _ = shutdown.notified() => {
+                manager.kill_all();
+                return Ok(());
+            }
+        }
+    }
+}
+
+async fn handle_conn(stream: TcpStream, token: Arc<str>, manager: Arc<SessionManager>, shutdown: Arc<Notify>) -> Result<()> {
+    let ws = accept_async(stream).await?;
+    let (mut sink, mut source) = ws.split();
+
+    let authed = match source.next().await {
+        Some(Ok(Message::Text(t))) => {
+            matches!(serde_json::from_str::<ClientMsg>(t.as_str()), Ok(ClientMsg::Hello { token: got }) if *got == *token)
+        }
+        _ => false,
+    };
+    if !authed {
+        let _ = sink.send(text(&ServerMsg::Error { message: "unauthorized".into() })).await;
+        let _ = sink.close().await;
+        return Ok(());
+    }
+    sink.send(text(&ServerMsg::Welcome { supervisor_version: env!("CARGO_PKG_VERSION").into() })).await?;
+
+    // Single writer task: every outgoing frame goes through `out`, which preserves ordering
+    // between the Attached message, the replay frame, and live output.
+    let (out, mut out_rx) = unbounded_channel::<Message>();
+    let writer = tokio::spawn(async move {
+        while let Some(m) = out_rx.recv().await {
+            if sink.send(m).await.is_err() {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+
+    let mut attached: HashMap<SessionId, (u64, JoinHandle<()>)> = HashMap::new();
+    while let Some(frame) = source.next().await {
+        let t = match frame {
+            Ok(Message::Text(t)) => t,
+            Ok(Message::Close(_)) | Err(_) => break,
+            Ok(_) => continue,
+        };
+        let result = match serde_json::from_str::<ClientMsg>(t.as_str()) {
+            Ok(m) => handle_msg(m, &manager, &out, &mut attached, &shutdown),
+            Err(e) => Err(anyhow!("bad message: {e}")),
+        };
+        if let Err(e) = result {
+            let _ = out.send(text(&ServerMsg::Error { message: format!("{e:#}") }));
+        }
+    }
+
+    for (id, (sub, task)) in attached {
+        manager.detach(id, sub);
+        task.abort();
+    }
+    drop(out);
+    let _ = writer.await;
+    Ok(())
+}
+
+fn handle_msg(
+    msg: ClientMsg,
+    manager: &Arc<SessionManager>,
+    out: &UnboundedSender<Message>,
+    attached: &mut HashMap<SessionId, (u64, JoinHandle<()>)>,
+    shutdown: &Notify,
+) -> Result<()> {
+    match msg {
+        ClientMsg::Hello { .. } => bail!("already authenticated"),
+        ClientMsg::Spawn { program, cwd, cols, rows } => {
+            let spec = programs::spawn_spec(program, cwd, cols, rows).map_err(|e| anyhow!(e))?;
+            let session = manager.spawn(program, spec)?;
+            out.send(text(&ServerMsg::Spawned { session }))?;
+        }
+        ClientMsg::List => out.send(text(&ServerMsg::Sessions { sessions: manager.list() }))?,
+        ClientMsg::Attach { session_id } => {
+            if attached.contains_key(&session_id) {
+                bail!("already attached to session {session_id}");
+            }
+            let a = manager.attach(session_id)?;
+            out.send(text(&ServerMsg::Attached { session: a.info.clone() }))?;
+            if !a.snapshot.is_empty() {
+                out.send(Message::Binary(encode_output(session_id, &a.snapshot).into()))?;
+            }
+            if !a.info.alive {
+                out.send(text(&ServerMsg::Exited { session_id, exit_code: a.info.exit_code }))?;
+            }
+            let fwd = out.clone();
+            let mut events = a.events;
+            let task = tokio::spawn(async move {
+                while let Some(first) = events.recv().await {
+                    // Drain whatever is *already* queued. Under load this merges many small chunks
+                    // (spinner redraws, log lines) into one frame; when idle nothing is queued, so a
+                    // keystroke echo goes out immediately with zero added latency.
+                    let mut batch = vec![first];
+                    while batch.len() < 4096 {
+                        match events.try_recv() {
+                            Ok(ev) => batch.push(ev),
+                            Err(_) => break,
+                        }
+                    }
+                    for item in coalesce(batch, MAX_FRAME_BYTES) {
+                        let m = match item {
+                            Outgoing::Output(id, bytes) => Message::Binary(encode_output(id, &bytes).into()),
+                            Outgoing::Exited(id, code) => text(&ServerMsg::Exited { session_id: id, exit_code: code }),
+                        };
+                        if fwd.send(m).is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+            attached.insert(session_id, (a.subscriber, task));
+        }
+        ClientMsg::Detach { session_id } => {
+            if let Some((sub, task)) = attached.remove(&session_id) {
+                manager.detach(session_id, sub);
+                task.abort();
+            }
+        }
+        ClientMsg::Input { session_id, data } => manager.write(session_id, data.as_bytes())?,
+        ClientMsg::Resize { session_id, cols, rows } => manager.resize(session_id, cols, rows)?,
+        ClientMsg::Kill { session_id } => manager.kill(session_id)?,
+        ClientMsg::Shutdown => shutdown.notify_one(),
+    }
+    Ok(())
+}
+
+/// Upper bound for one merged output frame (keeps a single frame from monopolising the socket).
+pub const MAX_FRAME_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, PartialEq)]
+pub enum Outgoing {
+    Output(SessionId, Vec<u8>),
+    Exited(SessionId, Option<u32>),
+}
+
+/// Merges consecutive output events into frames of at most `max_bytes`, preserving byte order
+/// and keeping every exit event after the output that preceded it.
+pub fn coalesce(events: Vec<Event>, max_bytes: usize) -> Vec<Outgoing> {
+    let mut out: Vec<Outgoing> = Vec::new();
+    for ev in events {
+        match ev {
+            Event::Output(id, bytes) => match out.last_mut() {
+                Some(Outgoing::Output(last_id, buf)) if *last_id == id && buf.len() + bytes.len() <= max_bytes => {
+                    buf.extend_from_slice(&bytes);
+                }
+                _ => out.push(Outgoing::Output(id, bytes.to_vec())),
+            },
+            Event::Exited(id, code) => out.push(Outgoing::Exited(id, code)),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn o(id: u32, s: &str) -> Event {
+        Event::Output(id, Arc::from(s.as_bytes()))
+    }
+
+    #[test]
+    fn merges_consecutive_output_and_keeps_exit_after_it() {
+        let got = coalesce(vec![o(1, "ab"), o(1, "c"), Event::Exited(1, Some(0)), o(1, "z")], 1024);
+        assert_eq!(
+            got,
+            vec![
+                Outgoing::Output(1, b"abc".to_vec()),
+                Outgoing::Exited(1, Some(0)),
+                Outgoing::Output(1, b"z".to_vec()),
+            ]
+        );
+    }
+
+    #[test]
+    fn respects_the_frame_size_limit_at_the_boundary() {
+        assert_eq!(coalesce(vec![o(1, "abc"), o(1, "de")], 5), vec![Outgoing::Output(1, b"abcde".to_vec())]);
+        assert_eq!(
+            coalesce(vec![o(1, "abc"), o(1, "de")], 4),
+            vec![Outgoing::Output(1, b"abc".to_vec()), Outgoing::Output(1, b"de".to_vec())]
+        );
+    }
+
+    #[test]
+    fn never_merges_across_sessions() {
+        assert_eq!(
+            coalesce(vec![o(1, "a"), o(2, "b")], 1024),
+            vec![Outgoing::Output(1, b"a".to_vec()), Outgoing::Output(2, b"b".to_vec())]
+        );
+    }
+}
+```
+
+**Step 5:** PASS (4 e2e + 3 unit tests), and re-run the whole crate: `cargo test -p kaava-supervisor`.
+
+**Step 6:** commit `feat(supervisor): token-authenticated WebSocket server`.
+
+---
+
+### Task 9: Supervisor binary (`run` / `stop`) + real-process test
+
+**Files:**
+- Create: `crates/kaava-supervisor/src/main.rs`
+- Test: `crates/kaava-supervisor/tests/supervisor_process.rs`
+
+**Step 1: Failing test**
+
+```rust
+mod common;
+
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+
+use common::Client;
+use kaava_ipc::{ClientMsg, Program, ServerMsg, endpoint, launcher::ensure_supervisor};
+
+const EXE: &str = env!("CARGO_BIN_EXE_kaava-supervisor");
+
+fn stop(state: &Path) -> std::process::ExitStatus {
+    Command::new(EXE).arg("stop").env("KAAVA_STATE_DIR", state).status().unwrap()
+}
+
+/// Never leave an orphaned supervisor behind, even when an assertion fails.
+struct StopOnDrop(PathBuf);
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        let _ = stop(&self.0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn detached_supervisor_keeps_sessions_across_clients_and_stops_on_request() {
+    let state = tempfile::tempdir().unwrap();
+    let _guard = StopOnDrop(state.path().to_path_buf());
+
+    let ep = ensure_supervisor(state.path(), Path::new(EXE), Duration::from_secs(15)).expect("supervisor starts");
+    let again = ensure_supervisor(state.path(), Path::new(EXE), Duration::from_secs(15)).unwrap();
+    assert_eq!(again, ep, "second ensure must reuse the running supervisor");
+
+    let mut a = Client::connect(ep.port, &ep.token).await;
+    a.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 100, rows: 30 }).await;
+    let ServerMsg::Spawned { session } = a.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    let id = session.session_id;
+    a.send(&ClientMsg::Attach { session_id: id }).await;
+    a.send(&ClientMsg::Input { session_id: id, data: "Write-Output ('kaava-' + 'proc')\r".into() }).await;
+    a.output_until(id, "kaava-proc").await;
+    a.close().await;
+
+    let mut b = Client::connect(ep.port, &ep.token).await;
+    b.send(&ClientMsg::Attach { session_id: id }).await;
+    b.output_until(id, "kaava-proc").await;
+    b.close().await;
+
+    assert!(stop(state.path()).success());
+    assert!(endpoint::read_live(state.path()).is_none(), "port must be closed after stop");
+    assert!(!endpoint::endpoint_path(state.path()).exists(), "endpoint file must be removed after stop");
+}
+
+#[test]
+fn stop_when_not_running_succeeds_quietly() {
+    let state = tempfile::tempdir().unwrap();
+    assert!(stop(state.path()).success());
+}
+```
+
+**Step 2:** `cargo test -p kaava-supervisor --test supervisor_process` → FAIL (no binary target).
+
+**Step 3: Implement `main.rs`**
+
+```rust
+use std::{path::Path, sync::Arc, time::Duration};
+
+use anyhow::{Result, bail};
+use futures_util::SinkExt;
+use kaava_ipc::{ClientMsg, Endpoint, endpoint, paths};
+use kaava_supervisor::{server, session::SessionManager};
+use tokio::{net::TcpListener, sync::Notify};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+const SCROLLBACK_CAP: usize = 4 * 1024 * 1024;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let state_dir = paths::state_dir()?;
+    std::fs::create_dir_all(&state_dir)?;
+    match std::env::args().nth(1).as_deref() {
+        None | Some("run") => run(&state_dir).await,
+        Some("stop") => stop(&state_dir).await,
+        Some(other) => bail!("unknown command {other:?} (expected `run` or `stop`)"),
+    }
+}
+
+async fn run(state_dir: &Path) -> Result<()> {
+    if let Some(ep) = endpoint::read_live(state_dir) {
+        eprintln!("kaava-supervisor already running (pid {}, port {})", ep.pid, ep.port);
+        return Ok(());
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+    let pid = std::process::id();
+    endpoint::write(state_dir, &Endpoint { port, token: token.clone(), pid })?;
+    eprintln!("kaava-supervisor {} listening on 127.0.0.1:{port} (pid {pid})", env!("CARGO_PKG_VERSION"));
+
+    let manager = Arc::new(SessionManager::new(SCROLLBACK_CAP));
+    let result = server::serve(listener, token.into(), manager, Arc::new(Notify::new())).await;
+    endpoint::remove_if_owned(state_dir, pid);
+    eprintln!("kaava-supervisor stopped");
+    result
+}
+
+async fn stop(state_dir: &Path) -> Result<()> {
+    let Some(ep) = endpoint::read_live(state_dir) else {
+        eprintln!("kaava-supervisor is not running");
+        return Ok(());
+    };
+    let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{}", ep.port)).await?;
+    for m in [ClientMsg::Hello { token: ep.token.clone() }, ClientMsg::Shutdown] {
+        ws.send(Message::Text(serde_json::to_string(&m)?.into())).await?;
+    }
+    // The supervisor removes its endpoint file as the last thing before exiting.
+    for _ in 0..50 {
+        if !endpoint::endpoint_path(state_dir).exists() {
+            tokio::time::sleep(Duration::from_millis(300)).await; // let the process finish exiting (releases the exe lock)
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    bail!("supervisor (pid {}) did not stop within 5s", ep.pid)
+}
+```
+
+Note: `serve` is given a fresh `Notify` here, and `ClientMsg::Shutdown` is handled per-connection with the *same* `Notify` passed to `handle_conn` — confirm `serve` threads its own `shutdown` into each connection (it does in Task 8), so a `Shutdown` from any client stops the accept loop.
+
+**Step 4:** PASS. Then full suite: `cargo test --workspace` (excluding desktop, not yet a member).
+
+**Step 5:** commit `feat(supervisor): run/stop binary; real detached-process test`.
+
+---
+
+### Task 10: Frontend package, protocol + key handling (Vitest)
+
+**Files:**
+- Create: `apps/desktop/package.json`, `apps/desktop/tsconfig.json`, `apps/desktop/vite.config.ts`
+- Create: `apps/desktop/scripts/prepare-supervisor.mjs`
+- Create: `apps/desktop/src/protocol.ts`, `apps/desktop/src/keys.ts`
+- Test: `apps/desktop/src/protocol.test.ts`, `apps/desktop/src/keys.test.ts`
+
+`package.json`
+```json
+{
+  "name": "kaava-desktop",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/prepare-supervisor.mjs && vite",
+    "build": "node scripts/prepare-supervisor.mjs && tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.12.5",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-unicode11": "^0.9.0",
+    "@xterm/addon-webgl": "^0.19.0",
+    "@xterm/xterm": "^6.0.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.6",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8",
+    "vitest": "^5.1.1"
+  }
+}
+```
+
+`tsconfig.json`
+```json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["vite/client"],
+    "strict": true,
+    "noEmit": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true
+  },
+  "include": ["src"]
+}
+```
+
+`vite.config.ts`
+```ts
+import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+  clearScreen: false,
+  server: { port: 1420, strictPort: true },
+  build: { target: 'es2022' },
+  test: { environment: 'node' },
+});
+```
+
+`scripts/prepare-supervisor.mjs` — the running supervisor locks its .exe on Windows, so stop it before rebuilding. (Dev restarts therefore end dev sessions; the survival check in Task 12 uses a built exe instead.)
+```js
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const release = process.env.TAURI_ENV_DEBUG === 'false';
+const exe = path.join(root, 'target', release ? 'release' : 'debug', 'kaava-supervisor.exe');
+
+if (existsSync(exe)) spawnSync(exe, ['stop'], { stdio: 'inherit' });
+execFileSync('cargo', ['build', '-p', 'kaava-supervisor', ...(release ? ['--release'] : [])], { cwd: root, stdio: 'inherit' });
+```
+
+**Step 1: Failing tests**
+
+`src/protocol.test.ts`
+```ts
+import { describe, expect, it } from 'vitest';
+import fixtures from '../../../crates/kaava-ipc/fixtures/client_msgs.json';
+import { decodeOutput, msg, type ClientMsg } from './protocol';
+
+const built: Record<string, ClientMsg> = {
+  hello: msg.hello('t0k'),
+  spawn: msg.spawn('claude', 'C:\\work', 120, 40),
+  spawn_no_cwd: msg.spawn('shell', null, 80, 24),
+  list: msg.list(),
+  attach: msg.attach(3),
+  detach: msg.detach(3),
+  input: msg.input(3, '\u0003'),
+  resize: msg.resize(3, 100, 30),
+  kill: msg.kill(3),
+  shutdown: msg.shutdown(),
+};
+
+describe('client messages', () => {
+  it('cover exactly the fixture shared with the Rust supervisor', () => {
+    expect(Object.keys(built).sort()).toEqual(fixtures.map((f) => f.name).sort());
+  });
+  it('serialize to the fixture JSON', () => {
+    for (const f of fixtures) expect(JSON.parse(JSON.stringify(built[f.name])), f.name).toEqual(f.json);
+  });
+});
+
+describe('decodeOutput', () => {
+  const buf = (bytes: number[]) => new Uint8Array(bytes).buffer;
+  it('reads a little-endian session id followed by the payload', () => {
+    const f = decodeOutput(buf([4, 3, 2, 1, 104, 105]));
+    expect(f?.sessionId).toBe(0x01020304);
+    expect(new TextDecoder().decode(f!.data)).toBe('hi');
+  });
+  it('treats a header-only frame as empty output', () => {
+    const f = decodeOutput(buf([7, 0, 0, 0]));
+    expect(f?.sessionId).toBe(7);
+    expect(f?.data.byteLength).toBe(0);
+  });
+  it('rejects frames shorter than the header', () => {
+    expect(decodeOutput(buf([1, 0, 0]))).toBeNull();
+  });
+});
+```
+
+`src/keys.test.ts`
+```ts
+import { describe, expect, it } from 'vitest';
+import { clipboardAction, type KeyLike } from './keys';
+
+const key = (k: string, mods: Partial<KeyLike> = {}): KeyLike => ({
+  type: 'keydown', key: k, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, ...mods,
+});
+
+describe('clipboardAction', () => {
+  it('passes Ctrl+C through when nothing is selected (the interrupt must reach Claude)', () => {
+    expect(clipboardAction(key('c', { ctrlKey: true }), false)).toBe('passthrough');
+  });
+  it('copies on Ctrl+C when text is selected', () => {
+    expect(clipboardAction(key('c', { ctrlKey: true }), true)).toBe('copy');
+  });
+  it('always copies on Ctrl+Shift+C', () => {
+    expect(clipboardAction(key('C', { ctrlKey: true, shiftKey: true }), false)).toBe('copy');
+  });
+  it('pastes on Ctrl+V and Ctrl+Shift+V', () => {
+    expect(clipboardAction(key('v', { ctrlKey: true }), false)).toBe('paste');
+    expect(clipboardAction(key('V', { ctrlKey: true, shiftKey: true }), false)).toBe('paste');
+  });
+  it('never intercepts Ctrl+Alt (AltGr on many layouts)', () => {
+    expect(clipboardAction(key('v', { ctrlKey: true, altKey: true }), false)).toBe('passthrough');
+    expect(clipboardAction(key('c', { ctrlKey: true, altKey: true }), true)).toBe('passthrough');
+  });
+  it('ignores key-up events and unmodified letters', () => {
+    expect(clipboardAction({ ...key('v', { ctrlKey: true }), type: 'keyup' }, false)).toBe('passthrough');
+    expect(clipboardAction(key('v'), true)).toBe('passthrough');
+  });
+});
+```
+
+**Step 2:** `cd apps/desktop; pnpm install; pnpm test` → FAIL (modules missing).
+
+**Step 3: Implement**
+
+`src/protocol.ts`
+```ts
+// Mirrors crates/kaava-ipc/src/messages.rs. The shared fixture test keeps them in sync.
+export type SessionId = number;
+export type Program = 'claude' | 'shell';
+
+export interface SessionInfo {
+  session_id: SessionId;
+  title: string;
+  program: Program;
+  alive: boolean;
+  exit_code: number | null;
+}
+
+export type ClientMsg =
+  | { type: 'hello'; token: string }
+  | { type: 'spawn'; program: Program; cwd: string | null; cols: number; rows: number }
+  | { type: 'list' }
+  | { type: 'attach'; session_id: SessionId }
+  | { type: 'detach'; session_id: SessionId }
+  | { type: 'input'; session_id: SessionId; data: string }
+  | { type: 'resize'; session_id: SessionId; cols: number; rows: number }
+  | { type: 'kill'; session_id: SessionId }
+  | { type: 'shutdown' };
+
+export type ServerMsg =
+  | { type: 'welcome'; supervisor_version: string }
+  | { type: 'spawned'; session: SessionInfo }
+  | { type: 'sessions'; sessions: SessionInfo[] }
+  | { type: 'attached'; session: SessionInfo }
+  | { type: 'exited'; session_id: SessionId; exit_code: number | null }
+  | { type: 'error'; message: string };
+
+export const msg = {
+  hello: (token: string): ClientMsg => ({ type: 'hello', token }),
+  spawn: (program: Program, cwd: string | null, cols: number, rows: number): ClientMsg => ({ type: 'spawn', program, cwd, cols, rows }),
+  list: (): ClientMsg => ({ type: 'list' }),
+  attach: (session_id: SessionId): ClientMsg => ({ type: 'attach', session_id }),
+  detach: (session_id: SessionId): ClientMsg => ({ type: 'detach', session_id }),
+  input: (session_id: SessionId, data: string): ClientMsg => ({ type: 'input', session_id, data }),
+  resize: (session_id: SessionId, cols: number, rows: number): ClientMsg => ({ type: 'resize', session_id, cols, rows }),
+  kill: (session_id: SessionId): ClientMsg => ({ type: 'kill', session_id }),
+  shutdown: (): ClientMsg => ({ type: 'shutdown' }),
+};
+
+/** Binary PTY output frame: `[session_id u32 LE][bytes…]`. */
+export function decodeOutput(frame: ArrayBuffer): { sessionId: SessionId; data: Uint8Array } | null {
+  if (frame.byteLength < 4) return null;
+  return { sessionId: new DataView(frame).getUint32(0, true), data: new Uint8Array(frame, 4) };
+}
+```
+
+`src/keys.ts`
+```ts
+export type KeyAction = 'copy' | 'paste' | 'passthrough';
+
+export interface KeyLike {
+  type: string;
+  key: string;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+}
+
+/**
+ * Windows Terminal conventions. Ctrl+C copies only when text is selected — otherwise it must reach the
+ * process as ^C. Ctrl+Shift+C always copies. Ctrl+V / Ctrl+Shift+V paste. Ctrl+Alt is AltGr on many
+ * layouts and is never intercepted.
+ */
+export function clipboardAction(e: KeyLike, hasSelection: boolean): KeyAction {
+  if (e.type !== 'keydown' || !e.ctrlKey || e.altKey || e.metaKey) return 'passthrough';
+  const k = e.key.toLowerCase();
+  if (k === 'c') return e.shiftKey || hasSelection ? 'copy' : 'passthrough';
+  if (k === 'v') return 'paste';
+  return 'passthrough';
+}
+```
+
+**Step 4:** `pnpm test` → PASS (9 tests). `pnpm typecheck` → clean (expect an error only about `src/main.ts` missing until Task 11; if `include` makes that fail, fine to defer).
+
+**Step 5:** commit `feat(desktop): frontend protocol + clipboard key policy`.
+
+---
+
+### Task 11: Tauri shell + terminal UI
+
+**Files:**
+- Create: `apps/desktop/index.html`, `apps/desktop/src/main.ts`, `apps/desktop/src/styles.css`
+- Create: `apps/desktop/src-tauri/{Cargo.toml, build.rs, tauri.conf.json, capabilities/default.json, src/main.rs, src/lib.rs, icons-src/kaava.svg}`
+- Generate: `apps/desktop/src-tauri/icons/*`
+- Modify: root `Cargo.toml` — re-add `apps/desktop/src-tauri` to members
+
+`src-tauri/Cargo.toml`
+```toml
+[package]
+name = "kaava-desktop"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "kaava_desktop_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+kaava-ipc = { path = "../../../crates/kaava-ipc" }
+tauri = { version = "2", features = [] }
+```
+
+`src-tauri/build.rs`
+```rust
+fn main() {
+    tauri_build::build()
+}
+```
+
+`src-tauri/src/main.rs`
+```rust
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+fn main() {
+    kaava_desktop_lib::run()
+}
+```
+
+`src-tauri/src/lib.rs`
+```rust
+use std::time::Duration;
+
+use kaava_ipc::{Endpoint, launcher, paths};
+
+const SUPERVISOR_EXE: &str = "kaava-supervisor.exe";
+
+/// Finds the running supervisor or launches the one that sits next to this executable.
+#[tauri::command]
+async fn ensure_supervisor() -> Result<Endpoint, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let state_dir = paths::state_dir().map_err(|e| e.to_string())?;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name(SUPERVISOR_EXE);
+        launcher::ensure_supervisor(&state_dir, &exe, Duration::from_secs(10))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![ensure_supervisor])
+        .run(tauri::generate_context!())
+        .expect("error while running Kaava");
+}
+```
+
+`src-tauri/tauri.conf.json`
+```json
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Kaava",
+  "version": "0.0.1",
+  "identifier": "ai.kaava.desktop",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{ "label": "main", "title": "Kaava", "width": 1280, "height": 820, "minWidth": 720, "minHeight": 480 }],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"]
+  }
+}
+```
+
+`src-tauri/capabilities/default.json`
+```json
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Main window",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
+```
+
+`src-tauri/icons-src/kaava.svg` (placeholder mark: gold K on navy)
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" rx="200" fill="#0b1120"/>
+  <path d="M330 250h110v230l190-230h135L560 500l225 274H648L440 520v254H330z" fill="#d6b25e"/>
+</svg>
+```
+Generate icons: `cd apps/desktop; pnpm tauri icon src-tauri/icons-src/kaava.svg`. If SVG input is rejected, render a 1024 px PNG with Python/Pillow and pass that instead.
+
+`index.html`
+```html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Kaava</title>
+  </head>
+  <body>
+    <header class="toolbar">
+      <span class="brand">Kaava</span>
+      <div id="tabs" class="tabs" role="tablist"></div>
+      <button id="new-claude" class="action" type="button">+ Claude</button>
+      <button id="new-shell" class="action" type="button">+ Shell</button>
+      <input id="cwd" class="cwd" placeholder="Working directory (blank = home)" spellcheck="false" />
+    </header>
+    <main id="panes" class="panes"></main>
+    <footer class="statusbar"><span id="status">Starting…</span></footer>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
+```
+
+`src/styles.css`
+```css
+:root {
+  --surface-0: #070b16;
+  --surface-1: #0b1120;
+  --surface-2: #131b2e;
+  --border: #1f2a40;
+  --text-primary: #e6dfcf;
+  --text-secondary: #9aa3b5;
+  --accent: #d6b25e;
+  --font-ui: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  background: var(--surface-0);
+  color: var(--text-primary);
+  font: 13px/1.4 var(--font-ui);
+}
+.toolbar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--surface-1); border-bottom: 1px solid var(--border); }
+.brand { color: var(--accent); font-weight: 600; letter-spacing: 0.04em; margin-right: 8px; }
+.tabs { display: flex; gap: 4px; flex: 1; min-width: 0; overflow-x: auto; }
+.tab {
+  display: flex; align-items: center; gap: 8px; padding: 5px 10px;
+  border: 1px solid transparent; border-radius: 6px; background: transparent;
+  color: var(--text-secondary); font: inherit; cursor: pointer; white-space: nowrap;
+}
+.tab.active { background: var(--surface-2); border-color: var(--border); color: var(--text-primary); box-shadow: inset 0 -2px 0 var(--accent); }
+.tab.exited .label { text-decoration: line-through; opacity: 0.6; }
+.tab .close { opacity: 0.5; padding: 0 2px; }
+.tab .close:hover { opacity: 1; color: var(--accent); }
+.action { padding: 5px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); color: var(--text-primary); font: inherit; cursor: pointer; }
+.action:hover { border-color: var(--accent); }
+.cwd { width: 280px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-0); color: var(--text-primary); font: 12px/1.4 var(--font-mono); }
+.panes { position: relative; min-height: 0; background: var(--surface-1); }
+.pane { position: absolute; inset: 0; padding: 6px 4px 0 10px; display: none; }
+.pane.active { display: block; }
+.statusbar { padding: 3px 10px; background: var(--surface-1); border-top: 1px solid var(--border); color: var(--text-secondary); font-size: 12px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+```
+
+`src/main.ts`
+```ts
+import { invoke } from '@tauri-apps/api/core';
+import { Terminal, type ITheme } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import { WebglAddon } from '@xterm/addon-webgl';
+import { Unicode11Addon } from '@xterm/addon-unicode11';
+import '@xterm/xterm/css/xterm.css';
+import './styles.css';
+import { decodeOutput, msg, type ClientMsg, type Program, type ServerMsg, type SessionInfo } from './protocol';
+import { clipboardAction } from './keys';
+
+interface Endpoint { port: number; token: string; pid: number }
+interface Tab { info: SessionInfo; term: Terminal; fit: FitAddon; pane: HTMLDivElement; button: HTMLButtonElement; webgl: WebglAddon | null }
+
+const NAVY_GOLD: ITheme = {
+  background: '#0b1120', foreground: '#e6dfcf', cursor: '#d6b25e', cursorAccent: '#0b1120', selectionBackground: '#d6b25e44',
+  black: '#1b2233', red: '#e06c75', green: '#98c379', yellow: '#d6b25e', blue: '#61afef', magenta: '#c678dd', cyan: '#56b6c2', white: '#d7d2c4',
+  brightBlack: '#5c6370', brightRed: '#ef8891', brightGreen: '#b5e08f', brightYellow: '#e8c97a', brightBlue: '#82c3ff', brightMagenta: '#dd9bf0', brightCyan: '#7fd3dc', brightWhite: '#ffffff',
+};
+const DEFAULT_SIZE = { cols: 120, rows: 32 };
+
+const tabsEl = document.querySelector<HTMLDivElement>('#tabs')!;
+const panesEl = document.querySelector<HTMLDivElement>('#panes')!;
+const statusEl = document.querySelector<HTMLSpanElement>('#status')!;
+const cwdInput = document.querySelector<HTMLInputElement>('#cwd')!;
+
+const tabs = new Map<number, Tab>();
+let activeId: number | null = null;
+let socket: WebSocket | null = null;
+let restored = false;
+
+const send = (m: ClientMsg): void => {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(m));
+};
+const setStatus = (text: string): void => { statusEl.textContent = text; };
+const activeTab = (): Tab | undefined => (activeId === null ? undefined : tabs.get(activeId));
+
+function createTab(info: SessionInfo): Tab {
+  const existing = tabs.get(info.session_id);
+  if (existing) return existing;
+
+  const pane = document.createElement('div');
+  pane.className = 'pane';
+  panesEl.appendChild(pane);
+
+  const term = new Terminal({
+    allowProposedApi: true, cursorBlink: true, fontSize: 14, scrollback: 10_000, theme: NAVY_GOLD,
+    fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, monospace', // canvas renderers can't read CSS vars
+  });
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+  term.loadAddon(new Unicode11Addon());
+  term.unicode.activeVersion = '11';
+  term.open(pane);
+  const current = activeTab();
+  if (current) term.resize(current.term.cols, current.term.rows); // replay into the right width
+
+  term.attachCustomKeyEventHandler((ev) => {
+    const action = clipboardAction(ev, term.hasSelection());
+    if (action === 'copy') {
+      void navigator.clipboard.writeText(term.getSelection());
+      term.clearSelection();
+      ev.preventDefault();
+      return false;
+    }
+    // Returning false without preventDefault lets the browser fire a native paste event,
+    // which xterm turns into a (bracketed) paste.
+    if (action === 'paste') return false;
+    return true;
+  });
+  term.onData((data) => send(msg.input(info.session_id, data)));
+  term.onResize(({ cols, rows }) => send(msg.resize(info.session_id, cols, rows)));
+
+  const button = document.createElement('button');
+  button.className = 'tab';
+  button.type = 'button';
+  const label = document.createElement('span');
+  label.className = 'label';
+  label.textContent = info.title;
+  const close = document.createElement('span');
+  close.className = 'close';
+  close.textContent = '×';
+  close.title = 'Kill session (click again to close an exited tab)';
+  button.append(label, close);
+  tabsEl.appendChild(button);
+
+  const tab: Tab = { info, term, fit, pane, button, webgl: null };
+  tabs.set(info.session_id, tab);
+  button.addEventListener('click', () => activate(info.session_id));
+  close.addEventListener('click', (e) => {
+    e.stopPropagation();
+    send(msg.kill(info.session_id));
+    if (!tab.info.alive) removeTab(info.session_id);
+  });
+  return tab;
+}
+
+function removeTab(id: number): void {
+  const tab = tabs.get(id);
+  if (!tab) return;
+  tab.term.dispose();
+  tab.pane.remove();
+  tab.button.remove();
+  tabs.delete(id);
+  if (activeId === id) {
+    activeId = null;
+    const next = tabs.keys().next();
+    if (!next.done) activate(next.value);
+  }
+}
+
+function activate(id: number): void {
+  const tab = tabs.get(id);
+  if (!tab) return;
+  activeId = id;
+  for (const t of tabs.values()) {
+    const shown = t === tab;
+    t.pane.classList.toggle('active', shown);
+    t.button.classList.toggle('active', shown);
+    // Browsers cap WebGL contexts (~16 per page). Only the visible terminal holds one; hidden
+    // terminals are paused by xterm (no rendering) and keep parsing output cheaply.
+    if (!shown && t.webgl) {
+      t.webgl.dispose();
+      t.webgl = null;
+    }
+  }
+  if (!tab.webgl) {
+    try {
+      const gl = new WebglAddon();
+      gl.onContextLoss(() => {
+        gl.dispose();
+        if (tab.webgl === gl) tab.webgl = null;
+      });
+      tab.term.loadAddon(gl);
+      tab.webgl = gl;
+    } catch (err) {
+      console.warn('WebGL unavailable; using DOM renderer', err);
+    }
+  }
+  tab.fit.fit();
+  tab.term.focus();
+}
+
+function spawn(program: Program): void {
+  const cwd = cwdInput.value.trim();
+  try { localStorage.setItem('kaava.cwd', cwd); } catch { /* storage unavailable */ }
+  const size = activeTab()?.term ?? DEFAULT_SIZE;
+  send(msg.spawn(program, cwd || null, size.cols, size.rows));
+}
+
+function restore(sessions: SessionInfo[]): void {
+  if (sessions.length === 0) { spawn('claude'); return; }
+  for (const s of sessions) createTab(s);
+  activate(sessions[0].session_id);
+  const { cols, rows } = activeTab()!.term;
+  for (const t of tabs.values()) t.term.resize(cols, rows);
+  for (const s of sessions) send(msg.attach(s.session_id));
+}
+
+function onServer(m: ServerMsg): void {
+  switch (m.type) {
+    case 'welcome':
+      setStatus(`Connected · supervisor ${m.supervisor_version}`);
+      send(msg.list());
+      break;
+    case 'sessions':
+      if (!restored) { restored = true; restore(m.sessions); }
+      break;
+    case 'spawned':
+      createTab(m.session);
+      activate(m.session.session_id);
+      send(msg.attach(m.session.session_id));
+      break;
+    case 'attached': {
+      const tab = tabs.get(m.session.session_id);
+      if (tab) {
+        tab.info = m.session;
+        send(msg.resize(m.session.session_id, tab.term.cols, tab.term.rows));
+      }
+      break;
+    }
+    case 'exited': {
+      const tab = tabs.get(m.session_id);
+      if (tab) {
+        tab.info = { ...tab.info, alive: false, exit_code: m.exit_code };
+        tab.button.classList.add('exited');
+        const code = m.exit_code === null ? '' : ` with code ${m.exit_code}`;
+        tab.term.write(`\r\n\x1b[2m[process exited${code}]\x1b[0m\r\n`);
+      }
+      break;
+    }
+    case 'error':
+      setStatus(`Error: ${m.message}`);
+      break;
+  }
+}
+
+async function connect(): Promise<void> {
+  setStatus('Starting supervisor…');
+  let ep: Endpoint;
+  try {
+    ep = await invoke<Endpoint>('ensure_supervisor');
+  } catch (err) {
+    setStatus(`Supervisor failed to start: ${String(err)}`);
+    return;
+  }
+  const ws = new WebSocket(`ws://127.0.0.1:${ep.port}`);
+  ws.binaryType = 'arraybuffer';
+  socket = ws;
+  ws.addEventListener('open', () => send(msg.hello(ep.token)));
+  ws.addEventListener('message', (ev) => {
+    if (typeof ev.data === 'string') { onServer(JSON.parse(ev.data) as ServerMsg); return; }
+    const frame = decodeOutput(ev.data as ArrayBuffer);
+    if (frame) tabs.get(frame.sessionId)?.term.write(frame.data);
+  });
+  ws.addEventListener('close', () => setStatus('Disconnected from supervisor — sessions keep running; restart Kaava to reattach.'));
+}
+
+try { cwdInput.value = localStorage.getItem('kaava.cwd') ?? ''; } catch { /* storage unavailable */ }
+document.querySelector('#new-claude')!.addEventListener('click', () => spawn('claude'));
+document.querySelector('#new-shell')!.addEventListener('click', () => spawn('shell'));
+new ResizeObserver(() => activeTab()?.fit.fit()).observe(panesEl);
+void connect();
+```
+
+**Step 1:** `cargo build -p kaava-desktop` → compiles (first Tauri build takes several minutes).
+**Step 2:** `cd apps/desktop; pnpm typecheck; pnpm test` → clean / PASS.
+**Step 3:** `pnpm tauri dev` → window opens, status shows "Connected · supervisor 0.0.1", an `S01 · Claude Code` tab starts Claude in the home directory (or the cwd typed in the box).
+**Step 4:** commit `feat(desktop): Tauri shell with xterm.js tabs attached to supervisor`.
+
+---
+
+### Task 12: Performance harness — load generator, echo-latency benchmark, CPU/memory sampler
+
+**Files:**
+- Create: `crates/kaava-supervisor/src/bin/kaava-loadgen.rs`
+- Create: `crates/kaava-supervisor/tests/perf_echo.rs` (`#[ignore]` — a benchmark, run explicitly)
+- Create: `scripts/perf-sample.ps1`
+
+**Step 1: Load generator** — realistic synthetic terminal traffic.
+
+```rust
+//! Synthetic terminal load for benchmarks.
+//!   kaava-loadgen claude-like [secs]  — in-place spinner/status redraw at 12 Hz plus a line every ~0.5 s
+//!                                       (roughly an active Claude Code session)
+//!   kaava-loadgen flood [secs]        — coloured log lines as fast as the console accepts (a test runner)
+use std::{
+    io::Write,
+    time::{Duration, Instant},
+};
+
+fn main() {
+    let mode = std::env::args().nth(1).unwrap_or_else(|| "claude-like".into());
+    let limit = std::env::args().nth(2).and_then(|s| s.parse::<u64>().ok()).map(Duration::from_secs);
+    let spinner = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+    let start = Instant::now();
+    let mut out = std::io::stdout().lock();
+    let mut i: u64 = 0;
+    while limit.is_none_or(|l| start.elapsed() < l) {
+        if mode == "flood" {
+            let _ = writeln!(out, "\x1b[32m✓\x1b[0m case {i:>8} \x1b[2m({}ms)\x1b[0m src/module_{}/file.ts", i % 97, i % 13);
+        } else {
+            let _ = write!(
+                out,
+                "\r\x1b[2K\x1b[38;2;214;178;94m{}\x1b[0m Working… \x1b[2m({}s · {} tokens)\x1b[0m",
+                spinner[(i % 10) as usize],
+                start.elapsed().as_secs(),
+                i * 37
+            );
+            if i % 6 == 0 {
+                let _ = write!(out, "\r\x1b[2K\x1b[38;2;152;195;121m●\x1b[0m Reading src/components/file_{i}.tsx and updating imports\r\n");
+            }
+            let _ = out.flush();
+            std::thread::sleep(Duration::from_millis(83));
+        }
+        i += 1;
+    }
+}
+```
+
+**Step 2: Echo-latency benchmark** — measures keystroke → echo through the whole supervisor path (WebSocket → ConPTY → conhost echo → reader → coalescer → WebSocket) while 8 Claude-like sessions and 1 flood are streaming to the same client. `cmd.exe`'s line editor echoes in conhost, so the number reflects Kaava + ConPTY, not PSReadLine.
+
+`tests/perf_echo.rs`
+```rust
+mod common;
+
+use std::{sync::Arc, time::{Duration, Instant}};
+
+use common::{Client, Frame};
+use kaava_ipc::{ClientMsg, Program, ServerMsg, SessionId};
+use kaava_supervisor::{server::serve, session::SessionManager};
+use tokio::{net::TcpListener, sync::Notify};
+
+const LOADGEN: &str = env!("CARGO_BIN_EXE_kaava-loadgen");
+const SAMPLES: usize = 300;
+
+async fn spawn_shell(c: &mut Client, command: &str) -> SessionId {
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 120, rows: 30 }).await;
+    let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    c.send(&ClientMsg::Attach { session_id: session.session_id }).await;
+    c.send(&ClientMsg::Input { session_id: session.session_id, data: format!("{command}\r") }).await;
+    session.session_id
+}
+
+/// Types one character at a time into `echo` and times until it comes back. Returns sorted latencies.
+async fn measure(c: &mut Client, echo: SessionId) -> (Vec<Duration>, usize) {
+    let mut lat = Vec::with_capacity(SAMPLES);
+    let mut other_bytes = 0usize;
+    for i in 0..SAMPLES {
+        if i % 40 == 0 {
+            c.send(&ClientMsg::Input { session_id: echo, data: "\x1b".into() }).await; // Esc clears cmd's line
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let ch = (b'a' + (i % 26) as u8) as char;
+        let sent = Instant::now();
+        c.send(&ClientMsg::Input { session_id: echo, data: ch.to_string() }).await;
+        loop {
+            match c.next().await {
+                Frame::Output(id, data) if id == echo && data.contains(&(ch as u8)) => break,
+                Frame::Output(id, data) if id != echo => other_bytes += data.len(),
+                Frame::Closed => panic!("connection closed"),
+                _ => {}
+            }
+        }
+        lat.push(sent.elapsed());
+    }
+    lat.sort();
+    (lat, other_bytes)
+}
+
+fn pct(sorted: &[Duration], p: f64) -> Duration {
+    sorted[((sorted.len() as f64 - 1.0) * p).round() as usize]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "benchmark: cargo test -p kaava-supervisor --release --test perf_echo -- --ignored --nocapture"]
+async fn keystroke_echo_latency_under_load() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(serve(listener, "t".into(), Arc::new(SessionManager::new(4 << 20)), Arc::new(Notify::new())));
+    let mut c = Client::connect(port, "t").await;
+
+    let echo = spawn_shell(&mut c, "cmd.exe /q /k prompt $G").await;
+    c.output_until(echo, ">").await;
+
+    let (idle, _) = measure(&mut c, echo).await;
+
+    for _ in 0..8 {
+        spawn_shell(&mut c, &format!("& '{LOADGEN}' claude-like")).await;
+    }
+    spawn_shell(&mut c, &format!("& '{LOADGEN}' flood")).await;
+    tokio::time::sleep(Duration::from_secs(3)).await; // let load reach steady state
+
+    let started = Instant::now();
+    let (loaded, bytes) = measure(&mut c, echo).await;
+    let rate_kib = bytes as f64 / 1024.0 / started.elapsed().as_secs_f64();
+
+    println!("idle   p50 {:?}  p95 {:?}  p99 {:?}", pct(&idle, 0.5), pct(&idle, 0.95), pct(&idle, 0.99));
+    println!("loaded p50 {:?}  p95 {:?}  p99 {:?}  (other sessions streaming {rate_kib:.0} KiB/s)", pct(&loaded, 0.5), pct(&loaded, 0.95), pct(&loaded, 0.99));
+    assert!(rate_kib > 50.0, "load generator did not produce meaningful load ({rate_kib:.0} KiB/s)");
+    assert!(pct(&loaded, 0.95) <= Duration::from_millis(15), "p95 echo under load over budget");
+    assert!(pct(&loaded, 0.99) <= Duration::from_millis(50), "p99 echo under load over budget");
+}
+```
+
+Run: `cargo test -p kaava-supervisor --release --test perf_echo -- --ignored --nocapture`
+Expected: prints idle and loaded percentiles; PASS within budget. If over budget, profile before touching thresholds (budgets are "Proposed" — change only with evidence, and record why).
+
+**Step 3: CPU / memory sampler** — `scripts/perf-sample.ps1`, splits *app overhead* from *workload* so Kaava and VS Code are compared fairly.
+
+```powershell
+<#
+.SYNOPSIS
+  Samples CPU (% of one core) and working set for Kaava or VS Code, split into app overhead vs workload
+  (shells, claude, conhost, anything the app launched).
+.EXAMPLE
+  .\scripts\perf-sample.ps1 -App kaava -Seconds 30
+  .\scripts\perf-sample.ps1 -App vscode -Seconds 30
+#>
+param(
+  [Parameter(Mandatory)][ValidateSet('kaava', 'vscode')][string]$App,
+  [int]$Seconds = 30
+)
+
+$rootNames = if ($App -eq 'kaava') { @('kaava-desktop.exe', 'kaava-supervisor.exe') } else { @('Code.exe') }
+$appNames = if ($App -eq 'kaava') { @('kaava-desktop.exe', 'kaava-supervisor.exe', 'msedgewebview2.exe') } else { @('Code.exe') }
+
+$procs = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name
+$children = @{}
+foreach ($p in $procs) {
+  if (-not $children.ContainsKey($p.ParentProcessId)) { $children[$p.ParentProcessId] = [System.Collections.Generic.List[object]]::new() }
+  $children[$p.ParentProcessId].Add($p)
+}
+$tree = @{}
+$queue = [System.Collections.Generic.Queue[object]]::new()
+$procs | Where-Object { $rootNames -contains $_.Name } | ForEach-Object { $queue.Enqueue($_) }
+while ($queue.Count -gt 0) {
+  $p = $queue.Dequeue()
+  if ($tree.ContainsKey($p.ProcessId)) { continue }
+  $tree[$p.ProcessId] = $p
+  if ($children.ContainsKey($p.ProcessId)) { foreach ($c in $children[$p.ProcessId]) { $queue.Enqueue($c) } }
+}
+if ($tree.Count -eq 0) { throw "No $App processes are running." }
+
+$before = @{}
+foreach ($id in $tree.Keys) {
+  $gp = Get-Process -Id $id -ErrorAction SilentlyContinue
+  if ($gp) { $before[$id] = $gp.TotalProcessorTime }
+}
+Start-Sleep -Seconds $Seconds
+
+$rows = foreach ($id in $before.Keys) {
+  $gp = Get-Process -Id $id -ErrorAction SilentlyContinue
+  if (-not $gp) { continue }
+  [pscustomobject]@{
+    Group = if ($appNames -contains $tree[$id].Name) { 'app overhead' } else { 'workload' }
+    Name  = $tree[$id].Name
+    Cpu   = ($gp.TotalProcessorTime - $before[$id]).TotalSeconds / $Seconds * 100
+    MemMB = $gp.WorkingSet64 / 1MB
+  }
+}
+
+"$App over $Seconds s (CPU is % of one core):"
+$rows | Group-Object Group | ForEach-Object {
+  [pscustomobject]@{
+    Group          = $_.Name
+    Processes      = $_.Count
+    'CPU %'        = [math]::Round(($_.Group | Measure-Object Cpu -Sum).Sum, 1)
+    'Working set MB' = [math]::Round(($_.Group | Measure-Object MemMB -Sum).Sum)
+  }
+} | Format-Table -AutoSize
+$rows | Sort-Object Cpu -Descending | Select-Object -First 10 Group, Name,
+  @{ n = 'CPU %'; e = { [math]::Round($_.Cpu, 1) } }, @{ n = 'MB'; e = { [math]::Round($_.MemMB) } } | Format-Table -AutoSize
+```
+
+**Step 4: Run the comparison** (record numbers in the results doc, Task 13):
+1. Kaava (debug exe from Task 13 setup, or `--release` build for final numbers): open 8 shell tabs running `target\release\kaava-loadgen.exe claude-like` and 1 running `flood`; keep a **claude-like** tab visible. `.\scripts\perf-sample.ps1 -App kaava -Seconds 30`.
+2. Same with only 1 hidden busy tab → compute the "1 → 8 hidden sessions" delta.
+3. VS Code: 9 integrated terminals running the same loadgen commands, one visible. `.\scripts\perf-sample.ps1 -App vscode -Seconds 30`.
+
+**Step 5:** commit `perf: load generator, echo-latency benchmark, overhead sampler`.
+
+---
+
+### Task 13: Manual parity + survival + speed check (the actual experiment)
+
+**Files:**
+- Create: `docs/spikes/2026-11-22-terminal-spike-results.md`
+
+Build a standalone debug exe so the UI can be killed independently of Vite:
+```powershell
+cd apps/desktop; pnpm tauri build --debug --no-bundle
+& "..\..\target\debug\kaava-desktop.exe"
+```
+
+Record PASS / FAIL + notes for each (items marked ★ are the gate):
+
+| # | Check | How |
+|---|-------|-----|
+| ★1 | Truecolor + box drawing | Claude welcome box renders cleanly; colors match Windows Terminal side by side |
+| ★2 | Streaming + typing latency | Ask for a long answer; type during streaming — no lag, no dropped keys |
+| ★3 | Resize | Drag window narrow ↔ wide during and after output; Claude reflows, no permanent corruption |
+| ★4 | Ctrl+C | Nothing selected: interrupts Claude. Twice: exits Claude |
+| ★5 | Esc | Interrupts generation |
+| ★6 | Permission prompt | Ask Claude to create a file; arrow keys + Enter choose an option |
+| ★7 | Copy / paste | Select + Ctrl+C copies; Ctrl+V pastes; multi-line paste shows as a single pasted block |
+| 8 | Multi-line input | Shift+Enter / `\`+Enter behaviour vs Windows Terminal |
+| 9 | Unicode | Ask Claude to print `✓ ✗ 日本語 🚀 ─│┌┐` — widths align |
+| 10 | Shell tab | `+ Shell`: history (↑), tab completion, `Get-ChildItem -Recurse C:\Windows\System32 \| Select -First 5000` while typing in the Claude tab |
+| ★11 | Survival | With Claude mid-conversation: `Stop-Process -Name kaava-desktop`; relaunch the exe → tabs reappear with history; Claude responds to a new prompt |
+| 12 | Exit | `/exit` in Claude → "[process exited with code 0]"; × closes the tab |
+| 13 | Stop | `target\debug\kaava-supervisor.exe stop` → all sessions end; Kaava shows "Disconnected" |
+| ★14 | Claude config parity | `/mcp`, `/doctor`, and `/status` in Kaava match the same commands in Windows Terminal (same MCP servers connected, same settings/plugins) |
+| ★15 | Desktop access | In a Kaava shell tab: `start notepad` opens a window. If Claude in Chrome / computer-use tools are configured, one action works from Claude in Kaava exactly as in Windows Terminal |
+| ★16 | Fresh environment | With Kaava running: `[Environment]::SetEnvironmentVariable('KAAVA_PROBE','1','User')` in any terminal → open a **new** Kaava tab → `$env:KAAVA_PROBE` prints `1`. Also `$env:TERM_PROGRAM` prints `kaava`, and no `CARGO_*`/`TAURI_*` variables appear in `Get-ChildItem env:` |
+| ★17 | Speed budgets | Task 12 numbers meet the proposed budgets (echo p95/p99, overhead CPU, 1→8 hidden delta, supervisor memory); Kaava overhead below VS Code's on the same load |
+| ★18 | Feel under load | With 8 Claude-like + 1 flood running in hidden tabs, typing in a real Claude tab feels instant and tab switching is immediate |
+
+Clean up after ★16: `[Environment]::SetEnvironmentVariable('KAAVA_PROBE',$null,'User')`.
+
+Experiment passes when every ★ row passes. Any FAIL gets a short root-cause note and either a fix task or an explicit deferral to Phase 1.
+
+Commit: `docs: phase 0 terminal spike results`.
