@@ -72,3 +72,44 @@ fn server_messages_have_the_shape_the_frontend_switches_on() {
         json!({"type":"error","message":"x"})
     );
 }
+
+fn claude_info() -> SessionInfo {
+    SessionInfo { session_id: 1, title: "S01 · Claude".into(), program: Program::Claude, alive: true, exit_code: None }
+}
+
+#[test]
+fn remaining_server_messages_have_the_shape_the_frontend_switches_on() {
+    let info_json = json!({"session_id":1,"title":"S01 · Claude","program":"claude","alive":true,"exit_code":null});
+    assert_eq!(
+        serde_json::to_value(ServerMsg::Welcome { supervisor_version: "0.0.1".into() }).unwrap(),
+        json!({"type":"welcome","supervisor_version":"0.0.1"})
+    );
+    assert_eq!(
+        serde_json::to_value(ServerMsg::Sessions { sessions: vec![claude_info()] }).unwrap(),
+        json!({"type":"sessions","sessions":[info_json]})
+    );
+    assert_eq!(
+        serde_json::to_value(ServerMsg::Sessions { sessions: vec![] }).unwrap(),
+        json!({"type":"sessions","sessions":[]})
+    );
+    assert_eq!(
+        serde_json::to_value(ServerMsg::Attached { session: claude_info() }).unwrap(),
+        json!({"type":"attached","session":info_json})
+    );
+}
+
+#[test]
+fn server_messages_round_trip() {
+    let all = [
+        ServerMsg::Welcome { supervisor_version: "0.0.1".into() },
+        ServerMsg::Spawned { session: claude_info() },
+        ServerMsg::Sessions { sessions: vec![claude_info()] },
+        ServerMsg::Attached { session: claude_info() },
+        ServerMsg::Exited { session_id: 3, exit_code: Some(1) },
+        ServerMsg::Error { message: "x".into() },
+    ];
+    for msg in all {
+        let text = serde_json::to_string(&msg).unwrap();
+        assert_eq!(serde_json::from_str::<ServerMsg>(&text).unwrap(), msg, "{text}");
+    }
+}

@@ -90,4 +90,22 @@ mod tests {
         remove_if_owned(dir.path(), 100);
         assert!(!endpoint_path(dir.path()).exists());
     }
+
+    #[test]
+    fn second_write_replaces_first_and_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), &ep(1, 10)).unwrap();
+        write(dir.path(), &ep(2, 20)).unwrap();
+        assert_eq!(read(dir.path()), Some(ep(2, 20)));
+        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["supervisor.json"], "no .tmp file may remain");
+    }
+
+    #[test]
+    fn remove_if_owned_leaves_a_garbage_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(endpoint_path(dir.path()), b"not json").unwrap();
+        remove_if_owned(dir.path(), 100);
+        assert!(endpoint_path(dir.path()).exists(), "an unreadable file proves no ownership");
+    }
 }
