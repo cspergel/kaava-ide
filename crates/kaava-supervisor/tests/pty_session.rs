@@ -68,7 +68,7 @@ struct Collector {
 
 impl Collector {
     fn new(att: Attachment) -> Self {
-        let buf = String::from_utf8_lossy(&att.snapshot).into_owned();
+        let buf = String::from_utf8_lossy(att.snapshot()).into_owned();
         Self { att, buf, cursor: 0 }
     }
 
@@ -199,12 +199,12 @@ async fn attachments_taken_mid_stream_see_the_whole_stream_exactly_once_and_befo
         assert!(Instant::now() < deadline, "flood did not finish");
         std::thread::sleep(Duration::from_millis(2)); // pacing between attaches, not an assertion
     }
-    let mid_stream = atts.iter().filter(|a| a.info.alive && !a.snapshot.is_empty()).count();
+    let mid_stream = atts.iter().filter(|a| a.info.alive && !a.snapshot().is_empty()).count();
     assert!(mid_stream >= 5, "only {mid_stream} attachments landed mid-stream; the test did not exercise the race");
 
     let mut streams = Vec::new();
     for a in atts.iter_mut().filter(|a| a.info.alive) {
-        let mut bytes = a.snapshot.clone();
+        let mut bytes = a.snapshot().to_vec();
         let code = loop {
             match timeout_at(tokio::time::Instant::now() + T, a.events.recv()).await {
                 Ok(Some(Event::Output(sid, b))) => {
@@ -233,7 +233,7 @@ async fn attachments_taken_mid_stream_see_the_whole_stream_exactly_once_and_befo
         );
     }
 
-    let full = m.attach(id).expect("attach after exit").snapshot;
+    let full = m.attach(id).expect("attach after exit").snapshot().to_vec();
     assert!(full.len() < cap, "scrollback wrapped; raise cap");
     let full_text = String::from_utf8_lossy(&full);
     assert!(full_text.contains("kaava-flood-end"), "final line missing from the stream");
@@ -316,7 +316,7 @@ async fn reattach_replays_history_from_scrollback() {
     drop(first);
 
     let second = m.attach(id).unwrap();
-    assert!(String::from_utf8_lossy(&second.snapshot).contains("kaava-replay"));
+    assert!(String::from_utf8_lossy(second.snapshot()).contains("kaava-replay"));
     m.kill(id).unwrap();
 }
 

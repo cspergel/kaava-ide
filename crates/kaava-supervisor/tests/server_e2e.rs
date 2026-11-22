@@ -2,18 +2,25 @@ mod common;
 
 use std::{
     collections::BTreeSet,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use common::{Client, Frame, T};
-use kaava_ipc::{ClientMsg, Program, ServerMsg};
-use kaava_supervisor::{server::serve, session::SessionManager};
+use kaava_ipc::{ClientMsg, Program, ServerMsg, SessionId};
+use kaava_supervisor::{
+    server::{MAX_MESSAGE_BYTES, ServerConfig, serve, serve_with},
+    session::{Backlog, SessionManager},
+};
 use serde_json::Value;
 use tokio::{net::TcpListener, sync::Notify, task::JoinHandle};
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{self, Message};
 
 const TOKEN: &str = "secret";
+const SCROLLBACK: usize = 1 << 20;
+const FLOOD: &str = env!("CARGO_BIN_EXE_kaava-test-flood");
+/// The PTY reader's read size: the largest single chunk of output.
+const MAX_CHUNK: usize = 64 * 1024;
 
 /// A server on an ephemeral loopback port. Kills every session when the test ends, pass or fail,
 /// so no shell outlives its test.
@@ -21,6 +28,8 @@ struct Server {
     port: u16,
     manager: Arc<SessionManager>,
     task: Option<JoinHandle<anyhow::Result<()>>>,
+    /// Each authenticated connection's output backlog, in connection order.
+    backlogs: Arc<Mutex<Vec<Arc<Backlog>>>>,
 }
 
 impl Drop for Server {
@@ -29,12 +38,24 @@ impl Drop for Server {
     }
 }
 
-async fn start_with(token: &str) -> Server {
+impl Server {
+    fn backlog(&self, nth: usize) -> Arc<Backlog> {
+        Arc::clone(&self.backlogs.lock().unwrap()[nth])
+    }
+}
+
+async fn start_with_config(token: &str, config: ServerConfig) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let manager = Arc::new(SessionManager::new(1 << 20));
-    let task = tokio::spawn(serve(listener, token.into(), Arc::clone(&manager), Arc::new(Notify::new())));
-    Server { port, manager, task: Some(task) }
+    let manager = Arc::new(SessionManager::new(SCROLLBACK));
+    let backlogs = Arc::default();
+    let config = ServerConfig { backlogs: Some(Arc::clone(&backlogs)), ..config };
+    let task = tokio::spawn(serve_with(listener, token.into(), Arc::clone(&manager), Arc::new(Notify::new()), config));
+    Server { port, manager, task: Some(task), backlogs }
+}
+
+async fn start_with(token: &str) -> Server {
+    start_with_config(token, ServerConfig::default()).await
 }
 
 async fn start() -> Server {
@@ -178,7 +199,14 @@ async fn session_outlives_its_client_and_replays_history_on_reattach() {
     // Native parity: the session sees Kaava's TERM_PROGRAM.
     a.input(id, "Write-Output ('tp=' + $env:TERM_PROGRAM)\r").await;
     a.output_until(id, "tp=kaava").await;
+    assert_eq!(srv.manager.subscriber_count(id), 1);
     a.close().await;
+    // Only once the server has handled the disconnect does anything below prove survival.
+    let deadline = Instant::now() + T;
+    while srv.manager.subscriber_count(id) != 0 {
+        assert!(Instant::now() < deadline, "the server never handled the client's disconnect");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 
     let mut b = Client::connect(srv.port, TOKEN).await;
     b.send(&ClientMsg::List).await;
@@ -189,6 +217,8 @@ async fn session_outlives_its_client_and_replays_history_on_reattach() {
     b.expect(|m| matches!(m, ServerMsg::Attached { .. })).await;
     b.output_until(id, "kaava-e2e").await; // replay only: b never sent input
     b.output_until(id, "tp=kaava").await;
+    // The replay could come from a dead session's scrollback; a new command proves it is alive.
+    b.run_marker(id, "still-", "alive").await;
 
     b.send(&ClientMsg::Kill { session_id: id }).await;
     let ServerMsg::Exited { session_id, .. } = b.expect(|m| matches!(m, ServerMsg::Exited { .. })).await else { unreachable!() };
@@ -258,6 +288,47 @@ async fn exit_is_delivered_live_and_to_clients_attaching_later() {
     assert_eq!(b.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await, ServerMsg::Sessions { sessions: vec![] });
     a.send(&ClientMsg::List).await;
     assert_eq!(a.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await, ServerMsg::Sessions { sessions: vec![] });
+}
+
+/// Re-attaching right after `Exited` replays the history and the exit again; it is never refused
+/// as a duplicate because the previous attachment's stream had not wound down yet. A re-attach
+/// supersedes what the previous attachment still had queued, so the client sees whole
+/// `Attached`, replay, `Exited` sequences and ends on the latest.
+#[tokio::test]
+async fn reattach_right_after_exit_is_never_refused() {
+    let srv = start().await;
+    let mut c = Client::connect(srv.port, TOKEN).await;
+    let id = c.spawn_shell().await;
+    c.attach(id).await;
+    c.run_marker(id, "kaava-", "pre-exit").await;
+    c.input(id, "exit 3\r").await;
+    let exited = ServerMsg::Exited { session_id: id, exit_code: Some(3) };
+    assert_eq!(c.expect(|m| matches!(m, ServerMsg::Exited { .. })).await, exited);
+    for round in 0..10 {
+        // Back to back: the server reads both before the first attachment's stream has ended.
+        c.send(&ClientMsg::Attach { session_id: id }).await;
+        c.send(&ClientMsg::Attach { session_id: id }).await;
+        c.send(&ClientMsg::List).await;
+        let mut seen = Vec::new(); // 'A' attached, 'R' replay, 'E' exited
+        loop {
+            match c.next().await {
+                Frame::Msg(ServerMsg::Attached { session }) => {
+                    assert!(!session.alive && session.exit_code == Some(3), "{session:?}");
+                    seen.push('A');
+                }
+                Frame::Output(sid, data) => {
+                    assert_eq!(sid, id);
+                    assert!(String::from_utf8_lossy(&data).contains("kaava-pre-exit"), "not the replay");
+                    seen.push('R');
+                }
+                Frame::Msg(m) if m == exited => seen.push('E'),
+                Frame::Msg(ServerMsg::Sessions { .. }) => break,
+                other => panic!("round {round}: unexpected {other:?}"),
+            }
+        }
+        let seen: String = seen.into_iter().collect();
+        assert!(matches!(seen.as_str(), "ARE" | "AREARE"), "round {round}: {seen}");
+    }
 }
 
 /// Typing sends one message per keystroke; they must reach the program in order.
@@ -335,4 +406,233 @@ async fn a_huge_paste_stalls_neither_the_connection_nor_other_sessions() {
     let echoed = t0.elapsed();
     assert!(listed < Duration::from_millis(1500), "list answered {listed:?} after the paste");
     assert!(echoed < Duration::from_secs(3), "other session answered {echoed:?} after the paste");
+}
+
+/// Reads `c` on a task of its own (so it keeps up while the test does other things) until
+/// session `id` exits, recording its output. Returns the client and how many `Attached` for `id`
+/// it saw meanwhile.
+fn record_until_exit(mut c: Client, id: SessionId) -> JoinHandle<(Client, usize)> {
+    tokio::spawn(async move {
+        let mut attached = 0;
+        loop {
+            match c.next().await {
+                Frame::Output(sid, data) => c.record(sid, &data),
+                Frame::Msg(ServerMsg::Attached { session }) if session.session_id == id => attached += 1,
+                Frame::Msg(ServerMsg::Exited { session_id, .. }) if session_id == id => return (c, attached),
+                Frame::Msg(ServerMsg::Error { message }) => panic!("supervisor error: {message}"),
+                Frame::Msg(_) => {}
+                Frame::Closed => panic!("closed before session {id} exited"),
+            }
+        }
+    })
+}
+
+/// Whether `replay` followed by `live` appears in `stream` exactly as one contiguous run: the seam
+/// between them loses and repeats nothing.
+fn is_contiguous_in(stream: &[u8], replay: &[u8], live: &[u8]) -> bool {
+    let seg = [replay, live].concat();
+    // Flood lines are numbered, so the end of a replay occurs once in the stream.
+    let needle = &replay[replay.len().saturating_sub(256)..];
+    stream
+        .windows(needle.len())
+        .enumerate()
+        .filter(|(_, w)| *w == needle)
+        .filter_map(|(at, _)| (at + needle.len()).checked_sub(replay.len()))
+        .any(|start| stream[start..].starts_with(&seg))
+}
+
+async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + T;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting until {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A client that stops reading while its session floods: what the supervisor queues for it stays
+/// within the cap (the session is overrun, not buffered), the PTY and the other client carry on,
+/// and once it reads again it gets `Attached`, the scrollback as a replay, and a live stream that
+/// continues the replay byte for byte.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stalled_client_is_bounded_then_resynced_and_other_clients_are_unaffected() {
+    const CAP: usize = 4 << 20;
+    let config = ServerConfig { max_queued_output: CAP, resync_below: 1 << 20, ..ServerConfig::default() };
+    let srv = start_with_config(TOKEN, config).await;
+    let mut fast = Client::connect(srv.port, TOKEN).await;
+    let mut slow = Client::connect(srv.port, TOKEN).await;
+    let (fast_backlog, slow_backlog) = (srv.backlog(0), srv.backlog(1));
+    let id = fast.spawn_shell().await;
+    fast.attach(id).await;
+    slow.attach(id).await;
+    fast.run_marker(id, "kaava-", "ready").await;
+    slow.output_until(id, "kaava-ready").await;
+    let fast = record_until_exit(fast, id);
+
+    // From here on `slow` sends but does not read.
+    slow.input(id, &format!("& '{FLOOD}'\r")).await;
+    wait_until("the stalled client is overrun", || slow_backlog.overruns() > 0).await;
+    tokio::time::sleep(Duration::from_secs(1)).await; // the flood goes on; nothing more may queue
+    let peak = slow_backlog.peak();
+    assert!(peak <= CAP + MAX_CHUNK, "{peak} bytes queued for a stalled client (cap {CAP})");
+
+    // Reading again. Segment 0: what was sent before the overrun; then one per `Attached`, each
+    // starting with its replay.
+    let mut segments: Vec<(Vec<u8>, Vec<u8>)> = vec![(Vec::new(), slow.raw(id).to_vec())];
+    let mut killed = false;
+    loop {
+        match slow.next().await {
+            Frame::Output(sid, data) => {
+                assert_eq!(sid, id);
+                let resynced = segments.len() > 1;
+                let (replay, live) = segments.last_mut().unwrap();
+                if resynced && replay.is_empty() {
+                    *replay = data; // the first frame after `Attached`
+                } else {
+                    live.extend_from_slice(&data);
+                }
+            }
+            Frame::Msg(ServerMsg::Attached { session }) => {
+                assert!(session.session_id == id && session.alive, "{session:?}");
+                segments.push((Vec::new(), Vec::new()));
+            }
+            Frame::Msg(ServerMsg::Exited { session_id, .. }) if session_id == id => break,
+            Frame::Msg(ServerMsg::Error { message }) => panic!("supervisor error: {message}"),
+            Frame::Msg(_) => {}
+            Frame::Closed => panic!("closed before the session exited"),
+        }
+        if !killed && segments.len() > 1 && segments.last().unwrap().1.len() > 1 << 20 {
+            slow.send(&ClientMsg::Kill { session_id: id }).await;
+            killed = true;
+        }
+    }
+    let (fast, fast_resyncs) = fast.await.unwrap();
+    let stream = fast.raw(id);
+
+    assert!(segments.len() >= 2, "no resync after the overrun");
+    assert!(stream.starts_with(&segments[0].1), "output sent before the overrun is not the start of the stream");
+    for (i, (replay, live)) in segments.iter().enumerate().skip(1) {
+        assert!(!replay.is_empty() && replay.len() <= SCROLLBACK, "resync {i}: replay of {} bytes", replay.len());
+        assert!(is_contiguous_in(stream, replay, live), "resync {i}: replay + live is not a contiguous part of the stream");
+    }
+    let (replay, live) = segments.last().unwrap();
+    assert!(stream.ends_with(&[&replay[..], live].concat()), "after the last resync the stream did not continue byte for byte to the exit");
+
+    assert_eq!((fast_resyncs, fast_backlog.overruns()), (0, 0), "the client that kept up was disturbed");
+    wait_until("every queued byte is released", || slow_backlog.queued() == 0 && fast_backlog.queued() == 0).await;
+}
+
+/// Attaching while a session floods: `Attached` comes first, then the replay, then live output,
+/// and the seam between replay and live output is byte-exact (nothing lost, repeated, or
+/// reordered). Several attaches, each at a different point of the flood.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn attaching_during_a_flood_replays_then_streams_with_a_byte_exact_seam() {
+    let srv = start().await;
+    let mut recorder = Client::connect(srv.port, TOKEN).await;
+    let id = recorder.spawn_shell().await;
+    recorder.attach(id).await;
+    recorder.run_marker(id, "kaava-", "ready").await;
+    let recorder = record_until_exit(recorder, id);
+    let mut ctl = Client::connect(srv.port, TOKEN).await;
+    ctl.input(id, &format!("& '{FLOOD}'\r")).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let mut seams = Vec::new();
+    for i in 0..6 {
+        let mut b = Client::connect(srv.port, TOKEN).await;
+        b.send(&ClientMsg::Attach { session_id: id }).await;
+        match b.next().await {
+            Frame::Msg(ServerMsg::Attached { session }) => assert!(session.session_id == id && session.alive, "{session:?}"),
+            other => panic!("attach {i}: expected Attached before any output, got {other:?}"),
+        }
+        let replay = match b.next().await {
+            Frame::Output(sid, data) if sid == id => data,
+            other => panic!("attach {i}: expected the replay right after Attached, got {other:?}"),
+        };
+        let mut live = Vec::new();
+        while live.len() < 256 << 10 {
+            match b.next().await {
+                Frame::Output(sid, data) if sid == id => live.extend_from_slice(&data),
+                other => panic!("attach {i}: expected live output, got {other:?}"),
+            }
+        }
+        seams.push((replay, live));
+        b.close().await;
+    }
+    ctl.send(&ClientMsg::Kill { session_id: id }).await;
+    let (recorder, _) = recorder.await.unwrap();
+    let stream = recorder.raw(id);
+    for (i, (replay, live)) in seams.iter().enumerate() {
+        assert!(is_contiguous_in(stream, replay, live), "attach {i}: replay + live is not a contiguous part of the stream");
+    }
+}
+
+#[tokio::test]
+async fn browser_pages_other_than_the_kaava_webview_are_refused() {
+    let srv = start().await;
+    for origin in ["https://evil.example", "http://tauri.localhost.evil.example", "null"] {
+        match Client::try_connect(srv.port, Some(origin)).await {
+            Err(tungstenite::Error::Http(resp)) => assert_eq!(resp.status(), 403, "{origin}"),
+            Err(e) => panic!("{origin}: expected a 403, got {e}"),
+            Ok(_) => panic!("{origin}: a foreign page was let in"),
+        }
+    }
+    for origin in [Some("http://tauri.localhost"), Some("https://tauri.localhost"), Some("tauri://localhost"), None] {
+        let mut c = Client::try_connect(srv.port, origin).await.unwrap_or_else(|e| panic!("{origin:?}: {e}"));
+        c.send(&ClientMsg::Hello { token: TOKEN.into() }).await;
+        c.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await;
+    }
+}
+
+#[tokio::test]
+async fn a_message_over_the_size_limit_ends_the_connection() {
+    let srv = start().await;
+    let mut c = Client::connect(srv.port, TOKEN).await;
+    // Just under the limit (a huge paste) is read and handled.
+    c.send(&ClientMsg::Input { session_id: 999, data: "a".repeat(MAX_MESSAGE_BYTES - 100) }).await;
+    assert_eq!(c.expect_error().await, "no session 999");
+    c.send(&ClientMsg::Input { session_id: 999, data: "a".repeat(MAX_MESSAGE_BYTES + 1) }).await;
+    assert!(matches!(c.next().await, Frame::Closed), "an oversized message was accepted");
+}
+
+/// The loopback check is wired into `serve`, not just available.
+#[tokio::test]
+async fn serving_on_a_non_loopback_address_is_refused() {
+    let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let manager = Arc::new(SessionManager::new(SCROLLBACK));
+    let served = tokio::time::timeout(T, serve(listener, TOKEN.into(), manager, Arc::new(Notify::new()))).await.expect("serve ran on");
+    let err = served.expect_err("served on 0.0.0.0").to_string();
+    assert!(err.contains("non-loopback"), "{err}");
+}
+
+#[tokio::test]
+async fn a_client_that_never_says_hello_is_dropped_after_the_hello_timeout() {
+    let srv = start_with_config(TOKEN, ServerConfig { hello_timeout: Duration::from_millis(300), ..ServerConfig::default() }).await;
+    let mut c = Client::connect_raw(srv.port).await;
+    let t0 = Instant::now();
+    assert!(matches!(c.next().await, Frame::Closed));
+    let waited = t0.elapsed();
+    assert!(waited >= Duration::from_millis(250) && waited < Duration::from_secs(5), "dropped after {waited:?}");
+}
+
+/// Connections that have not authenticated yet are capped; past the cap a new one is dropped,
+/// and a slot frees up when one of them goes away.
+#[tokio::test]
+async fn only_so_many_clients_may_be_waiting_to_authenticate() {
+    let srv = start_with_config(TOKEN, ServerConfig { max_unauthenticated: 2, ..ServerConfig::default() }).await;
+    let mut idle = Vec::new();
+    for _ in 0..2 {
+        idle.push(tokio::net::TcpStream::connect(("127.0.0.1", srv.port)).await.unwrap());
+    }
+    assert!(Client::try_connect(srv.port, None).await.is_err(), "a third unauthenticated client was let in");
+    drop(idle);
+    let deadline = Instant::now() + T;
+    loop {
+        if let Ok(mut c) = Client::try_connect(srv.port, None).await {
+            c.send(&ClientMsg::Hello { token: TOKEN.into() }).await;
+            c.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await;
+            break;
+        }
+        assert!(Instant::now() < deadline, "no slot freed up");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }

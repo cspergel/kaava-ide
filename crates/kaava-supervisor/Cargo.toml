@@ -3,10 +3,16 @@ name = "kaava-supervisor"
 version.workspace = true
 edition.workspace = true
 
-# Test-only helper for tests/pty_session.rs (a [[bin]] so integration tests get CARGO_BIN_EXE_*).
+# Test-only helpers (each a [[bin]] so integration tests get CARGO_BIN_EXE_*).
 [[bin]]
 name = "kaava-test-ctrl-close"
 path = "tests/helpers/ctrl_close.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "kaava-test-flood"
+path = "tests/helpers/flood.rs"
 test = false
 doc = false
 
@@ -22,6 +28,12 @@ uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# `start_paused` tests: timing assertions on a virtual clock instead of wall-clock sleeps.
+tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# Tests list their child processes to prove none outlives a shutdown.
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Environment", "Win32_System_LibraryLoader", "Win32_System_Threading"] }

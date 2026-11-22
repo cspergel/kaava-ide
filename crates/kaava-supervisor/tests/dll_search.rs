@@ -172,7 +172,7 @@ fn sessions_never_load_conpty_dll_from_path() {
     };
     let info = manager.spawn(Program::Shell, spec).expect("spawn");
     let mut att = manager.attach(info.session_id).expect("attach");
-    let mut out = String::from_utf8_lossy(&att.snapshot).into_owned();
+    let mut out = String::from_utf8_lossy(att.snapshot()).into_owned();
     let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     let code = rt.block_on(async {
         loop {

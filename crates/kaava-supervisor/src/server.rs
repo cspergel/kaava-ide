@@ -2,25 +2,60 @@
 //!
 //! Control messages are JSON text frames ([`ClientMsg`] / [`ServerMsg`]); PTY output goes out as
 //! binary frames in the [`kaava_ipc::frame`] format. Each connection has one writer task that owns
-//! the socket, so `Attached`, the replay frame and live output always arrive in that order.
-use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
+//! the socket, so an attachment's `Attached`, its replay frame, `Exited` if the session has ended,
+//! and then its live output always arrive in that order.
+//!
+//! # Slow clients: bounded output
+//!
+//! Each connection counts the output bytes queued toward it (live output and replays) until they
+//! are written to its socket. Live output may not take that count past
+//! [`ServerConfig::max_queued_output`] ([`MAX_QUEUED_OUTPUT`] by default: twice a session's 4 MiB
+//! scrollback). A session whose next chunk would pass it is *overrun* on that connection: its live
+//! stream there stops, and its output still queued there is dropped unsent. Once less than
+//! [`ServerConfig::resync_below`] ([`RESYNC_BELOW`]) is queued, the server re-attaches it exactly as
+//! for a client's `attach` (snapshot and subscription taken atomically): `Attached`, the scrollback
+//! as one replay frame, `Exited` if the session has ended, then live output again. Overrun
+//! sessions are resynced one at a time, each after the previous replay has drained. The PTY reader
+//! is never held up, and other connections, including other clients of the same session, are
+//! unaffected.
+//!
+//! **Protocol:** a client can therefore receive an `Attached` it did not ask for, for a session it
+//! is already attached to, at any time. It handles it exactly like the reply to its own
+//! re-attach: reset that session's terminal, then write the replay that follows.
+use std::{
+    collections::{HashMap, VecDeque},
+    net::SocketAddr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use anyhow::{Result, anyhow, bail};
 use futures_util::{Sink, SinkExt, StreamExt};
-use kaava_ipc::{ClientMsg, ServerMsg, SessionId, encode_output};
+use kaava_ipc::{ClientMsg, ServerMsg, SessionId};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{
-        Notify,
+        Notify, OwnedSemaphorePermit, Semaphore,
         mpsc::{UnboundedReceiver, UnboundedSender, error::TryRecvError, unbounded_channel},
     },
     task::JoinHandle,
 };
-use tokio_tungstenite::{accept_async, tungstenite::Message};
+use tokio_tungstenite::{
+    accept_hdr_async_with_config,
+    tungstenite::{
+        Message,
+        handshake::server::{ErrorResponse, Request, Response},
+        http::{StatusCode, header::ORIGIN},
+        protocol::WebSocketConfig,
+    },
+};
 
 use crate::{
     programs,
-    session::{Event, SessionManager},
+    session::{Attachment, Backlog, Event, FRAME_HEADER, SessionManager},
 };
 
 /// Upper bound for one merged output frame (keeps a single frame from monopolising the socket).
@@ -28,27 +63,104 @@ pub const MAX_FRAME_BYTES: usize = 256 * 1024;
 /// Most queued items the writer takes in one go before it sends.
 const MAX_BATCH: usize = 4096;
 /// A client must complete the WebSocket handshake and its `hello` within this time.
-const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Most output bytes queued toward one connection: twice a session's 4 MiB scrollback.
+pub const MAX_QUEUED_OUTPUT: usize = 8 << 20;
+/// An overrun session is resynced once less than this is queued toward its connection.
+pub const RESYNC_BELOW: usize = 1 << 20;
+/// Largest message (and frame: clients send messages unfragmented) a client may send; a paste
+/// is one `input` message.
+pub const MAX_MESSAGE_BYTES: usize = 32 << 20;
+/// Most connections that may be between accept and a valid `hello` at once.
+pub const MAX_UNAUTHENTICATED: usize = 16;
+/// Pause after a failed accept (out of handles, say), so the loop does not spin on it.
+const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(50);
+/// On shutdown, how long to wait for spawns already under way before ending every session.
+pub const SPAWN_DRAIN: Duration = Duration::from_secs(3);
+
+/// Origins a browser client may connect from: the Kaava webview (Task 11). Tauri 2 serves the
+/// app as `http://tauri.localhost` on Windows (`https://` with `useHttpsScheme`; `tauri://localhost`
+/// elsewhere), and `pnpm tauri dev` loads it from the Vite dev server. Clients that are not
+/// browsers send no `Origin` and are let through; any other web page is refused before it can
+/// try a token.
+pub const ALLOWED_ORIGINS: &[&str] = &["http://tauri.localhost", "https://tauri.localhost", "tauri://localhost", "http://localhost:1420"];
+
+#[derive(Clone)]
+pub struct ServerConfig {
+    pub hello_timeout: Duration,
+    pub max_queued_output: usize,
+    pub resync_below: usize,
+    pub max_unauthenticated: usize,
+    /// Test hook: each authenticated connection's output backlog, in the order they authenticated.
+    pub backlogs: Option<Arc<Mutex<Vec<Arc<Backlog>>>>>,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            hello_timeout: HELLO_TIMEOUT,
+            max_queued_output: MAX_QUEUED_OUTPUT,
+            resync_below: RESYNC_BELOW,
+            max_unauthenticated: MAX_UNAUTHENTICATED,
+            backlogs: None,
+        }
+    }
+}
+
+type Stale = Arc<AtomicBool>;
 
 /// What a connection's writer task sends, in order.
 #[derive(Debug)]
 pub enum Outgoing {
-    /// Live PTY output, shared with the session's other subscribers (no copy until framing).
-    Output(SessionId, Arc<[u8]>),
-    /// A control message.
+    /// An attachment's live PTY output, shared with the session's other subscribers (no copy until
+    /// framing). Counted in the connection's backlog.
+    Output { session: SessionId, data: Arc<[u8]>, stale: Stale },
+    /// An attachment's replay: a whole output frame. Its payload is counted in the backlog.
+    Replay { frame: Vec<u8>, stale: Stale },
+    /// A control message that belongs to an attachment (`Attached`, `Exited`).
+    Event { msg: ServerMsg, stale: Stale },
+    /// Any other control message.
     Msg(ServerMsg),
-    /// An already-built message (the replay frame).
-    Frame(Message),
+}
+
+impl Outgoing {
+    /// Its attachment went stale (overrun, detached, or replaced): drop it unsent.
+    fn is_stale(&self) -> bool {
+        match self {
+            Outgoing::Output { stale, .. } | Outgoing::Replay { stale, .. } | Outgoing::Event { stale, .. } => stale.load(Ordering::SeqCst),
+            Outgoing::Msg(_) => false,
+        }
+    }
+
+    /// The bytes it holds in the connection's backlog.
+    fn queued_bytes(&self) -> usize {
+        match self {
+            Outgoing::Output { data, .. } => data.len(),
+            Outgoing::Replay { frame, .. } => frame.len() - FRAME_HEADER,
+            Outgoing::Event { .. } | Outgoing::Msg(_) => 0,
+        }
+    }
 }
 
 fn text(m: &ServerMsg) -> Message {
     Message::Text(serde_json::to_string(m).expect("ServerMsg serializes").into())
 }
 
-/// A fresh connection token: 256 random bits (two v4 UUIDs, 122 random bits each, as 64 hex
+/// A fresh connection token: 244 random bits (two v4 UUIDs, 122 random bits each, as 64 hex
 /// characters). Written only to the user's endpoint file; never logged.
 pub fn new_token() -> String {
     format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+}
+
+/// Compares without an early exit, so the time taken says nothing about how much of a guess was
+/// right. The length is not secret (every token is 64 characters).
+fn token_matches(got: &str, want: &str) -> bool {
+    let (got, want) = (got.as_bytes(), want.as_bytes());
+    if got.len() != want.len() {
+        return false;
+    }
+    let diff = got.iter().zip(want).fold(0u8, |acc, (a, b)| acc | (a ^ b));
+    std::hint::black_box(diff) == 0
 }
 
 /// The server must never be reachable from another machine.
@@ -56,10 +168,98 @@ pub fn check_loopback(addr: SocketAddr) -> Result<()> {
     if addr.ip().is_loopback() { Ok(()) } else { bail!("refusing to serve on non-loopback address {addr}") }
 }
 
-/// Accepts clients until `shutdown` is notified (by the caller, or a client's `shutdown`), then
-/// ends all sessions and returns. `listener` must be bound to a loopback address.
+/// The WebSocket handshake callback: refuses (403) any browser page but the Kaava webview.
+// The signature is tungstenite's `Callback`, whose error type is a whole HTTP response.
+#[allow(clippy::result_large_err)]
+fn check_origin(req: &Request, resp: Response) -> Result<Response, ErrorResponse> {
+    match req.headers().get(ORIGIN) {
+        None => Ok(resp),
+        Some(origin) if ALLOWED_ORIGINS.iter().any(|a| origin.as_bytes().eq_ignore_ascii_case(a.as_bytes())) => Ok(resp),
+        Some(_) => {
+            let mut refused = ErrorResponse::new(Some("origin not allowed".into()));
+            *refused.status_mut() = StatusCode::FORBIDDEN;
+            Err(refused)
+        }
+    }
+}
+
+/// Spawns under way, so a shutdown can wait for them; once closed, no new one starts.
+#[derive(Default)]
+struct Spawns {
+    state: Mutex<SpawnState>,
+    idle: Notify,
+}
+
+#[derive(Default)]
+struct SpawnState {
+    closed: bool,
+    running: usize,
+}
+
+struct SpawnGuard(Arc<Spawns>);
+
+impl Spawns {
+    fn begin(self: &Arc<Self>) -> Option<SpawnGuard> {
+        let mut s = self.state.lock().unwrap();
+        if s.closed {
+            return None;
+        }
+        s.running += 1;
+        Some(SpawnGuard(Arc::clone(self)))
+    }
+
+    /// Refuses new spawns and waits for those under way.
+    async fn close_and_wait(&self) {
+        self.state.lock().unwrap().closed = true;
+        loop {
+            let idle = self.idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            if self.state.lock().unwrap().running == 0 {
+                return;
+            }
+            idle.await;
+        }
+    }
+}
+
+impl Drop for SpawnGuard {
+    fn drop(&mut self) {
+        let mut s = self.0.state.lock().unwrap();
+        s.running -= 1;
+        if s.running == 0 {
+            self.0.idle.notify_waiters();
+        }
+    }
+}
+
+/// What every connection shares.
+struct Shared {
+    token: Arc<str>,
+    manager: Arc<SessionManager>,
+    shutdown: Arc<Notify>,
+    spawns: Arc<Spawns>,
+    config: ServerConfig,
+}
+
+/// [`serve_with`] the default [`ServerConfig`].
 pub async fn serve(listener: TcpListener, token: Arc<str>, manager: Arc<SessionManager>, shutdown: Arc<Notify>) -> Result<()> {
+    serve_with(listener, token, manager, shutdown, ServerConfig::default()).await
+}
+
+/// Accepts clients until `shutdown` is notified (by the caller, or a client's `shutdown`). Then it
+/// refuses new spawns, waits up to [`SPAWN_DRAIN`] for those under way, ends all sessions
+/// ([`SessionManager::kill_all`]) and returns. `listener` must be bound to a loopback address.
+pub async fn serve_with(
+    listener: TcpListener,
+    token: Arc<str>,
+    manager: Arc<SessionManager>,
+    shutdown: Arc<Notify>,
+    config: ServerConfig,
+) -> Result<()> {
     check_loopback(listener.local_addr()?)?;
+    let unauthenticated = Arc::new(Semaphore::new(config.max_unauthenticated));
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -69,20 +269,24 @@ pub async fn serve(listener: TcpListener, token: Arc<str>, manager: Arc<SessionM
                     // not stop the supervisor.
                     Err(e) => {
                         eprintln!("accept failed: {e}");
+                        tokio::time::sleep(ACCEPT_ERROR_PAUSE).await;
                         continue;
                     }
                 };
+                // Past the limit, a new client is dropped unanswered rather than queued.
+                let Ok(permit) = Arc::clone(&unauthenticated).try_acquire_owned() else { continue };
                 let _ = stream.set_nodelay(true); // keystroke echoes go out at once
-                let (token, manager, shutdown) = (token.clone(), manager.clone(), shutdown.clone());
+                let shared = Arc::clone(&shared);
                 tokio::spawn(async move {
-                    if let Err(e) = handle_conn(stream, token, manager, shutdown).await {
+                    if let Err(e) = handle_conn(stream, permit, shared).await {
                         eprintln!("connection error: {e:#}");
                     }
                 });
             }
-            _ = shutdown.notified() => {
+            _ = shared.shutdown.notified() => {
+                let _ = tokio::time::timeout(SPAWN_DRAIN, shared.spawns.close_and_wait()).await;
                 // Blocks for up to the close grace period: not on a runtime worker.
-                let m = Arc::clone(&manager);
+                let m = Arc::clone(&shared.manager);
                 tokio::task::spawn_blocking(move || m.kill_all()).await?;
                 return Ok(());
             }
@@ -90,23 +294,25 @@ pub async fn serve(listener: TcpListener, token: Arc<str>, manager: Arc<SessionM
     }
 }
 
-async fn handle_conn(stream: TcpStream, token: Arc<str>, manager: Arc<SessionManager>, shutdown: Arc<Notify>) -> Result<()> {
+async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Arc<Shared>) -> Result<()> {
+    let ws_config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE_BYTES)).max_frame_size(Some(MAX_MESSAGE_BYTES));
     let hello = async {
-        let ws = accept_async(stream).await?;
+        let ws = accept_hdr_async_with_config(stream, check_origin, Some(ws_config)).await?;
         let (sink, mut source) = ws.split();
         // The first frame must be a text `hello` with the exact token; anything else is refused
         // before any other message is looked at.
         let authed = match source.next().await {
             Some(Ok(Message::Text(t))) => {
-                matches!(serde_json::from_str::<ClientMsg>(t.as_str()), Ok(ClientMsg::Hello { token: got }) if *got == *token)
+                matches!(serde_json::from_str::<ClientMsg>(t.as_str()), Ok(ClientMsg::Hello { token: got }) if token_matches(&got, &shared.token))
             }
             _ => false,
         };
         anyhow::Ok((sink, source, authed))
     };
-    let Ok(handshake) = tokio::time::timeout(HELLO_TIMEOUT, hello).await else {
+    let Ok(handshake) = tokio::time::timeout(shared.config.hello_timeout, hello).await else {
         return Ok(()); // silent client: drop it
     };
+    drop(permit);
     let (mut sink, mut source, authed) = handshake?;
     if !authed {
         let _ = sink.send(text(&ServerMsg::Error { message: "unauthorized".into() })).await;
@@ -115,116 +321,235 @@ async fn handle_conn(stream: TcpStream, token: Arc<str>, manager: Arc<SessionMan
     }
     sink.send(text(&ServerMsg::Welcome { supervisor_version: env!("CARGO_PKG_VERSION").into() })).await?;
 
+    let backlog = Arc::new(Backlog::new(shared.config.max_queued_output, shared.config.resync_below));
+    if let Some(hook) = &shared.config.backlogs {
+        hook.lock().unwrap().push(Arc::clone(&backlog));
+    }
     // Single writer task: every outgoing frame goes through `out`, which preserves ordering
-    // between the Attached message, the replay frame, and live output.
+    // between an attachment's Attached message, its replay frame, and its live output.
     let (out, out_rx) = unbounded_channel::<Outgoing>();
-    let writer = tokio::spawn(write_loop(out_rx, sink));
+    let writer = tokio::spawn(write_loop(out_rx, sink, Arc::clone(&backlog)));
+    let (overrun_tx, mut overrun_rx) = unbounded_channel();
+    let mut conn = Conn { shared, out, backlog, overrun_tx, attached: HashMap::new(), resync: VecDeque::new() };
 
-    let mut attached: HashMap<SessionId, (u64, JoinHandle<()>)> = HashMap::new();
-    while let Some(frame) = source.next().await {
-        let t = match frame {
-            Ok(Message::Text(t)) => t,
-            Ok(Message::Close(_)) | Err(_) => break,
-            Ok(_) => continue,
-        };
-        let result = match serde_json::from_str::<ClientMsg>(t.as_str()) {
-            Ok(m) => handle_msg(m, &manager, &out, &mut attached, &shutdown),
-            Err(e) => Err(anyhow!("bad message: {e}")),
-        };
-        if let Err(e) = result {
-            let _ = out.send(Outgoing::Msg(ServerMsg::Error { message: format!("{e:#}") }));
+    loop {
+        tokio::select! {
+            frame = source.next() => {
+                let t = match frame {
+                    Some(Ok(Message::Text(t))) => t,
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                    Some(Ok(_)) => continue,
+                };
+                let result = match serde_json::from_str::<ClientMsg>(t.as_str()) {
+                    Ok(m) => conn.handle(m),
+                    Err(e) => Err(anyhow!("bad message: {e}")),
+                };
+                if let Err(e) = result {
+                    conn.send(Outgoing::Msg(ServerMsg::Error { message: format!("{e:#}") }));
+                }
+            }
+            Some((id, stale)) = overrun_rx.recv() => conn.overrun(id, &stale),
+            () = conn.backlog.below_low_water(), if !conn.resync.is_empty() => conn.resync_next(),
         }
     }
 
-    for (id, (sub, task)) in attached {
-        manager.detach(id, sub);
-        task.abort();
+    let ids: Vec<_> = conn.attached.keys().copied().collect();
+    for id in ids {
+        conn.detach(id);
     }
-    drop(out);
+    drop(conn); // with the forwarders' senders gone too, the writer finishes what is queued
     let _ = writer.await;
     Ok(())
 }
 
-fn handle_msg(
-    msg: ClientMsg,
-    manager: &Arc<SessionManager>,
-    out: &UnboundedSender<Outgoing>,
-    attached: &mut HashMap<SessionId, (u64, JoinHandle<()>)>,
-    shutdown: &Notify,
-) -> Result<()> {
-    match msg {
-        ClientMsg::Hello { .. } => bail!("already authenticated"),
-        ClientMsg::Spawn { program, cwd, cols, rows } => {
-            // Building the environment and starting the process block for a while; run them off
-            // the runtime and keep reading this client's messages (its keystrokes) meanwhile.
-            let (manager, out) = (Arc::clone(manager), out.clone());
-            tokio::spawn(async move {
-                let spawned = tokio::task::spawn_blocking(move || {
-                    let spec = programs::spawn_spec(program, cwd, cols, rows).map_err(|e| anyhow!(e))?;
-                    manager.spawn(program, spec)
-                })
-                .await;
-                let reply = match spawned {
-                    Ok(Ok(session)) => ServerMsg::Spawned { session },
-                    Ok(Err(e)) => ServerMsg::Error { message: format!("{e:#}") },
-                    Err(e) => ServerMsg::Error { message: format!("spawn failed: {e}") },
-                };
-                let _ = out.send(Outgoing::Msg(reply));
-            });
-        }
-        ClientMsg::List => out.send(Outgoing::Msg(ServerMsg::Sessions { sessions: manager.list() }))?,
-        ClientMsg::Attach { session_id } => {
-            // A finished forwarder means that session's stream ended (it exited): attaching again
-            // replays it, so only a live attachment counts as a duplicate.
-            if attached.get(&session_id).is_some_and(|(_, task)| !task.is_finished()) {
-                bail!("already attached to session {session_id}");
-            }
-            let a = manager.attach(session_id)?;
-            out.send(Outgoing::Msg(ServerMsg::Attached { session: a.info.clone() }))?;
-            if !a.snapshot.is_empty() {
-                out.send(Outgoing::Frame(Message::Binary(encode_output(session_id, &a.snapshot).into())))?;
-            }
-            if !a.info.alive {
-                // Its own `Exited` went out before this attach, and its stream is already closed.
-                out.send(Outgoing::Msg(ServerMsg::Exited { session_id, exit_code: a.info.exit_code }))?;
-            }
-            let task = tokio::spawn(forward(a.events, out.clone()));
-            if let Some((old_sub, _)) = attached.insert(session_id, (a.subscriber, task)) {
-                manager.detach(session_id, old_sub);
-            }
-        }
-        ClientMsg::Detach { session_id } => {
-            if let Some((sub, task)) = attached.remove(&session_id) {
-                manager.detach(session_id, sub);
-                task.abort();
-            }
-        }
-        ClientMsg::Input { session_id, data } => manager.send_input(session_id, data.into_bytes())?,
-        ClientMsg::Resize { session_id, cols, rows } => manager.resize(session_id, cols, rows)?,
-        ClientMsg::Kill { session_id } => manager.kill(session_id)?,
-        ClientMsg::Shutdown => shutdown.notify_one(),
-    }
-    Ok(())
+/// One connection's attachment to a session.
+enum Slot {
+    Live { stale: Stale, task: JoinHandle<()> },
+    /// Overrun: waiting for the connection's queue to drain before it is re-attached.
+    Resync,
 }
 
-/// Moves one attached session's events to the connection's writer. Ends when the session's stream
-/// does (after `Exited`, or when the session is removed) or the connection goes away.
-async fn forward(mut events: UnboundedReceiver<Event>, out: UnboundedSender<Outgoing>) {
-    while let Some(ev) = events.recv().await {
-        let item = match ev {
-            Event::Output(id, bytes) => Outgoing::Output(id, bytes),
-            Event::Exited(session_id, exit_code) => Outgoing::Msg(ServerMsg::Exited { session_id, exit_code }),
+/// One authenticated connection, run by its reader loop alone (so attach, detach and resync never
+/// race each other).
+struct Conn {
+    shared: Arc<Shared>,
+    out: UnboundedSender<Outgoing>,
+    backlog: Arc<Backlog>,
+    /// Forwarders report an overrun stream here.
+    overrun_tx: UnboundedSender<(SessionId, Stale)>,
+    attached: HashMap<SessionId, Slot>,
+    /// Overrun sessions, in the order they are resynced.
+    resync: VecDeque<SessionId>,
+}
+
+impl Conn {
+    fn send(&self, item: Outgoing) {
+        // Fails only once the writer has stopped (the socket is gone); the reader loop ends soon.
+        let _ = self.out.send(item);
+    }
+
+    fn handle(&mut self, msg: ClientMsg) -> Result<()> {
+        let manager = &self.shared.manager;
+        match msg {
+            ClientMsg::Hello { .. } => bail!("already authenticated"),
+            ClientMsg::Spawn { program, cwd, cols, rows } => {
+                let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
+                // Building the environment and starting the process block for a while; run them off
+                // the runtime and keep reading this client's messages (its keystrokes) meanwhile.
+                let (manager, out) = (Arc::clone(manager), self.out.clone());
+                tokio::spawn(async move {
+                    let spawned = tokio::task::spawn_blocking(move || {
+                        let spec = programs::spawn_spec(program, cwd, cols, rows).map_err(|e| anyhow!(e))?;
+                        manager.spawn(program, spec)
+                    })
+                    .await;
+                    drop(guard);
+                    let reply = match spawned {
+                        Ok(Ok(session)) => ServerMsg::Spawned { session },
+                        Ok(Err(e)) => ServerMsg::Error { message: format!("{e:#}") },
+                        Err(e) => ServerMsg::Error { message: format!("spawn failed: {e}") },
+                    };
+                    let _ = out.send(Outgoing::Msg(reply));
+                });
+            }
+            ClientMsg::List => self.send(Outgoing::Msg(ServerMsg::Sessions { sessions: manager.list() })),
+            ClientMsg::Attach { session_id } => {
+                if self.attached.contains_key(&session_id) {
+                    // While the session lives, its attachment is still streaming (or about to be
+                    // resynced). Once it has exited, a re-attach replaces the attachment, whether
+                    // or not that has finished delivering the exit.
+                    if manager.is_alive(session_id) {
+                        bail!("already attached to session {session_id}");
+                    }
+                    self.detach(session_id);
+                }
+                self.attach(session_id)?;
+            }
+            ClientMsg::Detach { session_id } => self.detach(session_id),
+            ClientMsg::Input { session_id, data } => manager.send_input(session_id, data.into_bytes())?,
+            ClientMsg::Resize { session_id, cols, rows } => manager.resize(session_id, cols, rows)?,
+            ClientMsg::Kill { session_id } => manager.kill(session_id)?,
+            ClientMsg::Shutdown => self.shared.shutdown.notify_one(),
+        }
+        Ok(())
+    }
+
+    /// Queues `Attached`, the replay, and `Exited` if the session has ended, then starts the live
+    /// stream: snapshot and subscription were taken together, so nothing is lost or repeated.
+    fn attach(&mut self, id: SessionId) -> Result<()> {
+        let Attachment { info, replay_frame, events, subscriber, stale } = self.shared.manager.attach_bounded(id, &self.backlog)?;
+        let alive = info.alive;
+        let exit_code = info.exit_code;
+        self.send(Outgoing::Event { msg: ServerMsg::Attached { session: info }, stale: Arc::clone(&stale) });
+        if replay_frame.len() > FRAME_HEADER {
+            self.send(Outgoing::Replay { frame: replay_frame, stale: Arc::clone(&stale) });
+        }
+        if !alive {
+            // Its own `Exited` went out before this attach, and its stream is already closed.
+            self.send(Outgoing::Event { msg: ServerMsg::Exited { session_id: id, exit_code }, stale: Arc::clone(&stale) });
+        }
+        let forwarding = Forwarding {
+            id,
+            events,
+            subscriber,
+            stale: Arc::clone(&stale),
+            manager: Arc::clone(&self.shared.manager),
+            backlog: Arc::clone(&self.backlog),
         };
-        if out.send(item).is_err() {
+        let task = tokio::spawn(forward(forwarding, self.out.clone(), self.overrun_tx.clone()));
+        self.attached.insert(id, Slot::Live { stale, task });
+        Ok(())
+    }
+
+    /// Stops the session's stream to this connection; what it still has queued is dropped.
+    fn detach(&mut self, id: SessionId) {
+        if let Some(Slot::Live { stale, task }) = self.attached.remove(&id) {
+            stale.store(true, Ordering::SeqCst);
+            task.abort(); // its `Forwarding` unsubscribes as it is dropped
+        }
+    }
+
+    /// A forwarder's stream ended stale. If that is still the session's attachment here, it was
+    /// overrun (not detached or replaced meanwhile): resync it once the queue has drained.
+    fn overrun(&mut self, id: SessionId, stale: &Stale) {
+        if let Some(Slot::Live { stale: current, .. }) = self.attached.get(&id)
+            && Arc::ptr_eq(current, stale)
+        {
+            self.attached.insert(id, Slot::Resync);
+            self.resync.push_back(id);
+        }
+    }
+
+    /// Resyncs the next overrun session; the rest wait until its replay has drained too.
+    fn resync_next(&mut self) {
+        while let Some(id) = self.resync.pop_front() {
+            if !matches!(self.attached.get(&id), Some(Slot::Resync)) {
+                continue; // detached or re-attached meanwhile
+            }
+            if self.attach(id).is_err() {
+                // Removed while its stream was cut: it had exited (only an exited session is
+                // removed), and that `Exited` was among the output dropped. Report it now.
+                self.attached.remove(&id);
+                self.send(Outgoing::Msg(ServerMsg::Exited { session_id: id, exit_code: None }));
+            }
             return;
         }
     }
 }
 
+/// A live subscription being forwarded to a connection. Dropping it (the forwarder ended or was
+/// aborted) unsubscribes, and releases what it was handed but never forwarded.
+struct Forwarding {
+    id: SessionId,
+    events: UnboundedReceiver<Event>,
+    subscriber: u64,
+    stale: Stale,
+    manager: Arc<SessionManager>,
+    backlog: Arc<Backlog>,
+}
+
+impl Drop for Forwarding {
+    fn drop(&mut self) {
+        self.manager.detach(self.id, self.subscriber);
+        self.events.close();
+        while let Ok(ev) = self.events.try_recv() {
+            if let Event::Output(_, bytes) = ev {
+                self.backlog.release(bytes.len());
+            }
+        }
+    }
+}
+
+/// Moves one attachment's events to the connection's writer. Ends when the session's stream does
+/// (after `Exited`, when the session is removed, or when it is overrun, which it reports to the
+/// connection) or the connection goes away.
+async fn forward(mut f: Forwarding, out: UnboundedSender<Outgoing>, overrun: UnboundedSender<(SessionId, Stale)>) {
+    while let Some(ev) = f.events.recv().await {
+        let item = match ev {
+            Event::Output(session, data) => {
+                if f.stale.load(Ordering::SeqCst) {
+                    f.backlog.release(data.len());
+                    continue;
+                }
+                Outgoing::Output { session, data, stale: Arc::clone(&f.stale) }
+            }
+            Event::Exited(session_id, exit_code) => Outgoing::Event { msg: ServerMsg::Exited { session_id, exit_code }, stale: Arc::clone(&f.stale) },
+        };
+        if out.send(item).is_err() {
+            return;
+        }
+    }
+    if f.stale.load(Ordering::SeqCst) {
+        let _ = overrun.send((f.id, Arc::clone(&f.stale)));
+    }
+}
+
 /// Owns the socket. Sends each item as soon as it arrives; whatever queued up while the previous
 /// send was in progress (a slow client, a flood of output) is taken at once and merged into as few
-/// frames as possible. An idle connection's lone keystroke echo is never held back.
-pub async fn write_loop<S>(mut rx: UnboundedReceiver<Outgoing>, mut sink: S)
+/// frames as possible. An idle connection's lone keystroke echo is never held back. Items of a
+/// stale attachment are dropped unsent; every counted byte is released from `backlog` once it has
+/// been written (or dropped).
+pub async fn write_loop<S>(mut rx: UnboundedReceiver<Outgoing>, mut sink: S, backlog: Arc<Backlog>)
 where
     S: Sink<Message> + Unpin,
 {
@@ -242,12 +567,19 @@ where
                 }
             }
         }
+        let mut done = 0;
+        batch.retain(|item| {
+            done += item.queued_bytes();
+            !item.is_stale()
+        });
         for m in frames(batch.drain(..), MAX_FRAME_BYTES) {
             if sink.feed(m).await.is_err() {
                 return;
             }
         }
-        if sink.flush().await.is_err() || !open {
+        let flushed = sink.flush().await.is_ok();
+        backlog.release(done);
+        if !flushed || !open {
             break;
         }
     }
@@ -256,39 +588,34 @@ where
 
 /// Turns queued items into WebSocket messages, in order. Consecutive output of one session is
 /// merged into a single frame of at most `max_bytes` payload; each byte is copied once, into its
-/// frame. Output never merges across sessions or across a control message.
+/// frame. Output never merges across sessions or across a control message or replay.
 pub fn frames(items: impl IntoIterator<Item = Outgoing>, max_bytes: usize) -> Vec<Message> {
     let mut out = Vec::new();
     let mut items = items.into_iter().peekable();
     let mut run: Vec<Arc<[u8]>> = Vec::new();
     while let Some(item) = items.next() {
         match item {
-            Outgoing::Output(id, first) => {
+            Outgoing::Output { session: id, data: first, .. } => {
                 let mut len = first.len();
                 run.push(first);
-                while let Some(Outgoing::Output(next_id, next)) = items.peek() {
+                while let Some(Outgoing::Output { session: next_id, data: next, .. }) = items.peek() {
                     if *next_id != id || len + next.len() > max_bytes {
                         break;
                     }
                     len += next.len();
-                    let Some(Outgoing::Output(_, next)) = items.next() else { unreachable!() };
+                    let Some(Outgoing::Output { data: next, .. }) = items.next() else { unreachable!() };
                     run.push(next);
                 }
-                let frame = if let [only] = run.as_slice() {
-                    encode_output(id, only)
-                } else {
-                    let mut frame = Vec::with_capacity(4 + len);
-                    frame.extend_from_slice(&id.to_le_bytes());
-                    for chunk in &run {
-                        frame.extend_from_slice(chunk);
-                    }
-                    frame
-                };
+                let mut frame = Vec::with_capacity(FRAME_HEADER + len);
+                frame.extend_from_slice(&id.to_le_bytes());
+                for chunk in &run {
+                    frame.extend_from_slice(chunk);
+                }
                 run.clear();
                 out.push(Message::Binary(frame.into()));
             }
-            Outgoing::Msg(m) => out.push(text(&m)),
-            Outgoing::Frame(m) => out.push(m),
+            Outgoing::Replay { frame, .. } => out.push(Message::Binary(frame.into())),
+            Outgoing::Event { msg, .. } | Outgoing::Msg(msg) => out.push(text(&msg)),
         }
     }
     out
@@ -297,10 +624,14 @@ pub fn frames(items: impl IntoIterator<Item = Outgoing>, max_bytes: usize) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kaava_ipc::decode_output;
+    use kaava_ipc::{decode_output, encode_output};
+
+    fn live() -> Stale {
+        Arc::default()
+    }
 
     fn o(id: u32, s: &str) -> Outgoing {
-        Outgoing::Output(id, Arc::from(s.as_bytes()))
+        Outgoing::Output { session: id, data: Arc::from(s.as_bytes()), stale: live() }
     }
 
     /// Frames as (session, payload) for output, or the JSON text for control messages.
@@ -319,6 +650,16 @@ mod tests {
 
     fn exited(id: u32) -> Outgoing {
         Outgoing::Msg(ServerMsg::Exited { session_id: id, exit_code: Some(0) })
+    }
+
+    fn backlog() -> Arc<Backlog> {
+        Arc::new(Backlog::new(1 << 20, 1 << 10))
+    }
+
+    /// Live output counted in `backlog`, as a session hands it to an attachment.
+    fn counted(backlog: &Backlog, id: u32, s: &str) -> Outgoing {
+        backlog.add(s.len());
+        o(id, s)
     }
 
     #[test]
@@ -341,10 +682,10 @@ mod tests {
     }
 
     #[test]
-    fn prebuilt_frames_pass_through_in_order() {
-        let replay = Message::Binary(encode_output(1, b"history").into());
+    fn replay_frames_pass_through_in_order() {
+        let replay = Outgoing::Replay { frame: encode_output(1, b"history"), stale: live() };
         assert_eq!(
-            shown(frames(vec![Outgoing::Frame(replay), o(1, "live")], 1024)),
+            shown(frames(vec![replay, o(1, "live")], 1024)),
             vec!["1:history", "1:live"],
             "the replay frame must not swallow or reorder live output"
         );
@@ -356,7 +697,32 @@ mod tests {
         assert_eq!(a.len(), 64, "{a}");
         assert!(a.bytes().all(|c| c.is_ascii_hexdigit()), "{a}");
         assert_ne!(a, b);
-        assert_ne!(a[..32], a[32..], "the two halves must be independent");
+    }
+
+    /// 244 random bits: every hex digit varies across tokens except the two UUID version digits
+    /// (always 4); the two variant digits carry 2 random bits each.
+    #[test]
+    fn every_token_digit_but_the_uuid_version_is_random() {
+        let tokens: Vec<Vec<u8>> = (0..256).map(|_| new_token().into_bytes()).collect();
+        for pos in 0..64 {
+            let seen: std::collections::BTreeSet<u8> = tokens.iter().map(|t| t[pos]).collect();
+            match pos % 32 {
+                12 => assert_eq!(seen, (*b"4").into(), "version digit at {pos}"),
+                16 => assert!(seen.len() > 1 && seen.iter().all(|c| b"89ab".contains(c)), "variant digit at {pos}: {seen:?}"),
+                _ => assert!(seen.len() >= 8, "digit {pos} barely varies: {seen:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn token_comparison_needs_an_exact_match() {
+        let t = "0123456789abcdef";
+        assert!(token_matches(t, t));
+        assert!(!token_matches("0123456789abcdeF", t));
+        assert!(!token_matches("1123456789abcdef", t));
+        assert!(!token_matches("0123456789abcde", t), "a prefix is not a match");
+        assert!(!token_matches("0123456789abcdef0", t));
+        assert!(!token_matches("", t));
     }
 
     #[test]
@@ -381,18 +747,22 @@ mod tests {
         (Box::pin(sink), rx)
     }
 
-    #[tokio::test]
-    async fn a_lone_chunk_is_sent_at_once_without_waiting_for_more() {
+    /// On a paused clock, any wait the writer adds (a batching delay, a timer) would show up as
+    /// time passing; none may.
+    #[tokio::test(start_paused = true)]
+    async fn a_lone_chunk_is_sent_without_any_time_passing() {
         let gate = Arc::new(tokio::sync::Semaphore::new(1000));
         let (sink, mut sent) = channel_sink(gate);
         let (tx, rx) = unbounded_channel();
-        tokio::spawn(write_loop(rx, sink));
-        tx.send(o(1, "k")).unwrap(); // the sender stays open: more could come, but none is queued
-        let m = tokio::time::timeout(Duration::from_millis(500), sent.recv()).await.expect("lone chunk held back");
-        assert_eq!(shown(vec![m.unwrap()]), vec!["1:k"]);
-        tx.send(o(1, "e")).unwrap();
-        let m = tokio::time::timeout(Duration::from_millis(500), sent.recv()).await.expect("second chunk held back");
-        assert_eq!(shown(vec![m.unwrap()]), vec!["1:e"], "an idle connection must not merge chunks over time");
+        let backlog = backlog();
+        tokio::spawn(write_loop(rx, sink, Arc::clone(&backlog)));
+        let t0 = tokio::time::Instant::now();
+        tx.send(counted(&backlog, 1, "k")).unwrap(); // the sender stays open: more could come, but none is queued
+        assert_eq!(shown(vec![sent.recv().await.unwrap()]), vec!["1:k"]);
+        assert_eq!(tokio::time::Instant::now() - t0, Duration::ZERO, "the lone chunk was held back");
+        tx.send(counted(&backlog, 1, "e")).unwrap();
+        assert_eq!(shown(vec![sent.recv().await.unwrap()]), vec!["1:e"], "an idle connection must not merge chunks over time");
+        assert_eq!(tokio::time::Instant::now() - t0, Duration::ZERO, "the second chunk was held back");
     }
 
     #[tokio::test]
@@ -400,11 +770,12 @@ mod tests {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let (sink, mut sent) = channel_sink(Arc::clone(&gate));
         let (tx, rx) = unbounded_channel();
-        tokio::spawn(write_loop(rx, sink));
-        tx.send(o(1, "first")).unwrap();
+        let backlog = backlog();
+        tokio::spawn(write_loop(rx, sink, Arc::clone(&backlog)));
+        tx.send(counted(&backlog, 1, "first")).unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await; // the writer is now stuck sending it
         for i in 0..100 {
-            tx.send(o(1, &format!("{i},"))).unwrap();
+            tx.send(counted(&backlog, 1, &format!("{i},"))).unwrap();
         }
         tx.send(exited(1)).unwrap();
         drop(tx);
@@ -418,5 +789,57 @@ mod tests {
             shown(got),
             vec!["1:first".to_string(), format!("1:{want}"), r#"{"type":"exited","session_id":1,"exit_code":0}"#.into()]
         );
+        assert_eq!(backlog.queued(), 0, "written bytes were not released");
+    }
+
+    /// Everything of an attachment that went stale while queued (output, replay, its control
+    /// messages) is dropped unsent, other output still goes out, and every counted byte is
+    /// released once written or dropped.
+    #[tokio::test]
+    async fn the_writer_drops_a_stale_attachment_and_releases_its_bytes() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (sink, mut sent) = channel_sink(Arc::clone(&gate));
+        let backlog = backlog();
+        let (tx, rx) = unbounded_channel();
+        tokio::spawn(write_loop(rx, sink, Arc::clone(&backlog)));
+        let old: Stale = live();
+        let item = |session: u32, s: &str, stale: &Stale| {
+            backlog.add(s.len());
+            Outgoing::Output { session, data: Arc::from(s.as_bytes()), stale: Arc::clone(stale) }
+        };
+        tx.send(item(2, "first", &live())).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await; // the writer is stuck sending it
+        tx.send(item(1, "old-a", &old)).unwrap();
+        backlog.add(6);
+        tx.send(Outgoing::Replay { frame: encode_output(1, b"replay"), stale: Arc::clone(&old) }).unwrap();
+        tx.send(Outgoing::Event { msg: ServerMsg::Exited { session_id: 1, exit_code: None }, stale: Arc::clone(&old) }).unwrap();
+        tx.send(item(2, "other", &live())).unwrap();
+        old.store(true, Ordering::SeqCst); // overrun (or detached) while queued
+        drop(tx);
+        gate.add_permits(1000);
+        let mut got = Vec::new();
+        while let Some(m) = sent.recv().await {
+            got.push(m);
+        }
+        assert_eq!(shown(got), vec!["2:first", "2:other"]);
+        assert_eq!(backlog.queued(), 0, "bytes left counted after the writer finished");
+    }
+
+    #[test]
+    fn origins_other_than_the_kaava_webview_are_refused() {
+        let req = |origin: Option<&str>| {
+            let mut b = Request::builder().uri("/");
+            if let Some(o) = origin {
+                b = b.header(ORIGIN, o);
+            }
+            b.body(()).unwrap()
+        };
+        for ok in [None, Some("http://tauri.localhost"), Some("https://tauri.localhost"), Some("tauri://localhost"), Some("http://localhost:1420")] {
+            assert!(check_origin(&req(ok), Response::new(())).is_ok(), "{ok:?}");
+        }
+        for bad in ["https://evil.example", "http://tauri.localhost.evil.example", "null", "http://localhost:1421", "http://127.0.0.1"] {
+            let refused = check_origin(&req(Some(bad)), Response::new(())).expect_err(bad);
+            assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{bad}");
+        }
     }
 }

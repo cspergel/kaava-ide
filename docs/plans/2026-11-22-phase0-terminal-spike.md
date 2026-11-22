@@ -16,7 +16,7 @@ truecolor + box drawing correct · smooth streaming and typing · resize reflows
 **Known spike limitations (accepted, revisit in Phase 1):**
 - Reattach replays raw bytes from a 4 MiB ring buffer; if the buffer wrapped mid-escape-sequence the first screen may glitch until the app redraws. Phase 1 candidate fix: headless VT state in the supervisor (`vt100`/`alacritty_terminal`) and replay a screen snapshot.
 - Single-instance check has a startup race if two launchers start the supervisor at the same instant.
-- Output to a stalled client is buffered unboundedly in memory.
+- Output queued toward a stalled client is bounded (8 MiB per connection, Task 8); a session that overruns it is resynced with a fresh replay, so a client that falls that far behind sees a jump to the current scrollback rather than every byte.
 
 ## Performance principles (added 2026-11-22 — speed is a top requirement)
 
@@ -2013,6 +2013,14 @@ mod tests {
 
 **Step 6:** commit `feat(supervisor): token-authenticated WebSocket server`.
 
+**Review fixes (2026-11-22, `fix(supervisor): …` after Task 8).** The code above is the original sketch; `server.rs` / `session.rs` as built differ as follows, and Tasks 9–12 rely on it:
+- `serve(listener, token, manager, shutdown)` is unchanged; `serve_with(…, ServerConfig)` adds the tunables (hello timeout, output cap and resync mark, unauthenticated-connection cap) and a test hook that exposes each connection's output `Backlog`.
+- **Bounded output per connection.** Queued output bytes (live output + replays) are counted until written. Live output may not take a connection past `MAX_QUEUED_OUTPUT` (8 MiB, twice the 4 MiB scrollback). A session whose next chunk would is *overrun* there: its live stream to that connection stops and its still-queued output for it is dropped. Once less than `RESYNC_BELOW` (1 MiB) is queued, the server re-attaches it exactly like a client `attach` (atomic snapshot + subscription): `Attached`, replay, `Exited` if dead, then live. One overrun session is resynced at a time. The PTY reader never waits, and other connections are untouched. **So a client can receive an unsolicited `Attached` for a session it is already attached to, at any time** (Tasks 10/11).
+- A re-attach supersedes whatever the previous attachment of that session still had queued on the connection (its `Attached`, replay, `Exited`). Re-attaching after `Exited` always succeeds. `already attached` is only returned while the session is alive.
+- Shutdown: `serve` refuses new spawns ("supervisor is stopping"), waits up to 3 s (`SPAWN_DRAIN`) for spawns under way, then `kill_all`. `SessionManager::kill_all` refuses later spawns too, and waits (up to 2 s) for a session that is still starting, then ends it with the rest. Worst case about 3 + 2 + 3 (close grace) + 1 (terminate) = 9 s.
+- Sessions still starting are neither listed nor attachable (they may still fail to start).
+- WebSocket hardening: browser `Origin` must be the Kaava webview (`http://tauri.localhost`, `https://tauri.localhost`, `tauri://localhost`, or the dev server `http://localhost:1420`; no `Origin` is fine) or the handshake gets 403; messages and frames are capped at 32 MiB (`MAX_MESSAGE_BYTES`; a paste is one `input`); at most 16 connections may be waiting to authenticate; accept errors back off 50 ms; the token is compared in constant time.
+
 ---
 
 ### Task 9: Supervisor binary (`run` / `stop`) + real-process test
@@ -2117,9 +2125,10 @@ async fn run(state_dir: &Path) -> Result<()> {
         eprintln!("kaava-supervisor already running (pid {}, port {})", ep.pid, ep.port);
         return Ok(());
     }
+    // Exactly 127.0.0.1:0: `serve` refuses any non-loopback address.
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
-    let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+    let token = server::new_token();
     let pid = std::process::id();
     endpoint::write(state_dir, &Endpoint { port, token: token.clone(), pid })?;
     eprintln!("kaava-supervisor {} listening on 127.0.0.1:{port} (pid {pid})", env!("CARGO_PKG_VERSION"));
@@ -2140,15 +2149,17 @@ async fn stop(state_dir: &Path) -> Result<()> {
     for m in [ClientMsg::Hello { token: ep.token.clone() }, ClientMsg::Shutdown] {
         ws.send(Message::Text(serde_json::to_string(&m)?.into())).await?;
     }
-    // The supervisor removes its endpoint file as the last thing before exiting.
-    for _ in 0..50 {
+    // The supervisor removes its endpoint file as the last thing before exiting. Stopping can take
+    // ~9 s: in-flight spawns (≤ 3 s), a session still starting (≤ 2 s), the close grace (3 s), and
+    // terminating stragglers (1 s). So wait 15 s, never less than 10.
+    for _ in 0..150 {
         if !endpoint::endpoint_path(state_dir).exists() {
             tokio::time::sleep(Duration::from_millis(300)).await; // let the process finish exiting (releases the exe lock)
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    bail!("supervisor (pid {}) did not stop within 5s", ep.pid)
+    bail!("supervisor (pid {}) did not stop within 15s", ep.pid)
 }
 ```
 
@@ -2163,6 +2174,13 @@ Note: `serve` is given a fresh `Notify` here, and `ClientMsg::Shutdown` is handl
 ---
 
 ### Task 10: Frontend package, protocol + key handling (Vitest)
+
+**Protocol rules the client must follow** (from the Task 8 server; Task 11's `main.ts` implements them):
+- `spawned` replies can arrive in any order (spawns run concurrently); match them by `session.session_id`, never by request order.
+- Drop output frames (and `exited`) for sessions the client has no tab for, or has detached from.
+- On every `attached`, **reset that session's terminal before writing anything else**: the next output frame for it is the replay of its whole scrollback.
+- For a session that has already exited, `exited` follows the replay.
+- An `attached` can also arrive **unsolicited**, at any time, for a session the client is already attached to: the server resyncs a client that fell more than 8 MiB behind. Handle it exactly like the reply to a re-attach (reset, then write the replay that follows).
 
 **Files:**
 - Create: `apps/desktop/package.json`, `apps/desktop/tsconfig.json`, `apps/desktop/vite.config.ts`
@@ -2770,14 +2788,17 @@ function onServer(m: ServerMsg): void {
     case 'sessions':
       if (!restored) { restored = true; restore(m.sessions); }
       break;
-    case 'spawned':
+    case 'spawned': // replies to concurrent spawns may arrive in any order
       createTab(m.session);
       activate(m.session.session_id);
       send(msg.attach(m.session.session_id));
       break;
     case 'attached': {
+      // The reply to an attach, or an unsolicited resync of a session the client fell behind on:
+      // either way the replay of the whole scrollback comes next, so start from a clean terminal.
       const tab = tabs.get(m.session.session_id);
       if (tab) {
+        tab.term.reset();
         tab.info = m.session;
         send(msg.resize(m.session.session_id, tab.term.cols, tab.term.rows));
       }
@@ -2815,7 +2836,7 @@ async function connect(): Promise<void> {
   ws.addEventListener('message', (ev) => {
     if (typeof ev.data === 'string') { onServer(JSON.parse(ev.data) as ServerMsg); return; }
     const frame = decodeOutput(ev.data as ArrayBuffer);
-    if (frame) tabs.get(frame.sessionId)?.term.write(frame.data);
+    if (frame) tabs.get(frame.sessionId)?.term.write(frame.data); // no tab: unknown or detached, dropped
   });
   ws.addEventListener('close', () => setStatus('Disconnected from supervisor — sessions keep running; restart Kaava to reattach.'));
 }
@@ -2830,6 +2851,8 @@ void connect();
 **Step 1:** `cargo build -p kaava-desktop` → compiles (first Tauri build takes several minutes).
 **Step 2:** `cd apps/desktop; pnpm typecheck; pnpm test` → clean / PASS.
 **Step 3:** `pnpm tauri dev` → window opens, status shows "Connected · supervisor 0.0.1", an `S01 · Claude Code` tab starts Claude in the home directory (or the cwd typed in the box).
+
+Webview origin: the supervisor only accepts browser connections from the Kaava webview (Task 8). Under `pnpm tauri dev` the page comes from `devUrl`, origin `http://localhost:1420`; a built app on Windows serves it as `http://tauri.localhost` (Tauri 2's default; `https://tauri.localhost` if `app.windows[].useHttpsScheme` is set). All three are allowed. If the dev port or scheme changes, update `ALLOWED_ORIGINS` in `server.rs` too, or the handshake fails with 403.
 **Step 4:** commit `feat(desktop): Tauri shell with xterm.js tabs attached to supervisor`.
 
 ---

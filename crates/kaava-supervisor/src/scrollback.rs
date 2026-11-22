@@ -30,8 +30,27 @@ impl Scrollback {
         }
     }
 
+    pub fn len(&self) -> usize {
+        self.buf.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+
+    /// Appends the history to `out`, so a caller can put it straight after a frame header without
+    /// a second copy.
+    pub fn append_to(&self, out: &mut Vec<u8>) {
+        let (front, back) = self.buf.as_slices();
+        out.reserve(front.len() + back.len());
+        out.extend_from_slice(front);
+        out.extend_from_slice(back);
+    }
+
     pub fn snapshot(&self) -> Vec<u8> {
-        self.buf.iter().copied().collect()
+        let mut out = Vec::new();
+        self.append_to(&mut out);
+        out
     }
 }
 

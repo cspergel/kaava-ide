@@ -4,9 +4,49 @@ use std::{collections::HashMap, time::Duration};
 use futures_util::{SinkExt, StreamExt};
 use kaava_ipc::{ClientMsg, Program, ServerMsg, SessionId, decode_output};
 use tokio::{net::TcpStream, time::timeout_at};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Message, client::IntoClientRequest, http::HeaderValue},
+};
 
 pub const T: Duration = Duration::from_secs(30);
+
+/// This process's child processes that are still running, as (pid, exe name). Sessions' programs
+/// and their console hosts are direct children of the process that owns the pseudoconsole.
+pub fn live_children() -> Vec<(u32, String)> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, INVALID_HANDLE_VALUE, WAIT_TIMEOUT},
+        System::{
+            Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
+            Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+        },
+    };
+    let me = std::process::id();
+    let mut found = Vec::new();
+    // SAFETY: plain Win32 calls on handles this function opens and closes itself.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        assert_ne!(snap, INVALID_HANDLE_VALUE, "process snapshot failed");
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snap, &mut e) != 0;
+        while more {
+            if e.th32ParentProcessID == me {
+                // Listed is not running: check the process has not exited.
+                let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, e.th32ProcessID);
+                if !h.is_null() {
+                    if WaitForSingleObject(h, 0) == WAIT_TIMEOUT {
+                        let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+                        found.push((e.th32ProcessID, String::from_utf16_lossy(&e.szExeFile[..len])));
+                    }
+                    CloseHandle(h);
+                }
+            }
+            more = Process32NextW(snap, &mut e) != 0;
+        }
+        CloseHandle(snap);
+    }
+    found
+}
 
 #[derive(Debug)]
 pub enum Frame {
@@ -18,13 +58,23 @@ pub enum Frame {
 pub struct Client {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
     output: HashMap<SessionId, String>,
+    raw: HashMap<SessionId, Vec<u8>>,
     cursor: HashMap<SessionId, usize>,
 }
 
 impl Client {
     pub async fn connect_raw(port: u16) -> Self {
-        let (ws, _) = connect_async(format!("ws://127.0.0.1:{port}")).await.expect("connect");
-        Self { ws, output: HashMap::new(), cursor: HashMap::new() }
+        Self::try_connect(port, None).await.expect("connect")
+    }
+
+    /// Connects as a browser page at `origin` would (`None`: no Origin header, as native clients).
+    pub async fn try_connect(port: u16, origin: Option<&str>) -> Result<Self, tokio_tungstenite::tungstenite::Error> {
+        let mut req = format!("ws://127.0.0.1:{port}").into_client_request()?;
+        if let Some(origin) = origin {
+            req.headers_mut().insert("Origin", HeaderValue::from_str(origin).unwrap());
+        }
+        let (ws, _) = connect_async(req).await?;
+        Ok(Self { ws, output: HashMap::new(), raw: HashMap::new(), cursor: HashMap::new() })
     }
 
     pub async fn connect(port: u16, token: &str) -> Self {
@@ -85,8 +135,14 @@ impl Client {
         }
     }
 
-    fn record(&mut self, id: SessionId, data: &[u8]) {
+    pub fn record(&mut self, id: SessionId, data: &[u8]) {
         self.output.entry(id).or_default().push_str(&String::from_utf8_lossy(data));
+        self.raw.entry(id).or_default().extend_from_slice(data);
+    }
+
+    /// Every byte received so far for session `id`, exactly as sent.
+    pub fn raw(&self, id: SessionId) -> &[u8] {
+        self.raw.get(&id).map(Vec::as_slice).unwrap_or(&[])
     }
 
     /// Everything received so far for session `id`.
@@ -105,7 +161,7 @@ impl Client {
                 return;
             }
             match timeout_at(deadline, self.next()).await {
-                Ok(Frame::Output(sid, data)) => self.output.entry(sid).or_default().push_str(&String::from_utf8_lossy(&data)),
+                Ok(Frame::Output(sid, data)) => self.record(sid, &data),
                 Ok(Frame::Msg(ServerMsg::Error { message })) => panic!("supervisor error: {message}"),
                 Ok(Frame::Msg(_)) => {}
                 Ok(Frame::Closed) => panic!("closed before {needle:?}; output: {}", self.output(id)),
