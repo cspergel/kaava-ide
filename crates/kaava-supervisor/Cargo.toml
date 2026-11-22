@@ -1,0 +1,17 @@
+[package]
+name = "kaava-supervisor"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+kaava-ipc = { path = "../kaava-ipc" }
+anyhow.workspace = true
+futures-util.workspace = true
+portable-pty.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
