@@ -1,0 +1,12 @@
+[
+  { "name": "hello",        "json": { "type": "hello", "token": "t0k" } },
+  { "name": "spawn",        "json": { "type": "spawn", "program": "claude", "cwd": "C:\\work", "cols": 120, "rows": 40 } },
+  { "name": "spawn_no_cwd", "json": { "type": "spawn", "program": "shell", "cwd": null, "cols": 80, "rows": 24 } },
+  { "name": "list",         "json": { "type": "list" } },
+  { "name": "attach",       "json": { "type": "attach", "session_id": 3 } },
+  { "name": "detach",       "json": { "type": "detach", "session_id": 3 } },
+  { "name": "input",        "json": { "type": "input", "session_id": 3, "data": "\u0003" } },
+  { "name": "resize",       "json": { "type": "resize", "session_id": 3, "cols": 100, "rows": 30 } },
+  { "name": "kill",         "json": { "type": "kill", "session_id": 3 } },
+  { "name": "shutdown",     "json": { "type": "shutdown" } }
+]

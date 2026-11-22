@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kaava-ipc", "crates/kaava-supervisor", "apps/desktop/src-tauri"]
+members = ["crates/kaava-ipc"]
 
 [workspace.package]
 version = "0.0.1"
