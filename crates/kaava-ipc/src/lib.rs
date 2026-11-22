@@ -2,6 +2,7 @@
 //! output frame codec, the endpoint file, and the supervisor launcher.
 pub mod endpoint;
 pub mod frame;
+pub mod launcher;
 pub mod messages;
 pub mod paths;
 
