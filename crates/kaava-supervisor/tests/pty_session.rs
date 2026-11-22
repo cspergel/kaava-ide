@@ -435,3 +435,29 @@ fn kill_and_write_during_startup_are_not_lost() {
     let (_, code) = rt.block_on(c.until_exit(T));
     assert!(code.is_some(), "no exit code");
 }
+
+/// `send_input` queues for the session's writer thread: ConPTY takes input at about 1 MB/s, so a
+/// big paste would otherwise block the caller (a server worker) for seconds. Input stays in order,
+/// and errors that can be known up front are still reported to the caller.
+#[tokio::test]
+async fn send_input_returns_at_once_keeps_order_and_reports_ended_sessions() {
+    let m = Mgr::new(1 << 20);
+    let (id, mut c) = start(&m, spec("powershell.exe", &["-NoLogo", "-NoProfile"]));
+    c.until_contains("PS ").await;
+
+    let cmd = b"Write-Output ('kaava-' + 'queued-in-order')\r";
+    for b in cmd {
+        m.send_input(id, vec![*b]).unwrap();
+    }
+    c.until_contains("kaava-queued-in-order").await;
+
+    let t0 = Instant::now();
+    m.send_input(id, vec![b'#'; 8 << 20]).unwrap();
+    assert!(t0.elapsed() < Duration::from_millis(200), "an 8 MiB send_input blocked for {:?}", t0.elapsed());
+
+    m.kill(id).unwrap();
+    c.until_exit(T).await;
+    let err = m.send_input(id, b"x".to_vec()).unwrap_err().to_string();
+    assert!(err.contains("exited"), "{err}");
+    assert!(m.send_input(999, b"x".to_vec()).unwrap_err().to_string().contains("no session"));
+}

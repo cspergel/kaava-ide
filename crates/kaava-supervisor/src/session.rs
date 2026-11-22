@@ -3,6 +3,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicU32, AtomicU64, Ordering},
+        mpsc,
     },
 };
 
@@ -45,11 +46,20 @@ struct Session {
     scrollback: Scrollback,
     subscribers: HashMap<u64, UnboundedSender<Event>>,
     pty: Pty,
+    /// Feeds the session's writer thread (see [`SessionManager::send_input`]); `Some` only while
+    /// the session is running.
+    input: Option<mpsc::Sender<Vec<u8>>>,
 }
 
 impl Session {
     fn new(info: SessionInfo, scrollback_cap: usize) -> Self {
-        Self { info, scrollback: Scrollback::new(scrollback_cap), subscribers: HashMap::new(), pty: Pty::Starting { kill_requested: false } }
+        Self {
+            info,
+            scrollback: Scrollback::new(scrollback_cap),
+            subscribers: HashMap::new(),
+            pty: Pty::Starting { kill_requested: false },
+            input: None,
+        }
     }
 
     fn broadcast(&mut self, ev: Event) {
@@ -81,11 +91,29 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
             s.broadcast(Event::Exited(id, code));
             // Dropping the senders ends every subscriber's channel: `Exited` is the last event.
             s.subscribers.clear();
+            // Ends the writer thread once it has finished (or failed) what is already queued.
+            s.input = None;
             std::mem::replace(&mut s.pty, Pty::Released)
         })
     };
     // See `PtyHandles`: never drop the handles with `sessions` held.
     drop(released);
+}
+
+/// Starts the thread that writes a session's queued input, in order. It ends when the session's
+/// sender is dropped (at exit, or with the manager), after what is already queued. `None` if no
+/// thread could be started; the session then refuses input rather than blocking a caller.
+fn start_writer(id: SessionId, handles: Arc<PtyHandles>) -> Option<mpsc::Sender<Vec<u8>>> {
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let spawned = std::thread::Builder::new().name(format!("pty-writer-{id}")).spawn(move || {
+        for data in rx {
+            // A failed write means the console is closing; `Exited` reports the outcome, and the
+            // rest of the queue fails just as fast.
+            let _ = handles.write(&data);
+        }
+        // `handles` is dropped here, with no lock held (see `PtyHandles`).
+    });
+    spawned.ok().map(|_| tx)
 }
 
 pub struct SessionManager {
@@ -127,12 +155,14 @@ impl SessionManager {
         match pty::spawn(&spec, on_output, on_exit) {
             Ok(handles) => {
                 let handles = Arc::new(handles);
+                let input = start_writer(id, Arc::clone(&handles));
                 let kill_requested = {
                     let mut map = self.sessions.lock().unwrap();
                     match map.get_mut(&id) {
                         Some(s) => match s.pty {
                             Pty::Starting { kill_requested } => {
                                 s.pty = Pty::Running(Arc::clone(&handles));
+                                s.input = input;
                                 kill_requested
                             }
                             // Already exited (`record_exit` ran first): nothing to store or kill.
@@ -184,8 +214,26 @@ impl SessionManager {
         }
     }
 
+    /// Writes to the session's console and returns when ConPTY has taken all of `data`, which for
+    /// a large write can be seconds (it takes input at about 1 MB/s). Async callers use
+    /// [`Self::send_input`].
     pub fn write(&self, id: SessionId, data: &[u8]) -> Result<()> {
         self.handles(id)?.write(data)
+    }
+
+    /// Queues `data` for the session's writer thread and returns at once. Input is written in the
+    /// order it was queued, and an idle writer starts on it immediately (nothing is batched or
+    /// delayed). Errors are those known up front (no such session, still starting, exited); a
+    /// write that fails later means the console is gone, and `Exited` follows.
+    pub fn send_input(&self, id: SessionId, data: Vec<u8>) -> Result<()> {
+        let map = self.sessions.lock().unwrap();
+        let s = map.get(&id).ok_or_else(|| anyhow!("no session {id}"))?;
+        match (&s.pty, &s.input) {
+            (Pty::Running(_), Some(input)) => input.send(data).map_err(|_| anyhow!("session {id} is not accepting input")),
+            (Pty::Running(_), None) => Err(anyhow!("session {id} is not accepting input")),
+            (Pty::Starting { .. }, _) => Err(anyhow!("session {id} is still starting")),
+            (Pty::Released, _) => Err(anyhow!("session {id} has exited")),
+        }
     }
 
     pub fn resize(&self, id: SessionId, cols: u16, rows: u16) -> Result<()> {
