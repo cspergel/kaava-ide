@@ -1,12 +1,16 @@
 use std::{
     fs,
     path::Path,
-    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
 use crate::endpoint::{self, Endpoint};
+
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+use win::spawn_detached;
 
 pub fn ensure_supervisor(state_dir: &Path, exe: &Path, timeout: Duration) -> Result<Endpoint, String> {
     if let Some(ep) = endpoint::read_live(state_dir) {
@@ -14,43 +18,61 @@ pub fn ensure_supervisor(state_dir: &Path, exe: &Path, timeout: Duration) -> Res
     }
     let _ = fs::remove_file(endpoint::endpoint_path(state_dir));
     fs::create_dir_all(state_dir).map_err(|e| format!("cannot create {}: {e}", state_dir.display()))?;
-    spawn_detached(exe, state_dir)
+    let log_path = state_dir.join("supervisor.log");
+    // Append, so the log of a supervisor that crashed survives the relaunch.
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(|e| format!("cannot open {}: {e}", log_path.display()))?;
+    let mut child = spawn_detached(exe, state_dir, log)
         .map_err(|e| format!("failed to start supervisor {}: {e}", exe.display()))?;
 
     let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
+    loop {
         if let Some(ep) = endpoint::read_live(state_dir) {
             return Ok(ep);
         }
+        if let Some(code) = child.exit_code() {
+            // It may have exited because a concurrent launch won the race; that one counts.
+            if let Some(ep) = endpoint::read_live(state_dir) {
+                return Ok(ep);
+            }
+            return Err(format!(
+                "supervisor exited with code {code} before it was ready; see {}",
+                log_path.display()
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "supervisor did not become ready within {timeout:?}; see {}",
+                log_path.display()
+            ));
+        }
         thread::sleep(Duration::from_millis(100));
     }
-    Err(format!(
-        "supervisor did not become ready within {timeout:?}; see {}",
-        state_dir.join("supervisor.log").display()
-    ))
 }
 
-fn spawn_detached(exe: &Path, state_dir: &Path) -> std::io::Result<()> {
-    let log = fs::File::create(state_dir.join("supervisor.log"))?;
-    let mut cmd = Command::new(exe);
-    cmd.env("KAAVA_STATE_DIR", state_dir)
+#[cfg(not(windows))]
+struct Process(std::process::Child);
+
+#[cfg(not(windows))]
+impl Process {
+    /// `Some` once the child has exited (-1 if killed by a signal).
+    fn exit_code(&mut self) -> Option<i32> {
+        self.0.try_wait().ok().flatten().map(|s| s.code().unwrap_or(-1))
+    }
+}
+
+#[cfg(not(windows))]
+fn spawn_detached(exe: &Path, state_dir: &Path, log: fs::File) -> std::io::Result<Process> {
+    use std::process::{Command, Stdio};
+    Command::new(exe)
+        .env("KAAVA_STATE_DIR", state_dir)
+        .current_dir(state_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::from(log));
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        // Breakaway lets the supervisor outlive a parent job (e.g. a terminal that kills its job on close).
-        // It fails with ACCESS_DENIED when the job forbids breakaway; retry without it.
-        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
-        if cmd.spawn().is_ok() {
-            return Ok(());
-        }
-        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
-    }
-    cmd.spawn().map(|_| ())
+        .stderr(log)
+        .spawn()
+        .map(Process)
 }
