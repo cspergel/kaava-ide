@@ -1,7 +1,10 @@
 //! Everything a client needs to reach the Kaava supervisor: wire messages, the
 //! output frame codec, the endpoint file, and the supervisor launcher.
+pub mod endpoint;
 pub mod frame;
 pub mod messages;
+pub mod paths;
 
+pub use endpoint::Endpoint;
 pub use frame::{decode_output, encode_output};
 pub use messages::{ClientMsg, Program, ServerMsg, SessionId, SessionInfo};
