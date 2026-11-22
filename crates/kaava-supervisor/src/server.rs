@@ -825,6 +825,23 @@ mod tests {
         assert_eq!(backlog.queued(), 0, "bytes left counted after the writer finished");
     }
 
+    /// Detaching aborts the forwarder with output possibly still in its channel: counted, never
+    /// forwarded. Dropping it must release those bytes, or the connection's backlog leaks until
+    /// every later chunk overruns.
+    #[test]
+    fn a_dropped_forwarder_releases_what_it_never_forwarded() {
+        let backlog = backlog();
+        let (tx, events) = unbounded_channel();
+        for s in ["ab", "cde"] {
+            backlog.add(s.len());
+            tx.send(Event::Output(1, Arc::from(s.as_bytes()))).unwrap();
+        }
+        tx.send(Event::Exited(1, Some(0))).unwrap();
+        let manager = Arc::new(SessionManager::new(16));
+        drop(Forwarding { id: 1, events, subscriber: 1, stale: live(), manager, backlog: Arc::clone(&backlog) });
+        assert_eq!(backlog.queued(), 0);
+    }
+
     #[test]
     fn origins_other_than_the_kaava_webview_are_refused() {
         let req = |origin: Option<&str>| {
