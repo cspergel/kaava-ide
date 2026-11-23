@@ -3,7 +3,8 @@
 //! Control messages are JSON text frames ([`ClientMsg`] / [`ServerMsg`]); PTY output goes out as
 //! binary frames in the [`kaava_ipc::frame`] format. Each connection has one writer task that owns
 //! the socket, so an attachment's `Attached`, its replay frame, `Exited` if the session has ended,
-//! and then its live output always arrive in that order.
+//! and then its live output always arrive in that order. The replay frame is sent even for an
+//! empty scrollback (header only), so a client never has to infer which frame is the replay.
 //!
 //! # Slow clients: bounded output
 //!
@@ -440,15 +441,8 @@ impl Conn {
     /// stream: snapshot and subscription were taken together, so nothing is lost or repeated.
     fn attach(&mut self, id: SessionId) -> Result<()> {
         let Attachment { info, replay_frame, events, subscriber, stale } = self.shared.manager.attach_bounded(id, &self.backlog)?;
-        let alive = info.alive;
-        let exit_code = info.exit_code;
-        self.send(Outgoing::Event { msg: ServerMsg::Attached { session: info }, stale: Arc::clone(&stale) });
-        if replay_frame.len() > FRAME_HEADER {
-            self.send(Outgoing::Replay { frame: replay_frame, stale: Arc::clone(&stale) });
-        }
-        if !alive {
-            // Its own `Exited` went out before this attach, and its stream is already closed.
-            self.send(Outgoing::Event { msg: ServerMsg::Exited { session_id: id, exit_code }, stale: Arc::clone(&stale) });
+        for item in attachment_start(id, info, replay_frame, &stale) {
+            self.send(item);
         }
         let forwarding = Forwarding {
             id,
@@ -588,6 +582,22 @@ where
     let _ = sink.close().await;
 }
 
+/// What an attachment starts with: `Attached`, the replay frame, and `Exited` if the session has
+/// ended (its own `Exited` went out before this attach, and its stream is already closed). The
+/// replay frame is sent even when the scrollback is empty (a header-only frame), so a client
+/// always knows which frame is the replay.
+fn attachment_start(id: SessionId, info: kaava_ipc::SessionInfo, replay_frame: Vec<u8>, stale: &Stale) -> Vec<Outgoing> {
+    let (alive, exit_code) = (info.alive, info.exit_code);
+    let mut items = vec![
+        Outgoing::Event { msg: ServerMsg::Attached { session: info }, stale: Arc::clone(stale) },
+        Outgoing::Replay { frame: replay_frame, stale: Arc::clone(stale) },
+    ];
+    if !alive {
+        items.push(Outgoing::Event { msg: ServerMsg::Exited { session_id: id, exit_code }, stale: Arc::clone(stale) });
+    }
+    items
+}
+
 /// Turns queued items into WebSocket messages, in order. Consecutive output of one session is
 /// merged into a single frame of at most `max_bytes` payload; each byte is copied once, into its
 /// frame. Output never merges across sessions or across a control message or replay.
@@ -662,6 +672,31 @@ mod tests {
     fn counted(backlog: &Backlog, id: u32, s: &str) -> Outgoing {
         backlog.add(s.len());
         o(id, s)
+    }
+
+    fn session(id: u32, alive: bool) -> kaava_ipc::SessionInfo {
+        kaava_ipc::SessionInfo { session_id: id, title: format!("S{id:02} · Shell"), program: kaava_ipc::Program::Shell, alive, exit_code: (!alive).then_some(2) }
+    }
+
+    /// An empty scrollback still gets its replay frame (header only), so the client never has to
+    /// guess whether the next frame is the replay or live output.
+    #[test]
+    fn an_attachment_starts_with_attached_then_the_replay_even_when_it_is_empty() {
+        let got = shown(frames(attachment_start(3, session(3, true), encode_output(3, b""), &live()), 1024));
+        assert_eq!(got, vec![r#"{"type":"attached","session":{"session_id":3,"title":"S03 · Shell","program":"shell","alive":true,"exit_code":null}}"#.to_string(), "3:".into()]);
+    }
+
+    #[test]
+    fn an_attachment_of_an_exited_session_ends_with_its_exit() {
+        let got = shown(frames(attachment_start(3, session(3, false), encode_output(3, b"bye"), &live()), 1024));
+        assert_eq!(got[1..], ["3:bye".to_string(), r#"{"type":"exited","session_id":3,"exit_code":2}"#.into()]);
+    }
+
+    /// The empty replay frame is not merged into the live output after it.
+    #[test]
+    fn an_empty_replay_frame_stays_its_own_frame() {
+        let items = vec![Outgoing::Replay { frame: encode_output(1, b""), stale: live() }, o(1, "live")];
+        assert_eq!(shown(frames(items, 1024)), vec!["1:", "1:live"]);
     }
 
     #[test]

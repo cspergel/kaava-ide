@@ -5,7 +5,7 @@ import { SessionView, type TermSink } from './session';
 /** Records what the session does to its terminal; `parse()` plays xterm.js finishing its writes. */
 class FakeTerm implements TermSink {
   log: string[] = [];
-  private pending: (() => void)[] = [];
+  private pending: { empty: boolean; done?: () => void }[] = [];
   /** Like xterm.js right after user input: the write is parsed (and called back) inside `write`. */
   parsesSynchronously = false;
   /** What xterm.js does while it parses a write, such as answering a query (onData). */
@@ -14,19 +14,18 @@ class FakeTerm implements TermSink {
     this.log.push('reset');
   }
   write(data: Uint8Array | string, done?: () => void): void {
-    this.log.push(typeof data === 'string' ? `text ${data}` : `bytes ${new TextDecoder().decode(data)}`);
-    if (this.parsesSynchronously) {
-      this.whileParsing();
-      done?.();
-    } else if (done) {
-      this.pending.push(done);
-    }
+    if (data.length > 0) this.log.push(typeof data === 'string' ? `text ${data}` : `bytes ${new TextDecoder().decode(data)}`);
+    const write = { empty: data.length === 0, done };
+    if (this.parsesSynchronously) this.run(write);
+    else this.pending.push(write);
   }
+  /** Parses every write queued so far, in order. */
   parse(): void {
-    for (const done of this.pending.splice(0)) {
-      this.whileParsing();
-      done();
-    }
+    for (const write of this.pending.splice(0)) this.run(write);
+  }
+  private run({ empty, done }: { empty: boolean; done?: () => void }): void {
+    if (!empty) this.whileParsing(); // an empty write is only a marker: nothing to parse
+    done?.();
   }
 }
 
@@ -103,82 +102,93 @@ describe('SessionView output', () => {
   });
 });
 
-describe('SessionView terminal replies during a replay', () => {
-  it('drops replies while the replay is parsed, and sends them again once it is', () => {
-    const { term, sent, view } = setup();
-    view.onAttached(info());
-    view.onOutput(bytes('\x1b[c')); // an old DA1 query in the replay
-    expect(view.onData(DA1_REPLY, false)).toBe(false);
-    term.parse();
-    expect(view.onData(DA1_REPLY, false)).toBe(true);
-    expect(sent).toEqual([DA1_REPLY]);
-  });
-
-  it('only the replay frame counts: replies to live output after it are sent once the replay is parsed', () => {
-    const { term, sent, view } = setup();
+describe('SessionView: when a replay is being parsed (isReplaying, for replyguard.ts)', () => {
+  it('from when xterm.js reaches the replay until it has parsed it', () => {
+    const { term, view } = setup();
     view.onAttached(info());
     view.onOutput(bytes('replay'));
-    view.onOutput(bytes('\x1b[6n'));
-    term.parse();
-    view.onData('\x1b[3;1R', false);
-    expect(sent).toEqual(['\x1b[3;1R']);
+    expect(view.isReplaying, 'queued, not yet reached').toBe(false);
+    const seen: boolean[] = [];
+    term.whileParsing = () => seen.push(view.isReplaying);
+    term.parse(); // the start marker, then the replay
+    expect(seen).toEqual([true]);
+    expect(view.isReplaying).toBe(false);
   });
 
-  it('always sends what the user types, even during a replay', () => {
-    const { sent, view } = setup();
-    view.onAttached(info());
-    view.onOutput(bytes('replay'));
-    expect(view.onData('x', true)).toBe(true);
-    expect(sent).toEqual(['x']);
-  });
-
-  it('drops a reply xterm.js makes while parsing the replay, also when it parses inside write', () => {
-    for (const parsesSynchronously of [false, true]) {
-      const { term, sent, view } = setup();
-      term.parsesSynchronously = parsesSynchronously;
-      term.whileParsing = () => view.onData(DA1_REPLY, false);
-      view.onAttached(info());
-      view.onOutput(bytes('\x1b[c'));
-      term.parse();
-      term.whileParsing = () => {};
-      view.onData('\x1b[0n', false);
-      expect(sent, `parsesSynchronously ${parsesSynchronously}`).toEqual(['\x1b[0n']);
-    }
-  });
-
-  it('suppresses again for the replay of a resync', () => {
-    const { term, sent, view } = setup();
+  it('output queued ahead of a resync is not part of its replay', () => {
+    const { term, view } = setup();
     view.onAttached(info());
     view.onOutput(bytes('replay 1'));
     term.parse();
-    view.onAttached(info());
+    view.onOutput(bytes('live, still queued'));
+    view.onAttached(info()); // resync
     view.onOutput(bytes('replay 2'));
-    view.onData(DA1_REPLY, false);
-    expect(sent).toEqual([]);
+    const seen: boolean[] = [];
+    term.whileParsing = () => seen.push(view.isReplaying);
+    term.parse(); // live, then the start marker, then replay 2
+    expect(seen).toEqual([false, true]);
   });
 
-  it('answers the first replay of a session it spawned itself (no terminal has seen that output)', () => {
-    const { term, sent, view } = setup(true);
+  it('also when xterm.js parses inside write (right after user input)', () => {
+    const { term, view } = setup();
+    term.parsesSynchronously = true;
+    const seen: boolean[] = [];
+    term.whileParsing = () => seen.push(view.isReplaying);
     view.onAttached(info());
-    view.onOutput(bytes('\x1b[c\x1b[?1004h\x1b[?9001h')); // ConPTY's opening queries
-    view.onData(DA1_REPLY, false);
-    term.parse();
-    view.onAttached(info()); // a later resync replays the same output: answered already
-    view.onOutput(bytes('\x1b[c\x1b[?1004h\x1b[?9001h'));
-    view.onData(DA1_REPLY, false);
-    expect(sent).toEqual([DA1_REPLY]);
-  });
-
-  it('sends replies when no replay is being parsed', () => {
-    const { term, sent, view } = setup();
-    view.onData('a', false);
-    view.onAttached(info());
-    view.onData('b', false); // attached, replay not yet arrived
     view.onOutput(bytes('replay'));
-    term.parse();
     view.onOutput(bytes('live'));
-    view.onData('c', false);
-    expect(sent).toEqual(['a', 'b', 'c']);
+    expect(seen).toEqual([true, false]);
+    expect(view.isReplaying).toBe(false);
+  });
+
+  it('only the frame after attached is a replay, even an empty one', () => {
+    const { term, view } = setup();
+    view.onAttached(info());
+    view.onOutput(bytes('')); // the server's header-only replay of an empty scrollback
+    view.onOutput(bytes('live'));
+    const seen: boolean[] = [];
+    term.whileParsing = () => seen.push(view.isReplaying);
+    term.parse();
+    expect(seen).toEqual([false]);
+    view.onOutput(bytes('more live'));
+    term.parse();
+    expect(seen).toEqual([false, false]);
+  });
+
+  it('never for the first replay of a session it spawned itself (no terminal has answered it)', () => {
+    const { term, view } = setup(true);
+    const seen: boolean[] = [];
+    term.whileParsing = () => seen.push(view.isReplaying);
+    view.onAttached(info());
+    view.onOutput(bytes('[c[?1004h[?9001h')); // ConPTY's opening output
+    term.parse();
+    expect(seen).toEqual([false]);
+    view.onAttached(info()); // a later resync replays the same output: answered already
+    view.onOutput(bytes('[c[?1004h[?9001h'));
+    term.parse();
+    expect(seen).toEqual([false, true]);
+  });
+});
+
+describe('SessionView input', () => {
+  it('sends everything from the terminal while attached, replay or not', () => {
+    const { term, sent, view } = setup();
+    view.onAttached(info());
+    view.onOutput(bytes('replay'));
+    term.whileParsing = () => view.onData('typed during the replay');
+    term.parse();
+    expect(view.onData(DA1_REPLY)).toBe(true);
+    expect(sent).toEqual(['typed during the replay', DA1_REPLY]);
+  });
+
+  it('drops input while not attached (before attached, and once the connection is down)', () => {
+    const { sent, view } = setup();
+    expect(view.onData('a')).toBe(false);
+    view.onAttached(info());
+    expect(view.onData('b')).toBe(true);
+    view.onDetached();
+    expect(view.onData('c')).toBe(false);
+    expect(sent).toEqual(['b']);
   });
 });
 
@@ -187,7 +197,7 @@ describe('SessionView input to an exited session', () => {
     const { sent, view } = setup();
     view.onAttached(info());
     view.onExited(0);
-    expect(view.onData('x', true)).toBe(false);
+    expect(view.onData('x')).toBe(false);
     expect(sent).toEqual([]);
   });
 
@@ -195,7 +205,7 @@ describe('SessionView input to an exited session', () => {
     const { term, sent, view } = setup();
     view.onAttached(info(false));
     term.parse();
-    expect(view.onData('x', true)).toBe(false);
+    expect(view.onData('x')).toBe(false);
     expect(sent).toEqual([]);
   });
 });

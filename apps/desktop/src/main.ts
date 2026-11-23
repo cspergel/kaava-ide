@@ -12,6 +12,7 @@ import './styles.css';
 import { decodeOutput, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionInfo } from './protocol';
 import { filterPaste } from './keys';
 import { decideKey } from './keyhandler';
+import { guardReplies } from './replyguard';
 import { SessionView } from './session';
 import { ConnectionPolicy, type Step } from './reconnect';
 
@@ -86,26 +87,10 @@ function createTab(info: SessionInfo, spawnedHere: boolean): Tab {
     spawnedHere,
   );
 
-  // Whether the next onData comes from the user (a key xterm.js translated, or input and pastes
-  // made here) rather than from xterm.js answering a query in the output. Both are synchronous:
-  // onKey fires just before xterm.js emits the key's data, and input()/paste() emit at once.
-  let userData = false;
-  const asUser = (emit: () => void): void => {
-    userData = true;
-    try {
-      emit();
-    } finally {
-      userData = false;
-    }
-  };
-  term.onKey(() => {
-    userData = true;
-  });
-  term.onData((data) => {
-    const fromUser = userData;
-    userData = false;
-    view.onData(data, fromUser);
-  });
+  // Queries in a replay are swallowed in the parser (replyguard.ts), so every onData is input
+  // (typed, composed, pasted, clicked) or a reply to live output: all of it goes to the session.
+  guardReplies(term.parser, () => view.isReplaying);
+  term.onData((data) => view.onData(data));
   // An exited session has no console to resize (the server would answer "session N has exited").
   term.onResize(({ cols, rows }) => {
     if (view.info.alive) send(msg.resize(id, cols, rows));
@@ -137,7 +122,7 @@ function createTab(info: SessionInfo, spawnedHere: boolean): Tab {
         return false;
       }
       case 'send':
-        asUser(() => term.input(decision.data)); // through onData, so the view scrolls to the bottom
+        term.input(decision.data); // through onData, so the view scrolls to the bottom
         ev.preventDefault();
         ev.stopPropagation();
         return false;
@@ -154,7 +139,7 @@ function createTab(info: SessionInfo, spawnedHere: boolean): Tab {
       ev.preventDefault();
       ev.stopImmediatePropagation();
       const text = ev.clipboardData?.getData('text/plain') ?? '';
-      if (text) asUser(() => term.paste(filterPaste(text)));
+      if (text) term.paste(filterPaste(text));
     },
     { capture: true },
   );

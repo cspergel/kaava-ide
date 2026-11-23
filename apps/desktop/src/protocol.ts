@@ -10,9 +10,9 @@
 //   from. `detach` gets no reply, and output already queued for it may still arrive.
 // - Every `attached` — the reply to an attach or re-attach, or an unsolicited resync for a session
 //   the client is already attached to (it fell more than 8 MiB behind) — means: reset that
-//   session's terminal; the next output frame for it is the replay of its whole scrollback (no
-//   frame is sent when the scrollback is empty). For a session that has already exited, `exited`
-//   follows the replay.
+//   session's terminal; the next output frame for it is always the replay of its whole scrollback
+//   (a header-only frame when the scrollback is empty). For a session that has already exited,
+//   `exited` follows the replay.
 // - `kill` on a live session ends it and `exited` follows; on an exited session it removes it from
 //   the list, with no reply.
 // - Any other failure is an `error` whose message is human-readable text, e.g. "no session 3",

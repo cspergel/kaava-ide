@@ -1,4 +1,7 @@
 //! PTY output frames: `[session_id: u32 LE][raw bytes…]`, sent as WebSocket binary messages.
+//!
+//! A header-only frame (no bytes) is valid: it is the replay of an empty scrollback, which the
+//! server always sends after `Attached` so the client knows which frame is the replay.
 use crate::SessionId;
 
 pub fn encode_output(session_id: SessionId, data: &[u8]) -> Vec<u8> {

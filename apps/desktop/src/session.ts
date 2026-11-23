@@ -17,7 +17,7 @@ export class SessionView {
   private attached = false;
   /** The next output frame is the replay of the session's scrollback. */
   private replayNext = false;
-  /** Replays written to the terminal and not yet parsed by it. */
+  /** Replays xterm.js has started parsing and not yet finished. */
   private replaying = 0;
   /**
    * Whether the session's past output may already have been answered by a terminal. False only
@@ -41,10 +41,14 @@ export class SessionView {
     return this.attached;
   }
 
+  get isReplaying(): boolean {
+    return this.replaying > 0;
+  }
+
   /**
    * `attached`: the reply to our attach, or an unsolicited resync. Either way the terminal starts
-   * over and the next output frame is the whole scrollback (unless it is empty, when no replay
-   * frame is sent and the next frame is live output).
+   * over and the next output frame is the whole scrollback (a header-only frame when it is
+   * empty: the server always sends one).
    */
   onAttached(info: SessionInfo): void {
     this.info = info;
@@ -62,7 +66,11 @@ export class SessionView {
       return true;
     }
     this.replayNext = false;
-    this.replaying += 1; // before writing: xterm.js may parse it, and call back, synchronously
+    // The replay counts from the moment xterm.js reaches it, not from when it arrives: output
+    // xterm.js still has queued ahead of it (live output before a resync) is answered as usual.
+    this.term.write('', () => {
+      this.replaying += 1;
+    });
     this.term.write(data, () => {
       this.replaying -= 1;
     });
@@ -85,14 +93,14 @@ export class SessionView {
   }
 
   /**
-   * Data from the terminal (`Terminal.onData`). `fromUser` is true when it was produced by a user
-   * action (a key, paste, mouse or focus event) rather than by parsing output. While a replay is
-   * being parsed, everything else is a reply to a query in old output (DA, DSR, OSC 10/11): the
-   * app asked it long ago, so it is dropped rather than typed into the live session.
+   * Data from the terminal (`Terminal.onData`): what the user typed, pasted or clicked, or
+   * xterm.js answering a query in live output. All of it is sent: replies to queries in a replay
+   * never get here (replyguard.ts swallows those queries in the parser). Returns false if it was
+   * dropped: the session has exited (the server would answer "session N has exited"), or it is
+   * not attached (the connection is down; see main.ts for how that is shown).
    */
-  onData(data: string, fromUser: boolean): boolean {
-    if (!this.info.alive) return false; // an exited session takes no input ("session N has exited")
-    if (this.replaying > 0 && !fromUser) return false;
+  onData(data: string): boolean {
+    if (!this.info.alive || !this.attached) return false;
     this.sendInput(data);
     return true;
   }

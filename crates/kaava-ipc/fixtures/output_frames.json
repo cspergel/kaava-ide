@@ -1,5 +1,5 @@
 [
   { "name": "little_endian_id",  "session_id": 16909060,   "payload": [104, 105],          "frame": [4, 3, 2, 1, 104, 105] },
-  { "name": "header_only",       "session_id": 7,          "payload": [],                  "frame": [7, 0, 0, 0] },
+  { "name": "empty_replay",      "session_id": 7,          "payload": [],                  "frame": [7, 0, 0, 0] },
   { "name": "max_id_raw_bytes",  "session_id": 4294967295, "payload": [0, 27, 91, 109, 255, 226, 148, 128], "frame": [255, 255, 255, 255, 0, 27, 91, 109, 255, 226, 148, 128] }
 ]

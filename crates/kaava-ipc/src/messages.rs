@@ -41,6 +41,8 @@ pub enum ServerMsg {
     Welcome { supervisor_version: String },
     Spawned { session: SessionInfo },
     Sessions { sessions: Vec<SessionInfo> },
+    /// The reply to an attach, or an unsolicited resync. The next output frame for the session is
+    /// always the replay of its scrollback (header-only when the scrollback is empty).
     Attached { session: SessionInfo },
     Exited { session_id: SessionId, exit_code: Option<u32> },
     Error { message: String },
