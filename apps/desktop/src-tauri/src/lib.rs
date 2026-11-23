@@ -53,6 +53,86 @@ async fn find_supervisor() -> Result<Option<Connection>, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// The file in the state directory that the window's own stdout and stderr go to.
+pub const DESKTOP_LOG: &str = "desktop.log";
+/// A log bigger than this is started afresh when Kaava starts.
+const DESKTOP_LOG_LIMIT: u64 = 1 << 20;
+
+/// The desktop exe is a GUI app in every build (`windows_subsystem = "windows"` in main.rs), so it
+/// has no console: started from Explorer (or `pnpm tauri dev`), its stdout and stderr are not
+/// there, and what Rust prints (panics, `eprintln!`, Tauri's own messages) would be lost. Those
+/// that are missing are pointed at [`DESKTOP_LOG`] in the state directory (`%LOCALAPPDATA%\Kaava`,
+/// or `KAAVA_STATE_DIR`), next to the supervisor's `supervisor.log`. Handles the process was
+/// started with (a redirect such as `kaava-desktop.exe 2> err.txt`) are kept. Rust's std looks the
+/// handles up on every write, so this covers everything printed from here on. Never fails: without
+/// a log the app still runs.
+pub fn redirect_stdio_to_log() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::IntoRawHandle;
+        let missing: Vec<u32> = [stdio::STD_OUTPUT_HANDLE, stdio::STD_ERROR_HANDLE]
+            .into_iter()
+            .filter(|&which| stdio::is_missing(stdio::get(which)))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let Ok(state_dir) = paths::state_dir() else { return };
+        let Ok(file) = open_log(&state_dir.join(DESKTOP_LOG)) else { return };
+        // Kept open for the life of the process: it is the process's stdout and stderr now.
+        let handle = file.into_raw_handle();
+        for which in missing {
+            stdio::set(which, handle);
+        }
+        eprintln!("--- kaava-desktop {} (pid {}) started ---", env!("CARGO_PKG_VERSION"), std::process::id());
+    }
+}
+
+/// Opens the log for appending; one past [`DESKTOP_LOG_LIMIT`] is emptied first.
+fn open_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let too_big = std::fs::metadata(path).is_ok_and(|m| m.len() > DESKTOP_LOG_LIMIT);
+    let mut options = std::fs::OpenOptions::new();
+    if too_big {
+        options.write(true).create(true).truncate(true);
+    } else {
+        options.append(true).create(true);
+    }
+    options.open(path)
+}
+
+/// kernel32's standard-handle calls (linked anyway; no binding crate needed for two functions).
+#[cfg(windows)]
+mod stdio {
+    use std::ffi::c_void;
+
+    pub const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    pub const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn SetStdHandle(which: u32, handle: *mut c_void) -> i32;
+    }
+
+    /// Null (a GUI process started without one) or INVALID_HANDLE_VALUE: there is none.
+    pub fn is_missing(handle: *mut c_void) -> bool {
+        handle.is_null() || handle as isize == -1
+    }
+
+    pub fn get(which: u32) -> *mut c_void {
+        // SAFETY: only reads the process's standard handle table.
+        unsafe { GetStdHandle(which) }
+    }
+
+    pub fn set(which: u32, handle: *mut c_void) {
+        // SAFETY: `handle` is an open file handle that is never closed.
+        unsafe { SetStdHandle(which, handle) };
+    }
+}
+
 pub fn run() {
     tauri::Builder::default()
         // First: a second Kaava focuses this window and exits before it builds anything.
@@ -165,6 +245,29 @@ mod webview2 {
 mod tests {
     use super::*;
     use kaava_supervisor::server::ALLOWED_ORIGINS;
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_null_or_invalid_handle_counts_as_missing() {
+        assert!(stdio::is_missing(std::ptr::null_mut()));
+        assert!(stdio::is_missing(-1isize as *mut std::ffi::c_void));
+        assert!(!stdio::is_missing(0x1234 as *mut std::ffi::c_void));
+    }
+
+    #[test]
+    fn the_log_is_appended_to_and_started_afresh_once_too_big() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("kaava-desktop-log-test-{}", std::process::id()));
+        let path = dir.join("sub").join(DESKTOP_LOG);
+        let _ = std::fs::remove_dir_all(&dir);
+        open_log(&path).unwrap().write_all(b"one\n").unwrap();
+        open_log(&path).unwrap().write_all(b"two\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\n", "a run's log replaced the last one's");
+        std::fs::write(&path, vec![b'x'; DESKTOP_LOG_LIMIT as usize + 1]).unwrap();
+        open_log(&path).unwrap().write_all(b"fresh\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "fresh\n", "an oversized log kept growing");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn config() -> (Config, WindowConfig) {
         let config: Config = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
