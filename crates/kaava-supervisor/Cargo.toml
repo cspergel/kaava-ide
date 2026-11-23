@@ -3,7 +3,17 @@ name = "kaava-supervisor"
 version.workspace = true
 edition.workspace = true
 
+[[bin]]
+name = "kaava-supervisor"
+path = "src/main.rs"
+
 # Test-only helpers (each a [[bin]] so integration tests get CARGO_BIN_EXE_*).
+[[bin]]
+name = "kaava-test-console-ctrl"
+path = "tests/helpers/console_ctrl.rs"
+test = false
+doc = false
+
 [[bin]]
 name = "kaava-test-ctrl-close"
 path = "tests/helpers/ctrl_close.rs"

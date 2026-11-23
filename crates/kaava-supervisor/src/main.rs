@@ -1,0 +1,221 @@
+//! `kaava-supervisor [run]` serves sessions until stopped; `kaava-supervisor stop` stops the one
+//! running for this state directory (`KAAVA_STATE_DIR`, else `%LOCALAPPDATA%\Kaava`).
+//!
+//! The desktop app starts `run` through `kaava_ipc::launcher::ensure_supervisor`, which detaches
+//! it and sends its stderr to `supervisor.log` in the state directory. Nothing here logs the token
+//! or any session's environment. (There is no `log` logger. If one is ever added, keep the
+//! `portable_pty` target below `trace`: `CommandBuilder::new` traces every registry environment
+//! value, secrets included.)
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail};
+use futures_util::{SinkExt, StreamExt};
+use kaava_ipc::{ClientMsg, Endpoint, ServerMsg, endpoint, paths};
+use kaava_supervisor::{instance::InstanceLock, server, session::SessionManager};
+use tokio::{net::TcpListener, sync::Notify};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+const SCROLLBACK_CAP: usize = 4 * 1024 * 1024;
+/// How long `run` waits for another supervisor of this state directory that holds the instance
+/// lock but is not serving: one starting up (well under a second) or shutting down (≤ ~9 s).
+const LOCK_WAIT: Duration = Duration::from_secs(20);
+/// How long `stop` waits for the supervisor to exit. Stopping can take ~9 s: in-flight spawns
+/// (≤ 3 s), a session still starting (≤ 2 s), the close grace (3 s), terminating stragglers (1 s).
+const STOP_WAIT: Duration = Duration::from_secs(15);
+/// How long `stop` waits for the supervisor to accept its token.
+const HELLO_WAIT: Duration = Duration::from_secs(10);
+
+enum Cmd {
+    Run,
+    Stop,
+}
+
+fn main() -> Result<()> {
+    // First, before anything can load a DLL by bare name (the async runtime included).
+    kaava_supervisor::dll_search::harden_dll_search().context("restrict DLL search path")?;
+    let cmd = match std::env::args().nth(1).as_deref() {
+        None | Some("run") => Cmd::Run,
+        Some("stop") => Cmd::Stop,
+        Some(other) => bail!("unknown command {other:?} (expected `run` or `stop`)"),
+    };
+    let state_dir = paths::state_dir()?;
+    std::fs::create_dir_all(&state_dir).with_context(|| format!("create {}", state_dir.display()))?;
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let result = match cmd {
+        Cmd::Run => runtime.block_on(run(&state_dir)),
+        Cmd::Stop => runtime.block_on(stop(&state_dir)),
+    };
+    // Don't wait on a blocking task that is still stuck (a spawn that outlived the drain, say).
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    result
+}
+
+async fn run(state_dir: &Path) -> Result<()> {
+    let shutdown = Arc::new(Notify::new());
+    console::install_handler(Arc::clone(&shutdown))?;
+
+    // One supervisor per state directory (see `instance`).
+    let deadline = Instant::now() + LOCK_WAIT;
+    let _lock = loop {
+        if let Some(lock) = InstanceLock::try_acquire(state_dir)? {
+            break lock;
+        }
+        if let Some(ep) = endpoint::read_live(state_dir) {
+            eprintln!("kaava-supervisor already running (pid {}, port {})", ep.pid, ep.port);
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            bail!("another kaava-supervisor holds the lock for {} but is not serving", state_dir.display());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    // We are the only supervisor for this directory, so any endpoint file here is stale: replace it.
+
+    // Exactly 127.0.0.1:0: `serve` refuses any non-loopback address.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let token = server::new_token();
+    let pid = std::process::id();
+    endpoint::write(state_dir, &Endpoint { port, token: token.clone(), pid }).context("write endpoint file")?;
+    eprintln!("kaava-supervisor {} listening on 127.0.0.1:{port} (pid {pid})", env!("CARGO_PKG_VERSION"));
+
+    let manager = Arc::new(SessionManager::new(SCROLLBACK_CAP));
+    let result = server::serve(listener, token.into(), manager, shutdown).await;
+    endpoint::remove_if_owned(state_dir, pid);
+    match &result {
+        Ok(()) => eprintln!("kaava-supervisor stopped"),
+        Err(e) => eprintln!("kaava-supervisor stopped: {e:#}"),
+    }
+    result
+}
+
+async fn stop(state_dir: &Path) -> Result<()> {
+    let Some(ep) = endpoint::read_live(state_dir) else {
+        eprintln!("kaava-supervisor is not running");
+        return Ok(());
+    };
+    // Opened before asking it to stop, so its pid cannot be reused before we see it exit.
+    let Some(process) = process::Process::open(ep.pid) else {
+        eprintln!("kaava-supervisor is not running");
+        return Ok(());
+    };
+    let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{}", ep.port)).await.context("connect to the supervisor")?;
+    ws.send(Message::Text(serde_json::to_string(&ClientMsg::Hello { token: ep.token.clone() })?.into())).await?;
+    let welcomed = tokio::time::timeout(HELLO_WAIT, async {
+        while let Some(frame) = ws.next().await {
+            if let Message::Text(t) = frame? {
+                return anyhow::Ok(matches!(serde_json::from_str(t.as_str()), Ok(ServerMsg::Welcome { .. })));
+            }
+        }
+        Ok(false)
+    })
+    .await;
+    if !matches!(welcomed, Ok(Ok(true))) {
+        bail!("the process on port {} (pid {}) did not accept the endpoint file's token", ep.port, ep.pid);
+    }
+    ws.send(Message::Text(serde_json::to_string(&ClientMsg::Shutdown)?.into())).await?;
+    // It closes its sessions, removes its endpoint file, then exits.
+    let exited = tokio::task::spawn_blocking(move || process.wait(STOP_WAIT)).await?;
+    if !exited {
+        bail!("kaava-supervisor (pid {}) did not stop within {STOP_WAIT:?}", ep.pid);
+    }
+    eprintln!("kaava-supervisor (pid {}) stopped", ep.pid);
+    Ok(())
+}
+
+mod process {
+    use std::{
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        time::Duration,
+    };
+
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+
+    pub struct Process(OwnedHandle);
+
+    impl Process {
+        /// `None` if `pid` is not running (or not ours to wait on).
+        pub fn open(pid: u32) -> Option<Self> {
+            // SAFETY: the handle is checked, then owned by OwnedHandle.
+            unsafe {
+                let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+                if h.is_null() {
+                    return None;
+                }
+                let handle = OwnedHandle::from_raw_handle(h);
+                (WaitForSingleObject(h, 0) == WAIT_TIMEOUT).then_some(Self(handle))
+            }
+        }
+
+        /// Whether it exited within `limit`.
+        pub fn wait(&self, limit: Duration) -> bool {
+            let ms = u32::try_from(limit.as_millis()).unwrap_or(u32::MAX);
+            // SAFETY: the handle is open for as long as self lives.
+            unsafe { WaitForSingleObject(self.0.as_raw_handle(), ms) == WAIT_OBJECT_0 }
+        }
+    }
+}
+
+/// The supervisor's console control handler.
+///
+/// The launcher starts the supervisor detached (`CREATE_NO_WINDOW`: a hidden console of its own)
+/// in a new process group, which makes it ignore Ctrl+C — but `pty::spawn` clears that flag so
+/// that sessions, which inherit it, handle ^C normally. Without a handler, a CTRL_C_EVENT or
+/// CTRL_BREAK_EVENT on the supervisor's console would then end the supervisor and every session.
+/// Handlers are not inherited, so sessions keep the default ^C behavior.
+///
+/// - CTRL_C / CTRL_BREAK: ignored. The supervisor has no interactive user to interrupt it; `stop`
+///   is how it is ended.
+/// - CTRL_CLOSE (its console is closed), CTRL_LOGOFF, CTRL_SHUTDOWN: a graceful shutdown, exactly
+///   as for `stop`: sessions get their close event and grace period, and the endpoint file is
+///   removed. Returning from the handler would let Windows end the process at once, so it blocks;
+///   the process exits when `run` finishes, or when Windows' own deadline for the event passes
+///   (about 5 s for a close), whichever comes first. (Windows does not deliver logoff and shutdown
+///   to processes that have loaded user32; they are then simply terminated, like any program.)
+mod console {
+    use std::{sync::Arc, time::Duration};
+
+    use anyhow::{Result, bail};
+    use tokio::sync::Notify;
+    use windows_sys::Win32::System::Console::{
+        CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT, SetConsoleCtrlHandler,
+    };
+
+    use super::OnceLock;
+
+    static SHUTDOWN: OnceLock<Arc<Notify>> = OnceLock::new();
+
+    unsafe extern "system" fn on_ctrl(kind: u32) -> i32 {
+        match kind {
+            CTRL_C_EVENT | CTRL_BREAK_EVENT => 1,
+            CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT => {
+                if let Some(shutdown) = SHUTDOWN.get() {
+                    // A stored permit: works even before `serve` waits on it.
+                    shutdown.notify_one();
+                }
+                loop {
+                    std::thread::sleep(Duration::from_secs(3600));
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    pub fn install_handler(shutdown: Arc<Notify>) -> Result<()> {
+        if SHUTDOWN.set(shutdown).is_err() {
+            bail!("console handler installed twice");
+        }
+        // SAFETY: `on_ctrl` is a valid handler for the life of the process.
+        if unsafe { SetConsoleCtrlHandler(Some(on_ctrl), 1) } == 0 {
+            bail!("SetConsoleCtrlHandler failed: {}", std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}

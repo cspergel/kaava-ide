@@ -124,3 +124,32 @@ async fn a_spawn_racing_shutdown_never_outlives_serve() {
         assert_no_children(Duration::from_secs(2), &what);
     }
 }
+
+/// Once shutdown starts, the port stops accepting at once, not only after every session has
+/// closed (up to the close grace and more): meanwhile its endpoint must not read as live, so a
+/// launcher starts (and waits for) a fresh supervisor instead of handing out one that is going away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_stops_accepting_before_sessions_have_closed() {
+    let _serial = LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let manager = Arc::new(SessionManager::new(1 << 16));
+    let _cleanup = KillOnDrop(Arc::clone(&manager));
+    // Ignores the close, so closing it takes the whole grace period.
+    manager.spawn(Program::Shell, ignoring_close(&dir.path().join("closed"))).unwrap();
+    let shutdown = Arc::new(Notify::new());
+    let task = tokio::spawn(serve(listener, TOKEN.into(), Arc::clone(&manager), Arc::clone(&shutdown)));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok(), "serving before shutdown");
+
+    shutdown.notify_one();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        assert!(Instant::now() < deadline, "port still accepts connections while sessions close");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!task.is_finished(), "the session should still be closing (grace period)");
+    tokio::time::timeout(T, task).await.expect("serve did not return").unwrap().unwrap();
+    assert_no_children(Duration::from_secs(2), "after serve returned");
+}

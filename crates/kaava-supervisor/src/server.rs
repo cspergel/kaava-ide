@@ -248,8 +248,8 @@ pub async fn serve(listener: TcpListener, token: Arc<str>, manager: Arc<SessionM
 }
 
 /// Accepts clients until `shutdown` is notified (by the caller, or a client's `shutdown`). Then it
-/// refuses new spawns, waits up to [`SPAWN_DRAIN`] for those under way, ends all sessions
-/// ([`SessionManager::kill_all`]) and returns. `listener` must be bound to a loopback address.
+/// closes the listener, refuses new spawns, waits up to [`SPAWN_DRAIN`] for those under way, ends
+/// all sessions ([`SessionManager::kill_all`]) and returns. `listener` must be bound to a loopback address.
 pub async fn serve_with(
     listener: TcpListener,
     token: Arc<str>,
@@ -283,15 +283,17 @@ pub async fn serve_with(
                     }
                 });
             }
-            _ = shared.shutdown.notified() => {
-                let _ = tokio::time::timeout(SPAWN_DRAIN, shared.spawns.close_and_wait()).await;
-                // Blocks for up to the close grace period: not on a runtime worker.
-                let m = Arc::clone(&shared.manager);
-                tokio::task::spawn_blocking(move || m.kill_all()).await?;
-                return Ok(());
-            }
+            _ = shared.shutdown.notified() => break,
         }
     }
+    // Stop accepting first: closing sessions can take seconds, and meanwhile the endpoint must
+    // not read as live (a launcher would hand out a supervisor that is going away).
+    drop(listener);
+    let _ = tokio::time::timeout(SPAWN_DRAIN, shared.spawns.close_and_wait()).await;
+    // Blocks for up to the close grace period: not on a runtime worker.
+    let m = Arc::clone(&shared.manager);
+    tokio::task::spawn_blocking(move || m.kill_all()).await?;
+    Ok(())
 }
 
 async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Arc<Shared>) -> Result<()> {

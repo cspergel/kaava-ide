@@ -48,6 +48,89 @@ pub fn live_children() -> Vec<(u32, String)> {
     found
 }
 
+/// A running process, held open so its id cannot be reused while a test watches it.
+#[derive(Debug)]
+pub struct Proc {
+    pub pid: u32,
+    pub name: String,
+    handle: std::os::windows::io::OwnedHandle,
+}
+
+impl Proc {
+    /// Opens `pid` for waiting; `None` if it has already exited (or cannot be opened).
+    pub fn open(pid: u32, name: &str) -> Option<Self> {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::{
+            Foundation::WAIT_TIMEOUT,
+            System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+        };
+        // SAFETY: the handle is checked, then owned by OwnedHandle (closed on drop).
+        unsafe {
+            let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if h.is_null() {
+                return None;
+            }
+            let handle = OwnedHandle::from_raw_handle(h);
+            (WaitForSingleObject(h, 0) == WAIT_TIMEOUT).then(|| Proc { pid, name: name.into(), handle })
+        }
+    }
+
+    /// Whether it has exited within `limit`.
+    pub fn exited_within(&self, limit: Duration) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
+        let ms = u32::try_from(limit.as_millis()).unwrap_or(u32::MAX);
+        // SAFETY: the handle is open for as long as self lives.
+        unsafe { WaitForSingleObject(self.handle.as_raw_handle(), ms) == WAIT_OBJECT_0 }
+    }
+}
+
+/// Every running process (pid, parent pid, exe name).
+fn all_processes() -> Vec<(u32, u32, String)> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+        System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
+    };
+    let mut found = Vec::new();
+    // SAFETY: plain Win32 calls on a snapshot handle this function opens and closes itself.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        assert_ne!(snap, INVALID_HANDLE_VALUE, "process snapshot failed");
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snap, &mut e) != 0;
+        while more {
+            let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            found.push((e.th32ProcessID, e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..len])));
+            more = Process32NextW(snap, &mut e) != 0;
+        }
+        CloseHandle(snap);
+    }
+    found
+}
+
+/// `root` and all of its running descendants, each held open. A descendant whose parent has
+/// already exited is not found (Windows does not reparent), so take this while the tree is whole.
+pub fn process_tree(root: u32) -> Vec<Proc> {
+    let all = all_processes();
+    let mut seen = std::collections::HashSet::from([root]);
+    let mut frontier = vec![root];
+    let mut tree = Vec::new();
+    while let Some(parent) = frontier.pop() {
+        if let Some((_, _, name)) = all.iter().find(|(pid, _, _)| *pid == parent)
+            && let Some(p) = Proc::open(parent, name)
+        {
+            tree.push(p);
+        }
+        // Parent ids may be stale (a dead parent's id reused): `seen` keeps this finite.
+        for (pid, _, _) in all.iter().filter(|(_, ppid, _)| *ppid == parent) {
+            if seen.insert(*pid) {
+                frontier.push(*pid);
+            }
+        }
+    }
+    tree
+}
+
 #[derive(Debug)]
 pub enum Frame {
     Msg(ServerMsg),
