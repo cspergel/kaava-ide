@@ -190,12 +190,14 @@ pub(crate) struct Rows {
     gap: Option<(usize, Color)>,
     /// The cold writer: the last row ended with an erased cell that may be a placeholder.
     placeholder: bool,
+    /// The SGR of the last pens written (`set_pen`).
+    sgr: Vec<(Pen, Vec<u8>)>,
 }
 
 /// A terminal just reset: the default pen, no link.
 impl Default for Rows {
     fn default() -> Self {
-        Self { pen: Some(Pen::default()), link: None, open: false, wrap_fill: None, gap: None, placeholder: false }
+        Self { pen: Some(Pen::default()), link: None, open: false, wrap_fill: None, gap: None, placeholder: false, sgr: Vec::new() }
     }
 }
 
@@ -259,7 +261,18 @@ impl Rows {
 
     pub(crate) fn set_pen(&mut self, out: &mut Vec<u8>, pen: Pen) {
         if Some(pen) != self.pen {
-            pen.write_sgr(out);
+            // A line goes back and forth between a few pens: their SGR is kept, not formatted
+            // again (the cold history writes every row that leaves the hot one).
+            if let Some((_, sgr)) = self.sgr.iter().find(|(p, _)| *p == pen) {
+                out.extend_from_slice(sgr);
+            } else {
+                let start = out.len();
+                pen.write_sgr(out);
+                if self.sgr.len() == 4 {
+                    self.sgr.remove(0);
+                }
+                self.sgr.push((pen, out[start..].to_vec()));
+            }
             self.pen = Some(pen);
         }
     }
@@ -483,8 +496,12 @@ impl Rows {
                 None => {}
             }
         }
+        // A line that ends here ends at its last cell that is printed or has a background: the
+        // default cells after it are as a reset terminal has them.
+        let default_bg = Color::Named(NamedColor::Background);
+        let used = if continues { cols } else { cells.iter().rposition(|c| printed(c) || c.bg != default_bg).map_or(0, |i| i + 1) };
         let mut x = 0;
-        while x < cols {
+        while x < used {
             let cell = &cells[x];
             if printed(cell) {
                 self.flush_gap(out);
@@ -504,6 +521,21 @@ impl Rows {
                 }
                 print_cell(out, cell);
                 x += if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+                if cell.extra.is_none() && !cell.flags.contains(Flags::WIDE_CHAR) {
+                    // The cells after it with the same attributes and nothing else (most).
+                    let (fg, bg, flags) = (cell.fg, cell.bg, cell.flags);
+                    for c in &cells[x..used] {
+                        if c.flags != flags || c.fg != fg || c.bg != bg || c.extra.is_some() {
+                            break;
+                        }
+                        match c.c {
+                            '\t' => out.push(b' '),
+                            ch if ch.is_ascii() => out.push(ch as u8),
+                            ch => out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes()),
+                        }
+                        x += 1;
+                    }
+                }
                 continue;
             }
             if continues && x == cols - 1 && cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
@@ -520,15 +552,18 @@ impl Rows {
         }
         self.placeholder = continues && x == cols && !printed(&cells[cols - 1]) && !cells[cols - 1].flags.contains(Flags::WIDE_CHAR_SPACER);
         if !continues {
-            // Trailing erased cells: the default ones are as a reset terminal has them; others
-            // run to the row's end (EL).
+            // Trailing erased cells with a background: those reaching the row's end run to it (EL).
             match self.gap.take() {
-                Some((_, bg)) if bg != Color::Named(NamedColor::Background) => {
+                Some((_, bg)) if bg == default_bg => {}
+                Some((_, bg)) if used == cols => {
                     self.set_link(out, None);
                     self.set_pen(out, Pen { bg, ..Pen::default() });
                     out.extend_from_slice(&[GAP, GAP_TO_END, 0]);
                 }
-                _ => {}
+                gap => {
+                    self.gap = gap;
+                    self.flush_gap(out);
+                }
             }
             self.end_line(out);
         }
