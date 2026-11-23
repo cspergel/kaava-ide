@@ -87,6 +87,27 @@ describe('SessionView output', () => {
     expect(view.info.exit_code).toBe(3);
   });
 
+  it('shows an exit once, however often it is told (a pause of an ended session told it again)', () => {
+    const { term, view } = setup();
+    view.onAttached(info());
+    expect(view.onExited(3)).toBe(true);
+    expect(view.onExited(3)).toBe(false);
+    view.pause();
+    expect(view.onExited(3)).toBe(false);
+    expect(term.log).toEqual(['reset', 'text \r\n\x1b[2m[process exited with code 3]\x1b[0m\r\n']);
+  });
+
+  it('shows the exit again after a reset, on the replayed screen', () => {
+    const { term, view } = setup();
+    view.onAttached(info());
+    view.onExited(3);
+    view.onAttached(info(false)); // a full replay of the ended session
+    view.onOutput(bytes('last words'));
+    expect(view.onExited(3)).toBe(true);
+    expect(term.log.filter((l) => l.includes('process exited'))).toHaveLength(2);
+    expect(term.log.slice(-3)).toEqual(['reset', 'bytes last words', 'text \r\n\x1b[2m[process exited with code 3]\x1b[0m\r\n']);
+  });
+
   it('writes an exit without a code when there is none', () => {
     const { term, view } = setup();
     view.onAttached(info());
@@ -348,13 +369,41 @@ describe('SessionView paused (a hidden tab, FEATURE_PAUSE)', () => {
     expect(view.kittyFlags).toBe(5);
   });
 
-  it('starts over on a plain attached after a pause (the supervisor could not catch it up)', () => {
+  it('starts over on a plain attached after a pause (the supervisor could not catch it up), and stays paused', () => {
     const { term, view } = setup();
     view.onAttached(info());
     view.pause();
     view.onAttached(info(), 0, false);
     expect(term.log).toEqual(['reset', 'reset']);
-    expect(view.isPaused).toBe(false);
+    expect(view.isPaused).toBe(true);
+  });
+
+  it('only pause() and stream() say what this connection asked for: a late attached never does', () => {
+    // The reply to a resume sent before a later pause, or a resync queued before the pause, or the
+    // supervisor catching a hidden tab up by itself: each comes while the tab is (again) paused.
+    for (const catchUp of [true, false]) {
+      const { view } = setup();
+      view.onAttached(info());
+      view.pause();
+      view.stream();
+      view.pause();
+      view.onAttached(info(), 0, catchUp);
+      expect([view.isPaused, view.isStreaming], `catch_up ${catchUp}`).toEqual([true, false]);
+      view.stream();
+      view.onAttached(info(), 0, catchUp);
+      expect([view.isPaused, view.isStreaming], `catch_up ${catchUp}`).toEqual([false, true]);
+    }
+  });
+
+  it('a pause disarms the wait for a catch-up (main.ts times a switch with it)', () => {
+    const { term, view } = setup();
+    const caught: number[] = [];
+    view.onCaughtUp = (n) => caught.push(n);
+    view.pause();
+    view.onAttached(info(), 0, true);
+    view.onOutput(bytes('late'));
+    term.parse();
+    expect(caught).toEqual([]);
   });
 
   it('is told of the exit while paused, also when it was paused without ever being attached (a tab restored hidden)', () => {

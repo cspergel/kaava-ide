@@ -85,6 +85,19 @@ function welcome(ws: FakeSocket, features: string[] | undefined): void {
   ws.receive(features === undefined ? { type: 'welcome', supervisor_version: '0.0.1' } : { type: 'welcome', supervisor_version: '0.0.1', features });
 }
 
+/** Records every write main.ts makes to any terminal (parsed at once); clears the switch measures. */
+async function spyWrites(): Promise<string[]> {
+  const { Terminal } = await import('@xterm/xterm'); // the instance main.ts uses
+  const writes: string[] = [];
+  vi.spyOn(Terminal.prototype, 'write').mockImplementation(function (this: unknown, data: string | Uint8Array, done?: () => void) {
+    writes.push(typeof data === 'string' ? data : new TextDecoder().decode(data));
+    done?.();
+  });
+  await new Promise((r) => setTimeout(r, 50)); // a measure an earlier test left for the next frame
+  performance.clearMeasures('kaava:switch');
+  return writes;
+}
+
 const tabButtons = (): HTMLButtonElement[] => [...document.querySelectorAll<HTMLButtonElement>('#tabs button.tab')];
 
 beforeEach(() => {
@@ -213,6 +226,135 @@ describe('main.ts streams only the tab shown from a supervisor that lists `pause
     writes.length = 0;
     ws.receive({ type: 'attached', session: session(2), kitty_flags: 0 });
     expect(writes[0]).toBe('\x1bc\x1b[?25h');
+  });
+
+  // Stale messages: a reply or resync queued before a later pause or switch arrives after it.
+
+  it('a late attached for a tab paused meanwhile does not leave it paused when shown again', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0 });
+    tabButtons()[1].click(); // pause 1, resume 2
+    tabButtons()[0].click(); // pause 2, resume 1 -- before 2's attached arrives
+    ws.receive({ type: 'attached', session: session(2), kitty_flags: 0, catch_up: true }); // in flight
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0, catch_up: true });
+    const from = ws.sent.length;
+    tabButtons()[1].click();
+    expect(ws.since(from)).toEqual(['pause 1', 'resume 2', 'focus 2']);
+  });
+
+  it('an unsolicited resync of a tab that was paused meanwhile leaves it paused', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0 });
+    tabButtons()[1].click(); // pause 1
+    ws.receive({ type: 'attached', session: session(2), kitty_flags: 0, catch_up: true });
+    ws.receiveOutput(2, '');
+    tabButtons()[0].click(); // pause 2
+    ws.receive({ type: 'attached', session: session(2), kitty_flags: 0 }); // a resync queued before the pause
+    ws.receiveOutput(2, 'whole scrollback');
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0, catch_up: true });
+    const from = ws.sent.length;
+    tabButtons()[1].click();
+    expect(ws.since(from)).toEqual(['pause 1', 'resume 2', 'focus 2']);
+  });
+
+  it('a catch-up that arrives after the tab was left again is written as a catch-up, and times nothing', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0 });
+    const writes = await spyWrites();
+    tabButtons()[1].click(); // resume 2: the switch is timed
+    tabButtons()[0].click(); // pause 2 before its catch-up came
+    ws.receive({ type: 'attached', session: session(2), kitty_flags: 0, catch_up: true });
+    ws.receiveOutput(2, 'what it missed');
+    expect(writes).toEqual(['', '', 'what it missed']); // no reset
+    await new Promise((r) => setTimeout(r, 50));
+    expect(performance.getEntriesByName('kaava:switch')).toHaveLength(0);
+  });
+
+  it('a switch whose catch-up never came does not time a later resync', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2), session(3)] });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0 });
+    await spyWrites();
+    tabButtons()[1].click(); // resume 2, timed; its lane is dropped by the next pause
+    tabButtons()[2].click(); // pause 2, resume 3: the next switch
+    ws.receive({ type: 'attached', session: session(2), kitty_flags: 0 }); // a resync, long after
+    ws.receiveOutput(2, 'replay');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(performance.getEntriesByName('kaava:switch')).toHaveLength(0);
+    ws.receive({ type: 'attached', session: session(3), kitty_flags: 0, catch_up: true });
+    ws.receiveOutput(2, 'x');
+    ws.receiveOutput(3, 'caught up');
+    await vi.waitFor(() => expect(performance.getEntriesByName('kaava:switch')).toHaveLength(1));
+    expect((performance.getEntriesByName('kaava:switch')[0] as PerformanceMeasure).detail).toEqual({ session: 3, bytes: 9 });
+  });
+
+  it('a switch disarms the previous one even when the tab left is not paused', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1), { ...session(2), alive: false, exit_code: 0 }, session(3)] });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0 });
+    await spyWrites();
+    tabButtons()[1].click(); // resume 2 (an ended tab restored hidden), timed
+    ws.receive({ type: 'attached', session: { ...session(2), alive: false, exit_code: 0 }, kitty_flags: 0 });
+    tabButtons()[2].click(); // 2 has ended: not paused; the next switch all the same
+    ws.receiveOutput(2, 'its screen');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(performance.getEntriesByName('kaava:switch')).toHaveLength(0);
+  });
+
+  it('activity that was on its way when the tab was shown does not mark it', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    tabButtons()[1].click();
+    ws.receive({ type: 'activity', session_id: 2 }); // sent while it was paused
+    expect(tabButtons().map((b) => b.classList.contains('activity'))).toEqual([false, false]);
+  });
+
+  it('a switch while the connection is down is what the restore attaches', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2), session(3)] });
+    ws.drop();
+    tabButtons()[2].click(); // nothing is sent: there is no connection
+    const again = await vi.waitFor(() => FakeSocket.all[1] ?? Promise.reject(new Error('no reconnect yet')), { timeout: REFIND_DELAY_MS + 2000 });
+    again.open();
+    welcome(again, FEATURES);
+    tabButtons()[1].click(); // welcomed, not yet restored: nothing is paused or resumed yet
+    const from = again.sent.length;
+    again.receive({ type: 'sessions', sessions: [session(1), session(2), session(3)] });
+    expect(again.since(from)).toEqual(['pause 1', 'attach 2', 'pause 3', 'focus 2']);
+    expect(again.sent.filter((m) => m.type === 'pause' || m.type === 'resume')).toHaveLength(2);
+  });
+
+  // Ended sessions have no more output: pausing them saves nothing.
+
+  it('neither pauses nor resumes a tab whose session has ended once it shows the end', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0 });
+    ws.receive({ type: 'exited', session_id: 1, exit_code: 0 });
+    const from = ws.sent.length;
+    tabButtons()[1].click();
+    expect(ws.since(from)).toEqual(['resume 2', 'focus 2']);
+    const back = ws.sent.length;
+    tabButtons()[0].click();
+    expect(ws.since(back)).toEqual(['pause 2', 'focus 1']);
+  });
+
+  it('resumes an ended tab that was restored hidden, once, to show its screen', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1), { ...session(2), alive: false, exit_code: 1 }] });
+    const from = ws.sent.length;
+    tabButtons()[1].click();
+    expect(ws.since(from)).toEqual(['pause 1', 'resume 2', 'focus 2']);
+    ws.receive({ type: 'attached', session: { ...session(2), alive: false, exit_code: 1 }, kitty_flags: 0 });
+    ws.receiveOutput(2, 'its screen');
+    ws.receive({ type: 'exited', session_id: 2, exit_code: 1 });
+    tabButtons()[0].click();
+    const back = ws.sent.length;
+    tabButtons()[1].click();
+    expect(ws.since(back)).toEqual(['pause 1', 'focus 2']);
   });
 
   it('marks a hidden tab whose session ended as exited', async () => {

@@ -28,12 +28,16 @@ export class SessionView {
   private attached = false;
   /**
    * What this connection asked for: its live output (`attach` or `resume` sent), or `pause` sent
-   * (a hidden tab: no output, but `activity` and `exited`). `none` until then and once the
-   * connection is gone.
+   * (a hidden tab: output while its session is light; else only `activity` and `exited`). `none`
+   * until then and once the connection is gone. Only `pause()` and `stream()` change it (and a detach): an `attached` may
+   * be the late reply to a `resume` sent before a later `pause`, a resync queued before the pause,
+   * or the supervisor catching a hidden tab up by itself, and never says what was asked for.
    */
   private wanted: 'none' | 'live' | 'paused' = 'none';
   /** The next output frame is the replay of the session's scrollback. */
   private replayNext = false;
+  /** The terminal shows the session's exit (since its last reset). */
+  private exitShown = false;
   /** Replays xterm.js has started parsing and not yet finished. */
   private replaying = 0;
   /** Whether the session is in win32-input-mode (ConPTY's `ESC[?9001h`). Survives resets. */
@@ -69,12 +73,14 @@ export class SessionView {
   }
 
   /**
-   * We sent `pause` (FEATURE_PAUSE). Output already on its way is still written and its queries
-   * answered: the supervisor counts it as this client's. Until `resume`, the supervisor sends only
-   * `activity` and `exited`.
+   * We sent `pause` (FEATURE_PAUSE): the tab is hidden. Whatever output still comes (all of it
+   * while the session is light, what was on its way when the supervisor held it, and what follows
+   * a catch-up it sends by itself) is written and its queries answered: the supervisor counts it
+   * as this client's. While the tab is held, the supervisor sends only `activity` and `exited`.
    */
   pause(): void {
     this.wanted = 'paused';
+    this.onCaughtUp = undefined; // a switch to it is over: nothing to time
   }
 
   /** We sent `attach` or `resume`: an `attached` follows. */
@@ -94,8 +100,10 @@ export class SessionView {
   onAttached(info: SessionInfo, kittyFlags = 0, catchUp = false): void {
     this.info = info;
     this.attached = true;
-    this.wanted = 'live';
-    if (!catchUp) this.term.reset();
+    if (!catchUp) {
+      this.term.reset();
+      this.exitShown = false;
+    }
     this.term.write('', () => {
       this.kittyFlags = kittyFlags;
     });
@@ -154,11 +162,14 @@ export class SessionView {
   onCaughtUp?: (bytes: number) => void;
 
   /**
-   * `exited`. Returns false if it was dropped (neither attached nor paused). It follows the
-   * replay; for a paused tab it comes on its own (the replay comes with the next `resume`).
+   * `exited`. Returns false if it was dropped (neither attached nor paused) or the terminal shows
+   * the exit already (since its last reset: a replay of an ended session is followed by `exited`
+   * again, and shows it again). It follows the replay; for a paused tab it comes on its own (the
+   * replay comes with the next `resume`).
    */
   onExited(exitCode: number | null): boolean {
-    if (!this.attached && this.wanted !== 'paused') return false;
+    if ((!this.attached && this.wanted !== 'paused') || this.exitShown) return false;
+    this.exitShown = true;
     this.info = { ...this.info, alive: false, exit_code: exitCode };
     const code = exitCode === null ? '' : ` with code ${exitCode}`;
     this.term.write(`\r\n\x1b[2m[process exited${code}]\x1b[0m\r\n`);

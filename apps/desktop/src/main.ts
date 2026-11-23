@@ -80,9 +80,10 @@ let features: readonly string[] = [];
 /** Whether this supervisor tracks kitty keyboard flags: only then are they answered and used. */
 const kittySupported = (): boolean => features.includes(FEATURE_KITTY);
 /**
- * Whether hidden tabs can be paused (FEATURE_PAUSE): then only the tab shown receives its output,
- * and the others are caught up when shown. Hidden tabs otherwise cost the UI a parse of all their
- * output (a hidden flood: about a third of a core).
+ * Whether hidden tabs can be paused (FEATURE_PAUSE): then a hidden tab receives its output only
+ * while it is light (so its terminal answers the app's queries), and is caught up after a heavy
+ * stretch. Hidden tabs otherwise cost the UI a parse of all their output (a hidden flood: about a
+ * third of a core).
  */
 const pausing = (): boolean => features.includes(FEATURE_PAUSE);
 /**
@@ -345,9 +346,13 @@ function activate(tab: Tab): void {
     t.button.setAttribute('aria-selected', String(shown));
   }
   tab.button.classList.remove('activity');
+  // A switch still waiting for its catch-up is over (the catch-up may never come: a pause dropped it).
+  for (const t of order) t.view.onCaughtUp = undefined;
   if (pausing() && link === 'open') {
-    // Only the tab shown streams; the one left is caught up when it is shown again.
-    if (left !== tab && current(left) && left.view.isStreaming) {
+    // The tab left is hidden: the supervisor streams it while its output is light and holds it
+    // (to be caught up) while it is heavy; the tab shown streams. An ended
+    // session writes nothing more: pausing it would save nothing, and cost a replay when shown.
+    if (left !== tab && current(left) && left.view.isStreaming && left.view.info.alive) {
       send(msg.pause(left.view.info.session_id));
       left.view.pause();
     }
