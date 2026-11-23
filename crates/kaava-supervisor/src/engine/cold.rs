@@ -104,6 +104,11 @@ impl Cold {
         }
     }
 
+    /// Drops everything held (ED 3, as xterm.js clears its scrollback).
+    pub fn clear(&mut self) {
+        *self = Self { max_lines: self.max_lines, ..Self::default() };
+    }
+
     /// The row writer's state after the last row: a snapshot continues from it.
     pub(crate) fn rows(&self) -> &Rows {
         &self.rows

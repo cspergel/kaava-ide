@@ -22,6 +22,8 @@ pub mod cold;
 pub mod snapshot;
 pub mod width;
 
+
+
 /// Bytes of cells the hot history may hold (the plan's memory strategy).
 pub const HOT_BUDGET: usize = 3 * 512 * 1024;
 /// xterm.js's own minimum (`BufferService` `MINIMUM_COLS` / `MINIMUM_ROWS`).
@@ -63,6 +65,9 @@ pub struct Engine {
     term: Term<Silent>,
     parser: Processor<NoSync>,
     cold: cold::Cold,
+    /// Where ED 3 ends in the step being parsed (`find_ed3`), and the last bytes before it.
+    ed3_tail: ([u8; 3], usize),
+    ed3: Vec<usize>,
     /// ConPTY's win32-input-mode (`?9001`): ignored by the engine, carried by a snapshot.
     win32: bool,
 }
@@ -92,13 +97,24 @@ impl Engine {
         let term = Term::new(config(c, r), &TermSize::new(c, r), Silent);
         let mut cold = cold::Cold::default();
         cold.set_max_lines(cold::max_lines(hot_lines(c, r)));
-        Self { term, parser: Processor::new(), cold, win32: false }
+        Self { term, parser: Processor::new(), cold, ed3_tail: ([0; 3], 0), ed3: Vec::new(), win32: false }
     }
 
     /// Applies delivered output; whole lines leaving the hot history go to the cold history.
     pub fn feed(&mut self, bytes: &[u8]) {
         for step in bytes.chunks(FEED_STEP) {
-            self.parser.advance(&mut self.term, step);
+            // ED 3 clears xterm.js's scrollback: the engine's cold part is its oldest lines.
+            self.find_ed3(step);
+            let mut from = 0;
+            for &at in &self.ed3 {
+                self.parser.advance(&mut self.term, &step[from..at]);
+                from = at;
+                // Only the active buffer's (xterm.js's `eraseInDisplay`).
+                if !self.term.mode().contains(TermMode::ALT_SCREEN) {
+                    self.cold.clear();
+                }
+            }
+            self.parser.advance(&mut self.term, &step[from..]);
             let keep = hot_lines(self.term.columns(), self.term.screen_lines());
             if self.term.main_grid().history_size() > keep + DRAIN_SLACK {
                 self.drain(keep);
@@ -111,6 +127,34 @@ impl Engine {
         // restored from a snapshot splits it as the one it came from (G11, also once the cold
         // caps cut it).
         self.drain(hot_lines(self.term.columns(), self.term.screen_lines()));
+    }
+
+    /// Where ED 3 (`CSI 3 J`, as applications write it) ends in `step`, into `self.ed3`, also one
+    /// that began in the bytes before. A search for the literal: a scanner of every sequence
+    /// would cost the parse a sixth (claude-like), and an ESC inside any string ends it, so the
+    /// literal is always the sequence.
+    fn find_ed3(&mut self, step: &[u8]) {
+        const ED3: &[u8] = b"\x1b[3J";
+        self.ed3.clear();
+        let n = self.ed3_tail.1;
+        if n > 0 {
+            let mut joined = [0u8; 6];
+            let k = step.len().min(3);
+            joined[..n].copy_from_slice(&self.ed3_tail.0[..n]);
+            joined[n..n + k].copy_from_slice(&step[..k]);
+            if let Some(i) = memchr::memmem::find(&joined[..n + k], ED3) {
+                self.ed3.push(i + ED3.len() - n);
+            }
+        }
+        self.ed3.extend(memchr::memmem::find_iter(step, ED3).map(|i| i + ED3.len()));
+        // The last bytes, for a sequence split at the step's end.
+        let mut tail = [0u8; 3];
+        let keep = (n + step.len()).min(3);
+        let from_step = keep.min(step.len());
+        let from_tail = keep - from_step;
+        tail[..from_tail].copy_from_slice(&self.ed3_tail.0[n - from_tail..n]);
+        tail[from_tail..keep].copy_from_slice(&step[step.len() - from_step..]);
+        self.ed3_tail = (tail, keep);
     }
 
     /// Moves the main screen's history rows older than the newest `keep` to the cold history.
@@ -390,5 +434,27 @@ mod tests {
             f.feed(b"ab");
         }
         assert_eq!(f.cold().bytes(), e.cold().bytes());
+    }
+
+    #[test]
+    fn ed_3_clears_the_cold_history_too() {
+        // xterm.js clears its whole scrollback; the cold part is its oldest lines.
+        let mut e = Engine::new(300, 3);
+        let lines: String = (0..400).map(|n| format!("line {n}\r\n")).collect();
+        e.feed(lines.as_bytes());
+        assert!(e.cold().line_count() > 100);
+        // In the alternate screen, ED 3 clears that buffer's own.
+        e.feed(b"\x1b[?1049h\x1b[3J\x1b[?1049l");
+        assert!(e.cold().line_count() > 100);
+        // Split across feeds.
+        e.feed(b"x\r\n\x1b[3");
+        e.feed(b"Jafter");
+        assert!(e.cold().is_empty() && e.term().grid().history_size() == 0);
+        let mut s = Vec::new();
+        e.snapshot(&mut s);
+        assert!(!String::from_utf8_lossy(&s).contains("line 1"), "{:?}", String::from_utf8_lossy(&s));
+        // Lines after it go cold again.
+        e.feed(lines.as_bytes());
+        assert!(e.cold().line_count() > 100);
     }
 }
