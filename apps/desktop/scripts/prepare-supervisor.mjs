@@ -1,5 +1,6 @@
 // Builds kaava-supervisor.exe next to the desktop exe, for the same profile (`pnpm dev` / `build`;
-// `--release` / `--debug` to choose by hand),
+// `--release` / `--debug` to choose by hand, as this script's own arguments:
+// `node scripts/prepare-supervisor.mjs --release`, not `pnpm dev --release`, which hands them to vite),
 // in the target directory cargo uses (CARGO_TARGET_DIR, else <repo>/target), and checks that the
 // bundled ConPTY (conpty.dll + OpenConsole.exe, which the supervisor's build script puts there)
 // sits next to it.

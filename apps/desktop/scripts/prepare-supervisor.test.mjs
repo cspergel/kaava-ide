@@ -103,10 +103,12 @@ describe('missingConpty', () => {
 });
 
 describe('supervisorProfile', () => {
-  // What @tauri-apps/cli 2.12.6 passes its hooks (captured 2026-11-23 with a beforeBuildCommand that
-  // printed its environment): every hook gets TAURI_ENV_PLATFORM, _ARCH, _FAMILY, _PLATFORM_VERSION
-  // and _TARGET_TRIPLE; TAURI_ENV_DEBUG is "true" for `tauri dev` and `tauri build --debug`, and
-  // not set at all for a release `tauri build` (never "false").
+  // What @tauri-apps/cli 2.12.6 passes its hooks (captured 2026-11-23, and again for `tauri build`,
+  // `tauri build --debug` and `tauri dev`, with a beforeBuildCommand / beforeDevCommand that wrote
+  // its environment and exited 1): every hook gets TAURI_ENV_PLATFORM, _ARCH, _FAMILY,
+  // _PLATFORM_VERSION and _TARGET_TRIPLE (and TAURI_CONFIG, TAURI_CLI_VERBOSITY); TAURI_ENV_DEBUG
+  // is "true" for `tauri dev` and `tauri build --debug`, and not set at all for a release
+  // `tauri build` (never "false").
   const TAURI = { TAURI_ENV_ARCH: 'x86_64', TAURI_ENV_FAMILY: 'windows', TAURI_ENV_PLATFORM: 'windows', TAURI_ENV_PLATFORM_VERSION: '10.0.26200', TAURI_ENV_TARGET_TRIPLE: 'x86_64-pc-windows-msvc' };
 
   it('is release for a release `tauri build`, which sets no TAURI_ENV_DEBUG', () => {
@@ -120,6 +122,17 @@ describe('supervisorProfile', () => {
   it('is debug when run by hand (`pnpm dev`, `pnpm build`: no Tauri variables)', () => {
     expect(supervisorProfile({}, [])).toBe('debug');
     expect(supervisorProfile({ TAURI_ENV_DEBUG: 'false' }, [])).toBe('debug');
+  });
+
+  it('is debug when run by hand with stray TAURI_ENV_* variables but none Tauri always sets', () => {
+    // Left in a shell by an earlier experiment, or set by hand: not a Tauri hook.
+    expect(supervisorProfile({ TAURI_ENV_ARCH: 'x86_64' }, [])).toBe('debug');
+    expect(supervisorProfile({ TAURI_ENV_TARGET_TRIPLE: 'x86_64-pc-windows-msvc', TAURI_ENV_FAMILY: 'windows' }, [])).toBe('debug');
+    expect(supervisorProfile({ TAURI_ENV_PLATFORM: '' }, [])).toBe('debug');
+  });
+
+  it('is release for a Tauri hook, which always has TAURI_ENV_PLATFORM, whatever else it lacks', () => {
+    expect(supervisorProfile({ TAURI_ENV_PLATFORM: 'windows' }, [])).toBe('release');
   });
 
   it('is what --release or --debug says, whatever the environment', () => {

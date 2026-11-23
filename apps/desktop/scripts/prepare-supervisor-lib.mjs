@@ -21,18 +21,21 @@ export function lockedExe(output, exe) {
 
 /**
  * The cargo profile to build the supervisor with: the desktop exe's. `--release` or `--debug` among
- * the script's arguments decides. Otherwise, when the Tauri CLI runs it (as `beforeDevCommand` /
- * `beforeBuildCommand`; it gives every hook TAURI_ENV_PLATFORM and the other TAURI_ENV_*
- * variables), release unless TAURI_ENV_DEBUG is "true": Tauri 2 sets that only for `tauri dev`
- * and `tauri build --debug`, and leaves it unset for a release build (it never sets "false", so
- * testing for "false" built a debug supervisor for every release build). Run by hand (`pnpm dev`,
- * `pnpm build`), debug.
+ * the script's own arguments decides: `node scripts/prepare-supervisor.mjs --release`. (Not
+ * `pnpm dev --release` or `pnpm build --release`: pnpm appends those to the script's last command,
+ * vite, and this script never sees them.) Otherwise, when the Tauri CLI runs it (as
+ * `beforeDevCommand` / `beforeBuildCommand`: Tauri 2.12 gives every hook TAURI_ENV_PLATFORM,
+ * _ARCH, _FAMILY, _PLATFORM_VERSION and _TARGET_TRIPLE), release unless TAURI_ENV_DEBUG is "true":
+ * Tauri 2 sets that only for `tauri dev` and `tauri build --debug`, and leaves it unset for a
+ * release build (it never sets "false", so testing for "false" built a debug supervisor for every
+ * release build). A hook is told by TAURI_ENV_PLATFORM, which Tauri always sets: stray TAURI_ENV_*
+ * variables left in a shell do not make a hand run (`pnpm dev`, `pnpm build`) release; that is debug.
  * @returns {'release' | 'debug'}
  */
 export function supervisorProfile(env, argv) {
   if (argv.includes('--release')) return 'release';
   if (argv.includes('--debug')) return 'debug';
-  const byTauri = Object.keys(env).some((k) => k.startsWith('TAURI_ENV_') && k !== 'TAURI_ENV_DEBUG');
+  const byTauri = Boolean(env.TAURI_ENV_PLATFORM);
   return byTauri && env.TAURI_ENV_DEBUG !== 'true' ? 'release' : 'debug';
 }
 
