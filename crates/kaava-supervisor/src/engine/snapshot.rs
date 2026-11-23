@@ -3,11 +3,16 @@
 use std::io::Write as _;
 
 use alacritty_terminal::{
-    grid::Row,
-    index::Column,
-    term::cell::{Cell, Flags, Hyperlink},
-    vte::ansi::{Color, NamedColor},
+    grid::{Charsets, Dimensions, Grid, Row},
+    index::{Column, Line, Point},
+    term::{
+        Term, TermMode,
+        cell::{Cell, Flags, Hyperlink},
+    },
+    vte::ansi::{CharsetIndex, Color, CursorShape, NamedColor, StandardCharset},
 };
+
+use super::{Silent, cold::Cold};
 
 /// The cell flags a pen carries (the rest are layout: wide chars, wrapping, `WRITTEN`).
 const PEN_FLAGS: Flags = Flags::BOLD
@@ -117,7 +122,7 @@ fn open_link(out: &mut Vec<u8>, link: &Hyperlink) {
 const CLOSE_LINK: &[u8] = b"\x1b]8;;\x1b\\";
 
 /// Writes rows: the pen and the link carry from one row to the next within a logical line.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Rows {
     pen: Pen,
     link: Option<Hyperlink>,
@@ -221,5 +226,446 @@ impl Rows {
         self.set_link(out, None);
         self.set_pen(out, Pen::default());
         out.extend_from_slice(b"\r\n");
+    }
+}
+
+fn cup(out: &mut Vec<u8>, line: usize, column: usize) {
+    let _ = write!(out, "\x1b[{};{}H", line + 1, column + 1);
+}
+
+/// `ESC ( x` / `ESC ) x` for G0 and G1 where either differs from ASCII, and SO when G1 is the
+/// active set. Returns whether it wrote anything. (G2 and G3 are not carried.)
+fn charsets(out: &mut Vec<u8>, sets: &Charsets, active: CharsetIndex) -> bool {
+    let code = |c: StandardCharset| match c {
+        StandardCharset::Ascii => b'B',
+        StandardCharset::SpecialCharacterAndLineDrawing => b'0',
+    };
+    let (g0, g1) = (sets[CharsetIndex::G0], sets[CharsetIndex::G1]);
+    let ascii = StandardCharset::Ascii;
+    if g0 == ascii && g1 == ascii && active == CharsetIndex::G0 {
+        return false;
+    }
+    out.extend_from_slice(&[0x1b, b'(', code(g0), 0x1b, b')', code(g1)]);
+    if active == CharsetIndex::G1 {
+        out.push(0x0e); // SO
+    }
+    true
+}
+
+/// Every row of `grid`, its history first: CRLF between logical lines, none after the last row.
+fn grid_rows(rows: &mut Rows, grid: &Grid<Cell>, out: &mut Vec<u8>) {
+    let last = Column(grid.columns() - 1);
+    let bottom = grid.screen_lines() as i32 - 1;
+    for line in -(grid.history_size() as i32)..=bottom {
+        let row = &grid[Line(line)];
+        let continues = row[last].flags.contains(Flags::WRAPLINE);
+        rows.row(out, row, continues);
+        if line < bottom && !continues {
+            rows.end_line(out);
+        }
+    }
+}
+
+/// The snapshot of `term` and its cold history: a VT stream that rebuilds the state in a terminal
+/// just reset (`ESC c`, written by the client first). It writes, in order: the cold history; with
+/// the alternate screen up, the main screen and its cursor, then `?1049h`; the active screen's
+/// rows; the saved cursor, scroll region, modes, title; then the cursor (a pending wrap by
+/// rewriting the last cell), its pen, the character sets and the cursor's visibility. It never
+/// writes a query.
+pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
+    cold.write_to(out);
+    // A logical line the cold part holds only the start of continues in the hot part.
+    let mut rows = cold.rows().clone();
+    let mode = *term.mode();
+    if mode.contains(TermMode::ALT_SCREEN) {
+        let main = term.main_grid();
+        grid_rows(&mut rows, main, out);
+        // `?1049h` saves the main cursor with its pen, as when the application entered it.
+        cup(out, main.cursor.point.line.0 as usize, main.cursor.point.column.0);
+        rows.set_pen(out, Pen::of(&main.cursor.template));
+        out.extend_from_slice(b"\x1b[?1049h");
+        // xterm.js fills the alternate screen with the pen's background: clear it with the
+        // default one, so erased cells skipped below are the default.
+        rows.set_pen(out, Pen::default());
+        out.extend_from_slice(b"\x1b[2J\x1b[H");
+        rows.wrapping = false;
+    }
+    let grid = term.grid();
+    grid_rows(&mut rows, grid, out);
+
+    // The saved cursor (DECSC), unless it is the reset one.
+    let saved = &grid.saved_cursor;
+    let active = term.active_charset();
+    if saved.point != Point::default() || Pen::of(&saved.template) != Pen::default() || saved.charsets != Charsets::default() {
+        // xterm.js saves the active set's mapping only: the active set is the one to designate.
+        let designated = charsets(out, &saved.charsets, active);
+        cup(out, saved.point.line.0 as usize, saved.point.column.0);
+        rows.set_pen(out, Pen::of(&saved.template));
+        out.extend_from_slice(b"\x1b7");
+        if designated {
+            out.extend_from_slice(b"\x1b(B\x1b)B\x0f");
+        }
+    }
+    let region = term.scroll_region();
+    if region != (Line(0)..Line(grid.screen_lines() as i32)) {
+        let _ = write!(out, "\x1b[{};{}r", region.start.0 + 1, region.end.0);
+    }
+    for (on, set) in [
+        (mode.contains(TermMode::APP_CURSOR), &b"\x1b[?1h"[..]),
+        (mode.contains(TermMode::APP_KEYPAD), b"\x1b="),
+        (mode.contains(TermMode::MOUSE_REPORT_CLICK), b"\x1b[?1000h"),
+        (mode.contains(TermMode::MOUSE_DRAG), b"\x1b[?1002h"),
+        (mode.contains(TermMode::MOUSE_MOTION), b"\x1b[?1003h"),
+        (mode.contains(TermMode::UTF8_MOUSE), b"\x1b[?1005h"),
+        (mode.contains(TermMode::SGR_MOUSE), b"\x1b[?1006h"),
+        (mode.contains(TermMode::FOCUS_IN_OUT), b"\x1b[?1004h"),
+        (mode.contains(TermMode::BRACKETED_PASTE), b"\x1b[?2004h"),
+        (!mode.contains(TermMode::ALTERNATE_SCROLL), b"\x1b[?1007l"),
+        (!mode.contains(TermMode::URGENCY_HINTS), b"\x1b[?1042l"),
+        (mode.contains(TermMode::INSERT), b"\x1b[4h"),
+        (mode.contains(TermMode::LINE_FEED_NEW_LINE), b"\x1b[20h"),
+        // Last: the rows above are written with autowrap on.
+        (!mode.contains(TermMode::LINE_WRAP), b"\x1b[?7l"),
+        (win32, b"\x1b[?9001h"),
+    ] {
+        if on {
+            out.extend_from_slice(set);
+        }
+    }
+    // DECSCUSR only if the application set one: Kaava's own cursor otherwise.
+    if let Some(style) = term.cursor_style_set() {
+        let shape = match style.shape {
+            CursorShape::Underline => 3,
+            CursorShape::Beam => 5,
+            _ => 1,
+        };
+        let _ = write!(out, "\x1b[{} q", shape + u8::from(!style.blinking));
+    }
+    if let Some(title) = term.title() {
+        let _ = write!(out, "\x1b]2;{title}\x07");
+    }
+
+    // The cursor, relative to the region in origin mode.
+    let cursor = &grid.cursor;
+    let top = if mode.contains(TermMode::ORIGIN) {
+        out.extend_from_slice(b"\x1b[?6h");
+        region.start.0
+    } else {
+        0
+    };
+    let (line, column) = (cursor.point.line, cursor.point.column);
+    if cursor.input_needs_wrap {
+        // Rewrite the last cell, so the next print wraps (xterm.js's `x == cols`). Before the
+        // character sets are designated: the cell holds the character as already mapped.
+        let row = &grid[line];
+        let at = if row[column].flags.contains(Flags::WIDE_CHAR_SPACER) && column.0 > 0 { column - 1 } else { column };
+        cup(out, (line.0 - top) as usize, at.0);
+        let cell = &row[at];
+        rows.set_pen(out, Pen::of(cell));
+        rows.set_link(out, cell.hyperlink());
+        let mut buf = [0; 4];
+        let c = if cell.c == '\t' { ' ' } else { cell.c };
+        out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+        for &z in cell.zerowidth().unwrap_or_default() {
+            out.extend_from_slice(z.encode_utf8(&mut buf).as_bytes());
+        }
+    } else {
+        cup(out, (line.0 - top) as usize, column.0);
+    }
+    rows.set_pen(out, Pen::of(&cursor.template));
+    rows.set_link(out, cursor.template.hyperlink());
+    charsets(out, &cursor.charsets, active);
+    if !mode.contains(TermMode::SHOW_CURSOR) {
+        out.extend_from_slice(b"\x1b[?25l");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alacritty_terminal::{
+        grid::Dimensions,
+        index::{Column, Line},
+        term::{TermMode, cell::Flags},
+        vte::ansi::{CharsetIndex, Color, NamedColor},
+    };
+
+    use super::super::Engine;
+    use crate::vt::{Scanner, VtEvent};
+
+    fn snap(e: &Engine) -> Vec<u8> {
+        let mut out = Vec::new();
+        e.snapshot(&mut out);
+        out
+    }
+
+    fn engine(cols: u16, rows: u16, stream: &[u8]) -> Engine {
+        let mut e = Engine::new(cols, rows);
+        e.feed(stream);
+        e
+    }
+
+    #[track_caller]
+    fn assert_snap(cols: u16, rows: u16, stream: &[u8], want: &[u8]) {
+        let got = snap(&engine(cols, rows, stream));
+        assert_eq!(String::from_utf8_lossy(&got), String::from_utf8_lossy(want));
+    }
+
+    /// A stream with most of what a snapshot must carry (after the research torture stream).
+    pub(crate) fn torture() -> Vec<u8> {
+        let mut s = String::from("\x1b]0;Kaava torture ✓\x07\x1b[?2004h\x1b[?1004h\x1b[?1000h\x1b[?1006h\x1b[?1h\x1b=\x1b[5 q");
+        for n in 0..60 {
+            s += &format!(
+                "line {n:03} \x1b[1mbold\x1b[22m \x1b[2mdim\x1b[22m \x1b[3mital\x1b[23m \x1b[4mul\x1b[24m \x1b[4:3mcurly\x1b[4:0m \x1b[21mdbl\x1b[24m \x1b[5mblink\x1b[25m \x1b[7minv\x1b[27m \x1b[8mhid\x1b[28m \x1b[9mstrike\x1b[29m \x1b[53mover\x1b[55m\r\n"
+            );
+            s += &format!(
+                "\x1b[3{}m16c\x1b[9{}mbright\x1b[38;5;{}m256\x1b[38;2;{};{};{}mtrue\x1b[48;2;20;40;{}mbg\x1b[58;2;255;0;0m\x1b[4mulc\x1b[0m 日本語テキスト 🚀✅ ✓✗ ❤️ e\u{301} a\u{308} 한국어 ─│┌┐ 🇯🇵 \x1b]8;;https://example.com/{n}\x1b\\link{n}\x1b]8;;\x1b\\\r\n",
+                n % 8,
+                n % 8,
+                n * 4 % 256,
+                n * 4,
+                255 - n * 4,
+                128,
+                n * 4
+            );
+            if n % 10 == 0 {
+                s += &format!("{}\r\n", "wrap-me-".repeat(40));
+                s += "\x1b(0lqqqqk\x1b(B box\r\n";
+                s += "\x1b[44m\x1b[Kblue to the end\x1b[0m\r\n";
+                s += "tab\there\x1b[5Gerased\x1b[2X\r\n";
+            }
+        }
+        s += "\x1b[>5u\r\n\r\n\r\n\r\n\r\n\r\n";
+        for f in 0..20 {
+            s += "\x1b[?2026h\x1b[6A\r";
+            for l in 0..6 {
+                s += &format!("\x1b[2K\x1b[38;2;214;178;94m{}\x1b[0m │ frame {f:05} row {l} {}\x1b[K\r\n", ['⠋', '⠙', '⠹', '⠸'][f % 4], "·".repeat((f + l) % 40));
+            }
+            s += "\x1b[?2026l";
+        }
+        s += "\x1b[3;18r\x1b[18;1Hin scroll region A\r\nin scroll region B\r\n\x1b[r";
+        s += "\x1b[?25l\x1b[10;20Hcursor here";
+        s.into_bytes()
+    }
+
+    /// A fresh engine fed the snapshot snapshots to the same bytes (G11), and has the same state.
+    #[track_caller]
+    fn assert_round_trip(cols: u16, rows: u16, stream: &[u8]) -> Vec<u8> {
+        let a = engine(cols, rows, stream);
+        let first = snap(&a);
+        let b = Engine::restore(cols, rows, &first);
+        let second = snap(&b);
+        assert!(first == second, "snapshots differ:\n{}\n---\n{}", String::from_utf8_lossy(&first), String::from_utf8_lossy(&second));
+        let (ta, tb) = (a.term(), b.term());
+        assert_eq!(ta.grid().cursor.point, tb.grid().cursor.point);
+        assert_eq!(ta.grid().cursor.input_needs_wrap, tb.grid().cursor.input_needs_wrap);
+        assert_eq!(ta.grid().saved_cursor.point, tb.grid().saved_cursor.point);
+        assert_eq!(*ta.mode() & !TermMode::KITTY_KEYBOARD_PROTOCOL, *tb.mode());
+        assert_eq!(ta.title(), tb.title());
+        assert_eq!(ta.scroll_region(), tb.scroll_region());
+        first
+    }
+
+    #[test]
+    fn round_trip_is_idempotent() {
+        assert_round_trip(120, 30, &torture());
+        // The torture prefix with the cursor moved up, content below it.
+        let mut up = torture();
+        up.extend_from_slice(b"\x1b[?25h\x1b[10;1H");
+        assert_round_trip(120, 30, &up);
+        // Enough history to fill the cold part, at another size.
+        let mut long = Vec::new();
+        for n in 0..3_000 {
+            long.extend_from_slice(format!("\x1b[3{}mline {n}\x1b[0m {}\r\n", n % 8, "x".repeat(n % 150)).as_bytes());
+        }
+        assert_round_trip(80, 24, &long);
+        // The alternate screen with history: the main screen is written first, then its cursor.
+        let mut alt = long.clone();
+        alt.extend_from_slice(b"\x1b[5;7H\x1b[1;31m\x1b[?1049h\x1b[0mfull screen\x1b[3;3Hthere\x1b7\x1b[20;1H");
+        let s = assert_round_trip(80, 24, &alt);
+        assert!(s.windows(8).any(|w| w == b"\x1b[?1049h"), "the alternate screen is entered");
+        let b = Engine::restore(80, 24, &s);
+        assert!(b.mode().contains(TermMode::ALT_SCREEN));
+        let main = b.term().main_grid();
+        assert_eq!((main.cursor.point.line, main.cursor.point.column), (Line(4), Column(6)), "the main cursor, for ?1049l");
+        assert!(main.cursor.template.flags.contains(Flags::BOLD));
+        assert_eq!(b.term().grid()[Line(4)][Column(6)].c, 'f', "written where the main cursor was");
+        assert_eq!((b.term().grid().saved_cursor.point.line, b.term().grid().saved_cursor.point.column), (Line(2), Column(7)));
+        assert!(main.history_size() > 0 && b.cold().line_count() > 0);
+    }
+
+    #[test]
+    fn erased_cells_stay_erased_and_written_spaces_stay_written() {
+        assert_snap(10, 3, b"ab  c", b"ab  c\r\n\r\n\x1b[1;6H");
+        assert_snap(10, 3, b"abcdef\x1b[3G\x1b[2X", b"ab\x1b[2Cef\r\n\r\n\x1b[1;3H");
+        let e = Engine::restore(10, 3, &snap(&engine(10, 3, b"abcdef\x1b[3G\x1b[2X")));
+        let row = &e.term().grid()[Line(0)];
+        assert!(row[Column(1)].flags.contains(Flags::WRITTEN));
+        assert!(!row[Column(2)].flags.contains(Flags::WRITTEN));
+        assert!(row[Column(4)].flags.contains(Flags::WRITTEN));
+    }
+
+    #[test]
+    fn trailing_background_cells_are_null_cells_with_background() {
+        assert_snap(10, 3, b"ab\x1b[41m\x1b[K\x1b[0m", b"ab\x1b[0;41m\x1b[K\x1b[0m\r\n\r\n\x1b[1;3H");
+        // An erased run with a background inside a row: ECH, then move over it.
+        assert_snap(10, 3, b"abcdef\x1b[1;2H\x1b[42m\x1b[2X\x1b[0m", b"a\x1b[0;42m\x1b[2X\x1b[2C\x1b[0mdef\r\n\r\n\x1b[1;2H");
+    }
+
+    #[test]
+    fn wrapped_rows_are_written_without_a_line_break() {
+        assert_snap(4, 3, b"abcdefg", b"abcdefg\r\n\x1b[2;4H");
+        let e = Engine::restore(4, 3, &snap(&engine(4, 3, b"abcdefg")));
+        assert!(e.term().grid()[Line(0)][Column(3)].flags.contains(Flags::WRAPLINE));
+        // A wide char that did not fit leaves its spacer, and wraps again.
+        assert_snap(4, 3, "abc日".as_bytes(), "abc日\r\n\x1b[2;3H".as_bytes());
+        // A wrapped row whose first cell was erased later is entered with a printed space.
+        assert_snap(4, 3, b"abcdefg\x1b[2;1H\x1b[X", b"abcd \x1b[D\x1b[X\x1b[1Cfg\r\n\x1b[2;1H");
+    }
+
+    #[test]
+    fn an_unset_cursor_style_writes_no_decscusr() {
+        let s = snap(&engine(10, 3, b"x"));
+        assert!(!s.windows(2).any(|w| w == b" q"), "{s:?}");
+        let s = snap(&engine(10, 3, b"x\x1b[3 q"));
+        assert!(s.windows(5).any(|w| w == b"\x1b[3 q"), "{s:?}");
+        let s = snap(&engine(10, 3, b"x\x1b[6 q"));
+        assert!(s.windows(5).any(|w| w == b"\x1b[6 q"), "{s:?}");
+    }
+
+    #[test]
+    fn pending_wrap_is_restored() {
+        assert_snap(4, 3, b"abcd", b"abcd\r\n\r\n\x1b[1;4Hd");
+        let e = Engine::restore(4, 3, &snap(&engine(4, 3, b"abcd")));
+        assert!(e.term().grid().cursor.input_needs_wrap);
+        assert_eq!(e.cursor_report(), (1, 5));
+        // With its pen and its link, which stay current (the application left them set).
+        assert_snap(
+            4,
+            3,
+            b"abc\x1b]8;;u\x1b\\\x1b[1md",
+            b"abc\x1b[0;1m\x1b]8;;u\x1b\\d\x1b]8;;\x1b\\\x1b[0m\r\n\r\n\x1b[1;4H\x1b[0;1m\x1b]8;;u\x1b\\d",
+        );
+    }
+
+    #[test]
+    fn origin_mode_cursor_is_relative_to_the_region() {
+        assert_snap(10, 5, b"\x1b[2;4r\x1b[?6h\x1b[2;3H", b"\r\n\r\n\r\n\r\n\x1b[2;4r\x1b[?6h\x1b[2;3H");
+        let e = Engine::restore(10, 5, &snap(&engine(10, 5, b"\x1b[2;4r\x1b[?6h\x1b[2;3H")));
+        assert_eq!(e.cursor_report(), (3, 3));
+        assert!(e.mode().contains(TermMode::ORIGIN));
+    }
+
+    #[test]
+    fn a_link_spanning_rows_is_reopened() {
+        assert_snap(
+            4,
+            3,
+            b"\x1b]8;;http://x\x1b\\abcdef\x1b]8;;\x1b\\",
+            b"\x1b]8;;http://x\x1b\\abcd\x1b]8;;\x1b\\\x1b]8;;http://x\x1b\\ef\x1b]8;;\x1b\\\r\n\x1b[2;3H",
+        );
+        // An id is kept.
+        assert_snap(10, 2, b"\x1b]8;id=7;u\x1b\\a\x1b]8;;\x1b\\", b"\x1b]8;id=7;u\x1b\\a\x1b]8;;\x1b\\\r\n\x1b[1;2H");
+    }
+
+    #[test]
+    fn state_modes_title_and_charsets_are_restored() {
+        let stream = b"\x1b[?1h\x1b=\x1b[?1002h\x1b[?1006h\x1b[?1004h\x1b[?2004h\x1b[4h\x1b[20h\x1b[?7l\x1b]2;my title\x07\x1b)0\x0e\x1b[3;5H\x1b[7m\x1b7\x1b[0m\x1b[1;1H\x1b[32m";
+        let s = snap(&engine(20, 5, stream));
+        let e = Engine::restore(20, 5, &s);
+        let want = TermMode::APP_CURSOR
+            | TermMode::APP_KEYPAD
+            | TermMode::MOUSE_DRAG
+            | TermMode::SGR_MOUSE
+            | TermMode::FOCUS_IN_OUT
+            | TermMode::BRACKETED_PASTE
+            | TermMode::INSERT
+            | TermMode::LINE_FEED_NEW_LINE;
+        assert!(e.mode().contains(want), "{:?}", e.mode());
+        assert!(!e.mode().contains(TermMode::LINE_WRAP));
+        assert_eq!(e.term().title(), Some("my title"));
+        assert_eq!(e.term().active_charset(), CharsetIndex::G1);
+        let saved = &e.term().grid().saved_cursor;
+        assert_eq!((saved.point.line, saved.point.column), (Line(2), Column(4)));
+        assert!(saved.template.flags.contains(Flags::INVERSE));
+        assert_eq!(e.term().grid().cursor.template.fg, Color::Named(NamedColor::Green));
+        assert!(snap(&engine(20, 5, b"\x1b[?9001h")).windows(8).all(|w| w != b"\x1b[?9001h"), "the engine itself ignores ?9001");
+        let mut e = Engine::new(20, 5);
+        e.set_win32(true);
+        assert!(snap(&e).ends_with(b"\x1b[?9001h\x1b[1;1H"), "{:?}", String::from_utf8_lossy(&snap(&e)));
+    }
+
+    #[test]
+    fn a_tab_over_a_written_space_is_still_a_space() {
+        // alacritty marks the cell a tab starts from with '\t'.
+        assert_snap(10, 2, b" x\r\t", b" x\r\n\x1b[1;9H");
+    }
+
+    #[test]
+    fn the_alternate_screen_starts_with_the_default_background() {
+        // The application entered it with a coloured pen, then cleared it with the default one.
+        let s = assert_round_trip(10, 3, b"main\x1b[44m\x1b[?1049h\x1b[0m\x1b[2Jalt");
+        let b = Engine::restore(10, 3, &s);
+        assert_eq!(b.term().grid()[Line(2)][Column(9)].bg, Color::Named(NamedColor::Background));
+        assert_eq!(b.term().main_grid().cursor.template.bg, Color::Named(NamedColor::Blue));
+    }
+
+    #[test]
+    fn a_line_the_cold_part_holds_only_the_start_of_continues_with_its_pen() {
+        use alacritty_terminal::grid::Row;
+        let mut start = Row::<alacritty_terminal::term::cell::Cell>::new(4);
+        for x in 0..4 {
+            start[Column(x)].c = 'r';
+            start[Column(x)].fg = Color::Named(NamedColor::Red);
+            start[Column(x)].flags = Flags::WRITTEN;
+        }
+        start[Column(3)].flags.insert(Flags::WRAPLINE);
+        let mut cold = super::Cold::default();
+        cold.set_max_lines(10);
+        cold.push_row(&start, true);
+        let e = engine(4, 2, b"d");
+        let mut out = Vec::new();
+        super::write(e.term(), &cold, false, &mut out);
+        assert_eq!(String::from_utf8_lossy(&out), "\x1b[0;31mrrrr\x1b[0md\r\n\x1b[1;2H");
+    }
+
+    #[test]
+    fn hidden_cursor_and_its_pen_come_last() {
+        assert_snap(10, 2, b"\x1b[31mab\x1b[?25l", b"\x1b[0;31mab\x1b[0m\r\n\x1b[1;3H\x1b[0;31m\x1b[?25l");
+    }
+
+    #[test]
+    fn no_query_is_written() {
+        let mut streams = vec![torture(), b"\x1b[6n\x1b[c\x1b[?u\x1b[?2004$p\x1b[5n".to_vec()];
+        let mut alt = torture();
+        alt.extend_from_slice(b"\x1b[?1049h\x1b[>1u\x1b[?u");
+        streams.push(alt);
+        for stream in streams {
+            let s = snap(&engine(120, 30, &stream));
+            let mut queries = Vec::new();
+            Scanner::default().scan(&s, |_, ev| queries.push(ev));
+            assert!(queries.iter().all(|q| !matches!(q, VtEvent::Query(_))), "{queries:?}");
+            assert!(!s.windows(3).any(|w| w == b"[6n" || w == b"[5n"), "no DSR either");
+        }
+    }
+
+    #[test]
+    #[ignore = "perf: run in release with --ignored"]
+    fn snapshot_of_10k_flood_lines_is_under_1_1_mb_and_builds_in_under_8_ms() {
+        let mut e = Engine::new(120, 30);
+        let mut rng = 1u64;
+        for n in 0..10_030 {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let len = 40 + (rng >> 33) as usize % 70;
+            let text: String = (0..len).map(|i| (b'!' + ((rng >> (i % 50)) as u8 % 90)) as char).collect();
+            e.feed(format!("\x1b[3{}m{n:05}\x1b[0m {text}\r\n", n % 8).as_bytes());
+        }
+        let mut out = Vec::new();
+        let t0 = std::time::Instant::now();
+        e.snapshot(&mut out);
+        let took = t0.elapsed();
+        let lines = e.cold().line_count() + e.term().grid().history_size() + e.term().screen_lines();
+        println!("snapshot: {} bytes, {lines} lines, built in {:.2} ms", out.len(), took.as_secs_f64() * 1e3);
+        assert!(out.len() < 1_100_000, "{} bytes", out.len());
+        assert!(took.as_millis() < 8, "{took:?}");
     }
 }

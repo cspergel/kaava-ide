@@ -88,7 +88,9 @@ impl Engine {
     pub fn new(cols: u16, rows: u16) -> Self {
         let (c, r) = clamp(cols, rows);
         let term = Term::new(config(c, r), &TermSize::new(c, r), Silent);
-        Self { term, parser: Processor::new(), cold: cold::Cold::default(), win32: false }
+        let mut cold = cold::Cold::default();
+        cold.set_max_lines(cold::max_lines(hot_lines(c, r)));
+        Self { term, parser: Processor::new(), cold, win32: false }
     }
 
     /// Applies delivered output; whole lines leaving the hot history go to the cold history.
@@ -120,6 +122,7 @@ impl Engine {
         let keep = hot_lines(c, r);
         self.drain(keep);
         self.term.set_options(config(c, r));
+        self.cold.set_max_lines(cold::max_lines(keep));
     }
 
     pub fn set_win32(&mut self, on: bool) {
@@ -146,6 +149,18 @@ impl Engine {
     /// The cold history: whole logical lines older than the hot history, as VT text.
     pub fn cold(&self) -> &cold::Cold {
         &self.cold
+    }
+
+    /// Appends the snapshot: a VT stream that rebuilds this state in a terminal just reset.
+    pub fn snapshot(&self, out: &mut Vec<u8>) {
+        snapshot::write(&self.term, &self.cold, self.win32, out)
+    }
+
+    /// Phase 1: a fresh engine rebuilt from a stored snapshot (G11).
+    pub fn restore(cols: u16, rows: u16, snapshot: &[u8]) -> Self {
+        let mut e = Self::new(cols, rows);
+        e.feed(snapshot);
+        e
     }
 }
 
