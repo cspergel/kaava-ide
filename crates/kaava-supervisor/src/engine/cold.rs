@@ -42,7 +42,7 @@ impl Cold {
     /// Appends one row leaving the hot history; `continues`: the logical line goes on in the next.
     pub fn push_row(&mut self, row: &Row<Cell>, continues: bool) {
         let mut out = Vec::with_capacity(row.len() + 16);
-        self.rows.row(&mut out, row, continues);
+        self.rows.row(&mut out, row, row.len(), continues);
         if !continues {
             self.rows.end_line(&mut out);
         }
@@ -80,7 +80,7 @@ impl Cold {
 
     /// Whether the last line held is still open: it continues in the hot part.
     pub fn open_line(&self) -> bool {
-        self.rows.wrapping()
+        self.rows.open()
     }
 
     /// Complete logical lines held.

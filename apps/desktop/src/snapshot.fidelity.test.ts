@@ -29,17 +29,6 @@ function parse(text: string): Dump {
   return { lines: all.filter((l) => l.startsWith('line ')), rest: all.filter((l) => !l.startsWith('line ')) };
 }
 
-/**
- * The one difference the engine still has, until Task 6: alacritty marks a wrapped line on the
- * row that continues below, xterm.js on the row that continues above; after the torture stream's
- * scroll region moves a wrapped line's rows apart, the two disagree about the row now below it
- * (the research measured exactly this one). P7 makes the engine keep xterm.js's flag: Task 6
- * deletes this entry. Any other difference, or this one going away, fails the test.
- */
-const KNOWN: Record<string, string[]> = {
-  torture: ['line -28: isWrapped 0 in the reference, 1 here'],
-};
-
 /** Every difference, bottom-aligned over `other`'s lines (all of them when `whole`). */
 function differences(ref: Dump, other: Dump, whole: boolean): string[] {
   const found: string[] = [];
@@ -70,14 +59,14 @@ describe.each(FIXTURES)('%s', { timeout: 120_000 }, (name) => {
     const t = makeTerminal(COLS, ROWS);
     await write(t, FULL_RESET);
     await write(t, readFileSync(vt(`${name}.snap`)));
-    expect(differences(ref, parse(canonical(t)), true)).toEqual(KNOWN[name] ?? []);
+    expect(differences(ref, parse(canonical(t)), true)).toEqual([]);
   });
 
   it("the engine's own grid equals the reference's newest lines", async () => {
     const ref = await reference(name);
     const engine = parse(readFileSync(vt(`${name}.grid`), 'utf8'));
     expect(engine.lines.length).toBeGreaterThanOrEqual(ROWS);
-    expect(differences(ref, engine, false)).toEqual(KNOWN[name] ?? []);
+    expect(differences(ref, engine, false)).toEqual([]);
   });
 });
 

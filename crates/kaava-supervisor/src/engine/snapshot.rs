@@ -4,7 +4,7 @@ use std::io::Write as _;
 
 use alacritty_terminal::{
     grid::{Charsets, Dimensions, Grid, Row},
-    index::{Column, Line, Point},
+    index::{Column, Line},
     term::{
         Term, TermMode,
         cell::{Cell, Flags, Hyperlink},
@@ -126,15 +126,34 @@ const CLOSE_LINK: &[u8] = b"\x1b]8;;\x1b\\";
 pub(crate) struct Rows {
     pen: Pen,
     link: Option<Hyperlink>,
-    /// The previous row continues into the next one: the next row's first cell must be printed
-    /// for xterm.js to wrap into it (and mark it wrapped).
-    wrapping: bool,
+    /// A wrap is pending (xterm.js's `x == cols`): the next row's first cell must be printed for
+    /// xterm.js to wrap into it (and mark it wrapped).
+    pending: bool,
+    /// The last row written continues on the next one.
+    open: bool,
+}
+
+/// A cell xterm.js has content in (`hasContent`): printed, and not the placeholder a wide char
+/// that did not fit leaves at a row's end.
+fn printed(cell: &Cell) -> bool {
+    cell.flags.contains(Flags::WRITTEN) && !cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
+}
+
+/// Prints a cell's character and its zero-width ones.
+fn print_cell(out: &mut Vec<u8>, cell: &Cell) {
+    let mut buf = [0; 4];
+    // A tab stop moved over a written space leaves '\t' in it: it is still a space.
+    let c = if cell.c == '\t' { ' ' } else { cell.c };
+    out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+    for &z in cell.zerowidth().unwrap_or_default() {
+        out.extend_from_slice(z.encode_utf8(&mut buf).as_bytes());
+    }
 }
 
 impl Rows {
     /// The last row written continues on the next one.
-    pub(crate) fn wrapping(&self) -> bool {
-        self.wrapping
+    pub(crate) fn open(&self) -> bool {
+        self.open
     }
 
     pub(crate) fn set_pen(&mut self, out: &mut Vec<u8>, pen: Pen) {
@@ -159,15 +178,15 @@ impl Rows {
         Pen { bg, ..self.pen }
     }
 
-    /// Writes one row from its first column, the cursor being there. Cells marked `WRITTEN` are
-    /// printed with their pen; erased ones are skipped (CUF), or erased with their background
-    /// (ECH, or EL where they run to the row's end) when it is not the default. With
-    /// `continues`, the row is written through its last column, so the next print wraps.
-    pub(crate) fn row(&mut self, out: &mut Vec<u8>, row: &Row<Cell>, continues: bool) {
-        let cols = row.len();
+    /// Writes one row's first `cols` cells from its first column, the cursor being there (an
+    /// alternate screen's rows can be longer than the grid: xterm.js keeps their hidden tail).
+    /// Printed cells are written with their pen; erased ones are skipped (CUF), or erased with
+    /// their background (ECH, or EL where they run to the row's end) when it is not the default.
+    /// With `continues`, the row ends with xterm.js wrapping into the next one.
+    pub(crate) fn row(&mut self, out: &mut Vec<u8>, row: &Row<Cell>, cols: usize, continues: bool) {
         let default_bg = Color::Named(NamedColor::Background);
         let mut x = 0;
-        if std::mem::take(&mut self.wrapping) && !row[Column(0)].flags.contains(Flags::WRITTEN) {
+        if std::mem::take(&mut self.pending) && !printed(&row[Column(0)]) {
             // Wrap into the row with a printed space, then erase it again.
             self.set_link(out, None);
             out.extend_from_slice(b" \x1b[D");
@@ -175,33 +194,22 @@ impl Rows {
             self.set_pen(out, pen);
             out.extend_from_slice(b"\x1b[X");
         }
+        let mut pending = false;
         while x < cols {
             let cell = &row[Column(x)];
-            if cell.flags.contains(Flags::WRITTEN) {
+            if printed(cell) {
                 self.set_pen(out, Pen::of(cell));
                 self.set_link(out, cell.hyperlink());
-                let mut buf = [0; 4];
-                // A tab stop moved over a written space leaves '\t' in it: it is still a space.
-                let c = if cell.c == '\t' { ' ' } else { cell.c };
-                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-                for &z in cell.zerowidth().unwrap_or_default() {
-                    out.extend_from_slice(z.encode_utf8(&mut buf).as_bytes());
-                }
+                print_cell(out, cell);
                 x += if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+                pending = x >= cols;
                 continue;
-            }
-            // A wide char that did not fit: the next row's first print wraps from here.
-            if continues && x == cols - 1 && cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
-                break;
             }
             // A run of erased cells with one background.
             let bg = cell.bg;
             let mut end = x + 1;
-            while end < cols && !row[Column(end)].flags.contains(Flags::WRITTEN) && row[Column(end)].bg == bg {
+            while end < cols && !printed(&row[Column(end)]) && row[Column(end)].bg == bg {
                 end += 1;
-            }
-            if continues && end == cols && row[Column(cols - 1)].flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
-                end -= 1; // the spacer itself is left to the wrap, as above
             }
             let to_end = end == cols && !continues;
             if bg != default_bg {
@@ -214,16 +222,32 @@ impl Rows {
                     let _ = write!(out, "\x1b[{}X", end - x);
                 }
             }
-            if !to_end && end > x {
-                let _ = write!(out, "\x1b[{}C", end - x);
-            }
-            x = end.max(x + 1);
             if to_end {
                 break;
             }
+            if end == cols {
+                // The row continues, but its last cell is erased: no print reaches xterm.js's
+                // pending wrap without filling that cell. A wide char printed in the last column
+                // does not fit: xterm.js wraps, leaving there a null cell with the pen (alacritty
+                // leaves its placeholder, which is written the same way). Then it is erased again.
+                if end - 1 > x {
+                    let _ = write!(out, "\x1b[{}C", end - 1 - x);
+                }
+                let last = &row[Column(cols - 1)];
+                self.set_pen(out, Pen::of(last));
+                self.set_link(out, last.hyperlink());
+                out.extend_from_slice("\u{65e5}\r".as_bytes());
+                self.set_link(out, None);
+                self.set_pen(out, Pen::default());
+                out.extend_from_slice(b"\x1b[2X");
+            } else {
+                let _ = write!(out, "\x1b[{}C", end - x);
+            }
+            x = end;
         }
         self.set_link(out, None);
-        self.wrapping = continues;
+        self.pending = continues && pending;
+        self.open = continues;
     }
 
     /// Ends a logical line: the default pen, then CRLF.
@@ -257,14 +281,35 @@ fn charsets(out: &mut Vec<u8>, sets: &Charsets, active: CharsetIndex) -> bool {
     true
 }
 
+/// Puts the cursor at a pending wrap after `column` of `row` (screen line `line`): the last
+/// column, or a wide char's second half there. It prints that cell again, with its pen, so the
+/// next print wraps (xterm.js's `x == cols`). A cell that holds nothing is printed as a space:
+/// its column and background are returned, for the caller to erase it again once the position
+/// has been used.
+fn reach_pending_wrap(out: &mut Vec<u8>, rows: &mut Rows, row: &Row<Cell>, line: usize, column: Column) -> Option<(usize, Color)> {
+    let at = if row[column].flags.contains(Flags::WIDE_CHAR_SPACER) && column.0 > 0 { column - 1 } else { column };
+    cup(out, line, at.0);
+    let cell = &row[at];
+    if printed(cell) {
+        rows.set_pen(out, Pen::of(cell));
+        rows.set_link(out, cell.hyperlink());
+        print_cell(out, cell);
+        None
+    } else {
+        rows.set_link(out, None);
+        out.push(b' ');
+        Some((at.0, cell.bg))
+    }
+}
+
 /// Every row of `grid`, its history first: CRLF between logical lines, none after the last row.
 fn grid_rows(rows: &mut Rows, grid: &Grid<Cell>, out: &mut Vec<u8>) {
-    let last = Column(grid.columns() - 1);
+    let cols = grid.columns();
     let bottom = grid.screen_lines() as i32 - 1;
     for line in -(grid.history_size() as i32)..=bottom {
-        let row = &grid[Line(line)];
-        let continues = row[last].flags.contains(Flags::WRAPLINE);
-        rows.row(out, row, continues);
+        // xterm.js's `isWrapped` (P7): the next row continues this one.
+        let continues = line < bottom && grid[Line(line + 1)].wrapped();
+        rows.row(out, &grid[Line(line)], cols, continues);
         if line < bottom && !continues {
             rows.end_line(out);
         }
@@ -293,7 +338,8 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
         // default one, so erased cells skipped below are the default.
         rows.set_pen(out, Pen::default());
         out.extend_from_slice(b"\x1b[2J\x1b[H");
-        rows.wrapping = false;
+        rows.pending = false;
+        rows.open = false;
     }
     let grid = term.grid();
     grid_rows(&mut rows, grid, out);
@@ -301,14 +347,31 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     // The saved cursor (DECSC), unless it is the reset one.
     let saved = &grid.saved_cursor;
     let active = term.active_charset();
-    if saved.point != Point::default() || Pen::of(&saved.template) != Pen::default() || saved.charsets != Charsets::default() {
+    // The saved line is absolute (P7, as xterm.js's `savedY`): above the screen once its row scrolled
+    // into the history, below it after the rows shrank. DECRC clamps it to the screen, so the
+    // snapshot saves it there.
+    let line = saved.point.line.0.clamp(0, grid.screen_lines() as i32 - 1) as usize;
+    let moved = line != 0 || saved.point.column.0 != 0 || saved.input_needs_wrap;
+    if moved || Pen::of(&saved.template) != Pen::default() || saved.charsets != Charsets::default() {
+        // A wrap pending when it was saved is saved with it (xterm.js's `savedX == cols`).
+        let unprinted = if saved.input_needs_wrap {
+            reach_pending_wrap(out, &mut rows, &grid[Line(line as i32)], line, saved.point.column)
+        } else {
+            cup(out, line, saved.point.column.0);
+            None
+        };
         // xterm.js saves the active set's mapping only: the active set is the one to designate.
         let designated = charsets(out, &saved.charsets, active);
-        cup(out, saved.point.line.0 as usize, saved.point.column.0);
         rows.set_pen(out, Pen::of(&saved.template));
         out.extend_from_slice(b"\x1b7");
         if designated {
             out.extend_from_slice(b"\x1b(B\x1b)B\x0f");
+        }
+        if let Some((x, bg)) = unprinted {
+            cup(out, line, x);
+            let pen = rows.erase_pen(bg);
+            rows.set_pen(out, pen);
+            out.extend_from_slice(b"\x1b[X");
         }
     }
     let region = term.scroll_region();
@@ -360,20 +423,8 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     };
     let (line, column) = (cursor.point.line, cursor.point.column);
     if cursor.input_needs_wrap {
-        // Rewrite the last cell, so the next print wraps (xterm.js's `x == cols`). Before the
-        // character sets are designated: the cell holds the character as already mapped.
-        let row = &grid[line];
-        let at = if row[column].flags.contains(Flags::WIDE_CHAR_SPACER) && column.0 > 0 { column - 1 } else { column };
-        cup(out, (line.0 - top) as usize, at.0);
-        let cell = &row[at];
-        rows.set_pen(out, Pen::of(cell));
-        rows.set_link(out, cell.hyperlink());
-        let mut buf = [0; 4];
-        let c = if cell.c == '\t' { ' ' } else { cell.c };
-        out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-        for &z in cell.zerowidth().unwrap_or_default() {
-            out.extend_from_slice(z.encode_utf8(&mut buf).as_bytes());
-        }
+        // Before the character sets are designated: the cell holds the character as mapped.
+        let _ = reach_pending_wrap(out, &mut rows, &grid[line], (line.0 - top) as usize, column);
     } else {
         cup(out, (line.0 - top) as usize, column.0);
     }
@@ -520,13 +571,56 @@ mod tests {
     fn wrapped_rows_are_written_without_a_line_break() {
         assert_snap(4, 3, b"abcdefg", b"abcdefg\r\n\x1b[2;4H");
         let e = Engine::restore(4, 3, &snap(&engine(4, 3, b"abcdefg")));
-        assert!(e.term().grid()[Line(0)][Column(3)].flags.contains(Flags::WRAPLINE));
-        // A wide char that did not fit leaves its spacer, and wraps again.
-        assert_snap(4, 3, "abc日".as_bytes(), "abc日\r\n\x1b[2;3H".as_bytes());
+        assert!(e.term().grid()[Line(1)].wrapped());
+        // A wide char that did not fit leaves its placeholder, which is not printed: the row
+        // wraps over it as over any erased last cell (below).
+        assert_snap(4, 3, "abc日".as_bytes(), "abc日\r\x1b[2X日\r\n\x1b[2;3H".as_bytes());
         // A wrapped row whose first cell was erased later is entered with a printed space.
         assert_snap(4, 3, b"abcdefg\x1b[2;1H\x1b[X", b"abcd \x1b[D\x1b[X\x1b[1Cfg\r\n\x1b[2;1H");
     }
 
+    /// The cells of a row as `(char, written)`, and whether it is wrapped.
+    fn cells(e: &Engine, line: i32) -> (String, bool) {
+        let row = &e.term().grid()[Line(line)];
+        let text = (0..e.term().columns()).map(|x| if row[Column(x)].flags.contains(Flags::WRITTEN) { row[Column(x)].c } else { '_' }).collect();
+        (text, row.wrapped())
+    }
+
+    #[test]
+    fn a_row_that_continues_over_an_erased_last_cell_still_wraps() {
+        // The review's case: 'y' overwrites the wide char's first half, which erases its second
+        // half (the last cell) while the row still continues on the next. CUF stops short of
+        // xterm.js's pending wrap, so a wide char that does not fit wraps the row instead.
+        let stream = "abcdefgh日X\x1b[1;9Hy".as_bytes();
+        let s = snap(&engine(10, 3, stream));
+        assert_eq!(String::from_utf8_lossy(&s), "abcdefghy日\r\x1b[2XX\r\n\x1b[1;10H");
+        let e = Engine::restore(10, 3, &s);
+        assert_eq!(cells(&e, 0), ("abcdefghy_".into(), false));
+        assert_eq!(cells(&e, 1), ("X_________".into(), true), "the row is wrapped, X in its first cell");
+        // The erased last cell keeps its background, and a run of erased cells before it.
+        let s = assert_round_trip(10, 3, b"abcdefghij\x1b[44mk\x1b[1;4H\x1b[K\x1b[0m");
+        assert_eq!(String::from_utf8_lossy(&s), "abc\x1b[0;44m\x1b[7X\x1b[6C\u{65e5}\r\x1b[0m\x1b[2X\x1b[0;44mk\x1b[0m\r\n\x1b[1;4H");
+        let e = Engine::restore(10, 3, &s);
+        assert_eq!(e.term().grid()[Line(0)][Column(9)].bg, Color::Named(NamedColor::Blue));
+        assert_eq!(cells(&e, 1), ("k_________".into(), true));
+        // A whole row erased, still continuing.
+        assert_round_trip(10, 3, b"0123456789abc\x1b[1;1H\x1b[2K");
+    }
+
+    #[test]
+    fn a_saved_cursor_keeps_its_pending_wrap() {
+        // xterm.js saves `x == cols` (its dump's `saved 10 0`): DECSC there, not in the last cell.
+        let s = assert_round_trip(10, 3, b"0123456789\x1b7\x1b[H");
+        assert_eq!(String::from_utf8_lossy(&s), "0123456789\r\n\r\n\x1b[1;10H9\x1b7\x1b[1;1H");
+        let e = Engine::restore(10, 3, &s);
+        assert!(e.term().grid().saved_cursor.input_needs_wrap);
+        // Over a cell erased since, a space stands in, erased again once saved.
+        let s = assert_round_trip(10, 3, b"0123456789\x1b7\x1b[1;10H\x1b[X\x1b[H");
+        assert_eq!(String::from_utf8_lossy(&s), "012345678\r\n\r\n\x1b[1;10H \x1b7\x1b[1;10H\x1b[X\x1b[1;1H");
+        // A saved line scrolled above the screen is saved on its first row, as DECRC restores it.
+        let s = snap(&engine(10, 3, b"\x1b[2;5H\x1b7\r\n\r\n\r\n\r\n"));
+        assert!(String::from_utf8_lossy(&s).ends_with("\x1b[1;5H\x1b7\x1b[3;1H"), "{s:?}");
+    }
     #[test]
     fn an_unset_cursor_style_writes_no_decscusr() {
         let s = snap(&engine(10, 3, b"x"));
@@ -623,7 +717,6 @@ mod tests {
             start[Column(x)].fg = Color::Named(NamedColor::Red);
             start[Column(x)].flags = Flags::WRITTEN;
         }
-        start[Column(3)].flags.insert(Flags::WRAPLINE);
         let mut cold = super::Cold::default();
         cold.set_max_lines(10);
         cold.push_row(&start, true);
