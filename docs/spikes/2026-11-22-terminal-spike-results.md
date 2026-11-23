@@ -5,7 +5,7 @@ These are the results of the hands-on pass (plan Task 13), run on 2026-11-23 on 
 - **Console host:** the inbox ConPTY (System32 `conhost.exe`).
 - **Comparison terminal:** Windows Terminal 1.25.3131.0.
 
-Status: **in progress.** Shift+Enter is fixed (`72de85a`): sessions now run under Microsoft's bundled OpenConsole 1.25, the same console host as WT, with WT's Kitty keyboard encoding. Remaining: the speed comparison against WT and row 27, which the user chose to skip for now.
+Status: **in progress.** Shift+Enter is fixed (`72de85a`): sessions now run under Microsoft's bundled OpenConsole 1.25, the same console host as WT, with WT's Kitty keyboard encoding. Hidden tabs no longer cost the UI anything (2026-11-23): under the WT comparison's load Kaava's overhead is now 18-19 % of a core against WT's 26 % (it was 60 %). Remaining: a hands-on pass of the new build (★17/★18 by the user), VS Code, and row 27, which the user chose to skip for now.
 
 ## Gate rows (★)
 
@@ -22,7 +22,7 @@ Status: **in progress.** Shift+Enter is fixed (`72de85a`): sessions now run unde
 | ★14 | Claude config parity (`/mcp`, `/status`) | PASS | |
 | ★15 | Desktop access | PASS | |
 | ★16 | Fresh environment | PASS | A user variable set after Kaava started appeared in a new tab. `TERM_PROGRAM=kaava`, no `TERM`, no `WT_SESSION`, and no `CARGO_*`/`TAURI_*`/`CLAUDECODE`/`CLAUDE_CODE_*`/`npm_*` variables. Checked by Claude through a fresh supervisor session, and the probe variable was removed afterwards |
-| ★17 | Speed budgets | **FAIL vs WT under heavy flood** | Echo latency passes everywhere (p95 ≈ 0.25 ms). Under identical load (9 hidden tabs, one flooding at 3.7 MiB/s) Kaava's overhead is 60 % of a core against WT's 26 %, mostly WebView2 parsing the hidden flood. A fix is being built: the UI stops parsing hidden tabs. VS Code is not measured yet (the user's live sessions are there) |
+| ★17 | Speed budgets | **PASS vs WT (measured headless-driven; hands-on pending)** | Echo latency passes everywhere (p95 ≈ 0.25 ms). Under identical load (9 tabs, one flooding at 3.7 MiB/s, a claude-like one shown) Kaava's overhead was 60 % of a core against WT's 26 %, mostly WebView2 parsing the hidden flood. With hidden tabs paused it is **18-19 %** (renderer 1-1.5 %, supervisor 15 %). Still over the plan's flat 10 % budget under a flood: what is left is the supervisor reading ConPTY's ~61 000 small writes a second (see below). VS Code is not measured yet (the user's live sessions are there) |
 | ★18 | Feel under load | PASS | With 8 claude-like tabs and 1 flood tab hidden, typing felt "snappy" and tab switching was immediate |
 
 ## Other rows
@@ -87,6 +87,31 @@ Load in each terminal: 8 `kaava-loadgen claude-like` tabs and 1 `flood` tab (abo
 
 Where Kaava loses: the WebView2 renderer parses the hidden flood tab's output in xterm.js (about 36 % of a core). WT parses hidden tabs as well, but in native code. The memory gap is mostly WebView2's fixed baseline.
 
-Fix in progress: hidden tabs are not streamed to the UI and parsed there. The supervisor already holds their scrollback, so a tab is caught up (resync) when it is shown. Both the CPU saved and the cost of switching to a busy tab will be measured.
+### After the fix: hidden tabs are paused (2026-11-23)
 
-Also found: `pnpm tauri build` (release) did not rebuild `targetelease\kaava-supervisor.exe` or copy the bundled ConPTY next to it (`prepare-supervisor.mjs` profile detection), so a release build would have shipped a stale supervisor on the inbox conhost. Being fixed, with a test.
+The UI no longer receives or parses a hidden tab's output. Hidden tabs are *paused* in the supervisor (a new, optional `pause` / `resume` in the protocol), which tells them only that new output came (a dot on the tab) and when the session ends, and answers the terminal queries in their output itself. A tab being shown is caught up atomically: with only the output it missed when the scrollback still holds it (its terminal is kept), else with the whole scrollback. Plan Task 8, "As built: hidden tabs are paused".
+
+Measured on this PC with release builds before (`42b7c56`) and after, each run in its own scratch state and WebView2 profile beside the user's Kaava; same load as above; CPU over 60 s, two rounds.
+
+| % of one core | Before | After | Windows Terminal 1.25 |
+|---|---|---|---|
+| WebView2 renderer | 32.8 / 32.9 | **1.5 / 1.1** | n/a |
+| Other WebView2 + desktop exe | 6.5 / 6.4 | 2.2 / 1.8 | n/a |
+| Supervisor | 19.9 / 19.2 | 15.5 / 15.0 | n/a |
+| **Kaava overhead** | **59.2 / 58.5** | **19.2 / 17.9** | **25.9** |
+| Renderer working set | 215 MiB | 105 MiB | |
+
+The workload (OpenConsole about 50 %, the programs about 30 %) was the same in every run. What remains is the supervisor taking in ConPTY's output: OpenConsole writes one line per write, about 61 000 reads a second for this flood, and that is what the 15 % pays for (14.5 % with no UI at all). Reading less often would cut it to 2-4 %, but ConPTY's pipe holds only about 4 KiB, so it slows the program down (by 18-63 % in the tries): not adopted. A larger pipe needs Kaava to create the pseudoconsole itself (a Phase 1 candidate).
+
+**Tab switch, click to a caught-up, drawn screen** (real WebView2, measured in the page):
+
+| Switching to | ms |
+|---|---|
+| A Claude-like tab hidden for seconds to a minute (catch-up, 1.5-61 KiB) | **17-26** |
+| A tab restored hidden, first show (whole replay, 52 KiB) | 25 |
+| A quiet tab with a full 4 MiB scrollback, first show | 94-118 |
+| The tab flooding at 3.7 MiB/s (whole 4 MiB replay) | 91-101 |
+
+Typing during a replay is not held back. The whole-replay cases go away with the headless terminal in the supervisor (next task), which replaces the replay with a screen snapshot.
+
+Also found and fixed: `pnpm tauri build` (release) did not rebuild `target\release\kaava-supervisor.exe` or copy the bundled ConPTY next to it, so a release build would have shipped a stale supervisor on the inbox conhost. The cause: `prepare-supervisor.mjs` took `TAURI_ENV_DEBUG === 'false'` to mean a release build, but the Tauri CLI sets that variable only for debug builds (`true`) and leaves it unset for a release one. It now decides from the Tauri CLI's other variables (and takes `--release` / `--debug`), with a test, and a real release build was checked to rebuild the supervisor and put both ConPTY files beside it.
