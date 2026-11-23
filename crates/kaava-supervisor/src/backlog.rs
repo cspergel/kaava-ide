@@ -557,7 +557,7 @@ impl Backlog {
         let (alive, exit_code, now) = (info.alive, info.exit_code, Instant::now());
         let queue = Queue { lane: Arc::clone(lane), items: VecDeque::new(), queued: 0, replay: 0, position: catch_up };
         st.lanes.insert(lane.id, queue);
-        st.push(lane.id, Item::Msg(ServerMsg::Attached { session: info, kitty_flags, catch_up: catch_up.is_some() }), now);
+        st.push(lane.id, Item::Msg(ServerMsg::Attached { session: info, kitty_flags, catch_up: catch_up.is_some(), cols: None, rows: None }), now);
         st.push(lane.id, Item::Replay(frame, end), now);
         if !alive {
             st.push(lane.id, Item::Msg(ServerMsg::Exited { session_id: lane.session, exit_code }), now);
@@ -575,7 +575,7 @@ impl Backlog {
             return false;
         }
         let now = Instant::now();
-        st.push(lane.id, Item::Msg(ServerMsg::Attached { session: info, kitty_flags, catch_up: true }), now);
+        st.push(lane.id, Item::Msg(ServerMsg::Attached { session: info, kitty_flags, catch_up: true, cols: None, rows: None }), now);
         st.push(lane.id, Item::Replay(lane.session.to_le_bytes().to_vec(), end), now);
         drop(st);
         self.ready.notify_one();

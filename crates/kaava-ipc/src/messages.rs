@@ -65,6 +65,11 @@ pub const FEATURE_KITTY: &str = "kitty";
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Pause`] and
 /// [`ClientMsg::Resume`], and sends [`ServerMsg::Activity`] and `Attached::catch_up`.
 pub const FEATURE_PAUSE: &str = "pause";
+/// In [`ServerMsg::Welcome`]'s `features`: the frame after a plain `Attached` that carries
+/// `cols` and `rows` is a screen snapshot (the session's screen, history and modes as a VT stream
+/// that rebuilds them in a terminal just reset), drawn at `Attached::cols` x `rows`. A plain
+/// `Attached` without them is followed by the raw scrollback, as from an older supervisor.
+pub const FEATURE_SNAPSHOT: &str = "snapshot";
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -92,12 +97,19 @@ pub enum ServerMsg {
     /// session left it to now (today the output it missed), to be written as is. Without it, the
     /// terminal is reset and the frame rebuilds it from nothing (today the scrollback). Either
     /// frame's queries are never the client's to answer.
+    /// `cols` and `rows` (only from a supervisor that lists [`FEATURE_SNAPSHOT`], both or neither,
+    /// never with `catch_up`): the frame is a snapshot taken at that size. Reset, size the terminal
+    /// to it, write the frame, then fit (and send `resize` if the size differs).
     Attached {
         session: SessionInfo,
         #[serde(default)]
         kitty_flags: u8,
         #[serde(default, skip_serializing_if = "is_false")]
         catch_up: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cols: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows: Option<u16>,
     },
     /// The session's kitty keyboard flags changed (an app pushed, popped or set them, switched
     /// screens, or reset the terminal). Sent in the session's stream exactly where its output

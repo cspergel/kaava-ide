@@ -50,7 +50,7 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use futures_util::{Sink, SinkExt, StreamExt};
-use kaava_ipc::{ClientMsg, FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, ServerMsg, SessionId};
+use kaava_ipc::{ClientMsg, FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, ServerMsg, SessionId};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc::unbounded_channel},
@@ -158,7 +158,7 @@ pub fn new_token() -> String {
 /// or swallows it itself, so a client told "kitty" there would wait for flags that never come.
 pub fn features(host: Option<&ConsoleHost>) -> Vec<String> {
     let kitty = matches!(host, Some(ConsoleHost::Bundled(_)));
-    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE].into_iter().filter(|f| kitty || *f != FEATURE_KITTY).map(String::from).collect()
+    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT].into_iter().filter(|f| kitty || *f != FEATURE_KITTY).map(String::from).collect()
 }
 
 /// Compares without an early exit, so the time taken says nothing about how much of a guess was
@@ -712,13 +712,13 @@ mod tests {
     }
 
     /// `kitty` only under the bundled OpenConsole (the inbox conhost answers or swallows the
-    /// protocol itself); `focus` and `pause` always.
+    /// protocol itself); `focus`, `pause` and `snapshot` always.
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled)), ["focus", "kitty", "pause"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into()))), ["focus", "pause"]);
-        assert_eq!(features(None), ["focus", "pause"]);
+        assert_eq!(features(Some(&bundled)), ["focus", "kitty", "pause", "snapshot"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into()))), ["focus", "pause", "snapshot"]);
+        assert_eq!(features(None), ["focus", "pause", "snapshot"]);
     }
 
     #[test]

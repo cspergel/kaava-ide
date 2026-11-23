@@ -101,12 +101,12 @@ fn remaining_server_messages_have_the_shape_the_frontend_switches_on() {
         json!({"type":"sessions","sessions":[]})
     );
     assert_eq!(
-        serde_json::to_value(ServerMsg::Attached { session: claude_info(), kitty_flags: 5, catch_up: false }).unwrap(),
+        serde_json::to_value(ServerMsg::Attached { session: claude_info(), kitty_flags: 5, catch_up: false, cols: None, rows: None }).unwrap(),
         json!({"type":"attached","session":info_json,"kitty_flags":5})
     );
     // `catch_up` is sent only when true: every other `attached` reads exactly as before.
     assert_eq!(
-        serde_json::to_value(ServerMsg::Attached { session: claude_info(), kitty_flags: 0, catch_up: true }).unwrap(),
+        serde_json::to_value(ServerMsg::Attached { session: claude_info(), kitty_flags: 0, catch_up: true, cols: None, rows: None }).unwrap(),
         json!({"type":"attached","session":info_json,"kitty_flags":0,"catch_up":true})
     );
     assert_eq!(
@@ -116,7 +116,7 @@ fn remaining_server_messages_have_the_shape_the_frontend_switches_on() {
     // An older supervisor's `attached` has no `kitty_flags`: it tracks none, so none are on.
     assert_eq!(
         serde_json::from_value::<ServerMsg>(json!({"type":"attached","session":info_json})).unwrap(),
-        ServerMsg::Attached { session: claude_info(), kitty_flags: 0, catch_up: false }
+        ServerMsg::Attached { session: claude_info(), kitty_flags: 0, catch_up: false, cols: None, rows: None }
     );
     assert_eq!(
         serde_json::to_value(ServerMsg::Kitty { session_id: 1, flags: 5 }).unwrap(),
@@ -129,12 +129,13 @@ fn server_messages_round_trip() {
     let all = [
         ServerMsg::Welcome {
             supervisor_version: "0.0.1".into(),
-            features: vec![kaava_ipc::FEATURE_FOCUS.into(), kaava_ipc::FEATURE_KITTY.into(), kaava_ipc::FEATURE_PAUSE.into()],
+            features: vec![kaava_ipc::FEATURE_FOCUS.into(), kaava_ipc::FEATURE_KITTY.into(), kaava_ipc::FEATURE_PAUSE.into(), kaava_ipc::FEATURE_SNAPSHOT.into()],
         },
         ServerMsg::Spawned { session: claude_info() },
         ServerMsg::Sessions { sessions: vec![claude_info()] },
-        ServerMsg::Attached { session: claude_info(), kitty_flags: 29, catch_up: false },
-        ServerMsg::Attached { session: claude_info(), kitty_flags: 1, catch_up: true },
+        ServerMsg::Attached { session: claude_info(), kitty_flags: 29, catch_up: false, cols: None, rows: None },
+        ServerMsg::Attached { session: claude_info(), kitty_flags: 1, catch_up: true, cols: None, rows: None },
+        ServerMsg::Attached { session: claude_info(), kitty_flags: 0, catch_up: false, cols: Some(80), rows: Some(24) },
         ServerMsg::Activity { session_id: 2 },
         ServerMsg::Kitty { session_id: 9, flags: 1 },
         ServerMsg::Exited { session_id: 3, exit_code: Some(1) },
@@ -144,4 +145,24 @@ fn server_messages_round_trip() {
         let text = serde_json::to_string(&msg).unwrap();
         assert_eq!(serde_json::from_str::<ServerMsg>(&text).unwrap(), msg, "{text}");
     }
+}
+
+/// `attached`'s snapshot size (FEATURE_SNAPSHOT) is sent only with a snapshot, as u16s: absent
+/// otherwise, so every other `attached` reads exactly as before, and out of range is refused.
+#[test]
+fn attached_carries_the_snapshot_size_only_when_there_is_one() {
+    let info_json = json!({"session_id":1,"title":"S01 · Claude","program":"claude","alive":true,"exit_code":null});
+    assert_eq!(
+        serde_json::to_value(ServerMsg::Attached { session: claude_info(), kitty_flags: 0, catch_up: false, cols: Some(120), rows: Some(30) }).unwrap(),
+        json!({"type":"attached","session":info_json,"kitty_flags":0,"cols":120,"rows":30})
+    );
+    assert_eq!(
+        serde_json::from_value::<ServerMsg>(json!({"type":"attached","session":info_json,"kitty_flags":0})).unwrap(),
+        ServerMsg::Attached { session: claude_info(), kitty_flags: 0, catch_up: false, cols: None, rows: None }
+    );
+    for bad in [json!(65536), json!(-1), json!("80"), json!(1.5)] {
+        let m = json!({"type":"attached","session":info_json,"kitty_flags":0,"cols":bad,"rows":30});
+        assert!(serde_json::from_value::<ServerMsg>(m).is_err(), "cols {bad}");
+    }
+    assert_eq!(kaava_ipc::FEATURE_SNAPSHOT, "snapshot");
 }

@@ -41,10 +41,17 @@
 //   is always answered by `attached` and a frame, atomically: with `catch_up: true`, do not reset,
 //   write the frame as is (it brings the terminal from where this connection left it to now: the
 //   output it missed, or nothing for a tab that streamed while hidden); a plain `attached` means
-//   reset, then the frame rebuilds the terminal (today the scrollback). What the frame holds is the
+//   reset, then the frame rebuilds the terminal (the scrollback, or a snapshot: below). What the frame holds is the
 //   supervisor's choice; the client only follows `catch_up`. `resume` attaches a session that is
 //   not attached. Neither gets any other reply. Pausing a session that has ended changes nothing
 //   (nothing more comes); `exited` may still come more than once, and is shown once.
+// - `snapshot` (only from a supervisor whose `welcome.features` lists FEATURE_SNAPSHOT): a plain
+//   `attached` with `cols` and `rows` (u16s, both or neither, never with `catch_up`) means the frame
+//   after it is a screen snapshot taken at that size. Reset, resize the terminal to `cols` x
+//   `rows` (after the reset, before the frame), write the frame, and once it is parsed fit the
+//   terminal and send `resize` if the size differs. A plain `attached` without them is followed by
+//   the raw scrollback (an older supervisor, or a session whose snapshot failed): as before. A
+//   snapshot holds no queries; a frame after `attached` is still never the client's to answer.
 // - Any other failure is an `error` whose message is human-readable text, e.g. "no session 3",
 //   "already attached to session 3", "session 3 has exited", "session 3 is still starting",
 //   "supervisor is stopping", "bad message: …", "spawn failed: …". Only UNAUTHORIZED is meant
@@ -78,7 +85,7 @@ export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
   | { type: 'spawned'; session: SessionInfo }
   | { type: 'sessions'; sessions: SessionInfo[] }
-  | { type: 'attached'; session: SessionInfo; kitty_flags?: number; catch_up?: boolean }
+  | { type: 'attached'; session: SessionInfo; kitty_flags?: number; catch_up?: boolean; cols?: number; rows?: number }
   | { type: 'kitty'; session_id: SessionId; flags: number }
   | { type: 'activity'; session_id: SessionId }
   | { type: 'exited'; session_id: SessionId; exit_code: number | null }
@@ -102,6 +109,14 @@ export const FEATURE_KITTY = 'kitty';
  * `attached.catch_up`), so hidden tabs need not receive or parse their sessions' heavy output.
  */
 export const FEATURE_PAUSE = 'pause';
+
+/**
+ * In `welcome.features`: a plain `attached` with `cols` and `rows` is followed by a screen
+ * snapshot taken at that size (the session's screen, history and modes as a VT stream that
+ * rebuilds them in a terminal just reset). The client resets, sizes its terminal to it, writes the
+ * frame, then fits. Without them, the frame is the raw scrollback, as from an older supervisor.
+ */
+export const FEATURE_SNAPSHOT = 'snapshot';
 
 export const msg = {
   hello: (token: string): ClientMsg => ({ type: 'hello', token }),
@@ -131,6 +146,10 @@ const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !
 const isId = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 0xffff_ffff;
 const isExitCode = (v: unknown): boolean => v === null || isId(v);
 const isU8 = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 0xff;
+const isU16 = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 0xffff;
+/** `attached`'s snapshot size: both or neither, u16s, and never with `catch_up`. */
+const isSnapshotSize = (m: Obj): boolean =>
+  (m.cols === undefined && m.rows === undefined) || (isU16(m.cols) && isU16(m.rows) && m.catch_up !== true);
 const isSession = (v: unknown): v is SessionInfo =>
   isObj(v) && isId(v.session_id) && typeof v.title === 'string' && (v.program === 'claude' || v.program === 'shell') &&
   typeof v.alive === 'boolean' && isExitCode(v.exit_code);
@@ -157,7 +176,10 @@ export function parseServerMsg(text: string): ServerMsg | null {
     case 'spawned':
       return isSession(m.session) ? (m as ServerMsg) : null;
     case 'attached':
-      return isSession(m.session) && (m.kitty_flags === undefined || isU8(m.kitty_flags)) && (m.catch_up === undefined || typeof m.catch_up === 'boolean')
+      return isSession(m.session) &&
+        (m.kitty_flags === undefined || isU8(m.kitty_flags)) &&
+        (m.catch_up === undefined || typeof m.catch_up === 'boolean') &&
+        isSnapshotSize(m)
         ? (m as ServerMsg)
         : null;
     case 'kitty':

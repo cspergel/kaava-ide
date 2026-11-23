@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import clientFixtures from '../../../crates/kaava-ipc/fixtures/client_msgs.json';
 import serverFixtures from '../../../crates/kaava-ipc/fixtures/server_msgs.json';
 import frameFixtures from '../../../crates/kaava-ipc/fixtures/output_frames.json';
-import { FEATURE_FOCUS, UNAUTHORIZED, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg } from './protocol';
+import { FEATURE_FOCUS, FEATURE_SNAPSHOT, UNAUTHORIZED, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg } from './protocol';
 
 // The fixtures are shared with crates/kaava-ipc/tests/{contract,server_contract}.rs, which check that
 // the Rust side parses and produces exactly the same JSON and frames.
@@ -102,6 +102,27 @@ describe('parseServerMsg', () => {
     expect(parseServerMsg('{"type":"activity","session_id":2}')).toEqual({ type: 'activity', session_id: 2 });
     expect(parseServerMsg('{"type":"activity"}')).toBeNull();
     expect(parseServerMsg('{"type":"activity","session_id":-1}')).toBeNull();
+  });
+  it('takes the snapshot size as two u16s, both or neither, never with catch_up', () => {
+    const session = '{"session_id":1,"title":"t","program":"shell","alive":true,"exit_code":null}';
+    const sized = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'attached_snapshot')!.json));
+    expect(sized?.type === 'attached' && [sized.cols, sized.rows]).toEqual([120, 30]);
+    const max = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'attached_snapshot_max')!.json));
+    expect(max?.type === 'attached' && [max.cols, max.rows]).toEqual([65535, 65535]);
+    const none = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'attached_no_size')!.json));
+    expect(none?.type === 'attached' && [none.cols, none.rows]).toEqual([undefined, undefined]);
+    const attached = (extra: string) => parseServerMsg(`{"type":"attached","session":${session},"kitty_flags":0${extra}}`);
+    expect(attached(',"cols":2,"rows":1')).not.toBeNull();
+    expect(attached(',"cols":0,"rows":0')).not.toBeNull();
+    for (const bad of [',"cols":65536,"rows":30', ',"cols":120,"rows":-1', ',"cols":1.5,"rows":30', ',"cols":"120","rows":30', ',"cols":120,"rows":null']) {
+      expect(attached(bad), bad).toBeNull();
+    }
+    expect(attached(',"cols":120'), 'cols alone').toBeNull();
+    expect(attached(',"rows":30'), 'rows alone').toBeNull();
+    expect(attached(',"catch_up":true,"cols":120,"rows":30'), 'a size with a catch-up').toBeNull();
+    expect(attached(',"catch_up":false,"cols":120,"rows":30')).not.toBeNull();
+    const welcome = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'welcome')!.json));
+    expect(welcome?.type === 'welcome' && welcome.features).toContain(FEATURE_SNAPSHOT);
   });
   it('rejects a known type with missing or mistyped fields', () => {
     expect(parseServerMsg('{"type":"exited","exit_code":0}')).toBeNull();
