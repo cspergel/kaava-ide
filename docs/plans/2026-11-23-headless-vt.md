@@ -2,66 +2,90 @@
 
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task by task.
 
-**Goal:** the supervisor keeps every session's terminal state (screen, scrollback, modes, cursor, title) in a native headless VT. A full replay becomes an exact **screen snapshot**: a VT byte stream that rebuilds that state in a freshly reset xterm.js. This covers attach, reattach, resync, a restore's first show, and a catch-up the raw ring can no longer serve. The supervisor answers **CPR** for sessions no client sees. Any tab shows in **≤ 50 ms**, including one with 10 000 lines of history. The state can be persisted (the Phase 1 recovery hook). This fixes the accepted limitation in `docs/plans/2026-11-22-phase0-terminal-spike.md` (header, and Task 13 row 22): modes an app set once at startup are lost once the 4 MiB ring wraps.
+**Goal:**
+- **State:** the supervisor keeps every session's terminal state (screen, scrollback, modes, cursor, title) in a native headless VT.
+- **Snapshots:** a full replay becomes an exact screen snapshot, a VT byte stream that rebuilds that state in a freshly reset xterm.js. This covers attach, reattach, resync, a restore's first show, and a catch-up the raw ring can no longer serve.
+- **Queries:** the supervisor answers CPR for sessions no client sees.
+- **Speed:** any tab shows in ≤ 50 ms, including one with 10 000 lines of history.
+- **Reflow:** the engine and xterm.js reflow identically on resize, content below the cursor included.
+- **Persistence:** the state can be persisted (the Phase 1 recovery hook).
+
+This fixes the accepted limitation in `docs/plans/2026-11-22-phase0-terminal-spike.md` (its header, and Task 13 row 22): modes an app set once at startup are lost once the 4 MiB ring wraps.
+
+**Decisions (2026-11-23, the user unless marked):**
+1. **Engine: `alacritty_terminal` 0.26.0**, vendored with Kaava's patches; the vendoring is agreed. Licence: Apache-2.0, and `vte` is Apache-2.0 OR MIT. Each vendored crate keeps its licence and notice files, plus a `README.md` that records the upstream version, the crates.io checksum and every patch, as `vendor/conpty/` does.
+2. **Resize: port xterm.js 6.0.0's reflow into the engine** (patch P7, Task 6). The engine and xterm.js then reflow identically. The port covers:
+   - wrapped-line joining and splitting;
+   - the cursor, and content below it;
+   - the alternate screen, which does not reflow;
+   - scrollback trimming;
+   - wide characters at the wrap point.
+
+   A cross-language test compares the engine's grid with a reference `@xterm/headless` cell by cell after each resize, on random and recorded streams. This replaces the earlier "resync after resize" task.
+3. **Memory split (coordinator):** hot ≈ 1.5 MiB (the reflowing part), cold ≈ 1 MiB (serialized history).
+4. **Raw ring (coordinator): 512 KiB, for catch-ups.** An engine that panics is contained. Its session then falls back to a full raw replay of what the ring holds. That loses modes past those 512 KiB, the old limitation, for that one session only; it is logged once.
+5. **`@xterm/headless` 6.0.0 as a dev dependency of `apps/desktop` (coordinator):** for the fidelity, width, reply and reflow fixtures.
 
 **Architecture:** each `Session` owns an `Engine` (`crates/kaava-supervisor/src/engine/`). It is fed every delivered chunk in `Session::send`, under the `sessions` lock, at the same point as the raw scrollback and the kitty scanner. Its stream offset is therefore exactly `Chunk::end`, and a snapshot taken at attach is atomic with the subscription, as the replay is today.
 
 The engine has three parts:
-- **`alacritty_terminal`'s `Term`** (vendored, five small patches). It holds the screen plus a short *hot* history, which reflows on resize.
-- **A *cold* history.** Rows that scroll off the hot history are serialized to VT text, stored as logical lines (about 80 B per line), and capped at 1 MiB. xterm.js reflows them itself when it draws them.
+- **The vendored `Term`.** It holds the screen plus a short *hot* history. Its resize is xterm.js's algorithm, ported to alacritty's grid.
+- **A *cold* history.** Whole logical lines that scroll off the hot history are serialized to VT text (about 80 B per line) and capped at 1 MiB. When the client draws them, xterm.js wraps them at its current width, which is what its reflow produces for those lines.
 - **A serializer.** It writes cold history, hot history, screen and state as one VT stream.
 
 Everything else stays:
-- **The raw ring.** It shrinks from 4 MiB to 512 KiB and now serves only the pause feature's generic catch-up.
+- **The raw ring.** It shrinks from 4 MiB to 512 KiB, and serves the pause feature's generic catch-up.
 - **`vt.rs`.** It still owns the kitty flags (WT semantics), DA1 and the reply policy, and gains CPR / DSR and DECRQM from engine state.
-- **The client.** It keeps xterm.js; it only learns the snapshot's size, so it can draw it at the size it was taken and then fit.
+- **The client.** It keeps xterm.js. It only learns the snapshot's size, so it can draw the snapshot at the size it was taken and then fit.
 
-**Tech stack additions:** `alacritty_terminal` 0.26.0 (Apache-2.0) and `vte` 0.15.0 (Apache-2.0 OR MIT), both vendored under `vendor/` with a patch list, and `[patch.crates-io]` in the workspace `Cargo.toml`. Dev-only on the client: `@xterm/headless` 6.0.0 (MIT, the same xterm.js release as `@xterm/xterm`), for the fidelity harness.
+**Tech stack additions:**
+- `alacritty_terminal` 0.26.0 and `vte` 0.15.0, under `vendor/`, through `[patch.crates-io]`.
+- Dev-only on the client: `@xterm/headless` 6.0.0, the same xterm.js release as `@xterm/xterm`. Both are pinned exactly, since the engine's reflow and widths are xterm.js 6.0.0's.
 
-**Scope:** Windows only, Claude Code + PowerShell, as Phase 0. The supervisor gets the engine, snapshots, cold history, CPR / DSR / DECRQM answering, and a persistable snapshot API (no disk writes yet). The UI keeps xterm.js and its web UI. The protocol change is additive, behind `welcome.features` `"snapshot"`.
+**Scope:** Windows only, Claude Code + PowerShell, as in Phase 0. The supervisor gets:
+- the engine, with xterm.js's widths and reflow;
+- snapshots and cold history;
+- CPR / DSR / DECRQM answering;
+- a persistable snapshot API (no disk writes yet).
+
+The UI keeps xterm.js and its web UI. The protocol change is additive, behind `welcome.features` `"snapshot"`.
 
 **Out of scope:**
 - A native renderer, or a native app.
-- Writing snapshots to disk and restoring sessions across a supervisor restart (Phase 1 uses the hook from Task 3).
+- Writing snapshots to disk and restoring sessions across a supervisor restart (Phase 1 uses `Engine::restore`, Task 3).
 - Grapheme clustering (xterm.js 6 + unicode11 does not cluster, so neither may the engine).
 - Kitty graphics and sixel.
-- OSC 4/10/11/12 palette *sets* in snapshots (no Claude Code use found; noted under risks).
+- OSC 4/10/11/12 palette *sets* and the title stack in snapshots (no Claude Code use found).
 - A larger ConPTY pipe.
-- Porting xterm.js's reflow into the engine (see Task 11 and the open decisions).
+- Matching OpenConsole's own reflow: it differs from xterm.js's, today as before. OpenConsole re-learns the cursor with a CPR after a resize.
 
-**Engine decision (2026-11-23, measured below):** `alacritty_terminal` 0.26.0, vendored with five patches.
-
-Why it wins:
-- It matched a reference xterm.js **cell for cell on realistic output** with a 300-line serializer. Over 0 differing cells in 1.2 million on the claude-like and flood streams, at 120×30 and across four resize sequences.
-- It parses at **~200 MiB/s**, so a 3.7 MiB/s flood costs about 2 % of a core.
-- It is pure Rust under MSVC, with no third-party binary in the one process whose survival *is* the product (every session dies with the supervisor).
+**Why alacritty_terminal (measured below):**
+- It matched a reference xterm.js **cell for cell on realistic output** with a 300-line serializer: 0 differing cells in 1.2 million on the claude-like and flood streams, at 120×30 and across four resize sequences.
+- It parses at **~200 MiB/s**: about 2 % of a core for a 3.7 MiB/s flood, which is within the measured noise.
+- It is pure Rust under MSVC, with no third-party binary in the one process whose survival *is* the product.
 - Zed ships it the same way: a fork pinned to a commit.
 
-Its weaknesses, each handled by the plan:
-- **Memory:** 2.94 KB per scrollback line at 120 columns, allocated 1000 rows at a time. Handled by the hot/cold split and patch P1.
-- **A 2 MiB synchronized-update buffer per session.** Patch P5, plus `NoSync`.
-- **Widths differ from xterm.js's unicode11 on 0.77 % of codepoints.** Patch P3 swaps in the same table.
-- **Missing public accessors** for scroll region, main grid while the alternate screen is up, and history eviction. Patches P2 and P4.
-- **Its kitty stack has a bug and non-WT semantics.** We keep `vt.rs` and switch the engine's kitty support off.
-- **Blink, overline and SGR 21 (double underline) are not stored** (accepted; listed under risks).
+Each of its weaknesses is a patch:
 
-**The runner-up is libghostty-vt 1.0.1**, through the `ghostty-vt` 0.9 crate. It is measured as better on raw numbers:
-- 300–410 MiB/s, and ~1.0 KB per line.
-- A built-in VT formatter that matched xterm.js on all three test streams with no code of ours.
-- A binary snapshot for persistence.
+| Weakness | Patch |
+|---|---|
+| Memory: 2.94 KB per history line at 120 columns, allocated 1 000 rows at a time | P1, plus the hot/cold split |
+| A 2 MiB synchronized-update buffer per session | P5, plus `NoSync` |
+| Widths differ from xterm.js's unicode11 on 0.77 % of codepoints | P3 |
+| No public scroll region, main grid, title or history eviction | P2, P4 |
+| No "written" bit, blink, overline or SGR 21 | P6 |
+| Its reflow differs from xterm.js's | P7 |
+| Its kitty stack has a bug and non-WT semantics | none: `vt.rs` stays, and the engine's kitty support is off |
 
-It is not chosen for now:
-- It is a two-week-old 1.0 written in Zig/C, inside the supervisor.
-- On Windows it ships only a GNU-ABI static library. Ours is an MSVC build, so it links only with `rust-lld` (works, measured) or with a Zig 0.17 source build.
-- The Rust binding is a one-person crate, 2 weeks old, whose README says "macOS is the only supported runtime".
-
-The engine sits behind one module (`engine/`). Its interface is `feed`, `resize`, `snapshot`, `cursor`, `mode` and `drain_cold`, so swapping it later touches one module. This is open decision 1.
+**libghostty-vt 1.0.1** was measured as the runner-up and is not used:
+- **For it:** 300–410 MiB/s; ~1.0 KB per line; a built-in VT formatter.
+- **Against it:** Zig/C, 2 weeks old. Its Windows build is GNU-ABI only, so an MSVC binary needs `rust-lld` or Zig 0.17. Its Rust binding has one maintainer. Its reflow also differs from xterm.js's.
 
 ---
 
 ## Research results (2026-11-23, this PC: Windows 11 26200, 16 logical cores)
 
-All numbers come from throwaway prototypes under the session scratchpad (`vt-research/`): a scratch `CARGO_TARGET_DIR`, scratch state directories, and release builds. Streams were captured through the real path (`SessionManager` + bundled OpenConsole 1.25, 120×30):
+All numbers come from throwaway prototypes under the session scratchpad (`vt-research/`): a scratch `CARGO_TARGET_DIR`, scratch state directories, release builds. Streams were captured through the real path (`SessionManager` + bundled OpenConsole 1.25, 120×30):
 - `kaava-loadgen claude-like 60 --seed 1`: 61 KiB, 122 lines.
 - `kaava-loadgen flood 10 --seed 1`: 45.7 MB, about 4.5 MiB/s.
 - A **torture** stream: 204 KiB. It holds every SGR attribute, 16/256/truecolor, underline styles and colour, CJK, emoji, VS16, ZWJ, flags, combining marks, OSC 8, a title, DEC line drawing, 320-column wrapped lines, an Ink-like 6-line redraw under `?2026`, kitty push, a scroll region, `?25l`, the mouse and focus modes, bracketed paste, application cursor and keypad, and DECSCUSR.
@@ -71,93 +95,20 @@ All numbers come from throwaway prototypes under the session scratchpad (`vt-res
 | | alacritty_terminal 0.26.0 | libghostty-vt 1.0.1 (`ghostty-vt` 0.9.0) | vt100 0.18.1 | wezterm-term |
 |---|---|---|---|---|
 | Licence | Apache-2.0 (vte: Apache-2.0 OR MIT) | MIT (binding Apache-2.0) | MIT | MIT |
-| Maintenance | 0.26.0 2026-04-06; commits to 2026-11-18; Zed uses a pinned fork | 1.0.0 2026-11-06, 1.0.1 2026-11-11; semver ABI promise (snapshot format excluded); Rust binding first published 2026-10-08, one maintainer | 3 releases in Oct 2026 | **not on crates.io** (only forks: `tattoy-wezterm-term`, `zeughaus-wezterm-term`); wezterm's last release 20240203 |
-| Windows | pure Rust, MSVC: builds and runs | prebuilt is GNU-ABI only; MSVC needs `rust-lld` (`GHOSTTY_VT_PREBUILT_MSVC=1`, linked and ran here) or Zig 0.17 from source | pure Rust | not tried (not published) |
-| Reflow on resize | yes, scrollback + screen (not the alternate screen) | yes, primary screen | **no** (rows truncated/padded): out | yes (per source) |
-| Kitty flags | tracked, but a push onto a full stack removes from the *title* stack (bug), CSI = u bypasses the stack, alt-screen swap differs from WT: **keep `vt.rs`** | tracked (8-deep stack) | no | yes |
-| OSC 8 | yes (per cell, `Arc`) | yes | no | yes |
-| DECRQM | yes, from its modes | yes | no | yes |
-| CPR / DSR 5 | yes (`Event::PtyWrite`) | yes | no | yes |
-| Built-in VT serializer | **no** (plain text only): ours, Task 4 | **yes** (formatter: VT, with modes, scroll region, cursor, style, hyperlinks, charsets; no title, no DECSCUSR) | visible screen only | not checked |
-| Parse, flood / claude-like / torture, 4 KiB chunks | **196 / 202–208 / 195 MiB/s** (183 at 80 B chunks) | 411 / 302 / 339 MiB/s (342 at 80 B) | 78 / 132 MiB/s | — |
-| Memory, 120 cols, 2k / 5k / 10k lines of history (measured: counting allocator; ghostty: process private bytes over 10 terminals) | 5.72 / 14.15 / 28.14 MiB (2.94 KB/line; rows allocated 1000 at a time), **+ 2.00 MiB** vte sync buffer per session (patch P5); 0.17 MiB with no history | 2.29 / 5.33 / 10.28 MiB (~1.0 KB/line; 1.52 MiB floor per terminal) | 3.47 / 8.51 / 16.85 MiB | — |
-
-CPU added to the supervisor (alacritty, fed in `Session::send` exactly as Task 6 will; `kaava-echo-bench --scenario flood`, fast client, `perf-sample.ps1 -App kaava` over 15 s of the 25 s hold; HEAD `5f448c6` against the same tree plus the engine; two rounds each): see the CPU table at the end of this section.
-
-### Fidelity: snapshot vs a reference xterm.js
-
-Method:
-- **Reference:** `@xterm/headless` 6.0.0 + `@xterm/addon-unicode11` 0.9.0 (activeVersion `'11'`, as `main.ts`), 10 000 lines of scrollback, fed the raw capture.
-- **Snapshot terminal:** a fresh one, given `FULL_RESET` then the prototype's snapshot.
-- **Compared** bottom-aligned, every line and every cell: characters (combining marks included), width, fg, bg, attribute flags, underline style and colour, and the OSC 8 URI. Also `isWrapped`, the cursor, `term.modes`, cursor visibility, the alternate buffer and the title.
-- **"Engine grid"** compares the engine's own cells with the reference, with no serializer in between.
-
-| Stream (120×30) | Lines | Snapshot | Serialize | Cells differing (snapshot / engine grid) | Cursor, modes, title |
-|---|---|---|---|---|---|
-| claude-like | 122 | 10 KB | 0.08 ms | **0 / 0** | equal |
-| flood, 10 000 lines of history | 10 030 | 782 KB | 6.6 ms | **0 / 0** of 1 203 600 | equal |
-| torture | 151 | 29 KB | 0.23 ms | 720 / 530, all attribute flags: blink, overline and SGR 21 double underline, which alacritty does not store; 1 `isWrapped` flag (below) | equal |
-| libghostty-vt formatter, torture (`unwrap` on) | 151 | 34 KB | 0.17 ms | **0** cells; same 1 `isWrapped` | title and DECSCUSR not emitted by its formatter |
-
-- **The one `isWrapped` difference is a model difference, not a bug.** alacritty marks "continues on the next row" on the row that wraps; xterm.js marks "continues the previous row" on the next row. When a scroll region moves the second row away (`ESC[3;18r` then output), the two disagree about the row now below. It is cosmetic, and only affects how that line reflows later.
-- **DECSCUSR:** the prototype always wrote it. With no app-set style, that turned Kaava's blinking cursor (`cursorBlink: true`) into a steady block. Task 4 writes it only when the app set one.
-- **Snapshot size:** 78–84 B per line, against ~84 B per line raw for claude-like output. A 10 000-line snapshot is under 1 MB.
-
-### Resize and reflow: engine vs xterm.js
-
-ConPTY (OpenConsole 1.25) **emits nothing on a resize**. Measured: three resizes (120×30 → 80×30 → 100×24 → 140×30) of an idle session with 40 wrapped lines produced 0 bytes. Its 1.22+ source reflows its own buffer and later asks the terminal for the cursor (DSR CPR, a 500 ms wait). So the terminal, and the engine, must reflow on their own.
-
-Each stream was fed at 120×30, then resized in both terminals, and the engine grid and its snapshot were compared with xterm.js:
-
-| Stream | 80×30 | 80×30 → 100×24 | 60×20 → 140×40 | 200×50 |
-|---|---|---|---|---|
-| claude-like | 0 | 0 | 0 | 0 |
-| flood (10 000 lines) | 0 | 0 | 0 | 0 |
-| 40 × 155-column lines (wrapped) | 0 | 0 | 0 | 0 |
-| torture prefix (wide chars, emoji, links, 320-column lines), cursor on the last row | 0 (flags only) | | | 0 (flags only) |
-| the same, cursor moved up to row 10 (`ESC[10;20H`), content below it | **differs** (70 % of cells: rows shifted) | | **differs** | **differs** |
-| 60 ASCII lines, cursor moved to row 10 | content equal, **cursor row differs** | | | rows differ |
-
-**Agreement is exact whenever the cursor is on the last row of content.** That is a shell at its prompt, Claude Code's input box, and streaming output. It breaks when there is content below the cursor: alacritty keeps the screen bottom-anchored, xterm.js does not. libghostty-vt disagrees with xterm.js in the same cases, in other ways. A live tab whose terminal reflows differently from the engine diverges until the app redraws, which Claude Code does on every resize. Task 11 makes the engine authoritative after a resize; see open decision 2.
-
-### Widths: engine vs xterm.js 6 + unicode11
-
-Per-codepoint widths over all 1 114 112 codepoints:
-- xterm.js: `unicodeService.wcwidth` with unicode11 active.
-- alacritty: `unicode-width` 0.2.3, exactly what `Term::input` calls.
-- libghostty-vt: the cursor advance with mode 2027 off.
-
-Compared over the 149 186 codepoints assigned in Unicode 15:
-
-| | differ from xterm.js | in the emoji blocks U+1F000–1FAFF | main classes |
-|---|---|---|---|
-| alacritty (`unicode-width`) | **1 146 (0.77 %)** | 114 | engine 2 / xterm 1: 817 (Unicode 12+ emoji such as 🫠 U+1FAE0, Yijing trigrams, some Khmer); engine 0 / xterm 1: 301 (soft hyphen, Arabic marks); engine 1 / xterm 0: 22 |
-| libghostty-vt | 1 110 (0.74 %) | 140 | as alacritty, plus regional indicators (🇯 2 vs 1) |
-
-Everything Claude Code and the loadgen draw agrees: ✓ ✗ ✅ 🚀 ❤ ⭐ ⚠ ⚙ ✨ 👀 🤖 👍, CJK, Hangul, box drawing, braille spinners, `…`, `●`, VS16 and ZWJ (both 0, no clustering on either side).
-
-**A mismatch shifts the rest of its row in the snapshot**, and the live engine's cursor (CPR) with it. Patch P3 (Task 2) gives the engine xterm.js's own table, generated from the addon and checked by a cross-language fixture, so the count is **0**.
-
-Windows Terminal itself (grapheme mode, its 1.22 default) differs from both: VS16 sequences take 2 cells, and a ZWJ sequence counts as one cluster. That gap between xterm.js and WT exists today and is unchanged here.
-
-### Snapshot parse cost in xterm.js (headless, parsing only; min of 7 after a warm-up)
-
-The medians (≈ 15 ms) are quantized by the write buffer's timer, so minimums are shown.
-
-| Frame | Size | xterm.js parse |
-|---|---|---|
-| snapshot, 1 000 lines (flood / claude-like) | 78 / 84 KB | 3.2 / 1.6 ms |
-| snapshot, 5 000 lines | 383 / 411 KB | 5.9 / 5.4 ms |
-| snapshot, 10 000 lines | 764 / 819 KB | **9.9 / 11.7 ms** |
-| today's whole raw replay, 4 MiB (flood / claude-like) | 4 MiB | 35.6 / 44.6 ms |
-
-In WebView2 a 4 MiB replay measured 91–118 ms click-to-drawn (Task 12's last table), about 2.3× this parse. Expected for a 10 000-line snapshot: about 25–30 ms click-to-drawn.
+| Maintenance | 0.26.0 2026-04-06; commits to 2026-11-18; Zed uses a pinned fork | 1.0.0 2026-11-06, 1.0.1 2026-11-11; semver ABI promise (snapshot format excluded); Rust binding first published 2026-10-08, one maintainer | 3 releases in Oct 2026 | **not on crates.io** (forks only); wezterm's last release 20240203 |
+| Windows | pure Rust, MSVC | GNU-ABI prebuilt only; MSVC via `rust-lld` (linked and ran here) or Zig 0.17 | pure Rust | not published |
+| Reflow on resize | yes (not the alternate screen); differs from xterm.js with content below the cursor | yes; differs too | **no**: out | yes (per source) |
+| Kitty flags | buggy (a full-stack push removes from the *title* stack), non-WT semantics: **keep `vt.rs`** | tracked | no | yes |
+| OSC 8, DECRQM, CPR | yes, yes, yes | yes, yes, yes | no | yes |
+| Built-in VT serializer | no: ours (Task 4) | yes (no title, no DECSCUSR) | visible screen only | not checked |
+| Parse: flood / claude-like / torture (4 KiB chunks) | **196 / 202–208 / 195 MiB/s** (183 at 80 B chunks) | 411 / 302 / 339 MiB/s | 78 / 132 MiB/s | — |
+| Memory, 120 cols, 2k / 5k / 10k history lines (counting allocator; ghostty: private bytes over 10 terminals) | 5.72 / 14.15 / 28.14 MiB (2.94 KB/line, rows allocated 1 000 at a time), **+ 2.00 MiB** vte sync buffer per session; 0.17 MiB with no history | 2.29 / 5.33 / 10.28 MiB (1.52 MiB floor) | 3.47 / 8.51 / 16.85 MiB | — |
 
 ### CPU added to the supervisor
 
 Method:
 - **Before:** HEAD `5f448c6`.
-- **After:** the same tree with an `alacritty_terminal` `Term` (2 000 lines of history, `NoSync`) per session, fed in `Session::send`.
+- **After:** the same tree with a `Term` per session (2 000 lines, `NoSync`), fed in `Session::send`.
 - Release builds in scratch target dirs, a scratch `KAAVA_STATE_DIR` per run.
 - `kaava-echo-bench --scenario flood --hold-secs 25` (1 visible + 8 claude-like + 1 flood, all on the bench's connection, fast client).
 - `perf-sample.ps1 -App kaava -StateDir … -Seconds 15` during the hold.
@@ -169,10 +120,71 @@ Method:
 | engine, round 1 | 4.31 MiB/s | 17.8 | 4.1 | 0.08 / 0.13 / 0.20 ms | 10.3 MiB |
 | engine, round 2 | 4.06 MiB/s | 20.0 | 4.9 | 0.11 / 0.17 / 0.33 ms (one 142 ms max) | 10.3 MiB |
 
-- **No increase above run-to-run noise:** about ±2 points here, with the flood's own rate varying 3.6–4.3 MiB/s.
-- **Expected cost from the parse throughput:** 4.3 MiB/s ÷ 196 MiB/s ≈ 2.2 % of a core.
-- **The engine round 2 max of 142 ms** was a single sample (p99 0.33 ms). Task 12 reruns with more rounds to tell whether it is noise.
+- **No increase above run-to-run noise:** about ±2 points, with the flood's own rate varying 3.6–4.3 MiB/s.
+- **Expected cost from the parse throughput:** 4.3 ÷ 196 ≈ 2.2 % of a core.
+- **The 142 ms max** was one sample. Task 12 reruns with more rounds.
 - **Idle echo** was 0.20 / 0.27–0.29 / 0.31–0.39 ms in all four runs.
+
+### Fidelity: snapshot vs a reference xterm.js
+
+Method:
+- **Reference:** `@xterm/headless` 6.0.0 + `@xterm/addon-unicode11` 0.9.0 (`'11'`, as `main.ts`), 10 000 lines of scrollback, fed the raw capture.
+- **Snapshot terminal:** a fresh one, given `FULL_RESET` then the prototype's snapshot.
+- **Compared** bottom-aligned, every cell: characters (combining included), width, fg, bg, flags, underline style and colour, OSC 8 URI, plus `isWrapped`, the cursor, `term.modes`, cursor visibility, the alternate buffer and the title.
+- **"Engine grid"** compares the engine's own cells with the reference, with no serializer in between.
+- **Caveat:** the prototype compared `' '` and `''` as equal. Erased and written cells are told apart only after P6; Task 5 compares them strictly.
+
+| Stream (120×30) | Lines | Snapshot | Serialize | Cells differing (snapshot / engine grid) | Cursor, modes, title |
+|---|---|---|---|---|---|
+| claude-like | 122 | 10 KB | 0.08 ms | **0 / 0** | equal |
+| flood, 10 000 lines of history | 10 030 | 782 KB | 6.6 ms | **0 / 0** of 1 203 600 | equal |
+| torture | 151 | 29 KB | 0.23 ms | 720 / 530, all blink, overline and SGR 21 (fixed by P6); 1 `isWrapped` (below) | equal |
+| libghostty-vt formatter, torture (`unwrap`) | 151 | 34 KB | 0.17 ms | 0; the same 1 `isWrapped` | no title, no DECSCUSR |
+
+- **The `isWrapped` case is a model difference.** alacritty marks "continues below" on the wrapping row, xterm.js "continues above" on the next row. When a scroll region moves the second row away, they disagree about the row now below. P7 makes the engine keep xterm.js's flag (Task 6).
+- **DECSCUSR:** the prototype always wrote one. With no app-set style, that turned Kaava's blinking cursor into a steady block. Task 4 writes it only if the app set one.
+
+### Resize and reflow: engine vs xterm.js (before P7)
+
+ConPTY (OpenConsole 1.25) **emits nothing on a resize**. Measured: three resizes of an idle session produced 0 bytes. It reflows its own buffer and later asks the terminal for the cursor with a CPR, so the terminal (and the engine) must reflow on its own.
+
+Each stream was fed at 120×30, then resized in both, and the engine grid and its snapshot were compared with xterm.js:
+
+| Stream | 80×30 | 80×30 → 100×24 | 60×20 → 140×40 | 200×50 |
+|---|---|---|---|---|
+| claude-like | 0 | 0 | 0 | 0 |
+| flood (10 000 lines) | 0 | 0 | 0 | 0 |
+| 40 × 155-column wrapped lines | 0 | 0 | 0 | 0 |
+| torture prefix (wide chars, emoji, links, 320-column lines), cursor on the last row | 0 (flags only) | | | 0 (flags only) |
+| the same, cursor moved up to row 10, content below it | **70 % of cells differ** | | **differs** | **differs** |
+| 60 ASCII lines, cursor moved to row 10 | content equal, **cursor row differs** | | | rows differ |
+
+The causes, from xterm.js 6.0.0's sources (`src/common/buffer/Buffer.ts`, `BufferReflow.ts`), are what P7 ports:
+- **Row changes are cursor-relative.** Rows shrinking pop blank lines below the cursor first, and only then scroll. Rows growing pull lines back from scrollback only when nothing is below the cursor. alacritty always keeps the bottom anchored.
+- **The cursor's own wrapped line is never reflowed** (`reflowCursorLine` is `false` by default). When the columns shrink, it is truncated, and its tail is lost.
+- **Trimmed length comes from "has content".** A written space counts, an erased cell does not, and a background-only cell does not.
+- **Wide characters at a new wrap point** move to the next row and leave a null cell behind.
+- **`savedY` and `ybase` are adjusted** by the reflow.
+
+### Widths: engine vs xterm.js 6 + unicode11
+
+Over the 149 186 codepoints assigned in Unicode 15:
+- **alacritty differs on 1 146 (0.77 %).** 817 are 2 against 1 (Unicode 12+ emoji such as 🫠, the Yijing trigrams). 301 are 0 against 1 (soft hyphen, Arabic marks).
+- **libghostty-vt differs on 1 110**, regional indicators included.
+- **Everything Claude Code draws agrees:** ✓ ✗ ✅ 🚀 ❤ ⭐ ⚠ ⚙ ✨ 👀 🤖 👍, CJK, Hangul, box drawing, braille spinners, `…` and `●`; VS16 and ZWJ are 0 on both sides.
+
+P3 (Task 2) gives the engine xterm.js's own table, checked by a fixture, which brings the count to 0. Windows Terminal (grapheme mode) differs from both; that gap is unchanged.
+
+### Snapshot parse cost in xterm.js (headless, min of 7 after a warm-up; medians are timer-quantized)
+
+| Frame | Size | Parse |
+|---|---|---|
+| snapshot, 1 000 lines (flood / claude-like) | 78 / 84 KB | 3.2 / 1.6 ms |
+| snapshot, 5 000 lines | 383 / 411 KB | 5.9 / 5.4 ms |
+| snapshot, 10 000 lines | 764 / 819 KB | **9.9 / 11.7 ms** |
+| today's whole raw replay, 4 MiB (flood / claude-like) | 4 MiB | 35.6 / 44.6 ms |
+
+In WebView2 a 4 MiB replay measured 91–118 ms click-to-drawn, about 2.3× this parse. Expected for a 10 000-line snapshot: about 25–30 ms.
 
 ---
 
@@ -180,38 +192,40 @@ Method:
 
 Each is measured in Task 12. A FAIL blocks the merge, or gets a recorded deferral with the user's agreement.
 
-| # | Gate | Budget | Measured in research |
+| # | Gate | Budget | Research |
 |---|---|---|---|
-| G1 | Supervisor CPU, `kaava-echo-bench --scenario flood` (fast client), engine on vs off | ≤ +3 points of one core (median of ≥ 4 rounds each) | 19.8–21.2 % before, 17.8–20.0 % with the engine: within noise; ≈ 2.2 % expected |
-| G2 | Engine parse throughput, flood and claude-like captures, 4 KiB chunks (`engine_throughput`, ignored test) | ≥ 150 MiB/s | 196 / 202–208 MiB/s |
-| G3 | Echo latency (unchanged gates) | idle p95 ≤ 1 ms, p99 ≤ 5 ms; flood p95 ≤ 15 ms, p99 ≤ 50 ms | idle 0.20 / 0.27 / 0.31 ms (base) |
-| G4 | Memory, one busy session at 120×30 (engine + cold + raw ring, counting allocator) | ≤ 4 MiB; empty session ≤ 0.5 MiB | design: ≈ 1.5 + 1.0 + 0.5 = 3.0 MiB |
-| G5 | Supervisor private bytes, 20 sessions (`--scenario agents`, each first filled to 10 000 lines) | ≤ 50 MiB + 4 MiB × 20 = 130 MiB | design: ≈ 20 + 20 × 3.0 = 80 MiB |
-| G6 | Snapshot build under the `sessions` lock | ≤ 2 ms (hot 1 000 lines + cold copy); frame ≤ 1.1 MB for 10 000 lines | 0.65 ms for 1 000 lines; 782 KB for 10 030 |
-| G7 | Tab show, click to drawn (WebView2, `kaava:switch`), for: a claude-like tab with 10 000 lines restored hidden; a quiet tab with 4 MiB of output; the tab flooding at 3.7 MiB/s | ≤ 50 ms each | today 94–118 ms (whole replays); snapshot parse 10–12 ms |
-| G8 | Fidelity: claude-like, flood and torture captures at 120×30 vs reference xterm.js | 0 differing cells (torture: only blink, overline, SGR 21), cursor, modes and title equal, no visible `isWrapped` difference beyond the scroll-region case | 0 / 0 / 720 attribute-only |
-| G9 | Reflow: the same streams resized as in the research table, cursor on the last row | 0 differing cells | 0 |
-| G10 | Widths: engine vs xterm.js unicode11, every codepoint | 0 mismatches | 1 146 before P3 |
-| G11 | Round trip: engine A → snapshot → fresh engine B → snapshot equals A's (byte for byte) | equal | (new) |
-| G12 | Queries: every CPR, DSR 5, DECRQM, DA1 and kitty query answered exactly once, by the supervisor while no live client sees it, and identical to what xterm.js answers for the same stream (fixture) | exact | (new) |
+| G1 | Supervisor CPU, `--scenario flood` (fast client), engine on vs off, median of ≥ 4 rounds each | ≤ +3 points of one core | within noise; ≈ 2.2 % expected |
+| G2 | Engine parse throughput, flood and claude-like, 4 KiB chunks | ≥ 150 MiB/s | 196 / 202–208 |
+| G3 | Echo latency (unchanged gates) | idle p95 ≤ 1 ms, p99 ≤ 5 ms; flood p95 ≤ 15 ms, p99 ≤ 50 ms | idle 0.20 / 0.27 / 0.31 |
+| G4 | One busy session at 120×30 (engine + cold + raw ring; counting allocator) | ≤ 4 MiB; empty session ≤ 0.5 MiB | design ≈ 3.0 MiB |
+| G5 | Supervisor private bytes, 20 sessions (`--scenario agents --fill-lines 10000`) | ≤ 130 MiB | design ≈ 80 MiB |
+| G6 | Snapshot build under the `sessions` lock | ≤ 2 ms; frame ≤ 1.1 MB for 10 000 lines | 0.65 ms / 1 000 lines; 782 KB / 10 030 |
+| G7 | Tab show, click to drawn (WebView2, `kaava:switch`): a 10 000-line tab restored hidden; a quiet 4 MiB tab; the tab flooding at 3.7 MiB/s | ≤ 50 ms each | today 94–118 ms |
+| G8 | Fidelity at fixed size (claude-like, flood-tail, torture) vs reference xterm.js, erased vs written cells told apart | 0 differing cells; cursor, modes and title equal | 0 / 0 / 720 (attributes P6 adds) |
+| G9 | **Reflow:** the engine grid vs reference xterm.js after every resize: the recorded scenarios (Task 6) and ≥ 2 000 random seeds | 0 differing cells, `isWrapped`, cursor and saved cursor equal, after every step | today: 0 with the cursor on the last row, up to 70 % otherwise |
+| G10 | Widths, every codepoint | 0 mismatches | 1 146 before P3 |
+| G11 | Round trip: engine → snapshot → fresh engine → snapshot | byte for byte equal | (new) |
+| G12 | Queries: CPR, DSR 5, DECRQM, DA1 and kitty answered exactly once, and identical to xterm.js's replies (fixture) | exact | (new) |
+| G13 | Engine resize (P7) at 120 ↔ 80 columns with a full hot history (≈ 2 500 rows), under the lock | ≤ 3 ms | (new) |
 
 ---
 
 ## Memory strategy (budget: supervisor ≤ 50 MiB + 4 MiB per session; 20 sessions)
 
-The constraint: alacritty costs 2.94 KB per history line at 120 columns, 30 MB for 10 000 lines, and allocates rows 1 000 at a time. 20 Claude tabs at 10 000 lines each would be 600 MB. xterm.js keeps its own 10 000 lines in the UI (`TERMINAL_OPTIONS.scrollback`), and a snapshot needs no more than that. Per session:
+alacritty costs 2.94 KB per history line at 120 columns: 30 MB for 10 000 lines, and 600 MB for 20 such tabs. xterm.js keeps 10 000 lines in the UI (`TERMINAL_OPTIONS.scrollback`); a snapshot needs no more. Per session:
 
 | Part | What | Cap | 120 cols |
 |---|---|---|---|
-| Hot engine | screen + the newest `hot_lines` rows of history, reflowing, cells at 24 B | `HOT_BUDGET` = 1.5 MiB → `hot_lines = clamp(HOT_BUDGET / (cols × 24 + 32) − rows, 200, 2000)`, so wide windows keep fewer rows, not more memory | ≈ 500 lines, 1.5 MiB |
-| Cold history | rows evicted from the hot history, serialized at eviction (SGR, OSC 8; wrapped rows without a line break, so a logical line stays one), whole logical lines | `COLD_CAP` = 1 MiB and 10 000 − `hot_lines` lines | ≈ 12 000 lines at ~80 B |
-| Raw ring | the last delivered bytes, for catch-ups only | `RAW_RING` = 512 KiB (was 4 MiB) | 0.5 MiB |
-| vte buffer | removed by P5 (never used: `NoSync`) | 0 | 0 (was 2 MiB) |
+| Hot engine | screen + newest `hot_lines` history rows; reflows with P7 | `HOT_BUDGET` 1.5 MiB → `hot_lines = clamp(HOT_BUDGET / (cols × 24 + 32) − rows, 200, 2000)` | ≈ 500 lines |
+| Cold history | whole logical lines evicted from the hot history, serialized (SGR, OSC 8, written vs erased cells; a wrapped row continues without a line break) | `COLD_CAP` 1 MiB and 10 000 − `hot_lines` lines | ≈ 12 000 lines at ~80 B |
+| Raw ring | last delivered bytes: catch-ups, and the fallback after an engine panic | `RAW_RING` 512 KiB (was 4 MiB) | 0.5 MiB |
+| vte sync buffer | removed (P5; never used, given `NoSync`) | 0 | 0 (was 2 MiB) |
 
-- **A busy session costs about 3.0 MiB**, an idle shell well under 0.5 MiB (P1 makes the hot rows grow 64 at a time).
-- **20 sessions:** ≈ 20 MiB base + 60 MiB = **80 MiB**, against a 130 MiB budget.
-- **Why cold history is stored as text:** cold lines are VT text, so they reflow in xterm.js at whatever width the client has, and cost ~80 B per line instead of 2.9 KB. They do not reflow inside the engine: once a row has left the hot history, it never comes back on screen through a resize. That is the same limit as any terminal with a scrollback cap.
-- **Compression is held in reserve.** If G5 fails, compress the cold ring (e.g. `lz4_flex`, pure Rust; flood text compresses about 4×). It is not built until a gate needs it.
+A busy session costs about 3.0 MiB, and an idle shell under 0.5 MiB (P1 grows rows 64 at a time). For 20 sessions that is ≈ 20 MiB base + 60 MiB = **80 MiB**, against 130 MiB.
+
+**Why cold lines can stay text across resizes.** Only the hot part reflows inside the engine. Cold lines are drawn by xterm.js at the client's current width, and for whole logical lines xterm.js's reflow and xterm.js's autowrap produce the same rows. Task 6 tests exactly that: snapshot after resizes vs a reference that reflowed. The known exceptions are under Risks (5).
+
+**Compression is held in reserve.** If G5 fails, compress the cold ring (e.g. `lz4_flex`); it is not built until a gate needs it.
 
 ---
 
@@ -219,96 +233,92 @@ The constraint: alacritty costs 2.94 KB per history line at 120 columns, 30 MB f
 
 **`welcome.features` gains `"snapshot"` (`FEATURE_SNAPSHOT`).** It says: the frame after a plain `attached` (no `catch_up`) is a snapshot drawn at `attached.cols × attached.rows`.
 
-**`attached` gains `cols` and `rows`** (u16). Both are optional, and are sent only with a plain `attached` from a supervisor that lists `snapshot`. They give the size the snapshot was taken at. The client:
+**`attached` gains `cols` and `rows`** (u16). Both are optional, sent only with a plain `attached` from a supervisor that lists `snapshot`. The client:
 1. resets, as today;
 2. resizes its terminal to that size (ordered after the reset, through a write callback);
 3. writes the frame;
-4. once it is parsed, fits the pane (xterm.js reflows) and sends `resize` if the size differs.
+4. once it is parsed, fits the pane (xterm.js reflows; the engine does the same when `resize` arrives) and sends `resize` if the size differs.
 
 **Unchanged:**
-- `catch_up`: the frame is still only the bytes the client missed.
-- `kitty_flags`: still the flags as of the end of the frame.
-- The rule that queries in a replay or catch-up are never the client's to answer. A snapshot contains no queries; the reply guard stays as defence.
-- The win32-input-mode state. The snapshot ends with `?9001h` when ConPTY set it, so `SessionView.win32` follows as it does from a replay.
+- `catch_up`: the frame is still only the missed bytes.
+- `kitty_flags`.
+- The rule that queries in a replay or catch-up are not the client's to answer. A snapshot contains no queries; the reply guard stays.
+- The win32-input-mode state. The snapshot ends with `?9001h` when ConPTY set it, so `SessionView.win32` follows.
 
 **Compatibility:**
 
 | UI | Supervisor | Behaviour |
 |---|---|---|
-| new | old | no `snapshot` feature: frames are raw replays, handled exactly as today |
-| old | new | it ignores `cols`/`rows` and writes the snapshot at its own size. That is fine at the same size, and at another size it is no worse than today's raw replay at another size. The UI and supervisor ship together; this pairing only happens on a downgrade |
-| new | new | snapshots, drawn at the right size, then fitted |
+| new | old | raw replays, exactly as today |
+| old | new | it ignores `cols`/`rows` and draws the snapshot at its own size (only on a downgrade; no worse than today's raw replay at another size) |
+| new | new | snapshots, at the right size |
 
-**What the supervisor sends** (its choice, as the protocol already says):
+**What the supervisor sends:**
 
 | Event | Frame |
 |---|---|
 | `attach`, a resync, a `resume` with no usable position | `attached` + snapshot |
-| `resume` with a position the raw ring still holds, and at most `CATCH_UP_MAX` (256 KiB, ≈ 3 ms to parse) missed | `attached {catch_up}` + the missed bytes |
+| `resume` within the raw ring and ≤ `CATCH_UP_MAX` (256 KiB, ≈ 3 ms to parse) missed | `attached {catch_up}` + missed bytes |
 | `resume` with more missed | snapshot |
-| Channel attach (`SessionManager::attach`, tests and tools) | unchanged: `Attachment::snapshot()` is the raw scrollback; `Attachment::screen` (new) is the snapshot |
+| the session's engine has panicked | `attached` (no size) + raw replay of the 512 KiB ring, as today |
+| channel attach (tests, tools) | `Attachment::snapshot()` is still the raw scrollback; `Attachment::screen` (new) is the snapshot |
 
-The shared fixtures gain `welcome` listing `snapshot`, `attached_snapshot` (with `cols` 120, `rows` 30) and `attached_no_size`. `contract.rs`, `server_contract.rs` and `protocol.test.ts` check them, including the u16 range.
+The shared fixtures gain `welcome` listing `snapshot`, `attached_snapshot` (`cols` 120, `rows` 30) and `attached_no_size`. `contract.rs`, `server_contract.rs` and `protocol.test.ts` check them, including the u16 range.
 
 ---
 
 ## Migration path (from the raw ring and catch-up)
 
-The pause feature's generic catch-up (stream offsets, `Backlog::close` positions, `catch_up` frames, owed replies) is kept as is. What changes is only which frame a full replay holds, and how big the raw ring is.
+The pause feature's generic catch-up (stream offsets, `Backlog::close` positions, `catch_up` frames, owed replies) is kept as is. What changes is only which frame a full replay holds, and the raw ring's size.
 
-1. **Shadow (Tasks 1–7):** the engine is fed and measured (G1–G6), but nothing reads it except tests (queries move to it in Task 7). No protocol change, and the raw replay is still what clients get. Revert by removing one call in `Session::send`.
-2. **Snapshots (Tasks 8–10):** behind `FEATURE_SNAPSHOT`. Lanes opened without a usable catch-up get the snapshot frame; the raw ring stays 4 MiB for one task, so a revert is one constant.
-3. **Catch-up rule and smaller ring (Task 9):** `CATCH_UP_MAX` and `RAW_RING = 512 KiB`. A catch-up that the ring can't serve, or that is bigger than `CATCH_UP_MAX`, becomes a snapshot, not a whole raw replay. The tests that pinned "wrapped ring → whole replay" now pin "→ snapshot".
-4. **Queries (Task 7):** CPR / DSR 5 / DECRQM from engine state. DECRQM was always "not recognized" while detached; now it gives the engine's value.
-5. **Docs (Task 13):** the accepted limitation and Task 13 row 22 in the Phase 0 plan are closed, and `FULL_RESET`'s comment in `session.ts` is updated.
+1. **The engine on its own (Tasks 1–6):** vendored crate, widths, engine, serializer, fixed-size fidelity, the reflow port. Nothing in the supervisor uses it yet.
+2. **Shadow (Task 7):** the engine is fed in every session and measured (G1–G6). No protocol change, and clients still get raw replays. Revert by removing one call.
+3. **Queries (Task 8):** CPR / DSR 5 / DECRQM from engine state. DECRQM was always "not recognized" while detached; it now gives real values.
+4. **Snapshots (Tasks 9–11):** behind `FEATURE_SNAPSHOT`, plus the `CATCH_UP_MAX` rule and the 512 KiB ring. The tests that pinned "wrapped ring → whole replay" now pin "→ snapshot".
+5. **Docs (Task 13):** the accepted limitation and Phase 0 Task 13 row 22 are closed, and `FULL_RESET`'s comment in `session.ts` is updated.
 
-**Persistence hook for Phase 1:** `Engine::snapshot()` is a VT stream that rebuilds the state in any terminal, xterm.js or a fresh `Engine` alike (G11). Persisting a session means writing:
-- `snapshot()`;
-- the kitty flags;
-- the win32 flag;
-- the title.
-
-Restoring a dead session's history means feeding that stream into a fresh `Engine` (Task 3, `Engine::restore`).
+**Persistence hook for Phase 1:** `Engine::snapshot()` rebuilds the state in xterm.js or in a fresh `Engine` (G11). Persisting means writing the snapshot, the kitty flags, the win32 flag and the title. Restoring a dead session's history means `Engine::restore(cols, rows, bytes)`.
 
 ---
 
 ## Conventions for every task
 
 As in the Phase 0 plan:
-- Paths are relative to the repo root.
-- The shell is PowerShell; prefix `$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path";` if `cargo` is missing.
-- Tests must earn their pass: real output of the unit, a boundary case and a failing case, never a value the test constructed itself. Each new test is seen failing first.
-- Mutation-check each task's core: break the code deliberately and watch a test fail, as Phase 0's "Mutation-checked" notes did.
+- Paths are relative to the repo root; the shell is PowerShell (prefix `$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path";` if needed).
+- Tests must earn their pass: real output, a boundary and a failing case, never a value the test made itself. Each new test is seen failing first, and each task's core is mutation-checked: break the code deliberately and watch a test fail.
 - Commit per task.
 - **Never build into the user's `target\` while their Kaava runs from `target\debug`.** Use `$env:CARGO_TARGET_DIR = "$env:TEMP\kaava-vt-target"` for every build and test of this plan, and a scratch `KAAVA_STATE_DIR` for anything that starts a supervisor.
 
 ---
 
-### Task 1: Vendor `vte` 0.15.0 and `alacritty_terminal` 0.26.0 with Kaava's patches
+### Task 1: Vendor `vte` 0.15.0 and `alacritty_terminal` 0.26.0 with patches P1–P6
 
 **Files:**
-- Create: `vendor/vte/0.15.0/` (the crate as published: `cargo download` or the `.crate` from `~/.cargo/registry/cache`, unpacked), and `vendor/vte/0.15.0/KAAVA-PATCHES.md`
-- Create: `vendor/alacritty_terminal/0.26.0/` (same), and `vendor/alacritty_terminal/0.26.0/KAAVA-PATCHES.md`
-- Modify: `Cargo.toml` (workspace `[patch.crates-io]`)
-- Modify: `crates/kaava-supervisor/Cargo.toml`
-- Test: `crates/kaava-supervisor/tests/vendored_engine.rs`
+- Create: `vendor/vte/0.15.0/` and `vendor/alacritty_terminal/0.26.0/`. Each is the crate as published, unpacked from the `.crate` in `~/.cargo/registry/cache` (its `.crate` SHA-256 equals the `Cargo.lock` checksum; record it). Upstream files are kept: `LICENSE-APACHE`, `LICENSE-MIT` (vte), and a `NOTICE` if present.
+- Create: `vendor/vte/0.15.0/README.md` and `vendor/alacritty_terminal/0.26.0/README.md`. Each records the upstream version, the crates.io URL and checksum, the licence, and every patch (what, why, and how to re-apply on an update), as `vendor/conpty/1.25.261109001/README.md` does for ConPTY. It also carries the Apache-2.0 §4(b) statement that the files were modified.
+- Modify: `Cargo.toml` (workspace `[patch.crates-io]`), `crates/kaava-supervisor/Cargo.toml`, `README.md` ("Third-party binaries" becomes "Third-party code": two lines)
+- Test: `crates/kaava-supervisor/tests/vendored_engine.rs`, `tests/common/alloc.rs` (a counting `#[global_allocator]` for that test binary only)
 
-The patches, each with its test (a test exercises the public behaviour; none asserts on a private field):
-- **P1** `alacritty_terminal/src/grid/storage.rs`: `MAX_CACHE_SIZE` 1 000 → 64. Rows are allocated 64 at a time instead of 1 000 (1 000 rows at 120 columns is 2.9 MB, whatever the history limit).
-- **P2** `alacritty_terminal/src/term/mod.rs`, new read accessors:
-  - `pub fn scroll_region(&self) -> Range<Line>`;
-  - `pub fn main_grid(&self) -> &Grid<Cell>` (`inactive_grid` while the alternate screen is up, else `grid`);
-  - `pub fn active_charset(&self) -> CharsetIndex`;
-  - `pub fn title(&self) -> Option<&str>`;
-  - `pub fn cursor_style_set(&self) -> Option<CursorStyle>` (the app's DECSCUSR, `None` if never set).
-- **P3** `Config::char_width: fn(char) -> Option<usize>`, defaulting to `UnicodeWidthChar::width`. It is used in `Term::input` in place of `c.width()`.
-- **P4** `pub fn drain_history(&mut self, keep: usize, f: impl FnMut(&Row<Cell>))` on `Term`. It calls `f` for each history row beyond the newest `keep`, oldest first, then drops them (`raw.shrink_lines` and `max_scroll_limit` unchanged; the implementer checks with a test that the *oldest* rows go).
-- **P5** `vte/src/ansi.rs` `SyncState::default`: `buffer: Vec::new()` instead of `Vec::with_capacity(SYNC_BUFFER_SIZE)` (2 MiB per `Processor`). It still grows on use, and Kaava never uses it.
+The patches:
+- **P1** `grid/storage.rs`: `MAX_CACHE_SIZE` 1 000 → 64 (allocation granularity of history rows).
+- **P2** `term/mod.rs`, read accessors:
+  - `scroll_region() -> Range<Line>`;
+  - `main_grid() -> &Grid<Cell>` (the inactive grid while the alternate screen is up);
+  - `active_charset() -> CharsetIndex`;
+  - `title() -> Option<&str>`;
+  - `cursor_style_set() -> Option<CursorStyle>` (the app's DECSCUSR, `None` if never set).
+- **P3** `Config::char_width: fn(char) -> Option<usize>`, defaulting to `UnicodeWidthChar::width`. It is used in `Term::input` instead of `c.width()`.
+- **P4** `Term::drain_history(keep, f: impl FnMut(&Row<Cell>, bool /* continues below */))`. It hands over the history rows older than the newest `keep`, oldest first, then drops them. It **only cuts between logical lines**: it never leaves the hot part starting with a row that continues a drained one.
+- **P5** `vte` `SyncState::default`: `Vec::new()` instead of `Vec::with_capacity(SYNC_BUFFER_SIZE)` (2 MiB per `Processor`).
+- **P6** cell flags and attributes:
+  - `Flags` goes from `u16` to `u32`. `Cell` stays 24 bytes (asserted).
+  - New bits: `WRITTEN`, set by `Term::input` on the cell it prints and never by erase, scroll or reset fills (xterm.js's "has content"); `BLINK`, for SGR 5/6 and cleared by 25; `OVERLINE`, for SGR 53 and cleared by 55.
+  - `vte`'s SGR table: `[21]` → `DoubleUnderline` (xterm.js's reading; was `CancelBold`); new `Attr::Overline` / `CancelOverline` for 53 / 55.
 
 `Cargo.toml` (workspace)
 ```toml
 [patch.crates-io]
-# Kaava's patched copies (see each KAAVA-PATCHES.md); versions must match exactly.
+# Kaava's patched copies: see vendor/*/README.md. Versions must match exactly.
 vte = { path = "vendor/vte/0.15.0" }
 alacritty_terminal = { path = "vendor/alacritty_terminal/0.26.0" }
 ```
@@ -324,10 +334,12 @@ alacritty_terminal = { version = "=0.26.0", default-features = false }
 use alacritty_terminal::{
     event::VoidListener,
     grid::Dimensions,
-    index::Line,
-    term::{Config, Term, test::TermSize},
+    index::{Column, Line},
+    term::{Config, Term, cell::{Cell, Flags}, test::TermSize},
     vte::ansi::{Processor, Timeout},
 };
+
+mod common;
 
 #[derive(Default)]
 struct NoSync;
@@ -337,81 +349,101 @@ impl Timeout for NoSync {
     fn pending_timeout(&self) -> bool { false }
 }
 
-fn term(history: usize, width: Option<fn(char) -> Option<usize>>) -> Term<VoidListener> {
-    let mut cfg = Config { scrolling_history: history, ..Config::default() };
-    if let Some(w) = width { cfg.char_width = w; }
-    Term::new(cfg, &TermSize::new(120, 30), VoidListener)
+fn term(history: usize) -> (Term<VoidListener>, Processor<NoSync>) {
+    let cfg = Config { scrolling_history: history, ..Config::default() };
+    (Term::new(cfg, &TermSize::new(120, 30), VoidListener), Processor::new())
 }
 
 #[test]
 fn p5_a_processor_does_not_preallocate_the_sync_buffer() {
-    // Counting allocator in tests/common: the bytes live after `Processor::new()`.
     let live = common::alloc::measure(|| Processor::<NoSync>::new());
     assert!(live < 64 * 1024, "Processor::new holds {live} bytes (was 2 MiB)");
 }
 
 #[test]
 fn p1_history_rows_are_allocated_in_small_steps() {
-    let (mut t, mut p) = (term(2_000, None), Processor::<NoSync>::new());
-    let grown = common::alloc::measure_growth(|| p.advance(&mut t, &b"x\r\n".repeat(31))); // 1 row of history
+    let (mut t, mut p) = term(2_000);
+    let grown = common::alloc::measure_growth(|| p.advance(&mut t, &b"x\r\n".repeat(31))); // 1 history row
     assert!(grown < 100 * 3_000, "one history row allocated {grown} bytes (was ~2.9 MB)");
 }
 
 #[test]
-fn p2_scroll_region_title_and_main_grid_are_readable() {
-    let (mut t, mut p) = (term(100, None), Processor::<NoSync>::new());
-    p.advance(&mut t, b"main\x1b]2;hello\x07\x1b[3;18r\x1b[?1049halt");
+fn p2_scroll_region_title_main_grid_and_cursor_style_are_readable() {
+    let (mut t, mut p) = term(100);
+    assert_eq!(t.cursor_style_set(), None);
+    p.advance(&mut t, b"main\x1b]2;hello\x07\x1b[5 q\x1b[3;18r\x1b[?1049halt");
     assert_eq!(t.scroll_region(), Line(2)..Line(18));
     assert_eq!(t.title(), Some("hello"));
-    assert_eq!(t.main_grid()[Line(0)][alacritty_terminal::index::Column(0)].c, 'm');
+    assert_eq!(t.main_grid()[Line(0)][Column(0)].c, 'm');
+    assert!(t.cursor_style_set().is_some());
 }
 
 #[test]
 fn p3_the_configured_width_function_decides_cell_widths() {
     fn all_narrow(_: char) -> Option<usize> { Some(1) }
-    let (mut t, mut p) = (term(0, Some(all_narrow)), Processor::<NoSync>::new());
+    let cfg = Config { char_width: all_narrow, ..Config::default() };
+    let (mut t, mut p) = (Term::new(cfg, &TermSize::new(120, 30), VoidListener), Processor::<NoSync>::new());
     p.advance(&mut t, "日x".as_bytes());
-    assert_eq!(t.grid().cursor.point.column.0, 2, "日 must take 1 cell under the configured table");
+    assert_eq!(t.grid().cursor.point.column.0, 2);
 }
 
 #[test]
-fn p4_drain_history_hands_over_the_oldest_rows_and_keeps_the_newest() {
-    let (mut t, mut p) = (term(1_000, None), Processor::<NoSync>::new());
+fn p4_drain_history_hands_over_the_oldest_whole_lines() {
+    let (mut t, mut p) = term(1_000);
     for n in 0..100 { p.advance(&mut t, format!("line {n}\r\n").as_bytes()); }
     let mut drained = Vec::new();
-    t.drain_history(40, |row| drained.push(row[alacritty_terminal::index::Column(5)].c));
+    t.drain_history(40, |row, _| drained.push(row[Column(5)].c));
     assert_eq!(t.grid().history_size(), 40);
-    assert_eq!(drained.len(), 71 - 40); // 100 lines + empty last row on a 30-row screen: 71 in history
-    assert_eq!(drained[0], '0', "oldest first");
+    assert_eq!((drained.len(), drained[0]), (31, '0')); // 71 in history, oldest first
+    // A logical line is never split: a 3-row wrapped line straddling the cut goes whole.
+    let (mut t, mut p) = term(1_000);
+    p.advance(&mut t, format!("{}\r\n", "w".repeat(300)).as_bytes());
+    for n in 0..60 { p.advance(&mut t, format!("line {n}\r\n").as_bytes()); }
+    let keep = t.grid().history_size() - 2; // the cut would fall inside the wrapped line
+    t.drain_history(keep, |_, _| {});
+    assert_eq!(t.grid().history_size(), keep - 1, "the line's last row went with its first two");
+}
+
+#[test]
+fn p6_written_blink_overline_and_sgr21_are_kept_in_24_byte_cells() {
+    assert_eq!(std::mem::size_of::<Cell>(), 24);
+    let (mut t, mut p) = term(0);
+    // Column 10 is written first, then erased by the EL.
+    p.advance(&mut t, b"xxxxxxxxxxxx\ra \x1b[5mb\x1b[25m\x1b[53mc\x1b[55m\x1b[21md\x1b[24m\x1b[K");
+    let row = &t.grid()[Line(0)];
+    assert!(row[Column(1)].flags.contains(Flags::WRITTEN), "a written space has content");
+    assert!(!row[Column(10)].flags.contains(Flags::WRITTEN), "an erased cell has none");
+    assert!(row[Column(2)].flags.contains(Flags::BLINK));
+    assert!(row[Column(3)].flags.contains(Flags::OVERLINE));
+    assert!(row[Column(4)].flags.contains(Flags::DOUBLE_UNDERLINE));
 }
 ```
 
-(`tests/common/alloc.rs`: a counting `#[global_allocator]` for this test binary, with `measure` and `measure_growth`; a file of its own, so other test binaries are untouched.)
+**Step 2:** `cargo test -p kaava-supervisor --test vendored_engine` fails to compile without the patches (no `char_width`, `scroll_region`, `drain_history` or `WRITTEN`). With the copies vendored but unpatched, `p5` and `p1` fail on their numbers.
 
-**Step 2:** `cargo test -p kaava-supervisor --test vendored_engine`: it fails to compile (no `char_width`, `scroll_region`, `drain_history`); with the vendored copies unpatched, `p5` and `p1` fail on their numbers.
+**Step 3:** apply P1–P6; every hunk is listed in the vendored `README.md`.
 
-**Step 3:** apply P1–P5. Each `KAAVA-PATCHES.md` lists every hunk, why, and how to re-apply on an update.
-
-**Step 4:** `cargo test -p kaava-supervisor --test vendored_engine` → 5 pass. Also `cargo tree -p kaava-supervisor -i vte` shows one `vte` (the path one).
+**Step 4:** → 6 pass. The vendored crates' own tests still pass (`cargo test --manifest-path vendor/alacritty_terminal/0.26.0/Cargo.toml`), with expectations updated only where P6 changes SGR 21. `cargo tree -i vte` shows only the path copy.
 
 **Step 5:** commit `build(supervisor): vendor alacritty_terminal 0.26 and vte 0.15 with Kaava's patches`.
-
-The licence: both are Apache-2.0 (vte also MIT). Keep their `LICENSE-APACHE` files, and state the modification in each `KAAVA-PATCHES.md` (Apache-2.0 §4b). The README's "Third-party" section gets one line each, as for ConPTY.
 
 ---
 
 ### Task 2: xterm.js's unicode11 width table, in Rust, held to the addon by a fixture
 
 **Files:**
+- Modify: `apps/desktop/package.json`:
+  - devDependency `@xterm/headless` `6.0.0`;
+  - `@xterm/xterm` and `@xterm/addon-unicode11` pinned to exactly `6.0.0` and `0.9.0` (no caret: the engine's widths and reflow are this release's).
 - Create: `apps/desktop/scripts/dump-widths.mjs`
-- Create: `crates/kaava-supervisor/fixtures/unicode11-widths.txt` (run-length ranges, `start end width` hex per line)
-- Create: `crates/kaava-supervisor/src/engine/width.rs`, `src/engine/mod.rs` (module shell)
-- Test: `apps/desktop/src/widths.test.ts`, `width.rs` (inline)
+- Create: `crates/kaava-supervisor/fixtures/unicode11-widths.txt` (run-length ranges, `start end width`, hex)
+- Create: `crates/kaava-supervisor/src/engine/width.rs` (+ `build.rs` generating `width_table.rs` from the fixture)
+- Test: `apps/desktop/src/widths.test.ts`, `width.rs` inline
 
-`dump-widths.mjs` (run with node; it uses the app's own `@xterm/headless` dev dependency, added in this task, at exactly `6.0.0`):
+`dump-widths.mjs`
 ```js
-// Writes xterm.js 6's unicode11 widths as ranges: the supervisor's engine must use exactly these
-// (a different width shifts the rest of the row in a snapshot). `node scripts/dump-widths.mjs`.
+// xterm.js 6's unicode11 widths as ranges: the supervisor's engine uses exactly these (a different
+// width shifts the rest of the row in a snapshot). Run: node scripts/dump-widths.mjs
 import { writeFileSync } from 'node:fs';
 import { Terminal } from '@xterm/headless';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
@@ -419,7 +451,7 @@ const t = new Terminal({ allowProposedApi: true });
 t.loadAddon(new Unicode11Addon());
 t.unicode.activeVersion = '11';
 const w = (cp) => t._core.unicodeService.wcwidth(cp);
-let out = '# xterm.js 6.0.0 + addon-unicode11 0.9.0 wcwidth, generated by apps/desktop/scripts/dump-widths.mjs\n';
+let out = '# xterm.js 6.0.0 + addon-unicode11 0.9.0 wcwidth (scripts/dump-widths.mjs)\n';
 for (let cp = 0, start = 0; cp <= 0x110000; cp++) {
   if (cp === 0x110000 || w(cp) !== w(start)) {
     out += `${start.toString(16)} ${(cp - 1).toString(16)} ${w(start)}\n`;
@@ -429,25 +461,22 @@ for (let cp = 0, start = 0; cp <= 0x110000; cp++) {
 writeFileSync(new URL('../../../crates/kaava-supervisor/fixtures/unicode11-widths.txt', import.meta.url), out);
 ```
 
-**Step 1: Failing tests**
-- `widths.test.ts`: the fixture equals what the installed addon produces now. An addon upgrade that changes a width fails here, and so does the Rust side below.
+**Step 1: Failing tests:**
+- `widths.test.ts`: the committed fixture equals what the installed addon produces now.
 - `width.rs`:
 
 ```rust
 #[test]
-fn every_codepoint_has_xterm_js_unicode11_width() {
-    let fixture = include_str!("../../fixtures/unicode11-widths.txt");
+fn every_printable_codepoint_has_xterm_js_unicode11_width() {
     let mut checked = 0u32;
-    for line in fixture.lines().filter(|l| !l.starts_with('#')) {
-        let mut f = line.split(' ');
-        let (a, b, w) = (u32::from_str_radix(f.next().unwrap(), 16).unwrap(), u32::from_str_radix(f.next().unwrap(), 16).unwrap(), f.next().unwrap().parse::<usize>().unwrap());
-        for cp in a..=b {
+    for line in include_str!("../../fixtures/unicode11-widths.txt").lines().filter(|l| !l.starts_with('#')) {
+        let f: Vec<&str> = line.split(' ').collect();
+        let (a, b, w) = (u32::from_str_radix(f[0], 16).unwrap(), u32::from_str_radix(f[1], 16).unwrap(), f[2].parse::<usize>().unwrap());
+        for cp in a.max(0x20)..=b {
+            if (0x7f..0xa0).contains(&cp) { continue; } // controls are executed, never printed
             if let Some(c) = char::from_u32(cp) {
-                // Controls are never printed (the parser executes them); the engine sees only cp >= 0x20.
-                if cp >= 0x20 && !(0x7f..0xa0).contains(&cp) {
-                    assert_eq!(char_width(c), Some(w), "U+{cp:04X}");
-                    checked += 1;
-                }
+                assert_eq!(char_width(c), Some(w), "U+{cp:04X}");
+                checked += 1;
             }
         }
     }
@@ -455,18 +484,18 @@ fn every_codepoint_has_xterm_js_unicode11_width() {
 }
 
 #[test]
-fn the_cases_that_differ_from_unicode_width_follow_xterm() {
-    assert_eq!(char_width('\u{1FAE0}'), Some(1)); // 🫠, Unicode 14: unicode-width says 2
-    assert_eq!(char_width('\u{AD}'), Some(1));    // soft hyphen: unicode-width says 0
-    assert_eq!(char_width('\u{2630}'), Some(1));  // ☰ trigram
+fn the_cases_unicode_width_gets_differently_follow_xterm() {
+    assert_eq!(char_width('\u{1FAE0}'), Some(1)); // 🫠 (Unicode 14): unicode-width 2
+    assert_eq!(char_width('\u{AD}'), Some(1));    // soft hyphen: unicode-width 0
+    assert_eq!(char_width('\u{2630}'), Some(1));  // ☰
     assert_eq!(char_width('日'), Some(2));
-    assert_eq!(char_width('\u{301}'), Some(0));   // combining acute
+    assert_eq!(char_width('\u{301}'), Some(0));
 }
 ```
 
-**Step 3: Implementation.** `width.rs` holds the ranges as a sorted `static` array (generated into `width_table.rs` by a `build.rs` step that reads the fixture, so the table and fixture can't drift). `char_width(c)` binary-searches it; there is an ASCII fast path for `c < '\u{300}'`.
+**Step 3:** `build.rs` turns the fixture into a sorted `static` range table; `char_width` binary-searches it, with an ASCII fast path.
 
-**Step 4:** `pnpm test widths` and `cargo test -p kaava-supervisor engine::width` → pass.
+**Step 4:** `pnpm test widths`, `cargo test -p kaava-supervisor engine::width` → pass.
 
 **Step 5:** commit `feat(supervisor): xterm.js unicode11 widths for the engine, checked against the addon`.
 
@@ -475,16 +504,15 @@ fn the_cases_that_differ_from_unicode_width_follow_xterm() {
 ### Task 3: `Engine`: a session's headless terminal
 
 **Files:**
-- Create: `crates/kaava-supervisor/src/engine/mod.rs`
-- Modify: `crates/kaava-supervisor/src/lib.rs` (`pub mod engine;`)
+- Create: `crates/kaava-supervisor/src/engine/mod.rs`; `src/lib.rs` (`pub mod engine;`)
 - Test: inline
 
 ```rust
-//! A session's terminal state: alacritty_terminal's `Term` (vendored, `vendor/alacritty_terminal`),
-//! fed every delivered byte (see `session::Session::send`). Synchronized output (`?2026`) is
-//! applied at once: a headless engine draws nothing, and holding bytes back would make its state
-//! (and the snapshot, and CPR) lag the stream. Kitty flags stay in `vt.rs` (WT semantics), so the
-//! engine's own kitty support is off.
+//! A session's terminal state: the vendored alacritty_terminal `Term` (vendor/alacritty_terminal),
+//! fed every delivered byte (`session::Session::send`), resized as xterm.js 6.0.0 resizes (P7).
+//! Synchronized output (`?2026`) is applied at once: a headless engine draws nothing, and holding
+//! bytes back would make its state, its snapshot and its CPR answers lag the stream. Kitty flags
+//! stay in `vt.rs` (WT semantics): the engine's own kitty support is off.
 use alacritty_terminal::{
     event::{Event, EventListener},
     grid::Dimensions,
@@ -496,19 +524,18 @@ pub mod cold;
 pub mod snapshot;
 pub mod width;
 
-/// Bytes of cells the hot history may hold (see the plan's memory strategy).
+/// Bytes of cells the hot history may hold (the plan's memory strategy).
 pub const HOT_BUDGET: usize = 3 * 512 * 1024;
-const CELL: usize = 24;
-const ROW: usize = 32;
+/// xterm.js's own minimum (`BufferService` `MINIMUM_COLS` / `MINIMUM_ROWS`).
+pub const MIN_COLS: u16 = 2;
+pub const MIN_ROWS: u16 = 1;
 
 #[derive(Default)]
 struct NoSync;
 impl Timeout for NoSync {
     fn set_timeout(&mut self, _: std::time::Duration) {}
     fn clear_timeout(&mut self) {}
-    fn pending_timeout(&self) -> bool {
-        false
-    }
+    fn pending_timeout(&self) -> bool { false }
 }
 
 /// The engine answers nothing itself: `vt.rs` and `Session` decide who answers each query.
@@ -522,54 +549,54 @@ pub struct Engine {
     term: Term<Silent>,
     parser: Processor<NoSync>,
     cold: cold::Cold,
-    /// ConPTY's win32-input-mode (`?9001`), which the engine ignores but a snapshot must carry.
+    /// ConPTY's win32-input-mode (`?9001`): ignored by the engine, carried by a snapshot.
     win32: bool,
 }
 
 /// History rows the hot part keeps at `cols` × `rows`.
 pub fn hot_lines(cols: usize, rows: usize) -> usize {
-    (HOT_BUDGET / (cols * CELL + ROW)).saturating_sub(rows).clamp(200, 2_000)
+    (HOT_BUDGET / (cols * 24 + 32)).saturating_sub(rows).clamp(200, 2_000)
 }
 
 impl Engine {
     pub fn new(cols: u16, rows: u16) -> Self {
-        let (c, r) = (cols.max(1) as usize, rows.max(1) as usize);
+        let (c, r) = (cols.max(MIN_COLS) as usize, rows.max(MIN_ROWS) as usize);
         let cfg = Config { scrolling_history: hot_lines(c, r) + 64, kitty_keyboard: false, char_width: width::char_width, ..Config::default() };
         Self { term: Term::new(cfg, &TermSize::new(c, r), Silent), parser: Processor::new(), cold: cold::Cold::default(), win32: false }
     }
 
-    /// Applies delivered output. Rows that leave the hot history go to the cold history.
+    /// Applies delivered output; whole lines leaving the hot history go to the cold history.
     pub fn feed(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
         let keep = hot_lines(self.term.columns(), self.term.screen_lines());
         if self.term.grid().history_size() > keep + 32 {
-            let cols = self.term.columns();
             let cold = &mut self.cold;
-            self.term.drain_history(keep, |row| cold.push_row(row, cols));
+            self.term.drain_history(keep, |row, continues| cold.push_row(row, continues));
         }
     }
 
-    pub fn resize(&mut self, cols: u16, rows: u16) { /* Term::resize, then set_options with the new hot_lines + 64 */ }
+    /// xterm.js's resize (P7), clamped to xterm.js's minimum size; the hot budget follows.
+    pub fn resize(&mut self, cols: u16, rows: u16) { /* Term::resize; set_options with the new hot_lines + 64 */ }
     pub fn set_win32(&mut self, on: bool) { self.win32 = on; }
-    /// The cursor as xterm.js reports it in a CPR: 1-based row and column of the active screen,
-    /// origin mode ignored, and column `cols + 1` while a wrap is pending (xterm.js's `x == cols`).
-    pub fn cursor_report(&self) -> (usize, usize) { /* ... */ }
+    /// The cursor as xterm.js reports it (`InputHandler.deviceStatus`): `buffer.y + 1`, `buffer.x + 1`.
+    /// Origin mode is ignored, and the column is `cols + 1` while a wrap is pending (xterm.js's `x == cols`).
+    pub fn cursor_report(&self) -> (usize, usize) { /* … */ }
     pub fn mode(&self) -> TermMode { *self.term.mode() }
     pub fn snapshot(&self, out: &mut Vec<u8>) { snapshot::write(&self.term, &self.cold, self.win32, out) }
     /// Phase 1: a fresh engine rebuilt from a stored snapshot (G11).
-    pub fn restore(cols: u16, rows: u16, snapshot: &[u8]) -> Self { let mut e = Self::new(cols, rows); e.feed(b"\x1bc"); e.feed(snapshot); e }
+    pub fn restore(cols: u16, rows: u16, snapshot: &[u8]) -> Self { let mut e = Self::new(cols, rows); e.feed(snapshot); e }
 }
 ```
 
 **Step 1: Failing tests:**
-- `synchronized_output_is_applied_at_once`: `?2026h` + text, with no `?2026l`, appears in the grid.
-- `an_empty_engine_holds_little_memory`: counting allocator, < 512 KiB.
-- `hot_lines_shrink_as_columns_grow`: 120 → about 500, 300 → about 200, clamped.
-- `history_beyond_hot_lines_moves_to_cold_in_order`: feed 3 000 numbered lines; the hot history is ≤ `hot_lines` + 32; the cold history holds the oldest, in order, with nothing lost or duplicated (cold text + hot rows = all 3 000).
-- `cursor_report_matches_xterm_for_pending_wrap_and_origin_mode`: write 120 `x` on a 120-column row → `(row, 121)`; DECOM with a scroll region → absolute rows, as xterm.js reports.
-- `a_resize_reflows_and_keeps_the_hot_budget`.
+- `synchronized_output_is_applied_at_once`: `?2026h` + text with no `?2026l` is in the grid.
+- `an_empty_engine_holds_little_memory`: < 512 KiB, counting allocator.
+- `hot_lines_shrink_as_columns_grow`: 120 → about 500, 300 → 200, clamped.
+- `history_beyond_hot_lines_moves_to_cold_in_order`: 3 000 numbered lines; cold text + hot rows = every line, once, in order.
+- `cursor_report_matches_xterm_for_pending_wrap_and_origin_mode`.
+- `sizes_are_clamped_to_xterms_minimum`: 0×0 → 2×1.
 
-**Step 3:** implement. Watch out: `feed` must never panic out of `Session::send` (see Task 6).
+**Step 3:** implement. `feed` must never panic out of `Session::send` (Task 7 contains it).
 
 **Step 4:** `cargo test -p kaava-supervisor engine::` → pass.
 
@@ -580,149 +607,250 @@ impl Engine {
 ### Task 4: The snapshot serializer
 
 **Files:**
-- Create: `crates/kaava-supervisor/src/engine/snapshot.rs`
-- Test: inline (Rust round trips), and Task 5's harness
+- Create: `crates/kaava-supervisor/src/engine/snapshot.rs`, `src/engine/cold.rs`
+- Test: inline (round trips; Task 5 holds it to xterm.js)
 
-What it writes, in order, assuming a terminal just reset (`ESC c`, which the client writes first):
+It writes, in order, for a terminal just reset (`ESC c`, written by the client first):
 1. **The cold history:** its bytes as stored (logical lines, each ending in `SGR 0` + CRLF).
-2. **When the alternate screen is up, the main grid first:** its history and screen, the main cursor via CUP, then `?1049h`. That saves the main cursor and switches screens. (P2 `main_grid`; alacritty's alternate screen has no history.)
-3. **The active grid's rows, oldest history row first.** For each row:
-   - Trailing default blanks are trimmed, except on a wrapped row (`WRAPLINE` on its last cell): all its columns are written, and no CRLF follows. Its text then wraps in xterm.js, which sets `isWrapped` on the next line.
-   - The pen only changes when the next cell's differs: `SGR 0;…`, fg/bg as 16/256/RGB, `4:n` underline styles, `58;2` or `58;5` underline colour.
-   - OSC 8 opens and closes as the URI (and `id=`) changes; a link is closed at row end.
-   - A wide char's spacer is skipped, and so is a leading wide-char spacer at a row end.
-   - Zero-width chars follow their base char.
-   - Between rows: `SGR 0` if the pen is not default, then CRLF. The last row ends with nothing.
+2. **With the alternate screen up, the main grid first:** history and screen, the main cursor via CUP, then `?1049h` (saves the main cursor and switches screens).
+3. **The active grid's rows, oldest first.** For each row:
+   - **Cells marked `WRITTEN`** are written with their pen. Combining chars follow their base char. Wide chars are written once, skipping their spacer. A leading wide-char spacer at a row end is skipped.
+   - **Erased cells (not `WRITTEN`)** are skipped with CUF. Where they run to the row's end, `EL` is written with the run's background if it is not the default, so they stay null cells with a background, as in xterm.js.
+   - **A wrapped row** (xterm.js `isWrapped` on the next row, kept by P7) is written through its last column with no CRLF, so the text wraps in xterm.js and sets the same flag.
+   - **The pen** changes only when the next cell's differs: `SGR 0;…`, 16/256/RGB, `4:n` underline styles, `58;2` / `58;5`, blink `5`, overline `53`.
+   - **OSC 8** opens and closes (with `id=`) as the link changes, and closes at the row end.
+   - **Between rows:** `SGR 0` if the pen is not default, then CRLF. The last row ends with nothing.
 4. **State:**
-   - the saved cursor (CUP to it, its pen, `ESC 7`);
-   - DECSTBM if not the full screen;
-   - G0/G1 charsets (`ESC ( 0` …) and SO/SI;
-   - modes: `?1h`, `ESC =`, `?1000h` / `?1002h` / `?1003h`, `?1005h` / `?1006h`, `?1004h`, `?2004h`, `4h`, `20h`, and `?7l` last (content needs wrap on);
+   - the saved cursor (CUP, pen, `ESC 7`);
+   - DECSTBM if it is not the full screen;
+   - G0/G1 and SO/SI;
+   - modes: `?1h`, `ESC =`, `?1000h`/`?1002h`/`?1003h`, `?1005h`/`?1006h`, `?1004h`, `?2004h`, `4h`, `20h`, and `?7l` last;
    - `?9001h` if set;
-   - DECSCUSR **only if the app set one** (P2 `cursor_style_set`; the prototype's unconditional one changed Kaava's blinking cursor);
+   - DECSCUSR only if the app set one;
    - OSC 2 title.
 5. **The cursor:**
-   - Origin mode: `?6h`, then CUP relative to the region.
-   - A pending wrap: CUP to the last column and rewrite that cell (with its pen), which leaves the wrap pending exactly as it was.
-   - Then the cursor's pen (the template: what the next text gets).
-   - Then `?25l` if the cursor is hidden.
+   - origin mode: `?6h`, then CUP relative to the region;
+   - a pending wrap: CUP to the last column and rewrite that cell;
+   - then the template pen;
+   - then `?25l` if hidden.
 
-No query is ever written. The size is the engine's; `Session` passes it in `attached`.
+No query is ever written.
+
+`Cold` stores rows serialized by the same row writer (3), concatenated: a row that continues below gets no CRLF. It evicts whole logical lines past `COLD_CAP` (1 MiB) or `COLD_LINES` (10 000).
 
 **Step 1: Failing tests:**
-- `round_trip_is_idempotent`: G11, over the three fixture streams of Task 5, the torture stream's prefix with the cursor moved, and the alternate screen.
+- `round_trip_is_idempotent` (G11): the Task 5 fixtures; the torture prefix with the cursor moved up; the alternate screen with history.
+- `erased_cells_stay_erased_and_written_spaces_stay_written`.
+- `trailing_background_cells_are_null_cells_with_background`.
 - `wrapped_rows_are_written_without_a_line_break`.
-- `trailing_background_cells_are_kept`.
 - `an_unset_cursor_style_writes_no_decscusr`.
-- `pending_wrap_is_restored`: after the round trip, the next char wraps in both.
+- `pending_wrap_is_restored`.
 - `origin_mode_cursor_is_relative_to_the_region`.
 - `a_link_spanning_rows_is_reopened`.
-- `no_query_is_written`: scan the output with `vt::Scanner`; no `Query`.
-- Size: `snapshot_of_10k_flood_lines_is_under_1_1_mb_and_builds_in_under_8_ms` (an ignored perf test, release).
+- `cold_keeps_whole_logical_lines_and_its_caps`.
+- `no_query_is_written`: `vt::Scanner` finds no `Query` in any output.
+- Ignored release perf test: `snapshot_of_10k_flood_lines_is_under_1_1_mb_and_builds_in_under_8_ms`.
 
-**Step 3: Implementation.** Start from the research prototype (`vt-research/ws/alac/src/main.rs`, `serialize`). Its output matched xterm.js cell for cell on the claude-like and flood streams. Restructure it into `write(term, cold, win32, out)` plus `row(row, cols, pen, link, out)`; `cold` uses `row` (Task 6).
+**Step 3:** start from the research prototype's `serialize` (`vt-research/ws/alac/src/main.rs`): it matched xterm.js cell for cell on claude-like and flood. Add the erased-cell, blink, overline and cold-history parts.
 
-**Step 4:** `cargo test -p kaava-supervisor engine::snapshot` → pass.
+**Step 4:** `cargo test -p kaava-supervisor engine::` → pass.
 
 **Step 5:** commit `feat(supervisor): screen snapshots as a VT stream xterm.js can draw`.
 
 ---
 
-### Task 5: Fidelity harness: the engine's snapshot against a reference xterm.js
+### Task 5: Fidelity harness at a fixed size (Rust engine vs `@xterm/headless`)
 
 **Files:**
-- Create: `crates/kaava-supervisor/fixtures/vt/{claude-like,flood-tail,torture}.bin`. These are captured through `SessionManager` + OpenConsole by a new ignored test `tests/capture_fixtures.rs` (`cargo test -p kaava-supervisor --test capture_fixtures -- --ignored`), which writes them. `flood-tail` is the first 2 MiB of a 10 s flood, which keeps the repo small. The torture generator is `tests/helpers/torture.rs` (a new `[[bin]]`, `kaava-test-torture`, from the research prototype).
-- Create: `crates/kaava-supervisor/tests/snapshot_fixtures.rs`. It writes `fixtures/vt/*.snap` (and `*.resized-*.snap` for the resize sequences) from the engine, and fails if a committed snapshot changed without `KAAVA_UPDATE_FIXTURES=1`.
-- Create: `apps/desktop/src/snapshot.fidelity.test.ts`
-- Modify: `apps/desktop/package.json`: devDependency `@xterm/headless` `6.0.0`, pinned to the same release as `@xterm/xterm`.
+- Create: `crates/kaava-supervisor/tests/helpers/torture.rs` (`[[bin]] kaava-test-torture`, from the research generator)
+- Create: `crates/kaava-supervisor/tests/capture_fixtures.rs`. It is ignored, and writes `fixtures/vt/{claude-like,flood-tail,torture}.bin` through `SessionManager` + OpenConsole. `flood-tail` is the first 2 MiB of a flood.
+- Create: `apps/desktop/scripts/xterm-dump.mjs`. It feeds a stream (and, for Task 6, resize steps) to `@xterm/headless` with the options Kaava uses (`scrollback: 10000`, unicode11, no `windowsPty`, no `windowsMode`, `reflowCursorLine` default). It prints the canonical grid:
+  - one line per buffer row, with `isWrapped`;
+  - each cell as `chars|width|written|fg|bg|flags|ulc|link`;
+  - then the cursor, the saved cursor, `term.modes`, cursor visibility, the buffer type and the title.
+- Create: `crates/kaava-supervisor/src/bin/kaava-engine-dump.rs` (test tool): the same canonical text from the engine (bottom-aligned; the engine's lines only).
+- Create: `apps/desktop/src/snapshot.fidelity.test.ts` and `crates/kaava-supervisor/tests/snapshot_fixtures.rs`
 
-`snapshot.fidelity.test.ts` is the research `cmp.mjs` (reference terminal fed the raw stream, fresh terminal fed `FULL_RESET` + snapshot, bottom-aligned cell compare). It also compares `isWrapped`, cursor, `term.modes`, cursor visibility, the buffer type and the title. It asserts:
-- 0 differing cells for claude-like and flood-tail;
-- for torture: only `k` (blink), `o` (overline) and `u2`-from-SGR-21 differences, at the counted cells; only the one known `isWrapped` row (the scroll-region case, named in the test);
-- the same for the resized snapshots, cursor on the last row (G9);
-- that the snapshot's cursor style is `undefined` when the stream set none.
+How it runs:
+- `snapshot_fixtures.rs` writes `fixtures/vt/*.snap` from the engine. It fails if a committed one changed, unless `KAAVA_UPDATE_FIXTURES=1`.
+- `snapshot.fidelity.test.ts` reads each `.bin` and its `.snap`. It feeds the reference the raw stream and a fresh terminal `FULL_RESET` + the snapshot, and compares both canonical dumps line by line. Erased (`written` 0) and written cells are compared strictly. The test needs no supervisor: the fixtures are committed.
+- A contract test in the same file asserts `main.ts`'s `TERMINAL_OPTIONS` sets no `windowsPty`, no `windowsMode` and no `reflowCursorLine`. Those would put xterm.js on another resize path than the one P7 ports.
 
-It runs in plain `pnpm test`, using the committed fixtures, so no supervisor is needed.
+**Step 1:** run the test with today's raw scrollback as the "snapshot", fed past a small cap. It fails on lost modes. Then switch to the engine's snapshot.
 
-**Step 1:** write the test against today's raw scrollback as the "snapshot". It must fail (a raw ring that wrapped loses modes; here, a fixture fed past a small cap). Then switch to the engine's snapshot.
-
-**Step 4:** `cargo test -p kaava-supervisor --test snapshot_fixtures` then `pnpm test snapshot.fidelity` → pass.
+**Step 4:** 0 differences for all three, and cursor, modes and title equal (G8). `pnpm test snapshot.fidelity` and `cargo test -p kaava-supervisor --test snapshot_fixtures` → pass.
 
 **Step 5:** commit `test: engine snapshots match a reference xterm.js cell for cell`.
 
 ---
 
-### Task 6: The engine in the session (shadow), with cold history
+### Task 6: P7, xterm.js 6.0.0's resize and reflow ported to the engine, with a cross-language reflow test
 
 **Files:**
-- Create: `crates/kaava-supervisor/src/engine/cold.rs`
+- Create: `vendor/alacritty_terminal/0.26.0/src/grid/xterm_reflow.rs` (the port, ≈ 700 lines)
+- Modify: `vendor/alacritty_terminal/0.26.0/src/term/mod.rs`. `Term::resize` calls `xterm_reflow::resize` for the active grid and the inactive grid. Each uses its own cursor and saved cursor, and gets `has_scrollback` = it is the main grid. alacritty's own `Grid::resize` is no longer used by Kaava, and its vi-cursor and selection updates are dropped from this path (Kaava uses neither).
+- Modify: `vendor/alacritty_terminal/0.26.0/README.md` (P7, with the xterm.js commit it follows: the 6.0.0 tag)
+- Create: `apps/desktop/scripts/reflow-scenarios.mjs` (generator + reference runner)
+- Create: `crates/kaava-supervisor/fixtures/reflow/*.json`: scenarios plus their expected per-step canonical line hashes, cursors and saved cursors, from `@xterm/headless`
+- Create: `crates/kaava-supervisor/tests/reflow_fixtures.rs`; `crates/kaava-supervisor/tests/reflow_fuzz.rs` (ignored: live, random)
+- Create: `apps/desktop/src/reflow.fixtures.test.ts` (the committed expectations still match the installed xterm.js)
+
+**What is ported**, from `node_modules/@xterm/xterm/src/common/buffer/` 6.0.0, as the configuration Kaava runs (non-Windows path: no `windowsPty`/`windowsMode`; `reflowCursorLine: false`).
+
+`Buffer.resize(newCols, newRows)` runs these steps in order:
+1. `maxLength` = rows + scrollback (10 000) for the main buffer, or rows for the alternate buffer (`_hasScrollback` false).
+2. If the columns grow, every line is first extended with null cells.
+3. **Rows grow:** for each new row, if `ybase > 0` and no line is below `ybase + y + addToY`, pull a line from scrollback (`ybase--`, `addToY++`). Else push a blank line.
+4. **Rows shrink:** pop a blank line below the cursor if there is one, else `ybase++`.
+5. Trim from the top past `maxLength` (`ybase`, `savedY` adjusted).
+6. Clamp `x` to `newCols − 1` (a pending wrap is cleared) and `y` to `newRows − 1`, then `y += addToY`; clamp `savedX`. `scrollTop` = 0, `scrollBottom` = `newRows − 1`.
+7. If reflow is enabled (main buffer only), `_reflow`: `_reflowLarger` or `_reflowSmaller` (below).
+8. If the columns shrank, truncate every line.
+
+`_reflowLarger` (`reflowLargerGetLinesToRemove`, `reflowLargerCreateNewLayout`, `reflowLargerApplyNewLayout`, `_reflowLargerAdjustViewport`):
+- Join wrapped runs by `getWrappedLineTrimmedLength`, skipping the run that holds the cursor.
+- Move a wide char that would end a row to the next row, leaving a null cell behind.
+- Clear what is left, and remove trailing rows that only hold null cells.
+- Then adjust the viewport: with `ybase` 0, `y--` and push a row while fewer than `newRows`; else `ybase--`. Then `savedY −= removed`.
+
+`_reflowSmaller` (`reflowSmallerGetNewLineLengths`):
+- Walk backwards. For each run that is wrapped or longer than `newCols`, skip it if it holds the cursor.
+- Compute the new line lengths: `newCols`, or `newCols − 1` when a row would end with a wide char.
+- Compute `trimmedLines`, add the new rows, and copy the cells in reverse.
+- Null the cell after a line shortened for a wide char.
+- Adjust the viewport (`y++` with `ybase` 0 and room, else `ybase++` bounded by `maxLength`), and set `savedY = min(savedY + added, ybase + newRows − 1)`.
+- Insert the batched rows (`toInsert`) once, in one pass.
+
+`getWrappedLineTrimmedLength`, and a line's trimmed length, are xterm.js's: the last cell with content (P6 `WRITTEN`) plus its width. So a written space counts, while an erased cell and a background-only cell do not.
+
+**The model.** The port runs on a `Vec<Line>` view of alacritty's storage, oldest first:
+
+| xterm.js | engine |
+|---|---|
+| `isWrapped` of row *i* | `WRAPLINE` on the last cell of row *i − 1* |
+| `ybase` | `history_size` |
+| `y`, `x` | the cursor; xterm.js's `x == cols` is `input_needs_wrap` |
+| `savedX`, `savedY` | the saved cursor |
+| a null cell | a default cell without `WRITTEN` |
+| width 0 | `WIDE_CHAR_SPACER` |
+| a null cell at a row end before a wide char | `LEADING_WIDE_CHAR_SPACER` |
+| `ydisp` | not modelled (the engine never scrolls its view) |
+
+After the port, the result is written back into `Storage`. Then `Engine::resize` drains the hot history to `hot_lines` (whole logical lines, P4).
+
+**The xterm.js oddities ported as they are, not "fixed":**
+- **The cursor's line.** With `reflowCursorLine` false, the cursor's own wrapped line is not reflowed, and when the columns shrink its tail is cut off.
+- **Background-only trailing cells** are dropped from a line that reflows.
+- **Combined (zero-width) data.** `BufferLine.copyCellsFrom` copies every combined entry at or after `srcCol` (its `FIXME`). The fuzz test decides whether that quirk is visible in cells. If it is, port it; if not, record that it is not.
+- **The sanity break.** The `wrappedLines[destLineIndex] === undefined` check ends the copy loop. Port it as is.
+
+**The tests (written first; they fail on alacritty's own resize, as the research measured):**
+- **Scenarios** (`fixtures/reflow/*.json`): an initial size, then steps, each a base64 write or a `CxR` resize. After every resize, `reflow-scenarios.mjs` records the reference's canonical line hashes (SHA-256, 8 hex each), `isWrapped`, cursor, saved cursor and buffer type. `reflow_fixtures.rs` replays each scenario into an `Engine` and compares bottom-aligned over the engine's lines (all of them while the history is under `hot_lines`). On a mismatch it prints the first differing line both ways.
+- **Recorded streams:** claude-like, flood-tail and torture, each through 120×30 → 80×30 → 100×24 → 60×20 → 140×40 → 200×50 → 120×30, and narrow ↔ wide flips 2 ↔ 200.
+- **Targeted cases** (each its own scenario, named for what it pins):
+  - `content_below_cursor_shrink_grow`: the research case, cursor moved up to row 10.
+  - `cursor_line_wrapped_is_not_reflowed`: a long shell input line holding the cursor; shrink truncates it, grow does not join it.
+  - `rows_shrink_pops_blank_lines_below_cursor_first`
+  - `rows_grow_pulls_from_scrollback_only_when_nothing_is_below`
+  - `wide_char_at_the_new_wrap_point`: both directions, at every column of a CJK line.
+  - `wide_char_spacer_at_old_wrap_point_rejoins`
+  - `combining_marks_across_a_wrap_point`
+  - `written_spaces_vs_erased_cells_at_line_ends`
+  - `background_only_trailing_cells`
+  - `alt_screen_does_not_reflow_but_main_does`: resize while `?1049h`, then `?1049l`.
+  - `saved_cursor_follows_reflow`: DECSC, reflow, DECRC.
+  - `pending_wrap_at_resize`
+  - `scroll_region_reset_by_resize`
+  - `ink_redraw_region_then_resize`: a 6-row region redrawn with `CUU`, as the torture stream does.
+  - `minimum_size_clamp`: 1×1 → 2×1.
+- **Snapshot after resizes:** for every scenario, the engine's snapshot drawn into a fresh xterm.js at the final size equals the reference's whole buffer. This is the cold-history equivalence; its known exceptions are under Risks (5).
+- **Random (`reflow_fuzz.rs`, ignored):** a seeded generator writes printable ASCII, CJK, emoji, combining marks, CR, LF, `CUP`/`CUU`/`CUD`, `EL`/`ED`, SGR (with backgrounds), scroll regions, `?1049h/l`, DECSC/DECRC and long lines, interleaved with 1–12 resizes between 2×1 and 220×70. It runs the reference live through `node apps/desktop/scripts/reflow-scenarios.mjs` and compares after every step. A failing seed is written to `fixtures/reflow/found-<seed>.json` (which becomes a regression scenario). Verification: 2 000 seeds clean (G9).
+- **`reflow.fixtures.test.ts`** reruns every committed scenario in the installed xterm.js and asserts the recorded expectations. An xterm.js upgrade that changes reflow fails here and in Rust.
+- **Perf:** `engine_resize_with_full_hot_history_is_under_3_ms` (ignored, release; G13).
+
+**Step 2:** `cargo test -p kaava-supervisor --test reflow_fixtures` fails on `content_below_cursor_*`, `cursor_line_*`, `rows_*`, `saved_cursor_*` and `written_spaces_*` with alacritty's resize.
+
+**Step 3:** write `xterm_reflow.rs` function for function against the TypeScript. Each Rust function names the xterm.js function and lines it ports, so a future xterm.js diff maps onto it.
+
+**Step 4:** `cargo test -p kaava-supervisor --test reflow_fixtures`, `pnpm test reflow.fixtures`, then `cargo test -p kaava-supervisor --release --test reflow_fuzz -- --ignored` (2 000 seeds) → all clean. Record the seed count and run time here. Mutation-check:
+- drop `addToY`;
+- reflow the cursor line;
+- trim by cell count instead of content;
+- skip the wide-char null;
+- forget `savedY`.
+
+Each must fail a named scenario.
+
+**Step 5:** commit `feat(engine): xterm.js 6.0.0's resize and reflow, so the engine and xterm.js reflow alike`.
+
+---
+
+### Task 7: The engine in the session (shadow)
+
+**Files:**
 - Modify: `crates/kaava-supervisor/src/session.rs`:
   - `Session::new(info, cols, rows, raw_cap)`;
   - `send` feeds the engine;
   - `SessionManager::resize` flushes the coalescer, then resizes the engine, then the PTY;
-  - engine panics are contained.
-- Modify: `crates/kaava-supervisor/src/main.rs` (`SessionManager::new` unchanged in signature; it keeps the raw cap)
-- Test: `cold.rs`, `session.rs` inline, and `tests/pty_session.rs`
+  - panic containment.
+- Modify: `crates/kaava-supervisor/src/main.rs` (unchanged signature; the raw cap stays 4 MiB until Task 10)
+- Test: `session.rs` inline, `tests/pty_session.rs`
 
-- **`Cold`:** a `VecDeque<u8>` of serialized rows, plus a `VecDeque<u32>` of logical-line lengths.
-  - `push_row` serializes with `snapshot::row` and closes a logical line at a non-wrapped row.
-  - It evicts whole logical lines from the front past `COLD_CAP` (1 MiB) or `COLD_LINES` (10 000).
-  - `write_to(out)` copies it.
-- **Feeding at delivery.** `Session::send` calls `self.engine.feed(&chunk)` before `self.scrollback.push`, under the `sessions` lock, as the kitty scanner does. A snapshot taken under the same lock is then exactly the stream up to `delivered`. (Task 7 makes `Session::deliver` feed segment by segment around query marks; from then on `send` must not feed twice. One `feed_upto` helper owns it.)
-- **Panics.** Every engine call goes through `catch_unwind(AssertUnwindSafe(…))`. A panic marks the session's engine broken: it is logged once in `supervisor.log`, the session falls back to raw replays, and nothing else changes. A panic under the `sessions` lock would otherwise poison the mutex and take every session down.
-- **Resize order.** The client resizes xterm.js before it sends `resize`, so the output in flight is parsed at the new size there. The engine does the same: it flushes the held batch, then resizes, then resizes the PTY.
+- **Feeding at delivery.** `Session::send` feeds the engine before `scrollback.push`, under the `sessions` lock, as the kitty scanner does. A snapshot taken under that lock is then exactly the stream up to `delivered`. One `feed_upto` helper owns feeding; Task 8 makes `deliver` feed in segments around query marks, and nothing may be fed twice.
+- **Panics.** Every engine call goes through `catch_unwind(AssertUnwindSafe(…))`. After a panic, the engine is dropped and the session is marked: it falls back to raw replays of its ring (decision 4), logged once in `supervisor.log`. A panic under the lock would otherwise poison it and end every session.
+- **Resize order.** The client resizes xterm.js before it sends `resize`, so the bytes in flight are parsed at the new size there. The engine does the same: flush the held batch, resize, then resize the PTY.
 
 **Step 1: Failing tests:**
-- `the_engine_sees_every_delivered_byte_once`: random chunking, coalescing and kitty splits; the engine grid equals an engine fed the concatenated stream.
-- `a_panicking_engine_falls_back_to_raw_replays`: test hook `Engine::poison_for_test`.
-- `resize_reaches_the_engine_after_held_output`.
-- `cold_history_keeps_whole_logical_lines_and_its_caps`.
-- `pty_session::a_long_session_stays_within_its_memory_budget`: ignored, release. 20 000 flood lines, counting allocator; engine + cold + raw ≤ 4 MiB (G4).
+- `the_engine_sees_every_delivered_byte_once`: random chunking, coalescing and kitty splits; equals an engine fed the concatenated stream.
+- `a_panicking_engine_falls_back_to_raw_replays`: the hook `Engine::poison_for_test`; the session streams on, and an attach gets the raw ring with no size.
+- `resize_reaches_the_engine_after_held_output`
+- `pty_session::a_long_session_stays_within_its_memory_budget`: ignored, release; 20 000 flood lines; engine + cold ≤ 2.5 MiB (G4 with the 512 KiB ring).
 
-**Step 4:** `cargo test -p kaava-supervisor` (all) → pass. Run the echo bench (Task 12's method) for G1 now, before anything reads the engine. This is the shadow gate.
+**Step 4:** `cargo test -p kaava-supervisor` → pass; then G1 with Task 12's method (the shadow gate).
 
 **Step 5:** commit `feat(supervisor): every session keeps a headless terminal (shadow: not yet sent)`.
 
 ---
 
-### Task 7: CPR, DSR 5 and DECRQM from engine state (vt.rs)
+### Task 8: CPR, DSR 5 and DECRQM from engine state
 
 **Files:**
-- Modify: `crates/kaava-supervisor/src/vt.rs` (`Query::CursorPosition { private }`, `Query::Status`, `VtEvent::Win32Input(bool)`; the reply function takes the engine)
+- Modify: `crates/kaava-supervisor/src/vt.rs` (`Query::CursorPosition { private }`, `Query::Status`, `VtEvent::Win32Input(bool)`; `reply` takes the engine)
 - Modify: `crates/kaava-supervisor/src/session.rs` (`deliver` feeds the engine up to each mark before computing its reply)
 - Create: `apps/desktop/scripts/dump-replies.mjs` → `crates/kaava-supervisor/fixtures/xterm-replies.json`
-- Create: `crates/kaava-supervisor/tests/helpers/cpr.rs` (`[[bin]] kaava-test-cpr`: prints `ESC[6n` every 2 s, reads the reply from its console input, logs the delay; used by hands-on check ★32 and by an e2e test here)
-- Test: `vt.rs`, `session.rs` (inline), `apps/desktop/src/replies.test.ts`, `tests/server_e2e.rs` (`a_hidden_tabs_cpr_is_answered_within_100_ms` with `kaava-test-cpr`, paused)
+- Create: `crates/kaava-supervisor/tests/helpers/cpr.rs` (`[[bin]] kaava-test-cpr`: prints `ESC[6n` every 2 s and logs how long its reply took; for an e2e test here and hands-on check ★32)
+- Test: `vt.rs`, `session.rs` inline; `apps/desktop/src/replies.test.ts`; `tests/server_e2e.rs`
 
-- **The scanner** reports these, and `CSI ? 9001 h/l` as `Win32Input` (Session passes it to `Engine::set_win32`):
+- **The scanner** reports these, and `CSI ? 9001 h/l` as `Win32Input` (passed to `Engine::set_win32`):
   - `CSI 6 n` → `CursorPosition { private: false }`;
   - `CSI ? 6 n` → `CursorPosition { private: true }`;
   - `CSI 5 n` → `Status`.
-- **Replies:** `ESC[{r};{c}R` / `ESC[?{r};{c}R` from `Engine::cursor_report`, `ESC[0n`. DECRQM is answered from the engine's modes for every mode xterm.js 6's `requestMode` knows, and "0, not recognized" otherwise.
-- **The format is xterm.js's.** `dump-replies.mjs` feeds a list of query streams to `@xterm/headless` and records its `onData` replies: CPR after pending wrap, under DECOM with a region, on the alternate screen, after a resize, and DECRQM for each mode set and reset. The Rust test asserts `vt::reply` gives the same bytes.
-- **`Session::deliver` order:** marks are walked in stream order. For each, the engine is fed `chunk[prev..at]` before the reply is computed, so a CPR gets the cursor *at its point in the stream*. What follows the last mark is fed at the end, so every byte is fed exactly once. A chunk with no ESC (the fast path) is fed whole.
-- **Policy unchanged:** exactly one reply; the client answers what it receives live, the supervisor answers what reaches no live client.
+- **Replies are xterm.js's format.** CPR is `ESC[{r};{c}R` / `ESC[?{r};{c}R` from `Engine::cursor_report`; DSR 5 is `ESC[0n`. DECRQM covers every mode xterm.js 6's `requestMode` knows, with the engine's value, and 0 otherwise.
+- **The format is checked against xterm.js.** `dump-replies.mjs` records xterm.js's actual `onData` replies for a list of query streams: CPR after a pending wrap, under DECOM with a region, on the alternate screen, after a resize; DECRQM for each mode set and reset. The Rust test asserts the same bytes.
+- **`deliver` order:** marks are walked in stream order. The engine is fed `chunk[prev..at]` before each reply, so a CPR gets the cursor at its point in the stream. The tail is fed at the end, and every byte is fed exactly once.
+- **The policy is unchanged:** exactly one reply. The client answers what it receives live; the supervisor answers what reaches no live client.
 
 **Step 1: Failing tests:**
-- `a_detached_sessions_cpr_is_answered_with_the_cursor_at_that_point`: feed `abc ESC[6n def ESC[6n` in one chunk, with no subscriber; owed replies `ESC[1;4R ESC[1;8R`.
-- `a_cpr_in_output_a_live_client_receives_is_left_to_it`.
-- `a_cpr_split_across_chunks_is_answered_once`.
-- `replies_match_xterm_js` (fixture).
-- `win32_input_mode_is_tracked_for_the_snapshot`.
-- Mutation-check: feed the engine after the reply, not before; that must fail the first test.
+- `a_detached_sessions_cpr_is_answered_with_the_cursor_at_that_point`: `abc ESC[6n def ESC[6n` → `ESC[1;4R ESC[1;8R`.
+- `a_cpr_in_output_a_live_client_receives_is_left_to_it`
+- `a_cpr_split_across_chunks_is_answered_once`
+- `replies_match_xterm_js` (fixture)
+- `win32_input_mode_is_tracked_for_the_snapshot`
+- e2e `a_hidden_tabs_cpr_is_answered_within_100_ms`: `kaava-test-cpr`, paused.
+- Mutation-check: feed after the reply instead of before.
 
-**Step 4:** `cargo test -p kaava-supervisor vt:: session::`, `pnpm test replies` → pass.
+**Step 4:** `cargo test -p kaava-supervisor vt:: session::`, `--test server_e2e`, `pnpm test replies` → pass.
 
 **Step 5:** commit `feat(supervisor): answer CPR, DSR and DECRQM from the engine while no client sees the output`.
 
 ---
 
-### Task 8: Protocol: `FEATURE_SNAPSHOT` and `attached.cols` / `rows`
+### Task 9: Protocol: `FEATURE_SNAPSHOT` and `attached.cols` / `rows`
 
 **Files:**
 - Modify: `crates/kaava-ipc/src/messages.rs`, `crates/kaava-ipc/fixtures/server_msgs.json`, `crates/kaava-ipc/tests/{contract.rs,server_contract.rs}`
 - Modify: `crates/kaava-supervisor/src/server.rs` (`features`)
-- Modify: `apps/desktop/src/protocol.ts`, `apps/desktop/src/protocol.test.ts`
+- Modify: `apps/desktop/src/protocol.ts`, `protocol.test.ts`
 
 ```rust
 /// In [`ServerMsg::Welcome`]'s `features`: the frame after a plain `Attached` is a screen snapshot
@@ -735,8 +863,8 @@ pub const FEATURE_SNAPSHOT: &str = "snapshot";
         kitty_flags: u8,
         #[serde(default, skip_serializing_if = "is_false")]
         catch_up: bool,
-        /// The size the snapshot that follows was taken at (only with FEATURE_SNAPSHOT, and only
-        /// without `catch_up`): size the terminal to it, write the frame, then fit.
+        /// The size the snapshot that follows was taken at (only with FEATURE_SNAPSHOT, and never
+        /// with `catch_up`): size the terminal to it, write the frame, then fit.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cols: Option<u16>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -744,12 +872,12 @@ pub const FEATURE_SNAPSHOT: &str = "snapshot";
     },
 ```
 
-`protocol.ts` mirrors it: `cols?: number; rows?: number`, validated as u16 (`isU16`), both or neither. Its rules list gains the `snapshot` rule (the text from "Protocol" above).
+`protocol.ts` mirrors it (`cols?`, `rows?`, u16, both or neither, never with `catch_up`). Its rules list gains the `snapshot` rule.
 
 **Step 1: Failing tests:**
-- The fixtures: `welcome` lists `["focus", "kitty", "pause", "snapshot"]`; `attached_snapshot` has `cols` 120 and `rows` 30; `attached_no_size`.
-- `protocol.test.ts` rejects: `cols` 65536, only one of the two, and `cols` with `catch_up`.
-- `server.rs` `features` lists `snapshot` (also under the inbox conhost: the engine needs no console host).
+- The fixtures `welcome` (with `snapshot`), `attached_snapshot` and `attached_no_size`, in both languages.
+- `protocol.test.ts` rejects `cols` 65536, one without the other, and a size together with `catch_up`.
+- `server::features` lists `snapshot` under either console host.
 
 **Step 4:** `cargo test -p kaava-ipc`, `cargo test -p kaava-supervisor server::`, `pnpm test protocol` → pass.
 
@@ -757,16 +885,16 @@ pub const FEATURE_SNAPSHOT: &str = "snapshot";
 
 ---
 
-### Task 9: Snapshots for full replays; the catch-up rule; a 512 KiB raw ring
+### Task 10: Snapshots for full replays; the catch-up rule; a 512 KiB raw ring
 
 **Files:**
 - Modify: `crates/kaava-supervisor/src/session.rs` (`open_lane`, `Attachment::screen`, `CATCH_UP_MAX`)
-- Modify: `crates/kaava-supervisor/src/backlog.rs` (`open_at` takes the size, and passes it into `Attached`)
+- Modify: `crates/kaava-supervisor/src/backlog.rs` (`open_at` takes the optional size, into `Attached`)
 - Modify: `crates/kaava-supervisor/src/main.rs` (`RAW_RING = 512 * 1024`, was `SCROLLBACK_CAP` 4 MiB)
 - Test: `session.rs` inline, `tests/server_e2e.rs`
 
 ```rust
-/// A catch-up larger than this is sent as a snapshot instead: a snapshot of 10 000 lines parses in
+/// A catch-up larger than this is sent as a snapshot instead: 10 000 lines of snapshot parse in
 /// about 10 ms in xterm.js, 256 KiB of raw output in about 3 ms, 4 MiB in 36-45 ms.
 pub const CATCH_UP_MAX: u64 = 256 * 1024;
 
@@ -777,7 +905,7 @@ pub const CATCH_UP_MAX: u64 = 256 * 1024;
                 /* catch-up, as today */
             }
             _ => match s.screen_frame() {
-                // `Some((frame, cols, rows))` unless the engine is broken (Task 6): then the raw replay.
+                // `None` only after an engine panic (Task 7): the raw ring, as before this plan.
                 Some((frame, cols, rows)) => backlog.open_at(&lane, info, kitty, frame, end, None, Some((cols, rows))),
                 None => backlog.open_at(&lane, info, kitty, Self::replay_frame(s), end, None, None),
             },
@@ -785,17 +913,17 @@ pub const CATCH_UP_MAX: u64 = 256 * 1024;
     }
 ```
 
-`Attached` carries `cols` / `rows` only on connections whose supervisor lists `snapshot` (always, for this supervisor). An exited session gets a snapshot too: its last screen, then `Exited`.
+An exited session gets a snapshot too (its last screen), then `Exited`.
 
 **Step 1: Failing tests:**
-- `attach_sends_a_snapshot_that_rebuilds_the_modes_after_the_ring_wrapped`: e2e. `?2004h ?25l ?1004h`, then 2 MiB of output; attach; the frame holds the modes and the last screen.
-- `a_resume_within_catch_up_max_is_a_catch_up`.
-- `a_resume_past_catch_up_max_is_a_snapshot`.
+- `attach_sends_a_snapshot_that_rebuilds_the_modes_after_the_ring_wrapped` (e2e): `?2004h ?25l ?1004h`, then 2 MiB of output.
+- `a_resume_within_catch_up_max_is_a_catch_up`
+- `a_resume_past_catch_up_max_is_a_snapshot`
 - `a_resume_past_the_ring_is_a_snapshot`: replaces `a_tab_resumed_after_its_scrollback_wrapped_is_replayed_whole`.
-- `pausing_and_resuming_a_streaming_tab_loses_and_repeats_nothing`: unchanged. It still holds with catch-ups, and with resumes past `CATCH_UP_MAX` it compares the rebuilt screen through an `Engine` instead of bytes.
-- `a_resync_sends_a_snapshot`.
-- `restoring_full_tabs_to_a_slow_client_overruns_no_replay`: unchanged, but replays are now ≤ 1.1 MB each.
-- Every query policy test still passes: a snapshot has no queries, and owed replies are unchanged.
+- `a_resync_sends_a_snapshot`
+- `pausing_and_resuming_a_streaming_tab_loses_and_repeats_nothing`: unchanged for catch-ups. A resume that becomes a snapshot is compared through an `Engine` rebuild.
+- `restoring_full_tabs_to_a_slow_client_overruns_no_replay`: unchanged.
+- Every query policy test still passes.
 
 **Step 4:** `cargo test --workspace` → pass.
 
@@ -803,14 +931,14 @@ pub const CATCH_UP_MAX: u64 = 256 * 1024;
 
 ---
 
-### Task 10: Client: draw a snapshot at its size, then fit
+### Task 11: Client: draw a snapshot at its size, then fit
 
 **Files:**
-- Modify: `apps/desktop/src/session.ts` (`TermSink.resize`, `onAttached(info, kitty, catchUp, size?)`), `session.test.ts`
+- Modify: `apps/desktop/src/session.ts` (`TermSink.resize`; `onAttached(info, kitty, catchUp, size?)`), `session.test.ts`
 - Modify: `apps/desktop/src/main.ts` (the `attached` case; `onCaughtUp` fits and sends the size), `main.test.ts`
 - Modify: `apps/desktop/src/resize.ts` (`ResizeSender.markSent`), `resize.test.ts`
 
-In `SessionView.onAttached`, a plain `attached` with a size:
+In `SessionView.onAttached`, for a plain `attached` with a size:
 
 ```ts
 if (!catchUp) this.term.reset();
@@ -818,21 +946,21 @@ if (size) this.term.write('', () => this.term.resize(size.cols, size.rows)); // 
 ```
 
 `main.ts`:
-- on `attached` with a size: `tab.resize.markSent(cols, rows)` (the PTY is at that size), with no immediate `sendNow`;
-- `onCaughtUp`: `tab.fit.fit()` for the active tab (a hidden tab fits when shown, as now), then `resize.sendNow` if the fitted size differs;
-- without a size (older supervisor): as today.
+- on `attached` with a size: `tab.resize.markSent(cols, rows)`, with no immediate `sendNow`;
+- `onCaughtUp`: `tab.fit.fit()` for the active tab (a hidden tab fits when shown), then `resize.sendNow` if the size differs;
+- without a size (an older supervisor): as today.
 
-`FULL_RESET`'s comment no longer describes lost modes; it now says what the snapshot restores.
+`FULL_RESET`'s comment now says what the snapshot restores.
 
 **Step 1: Failing tests:**
 - `session.test.ts`:
-  - `a_snapshot_is_drawn_at_its_size_after_the_reset`: the resize lands between reset and frame, checked through a recording `TermSink`;
+  - `a_snapshot_is_drawn_at_its_size_after_the_reset`: recording `TermSink`;
   - `a_catch_up_never_resizes`.
-- `main.test.ts`, with the real `main.ts` in jsdom and a fake WebSocket:
+- `main.test.ts` (the real `main.ts` in jsdom, fake WebSocket):
   - `after_a_snapshot_the_tab_is_fitted_and_its_size_sent_once`;
   - `an_older_supervisor_still_gets_its_size_at_attach`;
   - `a_hidden_restored_tab_is_fitted_when_shown`.
-- Mutation-check: resize before the reset; and fitting before the parse.
+- Mutation-check: resize before the reset; fit before the parse.
 
 **Step 4:** `pnpm test`, `pnpm typecheck` → pass.
 
@@ -840,56 +968,29 @@ if (size) this.term.write('', () => this.term.resize(size.cols, size.rows)); // 
 
 ---
 
-### Task 11: After a resize, the engine is authoritative (open decision 2; default per the user's choice)
-
-**The research result:** when there is content below the cursor, xterm.js and the engine reflow differently. Rows shift, and so does the cursor row. A live tab that is resized then shows xterm.js's version, and the next snapshot (a tab switch, a reattach) shows the engine's.
-
-**Option A (planned):** once a resize has settled, the supervisor resyncs the visible tab with a snapshot at the new size. It does this in `Conn::handle(Resize)`: after `manager.resize`, it re-opens the live lane with a snapshot, exactly like a resync. The snapshot is queued before any output the app writes after the resize, so OpenConsole's post-resize CPR reaches the client after the snapshot and is answered with the engine's cursor. ConPTY, the engine and xterm.js then agree.
-
-Costs of option A:
-- A reset of the visible terminal per settled resize (the client debounces at 75 ms): 2–12 ms to parse.
-- The selection is lost.
-- A view scrolled up into history jumps to the bottom.
-
-It is gated:
-- by `FEATURE_SNAPSHOT`;
-- by a supervisor constant `RESYNC_ON_RESIZE`;
-- to resizes whose reflow could differ: the cursor is not on the last non-blank row. In the common case (cursor at the bottom) nothing is sent, since the two agree (G9).
-
-**Step 1: Failing tests:**
-- `a_resize_with_content_below_the_cursor_resyncs_the_tab_with_a_snapshot`.
-- `a_resize_with_the_cursor_on_the_last_row_sends_nothing`.
-- `the_post_resize_cpr_is_answered_after_the_snapshot`: e2e under OpenConsole. Resize, then app output, then the CPR order.
-
-**Step 5:** commit `feat(supervisor): resync a resized tab when its reflow could differ from the engine's`.
-
-(Option B, porting xterm.js's `Buffer.resize` / `BufferReflow` into the vendored engine so they agree by construction, is bigger, ~600 lines. It is left to the user: open decision 2.)
-
----
-
-### Task 12: Measure every gate; benchmarks and the numbers in this plan
+### Task 12: Measure every gate
 
 **Files:**
-- Modify: `crates/kaava-supervisor/src/bin/kaava-echo-bench.rs`:
-  - `--fill-lines N`: each spawned session first writes N flood lines, then its load;
-  - the `switch` scenario reports the snapshot frame size.
-- Create: `crates/kaava-supervisor/tests/engine_perf.rs` (ignored; release):
-  - `engine_throughput`: G2, on the Task 5 fixtures repeated to 200 MiB;
-  - `snapshot_build_time`: G6;
-  - `memory_per_session`: G4, with a counting allocator.
-- Modify: `docs/plans/2026-11-23-headless-vt.md`: an "As built" section with every gate's number, before/after.
+- Modify: `crates/kaava-supervisor/src/bin/kaava-echo-bench.rs` (`--fill-lines N`; `switch` reports the snapshot size)
+- Create: `crates/kaava-supervisor/tests/engine_perf.rs` (ignored, release): `engine_throughput` (G2), `snapshot_build_time` (G6), `memory_per_session` (G4), `engine_resize_time` (G13)
+- Modify: this plan, with an "As built" section holding every gate's number, before and after.
 
 Method, as in Phase 0 Task 12:
 - release binaries copied out of the scratch target;
 - a scratch `KAAVA_STATE_DIR` per run;
 - `perf-sample.ps1 -App kaava -StateDir <dir> -Seconds 15` during `--hold-secs 25`;
-- two rounds each;
+- ≥ 4 rounds each for G1 (the research showed ±2 points of noise);
 - "before" is HEAD at the start of this plan.
 
 The runs:
 - **G1, G3:** `--scenario flood`, then `idle`.
 - **G5:** `--scenario agents --fill-lines 10000`.
-- **G7:** with the UI, real WebView2 over CDP, the `kaava:switch` measure as in Phase 0. Cases: a claude-like tab filled to 10 000 lines and restored hidden, first show; a quiet tab with 4 MiB of output; the tab flooding at 3.7 MiB/s; a tab hidden 10 s (catch-up). Run it on a build with its own app identifier (as the Phase 0 pause measurement did), so the user's Kaava keeps running.
+- **G7:** with the UI, real WebView2 over CDP, the `kaava:switch` measure as in Phase 0, on a build with its own app identifier so the user's Kaava keeps running. Cases:
+  - a 10 000-line claude-like tab restored hidden, first show;
+  - a quiet 4 MiB tab;
+  - the 3.7 MiB/s flood tab;
+  - a tab hidden for 10 s (a catch-up).
+- **G9:** the fuzz at 2 000 seeds, from Task 6, rerun on the final tree.
 
 **Commit:** `perf: headless VT gates measured`.
 
@@ -900,54 +1001,70 @@ The runs:
 **Files:**
 - Modify: `docs/plans/2026-11-22-phase0-terminal-spike.md`:
   - the header's accepted limitation: closed, pointing here;
-  - Task 13 row 22's text;
-  - Phase 0 Task 7's query policy ("CPR waits for a client") → answered.
-- Modify: `docs/spikes/2026-11-22-terminal-spike-results.md`: new rows (below) once run by the user.
-- Modify: `README.md` "Third-party": the vendored crates.
+  - Task 13 row 22;
+  - Task 7's query policy: CPR is now answered while detached.
+- Modify: `docs/spikes/2026-11-22-terminal-spike-results.md`: the rows below, once the user runs them.
+- Modify: `README.md` ("Third-party code").
 
-**Hands-on checks** (Task 13 style; ★ = gate). The user runs these on the new debug build, built with the scratch target dir, then `pnpm tauri build --debug --no-bundle` as in Phase 0:
+**Hands-on checks** (★ = gate), on a debug build from the scratch target dir (`pnpm tauri build --debug --no-bundle`, as in Phase 0):
 
 | # | Check | How |
 |---|-------|-----|
-| ★29 | Modes after a wrapped reattach (replaces row 22) | Fill a Claude tab past 4 MiB of output (a long session, or `kaava-loadgen flood 2` in it before starting Claude), kill the UI, relaunch: multi-line paste is one bracketed paste, the cursor is as Claude left it (hidden or shown), focus in/out still reaches Claude. Same after `Stop-Process -Name kaava-desktop` with the tab hidden |
-| ★30 | Snapshot fidelity by eye | Side by side with WT on the same Claude session state: the welcome box, colours, `✓ ✗ 日本語 🚀 ─│┌┐`, an OSC 8 link (Ctrl+click works after a reattach), the title |
-| ★31 | Tab show speed | Restore 9 tabs, one with 10 000 lines of history and one flooding: every first show feels instant; `kaava:switch` ≤ 50 ms (G7) |
-| ★32 | CPR while hidden | In a shell tab, hide it, and in another tab run something that makes the hidden tab's program ask for the cursor (`kaava-test-cpr`, a new helper that prints `ESC[6n` every 2 s and logs the reply time): every reply < 100 ms while hidden, and none is typed into the shell when the tab is shown |
-| 33 | Resize during output | Drag-resize hard while Claude streams, then switch away and back: no lasting corruption; after Task 11, the tab looks the same before and after the switch |
-| 34 | Scrollback depth after reattach | A tab with 10 000+ lines: after a UI restart, scroll to the top; about 10 000 lines are there (cold + hot), in order, with colours |
-| 35 | Wide window | Maximize on the widest monitor, fill history, check `perf-sample.ps1`'s supervisor private bytes stays within G5 |
-| 36 | Alternate screen | Run a full-screen program (e.g. `edit` or `vim` if installed), hide the tab, restart the UI: the program's screen is back; quit it: the shell's screen and history are back |
-| 37 | Engine failure fallback | (Dev build only) `KAAVA_ENGINE_FAIL=1` makes the engine panic on its next feed: the session keeps streaming, a reattach falls back to the raw replay, `supervisor.log` says so once |
+| ★29 | Modes after a wrapped reattach (replaces row 22) | Fill a Claude tab past 4 MiB, kill the UI, relaunch: multi-line paste is one bracketed paste, the cursor is as Claude left it, focus in/out still reaches Claude. Same with the tab hidden |
+| ★30 | Snapshot fidelity by eye | Side by side with WT: the welcome box, colours, `✓ ✗ 日本語 🚀 ─│┌┐`, an OSC 8 link (Ctrl+click works after a reattach), the title |
+| ★31 | Tab show speed | Restore 9 tabs, one with 10 000 lines and one flooding: every first show feels instant; `kaava:switch` ≤ 50 ms (G7) |
+| ★32 | CPR while hidden | `kaava-test-cpr` in a hidden tab: every reply < 100 ms while hidden, and nothing is typed into the shell when the tab is shown |
+| ★33 | Resize with content below the cursor | In a shell, print 100 lines, move the cursor up (`Write-Host "$([char]27)[10;1H" -NoNewline`), drag-resize narrow and wide several times, switch away and back: the tab looks identical before and after the switch. Then the same with Claude streaming |
+| 34 | Scrollback depth after reattach | A tab with 10 000+ lines: after a UI restart, scroll to the top; about 10 000 lines, in order, with colours |
+| 35 | Wide window | Maximized on the widest monitor, history filled: `perf-sample.ps1`'s supervisor private bytes stays within G5 |
+| 36 | Alternate screen | A full-screen program (`edit`, or `vim` if installed); hide the tab, restart the UI: its screen is back; resize while it runs; quit: the shell's screen and history are back, reflowed to the new width |
+| 37 | Engine failure fallback | Dev build: `KAAVA_ENGINE_FAIL=1` makes the engine panic on its next feed. The session keeps streaming, a reattach shows the raw ring (with the old mode limitation), and `supervisor.log` says so once |
 
 Commit: `docs: headless VT in the supervisor: limitation closed, hands-on checks`.
 
 ---
 
-## Risks
+## Size
 
-1. **Reflow divergence.** It is measured, and only occurs with content below the cursor. Task 11 option A hides it at the cost of a reset per settled resize; option B removes it at the cost of a port. Until then, a resized tab can look different after a switch.
-2. **Maintaining the alacritty fork.** Five patches, each with a test (Task 1). An update means re-applying them per `KAAVA-PATCHES.md` and rerunning Tasks 2 and 5; the fidelity harness catches regressions. Zed carries the same kind of fork.
-3. **The width table drifts from xterm.js.** An xterm.js or unicode11 upgrade that changes a width fails `widths.test.ts` and the Rust fixture test. Moving the UI to `@xterm/addon-unicode-graphemes` would need grapheme clustering in the engine, which alacritty lacks (libghostty-vt has it). That would reopen the engine choice.
-4. **Lock hold time.** The engine parses under the `sessions` lock, about 0.3 ms per 64 KiB batch at 200 MiB/s, and a snapshot is built under it (≤ 2 ms, G6). That is small next to the existing per-batch work. If G3 regresses, move the engine into a per-session lock: delivery order is already serialized per session.
-5. **A panic in the engine** under the lock would poison it and end every session. Contained by `catch_unwind` with a raw-replay fallback (Task 6, check 37).
-6. **Attributes alacritty does not store:** blink, overline, and SGR 21 as double underline. Lost in snapshots only (the live stream still draws them). Claude Code uses none of them. Fixable by more patch bits, if wanted.
-7. **The `isWrapped` model difference** when a scroll region separates a wrapped pair of rows. This is cosmetic: that line reflows as two later.
-8. **Palette changes (OSC 4/10/11/12 sets) and the title stack** are not in the snapshot. Claude Code queries OSC 11 and sets none; add them if a tool needs them.
-9. **An old UI with a new supervisor** draws snapshots at its own size (downgrade only).
-10. **Memory with very wide or many windows.** Hot rows scale with the budget, not the width (`hot_lines`). The cold ring is capped in bytes, so long lines mean fewer lines of history. G5 is measured at 120 columns, and check 35 covers a wide window.
-11. **libghostty-vt as a later swap.** Its API is stable (1.x semver, ABI checked), but the Windows story (GNU-ABI prebuilt, `rust-lld`, Zig 0.17) and the binding's youth are why it is not chosen today. The `engine/` boundary keeps the swap to one module, plus a third-party binary entry like ConPTY's.
+13 tasks, about **6–9 working days**:
+
+| Tasks | What | Days |
+|---|---|---|
+| 1–5 | vendoring and the small patches, widths, the engine, the serializer, the fixed-size harness | ≈ 2–3 |
+| 6 | the reflow port and its cross-language tests | ≈ 3–4 |
+| 7–11 | session, queries, protocol, snapshots, client | ≈ 1.5–2 |
+| 12–13 | measurements and docs | ≈ 0.5 |
+
+The port is the largest single piece, and the one most likely to grow: each disagreement the fuzz finds costs a fixture and a fix.
 
 ---
 
-## Open decisions for the user
+## Risks
 
-1. **Engine: alacritty_terminal (recommended) or libghostty-vt.**
-   - libghostty-vt has measured advantages: 1.5–2× the parse speed, a third of the memory per line, a complete VT formatter with no code of ours, a binary snapshot and scrollback compression.
-   - Its costs: a 2-week-old Zig/C library in the process every session depends on, a GNU-ABI static library (the supervisor would link with `rust-lld`, or the build would need Zig 0.17), a one-person Rust binding (or our own FFI over its C API), and a vendored binary with a recorded SHA-256, like ConPTY.
-2. **Resize divergence:**
-   - option A, a snapshot resync after a resize that could reflow differently (planned: Task 11; resets the visible terminal, loses the selection and the scroll position);
-   - option B, port xterm.js's reflow into the engine (exact, bigger);
-   - or accept it.
-3. **Memory split:** `HOT_BUDGET` 1.5 MiB (≈ 500 reflowing lines at 120 columns) and `COLD_CAP` 1 MiB (≈ 12 000 lines). More hot lines means more history that reflows inside the engine, at 2.9 KB per line. Compressing cold history is held in reserve.
-4. **The raw ring** shrinks to 512 KiB, since it now serves only catch-ups ≤ 256 KiB. Is that agreed, or should a larger raw ring be kept as a fallback for a broken engine (Task 6)?
-5. **`@xterm/headless` 6.0.0 as a dev dependency** (MIT, the same project and release as `@xterm/xterm`), for the fidelity harness and the width and reply fixtures. The alternative is jsdom with the real xterm.js (`src/testing/dom-terminal.ts`), which works, but is slower.
+1. **Porting xterm.js's reflow faithfully** (the new risk this decision adds). The port reproduces behaviour, not intent, oddities included:
+   - the cursor line is truncated when narrowing;
+   - background-only cells are dropped on reflow;
+   - the `copyCellsFrom` combined-data `FIXME`;
+   - the "sanity check" break.
+
+   The fuzz and the scenarios are the specification. A rare disagreement may survive 2 000 seeds. Each one found becomes a fixture.
+2. **Coupling to the xterm.js release.** The engine now embeds xterm.js 6.0.0's reflow and widths, so `@xterm/xterm`, `@xterm/headless` and `@xterm/addon-unicode11` are pinned exactly. Upgrading xterm.js means rerunning Tasks 2, 5 and 6, and re-porting any reflow change. The fixture tests on both sides fail on such a change, so it cannot slip in silently.
+3. **Fork size.** The patch set grows from a few dozen lines (P1–P6) to about 750 with `xterm_reflow.rs`. It is confined to one new file plus a call in `Term::resize`, so upstream updates rarely touch it. The vendored README lists every hunk. alacritty's own `Grid::resize` stays in the tree, unused by Kaava, which keeps upstream diffs small.
+4. **The option contract.** xterm.js takes another resize path when `windowsPty` or `windowsMode` is set, and another reflow when `reflowCursorLine` is. A contract test (Task 5) pins `TERMINAL_OPTIONS`; changing one of them means re-porting.
+5. **Cold history equivalence.** Lines in the cold history are re-wrapped by xterm.js when drawn instead of being reflowed, which is the same except for:
+   - **background-only erased cells at the end of a cold line.** xterm.js's reflow would drop them on a width change, while a snapshot draws them;
+   - **histories over 10 000 lines,** where xterm.js trims by its own row count and the engine by lines and bytes, so the oldest rows can differ by a few.
+
+   Both are measured in Task 6's "snapshot after resizes" check and accepted there.
+6. **OpenConsole's reflow still differs from xterm.js's,** as it does today. An app's cursor-relative output right after a resize relies on ConPTY's CPR resync, and the engine now answers that CPR exactly as xterm.js would.
+7. **Lock hold time.** Parsing runs under the `sessions` lock (≈ 0.3 ms per 64 KiB at 200 MiB/s), as do snapshots (≤ 2 ms, G6) and resizes (≤ 3 ms, G13). If G3 regresses, move the engine behind a per-session lock: delivery is already serialized per session.
+8. **A panic in the engine** under the lock would end every session. It is contained by `catch_unwind`; the session falls back to its raw ring, losing modes past 512 KiB, for that session only (decision 4; check 37).
+9. **Palette sets (OSC 4/10/11/12) and the title stack are not in snapshots.** No Claude Code use was found.
+10. **An old UI with a new supervisor** draws snapshots at its own size. This only happens on a downgrade.
+11. **Very wide windows.** Hot rows are bounded by bytes, not width (`hot_lines`), and the cold ring by bytes, so wide output means fewer lines of history. G5 is measured at 120 columns; check 35 covers a wide window.
+
+## Still open
+
+Nothing blocks the plan. Two points are revisited with data:
+- **cold compression**, only if G5 fails;
+- **libghostty-vt**, only if a later need, such as grapheme clustering in the UI, reopens the engine choice. `engine/` keeps that swap to one module, but the reflow port would have to be redone for it.
