@@ -17,6 +17,7 @@ use alacritty_terminal::{
     vte::ansi::{Processor, Timeout},
 };
 
+pub mod canonical;
 pub mod cold;
 pub mod snapshot;
 pub mod width;

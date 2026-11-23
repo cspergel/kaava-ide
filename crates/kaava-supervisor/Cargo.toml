@@ -34,6 +34,13 @@ path = "tests/helpers/ctrl_report.rs"
 test = false
 doc = false
 
+# The fidelity fixture `torture` (tests/capture_fixtures.rs).
+[[bin]]
+name = "kaava-test-torture"
+path = "tests/helpers/torture.rs"
+test = false
+doc = false
+
 [dependencies]
 kaava-ipc = { path = "../kaava-ipc" }
 # The session engine's terminal (src/engine): Kaava's patched copy, vendor/alacritty_terminal/0.26.0.

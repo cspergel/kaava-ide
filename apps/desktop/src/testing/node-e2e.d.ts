@@ -1,4 +1,4 @@
-// The few Node.js APIs the tests that run in Node use (claude.e2e, replay.bench, widths; under Vitest). The project has no
+// The few Node.js APIs the tests that run in Node use (claude.e2e, replay.bench, widths, snapshot.fidelity; under Vitest). The project has no
 // @types/node; these declarations cover exactly those calls, so the tests are typechecked too.
 declare const process: { env: Record<string, string | undefined>; cwd(): string; execPath: string };
 

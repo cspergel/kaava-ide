@@ -132,6 +132,11 @@ pub(crate) struct Rows {
 }
 
 impl Rows {
+    /// The last row written continues on the next one.
+    pub(crate) fn wrapping(&self) -> bool {
+        self.wrapping
+    }
+
     pub(crate) fn set_pen(&mut self, out: &mut Vec<u8>, pen: Pen) {
         if pen != self.pen {
             pen.write_sgr(out);

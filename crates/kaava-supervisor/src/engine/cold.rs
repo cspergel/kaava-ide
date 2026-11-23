@@ -78,6 +78,11 @@ impl Cold {
         out.extend_from_slice(b);
     }
 
+    /// Whether the last line held is still open: it continues in the hot part.
+    pub fn open_line(&self) -> bool {
+        self.rows.wrapping()
+    }
+
     /// Complete logical lines held.
     pub fn line_count(&self) -> usize {
         self.lines.len()
