@@ -14,7 +14,7 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import './styles.css';
-import { FEATURE_KITTY, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo } from './protocol';
+import { FEATURE_KITTY, FEATURE_PAUSE, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo } from './protocol';
 import { pasteText, rightClickAction } from './clipboard';
 import { decideKey } from './keyhandler';
 import { linkToOpen } from './links';
@@ -79,6 +79,12 @@ let socketToken: string | null = null;
 let features: readonly string[] = [];
 /** Whether this supervisor tracks kitty keyboard flags: only then are they answered and used. */
 const kittySupported = (): boolean => features.includes(FEATURE_KITTY);
+/**
+ * Whether hidden tabs can be paused (FEATURE_PAUSE): then only the tab shown receives its output,
+ * and the others are caught up when shown. Hidden tabs otherwise cost the UI a parse of all their
+ * output (a hidden flood: about a third of a core).
+ */
+const pausing = (): boolean => features.includes(FEATURE_PAUSE);
 /**
  * The Keyboard Map API's `code` -> unshifted character for the current layout (kitty's base key:
  * keys.ts `browserLayout`), refreshed whenever the window gets focus (the layout may have changed).
@@ -186,7 +192,8 @@ function createTab(info: SessionInfo): Tab {
   const resize = new ResizeSender((cols, rows) => send(msg.resize(id, cols, rows)));
 
   // Kitty's flag query is answered here (xterm.js knows no kitty), in order with xterm.js's own
-  // replies. Registered before the reply guard, which xterm.js therefore asks first.
+  // replies. Registered before the reply guard, which xterm.js therefore asks first (main.test.ts
+  // checks a replayed one is swallowed).
   term.parser.registerCsiHandler({ prefix: '?', final: 'u' }, (params) => view.onKittyQuery(params, kittySupported()));
   // Queries in a replay are swallowed in the parser (replyguard.ts), so every onData is input
   // (typed, composed, pasted, clicked) or a reply to live output: all of it goes to the session.
@@ -325,7 +332,11 @@ function orphanTab(tab: Tab): void {
   tab.button.classList.add('exited');
 }
 
+/** Whether `tab` is one of the current supervisor's tabs (not ended with a supervisor gone). */
+const current = (tab: Tab | null): tab is Tab => tab !== null && !tab.orphan && tabs.get(tab.view.info.session_id) === tab;
+
 function activate(tab: Tab): void {
+  const left = active;
   active = tab;
   for (const t of order) {
     const shown = t === tab;
@@ -333,10 +344,39 @@ function activate(tab: Tab): void {
     t.button.classList.toggle('active', shown);
     t.button.setAttribute('aria-selected', String(shown));
   }
+  tab.button.classList.remove('activity');
+  if (pausing() && link === 'open') {
+    // Only the tab shown streams; the one left is caught up when it is shown again.
+    if (left !== tab && current(left) && left.view.isStreaming) {
+      send(msg.pause(left.view.info.session_id));
+      left.view.pause();
+    }
+    if (current(tab) && tab.view.isPaused) {
+      timeSwitch(tab);
+      send(msg.resume(tab.view.info.session_id));
+      tab.view.stream();
+    }
+  }
   switchWebgl(tab, order, webglOps);
   tab.fit.fit();
   tab.term.focus();
   sendFocus();
+}
+
+/**
+ * Measures a tab switch: from the click to its catch-up (or replay) parsed and the next frame
+ * drawn, as a `kaava:switch` performance measure (read with devtools, or over CDP).
+ */
+function timeSwitch(tab: Tab): void {
+  const start = performance.now();
+  tab.view.onCaughtUp = (bytes) => {
+    tab.view.onCaughtUp = undefined;
+    const drawn = (): void => {
+      performance.measure('kaava:switch', { start, end: performance.now(), detail: { session: tab.view.info.session_id, bytes } });
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(drawn);
+    else drawn();
+  };
 }
 
 /** Tells the supervisor which session is shown: its output goes first (protocol.ts, `focus`). */
@@ -373,7 +413,18 @@ function restore(sessions: SessionInfo[]): void {
   }
   for (const s of plan.create) createTab(s);
   if (!active && order.length > 0) activate(order[0]);
-  for (const id of plan.attach) send(msg.attach(id));
+  const shown = current(active) ? active.view.info.session_id : null;
+  for (const id of plan.attach) {
+    const view = tabs.get(id)?.view;
+    if (pausing() && id !== shown) {
+      // A hidden tab: told of new output and of its end, caught up only when shown.
+      send(msg.pause(id));
+      view?.pause();
+    } else {
+      send(msg.attach(id));
+      view?.stream();
+    }
+  }
   sendFocus(); // a new connection knows no focus yet
   for (const program of plan.spawn) spawn(program);
 }
@@ -440,13 +491,14 @@ function onServer(m: ServerMsg): void {
       const tab = createTab(m.session);
       activate(tab);
       send(msg.attach(m.session.session_id));
+      tab.view.stream();
       break;
     }
     case 'attached': {
       // The reply to an attach, or an unsolicited resync: start over, the replay comes next.
       const tab = tabs.get(m.session.session_id);
       if (!tab) break;
-      tab.view.onAttached(m.session, m.kitty_flags ?? 0);
+      tab.view.onAttached(m.session, m.kitty_flags ?? 0, m.catch_up ?? false);
       tab.button.classList.toggle('exited', !m.session.alive);
       if (m.session.alive) tab.resize.sendNow(tab.term.cols, tab.term.rows);
       break;
@@ -454,6 +506,12 @@ function onServer(m: ServerMsg): void {
     case 'kitty':
       tabs.get(m.session_id)?.view.onKitty(m.flags);
       break;
+    case 'activity': {
+      // A hidden (paused) tab has new output: shown on its button until it is shown.
+      const tab = tabs.get(m.session_id);
+      if (tab && tab !== active) tab.button.classList.add('activity');
+      break;
+    }
     case 'exited': {
       const tab = tabs.get(m.session_id);
       if (tab?.view.onExited(m.exit_code)) {

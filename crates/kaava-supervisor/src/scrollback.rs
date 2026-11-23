@@ -47,6 +47,15 @@ impl Scrollback {
         out.extend_from_slice(back);
     }
 
+    /// Appends the history from its `skip`th byte on (none if `skip` is past the end).
+    pub fn append_from(&self, skip: usize, out: &mut Vec<u8>) {
+        let (front, back) = self.buf.as_slices();
+        let (front, back) = if skip <= front.len() { (&front[skip..], back) } else { (&[][..], &back[(skip - front.len()).min(back.len())..]) };
+        out.reserve(front.len() + back.len());
+        out.extend_from_slice(front);
+        out.extend_from_slice(back);
+    }
+
     pub fn snapshot(&self) -> Vec<u8> {
         let mut out = Vec::new();
         self.append_to(&mut out);
@@ -125,5 +134,18 @@ mod tests {
     #[should_panic(expected = "scrollback capacity must be positive")]
     fn zero_capacity_is_a_bug() {
         Scrollback::new(0);
+    }
+
+    /// Across the ring's two halves too: a buffer that has wrapped holds its bytes in two slices.
+    #[test]
+    fn append_from_returns_the_tail_from_any_point() {
+        let mut s = Scrollback::new(8);
+        s.push(b"abcdefgh");
+        s.push(b"ijk"); // wrapped: "defghijk"
+        for (skip, want) in [(0, &b"defghijk"[..]), (3, b"ghijk"), (5, b"ijk"), (6, b"jk"), (8, b""), (20, b"")] {
+            let mut out = b"#".to_vec();
+            s.append_from(skip, &mut out);
+            assert_eq!(&out[1..], want, "from {skip}");
+        }
     }
 }

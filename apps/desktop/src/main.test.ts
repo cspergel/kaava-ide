@@ -51,6 +51,18 @@ class FakeSocket {
   focused(): unknown[] {
     return this.sent.filter((m) => m.type === 'focus').map((m) => m.session_id);
   }
+  /** An output frame for session `id`, as the supervisor sends it. */
+  receiveOutput(id: number, text: string): void {
+    const payload = new TextEncoder().encode(text);
+    const frame = new Uint8Array(4 + payload.length);
+    new DataView(frame.buffer).setUint32(0, id, true);
+    frame.set(payload, 4);
+    this.emit('message', { data: frame.buffer });
+  }
+  /** The messages sent since `from`, as `type id` (`type` alone for those without a session). */
+  since(from: number): string[] {
+    return this.sent.slice(from).map((m) => (m.session_id === undefined ? String(m.type) : `${m.type} ${m.session_id}`));
+  }
 }
 
 const session = (id: number): SessionInfo => ({ session_id: id, title: `S0${id} · Shell`, program: 'shell', alive: true, exit_code: null });
@@ -123,6 +135,117 @@ describe('main.ts tells a supervisor that lists `focus` which tab is shown', () 
     again.receive({ type: 'sessions', sessions: [session(1), session(2)] });
     expect(again.focused()).toEqual([2]);
     expect(again.sent.at(-1)).toEqual({ type: 'focus', session_id: 2 });
+  });
+});
+
+describe('main.ts streams only the tab shown from a supervisor that lists `pause`', () => {
+  const FEATURES = ['focus', 'kitty', 'pause'];
+
+  it('after the restore, attaches the shown tab and pauses the hidden ones', async () => {
+    const ws = await start(FEATURES);
+    const from = ws.sent.length;
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2), session(3)] });
+    expect(ws.since(from)).toEqual(['focus 1', 'attach 1', 'pause 2', 'pause 3', 'focus 1']);
+  });
+
+  it('on a tab switch, pauses the tab left and resumes the tab shown', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0 });
+    const from = ws.sent.length;
+    tabButtons()[1].click();
+    expect(ws.since(from)).toEqual(['pause 1', 'resume 2', 'focus 2']);
+    ws.receive({ type: 'attached', session: session(2), kitty_flags: 0 });
+    const back = ws.sent.length;
+    tabButtons()[0].click();
+    expect(ws.since(back)).toEqual(['pause 2', 'resume 1', 'focus 1']);
+  });
+
+  it('for a tab it spawned, pauses the one it replaces and attaches the new one', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1)] });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0 });
+    const from = ws.sent.length;
+    ws.receive({ type: 'spawned', session: session(7) });
+    expect(ws.since(from)).toEqual(['pause 1', 'focus 7', 'attach 7']);
+  });
+
+  it('after a reconnect, attaches the tab still shown and pauses the rest', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    tabButtons()[1].click();
+    ws.drop();
+    const again = await vi.waitFor(() => FakeSocket.all[1] ?? Promise.reject(new Error('no reconnect yet')), { timeout: REFIND_DELAY_MS + 2000 });
+    again.open();
+    welcome(again, FEATURES);
+    const from = again.sent.length;
+    again.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    expect(again.since(from)).toEqual(['pause 1', 'attach 2', 'focus 2']);
+  });
+
+  it('marks a hidden tab that has new output, until it is shown; never the tab shown', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    ws.receive({ type: 'activity', session_id: 1 });
+    ws.receive({ type: 'activity', session_id: 2 });
+    expect(tabButtons().map((b) => b.classList.contains('activity'))).toEqual([false, true]);
+    tabButtons()[1].click();
+    expect(tabButtons().map((b) => b.classList.contains('activity'))).toEqual([false, false]);
+  });
+
+  it('appends a catch-up to the terminal it kept, and times the switch; a plain attached still resets', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0 });
+    tabButtons()[1].click(); // resume 2
+    const { Terminal } = await import('@xterm/xterm'); // the instance main.ts uses
+    const writes: string[] = [];
+    vi.spyOn(Terminal.prototype, 'write').mockImplementation(function (this: unknown, data: string | Uint8Array, done?: () => void) {
+      writes.push(typeof data === 'string' ? data : new TextDecoder().decode(data));
+      done?.();
+    });
+    performance.clearMeasures('kaava:switch');
+    ws.receive({ type: 'attached', session: session(2), kitty_flags: 0, catch_up: true });
+    ws.receiveOutput(2, 'what it missed');
+    expect(writes).toEqual(['', '', 'what it missed']); // the kitty-flags and replay markers, then the catch-up: no reset
+    await vi.waitFor(() => expect(performance.getEntriesByName('kaava:switch')).toHaveLength(1));
+    expect((performance.getEntriesByName('kaava:switch')[0] as PerformanceMeasure).detail).toEqual({ session: 2, bytes: 14 });
+    writes.length = 0;
+    ws.receive({ type: 'attached', session: session(2), kitty_flags: 0 });
+    expect(writes[0]).toBe('\x1bc\x1b[?25h');
+  });
+
+  it('marks a hidden tab whose session ended as exited', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    ws.receive({ type: 'exited', session_id: 2, exit_code: 0 });
+    expect(tabButtons().map((b) => b.classList.contains('exited'))).toEqual([false, true]);
+  });
+});
+
+describe("main.ts's terminal wiring answers kitty's query live, never in a replay", () => {
+  const inputs = (ws: FakeSocket) => ws.sent.filter((m) => m.type === 'input').map((m) => m.data);
+
+  it('the replayed `CSI ? u` is swallowed, the live one answered once with the flags', async () => {
+    const ws = await start(['focus', 'kitty']);
+    ws.receive({ type: 'sessions', sessions: [session(1)] });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 5 });
+    ws.receiveOutput(1, 'old prompt\x1b[?u'); // the replay: Claude asked this long ago
+    ws.receiveOutput(1, 'now\x1b[?u'); // live
+    await vi.waitFor(() => expect(inputs(ws)).toContain('\x1b[?5u'));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(inputs(ws)).toEqual(['\x1b[?5u']);
+  });
+
+  it('is not answered at all for a supervisor that does not track kitty flags', async () => {
+    const ws = await start(['focus']);
+    ws.receive({ type: 'sessions', sessions: [session(1)] });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0 });
+    ws.receiveOutput(1, '');
+    ws.receiveOutput(1, 'now\x1b[?u\x1b[c');
+    await vi.waitFor(() => expect(inputs(ws).length).toBeGreaterThan(0));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(inputs(ws)).toEqual(['\x1b[?1;2c']); // xterm.js's own DA1 reply only
   });
 });
 

@@ -23,6 +23,8 @@ fn expected(name: &str) -> ClientMsg {
         "kill" => ClientMsg::Kill { session_id: 3 },
         "shutdown" => ClientMsg::Shutdown,
         "focus" => ClientMsg::Focus { session_id: 3 },
+        "pause" => ClientMsg::Pause { session_id: 3 },
+        "resume" => ClientMsg::Resume { session_id: 3 },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
@@ -30,7 +32,7 @@ fn expected(name: &str) -> ClientMsg {
 #[test]
 fn client_messages_match_shared_fixture_in_both_directions() {
     let fx = fixture();
-    assert_eq!(fx.len(), 11, "every ClientMsg variant needs a fixture entry");
+    assert_eq!(fx.len(), 13, "every ClientMsg variant needs a fixture entry");
     for (name, json) in fx {
         let want = expected(&name);
         let parsed: ClientMsg =
@@ -99,13 +101,22 @@ fn remaining_server_messages_have_the_shape_the_frontend_switches_on() {
         json!({"type":"sessions","sessions":[]})
     );
     assert_eq!(
-        serde_json::to_value(ServerMsg::Attached { session: claude_info(), kitty_flags: 5 }).unwrap(),
+        serde_json::to_value(ServerMsg::Attached { session: claude_info(), kitty_flags: 5, catch_up: false }).unwrap(),
         json!({"type":"attached","session":info_json,"kitty_flags":5})
+    );
+    // `catch_up` is sent only when true: every other `attached` reads exactly as before.
+    assert_eq!(
+        serde_json::to_value(ServerMsg::Attached { session: claude_info(), kitty_flags: 0, catch_up: true }).unwrap(),
+        json!({"type":"attached","session":info_json,"kitty_flags":0,"catch_up":true})
+    );
+    assert_eq!(
+        serde_json::to_value(ServerMsg::Activity { session_id: 4 }).unwrap(),
+        json!({"type":"activity","session_id":4})
     );
     // An older supervisor's `attached` has no `kitty_flags`: it tracks none, so none are on.
     assert_eq!(
         serde_json::from_value::<ServerMsg>(json!({"type":"attached","session":info_json})).unwrap(),
-        ServerMsg::Attached { session: claude_info(), kitty_flags: 0 }
+        ServerMsg::Attached { session: claude_info(), kitty_flags: 0, catch_up: false }
     );
     assert_eq!(
         serde_json::to_value(ServerMsg::Kitty { session_id: 1, flags: 5 }).unwrap(),
@@ -118,11 +129,13 @@ fn server_messages_round_trip() {
     let all = [
         ServerMsg::Welcome {
             supervisor_version: "0.0.1".into(),
-            features: vec![kaava_ipc::FEATURE_FOCUS.into(), kaava_ipc::FEATURE_KITTY.into()],
+            features: vec![kaava_ipc::FEATURE_FOCUS.into(), kaava_ipc::FEATURE_KITTY.into(), kaava_ipc::FEATURE_PAUSE.into()],
         },
         ServerMsg::Spawned { session: claude_info() },
         ServerMsg::Sessions { sessions: vec![claude_info()] },
-        ServerMsg::Attached { session: claude_info(), kitty_flags: 29 },
+        ServerMsg::Attached { session: claude_info(), kitty_flags: 29, catch_up: false },
+        ServerMsg::Attached { session: claude_info(), kitty_flags: 1, catch_up: true },
+        ServerMsg::Activity { session_id: 2 },
         ServerMsg::Kitty { session_id: 9, flags: 1 },
         ServerMsg::Exited { session_id: 3, exit_code: Some(1) },
         ServerMsg::Error { message: "x".into() },

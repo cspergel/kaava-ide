@@ -26,8 +26,18 @@
 //   the output (after xterm.js has parsed what came before). `attached.kitty_flags` is the flags as
 //   of the end of the replay that follows it (absent from older supervisors: 0).
 // - Terminal queries in live output (DA1, CPR, DECRQM, kitty's `CSI ? u`, ...) are the client's to
-//   answer; queries in a replay never are (the supervisor answered every query that reached no
-//   client, and a client answered the rest when it first received them).
+//   answer; queries in a replay or a catch-up never are (the supervisor answered every query that
+//   reached no live client, and a client answered the rest when it first received them).
+// - `pause` / `resume` (only if `welcome.features` lists FEATURE_PAUSE): `pause` stops a session's
+//   live output to this client (a hidden tab), attaching it first if needed, with no `attached`
+//   and no replay. Output already on its way still arrives: write it as usual (its queries are
+//   this client's to answer). While paused the client gets `activity` once (new output came) and
+//   `exited` when the session ends. `resume` streams it again, caught up atomically by `attached`
+//   and the frame after it: with `catch_up: true`, do not reset, write the frame as is (it brings
+//   the terminal from where this connection left it to now: today the output it missed); a plain
+//   `attached` means reset, then the frame rebuilds the terminal (today the scrollback). What the
+//   frame holds is the supervisor's choice; the client only follows `catch_up`. `resume` attaches
+//   a session that is not attached. Neither gets any other reply.
 // - Any other failure is an `error` whose message is human-readable text, e.g. "no session 3",
 //   "already attached to session 3", "session 3 has exited", "session 3 is still starting",
 //   "supervisor is stopping", "bad message: …", "spawn failed: …". Only UNAUTHORIZED is meant
@@ -53,14 +63,17 @@ export type ClientMsg =
   | { type: 'resize'; session_id: SessionId; cols: number; rows: number }
   | { type: 'kill'; session_id: SessionId }
   | { type: 'shutdown' }
-  | { type: 'focus'; session_id: SessionId };
+  | { type: 'focus'; session_id: SessionId }
+  | { type: 'pause'; session_id: SessionId }
+  | { type: 'resume'; session_id: SessionId };
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
   | { type: 'spawned'; session: SessionInfo }
   | { type: 'sessions'; sessions: SessionInfo[] }
-  | { type: 'attached'; session: SessionInfo; kitty_flags?: number }
+  | { type: 'attached'; session: SessionInfo; kitty_flags?: number; catch_up?: boolean }
   | { type: 'kitty'; session_id: SessionId; flags: number }
+  | { type: 'activity'; session_id: SessionId }
   | { type: 'exited'; session_id: SessionId; exit_code: number | null }
   | { type: 'error'; message: string };
 
@@ -77,6 +90,12 @@ export const FEATURE_FOCUS = 'focus';
  */
 export const FEATURE_KITTY = 'kitty';
 
+/**
+ * In `welcome.features`: the supervisor understands `pause` and `resume` (and sends `activity` and
+ * `attached.catch_up`), so hidden tabs need not receive or parse their sessions' output.
+ */
+export const FEATURE_PAUSE = 'pause';
+
 export const msg = {
   hello: (token: string): ClientMsg => ({ type: 'hello', token }),
   spawn: (program: Program, cwd: string | null, cols: number, rows: number): ClientMsg => ({ type: 'spawn', program, cwd, cols, rows }),
@@ -88,6 +107,8 @@ export const msg = {
   kill: (session_id: SessionId): ClientMsg => ({ type: 'kill', session_id }),
   shutdown: (): ClientMsg => ({ type: 'shutdown' }),
   focus: (session_id: SessionId): ClientMsg => ({ type: 'focus', session_id }),
+  pause: (session_id: SessionId): ClientMsg => ({ type: 'pause', session_id }),
+  resume: (session_id: SessionId): ClientMsg => ({ type: 'resume', session_id }),
 };
 
 /**
@@ -129,9 +150,13 @@ export function parseServerMsg(text: string): ServerMsg | null {
     case 'spawned':
       return isSession(m.session) ? (m as ServerMsg) : null;
     case 'attached':
-      return isSession(m.session) && (m.kitty_flags === undefined || isU8(m.kitty_flags)) ? (m as ServerMsg) : null;
+      return isSession(m.session) && (m.kitty_flags === undefined || isU8(m.kitty_flags)) && (m.catch_up === undefined || typeof m.catch_up === 'boolean')
+        ? (m as ServerMsg)
+        : null;
     case 'kitty':
       return isId(m.session_id) && isU8(m.flags) ? (m as ServerMsg) : null;
+    case 'activity':
+      return isId(m.session_id) ? (m as ServerMsg) : null;
     case 'sessions':
       return Array.isArray(m.sessions) && m.sessions.every(isSession) ? (m as ServerMsg) : null;
     case 'exited':

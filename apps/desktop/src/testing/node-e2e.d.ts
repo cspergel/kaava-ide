@@ -1,5 +1,5 @@
-// The few Node.js APIs claude.e2e.test.ts uses (it runs under Vitest, in Node). The project has no
-// @types/node; these declarations cover exactly those calls, so the test is typechecked too.
+// The few Node.js APIs claude.e2e.test.ts and replay.bench.test.ts use (they run under Vitest, in Node). The project has no
+// @types/node; these declarations cover exactly those calls, so the tests are typechecked too.
 declare const process: { env: Record<string, string | undefined>; cwd(): string };
 
 declare module 'node:child_process' {
@@ -14,6 +14,7 @@ declare module 'node:child_process' {
 declare module 'node:fs' {
   export function existsSync(path: string): boolean;
   export function readFileSync(path: string, encoding: 'utf8'): string;
+  export function readFileSync(path: string): Uint8Array;
   export function rmSync(path: string, options?: { force?: boolean }): void;
   export function writeFileSync(path: string, data: string): void;
 }

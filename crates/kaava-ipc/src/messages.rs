@@ -37,6 +37,22 @@ pub enum ClientMsg {
     /// falls behind; a hidden session that keeps flooding after an overrun is resynced once it is
     /// shown or has quietened down. No reply. Sent on every tab switch, and after each `welcome`.
     Focus { session_id: SessionId },
+    /// Optional, and only to a supervisor whose `welcome` lists [`FEATURE_PAUSE`]: stop sending
+    /// this session's live output on this connection (a hidden tab). Attaches it first if it is
+    /// not attached here (without `Attached` or a replay). While it is paused the client gets no
+    /// output for it, only [`ServerMsg::Activity`] once, at its first output after the pause, and
+    /// `Exited` when it ends; output already on its way still arrives and must be parsed as usual
+    /// (it may hold queries the client is to answer). The supervisor answers the queries in output
+    /// a paused session writes. No reply.
+    Pause { session_id: SessionId },
+    /// Optional ([`FEATURE_PAUSE`]): stream the session again (the tab is shown). A paused session
+    /// is caught up atomically, as by an attach: an `Attached` and the frame after it, then live
+    /// output. The client applies them exactly as `Attached` says (`catch_up` or not); what the
+    /// frame holds is the supervisor's choice (today: with `catch_up`, the output written since the
+    /// client last received any, when the scrollback still holds all of it; without, the whole
+    /// scrollback). Attaches a session that is not attached here; does nothing for one that
+    /// streams. No reply but those.
+    Resume { session_id: SessionId },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -46,6 +62,13 @@ pub const FEATURE_FOCUS: &str = "focus";
 /// answer an app's kitty query (`CSI ? u`) or send kitty-encoded keys: an older supervisor runs
 /// sessions under a console host that swallows the protocol.
 pub const FEATURE_KITTY: &str = "kitty";
+/// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Pause`] and
+/// [`ClientMsg::Resume`], and sends [`ServerMsg::Activity`] and `Attached::catch_up`.
+pub const FEATURE_PAUSE: &str = "pause";
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
 
 /// Supervisor → client text frames. PTY output travels as binary frames (see `frame`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,16 +87,26 @@ pub enum ServerMsg {
     /// always the replay of its scrollback (header-only when the scrollback is empty).
     /// `kitty_flags`: the session's kitty keyboard flags as of the end of that replay (see
     /// [`FEATURE_KITTY`]); absent from older supervisors, which track none (0).
+    /// `catch_up` (only after a [`ClientMsg::Resume`], and sent only when true): do not reset the
+    /// terminal; the frame that follows brings it from where this connection's output of the
+    /// session left it to now (today the output it missed), to be written as is. Without it, the
+    /// terminal is reset and the frame rebuilds it from nothing (today the scrollback). Either
+    /// frame's queries are never the client's to answer.
     Attached {
         session: SessionInfo,
         #[serde(default)]
         kitty_flags: u8,
+        #[serde(default, skip_serializing_if = "is_false")]
+        catch_up: bool,
     },
     /// The session's kitty keyboard flags changed (an app pushed, popped or set them, switched
     /// screens, or reset the terminal). Sent in the session's stream exactly where its output
     /// changed them: the output frame before it ends with the sequence that did. Only to a client
     /// attached to the session; see [`FEATURE_KITTY`].
     Kitty { session_id: SessionId, flags: u8 },
+    /// A paused session (see [`ClientMsg::Pause`]) wrote output: sent once per pause, at its first
+    /// output after it, so a hidden tab can show it has something new.
+    Activity { session_id: SessionId },
     Exited { session_id: SessionId, exit_code: Option<u32> },
     Error { message: String },
 }

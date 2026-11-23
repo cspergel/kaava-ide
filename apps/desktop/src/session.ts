@@ -8,7 +8,9 @@ import type { SessionInfo } from './protocol';
  * the output already queued, then DECTCEM `ESC [ ? 25 h`, since xterm.js 6's RIS leaves a hidden
  * cursor hidden. Modes an app set once at startup (bracketed paste `?2004h`, a hidden cursor
  * `?25l`, focus reports `?1004h`) are back only if the replay still holds the sequence that set
- * them: once the 4 MiB scrollback has wrapped past it, they are lost after a reattach (Task 13).
+ * them: once the 4 MiB scrollback has wrapped past it, they are lost after a full replay (a
+ * reattach, a resync, or a tab resumed too late to be caught up; a catch-up keeps the terminal and
+ * its modes). The supervisor's headless VT (the next task) replaces the replay with a snapshot.
  */
 export const FULL_RESET = '\x1bc\x1b[?25h';
 
@@ -24,6 +26,12 @@ export class SessionView {
   info: SessionInfo;
   /** Whether the server streams this session's output to us (between `attached` and detach). */
   private attached = false;
+  /**
+   * What this connection asked for: its live output (`attach` or `resume` sent), or `pause` sent
+   * (a hidden tab: no output, but `activity` and `exited`). `none` until then and once the
+   * connection is gone.
+   */
+  private wanted: 'none' | 'live' | 'paused' = 'none';
   /** The next output frame is the replay of the session's scrollback. */
   private replayNext = false;
   /** Replays xterm.js has started parsing and not yet finished. */
@@ -50,17 +58,44 @@ export class SessionView {
     return this.replaying > 0;
   }
 
+  /** `pause` was sent: the tab is hidden and its live output stops. */
+  get isPaused(): boolean {
+    return this.wanted === 'paused';
+  }
+
+  /** `attach` or `resume` was sent (or `attached` came): its live output is (about to be) sent. */
+  get isStreaming(): boolean {
+    return this.wanted === 'live';
+  }
+
+  /**
+   * We sent `pause` (FEATURE_PAUSE). Output already on its way is still written and its queries
+   * answered: the supervisor counts it as this client's. Until `resume`, the supervisor sends only
+   * `activity` and `exited`.
+   */
+  pause(): void {
+    this.wanted = 'paused';
+  }
+
+  /** We sent `attach` or `resume`: an `attached` follows. */
+  stream(): void {
+    this.wanted = 'live';
+  }
+
   /**
    * `attached`: the reply to our attach, or an unsolicited resync. Either way the terminal starts
    * over and the next output frame is the whole scrollback (a header-only frame when it is
    * empty: the server always sends one). Every replay is old output whose queries were answered
    * when it was new (by the supervisor, if no client received it), so none is answered again.
-   * `kittyFlags`: the flags as of the end of that replay.
+   * `kittyFlags`: the flags as of the end of that replay. `catchUp` (after a `resume`): the
+   * terminal is kept and the next frame is only the output it missed, appended (and guarded like a
+   * replay: its queries were answered while the tab was paused).
    */
-  onAttached(info: SessionInfo, kittyFlags = 0): void {
+  onAttached(info: SessionInfo, kittyFlags = 0, catchUp = false): void {
     this.info = info;
     this.attached = true;
-    this.term.reset();
+    this.wanted = 'live';
+    if (!catchUp) this.term.reset();
     this.term.write('', () => {
       this.kittyFlags = kittyFlags;
     });
@@ -88,8 +123,9 @@ export class SessionView {
    * (FEATURE_KITTY); an older one runs sessions under a console host that never passes the
    * protocol through, so the query is left unanswered, as that host leaves it. True if answered.
    */
-  onKittyQuery(params: readonly (number | number[])[], supported: boolean): boolean {
-    if (!supported || params.length > 1 || (params.length === 1 && params[0] !== 0)) return false;
+  onKittyQuery(_params: readonly (number | number[])[], supported: boolean): boolean {
+    // Windows Terminal answers every `CSI ? … u`, whatever its parameters (`VTID("?u")`).
+    if (!supported) return false;
     return this.onData(`\x1b[?${this.kittyFlags}u`);
   }
 
@@ -106,15 +142,23 @@ export class SessionView {
     this.term.write('', () => {
       this.replaying += 1;
     });
+    const bytes = data.length;
     this.term.write(data, () => {
       this.replaying -= 1;
+      this.onCaughtUp?.(bytes);
     });
     return true;
   }
 
-  /** `exited`. Returns false if it was dropped (not attached). It follows the replay. */
+  /** Called once xterm.js has parsed a replay or catch-up, with its length (main.ts times tab switches). */
+  onCaughtUp?: (bytes: number) => void;
+
+  /**
+   * `exited`. Returns false if it was dropped (neither attached nor paused). It follows the
+   * replay; for a paused tab it comes on its own (the replay comes with the next `resume`).
+   */
   onExited(exitCode: number | null): boolean {
-    if (!this.attached) return false;
+    if (!this.attached && this.wanted !== 'paused') return false;
     this.info = { ...this.info, alive: false, exit_code: exitCode };
     const code = exitCode === null ? '' : ` with code ${exitCode}`;
     this.term.write(`\r\n\x1b[2m[process exited${code}]\x1b[0m\r\n`);
@@ -127,6 +171,7 @@ export class SessionView {
    */
   onEnded(): void {
     this.attached = false;
+    this.wanted = 'none';
     this.replayNext = false;
     if (!this.info.alive) return; // its `exited` was already shown
     this.info = { ...this.info, alive: false };
@@ -136,6 +181,7 @@ export class SessionView {
   /** We stopped receiving this session's output (we sent `detach`, or the connection closed). */
   onDetached(): void {
     this.attached = false;
+    this.wanted = 'none';
     this.replayNext = false;
   }
 

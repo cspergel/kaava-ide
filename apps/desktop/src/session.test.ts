@@ -41,7 +41,7 @@ function setup() {
 }
 
 describe('SessionView output', () => {
-  it('drops output and exits for a session it is not attached to', () => {
+  it('drops output and exits for a session it is not attached to (nor paused)', () => {
     const { term, view } = setup();
     expect(view.onOutput(bytes('early'))).toBe(false);
     expect(view.onExited(0)).toBe(false);
@@ -301,8 +301,76 @@ describe('SessionView kitty flags', () => {
     view.onAttached(info(), 29);
     term.parse();
     expect(view.onKittyQuery([0], false)).toBe(false);
-    expect(view.onKittyQuery([2], true)).toBe(false); // CSI ? 2 u is a report, not a query
     expect(view.onKittyQuery([0], true)).toBe(true);
     expect(sent).toEqual(['\x1b[?29u']);
+  });
+
+  it('answers CSI ? u whatever its parameters, as Windows Terminal does (`VTID("?u")`)', () => {
+    const { term, sent, view } = setup();
+    view.onAttached(info(), 5);
+    term.parse();
+    expect(view.onKittyQuery([2], true)).toBe(true);
+    expect(view.onKittyQuery([1, 3], true)).toBe(true);
+    expect(sent).toEqual(['\x1b[?5u', '\x1b[?5u']);
+  });
+});
+
+describe('SessionView paused (a hidden tab, FEATURE_PAUSE)', () => {
+  it('still parses what was on its way when it paused, and answers the queries in it', () => {
+    const { term, sent, view } = setup();
+    view.onAttached(info());
+    view.onOutput(bytes('replay'));
+    term.parse();
+    view.pause();
+    expect(view.isPaused).toBe(true);
+    expect(view.onOutput(bytes('in flight'))).toBe(true);
+    expect(view.onData(DA1_REPLY)).toBe(true);
+    expect(term.log).toEqual(['reset', 'bytes replay', 'bytes in flight']);
+    expect(sent).toEqual([DA1_REPLY]);
+  });
+
+  it('appends a catch-up without a reset, guards it like a replay, then takes its kitty flags', () => {
+    const { term, view } = setup();
+    view.onAttached(info(), 0);
+    view.onOutput(bytes('replay'));
+    term.parse();
+    view.pause();
+    view.stream();
+    expect(view.isPaused).toBe(false);
+    view.onAttached(info(), 5, true);
+    view.onOutput(bytes('caught up'));
+    view.onOutput(bytes('live'));
+    const seen: boolean[] = [];
+    term.whileParsing = () => seen.push(view.isReplaying);
+    term.parse();
+    expect(term.log).toEqual(['reset', 'bytes replay', 'bytes caught up', 'bytes live']);
+    expect(seen).toEqual([true, false]);
+    expect(view.kittyFlags).toBe(5);
+  });
+
+  it('starts over on a plain attached after a pause (the supervisor could not catch it up)', () => {
+    const { term, view } = setup();
+    view.onAttached(info());
+    view.pause();
+    view.onAttached(info(), 0, false);
+    expect(term.log).toEqual(['reset', 'reset']);
+    expect(view.isPaused).toBe(false);
+  });
+
+  it('is told of the exit while paused, also when it was paused without ever being attached (a tab restored hidden)', () => {
+    const { term, view } = setup();
+    view.pause();
+    expect(view.onOutput(bytes('nothing comes'))).toBe(false);
+    expect(view.onExited(4)).toBe(true);
+    expect(view.info.alive).toBe(false);
+    expect(term.log).toEqual(['text \r\n\x1b[2m[process exited with code 4]\x1b[0m\r\n']);
+  });
+
+  it('is no longer paused once the connection is gone', () => {
+    const { view } = setup();
+    view.pause();
+    view.onDetached();
+    expect(view.isPaused).toBe(false);
+    expect(view.onExited(0)).toBe(false);
   });
 });

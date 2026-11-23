@@ -192,12 +192,12 @@ describe('kitty flag query (CSI ? u)', () => {
     expect(sent).toEqual(['\x1b[?1;2c']);
   });
 
-  it('is told apart from a kitty flags report (CSI ? flags u), which is no query', async () => {
+  it('is answered whatever its parameters, as Windows Terminal answers any CSI ? … u', async () => {
     const { term, sent, view } = setup();
     view.onAttached(info, 3);
     view.onOutput(bytes(''));
     view.onOutput(bytes('\x1b[?7u'));
     await parsed(term);
-    expect(sent).toEqual([]);
+    expect(sent).toEqual(['\x1b[?3u']);
   });
 });

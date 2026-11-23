@@ -47,6 +47,14 @@
 //! An overrun lane is marked stale, everything it has queued is dropped at once (so the bytes are
 //! freed even while the socket is blocked), and it is reported to the connection, which resyncs it
 //! later. A session never waits on a backlog.
+//!
+//! # What was written
+//!
+//! Each lane knows the stream offset of the last output the writer took from it (its position,
+//! [`Backlog::close`]): what the client's terminal has, or will have once the bytes in flight
+//! arrive. Output dropped before it was taken (an overrun, a close, a dropped connection) never
+//! reaches the client, so the client cannot answer the queries in it: the lane collects their
+//! replies ([`Chunk::replies`]) and the session sends them to the program ([`Lane`]).
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
@@ -77,17 +85,34 @@ pub const MAX_QUEUE_AGE: Duration = Duration::from_millis(500);
 pub const AGE_OVERRUN_MIN: usize = 64 * 1024;
 
 /// One attachment of a session to one connection. Set stale when it is overrun or let go of;
-/// nothing more is queued for it then, and what it had queued is gone.
+/// nothing more is queued for it then, and what it had queued is gone. The replies to the queries
+/// in the output it dropped unwritten wait here until the session sends them to the program
+/// (when it next finds the lane stale, or when the lane is detached), exactly once.
 #[derive(Debug)]
 pub struct Lane {
     id: u64,
     session: SessionId,
     stale: AtomicBool,
+    unanswered: Mutex<Vec<u8>>,
 }
 
 impl Lane {
     pub fn new(id: u64, session: SessionId) -> Arc<Self> {
-        Arc::new(Self { id, session, stale: AtomicBool::new(false) })
+        Arc::new(Self { id, session, stale: AtomicBool::new(false), unanswered: Mutex::default() })
+    }
+
+    /// The replies owed for output this lane dropped unwritten; each is taken once.
+    pub(crate) fn take_unanswered(&self) -> Vec<u8> {
+        std::mem::take(&mut *self.unanswered.lock().unwrap())
+    }
+
+    fn owe(&self, items: &VecDeque<(u64, Instant, Item)>) {
+        let mut owed = self.unanswered.lock().unwrap();
+        for (_, _, item) in items {
+            if let Item::Output(c) = item {
+                owed.extend_from_slice(c.replies());
+            }
+        }
     }
 
     pub fn id(&self) -> u64 {
@@ -110,8 +135,8 @@ impl Lane {
 #[derive(Debug)]
 enum Item {
     Output(Chunk),
-    /// A whole output frame.
-    Replay(Vec<u8>),
+    /// A whole output frame, and the stream offset just past it.
+    Replay(Vec<u8>, u64),
     Msg(ServerMsg),
 }
 
@@ -120,14 +145,14 @@ impl Item {
     fn bytes(&self) -> usize {
         match self {
             Item::Output(c) => c.len(),
-            Item::Replay(f) => f.len() - FRAME_HEADER,
+            Item::Replay(f, _) => f.len() - FRAME_HEADER,
             Item::Msg(_) => 0,
         }
     }
 
     /// The part of [`Self::bytes`] that is a replay.
     fn replay(&self) -> usize {
-        if matches!(self, Item::Replay(_)) { self.bytes() } else { 0 }
+        if matches!(self, Item::Replay(..)) { self.bytes() } else { 0 }
     }
 }
 
@@ -139,6 +164,10 @@ struct Queue {
     queued: usize,
     /// The part of `queued` that is a replay.
     replay: usize,
+    /// The stream offset the writer has taken the lane's output up to: where the client's
+    /// terminal is once what is in flight arrives. `None` until its replay is taken (the client
+    /// may not have reset its terminal yet), unless it is a catch-up.
+    position: Option<u64>,
 }
 
 impl Queue {
@@ -152,8 +181,9 @@ impl Queue {
         let (_, _, first) = self.items.pop_front().expect("pop from an empty lane");
         let (msg, n, replay) = match first {
             Item::Msg(m) => (text(&m), 0, 0),
-            Item::Replay(frame) => {
+            Item::Replay(frame, end) => {
                 let n = frame.len() - FRAME_HEADER;
+                self.position = Some(end);
                 (Message::Binary(frame.into()), n, n)
             }
             Item::Output(first) => {
@@ -166,6 +196,7 @@ impl Queue {
                     let Some((_, _, Item::Output(next))) = self.items.pop_front() else { unreachable!() };
                     run.push(next);
                 }
+                self.position = run.last().map(Chunk::end);
                 let msg = if let [only] = &run[..] {
                     Message::Binary(only.frame())
                 } else {
@@ -255,13 +286,15 @@ impl State {
             .min()
     }
 
-    /// Removes a lane and everything it holds; marks it stale.
-    fn remove(&mut self, lane: u64) -> Option<Arc<Lane>> {
+    /// Removes a lane and everything it holds (which now owes its replies); marks it stale.
+    /// Returns it with its position.
+    fn remove(&mut self, lane: u64) -> Option<(Arc<Lane>, Option<u64>)> {
         let q = self.lanes.remove(&lane)?;
         q.lane.set_stale();
+        q.lane.owe(&q.items);
         self.queued -= q.queued;
         self.live -= q.live();
-        Some(q.lane)
+        Some((q.lane, q.position))
     }
 
     /// `taken` has been written (or the write failed).
@@ -356,6 +389,36 @@ impl Backlog {
         items.filter_map(|(_, _, item)| if let Item::Msg(m) = item { Some(serde_json::to_string(&m).unwrap()) } else { None }).collect()
     }
 
+    /// Takes one batch as the writer does (at most about `budget` output bytes, in frames of at
+    /// most `budget`), releases it as written, and returns it: frames as `session:payload`, control
+    /// messages as their JSON.
+    #[cfg(test)]
+    pub(crate) fn write(&self, budget: usize) -> Vec<String> {
+        let mut st = self.state.lock().unwrap();
+        let Some(batch) = take(&mut st, budget, budget) else { return Vec::new() };
+        drop(st);
+        self.release(batch.taken);
+        batch
+            .messages
+            .into_iter()
+            .map(|m| match m {
+                Message::Binary(b) => {
+                    let (id, data) = kaava_ipc::decode_output(&b).expect("an output frame");
+                    format!("{id}:{}", String::from_utf8_lossy(data))
+                }
+                Message::Text(t) => t.as_str().to_string(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    /// Takes every control message queued outside lanes, as JSON text, in order.
+    #[cfg(test)]
+    pub(crate) fn take_control(&self) -> Vec<String> {
+        let mut st = self.state.lock().unwrap();
+        std::mem::take(&mut st.control).into_iter().map(|(_, m)| serde_json::to_string(&m).unwrap()).collect()
+    }
+
     /// The session the client shows (`None`: none).
     pub fn set_focus(&self, session: Option<SessionId>) {
         self.state.lock().unwrap().focus = session;
@@ -376,30 +439,40 @@ impl Backlog {
         self.state.lock().unwrap().focus.is_some()
     }
 
-    /// A control message that belongs to no attachment.
-    pub fn send(&self, msg: ServerMsg) {
+    /// A control message that belongs to no attachment. False once the connection is finished.
+    pub fn send(&self, msg: ServerMsg) -> bool {
         let mut st = self.state.lock().unwrap();
         if st.finished {
-            return;
+            return false;
         }
         st.push_control(msg);
         drop(st);
         self.ready.notify_one();
+        true
+    }
+
+    /// [`Self::open_at`] a replay that ends at stream offset 0 (tests that track no offsets).
+    #[cfg(test)]
+    pub(crate) fn open(&self, lane: &Arc<Lane>, info: SessionInfo, kitty_flags: u8, replay_frame: Vec<u8>) {
+        self.open_at(lane, info, kitty_flags, replay_frame, 0, None);
     }
 
     /// Opens `lane` with what an attachment starts with: `Attached`, the replay frame (counted
     /// whatever the cap: the client asked for it, or is being resynced) and, for a session that
-    /// has ended, `Exited`.
-    pub(crate) fn open(&self, lane: &Arc<Lane>, info: SessionInfo, kitty_flags: u8, replay_frame: Vec<u8>) {
+    /// has ended, `Exited`. `end`: the stream offset just past the frame's last byte.
+    /// `catch_up`: `Some(from)` when the frame holds only the output since offset `from`, where
+    /// the client's terminal already is (`Attached` says so, and the lane's position starts there).
+    pub(crate) fn open_at(&self, lane: &Arc<Lane>, info: SessionInfo, kitty_flags: u8, frame: Vec<u8>, end: u64, catch_up: Option<u64>) {
         let mut st = self.state.lock().unwrap();
         if st.finished {
             lane.set_stale();
             return;
         }
         let (alive, exit_code, now) = (info.alive, info.exit_code, Instant::now());
-        st.lanes.insert(lane.id, Queue { lane: Arc::clone(lane), items: VecDeque::new(), queued: 0, replay: 0 });
-        st.push(lane.id, Item::Msg(ServerMsg::Attached { session: info, kitty_flags }), now);
-        st.push(lane.id, Item::Replay(replay_frame), now);
+        let queue = Queue { lane: Arc::clone(lane), items: VecDeque::new(), queued: 0, replay: 0, position: catch_up };
+        st.lanes.insert(lane.id, queue);
+        st.push(lane.id, Item::Msg(ServerMsg::Attached { session: info, kitty_flags, catch_up: catch_up.is_some() }), now);
+        st.push(lane.id, Item::Replay(frame, end), now);
         if !alive {
             st.push(lane.id, Item::Msg(ServerMsg::Exited { session_id: lane.session, exit_code }), now);
         }
@@ -432,7 +505,7 @@ impl Backlog {
                 && let Some(victim) = st.victim(AGE_OVERRUN_MIN, primary)
             {
                 st.overruns += 1;
-                overrun.extend(st.remove(victim));
+                overrun.extend(st.remove(victim).map(|(lane, _)| lane));
             }
             let accepted = loop {
                 if st.finished || !st.lanes.contains_key(&lane.id) {
@@ -448,7 +521,7 @@ impl Backlog {
                 let droppable: usize = st.lanes.values().map(Queue::live).sum();
                 let victim = if st.live - droppable + n > self.cap { lane.id } else { st.victim(0, None).unwrap_or(lane.id) };
                 st.overruns += 1;
-                overrun.extend(st.remove(victim));
+                overrun.extend(st.remove(victim).map(|(lane, _)| lane));
             };
             (accepted, before, st.queued)
         };
@@ -464,16 +537,20 @@ impl Backlog {
         accepted
     }
 
-    /// The connection lets go of `lane`: it is stale and what it holds is dropped. Not an overrun.
-    pub fn close(&self, lane: &Lane) {
+    /// The connection lets go of `lane`: it is stale and what it holds is dropped (its replies
+    /// are owed, see [`Lane`]). Not an overrun. Returns the stream offset the client has been
+    /// written the lane's output up to, if known (see `Queue::position`); `None` too for a lane
+    /// already gone.
+    pub fn close(&self, lane: &Lane) -> Option<u64> {
         lane.set_stale();
-        let (before, after) = {
+        let (before, after, position) = {
             let mut st = self.state.lock().unwrap();
             let before = st.queued;
-            st.remove(lane.id);
-            (before, st.queued)
+            let position = st.remove(lane.id).and_then(|(_, position)| position);
+            (before, st.queued, position)
         };
         self.crossed(before, after);
+        position
     }
 
     /// Nothing more is queued; the writer sends what is left, then [`Self::next`] returns `None`.
@@ -489,6 +566,7 @@ impl Backlog {
         st.control.clear();
         for q in st.lanes.values() {
             q.lane.set_stale();
+            q.lane.owe(&q.items);
         }
         st.lanes.clear();
         (st.queued, st.live) = (0, 0);

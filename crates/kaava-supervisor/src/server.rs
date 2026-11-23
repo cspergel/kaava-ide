@@ -27,6 +27,16 @@
 //! **Protocol:** a client can therefore receive an `Attached` it did not ask for, for a session it
 //! is already attached to, at any time. It handles it exactly like the reply to its own
 //! re-attach: reset that session's terminal, then write the replay that follows.
+//!
+//! # Hidden tabs: pause and resume
+//!
+//! A client that shows one tab need not receive, let alone parse, the others' output.
+//! `pause` (feature [`FEATURE_PAUSE`]) stops an attachment's live output on the connection
+//! ([`SessionManager::pause`]); the client is told only that new output came (`Activity`, once)
+//! and that the session ended (`Exited`), and the supervisor answers the queries in output only
+//! paused attachments see. `resume` catches the tab up atomically, as an attach does: only what
+//! came since the client last got the session's output (`Attached` with `catch_up`), when the
+//! scrollback still holds all of it, else the whole replay ([`SessionManager::resume`]).
 use std::{
     collections::{HashMap, VecDeque},
     net::SocketAddr,
@@ -36,7 +46,7 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use futures_util::{Sink, SinkExt, StreamExt};
-use kaava_ipc::{ClientMsg, FEATURE_FOCUS, FEATURE_KITTY, ServerMsg, SessionId};
+use kaava_ipc::{ClientMsg, FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, ServerMsg, SessionId};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc::unbounded_channel},
@@ -53,6 +63,7 @@ use tokio_tungstenite::{
 
 pub use crate::backlog::MAX_FRAME_BYTES;
 use crate::{
+    dll_search::ConsoleHost,
     programs,
     session::{Backlog, Lane, SessionManager},
 };
@@ -133,6 +144,14 @@ fn text(m: &ServerMsg) -> Message {
 /// characters). Written only to the user's endpoint file; never logged.
 pub fn new_token() -> String {
     format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+}
+
+/// What `welcome` lists, given the console host the sessions run under. The kitty keyboard
+/// protocol reaches the terminal only under the bundled OpenConsole: the inbox conhost answers
+/// or swallows it itself, so a client told "kitty" there would wait for flags that never come.
+pub fn features(host: Option<&ConsoleHost>) -> Vec<String> {
+    let kitty = matches!(host, Some(ConsoleHost::Bundled(_)));
+    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE].into_iter().filter(|f| kitty || *f != FEATURE_KITTY).map(String::from).collect()
 }
 
 /// Compares without an early exit, so the time taken says nothing about how much of a guess was
@@ -223,6 +242,8 @@ struct Shared {
     shutdown: Arc<Notify>,
     spawns: Arc<Spawns>,
     config: ServerConfig,
+    /// What `welcome` lists ([`features`]).
+    features: Vec<String>,
 }
 
 /// [`serve_with`] the default [`ServerConfig`].
@@ -245,7 +266,9 @@ pub async fn serve_with(
         None => listener.local_addr()?,
     })?;
     let unauthenticated = Arc::new(Semaphore::new(config.max_unauthenticated));
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config });
+    // The host every session of this process gets (`main` has already loaded it).
+    let features = features(crate::dll_search::load_conpty().ok());
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -310,7 +333,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
         let _ = sink.close().await;
         return Ok(());
     }
-    let welcome = ServerMsg::Welcome { supervisor_version: env!("CARGO_PKG_VERSION").into(), features: vec![FEATURE_FOCUS.into(), FEATURE_KITTY.into()] };
+    let welcome = ServerMsg::Welcome { supervisor_version: env!("CARGO_PKG_VERSION").into(), features: shared.features.clone() };
     sink.send(text(&welcome)).await?;
 
     let (overrun_tx, mut overrun_rx) = unbounded_channel();
@@ -362,6 +385,9 @@ enum Slot {
     Live(Arc<Lane>),
     /// Overrun: waiting for the connection's queue to drain before it is re-attached.
     Resync,
+    /// Paused by the client (see [`SessionManager::pause`]): `watch` is the paused attachment,
+    /// `from` where the client's terminal is, if known.
+    Paused { watch: u64, from: Option<u64> },
 }
 
 /// One authenticated connection, run by its reader loop alone (so attach, detach and resync never
@@ -431,7 +457,9 @@ impl Conn {
                     backlog.send(reply);
                 });
             }
-            ClientMsg::List => self.backlog.send(ServerMsg::Sessions { sessions: manager.list() }),
+            ClientMsg::List => {
+                self.backlog.send(ServerMsg::Sessions { sessions: manager.list() });
+            }
             ClientMsg::Attach { session_id } => {
                 if self.attached.contains_key(&session_id) {
                     // While the session lives, its attachment is still streaming (or about to be
@@ -453,8 +481,54 @@ impl Conn {
             ClientMsg::Kill { session_id } => manager.kill(session_id)?,
             ClientMsg::Shutdown => self.shared.shutdown.notify_one(),
             ClientMsg::Focus { session_id } => self.backlog.set_focus(Some(session_id)),
+            ClientMsg::Pause { session_id } => self.pause(session_id)?,
+            ClientMsg::Resume { session_id } => self.resume(session_id)?,
         }
         Ok(())
+    }
+
+    /// Stops the session's live output to this connection (attaching it, paused, if it is not
+    /// attached): see [`SessionManager::pause`]. A paused session stays paused.
+    fn pause(&mut self, id: SessionId) -> Result<()> {
+        let live = match self.attached.get(&id) {
+            Some(Slot::Paused { .. }) => return Ok(()),
+            Some(Slot::Live(lane)) => Some(Arc::clone(lane)),
+            Some(Slot::Resync) | None => None,
+        };
+        self.resync.retain(|p| p.id != id);
+        match self.shared.manager.pause(id, &self.backlog, live.as_ref()) {
+            Ok(p) => {
+                self.attached.insert(id, Slot::Paused { watch: p.watch, from: p.position });
+                Ok(())
+            }
+            Err(e) => {
+                // Removed while attached (only an exited session is): let go of it.
+                if let Some(lane) = live {
+                    self.backlog.close(&lane);
+                }
+                self.attached.remove(&id);
+                Err(e)
+            }
+        }
+    }
+
+    /// Streams a paused session again, caught up atomically (see [`SessionManager::resume`]);
+    /// attaches one that is not attached; leaves one that streams (or waits for a resync) alone.
+    fn resume(&mut self, id: SessionId) -> Result<()> {
+        match self.attached.get(&id) {
+            Some(Slot::Live(_) | Slot::Resync) => Ok(()),
+            Some(&Slot::Paused { watch, from }) => match self.shared.manager.resume(id, &self.backlog, watch, from) {
+                Ok(lane) => {
+                    self.attached.insert(id, Slot::Live(lane));
+                    Ok(())
+                }
+                Err(e) => {
+                    self.attached.remove(&id);
+                    Err(e)
+                }
+            },
+            None => self.attach(id),
+        }
     }
 
     /// Queues `Attached`, the replay, and `Exited` if the session has ended, then the live stream:
@@ -467,9 +541,13 @@ impl Conn {
 
     /// Stops the session's stream to this connection; what it still has queued is dropped.
     fn detach(&mut self, id: SessionId) {
-        if let Some(Slot::Live(lane)) = self.attached.remove(&id) {
-            self.backlog.close(&lane);
-            self.shared.manager.detach(id, lane.id());
+        match self.attached.remove(&id) {
+            Some(Slot::Live(lane)) => {
+                self.backlog.close(&lane);
+                self.shared.manager.detach(id, lane.id());
+            }
+            Some(Slot::Paused { watch, .. }) => self.shared.manager.detach(id, watch),
+            Some(Slot::Resync) | None => {}
         }
         self.resync.retain(|p| p.id != id);
     }
@@ -478,10 +556,11 @@ impl Conn {
     /// replaced meanwhile), resync it once the queue has drained.
     fn overrun(&mut self, lane: &Arc<Lane>) {
         let id = lane.session();
+        // Whatever became of it since, its unwritten queries are answered now (see `Lane`).
+        self.shared.manager.detach(id, lane.id());
         if let Some(Slot::Live(current)) = self.attached.get(&id)
             && Arc::ptr_eq(current, lane)
         {
-            self.shared.manager.detach(id, lane.id());
             self.attached.insert(id, Slot::Resync);
             let seen = self.shared.manager.output_bytes(id).unwrap_or(0);
             self.resync.push_back(Overrun::new(id, seen, tokio::time::Instant::now()));
@@ -618,6 +697,16 @@ mod tests {
         assert!(!token_matches("0123456789abcde", t), "a prefix is not a match");
         assert!(!token_matches("0123456789abcdef0", t));
         assert!(!token_matches("", t));
+    }
+
+    /// `kitty` only under the bundled OpenConsole (the inbox conhost answers or swallows the
+    /// protocol itself); `focus` and `pause` always.
+    #[test]
+    fn kitty_is_offered_only_under_the_bundled_console_host() {
+        let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
+        assert_eq!(features(Some(&bundled)), ["focus", "kitty", "pause"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into()))), ["focus", "pause"]);
+        assert_eq!(features(None), ["focus", "pause"]);
     }
 
     #[test]

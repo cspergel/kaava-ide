@@ -137,7 +137,7 @@ async fn server_understands_every_message_of_the_shared_fixture() {
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { supervisor_version, features }) => {
             assert_eq!(supervisor_version, env!("CARGO_PKG_VERSION"));
-            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY]);
+            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE]);
         }
         other => panic!("expected welcome, got {other:?}"),
     }
@@ -149,7 +149,7 @@ async fn server_understands_every_message_of_the_shared_fixture() {
 
     // The fixture's messages address session 3, which does not exist. Each must reach its handler
     // (not fail to parse); detaching from a session one is not attached to is a no-op.
-    for name in ["attach", "detach", "input", "resize", "kill"] {
+    for name in ["attach", "detach", "input", "resize", "kill", "pause", "resume"] {
         send(&mut c, &mut sent, name, get(name)).await;
         if name != "detach" {
             assert_eq!(c.expect_error().await, "no session 3", "{name}");
@@ -725,6 +725,186 @@ async fn attaching_during_a_flood_replays_then_streams_with_a_byte_exact_seam() 
     for (i, (replay, live)) in seams.iter().enumerate() {
         assert!(is_contiguous_in(stream, replay, live), "attach {i}: replay + live is not a contiguous part of the stream");
     }
+}
+
+/// What a client's terminal holds of one session, rebuilt from the frames as the UI handles them
+/// (session.ts): every `Attached` starts over with the replay after it, except a catch-up, whose
+/// frame is appended; live output is appended.
+struct View {
+    id: SessionId,
+    bytes: Vec<u8>,
+    /// An `Attached` came: whether the next frame is a catch-up.
+    next_is_catch_up: Option<bool>,
+    replays: usize,
+    catch_ups: usize,
+    /// Each catch-up's length.
+    caught_up: Vec<usize>,
+    activity: usize,
+    exited: bool,
+    /// Output frames for the session since the last `clear_counts`.
+    frames: usize,
+}
+
+impl View {
+    fn new(id: SessionId) -> Self {
+        Self { id, bytes: Vec::new(), next_is_catch_up: None, replays: 0, catch_ups: 0, caught_up: Vec::new(), activity: 0, exited: false, frames: 0 }
+    }
+
+    fn take(&mut self, frame: Frame) {
+        match frame {
+            Frame::Output(sid, data) if sid == self.id => {
+                self.frames += 1;
+                match self.next_is_catch_up.take() {
+                    Some(true) => {
+                        self.catch_ups += 1;
+                        self.caught_up.push(data.len());
+                        self.bytes.extend_from_slice(&data);
+                    }
+                    Some(false) => {
+                        self.replays += 1;
+                        self.bytes = data;
+                    }
+                    None => self.bytes.extend_from_slice(&data),
+                }
+            }
+            Frame::Msg(ServerMsg::Attached { session, catch_up, .. }) if session.session_id == self.id => self.next_is_catch_up = Some(catch_up),
+            Frame::Msg(ServerMsg::Activity { session_id }) if session_id == self.id => self.activity += 1,
+            Frame::Msg(ServerMsg::Exited { session_id, .. }) if session_id == self.id => self.exited = true,
+            Frame::Msg(ServerMsg::Error { message }) => panic!("supervisor error: {message}"),
+            Frame::Closed => panic!("closed"),
+            _ => {}
+        }
+    }
+
+    /// Takes every frame `c` gets for `dur`.
+    async fn read_for(&mut self, c: &mut Client, dur: Duration) {
+        let deadline = tokio::time::Instant::now() + dur;
+        while let Ok(frame) = tokio::time::timeout_at(deadline, c.next()).await {
+            self.take(frame);
+        }
+    }
+}
+
+/// A tab paused and resumed again and again while its session streams (as a user flicking between
+/// tabs): what its terminal ends up holding is the session's stream exactly, byte for byte, with
+/// nothing lost or repeated across any pause, whatever was in flight when it came. Every resume is
+/// a catch-up here (the scrollback never wraps), not a replay of everything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pausing_and_resuming_a_streaming_tab_loses_and_repeats_nothing() {
+    let srv = start().await;
+    let mut recorder = Client::connect(srv.port, TOKEN).await;
+    let id = recorder.spawn_shell().await;
+    recorder.attach(id).await;
+    recorder.run_marker(id, "kaava-", "ready").await;
+    let recorder = record_until_exit(recorder, id);
+    let mut tab = Client::connect(srv.port, TOKEN).await;
+    let mut view = View::new(id);
+    tab.send(&ClientMsg::Attach { session_id: id }).await;
+    let mut ctl = Client::connect(srv.port, TOKEN).await;
+    ctl.input(id, &format!("& '{FLOOD}' --kibps 192\r")).await;
+    view.read_for(&mut tab, Duration::from_millis(300)).await;
+    // xorshift64: the same "random" pause lengths every run.
+    let mut rng = 0x2545_F491_4F6C_DD1Du64;
+    let mut ms = |n: u64| {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        Duration::from_millis(rng % n)
+    };
+    const ROUNDS: usize = 25;
+    for _ in 0..ROUNDS {
+        tab.send(&ClientMsg::Pause { session_id: id }).await;
+        view.read_for(&mut tab, ms(80)).await; // what was in flight, then nothing
+        tab.send(&ClientMsg::Resume { session_id: id }).await;
+        view.read_for(&mut tab, ms(80) + Duration::from_millis(1)).await;
+    }
+    ctl.send(&ClientMsg::Kill { session_id: id }).await;
+    while !view.exited {
+        view.take(tab.next().await);
+    }
+    let (recorder, _) = recorder.await.unwrap();
+    let stream = recorder.raw(id);
+    let same = stream.iter().zip(&view.bytes).take_while(|(a, b)| a == b).count();
+    assert!(
+        view.bytes == stream,
+        "the paused tab holds {} bytes, the stream is {}; they part at byte {same}",
+        view.bytes.len(),
+        stream.len()
+    );
+    assert_eq!((view.replays, view.catch_ups), (1, ROUNDS), "one replay (the attach), then only catch-ups");
+    assert!(view.caught_up.iter().filter(|&&n| n > 0).count() >= ROUNDS / 2, "the catch-ups were mostly empty: {:?}", view.caught_up);
+    assert!(view.activity > 0 && view.activity <= ROUNDS, "{} activity notices for {ROUNDS} pauses", view.activity);
+}
+
+/// A flooding tab, paused until its scrollback has wrapped past where the client left it, cannot
+/// be caught up: it is replayed whole, from a reset, and from there streams on byte for byte.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tab_resumed_after_its_scrollback_wrapped_is_replayed_whole() {
+    let srv = start().await;
+    let mut recorder = Client::connect(srv.port, TOKEN).await;
+    let id = recorder.spawn_shell().await;
+    recorder.attach(id).await;
+    recorder.run_marker(id, "kaava-", "ready").await;
+    let recorder = record_until_exit(recorder, id);
+    let mut tab = Client::connect(srv.port, TOKEN).await;
+    let mut view = View::new(id);
+    tab.send(&ClientMsg::Attach { session_id: id }).await;
+    let mut ctl = Client::connect(srv.port, TOKEN).await;
+    ctl.input(id, &format!("& '{FLOOD}'\r")).await;
+    view.read_for(&mut tab, Duration::from_millis(200)).await;
+    tab.send(&ClientMsg::Pause { session_id: id }).await;
+    let at = srv.manager.output_bytes(id).unwrap();
+    wait_until("the scrollback has wrapped past the pause", || srv.manager.output_bytes(id).unwrap() > at + 2 * SCROLLBACK as u64).await;
+    tab.send(&ClientMsg::Resume { session_id: id }).await;
+    view.read_for(&mut tab, Duration::from_millis(300)).await;
+    ctl.send(&ClientMsg::Kill { session_id: id }).await;
+    while !view.exited {
+        view.take(tab.next().await);
+    }
+    let (recorder, _) = recorder.await.unwrap();
+    assert_eq!(view.catch_ups, 0, "caught up from a position the scrollback no longer holds");
+    assert!(view.replays >= 2, "the resume replayed nothing");
+    assert!(view.bytes.len() > SCROLLBACK / 2 && recorder.raw(id).ends_with(&view.bytes), "the resumed tab is not the end of the stream");
+}
+
+/// A paused tab gets none of its session's output: it is told once that output came, and when the
+/// session ends. A connection can pause a session it is not attached to (a tab restored hidden):
+/// that sends nothing at all until it is resumed, which replays everything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paused_tab_is_told_of_new_output_once_and_of_its_end_and_sent_none_of_it() {
+    let srv = start().await;
+    let mut tab = Client::connect(srv.port, TOKEN).await;
+    let id = tab.spawn_shell().await;
+    tab.attach(id).await;
+    tab.run_marker(id, "kaava-", "ready").await;
+    let mut view = View::new(id);
+    view.read_for(&mut tab, Duration::from_millis(300)).await; // the prompt has settled
+    tab.send(&ClientMsg::Pause { session_id: id }).await;
+    let mut ctl = Client::connect(srv.port, TOKEN).await;
+    ctl.input(id, "echo kaava-one\r").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    ctl.input(id, "echo kaava-two\r").await;
+    view.frames = 0;
+    view.read_for(&mut tab, Duration::from_millis(800)).await;
+    assert_eq!((view.frames, view.activity), (0, 1), "a paused tab was sent output, or not told once");
+
+    let mut restored = Client::connect(srv.port, TOKEN).await;
+    let mut hidden = View::new(id);
+    restored.send(&ClientMsg::Pause { session_id: id }).await;
+    hidden.read_for(&mut restored, Duration::from_millis(300)).await;
+    assert_eq!((hidden.frames, hidden.replays), (0, 0), "pausing an unattached session sent it");
+    restored.send(&ClientMsg::Attach { session_id: id }).await;
+    assert_eq!(restored.expect_error().await, format!("already attached to session {id}"));
+    restored.send(&ClientMsg::Resume { session_id: id }).await;
+    hidden.read_for(&mut restored, Duration::from_millis(300)).await;
+    assert_eq!((hidden.replays, hidden.catch_ups), (1, 0));
+    assert!(String::from_utf8_lossy(&hidden.bytes).contains("kaava-two"), "the replay lacks what was written meanwhile");
+
+    ctl.send(&ClientMsg::Kill { session_id: id }).await;
+    while !view.exited {
+        view.take(tab.next().await);
+    }
+    assert_eq!(view.frames, 0, "the paused tab was sent output");
 }
 
 #[tokio::test]
