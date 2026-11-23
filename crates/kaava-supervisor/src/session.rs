@@ -66,6 +66,26 @@
 //! then). Both transitions run under the `sessions` lock with the delivery: every byte goes to the
 //! lane before the hold, to the catch-up, or live after it, exactly once.
 //!
+//! # The session's terminal: a headless VT
+//!
+//! Every session keeps its terminal state in an [`Engine`] (`crate::engine`): screen, history,
+//! modes, cursor and title, as xterm.js would hold them after the same output. It is fed in
+//! [`Session::send`], under the `sessions` lock, at the same point as the scrollback and in the
+//! same pieces subscribers are sent: each delivered chunk (a coalesced batch, split only where a
+//! kitty change splits it), nothing added, nothing fed twice, so its state is exactly the stream up
+//! to `delivered` and anything read from it under the lock (a snapshot, a cursor position) is
+//! atomic with the subscriptions. The engine ends xterm.js's "print run" at the end of each feed,
+//! as xterm.js does at the end of each write; a client's writes are WebSocket frames, which the
+//! backlog may merge from several chunks, so this boundary can differ from a client's (in what a
+//! wide char cut in two at a feed's end leaves behind, see `Engine::feed`). A resize reaches the
+//! engine after the output held so far (`SessionManager::resize`), as the client resizes xterm.js
+//! before it sends the resize.
+//!
+//! An engine that panics is contained (`catch_unwind`): it is dropped, the failure is logged
+//! once (`supervisor.log`), and the session goes on without it, replayed from its raw scrollback as
+//! before the engine existed (losing modes set before the ring's start, for that session only).
+//! A panic under the `sessions` lock would otherwise poison it and end every session.
+//!
 //! # Stream offsets
 //!
 //! Every delivered byte has an offset in the session's stream ([`Chunk::end`]). A connection's
@@ -92,6 +112,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 pub use crate::backlog::{Backlog, Lane};
 use crate::{
+    engine::Engine,
     pty::{self, PtyHandles, SpawnSpec},
     scrollback::Scrollback,
     vt::{self, KittyFlags, Scanner, VtEvent},
@@ -595,13 +616,25 @@ struct Session {
     policy: HiddenPolicy,
     meter: Meter,
     started: Instant,
+    /// Its terminal state (see the module docs); `None` once it has failed.
+    engine: Option<Engine>,
+    /// The engine panics at its next call: `KAAVA_ENGINE_FAIL=1` in a debug build (hands-on check
+    /// 37 of docs/plans/2026-11-23-headless-vt.md), and tests.
+    engine_fails: bool,
+}
+
+/// Debug builds: `KAAVA_ENGINE_FAIL=1` makes every session's engine fail at its first use, to see
+/// the fallback by hand.
+fn engine_fail_requested() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("KAAVA_ENGINE_FAIL").is_some_and(|v| v == "1")
 }
 
 impl Session {
-    fn new(info: SessionInfo, scrollback_cap: usize) -> Self {
+    /// A session whose terminal is `cols` x `rows` and whose raw scrollback keeps `raw_cap` bytes.
+    fn new(info: SessionInfo, cols: u16, rows: u16, raw_cap: usize) -> Self {
         Self {
             info,
-            scrollback: Scrollback::new(scrollback_cap),
+            scrollback: Scrollback::new(raw_cap),
             subscribers: HashMap::new(),
             pty: Pty::Starting { kill_requested: false },
             input: None,
@@ -616,7 +649,46 @@ impl Session {
             policy: HiddenPolicy::default(),
             meter: Meter::default(),
             started: Instant::now(),
+            engine: Some(Engine::new(cols, rows)),
+            engine_fails: engine_fail_requested(),
         }
+    }
+
+    /// Runs `f` on the engine, if the session still has one. A panic is contained: the engine is
+    /// dropped and the session carries on without it (see the module docs), logged once (its
+    /// panic message is printed by the panic hook just before).
+    fn with_engine<R>(&mut self, what: &str, f: impl FnOnce(&mut Engine) -> R) -> Option<R> {
+        let engine = self.engine.as_mut()?;
+        let fails = std::mem::take(&mut self.engine_fails);
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if fails {
+                panic!("the engine was made to fail (KAAVA_ENGINE_FAIL)");
+            }
+            f(engine)
+        }));
+        match ran {
+            Ok(r) => Some(r),
+            Err(_) => {
+                self.engine = None;
+                eprintln!(
+                    "session {}: its terminal engine failed ({what}); it carries on without one, replayed from the last {} KiB of its output",
+                    self.info.session_id,
+                    self.scrollback_cap() / 1024
+                );
+                None
+            }
+        }
+    }
+
+    fn scrollback_cap(&self) -> usize {
+        self.scrollback.cap()
+    }
+
+    /// Resizes the terminal state after the output held so far, which the client's terminal
+    /// parsed at the old size (it resizes before it sends the resize).
+    fn resize_engine(&mut self, cols: u16, rows: u16, now: Instant) {
+        self.flush(now);
+        self.with_engine("resize", |e| e.resize(cols, rows));
     }
 
     /// Whether its hidden attachments are held now: it went over the rate less than the hold-off
@@ -735,6 +807,7 @@ impl Session {
     fn send(&mut self, mut chunk: Chunk, replies: Vec<u8>, now: Instant) {
         self.meter.note(&self.policy, chunk.len(), now);
         self.steer_hidden(now);
+        self.with_engine("feed", |e| e.feed(&chunk));
         self.scrollback.push(&chunk);
         self.delivered += chunk.len() as u64;
         chunk.end = self.delivered;
@@ -935,7 +1008,7 @@ impl SessionManager {
                 bail!("supervisor is stopping");
             }
             // Registered before the PTY starts so the very first output byte has somewhere to go.
-            let mut session = Session::new(info.clone(), self.scrollback_cap);
+            let mut session = Session::new(info.clone(), spec.cols, spec.rows, self.scrollback_cap);
             session.policy = self.policy;
             map.insert(id, session);
         }
@@ -1205,8 +1278,22 @@ impl SessionManager {
         }
     }
 
+    /// Resizes the session's terminal state (after the output held so far: see the module docs),
+    /// then its console.
     pub fn resize(&self, id: SessionId, cols: u16, rows: u16) -> Result<()> {
-        self.handles(id)?.resize(cols, rows)
+        let handles = {
+            let mut map = self.sessions.lock().unwrap();
+            let s = map.get_mut(&id).ok_or_else(|| anyhow!("no session {id}"))?;
+            let handles = match &s.pty {
+                Pty::Running(h) => Arc::clone(h),
+                Pty::Starting { .. } => bail!("session {id} is still starting"),
+                Pty::Released => bail!("session {id} has exited"),
+            };
+            s.resize_engine(cols, rows, Instant::now());
+            handles
+        };
+        // See `PtyHandles`: never with `sessions` held.
+        handles.resize(cols, rows)
     }
 
     /// Ends a live session as closing a Windows Terminal tab does, and returns at once (see
@@ -1272,6 +1359,10 @@ impl SessionManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alacritty_terminal::{
+        grid::Dimensions,
+        index::{Column, Line},
+    };
     use tokio::sync::mpsc::error::TryRecvError;
 
     fn info(id: SessionId) -> SessionInfo {
@@ -1287,7 +1378,7 @@ mod tests {
 
     fn add_sessions(sessions: &Sessions, of: impl IntoIterator<Item = (SessionId, Vec<(u64, Subscriber)>)>) {
         for (id, subscribers) in of {
-            let mut s = Session::new(info(id), 1024);
+            let mut s = Session::new(info(id), 80, 24, 1024);
             s.pty = Pty::Released;
             s.subscribers.extend(subscribers);
             sessions.lock().unwrap().insert(id, s);
@@ -1527,8 +1618,8 @@ mod tests {
         let m = SessionManager::new(1024);
         {
             let mut map = m.sessions.lock().unwrap();
-            map.insert(1, Session::new(info(1), 1024)); // Starting
-            let mut exited = Session::new(SessionInfo { alive: false, exit_code: Some(0), ..info(2) }, 1024);
+            map.insert(1, Session::new(info(1), 80, 24, 1024)); // Starting
+            let mut exited = Session::new(SessionInfo { alive: false, exit_code: Some(0), ..info(2) }, 80, 24, 1024);
             exited.pty = Pty::Released;
             map.insert(2, exited);
         }
@@ -1542,7 +1633,7 @@ mod tests {
     #[test]
     fn the_replay_frame_is_the_encoded_snapshot() {
         let m = SessionManager::new(4);
-        let mut s = Session::new(info(7), 4);
+        let mut s = Session::new(info(7), 80, 24, 4);
         s.pty = Pty::Released;
         s.scrollback.push(b"abcdef"); // wraps: kept "cdef"
         m.sessions.lock().unwrap().insert(7, s);
@@ -1718,7 +1809,7 @@ mod tests {
 
     fn manager_with_policy(cap: usize, policy: HiddenPolicy) -> (SessionManager, mpsc::Receiver<Vec<u8>>) {
         let m = SessionManager::with_policy(cap, policy);
-        let mut s = Session::new(info(1), cap);
+        let mut s = Session::new(info(1), 80, 24, cap);
         (s.pty, s.policy) = (Pty::Released, policy);
         let (tx, rx) = mpsc::channel();
         s.input = Some(tx);
@@ -2296,5 +2387,139 @@ mod tests {
         assert_eq!(sent_to_program(&input), "\x1b[?1;2c");
     }
 
+    // The session's engine (headless VT).
 
+    /// A small deterministic generator (xorshift64*), for the seeded tests here.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    fn snapshot_of(e: &Engine) -> Vec<u8> {
+        let mut out = Vec::new();
+        e.snapshot(&mut out);
+        out
+    }
+
+    /// The session's own engine's snapshot (it must have one).
+    fn session_snapshot(sessions: &Sessions, id: SessionId) -> Vec<u8> {
+        snapshot_of(sessions.lock().unwrap()[&id].engine.as_ref().expect("the session has no engine"))
+    }
+
+    /// Output with what the engine keeps and the session splits at: text, colours, cursor moves,
+    /// erases, line wraps, multi-byte characters, kitty pushes and pops, queries, the alternate
+    /// screen; enough lines that some go to the cold history.
+    fn varied_output(rng: &mut Rng) -> Vec<u8> {
+        let mut out = Vec::new();
+        for n in 0..4_000 {
+            let piece: String = match rng.below(40) {
+                0 => format!("\x1b[3{}mline {n} ─ é\x1b[0m\r\n", rng.below(8)),
+                1 => format!("\x1b[>{}u{n}\x1b[<u\r\n", rng.below(32)),
+                2 => format!("\x1b[{};{}Hat {n}", 1 + rng.below(24), 1 + rng.below(80)),
+                3 => format!("{}\r\n", "w".repeat(80 + rng.below(100) as usize)),
+                4 => "\x1b[2K\x1b[1A\x1b[J".to_string(),
+                5 => format!("\x1b[c\x1b[?u q{n}\r\n"),
+                6 => format!("\x1b[?1049hfull screen {n}\x1b[?1049l\r\n"),
+                7 => format!("\x1b]2;title {n}\x07\x1b[?2004h\x1b[?25l"),
+                _ => format!("plain {n}\r\n"),
+            };
+            out.extend_from_slice(piece.as_bytes());
+        }
+        out
+    }
+
+    /// Whatever pieces the output arrives in (one byte to many lines, merged by the coalescer or
+    /// sent alone, split at kitty changes), the engine ends up exactly as one fed the whole stream
+    /// at once: every delivered byte is fed, once.
+    #[test]
+    fn the_engine_sees_every_delivered_byte_once() {
+        for seed in 1..=8u64 {
+            let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let stream = varied_output(&mut rng);
+            let (sub, mut rx) = subscriber(1);
+            let sessions = live_session_without_process(1, [sub]);
+            let timers = Arc::new(Timers::new(true));
+            let mut now = Instant::now();
+            let mut at = 0;
+            while at < stream.len() {
+                let most = if rng.below(4) == 0 { 4_000 } else { 40 };
+                let end = (at + 1 + rng.below(most) as usize).min(stream.len());
+                // Back to back (merged) or after a quiet moment (sent alone).
+                now += if rng.below(3) == 0 { 10 * MS } else { 50 * US };
+                fire_due(&sessions, &timers, now);
+                record_output_at(&sessions, &timers, 1, &stream[at..end], now);
+                at = end;
+            }
+            sessions.lock().unwrap().get_mut(&1).unwrap().flush(now);
+            let events = drain(&mut rx);
+            let pieces = events.iter().filter(|e| matches!(e, Event::Output(..))).count();
+            let delivered: Vec<u8> = events.into_iter().flat_map(|e| if let Event::Output(_, c) = e { c.to_vec() } else { Vec::new() }).collect();
+            assert!(delivered == stream, "seed {seed}: the subscriber did not get the stream");
+            assert!(pieces > 100, "seed {seed}: only {pieces} pieces");
+            let mut whole = Engine::new(80, 24);
+            whole.feed(&stream);
+            assert!(whole.cold().line_count() > 0, "nothing went to the cold history: {} bytes, {} hot", whole.cold().len(), whole.term().grid().history_size());
+            let (got, want) = (session_snapshot(&sessions, 1), snapshot_of(&whole));
+            assert!(got == want, "seed {seed}: the session's engine differs ({} bytes, against {})", got.len(), want.len());
+        }
+    }
+
+    /// An engine that panics takes nothing else with it: the session streams on, its scrollback
+    /// keeps everything, the `sessions` lock is not poisoned, and the session is replayed from its
+    /// raw scrollback from then on.
+    #[test]
+    fn a_panicking_engine_falls_back_to_raw_replays() {
+        let m = SessionManager::new(1024);
+        add_sessions(&m.sessions, [(1, vec![])]);
+        m.sessions.lock().unwrap().get_mut(&1).unwrap().info.alive = true;
+        let mut a = m.attach(1).unwrap();
+        let timers = Arc::new(Timers::new(true));
+        let t0 = Instant::now();
+        record_output_at(&m.sessions, &timers, 1, b"before\r\n", t0);
+        m.sessions.lock().unwrap().get_mut(&1).unwrap().engine_fails = true;
+        record_output_at(&m.sessions, &timers, 1, b"\x1b[?2004hduring\r\n", quiet(t0, 1));
+        assert!(!m.sessions.is_poisoned(), "the panic poisoned the sessions lock");
+        assert!(m.sessions.lock().unwrap()[&1].engine.is_none(), "the failed engine was kept");
+        record_output_at(&m.sessions, &timers, 1, b"after", quiet(t0, 2));
+        assert_eq!(drain(&mut a.events), vec![out(1, "before\r\n"), out(1, "\x1b[?2004hduring\r\n"), out(1, "after")]);
+        m.sessions.lock().unwrap().get_mut(&1).unwrap().resize_engine(100, 30, quiet(t0, 3)); // no engine: nothing
+        assert_eq!(m.attach(1).unwrap().snapshot(), b"before\r\n\x1b[?2004hduring\r\nafter");
+    }
+
+    /// A resize reaches the engine after the output held so far, which the client's terminal
+    /// parsed at the old size. Here the held output puts an `X` at column 15 of a 20-column row,
+    /// then moves the cursor away: narrowed to 10, that row reflows into two, the `X` at column 5
+    /// of the second (a wrapped row). Parsed after the resize, the cursor would stop at column 10,
+    /// on the first row.
+    #[test]
+    fn resize_reaches_the_engine_after_held_output() {
+        let sessions = live_session_without_process(1, []);
+        let timers = Arc::new(Timers::new(true));
+        let t0 = Instant::now();
+        sessions.lock().unwrap().get_mut(&1).unwrap().engine = Some(Engine::new(20, 5));
+        record_output_at(&sessions, &timers, 1, b"a", t0);
+        record_output_at(&sessions, &timers, 1, b"\x1b[1;15HX\x1b[4;1H", t0 + US); // held
+        let mut map = sessions.lock().unwrap();
+        let s = map.get_mut(&1).unwrap();
+        assert_eq!(s.out.held.len(), FRAME_HEADER + 14, "the output was not held");
+        s.resize_engine(10, 5, t0 + 2 * US);
+        let grid = s.engine.as_ref().unwrap().term().grid();
+        let at = (-(grid.history_size() as i32)..5)
+            .flat_map(|y| (0..10).map(move |x| (y, x)))
+            .find(|&(y, x)| grid[Line(y)][Column(x)].c == 'X')
+            .expect("no X on the screen");
+        assert_eq!(at.1, 4, "the X is not at column 5: the held output was parsed at the new size");
+        assert!(grid[Line(at.0)].wrapped(), "the X's row does not continue the one above");
+        assert_eq!(s.scrollback.snapshot(), b"a\x1b[1;15HX\x1b[4;1H", "the held output was not delivered");
+    }
 }
