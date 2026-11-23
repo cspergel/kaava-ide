@@ -12,7 +12,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      }
  }
  
-@@ -505,6 +507,14 @@
+@@ -505,6 +507,28 @@
      /// A character to be displayed.
      fn input(&mut self, _c: char) {}
  
@@ -24,10 +24,24 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
 +    /// `precedingJoinState` there, so a zero-width character after it joins nothing.
 +    fn reset_join_state(&mut self) {}
 +
++    /// Kaava P11: IND (`ESC D`, C1 0x84), and the line feed of NEL (`ESC E`, 0x85). xterm.js's
++    /// `index` is a line feed that leaves the new row's wrap flag and LNM alone. Defaults to
++    /// [`Handler::linefeed`] (upstream).
++    fn index(&mut self) {
++        self.linefeed();
++    }
++
++    /// Kaava P11: `CSI Ps b` (REP), done by the handler: `true` when it did it, `false` to have
++    /// the parser repeat the last character it printed (upstream). xterm.js repeats only right
++    /// after a print, and the whole cell (its combining marks too).
++    fn repeat_preceding_char(&mut self, _count: usize) -> bool {
++        false
++    }
++
      /// Set cursor to position.
      fn goto(&mut self, _line: i32, _col: usize) {}
  
-@@ -1162,6 +1172,8 @@
+@@ -1162,6 +1186,8 @@
      Hidden,
      /// Strikeout text.
      Strike,
@@ -36,7 +50,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      /// Cancel bold.
      CancelBold,
      /// Cancel bold and dim.
-@@ -1178,6 +1190,8 @@
+@@ -1178,6 +1204,8 @@
      CancelHidden,
      /// Cancel strikeout.
      CancelStrike,
@@ -45,7 +59,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      /// Set indexed foreground color.
      Foreground(Color),
      /// Set indexed background color.
-@@ -1294,6 +1308,7 @@
+@@ -1294,6 +1322,7 @@
  
      #[inline]
      fn execute(&mut self, byte: u8) {
@@ -53,21 +67,21 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
          match byte {
              C0::HT => self.handler.put_tab(1),
              C0::BS => self.handler.backspace(),
-@@ -1303,6 +1318,13 @@
+@@ -1303,6 +1332,13 @@
              C0::SUB => self.handler.substitute(),
              C0::SI => self.handler.set_active_charset(CharsetIndex::G0),
              C0::SO => self.handler.set_active_charset(CharsetIndex::G1),
 +            // Kaava P9: the C1 controls xterm.js 6.0.0 executes: IND, NEL and HTS.
-+            0x84 => self.handler.linefeed(),
++            0x84 => self.handler.index(),
 +            0x85 => {
 +                self.handler.carriage_return();
-+                self.handler.linefeed();
++                self.handler.index();
 +            },
 +            0x88 => self.handler.set_horizontal_tabstop(),
              _ => debug!("[unhandled] execute byte={:02x}", byte),
          }
      }
-@@ -1322,11 +1344,13 @@
+@@ -1322,11 +1358,13 @@
  
      #[inline]
      fn unhook(&mut self) {
@@ -81,7 +95,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
          let terminator = if bell_terminated { "\x07" } else { "\x1b\\" };
  
          fn unhandled(params: &[&[u8]]) {
-@@ -1354,7 +1378,7 @@
+@@ -1354,7 +1392,7 @@
                          .flat_map(|x| str::from_utf8(x))
                          .collect::<Vec<&str>>()
                          .join(";")
@@ -90,7 +104,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
                          .to_owned();
                      self.handler.set_title(Some(title));
                      return;
-@@ -1533,6 +1557,7 @@
+@@ -1533,6 +1571,7 @@
          has_ignored_intermediates: bool,
          action: char,
      ) {
@@ -98,7 +112,31 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
          macro_rules! unhandled {
              () => {{
                  debug!(
-@@ -1700,6 +1725,8 @@
+@@ -1560,12 +1599,17 @@
+             ('A', []) => handler.move_up(next_param_or(1) as usize),
+             ('B', []) | ('e', []) => handler.move_down(next_param_or(1) as usize),
+             ('b', []) => {
+-                if let Some(c) = self.state.preceding_char {
+-                    for _ in 0..next_param_or(1) {
+-                        handler.input(c);
+-                    }
+-                } else {
+-                    debug!("tried to repeat with no preceding char");
++                let count = next_param_or(1);
++                // Kaava P11: the handler's REP, if it has one.
++                let done = handler.repeat_preceding_char(count as usize);
++                match self.state.preceding_char {
++                    _ if done => (),
++                    Some(c) => {
++                        for _ in 0..count {
++                            handler.input(c);
++                        }
++                    },
++                    None => debug!("tried to repeat with no preceding char"),
+                 }
+             },
+             ('C', []) | ('a', []) => handler.move_forward(next_param_or(1) as usize),
+@@ -1700,6 +1744,8 @@
              },
              ('n', []) => handler.device_status(next_param_or(0) as usize),
              ('P', []) => handler.delete_chars(next_param_or(1) as usize),
@@ -107,7 +145,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
              ('p', [b'$']) => {
                  let mode = next_param_or(0);
                  handler.report_mode(Mode::new(mode));
-@@ -1771,6 +1798,7 @@
+@@ -1771,6 +1817,7 @@
  
      #[inline]
      fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
@@ -115,7 +153,19 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
          macro_rules! unhandled {
              () => {{
                  debug!(
-@@ -1846,7 +1874,8 @@
+@@ -1798,9 +1845,9 @@
+ 
+         match (byte, intermediates) {
+             (b'B', intermediates) => configure_charset!(StandardCharset::Ascii, intermediates),
+-            (b'D', []) => self.handler.linefeed(),
++            (b'D', []) => self.handler.index(),
+             (b'E', []) => {
+-                self.handler.linefeed();
++                self.handler.index();
+                 self.handler.carriage_return();
+             },
+             (b'H', []) => self.handler.set_horizontal_tabstop(),
+@@ -1846,7 +1893,8 @@
              [7] => Some(Attr::Reverse),
              [8] => Some(Attr::Hidden),
              [9] => Some(Attr::Strike),
@@ -125,7 +175,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
              [22] => Some(Attr::CancelBoldDim),
              [23] => Some(Attr::CancelItalic),
              [24] => Some(Attr::CancelUnderline),
-@@ -1854,6 +1883,8 @@
+@@ -1854,6 +1902,8 @@
              [27] => Some(Attr::CancelReverse),
              [28] => Some(Attr::CancelHidden),
              [29] => Some(Attr::CancelStrike),

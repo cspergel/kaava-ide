@@ -515,6 +515,20 @@ pub trait Handler {
     /// `precedingJoinState` there, so a zero-width character after it joins nothing.
     fn reset_join_state(&mut self) {}
 
+    /// Kaava P11: IND (`ESC D`, C1 0x84), and the line feed of NEL (`ESC E`, 0x85). xterm.js's
+    /// `index` is a line feed that leaves the new row's wrap flag and LNM alone. Defaults to
+    /// [`Handler::linefeed`] (upstream).
+    fn index(&mut self) {
+        self.linefeed();
+    }
+
+    /// Kaava P11: `CSI Ps b` (REP), done by the handler: `true` when it did it, `false` to have
+    /// the parser repeat the last character it printed (upstream). xterm.js repeats only right
+    /// after a print, and the whole cell (its combining marks too).
+    fn repeat_preceding_char(&mut self, _count: usize) -> bool {
+        false
+    }
+
     /// Set cursor to position.
     fn goto(&mut self, _line: i32, _col: usize) {}
 
@@ -1319,10 +1333,10 @@ where
             C0::SI => self.handler.set_active_charset(CharsetIndex::G0),
             C0::SO => self.handler.set_active_charset(CharsetIndex::G1),
             // Kaava P9: the C1 controls xterm.js 6.0.0 executes: IND, NEL and HTS.
-            0x84 => self.handler.linefeed(),
+            0x84 => self.handler.index(),
             0x85 => {
                 self.handler.carriage_return();
-                self.handler.linefeed();
+                self.handler.index();
             },
             0x88 => self.handler.set_horizontal_tabstop(),
             _ => debug!("[unhandled] execute byte={:02x}", byte),
@@ -1585,12 +1599,17 @@ where
             ('A', []) => handler.move_up(next_param_or(1) as usize),
             ('B', []) | ('e', []) => handler.move_down(next_param_or(1) as usize),
             ('b', []) => {
-                if let Some(c) = self.state.preceding_char {
-                    for _ in 0..next_param_or(1) {
-                        handler.input(c);
-                    }
-                } else {
-                    debug!("tried to repeat with no preceding char");
+                let count = next_param_or(1);
+                // Kaava P11: the handler's REP, if it has one.
+                let done = handler.repeat_preceding_char(count as usize);
+                match self.state.preceding_char {
+                    _ if done => (),
+                    Some(c) => {
+                        for _ in 0..count {
+                            handler.input(c);
+                        }
+                    },
+                    None => debug!("tried to repeat with no preceding char"),
                 }
             },
             ('C', []) | ('a', []) => handler.move_forward(next_param_or(1) as usize),
@@ -1826,9 +1845,9 @@ where
 
         match (byte, intermediates) {
             (b'B', intermediates) => configure_charset!(StandardCharset::Ascii, intermediates),
-            (b'D', []) => self.handler.linefeed(),
+            (b'D', []) => self.handler.index(),
             (b'E', []) => {
-                self.handler.linefeed();
+                self.handler.index();
                 self.handler.carriage_return();
             },
             (b'H', []) => self.handler.set_horizontal_tabstop(),

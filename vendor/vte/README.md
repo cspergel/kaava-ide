@@ -34,6 +34,7 @@ place carries a `Kaava P<n>` comment. The full diff against the published crate 
 | P9 | `src/lib.rs`, `advance_osc_string` | CAN and SUB abort an OSC: it is not dispatched | As xterm.js (`OSC_END` with `success` false). |
 | P9 | `src/lib.rs`, `advance_partial_utf8` | returns the bytes of the first character only (`c.len_utf8() - old_bytes`; was `valid_bytes - old_bytes`) | **An upstream bug:** a character completed across two `advance` calls was printed, but every valid byte copied after it counted as used, so the next character was dropped (found by Kaava's reflow fuzz, seed 1366, at the engine's 1 KiB parse step). |
 | P9 | `src/ansi.rs` | `Performer::execute` runs IND (0x84), NEL (0x85) and HTS (0x88); the OSC 0 / 2 title is not trimmed | xterm.js 6.0.0's C1 handlers; xterm.js keeps a title as sent. |
+| P11 | `src/ansi.rs`, `trait Handler` | new `Handler::repeat_preceding_char(count) -> bool` (default `false`: the parser repeats its last printed char, as upstream) for `CSI b`; new `Handler::index()` (default: `linefeed`) for IND (`ESC D`, 0x84) and NEL's line feed (`ESC E`, 0x85) | xterm.js repeats only right after a print, and the whole cell; its IND keeps the wrap flag and ignores LNM, which its LF does not (alacritty_terminal P11). |
 
 The crate's own tests pass with the patches (`cargo test --manifest-path
 vendor/vte/0.15.0/Cargo.toml --all-features`, with a scratch `CARGO_TARGET_DIR`): none of them

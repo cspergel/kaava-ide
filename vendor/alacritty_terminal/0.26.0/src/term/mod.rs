@@ -14,7 +14,7 @@ use log::{debug, trace};
 use unicode_width::UnicodeWidthChar;
 
 use crate::event::{Event, EventListener};
-use crate::grid::{Dimensions, Grid, GridIterator, Row, Scroll};
+use crate::grid::{Charsets, Dimensions, Grid, GridIterator, Row, Scroll};
 use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
 use crate::selection::{Selection, SelectionRange, SelectionType};
 use crate::term::cell::{Cell, Flags, LineLength};
@@ -334,12 +334,25 @@ pub struct Term<T> {
     /// `Handler::reset_join_state`, or after a zero-width character printed on its own).
     join_width: usize,
 
+    /// Kaava P11: `join_width` as it was when the parser last left a print (the join state xterm.js's
+    /// CSI handlers see: it is reset after the handler runs, not before).
+    last_join_width: usize,
+
     /// Kaava P7: something was printed since the last other action (an xterm.js print run).
     printing: bool,
 
     /// Kaava P7: xterm.js's reverse wraparound (`?45`): a backspace at the first column goes
     /// back over a soft wrap.
     reverse_wrap: bool,
+
+    /// Kaava P11: xterm.js's `CharsetService.charset`, the mapping printing uses. The designations
+    /// (G0-G3, kept in every cursor's `charsets`, identical, as xterm.js has one set) and the
+    /// level (`active_charset`) are global in xterm.js, not part of a saved cursor; DECSC saves
+    /// only this mapping and DECRC restores only it, so it can differ from the level's set.
+    charset: StandardCharset,
+
+    /// Kaava P11: each buffer's `savedCharset` (main, alternate): the mapping DECSC saved.
+    saved_charset: [StandardCharset; 2],
 
     /// Kaava P7: xterm.js's alternate buffer `lines.maxLength`. It is the rows when the buffer
     /// was last cleared (on leaving it, and on reset), and grows with every resize while it is
@@ -467,6 +480,9 @@ impl<T> Term<T> {
             event_proxy,
             damage,
             join_width: 0,
+            last_join_width: 0,
+            charset: StandardCharset::Ascii,
+            saved_charset: [StandardCharset::Ascii; 2],
             printing: false,
             reverse_wrap: false,
             alt_max_length: num_lines,
@@ -716,6 +732,26 @@ impl<T> Term<T> {
         self.active_charset
     }
 
+    /// Kaava P11: with `Config::xterm_js`, the mapping printing uses (xterm.js's
+    /// `CharsetService.charset`), which DECRC can make differ from the active set's, and the one
+    /// each buffer's DECSC saved (main, alternate). The designations are every cursor's `charsets`.
+    pub fn xterm_charsets(&self) -> (StandardCharset, [StandardCharset; 2]) {
+        (self.charset, self.saved_charset)
+    }
+
+    /// Kaava P11: the designations G0-G3, the same in every cursor (xterm.js has one set).
+    fn set_charsets(&mut self, sets: Charsets) {
+        self.grid.cursor.charsets = sets.clone();
+        self.grid.saved_cursor.charsets = sets.clone();
+        self.inactive_grid.cursor.charsets = sets.clone();
+        self.inactive_grid.saved_cursor.charsets = sets;
+    }
+
+    /// Kaava P11: which `saved_charset` belongs to the active buffer.
+    fn buffer_index(&self) -> usize {
+        usize::from(self.mode.contains(TermMode::ALT_SCREEN))
+    }
+
     /// Kaava P2: the window title (OSC 0 / 2), if one is set.
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
@@ -860,6 +896,8 @@ impl<T> Term<T> {
 
             // Drop information about the primary screens saved cursor.
             self.grid.saved_cursor = self.grid.cursor.clone();
+            // Kaava P11: that is xterm.js's `saveCursor` of `?1049h`: the mapping in use too.
+            self.saved_charset[0] = self.charset;
 
             // Kaava P7: xterm.js's alternate buffer is filled anew, at the screen's width.
             if self.config.xterm_js {
@@ -1162,7 +1200,12 @@ impl<T> Term<T> {
     /// Write `c` to the cell at the cursor position.
     #[inline(always)]
     fn write_at_cursor(&mut self, c: char) {
-        let c = self.grid.cursor.charsets[self.active_charset].map(c);
+        let c = if self.config.xterm_js {
+            // Kaava P11: the mapping in use; xterm.js's DEC graphics set leaves `_` as it is.
+            if c == '_' { c } else { self.charset.map(c) }
+        } else {
+            self.grid.cursor.charsets[self.active_charset].map(c)
+        };
         let fg = self.grid.cursor.template.fg;
         let bg = self.grid.cursor.template.bg;
         let flags = self.grid.cursor.template.flags;
@@ -1243,8 +1286,10 @@ impl<T> Term<T> {
             (PrivateMode::Unknown(47 | 1047), true) => {
                 if !self.mode.contains(TermMode::ALT_SCREEN) {
                     let saved = self.grid.saved_cursor.clone();
+                    let charset = self.saved_charset[0];
                     self.swap_alt();
                     self.inactive_grid.saved_cursor = saved;
+                    self.saved_charset[0] = charset;
                 }
                 true
             },
@@ -1501,8 +1546,10 @@ impl<T: EventListener> Handler for Term<T> {
         self.cursor_style = None;
         self.scroll_region = Line(0)..Line(self.screen_lines() as i32);
         self.grid.cursor.template = Cell::default();
-        self.grid.cursor.charsets = Default::default();
+        self.set_charsets(Default::default());
         self.active_charset = Default::default();
+        self.charset = StandardCharset::Ascii;
+        self.saved_charset[self.buffer_index()] = StandardCharset::Ascii;
         let mut saved = self.grid.cursor.clone();
         saved.point = Point::new(Line(0), Column(0));
         saved.input_needs_wrap = false;
@@ -1511,8 +1558,39 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn reset_join_state(&mut self) {
-        self.join_width = 0;
+        self.last_join_width = mem::take(&mut self.join_width);
         self.end_print_run();
+    }
+
+    /// Kaava P11: xterm.js's REP (`InputHandler.repeatPrecedingCharacter`): only right after a
+    /// print (its parser's join state), it prints the whole string of the cell `x - width` on the
+    /// cursor's row (xterm.js's `x` is past the last column with a wrap pending), `count` times,
+    /// as one print run. Anything but a print in between, a cell with no content: nothing.
+    fn repeat_preceding_char(&mut self, count: usize) -> bool {
+        if !self.config.xterm_js {
+            return false;
+        }
+        let width = mem::take(&mut self.last_join_width);
+        let cursor = &self.grid.cursor;
+        let x = cursor.point.column.0 + usize::from(cursor.input_needs_wrap);
+        let Some(x) = x.checked_sub(width).filter(|_| width > 0) else {
+            return true;
+        };
+        let cell = &self.grid[cursor.point.line][Column(x)];
+        if !cell.flags.contains(Flags::WRITTEN) {
+            return true;
+        }
+        let text: Vec<char> = std::iter::once(cell.c).chain(cell.zerowidth().unwrap_or_default().iter().copied()).collect();
+        // The join state the run starts from: the preceding print's.
+        self.join_width = width;
+        for _ in 0..count {
+            for &c in &text {
+                self.input(c);
+            }
+        }
+        self.end_print_run();
+        self.join_width = 0;
+        true
     }
 
     #[inline]
@@ -1859,6 +1937,24 @@ impl<T: EventListener> Handler for Term<T> {
         }
     }
 
+    /// Kaava P11: xterm.js's `index` (IND, and NEL's line feed): as its `lineFeed`, but the row
+    /// moved onto keeps its wrap flag and LNM does not return the carriage.
+    #[inline]
+    fn index(&mut self) {
+        if !self.config.xterm_js {
+            return self.linefeed();
+        }
+        let next: Line = self.grid.cursor.point.line + 1;
+        if next == self.scroll_region.end {
+            self.scroll_up_relative(self.scroll_region.start, 1);
+        } else if next < self.screen_lines() {
+            self.damage_cursor();
+            self.grid.cursor.point.line += 1;
+            self.damage_cursor();
+        }
+        self.grid.cursor.input_needs_wrap = false;
+    }
+
     /// Set current position as a tabstop.
     #[inline]
     fn bell(&mut self) {
@@ -1925,6 +2021,14 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn scroll_down(&mut self, lines: usize) {
         let origin = self.scroll_region.start;
+        if self.config.xterm_js {
+            // Kaava P11: xterm.js's `scrollDown` (SD) inserts its blank lines with the default
+            // attributes, not the erase background.
+            let bg = mem::replace(&mut self.grid.cursor.template.bg, Color::Named(NamedColor::Background));
+            self.scroll_down_relative(origin, lines);
+            self.grid.cursor.template.bg = bg;
+            return;
+        }
         self.scroll_down_relative(origin, lines);
     }
 
@@ -2070,6 +2174,9 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Saving cursor position");
 
         self.grid.saved_cursor = self.grid.cursor.clone();
+        // Kaava P11: xterm.js's `saveCursor` saves the mapping in use, not the designations.
+        let buffer = self.buffer_index();
+        self.saved_charset[buffer] = self.charset;
     }
 
     #[inline]
@@ -2079,6 +2186,9 @@ impl<T: EventListener> Handler for Term<T> {
         self.damage_cursor();
         self.grid.cursor = self.grid.saved_cursor.clone();
         if self.config.xterm_js {
+            // Kaava P11: only the mapping in use is restored (the saved cursor's designations are
+            // the global ones, `set_charsets`).
+            self.charset = self.saved_charset[self.buffer_index()];
             // Kaava P7: xterm.js's `restoreCursor` clamps the position (`_restrictCursor`), which
             // also ends a pending wrap.
             let (top, bottom) = if self.mode.contains(TermMode::ORIGIN) {
@@ -2334,6 +2444,8 @@ impl<T: EventListener> Handler for Term<T> {
             mem::swap(&mut self.grid, &mut self.inactive_grid);
         }
         self.active_charset = Default::default();
+        self.charset = StandardCharset::Ascii;
+        self.saved_charset = [StandardCharset::Ascii; 2];
         self.cursor_style = None;
         self.grid.reset();
         self.inactive_grid.reset();
@@ -2369,7 +2481,9 @@ impl<T: EventListener> Handler for Term<T> {
         }
         // If cursor is at the top.
         if self.grid.cursor.point.line == self.scroll_region.start {
-            self.scroll_down(1);
+            // Kaava P11: not `Handler::scroll_down` (SD), whose blank line differs in xterm.js.
+            let origin = self.scroll_region.start;
+            self.scroll_down_relative(origin, 1);
         } else {
             self.damage_cursor();
             self.grid.cursor.point.line = cmp::max(self.grid.cursor.point.line - 1, Line(0));
@@ -2544,15 +2658,18 @@ impl<T: EventListener> Handler for Term<T> {
             NamedPrivateMode::ShowCursor => self.mode.remove(TermMode::SHOW_CURSOR),
             NamedPrivateMode::CursorKeys => self.mode.remove(TermMode::APP_CURSOR),
             NamedPrivateMode::ReportMouseClicks => {
-                self.mode.remove(TermMode::MOUSE_REPORT_CLICK);
+                // Kaava P11: xterm.js has one tracking protocol; resetting any of them ends it.
+                self.mode.remove(if self.config.xterm_js { TermMode::MOUSE_MODE } else { TermMode::MOUSE_REPORT_CLICK });
                 self.event_proxy.send_event(Event::MouseCursorDirty);
             },
             NamedPrivateMode::ReportCellMouseMotion => {
-                self.mode.remove(TermMode::MOUSE_DRAG);
+                // Kaava P11: xterm.js has one tracking protocol; resetting any of them ends it.
+                self.mode.remove(if self.config.xterm_js { TermMode::MOUSE_MODE } else { TermMode::MOUSE_DRAG });
                 self.event_proxy.send_event(Event::MouseCursorDirty);
             },
             NamedPrivateMode::ReportAllMouseMotion => {
-                self.mode.remove(TermMode::MOUSE_MOTION);
+                // Kaava P11: xterm.js has one tracking protocol; resetting any of them ends it.
+                self.mode.remove(if self.config.xterm_js { TermMode::MOUSE_MODE } else { TermMode::MOUSE_MOTION });
                 self.event_proxy.send_event(Event::MouseCursorDirty);
             },
             NamedPrivateMode::ReportFocusInOut => self.mode.remove(TermMode::FOCUS_IN_OUT),
@@ -2726,6 +2843,17 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn configure_charset(&mut self, index: CharsetIndex, charset: StandardCharset) {
         trace!("Configuring charset {index:?} as {charset:?}");
+        if self.config.xterm_js {
+            // Kaava P11: xterm.js's `setgCharset`: one global set, and the mapping in use follows
+            // a designation of the active level.
+            let mut sets = self.grid.cursor.charsets.clone();
+            sets[index] = charset;
+            self.set_charsets(sets);
+            if self.active_charset == index {
+                self.charset = charset;
+            }
+            return;
+        }
         self.grid.cursor.charsets[index] = charset;
     }
 
@@ -2733,6 +2861,8 @@ impl<T: EventListener> Handler for Term<T> {
     fn set_active_charset(&mut self, index: CharsetIndex) {
         trace!("Setting active charset {index:?}");
         self.active_charset = index;
+        // Kaava P11: xterm.js's `setgLevel`.
+        self.charset = self.grid.cursor.charsets[index];
     }
 
     #[inline]

@@ -49,6 +49,29 @@ fn targeted() -> Vec<Case> {
         // C1: one endless line, cut to xterm.js's scrollback (at 2 columns, the row cap binds).
         case("endless-line-2x2", 2, 2, &b"ab".repeat(15_000)),
         case("endless-line-3x2-red", 3, 2, format!("\x1b[31m{}\x1b[0m", "abc".repeat(12_000)).as_bytes()),
+        // P11, charsets: xterm.js has one G0-G3 and level; DECSC / DECRC save and restore only
+        // the mapping in use; its DEC graphics leave `_` alone.
+        case("dec-graphics-underscore", 10, 2, b"\x1b(0q_x\x1b(Bq_x"),
+        case("decrc-restores-only-the-mapping", 10, 2, b"\x1b(0\x1b7\x1b(Bq\x1b8q\x1b(Bq"),
+        case("decrc-mapping-of-g1", 10, 2, b"\x1b)0\x0e\x1b7\x0fq\x1b8q\x0fq\x0eq"),
+        case("decrc-on-the-alternate-screen", 10, 2, b"\x1b(0\x1b[?1049h\x1b7\x1b(B\x1b8q\x1b[?1049lq"),
+        // P11, REP: only right after a print, the whole cell, as one print run.
+        case("rep-after-print", 10, 2, b"ab\x1b[3b"),
+        case("rep-after-a-sequence", 10, 2, b"ab\x1b[1m\x1b[3b\x1b[C\x1b[2b"),
+        case("rep-combining-mark", 10, 2, "e\u{301}\x1b[2b".as_bytes()),
+        case("rep-wide-over-the-wrap", 6, 3, "abcd日\x1b[2b".as_bytes()),
+        case("rep-twice", 10, 2, b"a\x1b[2b\x1b[2b"),
+        case("rep-at-a-pending-wrap", 4, 3, b"abcd\x1b[2b"),
+        // P11: resetting any mouse protocol ends tracking.
+        case("mouse-drag-reset-by-1000", 10, 2, b"\x1b[?1002h\x1b[?1000l"),
+        case("mouse-clicks-reset-by-1002", 10, 2, b"\x1b[?1000h\x1b[?1002l"),
+        // P11: SD's blank lines have the default background; RI's the erase background.
+        case("sd-blank-lines-default-bg", 10, 3, b"ab\r\ncd\x1b[44m\x1b[2T\x1b[0m"),
+        case("ri-blank-line-erase-bg", 10, 3, b"ab\x1b[H\x1b[44m\x1bM\x1b[0m"),
+        // P11: IND and NEL keep the wrap flag of the row they move onto (LF clears it).
+        case("ind-keeps-the-wrap", 10, 3, "0123456789abc\x1b[1;1H\x1bDx\x1b[1;1H\u{84}y".as_bytes()),
+        case("nel-keeps-the-wrap", 10, 3, b"0123456789abc\x1b[1;1H\x1bEz"),
+        case("lf-clears-the-wrap", 10, 3, b"0123456789abc\x1b[1;1H\nz"),
     ]
 }
 
@@ -207,4 +230,196 @@ fn differential_fuzz_against_xterm_js() {
     }
     println!("{count} cases: {snapshot_only} differ in the snapshot only, {engine_model} in the engine's own grid; xterm.js threw on {}: {threw:?}", threw.len());
     assert_eq!(snapshot_only, 0, "snapshot differences (written to {found_dir:?})");
+}
+
+/// A stream cut into operations: an escape sequence, a control, or one character.
+fn operations(stream: &[u8]) -> Vec<std::ops::Range<usize>> {
+    let mut ops = Vec::new();
+    let mut i = 0;
+    while i < stream.len() {
+        let start = i;
+        let b = stream[i];
+        i += 1;
+        if b == 0x1b && i < stream.len() {
+            let k = stream[i];
+            i += 1;
+            match k {
+                b'[' => {
+                    while i < stream.len() && !(0x40..=0x7e).contains(&stream[i]) {
+                        i += 1;
+                    }
+                    i = (i + 1).min(stream.len());
+                }
+                b']' | b'P' | b'_' | b'^' | b'X' => {
+                    while i < stream.len() && stream[i] != 0x07 && !(stream[i] == 0x1b && stream.get(i + 1) == Some(&b'\\')) {
+                        i += 1;
+                    }
+                    i = (i + if stream.get(i) == Some(&0x1b) { 2 } else { 1 }).min(stream.len());
+                }
+                0x20..=0x2f => i = (i + 1).min(stream.len()),
+                _ => {}
+            }
+        } else if b >= 0x80 {
+            while i < stream.len() && (stream[i] & 0xc0) == 0x80 {
+                i += 1;
+            }
+        }
+        ops.push(start..i);
+    }
+    ops
+}
+
+/// The family of an operation: its sequence with the parameters left out (modes and SGR keep
+/// theirs: each is a behaviour of its own).
+fn family(op: &[u8]) -> String {
+    let s = String::from_utf8_lossy(op);
+    if let Some(rest) = s.strip_prefix("\x1b[") {
+        let private: String = rest.chars().take_while(|c| "?>!=<".contains(*c)).collect();
+        let params: String = rest.chars().filter(|c| c.is_ascii_digit() || *c == ';' || *c == ':').collect();
+        let fin = rest.chars().last().unwrap_or('?');
+        let inter: String = rest.chars().filter(|c| (' '..='/').contains(c)).collect();
+        if fin == 'h' || fin == 'l' || fin == 'm' { format!("CSI {private}{params}{inter}{fin}") } else { format!("CSI {private}{inter}{fin}") }
+    } else if let Some(rest) = s.strip_prefix("\x1b]") {
+        format!("OSC {}", rest.split(';').next().unwrap_or(""))
+    } else if let Some(rest) = s.strip_prefix('\x1b') {
+        format!("ESC {}", rest.escape_debug())
+    } else {
+        let c = s.chars().next().unwrap_or('?');
+        if c.is_control() {
+            format!("C {c:?}")
+        } else if c.is_ascii() {
+            "ascii".into()
+        } else {
+            let w = kaava_supervisor::engine::width::char_width(c);
+            format!("char w{} U+{:04X}", w.map_or("?".into(), |w| w.to_string()), c as u32)
+        }
+    }
+}
+
+/// What differs between two dumps, as tags: `cell-<field>`, `<cursor|saved>-pen-<field>`,
+/// `mode <ref>/<engine>`, `state-<what>`, `isWrapped`, `lines-more`.
+fn tags(reference: &str, other: &str) -> Vec<String> {
+    type Parsed = (Vec<(char, Vec<String>)>, std::collections::BTreeMap<String, String>);
+    const FIELDS: [&str; 8] = ["chars", "width", "written", "fg", "bg", "flags", "ulc", "link"];
+    fn parse(dump: &str) -> Parsed {
+        let (mut lines, mut state) = (Vec::new(), std::collections::BTreeMap::new());
+        for l in dump.lines() {
+            if let Some(rest) = l.strip_prefix("line ") {
+                let mut cells = Vec::new();
+                for tok in rest[2..].split(' ') {
+                    match tok.rsplit_once('*').and_then(|(cell, n)| Some((cell, n.parse::<usize>().ok()?))) {
+                        Some((cell, n)) => cells.extend(std::iter::repeat_n(cell.to_string(), n)),
+                        None => cells.push(tok.to_string()),
+                    }
+                }
+                lines.push((rest.chars().next().unwrap(), cells));
+            } else if let Some((k, v)) = l.split_once(' ') {
+                state.insert(k.to_string(), v.to_string());
+            }
+        }
+        (lines, state)
+    }
+    let ((ra, rs), (oa, os)) = (parse(reference), parse(other));
+    let mut out = std::collections::BTreeSet::new();
+    if oa.len() > ra.len() {
+        out.insert("lines-more".to_string());
+    }
+    for k in 1..=ra.len().min(oa.len()) {
+        let (a, b) = (&ra[ra.len() - k], &oa[oa.len() - k]);
+        if a.0 != b.0 {
+            out.insert("isWrapped".into());
+        }
+        for (x, y) in a.1.iter().zip(&b.1) {
+            for (i, (p, q)) in x.split('|').zip(y.split('|')).enumerate() {
+                if p != q {
+                    let extra = match (i, p, q) {
+                        (7, "?", _) => ":dropped",
+                        (7, "", _) => ":extra",
+                        (7, _, "") => ":missing",
+                        (7, _, _) => ":other",
+                        _ => "",
+                    };
+                    out.insert(format!("cell-{}{extra}", FIELDS[i]));
+                }
+            }
+        }
+    }
+    for (k, v) in &rs {
+        let w = os.get(k).map(String::as_str).unwrap_or("");
+        if v == w {
+            continue;
+        }
+        if k == "cursor" || k == "saved" {
+            let (p, q): (Vec<&str>, Vec<&str>) = (v.split(' ').collect(), w.split(' ').collect());
+            if p.get(..2) != q.get(..2) {
+                out.insert(format!("{k}-pos"));
+            }
+            if let (Some(x), Some(y)) = (p.get(2), q.get(2)) {
+                for (i, (a, b)) in x.split('|').zip(y.split('|')).enumerate() {
+                    if a != b {
+                        out.insert(format!("{k}-pen-{}{}", ["fg", "bg", "flags", "ulc", "link"][i], if a == "?" { ":dropped" } else { "" }));
+                    }
+                }
+            }
+        } else if k == "modes" {
+            for (a, b) in v.split(' ').zip(w.split(' ')) {
+                if a != b {
+                    out.insert(format!("mode {a}/{b}"));
+                }
+            }
+        } else {
+            out.insert(format!("state-{k}"));
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// A triage tool (ignored): for every stream in `KAAVA_TRIAGE_DIR` (`found-<seed>-<C>x<R>.bin`, as
+/// the live run writes them), the operation that makes the engine's grid differ from the
+/// reference's: a binary search over prefixes cut at operation boundaries that keeps "the prefix
+/// before it is equal, this one differs", so it ends on an operation that introduces a difference.
+/// One tab-separated line per stream: name, size, op index, family, tags, the operation, the ten
+/// operations before it.
+#[test]
+#[ignore = "tool: KAAVA_TRIAGE_DIR=<dir of found streams>"]
+fn triage_found_streams() {
+    let dir = std::path::PathBuf::from(std::env::var_os("KAAVA_TRIAGE_DIR").expect("KAAVA_TRIAGE_DIR"));
+    let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "bin")).collect();
+    files.sort();
+    let mut reference = Reference::start();
+    for path in files {
+        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let size = stem.rsplit('-').next().unwrap().to_string();
+        let (cols, rows) = size.split_once('x').unwrap();
+        let (cols, rows): (u16, u16) = (cols.parse().unwrap(), rows.parse().unwrap());
+        let stream = std::fs::read(&path).unwrap();
+        let ops = operations(&stream);
+        let mut differs = |n: usize| -> Result<Vec<String>, String> {
+            let end = if n == 0 { 0 } else { ops[n - 1].end };
+            let case = Case { name: stem.clone(), cols, rows, stream: stream[..end].to_vec() };
+            let (want, _) = reference.dumps(&case, b"")?;
+            Ok(tags(&want, &canonical::dump(&engine(&case))))
+        };
+        match differs(ops.len()) {
+            Err(e) => {
+                println!("{stem}\t{size}\t-\tTHREW\t{e}\t\t");
+                continue;
+            }
+            Ok(t) if t.is_empty() => {
+                println!("{stem}\t{size}\t-\tEQUAL\t\t\t");
+                continue;
+            }
+            Ok(_) => {}
+        }
+        let (mut lo, mut hi) = (0, ops.len());
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            // A prefix on which xterm.js throws counts as differing.
+            if differs(mid).map_or(true, |t| !t.is_empty()) { hi = mid } else { lo = mid }
+        }
+        let t = differs(hi).unwrap_or_else(|e| vec![format!("threw: {e}")]);
+        let op = &stream[ops[hi - 1].clone()];
+        let before = &stream[ops[hi.saturating_sub(11)].start..ops[hi - 1].start];
+        println!("{stem}\t{size}\t{hi}\t{}\t{}\t{:?}\t{:?}", family(op), t.join(","), String::from_utf8_lossy(op), String::from_utf8_lossy(before));
+    }
 }
