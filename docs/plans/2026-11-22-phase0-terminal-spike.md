@@ -379,7 +379,14 @@ pub fn decode_output(frame: &[u8]) -> Option<(SessionId, &[u8])> {
 
 ### Task 3: State dir + endpoint file
 
-The supervisor writes `{port, token, pid}` to `%LOCALAPPDATA%\Kaava\supervisor.json` (override: `KAAVA_STATE_DIR`). "Live" means the file parses **and** the port accepts a TCP connection.
+The supervisor writes `{port, token, pid, started}` to `%LOCALAPPDATA%\Kaava\supervisor.json` (override: `KAAVA_STATE_DIR`). "Live" means the file parses, **and** process `pid` is running with creation time `started`, **and** the port accepts a TCP connection.
+
+**As built (review fixes, 2026-11-22).** The code below is the original sketch; `endpoint.rs` as built differs, and Tasks 4, 9 and 11 rely on it:
+- **Contract.** `{ "port": u16, "token": string, "pid": u32, "started": u64 }`. `started` is the supervisor process's creation time (`GetProcessTimes`, FILETIME: 100 ns ticks since 1601 UTC). A pid alone can be reused by an unrelated process after the supervisor dies; pid + creation time cannot. A file without `started` (the first format) does not parse, so it reads as not live and is replaced. `endpoint::process_started(pid) -> Option<u64>` gives the value (`None` once the process has exited); `endpoint::port_accepts(port)` is the port half of the check.
+- `read_live` = parses ∧ `process_started(pid) == Some(started)` ∧ `port_accepts(port)`.
+- The file is written atomically (temp + rename) and created with a protected DACL granting the current user only (it holds the token).
+- `Endpoint`'s `Debug` prints `token: "<redacted>"` (endpoints end up in logs and error messages).
+- Lifecycle: the supervisor writes it once it listens, rewrites it if it goes missing or is replaced while it runs (Task 9), and removes it as its last step on a graceful shutdown. Clients never write or delete it.
 
 **Files:**
 - Create: `crates/kaava-ipc/src/paths.rs`
@@ -512,7 +519,12 @@ pub fn remove_if_owned(state_dir: &Path, pid: u32) {
 
 ### Task 4: Supervisor launcher
 
-`ensure_supervisor(state_dir, exe, timeout)`: reuse a live supervisor; otherwise delete a stale endpoint file, launch `exe` detached (no console window, own process group, break away from the parent's job object when allowed so it outlives the UI), and wait for a live endpoint. The happy path is exercised for real in Task 9 against the real binary.
+`ensure_supervisor(state_dir, exe, timeout)`: reuse a live supervisor; otherwise launch `exe` detached (no console window, own process group, break away from the parent's job object when allowed so it outlives the UI), and wait for a live endpoint. The happy path is exercised for real in Task 9 against the real binary.
+
+**As built (review fixes, 2026-11-22).** The sketch below differs from `launcher.rs` as built:
+- **No stale-file delete.** The launcher never deletes the endpoint file. A file that does not read as live may be one a concurrent launch's supervisor wrote a moment ago, or a live one that failed to read once (an antivirus sharing violation); deleting it left that supervisor running, holding the instance lock, and unreachable for good (`stop` said "not running", every later `run` failed after `LOCK_WAIT`). The supervisor `run` replaces a stale file itself while it holds the lock (Task 9). The test `stale_endpoint_file_is_removed_before_launch` became `stale_endpoint_file_is_left_for_the_new_supervisor_to_replace`; the replacement itself is tested in Task 9 (`launcher_starts_a_new_supervisor_when_the_recorded_one_died`).
+- **Timeouts.** `launcher::LOCK_WAIT` (20 s: how long `run` waits for the lock of a supervisor that is starting or shutting down) and `launcher::DEFAULT_READY_TIMEOUT` (= `LOCK_WAIT` + 5 s = 25 s), the `timeout` callers should pass, so a launch during a previous supervisor's ~9 s shutdown reports the new supervisor's own outcome, not a launcher timeout.
+- The child is started with `CreateProcessW` and a `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` (`launcher/win.rs`), so it inherits only its three stdio handles; its stderr is appended to `supervisor.log`; if it exits before it is ready, the error says so (exit code + log path) at once, unless a concurrent launch's supervisor is live, which is then returned.
 
 **Files:**
 - Create: `crates/kaava-ipc/src/launcher.rs`
@@ -2167,6 +2179,14 @@ async fn stop(state_dir: &Path) -> Result<()> {
 
 Note: `serve` is given a fresh `Notify` here, and `ClientMsg::Shutdown` is handled per-connection with the *same* `Notify` passed to `handle_conn` — confirm `serve` threads its own `shutdown` into each connection (it does in Task 8), so a `Shutdown` from any client stops the accept loop.
 
+**As built (review fixes, 2026-11-22).** The `main.rs` above is the original sketch. The real one (`crates/kaava-supervisor/src/main.rs`):
+- **`main` is synchronous.** It calls `dll_search::harden_dll_search()` first, before anything can load a DLL by bare name (the tokio runtime included), parses `run`/`stop`, creates the state dir, then builds a multi-thread runtime, `block_on`s the command and shuts the runtime down with a 1 s timeout (a blocking task stuck in a spawn must not keep the process alive).
+- **`run`:** installs a console control handler (Ctrl+C / Ctrl+Break ignored; CTRL_CLOSE / LOGOFF / SHUTDOWN trigger the same graceful shutdown as `stop`), then takes the **instance lock** (`instance::InstanceLock`, a named mutex `Local\kaava-supervisor-<FNV-1a of the canonical state dir>`). If another process holds it: exit 0 with "already running" as soon as its endpoint is live, else retry for up to `launcher::LOCK_WAIT` (20 s) and fail. Holding the lock, it binds `127.0.0.1:0`, writes the endpoint (`started` = its own creation time; any file already there is stale and is replaced), and serves. Every 2 s it checks that the endpoint file is still its own and rewrites it (same token, port, pid; atomic, private) if it is missing or replaced. That check runs in a `select!` with `serve`, so it is dropped when `serve` returns, before the file is removed (`remove_if_owned`).
+- **`stop`:** reads the file; opens the process by pid **and checks its creation time** (a reused pid is "not running"), holding the handle so the pid cannot be reused while it waits. If the process runs but the port is closed, the supervisor is already shutting down: `stop` says so and waits for the process to exit (≤ 15 s). Otherwise it connects, sends `hello` and requires `welcome`, all within 10 s (a listener that never answers cannot hang it) — on `error`, a close, or anything else it fails ("did not accept the endpoint file's token") and never sends `shutdown` — then sends `shutdown` and waits on the process handle (≤ 15 s) for it to exit. It reports success only once the process has exited, so the exe is unlocked when `stop` returns.
+- Tests (`tests/supervisor_process.rs`, `tests/launch_race.rs`): concurrent launches end with exactly one reachable supervisor; a launcher that cannot read the endpoint file once still finds the running supervisor; a deleted or overwritten endpoint file is restored; `stop` refuses a listener that does not welcome the token, and gives up on one that never answers; `stop` treats a reused pid as not running; `stop` waits for a supervisor that is shutting down; Ctrl+C / Ctrl+Break do not stop it; closing its console shuts it down gracefully; session programs are gone when `stop` returns.
+
+**Phase 1 note — instance-lock squatting.** The lock's name in `Local\` is predictable (a hash of the state dir path), and the mutex is created with default security. A Low-integrity process of the same user (a sandboxed browser renderer, say) can create it first and so keep any supervisor from starting (denial of service, not access to sessions). Fix later: create the mutex with an explicit DACL / mandatory integrity label so a lower-integrity process cannot create or open it first, or add a per-user random name component stored next to the endpoint file.
+
 **Step 4:** PASS. Then full suite: `cargo test --workspace` (excluding desktop, not yet a member).
 
 **Step 5:** commit `feat(supervisor): run/stop binary; real detached-process test`.
@@ -2492,8 +2512,6 @@ fn main() {
 
 `src-tauri/src/lib.rs`
 ```rust
-use std::time::Duration;
-
 use kaava_ipc::{Endpoint, launcher, paths};
 
 const SUPERVISOR_EXE: &str = "kaava-supervisor.exe";
@@ -2504,7 +2522,8 @@ async fn ensure_supervisor() -> Result<Endpoint, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let state_dir = paths::state_dir().map_err(|e| e.to_string())?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name(SUPERVISOR_EXE);
-        launcher::ensure_supervisor(&state_dir, &exe, Duration::from_secs(10))
+        // 25 s: a launch while a previous supervisor shuts down (~9 s) waits for its lock (≤ 20 s).
+        launcher::ensure_supervisor(&state_dir, &exe, launcher::DEFAULT_READY_TIMEOUT)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -2526,9 +2545,9 @@ pub fn run() {
   "version": "0.0.1",
   "identifier": "ai.kaava.desktop",
   "build": {
-    "beforeDevCommand": "pnpm dev",
+    "beforeDevCommand": "cargo build -p kaava-supervisor && pnpm dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm build",
+    "beforeBuildCommand": "cargo build -p kaava-supervisor --release && pnpm build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -2644,7 +2663,8 @@ import './styles.css';
 import { decodeOutput, msg, type ClientMsg, type Program, type ServerMsg, type SessionInfo } from './protocol';
 import { clipboardAction } from './keys';
 
-interface Endpoint { port: number; token: string; pid: number }
+// `started` is a u64 above 2^53, so it arrives rounded: never compare it here (only Rust does).
+interface Endpoint { port: number; token: string; pid: number; started: number }
 interface Tab { info: SessionInfo; term: Terminal; fit: FitAddon; pane: HTMLDivElement; button: HTMLButtonElement; webgl: WebglAddon | null }
 
 const NAVY_GOLD: ITheme = {
@@ -2663,6 +2683,9 @@ const tabs = new Map<number, Tab>();
 let activeId: number | null = null;
 let socket: WebSocket | null = null;
 let restored = false;
+let welcomed = false; // on the current socket
+let attempts = 0; // connects since the last welcome
+const MAX_ATTEMPTS = 3;
 
 const send = (m: ClientMsg): void => {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(m));
@@ -2795,6 +2818,8 @@ function restore(sessions: SessionInfo[]): void {
 function onServer(m: ServerMsg): void {
   switch (m.type) {
     case 'welcome':
+      welcomed = true;
+      attempts = 0;
       setStatus(`Connected · supervisor ${m.supervisor_version}`);
       send(msg.list());
       break;
@@ -2828,12 +2853,28 @@ function onServer(m: ServerMsg): void {
       break;
     }
     case 'error':
+      if (!welcomed) { staleEndpoint(); break; } // our token was refused
       setStatus(`Error: ${m.message}`);
       break;
   }
 }
 
+/** The endpoint did not welcome our token — the connection closed, or the reply was an `error`,
+ * before `welcome`. It was stale: a supervisor that has since stopped, or another process on its
+ * old port, or a file being restored by the supervisor. Ask the launcher again, which relaunches
+ * the supervisor if needed. The wait outlasts the supervisor's 2 s endpoint-file check. */
+function staleEndpoint(): void {
+  const ws = socket;
+  socket = null; // its close event is now ignored
+  ws?.close();
+  if (attempts >= MAX_ATTEMPTS) { setStatus('Could not connect to the supervisor; restart Kaava to retry.'); return; }
+  setStatus('Supervisor endpoint was stale; reconnecting…');
+  setTimeout(() => void connect(), 2500);
+}
+
 async function connect(): Promise<void> {
+  attempts += 1;
+  welcomed = false;
   setStatus('Starting supervisor…');
   let ep: Endpoint;
   try {
@@ -2851,7 +2892,11 @@ async function connect(): Promise<void> {
     const frame = decodeOutput(ev.data as ArrayBuffer);
     if (frame) tabs.get(frame.sessionId)?.term.write(frame.data); // no tab: unknown or detached, dropped
   });
-  ws.addEventListener('close', () => setStatus('Disconnected from supervisor — sessions keep running; restart Kaava to reattach.'));
+  ws.addEventListener('close', () => {
+    if (socket !== ws) return; // superseded by a reconnect
+    if (!welcomed) { staleEndpoint(); return; }
+    setStatus('Disconnected from supervisor — sessions keep running; restart Kaava to reattach.');
+  });
 }
 
 try { cwdInput.value = localStorage.getItem('kaava.cwd') ?? ''; } catch { /* storage unavailable */ }
@@ -2861,7 +2906,14 @@ new ResizeObserver(() => activeTab()?.fit.fit()).observe(panesEl);
 void connect();
 ```
 
-**Step 1:** `cargo build -p kaava-desktop` → compiles (first Tauri build takes several minutes).
+**Launch contract (from Tasks 3, 4 and 9 as built).**
+- `kaava-supervisor.exe` must sit next to the desktop exe, and **`cargo build -p kaava-desktop` does not build it** (it is another package's binary). So the `beforeDevCommand` / `beforeBuildCommand` above build it first (`cargo build -p kaava-supervisor [--release]`; both land in the workspace `target\<profile>\`, next to `kaava-desktop.exe`). When building by hand, run `cargo build -p kaava-supervisor` as well.
+- Pass `launcher::DEFAULT_READY_TIMEOUT` (25 s), never a shorter timeout: a launch during a previous supervisor's shutdown (~9 s) waits for its instance lock (up to `LOCK_WAIT`, 20 s).
+- The endpoint is `{ port, token, pid, started }` (Task 3). The webview uses only `port` and `token`.
+- **Staleness.** An endpoint can go stale between `ensure_supervisor` and the WebSocket handshake. A close, or an `error`, before `welcome` means exactly that: `main.ts` drops the socket and calls `ensure_supervisor` again (after 2.5 s, up to 3 attempts), which relaunches the supervisor if needed. A close *after* `welcome` is a disconnect, not staleness.
+- **Dev workflow.** A running supervisor locks its exe, so rebuilding fails with "Access is denied" while one runs (it outlives `pnpm tauri dev` by design). Before rebuilding the supervisor, stop it: `target\debug\kaava-supervisor.exe stop` (it returns once the process has exited; with `KAAVA_STATE_DIR` set if the app was run with one).
+
+**Step 1:** `cargo build -p kaava-supervisor -p kaava-desktop` → compiles (first Tauri build takes several minutes).
 **Step 2:** `cd apps/desktop; pnpm typecheck; pnpm test` → clean / PASS.
 **Step 3:** `pnpm tauri dev` → window opens, status shows "Connected · supervisor 0.0.1", an `S01 · Claude Code` tab starts Claude in the home directory (or the cwd typed in the box).
 
