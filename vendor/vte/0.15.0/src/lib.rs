@@ -784,6 +784,17 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
         }
     }
 
+    /// Kaava P14: a character completed across two calls (in the ground state): a C1 control
+    /// (U+0080..U+009F) is one, as [`Parser::c1`] handles it when it comes whole (upstream printed
+    /// it); anything else is printed.
+    fn partial_utf8_char<P: Perform>(&mut self, performer: &mut P, c: char) {
+        if ('\u{80}'..='\u{9f}').contains(&c) {
+            self.c1(performer, c as u8);
+        } else {
+            performer.print(c);
+        }
+    }
+
     /// Advance the parser while processing a partial utf8 codepoint.
     #[inline]
     fn advance_partial_utf8<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) -> usize {
@@ -798,7 +809,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             // If the entire buffer is valid, use the first character and continue parsing.
             Ok(parsed) => {
                 let c = unsafe { parsed.chars().next().unwrap_unchecked() };
-                performer.print(c);
+                self.partial_utf8_char(performer, c);
 
                 self.partial_utf8_len = 0;
                 c.len_utf8() - old_bytes
@@ -814,7 +825,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                         parsed.chars().next().unwrap_unchecked()
                     };
 
-                    performer.print(c);
+                    self.partial_utf8_char(performer, c);
 
                     self.partial_utf8_len = 0;
                     // Kaava P9: only the first character's bytes are used (upstream returned

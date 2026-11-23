@@ -178,3 +178,78 @@ fn p10_cells_past_occ_equal_the_last_cell_through_printing_erasing_and_reflow() 
         }
     }
 }
+
+/// The engine's state as canonical text and its snapshot.
+fn state(e: &kaava_supervisor::engine::Engine) -> (String, Vec<u8>) {
+    let mut snap = Vec::new();
+    e.snapshot(&mut snap);
+    (kaava_supervisor::engine::canonical::dump(e), snap)
+}
+
+#[test]
+fn p14_a_utf8_c1_control_split_between_feeds_is_the_same_control() {
+    use kaava_supervisor::engine::Engine;
+    // Every two-byte C1 introducer and terminator, in the ground state and in strings.
+    let streams: [&str; 8] = [
+        "ab\u{9b}5Cx\u{9b}31mred",
+        "ab\u{9b}6n",
+        "\u{9d}2;title\u{9c}after",
+        "\x1b]2;t\u{9c}x",
+        "\u{90}qdata\u{9c}z",
+        "x\u{85}y\u{84}z\u{88}",
+        "\u{98}sos\u{9c}after\u{9e}pm\u{9c}\u{9f}apc\u{9c}!",
+        "\x1b]8;;http://e/\u{9c}link\x1b]8;;\u{9c}",
+    ];
+    for s in streams {
+        let whole = {
+            let mut e = Engine::new(10, 3);
+            e.feed(s.as_bytes());
+            state(&e)
+        };
+        for at in 1..s.len() {
+            let mut e = Engine::new(10, 3);
+            e.feed(&s.as_bytes()[..at]);
+            e.feed(&s.as_bytes()[at..]);
+            assert!(state(&e) == whole, "{s:?} split at byte {at}:\n{}\nwhole:\n{}", state(&e).0, whole.0);
+        }
+    }
+    // The case the CPR fixture found: CSI 6n split after its first byte moves no cursor.
+    let mut e = Engine::new(10, 3);
+    e.feed(b"ab\xc2");
+    e.feed(b"\x9b6n");
+    assert_eq!(e.cursor_report(), (1, 3));
+}
+
+#[test]
+fn the_same_stream_in_any_chunks_gives_the_same_state() {
+    // xterm.js ends a print run at the end of every write, and the supervisor's chunks are not the
+    // client's writes: the engine's state must not depend on where a stream is cut.
+    use differential::{Alphabet, Rng, seeded};
+    use kaava_supervisor::engine::Engine;
+    for seed in 0..600 {
+        for alphabet in [Alphabet::Settled, Alphabet::All] {
+            let case = seeded(seed, alphabet);
+            let whole = {
+                let mut e = Engine::new(case.cols, case.rows);
+                e.feed(&case.stream);
+                state(&e)
+            };
+            let mut r = Rng::new(seed ^ 0xc4u64);
+            let mut e = Engine::new(case.cols, case.rows);
+            let mut at = 0;
+            while at < case.stream.len() {
+                let n = match r.below(4) {
+                    0 => 1,
+                    1 => 1 + r.below(4) as usize,
+                    _ => 1 + r.below(200) as usize,
+                };
+                let end = (at + n).min(case.stream.len());
+                e.feed(&case.stream[at..end]);
+                at = end;
+            }
+            let chunked = state(&e);
+            assert!(chunked.0 == whole.0, "seed {seed} {alphabet:?}: the grid differs fed in chunks:\n{}\nwhole:\n{}", chunked.0, whole.0);
+            assert!(chunked.1 == whole.1, "seed {seed} {alphabet:?}: the snapshot differs fed in chunks");
+        }
+    }
+}

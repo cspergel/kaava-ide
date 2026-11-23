@@ -1384,6 +1384,11 @@ impl<T> Term<T> {
                 self.reverse_wrap = on;
                 true
             },
+            // Kaava P14: DECNKM is the application keypad (`applicationKeypad`), as DECKPAM.
+            (PrivateMode::Unknown(66), on) => {
+                self.mode.set(TermMode::APP_KEYPAD, on);
+                true
+            },
             // `?1048`: save and restore the cursor.
             (PrivateMode::Unknown(1048), true) => {
                 self.save_cursor_position();
@@ -2680,6 +2685,14 @@ impl<T: EventListener> Handler for Term<T> {
         // Kaava P13: xterm.js's reset makes new buffers; the old ones' markers stay as they are.
         self.links.orphan();
         self.xbase_main = 0;
+        // Kaava P14: xterm.js's reset (`CoreTerminal.reset`) keeps what is not one of the services
+        // it resets: a hidden cursor (`CoreService.isCursorHidden`), LNM (the `convertEol` option)
+        // and the title and its stack (the client's, and `InputHandler`'s).
+        let kept = if self.config.xterm_js {
+            Some((self.mode & (TermMode::SHOW_CURSOR | TermMode::LINE_FEED_NEW_LINE), self.title.take(), mem::take(&mut self.title_stack)))
+        } else {
+            None
+        };
         self.cursor_style = None;
         self.grid.reset();
         self.inactive_grid.reset();
@@ -2701,6 +2714,12 @@ impl<T: EventListener> Handler for Term<T> {
         // Preserve vi mode across resets.
         self.mode &= TermMode::VI;
         self.mode.insert(TermMode::default());
+        if let Some((mode, title, title_stack)) = kept {
+            self.mode.remove(TermMode::SHOW_CURSOR | TermMode::LINE_FEED_NEW_LINE);
+            self.mode.insert(mode);
+            self.title = title;
+            self.title_stack = title_stack;
+        }
 
         self.event_proxy.send_event(Event::CursorBlinkingChange);
         self.mark_fully_damaged();

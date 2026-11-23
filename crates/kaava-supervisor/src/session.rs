@@ -2664,11 +2664,7 @@ mod tests {
     /// Cases whose replies differ because the engine's state differs from xterm.js's (the reply
     /// is read correctly from it): the case, whether whole writes differ too (else only a byte at
     /// a time), and why. For the engine to fix; each is printed while it differs.
-    const REPLIES_KNOWN: &[(&str, bool, &str)] = &[
-        ("cpr_c1", false, "a C1 CSI (C2 9B) split between two feeds is printed, two cells"),
-        ("decrqm_private_66", true, "`CSI ? 66 h` (DECNKM) does not set the engine's APP_KEYPAD"),
-        ("decrqm_after_ris_cursor_hidden", true, "xterm.js 6's RIS leaves a hidden cursor hidden; the engine shows it"),
-    ];
+    const REPLIES_KNOWN: &[(&str, bool, &str)] = &[];
 
     /// A session no client streams: each CPR is answered with the cursor where it was asked, not
     /// where the chunk ends.
