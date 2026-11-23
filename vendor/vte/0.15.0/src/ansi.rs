@@ -507,6 +507,9 @@ pub trait Handler {
     /// A character to be displayed.
     fn input(&mut self, _c: char) {}
 
+    /// Kaava P7: `CSI ! p` (DECSTR, soft terminal reset).
+    fn soft_reset(&mut self) {}
+
     /// Kaava P7: anything but a printed character was parsed (a control, an escape or control
     /// sequence, the end of an OSC or DCS string). xterm.js resets its parser's
     /// `precedingJoinState` there, so a zero-width character after it joins nothing.
@@ -1722,6 +1725,8 @@ where
             },
             ('n', []) => handler.device_status(next_param_or(0) as usize),
             ('P', []) => handler.delete_chars(next_param_or(1) as usize),
+            // Kaava P7: DECSTR.
+            ('p', [b'!']) => handler.soft_reset(),
             ('p', [b'$']) => {
                 let mode = next_param_or(0);
                 handler.report_mode(Mode::new(mode));

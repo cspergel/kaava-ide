@@ -150,7 +150,7 @@ pub fn dump(e: &Engine) -> String {
     };
     let _ = writeln!(
         out,
-        "modes appCursor={} appKeypad={} bracketedPaste={} focus={} insert={} lnm={} mouse={mouse} mouseEncoding={} origin={} reverseWrap=0 wrap={}",
+        "modes appCursor={} appKeypad={} bracketedPaste={} focus={} insert={} lnm={} mouse={mouse} mouseEncoding={} origin={} reverseWrap={} wrap={}",
         on(TermMode::APP_CURSOR),
         on(TermMode::APP_KEYPAD),
         on(TermMode::BRACKETED_PASTE),
@@ -159,6 +159,7 @@ pub fn dump(e: &Engine) -> String {
         on(TermMode::LINE_FEED_NEW_LINE),
         if mode.contains(TermMode::SGR_MOUSE) { "SGR" } else { "DEFAULT" },
         on(TermMode::ORIGIN),
+        u8::from(term.reverse_wraparound()),
         on(TermMode::LINE_WRAP),
     );
     let set = |g: CharsetIndex| match cursor.charsets[g] {

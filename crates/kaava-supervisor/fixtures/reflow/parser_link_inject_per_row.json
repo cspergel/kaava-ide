@@ -1,0 +1,30 @@
+{
+ "name": "parser_link_inject_per_row",
+ "about": "A fixed-size differential (the review of Tasks 1-5).",
+ "cols": 10,
+ "rows": 3,
+ "steps": [
+  {
+   "write": "G104OztodHRwOi8veC/CnFobXGFiY2RlZmdoaWprbG1uG104OzsbXA=="
+  }
+ ],
+ "expect": [
+  {
+   "total": 3,
+   "wrapped": "010",
+   "lines": "6ddb5d3e bd09b7e6 87e9f158",
+   "state": [
+    "size 10 3",
+    "cursor 5 1 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 2",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  }
+ ]
+}

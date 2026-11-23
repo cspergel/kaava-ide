@@ -1,0 +1,30 @@
+{
+ "name": "parser_erase_bg_then_wrap",
+ "about": "A fixed-size differential (the review of Tasks 1-5).",
+ "cols": 10,
+ "rows": 3,
+ "steps": [
+  {
+   "write": "G1s0Mm0wMTIzNDU2Nzg5G1swbWFi"
+  }
+ ],
+ "expect": [
+  {
+   "total": 3,
+   "wrapped": "010",
+   "lines": "deb72ae1 7c7f1b41 87e9f158",
+   "state": [
+    "size 10 3",
+    "cursor 2 1 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 2",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  }
+ ]
+}

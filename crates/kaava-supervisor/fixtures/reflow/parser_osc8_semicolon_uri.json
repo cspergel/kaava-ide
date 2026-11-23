@@ -1,0 +1,30 @@
+{
+ "name": "parser_osc8_semicolon_uri",
+ "about": "A fixed-size differential (the review of Tasks 1-5).",
+ "cols": 10,
+ "rows": 3,
+ "steps": [
+  {
+   "write": "G104OztodHRwOi8vZS9hO2IbXGFiG104OzsbXGM="
+  }
+ ],
+ "expect": [
+  {
+   "total": 3,
+   "wrapped": "000",
+   "lines": "af896fc3 87e9f158 87e9f158",
+   "state": [
+    "size 10 3",
+    "cursor 3 0 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 2",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  }
+ ]
+}

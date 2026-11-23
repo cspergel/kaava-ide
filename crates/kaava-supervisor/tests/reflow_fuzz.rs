@@ -369,6 +369,25 @@ fn record() {
     }
 }
 
+/// For triage: the scenario of `KAAVA_FUZZ_SNAPAT=<seed>,<step>` and the engine's snapshot after
+/// that step, written to `KAAVA_FUZZ_DUMPS` (`<seed>.json`, `<seed>-<step>.snap`).
+#[test]
+#[ignore = "triage tool: KAAVA_FUZZ_SNAPAT=<seed>,<step> KAAVA_FUZZ_DUMPS=<dir>"]
+fn snapshot_at() {
+    let spec = std::env::var("KAAVA_FUZZ_SNAPAT").unwrap_or_default();
+    let Some((seed, step)) = spec.split_once(',').and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<usize>().ok()?))) else {
+        return;
+    };
+    let dir = PathBuf::from(std::env::var_os("KAAVA_FUZZ_DUMPS").expect("KAAVA_FUZZ_DUMPS"));
+    let s = scenario(seed, None);
+    let mut e = Engine::new(s.cols, s.rows);
+    s.steps[..=step].iter().for_each(|st| apply(&mut e, st));
+    let mut snap = Vec::new();
+    e.snapshot(&mut snap);
+    std::fs::write(dir.join(format!("{seed}.json")), serde_json::to_string(&s.to_json()).unwrap()).unwrap();
+    std::fs::write(dir.join(format!("{seed}-{step}.snap")), snap).unwrap();
+}
+
 /// For triage: the shortest prefix of the first failing write of seed `KAAVA_FUZZ_MINIMIZE`.
 #[test]
 #[ignore = "triage tool: KAAVA_FUZZ_MINIMIZE=<seed>"]

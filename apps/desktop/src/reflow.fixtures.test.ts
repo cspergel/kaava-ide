@@ -38,6 +38,9 @@ const SNAPSHOT_KNOWN: Record<string, string> = {
   'found-4': "the alternate screen's first line is wrapped: a snapshot starts it unwrapped",
   'found-12': "the alternate screen's own history (it keeps lines up to the rows it had when last cleared) is not in the snapshot",
   'found-74': "the alternate screen's own history (it keeps lines up to the rows it had when last cleared) is not in the snapshot",
+  'found-1893': "a one-row alternate screen whose only row is wrapped: the snapshot's wrapped-first-row start needs a second row",
+  parser_reverse_wrap_45: 'reverse wraparound (?45, Term::reverse_wraparound) is not written by the snapshot',
+  parser_reverse_wrap_over_soft_wrap: 'reverse wraparound (?45, Term::reverse_wraparound) is not written by the snapshot',
 };
 
 describe.each(scenarios)('%s', { timeout: 120_000 }, (file) => {

@@ -1,0 +1,73 @@
+{
+ "name": "region_after_resize",
+ "about": "A scroll region past the screen after a resize is clamped, never inverted.",
+ "cols": 10,
+ "rows": 10,
+ "steps": [
+  {
+   "write": "G1s1OzEwchtbMTA7MUhib3R0b20="
+  },
+  {
+   "resize": [
+    10,
+    6
+   ]
+  },
+  {
+   "write": "G1s3OzlyeBtbNTs2cnkKCgo="
+  }
+ ],
+ "expect": [
+  {
+   "total": 10,
+   "wrapped": "0000000000",
+   "lines": "87e9f158 87e9f158 87e9f158 87e9f158 87e9f158 87e9f158 87e9f158 87e9f158 87e9f158 e1ed1dd9",
+   "state": [
+    "size 10 10",
+    "cursor 6 9 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 4 9",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  },
+  {
+   "total": 10,
+   "wrapped": "0000000000",
+   "lines": "87e9f158 87e9f158 87e9f158 87e9f158 87e9f158 87e9f158 87e9f158 87e9f158 87e9f158 e1ed1dd9",
+   "state": [
+    "size 10 6",
+    "cursor 6 5 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 5",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  },
+  {
+   "total": 10,
+   "wrapped": "0000000000",
+   "lines": "87e9f158 87e9f158 87e9f158 87e9f158 da0d9db1 87e9f158 87e9f158 87e9f158 87e9f158 e80f9b95",
+   "state": [
+    "size 10 6",
+    "cursor 1 3 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 4 5",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  }
+ ]
+}

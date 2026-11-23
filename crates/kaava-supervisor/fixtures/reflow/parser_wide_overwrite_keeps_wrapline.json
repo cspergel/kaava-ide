@@ -1,0 +1,30 @@
+{
+ "name": "parser_wide_overwrite_keeps_wrapline",
+ "about": "A fixed-size differential (the review of Tasks 1-5).",
+ "cols": 10,
+ "rows": 4,
+ "steps": [
+  {
+   "write": "YWJjZGVmZ2jml6VYG1sxOzlIeRtbMzsxSA=="
+  }
+ ],
+ "expect": [
+  {
+   "total": 4,
+   "wrapped": "0100",
+   "lines": "d8acf8e4 19b03f58 87e9f158 87e9f158",
+   "state": [
+    "size 10 4",
+    "cursor 0 2 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 3",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  }
+ ]
+}

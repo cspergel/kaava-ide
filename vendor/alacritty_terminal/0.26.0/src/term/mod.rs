@@ -337,6 +337,10 @@ pub struct Term<T> {
     /// Kaava P7: something was printed since the last other action (an xterm.js print run).
     printing: bool,
 
+    /// Kaava P7: xterm.js's reverse wraparound (`?45`): a backspace at the first column goes
+    /// back over a soft wrap.
+    reverse_wrap: bool,
+
     /// Kaava P7: xterm.js's alternate buffer `lines.maxLength`. It is the rows when the buffer
     /// was last cleared (on leaving it, and on reset), and grows with every resize while it is
     /// empty (its shrink is skipped then): until it is next resized, the alternate screen keeps
@@ -464,6 +468,7 @@ impl<T> Term<T> {
             damage,
             join_width: 0,
             printing: false,
+            reverse_wrap: false,
             alt_max_length: num_lines,
             main_scroll_region: Line(0)..Line(num_lines as i32),
             config,
@@ -694,6 +699,11 @@ impl<T> Term<T> {
     /// inactive one).
     pub fn main_grid(&self) -> &Grid<Cell> {
         if self.mode.contains(TermMode::ALT_SCREEN) { &self.inactive_grid } else { &self.grid }
+    }
+
+    /// Kaava P7: xterm.js's reverse wraparound mode (`?45`).
+    pub fn reverse_wraparound(&self) -> bool {
+        self.reverse_wrap
     }
 
     /// Kaava P2: the scroll region (DECSTBM), top inclusive, bottom exclusive.
@@ -1200,6 +1210,56 @@ impl<T> Term<T> {
         cursor_cell.extra = extra;
     }
 
+    /// Kaava P7: the private modes xterm.js 6.0.0 treats otherwise; `true` when handled here.
+    fn xterm_private_mode(&mut self, mode: PrivateMode, set: bool) -> bool
+    where
+        T: EventListener,
+    {
+        match (mode, set) {
+            // xterm.js 6 supports no UTF-8 mouse encoding, and `?12` sets its `cursorBlink`
+            // option, not the application's cursor style.
+            (PrivateMode::Named(NamedPrivateMode::Utf8Mouse | NamedPrivateMode::BlinkingCursor), _) => true,
+            // DECOM homes the cursor when reset too.
+            (PrivateMode::Named(NamedPrivateMode::Origin), false) => {
+                self.mode.remove(TermMode::ORIGIN);
+                self.goto(0, 0);
+                true
+            },
+            (PrivateMode::Unknown(45), on) => {
+                self.reverse_wrap = on;
+                true
+            },
+            // `?1048`: save and restore the cursor.
+            (PrivateMode::Unknown(1048), true) => {
+                self.save_cursor_position();
+                true
+            },
+            (PrivateMode::Unknown(1048), false) => {
+                self.restore_cursor_position();
+                true
+            },
+            // `?47` / `?1047`: the alternate screen without saving the cursor; leaving it keeps
+            // the cursor (and pen) where it was on the alternate screen.
+            (PrivateMode::Unknown(47 | 1047), true) => {
+                if !self.mode.contains(TermMode::ALT_SCREEN) {
+                    let saved = self.grid.saved_cursor.clone();
+                    self.swap_alt();
+                    self.inactive_grid.saved_cursor = saved;
+                }
+                true
+            },
+            (PrivateMode::Unknown(47 | 1047), false) => {
+                if self.mode.contains(TermMode::ALT_SCREEN) {
+                    let cursor = self.grid.cursor.clone();
+                    self.swap_alt();
+                    self.grid.cursor = cursor;
+                }
+                true
+            },
+            _ => false,
+        }
+    }
+
     /// Kaava P7: xterm.js's `cursorUp` stops at the scroll region's top, from inside or below it.
     fn xterm_up_to_margin(&self, lines: usize) -> usize {
         let diff = self.grid.cursor.point.line.0 - self.scroll_region.start.0;
@@ -1419,6 +1479,34 @@ impl<T: EventListener> Handler for Term<T> {
         } else {
             self.grid.cursor.input_needs_wrap = true;
         }
+    }
+
+    /// Kaava P7: xterm.js's DECSTR (`InputHandler.softReset`): the cursor shown, the scroll region
+    /// the screen, the pen, the modes of `CoreService` (not the mouse's, not the screen), the
+    /// character sets, and the saved cursor at the top left with the default pen.
+    fn soft_reset(&mut self) {
+        if !self.config.xterm_js {
+            return;
+        }
+        self.mode.insert(TermMode::SHOW_CURSOR | TermMode::LINE_WRAP);
+        self.mode.remove(
+            TermMode::APP_CURSOR
+                | TermMode::APP_KEYPAD
+                | TermMode::BRACKETED_PASTE
+                | TermMode::FOCUS_IN_OUT
+                | TermMode::ORIGIN
+                | TermMode::INSERT,
+        );
+        self.reverse_wrap = false;
+        self.cursor_style = None;
+        self.scroll_region = Line(0)..Line(self.screen_lines() as i32);
+        self.grid.cursor.template = Cell::default();
+        self.grid.cursor.charsets = Default::default();
+        self.active_charset = Default::default();
+        let mut saved = self.grid.cursor.clone();
+        saved.point = Point::new(Line(0), Column(0));
+        saved.input_needs_wrap = false;
+        self.grid.saved_cursor = saved;
     }
 
     #[inline]
@@ -1697,6 +1785,34 @@ impl<T: EventListener> Handler for Term<T> {
     fn backspace(&mut self) {
         trace!("Backspace");
 
+        // Kaava P7: xterm.js's reverse wraparound. Past the last column with a wrap pending, the
+        // cursor first goes back to it; at the first column, inside the scroll region, it goes
+        // back over a soft wrap to the previous row's last cell (before a null cell left by a wide
+        // char), and the row is no longer wrapped.
+        if self.config.xterm_js && self.reverse_wrap {
+            let cursor = self.grid.cursor.point;
+            if self.grid.cursor.input_needs_wrap {
+                self.grid.cursor.input_needs_wrap = false;
+                return;
+            }
+            if cursor.column > 0 {
+                self.grid.cursor.point.column -= 1;
+                return;
+            }
+            let (top, bottom) = (self.scroll_region.start, self.scroll_region.end - 1);
+            if cursor.line > top && cursor.line <= bottom && self.grid[cursor.line].wrapped() {
+                self.grid[cursor.line].set_wrapped(false);
+                let line: Line = cursor.line - 1;
+                let mut column = self.grid.last_column();
+                let cell = &self.grid[line][column];
+                if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::ZERO_WIDTH | Flags::WRITTEN) {
+                    column -= 1;
+                }
+                self.grid.cursor.point = Point::new(line, column);
+            }
+            return;
+        }
+
         if self.grid.cursor.point.column > Column(0) {
             let line = self.grid.cursor.point.line.0 as usize;
             let column = self.grid.cursor.point.column.0;
@@ -1733,9 +1849,13 @@ impl<T: EventListener> Handler for Term<T> {
             self.grid[next].set_wrapped(false);
         }
         // Kaava P7: and it keeps the cursor in the row ("prevent this action from wrapping around
-        // to the next line"): a pending wrap ends at the last column.
+        // to the next line"): a pending wrap ends at the last column. With LNM (xterm.js's
+        // `convertEol`), it also goes to the first column.
         if self.config.xterm_js {
             self.grid.cursor.input_needs_wrap = false;
+            if self.mode.contains(TermMode::LINE_FEED_NEW_LINE) {
+                self.grid.cursor.point.column = Column(0);
+            }
         }
     }
 
@@ -1987,6 +2107,11 @@ impl<T: EventListener> Handler for Term<T> {
         let (left, right) = match mode {
             ansi::LineClearMode::Right if cursor.input_needs_wrap => return,
             ansi::LineClearMode::Right => (point.column, Column(self.columns())),
+            // Kaava P7: with a wrap pending, xterm.js's `x` is past the last column and erases one
+            // cell more (seen only in an alternate screen row longer than the screen).
+            ansi::LineClearMode::Left if self.config.xterm_js && cursor.input_needs_wrap => {
+                (Column(0), cmp::min(point.column + 2, Column(self.grid[point.line].len())))
+            },
             ansi::LineClearMode::Left => (Column(0), point.column + 1),
             ansi::LineClearMode::All => (Column(0), Column(self.columns())),
         };
@@ -2111,14 +2236,17 @@ impl<T: EventListener> Handler for Term<T> {
                 }
 
                 // Clear up to the current column in the current line.
-                let end = cmp::min(cursor.column + 1, Column(self.columns()));
+                // Kaava P7: one cell more with a wrap pending, as `EL 1`.
+                let past = usize::from(self.config.xterm_js && self.grid.cursor.input_needs_wrap);
+                let width = if past == 1 { self.grid[cursor.line].len() } else { self.columns() };
+                let end = cmp::min(cursor.column + 1 + past, Column(width));
                 self.xterm_erase(cursor.line, 0, end.0);
                 // Kaava P7: as xterm.js's `eraseInDisplay`: the line's wrap ends, and when the
                 // whole line went, the wrap of the line after it ends too. xterm.js finds that line
                 // by its screen row used as a buffer index (`lines.get(j + 1)`), so it is a line in
                 // the history unless the history is empty (and with nothing there, it throws).
                 self.grid[cursor.line].set_wrapped(false);
-                if end == self.columns() {
+                if end >= self.columns() {
                     let line: Line = cursor.line + 1 - self.grid.history_size() as i32;
                     if line < self.screen_lines() as i32 {
                         self.grid[line].set_wrapped(false);
@@ -2211,6 +2339,7 @@ impl<T: EventListener> Handler for Term<T> {
         self.inactive_grid.reset();
         self.scroll_region = Line(0)..Line(self.screen_lines() as i32);
         // Kaava P7: xterm.js's reset makes new buffers.
+        self.reverse_wrap = false;
         if self.config.xterm_js {
             self.inactive_grid.update_history(0);
             self.alt_max_length = self.screen_lines();
@@ -2315,6 +2444,9 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn set_private_mode(&mut self, mode: PrivateMode) {
+        if self.config.xterm_js && self.xterm_private_mode(mode, true) {
+            return;
+        }
         let mode = match mode {
             PrivateMode::Named(mode) => mode,
             PrivateMode::Unknown(mode) => {
@@ -2382,6 +2514,9 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn unset_private_mode(&mut self, mode: PrivateMode) {
+        if self.config.xterm_js && self.xterm_private_mode(mode, false) {
+            return;
+        }
         let mode = match mode {
             PrivateMode::Named(mode) => mode,
             PrivateMode::Unknown(mode) => {
