@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ensure-supervisor"
+description = "Enables the ensure_supervisor command without any pre-configured scope."
+commands.allow = ["ensure_supervisor"]
+
+[[permission]]
+identifier = "deny-ensure-supervisor"
+description = "Denies the ensure_supervisor command without any pre-configured scope."
+commands.deny = ["ensure_supervisor"]

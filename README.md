@@ -10,3 +10,5 @@ Terminal-first AI development command center. Canonical product spec: `planning 
 ## Dev
     cargo test --workspace
     cd apps/desktop; pnpm install; pnpm test; pnpm tauri dev
+
+Browser shortcuts (F5, F12, Ctrl+Shift+I, ...) are off in the Kaava window. In a debug build, set `KAAVA_DEVTOOLS=1` before starting it to open devtools. A running supervisor locks its exe: stop it with `target\debug\kaava-supervisor.exe stop` before rebuilding (`pnpm dev` / `pnpm build` do this).

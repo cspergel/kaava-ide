@@ -1,0 +1,24 @@
+[package]
+name = "kaava-desktop"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "kaava_desktop_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+kaava-ipc = { path = "../../../crates/kaava-ipc" }
+serde.workspace = true
+tauri = { version = "2", features = [] }
+
+[target.'cfg(windows)'.dependencies]
+# The WebView2 bindings Tauri itself uses (keep in step with tauri's own webview2-com / windows-core).
+webview2-com = "0.39"
+windows-core = "0.62"
+
+[dev-dependencies]
+serde_json.workspace = true
