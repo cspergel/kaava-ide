@@ -39,11 +39,13 @@ fn is_shell(name: &str) -> bool {
     name.eq_ignore_ascii_case("pwsh.exe") || name.eq_ignore_ascii_case("powershell.exe")
 }
 
-/// Fails unless every process in `tree` has exited. Session programs must be gone at once; a
-/// console host exits on its own shortly after the program it hosted, so it gets a moment.
+/// Fails unless every process in `tree` has exited. Session programs must already be gone: the
+/// supervisor ends them and waits for that before it exits (they would also die, a moment later,
+/// once its pseudoconsoles closed with it — not gracefully). A console host exits on its own
+/// shortly after the program it hosted, so it gets a moment.
 fn assert_all_exited(tree: &[Proc], what: &str) {
     for p in tree {
-        let limit = if is_console_host(&p.name) { Duration::from_secs(5) } else { Duration::from_millis(500) };
+        let limit = if is_console_host(&p.name) { Duration::from_secs(5) } else { Duration::ZERO };
         assert!(p.exited_within(limit), "{what}: {} (pid {}) is still running", p.name, p.pid);
     }
 }

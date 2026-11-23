@@ -26,14 +26,14 @@ pub struct InstanceLock {
     _handle: OwnedHandle,
 }
 
-/// The lock's object name: the same for every spelling of the same directory. Hashed, because a
-/// name may not contain `\` and is limited in length; FNV-1a, because the name must stay the same
+/// The lock's object name: the same for every spelling of the same directory (`canonicalize`
+/// resolves `.`/`..`, links, and letter case to the directory's real path). Hashed, because a name
+/// may not contain `\` and is limited in length; FNV-1a, because the name must stay the same
 /// across Rust versions (supervisors built by different toolchains must exclude each other).
 fn lock_name(state_dir: &Path) -> io::Result<Vec<u16>> {
     let canonical = std::fs::canonicalize(state_dir)?;
-    let lower = canonical.to_string_lossy().to_lowercase();
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in lower.bytes() {
+    for b in canonical.to_string_lossy().bytes() {
         hash ^= u64::from(b);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
