@@ -16,6 +16,9 @@ pub fn char_width(c: char) -> Option<usize> {
     if cp < 0x20 || (0x7f..0xa0).contains(&cp) {
         return None;
     }
+    if cp < 0x1_0000 {
+        return Some((BMP[cp as usize / 4] >> (cp % 4 * 2) & 3) as usize);
+    }
     let at = RANGES.partition_point(|&(_, last, _)| last < cp);
     Some(RANGES[at].2 as usize)
 }

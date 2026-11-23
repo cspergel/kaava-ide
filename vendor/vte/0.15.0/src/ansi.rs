@@ -522,6 +522,14 @@ pub trait Handler {
         self.linefeed();
     }
 
+    /// Kaava P12: a run of printable ASCII, each char as [`Handler::input`] prints it (the
+    /// default does just that); a handler may print the run faster.
+    fn input_ascii(&mut self, s: &str) {
+        for c in s.chars() {
+            self.input(c);
+        }
+    }
+
     /// Kaava P11: `CSI Ps b` (REP), done by the handler: `true` when it did it, `false` to have
     /// the parser repeat the last character it printed (upstream). xterm.js repeats only right
     /// after a print, and the whole cell (its combining marks too).
@@ -1318,6 +1326,13 @@ where
     fn print(&mut self, c: char) {
         self.handler.input(c);
         self.state.preceding_char = Some(c);
+    }
+
+    #[inline]
+    fn print_ascii(&mut self, s: &str) {
+        // Kaava P12: the handler's run, if it has one.
+        self.handler.input_ascii(s);
+        self.state.preceding_char = s.chars().next_back();
     }
 
     #[inline]

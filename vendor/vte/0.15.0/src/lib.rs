@@ -841,7 +841,19 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     /// Handle ground dispatch of print/execute for all characters in a string.
     #[inline]
     fn ground_dispatch<P: Perform>(performer: &mut P, text: &str) {
-        for c in text.chars() {
+        // Kaava P12: runs of printable ASCII go to `Perform::print_ascii` in one call.
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let start = i;
+            while i < bytes.len() && (0x20..0x7f).contains(&bytes[i]) {
+                i += 1;
+            }
+            if i > start {
+                performer.print_ascii(&text[start..i]);
+            }
+            let Some(c) = text[i..].chars().next() else { break };
+            i += c.len_utf8();
             match c {
                 // Kaava P9: xterm.js ignores ST in the ground state (no execute).
                 '\u{9c}' => (),
@@ -884,6 +896,14 @@ enum State {
 pub trait Perform {
     /// Draw a character to the screen and update states.
     fn print(&mut self, _c: char) {}
+
+    /// Kaava P12: a run of printable ASCII (0x20..=0x7E), each char as [`Perform::print`] would
+    /// draw it (the default does just that).
+    fn print_ascii(&mut self, s: &str) {
+        for c in s.chars() {
+            self.print(c);
+        }
+    }
 
     /// Execute a C0 or C1 control function.
     fn execute(&mut self, _byte: u8) {}

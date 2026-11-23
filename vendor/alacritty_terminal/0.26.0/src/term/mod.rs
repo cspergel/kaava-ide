@@ -1198,8 +1198,11 @@ impl<T> Term<T> {
     }
 
     /// Write `c` to the cell at the cursor position.
+    ///
+    /// Kaava P12: with `written` added to the pen's flags (P6's `WRITTEN`, P7's `ZERO_WIDTH`), so
+    /// the cell is indexed once.
     #[inline(always)]
-    fn write_at_cursor(&mut self, c: char) {
+    fn write_at_cursor(&mut self, c: char, written: Flags) {
         let c = if self.config.xterm_js {
             // Kaava P11: the mapping in use; xterm.js's DEC graphics set leaves `_` as it is.
             if c == '_' { c } else { self.charset.map(c) }
@@ -1249,7 +1252,7 @@ impl<T> Term<T> {
         cursor_cell.c = c;
         cursor_cell.fg = fg;
         cursor_cell.bg = bg;
-        cursor_cell.flags = flags;
+        cursor_cell.flags = flags | written;
         cursor_cell.extra = extra;
     }
 
@@ -1324,10 +1327,11 @@ impl<T> Term<T> {
         if !std::mem::take(&mut self.printing) || !self.config.xterm_js || self.grid.cursor.input_needs_wrap {
             return;
         }
-        let template = self.grid.cursor.template.clone();
-        let cell = self.grid.cursor_cell();
-        if cell.flags.contains(Flags::WIDE_CHAR_SPACER) && !cell.flags.contains(Flags::WRITTEN) {
-            let mut null = template;
+        // Kaava P12: the cell first, the pen only when it is needed (a clone takes a reference).
+        let point = self.grid.cursor.point;
+        let flags = self.grid[point.line][point.column].flags;
+        if flags.contains(Flags::WIDE_CHAR_SPACER) && !flags.contains(Flags::WRITTEN) {
+            let mut null = self.grid.cursor.template.clone();
             null.flags.remove(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
             null.c = ' ';
             null.set_zerowidth(&[]);
@@ -1369,8 +1373,7 @@ impl<T> Term<T> {
         if self.grid.cursor.input_needs_wrap {
             return;
         }
-        self.write_at_cursor(c);
-        self.grid.cursor_cell().flags.insert(Flags::WRITTEN | Flags::ZERO_WIDTH);
+        self.write_at_cursor(c, Flags::WRITTEN | Flags::ZERO_WIDTH);
         if self.grid.cursor.point.column + 1 < self.columns() {
             self.grid.cursor.point.column += 1;
         } else {
@@ -1423,9 +1426,14 @@ impl<T: EventListener> Handler for Term<T> {
     fn input(&mut self, c: char) {
         self.printing = true;
         // Number of cells the char will occupy (Kaava P3: the configured width function).
-        let width = match (self.config.char_width)(c) {
-            Some(width) => width,
-            None => return,
+        // Kaava P12: printable ASCII is one cell in every width table, without the indirect call.
+        let width = if (' '..='~').contains(&c) {
+            1
+        } else {
+            match (self.config.char_width)(c) {
+                Some(width) => width,
+                None => return,
+            }
         };
 
         // Kaava P7: as xterm.js 6 (`InputHandler.print`, unicode11 `charProperties`), a
@@ -1480,14 +1488,13 @@ impl<T: EventListener> Handler for Term<T> {
         }
 
         if width == 1 {
-            self.write_at_cursor(c);
-            self.grid.cursor_cell().flags.insert(Flags::WRITTEN);
+            self.write_at_cursor(c, Flags::WRITTEN);
         } else {
             if self.grid.cursor.point.column + 1 >= columns {
                 if self.mode.contains(TermMode::LINE_WRAP) {
                     // Insert placeholder before wide char if glyph does not fit in this row.
                     self.grid.cursor.template.flags.insert(Flags::LEADING_WIDE_CHAR_SPACER);
-                    self.write_at_cursor(' ');
+                    self.write_at_cursor(' ', Flags::empty());
                     self.grid.cursor.template.flags.remove(Flags::LEADING_WIDE_CHAR_SPACER);
                     let (column, history) = (self.grid.cursor.point.column, self.grid.history_size());
                     self.wrapline();
@@ -1508,14 +1515,13 @@ impl<T: EventListener> Handler for Term<T> {
 
             // Write full width glyph to current cursor cell.
             self.grid.cursor.template.flags.insert(Flags::WIDE_CHAR);
-            self.write_at_cursor(c);
+            self.write_at_cursor(c, Flags::WRITTEN);
             self.grid.cursor.template.flags.remove(Flags::WIDE_CHAR);
-            self.grid.cursor_cell().flags.insert(Flags::WRITTEN);
 
             // Write spacer to cell following the wide glyph.
             self.grid.cursor.point.column += 1;
             self.grid.cursor.template.flags.insert(Flags::WIDE_CHAR_SPACER);
-            self.write_at_cursor(' ');
+            self.write_at_cursor(' ', Flags::empty());
             self.grid.cursor.template.flags.remove(Flags::WIDE_CHAR_SPACER);
         }
 
@@ -1523,6 +1529,64 @@ impl<T: EventListener> Handler for Term<T> {
             self.grid.cursor.point.column += 1;
         } else {
             self.grid.cursor.input_needs_wrap = true;
+        }
+    }
+
+    /// Kaava P12: a run of printable ASCII, cell by cell as [`Handler::input`] prints each char,
+    /// without its per-char dispatch: with `Config::xterm_js`, outside insert mode, a char goes
+    /// straight into its cell unless a wrap is pending or the cell is half of a wide char (those
+    /// take `input`).
+    fn input_ascii(&mut self, s: &str) {
+        if !self.config.xterm_js || self.mode.contains(TermMode::INSERT) {
+            for c in s.chars() {
+                self.input(c);
+            }
+            return;
+        }
+        let bytes = s.as_bytes();
+        let cols = self.columns();
+        let mut i = 0;
+        while i < bytes.len() {
+            if self.grid.cursor.input_needs_wrap {
+                self.input(bytes[i] as char);
+                i += 1;
+                continue;
+            }
+            let template = &self.grid.cursor.template;
+            let (fg, bg, flags, extra) = (template.fg, template.bg, template.flags | Flags::WRITTEN, template.extra.clone());
+            let charset = self.charset;
+            let point = self.grid.cursor.point;
+            let row = &mut self.grid[point.line];
+            let mut col = point.column.0;
+            let mut wrap = false;
+            while i < bytes.len() {
+                let cell = &mut row[Column(col)];
+                if cell.flags.intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER) {
+                    break;
+                }
+                let c = bytes[i] as char;
+                cell.c = if charset == StandardCharset::Ascii || c == '_' { c } else { charset.map(c) };
+                cell.fg = fg;
+                cell.bg = bg;
+                cell.flags = flags;
+                cell.extra = extra.clone();
+                i += 1;
+                if col + 1 < cols {
+                    col += 1;
+                } else {
+                    wrap = true;
+                    break;
+                }
+            }
+            self.grid.cursor.point.column = Column(col);
+            self.grid.cursor.input_needs_wrap = wrap;
+            self.printing = true;
+            self.join_width = 1;
+            // Stopped at half of a wide char: that one char the slow way.
+            if !wrap && i < bytes.len() {
+                self.input(bytes[i] as char);
+                i += 1;
+            }
         }
     }
 

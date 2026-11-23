@@ -12,7 +12,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      }
  }
  
-@@ -505,6 +507,28 @@
+@@ -505,6 +507,36 @@
      /// A character to be displayed.
      fn input(&mut self, _c: char) {}
  
@@ -31,6 +31,14 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
 +        self.linefeed();
 +    }
 +
++    /// Kaava P12: a run of printable ASCII, each char as [`Handler::input`] prints it (the
++    /// default does just that); a handler may print the run faster.
++    fn input_ascii(&mut self, s: &str) {
++        for c in s.chars() {
++            self.input(c);
++        }
++    }
++
 +    /// Kaava P11: `CSI Ps b` (REP), done by the handler: `true` when it did it, `false` to have
 +    /// the parser repeat the last character it printed (upstream). xterm.js repeats only right
 +    /// after a print, and the whole cell (its combining marks too).
@@ -41,7 +49,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      /// Set cursor to position.
      fn goto(&mut self, _line: i32, _col: usize) {}
  
-@@ -1162,6 +1186,8 @@
+@@ -1162,6 +1194,8 @@
      Hidden,
      /// Strikeout text.
      Strike,
@@ -50,7 +58,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      /// Cancel bold.
      CancelBold,
      /// Cancel bold and dim.
-@@ -1178,6 +1204,8 @@
+@@ -1178,6 +1212,8 @@
      CancelHidden,
      /// Cancel strikeout.
      CancelStrike,
@@ -59,15 +67,23 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      /// Set indexed foreground color.
      Foreground(Color),
      /// Set indexed background color.
-@@ -1294,6 +1322,7 @@
+@@ -1293,7 +1329,15 @@
+     }
  
      #[inline]
++    fn print_ascii(&mut self, s: &str) {
++        // Kaava P12: the handler's run, if it has one.
++        self.handler.input_ascii(s);
++        self.state.preceding_char = s.chars().next_back();
++    }
++
++    #[inline]
      fn execute(&mut self, byte: u8) {
 +        self.handler.reset_join_state();
          match byte {
              C0::HT => self.handler.put_tab(1),
              C0::BS => self.handler.backspace(),
-@@ -1303,6 +1332,13 @@
+@@ -1303,6 +1347,13 @@
              C0::SUB => self.handler.substitute(),
              C0::SI => self.handler.set_active_charset(CharsetIndex::G0),
              C0::SO => self.handler.set_active_charset(CharsetIndex::G1),
@@ -81,7 +97,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
              _ => debug!("[unhandled] execute byte={:02x}", byte),
          }
      }
-@@ -1322,11 +1358,13 @@
+@@ -1322,11 +1373,13 @@
  
      #[inline]
      fn unhook(&mut self) {
@@ -95,7 +111,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
          let terminator = if bell_terminated { "\x07" } else { "\x1b\\" };
  
          fn unhandled(params: &[&[u8]]) {
-@@ -1354,7 +1392,7 @@
+@@ -1354,7 +1407,7 @@
                          .flat_map(|x| str::from_utf8(x))
                          .collect::<Vec<&str>>()
                          .join(";")
@@ -104,7 +120,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
                          .to_owned();
                      self.handler.set_title(Some(title));
                      return;
-@@ -1533,6 +1571,7 @@
+@@ -1533,6 +1586,7 @@
          has_ignored_intermediates: bool,
          action: char,
      ) {
@@ -112,7 +128,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
          macro_rules! unhandled {
              () => {{
                  debug!(
-@@ -1560,12 +1599,17 @@
+@@ -1560,12 +1614,17 @@
              ('A', []) => handler.move_up(next_param_or(1) as usize),
              ('B', []) | ('e', []) => handler.move_down(next_param_or(1) as usize),
              ('b', []) => {
@@ -136,7 +152,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
                  }
              },
              ('C', []) | ('a', []) => handler.move_forward(next_param_or(1) as usize),
-@@ -1700,6 +1744,8 @@
+@@ -1700,6 +1759,8 @@
              },
              ('n', []) => handler.device_status(next_param_or(0) as usize),
              ('P', []) => handler.delete_chars(next_param_or(1) as usize),
@@ -145,7 +161,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
              ('p', [b'$']) => {
                  let mode = next_param_or(0);
                  handler.report_mode(Mode::new(mode));
-@@ -1771,6 +1817,7 @@
+@@ -1771,6 +1832,7 @@
  
      #[inline]
      fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
@@ -153,7 +169,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
          macro_rules! unhandled {
              () => {{
                  debug!(
-@@ -1798,9 +1845,9 @@
+@@ -1798,9 +1860,9 @@
  
          match (byte, intermediates) {
              (b'B', intermediates) => configure_charset!(StandardCharset::Ascii, intermediates),
@@ -165,7 +181,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
                  self.handler.carriage_return();
              },
              (b'H', []) => self.handler.set_horizontal_tabstop(),
-@@ -1846,7 +1893,8 @@
+@@ -1846,7 +1908,8 @@
              [7] => Some(Attr::Reverse),
              [8] => Some(Attr::Hidden),
              [9] => Some(Attr::Strike),
@@ -175,7 +191,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
              [22] => Some(Attr::CancelBoldDim),
              [23] => Some(Attr::CancelItalic),
              [24] => Some(Attr::CancelUnderline),
-@@ -1854,6 +1902,8 @@
+@@ -1854,6 +1917,8 @@
              [27] => Some(Attr::CancelReverse),
              [28] => Some(Attr::CancelHidden),
              [29] => Some(Attr::CancelStrike),
@@ -392,12 +408,42 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
                  }
  
                  match err.error_len() {
-@@ -722,6 +843,8 @@
+@@ -720,8 +841,22 @@
+     /// Handle ground dispatch of print/execute for all characters in a string.
+     #[inline]
      fn ground_dispatch<P: Perform>(performer: &mut P, text: &str) {
-         for c in text.chars() {
+-        for c in text.chars() {
++        // Kaava P12: runs of printable ASCII go to `Perform::print_ascii` in one call.
++        let bytes = text.as_bytes();
++        let mut i = 0;
++        while i < bytes.len() {
++            let start = i;
++            while i < bytes.len() && (0x20..0x7f).contains(&bytes[i]) {
++                i += 1;
++            }
++            if i > start {
++                performer.print_ascii(&text[start..i]);
++            }
++            let Some(c) = text[i..].chars().next() else { break };
++            i += c.len_utf8();
              match c {
 +                // Kaava P9: xterm.js ignores ST in the ground state (no execute).
 +                '\u{9c}' => (),
                  '\x00'..='\x1f' | '\u{80}'..='\u{9f}' => performer.execute(c as u8),
                  _ => performer.print(c),
              }
+@@ -762,6 +897,14 @@
+     /// Draw a character to the screen and update states.
+     fn print(&mut self, _c: char) {}
+ 
++    /// Kaava P12: a run of printable ASCII (0x20..=0x7E), each char as [`Perform::print`] would
++    /// draw it (the default does just that).
++    fn print_ascii(&mut self, s: &str) {
++        for c in s.chars() {
++            self.print(c);
++        }
++    }
++
+     /// Execute a C0 or C1 control function.
+     fn execute(&mut self, _byte: u8) {}
+ 

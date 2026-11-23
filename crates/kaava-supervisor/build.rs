@@ -77,6 +77,8 @@ fn width_table() {
 static RANGES: &[(u32, u32, u8)] = &[
 ");
     let mut next = 0u32;
+    // The basic multilingual plane packed 2 bits a codepoint, for a lookup without the search.
+    let mut bmp = vec![0u8; 0x1_0000 / 4];
     for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.starts_with('#') && !l.is_empty()) {
         let bad = || panic!("{FIXTURE}:{}: expected `first last width` (hex, hex, 0-2): {line:?}", n + 1);
         let f: Vec<&str> = line.split(' ').collect();
@@ -85,11 +87,23 @@ static RANGES: &[(u32, u32, u8)] = &[
         let w: u8 = w.parse().ok().filter(|w| *w <= 2).unwrap_or_else(|| bad());
         assert!(a == next && b >= a, "{FIXTURE}:{}: ranges must be contiguous from 0 ({line:?})", n + 1);
         next = b + 1;
+        for cp in a..=b.min(0xffff) {
+            bmp[cp as usize / 4] |= w << (cp % 4 * 2);
+        }
         out.push_str(&format!("    (0x{a:x}, 0x{b:x}, {w}),
 "));
     }
     assert_eq!(next, 0x11_0000, "{FIXTURE} must cover every codepoint");
     out.push_str("];
+/// The widths of U+0000..U+FFFF, 2 bits each (codepoint `c` in bits `c % 4 * 2` of byte `c / 4`).
+static BMP: [u8; 0x4000] = [");
+    for (i, b) in bmp.iter().enumerate() {
+        out.push_str(if i % 32 == 0 { "
+    " } else { " " });
+        out.push_str(&format!("{b},"));
+    }
+    out.push_str("
+];
 ");
     let dest = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("width_table.rs");
     fs::write(&dest, out).unwrap_or_else(|e| panic!("cannot write {}: {e}", dest.display()));
