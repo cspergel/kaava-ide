@@ -216,11 +216,43 @@ describe('encodeKey in win32-input-mode (what Windows Terminal sends to ConPTY)'
   });
 });
 
+// Pause and Ctrl+Break, as WebView2 (Chromium) reports them on Windows. Ctrl+Pause makes the keyboard
+// send E0 46 (Break), which Windows reports as VK_CANCEL (0x03) with scan code 0x46 and the extended
+// flag (MapVirtualKeyW(VK_CANCEL, MAPVK_VK_TO_VSC_EX) is 0xE046 on this machine). Chromium maps that
+// scan code to code "Pause" (kCtrlPauseScanCode 0xE046 -> kPauseScanCode 0x0045,
+// ui/events/keycodes/keyboard_code_conversion_win.cc). Plain Pause is VK_PAUSE (0x13) with lParam
+// scan code 0x45, not extended. WT sends the record built from what Windows reported, with uChar from
+// ToUnicodeEx: 0x03 for VK_CANCEL alone or with Ctrl, nothing with Ctrl+Shift or Ctrl+Alt (checked
+// on this machine's US layout), nothing for VK_PAUSE. conhost raises CTRL_BREAK_EVENT for a key-down
+// whose VK is VK_CANCEL with Ctrl and without Alt (HandleGenericKeyEvent, src/host/input.cpp).
+describe('encodeKey: Pause and Ctrl+Break', () => {
+  it('Ctrl+Break is VK_CANCEL, scan code 0x46, enhanced, with ^C as its character', () => {
+    expect(encodeKey(key('Cancel', 'Pause', 3, ctrl), true)).toBe('\x1b[3;70;3;1;264;1_\x1b[3;70;3;0;264;1_');
+  });
+  it('Ctrl+Break keeps the other modifiers; with Shift it has no character', () => {
+    expect(encodeKey(key('Cancel', 'Pause', 3, { ctrlKey: true, shiftKey: true }), true)).toBe('\x1b[3;70;0;1;280;1_\x1b[3;70;0;0;280;1_');
+  });
+  it('Ctrl+Break is recognised by its virtual key even without a code', () => {
+    expect(encodeKey(key('Cancel', '', 3, ctrl), true)).toBe('\x1b[3;70;3;1;264;1_\x1b[3;70;3;0;264;1_');
+  });
+  it('Pause is VK_PAUSE, scan code 0x45, not enhanced, with no character', () => {
+    expect(encodeKey(key('Pause', 'Pause', 0x13), true)).toBe('\x1b[19;69;0;1;0;1_\x1b[19;69;0;0;0;1_');
+    expect(encodeKey(key('Pause', 'Pause', 0x13, shift), true)).toBe('\x1b[19;69;0;1;16;1_\x1b[19;69;0;0;16;1_');
+  });
+  it('Pause and Ctrl+Break are not clipboard keys and are not left to the OS', () => {
+    expect(clipboardAction(key('Cancel', 'Pause', 3, ctrl), true)).toBe('passthrough');
+    expect(leaveToOs(key('Cancel', 'Pause', 3, ctrl))).toBe(false);
+    expect(leaveToOs(key('Pause', 'Pause', 0x13))).toBe(false);
+  });
+});
+
 // Set-1 scan codes are the "Scan 1 Make" column of Microsoft's table in Keyboard Input Overview >
 // Scan Codes (learn.microsoft.com/windows/win32/inputdev/about-keyboard-input#scan-codes). A 0xE0xx
 // code is its low byte plus the enhanced-key flag. Virtual keys are winuser.h's VK_* values
 // (learn.microsoft.com/windows/win32/inputdev/virtual-key-codes). Typed out from those pages in
-// keyboard-row order, not read from the KEYS table.
+// keyboard-row order, not read from the KEYS table. Pause is the exception: its make code is
+// E1 1D 45, and Windows reports it in a key message as scan code 0x45, not extended (Chromium's
+// kPauseScanCode, ui/events/keycodes/keyboard_code_conversion_win.cc), which WT passes on.
 const E = true;
 const SCAN_SET_1: Record<string, [vk: number, sc: number, enhanced?: boolean]> = {
   Escape: [0x1b, 0x01], F1: [0x70, 0x3b], F2: [0x71, 0x3c], F3: [0x72, 0x3d], F4: [0x73, 0x3e],
@@ -239,7 +271,7 @@ const SCAN_SET_1: Record<string, [vk: number, sc: number, enhanced?: boolean]> =
   IntlBackslash: [0xe2, 0x56], KeyZ: [0x5a, 0x2c], KeyX: [0x58, 0x2d], KeyC: [0x43, 0x2e], KeyV: [0x56, 0x2f],
   KeyB: [0x42, 0x30], KeyN: [0x4e, 0x31], KeyM: [0x4d, 0x32], Comma: [0xbc, 0x33], Period: [0xbe, 0x34],
   Slash: [0xbf, 0x35],
-  Space: [0x20, 0x39], ContextMenu: [0x5d, 0x5d, E],
+  Space: [0x20, 0x39], ContextMenu: [0x5d, 0x5d, E], Pause: [0x13, 0x45],
   Insert: [0x2d, 0x52, E], Home: [0x24, 0x47, E], PageUp: [0x21, 0x49, E],
   Delete: [0x2e, 0x53, E], End: [0x23, 0x4f, E], PageDown: [0x22, 0x51, E],
   ArrowUp: [0x26, 0x48, E], ArrowLeft: [0x25, 0x4b, E], ArrowDown: [0x28, 0x50, E], ArrowRight: [0x27, 0x4d, E],

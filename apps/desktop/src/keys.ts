@@ -26,7 +26,7 @@
 // - the key-up is sent with the key-down, not on release;
 // - an auto-repeat is a fresh down/up pair rather than another key-down;
 // - right Ctrl/Alt are reported as left (AltGr is reported as WT does, LEFT_CTRL|RIGHT_ALT);
-// - keys with no scan code in the table below (media keys, F13-F24, Pause/Break) send no record.
+// - keys with no scan code in the table below (media keys, F13-F24) send no record.
 //   WT asks MapVirtualKey for one; a browser cannot, so they are left to xterm.js and the OS;
 // - Ctrl+Alt+letter on a non-Latin layout looks like an AltGr character (e.key is not the VK's
 //   letter), so it is left to xterm.js, which sends nothing. WT sends the record with no character.
@@ -110,6 +110,7 @@ const SCROLLLOCK_ON = 0x40;
 const CAPSLOCK_ON = 0x80;
 const ENHANCED_KEY = 0x100;
 
+const VK_CANCEL = 0x03; // Ctrl+Break
 const VK_SPACE = 0x20;
 const VK_F4 = 0x73;
 const isLetterVk = (vk: number): boolean => vk >= 0x41 && vk <= 0x5a; // VK_A to VK_Z
@@ -141,7 +142,16 @@ export const KEYS: Readonly<Record<string, readonly [number, number]>> = {
   Home: [0x24, 0x47], ArrowUp: [0x26, 0x48], PageUp: [0x21, 0x49], ArrowLeft: [0x25, 0x4b],
   ArrowRight: [0x27, 0x4d], End: [0x23, 0x4f], ArrowDown: [0x28, 0x50], PageDown: [0x22, 0x51],
   Insert: [0x2d, 0x52], Delete: [0x2e, 0x53], ContextMenu: [0x5d, 0x5d],
+  // Pause's make code is E1 1D 45; key messages report it as scan code 0x45, not extended.
+  Pause: [0x13, 0x45],
 };
+
+/**
+ * Ctrl+Break: the keyboard sends E0 46, which Windows reports as VK_CANCEL with scan code 0x46,
+ * extended. Chromium gives it code "Pause" (like Pause itself) and keyCode VK_CANCEL, so it is
+ * recognised by its virtual key. conhost raises CTRL_BREAK_EVENT for a VK_CANCEL key-down with Ctrl.
+ */
+const CTRL_BREAK_SC = 0x46;
 
 const ENHANCED = new Set([
   'Home', 'End', 'PageUp', 'PageDown', 'Insert', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
@@ -168,6 +178,8 @@ const ctrlAltTypedNothing = (e: KeyLike, vk: number): boolean =>
 
 /** The character Windows puts in the key record (uChar). */
 function unicodeChar(e: KeyLike, vk: number): number {
+  // ToUnicodeEx gives VK_CANCEL ^C, except with Shift or with Ctrl+Alt (US layout, as WT asks it).
+  if (vk === VK_CANCEL) return e.shiftKey || (e.ctrlKey && e.altKey) ? 0 : 0x03;
   switch (e.key) {
     case 'Enter': return e.ctrlKey ? 0x0a : 0x0d;
     case 'Backspace': return e.ctrlKey ? 0x7f : 0x08;
@@ -184,12 +196,12 @@ function unicodeChar(e: KeyLike, vk: number): number {
   return CTRL_PUNCT[e.key] ?? 0;
 }
 
-function controlKeyState(e: KeyLike): number {
+function controlKeyState(e: KeyLike, vk: number): number {
   let cs = 0;
   if (e.shiftKey) cs |= SHIFT_PRESSED;
   if (e.ctrlKey) cs |= LEFT_CTRL_PRESSED;
   if (e.altKey) cs |= e.getModifierState?.('AltGraph') ? RIGHT_ALT_PRESSED : LEFT_ALT_PRESSED;
-  if (ENHANCED.has(e.code)) cs |= ENHANCED_KEY;
+  if (vk === VK_CANCEL || ENHANCED.has(e.code)) cs |= ENHANCED_KEY;
   if (e.getModifierState?.('NumLock')) cs |= NUMLOCK_ON;
   if (e.getModifierState?.('ScrollLock')) cs |= SCROLLLOCK_ON;
   if (e.getModifierState?.('CapsLock')) cs |= CAPSLOCK_ON;
@@ -211,7 +223,7 @@ export function encodeKey(e: KeyLike, win32InputMode: boolean): string | null {
   // WT drops a record whose vk is 0 or >= 0xff, or whose scan code is 0 once MapVirtualKey has
   // had a go (Terminal::SendKeyEvent, GH#7064 and GH#7495). Without MapVirtualKey, a code missing
   // from KEYS has no scan code, so it is dropped too (and vk is 0 only when the code is missing).
-  const known = KEYS[e.code];
+  const known = e.keyCode === VK_CANCEL ? ([VK_CANCEL, CTRL_BREAK_SC] as const) : KEYS[e.code];
   if (!known) return null;
   const [tableVk, sc] = known;
   const vk = e.keyCode || tableVk;
@@ -221,6 +233,6 @@ export function encodeKey(e: KeyLike, win32InputMode: boolean): string | null {
     if (e.ctrlKey && e.altKey && !ctrlAltTypedNothing(e, vk)) return null; // an AltGr character
   }
   const uc = unicodeChar(e, vk);
-  const cs = controlKeyState(e);
+  const cs = controlKeyState(e, vk);
   return `\x1b[${vk};${sc};${uc};1;${cs};1_\x1b[${vk};${sc};${uc};0;${cs};1_`;
 }
