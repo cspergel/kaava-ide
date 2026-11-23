@@ -15,23 +15,38 @@
 //! [`MAX_FRAME_BYTES`] (a chunk that is not merged goes out as the frame it already is, with no
 //! copy). Across lanes, the writer takes the *primary* session first: the one the client says it
 //! shows ([`Backlog::set_focus`]), else the one it last sent input to ([`Backlog::note_input`]).
-//! Everything else, control messages included, goes in the order it was queued. Nothing a client does depends on the order
-//! of two sessions' output, so a keystroke echo never waits behind other sessions' backlog; it
-//! waits at most for one [`WRITE_BATCH`] already being written, plus what the socket holds.
+//! Everything else, control messages included, goes in the order it was queued, and the primary's
+//! output never goes ahead of a control message queued before it. Nothing a client does depends
+//! on the order of two sessions' output, so a keystroke echo never waits behind other sessions'
+//! backlog; it waits at most for one [`WRITE_BATCH`] already being written, plus what the socket
+//! holds. A control message (`Spawned`, `Sessions`, `Error`) waits at most for what was queued
+//! before it, however busy the primary session is, and never makes the primary wait for other
+//! lanes' older output; with no primary output waiting, a client can use a reply as a marker after
+//! the output of what it asked for earlier.
 //!
 //! # The bound: fair overrun
 //!
 //! Every queued byte (live output and replays, from when it is queued until the writer has
-//! written it) counts toward the connection's cap. Output that would take the count past it is
-//! queued only after the lanes *responsible* are overrun: each time the one holding the largest
-//! share of the queued bytes, where the primary session's share (and the input session's, if the
-//! client names a focus) counts [`PROTECTED_WEIGHT`] times less. That may be the arriving output's
-//! own lane, and it is then dropped. Output that has waited longer than [`MAX_QUEUE_AGE`] also
-//! overruns the lane holding the most (if it holds at least [`AGE_OVERRUN_MIN`]): the byte cap
-//! bounds memory, the age bounds how far behind the client is. Quiet sessions hold little, so they
-//! are overrun last. An overrun lane is marked stale, everything it has queued is dropped at once
-//! (so the bytes are freed even while the socket is blocked), and it is reported to the
-//! connection, which resyncs it later. A session never waits on a backlog.
+//! written it) is counted, and live output may not take the live part of that count past the
+//! connection's cap. Replays are not held to it: each is what the client asked for (or a resync),
+//! at most one scrollback per attachment, and dropping one only means sending it again. Live output
+//! that would pass the cap is queued only after the lanes *responsible* are overrun: each time the
+//! one holding the largest share of the queued live output, where the primary session's share
+//! (and the input session's, if the client names a focus) counts [`PROTECTED_WEIGHT`] times less.
+//! That may be the arriving output's own lane, and it is then dropped.
+//!
+//! Live output of a session other than the primary that has waited longer than [`MAX_QUEUE_AGE`]
+//! also overruns the lane holding the most live output, other than the primary's (if it holds at
+//! least [`AGE_OVERRUN_MIN`]): the byte cap bounds memory, the age bounds how far behind the
+//! client falls on what it does not show. The primary session is spared: it is sent first, so its
+//! own backlog holds up only itself, and overrunning it would swap that backlog for a replay of
+//! its whole scrollback (usually more), behind which its output would soon be too old again, and
+//! so on (the tab would never stream). It is left to the cap.
+//!
+//! Quiet sessions hold little live output, so they are overrun last, however big their replay.
+//! An overrun lane is marked stale, everything it has queued is dropped at once (so the bytes are
+//! freed even while the socket is blocked), and it is reported to the connection, which resyncs it
+//! later. A session never waits on a backlog.
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
@@ -101,13 +116,18 @@ enum Item {
 }
 
 impl Item {
-    /// What it counts toward the cap: its output bytes.
+    /// Its output bytes (replay or live).
     fn bytes(&self) -> usize {
         match self {
             Item::Output(c) => c.len(),
             Item::Replay(f) => f.len() - FRAME_HEADER,
             Item::Msg(_) => 0,
         }
+    }
+
+    /// The part of [`Self::bytes`] that is a replay.
+    fn replay(&self) -> usize {
+        if matches!(self, Item::Replay(_)) { self.bytes() } else { 0 }
     }
 }
 
@@ -117,17 +137,24 @@ struct Queue {
     items: VecDeque<(u64, Instant, Item)>,
     /// The output bytes in `items`.
     queued: usize,
+    /// The part of `queued` that is a replay.
+    replay: usize,
 }
 
 impl Queue {
+    /// The live output it holds: what it is overrun by.
+    fn live(&self) -> usize {
+        self.queued - self.replay
+    }
+
     /// The next message: its front item, with the output queued right behind it merged in.
-    fn pop_message(&mut self, max_frame: usize) -> (Message, usize) {
+    fn pop_message(&mut self, max_frame: usize) -> (Message, Taken) {
         let (_, _, first) = self.items.pop_front().expect("pop from an empty lane");
-        let (msg, n) = match first {
-            Item::Msg(m) => (text(&m), 0),
+        let (msg, n, replay) = match first {
+            Item::Msg(m) => (text(&m), 0, 0),
             Item::Replay(frame) => {
                 let n = frame.len() - FRAME_HEADER;
-                (Message::Binary(frame.into()), n)
+                (Message::Binary(frame.into()), n, n)
             }
             Item::Output(first) => {
                 let mut run = vec![first];
@@ -149,11 +176,12 @@ impl Queue {
                     }
                     Message::Binary(frame.into())
                 };
-                (msg, len)
+                (msg, len, 0)
             }
         };
         self.queued -= n;
-        (msg, n)
+        self.replay -= replay;
+        (msg, Taken { bytes: n, replay })
     }
 }
 
@@ -165,6 +193,8 @@ fn text(m: &ServerMsg) -> Message {
 struct State {
     /// Bytes in the lanes plus bytes the writer has taken and not yet released.
     queued: usize,
+    /// The part of `queued` that is live output (not a replay): what the cap bounds.
+    live: usize,
     peak: usize,
     overruns: usize,
     lanes: HashMap<u64, Queue>,
@@ -186,11 +216,13 @@ impl State {
 
     fn push(&mut self, lane: u64, item: Item, now: Instant) {
         self.seq += 1;
-        let n = item.bytes();
+        let (n, replay) = (item.bytes(), item.replay());
         let q = self.lanes.get_mut(&lane).expect("push to an open lane");
         q.items.push_back((self.seq, now, item));
         q.queued += n;
+        q.replay += replay;
         self.queued += n;
+        self.live += n - replay;
         self.peak = self.peak.max(self.queued);
     }
 
@@ -202,19 +234,25 @@ impl State {
         Some(session) == self.focus || Some(session) == self.input
     }
 
-    /// The lane to overrun next: the largest weighted share of what the lanes hold, among those
-    /// holding at least `min` bytes.
-    fn victim(&self, min: usize) -> Option<u64> {
+    /// The lane to overrun next: the largest weighted share of the live output the lanes hold,
+    /// among those holding at least `min` bytes of it, leaving out session `spare`'s.
+    fn victim(&self, min: usize, spare: Option<SessionId>) -> Option<u64> {
         self.lanes
             .values()
-            .filter(|q| q.queued > 0 && q.queued >= min)
-            .max_by_key(|q| if self.protected(q.lane.session) { q.queued / PROTECTED_WEIGHT } else { q.queued })
+            .filter(|q| Some(q.lane.session) != spare && q.live() > 0 && q.live() >= min)
+            .max_by_key(|q| if self.protected(q.lane.session) { q.live() / PROTECTED_WEIGHT } else { q.live() })
             .map(|q| q.lane.id)
     }
 
-    /// When the longest-waiting item still queued was queued.
-    fn oldest(&self) -> Option<Instant> {
-        self.lanes.values().filter_map(|q| q.items.front().map(|(_, at, _)| *at)).min()
+    /// When the longest-waiting live output still queued, other than session `spare`'s, was
+    /// queued.
+    fn oldest(&self, spare: Option<SessionId>) -> Option<Instant> {
+        self.lanes
+            .values()
+            .filter(|q| Some(q.lane.session) != spare)
+            // Behind at most its `Attached` and replay.
+            .filter_map(|q| q.items.iter().find(|(_, _, item)| matches!(item, Item::Output(_))).map(|(_, at, _)| *at))
+            .min()
     }
 
     /// Removes a lane and everything it holds; marks it stale.
@@ -222,7 +260,15 @@ impl State {
         let q = self.lanes.remove(&lane)?;
         q.lane.set_stale();
         self.queued -= q.queued;
+        self.live -= q.live();
         Some(q.lane)
+    }
+
+    /// `taken` has been written (or the write failed).
+    fn release(&mut self, taken: Taken) {
+        debug_assert!(self.queued >= taken.bytes && self.live >= taken.bytes - taken.replay, "released {taken:?} of {} queued", self.queued);
+        self.queued -= taken.bytes;
+        self.live -= taken.bytes - taken.replay;
     }
 
     fn is_empty(&self) -> bool {
@@ -234,7 +280,16 @@ impl State {
 #[derive(Debug)]
 pub struct Batch {
     pub messages: Vec<Message>,
+    pub taken: Taken,
+}
+
+/// Output bytes the writer has taken: they stay counted until [`Backlog::release`]d.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Taken {
+    /// Every output byte (replay and live).
     pub bytes: usize,
+    /// The part of `bytes` that is a replay.
+    pub replay: usize,
 }
 
 /// See the module docs.
@@ -250,7 +305,7 @@ pub struct Backlog {
 }
 
 impl Backlog {
-    /// `cap`: most output bytes queued; `low_water`: see [`Self::below_low_water`].
+    /// `cap`: most live output bytes queued; `low_water`: see [`Self::below_low_water`].
     pub fn new(cap: usize, low_water: usize) -> Self {
         Self { cap, low_water, max_age: MAX_QUEUE_AGE, state: Mutex::default(), ready: Notify::new(), drained: Notify::new(), reports: None }
     }
@@ -265,6 +320,7 @@ impl Backlog {
         Self { reports: Some(reports), ..Self::new(cap, low_water) }
     }
 
+    /// Every output byte queued or being written, replays included.
     pub fn queued(&self) -> usize {
         self.state.lock().unwrap().queued
     }
@@ -282,6 +338,14 @@ impl Backlog {
     /// The output bytes `lane` holds (0 once it is gone).
     pub fn queued_for(&self, lane: &Lane) -> usize {
         self.state.lock().unwrap().lanes.get(&lane.id).map_or(0, |q| q.queued)
+    }
+
+    /// Takes every live output chunk still queued, in no particular order (their counts stay).
+    #[cfg(test)]
+    pub(crate) fn take_chunks(&self) -> Vec<Chunk> {
+        let mut st = self.state.lock().unwrap();
+        let items = st.lanes.values_mut().flat_map(|q| std::mem::take(&mut q.items));
+        items.filter_map(|(_, _, item)| if let Item::Output(c) = item { Some(c) } else { None }).collect()
     }
 
     /// The session the client shows (`None`: none).
@@ -325,7 +389,7 @@ impl Backlog {
             return;
         }
         let (alive, exit_code, now) = (info.alive, info.exit_code, Instant::now());
-        st.lanes.insert(lane.id, Queue { lane: Arc::clone(lane), items: VecDeque::new(), queued: 0 });
+        st.lanes.insert(lane.id, Queue { lane: Arc::clone(lane), items: VecDeque::new(), queued: 0, replay: 0 });
         st.push(lane.id, Item::Msg(ServerMsg::Attached { session: info }), now);
         st.push(lane.id, Item::Replay(replay_frame), now);
         if !alive {
@@ -351,10 +415,12 @@ impl Backlog {
         let (accepted, before, after) = {
             let mut st = self.state.lock().unwrap();
             let before = st.queued;
-            // Fallen too far behind: whoever holds the most goes, if that is a real share.
+            // Fallen too far behind on a session it does not show: whoever holds the most live
+            // output goes, if that is a real share. Never the primary session (module docs).
+            let primary = st.primary();
             if n > 0
-                && st.oldest().is_some_and(|at| now.saturating_duration_since(at) > self.max_age)
-                && let Some(victim) = st.victim(AGE_OVERRUN_MIN)
+                && st.oldest(primary).is_some_and(|at| now.saturating_duration_since(at) > self.max_age)
+                && let Some(victim) = st.victim(AGE_OVERRUN_MIN, primary)
             {
                 st.overruns += 1;
                 overrun.extend(st.remove(victim));
@@ -363,15 +429,15 @@ impl Backlog {
                 if st.finished || !st.lanes.contains_key(&lane.id) {
                     break false;
                 }
-                if n == 0 || st.queued + n <= self.cap {
+                if n == 0 || st.live + n <= self.cap {
                     st.push(lane.id, item, now);
                     break true;
                 }
-                // If dropping everything still queued would not make room (the rest is being
-                // written, or the chunk alone is too big), dropping others helps no one: the
-                // arriving lane goes.
-                let droppable: usize = st.lanes.values().map(|q| q.queued).sum();
-                let victim = if st.queued - droppable + n > self.cap { lane.id } else { st.victim(0).unwrap_or(lane.id) };
+                // If dropping all the live output still queued would not make room (the rest is
+                // being written, or the chunk alone is too big), dropping others helps no one:
+                // the arriving lane goes.
+                let droppable: usize = st.lanes.values().map(Queue::live).sum();
+                let victim = if st.live - droppable + n > self.cap { lane.id } else { st.victim(0, None).unwrap_or(lane.id) };
                 st.overruns += 1;
                 overrun.extend(st.remove(victim));
             };
@@ -416,11 +482,12 @@ impl Backlog {
             q.lane.set_stale();
         }
         st.lanes.clear();
-        st.queued = 0;
+        (st.queued, st.live) = (0, 0);
     }
 
     /// The next messages to send, in order, as soon as there are any: the primary session's
-    /// output, then everything else in the order it was queued, up to about
+    /// output (but not ahead of an older control message), then everything else in the order it
+    /// was queued, up to about
     /// [`WRITE_BATCH`] output bytes. `None` once finished and empty. Never waits while something
     /// is queued.
     pub async fn next(&self) -> Option<Batch> {
@@ -441,16 +508,15 @@ impl Backlog {
         }
     }
 
-    /// `n` output bytes of a [`Batch`] have been written (or the write failed).
-    pub fn release(&self, n: usize) {
-        if n == 0 {
+    /// A [`Batch`]'s output bytes have been written (or the write failed).
+    pub fn release(&self, taken: Taken) {
+        if taken.bytes == 0 {
             return;
         }
         let (before, after) = {
             let mut st = self.state.lock().unwrap();
             let before = st.queued;
-            debug_assert!(before >= n, "released {n} of {before} queued bytes");
-            st.queued -= n;
+            st.release(taken);
             (before, st.queued)
         };
         self.crossed(before, after);
@@ -483,30 +549,40 @@ fn take(st: &mut State, budget: usize, max_frame: usize) -> Option<Batch> {
         return None;
     }
     let mut messages = Vec::new();
-    let mut bytes = 0;
+    let mut taken = Taken::default();
     let primary = st.primary();
-    while bytes < budget {
-        // The primary lane first, then whatever was queued first (a control message counts as
-        // its own lane); `None` is a control message.
-        let lane = st
-            .lanes
-            .values()
-            .filter_map(|q| q.items.front().map(|(seq, _, _)| (Some(q.lane.session) != primary, *seq, Some(q.lane.id))));
-        let control = st.control.front().map(|(seq, _)| (true, *seq, None));
-        match lane.chain(control).min() {
+    while taken.bytes < budget {
+        // The oldest next item of the primary's lane, or of the others; `None` is a control message.
+        let oldest = |of_primary: bool| {
+            st.lanes
+                .values()
+                .filter(|q| (Some(q.lane.session) == primary) == of_primary)
+                .filter_map(|q| q.items.front().map(|(seq, _, _)| (*seq, Some(q.lane.id))))
+                .min()
+        };
+        let control = st.control.front().map(|(seq, _)| (*seq, None));
+        // The primary first, unless a control message was queued before its next item: then
+        // that message (not other lanes' older output, which the primary does not wait for).
+        let next = match (oldest(true), control) {
+            (Some(p), Some(c)) if c < p => Some(c),
+            (Some(p), _) => Some(p),
+            (None, _) => [oldest(false), control].into_iter().flatten().min(),
+        };
+        match next {
             None => break,
-            Some((_, _, None)) => {
+            Some((_, None)) => {
                 let (_, m) = st.control.pop_front().expect("picked");
                 messages.push(text(&m));
             }
-            Some((_, _, Some(id))) => {
-                let (m, n) = st.lanes.get_mut(&id).expect("picked from the map").pop_message(max_frame);
+            Some((_, Some(id))) => {
+                let (m, t) = st.lanes.get_mut(&id).expect("picked from the map").pop_message(max_frame);
                 messages.push(m);
-                bytes += n;
+                taken.bytes += t.bytes;
+                taken.replay += t.replay;
             }
         }
     }
-    Some(Batch { messages, bytes })
+    Some(Batch { messages, taken })
 }
 
 #[cfg(test)]
@@ -553,7 +629,7 @@ mod tests {
             let mut st = b.state.lock().unwrap();
             let Some(batch) = take(&mut st, budget, max_frame) else { break };
             drop(st);
-            b.release(batch.bytes);
+            b.release(batch.taken);
             batches.push(shown(batch.messages));
         }
         batches
@@ -668,7 +744,7 @@ mod tests {
         }
         let mut st = b.state.lock().unwrap();
         let first = take(&mut st, 250, 100).unwrap();
-        assert_eq!((first.messages.len(), first.bytes), (3, 300));
+        assert_eq!((first.messages.len(), first.taken.bytes), (3, 300));
         drop(st);
         b.note_input(2);
         assert!(out(&b, &l2, "echo"));
@@ -775,8 +851,11 @@ mod tests {
         assert!(out(&b, &l2, "abc"));
         assert!(!out(&b, &l2, "defg"), "the in-flight bytes were not counted");
         assert!(l2.is_stale() && !l1.is_stale());
-        b.release(batch.bytes);
+        b.release(batch.taken);
         assert_eq!(b.queued(), 0);
+        // Once written, the bytes no longer count: a whole cap of output fits again.
+        assert!(out(&b, &l1, &"z".repeat(10)), "written bytes still count toward the cap");
+        assert_eq!(b.overruns(), 1);
     }
 
     /// Letting go of a lane is not an overrun: no report, and what it held is freed.
@@ -798,7 +877,7 @@ mod tests {
         b.open(&lane, info(1, true), encode_output(1, &[b'r'; 200])); // a replay may exceed the cap
         assert_eq!((b.queued(), b.peak()), (200, 200));
         let batch = take(&mut b.state.lock().unwrap(), 1, MAX_FRAME_BYTES).unwrap();
-        assert_eq!(batch.bytes, 200);
+        assert_eq!(batch.taken, Taken { bytes: 200, replay: 200 });
         let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
         rt.block_on(async {
             let waiter = tokio::spawn({
@@ -806,11 +885,205 @@ mod tests {
                 async move { b.below_low_water().await }
             });
             tokio::task::yield_now().await;
-            b.release(batch.bytes);
+            b.release(batch.taken);
             tokio::time::timeout(std::time::Duration::from_secs(5), waiter).await.expect("waiter not woken").unwrap();
         });
         assert!(out(&b, &lane, &"x".repeat(100)) && !out(&b, &lane, "y"));
     }
+
+    fn kib(l: &Lane, n: usize) -> Event {
+        Event::Output(l.session, Chunk::new(l.session, &vec![b'x'; n << 10]))
+    }
+
+    /// A lane of live session `id` whose `Attached` and a replay of `replay` bytes are queued.
+    fn opened(b: &Backlog, id: SessionId, replay: usize) -> Arc<Lane> {
+        let lane = Lane::new(u64::from(id), id);
+        b.open(&lane, info(id, true), encode_output(id, &vec![b'0' + id as u8; replay]));
+        lane
+    }
+
+    /// The visible session behind a 2 MiB/s client, just resynced: its 4 MiB replay is being
+    /// written (about 2 s) while it keeps writing 100 KiB/s. Its live output queues behind the
+    /// replay and is soon older than the age bound, but overrunning it would only replace that
+    /// backlog with another 4 MiB replay, over and over: the tab would never stream live. It is
+    /// left to the byte cap.
+    #[test]
+    fn the_visible_session_is_never_overrun_for_age_while_its_replay_is_written() {
+        for primary in ["focus", "input"] {
+            let b = Backlog::new(MAX_QUEUED, 1 << 20);
+            match primary {
+                "focus" => b.set_focus(Some(1)),
+                _ => b.note_input(1),
+            }
+            let lane = opened(&b, 1, 4 << 20);
+            let replay = take(&mut b.state.lock().unwrap(), WRITE_BATCH, MAX_FRAME_BYTES).unwrap();
+            assert_eq!(replay.taken.bytes, 4 << 20, "the replay is not in flight");
+            let t0 = Instant::now();
+            for i in 0..300 {
+                assert!(b.push_at(&lane, &kib(&lane, 1), t0 + Duration::from_millis(10 * i)), "{primary}: overrun at {} ms", 10 * i);
+            }
+            assert_eq!(b.overruns(), 0, "{primary}");
+        }
+    }
+
+    /// What the age bound is for still holds: a hidden flood behind a slow client is overrun once
+    /// its output has waited too long, while the visible session's replay is being written.
+    #[test]
+    fn a_hidden_flood_is_still_overrun_for_age_while_the_visible_replay_is_written() {
+        let b = Backlog::new(MAX_QUEUED, 1 << 20);
+        b.set_focus(Some(1));
+        let (visible, flood) = (opened(&b, 1, 4 << 20), lane(&b, 2));
+        take(&mut b.state.lock().unwrap(), WRITE_BATCH, MAX_FRAME_BYTES).unwrap();
+        let t0 = Instant::now();
+        let mut overrun_at = None;
+        for i in 0..300 {
+            let at = t0 + Duration::from_millis(10 * i);
+            assert!(b.push_at(&visible, &kib(&visible, 1), at), "the visible session was overrun at {} ms", 10 * i);
+            if !flood.is_stale() {
+                b.push_at(&flood, &kib(&flood, 8), at);
+            }
+            if flood.is_stale() && overrun_at.is_none() {
+                overrun_at = Some(10 * i);
+            }
+        }
+        let at = overrun_at.expect("the hidden flood was never overrun");
+        assert!((500..=520).contains(&at), "overrun at {at} ms, not once its output was older than the age bound");
+        assert_eq!(b.overruns(), 1);
+    }
+
+    /// The primary session is neither what the age bound is measured on nor what it overruns:
+    /// however old and big its backlog, a hidden lane whose own output is fresh stays, and a
+    /// hidden lane whose output is too old goes, not the primary.
+    #[test]
+    fn the_age_bound_neither_counts_nor_overruns_the_primary_session() {
+        let b = Backlog::new(MAX_QUEUED, 1 << 20).max_age(Duration::from_millis(100));
+        b.set_focus(Some(1));
+        let (visible, hidden) = (lane(&b, 1), lane(&b, 2));
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        assert!(b.push_at(&visible, &kib(&visible, 1024), t0));
+        assert!(b.push_at(&hidden, &kib(&hidden, 100), at(150)) && b.push_at(&hidden, &kib(&hidden, 1), at(200)));
+        assert!(!visible.is_stale() && !hidden.is_stale(), "the hidden lane's output had waited 50 ms; only the visible one's was old");
+        assert!(b.push_at(&visible, &kib(&visible, 1), at(251)));
+        assert!(hidden.is_stale() && !visible.is_stale(), "overrun: visible {}, hidden {}", visible.is_stale(), hidden.is_stale());
+    }
+
+    /// The age bound chooses by live output: a quiet tab's replay, however big, does not make it
+    /// the lane that holds the client up.
+    #[test]
+    fn the_age_bound_picks_the_lane_with_the_most_live_output_not_the_biggest_replay() {
+        let b = Backlog::new(MAX_QUEUED, 1 << 20).max_age(Duration::from_millis(100));
+        b.set_focus(Some(9));
+        let (quiet, busy) = (opened(&b, 2, 1 << 20), lane(&b, 3));
+        let t0 = Instant::now();
+        assert!(b.push_at(&quiet, &kib(&quiet, 10), t0) && b.push_at(&busy, &kib(&busy, 100), t0));
+        assert!(b.push_at(&quiet, &kib(&quiet, 1), t0 + Duration::from_millis(101)));
+        assert!(busy.is_stale() && !quiet.is_stale(), "overrun: quiet {}, busy {}", quiet.is_stale(), busy.is_stale());
+    }
+
+    /// How long a lane has waited is how long its live output has: a replay that waited behind
+    /// others is what the client asked for, not output it fell behind on.
+    #[test]
+    fn a_lanes_age_is_its_live_outputs_not_its_replays() {
+        let b = Backlog::new(MAX_QUEUED, 1 << 20).max_age(Duration::from_millis(100));
+        b.set_focus(Some(9));
+        let t0 = Instant::now();
+        let restored = opened(&b, 2, 1 << 20); // queued now, at about t0
+        assert!(b.push_at(&restored, &kib(&restored, 100), t0 + Duration::from_millis(150)));
+        assert!(b.push_at(&restored, &kib(&restored, 1), t0 + Duration::from_millis(200)));
+        assert!(!restored.is_stale(), "overrun for its replay's age");
+        assert!(b.push_at(&restored, &kib(&restored, 1), t0 + Duration::from_millis(251)) || restored.is_stale());
+        assert!(restored.is_stale(), "its live output waited 101 ms");
+    }
+
+    /// The UI restores four tabs with full scrollbacks at once to a 2 MiB/s client: 16 MiB of
+    /// replays, twice the cap, which take 8 s to write. The visible tab writes 50 KiB/s, the hidden
+    /// ones a status line now and then. Replays are what the client asked for: none is overrun
+    /// (to be sent again), each session gets exactly one `Attached` and one whole replay, and the
+    /// live output after it.
+    #[test]
+    fn restoring_full_tabs_to_a_slow_client_overruns_no_replay() {
+        const REPLAY: usize = 4 << 20;
+        const RATE: f64 = 2.0 * 1024.0 * 1024.0;
+        let (tx, mut reports) = unbounded_channel();
+        let b = Backlog::with_reports(MAX_QUEUED, 1 << 20, tx);
+        b.set_focus(Some(1));
+        let lanes: Vec<_> = (1..=4).map(|id| opened(&b, id, REPLAY)).collect();
+        let t0 = Instant::now();
+        let (mut attached, mut replays, mut live) = ([0; 5], [0; 5], [0; 5]);
+        let mut in_flight: Option<(Instant, Batch)> = None;
+        for step in 0..1200 {
+            let now = t0 + Duration::from_millis(10 * step);
+            assert!(b.push_at(&lanes[0], &Event::Output(1, Chunk::new(1, &[b'v'; 512])), now), "the visible tab was overrun");
+            if step % 10 == 0 {
+                for l in &lanes[1..] {
+                    assert!(b.push_at(l, &Event::Output(l.session, Chunk::new(l.session, &[b's'; 200])), now), "hidden {} was overrun", l.session);
+                }
+            }
+            if in_flight.as_ref().is_some_and(|(done, _)| now >= *done) {
+                b.release(in_flight.take().unwrap().1.taken);
+            }
+            if in_flight.is_none()
+                && let Some(batch) = take(&mut b.state.lock().unwrap(), WRITE_BATCH, MAX_FRAME_BYTES)
+            {
+                for m in &batch.messages {
+                    match m {
+                        Message::Text(t) => {
+                            if let Ok(ServerMsg::Attached { session }) = serde_json::from_str(t.as_str()) {
+                                attached[session.session_id as usize] += 1;
+                            }
+                        }
+                        Message::Binary(f) => {
+                            let (id, data) = decode_output(f).unwrap();
+                            if data.len() == REPLAY && data.iter().all(|&c| c == b'0' + id as u8) {
+                                replays[id as usize] += 1;
+                            } else {
+                                live[id as usize] += data.len();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let done = now + Duration::from_secs_f64(batch.taken.bytes as f64 / RATE);
+                in_flight = Some((done, batch));
+            }
+        }
+        assert_eq!((b.overruns(), reports.try_recv().ok().map(|l| l.session())), (0, None));
+        assert_eq!((attached, replays), ([0, 1, 1, 1, 1], [0, 1, 1, 1, 1]));
+        assert!(live[1..].iter().all(|&n| n > 0), "no live output after the replays: {live:?}");
+    }
+
+    /// Control messages (`Spawned`, `Sessions`, `Error`) keep their place: one queued while the
+    /// visible session keeps the writer busy goes out once the visible session's output queued
+    /// before it has, before any queued after it, not once the session falls quiet. Nor does it
+    /// make the visible session wait for a hidden one's older backlog.
+    #[test]
+    fn a_control_message_is_not_held_behind_a_busy_primary_session() {
+        let b = Backlog::new(MAX_QUEUED, 1);
+        let (l, hidden) = (lane(&b, 1), lane(&b, 2));
+        b.set_focus(Some(1));
+        assert!(out(&b, &hidden, &"h".repeat(MAX_FRAME_BYTES)) && out(&b, &hidden, &"h".repeat(MAX_FRAME_BYTES)));
+        let error = r#"{"type":"error","message":"x"}"#.to_string();
+        // Whole frames (none merged), "b" queued before the error and "a" after it.
+        let frame = |c: &str| c.repeat(MAX_FRAME_BYTES);
+        for _ in 0..3 {
+            assert!(out(&b, &l, &frame("b")));
+        }
+        b.send(ServerMsg::Error { message: "x".into() });
+        let mut sent = Vec::new();
+        for _ in 0..6 {
+            // Always more queued for the visible session than a batch takes.
+            for _ in 0..2 {
+                assert!(out(&b, &l, &frame("a")));
+            }
+            let batch = take(&mut b.state.lock().unwrap(), WRITE_BATCH, MAX_FRAME_BYTES).unwrap();
+            b.release(batch.taken);
+            sent.extend(shown(batch.messages).into_iter().map(|m| if m == error { m } else { m[..3].to_string() }));
+        }
+        assert_eq!(sent[..5], ["1:b", "1:b", "1:b", &error, "1:a"], "{sent:?}");
+    }
+
+    const MAX_QUEUED: usize = 8 << 20;
 
     /// After `finish`, what is queued still goes out, then the writer is told to stop.
     #[tokio::test]

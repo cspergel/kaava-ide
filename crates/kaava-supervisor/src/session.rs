@@ -45,8 +45,9 @@ use crate::{
 pub const COALESCE_WINDOW: Duration = Duration::from_millis(1);
 /// A held batch is sent as soon as it holds this many bytes.
 pub const COALESCE_MAX: usize = 64 * 1024;
-/// What a held batch starts with room for (it grows if a batch is bigger). Not [`COALESCE_MAX`]:
-/// a sent batch keeps its allocation while it is queued, so it should not be mostly empty.
+/// What a held batch starts with room for (it grows if a batch is bigger), so that a flood's
+/// batches seldom reallocate as they grow. A batch is sent in an allocation of at most about twice
+/// its size (see [`Coalescer::take`]): a queued batch costs about what a connection counts for it.
 const HELD_START: usize = 8 * 1024;
 
 /// One piece of a session's output, kept as a ready-to-send output frame (the
@@ -67,6 +68,12 @@ impl Chunk {
     /// The whole frame, header included (a reference count, not a copy).
     pub fn frame(&self) -> Bytes {
         self.0.clone()
+    }
+
+    /// The bytes its allocation holds (it must be the only handle to it).
+    #[cfg(test)]
+    pub(crate) fn into_capacity(self) -> usize {
+        self.0.try_into_mut().expect("the chunk is shared").capacity()
     }
 }
 
@@ -146,13 +153,22 @@ impl Coalescer {
         if self.due.is_some_and(|d| now >= d) { self.take() } else { None }
     }
 
-    /// The held batch, due or not.
+    /// The held batch, due or not. `Bytes::from(Vec)` keeps the whole allocation, which stays in
+    /// memory as long as the batch is queued anywhere, while a connection's cap counts only its
+    /// bytes: a batch that fills less than half of it is moved into one of its own size first.
+    /// That is a copy only of batches smaller than [`HELD_START`] / 2 (a status redraw, not a
+    /// flood: once grown past its start, a `Vec` is always at least half full), and none for a
+    /// chunk sent on its own, which is allocated at its size.
     fn take(&mut self) -> Option<Chunk> {
         self.due = None;
         if self.held.is_empty() {
             return None;
         }
-        Some(Chunk(Bytes::from(std::mem::take(&mut self.held))))
+        let mut held = std::mem::take(&mut self.held);
+        if held.len() < held.capacity() / 2 {
+            held.shrink_to_fit();
+        }
+        Some(Chunk(Bytes::from(held)))
     }
 }
 
@@ -210,7 +226,8 @@ impl Timers {
             };
             let now = Instant::now();
             if next > now {
-                // Every deadline is an arrival plus the same window, so none armed meanwhile is
+                // Every deadline is an arrival plus the same window, and arrivals are read under
+                // the `sessions` lock that arming is done under, so none armed meanwhile is
                 // earlier than this one.
                 std::thread::sleep(next - now);
                 continue;
@@ -344,11 +361,19 @@ type Sessions = Arc<Mutex<HashMap<SessionId, Session>>>;
 
 /// The reader thread's output callback.
 fn record_output(sessions: &Sessions, timers: &Arc<Timers>, id: SessionId, bytes: &[u8]) {
-    record_output_at(sessions, timers, id, bytes, Instant::now());
+    record_output_with(sessions, timers, id, bytes, Instant::now);
 }
 
+#[cfg(test)]
 fn record_output_at(sessions: &Sessions, timers: &Arc<Timers>, id: SessionId, bytes: &[u8], now: Instant) {
+    record_output_with(sessions, timers, id, bytes, || now);
+}
+
+fn record_output_with(sessions: &Sessions, timers: &Arc<Timers>, id: SessionId, bytes: &[u8], clock: impl FnOnce() -> Instant) {
     let mut map = sessions.lock().unwrap();
+    // Read under the lock that every `arm` is made under, so deadlines are armed in the order of
+    // their instants (see `Timers::run`), however long the lock was waited for.
+    let now = clock();
     if let Some(s) = map.get_mut(&id)
         // If the waiter's drain wait timed out, the reader can still deliver bytes after `Exited`;
         // nothing may follow `Exited`, in the stream or in the scrollback a reattach replays.
@@ -832,6 +857,51 @@ mod tests {
         assert_eq!(drain(&mut rx), vec![out(1, "a"), out(1, "b"), Event::Exited(1, Some(3))]);
         fire_due(&sessions, &timers, t0 + 5 * MS);
         assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
+    }
+
+    /// What a connection counts for queued output is about what it costs: a held batch keeps no
+    /// more allocation than about twice its bytes, however small it is. Claude-like sessions
+    /// behind a stalled client queue thousands of small batches, which the cap must bound.
+    #[test]
+    fn a_held_batch_holds_about_as_much_memory_as_it_counts() {
+        let backlog = Arc::new(Backlog::new(1 << 30, 1));
+        let lane = Lane::new(1, 1);
+        backlog.open(&lane, info(1), kaava_ipc::encode_output(1, b""));
+        let sessions = live_session_without_process(1, [(1, Subscriber::Backlog(Arc::clone(&backlog), lane))]);
+        let timers = Arc::new(Timers::new(true));
+        let t0 = Instant::now();
+        for i in 0..1000 {
+            // A status redraw: a lone chunk, then two more back to back (held, merged, sent).
+            let t = quiet(t0, i);
+            for (k, n) in [(0, 60), (1, 70), (2, 80)] {
+                record_output_at(&sessions, &timers, 1, &[b'x'; 80][..n], t + k * US);
+            }
+            fire_due(&sessions, &timers, t + 5 * MS);
+        }
+        let counted = backlog.queued();
+        assert_eq!(counted, 1000 * 210);
+        let chunks = backlog.take_chunks();
+        drop(sessions);
+        assert_eq!(chunks.len(), 2000, "not one lone chunk and one held batch per redraw");
+        let headers = chunks.len() * FRAME_HEADER;
+        let allocated: usize = chunks.into_iter().map(Chunk::into_capacity).sum();
+        assert!(allocated <= 2 * counted + headers, "{allocated} bytes allocated for {counted} counted");
+    }
+
+    /// A chunk's arrival time is read with the `sessions` lock held, so deadlines are armed in
+    /// the order of their instants (the timer thread sleeps until the earliest it has seen, and
+    /// relies on none armed meanwhile being earlier).
+    #[test]
+    fn the_arrival_time_is_read_under_the_sessions_lock() {
+        let (sub, _rx) = subscriber(1);
+        let sessions = live_session_without_process(1, [sub]);
+        let timers = Arc::new(Timers::new(true));
+        let held = std::cell::Cell::new(None);
+        record_output_with(&sessions, &timers, 1, b"k", || {
+            held.set(Some(sessions.try_lock().is_err()));
+            Instant::now()
+        });
+        assert_eq!(held.get(), Some(true), "the arrival time was read without the lock");
     }
 
     /// The real timer thread sends a held batch with no further output to push it out.

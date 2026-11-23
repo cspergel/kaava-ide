@@ -6,7 +6,8 @@
 //! kaava-loadgen light [secs] [--seed N]        status redraw once a second plus a line every 10 s
 //!                                              (an agent that is waiting or thinking)
 //! kaava-loadgen flood [secs] [--seed N]        coloured log lines as fast as the console accepts
-//!                                              (a test runner)
+//!   [--kibps N [--burst-kib N]]                (a test runner); with --kibps, paced at N KiB/s
+//!                                              after the first --burst-kib KiB (a busy tab)
 //! ```
 //!
 //! The bytes are a pure function of the mode, the seed and the frame number: two runs with the
@@ -128,25 +129,49 @@ struct Args {
     mode: Mode,
     limit: Option<Duration>,
     seed: u64,
+    /// Flood only: pace at this many KiB/s (after `burst_kib`).
+    kibps: Option<u64>,
+    /// Flood only: written as fast as the console accepts before the pacing starts.
+    burst_kib: u64,
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut mode = None;
     let mut limit = None;
-    let mut seed = 0;
+    let (mut seed, mut kibps, mut burst_kib) = (0, None, 0);
     let mut it = args.iter();
+    let num = |flag: &str, v: Option<&String>| -> Result<u64, String> {
+        let v = v.ok_or(format!("{flag} needs a value"))?;
+        v.parse().map_err(|_| format!("bad {flag} {v:?}"))
+    };
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--seed" => {
-                let v = it.next().ok_or("--seed needs a value")?;
-                seed = v.parse().map_err(|_| format!("bad --seed {v:?}"))?;
-            }
+            "--seed" => seed = num("--seed", it.next())?,
+            "--kibps" => kibps = Some(num("--kibps", it.next())?),
+            "--burst-kib" => burst_kib = num("--burst-kib", it.next())?,
             _ if mode.is_none() => mode = Some(Mode::parse(a).ok_or_else(|| format!("unknown mode {a:?}"))?),
             _ if limit.is_none() => limit = Some(Duration::from_secs(a.parse().map_err(|_| format!("bad secs {a:?}"))?)),
             _ => return Err(format!("unexpected argument {a:?}")),
         }
     }
-    Ok(Args { mode: mode.unwrap_or(Mode::ClaudeLike), limit, seed })
+    let mode = mode.unwrap_or(Mode::ClaudeLike);
+    if (kibps.is_some() || burst_kib > 0) && mode != Mode::Flood {
+        return Err("--kibps and --burst-kib apply to flood only".into());
+    }
+    if kibps == Some(0) {
+        return Err("--kibps must be positive".into());
+    }
+    if burst_kib > 0 && kibps.is_none() {
+        return Err("--burst-kib needs --kibps (an unpaced flood is all burst)".into());
+    }
+    Ok(Args { mode, limit, seed, kibps, burst_kib })
+}
+
+/// When a paced flood that has written `written` bytes may write more: `None` while still in its
+/// burst. Paced against the end of the burst, so the rate does not drift.
+fn paced_due(written: u64, burst_kib: u64, kibps: u64, burst_end: Instant) -> Option<Instant> {
+    let paced = written.checked_sub(burst_kib * 1024)?;
+    Some(burst_end + Duration::from_secs_f64(paced as f64 / (kibps * 1024) as f64))
 }
 
 fn main() {
@@ -154,7 +179,7 @@ fn main() {
     let args = match parse_args(&argv) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("kaava-loadgen: {e}\nusage: kaava-loadgen <claude-like|light|flood> [secs] [--seed N]");
+            eprintln!("kaava-loadgen: {e}\nusage: kaava-loadgen <claude-like|light|flood> [secs] [--seed N] [--kibps N [--burst-kib N]]");
             std::process::exit(2);
         }
     };
@@ -163,6 +188,7 @@ fn main() {
     let mut buf = Vec::with_capacity(512);
     let start = Instant::now();
     let mut next = start;
+    let (mut written, mut burst_end) = (0u64, None);
     loop {
         if args.limit.is_some_and(|l| start.elapsed() >= l) {
             break;
@@ -173,7 +199,16 @@ fn main() {
         if out.write_all(&buf).and_then(|()| out.flush()).is_err() {
             return; // the console has gone
         }
-        if let Some(period) = args.mode.period() {
+        written += buf.len() as u64;
+        if let Some(kibps) = args.kibps {
+            let end = if written >= args.burst_kib * 1024 { *burst_end.get_or_insert_with(Instant::now) } else { start };
+            // Sleeps only when 2 ms or more ahead: a line takes far less than a sleep's resolution.
+            if let Some(wait) = paced_due(written, args.burst_kib, kibps, end).and_then(|due| due.checked_duration_since(Instant::now()))
+                && wait >= Duration::from_millis(2)
+            {
+                std::thread::sleep(wait);
+            }
+        } else if let Some(period) = args.mode.period() {
             // Paced against the start, not the previous frame, so the rate does not drift.
             next += period;
             if let Some(wait) = next.checked_duration_since(Instant::now()) {
@@ -196,6 +231,16 @@ mod tests {
                 String::from_utf8(b).unwrap()
             })
             .collect()
+    }
+
+    /// Nothing is due during the burst; after it, bytes are due at the rate, from its end.
+    #[test]
+    fn a_paced_flood_is_due_at_its_rate_after_its_burst() {
+        let t = Instant::now();
+        assert_eq!(paced_due(1023, 1, 4, t), None);
+        assert_eq!(paced_due(1024, 1, 4, t), Some(t));
+        assert_eq!(paced_due(1024 + 4096, 1, 4, t), Some(t + Duration::from_secs(1)));
+        assert_eq!(paced_due(2048, 0, 4, t), Some(t + Duration::from_millis(500)));
     }
 
     #[test]
@@ -249,10 +294,17 @@ mod tests {
         let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
             parse_args(&s(&["flood", "5", "--seed", "3"])),
-            Ok(Args { mode: Mode::Flood, limit: Some(Duration::from_secs(5)), seed: 3 })
+            Ok(Args { mode: Mode::Flood, limit: Some(Duration::from_secs(5)), seed: 3, kibps: None, burst_kib: 0 })
         );
-        assert_eq!(parse_args(&s(&["--seed", "4", "light"])), Ok(Args { mode: Mode::Light, limit: None, seed: 4 }));
-        assert_eq!(parse_args(&s(&[])), Ok(Args { mode: Mode::ClaudeLike, limit: None, seed: 0 }));
+        assert_eq!(parse_args(&s(&["--seed", "4", "light"])), Ok(Args { mode: Mode::Light, limit: None, seed: 4, kibps: None, burst_kib: 0 }));
+        assert_eq!(parse_args(&s(&[])), Ok(Args { mode: Mode::ClaudeLike, limit: None, seed: 0, kibps: None, burst_kib: 0 }));
+        assert_eq!(
+            parse_args(&s(&["flood", "--kibps", "384", "--burst-kib", "8192"])),
+            Ok(Args { mode: Mode::Flood, limit: None, seed: 0, kibps: Some(384), burst_kib: 8192 })
+        );
+        assert!(parse_args(&s(&["light", "--kibps", "10"])).is_err());
+        assert!(parse_args(&s(&["flood", "--kibps", "0"])).is_err());
+        assert!(parse_args(&s(&["flood", "--burst-kib", "10"])).is_err());
         assert!(parse_args(&s(&["fast"])).is_err());
         assert!(parse_args(&s(&["flood", "x"])).is_err());
         assert!(parse_args(&s(&["flood", "--seed"])).is_err());

@@ -98,6 +98,9 @@ pub struct ServerConfig {
     pub resync_below: usize,
     /// See [`crate::backlog::MAX_QUEUE_AGE`].
     pub max_queue_age: Duration,
+    /// How often overrun hidden sessions are looked at ([`RESYNC_CHECK`] by default). Each is
+    /// still judged over at least a whole [`RESYNC_CHECK`], however often it is looked at.
+    pub resync_check_every: Duration,
     pub max_unauthenticated: usize,
     /// Test hook: each authenticated connection's output backlog, in the order they authenticated.
     pub backlogs: Option<Arc<Mutex<Vec<Arc<Backlog>>>>>,
@@ -110,6 +113,7 @@ impl Default for ServerConfig {
             max_queued_output: MAX_QUEUED_OUTPUT,
             resync_below: RESYNC_BELOW,
             max_queue_age: crate::backlog::MAX_QUEUE_AGE,
+            resync_check_every: RESYNC_CHECK,
             max_unauthenticated: MAX_UNAUTHENTICATED,
             backlogs: None,
         }
@@ -310,7 +314,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     // Single writer task: it alone sends, what the backlog holds, in the backlog's order.
     let writer = tokio::spawn(write_loop(Arc::clone(&backlog), sink));
     let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new() };
-    let mut check = tokio::time::interval(RESYNC_CHECK);
+    let mut check = tokio::time::interval(conn.shared.config.resync_check_every);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
@@ -526,7 +530,7 @@ where
             }
         }
         ok = ok && sink.flush().await.is_ok();
-        backlog.release(batch.bytes);
+        backlog.release(batch.taken);
         if !ok {
             backlog.abandon();
             return;

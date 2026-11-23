@@ -484,8 +484,9 @@ async fn a_stalled_client_is_bounded_then_resynced_and_other_clients_are_unaffec
     slow.input(id, &format!("& '{FLOOD}'\r")).await;
     wait_until("the stalled client is overrun", || slow_backlog.overruns() > 0).await;
     tokio::time::sleep(Duration::from_secs(1)).await; // the flood goes on; nothing more may queue
+    // Live output is held to the cap; a resync's replay (one scrollback) may sit on top of it.
     let peak = slow_backlog.peak();
-    assert!(peak <= CAP + MAX_CHUNK, "{peak} bytes queued for a stalled client (cap {CAP})");
+    assert!(peak <= CAP + SCROLLBACK + MAX_CHUNK, "{peak} bytes queued for a stalled client (cap {CAP})");
 
     // Reading again. Segment 0: what was sent before the overrun; then one per `Attached`, each
     // starting with its replay.
@@ -573,6 +574,111 @@ async fn a_hidden_flood_is_resynced_once_shown_not_while_it_floods() {
     c.send(&ClientMsg::Focus { session_id: flood }).await;
     c.expect(|m| matches!(m, ServerMsg::Attached { session } if session.session_id == flood)).await;
     c.send(&ClientMsg::Kill { session_id: flood }).await;
+}
+
+/// A busy tab, overrun while hidden behind a slow client, is shown. It is resynced, and its
+/// replay (a whole scrollback) takes about a second to write at the client's 1 MiB/s, while the
+/// session writes half as much again. That output waits behind the replay longer than the age
+/// bound, but the tab must then stream: exactly one resync, not one every time a replay drains.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_busy_tab_shown_after_an_overrun_streams_after_one_replay_behind_a_slow_client() {
+    const RATE: f64 = 1024.0 * 1024.0; // the client reads 1 MiB/s
+    let config = ServerConfig { max_queued_output: 4 << 20, resync_below: 256 << 10, max_queue_age: Duration::from_millis(100), ..ServerConfig::default() };
+    let srv = start_with_config(TOKEN, config).await;
+    let mut c = Client::connect(srv.port, TOKEN).await;
+    let backlog = srv.backlog(0);
+    let (visible, busy) = (c.spawn_shell().await, c.spawn_shell().await);
+    c.attach(visible).await;
+    c.attach(busy).await;
+    c.send(&ClientMsg::Focus { session_id: visible }).await;
+    c.run_marker(visible, "kaava-", "visible").await;
+    c.run_marker(busy, "kaava-", "busy").await;
+
+    // 512 KiB/s: more than a hidden session may write and be resynced (it is not quiet), half
+    // what the client reads. The client does not read until the session is overrun and its
+    // scrollback is full.
+    c.input(busy, &format!("& '{FLOOD}' --kibps 512\r")).await;
+    wait_until("the hidden busy session is overrun", || backlog.overruns() > 0).await;
+    wait_until("its scrollback is full", || srv.manager.output_bytes(busy).unwrap() > 2 * SCROLLBACK as u64).await;
+    let overruns = backlog.overruns();
+
+    // Shown, and read at 1 MiB/s from here on.
+    c.send(&ClientMsg::Focus { session_id: busy }).await;
+    let start = tokio::time::Instant::now();
+    let until = start + Duration::from_secs(6);
+    let (mut read, mut resyncs, mut replay, mut live) = (0usize, 0, 0usize, 0usize);
+    // (`timeout_at` alone never fires while a frame is always ready, as it is for a client behind.)
+    while tokio::time::Instant::now() < until
+        && let Ok(frame) = tokio::time::timeout_at(until, c.next()).await
+    {
+        match frame {
+            Frame::Output(sid, data) => {
+                read += data.len();
+                if sid == busy && resyncs > 0 {
+                    if replay == 0 { replay = data.len() } else { live += data.len() }
+                }
+            }
+            Frame::Msg(ServerMsg::Attached { session }) if session.session_id == busy => {
+                resyncs += 1;
+                (replay, live) = (0, 0);
+            }
+            Frame::Msg(ServerMsg::Error { message }) => panic!("supervisor error: {message}"),
+            Frame::Closed => panic!("closed"),
+            Frame::Msg(_) => {}
+        }
+        tokio::time::sleep_until(start + Duration::from_secs_f64(read as f64 / RATE)).await;
+    }
+    assert!(srv.manager.is_alive(busy), "the session ended: the test did not exercise a busy session");
+    assert_eq!((resyncs, backlog.overruns() - overruns), (1, 0), "resyncs, and overruns after it was shown");
+    assert!(replay > SCROLLBACK / 2, "the resync's replay was {replay} bytes: the scrollback was not full");
+    assert!(live > 1 << 20, "only {live} bytes of live output after the replay: the tab is not streaming");
+    c.send(&ClientMsg::Kill { session_id: busy }).await;
+}
+
+/// The quiet rule judges a hidden overrun session over a whole check window: a session that
+/// writes nothing for a moment right after its overrun, but a lot over any window, is not quiet
+/// and is not resynced while it is hidden. The sessions are looked at every 10 ms here, so a rule
+/// that judged a session before a whole window had passed would see the pause, judge it quiet,
+/// and resync it within it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hidden_session_is_judged_quiet_only_over_a_whole_check_window() {
+    let config = ServerConfig {
+        max_queued_output: 256 << 10,
+        resync_below: 64 << 10,
+        resync_check_every: Duration::from_millis(10),
+        ..ServerConfig::default()
+    };
+    let srv = start_with_config(TOKEN, config).await;
+    let mut c = Client::connect(srv.port, TOKEN).await;
+    let backlog = srv.backlog(0);
+    let (visible, busy) = (c.spawn_shell().await, c.spawn_shell().await);
+    c.attach(visible).await;
+    c.attach(busy).await;
+    c.send(&ClientMsg::Focus { session_id: visible }).await;
+    c.run_marker(visible, "kaava-", "visible").await;
+    c.run_marker(busy, "kaava-", "busy").await;
+
+    // A 3 MiB burst (overrun while the client does not read), 100 ms of nothing, then 128 KiB
+    // every 100 ms: over any 250 ms window, several times what a quiet session may write.
+    c.input(busy, &format!("& '{FLOOD}' --burst-kib 3072 --pause-ms 100 --pulse-kib 128 --every-ms 100\r")).await;
+    wait_until("the hidden session is overrun", || backlog.overruns() > 0).await;
+    let mut attached = 0;
+    let until = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < until
+        && let Ok(frame) = tokio::time::timeout_at(until, c.next()).await
+    {
+        match frame {
+            Frame::Msg(ServerMsg::Attached { session }) if session.session_id == busy => attached += 1,
+            Frame::Msg(ServerMsg::Error { message }) => panic!("supervisor error: {message}"),
+            Frame::Closed => panic!("closed"),
+            _ => {}
+        }
+    }
+    assert!(srv.manager.is_alive(busy), "the session ended: the test did not exercise it");
+    let produced = srv.manager.output_bytes(busy).unwrap();
+    assert!(produced > 4 << 20, "only {produced} bytes produced: the burst and the pulses did not all happen");
+    assert_eq!(attached, 0, "resynced while it was hidden and writing hundreds of KiB a second");
+    c.send(&ClientMsg::Kill { session_id: busy }).await;
 }
 
 /// Attaching while a session floods: `Attached` comes first, then the replay, then live output,

@@ -14,6 +14,12 @@
 //!   agents  20 sessions in all, 1 visible: 3 claude-like, 8 light, the rest idle shells
 //!   all     flood, then agents
 //!   idle    the idle case only
+//!   switch  a busy tab is shown after it was overrun while hidden: does it stream again? Not an
+//!           echo measurement. One hidden session writes an 8 MiB burst (which a client slower
+//!           than it falls behind on: `--consume-mibps`), then 384 KiB/s, too much to count as
+//!           quiet, so it stays overrun while hidden. The client then shows it (`focus`) and
+//!           counts its resyncs: the gate is exactly one (its replay), then live output at about
+//!           its rate. Run it with `--consume-mibps 2`.
 //!
 //! `--consume-mibps X` and `--frame-cost-us N` model a UI that parses at most X MiB/s and spends
 //! N µs on each WebSocket message (xterm.js and the message event on the webview's main thread):
@@ -222,6 +228,7 @@ enum Scenario {
     Flood,
     Agents,
     All,
+    Switch,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -245,6 +252,10 @@ struct Args {
     trace: bool,
     /// Do not send `focus` for the visible session (a client that predates it).
     no_focus: bool,
+    /// `switch`: the busy tab's burst, then its rate, and how long it is watched once shown.
+    switch_burst_kib: u64,
+    switch_kibps: u64,
+    switch_secs: Duration,
 }
 
 impl Default for Args {
@@ -268,13 +279,17 @@ impl Default for Args {
             keep: false,
             trace: false,
             no_focus: false,
+            switch_burst_kib: 8192,
+            switch_kibps: 384,
+            switch_secs: Duration::from_secs(10),
         }
     }
 }
 
-const USAGE: &str = "usage: kaava-echo-bench [--scenario idle|flood|agents|all] [--state-dir DIR] [--samples N]
+const USAGE: &str = "usage: kaava-echo-bench [--scenario idle|flood|agents|all|switch] [--state-dir DIR] [--samples N]
   [--gap-ms N] [--consume-mibps X] [--frame-cost-us N] [--claude-like N] [--floods N] [--agents N]
   [--agents-claude-like N] [--agents-light N] [--settle-secs N] [--hold-secs N] [--seed N]
+  [--switch-burst-kib N] [--switch-kibps N] [--switch-secs N]
   [--loadgen PATH] [--keep] [--trace] [--no-focus]";
 
 fn parse_args(argv: &[String]) -> Result<Args> {
@@ -292,6 +307,7 @@ fn parse_args(argv: &[String]) -> Result<Args> {
                     Some("flood") => Scenario::Flood,
                     Some("agents") => Scenario::Agents,
                     Some("all") => Scenario::All,
+                    Some("switch") => Scenario::Switch,
                     other => bail!("bad --scenario {other:?}"),
                 }
             }
@@ -318,6 +334,9 @@ fn parse_args(argv: &[String]) -> Result<Args> {
             "--keep" => a.keep = true,
             "--trace" => a.trace = true,
             "--no-focus" => a.no_focus = true,
+            "--switch-burst-kib" => a.switch_burst_kib = num(flag, it.next())?,
+            "--switch-kibps" => a.switch_kibps = num(flag, it.next())?,
+            "--switch-secs" => a.switch_secs = Duration::from_secs(num(flag, it.next())?),
             other => bail!("unknown argument {other:?}"),
         }
     }
@@ -347,6 +366,11 @@ struct Sess {
     frames: u64,
     /// `Attached` messages received: the first answers our attach, every later one is a resync.
     attached: u32,
+    /// The next output frame is the replay of the latest `Attached`.
+    replay_next: bool,
+    /// The latest replay: its bytes and when it was read; then the live output read after it.
+    replay: Option<(u64, Instant)>,
+    after_replay: u64,
     exited: bool,
     scan: Scan,
     watch: Option<Watch>,
@@ -464,6 +488,11 @@ impl Bench {
                     if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
                         s.bytes += data.len() as u64;
                         s.frames += 1;
+                        if std::mem::take(&mut s.replay_next) {
+                            s.replay = Some((data.len() as u64, at));
+                        } else {
+                            s.after_replay += data.len() as u64;
+                        }
                         let key = want.filter(|w| w.0 == id).map(|w| w.1);
                         let Sess { scan, watch, .. } = s;
                         scan.feed(data, |c| {
@@ -494,6 +523,7 @@ impl Bench {
                     ServerMsg::Attached { session } => {
                         if let Some(s) = self.sessions.iter_mut().find(|s| s.id == session.session_id) {
                             s.attached += 1;
+                            (s.replay_next, s.replay, s.after_replay) = (true, None, 0);
                         }
                     }
                     ServerMsg::Exited { session_id, .. } => {
@@ -547,7 +577,19 @@ impl Bench {
         self.send(text_msg(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 120, rows: 30 }))?;
         self.wait_for(Duration::from_secs(30), "a spawned session", |b| !b.spawned.is_empty())?;
         let id = self.spawned[0];
-        self.sessions.push(Sess { id, role, bytes: 0, frames: 0, attached: 0, exited: false, scan: Scan::default(), watch: Some(Watch::new(watch)) });
+        self.sessions.push(Sess {
+            id,
+            role,
+            bytes: 0,
+            frames: 0,
+            attached: 0,
+            replay_next: false,
+            replay: None,
+            after_replay: 0,
+            exited: false,
+            scan: Scan::default(),
+            watch: Some(Watch::new(watch)),
+        });
         let idx = self.sessions.len() - 1;
         self.send(text_msg(&ClientMsg::Attach { session_id: id }))?;
         self.wait_for(Duration::from_secs(30), "attached", |b| b.sessions[idx].attached > 0)?;
@@ -723,6 +765,55 @@ fn loadgen_command(loadgen: &Path, mode: &str, seed: u64) -> String {
     format!("& {} {mode} --seed {seed}", ps_quote(&loadgen.to_string_lossy()))
 }
 
+/// The `switch` scenario (module docs). True if the shown tab was resynced exactly once and then
+/// streamed.
+fn run_switch(b: &mut Bench, a: &Args, loadgen: &Path) -> Result<bool> {
+    let cmd = format!("{} --burst-kib {} --kibps {}", loadgen_command(loadgen, "flood", a.seed), a.switch_burst_kib, a.switch_kibps);
+    let idx = b.spawn(Role::Load("busy"), Some(cmd), b"case")?;
+    b.wait_ready()?;
+    // The burst outruns a slow client: the hidden tab is overrun, and stays so while it is busy.
+    b.pump(Instant::now() + a.settle + Duration::from_secs(a.switch_burst_kib.div_ceil(2048)), None)?;
+    let id = b.sessions[idx].id;
+    let before = b.sessions[idx].attached;
+    b.send(text_msg(&ClientMsg::Focus { session_id: id }))?;
+    let shown = Instant::now();
+    b.pump(shown + a.switch_secs, None)?;
+    let end = Instant::now();
+    let s = &b.sessions[idx];
+    if s.exited {
+        bail!("the busy session {id} exited while it was watched");
+    }
+    let resyncs = s.attached - before;
+    println!(
+        "[switch] 1 visible + 1 busy hidden ({} KiB burst, then {} KiB/s); once it is overrun, it is shown and watched for {} s",
+        a.switch_burst_kib,
+        a.switch_kibps,
+        a.switch_secs.as_secs()
+    );
+    println!("  resyncs  {resyncs} of the shown tab");
+    let streams = match s.replay {
+        Some((replay, at)) if resyncs > 0 => {
+            let live = end.saturating_duration_since(at);
+            println!(
+                "  shown    last replay {:.2} MiB read {:.2} s after it was shown, then live {} for {:.1} s",
+                replay as f64 / 1048576.0,
+                at.saturating_duration_since(shown).as_secs_f64(),
+                kib_s(s.after_replay, live),
+                live.as_secs_f64()
+            );
+            // Live at no less than half the rate the program writes (the console adds escapes).
+            s.after_replay as f64 >= live.as_secs_f64() * (a.switch_kibps * 512) as f64 && live >= a.switch_secs / 2
+        }
+        _ => {
+            println!("  shown    no resync: it was not overrun while hidden (is the client slower than the burst?)");
+            false
+        }
+    };
+    let ok = resyncs == 1 && streams;
+    println!("  gate: exactly one resync, then streaming {}", verdict(ok));
+    Ok(ok)
+}
+
 fn run(a: &Args) -> Result<bool> {
     let state_dir = match &a.state_dir {
         Some(d) => d.clone(),
@@ -786,6 +877,10 @@ fn run(a: &Args) -> Result<bool> {
         Scenario::Flood => &[Scenario::Flood],
         Scenario::Agents => &[Scenario::Agents],
         Scenario::All => &[Scenario::Flood, Scenario::Agents],
+        Scenario::Switch => {
+            ok &= run_switch(&mut b, a, &loadgen)?;
+            &[]
+        }
     };
     for (n, sc) in scenarios.iter().enumerate() {
         if n > 0 {
@@ -813,7 +908,7 @@ fn run(a: &Args) -> Result<bool> {
                     Gate::Shown,
                 )
             }
-            Scenario::Idle | Scenario::All => unreachable!(),
+            Scenario::Idle | Scenario::All | Scenario::Switch => unreachable!(),
         };
         b.wait_ready()?;
         b.pump(Instant::now() + a.settle, None)?;
@@ -970,5 +1065,7 @@ mod tests {
         assert!(parse_args(&s(&["--agents", "6", "--agents-claude-like", "2", "--agents-light", "3"])).is_ok());
         assert!(parse_args(&s(&["--bogus"])).is_err());
         assert!(parse_args(&s(&["--no-focus"])).unwrap().no_focus);
+        let a = parse_args(&s(&["--scenario", "switch", "--switch-kibps", "200", "--switch-burst-kib", "4096", "--switch-secs", "5"])).unwrap();
+        assert_eq!((a.scenario, a.switch_kibps, a.switch_burst_kib, a.switch_secs), (Scenario::Switch, 200, 4096, Duration::from_secs(5)));
     }
 }

@@ -4,7 +4,7 @@
 // textarea's input / composition handling) is xterm.js's own code.
 import { Terminal, type ITerminalInitOnlyOptions, type ITerminalOptions } from '@xterm/xterm';
 
-function stubBrowser(): void {
+export function stubBrowser(): void {
   const w = window as unknown as Record<string, unknown>;
   if (typeof w.matchMedia !== 'function') {
     w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
