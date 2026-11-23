@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/kaava-ipc", "crates/kaava-supervisor", "apps/desktop/src-tauri"]
+# The vendored crates are dependencies (through [patch.crates-io]), not members.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.0.1"
@@ -19,3 +21,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync",
 tokio-tungstenite = "0.30"
 uuid = { version = "1", features = ["v4"] }
 windows-sys = "0.61"
+
+[patch.crates-io]
+# Kaava's patched copies: see vendor/*/README.md. Versions must match exactly.
+vte = { path = "vendor/vte/0.15.0" }
+alacritty_terminal = { path = "vendor/alacritty_terminal/0.26.0" }

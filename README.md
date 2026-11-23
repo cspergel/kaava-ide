@@ -7,6 +7,8 @@ Terminal-first AI development command center. Canonical product spec: `planning 
 - `crates/kaava-supervisor` — headless process that owns PTY sessions
 - `apps/desktop` — Tauri 2 shell + xterm.js frontend
 - `vendor/conpty` — Microsoft's ConPTY 1.25 (`conpty.dll` + `OpenConsole.exe`, MIT, signed by Microsoft; see its README): every session runs under it, as in Windows Terminal. The supervisor's build checks their SHA-256 and copies them next to `kaava-supervisor.exe` (`target\<profile>\`)
+- `vendor/alacritty_terminal` — alacritty_terminal 0.26.0 (Apache-2.0), the supervisor's headless VT, with Kaava's patches (see its README: upstream checksum, every patch)
+- `vendor/vte` — vte 0.15.0 (Apache-2.0 OR MIT), alacritty_terminal's parser, with Kaava's patches (see its README); both are used through the workspace `[patch.crates-io]`
 
 ## Dev
     cargo test --workspace

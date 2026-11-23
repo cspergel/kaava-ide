@@ -1,0 +1,244 @@
+diff -ruN -x grid.json a/src/grid/mod.rs b/src/grid/mod.rs
+--- a/src/grid/mod.rs
++++ b/src/grid/mod.rs
+@@ -179,6 +179,11 @@
+         }
+     }
+ 
++    /// Kaava P4: drops the `count` oldest history rows (`Term::drain_history`).
++    pub fn drop_oldest_history(&mut self, count: usize) {
++        self.decrease_scroll_limit(count);
++    }
++
+     fn decrease_scroll_limit(&mut self, count: usize) {
+         let count = min(count, self.history_size());
+         if count != 0 {
+diff -ruN -x grid.json a/src/grid/storage.rs b/src/grid/storage.rs
+--- a/src/grid/storage.rs
++++ b/src/grid/storage.rs
+@@ -10,7 +10,10 @@
+ use crate::index::Line;
+ 
+ /// Maximum number of buffered lines outside of the grid for performance optimization.
+-const MAX_CACHE_SIZE: usize = 1_000;
++///
++/// Kaava P1: 64 instead of 1 000. History rows are allocated this many at a time, which at 120
++/// columns was 2.9 MB for the first history row of every session.
++const MAX_CACHE_SIZE: usize = 64;
+ 
+ /// A ring buffer for optimizing indexing and rotation.
+ ///
+diff -ruN -x grid.json a/src/term/cell.rs b/src/term/cell.rs
+--- a/src/term/cell.rs
++++ b/src/term/cell.rs
+@@ -12,7 +12,8 @@
+ bitflags! {
+     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+     #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+-    pub struct Flags: u16 {
++    // Kaava P6: u32 (was u16), for `WRITTEN`, `BLINK` and `OVERLINE`; `Cell` stays 24 bytes.
++    pub struct Flags: u32 {
+         const INVERSE                   = 0b0000_0000_0000_0001;
+         const BOLD                      = 0b0000_0000_0000_0010;
+         const ITALIC                    = 0b0000_0000_0000_0100;
+@@ -30,6 +31,13 @@
+         const UNDERCURL                 = 0b0001_0000_0000_0000;
+         const DOTTED_UNDERLINE          = 0b0010_0000_0000_0000;
+         const DASHED_UNDERLINE          = 0b0100_0000_0000_0000;
++        /// Kaava P6: the cell was printed (`Term::input`), xterm.js's "has content". Never set
++        /// by erase, scroll or reset fills, so a written space and an erased cell differ.
++        const WRITTEN                   = 1 << 16;
++        /// Kaava P6: SGR 5, cleared by SGR 25.
++        const BLINK                     = 1 << 17;
++        /// Kaava P6: SGR 53, cleared by SGR 55.
++        const OVERLINE                  = 1 << 18;
+         const ALL_UNDERLINES            = Self::UNDERLINE.bits() | Self::DOUBLE_UNDERLINE.bits()
+                                         | Self::UNDERCURL.bits() | Self::DOTTED_UNDERLINE.bits()
+                                         | Self::DASHED_UNDERLINE.bits();
+@@ -169,7 +177,8 @@
+     /// Remove all wide char data from a cell.
+     #[inline(never)]
+     pub fn clear_wide(&mut self) {
+-        self.flags.remove(Flags::WIDE_CHAR);
++        // Kaava P6: the half of a wide char left behind is erased, not written.
++        self.flags.remove(Flags::WIDE_CHAR | Flags::WRITTEN);
+         if let Some(extra) = self.extra.as_mut() {
+             Arc::make_mut(extra).zerowidth = Vec::new();
+         }
+diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
+--- a/src/term/mod.rs
++++ b/src/term/mod.rs
+@@ -14,7 +14,7 @@
+ use unicode_width::UnicodeWidthChar;
+ 
+ use crate::event::{Event, EventListener};
+-use crate::grid::{Dimensions, Grid, GridIterator, Scroll};
++use crate::grid::{Dimensions, Grid, GridIterator, Row, Scroll};
+ use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
+ use crate::selection::{Selection, SelectionRange, SelectionType};
+ use crate::term::cell::{Cell, Flags, LineLength};
+@@ -330,6 +330,8 @@
+ }
+ 
+ /// Configuration options for the [`Term`].
++// Kaava P3: `char_width` is compared by address, which is enough to tell configs apart.
++#[allow(unpredictable_function_pointer_comparisons)]
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct Config {
+     /// The maximum amount of scrolling history.
+@@ -351,6 +353,10 @@
+ 
+     /// OSC52 support mode.
+     pub osc52: Osc52,
++
++    /// Kaava P3: the number of cells a printed char occupies (`None`: not printable). Defaults
++    /// to unicode-width's, as upstream; Kaava gives xterm.js's unicode11 table.
++    pub char_width: fn(char) -> Option<usize>,
+ }
+ 
+ impl Default for Config {
+@@ -362,6 +368,7 @@
+             vi_mode_cursor_style: Default::default(),
+             kitty_keyboard: Default::default(),
+             osc52: Default::default(),
++            char_width: UnicodeWidthChar::width,
+         }
+     }
+ }
+@@ -651,6 +658,62 @@
+         &mut self.grid
+     }
+ 
++    /// Kaava P2: the main screen's grid, also while the alternate screen is up (then it is the
++    /// inactive one).
++    pub fn main_grid(&self) -> &Grid<Cell> {
++        if self.mode.contains(TermMode::ALT_SCREEN) { &self.inactive_grid } else { &self.grid }
++    }
++
++    /// Kaava P2: the scroll region (DECSTBM), top inclusive, bottom exclusive.
++    pub fn scroll_region(&self) -> Range<Line> {
++        self.scroll_region.clone()
++    }
++
++    /// Kaava P2: the character set selected by SO / SI (G1 / G0) or a locking shift.
++    pub fn active_charset(&self) -> CharsetIndex {
++        self.active_charset
++    }
++
++    /// Kaava P2: the window title (OSC 0 / 2), if one is set.
++    pub fn title(&self) -> Option<&str> {
++        self.title.as_deref()
++    }
++
++    /// Kaava P2: the cursor style the application set (DECSCUSR), `None` if it never set one.
++    pub fn cursor_style_set(&self) -> Option<CursorStyle> {
++        self.cursor_style
++    }
++
++    /// Kaava P4: hands the main screen's history rows older than the newest `keep` to `f`,
++    /// oldest first, with whether each continues on the next row (a wrapped line), then drops
++    /// them. It only cuts between logical lines: when the cut would leave the kept history
++    /// starting inside a wrapped line, the rest of that line goes too (so fewer than `keep` rows
++    /// may be left). With `keep` at or above the history size, it does nothing.
++    pub fn drain_history(&mut self, keep: usize, mut f: impl FnMut(&Row<Cell>, bool)) {
++        let grid = if self.mode.contains(TermMode::ALT_SCREEN) {
++            &mut self.inactive_grid
++        } else {
++            &mut self.grid
++        };
++        let history = grid.history_size();
++        if history <= keep {
++            return;
++        }
++        let last = grid.last_column();
++        let oldest = -(history as i32);
++        let continues =
++            |grid: &Grid<Cell>, line: i32| grid[Line(line)][last].flags.contains(Flags::WRAPLINE);
++        let mut count = history - keep;
++        while count < history && continues(grid, oldest + count as i32 - 1) {
++            count += 1;
++        }
++        for line in oldest..oldest + count as i32 {
++            f(&grid[Line(line)], continues(grid, line));
++        }
++        grid.drop_oldest_history(count);
++        self.selection = None;
++    }
++
+     /// Resize terminal to new dimensions.
+     pub fn resize<S: Dimensions>(&mut self, size: S) {
+         let old_cols = self.columns();
+@@ -1060,8 +1123,8 @@
+     /// A character to be displayed.
+     #[inline(never)]
+     fn input(&mut self, c: char) {
+-        // Number of cells the char will occupy.
+-        let width = match c.width() {
++        // Number of cells the char will occupy (Kaava P3: the configured width function).
++        let width = match (self.config.char_width)(c) {
+             Some(width) => width,
+             None => return,
+         };
+@@ -1103,6 +1166,7 @@
+ 
+         if width == 1 {
+             self.write_at_cursor(c);
++            self.grid.cursor_cell().flags.insert(Flags::WRITTEN);
+         } else {
+             if self.grid.cursor.point.column + 1 >= columns {
+                 if self.mode.contains(TermMode::LINE_WRAP) {
+@@ -1122,6 +1186,7 @@
+             self.grid.cursor.template.flags.insert(Flags::WIDE_CHAR);
+             self.write_at_cursor(c);
+             self.grid.cursor.template.flags.remove(Flags::WIDE_CHAR);
++            self.grid.cursor_cell().flags.insert(Flags::WRITTEN);
+ 
+             // Write spacer to cell following the wide glyph.
+             self.grid.cursor.point.column += 1;
+@@ -1146,6 +1211,7 @@
+                 let cell = &mut self.grid[line][Column(column)];
+                 *cell = Cell::default();
+                 cell.c = 'E';
++                cell.flags = Flags::WRITTEN;
+             }
+         }
+ 
+@@ -1924,6 +1990,11 @@
+             Attr::CancelHidden => cursor.template.flags.remove(Flags::HIDDEN),
+             Attr::Strike => cursor.template.flags.insert(Flags::STRIKEOUT),
+             Attr::CancelStrike => cursor.template.flags.remove(Flags::STRIKEOUT),
++            // Kaava P6, as xterm.js: SGR 5 blinks (SGR 6, rapid blink, is ignored there too).
++            Attr::BlinkSlow => cursor.template.flags.insert(Flags::BLINK),
++            Attr::CancelBlink => cursor.template.flags.remove(Flags::BLINK),
++            Attr::Overline => cursor.template.flags.insert(Flags::OVERLINE),
++            Attr::CancelOverline => cursor.template.flags.remove(Flags::OVERLINE),
+             _ => {
+                 debug!("Term got unhandled attr: {attr:?}");
+             },
+diff -ruN -x grid.json a/tests/ref.rs b/tests/ref.rs
+--- a/tests/ref.rs
++++ b/tests/ref.rs
+@@ -9,7 +9,7 @@
+ use alacritty_terminal::event::{Event, EventListener};
+ use alacritty_terminal::grid::{Dimensions, Grid};
+ use alacritty_terminal::index::{Column, Line};
+-use alacritty_terminal::term::cell::Cell;
++use alacritty_terminal::term::cell::{Cell, Flags};
+ use alacritty_terminal::term::test::TermSize;
+ use alacritty_terminal::term::{Config, Term};
+ use alacritty_terminal::vte::ansi;
+@@ -120,6 +120,14 @@
+     term_grid.initialize_all();
+     term_grid.truncate();
+ 
++    // Kaava P6: the recordings predate the `WRITTEN` flag, so it is left out of the comparison.
++    let lines = term_grid.screen_lines() as i32;
++    for line in -(term_grid.history_size() as i32)..lines {
++        for column in 0..term_grid.columns() {
++            term_grid[Line(line)][Column(column)].flags.remove(Flags::WRITTEN);
++        }
++    }
++
+     if grid != term_grid {
+         for i in 0..grid.total_lines() {
+             for j in 0..grid.columns() {

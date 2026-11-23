@@ -3,3 +3,7 @@
 vendor/conpty/** -text
 vendor/conpty/**/*.dll binary
 vendor/conpty/**/*.exe binary
+# Vendored crates (see their README.md): kept as published, LF line endings, so that a diff against
+# the upstream .crate shows only Kaava's patches.
+vendor/vte/** -text
+vendor/alacritty_terminal/** -text

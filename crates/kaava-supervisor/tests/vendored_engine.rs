@@ -1,0 +1,129 @@
+//! Kaava's patches to the vendored alacritty_terminal and vte (P1-P6; see
+//! `vendor/alacritty_terminal/0.26.0/README.md` and `vendor/vte/0.15.0/README.md`).
+use alacritty_terminal::{
+    event::VoidListener,
+    grid::Dimensions,
+    index::{Column, Line},
+    term::{
+        Config, Term,
+        cell::{Cell, Flags},
+        test::TermSize,
+    },
+    vte::ansi::{Processor, Timeout},
+};
+
+// Only the counting allocator: `common/mod.rs` is the other test binaries' shared code.
+mod common {
+    pub mod alloc;
+}
+
+#[derive(Default)]
+struct NoSync;
+impl Timeout for NoSync {
+    fn set_timeout(&mut self, _: std::time::Duration) {}
+    fn clear_timeout(&mut self) {}
+    fn pending_timeout(&self) -> bool {
+        false
+    }
+}
+
+fn term(history: usize) -> (Term<VoidListener>, Processor<NoSync>) {
+    let cfg = Config { scrolling_history: history, ..Config::default() };
+    (Term::new(cfg, &TermSize::new(120, 30), VoidListener), Processor::new())
+}
+
+#[test]
+fn p5_a_processor_does_not_preallocate_the_sync_buffer() {
+    let live = common::alloc::measure(Processor::<NoSync>::new);
+    assert!(live < 64 * 1024, "Processor::new holds {live} bytes (was 2 MiB)");
+}
+
+#[test]
+fn p1_history_rows_are_allocated_in_small_steps() {
+    let (mut t, mut p) = term(2_000);
+    let grown = common::alloc::measure_growth(|| p.advance(&mut t, &b"x\r\n".repeat(31))); // the first history rows
+    assert_eq!(t.grid().history_size(), 2);
+    assert!(grown < 100 * 3_000, "the first history rows allocated {grown} bytes (was ~2.9 MB)");
+}
+
+#[test]
+fn p2_scroll_region_title_main_grid_and_cursor_style_are_readable() {
+    let (mut t, mut p) = term(100);
+    assert_eq!(t.cursor_style_set(), None);
+    assert_eq!(t.title(), None);
+    p.advance(&mut t, b"main\x1b]2;hello\x07\x1b[5 q\x1b[3;18r\x1b[?1049halt\x1b(0\x0e");
+    assert_eq!(t.scroll_region(), Line(2)..Line(18));
+    assert_eq!(t.title(), Some("hello"));
+    assert_eq!(t.main_grid()[Line(0)][Column(0)].c, 'm');
+    assert_eq!(t.grid()[Line(0)][Column(0)].c, 'a', "the active grid is the alternate one");
+    assert!(t.cursor_style_set().is_some());
+    assert_eq!(t.active_charset(), alacritty_terminal::vte::ansi::CharsetIndex::G1, "SO selects G1");
+    p.advance(&mut t, b"\x1b[?1049l");
+    assert_eq!(t.main_grid()[Line(0)][Column(0)].c, 'm', "back on the main screen, main_grid is the active one");
+}
+
+#[test]
+fn p3_the_configured_width_function_decides_cell_widths() {
+    fn all_narrow(_: char) -> Option<usize> {
+        Some(1)
+    }
+    let cfg = Config { char_width: all_narrow, ..Config::default() };
+    let (mut t, mut p) = (Term::new(cfg, &TermSize::new(120, 30), VoidListener), Processor::<NoSync>::new());
+    p.advance(&mut t, "日x".as_bytes());
+    assert_eq!(t.grid().cursor.point.column.0, 2);
+    // The default is unicode-width's, as upstream.
+    let (mut t, mut p) = term(0);
+    p.advance(&mut t, "日x".as_bytes());
+    assert_eq!(t.grid().cursor.point.column.0, 3);
+}
+
+#[test]
+fn p4_drain_history_hands_over_the_oldest_whole_lines() {
+    let (mut t, mut p) = term(1_000);
+    for n in 0..100 {
+        p.advance(&mut t, format!("line {n}\r\n").as_bytes());
+    }
+    let mut drained = Vec::new();
+    t.drain_history(40, |row, continues| drained.push((row[Column(5)].c, continues)));
+    assert_eq!(t.grid().history_size(), 40);
+    assert_eq!((drained.len(), drained[0], drained[30]), (31, ('0', false), ('3', false))); // 71 in history, oldest first
+    assert_eq!(t.grid()[Line(-40)][Column(5)].c, '3', "line 31 is now the oldest");
+    assert_eq!(t.grid()[Line(-40)][Column(6)].c, '1');
+    // Nothing to drain: a no-op.
+    t.drain_history(40, |_, _| panic!("nothing is older than the newest 40"));
+    assert_eq!(t.grid().history_size(), 40);
+    // A logical line is never split: a 3-row wrapped line straddling the cut goes whole.
+    let (mut t, mut p) = term(1_000);
+    p.advance(&mut t, format!("{}\r\n", "w".repeat(300)).as_bytes());
+    for n in 0..60 {
+        p.advance(&mut t, format!("line {n}\r\n").as_bytes());
+    }
+    let keep = t.grid().history_size() - 2; // the cut would fall inside the wrapped line
+    let mut continues = Vec::new();
+    t.drain_history(keep, |_, c| continues.push(c));
+    assert_eq!(t.grid().history_size(), keep - 1, "the line's last row went with its first two");
+    assert_eq!(continues, [true, true, false]);
+}
+
+#[test]
+fn p6_written_blink_overline_and_sgr21_are_kept_in_24_byte_cells() {
+    assert_eq!(std::mem::size_of::<Cell>(), 24);
+    let (mut t, mut p) = term(0);
+    // Column 10 is written first, then erased by the EL.
+    p.advance(&mut t, b"xxxxxxxxxxxx\ra \x1b[5mb\x1b[25m\x1b[53mc\x1b[55m\x1b[21md\x1b[24m\x1b[K");
+    let row = &t.grid()[Line(0)];
+    assert!(row[Column(1)].flags.contains(Flags::WRITTEN), "a written space has content");
+    assert!(!row[Column(10)].flags.contains(Flags::WRITTEN), "an erased cell has none");
+    assert!(!row[Column(30)].flags.contains(Flags::WRITTEN), "nor a cell never written");
+    assert!(row[Column(2)].flags.contains(Flags::BLINK));
+    assert!(!row[Column(3)].flags.contains(Flags::BLINK), "SGR 25 ends blink");
+    assert!(row[Column(3)].flags.contains(Flags::OVERLINE));
+    assert!(!row[Column(4)].flags.contains(Flags::OVERLINE), "SGR 55 ends overline");
+    assert!(row[Column(4)].flags.contains(Flags::DOUBLE_UNDERLINE), "SGR 21 is a double underline, as in xterm.js");
+    // SGR 21 no longer cancels bold; a wide char's spacer is not written.
+    p.advance(&mut t, "\r\n\x1b[1m\x1b[21mB\x1b[0m日".as_bytes());
+    let row = &t.grid()[Line(1)];
+    assert!(row[Column(0)].flags.contains(Flags::BOLD));
+    assert!(row[Column(1)].flags.contains(Flags::WRITTEN | Flags::WIDE_CHAR));
+    assert!(!row[Column(2)].flags.contains(Flags::WRITTEN));
+}

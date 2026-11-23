@@ -1,0 +1,51 @@
+diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
+--- a/src/ansi.rs
++++ b/src/ansi.rs
+@@ -260,7 +260,9 @@
+ 
+ impl<T: Timeout> Default for SyncState<T> {
+     fn default() -> Self {
+-        Self { buffer: Vec::with_capacity(SYNC_BUFFER_SIZE), timeout: Default::default() }
++        // Kaava P5: no up-front 2 MiB per `Processor`; the buffer grows only while a synchronized
++        // update is actually being held (never, with a timeout that is never pending).
++        Self { buffer: Vec::new(), timeout: Default::default() }
+     }
+ }
+ 
+@@ -1162,6 +1164,8 @@
+     Hidden,
+     /// Strikeout text.
+     Strike,
++    /// Overlined text (SGR 53; Kaava P6).
++    Overline,
+     /// Cancel bold.
+     CancelBold,
+     /// Cancel bold and dim.
+@@ -1178,6 +1182,8 @@
+     CancelHidden,
+     /// Cancel strikeout.
+     CancelStrike,
++    /// Cancel overline (SGR 55; Kaava P6).
++    CancelOverline,
+     /// Set indexed foreground color.
+     Foreground(Color),
+     /// Set indexed background color.
+@@ -1846,7 +1852,8 @@
+             [7] => Some(Attr::Reverse),
+             [8] => Some(Attr::Hidden),
+             [9] => Some(Attr::Strike),
+-            [21] => Some(Attr::CancelBold),
++            // Kaava P6: SGR 21 is a double underline, as xterm.js (and ECMA-48) read it.
++            [21] => Some(Attr::DoubleUnderline),
+             [22] => Some(Attr::CancelBoldDim),
+             [23] => Some(Attr::CancelItalic),
+             [24] => Some(Attr::CancelUnderline),
+@@ -1854,6 +1861,8 @@
+             [27] => Some(Attr::CancelReverse),
+             [28] => Some(Attr::CancelHidden),
+             [29] => Some(Attr::CancelStrike),
++            [53] => Some(Attr::Overline),
++            [55] => Some(Attr::CancelOverline),
+             [30] => Some(Attr::Foreground(Color::Named(NamedColor::Black))),
+             [31] => Some(Attr::Foreground(Color::Named(NamedColor::Red))),
+             [32] => Some(Attr::Foreground(Color::Named(NamedColor::Green))),
