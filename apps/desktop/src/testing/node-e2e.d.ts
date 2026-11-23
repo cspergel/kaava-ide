@@ -1,4 +1,4 @@
-// The few Node.js APIs the tests that run in Node use (claude.e2e, replay.bench, widths, snapshot.fidelity; under Vitest). The project has no
+// The few Node.js APIs the tests that run in Node use (claude.e2e, replay.bench, widths, snapshot.fidelity, reflow.fixtures; under Vitest). The project has no
 // @types/node; these declarations cover exactly those calls, so the tests are typechecked too.
 declare const process: { env: Record<string, string | undefined>; cwd(): string; execPath: string };
 
@@ -14,6 +14,7 @@ declare module 'node:child_process' {
 
 declare module 'node:fs' {
   export function existsSync(path: string): boolean;
+  export function readdirSync(path: string): string[];
   export function readFileSync(path: string, encoding: 'utf8'): string;
   export function readFileSync(path: string): Uint8Array;
   export function rmSync(path: string, options?: { force?: boolean }): void;

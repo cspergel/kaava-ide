@@ -38,6 +38,9 @@ bitflags! {
         const BLINK                     = 1 << 17;
         /// Kaava P6: SGR 53, cleared by SGR 55.
         const OVERLINE                  = 1 << 18;
+        /// Kaava P7: a zero-width character printed on its own (it joined nothing): xterm.js gives
+        /// it a cell of width 0, with content (`WRITTEN`), and moves the cursor on by one.
+        const ZERO_WIDTH                = 1 << 19;
         const ALL_UNDERLINES            = Self::UNDERLINE.bits() | Self::DOUBLE_UNDERLINE.bits()
                                         | Self::UNDERCURL.bits() | Self::DOTTED_UNDERLINE.bits()
                                         | Self::DASHED_UNDERLINE.bits();
@@ -193,6 +196,16 @@ impl Cell {
     #[inline]
     pub fn zerowidth(&self) -> Option<&[char]> {
         self.extra.as_ref().map(|extra| extra.zerowidth.as_slice())
+    }
+
+    /// Kaava P7: replaces the zerowidth characters (a reflow giving a cell xterm.js's combined
+    /// string, see `Row::combined`).
+    pub fn set_zerowidth(&mut self, characters: &[char]) {
+        if characters.is_empty() && self.extra.is_none() {
+            return;
+        }
+        let extra = self.extra.get_or_insert(Default::default());
+        Arc::make_mut(extra).zerowidth = characters.to_vec();
     }
 
     /// Write a new zerowidth character to this cell.

@@ -507,6 +507,11 @@ pub trait Handler {
     /// A character to be displayed.
     fn input(&mut self, _c: char) {}
 
+    /// Kaava P7: anything but a printed character was parsed (a control, an escape or control
+    /// sequence, the end of an OSC or DCS string). xterm.js resets its parser's
+    /// `precedingJoinState` there, so a zero-width character after it joins nothing.
+    fn reset_join_state(&mut self) {}
+
     /// Set cursor to position.
     fn goto(&mut self, _line: i32, _col: usize) {}
 
@@ -1300,6 +1305,7 @@ where
 
     #[inline]
     fn execute(&mut self, byte: u8) {
+        self.handler.reset_join_state();
         match byte {
             C0::HT => self.handler.put_tab(1),
             C0::BS => self.handler.backspace(),
@@ -1328,11 +1334,13 @@ where
 
     #[inline]
     fn unhook(&mut self) {
+        self.handler.reset_join_state();
         debug!("[unhandled unhook]");
     }
 
     #[inline]
     fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
+        self.handler.reset_join_state();
         let terminator = if bell_terminated { "\x07" } else { "\x1b\\" };
 
         fn unhandled(params: &[&[u8]]) {
@@ -1539,6 +1547,7 @@ where
         has_ignored_intermediates: bool,
         action: char,
     ) {
+        self.handler.reset_join_state();
         macro_rules! unhandled {
             () => {{
                 debug!(
@@ -1777,6 +1786,7 @@ where
 
     #[inline]
     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
+        self.handler.reset_join_state();
         macro_rules! unhandled {
             () => {{
                 debug!(

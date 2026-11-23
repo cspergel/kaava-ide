@@ -104,6 +104,8 @@ impl Engine {
                 self.drain(keep);
             }
         }
+        // xterm.js ends a print run with the data it is given, as with a control (P7).
+        self.term.end_print_run();
         // Then down to `hot_lines` itself: after a feed, the split between the hot and the cold
         // history depends only on the rows, not on how the output came in chunks, so an engine
         // restored from a snapshot splits it as the one it came from (G11, also once the cold

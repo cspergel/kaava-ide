@@ -41,8 +41,8 @@ fn color(c: Color) -> String {
 }
 
 fn cell(c: &Cell) -> String {
-    let spacer = c.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
-    let written = c.flags.contains(Flags::WRITTEN) && !spacer;
+    // `WRITTEN` is xterm.js's content (a spacer has none).
+    let written = c.flags.contains(Flags::WRITTEN);
     let mut chars = Vec::new();
     if written {
         chars.push(if c.c == '\t' { ' ' } else { c.c });
@@ -51,7 +51,7 @@ fn cell(c: &Cell) -> String {
     let chars: Vec<String> = chars.iter().map(|c| format!("{:x}", *c as u32)).collect();
     let width = if c.flags.contains(Flags::WIDE_CHAR) {
         2
-    } else if c.flags.contains(Flags::WIDE_CHAR_SPACER) {
+    } else if c.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::ZERO_WIDTH) {
         0
     } else {
         1

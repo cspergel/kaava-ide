@@ -1,0 +1,228 @@
+{
+ "name": "alt_screen_does_not_reflow_but_main_does",
+ "about": "Resized while the alternate screen is up: the main screen reflows under it, the alternate one does not.",
+ "cols": 60,
+ "rows": 12,
+ "steps": [
+  {
+   "write": "bWFpbiAwIHNob3J0DQptYWluIDEgbG9uZyBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgDQptYWluIDIgc2hvcnQNCm1haW4gMyBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgbG9uZyANCm1haW4gNCBzaG9ydA0KbWFpbiA1IGxvbmcgbG9uZyBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgbG9uZyBsb25nIA0KbWFpbiA2IHNob3J0DQptYWluIDcgbG9uZyBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgDQptYWluIDggc2hvcnQNCm1haW4gOSBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgbG9uZyBsb25nIGxvbmcgbG9uZyANCg=="
+  },
+  {
+   "write": "G1s/MTA0OWhhbHQgMCB6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6eg0KYWx0IDEgenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enoNCmFsdCAyIHp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6DQphbHQgMyB6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6eg0KYWx0IDQgenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enoNCmFsdCB3aWRlIOaXpeacrA=="
+  },
+  {
+   "resize": [
+    40,
+    12
+   ]
+  },
+  {
+   "resize": [
+    80,
+    10
+   ]
+  },
+  {
+   "resize": [
+    30,
+    15
+   ]
+  },
+  {
+   "write": "YWZ0ZXI="
+  },
+  {
+   "resize": [
+    70,
+    12
+   ]
+  },
+  {
+   "write": "G1s/MTA0OWw="
+  },
+  {
+   "resize": [
+    50,
+    12
+   ]
+  },
+  {
+   "resize": [
+    90,
+    12
+   ]
+  }
+ ],
+ "expect": [
+  {
+   "total": 16,
+   "wrapped": "0010010010010010",
+   "lines": "5a9ffa7f df6f426b 770e0fc1 3042997d d1904dd8 770e0fc1 53f92e05 d4b3e7ed 770e0fc1 2e9fe226 163ad611 770e0fc1 68eb9c19 ed552ecc 770e0fc1 82eca748",
+   "state": [
+    "size 60 12",
+    "cursor 0 11 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 11",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  },
+  {
+   "total": 12,
+   "wrapped": "000000000000",
+   "lines": "82eca748 82eca748 82eca748 82eca748 82eca748 82eca748 fa2fd0af 3d4c5b8a ee4c3309 ab24a7c4 0e30b536 641d18be",
+   "state": [
+    "size 60 12",
+    "cursor 13 11 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 11",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer alternate",
+    "title"
+   ]
+  },
+  {
+   "total": 12,
+   "wrapped": "000000000000",
+   "lines": "bd7e2898 bd7e2898 bd7e2898 bd7e2898 bd7e2898 bd7e2898 2fe3e86d 0aa74ac3 1538c188 d2c4d6f6 d3ae634d b44d20e7",
+   "state": [
+    "size 40 12",
+    "cursor 13 11 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 11",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer alternate",
+    "title"
+   ]
+  },
+  {
+   "total": 10,
+   "wrapped": "0000000000",
+   "lines": "0e6de663 0e6de663 0e6de663 0e6de663 dbaef075 c956ce90 e1f7d11f 4c1950fc 9ec3d7dd a97dc310",
+   "state": [
+    "size 80 10",
+    "cursor 13 9 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 9",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer alternate",
+    "title"
+   ]
+  },
+  {
+   "total": 15,
+   "wrapped": "000000000000000",
+   "lines": "555fe351 555fe351 555fe351 555fe351 62600123 eea6d67c eec1884b f916648b c05cce1c 114b610e 555fe351 555fe351 555fe351 555fe351 555fe351",
+   "state": [
+    "size 30 15",
+    "cursor 13 9 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 14",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer alternate",
+    "title"
+   ]
+  },
+  {
+   "total": 15,
+   "wrapped": "000000000000000",
+   "lines": "555fe351 555fe351 555fe351 555fe351 62600123 eea6d67c eec1884b f916648b c05cce1c e32e8928 555fe351 555fe351 555fe351 555fe351 555fe351",
+   "state": [
+    "size 30 15",
+    "cursor 18 9 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 14",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer alternate",
+    "title"
+   ]
+  },
+  {
+   "total": 12,
+   "wrapped": "000000000000",
+   "lines": "c0e9afa7 c0e9afa7 c0e9afa7 c0e9afa7 479672fe 64cc84b8 9e113027 8553602b 57b179a2 e25b14b3 c0e9afa7 c0e9afa7",
+   "state": [
+    "size 70 12",
+    "cursor 18 9 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 11",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer alternate",
+    "title"
+   ]
+  },
+  {
+   "total": 16,
+   "wrapped": "0010010010010010",
+   "lines": "ee934ad7 01859a99 1c966180 e946589e fd0e9fe8 1c966180 79334394 a4608cba 1c966180 715fef0f 22b0dee6 1c966180 053426bd e605c612 1c966180 c0e9afa7",
+   "state": [
+    "size 70 12",
+    "cursor 0 11 d|d|||",
+    "saved 0 11 d|d|||",
+    "region 0 11",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  },
+  {
+   "total": 16,
+   "wrapped": "0010010010010010",
+   "lines": "89ad725e ccb1c07d fc2202b8 7a86cfcd 1bba6b14 fc2202b8 0344e558 9720c14a fc2202b8 ca678572 de864077 fc2202b8 a7342df6 25d76d90 fc2202b8 090151c0",
+   "state": [
+    "size 50 12",
+    "cursor 0 11 d|d|||",
+    "saved 0 11 d|d|||",
+    "region 0 11",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  },
+  {
+   "total": 12,
+   "wrapped": "000000000000",
+   "lines": "e6e69887 6724c4d0 f7ef885a 334923b6 0f653283 fc5dd247 1b0be615 8bb6a84a 0a931e00 4fbc87e9 9edda80c 9edda80c",
+   "state": [
+    "size 90 12",
+    "cursor 0 10 d|d|||",
+    "saved 0 10 d|d|||",
+    "region 0 11",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  }
+ ]
+}

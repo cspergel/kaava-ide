@@ -1,0 +1,14 @@
+header 0
+header 1
+header 2
+header 3
+frame 0 row 0 │ status ✓
+frame 1 row 0 │ status ✓
+frame 1 row 1 │ status ✓
+frame 3 row 0 │ status ✓
+frame 3 row 1 │ status ✓
+frame 3 row 2 ─────────────────────────────────────────────────────────────────────────────────────tus ✓
+frame 3 row 3 │ status ✓
+frame 3 row 4 │ status ✓
+frame 3 row 5 │ status ✓
+[10;1H

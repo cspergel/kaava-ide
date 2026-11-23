@@ -28,6 +28,13 @@ pub struct Row<T> {
     /// marks the row above instead, and no longer follows when a scroll region moves rows apart.
     #[cfg_attr(feature = "serde", serde(default))]
     wrapped: bool,
+
+    /// Kaava P7: xterm.js's `BufferLine._combined`: column -> the combined string (base char and
+    /// marks) of a cell with combining marks. As in xterm.js, an entry outlives its cell (only a
+    /// blank row or a shorter row drops entries), and a reflow copies entries by xterm.js's rule,
+    /// which can give a cell another cell's string (`grid::xterm_reflow`).
+    #[cfg_attr(feature = "serde", serde(skip))]
+    combined: Option<Box<Vec<(usize, Box<[char]>)>>>,
 }
 
 impl<T: PartialEq> PartialEq for Row<T> {
@@ -58,7 +65,7 @@ impl<T: Default> Row<T> {
             inner.set_len(columns);
         }
 
-        Row { inner, occ: 0, wrapped: false }
+        Row { inner, occ: 0, wrapped: false, combined: None }
     }
 
     /// Increase the number of columns in the row.
@@ -113,8 +120,10 @@ impl<T: Default> Row<T> {
         }
 
         self.occ = 0;
-        // Kaava P7: a blank row continues nothing (xterm.js's blank lines are not wrapped).
+        // Kaava P7: a blank row continues nothing (xterm.js's blank lines are not wrapped), and
+        // holds no combined strings.
         self.wrapped = false;
+        self.combined = None;
     }
 
     /// Kaava P7: xterm.js's `BufferLine.resize` for the cells: `columns` cells, cut off or
@@ -123,7 +132,14 @@ impl<T: Default> Row<T> {
         if self.inner.len() > columns {
             self.inner.truncate(columns);
             self.occ = min(self.occ, columns);
-        } else {
+            // "Remove any cut off combined data."
+            if let Some(entries) = self.combined.as_mut() {
+                entries.retain(|e| e.0 < columns);
+            }
+        } else if self.inner.len() < columns {
+            // The cells past `occ` must stay all equal (`Row::reset` relies on it): the old ones
+            // are counted as occupied, as the new ones may differ from them.
+            self.occ = self.inner.len();
             self.inner.resize_with(columns, T::default);
         }
     }
@@ -133,7 +149,7 @@ impl<T: Default> Row<T> {
 impl<T> Row<T> {
     #[inline]
     pub fn from_vec(vec: Vec<T>, occ: usize) -> Row<T> {
-        Row { inner: vec, occ, wrapped: false }
+        Row { inner: vec, occ, wrapped: false, combined: None }
     }
 
     /// Kaava P7: whether this row continues the one above it (xterm.js's `isWrapped`).
@@ -146,6 +162,21 @@ impl<T> Row<T> {
     #[inline]
     pub fn set_wrapped(&mut self, wrapped: bool) {
         self.wrapped = wrapped;
+    }
+
+    /// Kaava P7: the combined-string entries (xterm.js's `_combined`), by column.
+    #[inline]
+    pub fn combined(&self) -> &[(usize, Box<[char]>)] {
+        self.combined.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    /// Kaava P7: sets the combined-string entry of column `x`.
+    pub fn set_combined(&mut self, x: usize, chars: Box<[char]>) {
+        let entries = self.combined.get_or_insert_with(Default::default);
+        match entries.binary_search_by_key(&x, |e| e.0) {
+            Ok(at) => entries[at].1 = chars,
+            Err(at) => entries.insert(at, (x, chars)),
+        }
     }
 
     #[inline]

@@ -154,8 +154,8 @@ impl<T> Storage<T> {
     /// instructions. This implementation achieves the swap in only 8 movups
     /// instructions.
     pub fn swap(&mut self, a: Line, b: Line) {
-        // Kaava P7: `Row` has a flag more (5 qwords, was 4).
-        const QWORDS: usize = 5;
+        // Kaava P7: `Row` has a flag and a pointer more (6 qwords, was 4).
+        const QWORDS: usize = 6;
         debug_assert_eq!(mem::size_of::<Row<T>>(), mem::size_of::<usize>() * QWORDS);
 
         let a = self.compute_index(a);

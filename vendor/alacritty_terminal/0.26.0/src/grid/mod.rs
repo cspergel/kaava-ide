@@ -204,6 +204,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         if region.end - region.start <= positions {
             for i in (region.start.0..region.end.0).map(Line::from) {
                 self.raw[i].reset(&self.cursor.template);
+                // Kaava P7: a new line is the grid's width (xterm.js's `getBlankLine`), also on the
+                // alternate screen, whose rows keep cells past it after a narrowing.
+                self.raw[i].set_len(self.columns);
             }
 
             return;
@@ -233,6 +236,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             // Ensure all new lines are fully cleared.
             for i in (0..positions).map(Line::from) {
                 self.raw[i].reset(&self.cursor.template);
+                // Kaava P7: a new line is the grid's width (xterm.js's `getBlankLine`), also on the
+                // alternate screen, whose rows keep cells past it after a narrowing.
+                self.raw[i].set_len(self.columns);
             }
 
             // Swap the fixed lines at the top back into position.
@@ -249,6 +255,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             let range = region.start.0..(region.start + positions).0;
             for line in range.rev().map(Line::from) {
                 self.raw[line].reset(&self.cursor.template);
+                // Kaava P7: a new line is the grid's width (xterm.js's `getBlankLine`), also on the
+                // alternate screen, whose rows keep cells past it after a narrowing.
+                self.raw[line].set_len(self.columns);
             }
         }
     }
@@ -265,6 +274,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         if region.end - region.start <= positions && region.start != 0 {
             for i in (region.start.0..region.end.0).map(Line::from) {
                 self.raw[i].reset(&self.cursor.template);
+                // Kaava P7: a new line is the grid's width (xterm.js's `getBlankLine`), also on the
+                // alternate screen, whose rows keep cells past it after a narrowing.
+                self.raw[i].set_len(self.columns);
             }
 
             return;
@@ -310,6 +322,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Ensure all new lines are fully cleared.
         for i in (region.end.0 - positions as i32..region.end.0).map(Line::from) {
             self.raw[i].reset(&self.cursor.template);
+            // Kaava P7: a new line is the grid's width (xterm.js's `getBlankLine`), also on the
+            // alternate screen, whose rows keep cells past it after a narrowing.
+            self.raw[i].set_len(self.columns);
         }
     }
 
@@ -327,6 +342,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
         for i in (region.end.0 - positions as i32..region.end.0).map(Line::from) {
             self.raw[i].reset(&self.cursor.template);
+            // Kaava P7: a new line is the grid's width (xterm.js's `getBlankLine`), also on the
+            // alternate screen, whose rows keep cells past it after a narrowing.
+            self.raw[i].set_len(self.columns);
         }
     }
 
@@ -372,6 +390,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let range = self.topmost_line().0..(self.screen_lines() as i32);
         for line in range.map(Line::from) {
             self.raw[line].reset(&self.cursor.template);
+            // Kaava P7: a new line is the grid's width (xterm.js's `getBlankLine`), also on the
+            // alternate screen, whose rows keep cells past it after a narrowing.
+            self.raw[line].set_len(self.columns);
         }
     }
 }

@@ -22,8 +22,9 @@
 //! | `x`, `y`                      | the cursor; `x == cols` is `input_needs_wrap`           |
 //! | `savedX`, `savedY` (absolute) | the saved cursor (relative to the screen, so `savedY` is `ybase + line`) |
 //! | a cell's content (`hasContent`) | P6 `WRITTEN`                                          |
-//! | width 2 / width 0             | `WIDE_CHAR` / `WIDE_CHAR_SPACER`                        |
+//! | width 2 / width 0             | `WIDE_CHAR` / `WIDE_CHAR_SPACER` (P7: or `ZERO_WIDTH`)  |
 //! | the null cell                 | `Cell::default()`                                       |
+//! | `BufferLine._combined`        | [`Row::combined`] (P7)                                  |
 //! | `ydisp`                       | not modelled (the display offset is reset to 0)         |
 use std::cmp::{max, min};
 use std::mem;
@@ -42,6 +43,10 @@ pub struct XtermResize {
     pub main: bool,
     /// xterm.js's `scrollback` option: its main buffer holds that many lines above the screen.
     pub scrollback: usize,
+    /// The buffer's `lines.maxLength` before the resize: the old rows plus `scrollback` for the
+    /// main buffer; for the alternate one, the rows it had when last cleared, or more (see
+    /// `Term::xterm_resize`).
+    pub max_length: usize,
     /// Rows older than the grid's oldest are kept elsewhere (Kaava's cold history). Where xterm.js
     /// stops the saved cursor at the buffer's first line (`Math.max(savedY - n, 0)`), that line is
     /// then not one this grid holds, so the saved cursor is not stopped at the grid's first row.
@@ -58,7 +63,7 @@ fn width(row: &Row<Cell>, x: usize) -> usize {
     let flags = row[Column(x)].flags;
     if flags.contains(Flags::WIDE_CHAR) {
         2
-    } else if flags.contains(Flags::WIDE_CHAR_SPACER) {
+    } else if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::ZERO_WIDTH) {
         0
     } else {
         1
@@ -102,8 +107,13 @@ fn replace_with_null(row: &mut Row<Cell>, start: usize, end: usize) {
 /// combining marks, attributes and link with it.
 fn copy_cells(lines: &mut [Row<Cell>], dest: usize, src: usize, src_col: usize, dest_col: usize, len: usize, reverse: bool) {
     let one = |lines: &mut [Row<Cell>], k: usize| {
-        // Past a row's end a `Uint32Array` reads 0 (a null cell) and ignores writes.
-        let cell = if src_col + k < lines[src].len() { lines[src][Column(src_col + k)].clone() } else { Cell::default() };
+        // Past a row's end a `Uint32Array` reads `undefined`, stored as 0: no content, and width
+        // 0 (the second half of a wide char, as xterm.js reads it), and it ignores writes.
+        let cell = if src_col + k < lines[src].len() {
+            lines[src][Column(src_col + k)].clone()
+        } else {
+            Cell { flags: Flags::WIDE_CHAR_SPACER, ..Cell::default() }
+        };
         if dest_col + k < lines[dest].len() {
             lines[dest][Column(dest_col + k)] = cell;
         }
@@ -112,6 +122,30 @@ fn copy_cells(lines: &mut [Row<Cell>], dest: usize, src: usize, src_col: usize, 
         (0..len).rev().for_each(|k| one(lines, k));
     } else {
         (0..len).for_each(|k| one(lines, k));
+    }
+    // "Move any combined data over as needed, FIXME: repeat for extended attrs": every entry at
+    // or after `src_col` moves, also those past the cells copied, and each value is read as it is
+    // then (the source may be the row just written to).
+    let keys: Vec<usize> = lines[src].combined().iter().map(|e| e.0).filter(|&k| k >= src_col).collect();
+    for key in keys {
+        if let Some(chars) = lines[src].combined().iter().find(|e| e.0 == key).map(|e| e.1.clone()) {
+            lines[dest].set_combined(key - src_col + dest_col, chars);
+        }
+    }
+}
+
+/// After a reflow, every cell with combining marks shows its row's combined string for its column,
+/// as xterm.js draws it (`CellData.getChars` reads `_combined[x]`), whichever cell that came from.
+fn apply_combined(lines: &mut [Row<Cell>]) {
+    for row in lines {
+        for i in 0..row.combined().len() {
+            let (x, chars) = (row.combined()[i].0, row.combined()[i].1.clone());
+            if x < row.len() && row[Column(x)].zerowidth().is_some_and(|z| !z.is_empty()) {
+                let cell = &mut row[Column(x)];
+                cell.c = chars[0];
+                cell.set_zerowidth(&chars[1..]);
+            }
+        }
     }
 }
 
@@ -277,6 +311,15 @@ struct Buffer {
 }
 
 impl Buffer {
+    /// `CircularList.push`: when the list is full, the oldest line goes (`ybase` is not adjusted
+    /// for it: the callers in `resize` do not expect it).
+    fn push(&mut self, row: Row<Cell>) {
+        if self.lines.len() >= self.max_length {
+            self.lines.remove(0);
+        }
+        self.lines.push(row);
+    }
+
     /// `Buffer.resize` (L150).
     fn resize(&mut self, old_cols: usize, old_rows: usize, new_cols: usize, new_rows: usize, new_max_length: usize, reflow: bool) {
         // Increase max length if needed before adjustments to allow space to fill as required.
@@ -305,7 +348,7 @@ impl Buffer {
                     } else {
                         // Add a blank line if there is no buffer left at the top to scroll to, or
                         // if there are blank lines after the cursor.
-                        self.lines.push(Row::new(new_cols));
+                        self.push(Row::new(new_cols));
                     }
                 }
             }
@@ -362,6 +405,7 @@ impl Buffer {
         } else {
             self.reflow_smaller(old_cols, new_cols, new_rows);
         }
+        apply_combined(&mut self.lines);
     }
 
     /// `Buffer._reflowLarger` (L317).
@@ -383,7 +427,7 @@ impl Buffer {
                 }
                 if self.lines.len() < new_rows {
                     // Add an extra row at the bottom of the viewport.
-                    self.lines.push(Row::new(new_cols));
+                    self.push(Row::new(new_cols));
                 }
             } else {
                 self.ybase -= 1;
@@ -398,12 +442,20 @@ impl Buffer {
         // batched up and only committed once.
         let mut to_insert: Vec<(usize, Vec<Row<Cell>>)> = Vec::new();
         let mut count_to_insert = 0;
+        // `lines.length`. `CircularList.pop` only shortens the list: a popped line stays in its
+        // slot, and `lines.get(y)` still returns it, so lines popped below (by an adjustment of
+        // the viewport) are still walked over, reflowed, and their new rows inserted. `self.lines`
+        // is the slots here, `length` the list.
+        let mut length = self.lines.len();
         // Go backwards as many lines may be trimmed and this will avoid considering them.
-        let mut y = self.lines.len() as isize - 1;
+        let mut y = length as isize - 1;
         while y >= 0 {
-            // Check whether this line is a problem.
+            // Check whether this line is a problem (`!nextLine`: a slot never filled).
             let mut start = y as usize;
-            let next_line = &self.lines[start];
+            let Some(next_line) = self.lines.get(start) else {
+                y -= 1;
+                continue;
+            };
             if !next_line.wrapped() && trimmed_length(next_line) <= new_cols {
                 y -= 1;
                 continue;
@@ -428,11 +480,11 @@ impl Buffer {
             let last_line_length = trimmed_length(&self.lines[end]);
             let dest_line_lengths = reflow_smaller_get_new_line_lengths(&self.lines[start..=end], old_cols, new_cols);
             let lines_to_add = dest_line_lengths.len() as isize - n as isize;
-            let trimmed_lines = if self.ybase == 0 && self.y != self.lines.len() - 1 {
+            let trimmed_lines = if self.ybase == 0 && self.y != length - 1 {
                 // If the top section of the buffer is not yet filled.
                 max(0, self.y as isize - self.max_length as isize + lines_to_add)
             } else {
-                max(0, self.lines.len() as isize - self.max_length as isize + lines_to_add)
+                max(0, length as isize - self.max_length as isize + lines_to_add)
             };
 
             // Add the new lines (`getBlankLine(DEFAULT_ATTR_DATA, true)`: wrapped, `newCols` wide).
@@ -445,11 +497,11 @@ impl Buffer {
 
             // Copy buffer data to new locations, this needs to happen backwards to do in-place.
             let mut dest_line_index = dest_line_lengths.len() as isize - 1;
-            let length = |i: isize| if i >= 0 { dest_line_lengths.get(i as usize).copied() } else { None };
-            let mut dest_col = length(dest_line_index);
+            let dest_length = |i: isize| if i >= 0 { dest_line_lengths.get(i as usize).copied() } else { None };
+            let mut dest_col = dest_length(dest_line_index);
             if dest_col == Some(0) {
                 dest_line_index -= 1;
-                dest_col = length(dest_line_index);
+                dest_col = dest_length(dest_line_index);
             }
             let mut src_line_index = wrapped_lines.len() as isize - lines_to_add - 1;
             let mut src_col = last_line_length;
@@ -465,7 +517,7 @@ impl Buffer {
                 dest_col = Some(dc - cells_to_copy);
                 if dest_col == Some(0) {
                     dest_line_index -= 1;
-                    dest_col = length(dest_line_index);
+                    dest_col = dest_length(dest_line_index);
                 }
                 src_col -= cells_to_copy;
                 if src_col == 0 {
@@ -500,11 +552,11 @@ impl Buffer {
                 if self.ybase == 0 {
                     if self.y < new_rows - 1 {
                         self.y += 1;
-                        self.lines.pop();
+                        length -= 1;
                     } else {
                         self.ybase += 1;
                     }
-                } else if self.ybase < min(self.max_length, self.lines.len() + count_to_insert).saturating_sub(new_rows) {
+                } else if self.ybase < min(self.max_length, length + count_to_insert).saturating_sub(new_rows) {
                     // Ensure ybase does not exceed its maximum value.
                     self.ybase += 1;
                 }
@@ -515,6 +567,7 @@ impl Buffer {
 
         // Rearrange lines in the buffer if there are any insertions, this is done at the end rather
         // than earlier so that it's a single O(n) pass through the buffer.
+        self.lines.truncate(length);
         if !to_insert.is_empty() {
             let mut original_lines: Vec<Option<Row<Cell>>> = mem::take(&mut self.lines).into_iter().map(Some).collect();
             let original_lines_length = original_lines.len();
@@ -561,7 +614,7 @@ impl Grid<Cell> {
         let max_length = |rows: usize| if r.main { rows + r.scrollback } else { rows };
         let mut b = Buffer {
             lines,
-            max_length: max_length(old_rows),
+            max_length: r.max_length,
             ybase,
             y: self.cursor.point.line.0 as usize,
             x: self.cursor.point.column.0 + usize::from(self.cursor.input_needs_wrap),
@@ -571,8 +624,13 @@ impl Grid<Cell> {
         };
         b.resize(old_cols, old_rows, new_cols, new_rows, max_length(new_rows), r.main);
 
-        // xterm.js keeps `lines.length == ybase + rows`; if it ever did not, the screen is padded
-        // or the extra rows below it dropped rather than leaving the grid inconsistent.
+        // xterm.js keeps `lines.length == ybase + rows`, except in one case: an alternate buffer
+        // with history that grows past its `maxLength` (`push` dropped lines that `ybase` still
+        // counts). A grid cannot hold that: the screen is then its last rows (and if lines were
+        // ever missing below, blank ones).
+        if b.lines.len() < b.ybase + new_rows {
+            b.ybase = b.lines.len().saturating_sub(new_rows);
+        }
         b.lines.resize_with(b.ybase + new_rows, || Row::new(new_cols));
         let mut rows = b.lines;
         rows.reverse();
@@ -580,7 +638,7 @@ impl Grid<Cell> {
         self.lines = new_rows;
         self.columns = new_cols;
         self.display_offset = 0;
-        self.max_scroll_limit = max(self.max_scroll_limit, b.ybase);
+        self.max_scroll_limit = if r.main { max(self.max_scroll_limit, b.ybase) } else { b.max_length - new_rows };
         self.cursor.point = Point::new(Line(b.y as i32), Column(b.x));
         self.cursor.input_needs_wrap = false;
         self.saved_cursor.point = Point::new(Line((b.saved_y - b.ybase as i64) as i32), Column(b.saved_x));
@@ -604,7 +662,7 @@ mod tests {
     use super::*;
 
     fn row(text: &str, cols: usize, wrapped: bool) -> Row<Cell> {
-        let mut r = Row::new(cols);
+        let mut r: Row<Cell> = Row::new(cols);
         for (x, c) in text.chars().enumerate() {
             r[Column(x)].c = c;
             r[Column(x)].flags = Flags::WRITTEN;

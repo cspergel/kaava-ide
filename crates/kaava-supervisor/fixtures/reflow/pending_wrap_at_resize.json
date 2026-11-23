@@ -1,0 +1,159 @@
+{
+ "name": "pending_wrap_at_resize",
+ "about": "A resize clears a pending wrap: the cursor goes to the last column (or stays, columns growing).",
+ "cols": 20,
+ "rows": 5,
+ "steps": [
+  {
+   "write": "eHh4eHh4eHh4eHh4eHh4eHh4eHg="
+  },
+  {
+   "resize": [
+    20,
+    8
+   ]
+  },
+  {
+   "write": "YQ0KeXl5eXl5eXl5eXl5eXl5eXl5eXk="
+  },
+  {
+   "resize": [
+    25,
+    8
+   ]
+  },
+  {
+   "write": "Ynp6enp6enp6enp6enp6enp6enp6enp6eno="
+  },
+  {
+   "resize": [
+    10,
+    8
+   ]
+  },
+  {
+   "write": "Yw=="
+  }
+ ],
+ "expect": [
+  {
+   "total": 5,
+   "wrapped": "00000",
+   "lines": "2a9a3d66 e7d80031 e7d80031 e7d80031 e7d80031",
+   "state": [
+    "size 20 5",
+    "cursor 20 0 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 4",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  },
+  {
+   "total": 8,
+   "wrapped": "00000000",
+   "lines": "2a9a3d66 e7d80031 e7d80031 e7d80031 e7d80031 e7d80031 e7d80031 e7d80031",
+   "state": [
+    "size 20 8",
+    "cursor 19 0 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 7",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  },
+  {
+   "total": 8,
+   "wrapped": "00000000",
+   "lines": "1c5c3d3d 838971e2 e7d80031 e7d80031 e7d80031 e7d80031 e7d80031 e7d80031",
+   "state": [
+    "size 20 8",
+    "cursor 20 1 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 7",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  },
+  {
+   "total": 8,
+   "wrapped": "00000000",
+   "lines": "48fdb1c4 3641d75c 5f44ef18 5f44ef18 5f44ef18 5f44ef18 5f44ef18 5f44ef18",
+   "state": [
+    "size 25 8",
+    "cursor 20 1 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 7",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  },
+  {
+   "total": 8,
+   "wrapped": "00100000",
+   "lines": "48fdb1c4 3b3ef19e f786afdf 5f44ef18 5f44ef18 5f44ef18 5f44ef18 5f44ef18",
+   "state": [
+    "size 25 8",
+    "cursor 21 2 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 7",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  },
+  {
+   "total": 8,
+   "wrapped": "01010000",
+   "lines": "d3d3bf1c 4b80a472 071ad43d 05537e06 87e9f158 87e9f158 87e9f158 87e9f158",
+   "state": [
+    "size 10 8",
+    "cursor 9 3 d|d|||",
+    "saved 0 1 d|d|||",
+    "region 0 7",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  },
+  {
+   "total": 8,
+   "wrapped": "01010000",
+   "lines": "d3d3bf1c 4b80a472 071ad43d a2c13009 87e9f158 87e9f158 87e9f158 87e9f158",
+   "state": [
+    "size 10 8",
+    "cursor 10 3 d|d|||",
+    "saved 0 1 d|d|||",
+    "region 0 7",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  }
+ ]
+}

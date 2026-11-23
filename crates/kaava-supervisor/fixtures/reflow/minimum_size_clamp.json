@@ -1,0 +1,182 @@
+{
+ "name": "minimum_size_clamp",
+ "about": "Sizes below xterm.js's minimum (2 x 1) are clamped; a resize to the same clamped size still runs.",
+ "cols": 1,
+ "rows": 1,
+ "steps": [
+  {
+   "write": "YWJj"
+  },
+  {
+   "resize": [
+    1,
+    1
+   ]
+  },
+  {
+   "write": "ZGU="
+  },
+  {
+   "resize": [
+    1,
+    1
+   ]
+  },
+  {
+   "write": "Zg=="
+  },
+  {
+   "resize": [
+    3,
+    2
+   ]
+  },
+  {
+   "resize": [
+    0,
+    0
+   ]
+  },
+  {
+   "write": "Z2g="
+  }
+ ],
+ "expect": [
+  {
+   "total": 2,
+   "wrapped": "01",
+   "lines": "ee78175d 5dac4fb9",
+   "state": [
+    "size 2 1",
+    "cursor 1 0 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 0",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  },
+  {
+   "total": 2,
+   "wrapped": "01",
+   "lines": "ee78175d 5dac4fb9",
+   "state": [
+    "size 2 1",
+    "cursor 1 0 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 0",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  },
+  {
+   "total": 3,
+   "wrapped": "011",
+   "lines": "ee78175d fa2412d9 a9e80411",
+   "state": [
+    "size 2 1",
+    "cursor 1 0 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 0",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  },
+  {
+   "total": 3,
+   "wrapped": "011",
+   "lines": "ee78175d fa2412d9 a9e80411",
+   "state": [
+    "size 2 1",
+    "cursor 1 0 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 0",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  },
+  {
+   "total": 3,
+   "wrapped": "011",
+   "lines": "ee78175d fa2412d9 5fb44ddd",
+   "state": [
+    "size 2 1",
+    "cursor 2 0 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 0",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  },
+  {
+   "total": 3,
+   "wrapped": "011",
+   "lines": "1c8b5450 68a0f29f 953f20f6",
+   "state": [
+    "size 3 2",
+    "cursor 2 1 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 1",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  },
+  {
+   "total": 3,
+   "wrapped": "011",
+   "lines": "ee78175d fa2412d9 5fb44ddd",
+   "state": [
+    "size 2 1",
+    "cursor 1 0 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 0",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  },
+  {
+   "total": 4,
+   "wrapped": "0111",
+   "lines": "ee78175d fa2412d9 96ca4ea2 4243f5db",
+   "state": [
+    "size 2 1",
+    "cursor 1 0 d|d|||",
+    "saved 0 0 d|d|||",
+    "region 0 0",
+    "modes appCursor=0 appKeypad=0 bracketedPaste=0 focus=0 insert=0 lnm=0 mouse=none mouseEncoding=DEFAULT origin=0 reverseWrap=0 wrap=1",
+    "charsets g0 BB",
+    "cursorStyle - -",
+    "cursorVisible 1",
+    "buffer normal",
+    "title"
+   ]
+  }
+ ]
+}
