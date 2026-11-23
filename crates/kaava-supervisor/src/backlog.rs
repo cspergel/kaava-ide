@@ -48,6 +48,18 @@
 //! freed even while the socket is blocked), and it is reported to the connection, which resyncs it
 //! later. A session never waits on a backlog.
 //!
+//! # Hidden lanes linger
+//!
+//! A lane that streams a tab the client does not show ([`Lane::set_lingers`]: a hidden attachment
+//! of a light session, see [`crate::session`]) holds its output up to [`HIDDEN_LINGER`] before the
+//! writer takes it, so that a tab redrawing a status line many times a second costs the client a
+//! few merged messages a second, not one per redraw: what a hidden tab costs the UI is mostly
+//! per message, not per byte. Output with a query the supervisor recognizes in it (its replies,
+//! [`Chunk::replies`]: DA1, which apps send last as a sentinel after their other startup queries,
+//! kitty's, DECRQM), a control message (`Exited`, `Kitty`) or a catch-up behind it goes at once,
+//! with everything before it. The primary session never lingers, nor does anything once the
+//! connection is finishing.
+//!
 //! # What was written
 //!
 //! Each lane knows the stream offset of the last output the writer took from it (its position,
@@ -83,6 +95,10 @@ pub const PROTECTED_WEIGHT: usize = 8;
 pub const MAX_QUEUE_AGE: Duration = Duration::from_millis(500);
 /// A lane holding less than this is never overrun for age: it is not what holds the client up.
 pub const AGE_OVERRUN_MIN: usize = 64 * 1024;
+/// How long a lingering (hidden) lane's output may wait to be merged with what follows (see the
+/// module docs). Well under [`MAX_QUEUE_AGE`]. A claude-like tab redraws about 12 times a second:
+/// this makes it 4 messages a second.
+pub const HIDDEN_LINGER: Duration = Duration::from_millis(250);
 
 /// One attachment of a session to one connection. Set stale when it is overrun or let go of;
 /// nothing more is queued for it then, and what it had queued is gone. The replies to the queries
@@ -96,11 +112,30 @@ pub struct Lane {
     unanswered: Mutex<Vec<u8>>,
     /// Once it is removed from its backlog: the stream offset the writer had taken it to.
     left_at: Mutex<Option<u64>>,
+    /// It streams a tab the client does not show: its output lingers (see the module docs).
+    lingers: AtomicBool,
 }
 
 impl Lane {
     pub fn new(id: u64, session: SessionId) -> Arc<Self> {
-        Arc::new(Self { id, session, stale: AtomicBool::new(false), unanswered: Mutex::default(), left_at: Mutex::default() })
+        Arc::new(Self {
+            id,
+            session,
+            stale: AtomicBool::new(false),
+            unanswered: Mutex::default(),
+            left_at: Mutex::default(),
+            lingers: AtomicBool::new(false),
+        })
+    }
+
+    /// Whether its output lingers before it is sent (see the module docs): it streams a tab the
+    /// client does not show.
+    pub fn set_lingers(&self, lingers: bool) {
+        self.lingers.store(lingers, Ordering::SeqCst);
+    }
+
+    pub fn lingers(&self) -> bool {
+        self.lingers.load(Ordering::SeqCst)
     }
 
     /// Once the lane has been removed from its backlog (overrun or closed): the stream offset the
@@ -185,6 +220,17 @@ impl Queue {
         self.queued - self.replay
     }
 
+    /// Until when its front item lingers (`None`: it may go now): see the module docs.
+    fn lingers_until(&self, linger: Duration) -> Option<Instant> {
+        if linger.is_zero() || !self.lane.lingers() {
+            return None;
+        }
+        let (_, at, Item::Output(_)) = self.items.front()? else { return None };
+        // A query the supervisor knows, a control message or a catch-up behind it: at once.
+        let urgent = self.items.iter().any(|(_, _, item)| !matches!(item, Item::Output(c) if c.replies().is_empty()));
+        (!urgent).then(|| *at + linger)
+    }
+
     /// The next message: its front item, with the output queued right behind it merged in (the
     /// flag: whether anything was).
     fn pop_message(&mut self, max_frame: usize) -> (Message, Taken, bool) {
@@ -242,6 +288,8 @@ struct State {
     overruns: usize,
     /// Frames the writer merged from more than one chunk.
     merged: usize,
+    /// How long lingering lanes' output may wait (see the module docs).
+    linger: Duration,
     lanes: HashMap<u64, Queue>,
     /// With their sequence numbers: they keep their place among the lanes' output.
     control: VecDeque<(u64, ServerMsg)>,
@@ -322,6 +370,17 @@ impl State {
     fn is_empty(&self) -> bool {
         self.control.is_empty() && self.lanes.values().all(|q| q.items.is_empty())
     }
+
+    /// How long output may linger now: not at all once the connection is finishing.
+    fn linger(&self) -> Duration {
+        if self.finished { Duration::ZERO } else { self.linger }
+    }
+
+    /// When the first lingering output may go.
+    fn next_due(&self) -> Option<Instant> {
+        let linger = self.linger();
+        self.lanes.values().filter_map(|q| q.lingers_until(linger)).min()
+    }
 }
 
 /// What the writer sends next, and the output bytes in it (to [`Backlog::release`] once written).
@@ -361,6 +420,13 @@ impl Backlog {
     /// With output allowed to wait `max_age` instead of [`MAX_QUEUE_AGE`].
     pub fn max_age(self, max_age: Duration) -> Self {
         Self { max_age, ..self }
+    }
+
+    /// With lingering lanes' output held up to `linger` (none by default; the server uses
+    /// [`HIDDEN_LINGER`]).
+    pub fn linger(self, linger: Duration) -> Self {
+        self.state.lock().unwrap().linger = linger;
+        self
     }
 
     /// As [`Self::new`]; every lane it overruns is sent to `reports`.
@@ -623,7 +689,7 @@ impl Backlog {
             let ready = self.ready.notified();
             tokio::pin!(ready);
             ready.as_mut().enable();
-            {
+            let due = {
                 let mut st = self.state.lock().unwrap();
                 if let Some(b) = take(&mut st, WRITE_BATCH, MAX_FRAME_BYTES) {
                     return Some(b);
@@ -631,8 +697,18 @@ impl Backlog {
                 if st.finished {
                     return None;
                 }
+                st.next_due()
+            };
+            match due {
+                // Only lingering output is queued: wake when the first of it is due.
+                Some(at) => {
+                    tokio::select! {
+                        () = &mut ready => {}
+                        () = tokio::time::sleep_until(tokio::time::Instant::from_std(at)) => {}
+                    }
+                }
+                None => ready.await,
             }
-            ready.await;
         }
     }
 
@@ -671,20 +747,28 @@ impl Backlog {
     }
 }
 
-/// Takes the next batch (see [`Backlog::next`]); its bytes stay counted until released.
+/// Takes the next batch (see [`Backlog::next`]); its bytes stay counted until released. `None`:
+/// nothing is queued, or only output that lingers.
 fn take(st: &mut State, budget: usize, max_frame: usize) -> Option<Batch> {
+    take_at(st, budget, max_frame, Instant::now())
+}
+
+fn take_at(st: &mut State, budget: usize, max_frame: usize, now: Instant) -> Option<Batch> {
     if st.is_empty() {
         return None;
     }
     let mut messages = Vec::new();
     let mut taken = Taken::default();
     let primary = st.primary();
+    let linger = st.linger();
     while taken.bytes < budget {
-        // The oldest next item of the primary's lane, or of the others; `None` is a control message.
+        // The oldest next item of the primary's lane, or of the others (but not output that
+        // lingers); `None` is a control message.
         let oldest = |of_primary: bool| {
             st.lanes
                 .values()
                 .filter(|q| (Some(q.lane.session) == primary) == of_primary)
+                .filter(|q| of_primary || q.lingers_until(linger).is_none_or(|due| due <= now))
                 .filter_map(|q| q.items.front().map(|(seq, _, _)| (*seq, Some(q.lane.id))))
                 .min()
         };
@@ -711,7 +795,7 @@ fn take(st: &mut State, budget: usize, max_frame: usize) -> Option<Batch> {
             }
         }
     }
-    Some(Batch { messages, taken })
+    (!messages.is_empty()).then_some(Batch { messages, taken })
 }
 
 #[cfg(test)]
@@ -1264,6 +1348,77 @@ mod tests {
         );
         assert_eq!(b.close(&l), Some(6));
         assert!(!b.caught_up(&l, info(3, true), 4, 6), "marked a lane that is gone");
+    }
+
+    /// A lingering (hidden) lane: its output waits until it is `HIDDEN_LINGER` old, merged with
+    /// what came meanwhile, then goes as one frame. Other lanes' output does not wait for it.
+    #[test]
+    fn a_lingering_lanes_output_waits_and_goes_merged() {
+        let b = Backlog::new(1024, 1).linger(HIDDEN_LINGER);
+        let (hidden, other) = (lane(&b, 1), lane(&b, 2));
+        hidden.set_lingers(true);
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        for (i, s) in ["a", "b", "c"].into_iter().enumerate() {
+            assert!(b.push_at(&hidden, &Event::Output(1, Chunk::new(1, s.as_bytes())), ms(80 * i as u64)));
+        }
+        assert!(b.push_at(&other, &Event::Output(2, Chunk::new(2, b"x")), ms(100)));
+        let at = |now| take_at(&mut b.state.lock().unwrap(), WRITE_BATCH, MAX_FRAME_BYTES, now).map(|batch| shown(batch.messages));
+        assert_eq!(at(ms(200)), Some(vec!["2:x".to_string()]), "the other lane waited, or the hidden one did not");
+        assert_eq!(at(ms(249)), None);
+        assert_eq!(b.state.lock().unwrap().next_due(), Some(ms(250)));
+        assert_eq!(at(ms(250)), Some(vec!["1:abc".to_string()]));
+        hidden.set_lingers(false);
+        assert!(b.push_at(&hidden, &Event::Output(1, Chunk::new(1, b"d")), ms(300)));
+        assert_eq!(at(ms(300)), Some(vec!["1:d".to_string()]), "shown again, it still lingers");
+    }
+
+    /// A query the supervisor knows (here DA1, an app's startup sentinel), a control message or a
+    /// catch-up behind lingering output sends it at once, with what is before it; so does the
+    /// connection finishing; the primary session never lingers.
+    #[test]
+    fn a_query_a_message_or_the_end_sends_lingering_output_at_once() {
+        let t0 = Instant::now();
+        let setup = || {
+            let b = Backlog::new(1024, 1).linger(HIDDEN_LINGER);
+            let l = lane(&b, 1);
+            l.set_lingers(true);
+            assert!(b.push_at(&l, &Event::Output(1, Chunk::new(1, b"redraw")), t0));
+            (b, l)
+        };
+        let now = |b: &Backlog| take_at(&mut b.state.lock().unwrap(), WRITE_BATCH, MAX_FRAME_BYTES, t0).map(|batch| shown(batch.messages));
+        let (b, l) = setup();
+        assert_eq!(now(&b), None);
+        assert!(b.push_at(&l, &Event::Output(1, Chunk::new(1, b"\x1b[c").with_replies(b"\x1b[?1;2c")), t0));
+        assert_eq!(now(&b), Some(vec!["1:redraw\x1b[c".to_string()]), "a query lingered");
+        let (b, l) = setup();
+        assert!(b.push_at(&l, &Event::Kitty(1, 3), t0));
+        assert_eq!(now(&b), Some(vec!["1:redraw".to_string(), r#"{"type":"kitty","session_id":1,"flags":3}"#.into()]));
+        let (b, l) = setup();
+        assert!(b.caught_up(&l, info(1, true), 0, 6));
+        assert_eq!(now(&b).map(|m| m.len()), Some(3), "the redraw, Attached and the empty frame");
+        let (b, _l) = setup();
+        b.finish();
+        assert_eq!(now(&b), Some(vec!["1:redraw".to_string()]), "lingered while finishing");
+        let (b, _l) = setup();
+        b.set_focus(Some(1));
+        assert_eq!(now(&b), Some(vec!["1:redraw".to_string()]), "the primary session lingered");
+    }
+
+    /// The writer, with only lingering output queued, wakes when it is due, not before and not
+    /// only at the next push.
+    #[tokio::test]
+    async fn the_writer_wakes_for_lingering_output_when_it_is_due() {
+        let b = Backlog::new(1024, 1).linger(HIDDEN_LINGER);
+        let l = lane(&b, 1);
+        l.set_lingers(true);
+        let t0 = Instant::now();
+        assert!(b.push(&l, &Event::Output(1, Chunk::new(1, b"s"))));
+        let batch = tokio::time::timeout(Duration::from_secs(5), b.next()).await.expect("never woke").unwrap();
+        assert_eq!(shown(batch.messages), ["1:s"]);
+        let waited = t0.elapsed();
+        // Tokio's timers on Windows tick at about 15.6 ms.
+        assert!(waited >= HIDDEN_LINGER && waited < HIDDEN_LINGER + Duration::from_millis(100), "woke after {waited:?}");
     }
 
     const MAX_QUEUED: usize = 8 << 20;

@@ -228,6 +228,13 @@ impl Chunk {
         &self.replies
     }
 
+    /// The same chunk, with the supervisor's `replies` to the queries in it.
+    #[cfg(test)]
+    pub(crate) fn with_replies(mut self, replies: &[u8]) -> Self {
+        self.replies = Bytes::copy_from_slice(replies);
+        self
+    }
+
     /// The same chunk, as if delivered with stream offset `end`.
     #[cfg(test)]
     pub(crate) fn ending_at(mut self, end: u64) -> Self {
@@ -634,6 +641,7 @@ impl Session {
                 Some(lane) if heavy || lane.is_stale() => owed.extend(st.hold(&h.backlog)),
                 None if !heavy && !h.backlog.is_finished() => {
                     let lane = open_lane(&self.info, &self.scrollback, self.delivered, self.flags, &h.backlog, st.position);
+                    lane.set_lingers(true);
                     st.lane = Some(lane);
                 }
                 _ => {}
@@ -1033,6 +1041,7 @@ impl SessionManager {
         }
         let lane = live.map(|lane| {
             s.subscribers.remove(&lane.id());
+            lane.set_lingers(true);
             Arc::clone(lane)
         });
         let hidden = Hidden::new(id, backlog, lane);
@@ -1060,7 +1069,10 @@ impl SessionManager {
         s.subscribers.remove(&hidden.key);
         let mut st = hidden.state.lock().unwrap();
         let lane = match st.lane.take() {
-            Some(lane) if backlog.caught_up(&lane, s.info.clone(), s.flags, s.delivered) => lane,
+            Some(lane) if backlog.caught_up(&lane, s.info.clone(), s.flags, s.delivered) => {
+                lane.set_lingers(false);
+                lane
+            }
             streaming => {
                 st.lane = streaming;
                 let owed = st.hold(backlog);
@@ -2216,9 +2228,11 @@ mod tests {
         backlog.write(usize::MAX);
         let t0 = Instant::now();
         let hidden = m.pause_at(1, &backlog, Some(&lane), t0).unwrap().unwrap();
+        assert!(lane.lingers(), "a lane streaming a hidden tab does not linger");
         record_output_at(&m.sessions, &timers, 1, b"queued", quiet(t0, 1));
         let shown = m.resume(1, &backlog, &hidden).unwrap();
         assert!(Arc::ptr_eq(&shown, &lane), "a new lane");
+        assert!(!shown.lingers(), "a shown tab's lane lingers");
         assert_eq!(backlog.write(usize::MAX), vec![ACTIVITY_1.to_string(), "1:queued".into(), CAUGHT_UP_1.into(), "1:".into()]);
         for i in 0..10u32 {
             record_output_at(&m.sessions, &timers, 1, format!("{}{i}\x1b[c", "s".repeat(64 << 10)).as_bytes(), quiet(t0, 2) + MS * i);
@@ -2242,6 +2256,7 @@ mod tests {
         assert_eq!(backlog.write(usize::MAX), Vec::<String>::new());
         record_output_at(&m.sessions, &timers, 1, b"\x1b[c", quiet(t0, 2));
         assert_eq!(held_at(&hidden), None);
+        assert!(hidden.state.lock().unwrap().lane.as_ref().unwrap().lingers(), "the lane a hidden tab streams in again does not linger");
         assert_eq!(backlog.write(usize::MAX), vec![ATTACHED_1.to_string(), "1:history".into(), ACTIVITY_1.into(), "1:\x1b[c".into()]);
         assert_eq!(sent_to_program(&input), "", "the client is sent the query live");
     }

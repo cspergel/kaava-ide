@@ -116,6 +116,8 @@ pub struct ServerConfig {
     /// How often overrun hidden sessions are looked at ([`RESYNC_CHECK`] by default). Each is
     /// still judged over at least a whole [`RESYNC_CHECK`], however often it is looked at.
     pub resync_check_every: Duration,
+    /// See [`crate::backlog::HIDDEN_LINGER`].
+    pub hidden_linger: Duration,
     pub max_unauthenticated: usize,
     /// Test hook: each authenticated connection's output backlog, in the order they authenticated.
     pub backlogs: Option<Arc<Mutex<Vec<Arc<Backlog>>>>>,
@@ -133,6 +135,7 @@ impl Default for ServerConfig {
             resync_below: RESYNC_BELOW,
             max_queue_age: crate::backlog::MAX_QUEUE_AGE,
             resync_check_every: RESYNC_CHECK,
+            hidden_linger: crate::backlog::HIDDEN_LINGER,
             max_unauthenticated: MAX_UNAUTHENTICATED,
             backlogs: None,
             checked_addr: None,
@@ -342,7 +345,9 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
 
     let (overrun_tx, mut overrun_rx) = unbounded_channel();
     let config = &shared.config;
-    let backlog = Arc::new(Backlog::with_reports(config.max_queued_output, config.resync_below, overrun_tx).max_age(config.max_queue_age));
+    let backlog = Arc::new(
+        Backlog::with_reports(config.max_queued_output, config.resync_below, overrun_tx).max_age(config.max_queue_age).linger(config.hidden_linger),
+    );
     if let Some(hook) = &shared.config.backlogs {
         hook.lock().unwrap().push(Arc::clone(&backlog));
     }
