@@ -27,12 +27,15 @@
 //!   after the output that made it (the batch is split there), so a client knows the flags in
 //!   effect at every byte; an attachment starts with the flags as of the end of its replay
 //!   ([`Attachment::kitty_flags`]).
-//! - **Queries** (DA1, kitty's `CSI ? u`, DECRQM). Under the bundled OpenConsole the console host
+//! - **Queries** (DA1, kitty's `CSI ? u`, DECRQM, CPR, DSR 5; their 8-bit forms too, as xterm.js
+//!   reads them). Under the bundled OpenConsole the console host
 //!   no longer answers them, and an app that waits for an answer stalls (Claude Code waits 2 s for
 //!   DA1 at startup) unless the terminal does. Exactly one reply each: a query in output that
 //!   reaches a live subscriber is answered by that client's terminal; one that reaches none (no
 //!   client attached, or only overrun ones) is answered by the supervisor, at once, with the reply
-//!   in [`crate::vt::reply`]. Delivery and attach both run under the `sessions` lock, so every
+//!   in [`crate::vt::reply`]: xterm.js's own, read from the session's engine at the query's point
+//!   in the stream (each reply is computed when its chunk is delivered, whoever sends it later).
+//!   Delivery and attach both run under the `sessions` lock, so every
 //!   batch is either in the replay a client attaches with (whose queries clients never answer) or
 //!   in its live stream, never both. A hidden attachment that is *held* (see below) is no live
 //!   client: output that reaches only held (or overrun) attachments is answered by the
@@ -41,10 +44,9 @@
 //!   ([`Chunk::replies`]) and is answered by the supervisor when it is dropped ([`Lane`]): only
 //!   what was written to the socket is the client's. What a client receives but never parses (its
 //!   connection drops with the output in flight) goes unanswered: the app's own timeout applies,
-//!   as with a terminal closed mid-query. The cursor position (CPR), the colours (OSC 10/11), DA2,
-//!   XTVERSION and DECRQSS cannot be answered without the screen (and DECRQM only as "not
-//!   recognized"), so a session no client streams gets only the limited answers of
-//!   [`crate::vt::reply`] until the headless VT exists. With several clients attached, each answers.
+//!   as with a terminal closed mid-query. The colours (OSC 10/11), DA2, the window reports
+//!   (`CSI 14/16/18 t`) and DECRQSS are still not answered while no client streams the session.
+//!   With several clients attached, each answers.
 //!   The order of replies is kept among the supervisor's own, and among each client's; across a
 //!   hold, a client's reply to a query it was sent before the hold can reach the program after
 //!   the supervisor's reply to a later query (the client parses at its own pace).
@@ -115,7 +117,7 @@ use crate::{
     engine::Engine,
     pty::{self, PtyHandles, SpawnSpec},
     scrollback::Scrollback,
-    vt::{self, KittyFlags, Scanner, VtEvent},
+    vt::{self, KittyFlags, Query, Scanner, VtEvent, XtermModes},
 };
 
 /// Most reply bytes kept for a session whose writer does not exist yet (a few queries' worth).
@@ -579,6 +581,18 @@ impl Hidden {
     }
 }
 
+/// What [`Session::deliver`] found at a point of a chunk.
+enum Mark {
+    /// The reply to a query, known when it was found (kitty's).
+    Reply(Vec<u8>),
+    /// A query whose reply is read from the terminal state at its point.
+    Ask(Query),
+    /// A change of the modes kept beside the engine, or of win32-input-mode.
+    Track(VtEvent),
+    /// The kitty flags are now these: the chunk is split here.
+    Kitty(u8),
+}
+
 /// Where a session's process stands.
 enum Pty {
     /// `pty::spawn` has not returned yet; a kill requested meanwhile is carried out once it does.
@@ -604,6 +618,8 @@ struct Session {
     delivered: u64,
     /// Reads the delivered output (see the module docs).
     vt: Scanner,
+    /// What xterm.js's DECRQM reports that the engine does not keep (`vt::XtermModes`).
+    modes: XtermModes,
     kitty: KittyFlags,
     /// The kitty flags as of the end of the delivered output (`kitty` runs ahead of it while a
     /// chunk is split at its changes).
@@ -641,7 +657,8 @@ impl Session {
             out: Coalescer::new(COALESCE_WINDOW, COALESCE_MAX),
             produced: 0,
             delivered: 0,
-            vt: Scanner::default(),
+            vt: Scanner::with_c1(),
+            modes: XtermModes::default(),
             kitty: KittyFlags::default(),
             flags: 0,
             owed: Vec::new(),
@@ -758,56 +775,82 @@ impl Session {
     /// Records a chunk in the scrollback and hands it to every subscriber, following the kitty
     /// flags and answering the queries no subscriber receives (see the module docs).
     fn deliver(&mut self, chunk: Chunk, now: Instant) {
-        // Most output: no sequence in it, nor half of one, so nothing to look at.
-        if self.vt.is_idle() && memchr::memchr(0x1b, &chunk).is_none() {
+        // Most output: no sequence in it, nor half of one (an ESC, or a C1 control's lead byte),
+        // so nothing to look at.
+        if self.vt.is_idle() && memchr::memchr2(0x1b, 0xc2, &chunk).is_none() {
             self.send(chunk, Vec::new(), now);
             return;
-        }
-        enum Mark {
-            Reply(Vec<u8>),
-            Kitty(u8),
         }
         let mut marks = Vec::new();
         let (scanner, kitty) = (&mut self.vt, &mut self.kitty);
         scanner.scan(&chunk, |at, ev| match ev {
-            VtEvent::Query(q) => marks.push((at, Mark::Reply(vt::reply(q, kitty.current())))),
+            // Kitty's flags are known here; every other reply is read from the terminal state at
+            // its point in the stream, as `send` feeds the engine.
+            VtEvent::Query(Query::KittyFlags) => marks.push((at, Mark::Reply(vt::reply(Query::KittyFlags, kitty.current(), None)))),
+            VtEvent::Query(q) => marks.push((at, Mark::Ask(q))),
+            VtEvent::PrivateMode(..) | VtEvent::SoftReset | VtEvent::Win32Input(_) => marks.push((at, Mark::Track(ev))),
             ev => {
+                if ev == VtEvent::HardReset {
+                    marks.push((at, Mark::Track(ev)));
+                }
                 if kitty.apply(ev) {
                     marks.push((at, Mark::Kitty(kitty.current())));
                 }
             }
         });
         if !marks.iter().any(|(_, m)| matches!(m, Mark::Kitty(_))) {
-            let replies: Vec<u8> = marks.into_iter().flat_map(|(_, m)| if let Mark::Reply(r) = m { r } else { Vec::new() }).collect();
-            self.send(chunk, replies, now);
+            self.send(chunk, marks, now);
             return;
         }
         // Split after each change, so that it reaches subscribers exactly where it happened.
         let id = self.info.session_id;
-        let (mut start, mut replies) = (0, Vec::new());
+        let (mut start, mut piece) = (0, Vec::new());
         for (at, mark) in marks {
             match mark {
-                Mark::Reply(r) => replies.extend(r),
                 Mark::Kitty(flags) => {
-                    self.send(Chunk::new(id, &chunk[start..at]), std::mem::take(&mut replies), now);
+                    self.send(Chunk::new(id, &chunk[start..at]), std::mem::take(&mut piece), now);
                     self.flags = flags;
                     self.broadcast(Event::Kitty(id, flags));
                     start = at;
                 }
+                mark => piece.push((at - start, mark)),
             }
         }
         if start < chunk.len() {
-            self.send(Chunk::new(id, &chunk[start..]), replies, now);
+            self.send(Chunk::new(id, &chunk[start..]), piece, now);
         }
     }
 
-    /// Records `chunk` and broadcasts it with `replies`, its queries' answers, which the
-    /// supervisor sends the program itself if no live client received it. Hidden attachments are
-    /// held or streamed first, as the session's output rate now calls for.
-    fn send(&mut self, mut chunk: Chunk, replies: Vec<u8>, now: Instant) {
+    /// Records `chunk` and broadcasts it with the replies to its queries (`marks`, at their
+    /// offsets in it), which the supervisor sends the program itself if no live client received
+    /// it. Hidden attachments are held or streamed first, as the session's output rate now calls
+    /// for. The engine is fed the chunk here, in pieces only where a reply is read from it: up to
+    /// each query, whose reply is then that of a terminal at that point (a query's last byte ends
+    /// a sequence, which ends any print run too, so the pieces leave the engine as one feed would).
+    fn send(&mut self, mut chunk: Chunk, marks: Vec<(usize, Mark)>, now: Instant) {
         self.meter.note(&self.policy, chunk.len(), now);
         self.steer_hidden(now);
-        self.with_engine("feed", |e| e.feed(&chunk));
+        let mut replies = Vec::new();
+        let mut fed = 0;
+        for (at, mark) in marks {
+            match mark {
+                Mark::Reply(r) => replies.extend(r),
+                Mark::Ask(q) => {
+                    if matches!(q, Query::CursorPosition { .. } | Query::Mode { .. }) {
+                        self.with_engine("feed", |e| e.feed(&chunk[fed..at]));
+                        fed = at;
+                    }
+                    let screen = self.engine.as_ref().map(|engine| vt::Screen { engine, modes: &self.modes });
+                    replies.extend(vt::reply(q, self.kitty.current(), screen));
+                }
+                Mark::Track(VtEvent::Win32Input(on)) => {
+                    self.with_engine("set_win32", |e| e.set_win32(on));
+                }
+                Mark::Track(ev) => self.modes.apply(ev),
+                Mark::Kitty(_) => unreachable!("a chunk is split at kitty changes"),
+            }
+        }
+        self.with_engine("feed", |e| e.feed(&chunk[fed..]));
         self.scrollback.push(&chunk);
         self.delivered += chunk.len() as u64;
         chunk.end = self.delivered;
@@ -1726,7 +1769,7 @@ mod tests {
         let (sessions, input) = session_with_input(1, []);
         let timers = Arc::new(Timers::new(true));
         record_output_at(&sessions, &timers, 1, b"\x1b[c\x1b[?u\x1b[>1u\x1b[?u\x1b[?2026$p\x1b[4$p", Instant::now());
-        assert_eq!(sent_to_program(&input), "\x1b[?1;2c\x1b[?0u\x1b[?1u\x1b[?2026;0$y\x1b[4;0$y");
+        assert_eq!(sent_to_program(&input), "\x1b[?1;2c\x1b[?0u\x1b[?1u\x1b[?2026;2$y\x1b[4;2$y");
     }
 
     #[test]
@@ -2195,9 +2238,9 @@ mod tests {
         record_output_at(&m.sessions, &timers, 1, b"queued\x1b[?2026$p", t0 + 2 * MS); // unwritten at the hold
         record_output_at(&m.sessions, &timers, 1, big("\x1b[c").as_bytes(), t0 + 3 * MS); // brings the hold
         assert!(held_at(&hidden).is_some());
-        assert_eq!(sent_to_program(&input), "\x1b[?2026;0$y\x1b[?1;2c", "not answered once each, in order");
+        assert_eq!(sent_to_program(&input), "\x1b[?2026;2$y\x1b[?1;2c", "not answered once each, in order");
         record_output_at(&m.sessions, &timers, 1, b"held\x1b[?1$p", t0 + 4 * MS);
-        assert_eq!(sent_to_program(&input), "\x1b[?1;0$y");
+        assert_eq!(sent_to_program(&input), "\x1b[?1;2$y");
         let back = t0 + 3 * MS + HIDDEN_HOLD_OFF;
         record_output_at(&m.sessions, &timers, 1, b"back\x1b[?u", back);
         assert_eq!(held_at(&hidden), None);
@@ -2206,7 +2249,7 @@ mod tests {
         // The client answers the queries in its live output: the first and the last.
         assert_eq!(term.live.matches("\x1b[?u").count(), 2);
         assert!(!term.live.contains("\x1b[c") && !term.live.contains("$p"), "a query the supervisor answered was sent live: {:?}", &term.live[term.live.len() - 20..]);
-        assert_eq!(m.answered_bytes(1), Some(("\x1b[?2026;0$y\x1b[?1;2c\x1b[?1;0$y").len() as u64));
+        assert_eq!(m.answered_bytes(1), Some(("\x1b[?2026;2$y\x1b[?1;2c\x1b[?1;2$y").len() as u64));
     }
 
     /// For its first seconds a session streams to hidden attachments whatever it writes (a
@@ -2521,5 +2564,196 @@ mod tests {
         assert_eq!(at.1, 4, "the X is not at column 5: the held output was parsed at the new size");
         assert!(grid[Line(at.0)].wrapped(), "the X's row does not continue the one above");
         assert_eq!(s.scrollback.snapshot(), b"a\x1b[1;15HX\x1b[4;1H", "the held output was not delivered");
+    }
+
+    // Queries answered from the engine: CPR, DSR 5, DECRQM.
+
+    /// A step of a case in `fixtures/xterm-replies.json`.
+    enum ReplyStep {
+        Write(Vec<u8>),
+        Resize(u16, u16),
+    }
+
+    /// The cases of `fixtures/xterm-replies.json` (apps/desktop/scripts/dump-replies.mjs): name,
+    /// size, steps, and what xterm.js 6.0.0 answered.
+    fn xterm_reply_cases() -> Vec<(String, u16, u16, Vec<ReplyStep>, String)> {
+        let all: serde_json::Value = serde_json::from_str(include_str!("../fixtures/xterm-replies.json")).unwrap();
+        let size = |v: &serde_json::Value| v.as_u64().unwrap() as u16;
+        all.as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                let steps = c["steps"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|s| match s.get("write") {
+                        Some(w) => ReplyStep::Write(w.as_str().unwrap().as_bytes().to_vec()),
+                        None => ReplyStep::Resize(size(&s["resize"][0]), size(&s["resize"][1])),
+                    })
+                    .collect();
+                (c["name"].as_str().unwrap().to_string(), size(&c["cols"]), size(&c["rows"]), steps, c["replies"].as_str().unwrap().to_string())
+            })
+            .collect()
+    }
+
+    /// What the supervisor answers the program for `steps`, written to a session no client
+    /// streams, in pieces of at most `piece` bytes, each delivered on its own.
+    fn supervisor_replies(cols: u16, rows: u16, steps: &[ReplyStep], piece: usize) -> String {
+        let (sessions, input) = session_with_input(1, []);
+        sessions.lock().unwrap().get_mut(&1).unwrap().engine = Some(Engine::new(cols, rows));
+        let timers = Arc::new(Timers::new(true));
+        let t0 = Instant::now();
+        let mut n = 0;
+        for step in steps {
+            match step {
+                ReplyStep::Write(bytes) => {
+                    for part in bytes.chunks(piece) {
+                        n += 1;
+                        record_output_at(&sessions, &timers, 1, part, quiet(t0, n));
+                    }
+                }
+                ReplyStep::Resize(c, r) => {
+                    n += 1;
+                    sessions.lock().unwrap().get_mut(&1).unwrap().resize_engine(*c, *r, quiet(t0, n));
+                }
+            }
+        }
+        sent_to_program(&input)
+    }
+
+    /// Every query in the recorded cases is answered by the supervisor exactly as xterm.js
+    /// answered it: CPR (pending wrap, origin mode, the alternate screen, after resizes), DSR 5,
+    /// DECRQM for every mode set and reset, after RIS and DECSTR, the C1 forms, what a string
+    /// hides, which parameter counts. Each case written whole, then a byte at a time (a query, a
+    /// C1 control's two bytes, split anywhere, is answered once, where it completes).
+    #[test]
+    fn replies_match_xterm_js() {
+        let cases = xterm_reply_cases();
+        assert!(cases.len() > 50, "{} cases", cases.len());
+        let (mut wrong, mut known) = (Vec::new(), Vec::new());
+        for (name, cols, rows, steps, want) in &cases {
+            for piece in [usize::MAX, 1] {
+                let got = supervisor_replies(*cols, *rows, steps, piece);
+                if got != *want {
+                    let line = format!("{name} (pieces of {piece}): {got:?}, xterm.js {want:?}");
+                    if REPLIES_KNOWN.iter().any(|&(case, whole, _)| case == name && (piece == 1 || whole)) {
+                        known.push(line);
+                    } else {
+                        wrong.push(line);
+                    }
+                }
+            }
+        }
+        for line in &known {
+            println!("known (engine state, REPLIES_KNOWN): {line}");
+        }
+        assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong.join("\n"));
+        // Self-checking: a known case that matches now is to be taken off the list.
+        for &(case, whole, why) in REPLIES_KNOWN {
+            let differs = |piece: usize| known.iter().any(|l| l.starts_with(&format!("{case} (pieces of {piece})")));
+            assert!(
+                differs(1) && differs(usize::MAX) == whole,
+                "{case} ({why}) matches xterm.js now (whole: {}, a byte at a time: {}): update REPLIES_KNOWN",
+                !differs(usize::MAX),
+                !differs(1)
+            );
+        }
+    }
+
+    /// Cases whose replies differ because the engine's state differs from xterm.js's (the reply
+    /// is read correctly from it): the case, whether whole writes differ too (else only a byte at
+    /// a time), and why. For the engine to fix; each is printed while it differs.
+    const REPLIES_KNOWN: &[(&str, bool, &str)] = &[
+        ("cpr_c1", false, "a C1 CSI (C2 9B) split between two feeds is printed, two cells"),
+        ("decrqm_private_66", true, "`CSI ? 66 h` (DECNKM) does not set the engine's APP_KEYPAD"),
+        ("decrqm_after_ris_cursor_hidden", true, "xterm.js 6's RIS leaves a hidden cursor hidden; the engine shows it"),
+    ];
+
+    /// A session no client streams: each CPR is answered with the cursor where it was asked, not
+    /// where the chunk ends.
+    #[test]
+    fn a_detached_sessions_cpr_is_answered_with_the_cursor_at_that_point() {
+        let (sessions, input) = session_with_input(1, []);
+        let timers = Arc::new(Timers::new(true));
+        record_output_at(&sessions, &timers, 1, b"abc\x1b[6ndef\x1b[6n\r\n\x1b[?6n", Instant::now());
+        assert_eq!(sent_to_program(&input), "\x1b[1;4R\x1b[1;7R\x1b[?2;1R");
+    }
+
+    #[test]
+    fn a_cpr_in_output_a_live_client_receives_is_left_to_it() {
+        let (sub, mut rx) = subscriber(1);
+        let (sessions, input) = session_with_input(1, [sub]);
+        let timers = Arc::new(Timers::new(true));
+        record_output_at(&sessions, &timers, 1, b"ab\x1b[6n\x1b[5n\x1b[?2004$p", Instant::now());
+        assert_eq!(sent_to_program(&input), "", "a query a client received was answered twice");
+        assert_eq!(drain(&mut rx), vec![out(1, "ab\x1b[6n\x1b[5n\x1b[?2004$p")]);
+        // The engine was still fed: answered from it once no client streams.
+        let sessions2 = Arc::clone(&sessions);
+        sessions2.lock().unwrap().get_mut(&1).unwrap().subscribers.clear();
+        record_output_at(&sessions, &timers, 1, b"\x1b[6n", quiet(Instant::now(), 1));
+        assert_eq!(sent_to_program(&input), "\x1b[1;3R");
+    }
+
+    /// Split between reads anywhere (here inside the parameters, and between ESC and `[`), a CPR
+    /// is answered once, with the cursor as of the byte that completes it. (A C1 CSI split between
+    /// its two bytes: `replies_match_xterm_js`, a byte at a time.)
+    #[test]
+    fn a_cpr_split_across_chunks_is_answered_once() {
+        let (sessions, input) = session_with_input(1, []);
+        let timers = Arc::new(Timers::new(true));
+        let t0 = Instant::now();
+        for (i, part) in [&b"xy\x1b["[..], b"6", b"nz\x1b", b"[6", b"n"].into_iter().enumerate() {
+            record_output_at(&sessions, &timers, 1, part, quiet(t0, i as u32));
+        }
+        assert_eq!(sent_to_program(&input), "\x1b[1;3R\x1b[1;4R");
+    }
+
+    /// ConPTY's win32-input-mode (`?9001`), which the engine does not keep, is set on it for the
+    /// snapshot, also from a C1 CSI.
+    #[test]
+    fn win32_input_mode_is_tracked_for_the_snapshot() {
+        let sessions = live_session_without_process(1, []);
+        let timers = Arc::new(Timers::new(true));
+        let t0 = Instant::now();
+        record_output_at(&sessions, &timers, 1, b"\x1b[?1004h\x1b[?9001h$ ", t0);
+        let snap = String::from_utf8(session_snapshot(&sessions, 1)).unwrap();
+        assert!(snap.contains("\x1b[?9001h"), "{snap:?}");
+        record_output_at(&sessions, &timers, 1, "\u{9b}?9001l".as_bytes(), quiet(t0, 1));
+        let snap = String::from_utf8(session_snapshot(&sessions, 1)).unwrap();
+        assert!(!snap.contains("9001"), "{snap:?}");
+    }
+
+    /// The documented limitation is gone: a hidden tab that is held (its session floods) gets its
+    /// CPR and DECRQM answered from the session's state, by the supervisor, once each, with the
+    /// cursor of their own point in the stream, on every side of the hold: written before it (the
+    /// client), queued at it (the supervisor, when it is dropped), in the chunk that brings it,
+    /// while held, and in the chunk that brings the tab back (the client).
+    #[test]
+    fn a_held_hidden_tab_gets_its_cpr_answered_from_the_engine_once() {
+        let (m, input) = manager_with_policy(1 << 22, LIGHT);
+        let timers = Arc::new(Timers::new(true));
+        let backlog = Arc::new(Backlog::new(1 << 26, 1));
+        let lane = m.attach_bounded(1, &backlog).unwrap();
+        let mut term = Term::default();
+        term.take(backlog.write(usize::MAX));
+        let t0 = Instant::now();
+        let hidden = m.pause_at(1, &backlog, Some(&lane), t0).unwrap().unwrap();
+        // 40 KiB of text on one row of 80 columns each time: the cursor's column moves on.
+        let big = |q: &str| format!("\r{}{q}", "f".repeat(40 << 10));
+        record_output_at(&m.sessions, &timers, 1, big("\x1b[6n").as_bytes(), t0 + MS); // written
+        term.take(backlog.write(usize::MAX));
+        record_output_at(&m.sessions, &timers, 1, b"\r\nab\x1b[6n", t0 + 2 * MS); // unwritten at the hold
+        record_output_at(&m.sessions, &timers, 1, format!("{}\x1b[6n", "g".repeat((40 << 10) + 5)).as_bytes(), t0 + 3 * MS); // brings the hold
+        assert!(held_at(&hidden).is_some());
+        // After `ab`, 40 965 more cells at 80 columns: 512 rows and 7, so the cursor is at column 8.
+        assert_eq!(sent_to_program(&input), "\x1b[24;3R\x1b[24;8R", "not answered once each, in order, from the engine");
+        record_output_at(&m.sessions, &timers, 1, b"held\x1b[6n\x1b[?2004h\x1b[?2004$p", t0 + 4 * MS);
+        assert_eq!(sent_to_program(&input), "\x1b[24;12R\x1b[?2004;1$y");
+        record_output_at(&m.sessions, &timers, 1, b"back\x1b[6n", t0 + 3 * MS + HIDDEN_HOLD_OFF);
+        assert_eq!(held_at(&hidden), None);
+        assert_eq!(sent_to_program(&input), "", "the supervisor answered what the client is sent live");
+        term.take(backlog.write(usize::MAX));
+        assert_eq!(term.live.matches("\x1b[6n").count(), 2, "the client is not sent the first and last live");
     }
 }

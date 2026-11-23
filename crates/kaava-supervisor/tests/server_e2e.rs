@@ -1213,3 +1213,49 @@ async fn only_so_many_clients_may_be_waiting_to_authenticate() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+/// The limitation the headless VT closes: a tab held while hidden (here every hidden tab is held,
+/// `ALWAYS_HOLD`) gets its program's CPR answered by the supervisor, from the session's own
+/// terminal state, at once: `kaava-test-cpr` asks every 200 ms and prints each reply's delay. Each
+/// is under 100 ms, none times out, and nothing is answered twice (the shell gets no stray reply
+/// once the program is done and the tab is shown).
+#[tokio::test]
+async fn a_hidden_tabs_cpr_is_answered_within_100_ms() {
+    const CPR: &str = env!("CARGO_BIN_EXE_kaava-test-cpr");
+    let srv = start_with_policy(HiddenPolicy::ALWAYS_HOLD, SCROLLBACK).await;
+    let mut tab = Client::connect(srv.port, TOKEN).await;
+    let id = tab.spawn_shell().await;
+    tab.attach(id).await;
+    tab.run_marker(id, "kaava-", "ready").await;
+    tab.send(&ClientMsg::Pause { session_id: id }).await;
+    let mut ctl = Client::connect(srv.port, TOKEN).await;
+    let answered = srv.manager.answered_bytes(id).unwrap();
+    ctl.input(id, &format!("& '{CPR}' --every-ms 200 --count 5; Write-Output ('kaava-' + 'done')\r")).await;
+    wait_until("the helper to finish", || {
+        let mut out = Vec::new();
+        let a = srv.manager.attach(id).unwrap();
+        out.extend_from_slice(a.snapshot());
+        srv.manager.detach(id, a.subscriber);
+        String::from_utf8_lossy(&out).contains("kaava-done")
+    })
+    .await;
+    let a = srv.manager.attach(id).unwrap();
+    let text = String::from_utf8_lossy(a.snapshot()).into_owned();
+    srv.manager.detach(id, a.subscriber);
+    assert!(!text.contains("cpr timeout"), "a reply timed out: {text}");
+    let delays: Vec<u64> = text
+        .split("cpr ")
+        .skip(1)
+        .filter_map(|rest| rest.split(" ms").next()?.parse().ok())
+        .collect();
+    println!("CPR answered after {delays:?} ms");
+    assert_eq!(delays.len(), 5, "not five replies: {text}");
+    assert!(delays.iter().all(|&ms| ms < 100), "replies took {delays:?} ms");
+    let replies = srv.manager.answered_bytes(id).unwrap() - answered;
+    assert!(replies >= 5 * "\x1b[1;1R".len() as u64, "the supervisor sent {replies} reply bytes");
+    // Shown again: the tab writes nothing, and the shell got no stray reply as input.
+    tab.send(&ClientMsg::Resume { session_id: id }).await;
+    tab.run_marker(id, "kaava-", "after").await;
+    let shown = tab.output(id);
+    assert!(!shown.contains(";1R") && !shown.contains("R'"), "a reply reached the shell: {shown}");
+}

@@ -18,13 +18,24 @@
 //! # Queries
 //!
 //! Under OpenConsole the console host no longer answers DA1, DECRQM or CPR itself: the terminal
-//! must. [`Scanner`] reports DA1 (`CSI c` / `CSI 0 c`), kitty's `CSI ? u` and DECRQM (`CSI Ps $ p`,
-//! `CSI ? Ps $ p`); `session` decides who answers each (see `Session::deliver`).
+//! must. [`Scanner`] reports DA1 (`CSI c` / `CSI 0 c`), kitty's `CSI ? u`, DECRQM (`CSI Ps $ p`,
+//! `CSI ? Ps $ p`), CPR (`CSI 6 n`, `CSI ? 6 n`) and DSR 5 (`CSI 5 n`); `session` decides who
+//! answers each (see `Session::deliver`). The live answerer is the client's xterm.js, so a query
+//! is what xterm.js 6.0.0's parser takes for one, and the supervisor's [`reply`] is exactly the
+//! reply xterm.js sends (`fixtures/xterm-replies.json`, recorded from xterm.js by
+//! `apps/desktop/scripts/dump-replies.mjs`): the 8-bit forms count (a C1 CSI, U+009B, as UTF-8),
+//! a sub-parameter does not make a query another sequence, and only the first parameter is read.
+//! CPR and DECRQM come from the session's [`Engine`] at the query's point in the stream, with the
+//! few modes the engine does not keep as xterm.js does tracked here ([`XtermModes`]).
 //!
 //! The scanner is a small VT parser for exactly these sequences: it follows CSI sequences, skips
 //! OSC, DCS, SOS, PM and APC strings (so an `ESC [` inside a title is not read as a sequence), and
 //! keeps its state across chunks, so a sequence split between two reads is still seen once, at
-//! the byte that completes it.
+//! the byte that completes it. The kitty sequences keep WT's reading (no sub-parameters, values
+//! clamped to WT's maximum), since their flags follow WT's semantics.
+use alacritty_terminal::term::TermMode;
+
+use crate::engine::Engine;
 
 /// Most entries in each kitty flag stack; a push onto a full stack drops the oldest
 /// (microsoft/terminal `TerminalInput::KittyStackMaxSize`).
@@ -32,20 +43,26 @@ pub const KITTY_STACK_MAX: usize = 8;
 /// The kitty flags a terminal can report: disambiguate (1), event types (2), alternate keys (4),
 /// all keys as escape codes (8), associated text (16).
 pub const KITTY_ALL: u8 = 31;
-/// WT's parser clamps every numeric parameter to this (`MAX_PARAMETER_VALUE`).
+/// WT's parser clamps every numeric parameter to this (`MAX_PARAMETER_VALUE`): the kitty sequences.
 const MAX_PARAM: u32 = 32767;
+/// xterm.js's parser clamps them to this (`Params` `MAX_VALUE`): the queries.
+const XTERM_MAX_PARAM: u32 = 0x7fff_ffff;
 /// Parameters past this many are ignored (WT keeps 32; nothing here needs more than two).
 const MAX_PARAMS: usize = 16;
 
 /// A terminal query the supervisor may have to answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Query {
-    /// DA1, `CSI c` or `CSI 0 c`.
+    /// DA1, `CSI c` or `CSI 0 c` (xterm.js: any first parameter 0).
     PrimaryDeviceAttributes,
     /// `CSI ? u`: the current kitty flags.
     KittyFlags,
     /// DECRQM: `CSI Ps $ p` (ANSI mode, `private == false`) or `CSI ? Ps $ p` (DEC private mode).
-    Mode { private: bool, mode: u16 },
+    Mode { private: bool, mode: u32 },
+    /// CPR, `CSI 6 n` (DSR 6), or DECXCPR, `CSI ? 6 n` (`private`).
+    CursorPosition { private: bool },
+    /// DSR 5, `CSI 5 n`: the terminal's status.
+    Status,
 }
 
 /// How `CSI = flags ; mode u` changes the current kitty flags.
@@ -68,7 +85,17 @@ pub enum VtEvent {
     AltScreen(bool),
     /// RIS, `ESC c`.
     HardReset,
+    /// DECSTR, `CSI ! p`.
+    SoftReset,
+    /// `CSI ? Pm h` (true) or `l` for one of the modes [`XtermModes`] keeps.
+    PrivateMode(u16, bool),
+    /// ConPTY's win32-input-mode, `CSI ? 9001 h` (true) or `l`: carried by a snapshot.
+    Win32Input(bool),
 }
+
+/// The DEC private modes [`Scanner`] reports as [`VtEvent::PrivateMode`]: those [`XtermModes`]
+/// keeps.
+const TRACKED_MODES: [u32; 8] = [9, 12, 1000, 1002, 1003, 1006, 1016, 2026];
 
 /// The kitty keyboard flag stacks of one session (microsoft/terminal `TerminalInput`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -136,7 +163,7 @@ impl KittyFlags {
             }
             // WT's HardReset: back to the main screen, then `ResetInputModes` empties both stacks.
             VtEvent::HardReset => *self = Self::default(),
-            VtEvent::Query(_) => {}
+            VtEvent::Query(_) | VtEvent::SoftReset | VtEvent::PrivateMode(..) | VtEvent::Win32Input(_) => {}
         }
         self.current() != before
     }
@@ -177,6 +204,11 @@ pub struct Scanner {
     param: usize,
     /// Whether any byte was read since `ESC [` (a prefix is only one at the start).
     started: bool,
+    /// A sub-parameter (`:`) was read: xterm.js takes the sequence as usual (its parameters are
+    /// still read), WT's kitty sequences would not be these.
+    sub: bool,
+    /// Reading a sub-parameter's digits (until the next `;`): they are not the parameter's.
+    in_sub: bool,
     /// Reads C1 controls too ([`Scanner::with_c1`]).
     c1: bool,
     /// With `c1`: the last byte was 0xC2, the lead byte of U+0080–U+00BF.
@@ -259,6 +291,8 @@ impl Scanner {
         self.present = [false; MAX_PARAMS];
         self.param = 0;
         self.started = false;
+        self.sub = false;
+        self.in_sub = false;
     }
 
     fn byte7(&mut self, b: u8, on: impl FnMut(VtEvent)) {
@@ -304,53 +338,70 @@ impl Scanner {
         self.started = true;
         match b {
             b'0'..=b'9' if self.intermediate.is_none() => {
+                if self.in_sub {
+                    return;
+                }
                 if let Some(p) = self.params.get_mut(self.param) {
-                    *p = (*p * 10 + u32::from(b - b'0')).min(MAX_PARAM);
+                    *p = (u64::from(*p) * 10 + u64::from(b - b'0')).min(u64::from(XTERM_MAX_PARAM)) as u32;
                     self.present[self.param] = true;
                 }
             }
-            b';' if self.intermediate.is_none() => self.param += 1,
+            b';' if self.intermediate.is_none() => {
+                self.param += 1;
+                self.in_sub = false;
+            }
+            b':' if self.intermediate.is_none() => (self.sub, self.in_sub) = (true, true),
             b'<'..=b'?' if first => self.prefix = Some(b),
             0x20..=0x2f if self.intermediate.is_none() => self.intermediate = Some(b),
             0x40..=0x7e => {
                 self.state = State::Ground;
                 self.dispatch(b, on);
             }
-            // A sub-parameter (`:`), a misplaced prefix or parameter, a second intermediate, DEL
-            // or a byte above ASCII: none of the sequences looked for.
+            // A misplaced prefix or parameter, a second intermediate, DEL or a byte above ASCII:
+            // none of the sequences looked for.
             _ => self.state = State::CsiIgnore,
         }
     }
 
     fn dispatch(&self, fin: u8, mut on: impl FnMut(VtEvent)) {
         let p = |i: usize| self.present[i].then_some(self.params[i]);
-        let single = self.param == 0;
-        // WT's `gsl::narrow_cast<uint8_t>` of the clamped value.
+        // The kitty sequences: WT's clamp, then its `gsl::narrow_cast<uint8_t>`.
+        let wt = |i: usize| p(i).map(|v| v.min(MAX_PARAM));
         let byte = |v: u32| v as u8;
+        // xterm.js reads the first parameter of a query, 0 when it is omitted.
+        let first = p(0).unwrap_or(0);
         match (self.prefix, self.intermediate, fin) {
             // WT answers `CSI ? … u` whatever its parameters (`VTID("?u")`).
-            (Some(b'?'), None, b'u') => on(VtEvent::Query(Query::KittyFlags)),
-            (Some(b'>'), None, b'u') => on(VtEvent::KittyPush(byte(p(0).unwrap_or(0)))),
-            (Some(b'<'), None, b'u') => on(VtEvent::KittyPop(p(0).unwrap_or(1) as usize)),
-            (Some(b'='), None, b'u') => {
+            (Some(b'?'), None, b'u') if !self.sub => on(VtEvent::Query(Query::KittyFlags)),
+            (Some(b'>'), None, b'u') if !self.sub => on(VtEvent::KittyPush(byte(wt(0).unwrap_or(0)))),
+            (Some(b'<'), None, b'u') if !self.sub => on(VtEvent::KittyPop(wt(0).unwrap_or(1) as usize)),
+            (Some(b'='), None, b'u') if !self.sub => {
                 // WT's `static_cast` to its `uint8_t` enum: only the low byte counts.
-                let mode = match byte(p(1).unwrap_or(1)) {
+                let mode = match byte(wt(1).unwrap_or(1)) {
                     1 => Some(KittyMode::Replace),
                     2 => Some(KittyMode::Set),
                     3 => Some(KittyMode::Reset),
                     _ => None,
                 };
-                on(VtEvent::KittySet(byte(p(0).unwrap_or(0)), mode));
+                on(VtEvent::KittySet(byte(wt(0).unwrap_or(0)), mode));
             }
-            (None, None, b'c') if single && p(0).unwrap_or(0) == 0 => on(VtEvent::Query(Query::PrimaryDeviceAttributes)),
-            (None | Some(b'?'), Some(b'$'), b'p') if single => {
-                let mode = p(0).unwrap_or(0) as u16;
-                on(VtEvent::Query(Query::Mode { private: self.prefix.is_some(), mode }));
-            }
+            // xterm.js's `sendDeviceAttributesPrimary`: any first parameter but 0 asks nothing.
+            (None, None, b'c') if first == 0 => on(VtEvent::Query(Query::PrimaryDeviceAttributes)),
+            // `requestMode`.
+            (None | Some(b'?'), Some(b'$'), b'p') => on(VtEvent::Query(Query::Mode { private: self.prefix.is_some(), mode: first })),
+            // `deviceStatus` (5 and 6) and `deviceStatusPrivate` (6 only).
+            (None, None, b'n') if first == 5 => on(VtEvent::Query(Query::Status)),
+            (None, None, b'n') if first == 6 => on(VtEvent::Query(Query::CursorPosition { private: false })),
+            (Some(b'?'), None, b'n') if first == 6 => on(VtEvent::Query(Query::CursorPosition { private: true })),
+            (None, Some(b'!'), b'p') => on(VtEvent::SoftReset),
             (Some(b'?'), None, b'h' | b'l') => {
+                let set = fin == b'h';
                 for i in 0..(self.param + 1).min(MAX_PARAMS) {
-                    if matches!(p(i), Some(47 | 1047 | 1049)) {
-                        on(VtEvent::AltScreen(fin == b'h'));
+                    match p(i) {
+                        Some(47 | 1047 | 1049) if !self.sub => on(VtEvent::AltScreen(set)),
+                        Some(9001) => on(VtEvent::Win32Input(set)),
+                        Some(m) if TRACKED_MODES.contains(&m) => on(VtEvent::PrivateMode(m as u16, set)),
+                        _ => {}
                     }
                 }
             }
@@ -359,18 +410,154 @@ impl Scanner {
     }
 }
 
-/// The reply a terminal gives to `q`, with `kitty` the flags in effect when it was asked. DA1 is
-/// xterm.js's own reply (`CSI ? 1 ; 2 c`: VT100 with Advanced Video Option): with no attribute 28,
-/// so OpenConsole never uses rectangular area operations (DECCRA), which xterm.js lacks. DECRQM is
-/// answered "not recognized" (0): the supervisor keeps no mode state.
-pub fn reply(q: Query, kitty: u8) -> Vec<u8> {
+/// xterm.js's mouse protocol (`CoreMouseService.activeProtocol`): one at a time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum MouseProtocol {
+    #[default]
+    None,
+    X10,
+    Vt200,
+    Drag,
+    Any,
+}
+
+/// xterm.js's mouse encoding (`activeEncoding`). UTF-8 (`?1005`) and urxvt (`?1015`) are not
+/// supported there: they change nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum MouseEncoding {
+    #[default]
+    Default,
+    Sgr,
+    SgrPixels,
+}
+
+/// The parts of xterm.js's state that its DECRQM reports and that the engine does not keep as
+/// xterm.js does: the mouse protocol and encoding (one of each at a time, `?9` and `?1016`
+/// included; reset by RIS, not by DECSTR), synchronized output (`?2026`: reset by RIS and DECSTR;
+/// a live xterm.js also ends one after a second it buffered a render for, which a terminal nobody
+/// draws never does), and `?12`, which sets xterm.js's `cursorBlink` *option* (Kaava's terminals
+/// start with it on, `main.ts` `TERMINAL_OPTIONS`; neither reset changes an option, nor does
+/// DECSCUSR).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XtermModes {
+    mouse: MouseProtocol,
+    encoding: MouseEncoding,
+    sync: bool,
+    cursor_blink: bool,
+}
+
+impl Default for XtermModes {
+    fn default() -> Self {
+        Self { mouse: MouseProtocol::None, encoding: MouseEncoding::Default, sync: false, cursor_blink: true }
+    }
+}
+
+impl XtermModes {
+    /// Applies one event (xterm.js `setModePrivate` / `resetModePrivate`, `reset`, `softReset`);
+    /// any other changes nothing.
+    pub fn apply(&mut self, ev: VtEvent) {
+        match ev {
+            VtEvent::PrivateMode(m, set) => match (m, set) {
+                (9, true) => self.mouse = MouseProtocol::X10,
+                (1000, true) => self.mouse = MouseProtocol::Vt200,
+                (1002, true) => self.mouse = MouseProtocol::Drag,
+                (1003, true) => self.mouse = MouseProtocol::Any,
+                (9 | 1000 | 1002 | 1003, false) => self.mouse = MouseProtocol::None,
+                (1006, true) => self.encoding = MouseEncoding::Sgr,
+                (1016, true) => self.encoding = MouseEncoding::SgrPixels,
+                (1006 | 1016, false) => self.encoding = MouseEncoding::Default,
+                (2026, on) => self.sync = on,
+                (12, on) => self.cursor_blink = on,
+                _ => {}
+            },
+            VtEvent::HardReset => *self = Self { cursor_blink: self.cursor_blink, ..Self::default() },
+            VtEvent::SoftReset => self.sync = false,
+            _ => {}
+        }
+    }
+}
+
+/// What a reply is read from: the session's engine at the query's point in the stream, and the
+/// modes kept beside it.
+#[derive(Clone, Copy)]
+pub struct Screen<'a> {
+    pub engine: &'a Engine,
+    pub modes: &'a XtermModes,
+}
+
+/// DECRPM's values (xterm.js `requestMode`).
+const NOT_RECOGNIZED: u8 = 0;
+const PERMANENTLY_SET: u8 = 3;
+const PERMANENTLY_RESET: u8 = 4;
+
+/// xterm.js's DECRQM value for a mode (`requestMode`), from `screen`.
+fn mode_value(private: bool, mode: u32, screen: Screen) -> u8 {
+    let term = screen.engine.term();
+    let on = |m: TermMode| term.mode().contains(m);
+    let b2v = |v: bool| if v { 1 } else { 2 };
+    let x = screen.modes;
+    if !private {
+        return match mode {
+            2 => PERMANENTLY_RESET,
+            4 => b2v(on(TermMode::INSERT)),
+            12 => PERMANENTLY_SET,
+            20 => b2v(on(TermMode::LINE_FEED_NEW_LINE)),
+            _ => NOT_RECOGNIZED,
+        };
+    }
+    match mode {
+        1 => b2v(on(TermMode::APP_CURSOR)),
+        // DECCOLM: only with the `setWinLines` window option, which Kaava leaves off.
+        3 => NOT_RECOGNIZED,
+        6 => b2v(on(TermMode::ORIGIN)),
+        7 => b2v(on(TermMode::LINE_WRAP)),
+        8 => PERMANENTLY_SET,
+        9 => b2v(x.mouse == MouseProtocol::X10),
+        12 => b2v(x.cursor_blink),
+        25 => b2v(on(TermMode::SHOW_CURSOR)),
+        45 => b2v(term.reverse_wraparound()),
+        66 => b2v(on(TermMode::APP_KEYPAD)),
+        67 | 1005 | 1015 => PERMANENTLY_RESET,
+        1000 => b2v(x.mouse == MouseProtocol::Vt200),
+        1002 => b2v(x.mouse == MouseProtocol::Drag),
+        1003 => b2v(x.mouse == MouseProtocol::Any),
+        1004 => b2v(on(TermMode::FOCUS_IN_OUT)),
+        1006 => b2v(x.encoding == MouseEncoding::Sgr),
+        1016 => b2v(x.encoding == MouseEncoding::SgrPixels),
+        // "xterm always returns SET here".
+        1048 => 1,
+        47 | 1047 | 1049 => b2v(on(TermMode::ALT_SCREEN)),
+        2004 => b2v(on(TermMode::BRACKETED_PASTE)),
+        2026 => b2v(x.sync),
+        _ => NOT_RECOGNIZED,
+    }
+}
+
+/// The reply xterm.js 6.0.0 gives to `q` (`fixtures/xterm-replies.json`), `kitty` the flags in
+/// effect when it was asked and `screen` the terminal's state at that point; empty if there is
+/// none to give. DA1 is xterm.js's own reply (`CSI ? 1 ; 2 c`: VT100 with Advanced Video Option):
+/// with no attribute 28, so OpenConsole never uses rectangular area operations (DECCRA), which
+/// xterm.js lacks. Without a `screen` (the session's engine failed), CPR goes unanswered and
+/// DECRQM is answered "not recognized", as before the engine existed.
+pub fn reply(q: Query, kitty: u8, screen: Option<Screen>) -> Vec<u8> {
     match q {
         Query::PrimaryDeviceAttributes => b"\x1b[?1;2c".to_vec(),
         Query::KittyFlags => format!("\x1b[?{kitty}u").into_bytes(),
-        Query::Mode { private: true, mode } => format!("\x1b[?{mode};0$y").into_bytes(),
-        Query::Mode { private: false, mode } => format!("\x1b[{mode};0$y").into_bytes(),
+        Query::Status => b"\x1b[0n".to_vec(),
+        Query::CursorPosition { private } => match screen {
+            Some(s) => {
+                let (row, col) = s.engine.cursor_report();
+                format!("\x1b[{}{row};{col}R", if private { "?" } else { "" }).into_bytes()
+            }
+            None => Vec::new(),
+        },
+        Query::Mode { private, mode } => {
+            let value = screen.map_or(NOT_RECOGNIZED, |s| mode_value(private, mode, s));
+            format!("\x1b[{}{mode};{value}$y", if private { "?" } else { "" }).into_bytes()
+        }
     }
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -715,10 +902,74 @@ mod tests {
 
     #[test]
     fn replies_are_the_ones_a_terminal_sends() {
-        assert_eq!(reply(Query::PrimaryDeviceAttributes, 5), b"\x1b[?1;2c");
-        assert_eq!(reply(Query::KittyFlags, 0), b"\x1b[?0u");
-        assert_eq!(reply(Query::KittyFlags, 29), b"\x1b[?29u");
-        assert_eq!(reply(Query::Mode { private: true, mode: 2026 }, 0), b"\x1b[?2026;0$y");
-        assert_eq!(reply(Query::Mode { private: false, mode: 4 }, 0), b"\x1b[4;0$y");
+        assert_eq!(reply(Query::PrimaryDeviceAttributes, 5, None), b"\x1b[?1;2c");
+        assert_eq!(reply(Query::KittyFlags, 0, None), b"\x1b[?0u");
+        assert_eq!(reply(Query::KittyFlags, 29, None), b"\x1b[?29u");
+        assert_eq!(reply(Query::Mode { private: true, mode: 2026 }, 0, None), b"\x1b[?2026;0$y");
+        assert_eq!(reply(Query::Mode { private: false, mode: 4 }, 0, None), b"\x1b[4;0$y");
+    }
+
+    #[test]
+    fn finds_cpr_and_dsr_as_xterm_js_dispatches_them() {
+        let cpr = |private| VtEvent::Query(Query::CursorPosition { private });
+        let status = VtEvent::Query(Query::Status);
+        // Only the first parameter counts (`params.params[0]`); `CSI ? 5 n` and `CSI n` ask nothing.
+        assert_eq!(evs(b"\x1b[6n\x1b[?6n\x1b[5n\x1b[6;1n\x1b[?5n\x1b[n\x1b[0;6n\x1b[>6n\x1b[6$n"), vec![cpr(false), cpr(true), status, cpr(false)]);
+    }
+
+    /// xterm.js reads a sub-parameter (`:`) as part of the sequence: the query stays a query, with
+    /// its first parameter. WT's kitty sequences with one are none of those (as before).
+    #[test]
+    fn a_sub_parameter_keeps_a_query_but_not_a_kitty_sequence() {
+        assert_eq!(
+            evs(b"\x1b[6:1n\x1b[?1:2$p\x1b[0:1c\x1b[>1:2u\x1b[?1:2u\x1b[?1049:1h"),
+            vec![
+                VtEvent::Query(Query::CursorPosition { private: false }),
+                VtEvent::Query(Query::Mode { private: true, mode: 1 }),
+                VtEvent::Query(Query::PrimaryDeviceAttributes),
+            ]
+        );
+    }
+
+    #[test]
+    fn query_parameters_are_clamped_as_xterm_js_clamps_them_and_kitty_ones_as_wt() {
+        assert_eq!(
+            evs(b"\x1b[?99999$p\x1b[?99999999999$p\x1b[>99999u\x1b[?$p\x1b[;?1$p"),
+            vec![
+                VtEvent::Query(Query::Mode { private: true, mode: 99_999 }),
+                VtEvent::Query(Query::Mode { private: true, mode: 0x7fff_ffff }),
+                VtEvent::KittyPush(255),
+                VtEvent::Query(Query::Mode { private: true, mode: 0 }),
+            ]
+        );
+    }
+
+    #[test]
+    fn reports_the_modes_kept_beside_the_engine_and_win32_input_mode() {
+        assert_eq!(
+            evs(b"\x1b[?1003;25;2026h\x1b[?9001l\x1b[!p\x1b[?1h\x1b[?12l"),
+            vec![
+                VtEvent::PrivateMode(1003, true),
+                VtEvent::PrivateMode(2026, true),
+                VtEvent::Win32Input(false),
+                VtEvent::SoftReset,
+                VtEvent::PrivateMode(12, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn xterm_modes_follow_xterm_js() {
+        let mut m = XtermModes::default();
+        let apply = |m: &mut XtermModes, evs: &[VtEvent]| evs.iter().for_each(|&e| m.apply(e));
+        assert!(m.cursor_blink, "Kaava's terminals start with cursorBlink on");
+        apply(&mut m, &[VtEvent::PrivateMode(1003, true), VtEvent::PrivateMode(1000, false)]);
+        assert_eq!(m.mouse, MouseProtocol::None, "resetting any protocol turns the mouse off");
+        apply(&mut m, &[VtEvent::PrivateMode(9, true), VtEvent::PrivateMode(1006, true), VtEvent::PrivateMode(1016, true)]);
+        assert_eq!((m.mouse, m.encoding), (MouseProtocol::X10, MouseEncoding::SgrPixels));
+        apply(&mut m, &[VtEvent::PrivateMode(2026, true), VtEvent::PrivateMode(12, false), VtEvent::SoftReset]);
+        assert_eq!((m.mouse, m.sync, m.cursor_blink), (MouseProtocol::X10, false, false), "DECSTR ends sync only");
+        apply(&mut m, &[VtEvent::PrivateMode(2026, true), VtEvent::HardReset]);
+        assert_eq!(m, XtermModes { cursor_blink: false, ..XtermModes::default() }, "RIS resets all but the option");
     }
 }

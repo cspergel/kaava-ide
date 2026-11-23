@@ -34,6 +34,13 @@ path = "tests/helpers/ctrl_report.rs"
 test = false
 doc = false
 
+# Asks for the cursor position every few seconds and prints how long each reply took.
+[[bin]]
+name = "kaava-test-cpr"
+path = "tests/helpers/cpr.rs"
+test = false
+doc = false
+
 # The fidelity fixture `torture` (tests/capture_fixtures.rs).
 [[bin]]
 name = "kaava-test-torture"

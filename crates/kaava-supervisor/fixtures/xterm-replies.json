@@ -1,0 +1,731 @@
+[
+ {
+  "name": "cpr_after_text",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "abc\u001b[6ndef\u001b[6n"
+   }
+  ],
+  "replies": "\u001b[1;4R\u001b[1;7R"
+ },
+ {
+  "name": "cpr_pending_wrap",
+  "cols": 10,
+  "rows": 10,
+  "steps": [
+   {
+    "write": "0123456789\u001b[6n"
+   }
+  ],
+  "replies": "\u001b[1;11R"
+ },
+ {
+  "name": "cpr_pending_wrap_autowrap_off",
+  "cols": 10,
+  "rows": 10,
+  "steps": [
+   {
+    "write": "\u001b[?7l0123456789ab\u001b[6n"
+   }
+  ],
+  "replies": "\u001b[1;11R"
+ },
+ {
+  "name": "cpr_origin_mode_is_absolute",
+  "cols": 10,
+  "rows": 10,
+  "steps": [
+   {
+    "write": "\u001b[3;8r\u001b[?6h\u001b[2;3H\u001b[6n\u001b[?6n"
+   }
+  ],
+  "replies": "\u001b[4;3R\u001b[?4;3R"
+ },
+ {
+  "name": "cpr_private",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[2;5H\u001b[?6n\u001b[?5n\u001b[?15n"
+   }
+  ],
+  "replies": "\u001b[?2;5R"
+ },
+ {
+  "name": "cpr_first_parameter_counts",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[3;4H\u001b[6;1n\u001b[0;6n\u001b[n\u001b[2;2H\u001b[6:1n\u001b[>6n"
+   }
+  ],
+  "replies": "\u001b[3;4R\u001b[2;2R"
+ },
+ {
+  "name": "cpr_scrolled",
+  "cols": 20,
+  "rows": 5,
+  "steps": [
+   {
+    "write": "line 0\r\nline 1\r\nline 2\r\nline 3\r\nline 4\r\nline 5\r\nline 6\r\nline 7\r\nline 8\r\nline 9\u001b[6n"
+   }
+  ],
+  "replies": "\u001b[5;7R"
+ },
+ {
+  "name": "cpr_alt_screen",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[5;5Hx\u001b[?1049h\u001b[6n\u001b[2;2H\u001b[6n\u001b[?1049l\u001b[6n"
+   }
+  ],
+  "replies": "\u001b[5;6R\u001b[2;2R\u001b[5;6R"
+ },
+ {
+  "name": "cpr_after_resize",
+  "cols": 20,
+  "rows": 5,
+  "steps": [
+   {
+    "write": "line 0\r\nline 1\r\nline 2\r\nline 3\r\nline 4\r\nline 5\r\nline 6\r\nline 7\r\nline 8\r\nline 9\u001b[2;15HX"
+   },
+   {
+    "resize": [
+     10,
+     5
+    ]
+   },
+   {
+    "write": "\u001b[6n"
+   },
+   {
+    "resize": [
+     30,
+     8
+    ]
+   },
+   {
+    "write": "\u001b[6n"
+   }
+  ],
+  "replies": "\u001b[2;10R\u001b[2;10R"
+ },
+ {
+  "name": "cpr_after_resize_with_content_below_the_cursor",
+  "cols": 20,
+  "rows": 8,
+  "steps": [
+   {
+    "write": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\r\nline 0\r\nline 1\r\nline 2\r\nline 3\r\nline 4\r\nline 5\r\nline 6\r\nline 7\r\nline 8\r\nline 9\u001b[3;1H"
+   },
+   {
+    "resize": [
+     12,
+     6
+    ]
+   },
+   {
+    "write": "\u001b[6n"
+   },
+   {
+    "resize": [
+     40,
+     10
+    ]
+   },
+   {
+    "write": "\u001b[6n"
+   }
+  ],
+  "replies": "\u001b[3;1R\u001b[3;1R"
+ },
+ {
+  "name": "cpr_c1",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "ab6n?6n5n"
+   }
+  ],
+  "replies": "\u001b[1;3R\u001b[?1;3R\u001b[0n"
+ },
+ {
+  "name": "cpr_inside_strings",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b]2;[6n\u0007\u001bP[6n\u001b\\x\u001b]2;t\u001b[6n\u001b]2;u6n\u0007"
+   }
+  ],
+  "replies": "\u001b[1;2R\u001b[1;2R"
+ },
+ {
+  "name": "dsr_status",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[5n\u001b[5;6n\u001b[?5n\u001b[0n"
+   }
+  ],
+  "replies": "\u001b[0n\u001b[0n"
+ },
+ {
+  "name": "da1",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[c\u001b[0c\u001b[1c\u001b[?1;2c\u001b[0;1c\u001b[0:1c"
+   }
+  ],
+  "replies": "\u001b[?1;2c\u001b[?1;2c\u001b[?1;2c\u001b[?1;2c"
+ },
+ {
+  "name": "decrqm_private_1",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?1$p\u001b[?1h\u001b[?1$p\u001b[?1l\u001b[?1$p"
+   }
+  ],
+  "replies": "\u001b[?1;2$y\u001b[?1;1$y\u001b[?1;2$y"
+ },
+ {
+  "name": "decrqm_private_2",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?2$p\u001b[?2h\u001b[?2$p\u001b[?2l\u001b[?2$p"
+   }
+  ],
+  "replies": "\u001b[?2;0$y\u001b[?2;0$y\u001b[?2;0$y"
+ },
+ {
+  "name": "decrqm_private_3",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?3$p\u001b[?3h\u001b[?3$p\u001b[?3l\u001b[?3$p"
+   }
+  ],
+  "replies": "\u001b[?3;0$y\u001b[?3;0$y\u001b[?3;0$y"
+ },
+ {
+  "name": "decrqm_private_5",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?5$p\u001b[?5h\u001b[?5$p\u001b[?5l\u001b[?5$p"
+   }
+  ],
+  "replies": "\u001b[?5;0$y\u001b[?5;0$y\u001b[?5;0$y"
+ },
+ {
+  "name": "decrqm_private_6",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?6$p\u001b[?6h\u001b[?6$p\u001b[?6l\u001b[?6$p"
+   }
+  ],
+  "replies": "\u001b[?6;2$y\u001b[?6;1$y\u001b[?6;2$y"
+ },
+ {
+  "name": "decrqm_private_7",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?7$p\u001b[?7h\u001b[?7$p\u001b[?7l\u001b[?7$p"
+   }
+  ],
+  "replies": "\u001b[?7;1$y\u001b[?7;1$y\u001b[?7;2$y"
+ },
+ {
+  "name": "decrqm_private_8",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?8$p\u001b[?8h\u001b[?8$p\u001b[?8l\u001b[?8$p"
+   }
+  ],
+  "replies": "\u001b[?8;3$y\u001b[?8;3$y\u001b[?8;3$y"
+ },
+ {
+  "name": "decrqm_private_9",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?9$p\u001b[?9h\u001b[?9$p\u001b[?9l\u001b[?9$p"
+   }
+  ],
+  "replies": "\u001b[?9;2$y\u001b[?9;1$y\u001b[?9;2$y"
+ },
+ {
+  "name": "decrqm_private_12",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?12$p\u001b[?12h\u001b[?12$p\u001b[?12l\u001b[?12$p"
+   }
+  ],
+  "replies": "\u001b[?12;1$y\u001b[?12;1$y\u001b[?12;2$y"
+ },
+ {
+  "name": "decrqm_private_25",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?25$p\u001b[?25h\u001b[?25$p\u001b[?25l\u001b[?25$p"
+   }
+  ],
+  "replies": "\u001b[?25;1$y\u001b[?25;1$y\u001b[?25;2$y"
+ },
+ {
+  "name": "decrqm_private_45",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?45$p\u001b[?45h\u001b[?45$p\u001b[?45l\u001b[?45$p"
+   }
+  ],
+  "replies": "\u001b[?45;2$y\u001b[?45;1$y\u001b[?45;2$y"
+ },
+ {
+  "name": "decrqm_private_47",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?47$p\u001b[?47h\u001b[?47$p\u001b[?47l\u001b[?47$p"
+   }
+  ],
+  "replies": "\u001b[?47;2$y\u001b[?47;1$y\u001b[?47;2$y"
+ },
+ {
+  "name": "decrqm_private_66",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?66$p\u001b[?66h\u001b[?66$p\u001b[?66l\u001b[?66$p"
+   }
+  ],
+  "replies": "\u001b[?66;2$y\u001b[?66;1$y\u001b[?66;2$y"
+ },
+ {
+  "name": "decrqm_private_67",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?67$p\u001b[?67h\u001b[?67$p\u001b[?67l\u001b[?67$p"
+   }
+  ],
+  "replies": "\u001b[?67;4$y\u001b[?67;4$y\u001b[?67;4$y"
+ },
+ {
+  "name": "decrqm_private_1000",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?1000$p\u001b[?1000h\u001b[?1000$p\u001b[?1000l\u001b[?1000$p"
+   }
+  ],
+  "replies": "\u001b[?1000;2$y\u001b[?1000;1$y\u001b[?1000;2$y"
+ },
+ {
+  "name": "decrqm_private_1001",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?1001$p\u001b[?1001h\u001b[?1001$p\u001b[?1001l\u001b[?1001$p"
+   }
+  ],
+  "replies": "\u001b[?1001;0$y\u001b[?1001;0$y\u001b[?1001;0$y"
+ },
+ {
+  "name": "decrqm_private_1002",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?1002$p\u001b[?1002h\u001b[?1002$p\u001b[?1002l\u001b[?1002$p"
+   }
+  ],
+  "replies": "\u001b[?1002;2$y\u001b[?1002;1$y\u001b[?1002;2$y"
+ },
+ {
+  "name": "decrqm_private_1003",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?1003$p\u001b[?1003h\u001b[?1003$p\u001b[?1003l\u001b[?1003$p"
+   }
+  ],
+  "replies": "\u001b[?1003;2$y\u001b[?1003;1$y\u001b[?1003;2$y"
+ },
+ {
+  "name": "decrqm_private_1004",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?1004$p\u001b[?1004h\u001b[?1004$p\u001b[?1004l\u001b[?1004$p"
+   }
+  ],
+  "replies": "\u001b[?1004;2$y\u001b[?1004;1$y\u001b[?1004;2$y"
+ },
+ {
+  "name": "decrqm_private_1005",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?1005$p\u001b[?1005h\u001b[?1005$p\u001b[?1005l\u001b[?1005$p"
+   }
+  ],
+  "replies": "\u001b[?1005;4$y\u001b[?1005;4$y\u001b[?1005;4$y"
+ },
+ {
+  "name": "decrqm_private_1006",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?1006$p\u001b[?1006h\u001b[?1006$p\u001b[?1006l\u001b[?1006$p"
+   }
+  ],
+  "replies": "\u001b[?1006;2$y\u001b[?1006;1$y\u001b[?1006;2$y"
+ },
+ {
+  "name": "decrqm_private_1007",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?1007$p\u001b[?1007h\u001b[?1007$p\u001b[?1007l\u001b[?1007$p"
+   }
+  ],
+  "replies": "\u001b[?1007;0$y\u001b[?1007;0$y\u001b[?1007;0$y"
+ },
+ {
+  "name": "decrqm_private_1015",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?1015$p\u001b[?1015h\u001b[?1015$p\u001b[?1015l\u001b[?1015$p"
+   }
+  ],
+  "replies": "\u001b[?1015;4$y\u001b[?1015;4$y\u001b[?1015;4$y"
+ },
+ {
+  "name": "decrqm_private_1016",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?1016$p\u001b[?1016h\u001b[?1016$p\u001b[?1016l\u001b[?1016$p"
+   }
+  ],
+  "replies": "\u001b[?1016;2$y\u001b[?1016;1$y\u001b[?1016;2$y"
+ },
+ {
+  "name": "decrqm_private_1047",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?1047$p\u001b[?1047h\u001b[?1047$p\u001b[?1047l\u001b[?1047$p"
+   }
+  ],
+  "replies": "\u001b[?1047;2$y\u001b[?1047;1$y\u001b[?1047;2$y"
+ },
+ {
+  "name": "decrqm_private_1048",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?1048$p\u001b[?1048h\u001b[?1048$p\u001b[?1048l\u001b[?1048$p"
+   }
+  ],
+  "replies": "\u001b[?1048;1$y\u001b[?1048;1$y\u001b[?1048;1$y"
+ },
+ {
+  "name": "decrqm_private_1049",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?1049$p\u001b[?1049h\u001b[?1049$p\u001b[?1049l\u001b[?1049$p"
+   }
+  ],
+  "replies": "\u001b[?1049;2$y\u001b[?1049;1$y\u001b[?1049;2$y"
+ },
+ {
+  "name": "decrqm_private_2004",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?2004$p\u001b[?2004h\u001b[?2004$p\u001b[?2004l\u001b[?2004$p"
+   }
+  ],
+  "replies": "\u001b[?2004;2$y\u001b[?2004;1$y\u001b[?2004;2$y"
+ },
+ {
+  "name": "decrqm_private_2026",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?2026$p\u001b[?2026h\u001b[?2026$p\u001b[?2026l\u001b[?2026$p"
+   }
+  ],
+  "replies": "\u001b[?2026;2$y\u001b[?2026;1$y\u001b[?2026;2$y"
+ },
+ {
+  "name": "decrqm_private_9001",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?9001$p\u001b[?9001h\u001b[?9001$p\u001b[?9001l\u001b[?9001$p"
+   }
+  ],
+  "replies": "\u001b[?9001;0$y\u001b[?9001;0$y\u001b[?9001;0$y"
+ },
+ {
+  "name": "decrqm_ansi_1",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[1$p\u001b[1h\u001b[1$p\u001b[1l\u001b[1$p"
+   }
+  ],
+  "replies": "\u001b[1;0$y\u001b[1;0$y\u001b[1;0$y"
+ },
+ {
+  "name": "decrqm_ansi_2",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[2$p\u001b[2h\u001b[2$p\u001b[2l\u001b[2$p"
+   }
+  ],
+  "replies": "\u001b[2;4$y\u001b[2;4$y\u001b[2;4$y"
+ },
+ {
+  "name": "decrqm_ansi_3",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[3$p\u001b[3h\u001b[3$p\u001b[3l\u001b[3$p"
+   }
+  ],
+  "replies": "\u001b[3;0$y\u001b[3;0$y\u001b[3;0$y"
+ },
+ {
+  "name": "decrqm_ansi_4",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[4$p\u001b[4h\u001b[4$p\u001b[4l\u001b[4$p"
+   }
+  ],
+  "replies": "\u001b[4;2$y\u001b[4;1$y\u001b[4;2$y"
+ },
+ {
+  "name": "decrqm_ansi_12",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[12$p\u001b[12h\u001b[12$p\u001b[12l\u001b[12$p"
+   }
+  ],
+  "replies": "\u001b[12;3$y\u001b[12;3$y\u001b[12;3$y"
+ },
+ {
+  "name": "decrqm_ansi_20",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[20$p\u001b[20h\u001b[20$p\u001b[20l\u001b[20$p"
+   }
+  ],
+  "replies": "\u001b[20;2$y\u001b[20;1$y\u001b[20;2$y"
+ },
+ {
+  "name": "decrqm_ansi_34",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[34$p\u001b[34h\u001b[34$p\u001b[34l\u001b[34$p"
+   }
+  ],
+  "replies": "\u001b[34;0$y\u001b[34;0$y\u001b[34;0$y"
+ },
+ {
+  "name": "decrqm_parameters",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?1h\u001b[?1;2$p\u001b[?$p\u001b[4h\u001b[4;7$p\u001b[$p\u001b[?65535$p\u001b[?99999999999$p\u001b[?1:2$p\u001b[;?1$p"
+   }
+  ],
+  "replies": "\u001b[?1;1$y\u001b[?0;0$y\u001b[4;1$y\u001b[0;0$y\u001b[?65535;0$y\u001b[?2147483647;0$y\u001b[?1;1$y"
+ },
+ {
+  "name": "decrqm_c1",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?2004h?2004$p4$p"
+   }
+  ],
+  "replies": "\u001b[?2004;1$y\u001b[4;2$y"
+ },
+ {
+  "name": "decrqm_mouse_protocols_are_one",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?1003h\u001b[?1000l\u001b[?1003$p\u001b[?1000$p\u001b[?1002h\u001b[?1000h\u001b[?1002$p\u001b[?1000$p\u001b[?9h\u001b[?1000$p\u001b[?9$p\u001b[?1003l\u001b[?9$p"
+   }
+  ],
+  "replies": "\u001b[?1003;2$y\u001b[?1000;2$y\u001b[?1002;2$y\u001b[?1000;1$y\u001b[?1000;2$y\u001b[?9;1$y\u001b[?9;2$y"
+ },
+ {
+  "name": "decrqm_mouse_encodings",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?1006h\u001b[?1016h\u001b[?1006$p\u001b[?1016$p\u001b[?1006l\u001b[?1016$p\u001b[?1006h\u001b[?1016l\u001b[?1006$p\u001b[?1005h\u001b[?1006$p"
+   }
+  ],
+  "replies": "\u001b[?1006;2$y\u001b[?1016;1$y\u001b[?1016;2$y\u001b[?1006;2$y\u001b[?1006;2$y"
+ },
+ {
+  "name": "decrqm_after_ris",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?2004h\u001b[?1000h\u001b[?1006h\u001b[?2026h\u001b[4h\u001b[?12l\u001b[?1049h\u001bc\u001b[?2004$p\u001b[?1000$p\u001b[?1006$p\u001b[?2026$p\u001b[?12$p\u001b[?1049$p\u001b[4$p"
+   }
+  ],
+  "replies": "\u001b[?2004;2$y\u001b[?1000;2$y\u001b[?1006;2$y\u001b[?2026;2$y\u001b[?12;2$y\u001b[?1049;2$y\u001b[4;2$y"
+ },
+ {
+  "name": "decrqm_after_ris_cursor_hidden",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?25l\u001bc\u001b[?25$p\u001b[?25h\u001bc\u001b[?25$p"
+   }
+  ],
+  "replies": "\u001b[?25;2$y\u001b[?25;1$y"
+ },
+ {
+  "name": "decrqm_after_decstr",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?25l\u001b[?6h\u001b[4h\u001b[?2004h\u001b[?2026h\u001b[?7l\u001b[?1h\u001b[?66h\u001b[?1000h\u001b[!p\u001b[?25$p\u001b[?6$p\u001b[?2004$p\u001b[?2026$p\u001b[?7$p\u001b[?1$p\u001b[?66$p\u001b[?1000$p\u001b[4$p"
+   }
+  ],
+  "replies": "\u001b[?25;1$y\u001b[?6;2$y\u001b[?2004;2$y\u001b[?2026;2$y\u001b[?7;1$y\u001b[?1;2$y\u001b[?66;2$y\u001b[?1000;1$y\u001b[4;2$y"
+ },
+ {
+  "name": "decrqm_cursor_blink_and_decscusr",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[3 q\u001b[?12$p\u001b[2 q\u001b[?12$p\u001b[?12l\u001b[1 q\u001b[?12$p\u001b[0 q\u001b[?12$p"
+   }
+  ],
+  "replies": "\u001b[?12;1$y\u001b[?12;1$y\u001b[?12;2$y\u001b[?12;2$y"
+ },
+ {
+  "name": "decrqm_alt_screens",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?47h\u001b[?1049$p\u001b[?1047$p\u001b[?47l\u001b[?1047h\u001b[?47$p\u001b[?1047l\u001b[?47$p"
+   }
+  ],
+  "replies": "\u001b[?1049;1$y\u001b[?1047;1$y\u001b[?47;1$y\u001b[?47;2$y"
+ },
+ {
+  "name": "decrqm_lnm_and_insert",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[20h\u001b[4h\u001b[20$p\u001b[4$p\u001b[20;4l\u001b[20$p\u001b[4$p"
+   }
+  ],
+  "replies": "\u001b[20;1$y\u001b[4;1$y\u001b[20;2$y\u001b[4;2$y"
+ },
+ {
+  "name": "decrqm_multiple_modes_set_at_once",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?1;2004;1004h\u001b[?1$p\u001b[?2004$p\u001b[?1004$p\u001b[?2004;1l\u001b[?1$p\u001b[?2004$p"
+   }
+  ],
+  "replies": "\u001b[?1;1$y\u001b[?2004;1$y\u001b[?1004;1$y\u001b[?1;2$y\u001b[?2004;2$y"
+ },
+ {
+  "name": "decrqm_sync_update",
+  "cols": 80,
+  "rows": 24,
+  "steps": [
+   {
+    "write": "\u001b[?2026h\u001b[?2026$ptext\u001b[?2026l\u001b[?2026$p"
+   }
+  ],
+  "replies": "\u001b[?2026;1$y\u001b[?2026;2$y"
+ }
+]
