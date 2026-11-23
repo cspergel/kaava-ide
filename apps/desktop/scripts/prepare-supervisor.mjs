@@ -1,4 +1,7 @@
-// Builds kaava-supervisor.exe next to the desktop exe, for the same profile (`pnpm dev` / `build`).
+// Builds kaava-supervisor.exe next to the desktop exe, for the same profile (`pnpm dev` / `build`),
+// in the target directory cargo uses (CARGO_TARGET_DIR, else <repo>/target), and checks that the
+// bundled ConPTY (conpty.dll + OpenConsole.exe, which the supervisor's build script puts there)
+// sits next to it.
 //
 // A running supervisor locks its exe, and stopping it ends every live session, so it is never
 // stopped up front. The build runs first; a build with nothing to do succeeds even while the exe
@@ -7,14 +10,14 @@
 // a loud warning and the number of sessions that end, and the build retried. The decisions are in
 // prepare-supervisor-lib.mjs.
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterFailedBuild, stopWarning } from './prepare-supervisor-lib.mjs';
+import { afterFailedBuild, missingConpty, stopWarning, supervisorExe } from './prepare-supervisor-lib.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const release = process.env.TAURI_ENV_DEBUG === 'false';
-const exe = path.join(root, 'target', release ? 'release' : 'debug', 'kaava-supervisor.exe');
+const exe = supervisorExe(root, process.env, release);
 const stateDir = process.env.KAAVA_STATE_DIR || path.join(process.env.LOCALAPPDATA ?? '', 'Kaava');
 
 /** Runs cargo; its stderr is shown as it comes and also returned, to look for the lock error. */
@@ -74,8 +77,19 @@ function countSessions(ep) {
   });
 }
 
+/** Exits: 0 if the supervisor and its bundled ConPTY are in place. */
+function finish(ok) {
+  if (!ok) process.exit(1);
+  const missing = missingConpty(exe, existsSync);
+  if (missing.length > 0) {
+    console.error(`\nprepare-supervisor: missing next to ${exe}: ${missing.join(', ')}. Sessions would run under the inbox conhost (see vendor/conpty).`);
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
 const first = build();
-if (first.ok) process.exit(0);
+if (first.ok) finish(true);
 
 const ep = readEndpoint();
 const step = afterFailedBuild({
@@ -92,4 +106,4 @@ if (step.do === 'fail') {
 console.error(`\n${stopWarning(step.pid, await countSessions(ep))}\n`);
 const stopped = spawnSync(exe, ['stop'], { stdio: 'inherit' });
 if (stopped.status !== 0) process.exit(stopped.status ?? 1);
-process.exit(build().ok ? 0 : 1);
+finish(build().ok);

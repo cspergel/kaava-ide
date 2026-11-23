@@ -41,6 +41,11 @@ pub enum ClientMsg {
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
 pub const FEATURE_FOCUS: &str = "focus";
+/// In [`ServerMsg::Welcome`]'s `features`: the supervisor tracks each session's kitty keyboard
+/// flags, and sends them (`Attached::kitty_flags`, [`ServerMsg::Kitty`]). Only then may a client
+/// answer an app's kitty query (`CSI ? u`) or send kitty-encoded keys: an older supervisor runs
+/// sessions under a console host that swallows the protocol.
+pub const FEATURE_KITTY: &str = "kitty";
 
 /// Supervisor → client text frames. PTY output travels as binary frames (see `frame`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,7 +62,18 @@ pub enum ServerMsg {
     Sessions { sessions: Vec<SessionInfo> },
     /// The reply to an attach, or an unsolicited resync. The next output frame for the session is
     /// always the replay of its scrollback (header-only when the scrollback is empty).
-    Attached { session: SessionInfo },
+    /// `kitty_flags`: the session's kitty keyboard flags as of the end of that replay (see
+    /// [`FEATURE_KITTY`]); absent from older supervisors, which track none (0).
+    Attached {
+        session: SessionInfo,
+        #[serde(default)]
+        kitty_flags: u8,
+    },
+    /// The session's kitty keyboard flags changed (an app pushed, popped or set them, switched
+    /// screens, or reset the terminal). Sent in the session's stream exactly where its output
+    /// changed them: the output frame before it ends with the sequence that did. Only to a client
+    /// attached to the session; see [`FEATURE_KITTY`].
+    Kitty { session_id: SessionId, flags: u8 },
     Exited { session_id: SessionId, exit_code: Option<u32> },
     Error { message: String },
 }

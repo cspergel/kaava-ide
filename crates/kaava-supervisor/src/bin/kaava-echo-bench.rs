@@ -520,7 +520,7 @@ impl Bench {
                 }
                 Message::Text(t) => match serde_json::from_str::<ServerMsg>(t.as_str())? {
                     ServerMsg::Spawned { session } => self.spawned.push(session.session_id),
-                    ServerMsg::Attached { session } => {
+                    ServerMsg::Attached { session, .. } => {
                         if let Some(s) = self.sessions.iter_mut().find(|s| s.id == session.session_id) {
                             s.attached += 1;
                             (s.replay_next, s.replay, s.after_replay) = (true, None, 0);
@@ -532,7 +532,7 @@ impl Bench {
                         }
                     }
                     ServerMsg::Error { message } => self.errors.push(message),
-                    ServerMsg::Welcome { .. } | ServerMsg::Sessions { .. } => {}
+                    ServerMsg::Welcome { .. } | ServerMsg::Sessions { .. } | ServerMsg::Kitty { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

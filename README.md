@@ -6,6 +6,7 @@ Terminal-first AI development command center. Canonical product spec: `planning 
 - `crates/kaava-ipc` — wire protocol, output frame codec, endpoint file, supervisor launcher
 - `crates/kaava-supervisor` — headless process that owns PTY sessions
 - `apps/desktop` — Tauri 2 shell + xterm.js frontend
+- `vendor/conpty` — Microsoft's ConPTY 1.25 (`conpty.dll` + `OpenConsole.exe`, MIT, signed by Microsoft; see its README): every session runs under it, as in Windows Terminal. The supervisor's build checks their SHA-256 and copies them next to `kaava-supervisor.exe` (`target\<profile>\`)
 
 ## Dev
     cargo test --workspace

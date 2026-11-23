@@ -33,10 +33,10 @@ const info = (alive = true): SessionInfo => ({ session_id: 7, title: 'S07 · She
 const bytes = (s: string) => new TextEncoder().encode(s);
 const DA1_REPLY = '\x1b[?1;2c';
 
-function setup(spawnedHere = false) {
+function setup() {
   const term = new FakeTerm();
   const sent: string[] = [];
-  const view = new SessionView(info(), term, (d) => sent.push(d), spawnedHere);
+  const view = new SessionView(info(), term, (d) => sent.push(d));
   return { term, sent, view };
 }
 
@@ -155,18 +155,14 @@ describe('SessionView: when a replay is being parsed (isReplaying, for replyguar
     expect(seen).toEqual([false, false]);
   });
 
-  it('never for the first replay of a session it spawned itself (no terminal has answered it)', () => {
-    const { term, view } = setup(true);
+  it('for every replay, the first of a session included (the supervisor answered what reached no client)', () => {
+    const { term, view } = setup();
     const seen: boolean[] = [];
     term.whileParsing = () => seen.push(view.isReplaying);
     view.onAttached(info());
-    view.onOutput(bytes('\x1b[c\x1b[?1004h\x1b[?9001h')); // ConPTY's opening output
+    view.onOutput(bytes('\x1b[?u\x1b[c')); // Claude Code's opening queries, asked before the attach
     term.parse();
-    expect(seen).toEqual([false]);
-    view.onAttached(info()); // a later resync replays the same output: answered already
-    view.onOutput(bytes('\x1b[c\x1b[?1004h\x1b[?9001h'));
-    term.parse();
-    expect(seen).toEqual([false, true]);
+    expect(seen).toEqual([true]);
   });
 });
 
@@ -254,5 +250,59 @@ describe('SessionView win32-input-mode', () => {
     view.onPrivateMode([9001], false);
     view.onAttached(info());
     expect(view.win32).toBe(false);
+  });
+});
+
+describe('SessionView kitty flags', () => {
+  it('takes the flags of attached once xterm.js has parsed what came before it, and keeps them over reset', () => {
+    const { term, view } = setup();
+    view.onAttached(info(), 5);
+    expect(view.kittyFlags).toBe(0); // the reset is still queued
+    term.parse();
+    expect(view.kittyFlags).toBe(5);
+    expect(term.log).toEqual(['reset']);
+  });
+
+  it('applies each change in order with the output', () => {
+    const { term, view } = setup();
+    const at: number[] = [];
+    view.onAttached(info(), 0);
+    view.onOutput(bytes('replay'));
+    term.parse();
+    term.whileParsing = () => at.push(view.kittyFlags);
+    view.onOutput(bytes('push 5'));
+    expect(view.onKitty(5)).toBe(true);
+    view.onOutput(bytes('pop'));
+    view.onKitty(0);
+    view.onOutput(bytes('after'));
+    term.parse();
+    expect(at).toEqual([0, 5, 0]);
+  });
+
+  it('lets a resync win over a change still queued from before it', () => {
+    const { term, view } = setup();
+    view.onAttached(info(), 0);
+    term.parse();
+    view.onKitty(5); // not parsed yet when the resync comes
+    view.onAttached(info(), 1);
+    term.parse();
+    expect(view.kittyFlags).toBe(1);
+  });
+
+  it('drops a change for a session it is not attached to', () => {
+    const { term, view } = setup();
+    expect(view.onKitty(5)).toBe(false);
+    term.parse();
+    expect(view.kittyFlags).toBe(0);
+  });
+
+  it('answers CSI ? u with the current flags only when the supervisor tracks them', () => {
+    const { term, sent, view } = setup();
+    view.onAttached(info(), 29);
+    term.parse();
+    expect(view.onKittyQuery([0], false)).toBe(false);
+    expect(view.onKittyQuery([2], true)).toBe(false); // CSI ? 2 u is a report, not a query
+    expect(view.onKittyQuery([0], true)).toBe(true);
+    expect(sent).toEqual(['\x1b[?29u']);
   });
 });

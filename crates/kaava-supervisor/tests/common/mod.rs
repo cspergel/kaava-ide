@@ -11,6 +11,13 @@ use tokio_tungstenite::{
 
 pub const T: Duration = Duration::from_secs(30);
 
+/// Runs this process's sessions under the vendored ConPTY, as the supervisor exe does with the
+/// copy next to it: cargo builds test binaries into directories of their own, which hold no copy
+/// (see `kaava_supervisor::dll_search::use_conpty_from`). Call before the first session starts.
+pub fn bundled_conpty() {
+    kaava_supervisor::dll_search::use_conpty_from(env!("KAAVA_CONPTY_VENDOR_DIR"));
+}
+
 /// This process's child processes that are still running, as (pid, exe name). Sessions' programs
 /// and their console hosts are direct children of the process that owns the pseudoconsole.
 pub fn live_children() -> Vec<(u32, String)> {
@@ -288,7 +295,7 @@ impl Client {
 
     pub async fn attach(&mut self, id: SessionId) {
         self.send(&ClientMsg::Attach { session_id: id }).await;
-        self.expect(|m| matches!(m, ServerMsg::Attached { session } if session.session_id == id)).await;
+        self.expect(|m| matches!(m, ServerMsg::Attached { session, .. } if session.session_id == id)).await;
     }
 
     pub async fn input(&mut self, id: SessionId, data: &str) {

@@ -17,7 +17,9 @@
 //   OSC 4 / 10 / 11 / 12 colour reports for a `?` spec (onRequestColors). Focus reports
 //   (`CSI I` / `CSI O`) answer the user focusing the window, not a query: they pass.
 // xterm.js 6 does not answer DA3 `CSI = c` or XTVERSION `CSI > q`; they are swallowed too, so an
-// upgrade that starts answering them changes nothing here.
+// upgrade that starts answering them changes nothing here. Kitty's `CSI ? u` is answered by Kaava
+// itself (session.ts, `onKittyQuery`); main.ts registers that handler before these, and xterm.js
+// tries the handlers registered last first, so a replayed one is swallowed here the same way.
 import type { IDisposable, IParser } from '@xterm/xterm';
 
 type Params = (number | number[])[];
@@ -44,6 +46,7 @@ export function guardReplies(parser: IParser, replaying: () => boolean): IDispos
     parser.registerCsiHandler({ intermediates: '$', final: 'p' }, always), // DECRQM, ANSI modes
     parser.registerCsiHandler({ prefix: '?', intermediates: '$', final: 'p' }, always), // DECRQM, DEC modes
     parser.registerCsiHandler({ prefix: '>', final: 'q' }, always), // XTVERSION
+    parser.registerCsiHandler({ prefix: '?', final: 'u' }, always), // kitty keyboard flags (session.ts answers live ones)
     // Only the reports: 22/23 (title stack) and the rest are applied as usual.
     parser.registerCsiHandler({ final: 't' }, (params: Params) => replaying() && WINDOW_REPORTS.has(Number(params[0] ?? 0))),
     parser.registerDcsHandler({ intermediates: '$', final: 'q' }, always), // DECRQSS

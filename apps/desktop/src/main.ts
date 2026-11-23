@@ -14,7 +14,7 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import './styles.css';
-import { decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo } from './protocol';
+import { FEATURE_KITTY, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo } from './protocol';
 import { pasteText, rightClickAction } from './clipboard';
 import { decideKey } from './keyhandler';
 import { linkToOpen } from './links';
@@ -77,6 +77,24 @@ let socket: WebSocket | null = null;
 let socketToken: string | null = null;
 /** `features` from this connection's `welcome` (none until then, and from older supervisors). */
 let features: readonly string[] = [];
+/** Whether this supervisor tracks kitty keyboard flags: only then are they answered and used. */
+const kittySupported = (): boolean => features.includes(FEATURE_KITTY);
+/**
+ * The Keyboard Map API's `code` -> unshifted character for the current layout (kitty's base key:
+ * keys.ts `browserLayout`), refreshed whenever the window gets focus (the layout may have changed).
+ */
+let layoutMap: ReadonlyMap<string, string> | null = null;
+const refreshLayoutMap = (): void => {
+  const keyboard = (navigator as Navigator & { keyboard?: { getLayoutMap?: () => Promise<ReadonlyMap<string, string>> } }).keyboard;
+  keyboard?.getLayoutMap?.().then(
+    (m) => {
+      layoutMap = m;
+    },
+    () => {},
+  );
+};
+refreshLayoutMap();
+window.addEventListener('focus', refreshLayoutMap);
 /** connecting: an attempt is under way; open: welcomed; down: nothing is (re)trying. */
 let link: 'connecting' | 'open' | 'down' = 'down';
 /** The next `sessions` reply is the first since start (or since the sessions ended). */
@@ -141,7 +159,7 @@ const webglOps: WebglOps<Tab> = {
   },
 };
 
-function createTab(info: SessionInfo, spawnedHere: boolean): Tab {
+function createTab(info: SessionInfo): Tab {
   const existing = tabs.get(info.session_id);
   if (existing) return existing;
   const id = info.session_id;
@@ -164,10 +182,12 @@ function createTab(info: SessionInfo, spawnedHere: boolean): Tab {
     info,
     { reset: () => term.write(FULL_RESET), write: (data, done) => term.write(data, done) },
     (data) => send(msg.input(id, data)),
-    spawnedHere,
   );
   const resize = new ResizeSender((cols, rows) => send(msg.resize(id, cols, rows)));
 
+  // Kitty's flag query is answered here (xterm.js knows no kitty), in order with xterm.js's own
+  // replies. Registered before the reply guard, which xterm.js therefore asks first.
+  term.parser.registerCsiHandler({ prefix: '?', final: 'u' }, (params) => view.onKittyQuery(params, kittySupported()));
   // Queries in a replay are swallowed in the parser (replyguard.ts), so every onData is input
   // (typed, composed, pasted, clicked) or a reply to live output: all of it goes to the session.
   guardReplies(term.parser, () => view.isReplaying);
@@ -200,7 +220,8 @@ function createTab(info: SessionInfo, spawnedHere: boolean): Tab {
   };
 
   term.attachCustomKeyEventHandler((ev) => {
-    const decision = decideKey(ev, term.hasSelection(), view.win32);
+    const kitty = kittySupported() ? { flags: view.kittyFlags, cursorKeys: term.modes.applicationCursorKeysMode, layoutMap } : null;
+    const decision = decideKey(ev, term.hasSelection(), view.win32, kitty);
     switch (decision.do) {
       case 'os': // no preventDefault: Windows acts on Alt+F4 / Alt+Space
         return false;
@@ -212,6 +233,10 @@ function createTab(info: SessionInfo, spawnedHere: boolean): Tab {
         return false;
       case 'send':
         term.input(decision.data); // through onData, so the view scrolls to the bottom
+        ev.preventDefault();
+        ev.stopPropagation();
+        return false;
+      case 'none':
         ev.preventDefault();
         ev.stopPropagation();
         return false;
@@ -346,7 +371,7 @@ function restore(sessions: SessionInfo[]): void {
     const tab = tabs.get(id);
     if (tab) orphanTab(tab);
   }
-  for (const s of plan.create) createTab(s, false);
+  for (const s of plan.create) createTab(s);
   if (!active && order.length > 0) activate(order[0]);
   for (const id of plan.attach) send(msg.attach(id));
   sendFocus(); // a new connection knows no focus yet
@@ -412,7 +437,7 @@ function onServer(m: ServerMsg): void {
       break;
     case 'spawned': {
       // Replies to concurrent spawns may arrive in any order: match by id.
-      const tab = createTab(m.session, true);
+      const tab = createTab(m.session);
       activate(tab);
       send(msg.attach(m.session.session_id));
       break;
@@ -421,11 +446,14 @@ function onServer(m: ServerMsg): void {
       // The reply to an attach, or an unsolicited resync: start over, the replay comes next.
       const tab = tabs.get(m.session.session_id);
       if (!tab) break;
-      tab.view.onAttached(m.session);
+      tab.view.onAttached(m.session, m.kitty_flags ?? 0);
       tab.button.classList.toggle('exited', !m.session.alive);
       if (m.session.alive) tab.resize.sendNow(tab.term.cols, tab.term.rows);
       break;
     }
+    case 'kitty':
+      tabs.get(m.session_id)?.view.onKitty(m.flags);
+      break;
     case 'exited': {
       const tab = tabs.get(m.session_id);
       if (tab?.view.onExited(m.exit_code)) {

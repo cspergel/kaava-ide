@@ -99,18 +99,31 @@ fn remaining_server_messages_have_the_shape_the_frontend_switches_on() {
         json!({"type":"sessions","sessions":[]})
     );
     assert_eq!(
-        serde_json::to_value(ServerMsg::Attached { session: claude_info() }).unwrap(),
-        json!({"type":"attached","session":info_json})
+        serde_json::to_value(ServerMsg::Attached { session: claude_info(), kitty_flags: 5 }).unwrap(),
+        json!({"type":"attached","session":info_json,"kitty_flags":5})
+    );
+    // An older supervisor's `attached` has no `kitty_flags`: it tracks none, so none are on.
+    assert_eq!(
+        serde_json::from_value::<ServerMsg>(json!({"type":"attached","session":info_json})).unwrap(),
+        ServerMsg::Attached { session: claude_info(), kitty_flags: 0 }
+    );
+    assert_eq!(
+        serde_json::to_value(ServerMsg::Kitty { session_id: 1, flags: 5 }).unwrap(),
+        json!({"type":"kitty","session_id":1,"flags":5})
     );
 }
 
 #[test]
 fn server_messages_round_trip() {
     let all = [
-        ServerMsg::Welcome { supervisor_version: "0.0.1".into(), features: vec![kaava_ipc::FEATURE_FOCUS.into()] },
+        ServerMsg::Welcome {
+            supervisor_version: "0.0.1".into(),
+            features: vec![kaava_ipc::FEATURE_FOCUS.into(), kaava_ipc::FEATURE_KITTY.into()],
+        },
         ServerMsg::Spawned { session: claude_info() },
         ServerMsg::Sessions { sessions: vec![claude_info()] },
-        ServerMsg::Attached { session: claude_info() },
+        ServerMsg::Attached { session: claude_info(), kitty_flags: 29 },
+        ServerMsg::Kitty { session_id: 9, flags: 1 },
         ServerMsg::Exited { session_id: 3, exit_code: Some(1) },
         ServerMsg::Error { message: "x".into() },
     ];

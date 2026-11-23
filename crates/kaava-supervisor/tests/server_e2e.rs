@@ -47,6 +47,7 @@ impl Server {
 async fn start_with_config(token: &str, config: ServerConfig) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    common::bundled_conpty();
     let manager = Arc::new(SessionManager::new(SCROLLBACK));
     let backlogs = Arc::default();
     let config = ServerConfig { backlogs: Some(Arc::clone(&backlogs)), ..config };
@@ -136,7 +137,7 @@ async fn server_understands_every_message_of_the_shared_fixture() {
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { supervisor_version, features }) => {
             assert_eq!(supervisor_version, env!("CARGO_PKG_VERSION"));
-            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS]);
+            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY]);
         }
         other => panic!("expected welcome, got {other:?}"),
     }
@@ -250,7 +251,7 @@ async fn attach_sends_attached_then_the_replay_then_live_output() {
     let mut b = Client::connect(srv.port, TOKEN).await;
     b.send(&ClientMsg::Attach { session_id: id }).await;
     match b.next().await {
-        Frame::Msg(ServerMsg::Attached { session }) => assert!(session.session_id == id && session.alive, "{session:?}"),
+        Frame::Msg(ServerMsg::Attached { session, .. }) => assert!(session.session_id == id && session.alive, "{session:?}"),
         other => panic!("expected attached first, got {other:?}"),
     }
     let replay = match b.next().await {
@@ -286,7 +287,7 @@ async fn exit_is_delivered_live_and_to_clients_attaching_later() {
 
     let mut b = Client::connect(srv.port, TOKEN).await;
     b.send(&ClientMsg::Attach { session_id: id }).await;
-    let ServerMsg::Attached { session } = b.expect(|m| matches!(m, ServerMsg::Attached { .. })).await else { unreachable!() };
+    let ServerMsg::Attached { session, .. } = b.expect(|m| matches!(m, ServerMsg::Attached { .. })).await else { unreachable!() };
     assert!(!session.alive && session.exit_code == Some(7), "{session:?}");
     assert_eq!(
         b.expect(|m| matches!(m, ServerMsg::Exited { .. })).await,
@@ -324,7 +325,7 @@ async fn reattach_right_after_exit_is_never_refused() {
         let mut seen = Vec::new(); // 'A' attached, 'R' replay, 'E' exited
         loop {
             match c.next().await {
-                Frame::Msg(ServerMsg::Attached { session }) => {
+                Frame::Msg(ServerMsg::Attached { session, .. }) => {
                     assert!(!session.alive && session.exit_code == Some(3), "{session:?}");
                     seen.push('A');
                 }
@@ -429,7 +430,7 @@ fn record_until_exit(mut c: Client, id: SessionId) -> JoinHandle<(Client, usize)
         loop {
             match c.next().await {
                 Frame::Output(sid, data) => c.record(sid, &data),
-                Frame::Msg(ServerMsg::Attached { session }) if session.session_id == id => attached += 1,
+                Frame::Msg(ServerMsg::Attached { session, .. }) if session.session_id == id => attached += 1,
                 Frame::Msg(ServerMsg::Exited { session_id, .. }) if session_id == id => return (c, attached),
                 Frame::Msg(ServerMsg::Error { message }) => panic!("supervisor error: {message}"),
                 Frame::Msg(_) => {}
@@ -504,7 +505,7 @@ async fn a_stalled_client_is_bounded_then_resynced_and_other_clients_are_unaffec
                     live.extend_from_slice(&data);
                 }
             }
-            Frame::Msg(ServerMsg::Attached { session }) => {
+            Frame::Msg(ServerMsg::Attached { session, .. }) => {
                 assert!(session.session_id == id && session.alive, "{session:?}");
                 segments.push((Vec::new(), Vec::new()));
             }
@@ -560,7 +561,7 @@ async fn a_hidden_flood_is_resynced_once_shown_not_while_it_floods() {
     let until = tokio::time::Instant::now() + Duration::from_millis(1500);
     while let Ok(frame) = tokio::time::timeout_at(until, c.next()).await {
         match frame {
-            Frame::Msg(ServerMsg::Attached { session }) => attached.push(session.session_id),
+            Frame::Msg(ServerMsg::Attached { session, .. }) => attached.push(session.session_id),
             Frame::Msg(ServerMsg::Error { message }) => panic!("supervisor error: {message}"),
             Frame::Closed => panic!("closed"),
             _ => {}
@@ -572,7 +573,7 @@ async fn a_hidden_flood_is_resynced_once_shown_not_while_it_floods() {
 
     // Shown: resynced at once.
     c.send(&ClientMsg::Focus { session_id: flood }).await;
-    c.expect(|m| matches!(m, ServerMsg::Attached { session } if session.session_id == flood)).await;
+    c.expect(|m| matches!(m, ServerMsg::Attached { session, .. } if session.session_id == flood)).await;
     c.send(&ClientMsg::Kill { session_id: flood }).await;
 }
 
@@ -618,7 +619,7 @@ async fn a_busy_tab_shown_after_an_overrun_streams_after_one_replay_behind_a_slo
                     if replay == 0 { replay = data.len() } else { live += data.len() }
                 }
             }
-            Frame::Msg(ServerMsg::Attached { session }) if session.session_id == busy => {
+            Frame::Msg(ServerMsg::Attached { session, .. }) if session.session_id == busy => {
                 resyncs += 1;
                 (replay, live) = (0, 0);
             }
@@ -668,7 +669,7 @@ async fn a_hidden_session_is_judged_quiet_only_over_a_whole_check_window() {
         && let Ok(frame) = tokio::time::timeout_at(until, c.next()).await
     {
         match frame {
-            Frame::Msg(ServerMsg::Attached { session }) if session.session_id == busy => attached += 1,
+            Frame::Msg(ServerMsg::Attached { session, .. }) if session.session_id == busy => attached += 1,
             Frame::Msg(ServerMsg::Error { message }) => panic!("supervisor error: {message}"),
             Frame::Closed => panic!("closed"),
             _ => {}
@@ -701,7 +702,7 @@ async fn attaching_during_a_flood_replays_then_streams_with_a_byte_exact_seam() 
         let mut b = Client::connect(srv.port, TOKEN).await;
         b.send(&ClientMsg::Attach { session_id: id }).await;
         match b.next().await {
-            Frame::Msg(ServerMsg::Attached { session }) => assert!(session.session_id == id && session.alive, "{session:?}"),
+            Frame::Msg(ServerMsg::Attached { session, .. }) => assert!(session.session_id == id && session.alive, "{session:?}"),
             other => panic!("attach {i}: expected Attached before any output, got {other:?}"),
         }
         let replay = match b.next().await {
@@ -758,6 +759,7 @@ async fn a_message_over_the_size_limit_ends_the_connection() {
 #[tokio::test]
 async fn serving_on_a_non_loopback_address_is_refused() {
     let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
+    common::bundled_conpty();
     let manager = Arc::new(SessionManager::new(SCROLLBACK));
     let served = tokio::time::timeout(T, serve(listener, TOKEN.into(), manager, Arc::new(Notify::new()))).await.expect("serve ran on");
     let err = served.expect_err("served on 0.0.0.0").to_string();

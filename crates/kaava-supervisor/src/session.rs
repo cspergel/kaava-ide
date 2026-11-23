@@ -17,6 +17,28 @@
 //! per subscriber, the backlog accounting) is paid once per batch instead of once per read, for
 //! every subscriber at once, and the session's own arrival rhythm decides what is back to back
 //! (a writer sees every session's output interleaved).
+//!
+//! # What the supervisor reads in the output
+//!
+//! Each delivered batch is also scanned ([`crate::vt`]) for the session's kitty keyboard flags and
+//! for terminal queries, at delivery, so that both follow exactly what the scrollback holds:
+//!
+//! - **Kitty flags.** A change is sent to subscribers as [`Event::Kitty`] in the stream, right
+//!   after the output that made it (the batch is split there), so a client knows the flags in
+//!   effect at every byte; an attachment starts with the flags as of the end of its replay
+//!   ([`Attachment::kitty_flags`]).
+//! - **Queries** (DA1, kitty's `CSI ? u`, DECRQM). Under the bundled OpenConsole the console host
+//!   no longer answers them, and an app that waits for an answer stalls (Claude Code waits 2 s for
+//!   DA1 at startup) unless the terminal does. Exactly one reply each: a query in output that
+//!   reaches a live subscriber is answered by that client's terminal; one that reaches none (no
+//!   client attached, or only overrun ones) is answered by the supervisor, at once, with the reply
+//!   in [`crate::vt::reply`]. Delivery and attach both run under the `sessions` lock, so every
+//!   batch is either in the replay a client attaches with (whose queries clients never answer) or
+//!   in its live stream, never both. What a client receives but never parses (it detaches, or its
+//!   connection drops, with the output still queued or in flight) goes unanswered: the app's own
+//!   timeout applies, as with a terminal closed mid-query. The cursor position (CPR) cannot be
+//!   answered without the screen, so a detached session's CPR waits for a client (Phase 1:
+//!   headless VT state). With several clients attached, each answers.
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap},
@@ -38,7 +60,11 @@ pub use crate::backlog::{Backlog, Lane};
 use crate::{
     pty::{self, PtyHandles, SpawnSpec},
     scrollback::Scrollback,
+    vt::{self, KittyFlags, Scanner, VtEvent},
 };
+
+/// Most reply bytes kept for a session whose writer does not exist yet (a few queries' worth).
+const OWED_MAX: usize = 4096;
 
 /// Output that arrives within this long of the session's previous chunk is held and merged with
 /// what follows, and a held batch is sent at most this long after its first chunk arrived.
@@ -93,6 +119,8 @@ impl std::fmt::Debug for Chunk {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Output(SessionId, Chunk),
+    /// The session's kitty keyboard flags are now these, as of the end of the `Output` before.
+    Kitty(SessionId, u8),
     /// The last event of a session: its subscribers' channels close right after it.
     Exited(SessionId, Option<u32>),
 }
@@ -271,6 +299,8 @@ pub const FRAME_HEADER: usize = size_of::<SessionId>();
 
 pub struct Attachment {
     pub info: SessionInfo,
+    /// The kitty keyboard flags as of the end of the replay.
+    pub kitty_flags: u8,
     /// The history as a ready-to-send output frame (the [`kaava_ipc::encode_output`] layout: the
     /// session id, then the bytes), built in place so the history is copied once. See
     /// [`Self::snapshot`].
@@ -315,6 +345,11 @@ struct Session {
     out: Coalescer,
     /// Every output byte the program has written.
     produced: u64,
+    /// Reads the delivered output (see the module docs).
+    vt: Scanner,
+    kitty: KittyFlags,
+    /// Replies owed to queries that reached no client, while there is no writer yet to send them.
+    owed: Vec<u8>,
 }
 
 impl Session {
@@ -327,6 +362,32 @@ impl Session {
             input: None,
             out: Coalescer::new(COALESCE_WINDOW, COALESCE_MAX),
             produced: 0,
+            vt: Scanner::default(),
+            kitty: KittyFlags::default(),
+            owed: Vec::new(),
+        }
+    }
+
+    /// Stores the session's writer, and sends it the replies owed meanwhile.
+    fn start_input(&mut self, input: mpsc::Sender<Vec<u8>>) {
+        if !self.owed.is_empty() {
+            let _ = input.send(std::mem::take(&mut self.owed));
+        }
+        self.input = Some(input);
+    }
+
+    /// Sends the program the supervisor's replies to its queries.
+    fn answer(&mut self, replies: &[u8]) {
+        if replies.is_empty() {
+            return;
+        }
+        match &self.input {
+            Some(input) => {
+                let _ = input.send(replies.to_vec());
+            }
+            // Only before `spawn` has stored the writer (after exit, nothing is delivered).
+            None if self.owed.len() + replies.len() <= OWED_MAX => self.owed.extend_from_slice(replies),
+            None => {}
         }
     }
 
@@ -334,10 +395,61 @@ impl Session {
         matches!(self.pty, Pty::Starting { .. })
     }
 
-    /// Records a chunk in the scrollback and hands it to every subscriber.
+    /// Records a chunk in the scrollback and hands it to every subscriber, following the kitty
+    /// flags and answering the queries no subscriber receives (see the module docs).
     fn deliver(&mut self, chunk: Chunk) {
+        // Most output: no sequence in it, nor half of one, so nothing to look at.
+        if self.vt.is_idle() && memchr::memchr(0x1b, &chunk).is_none() {
+            self.send(chunk);
+            return;
+        }
+        enum Mark {
+            Reply(Vec<u8>),
+            Kitty(u8),
+        }
+        let mut marks = Vec::new();
+        let (scanner, kitty) = (&mut self.vt, &mut self.kitty);
+        scanner.scan(&chunk, |at, ev| match ev {
+            VtEvent::Query(q) => marks.push((at, Mark::Reply(vt::reply(q, kitty.current())))),
+            ev => {
+                if kitty.apply(ev) {
+                    marks.push((at, Mark::Kitty(kitty.current())));
+                }
+            }
+        });
+        if !marks.iter().any(|(_, m)| matches!(m, Mark::Kitty(_))) {
+            let replies: Vec<u8> = marks.into_iter().flat_map(|(_, m)| if let Mark::Reply(r) = m { r } else { Vec::new() }).collect();
+            if !self.send(chunk) {
+                self.answer(&replies);
+            }
+            return;
+        }
+        // Split after each change, so that it reaches subscribers exactly where it happened.
+        let id = self.info.session_id;
+        let (mut start, mut replies) = (0, Vec::new());
+        for (at, mark) in marks {
+            match mark {
+                Mark::Reply(r) => replies.extend(r),
+                Mark::Kitty(flags) => {
+                    if !self.send(Chunk::new(id, &chunk[start..at])) {
+                        self.answer(&replies);
+                    }
+                    replies.clear();
+                    self.broadcast(Event::Kitty(id, flags));
+                    start = at;
+                }
+            }
+        }
+        if start < chunk.len() && !self.send(Chunk::new(id, &chunk[start..])) {
+            self.answer(&replies);
+        }
+    }
+
+    /// Records `chunk` and broadcasts it; whether any live subscriber received it.
+    fn send(&mut self, chunk: Chunk) -> bool {
         self.scrollback.push(&chunk);
         self.broadcast(Event::Output(self.info.session_id, chunk));
+        !self.subscribers.is_empty()
     }
 
     /// Sends whatever output is held, due or not (before `Exited`).
@@ -502,7 +614,9 @@ impl SessionManager {
                         Some(s) => match s.pty {
                             Pty::Starting { kill_requested } => {
                                 s.pty = Pty::Running(Arc::clone(&handles));
-                                s.input = input;
+                                if let Some(input) = input {
+                                    s.start_input(input);
+                                }
                                 // A waiting `kill_all` ends it with the rest; this covers one
                                 // that gave up waiting.
                                 kill_requested || self.stopping.load(Ordering::SeqCst)
@@ -546,7 +660,7 @@ impl SessionManager {
         let s = Self::attachable(&mut map, id)?;
         let subscriber = self.next_subscriber.fetch_add(1, Ordering::SeqCst);
         let lane = Lane::new(subscriber, id);
-        backlog.open(&lane, s.info.clone(), Self::replay_frame(s));
+        backlog.open(&lane, s.info.clone(), s.kitty.current(), Self::replay_frame(s));
         if s.info.alive {
             s.subscribers.insert(subscriber, Subscriber::Backlog(Arc::clone(backlog), Arc::clone(&lane)));
         }
@@ -563,7 +677,7 @@ impl SessionManager {
         if s.info.alive {
             s.subscribers.insert(subscriber, Subscriber::Channel(tx));
         }
-        Ok(Attachment { info: s.info.clone(), replay_frame, events: rx, subscriber })
+        Ok(Attachment { info: s.info.clone(), kitty_flags: s.kitty.current(), replay_frame, events: rx, subscriber })
     }
 
     fn attachable(map: &mut HashMap<SessionId, Session>, id: SessionId) -> Result<&mut Session> {
@@ -586,6 +700,11 @@ impl SessionManager {
         if let Some(s) = self.sessions.lock().unwrap().get_mut(&id) {
             s.subscribers.remove(&subscriber);
         }
+    }
+
+    /// The kitty keyboard flags of session `id` as of its delivered output (`None`: no such session).
+    pub fn kitty_flags(&self, id: SessionId) -> Option<u8> {
+        self.sessions.lock().unwrap().get(&id).map(|s| s.kitty.current())
     }
 
     /// Every output byte session `id` has produced so far (`None`: no such session).
@@ -866,7 +985,7 @@ mod tests {
     fn a_held_batch_holds_about_as_much_memory_as_it_counts() {
         let backlog = Arc::new(Backlog::new(1 << 30, 1));
         let lane = Lane::new(1, 1);
-        backlog.open(&lane, info(1), kaava_ipc::encode_output(1, b""));
+        backlog.open(&lane, info(1), 0, kaava_ipc::encode_output(1, b""));
         let sessions = live_session_without_process(1, [(1, Subscriber::Backlog(Arc::clone(&backlog), lane))]);
         let timers = Arc::new(Timers::new(true));
         let t0 = Instant::now();
@@ -977,5 +1096,158 @@ mod tests {
         let backlog = Arc::new(Backlog::new(1, 1));
         let lane = m.attach_bounded(7, &backlog).unwrap();
         assert_eq!((backlog.queued(), backlog.queued_for(&lane)), (4, 4), "the replay counts toward the backlog");
+    }
+
+    // Kitty keyboard flags and the queries the supervisor answers (see `vt` and `Session::deliver`).
+
+    fn kitty(id: SessionId, flags: u8) -> Event {
+        Event::Kitty(id, flags)
+    }
+
+    /// A live session `id` whose writer is the returned receiver (what the supervisor sends the
+    /// program), with `subscribers`.
+    fn session_with_input(id: SessionId, subscribers: impl IntoIterator<Item = (u64, Subscriber)>) -> (Sessions, mpsc::Receiver<Vec<u8>>) {
+        let sessions = live_session_without_process(id, subscribers);
+        let (tx, rx) = mpsc::channel();
+        sessions.lock().unwrap().get_mut(&id).unwrap().input = Some(tx);
+        (sessions, rx)
+    }
+
+    fn sent_to_program(rx: &mpsc::Receiver<Vec<u8>>) -> String {
+        String::from_utf8(rx.try_iter().flatten().collect()).unwrap()
+    }
+
+    #[test]
+    fn a_kitty_change_is_sent_in_the_stream_right_after_the_output_that_made_it() {
+        let (sub, mut rx) = subscriber(1);
+        let sessions = live_session_without_process(1, [sub]);
+        let timers = Arc::new(Timers::new(true));
+        record_output_at(&sessions, &timers, 1, b"a\x1b[>5ub\x1b[<uc", Instant::now());
+        assert_eq!(drain(&mut rx), vec![out(1, "a\x1b[>5u"), kitty(1, 5), out(1, "b\x1b[<u"), kitty(1, 0), out(1, "c")]);
+        assert_eq!(sessions.lock().unwrap()[&1].scrollback.snapshot(), b"a\x1b[>5ub\x1b[<uc", "the scrollback lost bytes");
+    }
+
+    #[test]
+    fn output_that_leaves_the_flags_as_they_were_is_sent_whole() {
+        let (sub, mut rx) = subscriber(1);
+        let sessions = live_session_without_process(1, [sub]);
+        let timers = Arc::new(Timers::new(true));
+        let t0 = Instant::now();
+        // A push and a pop in one chunk change the flags twice; `=0u` on empty flags not at all.
+        record_output_at(&sessions, &timers, 1, b"x\x1b[=0uy", t0);
+        record_output_at(&sessions, &timers, 1, b"\x1b[?1049h\x1b[?1049l", quiet(t0, 1));
+        assert_eq!(drain(&mut rx), vec![out(1, "x\x1b[=0uy"), out(1, "\x1b[?1049h\x1b[?1049l")]);
+    }
+
+    #[test]
+    fn a_sequence_split_between_reads_changes_the_flags_once_where_it_completes() {
+        let (sub, mut rx) = subscriber(1);
+        let sessions = live_session_without_process(1, [sub]);
+        let timers = Arc::new(Timers::new(true));
+        let t0 = Instant::now();
+        record_output_at(&sessions, &timers, 1, b"\x1b[>", t0);
+        record_output_at(&sessions, &timers, 1, b"7u!", quiet(t0, 1));
+        assert_eq!(drain(&mut rx), vec![out(1, "\x1b[>"), out(1, "7u"), kitty(1, 7), out(1, "!")]);
+    }
+
+    /// The flags an attachment starts with are those of the end of its replay: output the
+    /// coalescer still holds is in neither, and its change comes in the live stream.
+    #[test]
+    fn attach_reports_the_flags_as_of_the_end_of_the_replay() {
+        let m = SessionManager::new(1024);
+        add_sessions(&m.sessions, [(1, vec![])]);
+        m.sessions.lock().unwrap().get_mut(&1).unwrap().info.alive = true;
+        let timers = Arc::new(Timers::new(true));
+        let t0 = Instant::now();
+        record_output_at(&m.sessions, &timers, 1, b"\x1b[>1u", t0);
+        record_output_at(&m.sessions, &timers, 1, b"\x1b[>3u", t0 + US); // held
+        let mut a = m.attach(1).unwrap();
+        assert_eq!((a.snapshot(), a.kitty_flags), (&b"\x1b[>1u"[..], 1));
+        let backlog = Arc::new(Backlog::new(1 << 20, 1));
+        m.attach_bounded(1, &backlog).unwrap();
+        let attached = backlog.take_messages();
+        assert!(attached[0].contains(r#""kitty_flags":1"#), "{attached:?}");
+        fire_due(&m.sessions, &timers, t0 + 5 * MS);
+        assert_eq!(drain(&mut a.events), vec![out(1, "\x1b[>3u"), kitty(1, 3)]);
+        assert_eq!(m.kitty_flags(1), Some(3));
+    }
+
+    /// With no client attached, the supervisor answers DA1, kitty's query (from the flags at that
+    /// point in the stream) and DECRQM itself, in the order asked.
+    #[test]
+    fn queries_that_reach_no_client_are_answered_by_the_supervisor() {
+        let (sessions, input) = session_with_input(1, []);
+        let timers = Arc::new(Timers::new(true));
+        record_output_at(&sessions, &timers, 1, b"\x1b[c\x1b[?u\x1b[>1u\x1b[?u\x1b[?2026$p\x1b[4$p", Instant::now());
+        assert_eq!(sent_to_program(&input), "\x1b[?1;2c\x1b[?0u\x1b[?1u\x1b[?2026;0$y\x1b[4;0$y");
+    }
+
+    #[test]
+    fn queries_that_reach_a_client_are_left_to_it() {
+        let (sub, mut rx) = subscriber(1);
+        let (sessions, input) = session_with_input(1, [sub]);
+        let timers = Arc::new(Timers::new(true));
+        record_output_at(&sessions, &timers, 1, b"\x1b[c\x1b[?u\x1b[?1$p", Instant::now());
+        assert_eq!(sent_to_program(&input), "", "a query was answered twice");
+        assert_eq!(drain(&mut rx), vec![out(1, "\x1b[c\x1b[?u\x1b[?1$p")]);
+    }
+
+    /// A client whose lane was overrun gets no output, so no query either: it would not answer.
+    #[test]
+    fn queries_that_reach_only_an_overrun_client_are_answered_by_the_supervisor() {
+        let backlog = Arc::new(Backlog::new(1 << 20, 1));
+        let lane = Lane::new(1, 1);
+        backlog.open(&lane, info(1), 0, kaava_ipc::encode_output(1, b""));
+        backlog.close(&lane);
+        let (sessions, input) = session_with_input(1, [(1, Subscriber::Backlog(backlog, lane))]);
+        let timers = Arc::new(Timers::new(true));
+        record_output_at(&sessions, &timers, 1, b"\x1b[c", Instant::now());
+        assert_eq!(sent_to_program(&input), "\x1b[?1;2c");
+    }
+
+    /// Output held by the coalescer is answered for when it is delivered: whoever is attached then
+    /// is who receives it.
+    #[test]
+    fn a_held_query_is_answered_by_whoever_receives_it() {
+        let m = SessionManager::new(1024);
+        add_sessions(&m.sessions, [(1, vec![])]);
+        let (tx, input) = mpsc::channel();
+        {
+            let mut map = m.sessions.lock().unwrap();
+            let s = map.get_mut(&1).unwrap();
+            (s.info.alive, s.input) = (true, Some(tx));
+        }
+        let timers = Arc::new(Timers::new(true));
+        let t0 = Instant::now();
+        record_output_at(&m.sessions, &timers, 1, b"x", t0);
+        record_output_at(&m.sessions, &timers, 1, b"\x1b[c", t0 + US); // held, nobody attached yet
+        let a = m.attach(1).unwrap();
+        fire_due(&m.sessions, &timers, t0 + 5 * MS);
+        assert_eq!(sent_to_program(&input), "", "answered although a client received it");
+        m.detach(1, a.subscriber);
+        record_output_at(&m.sessions, &timers, 1, b"\x1b[c", quiet(t0, 1));
+        assert_eq!(sent_to_program(&input), "\x1b[?1;2c");
+    }
+
+    /// Output can arrive before `spawn` has stored the session's writer: the replies wait for it.
+    #[test]
+    fn replies_owed_before_the_writer_exists_are_sent_once_it_does() {
+        let sessions = live_session_without_process(1, []);
+        let timers = Arc::new(Timers::new(true));
+        record_output_at(&sessions, &timers, 1, b"\x1b[c", Instant::now());
+        let (tx, input) = mpsc::channel();
+        sessions.lock().unwrap().get_mut(&1).unwrap().start_input(tx);
+        assert_eq!(sent_to_program(&input), "\x1b[?1;2c");
+    }
+
+    #[test]
+    fn hard_reset_and_screen_switches_are_followed() {
+        let (sub, mut rx) = subscriber(1);
+        let sessions = live_session_without_process(1, [sub]);
+        let timers = Arc::new(Timers::new(true));
+        let t0 = Instant::now();
+        record_output_at(&sessions, &timers, 1, b"\x1b[>1u\x1b[?1049h\x1b[>4u\x1b[?1049l\x1bc", t0);
+        let kitty_events: Vec<_> = drain(&mut rx).into_iter().filter(|e| matches!(e, Event::Kitty(..))).collect();
+        assert_eq!(kitty_events, vec![kitty(1, 1), kitty(1, 0), kitty(1, 4), kitty(1, 1), kitty(1, 0)]);
     }
 }

@@ -348,6 +348,14 @@ impl Backlog {
         items.filter_map(|(_, _, item)| if let Item::Output(c) = item { Some(c) } else { None }).collect()
     }
 
+    /// Takes every control message still queued in lanes, as JSON text, in no particular order.
+    #[cfg(test)]
+    pub(crate) fn take_messages(&self) -> Vec<String> {
+        let mut st = self.state.lock().unwrap();
+        let items = st.lanes.values_mut().flat_map(|q| std::mem::take(&mut q.items));
+        items.filter_map(|(_, _, item)| if let Item::Msg(m) = item { Some(serde_json::to_string(&m).unwrap()) } else { None }).collect()
+    }
+
     /// The session the client shows (`None`: none).
     pub fn set_focus(&self, session: Option<SessionId>) {
         self.state.lock().unwrap().focus = session;
@@ -382,7 +390,7 @@ impl Backlog {
     /// Opens `lane` with what an attachment starts with: `Attached`, the replay frame (counted
     /// whatever the cap: the client asked for it, or is being resynced) and, for a session that
     /// has ended, `Exited`.
-    pub(crate) fn open(&self, lane: &Arc<Lane>, info: SessionInfo, replay_frame: Vec<u8>) {
+    pub(crate) fn open(&self, lane: &Arc<Lane>, info: SessionInfo, kitty_flags: u8, replay_frame: Vec<u8>) {
         let mut st = self.state.lock().unwrap();
         if st.finished {
             lane.set_stale();
@@ -390,7 +398,7 @@ impl Backlog {
         }
         let (alive, exit_code, now) = (info.alive, info.exit_code, Instant::now());
         st.lanes.insert(lane.id, Queue { lane: Arc::clone(lane), items: VecDeque::new(), queued: 0, replay: 0 });
-        st.push(lane.id, Item::Msg(ServerMsg::Attached { session: info }), now);
+        st.push(lane.id, Item::Msg(ServerMsg::Attached { session: info, kitty_flags }), now);
         st.push(lane.id, Item::Replay(replay_frame), now);
         if !alive {
             st.push(lane.id, Item::Msg(ServerMsg::Exited { session_id: lane.session, exit_code }), now);
@@ -410,6 +418,7 @@ impl Backlog {
         let (item, n) = match ev {
             Event::Output(_, c) => (Item::Output(c.clone()), c.len()),
             Event::Exited(session_id, exit_code) => (Item::Msg(ServerMsg::Exited { session_id: *session_id, exit_code: *exit_code }), 0),
+            Event::Kitty(session_id, flags) => (Item::Msg(ServerMsg::Kitty { session_id: *session_id, flags: *flags }), 0),
         };
         let mut overrun = Vec::new();
         let (accepted, before, after) = {
@@ -598,7 +607,7 @@ mod tests {
     /// A lane of session `id` with an empty replay, its `Attached` and replay already taken.
     fn lane(b: &Backlog, id: SessionId) -> Arc<Lane> {
         let lane = Lane::new(u64::from(id), id);
-        b.open(&lane, info(id, true), encode_output(id, b""));
+        b.open(&lane, info(id, true), 0, encode_output(id, b""));
         let mut st = b.state.lock().unwrap();
         st.lanes.get_mut(&lane.id).unwrap().items.clear();
         lane
@@ -646,14 +655,14 @@ mod tests {
     #[test]
     fn an_attachment_starts_with_attached_then_the_replay_even_when_it_is_empty() {
         let b = Backlog::new(1024, 1);
-        b.open(&Lane::new(1, 3), info(3, true), encode_output(3, b""));
-        assert_eq!(all(&b), vec![r#"{"type":"attached","session":{"session_id":3,"title":"S03 · Shell","program":"shell","alive":true,"exit_code":null}}"#.to_string(), "3:".into()]);
+        b.open(&Lane::new(1, 3), info(3, true), 0, encode_output(3, b""));
+        assert_eq!(all(&b), vec![r#"{"type":"attached","session":{"session_id":3,"title":"S03 · Shell","program":"shell","alive":true,"exit_code":null},"kitty_flags":0}"#.to_string(), "3:".into()]);
     }
 
     #[test]
     fn an_attachment_of_an_exited_session_ends_with_its_exit() {
         let b = Backlog::new(1024, 1);
-        b.open(&Lane::new(1, 3), info(3, false), encode_output(3, b"bye"));
+        b.open(&Lane::new(1, 3), info(3, false), 0, encode_output(3, b"bye"));
         assert_eq!(all(&b)[1..], ["3:bye".to_string(), EXITED_3.into()]);
         assert_eq!(b.queued(), 0);
     }
@@ -664,7 +673,7 @@ mod tests {
     fn the_replay_frame_stays_its_own_frame_before_live_output() {
         let b = Backlog::new(1024, 1);
         let lane = Lane::new(1, 1);
-        b.open(&lane, info(1, true), encode_output(1, b"history"));
+        b.open(&lane, info(1, true), 0, encode_output(1, b"history"));
         assert!(out(&b, &lane, "live"));
         assert_eq!(all(&b)[1..], ["1:history", "1:live"]);
     }
@@ -874,7 +883,7 @@ mod tests {
     fn released_bytes_leave_the_backlog_and_wake_a_waiter_below_low_water() {
         let b = Arc::new(Backlog::new(100, 10));
         let lane = Lane::new(1, 1);
-        b.open(&lane, info(1, true), encode_output(1, &[b'r'; 200])); // a replay may exceed the cap
+        b.open(&lane, info(1, true), 0, encode_output(1, &[b'r'; 200])); // a replay may exceed the cap
         assert_eq!((b.queued(), b.peak()), (200, 200));
         let batch = take(&mut b.state.lock().unwrap(), 1, MAX_FRAME_BYTES).unwrap();
         assert_eq!(batch.taken, Taken { bytes: 200, replay: 200 });
@@ -898,7 +907,7 @@ mod tests {
     /// A lane of live session `id` whose `Attached` and a replay of `replay` bytes are queued.
     fn opened(b: &Backlog, id: SessionId, replay: usize) -> Arc<Lane> {
         let lane = Lane::new(u64::from(id), id);
-        b.open(&lane, info(id, true), encode_output(id, &vec![b'0' + id as u8; replay]));
+        b.open(&lane, info(id, true), 0, encode_output(id, &vec![b'0' + id as u8; replay]));
         lane
     }
 
@@ -1029,7 +1038,7 @@ mod tests {
                 for m in &batch.messages {
                     match m {
                         Message::Text(t) => {
-                            if let Ok(ServerMsg::Attached { session }) = serde_json::from_str(t.as_str()) {
+                            if let Ok(ServerMsg::Attached { session, .. }) = serde_json::from_str(t.as_str()) {
                                 attached[session.session_id as usize] += 1;
                             }
                         }

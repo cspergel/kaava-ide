@@ -309,6 +309,22 @@ mod tests {
     }
 
     #[test]
+    fn a_bundle_installs_the_vendored_conpty_next_to_the_app() {
+        // tauri.bundle.json is merged in by `pnpm tauri build --config src-tauri/tauri.bundle.json`.
+        let overlay: serde_json::Value = serde_json::from_str(include_str!("../tauri.bundle.json")).unwrap();
+        let resources = overlay["bundle"]["resources"].as_object().expect("a resources map");
+        let mut targets: Vec<&str> = resources.values().map(|t| t.as_str().unwrap()).collect();
+        targets.sort_unstable();
+        assert_eq!(targets, ["OpenConsole.exe", "conpty.dll"], "installed at the root, beside kaava-supervisor.exe");
+        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (src, target) in resources {
+            let path = here.join(src);
+            assert!(path.is_file(), "{} is not there", path.display());
+            assert_eq!(path.file_name().unwrap().to_str(), target.as_str(), "{src}");
+        }
+    }
+
+    #[test]
     fn the_webview_gets_only_the_port_and_token() {
         let ep = Endpoint { port: 52311, token: "t0k".into(), pid: 4242, started: 134_083_756_123_456_789 };
         let json = serde_json::to_value(Connection::from(ep)).unwrap();

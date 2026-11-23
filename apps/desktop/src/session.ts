@@ -28,22 +28,18 @@ export class SessionView {
   private replayNext = false;
   /** Replays xterm.js has started parsing and not yet finished. */
   private replaying = 0;
-  /**
-   * Whether the session's past output may already have been answered by a terminal. False only
-   * until the first attachment of a session this client spawned: its replay is output no terminal
-   * has seen, so queries in it (ConPTY's opening DA1, say) still need their answers.
-   */
-  private seenBefore: boolean;
   /** Whether the session is in win32-input-mode (ConPTY's `ESC[?9001h`). Survives resets. */
   win32 = true;
-
   /**
-   * @param spawnedHere the session comes from this client's own `spawn` (not from `list`).
-   * @param sendInput sends input to the session (an `input` message).
+   * The app's kitty keyboard flags (0: the protocol is off), as the supervisor tracks them, as of
+   * the output xterm.js has parsed so far: changes are applied in order with the output, from
+   * xterm.js's write callbacks. Kept across `term.reset()` and set afresh by every `attached`.
    */
-  constructor(info: SessionInfo, private readonly term: TermSink, private readonly sendInput: (data: string) => void, spawnedHere: boolean) {
+  kittyFlags = 0;
+
+  /** @param sendInput sends input to the session (an `input` message). */
+  constructor(info: SessionInfo, private readonly term: TermSink, private readonly sendInput: (data: string) => void) {
     this.info = info;
-    this.seenBefore = !spawnedHere;
   }
 
   get isAttached(): boolean {
@@ -57,14 +53,44 @@ export class SessionView {
   /**
    * `attached`: the reply to our attach, or an unsolicited resync. Either way the terminal starts
    * over and the next output frame is the whole scrollback (a header-only frame when it is
-   * empty: the server always sends one).
+   * empty: the server always sends one). Every replay is old output whose queries were answered
+   * when it was new (by the supervisor, if no client received it), so none is answered again.
+   * `kittyFlags`: the flags as of the end of that replay.
    */
-  onAttached(info: SessionInfo): void {
+  onAttached(info: SessionInfo, kittyFlags = 0): void {
     this.info = info;
     this.attached = true;
     this.term.reset();
-    this.replayNext = this.seenBefore;
-    this.seenBefore = true;
+    this.term.write('', () => {
+      this.kittyFlags = kittyFlags;
+    });
+    this.replayNext = true;
+  }
+
+  /**
+   * `kitty`: the flags changed at this point of the stream. Applied once xterm.js has parsed the
+   * output before it, so a `CSI ? u` answered meanwhile gets the flags of its own point in the
+   * stream. Returns false if it was dropped (not attached).
+   */
+  onKitty(flags: number): boolean {
+    if (!this.attached) return false;
+    this.term.write('', () => {
+      this.kittyFlags = flags;
+    });
+    return true;
+  }
+
+  /**
+   * The app asked for the kitty flags (`CSI ? u`, live output only: replyguard.ts swallows the
+   * query in a replay). Answers `CSI ? flags u` through `onData`, so the reply goes out in order
+   * with xterm.js's own replies (Claude Code sends `CSI ? u` then DA1, and takes kitty to be
+   * supported only if this reply comes first). `supported`: the supervisor tracks the flags
+   * (FEATURE_KITTY); an older one runs sessions under a console host that never passes the
+   * protocol through, so the query is left unanswered, as that host leaves it. True if answered.
+   */
+  onKittyQuery(params: readonly (number | number[])[], supported: boolean): boolean {
+    if (!supported || params.length > 1 || (params.length === 1 && params[0] !== 0)) return false;
+    return this.onData(`\x1b[?${this.kittyFlags}u`);
   }
 
   /** An output frame for this session. Returns false if it was dropped (not attached). */

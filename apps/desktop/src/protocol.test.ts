@@ -57,7 +57,7 @@ describe('parseServerMsg', () => {
       expect(parsed, f.name).toEqual(f.json);
       tags.add(parsed!.type);
     }
-    expect([...tags].sort()).toEqual(['attached', 'error', 'exited', 'sessions', 'spawned', 'welcome']);
+    expect([...tags].sort()).toEqual(['attached', 'error', 'exited', 'kitty', 'sessions', 'spawned', 'welcome']);
   });
   it('keeps exit codes above 2^31 (NTSTATUS values such as 0xC000013A) exact', () => {
     const f = serverFixtures.find((x) => x.name === 'sessions')!;
@@ -75,6 +75,20 @@ describe('parseServerMsg', () => {
     expect(parseServerMsg('[]')).toBeNull();
     expect(parseServerMsg('{"type":"format_disk"}')).toBeNull();
     expect(parseServerMsg('{"type":"hello","token":"x"}')).toBeNull(); // a client message
+  });
+  it('takes an attached without kitty_flags (an older supervisor) and the kitty flags of a newer one', () => {
+    const session = '{"session_id":1,"title":"t","program":"shell","alive":true,"exit_code":null}';
+    const old = parseServerMsg(`{"type":"attached","session":${session}}`);
+    expect(old?.type === 'attached' && old.kitty_flags).toBe(undefined);
+    const f = serverFixtures.find((x) => x.name === 'attached_kitty')!;
+    const m = parseServerMsg(JSON.stringify(f.json));
+    expect(m?.type === 'attached' && m.kitty_flags).toBe(5);
+    for (const bad of ['-1', '256', '1.5', '"5"', 'null']) {
+      expect(parseServerMsg(`{"type":"attached","session":${session},"kitty_flags":${bad}}`), bad).toBeNull();
+      expect(parseServerMsg(`{"type":"kitty","session_id":1,"flags":${bad}}`), bad).toBeNull();
+    }
+    expect(parseServerMsg('{"type":"kitty","flags":5}')).toBeNull();
+    expect(parseServerMsg('{"type":"kitty","session_id":1,"flags":31}')).toEqual({ type: 'kitty', session_id: 1, flags: 31 });
   });
   it('rejects a known type with missing or mistyped fields', () => {
     expect(parseServerMsg('{"type":"exited","exit_code":0}')).toBeNull();

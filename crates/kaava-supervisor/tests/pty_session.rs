@@ -40,8 +40,15 @@ const TERMINATED: Option<u32> = Some(1);
 /// Kills every session when a test ends, pass or fail, so no shell outlives its test.
 struct Mgr(SessionManager);
 
+/// Sessions run under the vendored ConPTY, as the supervisor exe's do (see
+/// `kaava_supervisor::dll_search::use_conpty_from`: test binaries have no copy next to them).
+fn bundled_conpty() {
+    kaava_supervisor::dll_search::use_conpty_from(env!("KAAVA_CONPTY_VENDOR_DIR"));
+}
+
 impl Mgr {
     fn new(scrollback_cap: usize) -> Self {
+        bundled_conpty();
         Self(SessionManager::new(scrollback_cap))
     }
 }
@@ -82,6 +89,7 @@ impl Collector {
             }
             match timeout_at(deadline, self.att.events.recv()).await {
                 Ok(Some(Event::Output(_, b))) => self.buf.push_str(&String::from_utf8_lossy(&b)),
+                Ok(Some(Event::Kitty(..))) => {}
                 Ok(Some(Event::Exited(_, code))) => panic!("exited ({code:?}) before {needle:?}; output:\n{}", self.buf),
                 Ok(None) => panic!("event channel closed; output:\n{}", self.buf),
                 Err(_) => panic!("timed out waiting for {needle:?}; output:\n{}", self.buf),
@@ -98,6 +106,7 @@ impl Collector {
         loop {
             match timeout_at(deadline, self.att.events.recv()).await {
                 Ok(Some(Event::Output(_, b))) => self.buf.push_str(&String::from_utf8_lossy(&b)),
+                Ok(Some(Event::Kitty(..))) => {}
                 Ok(Some(Event::Exited(_, code))) => return (self.buf.clone(), code),
                 Ok(None) => panic!("event channel closed; output:\n{}", self.buf),
                 Err(_) => panic!("timed out waiting for exit; output:\n{}", self.buf),
@@ -211,6 +220,7 @@ async fn attachments_taken_mid_stream_see_the_whole_stream_exactly_once_and_befo
                     assert_eq!(sid, id);
                     bytes.extend_from_slice(&b);
                 }
+                Ok(Some(Event::Kitty(..))) => {}
                 Ok(Some(Event::Exited(sid, code))) => {
                     assert_eq!(sid, id);
                     break code;
@@ -290,6 +300,23 @@ async fn ctrl_c_byte_interrupts_the_foreground_process() {
     m.write(id, b"\x03").unwrap();
     c.until_exit(Duration::from_secs(10)).await; // panics if ^C did not interrupt the 60 s sleep
     assert!(sent.elapsed() < Duration::from_secs(10));
+}
+
+/// The win32-input-mode key records the frontend sends while the app has no kitty flags set (what
+/// Windows Terminal sends): Ctrl+C raises CTRL_C_EVENT and Ctrl+Break CTRL_BREAK_EVENT in the
+/// session's processes, under the bundled OpenConsole as under the inbox conhost.
+#[tokio::test]
+async fn ctrl_c_and_ctrl_break_key_records_raise_their_console_events() {
+    let m = Mgr::new(1 << 20);
+    let (id, mut c) = start(&m, spec(env!("CARGO_BIN_EXE_kaava-test-ctrl-report"), &[]));
+    c.until_contains("ready").await;
+    // keys.ts `encodeKey`: Ctrl+C is VK 0x43, scan 0x2E, ^C, LEFT_CTRL_PRESSED; Ctrl+Break is
+    // VK_CANCEL, scan 0x46, ^C, LEFT_CTRL_PRESSED | ENHANCED_KEY.
+    m.write(id, b"\x1b[67;46;3;1;8;1_\x1b[67;46;3;0;8;1_").unwrap();
+    c.until_contains("got CTRL_C_EVENT").await;
+    m.write(id, b"\x1b[3;70;3;1;264;1_\x1b[3;70;3;0;264;1_").unwrap();
+    c.until_contains("got CTRL_BREAK_EVENT").await;
+    m.kill(id).unwrap();
 }
 
 #[tokio::test]

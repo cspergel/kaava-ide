@@ -16,7 +16,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
 use kaava_ipc::{ClientMsg, Endpoint, ServerMsg, endpoint, launcher::LOCK_WAIT, paths};
-use kaava_supervisor::{instance::InstanceLock, server, session::SessionManager};
+use kaava_supervisor::{dll_search::ConsoleHost, instance::InstanceLock, server, session::SessionManager};
 use tokio::{net::TcpListener, sync::Notify};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
@@ -84,6 +84,11 @@ async fn run(state_dir: &Path) -> Result<()> {
     let ep = Endpoint { port, token: token.clone(), pid, started };
     endpoint::write(state_dir, &ep).context("write endpoint file")?;
     eprintln!("kaava-supervisor {} listening on 127.0.0.1:{port} (pid {pid})", env!("CARGO_PKG_VERSION"));
+    // Loaded up front, so the log says which console host the sessions get (see `dll_search`).
+    match kaava_supervisor::dll_search::load_conpty().context("load ConPTY")? {
+        ConsoleHost::Bundled(dir) => eprintln!("sessions run under the bundled OpenConsole in {}", dir.display()),
+        ConsoleHost::Inbox(why) => eprintln!("sessions run under the inbox conhost: {why}"),
+    }
 
     let manager = Arc::new(SessionManager::new(SCROLLBACK_CAP));
     // The endpoint keeper runs alongside `serve` in this task and is dropped when `serve` returns

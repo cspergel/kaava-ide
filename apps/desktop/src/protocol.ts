@@ -20,6 +20,14 @@
 //   an overrun is resynced once it is shown or has quietened. Send it only if `welcome.features`
 //   lists FEATURE_FOCUS (older supervisors answer an unknown message with an `error`), on every
 //   tab switch and after every `welcome`. It gets no reply.
+// - `kitty` (only from a supervisor whose `welcome.features` lists FEATURE_KITTY): the session's
+//   kitty keyboard flags changed. It comes in the session's stream exactly where its output changed
+//   them (the output frame before it ends with the sequence that did), so apply it in order with
+//   the output (after xterm.js has parsed what came before). `attached.kitty_flags` is the flags as
+//   of the end of the replay that follows it (absent from older supervisors: 0).
+// - Terminal queries in live output (DA1, CPR, DECRQM, kitty's `CSI ? u`, ...) are the client's to
+//   answer; queries in a replay never are (the supervisor answered every query that reached no
+//   client, and a client answered the rest when it first received them).
 // - Any other failure is an `error` whose message is human-readable text, e.g. "no session 3",
 //   "already attached to session 3", "session 3 has exited", "session 3 is still starting",
 //   "supervisor is stopping", "bad message: …", "spawn failed: …". Only UNAUTHORIZED is meant
@@ -51,7 +59,8 @@ export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
   | { type: 'spawned'; session: SessionInfo }
   | { type: 'sessions'; sessions: SessionInfo[] }
-  | { type: 'attached'; session: SessionInfo }
+  | { type: 'attached'; session: SessionInfo; kitty_flags?: number }
+  | { type: 'kitty'; session_id: SessionId; flags: number }
   | { type: 'exited'; session_id: SessionId; exit_code: number | null }
   | { type: 'error'; message: string };
 
@@ -60,6 +69,13 @@ export const UNAUTHORIZED = 'unauthorized';
 
 /** In `welcome.features`: the supervisor understands `focus`. */
 export const FEATURE_FOCUS = 'focus';
+
+/**
+ * In `welcome.features`: the supervisor tracks each session's kitty keyboard flags (`attached`'s
+ * `kitty_flags`, `kitty`). Only then may the client answer `CSI ? u` or send kitty-encoded keys:
+ * an older supervisor's console host swallows the protocol, so the app would never get them.
+ */
+export const FEATURE_KITTY = 'kitty';
 
 export const msg = {
   hello: (token: string): ClientMsg => ({ type: 'hello', token }),
@@ -86,6 +102,7 @@ type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isId = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 0xffff_ffff;
 const isExitCode = (v: unknown): boolean => v === null || isId(v);
+const isU8 = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 0xff;
 const isSession = (v: unknown): v is SessionInfo =>
   isObj(v) && isId(v.session_id) && typeof v.title === 'string' && (v.program === 'claude' || v.program === 'shell') &&
   typeof v.alive === 'boolean' && isExitCode(v.exit_code);
@@ -110,8 +127,11 @@ export function parseServerMsg(text: string): ServerMsg | null {
         ? (m as ServerMsg)
         : null;
     case 'spawned':
-    case 'attached':
       return isSession(m.session) ? (m as ServerMsg) : null;
+    case 'attached':
+      return isSession(m.session) && (m.kitty_flags === undefined || isU8(m.kitty_flags)) ? (m as ServerMsg) : null;
+    case 'kitty':
+      return isId(m.session_id) && isU8(m.flags) ? (m as ServerMsg) : null;
     case 'sessions':
       return Array.isArray(m.sessions) && m.sessions.every(isSession) ? (m as ServerMsg) : null;
     case 'exited':

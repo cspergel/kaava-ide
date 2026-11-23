@@ -1,0 +1,602 @@
+//! What the supervisor reads in a session's output: the kitty keyboard protocol's flag stack, and
+//! the terminal queries it answers while no client is attached.
+//!
+//! # Kitty keyboard flags
+//!
+//! Under the bundled OpenConsole (ConPTY mode), the console host does nothing with the kitty
+//! keyboard protocol: it passes the app's `CSI = f ; m u`, `CSI > f u`, `CSI < n u` and `CSI ? u`
+//! through to the terminal (microsoft/terminal `AdaptDispatch::*KittyKeyboardProtocol` return early
+//! `if (_api.IsConPTY())`), and Windows Terminal's own `TerminalInput` keeps the flags. Kaava's
+//! terminal is split between the supervisor and a client that comes and goes, so the supervisor
+//! keeps them ([`KittyFlags`], a port of `TerminalInput`'s stack: main and alternate screen stacks
+//! of at most [`KITTY_STACK_MAX`] entries, the alternate one emptied when the app leaves the
+//! alternate screen, both emptied by RIS) and tells each client the current flags.
+//!
+//! Windows Terminal switches stacks on mode 1049 only (the only alternate screen mode it has);
+//! xterm.js also switches screens on 47 and 1047, so all three switch stacks here.
+//!
+//! # Queries
+//!
+//! Under OpenConsole the console host no longer answers DA1, DECRQM or CPR itself: the terminal
+//! must. [`Scanner`] reports DA1 (`CSI c` / `CSI 0 c`), kitty's `CSI ? u` and DECRQM (`CSI Ps $ p`,
+//! `CSI ? Ps $ p`); `session` decides who answers each (see `Session::deliver`).
+//!
+//! The scanner is a small VT parser for exactly these sequences: it follows CSI sequences, skips
+//! OSC, DCS, SOS, PM and APC strings (so an `ESC [` inside a title is not read as a sequence), and
+//! keeps its state across chunks, so a sequence split between two reads is still seen once, at
+//! the byte that completes it.
+
+/// Most entries in each kitty flag stack; a push onto a full stack drops the oldest
+/// (microsoft/terminal `TerminalInput::KittyStackMaxSize`).
+pub const KITTY_STACK_MAX: usize = 8;
+/// The kitty flags a terminal can report: disambiguate (1), event types (2), alternate keys (4),
+/// all keys as escape codes (8), associated text (16).
+pub const KITTY_ALL: u8 = 31;
+/// WT's parser clamps every numeric parameter to this (`MAX_PARAMETER_VALUE`).
+const MAX_PARAM: u32 = 32767;
+/// Parameters past this many are ignored (WT keeps 32; nothing here needs more than two).
+const MAX_PARAMS: usize = 16;
+
+/// A terminal query the supervisor may have to answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Query {
+    /// DA1, `CSI c` or `CSI 0 c`.
+    PrimaryDeviceAttributes,
+    /// `CSI ? u`: the current kitty flags.
+    KittyFlags,
+    /// DECRQM: `CSI Ps $ p` (ANSI mode, `private == false`) or `CSI ? Ps $ p` (DEC private mode).
+    Mode { private: bool, mode: u16 },
+}
+
+/// How `CSI = flags ; mode u` changes the current kitty flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KittyMode {
+    Replace,
+    Set,
+    Reset,
+}
+
+/// What [`Scanner::scan`] reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VtEvent {
+    Query(Query),
+    KittyPush(u8),
+    KittyPop(usize),
+    KittySet(u8, KittyMode),
+    /// `CSI ? 1049/1047/47 h` (true) or `l`.
+    AltScreen(bool),
+    /// RIS, `ESC c`.
+    HardReset,
+}
+
+/// The kitty keyboard flag stacks of one session (microsoft/terminal `TerminalInput`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KittyFlags {
+    main: Stack,
+    alt: Stack,
+    in_alt: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Stack {
+    flags: [u8; KITTY_STACK_MAX],
+    len: usize,
+}
+
+impl KittyFlags {
+    /// The flags in effect: the top of the active screen's stack, 0 when it is empty.
+    pub fn current(&self) -> u8 {
+        let s = if self.in_alt { &self.alt } else { &self.main };
+        if s.len == 0 { 0 } else { s.flags[s.len - 1] }
+    }
+
+    fn active(&mut self) -> &mut Stack {
+        if self.in_alt { &mut self.alt } else { &mut self.main }
+    }
+
+    /// Applies one event; returns whether [`Self::current`] changed. Queries change nothing.
+    pub fn apply(&mut self, ev: VtEvent) -> bool {
+        let before = self.current();
+        match ev {
+            VtEvent::KittyPush(flags) => {
+                let s = self.active();
+                if s.len >= KITTY_STACK_MAX {
+                    s.flags.copy_within(1.., 0);
+                    s.len -= 1;
+                }
+                s.flags[s.len] = flags & KITTY_ALL;
+                s.len += 1;
+            }
+            VtEvent::KittyPop(n) => {
+                let s = self.active();
+                s.len -= n.min(s.len);
+            }
+            VtEvent::KittySet(flags, mode) => {
+                let s = self.active();
+                if s.len == 0 {
+                    s.flags[0] = 0;
+                    s.len = 1;
+                }
+                let (flags, top) = (flags & KITTY_ALL, &mut s.flags[s.len - 1]);
+                match mode {
+                    KittyMode::Replace => *top = flags,
+                    KittyMode::Set => *top |= flags,
+                    KittyMode::Reset => *top &= !flags,
+                }
+            }
+            VtEvent::AltScreen(true) => self.in_alt = true,
+            VtEvent::AltScreen(false) => {
+                if self.in_alt {
+                    self.in_alt = false;
+                    self.alt.len = 0;
+                }
+            }
+            // WT's HardReset: back to the main screen, then `ResetInputModes` empties both stacks.
+            VtEvent::HardReset => *self = Self::default(),
+            VtEvent::Query(_) => {}
+        }
+        self.current() != before
+    }
+}
+
+/// Where the scanner is between bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum State {
+    #[default]
+    Ground,
+    Escape,
+    /// After an escape's intermediate byte (`ESC ( B`): the next byte ends it.
+    EscapeIntermediate,
+    Csi,
+    /// Inside a CSI sequence that is none of those looked for: consumed up to its final byte.
+    CsiIgnore,
+    /// OSC, DCS, SOS, PM or APC: up to BEL or ST.
+    String,
+    /// ESC inside a string: `\` ends it (ST); anything else ends it and starts a new escape.
+    StringEscape,
+}
+
+const ESC: u8 = 0x1b;
+const CAN: u8 = 0x18;
+const SUB: u8 = 0x1a;
+const BEL: u8 = 0x07;
+
+/// Finds the sequences [`VtEvent`] describes in a stream of output chunks.
+#[derive(Debug, Default)]
+pub struct Scanner {
+    state: State,
+    /// The CSI sequence being read: its private prefix, intermediate and parameters.
+    prefix: Option<u8>,
+    intermediate: Option<u8>,
+    params: [u32; MAX_PARAMS],
+    present: [bool; MAX_PARAMS],
+    /// Index of the parameter being read (may run past `MAX_PARAMS`: those are ignored).
+    param: usize,
+    /// Whether any byte was read since `ESC [` (a prefix is only one at the start).
+    started: bool,
+}
+
+impl Scanner {
+    /// Feeds one chunk; `on` gets each event with the offset in `bytes` just past the byte that
+    /// completed its sequence. A sequence split across chunks is reported once, in the chunk that
+    /// completes it.
+    pub fn scan(&mut self, bytes: &[u8], mut on: impl FnMut(usize, VtEvent)) {
+        let mut i = 0;
+        while i < bytes.len() {
+            if self.state == State::Ground {
+                // Text is most of any output: skip straight to the next escape.
+                match memchr::memchr(ESC, &bytes[i..]) {
+                    Some(at) => i += at,
+                    None => return,
+                }
+            }
+            let b = bytes[i];
+            i += 1;
+            self.byte(b, |ev| on(i, ev));
+        }
+    }
+
+    /// True when no sequence is half read: a chunk with no ESC in it then holds no event at all.
+    pub fn is_idle(&self) -> bool {
+        self.state == State::Ground
+    }
+
+    fn byte(&mut self, b: u8, on: impl FnMut(VtEvent)) {
+        // Strings end at BEL or ST; anywhere else ESC starts a new escape, CAN and SUB abort, and
+        // other C0 controls are executed without ending the sequence (VT500 parser).
+        match (self.state, b) {
+            (State::String, ESC) => self.state = State::StringEscape,
+            (State::String, BEL | CAN | SUB) => self.state = State::Ground,
+            (State::String, _) => {}
+            (State::StringEscape, b'\\') => self.state = State::Ground,
+            (State::StringEscape, _) => {
+                self.state = State::Escape;
+                self.escape_byte(b, on);
+            }
+            (_, ESC) => self.state = State::Escape,
+            (_, CAN | SUB) => self.state = State::Ground,
+            (_, 0x00..=0x1f) => {}
+            (State::Escape, _) => self.escape_byte(b, on),
+            (State::EscapeIntermediate, 0x20..=0x2f) => {}
+            (State::EscapeIntermediate, _) => self.state = State::Ground,
+            (State::Csi, _) => self.csi_byte(b, on),
+            (State::CsiIgnore, 0x40..=0x7e) => self.state = State::Ground,
+            (State::CsiIgnore | State::Ground, _) => {}
+        }
+    }
+
+    fn escape_byte(&mut self, b: u8, mut on: impl FnMut(VtEvent)) {
+        match b {
+            ESC => {}
+            b'[' => {
+                self.state = State::Csi;
+                self.prefix = None;
+                self.intermediate = None;
+                self.params = [0; MAX_PARAMS];
+                self.present = [false; MAX_PARAMS];
+                self.param = 0;
+                self.started = false;
+            }
+            b']' | b'P' | b'X' | b'^' | b'_' => self.state = State::String,
+            b'c' => {
+                self.state = State::Ground;
+                on(VtEvent::HardReset);
+            }
+            0x20..=0x2f => self.state = State::EscapeIntermediate,
+            _ => self.state = State::Ground,
+        }
+    }
+
+    fn csi_byte(&mut self, b: u8, on: impl FnMut(VtEvent)) {
+        let first = !self.started;
+        self.started = true;
+        match b {
+            b'0'..=b'9' if self.intermediate.is_none() => {
+                if let Some(p) = self.params.get_mut(self.param) {
+                    *p = (*p * 10 + u32::from(b - b'0')).min(MAX_PARAM);
+                    self.present[self.param] = true;
+                }
+            }
+            b';' if self.intermediate.is_none() => self.param += 1,
+            b'<'..=b'?' if first => self.prefix = Some(b),
+            0x20..=0x2f if self.intermediate.is_none() => self.intermediate = Some(b),
+            0x40..=0x7e => {
+                self.state = State::Ground;
+                self.dispatch(b, on);
+            }
+            // A sub-parameter (`:`), a misplaced prefix or parameter, a second intermediate, DEL
+            // or a byte above ASCII: none of the sequences looked for.
+            _ => self.state = State::CsiIgnore,
+        }
+    }
+
+    fn dispatch(&self, fin: u8, mut on: impl FnMut(VtEvent)) {
+        let p = |i: usize| self.present[i].then_some(self.params[i]);
+        let single = self.param == 0;
+        // WT's `gsl::narrow_cast<uint8_t>` of the clamped value.
+        let byte = |v: u32| v as u8;
+        match (self.prefix, self.intermediate, fin) {
+            (Some(b'?'), None, b'u') if single && p(0).is_none() => on(VtEvent::Query(Query::KittyFlags)),
+            (Some(b'>'), None, b'u') => on(VtEvent::KittyPush(byte(p(0).unwrap_or(0)))),
+            (Some(b'<'), None, b'u') => on(VtEvent::KittyPop(p(0).unwrap_or(1) as usize)),
+            (Some(b'='), None, b'u') => {
+                let mode = match p(1).unwrap_or(1) {
+                    1 => KittyMode::Replace,
+                    2 => KittyMode::Set,
+                    3 => KittyMode::Reset,
+                    _ => return,
+                };
+                on(VtEvent::KittySet(byte(p(0).unwrap_or(0)), mode));
+            }
+            (None, None, b'c') if single && p(0).unwrap_or(0) == 0 => on(VtEvent::Query(Query::PrimaryDeviceAttributes)),
+            (None | Some(b'?'), Some(b'$'), b'p') if single => {
+                let mode = p(0).unwrap_or(0) as u16;
+                on(VtEvent::Query(Query::Mode { private: self.prefix.is_some(), mode }));
+            }
+            (Some(b'?'), None, b'h' | b'l') => {
+                for i in 0..(self.param + 1).min(MAX_PARAMS) {
+                    if matches!(p(i), Some(47 | 1047 | 1049)) {
+                        on(VtEvent::AltScreen(fin == b'h'));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The reply a terminal gives to `q`, with `kitty` the flags in effect when it was asked. DA1 is
+/// xterm.js's own reply (`CSI ? 1 ; 2 c`: VT100 with Advanced Video Option): with no attribute 28,
+/// so OpenConsole never uses rectangular area operations (DECCRA), which xterm.js lacks. DECRQM is
+/// answered "not recognized" (0): the supervisor keeps no mode state.
+pub fn reply(q: Query, kitty: u8) -> Vec<u8> {
+    match q {
+        Query::PrimaryDeviceAttributes => b"\x1b[?1;2c".to_vec(),
+        Query::KittyFlags => format!("\x1b[?{kitty}u").into_bytes(),
+        Query::Mode { private: true, mode } => format!("\x1b[?{mode};0$y").into_bytes(),
+        Query::Mode { private: false, mode } => format!("\x1b[{mode};0$y").into_bytes(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn events(chunks: &[&[u8]]) -> Vec<(usize, usize, VtEvent)> {
+        let mut s = Scanner::default();
+        let mut got = Vec::new();
+        for (i, c) in chunks.iter().enumerate() {
+            s.scan(c, |at, ev| got.push((i, at, ev)));
+        }
+        got
+    }
+
+    fn evs(bytes: &[u8]) -> Vec<VtEvent> {
+        events(&[bytes]).into_iter().map(|(_, _, e)| e).collect()
+    }
+
+    #[test]
+    fn finds_kitty_sequences_with_their_parameters_and_defaults() {
+        assert_eq!(
+            evs(b"\x1b[>5u\x1b[>u\x1b[<u\x1b[<3u\x1b[=7u\x1b[=7;1u\x1b[=7;2u\x1b[=7;3u\x1b[=u\x1b[?u"),
+            vec![
+                VtEvent::KittyPush(5),
+                VtEvent::KittyPush(0),
+                VtEvent::KittyPop(1),
+                VtEvent::KittyPop(3),
+                VtEvent::KittySet(7, KittyMode::Replace),
+                VtEvent::KittySet(7, KittyMode::Replace),
+                VtEvent::KittySet(7, KittyMode::Set),
+                VtEvent::KittySet(7, KittyMode::Reset),
+                VtEvent::KittySet(0, KittyMode::Replace),
+                VtEvent::Query(Query::KittyFlags),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_explicit_zero_is_a_value_not_the_default() {
+        // WT's VTParameter: `value_or(1)` only for an omitted parameter.
+        assert_eq!(evs(b"\x1b[<0u"), vec![VtEvent::KittyPop(0)]);
+    }
+
+    #[test]
+    fn parameters_are_clamped_then_truncated_like_wt() {
+        // 300 → narrow_cast<uint8_t> = 44; 99999 clamps to 32767 → 0xFF.
+        assert_eq!(evs(b"\x1b[>300u\x1b[>99999u"), vec![VtEvent::KittyPush(44), VtEvent::KittyPush(255)]);
+    }
+
+    #[test]
+    fn finds_queries() {
+        assert_eq!(
+            evs(b"\x1b[c\x1b[0c\x1b[?2026$p\x1b[4$p\x1b[?u"),
+            vec![
+                VtEvent::Query(Query::PrimaryDeviceAttributes),
+                VtEvent::Query(Query::PrimaryDeviceAttributes),
+                VtEvent::Query(Query::Mode { private: true, mode: 2026 }),
+                VtEvent::Query(Query::Mode { private: false, mode: 4 }),
+                VtEvent::Query(Query::KittyFlags),
+            ]
+        );
+    }
+
+    #[test]
+    fn other_device_attribute_requests_and_replies_are_not_da1() {
+        // DA2, DA3, a DA1 reply (`CSI ? … c`), DA1 with a non-zero parameter, XTVERSION.
+        assert_eq!(evs(b"\x1b[>c\x1b[=c\x1b[?1;2c\x1b[1c\x1b[>0q\x1b[?1u"), vec![]);
+    }
+
+    #[test]
+    fn finds_alternate_screen_switches_and_hard_reset() {
+        assert_eq!(
+            evs(b"\x1b[?1049h\x1b[?1049l\x1b[?1047h\x1b[?47l\x1b[?25;1049h\x1bc\x1b[1049h"),
+            vec![
+                VtEvent::AltScreen(true),
+                VtEvent::AltScreen(false),
+                VtEvent::AltScreen(true),
+                VtEvent::AltScreen(false),
+                VtEvent::AltScreen(true),
+                VtEvent::HardReset,
+            ]
+        );
+    }
+
+    #[test]
+    fn reports_the_offset_just_past_each_sequence() {
+        let got = events(&[b"ab\x1b[>1ucd\x1b[?u"]);
+        assert_eq!(got, vec![(0, 7, VtEvent::KittyPush(1)), (0, 13, VtEvent::Query(Query::KittyFlags))]);
+    }
+
+    #[test]
+    fn a_sequence_split_across_chunks_is_reported_once_where_it_completes() {
+        let got = events(&[b"x\x1b", b"[", b">2", b"u", b"\x1b[?", b"u"]);
+        assert_eq!(got, vec![(3, 1, VtEvent::KittyPush(2)), (5, 1, VtEvent::Query(Query::KittyFlags))]);
+        // Split between ESC and `c`.
+        assert_eq!(events(&[b"\x1b", b"c"]), vec![(1, 1, VtEvent::HardReset)]);
+    }
+
+    #[test]
+    fn the_text_of_strings_is_not_read() {
+        // OSC (BEL- and ST-terminated), DCS, SOS, PM, APC: their text, `c` and `[?u` included, is
+        // no sequence; and a string's `c` right after ESC P is not RIS.
+        let got = evs(b"\x1b]0;[?u c\x07\x1b]2;[>1u\x1b\\\x1bPc[?u\x1b\\\x1bXc\x1b\\\x1b^c\x1b\\\x1b_c[?1049h\x1b\\\x1b[?u");
+        assert_eq!(got, vec![VtEvent::Query(Query::KittyFlags)]);
+    }
+
+    #[test]
+    fn an_escape_inside_a_string_ends_it_as_in_xterm_js() {
+        // xterm.js's parser leaves OSC/DCS on ESC: `ESC [` right after is a CSI sequence.
+        assert_eq!(evs(b"\x1b]0;title\x1b[?u"), vec![VtEvent::Query(Query::KittyFlags)]);
+        assert_eq!(evs(b"\x1b]0;title\x1b\x1b[?u"), vec![VtEvent::Query(Query::KittyFlags)]);
+        assert_eq!(evs(b"\x1bP1$r\x1bc"), vec![VtEvent::HardReset]);
+        // Split: the ESC that ends the string at the end of one chunk, its `[` in the next.
+        assert_eq!(events(&[b"\x1b]0;t\x1b", b"[?u"]), vec![(1, 3, VtEvent::Query(Query::KittyFlags))]);
+    }
+
+    #[test]
+    fn escape_intermediates_take_the_next_byte() {
+        // `ESC ( c` is a charset designation, not RIS; `ESC # 8` neither.
+        assert_eq!(evs(b"\x1b(c\x1b#8\x1b(B\x1bc"), vec![VtEvent::HardReset]);
+    }
+
+    #[test]
+    fn controls_inside_a_csi_are_executed_and_can_or_sub_abort_it() {
+        // A C0 control inside a CSI does not end it (VT500 parser); CAN aborts it, and ESC starts over.
+        assert_eq!(evs(b"\x1b[>\r1u"), vec![VtEvent::KittyPush(1)]);
+        assert_eq!(evs(b"\x1b[>1\x18u"), vec![]);
+        assert_eq!(evs(b"\x1b[>1\x1b[?u"), vec![VtEvent::Query(Query::KittyFlags)]);
+    }
+
+    #[test]
+    fn intermediates_or_a_misplaced_prefix_make_a_different_sequence() {
+        // `CSI > 1 $ u`, `CSI 1 > u`, `CSI ? 1 $ y`: not kitty, not queries.
+        assert_eq!(evs(b"\x1b[>1$u\x1b[1>u\x1b[?1$y\x1b[ u"), vec![]);
+    }
+
+    #[test]
+    fn an_overlong_sequence_is_skipped_up_to_its_final_byte() {
+        let mut long = b"\x1b[>".to_vec();
+        long.extend(std::iter::repeat_n(b'1', 10_000));
+        long.extend_from_slice(b"u\x1b[?u");
+        // Clamped like any big number (WT clamps, it does not drop): a push of 0xFF.
+        assert_eq!(evs(&long), vec![VtEvent::KittyPush(255), VtEvent::Query(Query::KittyFlags)]);
+        let mut many = b"\x1b[?".to_vec();
+        for _ in 0..1000 {
+            many.extend_from_slice(b"1;");
+        }
+        many.extend_from_slice(b"1049h|\x1b[?u");
+        // Parameters past the limit are ignored: 1049 is never seen.
+        assert_eq!(evs(&many), vec![VtEvent::Query(Query::KittyFlags)]);
+    }
+
+    #[test]
+    fn plain_text_and_utf8_produce_nothing() {
+        assert_eq!(evs("héllo ─ ✳ \u{9b}?u wörld".as_bytes()), vec![]);
+    }
+
+    #[test]
+    fn is_idle_only_between_sequences() {
+        let mut s = Scanner::default();
+        assert!(s.is_idle());
+        s.scan(b"\x1b[>", |_, _| {});
+        assert!(!s.is_idle());
+        s.scan(b"1u", |_, _| {});
+        assert!(s.is_idle());
+        s.scan(b"\x1b]0;t", |_, _| {});
+        assert!(!s.is_idle());
+    }
+
+    fn apply_all(k: &mut KittyFlags, evs: &[VtEvent]) -> Vec<(u8, bool)> {
+        evs.iter().map(|&e| {
+            let changed = k.apply(e);
+            (k.current(), changed)
+        }).collect()
+    }
+
+    /// microsoft/terminal ut_adapter/kittyKeyboardProtocol.cpp `ScreenBufferStack`, step by step.
+    #[test]
+    fn main_and_alternate_screens_have_stacks_of_their_own() {
+        const D: u8 = 1;
+        const E: u8 = 2;
+        const A: u8 = 4;
+        const K: u8 = 8;
+        let mut k = KittyFlags::default();
+        use VtEvent::*;
+        assert_eq!(k.current(), 0);
+        let got = apply_all(&mut k, &[KittyPush(D), AltScreen(true), AltScreen(false), KittyPush(E), AltScreen(true), KittyPush(K)]);
+        assert_eq!(got, vec![(1, true), (0, true), (1, true), (2, true), (0, true), (8, true)]);
+        let got = apply_all(&mut k, &[KittyPop(1), KittyPush(A), AltScreen(false), KittyPop(1), KittyPop(1), AltScreen(true)]);
+        assert_eq!(got, vec![(0, true), (4, true), (2, true), (1, true), (0, true), (0, false)]);
+    }
+
+    #[test]
+    fn leaving_the_alternate_screen_empties_its_stack() {
+        use VtEvent::*;
+        let mut k = KittyFlags::default();
+        apply_all(&mut k, &[AltScreen(true), KittyPush(5)]);
+        assert_eq!(k.current(), 5);
+        apply_all(&mut k, &[AltScreen(false), AltScreen(true)]);
+        assert_eq!(k.current(), 0, "the alternate stack survived leaving the alternate screen");
+        // Entering twice keeps it; leaving while on the main screen does nothing.
+        apply_all(&mut k, &[KittyPush(3), AltScreen(true)]);
+        assert_eq!(k.current(), 3);
+        apply_all(&mut k, &[AltScreen(false), KittyPush(9), AltScreen(false)]);
+        assert_eq!(k.current(), 9);
+    }
+
+    #[test]
+    fn a_push_onto_a_full_stack_drops_the_oldest_entry() {
+        use VtEvent::*;
+        let mut k = KittyFlags::default();
+        for f in 1..=9 {
+            k.apply(KittyPush(f));
+        }
+        assert_eq!(k.current(), 9);
+        // Eight entries are kept: 2..=9. Popping seven leaves 2; one more empties the stack.
+        k.apply(KittyPop(7));
+        assert_eq!(k.current(), 2);
+        k.apply(KittyPop(1));
+        assert_eq!(k.current(), 0);
+        // Popping more than there is just empties it.
+        apply_all(&mut k, &[KittyPush(4), KittyPush(6), KittyPop(100)]);
+        assert_eq!(k.current(), 0);
+    }
+
+    #[test]
+    fn pushed_flags_are_masked_to_the_known_ones() {
+        let mut k = KittyFlags::default();
+        k.apply(VtEvent::KittyPush(0xFF));
+        assert_eq!(k.current(), KITTY_ALL);
+    }
+
+    #[test]
+    fn set_replaces_ors_or_clears_the_top_entry_creating_one_if_empty() {
+        use VtEvent::*;
+        let mut k = KittyFlags::default();
+        let got = apply_all(
+            &mut k,
+            &[KittySet(5, KittyMode::Set), KittySet(2, KittyMode::Set), KittySet(4, KittyMode::Reset), KittySet(16, KittyMode::Replace), KittySet(0xE0, KittyMode::Set)],
+        );
+        assert_eq!(got, vec![(5, true), (7, true), (3, true), (16, true), (16, false)]);
+        // It made one entry, which a pop removes.
+        k.apply(KittyPop(1));
+        assert_eq!(k.current(), 0);
+        // On a non-empty stack it changes only the top.
+        apply_all(&mut k, &[KittyPush(1), KittyPush(8), KittySet(2, KittyMode::Replace), KittyPop(1)]);
+        assert_eq!(k.current(), 1);
+    }
+
+    #[test]
+    fn an_unknown_set_mode_changes_nothing() {
+        // `CSI = 5 ; 9 u`: WT's switch has no case for mode 9.
+        assert_eq!(evs(b"\x1b[=5;9u"), vec![]);
+    }
+
+    #[test]
+    fn hard_reset_empties_both_stacks_and_returns_to_the_main_screen() {
+        use VtEvent::*;
+        let mut k = KittyFlags::default();
+        apply_all(&mut k, &[KittyPush(1), AltScreen(true), KittyPush(2)]);
+        assert!(k.apply(HardReset));
+        assert_eq!(k.current(), 0);
+        k.apply(AltScreen(false));
+        assert_eq!(k.current(), 0, "the main stack survived RIS");
+    }
+
+    #[test]
+    fn queries_change_nothing() {
+        let mut k = KittyFlags::default();
+        k.apply(VtEvent::KittyPush(5));
+        assert!(!k.apply(VtEvent::Query(Query::KittyFlags)));
+        assert_eq!(k.current(), 5);
+    }
+
+    #[test]
+    fn replies_are_the_ones_a_terminal_sends() {
+        assert_eq!(reply(Query::PrimaryDeviceAttributes, 5), b"\x1b[?1;2c");
+        assert_eq!(reply(Query::KittyFlags, 0), b"\x1b[?0u");
+        assert_eq!(reply(Query::KittyFlags, 29), b"\x1b[?29u");
+        assert_eq!(reply(Query::Mode { private: true, mode: 2026 }, 0), b"\x1b[?2026;0$y");
+        assert_eq!(reply(Query::Mode { private: false, mode: 4 }, 0), b"\x1b[4;0$y");
+    }
+}

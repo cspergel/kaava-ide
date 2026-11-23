@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { afterFailedBuild, lockedExe, samePath, stopWarning } from './prepare-supervisor-lib.mjs';
+import { afterFailedBuild, lockedExe, missingConpty, samePath, stopWarning, supervisorExe } from './prepare-supervisor-lib.mjs';
 
 const EXE = 'C:\\repo\\target\\debug\\kaava-supervisor.exe';
 const STATE = 'C:\\Users\\me\\AppData\\Local\\Kaava';
@@ -76,5 +76,28 @@ describe('stopWarning', () => {
   it('still warns when the count is unknown', () => {
     expect(stopWarning(4242, null)).toContain('This ENDS ALL of its sessions (count unknown)');
     expect(stopWarning(4242, null)).toContain('STOPPING kaava-supervisor (pid 4242)');
+  });
+});
+
+describe('supervisorExe', () => {
+  const root = 'C:\\repo';
+  it('is in the repo target directory by default', () => {
+    expect(supervisorExe(root, {}, false)).toBe('C:\\repo\\target\\debug\\kaava-supervisor.exe');
+    expect(supervisorExe(root, {}, true)).toBe('C:\\repo\\target\\release\\kaava-supervisor.exe');
+  });
+  it('follows CARGO_TARGET_DIR, absolute or relative to the repo (where cargo runs)', () => {
+    expect(supervisorExe(root, { CARGO_TARGET_DIR: 'D:\\scratch\\t' }, false)).toBe('D:\\scratch\\t\\debug\\kaava-supervisor.exe');
+    expect(supervisorExe(root, { CARGO_TARGET_DIR: 'out' }, true)).toBe('C:\\repo\\out\\release\\kaava-supervisor.exe');
+    expect(supervisorExe(root, { CARGO_TARGET_DIR: '' }, false)).toBe('C:\\repo\\target\\debug\\kaava-supervisor.exe');
+  });
+});
+
+describe('missingConpty', () => {
+  const exe = 'C:\\t\\debug\\kaava-supervisor.exe';
+  it('names the bundled ConPTY files that are not next to the supervisor', () => {
+    const have = new Set(['C:\\t\\debug\\conpty.dll']);
+    expect(missingConpty(exe, (p) => have.has(p))).toEqual(['C:\\t\\debug\\OpenConsole.exe']);
+    expect(missingConpty(exe, () => true)).toEqual([]);
+    expect(missingConpty(exe, () => false)).toEqual(['C:\\t\\debug\\conpty.dll', 'C:\\t\\debug\\OpenConsole.exe']);
   });
 });

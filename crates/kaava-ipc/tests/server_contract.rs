@@ -15,14 +15,17 @@ fn info(session_id: u32, title: &str, program: Program, alive: bool, exit_code: 
 fn expected(name: &str) -> ServerMsg {
     let claude = || info(1, "S01 · Claude Code", Program::Claude, true, None);
     match name {
-        "welcome" => ServerMsg::Welcome { supervisor_version: "0.0.1".into(), features: vec!["focus".into()] },
+        "welcome" => ServerMsg::Welcome { supervisor_version: "0.0.1".into(), features: vec!["focus".into(), "kitty".into()] },
         "welcome_no_features" => ServerMsg::Welcome { supervisor_version: "0.0.1".into(), features: vec![] },
         "spawned" => ServerMsg::Spawned { session: claude() },
         "sessions_empty" => ServerMsg::Sessions { sessions: vec![] },
         "sessions" => ServerMsg::Sessions {
             sessions: vec![claude(), info(u32::MAX, "S02 · Shell", Program::Shell, false, Some(0xC000_013A))],
         },
-        "attached" => ServerMsg::Attached { session: info(2, "S02 · Shell", Program::Shell, false, Some(0)) },
+        "attached" => ServerMsg::Attached { session: info(2, "S02 · Shell", Program::Shell, false, Some(0)), kitty_flags: 0 },
+        "attached_kitty" => ServerMsg::Attached { session: claude(), kitty_flags: 5 },
+        "kitty" => ServerMsg::Kitty { session_id: 1, flags: 31 },
+        "kitty_off" => ServerMsg::Kitty { session_id: u32::MAX, flags: 0 },
         "exited" => ServerMsg::Exited { session_id: 2, exit_code: Some(0) },
         "exited_no_code" => ServerMsg::Exited { session_id: 3, exit_code: None },
         "error_unauthorized" => ServerMsg::Error { message: "unauthorized".into() },
@@ -46,7 +49,7 @@ fn all_server_tags() -> BTreeSet<String> {
 fn serde_reports_every_server_tag() {
     // Guards the parsing above against a change in serde's error text.
     let tags = all_server_tags();
-    for t in ["welcome", "spawned", "sessions", "attached", "exited", "error"] {
+    for t in ["welcome", "spawned", "sessions", "attached", "kitty", "exited", "error"] {
         assert!(tags.contains(t), "{t} missing from {tags:?}");
     }
 }

@@ -36,7 +36,7 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use futures_util::{Sink, SinkExt, StreamExt};
-use kaava_ipc::{ClientMsg, FEATURE_FOCUS, ServerMsg, SessionId};
+use kaava_ipc::{ClientMsg, FEATURE_FOCUS, FEATURE_KITTY, ServerMsg, SessionId};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc::unbounded_channel},
@@ -302,7 +302,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
         let _ = sink.close().await;
         return Ok(());
     }
-    let welcome = ServerMsg::Welcome { supervisor_version: env!("CARGO_PKG_VERSION").into(), features: vec![FEATURE_FOCUS.into()] };
+    let welcome = ServerMsg::Welcome { supervisor_version: env!("CARGO_PKG_VERSION").into(), features: vec![FEATURE_FOCUS.into(), FEATURE_KITTY.into()] };
     sink.send(text(&welcome)).await?;
 
     let (overrun_tx, mut overrun_rx) = unbounded_channel();
@@ -568,11 +568,11 @@ mod tests {
     fn opened(backlog: &Backlog, id: u32) -> Arc<Lane> {
         let lane = Lane::new(u64::from(id), id);
         let info = SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None };
-        backlog.open(&lane, info, encode_output(id, b""));
+        backlog.open(&lane, info, 0, encode_output(id, b""));
         lane
     }
 
-    const ATTACHED_1: &str = r#"{"type":"attached","session":{"session_id":1,"title":"S01","program":"shell","alive":true,"exit_code":null}}"#;
+    const ATTACHED_1: &str = r#"{"type":"attached","session":{"session_id":1,"title":"S01","program":"shell","alive":true,"exit_code":null},"kitty_flags":0}"#;
 
     fn out(backlog: &Backlog, lane: &Lane, s: &str) {
         assert!(backlog.push(lane, &Event::Output(lane.session(), Chunk::new(lane.session(), s.as_bytes()))));

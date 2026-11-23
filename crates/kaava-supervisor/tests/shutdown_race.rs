@@ -69,6 +69,7 @@ fn ignoring_close(marker: &Path) -> SpawnSpec {
 fn kill_all_ends_and_waits_for_a_session_that_is_still_starting() {
     let _serial = LOCK.blocking_lock();
     let dir = tempfile::tempdir().unwrap();
+    common::bundled_conpty();
     let m = Arc::new(SessionManager::new(1 << 16));
     let _cleanup = KillOnDrop(Arc::clone(&m));
     let spawn_returned = AtomicBool::new(false);
@@ -108,6 +109,7 @@ async fn a_spawn_racing_shutdown_never_outlives_serve() {
         let what = if spawn_first { format!("spawn {delay_ms} ms before shutdown") } else { format!("spawn {delay_ms} ms after shutdown") };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        common::bundled_conpty();
         let manager = Arc::new(SessionManager::new(1 << 16));
         let _cleanup = KillOnDrop(Arc::clone(&manager));
         let task = tokio::spawn(serve(listener, TOKEN.into(), Arc::clone(&manager), Arc::new(Notify::new())));
@@ -134,6 +136,7 @@ async fn shutdown_stops_accepting_before_sessions_have_closed() {
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    common::bundled_conpty();
     let manager = Arc::new(SessionManager::new(1 << 16));
     let _cleanup = KillOnDrop(Arc::clone(&manager));
     // Ignores the close, so closing it takes the whole grace period.

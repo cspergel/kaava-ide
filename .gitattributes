@@ -1,0 +1,5 @@
+# Vendored Microsoft ConPTY binaries: stored byte for byte (their SHA-256 is checked by
+# crates/kaava-supervisor/build.rs), never diffed, merged or line-ending converted.
+vendor/conpty/** -text
+vendor/conpty/**/*.dll binary
+vendor/conpty/**/*.exe binary

@@ -19,6 +19,25 @@ export function lockedExe(output, exe) {
   return text.includes('os error 5') || text.includes('access is denied') || text.includes('os error 32') || text.includes('lnk1104');
 }
 
+/**
+ * Where cargo puts kaava-supervisor.exe: `<target>/<debug|release>/`, with `<target>` taken from
+ * CARGO_TARGET_DIR as cargo takes it (relative to the directory cargo runs in, the repo root)
+ * and `<root>/target` without it.
+ */
+export function supervisorExe(root, env, release) {
+  const target = env.CARGO_TARGET_DIR ? path.win32.resolve(root, env.CARGO_TARGET_DIR) : path.win32.join(root, 'target');
+  return path.win32.join(target, release ? 'release' : 'debug', 'kaava-supervisor.exe');
+}
+
+/**
+ * The bundled ConPTY files (vendor/conpty, put there by crates/kaava-supervisor/build.rs) that are
+ * not next to `exe`. Without them, sessions silently run under the inbox conhost.
+ */
+export function missingConpty(exe, exists) {
+  const dir = path.win32.dirname(exe);
+  return ['conpty.dll', 'OpenConsole.exe'].map((f) => path.win32.join(dir, f)).filter((f) => !exists(f));
+}
+
 /** Whether two Windows paths name the same file (case-insensitive, `/` or `\`, `.` / `..`). */
 export function samePath(a, b) {
   const norm = (p) => path.win32.resolve(p).toLowerCase();

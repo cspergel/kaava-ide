@@ -49,7 +49,7 @@ afterEach(() => {
   open = null;
 });
 
-function setup(spawnedHere = false) {
+function setup(kittySupported = true) {
   open = openTerminal({ cols: 80, rows: 24, windowOptions: { getWinSizeChars: true } });
   const { term, textarea } = open;
   const sent: string[] = [];
@@ -57,8 +57,9 @@ function setup(spawnedHere = false) {
     info,
     { reset: () => term.write('\x1bc'), write: (data, done) => term.write(data, done) },
     (d) => sent.push(d),
-    spawnedHere,
   );
+  // As main.ts registers them: the kitty answer first, then the guard (asked first by xterm.js).
+  term.parser.registerCsiHandler({ prefix: '?', final: 'u' }, (params) => view.onKittyQuery(params, kittySupported));
   guardReplies(term.parser, () => view.isReplaying);
   term.onData((d) => view.onData(d));
   return { term, textarea, sent, view };
@@ -122,15 +123,14 @@ describe('replies to queries in a replay', () => {
     expect(titles).toEqual(['one', 'two', 'one']);
   });
 
-  it('answers the first replay of a session this client spawned (no terminal has answered it yet)', async () => {
-    const { term, sent, view } = setup(true);
-    view.onAttached(info);
-    view.onOutput(bytes('\x1b[c'));
+  it('answers no query in any replay, the first one of a session included', async () => {
+    // The supervisor answers every query that reached no client (a new session's, before the
+    // client attaches): answering its replay too would type the reply at the app's prompt.
+    const { term, sent, view } = setup();
+    view.onAttached(info, 5);
+    view.onOutput(bytes('\x1b[c\x1b[?u'));
     await parsed(term);
-    view.onAttached(info); // a later resync replays the same output: answered already
-    view.onOutput(bytes('\x1b[c'));
-    await parsed(term);
-    expect(sent).toEqual(['\x1b[?1;2c']);
+    expect(sent).toEqual([]);
   });
 });
 
@@ -158,5 +158,46 @@ describe('user input during a replay', () => {
     expect(view.isReplaying).toBe(false);
     expect(sent).toEqual(['🚀', 'x', 'é']);
     expect(duringReplay, 'the input was made during the replay').toEqual(sent);
+  });
+});
+
+describe('kitty flag query (CSI ? u)', () => {
+  it('is answered with the current flags, ahead of the DA1 reply that follows it, as Claude Code needs', async () => {
+    const { term, sent, view } = setup();
+    view.onAttached(info, 5);
+    view.onOutput(bytes('')); // the (empty) replay
+    view.onOutput(bytes('\x1b[?u\x1b[c'));
+    await parsed(term);
+    expect(sent).toEqual(['\x1b[?5u', '\x1b[?1;2c']);
+  });
+
+  it('gets the flags of its own point in the stream', async () => {
+    const { term, sent, view } = setup();
+    view.onAttached(info, 0);
+    view.onOutput(bytes(''));
+    view.onOutput(bytes('\x1b[?u\x1b[>1u'));
+    view.onKitty(1); // the supervisor sends the change right after the output that made it
+    view.onOutput(bytes('\x1b[?u'));
+    await parsed(term);
+    expect(sent).toEqual(['\x1b[?0u', '\x1b[?1u']);
+    expect(view.kittyFlags).toBe(1);
+  });
+
+  it('is left unanswered by a client of an older supervisor (its console host swallows the protocol)', async () => {
+    const { term, sent, view } = setup(false);
+    view.onAttached(info);
+    view.onOutput(bytes(''));
+    view.onOutput(bytes('\x1b[?u\x1b[c'));
+    await parsed(term);
+    expect(sent).toEqual(['\x1b[?1;2c']);
+  });
+
+  it('is told apart from a kitty flags report (CSI ? flags u), which is no query', async () => {
+    const { term, sent, view } = setup();
+    view.onAttached(info, 3);
+    view.onOutput(bytes(''));
+    view.onOutput(bytes('\x1b[?7u'));
+    await parsed(term);
+    expect(sent).toEqual([]);
   });
 });

@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "../../../vendor/conpty/1.25.261109001/x64/conpty.dll": "conpty.dll",
+      "../../../vendor/conpty/1.25.261109001/x64/OpenConsole.exe": "OpenConsole.exe"
+    }
+  }
+}

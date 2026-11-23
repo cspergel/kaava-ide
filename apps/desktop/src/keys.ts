@@ -236,3 +236,100 @@ export function encodeKey(e: KeyLike, win32InputMode: boolean): string | null {
   const cs = controlKeyState(e, vk);
   return `\x1b[${vk};${sc};${uc};1;${cs};1_\x1b[${vk};${sc};${uc};0;${cs};1_`;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Kitty keyboard protocol (kitty.ts): while the app has kitty flags set, every key is encoded the
+// way Windows Terminal encodes it, which takes precedence over win32-input-mode
+// (terminalInput.cpp, `HandleKey`). This turns a browser key event into the Windows key event the
+// encoder takes, and answers its keyboard layout lookups.
+
+/** Keys the win32 table (KEYS) has no row for, that kitty reports with flag 8 (all keys). */
+const KITTY_EXTRA_KEYS: Readonly<Record<string, readonly [number, number]>> = {
+  ShiftLeft: [0x10, 0x2a], ShiftRight: [0x10, 0x36], ControlLeft: [0x11, 0x1d], ControlRight: [0x11, 0x1d],
+  AltLeft: [0x12, 0x38], AltRight: [0x12, 0x38], MetaLeft: [0x5b, 0x5b], MetaRight: [0x5c, 0x5c],
+  CapsLock: [0x14, 0x3a], NumLock: [0x90, 0x45], ScrollLock: [0x91, 0x46], PrintScreen: [0x2c, 0x37],
+  F13: [0x7c, 0x64], F14: [0x7d, 0x65], F15: [0x7e, 0x66], F16: [0x7f, 0x67], F17: [0x80, 0x68], F18: [0x81, 0x69],
+  F19: [0x82, 0x6a], F20: [0x83, 0x6b], F21: [0x84, 0x6c], F22: [0x85, 0x6d], F23: [0x86, 0x6e], F24: [0x87, 0x76],
+};
+const KITTY_EXTRA_ENHANCED = new Set(['ControlRight', 'AltRight', 'MetaLeft', 'MetaRight', 'NumLock', 'PrintScreen']);
+
+/** The Windows key event (kitty.ts `KittyKey`) for a browser key event, or null if it has none. */
+export function kittyKey(e: KeyLike & { repeat?: boolean }): { vk: number; sc: number; ch: number; state: number; down: boolean; repeat: boolean } | null {
+  if (e.type !== 'keydown' && e.type !== 'keyup') return null;
+  const known = e.keyCode === VK_CANCEL ? ([VK_CANCEL, CTRL_BREAK_SC] as const) : (KEYS[e.code] ?? KITTY_EXTRA_KEYS[e.code]);
+  if (!known) return null;
+  const [tableVk, sc] = known;
+  const vk = e.keyCode || tableVk;
+  if (vk >= 0xff) return null;
+  // An AltGr character is what the key typed (WT's uChar); unicodeChar gives 0 for Ctrl+Alt.
+  const altGrChar = e.ctrlKey && e.altKey && isPrintable(e.key) && !ctrlAltTypedNothing(e, vk);
+  const ch = altGrChar ? e.key.codePointAt(0)! : MODIFIER_KEYS.has(e.key) ? 0 : unicodeChar(e, vk);
+  let state = controlKeyState(e, vk);
+  if (KITTY_EXTRA_ENHANCED.has(e.code)) state |= ENHANCED_KEY;
+  return { vk, sc, ch, state, down: e.type === 'keydown', repeat: e.repeat ?? false };
+}
+
+/**
+ * Whether a key press types text that xterm.js sends as it is, exactly what WT's encoder would
+ * send for it without flag 8 (all keys as escape codes): a printable key other than the keypad's
+ * with no Ctrl or Alt (Shift is fine), or an AltGr character. Such presses, IME composition and dead keys are left to
+ * xterm.js, as on the win32 path.
+ */
+export function typesText(e: KeyLike): boolean {
+  // Keypad keys are kitty functional keys (KP_0 …): flag 1 reports them as such.
+  if (!isPrintable(e.key) || e.code.startsWith('Numpad')) return false;
+  if (!e.ctrlKey && !e.altKey) return true;
+  const vk = e.keyCode || KEYS[e.code]?.[0] || 0;
+  return e.ctrlKey && e.altKey && !ctrlAltTypedNothing(e, vk);
+}
+
+/** US layout characters by `KeyboardEvent.code`, for keys the layout map does not know. */
+const US_CHARS: Readonly<Record<string, string>> = {
+  Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Semicolon: ';', Quote: "'", Backquote: '`',
+  Backslash: '\\', Comma: ',', Period: '.', Slash: '/', IntlBackslash: '\\', Space: ' ',
+};
+
+/**
+ * The layout lookup (kitty.ts `Layout`, WT's ToUnicodeEx) for the key of `e`, from what the
+ * browser knows: `e.key` for the state the key was actually pressed in, and `layoutMap` (the
+ * Keyboard Map API's `code` → unshifted character, when available) for its unshifted character.
+ * A browser cannot ask the layout about other states, so: a letter's case follows Shift and Caps
+ * Lock; any other key's shifted character is known only when it was pressed with Shift; and an
+ * AltGr character only when it was pressed with AltGr. Without a layout map, the unshifted
+ * character of a letter or digit is its virtual key's, and of other keys the US one.
+ */
+export function browserLayout(e: KeyLike, layoutMap?: ReadonlyMap<string, string> | null): (vk: number, state: number) => number {
+  const INVALID = 0x110000;
+  const vkOf = e.keyCode || KEYS[e.code]?.[0] || 0;
+  const single = (s: string | undefined): number => {
+    if (!s) return INVALID;
+    const cp = s.codePointAt(0)!;
+    return s.length === String.fromCodePoint(cp).length ? cp : INVALID;
+  };
+  return (vk, state) => {
+    if (vk !== vkOf) return INVALID;
+    const shift = (state & SHIFT_PRESSED) !== 0;
+    const caps = (state & CAPSLOCK_ON) !== 0;
+    const altGr = (state & LEFT_CTRL_PRESSED) !== 0 && (state & RIGHT_ALT_PRESSED) !== 0;
+    const pressedAltGr = e.ctrlKey && e.altKey && !ctrlAltTypedNothing(e, vk);
+    const pressedCaps = e.getModifierState?.('CapsLock') ?? false;
+    if (shift === e.shiftKey && altGr === pressedAltGr && caps === pressedCaps && isPrintable(e.key) && (pressedAltGr || !e.altKey)) {
+      return single(e.key);
+    }
+    if (altGr) return INVALID;
+    // ToUnicodeEx gives VK_CANCEL (Ctrl+Break) ^C, but not with Shift (see `unicodeChar`).
+    if (vk === VK_CANCEL) return shift ? INVALID : 0x03;
+    let base = single(layoutMap?.get(e.code));
+    if (base === INVALID) {
+      if (isLetterVk(vk)) base = vk + 0x20;
+      else if (isDigitVk(vk)) base = vk;
+      else base = single(US_CHARS[e.code]);
+    }
+    if (base === INVALID) return INVALID;
+    const c = String.fromCodePoint(base);
+    const isLetter = c.toLowerCase() !== c.toUpperCase();
+    if (isLetter) return single(shift !== caps ? c.toUpperCase() : c.toLowerCase());
+    if (!shift) return base;
+    return e.shiftKey && isPrintable(e.key) && !pressedAltGr ? single(e.key) : INVALID;
+  };
+}

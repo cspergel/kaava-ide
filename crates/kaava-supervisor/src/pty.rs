@@ -176,62 +176,81 @@ fn terminate_process(h: RawHandle) -> std::io::Result<()> {
     if unsafe { WaitForSingleObject(h, 0) } == WAIT_OBJECT_0 { Ok(()) } else { Err(err) }
 }
 
-const CURSOR_REQUEST: &[u8] = b"\x1b[6n";
-const CURSOR_AT_ORIGIN: &[u8] = b"\x1b[1;1R";
-/// The request is ConPTY's very first output; stop looking (and holding bytes back) after this.
-const CURSOR_REQUEST_WINDOW: usize = 4096;
-
-/// Answers ConPTY's startup cursor-position request on the terminal's behalf.
+/// The console host's startup requests, each with the reply the supervisor sends for it.
 ///
-/// portable-pty creates every pseudoconsole with `PSEUDOCONSOLE_INHERIT_CURSOR`, so ConPTY opens
-/// each session with `ESC[6n` and the child cannot run until a cursor report arrives. Sessions
-/// must run with no client attached, and a new session's cursor is at the origin, so the supervisor
-/// answers `ESC[1;1R` itself and removes the request from the stream: if a client answered it too,
-/// ConPTY would read the extra report as an F3 keypress — and replaying scrollback on every
-/// reattach would send another one.
+/// - CPR `ESC[6n`: portable-pty creates every pseudoconsole with `PSEUDOCONSOLE_INHERIT_CURSOR`,
+///   so the host asks where the cursor is, and the child cannot run until a report arrives. A new
+///   session's cursor is at the origin: `ESC[1;1R`.
+/// - DA1 `ESC[c`: OpenConsole (the bundled host) also asks for the terminal's device attributes
+///   and waits for them (up to about a second) before it starts the child. The reply is the one
+///   xterm.js gives, `ESC[?1;2c`, with no attribute 28: with 28, OpenConsole would use rectangular
+///   area operations (DECCRA), which xterm.js lacks (microsoft/terminal `getset.cpp`).
+///
+/// The inbox conhost sends only the CPR; OpenConsole sends `ESC[1t ESC[6n ESC[c ESC[?1004h
+/// ESC[?9001h`. (`ESC[1t`, de-iconify, asks nothing, and xterm.js ignores it.)
+const STARTUP_REQUESTS: [(&[u8], &[u8]); 2] = [(b"\x1b[6n", b"\x1b[1;1R"), (b"\x1b[c", b"\x1b[?1;2c")];
+/// The requests are the host's very first output; stop looking (and holding bytes back) after this.
+const STARTUP_WINDOW: usize = 4096;
+
+/// Answers the console host's startup requests ([`STARTUP_REQUESTS`]) on the terminal's behalf.
+///
+/// Sessions must run with no client attached, so the supervisor answers them itself and removes
+/// them from the stream: if a client answered too, the host would read the extra reply as input
+/// (a second CPR is an F3 keypress, a second DA1 typed text at the app's prompt), and replaying
+/// scrollback on every reattach would send another one. Each is answered once; a request split
+/// across reads is still found.
 #[derive(Default)]
-struct CursorRequest {
-    /// Bytes of a possible request at the end of the previous chunk, not yet forwarded.
-    held: usize,
+struct StartupRequests {
+    /// A possible request at the end of the previous chunk, not yet forwarded.
+    held: Vec<u8>,
     seen: usize,
+    answered: [bool; STARTUP_REQUESTS.len()],
     done: bool,
 }
 
-impl CursorRequest {
-    /// Appends the bytes of `chunk` to forward to `out`; true when this chunk completed the request.
-    fn filter(&mut self, chunk: &[u8], out: &mut Vec<u8>) -> bool {
+impl StartupRequests {
+    /// Appends the bytes of `chunk` to forward to `out`, and the replies to the requests it
+    /// completed to `replies`, in the order they were asked.
+    fn filter(&mut self, chunk: &[u8], out: &mut Vec<u8>, replies: &mut Vec<u8>) {
         if self.done {
             out.extend_from_slice(chunk);
-            return false;
-        }
-        for (i, &b) in chunk.iter().enumerate() {
-            if b == CURSOR_REQUEST[self.held] {
-                self.held += 1;
-                if self.held == CURSOR_REQUEST.len() {
-                    self.held = 0;
-                    self.done = true;
-                    out.extend_from_slice(&chunk[i + 1..]);
-                    return true;
-                }
-            } else {
-                out.extend_from_slice(&CURSOR_REQUEST[..self.held]);
-                self.held = usize::from(b == CURSOR_REQUEST[0]);
-                if self.held == 0 {
-                    out.push(b);
-                }
-            }
+            return;
         }
         self.seen += chunk.len();
-        if self.seen >= CURSOR_REQUEST_WINDOW {
+        let mut buf = std::mem::take(&mut self.held);
+        buf.extend_from_slice(chunk);
+        let mut i = 0;
+        'bytes: while i < buf.len() {
+            if buf[i] == 0x1b {
+                let rest = &buf[i..];
+                for (k, (request, reply)) in STARTUP_REQUESTS.iter().enumerate() {
+                    if self.answered[k] {
+                        continue;
+                    }
+                    if rest.starts_with(request) {
+                        self.answered[k] = true;
+                        replies.extend_from_slice(reply);
+                        i += request.len();
+                        continue 'bytes;
+                    }
+                    if request.starts_with(rest) {
+                        // The chunk ends partway into a request: wait for the next one.
+                        self.held = rest.to_vec();
+                        break 'bytes;
+                    }
+                }
+            }
+            out.push(buf[i]);
+            i += 1;
+        }
+        if self.answered.iter().all(|&a| a) || self.seen >= STARTUP_WINDOW {
             self.finish(out);
         }
-        false
     }
 
     /// Stops looking and releases any held-back bytes.
     fn finish(&mut self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&CURSOR_REQUEST[..self.held]);
-        self.held = 0;
+        out.append(&mut self.held);
         self.done = true;
     }
 }
@@ -256,7 +275,7 @@ where
     E: FnOnce(Option<u32>) + Send + 'static,
 {
     // Before portable-pty's first use: it loads conpty.dll on the first pseudoconsole.
-    crate::dll_search::harden_dll_search().context("restrict DLL search path")?;
+    crate::dll_search::load_conpty().context("restrict DLL search path")?;
     enable_ctrl_c_for_children();
     let pair = native_pty_system()
         .openpty(PtySize { rows: spec.rows, cols: spec.cols, pixel_width: 0, pixel_height: 0 })
@@ -312,24 +331,26 @@ where
     let master = Arc::new(Mutex::new(Some(pair.master)));
 
     let (drained_tx, drained_rx) = mpsc::channel::<()>();
-    // Only for answering the startup cursor request; released as soon as that is settled.
+    // Only for answering the startup requests; released as soon as those are settled.
     let mut answer = Some(Arc::clone(&writer));
     let reader_thread = std::thread::Builder::new().name("pty-reader".into()).spawn(move || {
         let mut buf = vec![0u8; 64 * 1024];
-        let mut startup = CursorRequest::default();
-        let mut filtered = Vec::new();
+        let mut startup = StartupRequests::default();
+        let (mut filtered, mut replies) = (Vec::new(), Vec::new());
         loop {
             match reader.read(&mut buf) {
                 Ok(0) => break,
-                // Hot path once the startup request is handled: the read buffer goes straight out.
+                // Hot path once the startup requests are handled: the read buffer goes straight out.
                 Ok(n) if startup.done => on_output(&buf[..n]),
                 Ok(n) => {
                     filtered.clear();
-                    if startup.filter(&buf[..n], &mut filtered)
+                    replies.clear();
+                    startup.filter(&buf[..n], &mut filtered, &mut replies);
+                    if !replies.is_empty()
                         && let Some(answer) = &answer
                     {
                         let mut w = answer.lock().unwrap();
-                        let _ = w.write_all(CURSOR_AT_ORIGIN).and_then(|()| w.flush());
+                        let _ = w.write_all(&replies).and_then(|()| w.flush());
                     }
                     if startup.done {
                         answer = None;
@@ -393,62 +414,81 @@ mod tests {
         assert!(!shown.contains("hunter2"), "{shown}");
     }
 
-    /// Feeds `chunks` through one filter; returns (forwarded bytes per chunk, index of the chunk
-    /// that completed the request).
-    fn run(chunks: &[&[u8]]) -> (Vec<Vec<u8>>, Option<usize>) {
-        let mut f = CursorRequest::default();
-        let mut answered_at = None;
+    /// (forwarded bytes, replies) of one chunk.
+    type Filtered = (Vec<u8>, Vec<u8>);
+
+    /// Feeds `chunks` through one filter; returns what it made of each chunk, and whether the
+    /// filter is done after each.
+    fn run(chunks: &[&[u8]]) -> (Vec<Filtered>, Vec<bool>) {
+        let mut f = StartupRequests::default();
+        let mut done = Vec::new();
         let out = chunks
             .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                let mut out = Vec::new();
-                if f.filter(c, &mut out) {
-                    assert!(answered_at.is_none(), "answered twice");
-                    answered_at = Some(i);
-                }
-                out
+            .map(|c| {
+                let (mut out, mut replies) = (Vec::new(), Vec::new());
+                f.filter(c, &mut out, &mut replies);
+                done.push(f.done);
+                (out, replies)
             })
             .collect();
-        (out, answered_at)
+        (out, done)
+    }
+
+    fn pair(out: &[u8], replies: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        (out.to_vec(), replies.to_vec())
+    }
+
+    /// What the bundled OpenConsole opens every session with (captured from 1.25.261109001).
+    #[test]
+    fn answers_and_strips_openconsoles_startup_requests() {
+        let (out, done) = run(&[b"\x1b[1t\x1b[6n\x1b[c\x1b[?1004h\x1b[?9001h", b"PS C:\\> "]);
+        assert_eq!(out, vec![pair(b"\x1b[1t\x1b[?1004h\x1b[?9001h", b"\x1b[1;1R\x1b[?1;2c"), pair(b"PS C:\\> ", b"")]);
+        assert_eq!(done, vec![true, true], "still looking after both were answered");
+    }
+
+    /// The inbox conhost asks only for the cursor; nothing is held back waiting for a DA1 request.
+    #[test]
+    fn the_inbox_hosts_lone_cursor_request_is_answered_and_the_rest_flows() {
+        let (out, done) = run(&[b"\x1b[?9001h\x1b[?1004h\x1b[6n", b"PS C:\\> "]);
+        assert_eq!(out, vec![pair(b"\x1b[?9001h\x1b[?1004h", b"\x1b[1;1R"), pair(b"PS C:\\> ", b"")]);
+        assert_eq!(done, vec![false, false]);
     }
 
     #[test]
-    fn strips_the_startup_cursor_request_and_reports_it_once() {
-        let (out, at) = run(&[b"\x1b[?9001h\x1b[?1004h\x1b[6n", b"PS C:\\> "]);
-        assert_eq!(out, vec![b"\x1b[?9001h\x1b[?1004h".to_vec(), b"PS C:\\> ".to_vec()]);
-        assert_eq!(at, Some(0));
+    fn requests_in_either_order_are_answered_in_the_order_asked() {
+        let (out, _) = run(&[b"\x1b[c\x1b[6n"]);
+        assert_eq!(out, vec![pair(b"", b"\x1b[?1;2c\x1b[1;1R")]);
     }
 
     #[test]
-    fn finds_a_request_split_across_chunks_without_losing_bytes() {
-        let (out, at) = run(&[b"ab\x1b", b"[6", b"nxy"]);
-        assert_eq!(out.concat(), b"abxy");
-        assert_eq!(at, Some(2));
+    fn finds_requests_split_across_chunks_without_losing_bytes() {
+        let (out, done) = run(&[b"ab\x1b", b"[6", b"n\x1b[", b"cxy"]);
+        assert_eq!(out, vec![pair(b"ab", b""), pair(b"", b""), pair(b"", b"\x1b[1;1R"), pair(b"xy", b"\x1b[?1;2c")]);
+        assert_eq!(done, vec![false, false, false, true]);
     }
 
     #[test]
     fn a_partial_match_that_fails_is_forwarded_unchanged() {
-        // ESC [ 6 followed by something other than `n`, then a real request after a repeated ESC.
-        let (out, at) = run(&[b"\x1b[6", b"x\x1b\x1b[6n!"]);
-        assert_eq!(out.concat(), b"\x1b[6x\x1b!");
-        assert_eq!(at, Some(1));
+        // ESC [ 6 followed by something other than `n`, ESC [ 0 c (not the startup request), then
+        // a real request after a repeated ESC.
+        let (out, _) = run(&[b"\x1b[6", b"x\x1b[0c\x1b\x1b[6n!"]);
+        assert_eq!(out.iter().map(|(o, _)| o.clone()).collect::<Vec<_>>().concat(), b"\x1b[6x\x1b[0c\x1b!");
+        assert_eq!(out[1].1, b"\x1b[1;1R");
     }
 
     #[test]
-    fn only_the_first_request_is_answered_and_later_ones_pass_through() {
-        let (out, at) = run(&[b"\x1b[6n", b"\x1b[6n"]);
-        assert_eq!(out, vec![b"".to_vec(), b"\x1b[6n".to_vec()]);
-        assert_eq!(at, Some(0));
+    fn each_request_is_answered_once_and_later_ones_pass_through() {
+        let (out, _) = run(&[b"\x1b[6n", b"\x1b[6n\x1b[c", b"\x1b[c\x1b[6n"]);
+        assert_eq!(out, vec![pair(b"", b"\x1b[1;1R"), pair(b"\x1b[6n", b"\x1b[?1;2c"), pair(b"\x1b[c\x1b[6n", b"")]);
     }
 
     #[test]
     fn gives_up_after_the_startup_window_and_releases_held_bytes() {
-        let mut first = vec![b'.'; CURSOR_REQUEST_WINDOW - 1];
+        let mut first = vec![b'.'; STARTUP_WINDOW - 1];
         first.push(0x1b); // a held-back ESC right at the window edge
-        let (out, at) = run(&[&first, b"[6n"]);
-        assert_eq!(out.concat(), [first.as_slice(), b"[6n"].concat());
-        assert_eq!(at, None);
+        let (out, done) = run(&[&first, b"[6n"]);
+        assert_eq!(out, vec![pair(&first, b""), pair(b"[6n", b"")]);
+        assert_eq!(done, vec![true, true]);
     }
 
     /// The reader holds a writer reference only to answer the startup cursor request; holding it

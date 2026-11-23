@@ -1,0 +1,24 @@
+// The few Node.js APIs claude.e2e.test.ts uses (it runs under Vitest, in Node). The project has no
+// @types/node; these declarations cover exactly those calls, so the test is typechecked too.
+declare const process: { env: Record<string, string | undefined>; cwd(): string };
+
+declare module 'node:child_process' {
+  export interface ChildProcess {
+    exitCode: number | null;
+    kill(): boolean;
+    once(event: 'exit', listener: () => void): this;
+  }
+  export function spawn(command: string, args: string[], options: { env?: Record<string, string | undefined>; stdio?: 'ignore' }): ChildProcess;
+}
+
+declare module 'node:fs' {
+  export function existsSync(path: string): boolean;
+  export function readFileSync(path: string, encoding: 'utf8'): string;
+  export function rmSync(path: string, options?: { force?: boolean }): void;
+  export function writeFileSync(path: string, data: string): void;
+}
+
+declare module 'node:path' {
+  const path: { join(...parts: string[]): string };
+  export default path;
+}
