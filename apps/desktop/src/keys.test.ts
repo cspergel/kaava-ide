@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { clipboardAction, encodeKey, type KeyLike } from './keys';
+import { clipboardAction, encodeKey, filterPaste, type KeyLike } from './keys';
+
+describe('filterPaste (Windows Terminal FilterStringForPaste)', () => {
+  it('turns CRLF and LF into CR, keeping lone CRs', () => {
+    expect(filterPaste('a\r\nb\nc\rd')).toBe('a\rb\rc\rd');
+    expect(filterPaste('\n\n')).toBe('\r\r');
+  });
+  it('removes C0 controls except tab and newlines, DEL and C1 controls, so a paste cannot end bracketed paste', () => {
+    expect(filterPaste('x\x1b[201~rm -rf\x03\x7f\x9b\x85\x0b\x0c\x00y')).toBe('x[201~rm -rfy');
+    expect(filterPaste('a\tb')).toBe('a\tb');
+  });
+  it('keeps ordinary Unicode, including astral characters', () => {
+    expect(filterPaste('é → 😀 ▒')).toBe('é → 😀 ▒');
+  });
+});
 
 /** A keydown as WebView2 reports it on Windows: `keyCode` is the Windows virtual-key code. */
 const key = (k: string, code: string, keyCode: number, mods: Partial<KeyLike> = {}): KeyLike => ({

@@ -63,6 +63,17 @@ export function clipboardAction(e: KeyLike, hasSelection: boolean): KeyAction {
   return 'passthrough';
 }
 
+/**
+ * Prepares pasted text as Windows Terminal does (microsoft/terminal src/types/utils.cpp,
+ * `FilterStringForPaste`): CRLF and LF become CR, and every C0 control except tab, plus DEL and
+ * all C1 controls, is removed. Removing ESC means a paste can never end bracketed paste early.
+ * xterm.js 6.0 converts newlines but does not filter, so the caller filters, then calls
+ * `Terminal.paste`, which adds the bracketed-paste markers when the app enabled mode 2004.
+ */
+export function filterPaste(text: string): string {
+  return text.replace(/\r?\n/g, '\r').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '');
+}
+
 // Win32 dwControlKeyState flags.
 const LEFT_ALT_PRESSED = 0x02;
 const LEFT_CTRL_PRESSED = 0x08;

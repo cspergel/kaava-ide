@@ -2442,7 +2442,8 @@ export function clipboardAction(e: KeyLike, hasSelection: boolean): KeyAction {
 - **`decodeOutput` returns a view.** Its payload is a `Uint8Array` view into the received buffer, so there is no copy and no per-byte work. A test asserts this.
 - **Keyboard parity: `encodeKey(ev, win32InputMode)` in `keys.ts`.** ConPTY's first output is `ESC[?9001h`, which requests win32-input-mode. Windows Terminal honours it; xterm.js 6.0 cannot. Plain VT loses Shift+Enter (it becomes `\r`) and Ctrl+Space (it becomes NUL, read as Ctrl+Shift+2). Once ConPTY has seen a win32 record, it also holds back a trailing lone ESC or ESC+char. So every key press that is not plain text is sent as the record Windows Terminal sends, `CSI Vk;Sc;Uc;Kd;Cs;Rc _`, as a key-down then key-up pair. Text, IME, dead keys, AltGr and paste stay with xterm.js. This was verified against the real ConPTY with `[Console]::ReadKey`: Shift+Enter gives PSReadLine's AddLine, win32 Ctrl+C interrupts `Start-Sleep`, and Esc, Alt+x and Alt+[ are not delayed.
 - **`clipboardAction` follows Windows Terminal's defaults.** Ctrl+Insert copies a selection and Shift+Insert pastes.
-- **Results:** `pnpm test` passes 33 tests, and `pnpm typecheck` is clean.
+- **`filterPaste(text)`.** It filters a paste the way Windows Terminal's `FilterStringForPaste` does: CRLF and LF become CR, and C0 controls except tab, DEL and C1 controls are removed. Task 11 reads the clipboard, filters it, then calls `term.paste()`, which adds the bracketing. xterm.js does not filter pastes itself.
+- **Results:** `pnpm test` passes 36 tests, and `pnpm typecheck` is clean.
 
 ---
 
