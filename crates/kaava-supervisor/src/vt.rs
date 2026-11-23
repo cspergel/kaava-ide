@@ -177,18 +177,37 @@ pub struct Scanner {
     param: usize,
     /// Whether any byte was read since `ESC [` (a prefix is only one at the start).
     started: bool,
+    /// Reads C1 controls too ([`Scanner::with_c1`]).
+    c1: bool,
+    /// With `c1`: the last byte was 0xC2, the lead byte of U+0080–U+00BF.
+    lead: bool,
 }
 
+/// UTF-8's lead byte of U+0080–U+00BF: the C1 controls are `C2 80` to `C2 9F`.
+const C1_LEAD: u8 = 0xc2;
+
 impl Scanner {
+    /// A scanner that also reads the C1 controls (U+0080–U+009F, UTF-8 encoded) as xterm.js's
+    /// parser reads them, anywhere: CSI (U+009B), OSC (U+009D), DCS (U+0090), SOS, PM and APC
+    /// (U+0098, U+009E, U+009F) start a sequence or string, ST (U+009C) and the others end one.
+    /// Other characters of U+0080–U+00BF (`©` is `C2 A9`) are text. For checking what is about to
+    /// be drawn in xterm.js (a snapshot). The session's scanner keeps to the 7-bit forms: its
+    /// replies follow Windows Terminal's, whose parser takes C1 characters as text unless an
+    /// application turns C1 parsing on.
+    pub fn with_c1() -> Self {
+        Self { c1: true, ..Self::default() }
+    }
+
     /// Feeds one chunk; `on` gets each event with the offset in `bytes` just past the byte that
     /// completed its sequence. A sequence split across chunks is reported once, in the chunk that
     /// completes it.
     pub fn scan(&mut self, bytes: &[u8], mut on: impl FnMut(usize, VtEvent)) {
         let mut i = 0;
         while i < bytes.len() {
-            if self.state == State::Ground {
+            if self.state == State::Ground && !self.lead {
                 // Text is most of any output: skip straight to the next escape.
-                match memchr::memchr(ESC, &bytes[i..]) {
+                let next = if self.c1 { memchr::memchr2(ESC, C1_LEAD, &bytes[i..]) } else { memchr::memchr(ESC, &bytes[i..]) };
+                match next {
                     Some(at) => i += at,
                     None => return,
                 }
@@ -201,10 +220,48 @@ impl Scanner {
 
     /// True when no sequence is half read: a chunk with no ESC in it then holds no event at all.
     pub fn is_idle(&self) -> bool {
-        self.state == State::Ground
+        self.state == State::Ground && !self.lead
     }
 
-    fn byte(&mut self, b: u8, on: impl FnMut(VtEvent)) {
+    fn byte(&mut self, b: u8, mut on: impl FnMut(VtEvent)) {
+        if self.c1 {
+            if std::mem::take(&mut self.lead) {
+                if (0x80..=0x9f).contains(&b) {
+                    self.c1_control(b);
+                    return;
+                }
+                // A character of U+00A0–U+00BF, or a stray lead byte: as without C1.
+                self.byte7(C1_LEAD, &mut on);
+            }
+            if b == C1_LEAD {
+                self.lead = true;
+                return;
+            }
+        }
+        self.byte7(b, on);
+    }
+
+    /// xterm.js's "anywhere" transitions for the C1 controls (`EscapeSequenceParser.ts`).
+    fn c1_control(&mut self, c: u8) {
+        match c {
+            0x9b => self.enter_csi(),
+            0x9d | 0x90 | 0x98 | 0x9e | 0x9f => self.state = State::String,
+            // ST, and the C1 controls xterm.js executes: back to text.
+            _ => self.state = State::Ground,
+        }
+    }
+
+    fn enter_csi(&mut self) {
+        self.state = State::Csi;
+        self.prefix = None;
+        self.intermediate = None;
+        self.params = [0; MAX_PARAMS];
+        self.present = [false; MAX_PARAMS];
+        self.param = 0;
+        self.started = false;
+    }
+
+    fn byte7(&mut self, b: u8, on: impl FnMut(VtEvent)) {
         // Strings end at BEL or ST; anywhere else ESC starts a new escape, CAN and SUB abort, and
         // other C0 controls are executed without ending the sequence (VT500 parser).
         match (self.state, b) {
@@ -231,15 +288,7 @@ impl Scanner {
     fn escape_byte(&mut self, b: u8, mut on: impl FnMut(VtEvent)) {
         match b {
             ESC => {}
-            b'[' => {
-                self.state = State::Csi;
-                self.prefix = None;
-                self.intermediate = None;
-                self.params = [0; MAX_PARAMS];
-                self.present = [false; MAX_PARAMS];
-                self.param = 0;
-                self.started = false;
-            }
+            b'[' => self.enter_csi(),
             b']' | b'P' | b'X' | b'^' | b'_' => self.state = State::String,
             b'c' => {
                 self.state = State::Ground;
@@ -488,6 +537,36 @@ mod tests {
     #[test]
     fn plain_text_and_utf8_produce_nothing() {
         assert_eq!(evs("héllo ─ ✳ \u{9b}?u wörld".as_bytes()), vec![]);
+    }
+
+    fn evs_c1(chunks: &[&[u8]]) -> Vec<VtEvent> {
+        let mut s = Scanner::with_c1();
+        let mut got = Vec::new();
+        for c in chunks {
+            s.scan(c, |_, ev| got.push(ev));
+        }
+        got
+    }
+
+    #[test]
+    fn with_c1_the_8_bit_forms_are_read_as_xterm_js_reads_them() {
+        let da1 = VtEvent::Query(Query::PrimaryDeviceAttributes);
+        let kitty = VtEvent::Query(Query::KittyFlags);
+        // CSI, also split between chunks, in the middle of its lead byte.
+        assert_eq!(evs_c1(&["a\u{9b}?u b\u{9b}c".as_bytes()]), vec![kitty, da1]);
+        assert_eq!(evs_c1(&[b"x\xc2", b"\x9bc"]), vec![da1]);
+        // ST ends an OSC (the text after it is text again: here a C1 CSI); OSC and DCS start
+        // strings; CSI starts a sequence anywhere, in a string too.
+        assert_eq!(evs_c1(&["\x1b]2;t\u{9c}\u{9b}c".as_bytes()]), vec![da1]);
+        assert_eq!(evs_c1(&["\u{9d}2;?u\x07\u{90}?u\u{9c}".as_bytes()]), vec![]);
+        assert_eq!(evs_c1(&["\x1b]2;x\u{9b}c".as_bytes()]), vec![da1]);
+        // Another C1 control ends a CSI sequence; the rest of U+0080–U+00BF is text.
+        assert_eq!(evs_c1(&["\x1b[?\u{85}u ©°\u{a0}é\x1b[c".as_bytes()]), vec![da1]);
+        let mut s = Scanner::with_c1();
+        s.scan(b"\xc2", |_, _| {});
+        assert!(!s.is_idle(), "a lead byte may start a C1 control");
+        s.scan(b"\xa9", |_, _| {});
+        assert!(s.is_idle());
     }
 
     #[test]

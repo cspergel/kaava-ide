@@ -152,11 +152,24 @@ fn color(out: &mut Vec<u8>, c: Color, layer: Layer) {
 fn open_link(out: &mut Vec<u8>, link: &Hyperlink) {
     // alacritty names links that came without an `id` "<n>_alacritty", from a process-wide
     // counter: those are written without one (as they came), which keeps snapshots deterministic.
-    let id = link.id();
-    if id.ends_with("_alacritty") {
-        let _ = write!(out, "\x1b]8;;{}\x1b\\", link.uri());
-    } else {
-        let _ = write!(out, "\x1b]8;id={id};{}\x1b\\", link.uri());
+    // An `id` the application gave is kept, whatever it is (P8 tells the two apart).
+    out.extend_from_slice(b"\x1b]8;");
+    if !link.id_is_generated() {
+        out.extend_from_slice(b"id=");
+        push_clean(out, link.id());
+    }
+    out.push(b';');
+    push_clean(out, link.uri());
+    out.extend_from_slice(b"\x1b\\");
+}
+
+/// Appends a string from an OSC (a title, a link's URI or id) without its control characters:
+/// C0, DEL and C1. The engine keeps characters xterm.js would have ended the string at or acted
+/// on (U+009C ST, U+009B CSI, U+009D OSC); written back as they are, they would act when the
+/// snapshot is drawn (clear the screen, set the clipboard).
+fn push_clean(out: &mut Vec<u8>, s: &str) {
+    for c in s.chars().filter(|&c| !(c < ' ' || ('\x7f'..='\u{9f}').contains(&c))) {
+        out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
     }
 }
 
@@ -503,7 +516,9 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
         let _ = write!(out, "\x1b[{} q", shape + u8::from(!style.blinking));
     }
     if let Some(title) = term.title() {
-        let _ = write!(out, "\x1b]2;{title}\x07");
+        out.extend_from_slice(b"\x1b]2;");
+        push_clean(out, title);
+        out.push(0x07);
     }
 
     // The cursor, relative to the region in origin mode.
@@ -527,6 +542,80 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     if !mode.contains(TermMode::SHOW_CURSOR) {
         out.extend_from_slice(b"\x1b[?25l");
     }
+}
+
+/// DEC private modes a snapshot may set or reset (`write`'s list, the alternate screen, the
+/// cursor's visibility, origin mode).
+const AUDIT_DEC_MODES: [u32; 15] = [1, 6, 7, 25, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1042, 1049, 2004, 9001];
+
+/// Checks a snapshot against the sequences [`write`] may write: text, CR, LF, SO, SI; `ESC 7`,
+/// `ESC =`, `ESC ( B|0`, `ESC ) B|0`; CSI SGR, CUP, CUF, CUB, ECH, EL, ED 2, DL, DECSTBM, SM/RM 4
+/// and 20, the DEC modes above, DECSCUSR; OSC 2 and OSC 8 with no control characters in them.
+/// Anything else (a query, OSC 52, DCS, a C1 control, which xterm.js acts on as it does on the
+/// 7-bit form) is reported, with its offset. Defence in depth for the tests and the fuzz: a
+/// snapshot is drawn by the client as output, so a sequence in it acts as the app's would.
+pub fn audit(snapshot: &[u8]) -> Result<(), String> {
+    let s = std::str::from_utf8(snapshot).map_err(|e| format!("not UTF-8: {e}"))?;
+    let bad = |at: usize, what: &str| Err(format!("{what} at byte {at}: {:?}", &s[at..s.len().min(at + 24)]));
+    let mut chars = s.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '\r' | '\n' | '\x0e' | '\x0f' => {}
+            '\x1b' => match chars.next().map(|(_, c)| c) {
+                Some('7' | '=') => {}
+                Some('(' | ')') => {
+                    if !matches!(chars.next(), Some((_, 'B' | '0'))) {
+                        return bad(at, "a character set other than ASCII or DEC line drawing");
+                    }
+                }
+                Some('[') => {
+                    let mut body = String::new();
+                    let fin = loop {
+                        match chars.next() {
+                            Some((_, c @ '\x20'..='\x3f')) => body.push(c),
+                            Some((_, c @ '\x40'..='\x7e')) => break c,
+                            _ => return bad(at, "an unterminated or malformed CSI"),
+                        }
+                    };
+                    let numbers = |p: &str| p.split(';').all(|n| n.is_empty() || n.parse::<u32>().is_ok());
+                    let ok = match (fin, body.as_str()) {
+                        ('m', p) => p.bytes().all(|b| b.is_ascii_digit() || b == b';' || b == b':'),
+                        ('H' | 'r', p) => numbers(p),
+                        ('C' | 'D' | 'X' | 'M', p) => p.is_empty() || p.parse::<u32>().is_ok(),
+                        ('K', "") | ('J', "2") | ('h' | 'l', "4" | "20") => true,
+                        ('h' | 'l', p) => p.strip_prefix('?').and_then(|m| m.parse::<u32>().ok()).is_some_and(|m| AUDIT_DEC_MODES.contains(&m)),
+                        ('q', p) => p.strip_suffix(' ').and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (1..=6).contains(&n)),
+                        _ => false,
+                    };
+                    if !ok {
+                        return bad(at, "a CSI sequence a snapshot does not write");
+                    }
+                }
+                Some(']') => {
+                    let mut body = String::new();
+                    loop {
+                        match chars.next() {
+                            Some((_, '\x07')) => break,
+                            Some((_, '\x1b')) if chars.peek().is_some_and(|&(_, c)| c == '\\') => {
+                                chars.next();
+                                break;
+                            }
+                            Some((_, c)) if c < ' ' || ('\x7f'..='\u{9f}').contains(&c) => return bad(at, "a control character in an OSC"),
+                            Some((_, c)) => body.push(c),
+                            None => return bad(at, "an unterminated OSC"),
+                        }
+                    }
+                    if !(body.starts_with("2;") || body.starts_with("8;")) {
+                        return bad(at, "an OSC other than the title or a link");
+                    }
+                }
+                _ => return bad(at, "an escape sequence a snapshot does not write"),
+            },
+            c if c < ' ' || ('\x7f'..='\u{9f}').contains(&c) => return bad(at, "a control character"),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -830,12 +919,79 @@ mod tests {
         let mut alt = torture();
         alt.extend_from_slice(b"\x1b[?1049h\x1b[>1u\x1b[?u");
         streams.push(alt);
+        // Queries and C1 controls inside strings the engine keeps (a title, a link).
+        streams.push("\x1b]2;ok\u{9c}\u{9b}6n\u{9b}c\x07\x1b]8;id=\u{9b}c;http://x/\u{9d}52;c;SGk=\u{9c}\u{9b}5n\x1b\\link\x1b]8;;\x1b\\".as_bytes().to_vec());
         for stream in streams {
             let s = snap(&engine(120, 30, &stream));
             let mut queries = Vec::new();
-            Scanner::default().scan(&s, |_, ev| queries.push(ev));
+            // As xterm.js reads it: the 8-bit forms too.
+            Scanner::with_c1().scan(&s, |_, ev| queries.push(ev));
             assert!(queries.iter().all(|q| !matches!(q, VtEvent::Query(_))), "{queries:?}");
             assert!(!s.windows(3).any(|w| w == b"[6n" || w == b"[5n"), "no DSR either");
+            assert_eq!(super::audit(&s), Ok(()));
+        }
+    }
+
+    #[test]
+    fn osc_strings_are_written_without_control_characters() {
+        // The review's cases: a title that would clear the screen, a URI that would print a stray
+        // Z on every row of the link, one that would set the clipboard (OSC 52), and an id.
+        for stream in [
+            "line1\r\nline2\x1b]2;ok\u{9c}\u{9b}2J\x07",
+            "\x1b]8;;http://x/\u{9c}Z\x1b\\abcdefghijklmn\x1b]8;;\x1b\\",
+            "\x1b]8;;http://e/\u{9d}52;c;SGk=\x1b\\ab\x1b]8;;\x1b\\c",
+            "\x1b]8;id=a\u{9b}2J;http://e/\x1b\\ab\x1b]8;;\x1b\\",
+        ] {
+            let s = snap(&engine(10, 3, stream.as_bytes()));
+            assert_eq!(super::audit(&s), Ok(()), "{stream:?}");
+            let text = String::from_utf8(s).unwrap();
+            assert!(!text.contains(|c| ('\u{80}'..='\u{9f}').contains(&c)), "{text:?}");
+        }
+        // The rest of the string is written as the engine holds it (C0 and DEL go too).
+        let e = engine(10, 3, "\x1b]2;t\u{7f}i\u{85}tle ✓\x07".as_bytes());
+        let want: String = e.term().title().unwrap().chars().filter(|&c| c >= ' ' && !('\x7f'..='\u{9f}').contains(&c)).collect();
+        assert!(want.starts_with('t') && want.ends_with("✓"), "{want:?}");
+        let s = String::from_utf8(snap(&e)).unwrap();
+        assert!(s.contains(&format!("\x1b]2;{want}\x07")), "{s:?}");
+    }
+
+    #[test]
+    fn an_explicit_link_id_is_kept_whatever_it_is() {
+        // Only the ids alacritty generates ("<n>_alacritty", for links without one) are left out.
+        assert_snap(
+            10,
+            2,
+            b"\x1b]8;id=x_alacritty;http://e/1\x1b\\ab\x1b]8;;\x1b\\",
+            b"\x1b]8;id=x_alacritty;http://e/1\x1b\\ab\x1b]8;;\x1b\\\r\n\x1b[1;3H",
+        );
+    }
+
+    #[test]
+    fn the_audit_rejects_what_a_snapshot_never_writes() {
+        for ok in ["ab\r\n\x1b[0;1;38;2;1;2;3;4:3m日\x1b[2;3H\x1b[5C\x1b[D\x1b[2X\x1b[K\x1b[M\x1b[2J\x1b[3;20r", "\x1b7\x1b=\x1b(0\x1b)B\x0e\x0f\x1b[?1049h\x1b[?25l\x1b[4h\x1b[20l\x1b[3 q", "\x1b]2;title ✓\x07\x1b]8;id=k;http://x/;y\x1b\\"] {
+            assert_eq!(super::audit(ok.as_bytes()), Ok(()), "{ok:?}");
+        }
+        for bad in [
+            "\x1b[6n",
+            "\x1b[c",
+            "\x1b[?u",
+            "\x1b[?2004$p",
+            "\x1b[18t",
+            "\x1b[2S",
+            "\x1b[3J",
+            "\x1b[?9h",
+            "\x1b]52;c;SGk=\x07",
+            "\x1b]2;a\u{9c}b\x07",
+            "\x1b]4;1;?\x07",
+            "\x1bP1$r\x1b\\",
+            "\x1b_apc\x1b\\",
+            "\x1bc",
+            "\u{9b}2J",
+            "a\u{85}b",
+            "\x07",
+            "\x1b]2;unterminated",
+        ] {
+            assert!(super::audit(bad.as_bytes()).is_err(), "{bad:?} passed");
         }
     }
 
