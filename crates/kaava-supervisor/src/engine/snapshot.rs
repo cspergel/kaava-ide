@@ -83,28 +83,69 @@ enum Layer {
     Underline,
 }
 
+/// Appends `n` in decimal (the row writer's hot path: `write!` costs more than the cells).
+pub(crate) fn push_num(out: &mut Vec<u8>, mut n: usize) {
+    let mut buf = [0u8; 20];
+    let mut at = buf.len();
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&buf[at..]);
+}
+
+/// `;n`.
+fn param(out: &mut Vec<u8>, n: usize) {
+    out.push(b';');
+    push_num(out, n);
+}
+
+/// `CSI n <final>`.
+fn csi_n(out: &mut Vec<u8>, n: usize, last: u8) {
+    out.extend_from_slice(b"\x1b[");
+    push_num(out, n);
+    out.push(last);
+}
+
 fn color(out: &mut Vec<u8>, c: Color, layer: Layer) {
     let extended = match layer {
         Layer::Fg => 38,
         Layer::Bg => 48,
         Layer::Underline => 58,
     };
-    let _ = match c {
+    match c {
         Color::Named(n) if (n as usize) < 16 => {
             let n = n as usize;
             match layer {
-                Layer::Fg if n < 8 => write!(out, ";{}", 30 + n),
-                Layer::Fg => write!(out, ";{}", 90 + n - 8),
-                Layer::Bg if n < 8 => write!(out, ";{}", 40 + n),
-                Layer::Bg => write!(out, ";{}", 100 + n - 8),
-                Layer::Underline => write!(out, ";58;5;{n}"),
+                Layer::Fg if n < 8 => param(out, 30 + n),
+                Layer::Fg => param(out, 90 + n - 8),
+                Layer::Bg if n < 8 => param(out, 40 + n),
+                Layer::Bg => param(out, 100 + n - 8),
+                Layer::Underline => {
+                    out.extend_from_slice(b";58;5");
+                    param(out, n);
+                }
             }
         }
         // The default colours (SGR 39 / 49 / 59): nothing, after the leading 0.
-        Color::Named(_) => Ok(()),
-        Color::Indexed(i) => write!(out, ";{extended};5;{i}"),
-        Color::Spec(rgb) => write!(out, ";{extended};2;{};{};{}", rgb.r, rgb.g, rgb.b),
-    };
+        Color::Named(_) => {}
+        Color::Indexed(i) => {
+            param(out, extended);
+            param(out, 5);
+            param(out, i as usize);
+        }
+        Color::Spec(rgb) => {
+            param(out, extended);
+            param(out, 2);
+            for v in [rgb.r, rgb.g, rgb.b] {
+                param(out, v as usize);
+            }
+        }
+    }
 }
 
 /// An OSC 8 link as the snapshot writes it.
@@ -122,15 +163,21 @@ fn open_link(out: &mut Vec<u8>, link: &Hyperlink) {
 const CLOSE_LINK: &[u8] = b"\x1b]8;;\x1b\\";
 
 /// Writes rows: the pen and the link carry from one row to the next within a logical line.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Rows {
-    pen: Pen,
+    /// The pen the output leaves set; `None`: not known, the next cell writes its own (the cold
+    /// history writes each row that continues another as if it came first, see `forget_pen`).
+    pen: Option<Pen>,
     link: Option<Hyperlink>,
-    /// A wrap is pending (xterm.js's `x == cols`): the next row's first cell must be printed for
-    /// xterm.js to wrap into it (and mark it wrapped).
-    pending: bool,
     /// The last row written continues on the next one.
     open: bool,
+}
+
+/// A terminal just reset: the default pen, no link.
+impl Default for Rows {
+    fn default() -> Self {
+        Self { pen: Some(Pen::default()), link: None, open: false }
+    }
 }
 
 /// A cell xterm.js has content in (`hasContent`): printed, and not the placeholder a wide char
@@ -141,12 +188,15 @@ fn printed(cell: &Cell) -> bool {
 
 /// Prints a cell's character and its zero-width ones.
 fn print_cell(out: &mut Vec<u8>, cell: &Cell) {
-    let mut buf = [0; 4];
     // A tab stop moved over a written space leaves '\t' in it: it is still a space.
     let c = if cell.c == '\t' { ' ' } else { cell.c };
-    out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+    if c.is_ascii() {
+        out.push(c as u8);
+    } else {
+        out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+    }
     for &z in cell.zerowidth().unwrap_or_default() {
-        out.extend_from_slice(z.encode_utf8(&mut buf).as_bytes());
+        out.extend_from_slice(z.encode_utf8(&mut [0; 4]).as_bytes());
     }
 }
 
@@ -156,10 +206,25 @@ impl Rows {
         self.open
     }
 
+    /// The next row continues a row not written here (one the cold history dropped).
+    pub(crate) fn set_open(&mut self) {
+        self.open = true;
+    }
+
+    /// Makes the next row's text independent of the rows before it: unless the pen they left
+    /// is the default one (the pen of a terminal just reset), it is forgotten, so the next cell
+    /// writes its own SGR. The cold history does this before each row that continues another,
+    /// so the oldest rows of a line can be dropped.
+    pub(crate) fn forget_pen(&mut self) {
+        if self.pen != Some(Pen::default()) {
+            self.pen = None;
+        }
+    }
+
     pub(crate) fn set_pen(&mut self, out: &mut Vec<u8>, pen: Pen) {
-        if pen != self.pen {
+        if Some(pen) != self.pen {
             pen.write_sgr(out);
-            self.pen = pen;
+            self.pen = Some(pen);
         }
     }
 
@@ -175,7 +240,16 @@ impl Rows {
 
     /// The erase pen for cells of background `bg`: xterm.js's erase takes only the background.
     fn erase_pen(&self, bg: Color) -> Pen {
-        Pen { bg, ..self.pen }
+        Pen { bg, ..self.pen.unwrap_or_default() }
+    }
+
+    /// Whether `cell` is written with the pen set and no link (the common case, kept cheap: the
+    /// cold history writes every row that leaves the hot one).
+    #[inline]
+    fn plain(&self, cell: &Cell) -> bool {
+        cell.extra.is_none()
+            && self.link.is_none()
+            && self.pen.is_some_and(|p| p.fg == cell.fg && p.bg == cell.bg && p.flags == cell.flags & PEN_FLAGS && p.underline_color.is_none())
     }
 
     /// Writes one row's first `cols` cells from its first column, the cursor being there (an
@@ -185,30 +259,51 @@ impl Rows {
     /// With `continues`, the row ends with xterm.js wrapping into the next one.
     pub(crate) fn row(&mut self, out: &mut Vec<u8>, row: &Row<Cell>, cols: usize, continues: bool) {
         let default_bg = Color::Named(NamedColor::Background);
+        let cells = &row[..][..cols];
+        out.reserve(cols + 16);
         let mut x = 0;
-        if std::mem::take(&mut self.pending) && !printed(&row[Column(0)]) {
-            // Wrap into the row with a printed space, then erase it again.
+        if std::mem::take(&mut self.open) && !printed(&row[Column(0)]) {
+            // The row continues the one before, which left a wrap pending (or wrapped already,
+            // below): wrap into the row with a printed space, then erase it again.
             self.set_link(out, None);
             out.extend_from_slice(b" \x1b[D");
             let pen = self.erase_pen(row[Column(0)].bg);
             self.set_pen(out, pen);
             out.extend_from_slice(b"\x1b[X");
         }
-        let mut pending = false;
-        while x < cols {
-            let cell = &row[Column(x)];
+        // A row that does not continue is written up to its last cell that is printed or has a
+        // background: after it, every cell is as a reset terminal has it.
+        let used = if continues { cols } else { cells.iter().rposition(|c| printed(c) || c.bg != default_bg).map_or(0, |i| i + 1) };
+        while x < used {
+            let cell = &cells[x];
             if printed(cell) {
-                self.set_pen(out, Pen::of(cell));
-                self.set_link(out, cell.hyperlink());
+                if !self.plain(cell) {
+                    self.set_pen(out, Pen::of(cell));
+                    self.set_link(out, cell.hyperlink());
+                }
                 print_cell(out, cell);
                 x += if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
-                pending = x >= cols;
+                if cell.extra.is_none() && !cell.flags.contains(Flags::WIDE_CHAR) {
+                    // The cells after it with the same attributes and nothing else (most of them).
+                    let (fg, bg, flags) = (cell.fg, cell.bg, cell.flags);
+                    for c in &cells[x..used] {
+                        if c.flags != flags || c.fg != fg || c.bg != bg || c.extra.is_some() {
+                            break;
+                        }
+                        match c.c {
+                            '\t' => out.push(b' '),
+                            ch if ch.is_ascii() => out.push(ch as u8),
+                            ch => out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes()),
+                        }
+                        x += 1;
+                    }
+                }
                 continue;
             }
             // A run of erased cells with one background.
             let bg = cell.bg;
             let mut end = x + 1;
-            while end < cols && !printed(&row[Column(end)]) && row[Column(end)].bg == bg {
+            while end < used && !printed(&cells[end]) && cells[end].bg == bg {
                 end += 1;
             }
             let to_end = end == cols && !continues;
@@ -219,7 +314,7 @@ impl Rows {
                 if to_end {
                     out.extend_from_slice(b"\x1b[K");
                 } else {
-                    let _ = write!(out, "\x1b[{}X", end - x);
+                    csi_n(out, end - x, b'X');
                 }
             }
             if to_end {
@@ -231,7 +326,7 @@ impl Rows {
                 // does not fit: xterm.js wraps, leaving there a null cell with the pen (alacritty
                 // leaves its placeholder, which is written the same way). Then it is erased again.
                 if end - 1 > x {
-                    let _ = write!(out, "\x1b[{}C", end - 1 - x);
+                    csi_n(out, end - 1 - x, b'C');
                 }
                 let last = &row[Column(cols - 1)];
                 self.set_pen(out, Pen::of(last));
@@ -241,12 +336,11 @@ impl Rows {
                 self.set_pen(out, Pen::default());
                 out.extend_from_slice(b"\x1b[2X");
             } else {
-                let _ = write!(out, "\x1b[{}C", end - x);
+                csi_n(out, end - x, b'C');
             }
             x = end;
         }
         self.set_link(out, None);
-        self.pending = continues && pending;
         self.open = continues;
     }
 
@@ -323,7 +417,7 @@ fn grid_rows(rows: &mut Rows, grid: &Grid<Cell>, out: &mut Vec<u8>) {
 /// rewriting the last cell), its pen, the character sets and the cursor's visibility. It never
 /// writes a query.
 pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
-    cold.write_to(out);
+    cold.write_to(out, term.columns());
     // A logical line the cold part holds only the start of continues in the hot part.
     let mut rows = cold.rows().clone();
     let mode = *term.mode();
@@ -338,7 +432,6 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
         // default one, so erased cells skipped below are the default.
         rows.set_pen(out, Pen::default());
         out.extend_from_slice(b"\x1b[2J\x1b[H");
-        rows.pending = false;
         rows.open = false;
     }
     let grid = term.grid();

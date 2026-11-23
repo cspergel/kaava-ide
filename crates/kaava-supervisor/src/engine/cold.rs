@@ -2,6 +2,13 @@
 //! text by the snapshot's row writer (`snapshot::Rows`), oldest first. A row that continues on the
 //! next one gets no line break, so when a snapshot is drawn, xterm.js wraps the line at its own
 //! width; every logical line ends with the default pen and CRLF.
+//!
+//! The line still being written (its last row continues into the hot part) is capped too, by its
+//! rows: one endless line (`type` of a large file with no line break) would otherwise grow the
+//! cold part without bound. Its oldest rows are dropped, as xterm.js's scrollback drops them, and
+//! the snapshot then starts with a row that continues one no longer there (xterm.js's trimmed
+//! buffer starts with a wrapped row). For that, each row that continues another is written as if
+//! it came first: its own pen, and a pending wrap entered as the writer enters one.
 use std::collections::VecDeque;
 
 use alacritty_terminal::{grid::Row, term::cell::Cell};
@@ -14,7 +21,8 @@ pub const COLD_CAP: usize = 1024 * 1024;
 /// (`TERMINAL_OPTIONS.scrollback` in apps/desktop/src/main.ts).
 pub const SCROLLBACK_LINES: usize = 10_000;
 
-/// Lines the cold part keeps while the hot part keeps `hot_lines` rows.
+/// Lines the cold part keeps while the hot part keeps `hot_lines` rows. (The line still open is
+/// held to xterm.js's scrollback in rows, [`SCROLLBACK_LINES`].)
 pub fn max_lines(hot_lines: usize) -> usize {
     SCROLLBACK_LINES.saturating_sub(hot_lines)
 }
@@ -23,15 +31,20 @@ pub fn max_lines(hot_lines: usize) -> usize {
 pub struct Cold {
     /// The text, oldest first.
     bytes: VecDeque<u8>,
-    /// The length of each complete logical line in `bytes`, oldest first. A line still being
-    /// written (its last row continued into the hot part) is not in here yet.
+    /// The length of each complete logical line in `bytes`, oldest first.
     lines: VecDeque<usize>,
-    /// Bytes of the line still being written, at the end of `bytes`.
-    open: usize,
+    /// The length of each row of the line still open (its last row continues into the hot part),
+    /// at the end of `bytes`, oldest first. It is not in `lines` yet.
+    open: VecDeque<usize>,
+    /// The oldest line held lost its first rows (to the caps): it starts with a row that
+    /// continues one no longer there.
+    cut: bool,
     /// The pen and link state between the rows of a logical line.
     rows: Rows,
     /// Complete lines kept at most ([`max_lines`]).
     max_lines: usize,
+    /// One row's text, before it is appended (kept to save an allocation per row).
+    scratch: Vec<u8>,
 }
 
 impl Cold {
@@ -41,20 +54,55 @@ impl Cold {
 
     /// Appends one row leaving the hot history; `continues`: the logical line goes on in the next.
     pub fn push_row(&mut self, row: &Row<Cell>, continues: bool) {
-        let mut out = Vec::with_capacity(row.len() + 16);
+        if !self.rows.open() && row.wrapped() && self.is_empty() {
+            // The row continues one this engine never had (a snapshot of a line cut short, see
+            // the module docs): the line is held cut, as the one it came from.
+            self.cut = true;
+            self.rows.set_open();
+        }
+        let mut out = std::mem::take(&mut self.scratch);
+        out.clear();
+        if self.rows.open() {
+            self.rows.forget_pen();
+        }
         self.rows.row(&mut out, row, row.len(), continues);
         if !continues {
             self.rows.end_line(&mut out);
         }
-        self.bytes.extend(out.iter());
-        self.open += out.len();
+        // Room first, so the text never grows past the cap (nor its buffer: grown by hand).
+        self.evict(out.len());
+        let need = self.bytes.len() + out.len();
+        if need > self.bytes.capacity() {
+            let target = (self.bytes.capacity() * 2).max(need).min(COLD_CAP.max(need));
+            self.bytes.reserve_exact(target - self.bytes.len());
+        }
+        self.bytes.extend(&out);
+        self.open.push_back(out.len());
+        self.scratch = out;
         if !continues {
-            self.lines.push_back(self.open);
-            self.open = 0;
-            // Whole lines only, oldest first; the line still open is never evicted.
-            while self.lines.len() > self.max_lines || (self.bytes.len() > COLD_CAP && !self.lines.is_empty()) {
+            self.lines.push_back(self.open.drain(..).sum());
+        }
+        self.evict(0);
+    }
+
+    /// Drops the oldest complete lines past the caps, then the oldest rows of the open line, so
+    /// that `incoming` more bytes fit.
+    fn evict(&mut self, incoming: usize) {
+        loop {
+            let over = self.bytes.len() + incoming > COLD_CAP;
+            // A line older than the newest 10 000 rows is past xterm.js's scrollback too.
+            let past = self.lines.len() > self.max_lines || self.lines.len() + self.open.len() > SCROLLBACK_LINES;
+            if !self.lines.is_empty() && (over || past) {
                 let len = self.lines.pop_front().expect("a line");
                 self.bytes.drain(..len);
+                // Only the oldest line can have been cut.
+                self.cut = false;
+            } else if !self.open.is_empty() && (over || self.open.len() > SCROLLBACK_LINES) {
+                let len = self.open.pop_front().expect("a row");
+                self.bytes.drain(..len);
+                self.cut = true;
+            } else {
+                return;
             }
         }
     }
@@ -64,15 +112,21 @@ impl Cold {
         &self.rows
     }
 
-    /// The text, as one copy.
+    /// The text held, as one copy (without what [`Cold::write_to`] adds for a cut line).
     pub fn bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.bytes.len());
-        self.write_to(&mut out);
-        out
+        let (a, b) = self.bytes.as_slices();
+        [a, b].concat()
     }
 
-    /// Appends the text to `out`.
-    pub fn write_to(&self, out: &mut Vec<u8>) {
+    /// Appends the history to `out`, a terminal just reset and `cols` wide. A line cut short
+    /// starts with a row xterm.js marks wrapped: a row of `cols` spaces is printed, a space wraps
+    /// it into the next (which xterm.js and the engine mark wrapped), and DL removes the first,
+    /// leaving the cursor at the start of the wrapped row, where the line's text then goes.
+    pub fn write_to(&self, out: &mut Vec<u8>, cols: usize) {
+        if self.cut {
+            out.resize(out.len() + cols + 1, b' ');
+            out.extend_from_slice(b"\x1b[H\x1b[M");
+        }
         let (a, b) = self.bytes.as_slices();
         out.extend_from_slice(a);
         out.extend_from_slice(b);
@@ -81,6 +135,11 @@ impl Cold {
     /// Whether the last line held is still open: it continues in the hot part.
     pub fn open_line(&self) -> bool {
         self.rows.open()
+    }
+
+    /// Whether the oldest line held lost its first rows.
+    pub fn cut(&self) -> bool {
+        self.cut
     }
 
     /// Complete logical lines held.
@@ -93,8 +152,9 @@ impl Cold {
         self.bytes.len()
     }
 
+    /// Nothing held, and nothing was dropped from a line still continuing in the hot part.
     pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
+        self.bytes.is_empty() && !self.cut
     }
 }
 
@@ -108,15 +168,14 @@ mod tests {
 
     use super::*;
 
-    fn row(text: &str, cols: usize, continues: bool) -> Row<Cell> {
+    fn row(text: &str, cols: usize, wrapped: bool) -> Row<Cell> {
         let mut r = Row::<Cell>::new(cols);
         for (x, c) in text.chars().enumerate() {
             r[Column(x)].c = c;
             r[Column(x)].flags = Flags::WRITTEN;
         }
-        if continues {
-            r[Column(cols - 1)].flags.insert(Flags::WRAPLINE);
-        }
+        // A row continuing another is wrapped (xterm.js's `isWrapped`), as the engine drains it.
+        r.set_wrapped(wrapped);
         r
     }
 
@@ -124,19 +183,19 @@ mod tests {
     fn cold_keeps_whole_logical_lines_and_its_caps() {
         let mut cold = Cold::default();
         cold.set_max_lines(3);
-        cold.push_row(&row("abcd", 4, true), true);
-        cold.push_row(&row("ef", 4, false), false);
+        cold.push_row(&row("abcd", 4, false), true);
+        cold.push_row(&row("ef", 4, true), false);
         for n in 0..3 {
             cold.push_row(&row(&format!("l{n}"), 4, false), false);
         }
         // Four lines, three kept: the wrapped one (two rows) went whole.
         assert_eq!(cold.bytes(), b"l0\r\nl1\r\nl2\r\n");
         assert_eq!(cold.line_count(), 3);
-        // A line still open (it continues in the hot part) is never evicted, nor counted.
-        cold.push_row(&row("wxyz", 4, true), true);
-        cold.push_row(&row("l3", 4, false), false);
+        // A line still open (it continues in the hot part) is not counted as a line.
+        cold.push_row(&row("wxyz", 4, false), true);
+        cold.push_row(&row("l3", 4, true), false);
         assert_eq!(cold.bytes(), b"l1\r\nl2\r\nwxyzl3\r\n");
-        cold.push_row(&row("open", 4, true), true);
+        cold.push_row(&row("open", 4, false), true);
         assert_eq!(cold.line_count(), 3);
         assert_eq!(cold.bytes(), b"l1\r\nl2\r\nwxyzl3\r\nopen");
     }
@@ -145,18 +204,100 @@ mod tests {
     fn the_byte_cap_evicts_the_oldest_lines() {
         let mut cold = Cold::default();
         cold.set_max_lines(usize::MAX);
-        let text = "y".repeat(98);
-        for _ in 0..(COLD_CAP / 100 + 50) {
-            cold.push_row(&row(&text, 100, false), false); // 100 bytes a line
+        let text = "y".repeat(198);
+        for _ in 0..(COLD_CAP / 200 + 50) {
+            cold.push_row(&row(&text, 200, false), false); // 200 bytes a line
         }
-        assert!(cold.len() <= COLD_CAP && cold.len() > COLD_CAP - 100, "{} bytes", cold.len());
-        assert_eq!(cold.len() % 100, 0, "only whole lines are evicted");
-        assert_eq!(cold.line_count(), COLD_CAP / 100);
+        assert!(cold.len() <= COLD_CAP && cold.len() > COLD_CAP - 200, "{} bytes", cold.len());
+        assert_eq!(cold.len() % 200, 0, "only whole lines are evicted");
+        assert_eq!(cold.line_count(), COLD_CAP / 200);
     }
 
     #[test]
     fn lines_beyond_xterms_scrollback_are_not_kept() {
         assert_eq!(max_lines(510), 9_490);
         assert_eq!(max_lines(20_000), 0);
+    }
+
+    #[test]
+    fn the_open_line_keeps_its_newest_rows_and_is_marked_cut() {
+        // One endless line at 2 columns: the row cap (xterm.js's scrollback) binds.
+        let mut cold = Cold::default();
+        cold.set_max_lines(9_000);
+        cold.push_row(&row("l0", 2, false), false);
+        for n in 0..SCROLLBACK_LINES + 5 {
+            cold.push_row(&row(&format!("{}", n % 10).repeat(2), 2, n > 0), true);
+        }
+        assert_eq!(cold.line_count(), 0, "the complete line went first");
+        assert_eq!(cold.len(), 2 * SCROLLBACK_LINES);
+        assert!(cold.cut() && cold.open_line() && !cold.is_empty());
+        assert!(cold.bytes().starts_with(b"5566"), "the oldest rows went");
+        // A snapshot starts it on a row xterm.js marks wrapped: `cols` spaces, one more that
+        // wraps, then DL of the first row.
+        let mut out = Vec::new();
+        cold.write_to(&mut out, 4);
+        assert!(out.starts_with(b"     \x1b[H\x1b[M5566"), "{:?}", String::from_utf8_lossy(&out[..20]));
+        // The line ends: it stays cut until it is evicted itself.
+        cold.push_row(&row("e", 2, true), false);
+        assert!(cold.cut() && !cold.open_line());
+        assert_eq!(cold.line_count(), 1);
+        cold.set_max_lines(1);
+        cold.push_row(&row("n", 2, false), false);
+        assert!(!cold.cut());
+        assert_eq!(cold.bytes(), b"n\r\n");
+    }
+
+    #[test]
+    fn the_open_line_is_held_to_the_byte_cap() {
+        let mut cold = Cold::default();
+        cold.set_max_lines(usize::MAX);
+        let text = "y".repeat(200);
+        for n in 0..COLD_CAP / 200 + 50 {
+            cold.push_row(&row(&text, 200, n > 0), true); // 200 bytes a row
+        }
+        assert!(cold.len() <= COLD_CAP && cold.len() > COLD_CAP - 200, "{} bytes", cold.len());
+        assert_eq!(cold.len() % 200, 0, "only whole rows are dropped");
+        assert!(cold.cut());
+        // Nor does the buffer grow past the cap.
+        assert!(cold.bytes.capacity() <= COLD_CAP, "{}", cold.bytes.capacity());
+    }
+
+    #[test]
+    fn a_row_continuing_another_writes_its_own_pen() {
+        // So the rows before it can be dropped: a red line over two rows sets red twice. The
+        // default pen needs no SGR (a terminal just reset has it).
+        let red = |text: &str, wrapped: bool| {
+            let mut r = row(text, 4, wrapped);
+            for x in 0..text.len() {
+                r[Column(x)].fg = alacritty_terminal::vte::ansi::Color::Named(alacritty_terminal::vte::ansi::NamedColor::Red);
+            }
+            r
+        };
+        let mut cold = Cold::default();
+        cold.set_max_lines(10);
+        cold.push_row(&red("rrrr", false), true);
+        cold.push_row(&red("rr", true), false);
+        cold.push_row(&row("abcd", 4, false), true);
+        cold.push_row(&row("ef", 4, true), false);
+        assert_eq!(String::from_utf8_lossy(&cold.bytes()), "\x1b[0;31mrrrr\x1b[0;31mrr\x1b[0m\r\nabcdef\r\n");
+    }
+
+    #[test]
+    fn a_first_row_that_continues_one_never_held_is_cut() {
+        // An engine restored from the snapshot of a cut line: its first row is wrapped.
+        let mut cold = Cold::default();
+        cold.set_max_lines(10);
+        cold.push_row(&row("cdef", 4, true), true);
+        cold.push_row(&row("g", 4, true), false);
+        assert!(cold.cut());
+        let mut out = Vec::new();
+        cold.write_to(&mut out, 4);
+        assert_eq!(out, b"     \x1b[H\x1b[Mcdefg\r\n");
+        // Not once something is held.
+        let mut cold = Cold::default();
+        cold.set_max_lines(10);
+        cold.push_row(&row("a", 4, false), false);
+        cold.push_row(&row("cdef", 4, true), false);
+        assert!(!cold.cut());
     }
 }

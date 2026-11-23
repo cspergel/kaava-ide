@@ -104,6 +104,11 @@ impl Engine {
                 self.drain(keep);
             }
         }
+        // Then down to `hot_lines` itself: after a feed, the split between the hot and the cold
+        // history depends only on the rows, not on how the output came in chunks, so an engine
+        // restored from a snapshot splits it as the one it came from (G11, also once the cold
+        // caps cut it).
+        self.drain(hot_lines(self.term.columns(), self.term.screen_lines()));
     }
 
     /// Moves the main screen's history rows older than the newest `keep` to the cold history.
@@ -340,5 +345,48 @@ mod tests {
     fn an_engine_can_move_between_threads() {
         fn send<T: Send>() {}
         send::<Engine>();
+    }
+
+    #[test]
+    fn one_endless_line_stays_within_the_session_budget() {
+        // `type` of a 32 MiB file with no line break: one logical line of 280 000 rows at 120
+        // columns. Its oldest rows leave the cold part as xterm.js's scrollback drops them.
+        const G4_ENGINE: usize = 4 * 1024 * 1024 - 512 * 1024; // G4, less the raw ring
+        let chunk = vec![b'x'; 64 * 1024];
+        let mut e = Engine::new(120, 30);
+        let first = alloc::measure_growth(|| (0..128).for_each(|_| e.feed(&chunk))); // 8 MiB
+        assert!(first < G4_ENGINE, "8 MiB of one line: the engine grew by {first} bytes");
+        let after = alloc::measure_growth(|| (0..384).for_each(|_| e.feed(&chunk))); // 24 MiB more
+        assert!(after < 64 * 1024, "memory is flat as the line grows: {after} more bytes");
+        assert!(e.cold().len() <= cold::COLD_CAP && e.cold().cut(), "{} bytes", e.cold().len());
+        assert_eq!(e.cold().line_count(), 0);
+        let mut snap = Vec::new();
+        e.snapshot(&mut snap);
+        assert!(snap.len() < cold::COLD_CAP + 120 * 600, "{} bytes", snap.len());
+        // The snapshot starts with a row that continues one no longer there, as xterm.js's
+        // trimmed buffer does, and rebuilds the same state (G11).
+        let b = Engine::restore(120, 30, &snap);
+        let mut again = Vec::new();
+        b.snapshot(&mut again);
+        assert!(snap == again, "the round trip differs ({} vs {} bytes)", snap.len(), again.len());
+        assert!(b.cold().cut());
+        assert_eq!(canonical::dump(&e), canonical::dump(&b));
+    }
+
+    #[test]
+    fn one_endless_line_keeps_as_many_rows_as_xterms_scrollback() {
+        // At 2x1 the text is tiny and the row cap binds: the open line's newest 10 000 rows stay
+        // cold, as many as xterm.js's scrollback keeps, and the hot rows continue them.
+        let mut e = Engine::new(2, 1);
+        e.feed(&b"ab".repeat(15_000));
+        assert_eq!(e.cold().len(), 2 * cold::SCROLLBACK_LINES);
+        assert!(e.cold().cut() && e.cold().open_line());
+        assert!(e.term().grid()[Line(-(e.term().grid().history_size() as i32))].wrapped());
+        // In pieces: the same.
+        let mut f = Engine::new(2, 1);
+        for _ in 0..15_000 {
+            f.feed(b"ab");
+        }
+        assert_eq!(f.cold().bytes(), e.cold().bytes());
     }
 }
