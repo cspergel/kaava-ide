@@ -2,6 +2,7 @@
 //! frontend parses exactly these messages and decodes exactly these output frames.
 use kaava_ipc::{Program, ServerMsg, SessionInfo, decode_output, encode_output};
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 fn entries(raw: &str) -> Vec<Value> {
     serde_json::from_str::<Value>(raw).unwrap().as_array().unwrap().clone()
@@ -29,29 +30,37 @@ fn expected(name: &str) -> ServerMsg {
     }
 }
 
-/// Exhaustive on purpose: a new `ServerMsg` variant fails to compile here until it has a fixture.
-fn tag(msg: &ServerMsg) -> &'static str {
-    match msg {
-        ServerMsg::Welcome { .. } => "welcome",
-        ServerMsg::Spawned { .. } => "spawned",
-        ServerMsg::Sessions { .. } => "sessions",
-        ServerMsg::Attached { .. } => "attached",
-        ServerMsg::Exited { .. } => "exited",
-        ServerMsg::Error { .. } => "error",
+/// Every `ServerMsg` tag, as serde's own derive knows them. Deserializing an unknown tag fails
+/// with "unknown variant `x`, expected one of `welcome`, `spawned`, …", and that list is generated
+/// from the enum. So a new variant joins the required set by itself: no count or list here to
+/// keep up to date.
+fn all_server_tags() -> BTreeSet<String> {
+    let err = serde_json::from_value::<ServerMsg>(serde_json::json!({ "type": "-no such tag-" })).unwrap_err().to_string();
+    let (_, expected) = err.split_once("expected").unwrap_or_else(|| panic!("unexpected serde error text: {err}"));
+    // Backtick-quoted names sit at the odd positions after splitting on '`'.
+    expected.split('`').skip(1).step_by(2).map(str::to_owned).collect()
+}
+
+#[test]
+fn serde_reports_every_server_tag() {
+    // Guards the parsing above against a change in serde's error text.
+    let tags = all_server_tags();
+    for t in ["welcome", "spawned", "sessions", "attached", "exited", "error"] {
+        assert!(tags.contains(t), "{t} missing from {tags:?}");
     }
 }
 
 #[test]
 fn server_messages_match_shared_fixture_in_both_directions() {
-    let mut tags = std::collections::BTreeSet::new();
+    let mut covered = BTreeSet::new();
     for e in entries(include_str!("../fixtures/server_msgs.json")) {
         let name = e["name"].as_str().unwrap();
         let want = expected(name);
         assert_eq!(serde_json::to_value(&want).unwrap(), e["json"], "{name}: serialize");
         assert_eq!(serde_json::from_value::<ServerMsg>(e["json"].clone()).unwrap(), want, "{name}: deserialize");
-        tags.insert(tag(&want));
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
     }
-    assert_eq!(tags.len(), 6, "every ServerMsg variant needs a fixture entry: {tags:?}");
+    assert_eq!(covered, all_server_tags(), "every ServerMsg variant needs an entry in fixtures/server_msgs.json");
 }
 
 #[test]

@@ -2351,8 +2351,9 @@ describe('clipboardAction', () => {
   it('copies on Ctrl+C when text is selected', () => {
     expect(clipboardAction(key('c', { ctrlKey: true }), true)).toBe('copy');
   });
-  it('always copies on Ctrl+Shift+C', () => {
-    expect(clipboardAction(key('C', { ctrlKey: true, shiftKey: true }), false)).toBe('copy');
+  it('copies on Ctrl+Shift+C only with a selection', () => {
+    expect(clipboardAction(key('C', { ctrlKey: true, shiftKey: true }), true)).toBe('copy');
+    expect(clipboardAction(key('C', { ctrlKey: true, shiftKey: true }), false)).toBe('passthrough');
   });
   it('pastes on Ctrl+V and Ctrl+Shift+V', () => {
     expect(clipboardAction(key('v', { ctrlKey: true }), false)).toBe('paste');
@@ -2440,13 +2441,13 @@ export interface KeyLike {
 
 /**
  * Windows Terminal conventions. Ctrl+C copies only when text is selected — otherwise it must reach the
- * process as ^C. Ctrl+Shift+C always copies. Ctrl+V / Ctrl+Shift+V paste. Ctrl+Alt is AltGr on many
- * layouts and is never intercepted.
+ * process as ^C. Ctrl+Shift+C likewise copies only a selection. Ctrl+V / Ctrl+Shift+V paste. Ctrl+Alt is
+ * AltGr on many layouts and is never intercepted.
  */
 export function clipboardAction(e: KeyLike, hasSelection: boolean): KeyAction {
   if (e.type !== 'keydown' || !e.ctrlKey || e.altKey || e.metaKey) return 'passthrough';
   const k = e.key.toLowerCase();
-  if (k === 'c') return e.shiftKey || hasSelection ? 'copy' : 'passthrough';
+  if (k === 'c') return hasSelection ? 'copy' : 'passthrough';
   if (k === 'v') return 'paste';
   return 'passthrough';
 }
@@ -2457,13 +2458,15 @@ export function clipboardAction(e: KeyLike, hasSelection: boolean): KeyAction {
 **Step 5:** commit `feat(desktop): frontend protocol + clipboard key policy`.
 
 **As built (2026-11-22).** The code in `apps/desktop/src` supersedes the snippets above where they differ:
-- **Shared contract in both directions.** Two new fixtures sit next to `client_msgs.json`: `crates/kaava-ipc/fixtures/server_msgs.json` and `output_frames.json`. `crates/kaava-ipc/tests/server_contract.rs` checks them against serde and `encode_output`/`decode_output`. Its exhaustive `match` makes a new `ServerMsg` variant fail to compile until it has a fixture. `protocol.test.ts` checks the same files.
+- **Shared contract in both directions.** Two new fixtures sit next to `client_msgs.json`: `crates/kaava-ipc/fixtures/server_msgs.json` and `output_frames.json`. `crates/kaava-ipc/tests/server_contract.rs` checks them against serde and `encode_output`/`decode_output`. It reads the full list of `ServerMsg` tags from serde's own derive (the "expected one of …" list in the error for an unknown tag), so a new variant with no fixture entry fails the test without anyone updating a count. `protocol.test.ts` checks the same files.
 - **`parseServerMsg(text)`.** It validates a control frame and returns `ServerMsg | null`. Use it in place of `JSON.parse(..) as ServerMsg`. `UNAUTHORIZED` is the exact refusal string.
 - **`decodeOutput` returns a view.** Its payload is a `Uint8Array` view into the received buffer, so there is no copy and no per-byte work. A test asserts this.
-- **Keyboard parity: `encodeKey(ev, win32InputMode)` in `keys.ts`.** ConPTY's first output is `ESC[?9001h`, which requests win32-input-mode. Windows Terminal honours it; xterm.js 6.0 cannot. Plain VT loses Shift+Enter (it becomes `\r`) and Ctrl+Space (it becomes NUL, read as Ctrl+Shift+2). Once ConPTY has seen a win32 record, it also holds back a trailing lone ESC or ESC+char. So every key press that is not plain text is sent as the record Windows Terminal sends, `CSI Vk;Sc;Uc;Kd;Cs;Rc _`, as a key-down then key-up pair. Text, IME, dead keys, AltGr and paste stay with xterm.js. This was verified against the real ConPTY with `[Console]::ReadKey`: Shift+Enter gives PSReadLine's AddLine, win32 Ctrl+C interrupts `Start-Sleep`, and Esc, Alt+x and Alt+[ are not delayed.
-- **`clipboardAction` follows Windows Terminal's defaults.** Ctrl+Insert copies a selection and Shift+Insert pastes.
+- **Keyboard parity: `encodeKey(ev, win32InputMode)` in `keys.ts`.** ConPTY's first output is `ESC[?9001h`, which requests win32-input-mode. Windows Terminal honours it; xterm.js 6.0 cannot. Plain VT loses Shift+Enter (it becomes `\r`) and Ctrl+Space (it becomes NUL, read as Ctrl+Shift+2). Once ConPTY has seen a win32 record, it also holds back a lone trailing ESC, or an incomplete introducer such as `ESC [`, and a held ESC turns the next key into Alt+key (Esc then z arrives as Alt+z). `ESC x` itself is dispatched at once. So every key press that is not plain text is sent as the record Windows Terminal sends, `CSI Vk;Sc;Uc;Kd;Cs;Rc _`, as a key-down then key-up pair. Text, IME, dead keys, AltGr and paste stay with xterm.js. This was verified against the real ConPTY with `[Console]::ReadKey`: Shift+Enter gives PSReadLine's AddLine, win32 Ctrl+C interrupts `Start-Sleep`, and Esc, Alt+x and Alt+[ are not delayed.
+- **`clipboardAction` follows Windows Terminal's defaults.** Ctrl+C, Ctrl+Shift+C and Ctrl+Insert copy only when there is a selection; otherwise the key goes to the app, as in WT, where the copy binding is left unhandled. Ctrl+V, Ctrl+Shift+V and Shift+Insert paste. Ctrl+Shift+Insert is not bound in WT's `defaults.json`, so it goes to the app. Letters are matched by virtual key, so the bindings also work on non-Latin layouts.
+- **`encodeKey` details.** Ctrl+letter takes its control character from the virtual key, as conhost's `_makeCtrlChar(key.virtualKey)` does, so Russian Ctrl+С is ^C. Ctrl+Alt counts as AltGr only when it typed a character. Real Ctrl+Alt+A on a US layout is a record with no character and `LEFT_CTRL|LEFT_ALT`, and AltGr is reported as `LEFT_CTRL|RIGHT_ALT` (from `getModifierState('AltGraph')`). Keys with no virtual key, a virtual key of 0xFF or more, or no known scan code (media keys, F13–F24, Unidentified) send no record, as in WT's `Terminal::SendKeyEvent`.
+- **`leaveToOs(ev)`.** Alt+F4 and Alt+Space are WT's closeWindow and openSystemMenu bindings, so the key handler returns false for them without calling `preventDefault`, and the OS acts on them. Check it before `encodeKey`: a null from `encodeKey` alone means "give it to xterm.js".
 - **`filterPaste(text)`.** It filters a paste the way Windows Terminal's `FilterStringForPaste` does: CRLF and LF become CR, and C0 controls except tab, DEL and C1 controls are removed. Task 11 reads the clipboard, filters it, then calls `term.paste()`, which adds the bracketing. xterm.js does not filter pastes itself.
-- **Results:** `pnpm test` passes 36 tests, and `pnpm typecheck` is clean.
+- **Results:** `pnpm test` passes 137 tests (92 of them check the key table entry by entry against Microsoft's set-1 scan-code table), and `pnpm typecheck` is clean.
 
 ---
 

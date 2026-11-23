@@ -68,6 +68,21 @@ describe('parseServerMsg', () => {
     expect(parseServerMsg('{"type":"error"}')).toBeNull();
     expect(parseServerMsg('{"type":"welcome"}')).toBeNull();
   });
+  it('accepts only u32 session ids and exit codes, as the Rust side does', () => {
+    const exited = (id: string, code: string) => parseServerMsg(`{"type":"exited","session_id":${id},"exit_code":${code}}`);
+    expect(exited('0', '0')).toEqual({ type: 'exited', session_id: 0, exit_code: 0 });
+    expect(exited('4294967295', '4294967295')).toEqual({ type: 'exited', session_id: 4294967295, exit_code: 4294967295 });
+    for (const bad of ['-1', '1.5', '4294967296', '1e300', '"7"', 'true']) {
+      expect(exited(bad, '0'), `session_id ${bad}`).toBeNull();
+      expect(exited('1', bad), `exit_code ${bad}`).toBeNull();
+    }
+    const session = (id: string) =>
+      parseServerMsg(`{"type":"attached","session":{"session_id":${id},"title":"t","program":"shell","alive":true,"exit_code":null}}`);
+    expect(session('5')).not.toBeNull();
+    expect(session('-5')).toBeNull();
+    expect(session('5.5')).toBeNull();
+    expect(session('4294967296')).toBeNull();
+  });
 });
 
 describe('decodeOutput', () => {
