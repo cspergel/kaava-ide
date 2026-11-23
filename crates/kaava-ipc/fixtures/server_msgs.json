@@ -1,0 +1,14 @@
+[
+  { "name": "welcome",          "json": { "type": "welcome", "supervisor_version": "0.0.1" } },
+  { "name": "spawned",          "json": { "type": "spawned", "session": { "session_id": 1, "title": "S01 · Claude Code", "program": "claude", "alive": true, "exit_code": null } } },
+  { "name": "sessions_empty",   "json": { "type": "sessions", "sessions": [] } },
+  { "name": "sessions",         "json": { "type": "sessions", "sessions": [
+      { "session_id": 1, "title": "S01 · Claude Code", "program": "claude", "alive": true, "exit_code": null },
+      { "session_id": 4294967295, "title": "S02 · Shell", "program": "shell", "alive": false, "exit_code": 3221225786 }
+  ] } },
+  { "name": "attached",         "json": { "type": "attached", "session": { "session_id": 2, "title": "S02 · Shell", "program": "shell", "alive": false, "exit_code": 0 } } },
+  { "name": "exited",           "json": { "type": "exited", "session_id": 2, "exit_code": 0 } },
+  { "name": "exited_no_code",   "json": { "type": "exited", "session_id": 3, "exit_code": null } },
+  { "name": "error_unauthorized", "json": { "type": "error", "message": "unauthorized" } },
+  { "name": "error",            "json": { "type": "error", "message": "already attached to session 3" } }
+]

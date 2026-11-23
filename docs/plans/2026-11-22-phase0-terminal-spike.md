@@ -2181,6 +2181,10 @@ Note: `serve` is given a fresh `Notify` here, and `ClientMsg::Shutdown` is handl
 - On every `attached`, **reset that session's terminal before writing anything else**: the next output frame for it is the replay of its whole scrollback.
 - For a session that has already exited, `exited` follows the replay.
 - An `attached` can also arrive **unsolicited**, at any time, for a session the client is already attached to: the server resyncs a client that fell more than 8 MiB behind. Handle it exactly like the reply to a re-attach (reset, then write the replay that follows).
+- The first message must be `hello` with the endpoint token. The reply is `welcome`, or `error` `"unauthorized"` followed by the server closing the socket.
+- When a session's scrollback is empty, no replay frame is sent: the next frame is live output.
+- `detach` gets no reply. `kill` on a live session ends it, and `exited` follows. `kill` on an exited session removes it, with no reply.
+- Other failures are `error` messages with readable text, for example `no session 3`, `already attached to session 3`, `session 3 has exited`, `session 3 is still starting`, `supervisor is stopping`, `bad message: …` and `spawn failed: …`. Only `"unauthorized"` is matched on (`UNAUTHORIZED` in `protocol.ts`).
 
 **Files:**
 - Create: `apps/desktop/package.json`, `apps/desktop/tsconfig.json`, `apps/desktop/vite.config.ts`
@@ -2431,6 +2435,14 @@ export function clipboardAction(e: KeyLike, hasSelection: boolean): KeyAction {
 **Step 4:** `pnpm test` → PASS (9 tests). `pnpm typecheck` → clean (expect an error only about `src/main.ts` missing until Task 11; if `include` makes that fail, fine to defer).
 
 **Step 5:** commit `feat(desktop): frontend protocol + clipboard key policy`.
+
+**As built (2026-11-22).** The code in `apps/desktop/src` supersedes the snippets above where they differ:
+- **Shared contract in both directions.** Two new fixtures sit next to `client_msgs.json`: `crates/kaava-ipc/fixtures/server_msgs.json` and `output_frames.json`. `crates/kaava-ipc/tests/server_contract.rs` checks them against serde and `encode_output`/`decode_output`. Its exhaustive `match` makes a new `ServerMsg` variant fail to compile until it has a fixture. `protocol.test.ts` checks the same files.
+- **`parseServerMsg(text)`.** It validates a control frame and returns `ServerMsg | null`. Use it in place of `JSON.parse(..) as ServerMsg`. `UNAUTHORIZED` is the exact refusal string.
+- **`decodeOutput` returns a view.** Its payload is a `Uint8Array` view into the received buffer, so there is no copy and no per-byte work. A test asserts this.
+- **Keyboard parity: `encodeKey(ev, win32InputMode)` in `keys.ts`.** ConPTY's first output is `ESC[?9001h`, which requests win32-input-mode. Windows Terminal honours it; xterm.js 6.0 cannot. Plain VT loses Shift+Enter (it becomes `\r`) and Ctrl+Space (it becomes NUL, read as Ctrl+Shift+2). Once ConPTY has seen a win32 record, it also holds back a trailing lone ESC or ESC+char. So every key press that is not plain text is sent as the record Windows Terminal sends, `CSI Vk;Sc;Uc;Kd;Cs;Rc _`, as a key-down then key-up pair. Text, IME, dead keys, AltGr and paste stay with xterm.js. This was verified against the real ConPTY with `[Console]::ReadKey`: Shift+Enter gives PSReadLine's AddLine, win32 Ctrl+C interrupts `Start-Sleep`, and Esc, Alt+x and Alt+[ are not delayed.
+- **`clipboardAction` follows Windows Terminal's defaults.** Ctrl+Insert copies a selection and Shift+Insert pastes.
+- **Results:** `pnpm test` passes 33 tests, and `pnpm typecheck` is clean.
 
 ---
 
