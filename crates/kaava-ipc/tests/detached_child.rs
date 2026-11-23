@@ -61,7 +61,13 @@ fn sleeper() {
     fs::write(state_dir.join("sleeper.cwd"), std::env::current_dir().unwrap().to_string_lossy().as_bytes())
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let ep = Endpoint { port: listener.local_addr().unwrap().port(), token: "t".into(), pid: std::process::id() };
+    let pid = std::process::id();
+    let ep = Endpoint {
+        port: listener.local_addr().unwrap().port(),
+        token: "t".into(),
+        pid,
+        started: endpoint::process_started(pid).unwrap(),
+    };
     endpoint::write(&state_dir, &ep).unwrap();
     thread::sleep(SLEEP);
 }

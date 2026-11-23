@@ -12,8 +12,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{Client, Proc, process_tree};
-use kaava_ipc::{ClientMsg, Endpoint, Program, ServerMsg, endpoint, launcher::ensure_supervisor};
+use common::{Client, Entry, Proc, descendants, process_tree};
+use futures_util::{SinkExt, StreamExt};
+use kaava_ipc::{
+    ClientMsg, Endpoint, Program, ServerMsg, endpoint,
+    launcher::{DEFAULT_READY_TIMEOUT, ensure_supervisor},
+};
+use tokio_tungstenite::tungstenite::Message;
 
 const EXE: &str = env!("CARGO_BIN_EXE_kaava-supervisor");
 const CONSOLE_CTRL: &str = env!("CARGO_BIN_EXE_kaava-test-console-ctrl");
@@ -65,6 +70,26 @@ fn dead_pid() -> u32 {
     let mut child = Command::new(r"C:\Windows\System32\whoami.exe").stdout(Stdio::null()).spawn().unwrap();
     child.wait().unwrap();
     child.id()
+}
+
+/// An endpoint naming this test process (running, so its pid and creation time match).
+fn naming_this_process(port: u16) -> Endpoint {
+    let pid = std::process::id();
+    Endpoint { port, token: "test-token".into(), pid, started: endpoint::process_started(pid).unwrap() }
+}
+
+/// Polls `cond` every 100 ms for up to `limit`.
+fn eventually(limit: Duration, mut cond: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
+        if cond() {
+            return true;
+        }
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Waits up to `limit` for `child` to exit.
@@ -185,7 +210,7 @@ fn run_replaces_the_endpoint_of_a_supervisor_that_died() {
     // A crashed supervisor's file: its process is gone, and an unrelated program now listens on
     // its port.
     let squatter = TcpListener::bind("127.0.0.1:0").unwrap();
-    let stale = Endpoint { port: squatter.local_addr().unwrap().port(), token: "old".into(), pid: dead_pid() };
+    let stale = Endpoint { port: squatter.local_addr().unwrap().port(), token: "old".into(), pid: dead_pid(), started: 1 };
     endpoint::write(state.path(), &stale).unwrap();
 
     let mut child = Command::new(EXE)
@@ -217,11 +242,12 @@ fn launcher_starts_a_new_supervisor_when_the_recorded_one_died() {
     let state = tempfile::tempdir().unwrap();
     let _guard = StopOnDrop(state.path().to_path_buf());
     let squatter = TcpListener::bind("127.0.0.1:0").unwrap();
-    let stale = Endpoint { port: squatter.local_addr().unwrap().port(), token: "old".into(), pid: dead_pid() };
+    let stale = Endpoint { port: squatter.local_addr().unwrap().port(), token: "old".into(), pid: dead_pid(), started: 1 };
     endpoint::write(state.path(), &stale).unwrap();
 
     let ep = ensure_supervisor(state.path(), Path::new(EXE), START).expect("supervisor starts");
     assert_ne!(ep, stale);
+    assert_eq!(endpoint::read(state.path()), Some(ep.clone()), "the new supervisor replaced the stale file");
     assert!(process_tree(ep.pid).first().is_some_and(|p| p.name.eq_ignore_ascii_case("kaava-supervisor.exe")));
 }
 
@@ -302,4 +328,183 @@ async fn closing_the_supervisors_console_shuts_it_down_gracefully() {
     closer.join().unwrap();
     let _ = drain.join();
     let _ = child.wait();
+}
+
+/// The endpoint file vanishing (or being overwritten) under a running supervisor must not leave it
+/// running but unreachable: it puts its own file back.
+#[test]
+fn a_running_supervisor_restores_its_endpoint_file() {
+    let state = tempfile::tempdir().unwrap();
+    let _guard = StopOnDrop(state.path().to_path_buf());
+    let ep = ensure_supervisor(state.path(), Path::new(EXE), START).expect("supervisor starts");
+    let supervisor = Proc::open(ep.pid, "kaava-supervisor.exe").unwrap();
+
+    std::fs::remove_file(endpoint::endpoint_path(state.path())).unwrap();
+    assert!(eventually(Duration::from_secs(10), || endpoint::read(state.path()) == Some(ep.clone())), "deleted file was not restored");
+    assert_eq!(endpoint::read_live(state.path()), Some(ep.clone()));
+
+    let other = Endpoint { port: 1, token: "not-its-token".into(), pid: dead_pid(), started: 1 };
+    endpoint::write(state.path(), &other).unwrap();
+    assert!(eventually(Duration::from_secs(10), || endpoint::read(state.path()) == Some(ep.clone())), "replaced file was not restored");
+    // Restored atomically (no temp file left behind) and private, like the original.
+    let names: Vec<_> = std::fs::read_dir(state.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(!names.iter().any(|n| n.to_string_lossy().ends_with(".tmp")), "{names:?}");
+
+    let out = stop(state.path());
+    assert!(out.status.success(), "stop failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(supervisor.exited_within(Duration::ZERO));
+    assert!(!endpoint::endpoint_path(state.path()).exists(), "its file must not be restored after it stopped");
+}
+
+/// A launcher that fails to read a live endpoint once (an antivirus or backup tool holding the
+/// file, say) must not cut the running supervisor off: no new supervisor can serve while the
+/// running one holds the instance lock, so losing its file would make it unreachable for good.
+#[test]
+fn a_launcher_that_cannot_read_the_endpoint_file_still_finds_the_running_supervisor() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_DELETE: u32 = 4;
+
+    let state = tempfile::tempdir().unwrap();
+    let _guard = StopOnDrop(state.path().to_path_buf());
+    let ep = ensure_supervisor(state.path(), Path::new(EXE), START).expect("supervisor starts");
+
+    // Reads fail with a sharing violation while this is open; deleting or replacing it would not.
+    let blocker = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_DELETE)
+        .open(endpoint::endpoint_path(state.path()))
+        .unwrap();
+    assert_eq!(endpoint::read(state.path()), None, "the file must be unreadable for the test to mean anything");
+    let launcher = {
+        let state = state.path().to_path_buf();
+        std::thread::spawn(move || ensure_supervisor(&state, Path::new(EXE), DEFAULT_READY_TIMEOUT))
+    };
+    std::thread::sleep(Duration::from_secs(1));
+    drop(blocker);
+
+    assert_eq!(launcher.join().unwrap(), Ok(ep.clone()), "the launcher must end up at the running supervisor");
+    assert!(eventually(Duration::from_secs(10), || endpoint::read_live(state.path()) == Some(ep.clone())));
+    let out = stop(state.path());
+    assert!(out.status.success(), "stop failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains(&format!("(pid {}) stopped", ep.pid)));
+}
+
+/// A one-connection WebSocket server standing in for a process that does not accept the endpoint
+/// file's token: after the client's first message it sends `reply`, or closes if `None`. Returns
+/// its port and, once the client is gone, every text message that client sent.
+async fn fake_supervisor(reply: Option<ServerMsg>) -> (u16, tokio::task::JoinHandle<Vec<String>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        // Liveness probes connect and close at once: the client is the first to complete a handshake.
+        let mut ws = loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            if let Ok(ws) = tokio_tungstenite::accept_async(stream).await {
+                break ws;
+            }
+        };
+        let mut got = Vec::new();
+        let mut replied = false;
+        while let Ok(Some(Ok(frame))) = tokio::time::timeout(Duration::from_secs(30), ws.next()).await {
+            if let Message::Text(t) = frame {
+                got.push(t.to_string());
+            }
+            if !replied {
+                replied = true;
+                match &reply {
+                    Some(m) => ws.send(Message::Text(serde_json::to_string(m).unwrap().into())).await.unwrap(),
+                    None => {
+                        let _ = ws.close(None).await;
+                    }
+                }
+            }
+        }
+        got
+    });
+    (port, task)
+}
+
+/// `stop` must not report success, or send `shutdown`, to a process that does not welcome the
+/// token: the endpoint is stale (or an impostor's), and that process is not the supervisor.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_refuses_a_listener_that_does_not_welcome_the_token() {
+    for reply in [Some(ServerMsg::Error { message: "unauthorized".into() }), None] {
+        let state = tempfile::tempdir().unwrap();
+        let (port, server) = fake_supervisor(reply.clone()).await;
+        let ep = naming_this_process(port);
+        endpoint::write(state.path(), &ep).unwrap();
+
+        let path = state.path().to_path_buf();
+        let out = tokio::task::spawn_blocking(move || stop(&path)).await.unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{reply:?}: stop claimed success: {err}");
+        assert!(err.contains("did not accept"), "{reply:?}: {err}");
+        assert!(!err.contains("stopped"), "{reply:?}: {err}");
+        let sent = server.await.unwrap();
+        let hello = serde_json::to_string(&ClientMsg::Hello { token: ep.token.clone() }).unwrap();
+        assert_eq!(sent, [hello], "{reply:?}: stop may only say hello to an unwelcoming listener");
+    }
+}
+
+/// The endpoint's pid now belongs to another process (here: this test), and something listens on
+/// its port: that is not the supervisor, so `stop` must not even connect.
+#[test]
+fn stop_treats_a_reused_pid_as_not_running() {
+    let state = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut ep = naming_this_process(listener.local_addr().unwrap().port());
+    ep.started -= 1; // an earlier process that had this pid
+    endpoint::write(state.path(), &ep).unwrap();
+
+    let out = stop(state.path());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(err.contains("not running"), "{err}");
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err(), "stop connected to the process that reuses the pid");
+}
+
+/// A supervisor that is shutting down has closed its port but is still running (closing its
+/// sessions, its exe still locked). `stop` must wait for it to exit rather than report it as not
+/// running. Stood in for by a process that exits by itself after about two seconds.
+#[test]
+fn stop_waits_for_a_supervisor_that_is_already_shutting_down() {
+    let state = tempfile::tempdir().unwrap();
+    let mut exiting = Command::new(r"C:\Windows\System32\PING.EXE")
+        .args(["-n", "3", "127.0.0.1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let closed_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let started = endpoint::process_started(exiting.id()).expect("the stand-in is running");
+    endpoint::write(state.path(), &Endpoint { port: closed_port, token: "t".into(), pid: exiting.id(), started }).unwrap();
+
+    let out = stop(state.path());
+    let err = String::from_utf8_lossy(&out.stderr);
+    let exited = exiting.try_wait().unwrap();
+    if exited.is_none() {
+        let _ = exiting.kill();
+        let _ = exiting.wait();
+    }
+    assert!(out.status.success(), "{err}");
+    assert!(err.contains("shutting down"), "{err}");
+    assert!(exited.is_some(), "stop returned while the supervisor was still running: {err}");
+}
+
+#[test]
+fn process_tree_does_not_follow_a_reused_parent_pid() {
+    let e = |pid, ppid, created| Entry { pid, ppid, name: format!("p{pid}.exe"), created };
+    let all = [
+        e(10, 1, Some(100)),
+        e(11, 10, Some(150)), // the root's child
+        e(12, 11, Some(160)), // and grandchild
+        e(13, 10, Some(50)),  // older than the root: started by an earlier process that had pid 10
+        e(14, 13, Some(60)),  // ... and its child
+        e(15, 10, None),      // creation time unknown: cannot be shown to be the root's
+    ];
+    let mut tree = descendants(&all, 10);
+    tree.sort_unstable();
+    assert_eq!(tree, [10, 11, 12]);
 }

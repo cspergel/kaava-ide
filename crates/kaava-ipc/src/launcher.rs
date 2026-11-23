@@ -12,11 +12,28 @@ mod win;
 #[cfg(windows)]
 use win::spawn_detached;
 
+/// How long `kaava-supervisor run` waits for the instance lock while another supervisor of the same
+/// state directory holds it but is not serving: one starting up (well under a second) or shutting
+/// down (up to ~9 s). After that it gives up and exits with an error.
+pub const LOCK_WAIT: Duration = Duration::from_secs(20);
+
+/// The `timeout` to give [`ensure_supervisor`]: [`LOCK_WAIT`] plus time to start, so that a launch
+/// during a previous supervisor's shutdown is reported as the new supervisor's own success or
+/// failure rather than as a launcher timeout.
+pub const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(LOCK_WAIT.as_secs() + 5);
+
+/// The live supervisor of `state_dir`, starting `exe` detached if there is none, and waiting up to
+/// `timeout` (normally [`DEFAULT_READY_TIMEOUT`]) for it to serve.
+///
+/// It never deletes the endpoint file, even a stale one: a file that does not read as live may be
+/// one a concurrently started supervisor has just written, or a live one that failed to read once
+/// (a sharing violation, say). The supervisor started here replaces a stale file itself, once it
+/// holds the instance lock; one that loses the race to a concurrent launch exits, and the winner's
+/// endpoint is returned.
 pub fn ensure_supervisor(state_dir: &Path, exe: &Path, timeout: Duration) -> Result<Endpoint, String> {
     if let Some(ep) = endpoint::read_live(state_dir) {
         return Ok(ep);
     }
-    let _ = fs::remove_file(endpoint::endpoint_path(state_dir));
     fs::create_dir_all(state_dir).map_err(|e| format!("cannot create {}: {e}", state_dir.display()))?;
     let log_path = state_dir.join("supervisor.log");
     // Append, so the log of a supervisor that crashed survives the relaunch.

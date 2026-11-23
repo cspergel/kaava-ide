@@ -7,27 +7,26 @@
 //! `portable_pty` target below `trace`: `CommandBuilder::new` traces every registry environment
 //! value, secrets included.)
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
-use kaava_ipc::{ClientMsg, Endpoint, ServerMsg, endpoint, paths};
+use kaava_ipc::{ClientMsg, Endpoint, ServerMsg, endpoint, launcher::LOCK_WAIT, paths};
 use kaava_supervisor::{instance::InstanceLock, server, session::SessionManager};
 use tokio::{net::TcpListener, sync::Notify};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 const SCROLLBACK_CAP: usize = 4 * 1024 * 1024;
-/// How long `run` waits for another supervisor of this state directory that holds the instance
-/// lock but is not serving: one starting up (well under a second) or shutting down (≤ ~9 s).
-const LOCK_WAIT: Duration = Duration::from_secs(20);
 /// How long `stop` waits for the supervisor to exit. Stopping can take ~9 s: in-flight spawns
 /// (≤ 3 s), a session still starting (≤ 2 s), the close grace (3 s), terminating stragglers (1 s).
 const STOP_WAIT: Duration = Duration::from_secs(15);
 /// How long `stop` waits for the supervisor to accept its token.
 const HELLO_WAIT: Duration = Duration::from_secs(10);
+/// How often `run` checks that the endpoint file is still its own (see [`keep_endpoint`]).
+const ENDPOINT_CHECK: Duration = Duration::from_secs(2);
 
 enum Cmd {
     Run,
@@ -80,11 +79,17 @@ async fn run(state_dir: &Path) -> Result<()> {
     let port = listener.local_addr()?.port();
     let token = server::new_token();
     let pid = std::process::id();
-    endpoint::write(state_dir, &Endpoint { port, token: token.clone(), pid }).context("write endpoint file")?;
+    let started = endpoint::process_started(pid).context("read own process creation time")?;
+    let ep = Endpoint { port, token: token.clone(), pid, started };
+    endpoint::write(state_dir, &ep).context("write endpoint file")?;
     eprintln!("kaava-supervisor {} listening on 127.0.0.1:{port} (pid {pid})", env!("CARGO_PKG_VERSION"));
+    let keeper = tokio::spawn(keep_endpoint(state_dir.to_path_buf(), ep));
 
     let manager = Arc::new(SessionManager::new(SCROLLBACK_CAP));
     let result = server::serve(listener, token.into(), manager, shutdown).await;
+    // Stopped, and done with any write under way, before the file is removed: or it would come back.
+    keeper.abort();
+    let _ = keeper.await;
     endpoint::remove_if_owned(state_dir, pid);
     match &result {
         Ok(()) => eprintln!("kaava-supervisor stopped"),
@@ -93,16 +98,50 @@ async fn run(state_dir: &Path) -> Result<()> {
     result
 }
 
+/// Puts the endpoint file back whenever it is missing or not this supervisor's (deleted by hand or
+/// by a cleanup tool, or overwritten). While this process holds the instance lock no other
+/// supervisor can serve this state directory, so without its file it would run on unreachable:
+/// `stop` would call it not running, and every new `run` would wait out [`LOCK_WAIT`] and fail.
+async fn keep_endpoint(state_dir: PathBuf, ep: Endpoint) {
+    let mut failing = false;
+    loop {
+        tokio::time::sleep(ENDPOINT_CHECK).await;
+        if endpoint::read(&state_dir).as_ref() == Some(&ep) {
+            failing = false;
+            continue;
+        }
+        // Same token, port and pid; written atomically and private, like the first time.
+        match endpoint::write(&state_dir, &ep) {
+            Ok(()) => {
+                eprintln!("endpoint file was missing or not this supervisor's; rewrote it");
+                failing = false;
+            }
+            Err(e) if !failing => {
+                eprintln!("endpoint file is missing or not this supervisor's, and rewriting it failed: {e}");
+                failing = true;
+            }
+            Err(_) => {} // already reported; keep trying quietly
+        }
+    }
+}
+
 async fn stop(state_dir: &Path) -> Result<()> {
-    let Some(ep) = endpoint::read_live(state_dir) else {
+    let Some(ep) = endpoint::read(state_dir) else {
         eprintln!("kaava-supervisor is not running");
         return Ok(());
     };
-    // Opened before asking it to stop, so its pid cannot be reused before we see it exit.
-    let Some(process) = process::Process::open(ep.pid) else {
+    // Opened before asking it to stop, so its pid cannot be reused before we see it exit. `None`
+    // unless the endpoint's process (pid and creation time) is still running.
+    let Some(process) = process::Process::open(ep.pid, ep.started) else {
         eprintln!("kaava-supervisor is not running");
         return Ok(());
     };
+    if !endpoint::port_accepts(ep.port) {
+        // Its process runs but its port is closed: it is already shutting down (it closes its
+        // listener first and removes its endpoint file last), and its exe stays locked until it exits.
+        eprintln!("kaava-supervisor (pid {}) is already shutting down; waiting for it to exit", ep.pid);
+        return wait_for_exit(process, ep.pid).await;
+    }
     let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{}", ep.port)).await.context("connect to the supervisor")?;
     ws.send(Message::Text(serde_json::to_string(&ClientMsg::Hello { token: ep.token.clone() })?.into())).await?;
     let welcomed = tokio::time::timeout(HELLO_WAIT, async {
@@ -119,11 +158,16 @@ async fn stop(state_dir: &Path) -> Result<()> {
     }
     ws.send(Message::Text(serde_json::to_string(&ClientMsg::Shutdown)?.into())).await?;
     // It closes its sessions, removes its endpoint file, then exits.
+    wait_for_exit(process, ep.pid).await
+}
+
+/// Waits up to [`STOP_WAIT`] for the supervisor's process to exit.
+async fn wait_for_exit(process: process::Process, pid: u32) -> Result<()> {
     let exited = tokio::task::spawn_blocking(move || process.wait(STOP_WAIT)).await?;
     if !exited {
-        bail!("kaava-supervisor (pid {}) did not stop within {STOP_WAIT:?}", ep.pid);
+        bail!("kaava-supervisor (pid {pid}) did not stop within {STOP_WAIT:?}");
     }
-    eprintln!("kaava-supervisor (pid {}) stopped", ep.pid);
+    eprintln!("kaava-supervisor (pid {pid}) stopped");
     Ok(())
 }
 
@@ -134,23 +178,29 @@ mod process {
     };
 
     use windows_sys::Win32::{
-        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
-        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+        Foundation::{FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject},
     };
 
     pub struct Process(OwnedHandle);
 
     impl Process {
-        /// `None` if `pid` is not running (or not ours to wait on).
-        pub fn open(pid: u32) -> Option<Self> {
-            // SAFETY: the handle is checked, then owned by OwnedHandle.
+        /// `None` unless `pid` is running (and ours to wait on) and was created at `started`
+        /// (FILETIME ticks, as in the endpoint file): a pid alone may have been reused.
+        pub fn open(pid: u32, started: u64) -> Option<Self> {
+            // SAFETY: the handle is checked, then owned by OwnedHandle; out-pointers are locals.
             unsafe {
-                let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+                let h = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
                 if h.is_null() {
                     return None;
                 }
                 let handle = OwnedHandle::from_raw_handle(h);
-                (WaitForSingleObject(h, 0) == WAIT_TIMEOUT).then_some(Self(handle))
+                let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+                if GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user) == 0 {
+                    return None;
+                }
+                let created = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+                (created == started && WaitForSingleObject(h, 0) == WAIT_TIMEOUT).then_some(Self(handle))
             }
         }
 

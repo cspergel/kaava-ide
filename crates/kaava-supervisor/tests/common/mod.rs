@@ -85,8 +85,18 @@ impl Proc {
     }
 }
 
-/// Every running process (pid, parent pid, exe name).
-fn all_processes() -> Vec<(u32, u32, String)> {
+/// One row of the process table.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub pid: u32,
+    pub ppid: u32,
+    pub name: String,
+    /// Creation time (FILETIME ticks); `None` if it has exited or cannot be queried.
+    pub created: Option<u64>,
+}
+
+/// Every process in the table, with its creation time.
+fn all_processes() -> Vec<Entry> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
         System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
@@ -100,35 +110,51 @@ fn all_processes() -> Vec<(u32, u32, String)> {
         let mut more = Process32FirstW(snap, &mut e) != 0;
         while more {
             let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-            found.push((e.th32ProcessID, e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..len])));
+            found.push(Entry {
+                pid: e.th32ProcessID,
+                ppid: e.th32ParentProcessID,
+                name: String::from_utf16_lossy(&e.szExeFile[..len]),
+                created: None,
+            });
             more = Process32NextW(snap, &mut e) != 0;
         }
         CloseHandle(snap);
     }
+    for e in &mut found {
+        e.created = kaava_ipc::endpoint::process_started(e.pid);
+    }
     found
+}
+
+/// The pids of `root` and its descendants in `all`. A parent id is only a number: once a parent
+/// has exited, its id can be reused, and the processes it started then look like children of the
+/// new owner. So a process counts as a child only if it was created no earlier than its parent;
+/// one whose creation time (or whose parent's) is unknown is not followed.
+pub fn descendants(all: &[Entry], root: u32) -> Vec<u32> {
+    let created = |pid: u32| all.iter().find(|e| e.pid == pid).and_then(|e| e.created);
+    let mut seen = std::collections::HashSet::from([root]);
+    let mut frontier = vec![root];
+    let mut tree = vec![root];
+    while let Some(parent) = frontier.pop() {
+        let Some(parent_created) = created(parent) else { continue };
+        for e in all.iter().filter(|e| e.ppid == parent && e.pid != parent) {
+            if e.created.is_some_and(|c| c >= parent_created) && seen.insert(e.pid) {
+                tree.push(e.pid);
+                frontier.push(e.pid);
+            }
+        }
+    }
+    tree
 }
 
 /// `root` and all of its running descendants, each held open. A descendant whose parent has
 /// already exited is not found (Windows does not reparent), so take this while the tree is whole.
 pub fn process_tree(root: u32) -> Vec<Proc> {
     let all = all_processes();
-    let mut seen = std::collections::HashSet::from([root]);
-    let mut frontier = vec![root];
-    let mut tree = Vec::new();
-    while let Some(parent) = frontier.pop() {
-        if let Some((_, _, name)) = all.iter().find(|(pid, _, _)| *pid == parent)
-            && let Some(p) = Proc::open(parent, name)
-        {
-            tree.push(p);
-        }
-        // Parent ids may be stale (a dead parent's id reused): `seen` keeps this finite.
-        for (pid, _, _) in all.iter().filter(|(_, ppid, _)| *ppid == parent) {
-            if seen.insert(*pid) {
-                frontier.push(*pid);
-            }
-        }
-    }
-    tree
+    descendants(&all, root)
+        .into_iter()
+        .filter_map(|pid| all.iter().find(|e| e.pid == pid).and_then(|e| Proc::open(pid, &e.name)))
+        .collect()
 }
 
 #[derive(Debug)]

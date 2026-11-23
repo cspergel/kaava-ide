@@ -1,4 +1,4 @@
-//! Windows parts of the endpoint file: a file only its user can read, and process liveness.
+//! Windows parts of the endpoint file: a file only its user can read, and process identity.
 
 use std::{
     ffi::OsStr,
@@ -10,13 +10,16 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, WAIT_TIMEOUT},
+    Foundation::{CloseHandle, FILETIME, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, WAIT_TIMEOUT},
     Security::{
         Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
         GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
     },
     Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE},
-    System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    System::Threading::{
+        GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        WaitForSingleObject,
+    },
 };
 
 fn wide(s: &OsStr) -> Vec<u16> {
@@ -89,19 +92,26 @@ pub fn create_private(path: &Path) -> io::Result<File> {
     }
 }
 
-/// Whether a process with this id is running and can be waited on by us. A process of another
-/// user that we may not open counts as not running: it cannot be our supervisor.
-pub fn process_running(pid: u32) -> bool {
-    // SAFETY: the handle is checked and closed.
+/// The creation time (FILETIME ticks) of process `pid`, if it is running and we may open it. A
+/// process of another user that we may not open counts as not running: it cannot be our supervisor.
+/// One that has exited counts as not running even while handles to it keep its object (and its
+/// times) around.
+pub fn process_started(pid: u32) -> Option<u64> {
+    // SAFETY: the handle is checked and closed; out-pointers refer to locals.
     unsafe {
-        let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        let h = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
-            return false;
+            return None;
         }
-        let running = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+        let (mut created, mut exited, mut kernel, mut user) = Default::default();
+        let ok = WaitForSingleObject(h, 0) == WAIT_TIMEOUT && GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user) != 0;
         CloseHandle(h);
-        running
+        ok.then(|| filetime(created))
     }
+}
+
+fn filetime(t: FILETIME) -> u64 {
+    (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
 }
 
 /// The DACL of `path` in SDDL form (tests check the endpoint file's).
