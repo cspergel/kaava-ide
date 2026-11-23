@@ -1,11 +1,95 @@
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+// Builds kaava-supervisor.exe next to the desktop exe, for the same profile (`pnpm dev` / `build`).
+//
+// A running supervisor locks its exe, and stopping it ends every live session, so it is never
+// stopped up front. The build runs first; a build with nothing to do succeeds even while the exe
+// runs. Only if cargo then fails because the exe is in use, and the supervisor of this state
+// directory (KAAVA_STATE_DIR, else %LOCALAPPDATA%\Kaava) runs that very exe, is it stopped, with
+// a loud warning and the number of sessions that end, and the build retried. The decisions are in
+// prepare-supervisor-lib.mjs.
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { afterFailedBuild, stopWarning } from './prepare-supervisor-lib.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const release = process.env.TAURI_ENV_DEBUG === 'false';
 const exe = path.join(root, 'target', release ? 'release' : 'debug', 'kaava-supervisor.exe');
+const stateDir = process.env.KAAVA_STATE_DIR || path.join(process.env.LOCALAPPDATA ?? '', 'Kaava');
 
-if (existsSync(exe)) spawnSync(exe, ['stop'], { stdio: 'inherit' });
-execFileSync('cargo', ['build', '-p', 'kaava-supervisor', ...(release ? ['--release'] : [])], { cwd: root, stdio: 'inherit' });
+/** Runs cargo; its stderr is shown as it comes and also returned, to look for the lock error. */
+function build() {
+  const args = ['build', '-p', 'kaava-supervisor', ...(release ? ['--release'] : []), ...(process.stderr.isTTY ? ['--color', 'always'] : [])];
+  const r = spawnSync('cargo', args, { cwd: root, stdio: ['inherit', 'inherit', 'pipe'], encoding: 'utf8' });
+  if (r.error) throw r.error;
+  process.stderr.write(r.stderr);
+  return { ok: r.status === 0, output: r.stderr };
+}
+
+function readEndpoint() {
+  try {
+    return JSON.parse(readFileSync(path.join(stateDir, 'supervisor.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** The exe path of a running process, or null. */
+function imageOf(pid) {
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${Number(pid)} -ErrorAction Stop).Path`], {
+    encoding: 'utf8',
+  });
+  const out = r.status === 0 ? r.stdout.trim() : '';
+  return out || null;
+}
+
+/** The supervisor's session count, asked over its endpoint (`list`); null if it does not answer. */
+function countSessions(ep) {
+  return new Promise((resolve) => {
+    let ws;
+    const done = (n) => {
+      clearTimeout(timer);
+      try {
+        ws?.close();
+      } catch {
+        /* already closed */
+      }
+      resolve(n);
+    };
+    const timer = setTimeout(() => done(null), 3000);
+    try {
+      ws = new WebSocket(`ws://127.0.0.1:${ep.port}`);
+    } catch {
+      done(null);
+      return;
+    }
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'hello', token: ep.token }));
+    ws.onmessage = (ev) => {
+      const m = JSON.parse(String(ev.data));
+      if (m.type === 'welcome') ws.send(JSON.stringify({ type: 'list' }));
+      else done(m.type === 'sessions' ? m.sessions.filter((s) => s.alive).length : null);
+    };
+    ws.onerror = () => done(null);
+    ws.onclose = () => done(null);
+  });
+}
+
+const first = build();
+if (first.ok) process.exit(0);
+
+const ep = readEndpoint();
+const step = afterFailedBuild({
+  output: first.output,
+  exe,
+  stateDir,
+  endpointPid: ep?.pid ?? null,
+  endpointImage: ep ? imageOf(ep.pid) : null,
+});
+if (step.do === 'fail') {
+  console.error(`\nprepare-supervisor: ${step.message}`);
+  process.exit(1);
+}
+console.error(`\n${stopWarning(step.pid, await countSessions(ep))}\n`);
+const stopped = spawnSync(exe, ['stop'], { stdio: 'inherit' });
+if (stopped.status !== 0) process.exit(stopped.status ?? 1);
+process.exit(build().ok ? 0 : 1);

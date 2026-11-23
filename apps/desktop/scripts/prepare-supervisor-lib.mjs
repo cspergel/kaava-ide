@@ -1,0 +1,64 @@
+// The decisions prepare-supervisor.mjs makes, as pure functions (prepare-supervisor.test.mjs).
+//
+// A running supervisor locks its exe, so `cargo build` fails to replace it ("Access is denied").
+// Stopping the supervisor ends every live session, so it is only done when it is needed and safe:
+// the build actually failed on the locked exe, and the supervisor in this state directory runs
+// that very exe. Anything else is left alone and reported.
+import path from 'node:path';
+
+/**
+ * Whether cargo's output says it could not replace `exe` because the file is in use: cargo's
+ * "failed to remove file `…\kaava-supervisor.exe`" / "failed to link or copy" caused by
+ * "Access is denied. (os error 5)" (or a sharing violation, os error 32), or the linker's
+ * LNK1104 "cannot open file '…\kaava-supervisor.exe'".
+ */
+export function lockedExe(output, exe) {
+  const name = path.basename(exe).toLowerCase();
+  const text = output.toLowerCase();
+  if (!text.includes(name)) return false;
+  return text.includes('os error 5') || text.includes('access is denied') || text.includes('os error 32') || text.includes('lnk1104');
+}
+
+/** Whether two Windows paths name the same file (case-insensitive, `/` or `\`, `.` / `..`). */
+export function samePath(a, b) {
+  const norm = (p) => path.win32.resolve(p).toLowerCase();
+  return norm(a) === norm(b);
+}
+
+/**
+ * What to do after a failed build.
+ * @param {{ output: string, exe: string, stateDir: string, endpointPid: number | null, endpointImage: string | null }} failure
+ *   `output`: cargo's stderr. `endpointPid`: the pid in the state directory's endpoint file, if
+ *   any. `endpointImage`: that process's exe path, if it is running.
+ * @returns {{ do: 'stop-and-retry', pid: number } | { do: 'fail', message: string }}
+ */
+export function afterFailedBuild({ output, exe, stateDir, endpointPid, endpointImage }) {
+  if (!lockedExe(output, exe)) return { do: 'fail', message: 'cargo build failed (see above).' };
+  const locked = `${exe} is in use, so cargo could not replace it.`;
+  if (endpointPid === null || endpointImage === null) {
+    return {
+      do: 'fail',
+      message: `${locked} No supervisor of ${stateDir} is running it (one started with another KAAVA_STATE_DIR, or another program?). Stop that process, then build again.`,
+    };
+  }
+  if (!samePath(endpointImage, exe)) {
+    return {
+      do: 'fail',
+      message: `${locked} The supervisor of ${stateDir} (pid ${endpointPid}) runs ${endpointImage}, not this exe, so it is left running. Stop whatever runs ${exe}, then build again.`,
+    };
+  }
+  return { do: 'stop-and-retry', pid: endpointPid };
+}
+
+/** The warning printed before the supervisor is stopped: every live session ends with it. */
+export function stopWarning(pid, sessions) {
+  const what =
+    sessions === null ? 'ALL of its sessions (count unknown)' : sessions === 1 ? 'its 1 session' : `its ${sessions} sessions`;
+  const bar = '!'.repeat(78);
+  return [
+    bar,
+    `!! STOPPING kaava-supervisor (pid ${pid}) so its exe can be rebuilt.`,
+    `!! This ENDS ${what}: every Claude and shell tab it runs is closed.`,
+    bar,
+  ].join('\n');
+}
