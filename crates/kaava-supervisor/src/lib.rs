@@ -1,5 +1,6 @@
 pub mod backlog;
 pub mod dll_search;
+pub mod engine;
 pub mod environment;
 pub mod instance;
 pub mod programs;

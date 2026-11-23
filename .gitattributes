@@ -7,3 +7,5 @@ vendor/conpty/**/*.exe binary
 # the upstream .crate shows only Kaava's patches.
 vendor/vte/** -text
 vendor/alacritty_terminal/** -text
+# The supervisor's test fixtures (width table, captured VT streams, snapshots): byte for byte.
+crates/kaava-supervisor/fixtures/** -text
