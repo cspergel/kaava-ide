@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { afterFailedBuild, lockedExe, missingConpty, samePath, stopWarning, supervisorExe } from './prepare-supervisor-lib.mjs';
+import { afterFailedBuild, lockedExe, missingConpty, samePath, stopWarning, supervisorExe, supervisorProfile } from './prepare-supervisor-lib.mjs';
 
 const EXE = 'C:\\repo\\target\\debug\\kaava-supervisor.exe';
 const STATE = 'C:\\Users\\me\\AppData\\Local\\Kaava';
@@ -99,5 +99,32 @@ describe('missingConpty', () => {
     expect(missingConpty(exe, (p) => have.has(p))).toEqual(['C:\\t\\debug\\OpenConsole.exe']);
     expect(missingConpty(exe, () => true)).toEqual([]);
     expect(missingConpty(exe, () => false)).toEqual(['C:\\t\\debug\\conpty.dll', 'C:\\t\\debug\\OpenConsole.exe']);
+  });
+});
+
+describe('supervisorProfile', () => {
+  // What @tauri-apps/cli 2.12.6 passes its hooks (captured 2026-11-23 with a beforeBuildCommand that
+  // printed its environment): every hook gets TAURI_ENV_PLATFORM, _ARCH, _FAMILY, _PLATFORM_VERSION
+  // and _TARGET_TRIPLE; TAURI_ENV_DEBUG is "true" for `tauri dev` and `tauri build --debug`, and
+  // not set at all for a release `tauri build` (never "false").
+  const TAURI = { TAURI_ENV_ARCH: 'x86_64', TAURI_ENV_FAMILY: 'windows', TAURI_ENV_PLATFORM: 'windows', TAURI_ENV_PLATFORM_VERSION: '10.0.26200', TAURI_ENV_TARGET_TRIPLE: 'x86_64-pc-windows-msvc' };
+
+  it('is release for a release `tauri build`, which sets no TAURI_ENV_DEBUG', () => {
+    expect(supervisorProfile(TAURI, [])).toBe('release');
+  });
+
+  it('is debug for `tauri dev` and `tauri build --debug`', () => {
+    expect(supervisorProfile({ ...TAURI, TAURI_ENV_DEBUG: 'true' }, [])).toBe('debug');
+  });
+
+  it('is debug when run by hand (`pnpm dev`, `pnpm build`: no Tauri variables)', () => {
+    expect(supervisorProfile({}, [])).toBe('debug');
+    expect(supervisorProfile({ TAURI_ENV_DEBUG: 'false' }, [])).toBe('debug');
+  });
+
+  it('is what --release or --debug says, whatever the environment', () => {
+    expect(supervisorProfile({}, ['--release'])).toBe('release');
+    expect(supervisorProfile({ ...TAURI, TAURI_ENV_DEBUG: 'true' }, ['--release'])).toBe('release');
+    expect(supervisorProfile(TAURI, ['--debug'])).toBe('debug');
   });
 });

@@ -20,6 +20,23 @@ export function lockedExe(output, exe) {
 }
 
 /**
+ * The cargo profile to build the supervisor with: the desktop exe's. `--release` or `--debug` among
+ * the script's arguments decides. Otherwise, when the Tauri CLI runs it (as `beforeDevCommand` /
+ * `beforeBuildCommand`; it gives every hook TAURI_ENV_PLATFORM and the other TAURI_ENV_*
+ * variables), release unless TAURI_ENV_DEBUG is "true": Tauri 2 sets that only for `tauri dev`
+ * and `tauri build --debug`, and leaves it unset for a release build (it never sets "false", so
+ * testing for "false" built a debug supervisor for every release build). Run by hand (`pnpm dev`,
+ * `pnpm build`), debug.
+ * @returns {'release' | 'debug'}
+ */
+export function supervisorProfile(env, argv) {
+  if (argv.includes('--release')) return 'release';
+  if (argv.includes('--debug')) return 'debug';
+  const byTauri = Object.keys(env).some((k) => k.startsWith('TAURI_ENV_') && k !== 'TAURI_ENV_DEBUG');
+  return byTauri && env.TAURI_ENV_DEBUG !== 'true' ? 'release' : 'debug';
+}
+
+/**
  * Where cargo puts kaava-supervisor.exe: `<target>/<debug|release>/`, with `<target>` taken from
  * CARGO_TARGET_DIR as cargo takes it (relative to the directory cargo runs in, the repo root)
  * and `<root>/target` without it.

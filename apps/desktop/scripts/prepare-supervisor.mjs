@@ -1,4 +1,5 @@
-// Builds kaava-supervisor.exe next to the desktop exe, for the same profile (`pnpm dev` / `build`),
+// Builds kaava-supervisor.exe next to the desktop exe, for the same profile (`pnpm dev` / `build`;
+// `--release` / `--debug` to choose by hand),
 // in the target directory cargo uses (CARGO_TARGET_DIR, else <repo>/target), and checks that the
 // bundled ConPTY (conpty.dll + OpenConsole.exe, which the supervisor's build script puts there)
 // sits next to it.
@@ -13,10 +14,11 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterFailedBuild, missingConpty, stopWarning, supervisorExe } from './prepare-supervisor-lib.mjs';
+import { afterFailedBuild, missingConpty, stopWarning, supervisorExe, supervisorProfile } from './prepare-supervisor-lib.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-const release = process.env.TAURI_ENV_DEBUG === 'false';
+// The desktop exe's profile (see supervisorProfile: Tauri sets no TAURI_ENV_DEBUG for a release build).
+const release = supervisorProfile(process.env, process.argv.slice(2)) === 'release';
 const exe = supervisorExe(root, process.env, release);
 const stateDir = process.env.KAAVA_STATE_DIR || path.join(process.env.LOCALAPPDATA ?? '', 'Kaava');
 
@@ -88,6 +90,7 @@ function finish(ok) {
   process.exit(0);
 }
 
+console.error(`prepare-supervisor: building the ${release ? 'release' : 'debug'} kaava-supervisor (${exe})`);
 const first = build();
 if (first.ok) finish(true);
 
