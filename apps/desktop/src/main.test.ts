@@ -69,6 +69,7 @@ const session = (id: number): SessionInfo => ({ session_id: id, title: `S0${id} 
 
 /** Loads a fresh main.ts and returns its first socket, open and welcomed with `features`. */
 async function start(features: string[] | undefined): Promise<FakeSocket> {
+  testStart = performance.now();
   vi.resetModules();
   FakeSocket.all = [];
   document.body.innerHTML = `
@@ -85,7 +86,7 @@ function welcome(ws: FakeSocket, features: string[] | undefined): void {
   ws.receive(features === undefined ? { type: 'welcome', supervisor_version: '0.0.1' } : { type: 'welcome', supervisor_version: '0.0.1', features });
 }
 
-/** Records every write main.ts makes to any terminal (parsed at once); clears the switch measures. */
+/** Records every write main.ts makes to any terminal (parsed at once, so its callback runs at once). */
 async function spyWrites(): Promise<string[]> {
   const { Terminal } = await import('@xterm/xterm'); // the instance main.ts uses
   const writes: string[] = [];
@@ -93,10 +94,19 @@ async function spyWrites(): Promise<string[]> {
     writes.push(typeof data === 'string' ? data : new TextDecoder().decode(data));
     done?.();
   });
-  await new Promise((r) => setTimeout(r, 50)); // a measure an earlier test left for the next frame
-  performance.clearMeasures('kaava:switch');
   return writes;
 }
+
+/** When the current test started (`start`). */
+let testStart = 0;
+
+/**
+ * The `kaava:switch` measures of the current test. Measures are global, and an earlier test's
+ * terminals live on (each test loads main.ts afresh), so one of them can finish parsing and record
+ * a measure during a later test: only those that started in this test are its own.
+ */
+const switches = (): PerformanceMeasure[] =>
+  (performance.getEntriesByName('kaava:switch') as PerformanceMeasure[]).filter((m) => m.startTime >= testStart);
 
 const tabButtons = (): HTMLButtonElement[] => [...document.querySelectorAll<HTMLButtonElement>('#tabs button.tab')];
 
@@ -104,6 +114,12 @@ beforeEach(() => {
   stubBrowser();
   vi.stubGlobal('WebSocket', FakeSocket);
   vi.stubGlobal('ResizeObserver', class { observe(): void {} disconnect(): void {} });
+  // The next frame at once: a switch is measured in the same task as the parse that ends it, so a
+  // test needs no delay to see that a measure was (or was not) made.
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    cb(performance.now());
+    return 0;
+  });
   vi.spyOn(console, 'warn').mockImplementation(() => {}); // no WebGL in jsdom: the DOM renderer is used
 });
 
@@ -217,12 +233,11 @@ describe('main.ts streams only the tab shown from a supervisor that lists `pause
       writes.push(typeof data === 'string' ? data : new TextDecoder().decode(data));
       done?.();
     });
-    performance.clearMeasures('kaava:switch');
     ws.receive({ type: 'attached', session: session(2), kitty_flags: 0, catch_up: true });
     ws.receiveOutput(2, 'what it missed');
     expect(writes).toEqual(['', '', 'what it missed']); // the kitty-flags and replay markers, then the catch-up: no reset
-    await vi.waitFor(() => expect(performance.getEntriesByName('kaava:switch')).toHaveLength(1));
-    expect((performance.getEntriesByName('kaava:switch')[0] as PerformanceMeasure).detail).toEqual({ session: 2, bytes: 14 });
+    await vi.waitFor(() => expect(switches()).toHaveLength(1));
+    expect(switches()[0].detail).toEqual({ session: 2, bytes: 14 });
     writes.length = 0;
     ws.receive({ type: 'attached', session: session(2), kitty_flags: 0 });
     expect(writes[0]).toBe('\x1bc\x1b[?25h');
@@ -269,8 +284,7 @@ describe('main.ts streams only the tab shown from a supervisor that lists `pause
     ws.receive({ type: 'attached', session: session(2), kitty_flags: 0, catch_up: true });
     ws.receiveOutput(2, 'what it missed');
     expect(writes).toEqual(['', '', 'what it missed']); // no reset
-    await new Promise((r) => setTimeout(r, 50));
-    expect(performance.getEntriesByName('kaava:switch')).toHaveLength(0);
+    expect(switches()).toHaveLength(0);
   });
 
   it('a switch whose catch-up never came does not time a later resync', async () => {
@@ -282,13 +296,12 @@ describe('main.ts streams only the tab shown from a supervisor that lists `pause
     tabButtons()[2].click(); // pause 2, resume 3: the next switch
     ws.receive({ type: 'attached', session: session(2), kitty_flags: 0 }); // a resync, long after
     ws.receiveOutput(2, 'replay');
-    await new Promise((r) => setTimeout(r, 50));
-    expect(performance.getEntriesByName('kaava:switch')).toHaveLength(0);
+    expect(switches()).toHaveLength(0);
     ws.receive({ type: 'attached', session: session(3), kitty_flags: 0, catch_up: true });
     ws.receiveOutput(2, 'x');
     ws.receiveOutput(3, 'caught up');
-    await vi.waitFor(() => expect(performance.getEntriesByName('kaava:switch')).toHaveLength(1));
-    expect((performance.getEntriesByName('kaava:switch')[0] as PerformanceMeasure).detail).toEqual({ session: 3, bytes: 9 });
+    await vi.waitFor(() => expect(switches()).toHaveLength(1));
+    expect(switches()[0].detail).toEqual({ session: 3, bytes: 9 });
   });
 
   it('a switch disarms the previous one even when the tab left is not paused', async () => {
@@ -300,8 +313,7 @@ describe('main.ts streams only the tab shown from a supervisor that lists `pause
     ws.receive({ type: 'attached', session: { ...session(2), alive: false, exit_code: 0 }, kitty_flags: 0 });
     tabButtons()[2].click(); // 2 has ended: not paused; the next switch all the same
     ws.receiveOutput(2, 'its screen');
-    await new Promise((r) => setTimeout(r, 50));
-    expect(performance.getEntriesByName('kaava:switch')).toHaveLength(0);
+    expect(switches()).toHaveLength(0);
   });
 
   it('activity that was on its way when the tab was shown does not mark it', async () => {
