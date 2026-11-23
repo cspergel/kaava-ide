@@ -209,6 +209,15 @@ mod tests {
         assert_eq!(process_started(pid), Some(first));
         assert!(first > 116_444_736_000_000_000, "{first} is not after 1970 as a FILETIME");
         assert_eq!(process_started(dead_pid()), None);
+
+        // Exited, but still held open (here by `child`): its process object, times and pid live
+        // on, yet it is not running.
+        let mut child = std::process::Command::new(r"C:\Windows\System32\whoami.exe")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        child.wait().unwrap();
+        assert_eq!(process_started(child.id()), None, "an exited process must not count as running");
     }
 
     #[test]

@@ -446,6 +446,22 @@ async fn stop_refuses_a_listener_that_does_not_welcome_the_token() {
     }
 }
 
+/// Something accepts connections on the endpoint's port but never answers the WebSocket handshake
+/// (a hung supervisor, or another program). `stop` must give up, not hang.
+#[test]
+fn stop_gives_up_on_a_listener_that_never_answers() {
+    let state = tempfile::tempdir().unwrap();
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap(); // the OS completes connections; nobody reads
+    endpoint::write(state.path(), &naming_this_process(silent.local_addr().unwrap().port())).unwrap();
+
+    let mut child = Command::new(EXE).arg("stop").env("KAAVA_STATE_DIR", state.path()).stdin(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let status = wait_with_timeout(&mut child, Duration::from_secs(20)).expect("stop hung on a silent listener");
+    let mut err = String::new();
+    child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+    assert!(!status.success(), "{err}");
+    assert!(err.contains("did not accept"), "{err}");
+}
+
 /// The endpoint's pid now belongs to another process (here: this test), and something listens on
 /// its port: that is not the supervisor, so `stop` must not even connect.
 #[test]

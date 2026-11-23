@@ -7,7 +7,8 @@
 //! `portable_pty` target below `trace`: `CommandBuilder::new` traces every registry environment
 //! value, secrets included.)
 use std::{
-    path::{Path, PathBuf},
+    convert::Infallible,
+    path::Path,
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
@@ -83,13 +84,14 @@ async fn run(state_dir: &Path) -> Result<()> {
     let ep = Endpoint { port, token: token.clone(), pid, started };
     endpoint::write(state_dir, &ep).context("write endpoint file")?;
     eprintln!("kaava-supervisor {} listening on 127.0.0.1:{port} (pid {pid})", env!("CARGO_PKG_VERSION"));
-    let keeper = tokio::spawn(keep_endpoint(state_dir.to_path_buf(), ep));
 
     let manager = Arc::new(SessionManager::new(SCROLLBACK_CAP));
-    let result = server::serve(listener, token.into(), manager, shutdown).await;
-    // Stopped, and done with any write under way, before the file is removed: or it would come back.
-    keeper.abort();
-    let _ = keeper.await;
+    // The endpoint keeper runs alongside `serve` in this task and is dropped when `serve` returns
+    // (never mid-write: its writes do not await), so it cannot bring the file back after removal.
+    let result = tokio::select! {
+        result = server::serve(listener, token.into(), manager, shutdown) => result,
+        never = keep_endpoint(state_dir, &ep) => match never {},
+    };
     endpoint::remove_if_owned(state_dir, pid);
     match &result {
         Ok(()) => eprintln!("kaava-supervisor stopped"),
@@ -102,16 +104,16 @@ async fn run(state_dir: &Path) -> Result<()> {
 /// by a cleanup tool, or overwritten). While this process holds the instance lock no other
 /// supervisor can serve this state directory, so without its file it would run on unreachable:
 /// `stop` would call it not running, and every new `run` would wait out [`LOCK_WAIT`] and fail.
-async fn keep_endpoint(state_dir: PathBuf, ep: Endpoint) {
+async fn keep_endpoint(state_dir: &Path, ep: &Endpoint) -> Infallible {
     let mut failing = false;
     loop {
         tokio::time::sleep(ENDPOINT_CHECK).await;
-        if endpoint::read(&state_dir).as_ref() == Some(&ep) {
+        if endpoint::read(state_dir).as_ref() == Some(ep) {
             failing = false;
             continue;
         }
         // Same token, port and pid; written atomically and private, like the first time.
-        match endpoint::write(&state_dir, &ep) {
+        match endpoint::write(state_dir, ep) {
             Ok(()) => {
                 eprintln!("endpoint file was missing or not this supervisor's; rewrote it");
                 failing = false;
@@ -142,20 +144,22 @@ async fn stop(state_dir: &Path) -> Result<()> {
         eprintln!("kaava-supervisor (pid {}) is already shutting down; waiting for it to exit", ep.pid);
         return wait_for_exit(process, ep.pid).await;
     }
-    let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{}", ep.port)).await.context("connect to the supervisor")?;
-    ws.send(Message::Text(serde_json::to_string(&ClientMsg::Hello { token: ep.token.clone() })?.into())).await?;
-    let welcomed = tokio::time::timeout(HELLO_WAIT, async {
+    // The handshake is bounded too: a listener that never answers must not hang `stop`.
+    let hello = tokio::time::timeout(HELLO_WAIT, async {
+        let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{}", ep.port)).await.context("connect to the supervisor")?;
+        ws.send(Message::Text(serde_json::to_string(&ClientMsg::Hello { token: ep.token.clone() })?.into())).await?;
         while let Some(frame) = ws.next().await {
             if let Message::Text(t) = frame? {
-                return anyhow::Ok(matches!(serde_json::from_str(t.as_str()), Ok(ServerMsg::Welcome { .. })));
+                let welcomed = matches!(serde_json::from_str(t.as_str()), Ok(ServerMsg::Welcome { .. }));
+                return anyhow::Ok(welcomed.then_some(ws));
             }
         }
-        Ok(false)
+        Ok(None)
     })
     .await;
-    if !matches!(welcomed, Ok(Ok(true))) {
+    let Ok(Ok(Some(mut ws))) = hello else {
         bail!("the process on port {} (pid {}) did not accept the endpoint file's token", ep.port, ep.pid);
-    }
+    };
     ws.send(Message::Text(serde_json::to_string(&ClientMsg::Shutdown)?.into())).await?;
     // It closes its sessions, removes its endpoint file, then exits.
     wait_for_exit(process, ep.pid).await
