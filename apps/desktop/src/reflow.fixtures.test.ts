@@ -32,15 +32,10 @@ function finalSize(s: Scenario): [number, number] {
  * writer is engine/snapshot.rs). Any other difference, or one of these going away, fails.
  */
 const SNAPSHOT_KNOWN: Record<string, string> = {
-  combining_marks_across_a_wrap_point: 'a row ending in a combining mark at the last column, followed by a wrapped row, is drawn a row short',
-  'recorded_flood-tail': 'the cold history drops lines when its line cap falls with the hot budget (hot_lines grows at a narrower width): 9 415 lines drawn, 10 020 in the reference',
-  recorded_torture_flips: 'after the 2 <-> 200 column flips with a cold history, rows of the history are drawn out of order',
-  'found-4': "the alternate screen's first line is wrapped: a snapshot starts it unwrapped",
+  combining_marks_across_a_wrap_point: "the reflow (copyCellsFrom's combined-data FIXME, ported by P7) gives narrow cells a width of 2, which printing cannot: the rest of the line is laid out a cell further, a row short",
+  'recorded_flood-tail': 'over 10 000 lines, xterm.js trims by rows as it reflows and the engine keeps whole lines (Risk 5): the snapshot carries 10 more of the oldest lines (10 030 drawn, 10 020 in the reference); every line the reference has is drawn as it is',
   'found-12': "the alternate screen's own history (it keeps lines up to the rows it had when last cleared) is not in the snapshot",
   'found-74': "the alternate screen's own history (it keeps lines up to the rows it had when last cleared) is not in the snapshot",
-  'found-1893': "a one-row alternate screen whose only row is wrapped: the snapshot's wrapped-first-row start needs a second row",
-  parser_reverse_wrap_45: 'reverse wraparound (?45, Term::reverse_wraparound) is not written by the snapshot',
-  parser_reverse_wrap_over_soft_wrap: 'reverse wraparound (?45, Term::reverse_wraparound) is not written by the snapshot',
 };
 
 describe.each(scenarios)('%s', { timeout: 120_000 }, (file) => {

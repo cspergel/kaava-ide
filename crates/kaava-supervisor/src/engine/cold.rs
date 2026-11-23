@@ -11,9 +11,12 @@
 //! it came first: its own pen, and a pending wrap entered as the writer enters one.
 use std::collections::VecDeque;
 
-use alacritty_terminal::{grid::Row, term::cell::Cell};
+use alacritty_terminal::{
+    grid::Row,
+    term::cell::{Cell, Hyperlink},
+};
 
-use super::snapshot::{End, Rows};
+use super::snapshot::{Pen, Rows, render_cold};
 
 /// Bytes of history text kept (the plan's memory strategy).
 pub const COLD_CAP: usize = 1024 * 1024;
@@ -21,10 +24,12 @@ pub const COLD_CAP: usize = 1024 * 1024;
 /// (`TERMINAL_OPTIONS.scrollback` in apps/desktop/src/main.ts).
 pub const SCROLLBACK_LINES: usize = 10_000;
 
-/// Lines the cold part keeps while the hot part keeps `hot_lines` rows. (The line still open is
-/// held to xterm.js's scrollback in rows, [`SCROLLBACK_LINES`].)
-pub fn max_lines(hot_lines: usize) -> usize {
-    SCROLLBACK_LINES.saturating_sub(hot_lines)
+/// Complete lines the cold part keeps, whatever the hot part keeps: xterm.js's scrollback. With
+/// the hot rows on top, a snapshot can carry more than xterm.js keeps (it drops the oldest itself),
+/// but never fewer: a cap that fell as `hot_lines` grew (at a narrower width) would drop lines for
+/// good, which xterm.js still has. The line still open is held to as many rows.
+pub fn max_lines(_hot_lines: usize) -> usize {
+    SCROLLBACK_LINES
 }
 
 #[derive(Default)]
@@ -33,9 +38,12 @@ pub struct Cold {
     bytes: VecDeque<u8>,
     /// The length of each complete logical line in `bytes`, oldest first.
     lines: VecDeque<usize>,
-    /// The length of each row of the line still open (its last row continues into the hot part),
-    /// at the end of `bytes`, oldest first. It is not in `lines` yet.
-    open: VecDeque<usize>,
+    /// Each row of the line still open (its last row continues into the hot part), at the end of
+    /// `bytes`, oldest first: its length, and the pen and link it starts with. It is not in
+    /// `lines` yet.
+    open: VecDeque<(usize, Option<Pen>, Option<Hyperlink>)>,
+    /// The pen and link the oldest row held starts with, once the rows before it were dropped.
+    head: (Option<Pen>, Option<Hyperlink>),
     /// The oldest line held lost its first rows (to the caps): it starts with a row that
     /// continues one no longer there.
     cut: bool,
@@ -62,10 +70,8 @@ impl Cold {
         }
         let mut out = std::mem::take(&mut self.scratch);
         out.clear();
-        if self.rows.open() {
-            self.rows.forget_pen();
-        }
-        self.rows.row(&mut out, row, row.len(), if continues { End::Wraps } else { End::Breaks });
+        let (pen, link) = self.rows.state();
+        self.rows.cold_row(&mut out, row, continues);
         // Room first, so the text never grows past the cap (nor its buffer: grown by hand).
         self.evict(out.len());
         let need = self.bytes.len() + out.len();
@@ -74,10 +80,10 @@ impl Cold {
             self.bytes.reserve_exact(target - self.bytes.len());
         }
         self.bytes.extend(&out);
-        self.open.push_back(out.len());
+        self.open.push_back((out.len(), pen, link));
         self.scratch = out;
         if !continues {
-            self.lines.push_back(self.open.drain(..).sum());
+            self.lines.push_back(self.open.drain(..).map(|r| r.0).sum());
         }
         self.evict(0);
     }
@@ -92,12 +98,16 @@ impl Cold {
             if !self.lines.is_empty() && (over || past) {
                 let len = self.lines.pop_front().expect("a line");
                 self.bytes.drain(..len);
-                // Only the oldest line can have been cut.
+                // Only the oldest line can have been cut. Lines start with the default pen.
                 self.cut = false;
+                self.head = (Some(Pen::default()), None);
             } else if !self.open.is_empty() && (over || self.open.len() > SCROLLBACK_LINES) {
-                let len = self.open.pop_front().expect("a row");
+                let (len, ..) = self.open.pop_front().expect("a row");
                 self.bytes.drain(..len);
                 self.cut = true;
+                if let Some((_, pen, link)) = self.open.front() {
+                    self.head = (*pen, link.clone());
+                }
             } else {
                 return;
             }
@@ -109,26 +119,35 @@ impl Cold {
         *self = Self { max_lines: self.max_lines, ..Self::default() };
     }
 
-    /// The row writer's state after the last row: a snapshot continues from it.
-    pub(crate) fn rows(&self) -> &Rows {
-        &self.rows
-    }
-
     /// The text held, as one copy (without what [`Cold::write_to`] adds for a cut line).
     pub fn bytes(&self) -> Vec<u8> {
         let (a, b) = self.bytes.as_slices();
         [a, b].concat()
     }
 
-    /// Appends the history to `out`, a terminal just reset and `cols` wide. A line cut short
-    /// starts with a row xterm.js marks wrapped (`snapshot::start_wrapped`).
-    pub fn write_to(&self, out: &mut Vec<u8>, cols: usize) {
+    /// Appends the history to `out`, a terminal just reset and `cols` wide, laid out at that
+    /// width (`snapshot::render_cold`), and returns the row writer's state for the rows after it.
+    /// A line cut short starts with a row xterm.js marks wrapped (`snapshot::start_wrapped`),
+    /// with the pen and link its first row had.
+    pub(crate) fn write_to(&self, out: &mut Vec<u8>, cols: usize, screen_rows: usize) -> Rows {
+        let mut rows = Rows::default();
         if self.cut {
-            super::snapshot::start_wrapped(out, cols);
+            super::snapshot::start_wrapped(out, cols, screen_rows, false);
+            rows.set_pen(out, self.head.0.unwrap_or_default());
+            rows.set_link(out, self.head.1.clone());
         }
+        // The run of erased cells the open line ends with (the hot part goes on after it).
+        let mut after = self.rows.clone();
+        let mut tail = Vec::new();
+        after.flush_gap(&mut tail);
         let (a, b) = self.bytes.as_slices();
-        out.extend_from_slice(a);
-        out.extend_from_slice(b);
+        let open = self.rows.open();
+        if b.is_empty() && tail.is_empty() {
+            render_cold(out, a, cols, open);
+        } else {
+            render_cold(out, &[a, b, &tail].concat(), cols, open);
+        }
+        after
     }
 
     /// Whether the last line held is still open: it continues in the hot part.
@@ -214,8 +233,8 @@ mod tests {
 
     #[test]
     fn lines_beyond_xterms_scrollback_are_not_kept() {
-        assert_eq!(max_lines(510), 9_490);
-        assert_eq!(max_lines(20_000), 0);
+        assert_eq!(max_lines(510), SCROLLBACK_LINES);
+        assert_eq!(max_lines(2_000), SCROLLBACK_LINES, "not fewer once the hot part holds more");
     }
 
     #[test]
@@ -234,7 +253,7 @@ mod tests {
         // A snapshot starts it on a row xterm.js marks wrapped: `cols` spaces, one more that
         // wraps, then DL of the first row.
         let mut out = Vec::new();
-        cold.write_to(&mut out, 4);
+        cold.write_to(&mut out, 4, 3);
         assert!(out.starts_with(b"     \x1b[H\x1b[M5566"), "{:?}", String::from_utf8_lossy(&out[..20]));
         // The line ends: it stays cut until it is evicted itself.
         cold.push_row(&row("e", 2, true), false);
@@ -262,9 +281,9 @@ mod tests {
     }
 
     #[test]
-    fn a_row_continuing_another_writes_its_own_pen() {
-        // So the rows before it can be dropped: a red line over two rows sets red twice. The
-        // default pen needs no SGR (a terminal just reset has it).
+    fn the_pen_carries_across_the_rows_of_a_line() {
+        // Nothing in the text depends on where the line's rows were cut: xterm.js lays it out
+        // again at the width it is drawn at.
         let red = |text: &str, wrapped: bool| {
             let mut r = row(text, 4, wrapped);
             for x in 0..text.len() {
@@ -278,7 +297,36 @@ mod tests {
         cold.push_row(&red("rr", true), false);
         cold.push_row(&row("abcd", 4, false), true);
         cold.push_row(&row("ef", 4, true), false);
-        assert_eq!(String::from_utf8_lossy(&cold.bytes()), "\x1b[0;31mrrrr\x1b[0;31mrr\x1b[0m\r\nabcdef\r\n");
+        assert_eq!(String::from_utf8_lossy(&cold.bytes()), "\x1b[0;31mrrrrrr\x1b[0m\r\nabcdef\r\n");
+        // Once the rows before it are dropped, a row starts with the pen it had.
+        let mut cold = Cold::default();
+        cold.set_max_lines(10);
+        cold.push_row(&red("rrrr", false), true);
+        for _ in 0..SCROLLBACK_LINES {
+            cold.push_row(&red("rrrr", true), true);
+        }
+        let mut out = Vec::new();
+        cold.write_to(&mut out, 4, 3);
+        assert!(out.starts_with(b"     \x1b[H\x1b[M\x1b[0;31mrrrr"), "{:?}", String::from_utf8_lossy(&out[..30]));
+    }
+
+    #[test]
+    fn erased_runs_are_laid_out_at_the_width_drawn() {
+        // `a\tb` held at 20 columns, drawn at 5: the run of erased cells wraps as xterm.js's
+        // reflow wraps it (here: one row of four erased cells, then `b` after three more).
+        let mut r = row("a", 20, false);
+        r[Column(8)].c = 'b';
+        r[Column(8)].flags = Flags::WRITTEN;
+        let mut cold = Cold::default();
+        cold.set_max_lines(10);
+        cold.push_row(&r, false);
+        assert_eq!(cold.bytes(), b"a\xff\x00\x07b\r\n");
+        let mut out = Vec::new();
+        cold.write_to(&mut out, 20, 3);
+        assert_eq!(String::from_utf8_lossy(&out), "a\x1b[7Cb\r\n");
+        let mut out = Vec::new();
+        cold.write_to(&mut out, 5, 3);
+        assert_eq!(String::from_utf8_lossy(&out), "a\x1b[3C\x1b[0m\u{65e5}\r\x1b[0m\x1b[2X\x1b[3Cb\r\n");
     }
 
     #[test]
@@ -290,7 +338,7 @@ mod tests {
         cold.push_row(&row("g", 4, true), false);
         assert!(cold.cut());
         let mut out = Vec::new();
-        cold.write_to(&mut out, 4);
+        cold.write_to(&mut out, 4, 3);
         assert_eq!(out, b"     \x1b[H\x1b[Mcdefg\r\n");
         // Not once something is held.
         let mut cold = Cold::default();

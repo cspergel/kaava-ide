@@ -178,22 +178,35 @@ const CLOSE_LINK: &[u8] = b"\x1b]8;;\x1b\\";
 /// Writes rows: the pen and the link carry from one row to the next within a logical line.
 #[derive(Clone)]
 pub(crate) struct Rows {
-    /// The pen the output leaves set; `None`: not known, the next cell writes its own (the cold
-    /// history writes each row that continues another as if it came first, see `forget_pen`).
+    /// The pen the output leaves set; `None`: not known, so the next cell writes its own.
     pen: Option<Pen>,
     link: Option<Hyperlink>,
     /// The last row written continues on the next one.
     open: bool,
     /// The last row ended by wrapping with a wide char (see `row`) printed in this background.
     wrap_fill: Option<Color>,
+    /// The cold writer (`cold_row`): erased cells not written yet, of one background; a run
+    /// goes on across the rows of a logical line.
+    gap: Option<(usize, Color)>,
+    /// The cold writer: the last row ended with an erased cell that may be a placeholder.
+    placeholder: bool,
 }
 
 /// A terminal just reset: the default pen, no link.
 impl Default for Rows {
     fn default() -> Self {
-        Self { pen: Some(Pen::default()), link: None, open: false, wrap_fill: None }
+        Self { pen: Some(Pen::default()), link: None, open: false, wrap_fill: None, gap: None, placeholder: false }
     }
 }
+
+/// In the cold history's text, a run of erased cells (see `Rows::cold_row`): this byte (never in
+/// UTF-8), the kind, then the count (LEB128).
+const GAP: u8 = 0xff;
+/// Gap kinds: the default background (skipped over); the background of the pen just set
+/// (erased); the same to the row's end, ending the line (EL).
+const GAP_DEFAULT: u8 = 0;
+const GAP_ERASE: u8 = 1;
+const GAP_TO_END: u8 = 2;
 
 /// How a row written by [`Rows::row`] ends.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -244,16 +257,6 @@ impl Rows {
         self.open = true;
     }
 
-    /// Makes the next row's text independent of the rows before it: unless the pen they left
-    /// is the default one (the pen of a terminal just reset), it is forgotten, so the next cell
-    /// writes its own SGR. The cold history does this before each row that continues another,
-    /// so the oldest rows of a line can be dropped.
-    pub(crate) fn forget_pen(&mut self) {
-        if self.pen != Some(Pen::default()) {
-            self.pen = None;
-        }
-    }
-
     pub(crate) fn set_pen(&mut self, out: &mut Vec<u8>, pen: Pen) {
         if Some(pen) != self.pen {
             pen.write_sgr(out);
@@ -261,7 +264,7 @@ impl Rows {
         }
     }
 
-    fn set_link(&mut self, out: &mut Vec<u8>, link: Option<Hyperlink>) {
+    pub(crate) fn set_link(&mut self, out: &mut Vec<u8>, link: Option<Hyperlink>) {
         if link != self.link {
             match &link {
                 Some(l) => open_link(out, l),
@@ -300,7 +303,8 @@ impl Rows {
         // the background of the pen that printed (its erase attribute): `fill`, which erased
         // cells of another background must then be erased from.
         let mut fill = default_bg;
-        if std::mem::take(&mut self.open) {
+        let entered = std::mem::take(&mut self.open);
+        if entered {
             fill = self.wrap_fill.take().unwrap_or(cells[0].bg);
             if !printed(&cells[0]) || cells[0].flags.contains(Flags::ZERO_WIDTH) {
                 // The row continues the one before, which left a wrap pending (or wrapped
@@ -393,7 +397,8 @@ impl Rows {
                 self.set_link(out, None);
                 let pen = self.erase_pen(bg);
                 self.set_pen(out, pen);
-                if to_end {
+                // Not EL from the first column of a wrapped row: that also clears the wrap.
+                if to_end && !(entered && x == 0) {
                     out.extend_from_slice(b"\x1b[K");
                 } else {
                     csi_n(out, end - x, b'X');
@@ -443,6 +448,329 @@ impl Rows {
         self.set_pen(out, Pen::default());
         out.extend_from_slice(b"\r\n");
     }
+
+    /// The pen and link the next row starts with (the cold history keeps them for each row of a
+    /// line still open, to start it there once the rows before it are dropped).
+    pub(crate) fn state(&self) -> (Option<Pen>, Option<Hyperlink>) {
+        (self.pen, self.link.clone())
+    }
+
+    /// Writes the row of the cold history (all `row.len()` cells) in a form that does not depend
+    /// on the width it had: printed cells as [`Rows::row`] writes them, with their pen and link
+    /// (which carry on across the rows of a line); a run of erased cells as a [`GAP`], merged
+    /// across rows, which [`render_cold`] turns into moves and erases at the width it is drawn
+    /// at, as xterm.js's reflow would have laid it out; no wrap tricks (a wide char that did
+    /// not fit leaves a placeholder, which is not a cell of the line: drawn, it wraps again where
+    /// it does not fit). A null cell keeps only its background. With `continues`, the line goes
+    /// on in the next row; else it ends (default pen, CRLF).
+    pub(crate) fn cold_row(&mut self, out: &mut Vec<u8>, row: &Row<Cell>, continues: bool) {
+        let cells = &row[..];
+        let cols = cells.len();
+        out.reserve(cols + 16);
+        // A null cell ending the row before, where this one starts with a wide char, is the
+        // placeholder of a wide char that did not fit (as xterm.js's reflow leaves it, a plain
+        // null cell), not a cell of the line.
+        if std::mem::take(&mut self.placeholder) && cells[0].flags.contains(Flags::WIDE_CHAR) {
+            match &mut self.gap {
+                Some((1, _)) => self.gap = None,
+                Some((n, _)) => *n -= 1,
+                None => {}
+            }
+        }
+        let mut x = 0;
+        while x < cols {
+            let cell = &cells[x];
+            if printed(cell) {
+                self.flush_gap(out);
+                if cell.flags.contains(Flags::ZERO_WIDTH) {
+                    // As in `row`: a CSI keeps it from joining the cell before.
+                    let pen = Pen::of(cell);
+                    pen.write_sgr(out);
+                    self.pen = Some(pen);
+                    self.set_link(out, cell.hyperlink());
+                    print_cell(out, cell);
+                    x += 1;
+                    continue;
+                }
+                if !self.plain(cell) {
+                    self.set_pen(out, Pen::of(cell));
+                    self.set_link(out, cell.hyperlink());
+                }
+                print_cell(out, cell);
+                x += if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+                continue;
+            }
+            if continues && x == cols - 1 && cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+                break;
+            }
+            match &mut self.gap {
+                Some((n, bg)) if *bg == cell.bg => *n += 1,
+                _ => {
+                    self.flush_gap(out);
+                    self.gap = Some((1, cell.bg));
+                }
+            }
+            x += 1;
+        }
+        self.placeholder = continues && x == cols && !printed(&cells[cols - 1]) && !cells[cols - 1].flags.contains(Flags::WIDE_CHAR_SPACER);
+        if !continues {
+            // Trailing erased cells: the default ones are as a reset terminal has them; others
+            // run to the row's end (EL).
+            match self.gap.take() {
+                Some((_, bg)) if bg != Color::Named(NamedColor::Background) => {
+                    self.set_link(out, None);
+                    self.set_pen(out, Pen { bg, ..Pen::default() });
+                    out.extend_from_slice(&[GAP, GAP_TO_END, 0]);
+                }
+                _ => {}
+            }
+            self.end_line(out);
+        }
+        self.open = continues;
+    }
+
+    /// Writes the pending run of erased cells, if any.
+    pub(crate) fn flush_gap(&mut self, out: &mut Vec<u8>) {
+        let Some((n, bg)) = self.gap.take() else { return };
+        let kind = if bg == Color::Named(NamedColor::Background) {
+            GAP_DEFAULT
+        } else {
+            self.set_link(out, None);
+            self.set_pen(out, Pen { bg, ..Pen::default() });
+            GAP_ERASE
+        };
+        out.extend_from_slice(&[GAP, kind]);
+        let mut n = n;
+        loop {
+            let low = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(low);
+                break;
+            }
+            out.push(low | 0x80);
+        }
+    }
+
+}
+
+/// What [`render_cold`] tracks through the cold text: the column xterm.js's autowrap reaches,
+/// and the last SGR and OSC 8 written (to restore them after a wrap it makes).
+struct Layout<'a> {
+    cols: usize,
+    x: usize,
+    /// A zero-width char printed now joins the cell before (no sequence since it).
+    joinable: bool,
+    pen: &'a [u8],
+    link: Option<&'a [u8]>,
+}
+
+impl<'a> Layout<'a> {
+    /// Moves over `cells` cells as xterm.js prints: past the row's end, it wraps first.
+    fn print(&mut self, cells: usize) {
+        if self.x + cells > self.cols {
+            self.x = cells;
+        } else {
+            self.x += cells;
+        }
+    }
+
+    /// Follows `text` (no gap in it): prints, SGR, OSC 8, CR.
+    fn follow(&mut self, text: &'a [u8]) {
+        let mut i = 0;
+        while i < text.len() {
+            let b = text[i];
+            if b == 0x1b {
+                let end = sequence_end(text, i);
+                let seq = &text[i..end];
+                if seq.len() > 2 && seq[1] == b'[' && seq[seq.len() - 1] == b'm' {
+                    self.pen = seq;
+                } else if seq.starts_with(b"\x1b]8;") {
+                    self.link = (!seq.starts_with(CLOSE_LINK)).then_some(seq);
+                }
+                self.joinable = false;
+                i = end;
+                continue;
+            }
+            match b {
+                b'\r' => {
+                    self.x = 0;
+                    i += 1;
+                    continue;
+                }
+                b'\n' => {
+                    i += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            let len = utf8_len(b);
+            let c = std::str::from_utf8(&text[i..(i + len).min(text.len())]).ok().and_then(|s| s.chars().next()).unwrap_or(' ');
+            match super::width::char_width(c).unwrap_or(0) {
+                0 if self.joinable => {}
+                0 => self.print(1),
+                w => self.print(w),
+            }
+            self.joinable = true;
+            i += len;
+        }
+    }
+
+    /// Writes a run of `n` erased cells (`kind`) from the column reached: CUF over default ones,
+    /// ECH (with the pen just set) for others, EL for a run to the line's end. Where the run
+    /// reaches the row's end and more of the line follows (`more`), the row must wrap with its
+    /// last cell erased: a wide char that does not fit wraps it (as `Rows::row` does).
+    fn gap(&mut self, out: &mut Vec<u8>, kind: u8, mut n: usize, more: bool) {
+        if kind == GAP_TO_END {
+            if self.x == 0 {
+                // EL from the first column would also clear a wrap.
+                csi_n(out, self.cols, b'X');
+            } else {
+                out.extend_from_slice(b"\x1b[K");
+            }
+            return;
+        }
+        let default = kind == GAP_DEFAULT;
+        while n > 0 {
+            if self.x >= self.cols {
+                // A wrap pending: into the next row with a space, erased again below (with the
+                // default background, for a default run).
+                if default {
+                    out.extend_from_slice(b"\x1b[0m");
+                }
+                out.extend_from_slice(b" \x1b[D\x1b[X");
+                if default {
+                    self.restore_pen(out);
+                }
+                self.x = 0;
+            }
+            let k = n.min(self.cols - self.x);
+            n -= k;
+            if !default {
+                csi_n(out, k, b'X');
+            }
+            if self.x + k == self.cols && (n > 0 || more) {
+                if k > 1 {
+                    csi_n(out, k - 1, b'C');
+                }
+                if default {
+                    out.extend_from_slice(b"\x1b[0m");
+                }
+                if self.link.is_some() {
+                    out.extend_from_slice(CLOSE_LINK);
+                }
+                out.extend_from_slice("\u{65e5}\r\x1b[0m\x1b[2X".as_bytes());
+                self.restore_pen(out);
+                if let Some(link) = self.link {
+                    out.extend_from_slice(link);
+                }
+                self.x = 0;
+            } else if n > 0 || more {
+                csi_n(out, k, b'C');
+                self.x += k;
+            }
+        }
+        self.joinable = false;
+    }
+
+    fn restore_pen(&self, out: &mut Vec<u8>) {
+        if self.pen != b"\x1b[0m" {
+            out.extend_from_slice(self.pen);
+        }
+    }
+}
+
+/// The end of the escape sequence at `text[at]` (CSI, or OSC up to ST or BEL).
+fn sequence_end(text: &[u8], at: usize) -> usize {
+    match text.get(at + 1) {
+        Some(b'[') => text[at + 2..].iter().position(|b| (0x40..=0x7e).contains(b)).map_or(text.len(), |p| at + 3 + p),
+        Some(b']') => {
+            let mut i = at + 2;
+            while i < text.len() {
+                if text[i] == 0x07 {
+                    return i + 1;
+                }
+                if text[i] == 0x1b && text.get(i + 1) == Some(&b'\\') {
+                    return i + 2;
+                }
+                i += 1;
+            }
+            text.len()
+        }
+        _ => (at + 2).min(text.len()),
+    }
+}
+
+fn utf8_len(lead: u8) -> usize {
+    match lead {
+        0xf0.. => 4,
+        0xe0.. => 3,
+        0xc0.. => 2,
+        _ => 1,
+    }
+}
+
+/// Reads the count of a [`GAP`] at `text[at..]`: (count, bytes read).
+fn gap_count(text: &[u8], at: usize) -> (usize, usize) {
+    let (mut n, mut shift, mut i) = (0usize, 0, at);
+    while let Some(&b) = text.get(i) {
+        n |= usize::from(b & 0x7f) << shift;
+        shift += 7;
+        i += 1;
+        if b & 0x80 == 0 {
+            break;
+        }
+    }
+    (n, i - at)
+}
+
+/// Whether anything is printed in `text` before its line ends (CR); `open`: the text ends a line
+/// that goes on (in the hot history).
+fn prints_before_line_end(text: &[u8], open: bool) -> bool {
+    let mut i = 0;
+    while i < text.len() {
+        match text[i] {
+            0x1b => i = sequence_end(text, i),
+            GAP => i += 2 + gap_count(text, i + 2).1,
+            b'\r' => return false,
+            _ => return true,
+        }
+    }
+    open
+}
+
+/// Appends the cold history's text (`Rows::cold_row`) drawn at `cols` columns from the start of
+/// a row: lines without a [`GAP`] as they are (xterm.js's autowrap lays them out as its reflow
+/// would), the others with their runs of erased cells laid out at this width. `open`: the last
+/// line goes on in the hot history.
+pub(crate) fn render_cold(out: &mut Vec<u8>, text: &[u8], cols: usize, open: bool) {
+    let Some(first) = memchr::memchr(GAP, text) else {
+        out.extend_from_slice(text);
+        return;
+    };
+    // Up to the line with the first gap, as it is.
+    let mut at = memchr::memrchr(b'\n', &text[..first]).map_or(0, |p| p + 1);
+    out.extend_from_slice(&text[..at]);
+    let mut layout = Layout { cols, x: 0, joinable: false, pen: b"\x1b[0m", link: None };
+    while at < text.len() {
+        let Some(next) = memchr::memchr(GAP, &text[at..]).map(|p| at + p) else {
+            out.extend_from_slice(&text[at..]);
+            return;
+        };
+        // A line with no gap before it starts fresh: copy it, and restart the layout.
+        if let Some(p) = memchr::memrchr(b'\n', &text[at..next]) {
+            out.extend_from_slice(&text[at..=at + p]);
+            at += p + 1;
+            layout = Layout { cols, x: 0, joinable: false, pen: b"\x1b[0m", link: None };
+        }
+        layout.follow(&text[at..next]);
+        out.extend_from_slice(&text[at..next]);
+        let kind = text[next + 1];
+        let (n, len) = gap_count(text, next + 2);
+        at = next + 2 + len;
+        let more = prints_before_line_end(&text[at..], open);
+        layout.gap(out, kind, n, more);
+    }
 }
 
 /// From the first column of a terminal's first row, just reset: makes it a row xterm.js marks
@@ -450,10 +778,16 @@ impl Rows {
 /// dropped the start of a line, or `CSI S` or DL removed it). A row of `cols` spaces is printed,
 /// one more space wraps into the next row (which xterm.js and the engine mark wrapped), and DL
 /// removes the first, leaving the cursor at the start of the wrapped row. Its first cell holds
-/// a space, which the row written next replaces.
-pub(crate) fn start_wrapped(out: &mut Vec<u8>, cols: usize) {
+/// a space, which the row written next replaces. On a screen of one row the first row scrolls
+/// off instead: gone in the alternate buffer (no DL then), but kept in the main one's scrollback,
+/// so there the row is left unwrapped. Returns whether it is wrapped.
+pub(crate) fn start_wrapped(out: &mut Vec<u8>, cols: usize, rows: usize, alternate: bool) -> bool {
+    if rows == 1 && !alternate {
+        return false;
+    }
     out.resize(out.len() + cols + 1, b' ');
-    out.extend_from_slice(b"\x1b[H\x1b[M");
+    out.extend_from_slice(if rows == 1 { b"\r" } else { b"\x1b[H\x1b[M" });
+    true
 }
 
 fn cup(out: &mut Vec<u8>, line: usize, column: usize) {
@@ -526,13 +860,12 @@ fn grid_rows(rows: &mut Rows, grid: &Grid<Cell>, out: &mut Vec<u8>) {
 /// writes a query.
 pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     let cols = term.columns();
-    cold.write_to(out, cols);
     // A logical line the cold part holds only the start of continues in the hot part.
-    let mut rows = cold.rows().clone();
+    let screen = term.screen_lines();
+    let mut rows = cold.write_to(out, cols, screen);
     let main = term.main_grid();
-    if cold.is_empty() && main[Line(-(main.history_size() as i32))].wrapped() {
-        // The oldest row continues one no longer there (`CSI S` or DL removed it).
-        start_wrapped(out, cols);
+    // The oldest row continues one no longer there (`CSI S` or DL removed it).
+    if cold.is_empty() && main[Line(-(main.history_size() as i32))].wrapped() && start_wrapped(out, cols, screen, false) {
         rows.set_open();
     }
     let mode = *term.mode();
@@ -547,8 +880,7 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
         rows.set_pen(out, Pen::default());
         out.extend_from_slice(b"\x1b[2J\x1b[H");
         rows.open = false;
-        if term.grid()[Line(0)].wrapped() {
-            start_wrapped(out, cols);
+        if term.grid()[Line(0)].wrapped() && start_wrapped(out, cols, screen, true) {
             rows.set_open();
         }
     }
@@ -605,6 +937,8 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
         (mode.contains(TermMode::LINE_FEED_NEW_LINE), b"\x1b[20h"),
         // Last: the rows above are written with autowrap on.
         (!mode.contains(TermMode::LINE_WRAP), b"\x1b[?7l"),
+        // After the rows too: with it, a CUB from the first column would go up a row.
+        (term.reverse_wraparound(), b"\x1b[?45h"),
         (win32, b"\x1b[?9001h"),
     ] {
         if on {
@@ -651,7 +985,7 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
 
 /// DEC private modes a snapshot may set or reset (`write`'s list, the alternate screen, the
 /// cursor's visibility, origin mode).
-const AUDIT_DEC_MODES: [u32; 15] = [1, 6, 7, 25, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1042, 1049, 2004, 9001];
+const AUDIT_DEC_MODES: [u32; 16] = [1, 6, 7, 25, 45, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1042, 1049, 2004, 9001];
 
 /// Checks a snapshot against the sequences [`write`] may write: text, CR, LF, SO, SI; `ESC 7`,
 /// `ESC =`, `ESC ( B|0`, `ESC ) B|0`; CSI SGR, CUP, CUF, CUB, ECH, EL, ED 2, DL, DECSTBM, SM/RM 4
@@ -1028,6 +1362,11 @@ mod tests {
         let mut e = Engine::new(20, 5);
         e.set_win32(true);
         assert!(snap(&e).ends_with(b"\x1b[?9001h\x1b[1;1H"), "{:?}", String::from_utf8_lossy(&snap(&e)));
+        // Reverse wraparound (?45), after the rows; off unless set.
+        assert!(!snap(&engine(20, 5, b"ab")).windows(6).any(|w| w == b"[?45h"));
+        let s = assert_redraws(20, 5, b"ab\r\ncd\x1b[?45h");
+        assert!(s.ends_with(b"\x1b[?45h\x1b[2;3H"), "{:?}", String::from_utf8_lossy(&s));
+        assert!(Engine::restore(20, 5, &s).term().reverse_wraparound());
     }
 
     #[test]
