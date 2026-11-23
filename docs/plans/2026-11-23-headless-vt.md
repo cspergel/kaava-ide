@@ -1099,7 +1099,7 @@ The port is the largest single piece, and the one most likely to grow: each disa
      - The saved cursor: ED 3 and every reflowed line move xterm.js's absolute `savedY`.
      - Widening joins the hot rows into fewer than the screen holds, and xterm.js then pulls history rows back onto it.
    - **Cold history: the flood.** `recorded_flood-tail_flips` fills xterm.js's buffer, and its ring wraps. Narrowing to 2 columns then makes xterm.js overwrite its own newest rows, the cursor's included, with rows of its oldest lines (`lines.set(-k)` in `_reflowSmaller`'s batched insert). The engine keeps its rows in order. A tab with a full 10 000-line history that is narrowed hard shows that corruption in the live UI too.
-   - **Cold history: still open.** ED 3 does not yet clear the engine's cold history.
+   - **Cold history: ED 3.** It clears the cold history too (399e8d3). The saved cursor across it still moves by the hot rows only, where xterm.js's moves by its whole history (the pinned seeds above).
 6. **OpenConsole's reflow still differs from xterm.js's,** as it does today. An app's cursor-relative output right after a resize relies on ConPTY's CPR resync, and the engine now answers that CPR exactly as xterm.js would.
 7. **Lock hold time.** Parsing runs under the `sessions` lock (≈ 0.3 ms per 64 KiB at 200 MiB/s), as do snapshots (≤ 2 ms, G6) and resizes (≤ 3 ms, G13). If G3 regresses, move the engine behind a per-session lock: delivery is already serialized per session.
 8. **A panic in the engine** under the lock would end every session. It is contained by `catch_unwind`; the session falls back to its raw ring, losing modes past 512 KiB, for that session only (decision 4; check 37).
