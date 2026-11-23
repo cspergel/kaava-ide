@@ -12,7 +12,8 @@
 //!   1 000 000) against `node apps/desktop/scripts/snapshot-differential.mjs serve`, with every
 //!   sequence class (`Alphabet::All`). A failing stream is written to `differential-found/`; it
 //!   becomes a committed case at the next update (and a pending entry in the TypeScript test when
-//!   it is the engine's own model that differs, not the snapshot).
+//!   it is the engine's own model that differs, not the snapshot). `KAAVA_FUZZ_FOUND=<dir>` writes
+//!   them elsewhere (a survey that should not become committed cases).
 #[path = "common/differential.rs"]
 mod differential;
 
@@ -124,8 +125,9 @@ impl Reference {
         Self { child, out }
     }
 
-    /// The reference's dump of the stream, and of a fresh terminal given the snapshot.
-    fn dumps(&mut self, case: &Case, snap: &[u8]) -> (String, String) {
+    /// The reference's dump of the stream, and of a fresh terminal given the snapshot; `Err` with
+    /// the error when xterm.js throws on the stream (its own bug: nothing to compare).
+    fn dumps(&mut self, case: &Case, snap: &[u8]) -> Result<(String, String), String> {
         let req = json!({ "stream": differential::encode64(&case.stream), "snap": differential::encode64(snap), "cols": case.cols, "rows": case.rows });
         let stdin = self.child.stdin.as_mut().unwrap();
         writeln!(stdin, "{req}").unwrap();
@@ -133,7 +135,10 @@ impl Reference {
         let mut line = String::new();
         self.out.read_line(&mut line).unwrap();
         let v: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("the reference replied {line:?}: {e}"));
-        (v["reference"].as_str().unwrap().to_string(), v["drawn"].as_str().unwrap().to_string())
+        if let Some(threw) = v["threw"].as_str() {
+            return Err(threw.to_string());
+        }
+        Ok((v["reference"].as_str().unwrap().to_string(), v["drawn"].as_str().unwrap().to_string()))
     }
 }
 
@@ -164,14 +169,22 @@ fn differential_fuzz_against_xterm_js() {
     let count: u64 = std::env::var("KAAVA_FUZZ_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(2_000);
     let from: u64 = std::env::var("KAAVA_FUZZ_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(1_000_000);
     let alphabet = if std::env::var("KAAVA_FUZZ_ALPHABET").is_ok_and(|v| v == "settled") { Alphabet::Settled } else { Alphabet::All };
-    let found_dir = fixtures().join("differential-found");
+    // `KAAVA_FUZZ_FOUND`: somewhere else than the committed `differential-found/` (a survey).
+    let found_dir = std::env::var_os("KAAVA_FUZZ_FOUND").map_or_else(|| fixtures().join("differential-found"), std::path::PathBuf::from);
     let mut reference = Reference::start();
-    let (mut engine_model, mut snapshot_only) = (0, 0);
+    let (mut engine_model, mut snapshot_only, mut threw) = (0, 0, Vec::new());
     for seed in from..from + count {
         let case = seeded(seed, alphabet);
         let e = engine(&case);
         let snap = snapshot(&e);
-        let (want, drawn) = reference.dumps(&case, &snap);
+        let (want, drawn) = match reference.dumps(&case, &snap) {
+            Ok(dumps) => dumps,
+            Err(e) => {
+                threw.push(seed);
+                println!("REFERENCE seed {seed} at {}x{}: xterm.js threw: {e}", case.cols, case.rows);
+                continue;
+            }
+        };
         let grid = differences(&want, &canonical::dump(&e), false);
         let via = differences(&want, &drawn, true);
         let bad_audit = audit(&snap).err();
@@ -192,6 +205,6 @@ fn differential_fuzz_against_xterm_js() {
             println!("  {d}");
         }
     }
-    println!("{count} cases: {snapshot_only} differ in the snapshot only, {engine_model} in the engine's own grid");
+    println!("{count} cases: {snapshot_only} differ in the snapshot only, {engine_model} in the engine's own grid; xterm.js threw on {}: {threw:?}", threw.len());
     assert_eq!(snapshot_only, 0, "snapshot differences (written to {found_dir:?})");
 }

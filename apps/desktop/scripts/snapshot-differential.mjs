@@ -9,6 +9,7 @@
 //                                                  stdout line:
 //       {"stream": <base64>, "snap": <base64>, "cols": C, "rows": R}
 //         -> {"reference": <dump of the stream>, "drawn": <dump of FULL_RESET + the snapshot>}
+//         or {"threw": <the error>} when the reference throws on the stream (its own bug)
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { canonical, feed, makeTerminal, write } from './xterm-dump.mjs';
@@ -23,6 +24,21 @@ export async function reference(stream, cols, rows) {
   const dump = canonical(t);
   t.dispose();
   return dump;
+}
+
+/**
+ * The same, fed through the write buffer's synchronous path (4 KiB writes, each parsed at once, as
+ * `feed` parses them), so that a stream on which xterm.js throws does so here, where it is caught.
+ */
+export function referenceSync(stream, cols, rows) {
+  const t = makeTerminal(cols, rows);
+  const buffer = t._core._writeBuffer;
+  try {
+    for (let at = 0; at < stream.length; at += 4096) buffer.writeSync(stream.subarray(at, at + 4096));
+    return canonical(t);
+  } finally {
+    t.dispose();
+  }
 }
 
 /** The canonical dump of a fresh xterm.js given FULL_RESET, then `snap`. */
@@ -42,7 +58,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href &
     const req = JSON.parse(line);
     const stream = Buffer.from(req.stream, 'base64');
     const snap = Buffer.from(req.snap, 'base64');
-    const reply = { reference: await reference(stream, req.cols, req.rows), drawn: await drawn(snap, req.cols, req.rows) };
+    let reply;
+    try {
+      reply = { reference: referenceSync(stream, req.cols, req.rows), drawn: await drawn(snap, req.cols, req.rows) };
+    } catch (e) {
+      reply = { threw: String(e).slice(0, 160) };
+    }
     process.stdout.write(JSON.stringify(reply) + '\n');
   }
 }
