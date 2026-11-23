@@ -1,3 +1,325 @@
-//! A session's terminal state (docs/plans/2026-11-23-headless-vt.md).
+//! A session's terminal state: the vendored alacritty_terminal `Term` (vendor/alacritty_terminal),
+//! fed every delivered byte (`session::Session::send`, from Task 7 of
+//! docs/plans/2026-11-23-headless-vt.md), resized as xterm.js 6.0.0 resizes (P7, Task 6).
+//!
+//! Synchronized output (`?2026`) is applied at once: a headless engine draws nothing, and holding
+//! bytes back would make its state, its snapshot and its CPR answers lag the stream. Kitty flags
+//! stay in `vt.rs` (WT semantics): the engine's own kitty support is off. The engine answers no
+//! query itself: `vt.rs` and `Session` decide who answers each one.
+//!
+//! The history is split in two (the plan's memory strategy): the `Term` keeps the screen and the
+//! newest [`hot_lines`] history rows (the part that reflows), and whole logical lines older than
+//! that move to the [`cold::Cold`] history, serialized as VT text.
+use alacritty_terminal::{
+    event::{Event, EventListener},
+    grid::Dimensions,
+    term::{Config, Term, TermMode, test::TermSize},
+    vte::ansi::{Processor, Timeout},
+};
 
+pub mod cold;
+pub mod snapshot;
 pub mod width;
+
+/// Bytes of cells the hot history may hold (the plan's memory strategy).
+pub const HOT_BUDGET: usize = 3 * 512 * 1024;
+/// xterm.js's own minimum (`BufferService` `MINIMUM_COLS` / `MINIMUM_ROWS`).
+pub const MIN_COLS: u16 = 2;
+pub const MIN_ROWS: u16 = 1;
+/// History rows beyond [`hot_lines`] that may pile up before they are moved to the cold history:
+/// moving them in batches keeps the per-feed cost low.
+const DRAIN_SLACK: usize = 32;
+/// Output is parsed this many bytes at a time, moving history to the cold part in between, so no
+/// row can be pushed out of the `Term`'s own history (its cap) before it is moved.
+const FEED_STEP: usize = 1024;
+/// The `Term`'s history cap above [`hot_lines`]: one [`FEED_STEP`] of line feeds (at most one row
+/// per byte) on top of [`DRAIN_SLACK`]. Only bulk scrolls (`CSI n S` and the like, several rows per
+/// byte) can exceed it within one step; their oldest rows are then dropped, as any history cap
+/// drops them. Rows are allocated as they are used (P1), so the cap costs no memory by itself.
+const HISTORY_HEADROOM: usize = DRAIN_SLACK + 4 * FEED_STEP;
+
+/// Synchronized updates are never held (see the module docs).
+#[derive(Default)]
+struct NoSync;
+impl Timeout for NoSync {
+    fn set_timeout(&mut self, _: std::time::Duration) {}
+    fn clear_timeout(&mut self) {}
+    fn pending_timeout(&self) -> bool {
+        false
+    }
+}
+
+/// The engine's event listener: it answers nothing (`vt.rs` and `Session` decide who answers each
+/// query) and draws nothing.
+#[derive(Clone, Copy)]
+pub struct Silent;
+impl EventListener for Silent {
+    fn send_event(&self, _: Event) {}
+}
+
+/// A session's headless terminal.
+pub struct Engine {
+    term: Term<Silent>,
+    parser: Processor<NoSync>,
+    cold: cold::Cold,
+    /// ConPTY's win32-input-mode (`?9001`): ignored by the engine, carried by a snapshot.
+    win32: bool,
+}
+
+/// History rows the hot part keeps at `cols` × `rows`.
+pub fn hot_lines(cols: usize, rows: usize) -> usize {
+    (HOT_BUDGET / (cols * 24 + 32)).saturating_sub(rows).clamp(200, 2_000)
+}
+
+fn config(cols: usize, rows: usize) -> Config {
+    Config {
+        scrolling_history: hot_lines(cols, rows) + HISTORY_HEADROOM,
+        kitty_keyboard: false,
+        char_width: width::char_width,
+        ..Config::default()
+    }
+}
+
+fn clamp(cols: u16, rows: u16) -> (usize, usize) {
+    (cols.max(MIN_COLS) as usize, rows.max(MIN_ROWS) as usize)
+}
+
+impl Engine {
+    pub fn new(cols: u16, rows: u16) -> Self {
+        let (c, r) = clamp(cols, rows);
+        let term = Term::new(config(c, r), &TermSize::new(c, r), Silent);
+        Self { term, parser: Processor::new(), cold: cold::Cold::default(), win32: false }
+    }
+
+    /// Applies delivered output; whole lines leaving the hot history go to the cold history.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        for step in bytes.chunks(FEED_STEP) {
+            self.parser.advance(&mut self.term, step);
+            let keep = hot_lines(self.term.columns(), self.term.screen_lines());
+            if self.term.main_grid().history_size() > keep + DRAIN_SLACK {
+                self.drain(keep);
+            }
+        }
+    }
+
+    /// Moves the main screen's history rows older than the newest `keep` to the cold history.
+    fn drain(&mut self, keep: usize) {
+        let cold = &mut self.cold;
+        self.term.drain_history(keep, |row, continues| cold.push_row(row, continues));
+    }
+
+    /// Resizes the terminal, clamped to xterm.js's minimum size; the hot budget follows. (Until P7,
+    /// Task 6, this is alacritty's own resize.)
+    pub fn resize(&mut self, cols: u16, rows: u16) {
+        let (c, r) = clamp(cols, rows);
+        if (c, r) == (self.term.columns(), self.term.screen_lines()) {
+            return;
+        }
+        self.term.resize(TermSize::new(c, r));
+        // Drain before lowering the cap: a smaller cap would drop the oldest rows unseen.
+        let keep = hot_lines(c, r);
+        self.drain(keep);
+        self.term.set_options(config(c, r));
+    }
+
+    pub fn set_win32(&mut self, on: bool) {
+        self.win32 = on;
+    }
+
+    /// The cursor as xterm.js reports it (`InputHandler.deviceStatus`): `buffer.y + 1`, `buffer.x + 1`
+    /// (row, column). Origin mode is ignored, and the column is `cols + 1` while a wrap is pending
+    /// (xterm.js's `x == cols`).
+    pub fn cursor_report(&self) -> (usize, usize) {
+        let cursor = &self.term.grid().cursor;
+        (cursor.point.line.0 as usize + 1, cursor.point.column.0 + 1 + usize::from(cursor.input_needs_wrap))
+    }
+
+    pub fn mode(&self) -> TermMode {
+        *self.term.mode()
+    }
+
+    /// The terminal, for reading its state (the snapshot serializer, test tools).
+    pub fn term(&self) -> &Term<Silent> {
+        &self.term
+    }
+
+    /// The cold history: whole logical lines older than the hot history, as VT text.
+    pub fn cold(&self) -> &cold::Cold {
+        &self.cold
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alacritty_terminal::index::{Column, Line};
+
+    use super::*;
+
+    #[path = "../../../tests/common/alloc.rs"]
+    mod alloc;
+
+    /// The text of a row, trailing blanks trimmed.
+    fn text(row: &alacritty_terminal::grid::Row<alacritty_terminal::term::cell::Cell>) -> String {
+        let s: String = (0..row.len()).map(|x| row[Column(x)].c).collect();
+        s.trim_end().to_string()
+    }
+
+    /// The printable text of a VT stream with SGR/OSC sequences, one entry per CRLF-ended line.
+    fn vt_lines(bytes: &[u8]) -> Vec<String> {
+        let s = String::from_utf8(bytes.to_vec()).unwrap();
+        let mut out = vec![String::new()];
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '\x1b' => match chars.next() {
+                    Some('[') => {
+                        for c in chars.by_ref() {
+                            if ('@'..='~').contains(&c) {
+                                break;
+                            }
+                        }
+                    }
+                    Some(']') => {
+                        while let Some(c) = chars.next() {
+                            if c == '\x07' || (c == '\x1b' && chars.next() == Some('\\')) {
+                                break;
+                            }
+                        }
+                    }
+                    other => panic!("unexpected escape {other:?}"),
+                },
+                '\r' => {}
+                '\n' => out.push(String::new()),
+                c => out.last_mut().unwrap().push(c),
+            }
+        }
+        assert_eq!(out.pop().as_deref(), Some(""), "every cold line ends with CRLF");
+        out
+    }
+
+    #[test]
+    fn synchronized_output_is_applied_at_once() {
+        let mut e = Engine::new(80, 24);
+        e.feed(b"\x1b[?2026hheld?\r\nnot held");
+        assert_eq!(text(&e.term().grid()[Line(0)]), "held?");
+        assert_eq!(text(&e.term().grid()[Line(1)]), "not held");
+        // Nor is anything held back after a long synchronized update with no end.
+        e.feed(&b"x".repeat(3 << 20));
+        assert_eq!(e.term().grid()[Line(22)][Column(79)].c, 'x', "3 MiB scrolled through at once");
+    }
+
+    #[test]
+    fn an_empty_engine_holds_little_memory() {
+        let held = alloc::measure(|| Engine::new(120, 30));
+        assert!(held < 512 * 1024, "an empty 120x30 engine holds {held} bytes");
+        let mut e = Engine::new(120, 30);
+        let grown = alloc::measure_growth(|| e.feed(b"$ "));
+        assert!(grown < 64 * 1024, "a prompt grew it by {grown} bytes");
+    }
+
+    #[test]
+    fn hot_lines_shrink_as_columns_grow() {
+        assert_eq!(hot_lines(120, 30), 510); // 1 572 864 / 2 912 = 540, minus the screen
+        assert_eq!(hot_lines(80, 24), 781); // 1 572 864 / 1 952 = 805, minus 24
+        assert_eq!(hot_lines(300, 30), 200, "187, clamped up");
+        assert_eq!(hot_lines(2, 1), 2_000, "19 660, clamped down");
+    }
+
+    #[test]
+    fn history_beyond_hot_lines_moves_to_cold_in_order() {
+        let mut e = Engine::new(120, 30);
+        let mut stream = Vec::new();
+        for n in 0..9_000 {
+            stream.extend_from_slice(format!("line {n:04}\r\n").as_bytes());
+        }
+        // In chunks of all sizes, up to ~6 000 lines in one: the moves happen between steps of
+        // the parse, so no row is lost to the `Term`'s own history cap.
+        let mut at = 0;
+        for size in [1, 7, 4096, 65_536, 100, 1].iter().cycle() {
+            if at >= stream.len() {
+                break;
+            }
+            let end = (at + size).min(stream.len());
+            e.feed(&stream[at..end]);
+            at = end;
+        }
+        let hot = e.term().grid().history_size();
+        assert!(hot <= hot_lines(120, 30) + DRAIN_SLACK, "hot history {hot}");
+        let mut lines = vt_lines(&e.cold().bytes());
+        assert!(lines.len() > 8_000, "{} lines went cold", lines.len());
+        for y in -(hot as i32)..30 {
+            lines.push(text(&e.term().grid()[Line(y)]));
+        }
+        while lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+        let want: Vec<String> = (0..9_000).map(|n| format!("line {n:04}")).collect();
+        assert_eq!(lines, want);
+    }
+
+    #[test]
+    fn wrapped_lines_go_cold_whole_and_continue_without_a_line_break() {
+        let mut e = Engine::new(10, 5);
+        e.feed(format!("{}\r\n", "abcdefghij".repeat(3)).as_bytes()); // 3 rows, one logical line
+        for n in 0..2_300 {
+            e.feed(format!("{n}\r\n").as_bytes());
+        }
+        let cold = e.cold().bytes();
+        assert!(cold.starts_with(b"abcdefghijabcdefghijabcdefghij\r\n0\r\n1\r\n"), "{:?}", String::from_utf8_lossy(&cold[..40]));
+    }
+
+    #[test]
+    fn cursor_report_matches_xterm_for_pending_wrap_and_origin_mode() {
+        // Expected values: @xterm/headless 6.0.0's replies to the same streams, at 10x10.
+        let mut e = Engine::new(10, 10);
+        e.feed(b"0123456789");
+        assert_eq!(e.cursor_report(), (1, 11), "a pending wrap reports cols + 1");
+        e.feed(b"\x1b[?7l\r\nabcdefghij");
+        assert_eq!(e.cursor_report(), (2, 11), "also with autowrap off");
+        e.feed(b"\x1b[?7h\x1b[3;8r\x1b[?6h\x1b[2;3H");
+        assert_eq!(e.cursor_report(), (4, 3), "origin mode: the position is absolute");
+        e.feed(b"\x1b[?6l\x1b[r\x1b[10;10Hx");
+        assert_eq!(e.cursor_report(), (10, 11));
+        e.feed(b"\x1b[5;5H");
+        assert_eq!(e.cursor_report(), (5, 5));
+    }
+
+    #[test]
+    fn sizes_are_clamped_to_xterms_minimum() {
+        let e = Engine::new(0, 0);
+        assert_eq!((e.term().columns(), e.term().screen_lines()), (2, 1));
+        let mut e = Engine::new(80, 24);
+        e.resize(1, 0);
+        assert_eq!((e.term().columns(), e.term().screen_lines()), (2, 1));
+        e.resize(100, 40);
+        assert_eq!((e.term().columns(), e.term().screen_lines()), (100, 40));
+    }
+
+    #[test]
+    fn a_resize_moves_the_excess_history_to_cold_first() {
+        let mut e = Engine::new(80, 24);
+        for n in 0..1_000 {
+            e.feed(format!("{n}\r\n").as_bytes());
+        }
+        let before = e.term().grid().history_size();
+        assert!(before > hot_lines(300, 24), "{before}");
+        e.resize(300, 24); // the hot budget falls to 200 rows
+        assert_eq!(e.term().grid().history_size(), hot_lines(300, 24));
+        let cold = vt_lines(&e.cold().bytes());
+        assert_eq!(cold.first().map(String::as_str), Some("0"));
+        assert_eq!(cold.len() + hot_lines(300, 24) + 24, 1_001, "every line is still there, once");
+    }
+
+    #[test]
+    fn the_engine_answers_nothing_and_ignores_kitty_flags() {
+        let mut e = Engine::new(80, 24);
+        e.feed(b"\x1b[>5u\x1b[6n\x1b[c");
+        assert!(!e.mode().intersects(TermMode::KITTY_KEYBOARD_PROTOCOL));
+    }
+
+    #[test]
+    fn an_engine_can_move_between_threads() {
+        fn send<T: Send>() {}
+        send::<Engine>();
+    }
+}
