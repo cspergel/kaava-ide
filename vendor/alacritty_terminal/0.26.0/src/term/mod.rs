@@ -29,6 +29,7 @@ use crate::vte::ansi::{
 pub mod cell;
 pub mod color;
 pub mod search;
+pub mod xterm_links;
 
 /// Minimum number of columns.
 ///
@@ -354,6 +355,16 @@ pub struct Term<T> {
     /// Kaava P11: each buffer's `savedCharset` (main, alternate): the mapping DECSC saved.
     saved_charset: [StandardCharset; 2],
 
+    /// Kaava P13: xterm.js's link service and its line markers (`xterm_links`).
+    links: xterm_links::Links,
+
+    /// Kaava P13: xterm.js's main buffer `ybase` (its history rows, the cold ones too, which this
+    /// `Term` does not hold): the markers' line numbers count from the top of that list.
+    xbase_main: i64,
+
+    /// Kaava P13: xterm.js's `scrollback` (Kaava's 10 000; `Term::xterm_resize` sets it again).
+    xterm_scrollback: usize,
+
     /// Kaava P7: xterm.js's alternate buffer `lines.maxLength`. It is the rows when the buffer
     /// was last cleared (on leaving it, and on reset), and grows with every resize while it is
     /// empty (its shrink is skipped then): until it is next resized, the alternate screen keeps
@@ -483,6 +494,9 @@ impl<T> Term<T> {
             last_join_width: 0,
             charset: StandardCharset::Ascii,
             saved_charset: [StandardCharset::Ascii; 2],
+            links: Default::default(),
+            xbase_main: 0,
+            xterm_scrollback: 10_000,
             printing: false,
             reverse_wrap: false,
             alt_max_length: num_lines,
@@ -739,6 +753,87 @@ impl<T> Term<T> {
         (self.charset, self.saved_charset)
     }
 
+    /// Kaava P13: whether xterm.js still has the data of `link` (`OscLinkService.getLinkData`).
+    /// A link whose every line went (trimmed, deleted, erased by ED, or on the alternate screen
+    /// that was left) has none: its cells and the pen keep it, xterm.js draws them with its link
+    /// underline, and nothing opens them. Always true for a link without an xterm.js `urlId`.
+    pub fn link_alive(&self, link: &cell::Hyperlink) -> bool {
+        link.url_id() == 0 || self.links.alive(link.url_id())
+    }
+
+    /// Kaava P13: a resize's list events (`grid::xterm_reflow::LineEvent`) on `buffer`'s markers,
+    /// the grid's oldest row being xterm.js's line `offset`. A trim of the main grid's rows takes
+    /// the oldest lines of the list, which are the cold ones: it is not applied (the main grid
+    /// holds fewer rows than xterm.js's `scrollback`, so its own resize never trims).
+    fn link_resize_events(&mut self, buffer: xterm_links::Buffer, offset: i64, events: &[crate::grid::xterm_reflow::LineEvent]) {
+        use crate::grid::xterm_reflow::LineEvent;
+        for &event in events {
+            let event = match event {
+                LineEvent::Trim(_) if buffer == xterm_links::Buffer::Main && offset > 0 => continue,
+                LineEvent::Trim(n) => xterm_links::Event::Trim(n as i64),
+                LineEvent::Insert { index, amount } => xterm_links::Event::Insert { index: offset + index as i64, amount: amount as i64 },
+                LineEvent::Delete { index, amount } => xterm_links::Event::Delete { index: offset + index as i64, amount: amount as i64 },
+            };
+            self.links.event(buffer, event);
+        }
+    }
+
+    /// Kaava P13: the buffer whose markers an event of the active screen moves.
+    fn link_buffer(&self) -> xterm_links::Buffer {
+        if self.mode.contains(TermMode::ALT_SCREEN) { xterm_links::Buffer::Alt } else { xterm_links::Buffer::Main }
+    }
+
+    /// Kaava P13: xterm.js's `ybase` of the active buffer.
+    fn xbase(&self) -> i64 {
+        if self.mode.contains(TermMode::ALT_SCREEN) { self.grid.history_size() as i64 } else { self.xbase_main }
+    }
+
+    /// Kaava P13: a `CircularList` event on the active buffer's lines (`xterm_links`).
+    #[inline]
+    fn link_event(&mut self, event: xterm_links::Event) {
+        if self.config.xterm_js && !self.links.is_empty() {
+            let buffer = self.link_buffer();
+            self.links.event(buffer, event);
+        }
+    }
+
+    /// Kaava P13: the events of xterm.js's `BufferService.scroll` (a line feed at the bottom of
+    /// the scroll region), before the scroll: with the region at the top, a line inserted below
+    /// its bottom unless that is the last row (then pushed), and the oldest line trimmed when the
+    /// buffer is full (else `ybase` grows). A region lower down moves lines in place: no event.
+    fn xterm_scroll_events(&mut self) {
+        if !self.config.xterm_js || self.scroll_region.start != 0 {
+            return;
+        }
+        let (rows, bottom) = (self.screen_lines() as i64, self.scroll_region.end.0 as i64 - 1);
+        let alt = self.mode.contains(TermMode::ALT_SCREEN);
+        let full = if alt {
+            self.grid.history_size() + self.screen_lines() >= self.alt_max_length
+        } else {
+            self.xbase_main >= self.xterm_scrollback as i64
+        };
+        if bottom + 1 < rows {
+            let index = self.xbase() + bottom + 1;
+            self.link_event(xterm_links::Event::Insert { index, amount: 1 });
+        }
+        if full {
+            self.link_event(xterm_links::Event::Trim(1));
+        } else if !alt {
+            self.xbase_main += 1;
+        }
+    }
+
+    /// Kaava P13: xterm.js's `addLineToLink` for the pen's link on the cursor's line, which
+    /// `print` does for every char (before the char wraps).
+    #[inline]
+    fn link_print_line(&mut self) {
+        let url_id = self.grid.cursor.template.url_id();
+        if url_id != 0 {
+            let (buffer, line) = (self.link_buffer(), self.xbase() + self.grid.cursor.point.line.0 as i64);
+            self.links.add_line(url_id, buffer, line);
+        }
+    }
+
     /// Kaava P11: the designations G0-G3, the same in every cursor (xterm.js has one set).
     fn set_charsets(&mut self, sets: Charsets) {
         self.grid.cursor.charsets = sets.clone();
@@ -854,22 +949,32 @@ impl<T> Term<T> {
     pub fn xterm_resize<S: Dimensions>(&mut self, size: S, scrollback: usize, history_above: bool) {
         use crate::grid::xterm_reflow::XtermResize;
         let (old_cols, old_lines) = (self.columns(), self.screen_lines());
+        self.xterm_scrollback = scrollback;
+        // Kaava P13: the main grid's oldest row is xterm.js's line `xbase_main - history` (the
+        // rows above it are cold); the alternate grid's is its first.
+        let main_offset = self.xbase_main - self.main_grid().history_size() as i64;
         let (columns, lines) = (size.columns(), size.screen_lines());
         let max_length = old_lines + scrollback;
         let main = XtermResize { columns, lines, main: true, scrollback, max_length, history_above };
         if self.mode.contains(TermMode::ALT_SCREEN) {
-            self.inactive_grid.xterm_resize(&main);
+            let events = self.inactive_grid.xterm_resize(&main);
+            self.link_resize_events(xterm_links::Buffer::Main, main_offset, &events);
             let alt = XtermResize { main: false, max_length: self.alt_max_length, ..main };
-            self.grid.xterm_resize(&alt);
+            let events = self.grid.xterm_resize(&alt);
+            self.link_resize_events(xterm_links::Buffer::Alt, 0, &events);
             self.alt_max_length = lines;
         } else {
-            self.grid.xterm_resize(&main);
+            let events = self.grid.xterm_resize(&main);
+            self.link_resize_events(xterm_links::Buffer::Main, main_offset, &events);
             self.inactive_grid.xterm_resize_empty(columns, lines);
             self.alt_max_length = cmp::max(self.alt_max_length, lines);
         }
         if old_cols != columns {
             self.tabs.resize(columns);
         }
+        // Kaava P13: `ybase` after the resize (the cold rows are not reflowed: they keep counting
+        // as they did).
+        self.xbase_main = (main_offset + self.main_grid().history_size() as i64).clamp(0, scrollback as i64);
         self.selection = None;
         let vi = &mut self.vi_mode_cursor.point;
         vi.line = cmp::max(cmp::min(vi.line, Line(lines as i32 - 1)), Line(0));
@@ -916,6 +1021,10 @@ impl<T> Term<T> {
             self.keyboard_mode_stack.last().copied().unwrap_or(KeyboardModes::NO_MODE).into();
         self.set_keyboard_mode(keyboard_mode, KeyboardModesApplyBehavior::Replace);
 
+        // Kaava P13: leaving the alternate buffer clears its markers (`activateNormalBuffer`).
+        if self.config.xterm_js && self.mode.contains(TermMode::ALT_SCREEN) {
+            self.links.event(xterm_links::Buffer::Alt, xterm_links::Event::ClearAll);
+        }
         mem::swap(&mut self.grid, &mut self.inactive_grid);
         // Kaava P7: each screen has its own scroll region, the alternate one starting as the
         // whole screen.
@@ -1436,6 +1545,12 @@ impl<T: EventListener> Handler for Term<T> {
             }
         };
 
+        // Kaava P13: xterm.js's `print` adds the cursor's line to the pen's link, for every char
+        // and before the char wraps.
+        if self.config.xterm_js && self.grid.cursor.template.extra.is_some() {
+            self.link_print_line();
+        }
+
         // Kaava P7: as xterm.js 6 (`InputHandler.print`, unicode11 `charProperties`), a
         // zero-width character joins the cell printed just before it, and only that one: with
         // nothing printed since the last control or sequence, it takes a cell of its own (width
@@ -1551,6 +1666,10 @@ impl<T: EventListener> Handler for Term<T> {
                 self.input(bytes[i] as char);
                 i += 1;
                 continue;
+            }
+            if self.grid.cursor.template.extra.is_some() {
+                // Kaava P13: every char of the run until the row ends prints on this line.
+                self.link_print_line();
             }
             let template = &self.grid.cursor.template;
             let (fg, bg, flags, extra) = (template.fg, template.bg, template.flags | Flags::WRITTEN, template.extra.clone());
@@ -1981,6 +2100,8 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Linefeed");
         let next: Line = self.grid.cursor.point.line + 1;
         if next == self.scroll_region.end {
+            // Kaava P13: xterm.js's link markers move with its lines.
+            self.xterm_scroll_events();
             // Kaava P7: not `Handler::scroll_up`, which is `CSI S`.
             self.scroll_up_relative(self.scroll_region.start, 1);
         } else if next < self.screen_lines() {
@@ -2010,6 +2131,7 @@ impl<T: EventListener> Handler for Term<T> {
         }
         let next: Line = self.grid.cursor.point.line + 1;
         if next == self.scroll_region.end {
+            self.xterm_scroll_events();
             self.scroll_up_relative(self.scroll_region.start, 1);
         } else if next < self.screen_lines() {
             self.damage_cursor();
@@ -2075,6 +2197,12 @@ impl<T: EventListener> Handler for Term<T> {
             // Kaava P7: xterm.js's `scrollUp` removes the region's top lines; none go to the
             // history.
             let region = origin..self.scroll_region.end;
+            // Kaava P13: per line, the top one deleted and a blank one inserted at the bottom.
+            let (base, top, bottom) = (self.xbase(), origin.0 as i64, region.end.0 as i64 - 1);
+            for _ in 0..lines.min((bottom - top + 1) as usize) {
+                self.link_event(xterm_links::Event::Delete { index: base + top, amount: 1 });
+                self.link_event(xterm_links::Event::Insert { index: base + bottom, amount: 1 });
+            }
             self.grid.scroll_up_in_place(&region, lines);
             self.mark_fully_damaged();
             return;
@@ -2089,6 +2217,12 @@ impl<T: EventListener> Handler for Term<T> {
             // Kaava P11: xterm.js's `scrollDown` (SD) inserts its blank lines with the default
             // attributes, not the erase background.
             let bg = mem::replace(&mut self.grid.cursor.template.bg, Color::Named(NamedColor::Background));
+            // Kaava P13: per line, the bottom one deleted and a blank one inserted at the top.
+            let (base, top, bottom) = (self.xbase(), origin.0 as i64, self.scroll_region.end.0 as i64 - 1);
+            for _ in 0..lines.min((bottom - top + 1) as usize) {
+                self.link_event(xterm_links::Event::Delete { index: base + bottom, amount: 1 });
+                self.link_event(xterm_links::Event::Insert { index: base + top, amount: 1 });
+            }
             self.scroll_down_relative(origin, lines);
             self.grid.cursor.template.bg = bg;
             return;
@@ -2102,6 +2236,12 @@ impl<T: EventListener> Handler for Term<T> {
 
         let origin = self.grid.cursor.point.line;
         if self.scroll_region.contains(&origin) {
+            // Kaava P13: per line, the region's bottom one deleted and a blank one inserted here.
+            let (base, y, bottom) = (self.xbase(), origin.0 as i64, self.scroll_region.end.0 as i64 - 1);
+            for _ in 0..lines.min((bottom - y + 1) as usize) {
+                self.link_event(xterm_links::Event::Delete { index: base + bottom, amount: 1 });
+                self.link_event(xterm_links::Event::Insert { index: base + y, amount: 1 });
+            }
             self.scroll_down_relative(origin, lines);
             // Kaava P7: xterm.js's `insertLines` homes the column.
             if self.config.xterm_js {
@@ -2123,6 +2263,12 @@ impl<T: EventListener> Handler for Term<T> {
                 // Kaava P7: xterm.js's `deleteLines` drops the lines (none go to the history, even
                 // from the top row) and homes the column.
                 let region = origin..self.scroll_region.end;
+                // Kaava P13: per line, this one deleted and a blank one inserted at the bottom.
+                let (base, y, bottom) = (self.xbase(), origin.0 as i64, region.end.0 as i64 - 1);
+                for _ in 0..lines.min((bottom - y + 1) as usize) {
+                    self.link_event(xterm_links::Event::Delete { index: base + y, amount: 1 });
+                    self.link_event(xterm_links::Event::Insert { index: base + bottom, amount: 1 });
+                }
                 self.grid.scroll_up_in_place(&region, lines);
                 self.grid.cursor.point.column = Column(0);
                 self.grid.cursor.input_needs_wrap = false;
@@ -2398,6 +2544,27 @@ impl<T: EventListener> Handler for Term<T> {
 
         let screen_lines = self.screen_lines();
 
+        // Kaava P13: xterm.js's `_resetBufferLine` clears the markers of every line it resets
+        // (all but the cursor's, for ED 0 and 1); ED 3 trims the lines above the screen.
+        if self.config.xterm_js && !self.links.is_empty() {
+            let (base, y) = (self.xbase(), self.grid.cursor.point.line.0 as i64);
+            let reset = match mode {
+                ansi::ClearMode::Above => 0..y,
+                ansi::ClearMode::Below => y + 1..screen_lines as i64,
+                ansi::ClearMode::All => 0..screen_lines as i64,
+                ansi::ClearMode::Saved => 0..0,
+            };
+            for j in reset {
+                self.link_event(xterm_links::Event::Clear(base + j));
+            }
+            if matches!(mode, ansi::ClearMode::Saved) && base > 0 {
+                self.link_event(xterm_links::Event::Trim(base));
+            }
+        }
+        if self.config.xterm_js && matches!(mode, ansi::ClearMode::Saved) && !self.mode.contains(TermMode::ALT_SCREEN) {
+            self.xbase_main = 0;
+        }
+
         match mode {
             ansi::ClearMode::Above => {
                 let cursor = self.grid.cursor.point;
@@ -2510,6 +2677,9 @@ impl<T: EventListener> Handler for Term<T> {
         self.active_charset = Default::default();
         self.charset = StandardCharset::Ascii;
         self.saved_charset = [StandardCharset::Ascii; 2];
+        // Kaava P13: xterm.js's reset makes new buffers; the old ones' markers stay as they are.
+        self.links.orphan();
+        self.xbase_main = 0;
         self.cursor_style = None;
         self.grid.reset();
         self.inactive_grid.reset();
@@ -2558,6 +2728,18 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn set_hyperlink(&mut self, hyperlink: Option<Hyperlink>) {
         trace!("Setting hyperlink: {hyperlink:?}");
+        if self.config.xterm_js {
+            // Kaava P13: xterm.js's `_createHyperlink` registers the link at the cursor's line
+            // (`id=` with nothing after it is no id).
+            let link = hyperlink.map(|link| {
+                let id = link.id.filter(|id| !id.is_empty());
+                let (buffer, line) = (self.link_buffer(), self.xbase() + self.grid.cursor.point.line.0 as i64);
+                let url_id = self.links.register(id.as_deref(), &link.uri, buffer, line);
+                cell::Hyperlink::with_url_id(id, link.uri, url_id)
+            });
+            self.grid.cursor.template.set_hyperlink(link);
+            return;
+        }
         self.grid.cursor.template.set_hyperlink(hyperlink.map(|e| e.into()));
     }
 

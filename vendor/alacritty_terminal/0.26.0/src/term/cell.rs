@@ -76,6 +76,19 @@ impl Hyperlink {
     pub fn id_is_generated(&self) -> bool {
         self.inner.generated
     }
+
+    /// Kaava P13: a link as xterm.js registers it: its `urlId` in the terminal's link service
+    /// (`Term::link_alive`). Left out of equality and hashing, as `generated` is.
+    pub fn with_url_id<T: ToString>(id: Option<T>, uri: String, url_id: u32) -> Self {
+        let mut inner = HyperlinkInner::new(id, uri);
+        inner.url_id = url_id;
+        Self { inner: Arc::new(inner) }
+    }
+
+    /// Kaava P13: the xterm.js `urlId` (0: not registered, as without `Config::xterm_js`).
+    pub fn url_id(&self) -> u32 {
+        self.inner.url_id
+    }
 }
 
 impl From<VteHyperlink> for Hyperlink {
@@ -103,6 +116,10 @@ struct HyperlinkInner {
     /// Kaava P8: `id` was generated (see `Hyperlink::id_is_generated`).
     #[cfg_attr(feature = "serde", serde(default))]
     generated: bool,
+
+    /// Kaava P13: see `Hyperlink::url_id`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    url_id: u32,
 }
 
 impl PartialEq for HyperlinkInner {
@@ -132,7 +149,7 @@ impl HyperlinkInner {
             },
         };
 
-        Self { id, uri, generated }
+        Self { id, uri, generated, url_id: 0 }
     }
 }
 
@@ -268,6 +285,12 @@ impl Cell {
     #[inline]
     pub fn hyperlink(&self) -> Option<Hyperlink> {
         self.extra.as_ref()?.hyperlink.clone()
+    }
+
+    /// Kaava P13: the xterm.js `urlId` of the cell's link (0: none), without cloning it.
+    #[inline]
+    pub fn url_id(&self) -> u32 {
+        self.extra.as_ref().and_then(|e| e.hyperlink.as_ref()).map_or(0, Hyperlink::url_id)
     }
 }
 

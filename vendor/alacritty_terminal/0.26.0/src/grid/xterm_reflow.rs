@@ -53,6 +53,15 @@ pub struct XtermResize {
     pub history_above: bool,
 }
 
+/// Kaava P13: an event xterm.js's `CircularList` fires during a resize, which moves its line
+/// markers (`term::xterm_links`). Indices count from the grid's oldest row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineEvent {
+    Trim(usize),
+    Insert { index: usize, amount: usize },
+    Delete { index: usize, amount: usize },
+}
+
 // --- BufferLine.ts ---------------------------------------------------------------------------
 
 /// `BufferLine.getWidth` (L113). Past the row's end a `Uint32Array` reads 0.
@@ -242,8 +251,14 @@ fn reflow_larger_get_lines_to_remove(lines: &mut [Row<Cell>], old_cols: usize, n
 }
 
 /// `reflowLargerCreateNewLayout` (L118) and `reflowLargerApplyNewLayout` (L155): drops the rows
-/// `to_remove` names, in one pass. Returns how many.
-fn reflow_larger_apply_new_layout(lines: &mut Vec<Row<Cell>>, to_remove: &[usize]) -> usize {
+/// `to_remove` names, in one pass. Returns how many. Kaava P13: with the delete event of each run,
+/// as `reflowLargerCreateNewLayout` fires them.
+fn reflow_larger_apply_new_layout(lines: &mut Vec<Row<Cell>>, to_remove: &[usize], events: &mut Vec<LineEvent>) -> usize {
+    let mut so_far = 0;
+    for pair in to_remove.chunks(2) {
+        events.push(LineEvent::Delete { index: pair[0] - so_far, amount: pair[1] });
+        so_far += pair[1];
+    }
     let old = mem::take(lines);
     let mut ranges = to_remove.chunks(2).map(|p| p[0]..p[0] + p[1]).peekable();
     let mut removed = 0;
@@ -308,6 +323,8 @@ struct Buffer {
     /// Where `savedY` stops when lines are removed above it: the first line, unless older lines
     /// are held elsewhere (`XtermResize::history_above`).
     saved_floor: i64,
+    /// Kaava P13: the list's events, in order.
+    events: Vec<LineEvent>,
 }
 
 impl Buffer {
@@ -316,6 +333,7 @@ impl Buffer {
     fn push(&mut self, row: Row<Cell>) {
         if self.lines.len() >= self.max_length {
             self.lines.remove(0);
+            self.events.push(LineEvent::Trim(1));
         }
         self.lines.push(row);
     }
@@ -373,6 +391,7 @@ impl Buffer {
             let amount_to_trim = self.lines.len().saturating_sub(new_max_length);
             if amount_to_trim > 0 {
                 self.lines.drain(..amount_to_trim);
+                self.events.push(LineEvent::Trim(amount_to_trim));
                 self.ybase = self.ybase.saturating_sub(amount_to_trim);
                 self.saved_y = max(self.saved_y - amount_to_trim as i64, self.saved_floor);
             }
@@ -412,7 +431,7 @@ impl Buffer {
     fn reflow_larger(&mut self, old_cols: usize, new_cols: usize, new_rows: usize) {
         let to_remove = reflow_larger_get_lines_to_remove(&mut self.lines, old_cols, new_cols, self.ybase + self.y);
         if !to_remove.is_empty() {
-            let count_removed = reflow_larger_apply_new_layout(&mut self.lines, &to_remove);
+            let count_removed = reflow_larger_apply_new_layout(&mut self.lines, &to_remove, &mut self.events);
             self.reflow_larger_adjust_viewport(new_cols, new_rows, count_removed);
         }
     }
@@ -577,10 +596,13 @@ impl Buffer {
             let mut next = 0;
             let mut count_inserted_so_far = 0;
             let mut i = min(self.max_length as isize - 1, (original_lines_length + count_to_insert) as isize - 1);
+            // Kaava P13: `insertEvents`, fired after the pass in reverse order.
+            let mut inserts = Vec::new();
             while i >= 0 {
                 if next < to_insert.len() && to_insert[next].0 as isize > original_line_index + count_inserted_so_far as isize {
                     // Insert extra lines here, adjusting i as needed.
                     let inserted = mem::take(&mut to_insert[next].1);
+                    inserts.push(((original_line_index + 1) as usize, inserted.len()));
                     count_inserted_so_far += inserted.len();
                     for row in inserted.into_iter().rev() {
                         if i >= 0 {
@@ -597,6 +619,16 @@ impl Buffer {
                 i -= 1;
             }
             self.lines = lines.into_iter().map(|row| row.unwrap_or_else(|| Row::new(new_cols))).collect();
+            // "Update markers".
+            let mut emitted = 0;
+            for &(index, amount) in inserts.iter().rev() {
+                self.events.push(LineEvent::Insert { index: index + emitted, amount });
+                emitted += amount;
+            }
+            let trim = (original_lines_length + count_to_insert).saturating_sub(self.max_length);
+            if trim > 0 {
+                self.events.push(LineEvent::Trim(trim));
+            }
         }
     }
 }
@@ -604,8 +636,9 @@ impl Buffer {
 impl Grid<Cell> {
     /// xterm.js 6.0.0's `Buffer.resize` (main or alternate buffer, as `r.main` says) for this
     /// grid, its cursor and its saved cursor. The cursor's pending wrap is cleared, as xterm.js
-    /// clamps `x` to the last column; the display offset goes to the bottom.
-    pub fn xterm_resize(&mut self, r: &XtermResize) {
+    /// clamps `x` to the last column; the display offset goes to the bottom. Kaava P13: returns
+    /// the events xterm.js's list fired, indexed from the grid's oldest row before the resize.
+    pub fn xterm_resize(&mut self, r: &XtermResize) -> Vec<LineEvent> {
         let (old_cols, old_rows) = (self.columns, self.lines);
         let (new_cols, new_rows) = (r.columns, r.lines);
         let ybase = self.history_size();
@@ -621,6 +654,7 @@ impl Grid<Cell> {
             saved_x: self.saved_cursor.point.column.0 + usize::from(self.saved_cursor.input_needs_wrap),
             saved_y: ybase as i64 + self.saved_cursor.point.line.0 as i64,
             saved_floor: if r.history_above { i64::MIN } else { 0 },
+            events: Vec::new(),
         };
         b.resize(old_cols, old_rows, new_cols, new_rows, max_length(new_rows), r.main);
 
@@ -643,6 +677,7 @@ impl Grid<Cell> {
         self.cursor.input_needs_wrap = false;
         self.saved_cursor.point = Point::new(Line((b.saved_y - b.ybase as i64) as i32), Column(b.saved_x));
         self.saved_cursor.input_needs_wrap = false;
+        b.events
     }
 
     /// xterm.js's alternate buffer while the main one is active: it holds no lines (it is cleared

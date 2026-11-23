@@ -16,7 +16,10 @@ use alacritty_terminal::{
     vte::ansi::{CharsetIndex, Color, CursorShape, StandardCharset},
 };
 
-use super::Engine;
+use super::{Engine, Silent};
+
+/// The engine's terminal.
+type Term = alacritty_terminal::term::Term<Silent>;
 
 /// `%<hex>;` for anything but printable ASCII, and for `%`, `|` and `*` (the dump's separators).
 fn escape(s: &str) -> String {
@@ -40,7 +43,7 @@ fn color(c: Color) -> String {
     }
 }
 
-fn cell(c: &Cell) -> String {
+fn cell(term: &Term, c: &Cell) -> String {
     // `WRITTEN` is xterm.js's content (a spacer has none).
     let written = c.flags.contains(Flags::WRITTEN);
     let mut chars = Vec::new();
@@ -56,11 +59,12 @@ fn cell(c: &Cell) -> String {
     } else {
         1
     };
-    format!("{}|{width}|{}|{}", chars.join("+"), u8::from(written), attrs(c))
+    format!("{}|{width}|{}|{}", chars.join("+"), u8::from(written), attrs(term, c))
 }
 
-/// `fg|bg|flags|ulc|link` of a cell, or of a cursor's pen (its template cell).
-fn attrs(c: &Cell) -> String {
+/// `fg|bg|flags|ulc|link` of a cell, or of a cursor's pen (its template cell). A link whose data
+/// xterm.js dropped (P13, `Term::link_alive`) is `?`, as the reference dump prints it.
+fn attrs(term: &Term, c: &Cell) -> String {
     let mut flags = String::new();
     let underline = [
         (Flags::UNDERLINE, "u1"),
@@ -88,7 +92,7 @@ fn attrs(c: &Cell) -> String {
         (Some(_), Some(u)) => color(u),
         _ => String::new(),
     };
-    let link = c.hyperlink().map(|l| escape(l.uri())).unwrap_or_default();
+    let link = c.hyperlink().map(|l| if term.link_alive(&l) { escape(l.uri()) } else { "?".into() }).unwrap_or_default();
     format!("{}|{}|{flags}|{ulc}|{link}", color(c.fg), color(c.bg))
 }
 
@@ -124,18 +128,18 @@ pub fn dump(e: &Engine) -> String {
         // xterm.js's `isWrapped`: this row continues the one above (P7 keeps it on the row).
         let row = &grid[Line(y)];
         let wrapped = row.wrapped();
-        let cells: Vec<String> = (0..cols).map(|x| cell(&row[Column(x)])).collect();
+        let cells: Vec<String> = (0..cols).map(|x| cell(term, &row[Column(x)])).collect();
         let _ = write!(out, "line {} ", u8::from(wrapped));
         runs(&cells, &mut out);
         out.push('\n');
     }
     let cursor = &grid.cursor;
     // With the pen each one writes with.
-    let _ = writeln!(out, "cursor {} {} {}", cursor.point.column.0 + usize::from(cursor.input_needs_wrap), cursor.point.line.0, attrs(&cursor.template));
+    let _ = writeln!(out, "cursor {} {} {}", cursor.point.column.0 + usize::from(cursor.input_needs_wrap), cursor.point.line.0, attrs(term, &cursor.template));
     let saved = &grid.saved_cursor;
     // xterm.js's `savedY` is absolute; relative to the screen it may be above it (then DECRC goes
     // to the first row, and the reference dump prints 0) or below it.
-    let _ = writeln!(out, "saved {} {} {}", saved.point.column.0 + usize::from(saved.input_needs_wrap), saved.point.line.0.max(0), attrs(&saved.template));
+    let _ = writeln!(out, "saved {} {} {}", saved.point.column.0 + usize::from(saved.input_needs_wrap), saved.point.line.0.max(0), attrs(term, &saved.template));
     let region = term.scroll_region();
     let _ = writeln!(out, "region {} {}", region.start.0, region.end.0 - 1);
     let on = |m: TermMode| u8::from(mode.contains(m));

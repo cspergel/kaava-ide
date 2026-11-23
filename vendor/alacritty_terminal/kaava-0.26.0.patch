@@ -260,7 +260,7 @@ diff -ruN -x grid.json a/src/grid/storage.rs b/src/grid/storage.rs
 diff -ruN -x grid.json a/src/grid/xterm_reflow.rs b/src/grid/xterm_reflow.rs
 --- a/src/grid/xterm_reflow.rs
 +++ b/src/grid/xterm_reflow.rs
-@@ -0,0 +1,681 @@
+@@ -0,0 +1,716 @@
 +//! Kaava P7: xterm.js 6.0.0's resize and reflow, ported function by function, so that Kaava's
 +//! headless terminal (a `Term` in the supervisor) and the xterm.js that draws it hold the same
 +//! rows after a resize. Upstream: <https://github.com/xtermjs/xterm.js>, tag `6.0.0`,
@@ -314,6 +314,15 @@ diff -ruN -x grid.json a/src/grid/xterm_reflow.rs b/src/grid/xterm_reflow.rs
 +    /// stops the saved cursor at the buffer's first line (`Math.max(savedY - n, 0)`), that line is
 +    /// then not one this grid holds, so the saved cursor is not stopped at the grid's first row.
 +    pub history_above: bool,
++}
++
++/// Kaava P13: an event xterm.js's `CircularList` fires during a resize, which moves its line
++/// markers (`term::xterm_links`). Indices count from the grid's oldest row.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum LineEvent {
++    Trim(usize),
++    Insert { index: usize, amount: usize },
++    Delete { index: usize, amount: usize },
 +}
 +
 +// --- BufferLine.ts ---------------------------------------------------------------------------
@@ -505,8 +514,14 @@ diff -ruN -x grid.json a/src/grid/xterm_reflow.rs b/src/grid/xterm_reflow.rs
 +}
 +
 +/// `reflowLargerCreateNewLayout` (L118) and `reflowLargerApplyNewLayout` (L155): drops the rows
-+/// `to_remove` names, in one pass. Returns how many.
-+fn reflow_larger_apply_new_layout(lines: &mut Vec<Row<Cell>>, to_remove: &[usize]) -> usize {
++/// `to_remove` names, in one pass. Returns how many. Kaava P13: with the delete event of each run,
++/// as `reflowLargerCreateNewLayout` fires them.
++fn reflow_larger_apply_new_layout(lines: &mut Vec<Row<Cell>>, to_remove: &[usize], events: &mut Vec<LineEvent>) -> usize {
++    let mut so_far = 0;
++    for pair in to_remove.chunks(2) {
++        events.push(LineEvent::Delete { index: pair[0] - so_far, amount: pair[1] });
++        so_far += pair[1];
++    }
 +    let old = mem::take(lines);
 +    let mut ranges = to_remove.chunks(2).map(|p| p[0]..p[0] + p[1]).peekable();
 +    let mut removed = 0;
@@ -571,6 +586,8 @@ diff -ruN -x grid.json a/src/grid/xterm_reflow.rs b/src/grid/xterm_reflow.rs
 +    /// Where `savedY` stops when lines are removed above it: the first line, unless older lines
 +    /// are held elsewhere (`XtermResize::history_above`).
 +    saved_floor: i64,
++    /// Kaava P13: the list's events, in order.
++    events: Vec<LineEvent>,
 +}
 +
 +impl Buffer {
@@ -579,6 +596,7 @@ diff -ruN -x grid.json a/src/grid/xterm_reflow.rs b/src/grid/xterm_reflow.rs
 +    fn push(&mut self, row: Row<Cell>) {
 +        if self.lines.len() >= self.max_length {
 +            self.lines.remove(0);
++            self.events.push(LineEvent::Trim(1));
 +        }
 +        self.lines.push(row);
 +    }
@@ -636,6 +654,7 @@ diff -ruN -x grid.json a/src/grid/xterm_reflow.rs b/src/grid/xterm_reflow.rs
 +            let amount_to_trim = self.lines.len().saturating_sub(new_max_length);
 +            if amount_to_trim > 0 {
 +                self.lines.drain(..amount_to_trim);
++                self.events.push(LineEvent::Trim(amount_to_trim));
 +                self.ybase = self.ybase.saturating_sub(amount_to_trim);
 +                self.saved_y = max(self.saved_y - amount_to_trim as i64, self.saved_floor);
 +            }
@@ -675,7 +694,7 @@ diff -ruN -x grid.json a/src/grid/xterm_reflow.rs b/src/grid/xterm_reflow.rs
 +    fn reflow_larger(&mut self, old_cols: usize, new_cols: usize, new_rows: usize) {
 +        let to_remove = reflow_larger_get_lines_to_remove(&mut self.lines, old_cols, new_cols, self.ybase + self.y);
 +        if !to_remove.is_empty() {
-+            let count_removed = reflow_larger_apply_new_layout(&mut self.lines, &to_remove);
++            let count_removed = reflow_larger_apply_new_layout(&mut self.lines, &to_remove, &mut self.events);
 +            self.reflow_larger_adjust_viewport(new_cols, new_rows, count_removed);
 +        }
 +    }
@@ -840,10 +859,13 @@ diff -ruN -x grid.json a/src/grid/xterm_reflow.rs b/src/grid/xterm_reflow.rs
 +            let mut next = 0;
 +            let mut count_inserted_so_far = 0;
 +            let mut i = min(self.max_length as isize - 1, (original_lines_length + count_to_insert) as isize - 1);
++            // Kaava P13: `insertEvents`, fired after the pass in reverse order.
++            let mut inserts = Vec::new();
 +            while i >= 0 {
 +                if next < to_insert.len() && to_insert[next].0 as isize > original_line_index + count_inserted_so_far as isize {
 +                    // Insert extra lines here, adjusting i as needed.
 +                    let inserted = mem::take(&mut to_insert[next].1);
++                    inserts.push(((original_line_index + 1) as usize, inserted.len()));
 +                    count_inserted_so_far += inserted.len();
 +                    for row in inserted.into_iter().rev() {
 +                        if i >= 0 {
@@ -860,6 +882,16 @@ diff -ruN -x grid.json a/src/grid/xterm_reflow.rs b/src/grid/xterm_reflow.rs
 +                i -= 1;
 +            }
 +            self.lines = lines.into_iter().map(|row| row.unwrap_or_else(|| Row::new(new_cols))).collect();
++            // "Update markers".
++            let mut emitted = 0;
++            for &(index, amount) in inserts.iter().rev() {
++                self.events.push(LineEvent::Insert { index: index + emitted, amount });
++                emitted += amount;
++            }
++            let trim = (original_lines_length + count_to_insert).saturating_sub(self.max_length);
++            if trim > 0 {
++                self.events.push(LineEvent::Trim(trim));
++            }
 +        }
 +    }
 +}
@@ -867,8 +899,9 @@ diff -ruN -x grid.json a/src/grid/xterm_reflow.rs b/src/grid/xterm_reflow.rs
 +impl Grid<Cell> {
 +    /// xterm.js 6.0.0's `Buffer.resize` (main or alternate buffer, as `r.main` says) for this
 +    /// grid, its cursor and its saved cursor. The cursor's pending wrap is cleared, as xterm.js
-+    /// clamps `x` to the last column; the display offset goes to the bottom.
-+    pub fn xterm_resize(&mut self, r: &XtermResize) {
++    /// clamps `x` to the last column; the display offset goes to the bottom. Kaava P13: returns
++    /// the events xterm.js's list fired, indexed from the grid's oldest row before the resize.
++    pub fn xterm_resize(&mut self, r: &XtermResize) -> Vec<LineEvent> {
 +        let (old_cols, old_rows) = (self.columns, self.lines);
 +        let (new_cols, new_rows) = (r.columns, r.lines);
 +        let ybase = self.history_size();
@@ -884,6 +917,7 @@ diff -ruN -x grid.json a/src/grid/xterm_reflow.rs b/src/grid/xterm_reflow.rs
 +            saved_x: self.saved_cursor.point.column.0 + usize::from(self.saved_cursor.input_needs_wrap),
 +            saved_y: ybase as i64 + self.saved_cursor.point.line.0 as i64,
 +            saved_floor: if r.history_above { i64::MIN } else { 0 },
++            events: Vec::new(),
 +        };
 +        b.resize(old_cols, old_rows, new_cols, new_rows, max_length(new_rows), r.main);
 +
@@ -906,6 +940,7 @@ diff -ruN -x grid.json a/src/grid/xterm_reflow.rs b/src/grid/xterm_reflow.rs
 +        self.cursor.input_needs_wrap = false;
 +        self.saved_cursor.point = Point::new(Line((b.saved_y - b.ybase as i64) as i32), Column(b.saved_x));
 +        self.saved_cursor.input_needs_wrap = false;
++        b.events
 +    }
 +
 +    /// xterm.js's alternate buffer while the main one is active: it holds no lines (it is cleared
@@ -972,7 +1007,7 @@ diff -ruN -x grid.json a/src/term/cell.rs b/src/term/cell.rs
          const ALL_UNDERLINES            = Self::UNDERLINE.bits() | Self::DOUBLE_UNDERLINE.bits()
                                          | Self::UNDERCURL.bits() | Self::DOTTED_UNDERLINE.bits()
                                          | Self::DASHED_UNDERLINE.bits();
-@@ -58,6 +69,13 @@
+@@ -58,6 +69,26 @@
      pub fn uri(&self) -> &str {
          &self.inner.uri
      }
@@ -983,10 +1018,23 @@ diff -ruN -x grid.json a/src/term/cell.rs b/src/term/cell.rs
 +    pub fn id_is_generated(&self) -> bool {
 +        self.inner.generated
 +    }
++
++    /// Kaava P13: a link as xterm.js registers it: its `urlId` in the terminal's link service
++    /// (`Term::link_alive`). Left out of equality and hashing, as `generated` is.
++    pub fn with_url_id<T: ToString>(id: Option<T>, uri: String, url_id: u32) -> Self {
++        let mut inner = HyperlinkInner::new(id, uri);
++        inner.url_id = url_id;
++        Self { inner: Arc::new(inner) }
++    }
++
++    /// Kaava P13: the xterm.js `urlId` (0: not registered, as without `Config::xterm_js`).
++    pub fn url_id(&self) -> u32 {
++        self.inner.url_id
++    }
  }
  
  impl From<VteHyperlink> for Hyperlink {
-@@ -72,7 +90,8 @@
+@@ -72,7 +103,8 @@
      }
  }
  
@@ -996,7 +1044,7 @@ diff -ruN -x grid.json a/src/term/cell.rs b/src/term/cell.rs
  #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
  struct HyperlinkInner {
      /// Identifier for the given hyperlink.
-@@ -80,10 +99,30 @@
+@@ -80,10 +112,34 @@
  
      /// Resource identifier of the hyperlink.
      uri: String,
@@ -1004,6 +1052,10 @@ diff -ruN -x grid.json a/src/term/cell.rs b/src/term/cell.rs
 +    /// Kaava P8: `id` was generated (see `Hyperlink::id_is_generated`).
 +    #[cfg_attr(feature = "serde", serde(default))]
 +    generated: bool,
++
++    /// Kaava P13: see `Hyperlink::url_id`.
++    #[cfg_attr(feature = "serde", serde(default))]
++    url_id: u32,
 +}
 +
 +impl PartialEq for HyperlinkInner {
@@ -1027,16 +1079,16 @@ diff -ruN -x grid.json a/src/term/cell.rs b/src/term/cell.rs
          let id = match id {
              Some(id) => id.to_string(),
              None => {
-@@ -93,7 +132,7 @@
+@@ -93,7 +149,7 @@
              },
          };
  
 -        Self { id, uri }
-+        Self { id, uri, generated }
++        Self { id, uri, generated, url_id: 0 }
      }
  }
  
-@@ -159,6 +198,16 @@
+@@ -159,6 +215,16 @@
          self.extra.as_ref().map(|extra| extra.zerowidth.as_slice())
      }
  
@@ -1053,7 +1105,7 @@ diff -ruN -x grid.json a/src/term/cell.rs b/src/term/cell.rs
      /// Write a new zerowidth character to this cell.
      #[inline]
      pub fn push_zerowidth(&mut self, character: char) {
-@@ -169,7 +218,8 @@
+@@ -169,7 +235,8 @@
      /// Remove all wide char data from a cell.
      #[inline(never)]
      pub fn clear_wide(&mut self) {
@@ -1063,6 +1115,19 @@ diff -ruN -x grid.json a/src/term/cell.rs b/src/term/cell.rs
          if let Some(extra) = self.extra.as_mut() {
              Arc::make_mut(extra).zerowidth = Vec::new();
          }
+@@ -219,6 +286,12 @@
+     pub fn hyperlink(&self) -> Option<Hyperlink> {
+         self.extra.as_ref()?.hyperlink.clone()
+     }
++
++    /// Kaava P13: the xterm.js `urlId` of the cell's link (0: none), without cloning it.
++    #[inline]
++    pub fn url_id(&self) -> u32 {
++        self.extra.as_ref().and_then(|e| e.hyperlink.as_ref()).map_or(0, Hyperlink::url_id)
++    }
+ }
+ 
+ impl GridCell for Cell {
 diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
 --- a/src/term/mod.rs
 +++ b/src/term/mod.rs
@@ -1075,7 +1140,15 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
  use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
  use crate::selection::{Selection, SelectionRange, SelectionType};
  use crate::term::cell::{Cell, Flags, LineLength};
-@@ -325,11 +325,48 @@
+@@ -29,6 +29,7 @@
+ pub mod cell;
+ pub mod color;
+ pub mod search;
++pub mod xterm_links;
+ 
+ /// Minimum number of columns.
+ ///
+@@ -325,11 +326,58 @@
      /// Information about damaged cells.
      damage: TermDamageState,
  
@@ -1108,6 +1181,16 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
 +    /// Kaava P11: each buffer's `savedCharset` (main, alternate): the mapping DECSC saved.
 +    saved_charset: [StandardCharset; 2],
 +
++    /// Kaava P13: xterm.js's link service and its line markers (`xterm_links`).
++    links: xterm_links::Links,
++
++    /// Kaava P13: xterm.js's main buffer `ybase` (its history rows, the cold ones too, which this
++    /// `Term` does not hold): the markers' line numbers count from the top of that list.
++    xbase_main: i64,
++
++    /// Kaava P13: xterm.js's `scrollback` (Kaava's 10 000; `Term::xterm_resize` sets it again).
++    xterm_scrollback: usize,
++
 +    /// Kaava P7: xterm.js's alternate buffer `lines.maxLength`. It is the rows when the buffer
 +    /// was last cleared (on leaving it, and on reset), and grows with every resize while it is
 +    /// empty (its shrink is skipped then): until it is next resized, the alternate screen keeps
@@ -1124,7 +1207,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
  #[derive(Debug, Clone, PartialEq, Eq)]
  pub struct Config {
      /// The maximum amount of scrolling history.
-@@ -351,6 +388,19 @@
+@@ -351,6 +399,19 @@
  
      /// OSC52 support mode.
      pub osc52: Osc52,
@@ -1144,7 +1227,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
  }
  
  impl Default for Config {
-@@ -362,6 +412,8 @@
+@@ -362,6 +423,8 @@
              vi_mode_cursor_style: Default::default(),
              kitty_keyboard: Default::default(),
              osc52: Default::default(),
@@ -1153,7 +1236,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          }
      }
  }
-@@ -427,6 +479,14 @@
+@@ -427,6 +490,17 @@
              scroll_region,
              event_proxy,
              damage,
@@ -1161,6 +1244,9 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
 +            last_join_width: 0,
 +            charset: StandardCharset::Ascii,
 +            saved_charset: [StandardCharset::Ascii; 2],
++            links: Default::default(),
++            xbase_main: 0,
++            xterm_scrollback: 10_000,
 +            printing: false,
 +            reverse_wrap: false,
 +            alt_max_length: num_lines,
@@ -1168,7 +1254,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
              config,
              grid,
              tabs,
-@@ -651,6 +711,86 @@
+@@ -651,6 +725,167 @@
          &mut self.grid
      }
  
@@ -1198,6 +1284,87 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
 +    /// each buffer's DECSC saved (main, alternate). The designations are every cursor's `charsets`.
 +    pub fn xterm_charsets(&self) -> (StandardCharset, [StandardCharset; 2]) {
 +        (self.charset, self.saved_charset)
++    }
++
++    /// Kaava P13: whether xterm.js still has the data of `link` (`OscLinkService.getLinkData`).
++    /// A link whose every line went (trimmed, deleted, erased by ED, or on the alternate screen
++    /// that was left) has none: its cells and the pen keep it, xterm.js draws them with its link
++    /// underline, and nothing opens them. Always true for a link without an xterm.js `urlId`.
++    pub fn link_alive(&self, link: &cell::Hyperlink) -> bool {
++        link.url_id() == 0 || self.links.alive(link.url_id())
++    }
++
++    /// Kaava P13: a resize's list events (`grid::xterm_reflow::LineEvent`) on `buffer`'s markers,
++    /// the grid's oldest row being xterm.js's line `offset`. A trim of the main grid's rows takes
++    /// the oldest lines of the list, which are the cold ones: it is not applied (the main grid
++    /// holds fewer rows than xterm.js's `scrollback`, so its own resize never trims).
++    fn link_resize_events(&mut self, buffer: xterm_links::Buffer, offset: i64, events: &[crate::grid::xterm_reflow::LineEvent]) {
++        use crate::grid::xterm_reflow::LineEvent;
++        for &event in events {
++            let event = match event {
++                LineEvent::Trim(_) if buffer == xterm_links::Buffer::Main && offset > 0 => continue,
++                LineEvent::Trim(n) => xterm_links::Event::Trim(n as i64),
++                LineEvent::Insert { index, amount } => xterm_links::Event::Insert { index: offset + index as i64, amount: amount as i64 },
++                LineEvent::Delete { index, amount } => xterm_links::Event::Delete { index: offset + index as i64, amount: amount as i64 },
++            };
++            self.links.event(buffer, event);
++        }
++    }
++
++    /// Kaava P13: the buffer whose markers an event of the active screen moves.
++    fn link_buffer(&self) -> xterm_links::Buffer {
++        if self.mode.contains(TermMode::ALT_SCREEN) { xterm_links::Buffer::Alt } else { xterm_links::Buffer::Main }
++    }
++
++    /// Kaava P13: xterm.js's `ybase` of the active buffer.
++    fn xbase(&self) -> i64 {
++        if self.mode.contains(TermMode::ALT_SCREEN) { self.grid.history_size() as i64 } else { self.xbase_main }
++    }
++
++    /// Kaava P13: a `CircularList` event on the active buffer's lines (`xterm_links`).
++    #[inline]
++    fn link_event(&mut self, event: xterm_links::Event) {
++        if self.config.xterm_js && !self.links.is_empty() {
++            let buffer = self.link_buffer();
++            self.links.event(buffer, event);
++        }
++    }
++
++    /// Kaava P13: the events of xterm.js's `BufferService.scroll` (a line feed at the bottom of
++    /// the scroll region), before the scroll: with the region at the top, a line inserted below
++    /// its bottom unless that is the last row (then pushed), and the oldest line trimmed when the
++    /// buffer is full (else `ybase` grows). A region lower down moves lines in place: no event.
++    fn xterm_scroll_events(&mut self) {
++        if !self.config.xterm_js || self.scroll_region.start != 0 {
++            return;
++        }
++        let (rows, bottom) = (self.screen_lines() as i64, self.scroll_region.end.0 as i64 - 1);
++        let alt = self.mode.contains(TermMode::ALT_SCREEN);
++        let full = if alt {
++            self.grid.history_size() + self.screen_lines() >= self.alt_max_length
++        } else {
++            self.xbase_main >= self.xterm_scrollback as i64
++        };
++        if bottom + 1 < rows {
++            let index = self.xbase() + bottom + 1;
++            self.link_event(xterm_links::Event::Insert { index, amount: 1 });
++        }
++        if full {
++            self.link_event(xterm_links::Event::Trim(1));
++        } else if !alt {
++            self.xbase_main += 1;
++        }
++    }
++
++    /// Kaava P13: xterm.js's `addLineToLink` for the pen's link on the cursor's line, which
++    /// `print` does for every char (before the char wraps).
++    #[inline]
++    fn link_print_line(&mut self) {
++        let url_id = self.grid.cursor.template.url_id();
++        if url_id != 0 {
++            let (buffer, line) = (self.link_buffer(), self.xbase() + self.grid.cursor.point.line.0 as i64);
++            self.links.add_line(url_id, buffer, line);
++        }
 +    }
 +
 +    /// Kaava P11: the designations G0-G3, the same in every cursor (xterm.js has one set).
@@ -1255,7 +1422,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
      /// Resize terminal to new dimensions.
      pub fn resize<S: Dimensions>(&mut self, size: S) {
          let old_cols = self.columns();
-@@ -704,6 +844,44 @@
+@@ -704,6 +939,54 @@
          self.damage.resize(num_cols, num_lines);
      }
  
@@ -1269,22 +1436,32 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
 +    pub fn xterm_resize<S: Dimensions>(&mut self, size: S, scrollback: usize, history_above: bool) {
 +        use crate::grid::xterm_reflow::XtermResize;
 +        let (old_cols, old_lines) = (self.columns(), self.screen_lines());
++        self.xterm_scrollback = scrollback;
++        // Kaava P13: the main grid's oldest row is xterm.js's line `xbase_main - history` (the
++        // rows above it are cold); the alternate grid's is its first.
++        let main_offset = self.xbase_main - self.main_grid().history_size() as i64;
 +        let (columns, lines) = (size.columns(), size.screen_lines());
 +        let max_length = old_lines + scrollback;
 +        let main = XtermResize { columns, lines, main: true, scrollback, max_length, history_above };
 +        if self.mode.contains(TermMode::ALT_SCREEN) {
-+            self.inactive_grid.xterm_resize(&main);
++            let events = self.inactive_grid.xterm_resize(&main);
++            self.link_resize_events(xterm_links::Buffer::Main, main_offset, &events);
 +            let alt = XtermResize { main: false, max_length: self.alt_max_length, ..main };
-+            self.grid.xterm_resize(&alt);
++            let events = self.grid.xterm_resize(&alt);
++            self.link_resize_events(xterm_links::Buffer::Alt, 0, &events);
 +            self.alt_max_length = lines;
 +        } else {
-+            self.grid.xterm_resize(&main);
++            let events = self.grid.xterm_resize(&main);
++            self.link_resize_events(xterm_links::Buffer::Main, main_offset, &events);
 +            self.inactive_grid.xterm_resize_empty(columns, lines);
 +            self.alt_max_length = cmp::max(self.alt_max_length, lines);
 +        }
 +        if old_cols != columns {
 +            self.tabs.resize(columns);
 +        }
++        // Kaava P13: `ybase` after the resize (the cold rows are not reflowed: they keep counting
++        // as they did).
++        self.xbase_main = (main_offset + self.main_grid().history_size() as i64).clamp(0, scrollback as i64);
 +        self.selection = None;
 +        let vi = &mut self.vi_mode_cursor.point;
 +        vi.line = cmp::max(cmp::min(vi.line, Line(lines as i32 - 1)), Line(0));
@@ -1300,7 +1477,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
      /// Active terminal modes.
      #[inline]
      pub fn mode(&self) -> &TermMode {
-@@ -718,6 +896,16 @@
+@@ -718,6 +1001,16 @@
  
              // Drop information about the primary screens saved cursor.
              self.grid.saved_cursor = self.grid.cursor.clone();
@@ -1317,9 +1494,14 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
  
              // Reset alternate screen contents.
              self.inactive_grid.reset_region(..);
-@@ -729,6 +917,24 @@
+@@ -728,7 +1021,29 @@
+             self.keyboard_mode_stack.last().copied().unwrap_or(KeyboardModes::NO_MODE).into();
          self.set_keyboard_mode(keyboard_mode, KeyboardModesApplyBehavior::Replace);
  
++        // Kaava P13: leaving the alternate buffer clears its markers (`activateNormalBuffer`).
++        if self.config.xterm_js && self.mode.contains(TermMode::ALT_SCREEN) {
++            self.links.event(xterm_links::Buffer::Alt, xterm_links::Event::ClearAll);
++        }
          mem::swap(&mut self.grid, &mut self.inactive_grid);
 +        // Kaava P7: each screen has its own scroll region, the alternate one starting as the
 +        // whole screen.
@@ -1342,7 +1524,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          self.mode ^= TermMode::ALT_SCREEN;
          self.selection = None;
          self.mark_fully_damaged();
-@@ -777,8 +983,17 @@
+@@ -777,8 +1092,17 @@
          // Scroll selection.
          self.selection = self.selection.take().and_then(|s| s.rotate(self, &region, lines as i32));
  
@@ -1360,7 +1542,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          // Scroll vi mode cursor.
          let viewport_top = Line(-(self.grid.display_offset() as i32));
          let top = if region.start == 0 { viewport_top } else { region.start };
-@@ -973,6 +1188,9 @@
+@@ -973,6 +1297,9 @@
              self.damage_cursor();
              self.grid.cursor.point.line += 1;
          }
@@ -1370,7 +1552,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
  
          self.grid.cursor.point.column = Column(0);
          self.grid.cursor.input_needs_wrap = false;
-@@ -980,9 +1198,17 @@
+@@ -980,9 +1307,17 @@
      }
  
      /// Write `c` to the cell at the cursor position.
@@ -1390,7 +1572,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          let fg = self.grid.cursor.template.fg;
          let bg = self.grid.cursor.template.bg;
          let flags = self.grid.cursor.template.flags;
-@@ -995,7 +1221,20 @@
+@@ -995,7 +1330,20 @@
              // Remove wide char and spacer.
              let wide = cursor_cell.flags.contains(Flags::WIDE_CHAR);
              let point = self.grid.cursor.point;
@@ -1412,7 +1594,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
                  self.grid[point.line][point.column + 1].flags.remove(Flags::WIDE_CHAR_SPACER);
              } else if point.column > 0 {
                  self.grid[point.line][point.column - 1].clear_wide();
-@@ -1013,10 +1252,135 @@
+@@ -1013,10 +1361,135 @@
          cursor_cell.c = c;
          cursor_cell.fg = fg;
          cursor_cell.bg = bg;
@@ -1549,7 +1731,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
      #[inline]
      fn damage_cursor(&mut self) {
          // The normal cursor coordinates are always in viewport.
-@@ -1060,12 +1424,30 @@
+@@ -1060,12 +1533,36 @@
      /// A character to be displayed.
      #[inline(never)]
      fn input(&mut self, c: char) {
@@ -1569,6 +1751,12 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
 +            }
          };
  
++        // Kaava P13: xterm.js's `print` adds the cursor's line to the pen's link, for every char
++        // and before the char wraps.
++        if self.config.xterm_js && self.grid.cursor.template.extra.is_some() {
++            self.link_print_line();
++        }
++
 +        // Kaava P7: as xterm.js 6 (`InputHandler.print`, unicode11 `charProperties`), a
 +        // zero-width character joins the cell printed just before it, and only that one: with
 +        // nothing printed since the last control or sequence, it takes a cell of its own (width
@@ -1584,7 +1772,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          // Handle zero-width characters.
          if width == 0 {
              // Get previous column.
-@@ -1081,6 +1463,10 @@
+@@ -1081,6 +1578,10 @@
              }
  
              self.grid[line][column].push_zerowidth(c);
@@ -1595,7 +1783,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
              return;
          }
  
-@@ -1102,15 +1488,24 @@
+@@ -1102,15 +1603,24 @@
          }
  
          if width == 1 {
@@ -1622,7 +1810,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
                  } else {
                      // Prevent out of bounds crash when linewrapping is disabled.
                      self.grid.cursor.input_needs_wrap = true;
-@@ -1120,13 +1515,13 @@
+@@ -1120,13 +1630,13 @@
  
              // Write full width glyph to current cursor cell.
              self.grid.cursor.template.flags.insert(Flags::WIDE_CHAR);
@@ -1638,7 +1826,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
              self.grid.cursor.template.flags.remove(Flags::WIDE_CHAR_SPACER);
          }
  
-@@ -1137,6 +1532,131 @@
+@@ -1137,6 +1647,135 @@
          }
      }
  
@@ -1661,6 +1849,10 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
 +                self.input(bytes[i] as char);
 +                i += 1;
 +                continue;
++            }
++            if self.grid.cursor.template.extra.is_some() {
++                // Kaava P13: every char of the run until the row ends prints on this line.
++                self.link_print_line();
 +            }
 +            let template = &self.grid.cursor.template;
 +            let (fg, bg, flags, extra) = (template.fg, template.bg, template.flags | Flags::WRITTEN, template.extra.clone());
@@ -1770,7 +1962,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
      #[inline]
      fn decaln(&mut self) {
          trace!("Decalnning");
-@@ -1146,7 +1666,10 @@
+@@ -1146,7 +1785,10 @@
                  let cell = &mut self.grid[line][Column(column)];
                  *cell = Cell::default();
                  cell.c = 'E';
@@ -1781,7 +1973,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          }
  
          self.mark_fully_damaged();
-@@ -1165,7 +1688,9 @@
+@@ -1165,7 +1807,9 @@
          };
  
          self.damage_cursor();
@@ -1792,7 +1984,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          self.grid.cursor.point.column = cmp::min(col, self.last_column());
          self.damage_cursor();
          self.grid.cursor.input_needs_wrap = false;
-@@ -1215,6 +1740,7 @@
+@@ -1215,6 +1859,7 @@
      fn move_up(&mut self, lines: usize) {
          trace!("Moving up: {lines}");
  
@@ -1800,7 +1992,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          let line = self.grid.cursor.point.line - lines;
          let column = self.grid.cursor.point.column;
          self.goto(line.0, column.0)
-@@ -1224,6 +1750,7 @@
+@@ -1224,6 +1869,7 @@
      fn move_down(&mut self, lines: usize) {
          trace!("Moving down: {lines}");
  
@@ -1808,7 +2000,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          let line = self.grid.cursor.point.line + lines;
          let column = self.grid.cursor.point.column;
          self.goto(line.0, column.0)
-@@ -1349,6 +1876,7 @@
+@@ -1349,6 +1995,7 @@
      fn move_down_and_cr(&mut self, lines: usize) {
          trace!("Moving down and cr: {lines}");
  
@@ -1816,7 +2008,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          let line = self.grid.cursor.point.line + lines;
          self.goto(line.0, 0)
      }
-@@ -1357,6 +1885,7 @@
+@@ -1357,6 +2004,7 @@
      fn move_up_and_cr(&mut self, lines: usize) {
          trace!("Moving up and cr: {lines}");
  
@@ -1824,7 +2016,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          let line = self.grid.cursor.point.line - lines;
          self.goto(line.0, 0)
      }
-@@ -1398,6 +1927,34 @@
+@@ -1398,6 +2046,34 @@
      fn backspace(&mut self) {
          trace!("Backspace");
  
@@ -1859,23 +2051,24 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          if self.grid.cursor.point.column > Column(0) {
              let line = self.grid.cursor.point.line.0 as usize;
              let column = self.grid.cursor.point.column.0;
-@@ -1422,14 +1979,44 @@
+@@ -1422,14 +2098,47 @@
      #[inline]
      fn linefeed(&mut self) {
          trace!("Linefeed");
 -        let next = self.grid.cursor.point.line + 1;
 +        let next: Line = self.grid.cursor.point.line + 1;
-         if next == self.scroll_region.end {
--            self.scroll_up(1);
++        if next == self.scroll_region.end {
++            // Kaava P13: xterm.js's link markers move with its lines.
++            self.xterm_scroll_events();
 +            // Kaava P7: not `Handler::scroll_up`, which is `CSI S`.
 +            self.scroll_up_relative(self.scroll_region.start, 1);
-         } else if next < self.screen_lines() {
-             self.damage_cursor();
-             self.grid.cursor.point.line += 1;
-             self.damage_cursor();
++        } else if next < self.screen_lines() {
++            self.damage_cursor();
++            self.grid.cursor.point.line += 1;
++            self.damage_cursor();
 +            // Kaava P7: as xterm.js's `lineFeed`, an explicit line feed onto a row ends its wrap.
 +            self.grid[next].set_wrapped(false);
-         }
++        }
 +        // Kaava P7: and it keeps the cursor in the row ("prevent this action from wrapping around
 +        // to the next line"): a pending wrap ends at the last column. With LNM (xterm.js's
 +        // `convertEol`), it also goes to the first column.
@@ -1895,18 +2088,20 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
 +            return self.linefeed();
 +        }
 +        let next: Line = self.grid.cursor.point.line + 1;
-+        if next == self.scroll_region.end {
+         if next == self.scroll_region.end {
+-            self.scroll_up(1);
++            self.xterm_scroll_events();
 +            self.scroll_up_relative(self.scroll_region.start, 1);
-+        } else if next < self.screen_lines() {
-+            self.damage_cursor();
-+            self.grid.cursor.point.line += 1;
-+            self.damage_cursor();
-+        }
+         } else if next < self.screen_lines() {
+             self.damage_cursor();
+             self.grid.cursor.point.line += 1;
+             self.damage_cursor();
+         }
 +        self.grid.cursor.input_needs_wrap = false;
      }
  
      /// Set current position as a tabstop.
-@@ -1484,12 +2071,28 @@
+@@ -1484,12 +2193,40 @@
      #[inline]
      fn scroll_up(&mut self, lines: usize) {
          let origin = self.scroll_region.start;
@@ -1914,6 +2109,12 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
 +            // Kaava P7: xterm.js's `scrollUp` removes the region's top lines; none go to the
 +            // history.
 +            let region = origin..self.scroll_region.end;
++            // Kaava P13: per line, the top one deleted and a blank one inserted at the bottom.
++            let (base, top, bottom) = (self.xbase(), origin.0 as i64, region.end.0 as i64 - 1);
++            for _ in 0..lines.min((bottom - top + 1) as usize) {
++                self.link_event(xterm_links::Event::Delete { index: base + top, amount: 1 });
++                self.link_event(xterm_links::Event::Insert { index: base + bottom, amount: 1 });
++            }
 +            self.grid.scroll_up_in_place(&region, lines);
 +            self.mark_fully_damaged();
 +            return;
@@ -1928,6 +2129,12 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
 +            // Kaava P11: xterm.js's `scrollDown` (SD) inserts its blank lines with the default
 +            // attributes, not the erase background.
 +            let bg = mem::replace(&mut self.grid.cursor.template.bg, Color::Named(NamedColor::Background));
++            // Kaava P13: per line, the bottom one deleted and a blank one inserted at the top.
++            let (base, top, bottom) = (self.xbase(), origin.0 as i64, self.scroll_region.end.0 as i64 - 1);
++            for _ in 0..lines.min((bottom - top + 1) as usize) {
++                self.link_event(xterm_links::Event::Delete { index: base + bottom, amount: 1 });
++                self.link_event(xterm_links::Event::Insert { index: base + top, amount: 1 });
++            }
 +            self.scroll_down_relative(origin, lines);
 +            self.grid.cursor.template.bg = bg;
 +            return;
@@ -1935,9 +2142,16 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          self.scroll_down_relative(origin, lines);
      }
  
-@@ -1500,6 +2103,11 @@
+@@ -1499,7 +2236,18 @@
+ 
          let origin = self.grid.cursor.point.line;
          if self.scroll_region.contains(&origin) {
++            // Kaava P13: per line, the region's bottom one deleted and a blank one inserted here.
++            let (base, y, bottom) = (self.xbase(), origin.0 as i64, self.scroll_region.end.0 as i64 - 1);
++            for _ in 0..lines.min((bottom - y + 1) as usize) {
++                self.link_event(xterm_links::Event::Delete { index: base + bottom, amount: 1 });
++                self.link_event(xterm_links::Event::Insert { index: base + y, amount: 1 });
++            }
              self.scroll_down_relative(origin, lines);
 +            // Kaava P7: xterm.js's `insertLines` homes the column.
 +            if self.config.xterm_js {
@@ -1947,7 +2161,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          }
      }
  
-@@ -1511,7 +2119,17 @@
+@@ -1511,7 +2259,23 @@
          trace!("Deleting {lines} lines");
  
          if lines > 0 && self.scroll_region.contains(&origin) {
@@ -1956,6 +2170,12 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
 +                // Kaava P7: xterm.js's `deleteLines` drops the lines (none go to the history, even
 +                // from the top row) and homes the column.
 +                let region = origin..self.scroll_region.end;
++                // Kaava P13: per line, this one deleted and a blank one inserted at the bottom.
++                let (base, y, bottom) = (self.xbase(), origin.0 as i64, region.end.0 as i64 - 1);
++                for _ in 0..lines.min((bottom - y + 1) as usize) {
++                    self.link_event(xterm_links::Event::Delete { index: base + y, amount: 1 });
++                    self.link_event(xterm_links::Event::Insert { index: base + bottom, amount: 1 });
++                }
 +                self.grid.scroll_up_in_place(&region, lines);
 +                self.grid.cursor.point.column = Column(0);
 +                self.grid.cursor.input_needs_wrap = false;
@@ -1966,7 +2186,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          }
      }
  
-@@ -1524,13 +2142,13 @@
+@@ -1524,13 +2288,13 @@
          let start = cursor.point.column;
          let end = cmp::min(start + count, Column(self.columns()));
  
@@ -1985,7 +2205,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          }
      }
  
-@@ -1620,6 +2238,9 @@
+@@ -1620,6 +2384,9 @@
          trace!("Saving cursor position");
  
          self.grid.saved_cursor = self.grid.cursor.clone();
@@ -1995,7 +2215,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
      }
  
      #[inline]
-@@ -1628,6 +2249,25 @@
+@@ -1628,6 +2395,25 @@
  
          self.damage_cursor();
          self.grid.cursor = self.grid.saved_cursor.clone();
@@ -2021,7 +2241,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          self.damage_cursor();
      }
  
-@@ -1636,21 +2276,27 @@
+@@ -1636,21 +2422,27 @@
          trace!("Clearing line: {mode:?}");
  
          let cursor = &self.grid.cursor;
@@ -2053,7 +2273,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          }
  
          let range = self.grid.cursor.point.line..=self.grid.cursor.point.line;
-@@ -1749,7 +2395,6 @@
+@@ -1749,24 +2541,57 @@
      #[inline]
      fn clear_screen(&mut self, mode: ansi::ClearMode) {
          trace!("Clearing screen: {mode:?}");
@@ -2061,7 +2281,29 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
  
          let screen_lines = self.screen_lines();
  
-@@ -1758,15 +2403,28 @@
++        // Kaava P13: xterm.js's `_resetBufferLine` clears the markers of every line it resets
++        // (all but the cursor's, for ED 0 and 1); ED 3 trims the lines above the screen.
++        if self.config.xterm_js && !self.links.is_empty() {
++            let (base, y) = (self.xbase(), self.grid.cursor.point.line.0 as i64);
++            let reset = match mode {
++                ansi::ClearMode::Above => 0..y,
++                ansi::ClearMode::Below => y + 1..screen_lines as i64,
++                ansi::ClearMode::All => 0..screen_lines as i64,
++                ansi::ClearMode::Saved => 0..0,
++            };
++            for j in reset {
++                self.link_event(xterm_links::Event::Clear(base + j));
++            }
++            if matches!(mode, ansi::ClearMode::Saved) && base > 0 {
++                self.link_event(xterm_links::Event::Trim(base));
++            }
++        }
++        if self.config.xterm_js && matches!(mode, ansi::ClearMode::Saved) && !self.mode.contains(TermMode::ALT_SCREEN) {
++            self.xbase_main = 0;
++        }
++
+         match mode {
+             ansi::ClearMode::Above => {
                  let cursor = self.grid.cursor.point;
  
                  // If clearing more than one line.
@@ -2094,7 +2336,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
                  }
  
                  let range = Line(0)..=cursor.line;
-@@ -1774,8 +2432,14 @@
+@@ -1774,8 +2599,14 @@
              },
              ansi::ClearMode::Below => {
                  let cursor = self.grid.cursor.point;
@@ -2111,7 +2353,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
                  }
  
                  if (cursor.line.0 as usize) < screen_lines - 1 {
-@@ -1786,7 +2450,9 @@
+@@ -1786,7 +2617,9 @@
                  self.selection = self.selection.take().filter(|s| !s.intersects_range(range));
              },
              ansi::ClearMode::All => {
@@ -2122,7 +2364,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
                      self.grid.reset_region(..);
                  } else {
                      let old_offset = self.grid.display_offset();
-@@ -1803,6 +2469,11 @@
+@@ -1803,6 +2636,11 @@
                  self.selection = None;
              },
              ansi::ClearMode::Saved if self.history_size() > 0 => {
@@ -2134,12 +2376,15 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
                  self.grid.clear_history();
  
                  self.vi_mode_cursor.point.line =
-@@ -1837,10 +2508,18 @@
+@@ -1837,10 +2675,21 @@
              mem::swap(&mut self.grid, &mut self.inactive_grid);
          }
          self.active_charset = Default::default();
 +        self.charset = StandardCharset::Ascii;
 +        self.saved_charset = [StandardCharset::Ascii; 2];
++        // Kaava P13: xterm.js's reset makes new buffers; the old ones' markers stay as they are.
++        self.links.orphan();
++        self.xbase_main = 0;
          self.cursor_style = None;
          self.grid.reset();
          self.inactive_grid.reset();
@@ -2153,7 +2398,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          self.tabs = TabStops::new(self.columns());
          self.title_stack = Vec::new();
          self.title = None;
-@@ -1860,9 +2539,15 @@
+@@ -1860,9 +2709,15 @@
      #[inline]
      fn reverse_index(&mut self) {
          trace!("Reversing index");
@@ -2170,7 +2415,26 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          } else {
              self.damage_cursor();
              self.grid.cursor.point.line = cmp::max(self.grid.cursor.point.line - 1, Line(0));
-@@ -1924,6 +2609,11 @@
+@@ -1873,6 +2728,18 @@
+     #[inline]
+     fn set_hyperlink(&mut self, hyperlink: Option<Hyperlink>) {
+         trace!("Setting hyperlink: {hyperlink:?}");
++        if self.config.xterm_js {
++            // Kaava P13: xterm.js's `_createHyperlink` registers the link at the cursor's line
++            // (`id=` with nothing after it is no id).
++            let link = hyperlink.map(|link| {
++                let id = link.id.filter(|id| !id.is_empty());
++                let (buffer, line) = (self.link_buffer(), self.xbase() + self.grid.cursor.point.line.0 as i64);
++                let url_id = self.links.register(id.as_deref(), &link.uri, buffer, line);
++                cell::Hyperlink::with_url_id(id, link.uri, url_id)
++            });
++            self.grid.cursor.template.set_hyperlink(link);
++            return;
++        }
+         self.grid.cursor.template.set_hyperlink(hyperlink.map(|e| e.into()));
+     }
+ 
+@@ -1924,6 +2791,11 @@
              Attr::CancelHidden => cursor.template.flags.remove(Flags::HIDDEN),
              Attr::Strike => cursor.template.flags.insert(Flags::STRIKEOUT),
              Attr::CancelStrike => cursor.template.flags.remove(Flags::STRIKEOUT),
@@ -2182,7 +2446,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
              _ => {
                  debug!("Term got unhandled attr: {attr:?}");
              },
-@@ -1932,6 +2622,9 @@
+@@ -1932,6 +2804,9 @@
  
      #[inline]
      fn set_private_mode(&mut self, mode: PrivateMode) {
@@ -2192,7 +2456,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          let mode = match mode {
              PrivateMode::Named(mode) => mode,
              PrivateMode::Unknown(mode) => {
-@@ -1946,6 +2639,10 @@
+@@ -1946,6 +2821,10 @@
              NamedPrivateMode::SwapScreenAndSetRestoreCursor => {
                  if !self.mode.contains(TermMode::ALT_SCREEN) {
                      self.swap_alt();
@@ -2203,7 +2467,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
                  }
              },
              NamedPrivateMode::ShowCursor => self.mode.insert(TermMode::SHOW_CURSOR),
-@@ -1995,6 +2692,9 @@
+@@ -1995,6 +2874,9 @@
  
      #[inline]
      fn unset_private_mode(&mut self, mode: PrivateMode) {
@@ -2213,7 +2477,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          let mode = match mode {
              PrivateMode::Named(mode) => mode,
              PrivateMode::Unknown(mode) => {
-@@ -2009,20 +2709,31 @@
+@@ -2009,20 +2891,31 @@
              NamedPrivateMode::SwapScreenAndSetRestoreCursor => {
                  if self.mode.contains(TermMode::ALT_SCREEN) {
                      self.swap_alt();
@@ -2248,7 +2512,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
                  self.event_proxy.send_event(Event::MouseCursorDirty);
              },
              NamedPrivateMode::ReportFocusInOut => self.mode.remove(TermMode::FOCUS_IN_OUT),
-@@ -2154,7 +2865,12 @@
+@@ -2154,7 +3047,12 @@
      #[inline]
      fn set_scrolling_region(&mut self, top: usize, bottom: Option<usize>) {
          // Fallback to the last line as default.
@@ -2262,7 +2526,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
  
          if top >= bottom {
              debug!("Invalid scrolling region: ({top};{bottom})");
-@@ -2191,6 +2907,17 @@
+@@ -2191,6 +3089,17 @@
      #[inline]
      fn configure_charset(&mut self, index: CharsetIndex, charset: StandardCharset) {
          trace!("Configuring charset {index:?} as {charset:?}");
@@ -2280,7 +2544,7 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
          self.grid.cursor.charsets[index] = charset;
      }
  
-@@ -2198,6 +2925,8 @@
+@@ -2198,6 +3107,8 @@
      fn set_active_charset(&mut self, index: CharsetIndex) {
          trace!("Setting active charset {index:?}");
          self.active_charset = index;
@@ -2289,6 +2553,202 @@ diff -ruN -x grid.json a/src/term/mod.rs b/src/term/mod.rs
      }
  
      #[inline]
+diff -ruN -x grid.json a/src/term/xterm_links.rs b/src/term/xterm_links.rs
+--- a/src/term/xterm_links.rs
++++ b/src/term/xterm_links.rs
+@@ -0,0 +1,192 @@
++//! Kaava P13: xterm.js 6.0.0's `OscLinkService` and the line markers it keeps a link's data alive
++//! with (`src/common/services/OscLinkService.ts`, `Buffer.addMarker` / `clearMarkers` /
++//! `clearAllMarkers` and the `CircularList` events in `src/common/buffer/`, tag `6.0.0`, MIT, (c)
++//! the xterm.js authors).
++//!
++//! xterm.js gives every OSC 8 link a `urlId`, which the cells and the pen carry. Its data (the URI)
++//! lives as long as one of the link's markers does: one on the line the link was opened on, and one
++//! on every line a char was printed on while it was open. A marker is a line index into its
++//! buffer's list, moved by the list's trim, insert and delete events, and disposed when its line is
++//! trimmed, deleted, or reset by ED (`clearMarkers`), and with every marker of the alternate buffer
++//! when it is left. Cells whose link has no data left keep the `urlId`: xterm.js shows them with
++//! its link underline, as links nothing can open. `Term` sends the events where xterm.js's lists
++//! fire them; this keeps the markers and answers whether a link is still alive.
++use std::collections::HashMap;
++
++/// Which list a marker indexes: the main buffer's, the alternate buffer's, or one a reset replaced
++/// (its markers never move or go again: xterm.js's old list fires no more events).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Buffer {
++    Main,
++    Alt,
++    Gone,
++}
++
++#[derive(Clone, Copy, Debug)]
++struct Marker {
++    buffer: Buffer,
++    line: i64,
++}
++
++#[derive(Debug)]
++struct Entry {
++    /// `(id, uri)` of a link opened with an id (`_entriesWithId`).
++    key: Option<(String, String)>,
++    markers: Vec<Marker>,
++}
++
++/// A `CircularList` event on one buffer's lines.
++#[derive(Clone, Copy, Debug)]
++pub enum Event {
++    /// `onTrim`: the oldest `n` lines went.
++    Trim(i64),
++    /// `onInsert`: `amount` lines inserted at `index`.
++    Insert { index: i64, amount: i64 },
++    /// `onDelete`: `amount` lines deleted at `index`.
++    Delete { index: i64, amount: i64 },
++    /// `Buffer.clearMarkers(y)`.
++    Clear(i64),
++    /// `Buffer.clearAllMarkers()`.
++    ClearAll,
++}
++
++#[derive(Debug, Default)]
++pub struct Links {
++    /// `_nextId - 1`.
++    last_id: u32,
++    entries: HashMap<u32, Entry>,
++    with_id: HashMap<(String, String), u32>,
++}
++
++impl Links {
++    /// `registerLink`: the `urlId` of a link opened at line `line` of `buffer`.
++    pub fn register(&mut self, id: Option<&str>, uri: &str, buffer: Buffer, line: i64) -> u32 {
++        if let Some(id) = id {
++            let key = (id.to_owned(), uri.to_owned());
++            if let Some(&url_id) = self.with_id.get(&key) {
++                self.add_line(url_id, buffer, line);
++                return url_id;
++            }
++            let url_id = self.new_entry(Some(key.clone()), buffer, line);
++            self.with_id.insert(key, url_id);
++            return url_id;
++        }
++        self.new_entry(None, buffer, line)
++    }
++
++    fn new_entry(&mut self, key: Option<(String, String)>, buffer: Buffer, line: i64) -> u32 {
++        self.last_id += 1;
++        self.entries.insert(self.last_id, Entry { key, markers: vec![Marker { buffer, line }] });
++        self.last_id
++    }
++
++    /// `addLineToLink`: a marker for `line` unless the link has one with that line number (in any
++    /// buffer: xterm.js compares the numbers only). Nothing for a link whose data went.
++    #[inline]
++    pub fn add_line(&mut self, url_id: u32, buffer: Buffer, line: i64) {
++        if let Some(entry) = self.entries.get_mut(&url_id) {
++            if entry.markers.iter().all(|m| m.line != line) {
++                entry.markers.push(Marker { buffer, line });
++            }
++        }
++    }
++
++    /// `getLinkData(urlId) !== undefined`.
++    pub fn alive(&self, url_id: u32) -> bool {
++        self.entries.contains_key(&url_id)
++    }
++
++    /// Whether any link has data (so events have markers to move).
++    #[inline]
++    pub fn is_empty(&self) -> bool {
++        self.entries.is_empty()
++    }
++
++    /// An event on `buffer`'s lines: its markers move or go; a link left with none goes.
++    pub fn event(&mut self, buffer: Buffer, event: Event) {
++        if self.entries.is_empty() {
++            return;
++        }
++        let with_id = &mut self.with_id;
++        self.entries.retain(|_, entry| {
++            entry.markers.retain_mut(|m| {
++                if m.buffer != buffer {
++                    return true;
++                }
++                match event {
++                    Event::Trim(n) => {
++                        m.line -= n;
++                        m.line >= 0
++                    },
++                    Event::Insert { index, amount } => {
++                        if m.line >= index {
++                            m.line += amount;
++                        }
++                        true
++                    },
++                    Event::Delete { index, amount } => {
++                        if m.line >= index && m.line < index + amount {
++                            return false;
++                        }
++                        if m.line > index {
++                            m.line -= amount;
++                        }
++                        true
++                    },
++                    Event::Clear(y) => m.line != y,
++                    Event::ClearAll => false,
++                }
++            });
++            let alive = !entry.markers.is_empty();
++            if let (false, Some(key)) = (alive, &entry.key) {
++                with_id.remove(key);
++            }
++            alive
++        });
++    }
++
++    /// A reset makes new buffers: the old ones' markers stay as they are, for good.
++    pub fn orphan(&mut self) {
++        for entry in self.entries.values_mut() {
++            for m in &mut entry.markers {
++                m.buffer = Buffer::Gone;
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_link_lives_while_one_of_its_markers_does() {
++        let mut l = Links::default();
++        let a = l.register(None, "http://a", Buffer::Main, 3);
++        l.add_line(a, Buffer::Main, 4);
++        l.event(Buffer::Main, Event::Clear(3));
++        assert!(l.alive(a));
++        l.event(Buffer::Alt, Event::Clear(4));
++        assert!(l.alive(a), "another buffer's event");
++        l.event(Buffer::Main, Event::Delete { index: 4, amount: 1 });
++        assert!(!l.alive(a));
++        l.add_line(a, Buffer::Main, 5);
++        assert!(!l.alive(a), "a link whose data went stays gone");
++    }
++
++    #[test]
++    fn markers_move_with_events_and_ids_share_an_entry() {
++        let mut l = Links::default();
++        let a = l.register(Some("x"), "http://a", Buffer::Main, 2);
++        assert_eq!(l.register(Some("x"), "http://a", Buffer::Main, 2), a);
++        assert_ne!(l.register(Some("x"), "http://b", Buffer::Main, 2), a);
++        assert_ne!(l.register(None, "http://a", Buffer::Main, 2), l.register(None, "http://a", Buffer::Main, 2));
++        l.event(Buffer::Main, Event::Insert { index: 2, amount: 1 });
++        l.event(Buffer::Main, Event::Clear(2));
++        assert!(l.alive(a), "moved to 3");
++        l.event(Buffer::Main, Event::Trim(4));
++        assert!(!l.alive(a), "trimmed");
++        // Once its data went, the same id and URI make a new link.
++        assert_ne!(l.register(Some("x"), "http://a", Buffer::Main, 0), a);
++    }
++}
 diff -ruN -x grid.json a/tests/ref.rs b/tests/ref.rs
 --- a/tests/ref.rs
 +++ b/tests/ref.rs
