@@ -28,7 +28,10 @@ use std::{
     time::Instant,
 };
 
-use kaava_supervisor::engine::Engine;
+use kaava_supervisor::engine::{
+    Engine,
+    snapshot::{Unwritable, unwritable},
+};
 use reflow::{Expect, Scenario, Step, apply, compare, decode64, encode64, split};
 use serde_json::{Value, json};
 
@@ -207,6 +210,9 @@ enum Outcome {
     /// xterm.js threw on the stream, or its buffer became inconsistent (see `runChecked` in
     /// reflow-scenarios.mjs): every step before that was equal.
     ReferenceThrew(String),
+    /// The grid is equal, and the snapshot differs where `snapshot::unwritable` says it must
+    /// (Risk 5).
+    Unwritable(Vec<Unwritable>),
 }
 
 fn run_seed(reference: &mut Reference, s: &Scenario, snapshot: bool) -> Option<(usize, Vec<String>, bool)> {
@@ -218,13 +224,17 @@ fn run_seed(reference: &mut Reference, s: &Scenario, snapshot: bool) -> Option<(
 
 fn outcome(reference: &mut Reference, s: &Scenario, snapshot: bool) -> Outcome {
     match outcome_inner(reference, s, snapshot) {
-        Ok(None) => Outcome::Equal,
-        Ok(Some((step, found, snap))) => Outcome::Differs(step, found, snap),
+        Ok(Ok(None)) => Outcome::Equal,
+        Ok(Ok(Some((step, found, snap)))) => Outcome::Differs(step, found, snap),
+        Ok(Err(why)) => Outcome::Unwritable(why),
         Err(e) => Outcome::ReferenceThrew(e),
     }
 }
 
-fn outcome_inner(reference: &mut Reference, s: &Scenario, snapshot: bool) -> Result<Option<(usize, Vec<String>, bool)>, String> {
+/// The first difference, if any (`Err`: an unwritable one, as `snapshot::unwritable` names it).
+type Found = Result<Option<(usize, Vec<String>, bool)>, Vec<Unwritable>>;
+
+fn outcome_inner(reference: &mut Reference, s: &Scenario, snapshot: bool) -> Result<Found, String> {
     let dumps = reference.try_ask(json!({ "scenario": s.to_json() }));
     if let Some(e) = dumps.get("error") {
         return Err(e.as_str().unwrap_or("?").lines().next().unwrap_or("").to_string());
@@ -242,11 +252,11 @@ fn outcome_inner(reference: &mut Reference, s: &Scenario, snapshot: bool) -> Res
             if !e.cold().is_empty() {
                 found.push(format!("(the engine holds {} cold lines)", e.cold().line_count()));
             }
-            return Ok(Some((i, found, false)));
+            return Ok(Ok(Some((i, found, false))));
         }
     }
     if !snapshot {
-        return Ok(None);
+        return Ok(Ok(None));
     }
     // The snapshot, drawn at the final size in a fresh xterm.js, equals the reference's buffer.
     let mut snap = Vec::new();
@@ -254,10 +264,18 @@ fn outcome_inner(reference: &mut Reference, s: &Scenario, snapshot: bool) -> Res
     let (cols, rows) = (alacritty_terminal::grid::Dimensions::columns(e.term()), alacritty_terminal::grid::Dimensions::screen_lines(e.term()));
     let drawn = reference.try_ask(json!({ "snapshot": encode64(&snap), "cols": cols, "rows": rows }));
     if let Some(e) = drawn.get("error") {
-        return Ok(Some((s.steps.len() - 1, vec![format!("xterm.js threw drawing the snapshot: {e}")], true)));
+        return Ok(Ok(Some((s.steps.len() - 1, vec![format!("xterm.js threw drawing the snapshot: {e}")], true))));
     }
     let drawn = drawn["dump"].as_str().unwrap();
     let want = dumps[dumps.len() - 1];
+    // A state the snapshot cannot write must make it differ, and nothing else may.
+    let why = unwritable(e.term(), e.cold());
+    if drawn != want && !why.is_empty() {
+        return Ok(Err(why));
+    }
+    if drawn == want && !why.is_empty() {
+        return Ok(Ok(Some((s.steps.len() - 1, vec![format!("snapshot::unwritable names {why:?}, yet the snapshot draws as the reference")], true))));
+    }
     if drawn != want {
         let (a, b) = (split(want), split(drawn));
         let mut found = vec![format!("the snapshot drawn in xterm.js differs: {} lines, the reference {}", b.0.len(), a.0.len())];
@@ -274,10 +292,22 @@ fn outcome_inner(reference: &mut Reference, s: &Scenario, snapshot: bool) -> Res
             }
         }
         found.push(format!("snapshot: {:?}", String::from_utf8_lossy(&snap)));
-        return Ok(Some((s.steps.len() - 1, found, true)));
+        return Ok(Ok(Some((s.steps.len() - 1, found, true))));
     }
-    Ok(None)
+    Ok(Ok(None))
 }
+
+/// Seeds (of the default generator, with resizes) whose snapshot differs in the cold history,
+/// where `snapshot::unwritable` (which reads the grid, not the cold text) cannot name it, each with
+/// why (docs/plans/2026-11-23-headless-vt.md, Risk 5). Each must still differ in the snapshot
+/// only: one that starts to match fails, and its entry goes.
+const SNAPSHOT_PINNED: &[(u64, &str)] = &[
+    (47, COLD_PLACEHOLDER),
+    (1184, "cold: xterm.js's reflow through each width drops an erased cell that ends a row before a wide char; the cold text is laid out once, at the snapshot's width"),
+    (1345, COLD_PLACEHOLDER),
+];
+
+const COLD_PLACEHOLDER: &str = "cold: the plain null cell xterm.js's reflow leaves before a wide char it wraps is drawn with the wide char's pen (the cold text leaves the placeholder out; printing the wide char makes it again, with its pen)";
 
 fn env(name: &str, default: u64) -> u64 {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
@@ -293,6 +323,7 @@ fn random_streams_and_resizes_match_xterm_js() {
     let failures = Mutex::new(Vec::new());
     let threw = Mutex::new(Vec::new());
     let known_seeds = Mutex::new(Vec::<(u64, String)>::new());
+    let unwritable_seeds = Mutex::new(Vec::<(u64, Vec<Unwritable>)>::new());
     let started = Instant::now();
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
     std::thread::scope(|scope| {
@@ -308,6 +339,19 @@ fn random_streams_and_resizes_match_xterm_js() {
                     let result = outcome(&mut reference, &s, snapshot);
                     if let Outcome::ReferenceThrew(e) = result {
                         threw.lock().unwrap().push((seed, e));
+                        continue;
+                    }
+                    let cold_pin = SNAPSHOT_PINNED.iter().find(|p| p.0 == seed && resizes.is_none() && snapshot);
+                    if let Some((_, why)) = cold_pin {
+                        if matches!(result, Outcome::Differs(_, _, true)) {
+                            known_seeds.lock().unwrap().push((seed, why.to_string()));
+                        } else {
+                            failures.lock().unwrap().push((seed, true, format!("found-{seed}: pinned in SNAPSHOT_PINNED ({why}), it no longer differs in the snapshot only")));
+                        }
+                        continue;
+                    }
+                    if let Outcome::Unwritable(why) = result {
+                        unwritable_seeds.lock().unwrap().push((seed, why));
                         continue;
                     }
                     // A seed pinned as a known difference (`known` in its found-<seed>.json, with
@@ -340,11 +384,17 @@ fn random_streams_and_resizes_match_xterm_js() {
     threw.sort();
     let mut known_seeds = known_seeds.into_inner().unwrap();
     known_seeds.sort();
+    let unwritable_seeds = unwritable_seeds.into_inner().unwrap();
+    let mut tally = std::collections::BTreeMap::<Unwritable, usize>::new();
+    for (_, why) in &unwritable_seeds {
+        why.iter().for_each(|w| *tally.entry(*w).or_default() += 1);
+    }
     let grid = failures.iter().filter(|f| !f.1).count();
     println!(
-        "{count} seeds from {first} in {:.1} s: {grid} differ in the grid, {} in the snapshot only; {} known (pinned in fixtures/reflow): {:?}; xterm.js threw or became inconsistent on {}: {:?}",
+        "{count} seeds from {first} in {:.1} s: {grid} differ in the grid, {} in the snapshot only; {} in the snapshot where it cannot be written (Risk 5; seeds per reason, a seed may have several: {tally:?}); {} known (pinned in fixtures/reflow, or SNAPSHOT_PINNED): {:?}; xterm.js threw or became inconsistent on {}: {:?}",
         started.elapsed().as_secs_f64(),
         failures.len() - grid,
+        unwritable_seeds.len(),
         known_seeds.len(),
         known_seeds.iter().map(|k| k.0).collect::<Vec<_>>(),
         threw.len(),

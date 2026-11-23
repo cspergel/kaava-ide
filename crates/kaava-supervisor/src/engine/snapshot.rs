@@ -190,14 +190,20 @@ pub(crate) struct Rows {
     gap: Option<(usize, Color)>,
     /// The cold writer: the last row ended with an erased cell that may be a placeholder.
     placeholder: bool,
+    /// The cold writer: the last row ended with a null cell that keeps a pen (and link), not
+    /// written yet: the placeholder of a wide char that did not fit if the next row starts with
+    /// one, else a cell of the line.
+    pen_null_tail: Option<(Pen, Option<Hyperlink>)>,
     /// The SGR of the last pens written (`set_pen`).
     sgr: Vec<(Pen, Vec<u8>)>,
+    /// The url ids of links xterm.js has dropped (P13): their cells are written without them.
+    dead: Vec<u32>,
 }
 
 /// A terminal just reset: the default pen, no link.
 impl Default for Rows {
     fn default() -> Self {
-        Self { pen: Some(Pen::default()), link: None, open: false, wrap_fill: None, gap: None, placeholder: false, sgr: Vec::new() }
+        Self { pen: Some(Pen::default()), link: None, open: false, wrap_fill: None, gap: None, placeholder: false, pen_null_tail: None, sgr: Vec::new(), dead: Vec::new() }
     }
 }
 
@@ -209,6 +215,9 @@ const GAP: u8 = 0xff;
 const GAP_DEFAULT: u8 = 0;
 const GAP_ERASE: u8 = 1;
 const GAP_TO_END: u8 = 2;
+/// A null cell that keeps the pen (and link) just set (no count): a print into a wide char's
+/// second half leaves one, or a wide char that did not fit (see `Layout::pen_null`).
+const GAP_PEN_NULL: u8 = 3;
 
 /// How a row written by [`Rows::row`] ends.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -249,13 +258,17 @@ fn push_char(out: &mut Vec<u8>, c: char) {
     }
 }
 
-/// Not [`printed`], and the default background: as a reset terminal has the cell.
+/// Not [`printed`], and the default pen and nothing else: as a reset terminal has the cell.
 #[inline(always)]
 fn blank(cell: &Cell) -> bool {
-    !printed(cell) & matches!(cell.bg, Color::Named(NamedColor::Background))
+    !printed(cell)
+        & matches!(cell.bg, Color::Named(NamedColor::Background))
+        & matches!(cell.fg, Color::Named(NamedColor::Foreground))
+        & (cell.flags & PEN_FLAGS).is_empty()
+        & cell.extra.is_none()
 }
 
-/// The length of a row up to its last cell that is [`printed`] or has a background (the cold
+/// The length of a row up to its last cell that is not [`blank`] (the cold
 /// writer's hot path: most of a row is often blank). Every cell at or past the row's `occ` (P10)
 /// equals its last cell: when that one is blank, so are they all, and the scan starts there.
 #[inline]
@@ -344,6 +357,18 @@ impl Rows {
         }
     }
 
+    /// The link `cell` is written with: none for a link xterm.js has dropped (its cells keep the
+    /// url id, drawn underlined, and nothing opens; a snapshot cannot make that, Risk 5, and a
+    /// link the application let die is not made live again).
+    fn link(&self, cell: &Cell) -> Option<Hyperlink> {
+        cell.hyperlink().filter(|l| self.dead.is_empty() || !self.dead.contains(&l.url_id()))
+    }
+
+    /// [`pen_null`], a link xterm.js has dropped not counting (it is not written).
+    fn keeps_pen(&self, cell: &Cell) -> bool {
+        !printed(cell) && (Pen::of(cell) != Pen { bg: cell.bg, ..Pen::default() } || self.link(cell).is_some())
+    }
+
     pub(crate) fn set_link(&mut self, out: &mut Vec<u8>, link: Option<Hyperlink>) {
         // Links that came without an id are told apart by their URI only: each OSC 8 an engine
         // reads makes a new id, so one rebuilt from a snapshot would differ there (G11).
@@ -406,13 +431,13 @@ impl Rows {
         // A null cell that keeps a pen (a wide char that wrapped left it in the last column) where
         // the row no longer continues: it is made the same way, and the next row's wrap undone
         // (EL from its first column). Not on the last row, where the wrap would scroll.
-        let last_pen_null = end_of_row == End::Breaks && pen_null(&cells[cols - 1]);
+        let last_pen_null = end_of_row == End::Breaks && self.keeps_pen(&cells[cols - 1]);
         let mut used = if continues || last_pen_null || fill != default_bg {
             cols
         } else {
-            cells.iter().rposition(|c| printed(c) || c.bg != default_bg || pen_null(c)).map_or(0, |i| i + 1)
+            cells.iter().rposition(|c| printed(c) || c.bg != default_bg || self.keeps_pen(c)).map_or(0, |i| i + 1)
         };
-        if used > 0 && used < cols && pen_null(&cells[used - 1]) {
+        if used > 0 && used < cols && self.keeps_pen(&cells[used - 1]) {
             used += 1; // the space written after it (below), erased again
         }
         let mut broke = false;
@@ -420,13 +445,13 @@ impl Rows {
         let mut dirty = false;
         while x < used {
             let cell = &cells[x];
-            if !printed(cell) && x + 1 < cols && pen_null(cell) {
+            if !printed(cell) && x + 1 < cols && self.keeps_pen(cell) {
                 // A null cell that keeps a pen inside a row: xterm.js leaves one where a print
                 // goes into a wide char's second half (and so does the engine, P7). A wide char
                 // is printed here, then a space into its second half, which the next cell
                 // replaces or erases again. CHA, not CUB: the wide char may end the row.
                 self.set_pen(out, Pen::of(cell));
-                self.set_link(out, cell.hyperlink());
+                self.set_link(out, self.link(cell));
                 out.extend_from_slice("\u{65e5}".as_bytes());
                 csi_n(out, x + 2, b'G');
                 out.push(b' ');
@@ -442,7 +467,7 @@ impl Rows {
                 let pen = Pen::of(cell);
                 pen.write_sgr(out);
                 self.pen = Some(pen);
-                self.set_link(out, cell.hyperlink());
+                self.set_link(out, self.link(cell));
                 print_cell(out, cell);
                 x += 1;
                 continue;
@@ -451,7 +476,7 @@ impl Rows {
                 dirty = false;
                 if !self.plain(cell) {
                     self.set_pen(out, Pen::of(cell));
-                    self.set_link(out, cell.hyperlink());
+                    self.set_link(out, self.link(cell));
                 }
                 print_cell(out, cell);
                 x += if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
@@ -475,7 +500,7 @@ impl Rows {
             // A run of erased cells with one background.
             let bg = cell.bg;
             let mut end = x + 1;
-            while end < used && !printed(&cells[end]) && cells[end].bg == bg && !(end + 1 < cols && pen_null(&cells[end])) {
+            while end < used && !printed(&cells[end]) && cells[end].bg == bg && !(end + 1 < cols && self.keeps_pen(&cells[end])) {
                 end += 1;
             }
             let to_end = end == cols && !continues && !last_pen_null;
@@ -503,7 +528,7 @@ impl Rows {
                 }
                 let last = &row[Column(cols - 1)];
                 self.set_pen(out, Pen::of(last));
-                self.set_link(out, last.hyperlink());
+                self.set_link(out, self.link(last));
                 out.extend_from_slice("\u{65e5}\r".as_bytes());
                 self.set_link(out, None);
                 self.set_pen(out, Pen::default());
@@ -562,8 +587,15 @@ impl Rows {
                 None => {}
             }
         }
-        // A line that ends here ends at its last cell that is printed or has a background: the
-        // default cells after it are as a reset terminal has them.
+        // Likewise a null cell that keeps a pen; else it is a cell of the line.
+        if let Some((pen, link)) = self.pen_null_tail.take()
+            && !cells[0].flags.contains(Flags::WIDE_CHAR)
+        {
+            self.flush_gap(out);
+            self.pen_null(out, pen, link);
+        }
+        // A line that ends here ends at its last cell that is not blank: the default cells after
+        // it are as a reset terminal has them.
         let default_bg = Color::Named(NamedColor::Background);
         let used = if continues { cols } else { used_len(row) };
         out.reserve(used + 32);
@@ -590,14 +622,14 @@ impl Rows {
                     let pen = Pen::of(cell);
                     pen.write_sgr(out);
                     self.pen = Some(pen);
-                    self.set_link(out, cell.hyperlink());
+                    self.set_link(out, self.link(cell));
                     print_cell(out, cell);
                     x += 1;
                     continue;
                 }
                 if !self.plain(cell) {
                     self.set_pen(out, Pen::of(cell));
-                    self.set_link(out, cell.hyperlink());
+                    self.set_link(out, self.link(cell));
                 }
                 print_cell(out, cell);
                 x += if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
@@ -621,6 +653,18 @@ impl Rows {
             if continues && x == cols - 1 && cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
                 break;
             }
+            if pen_null(cell) {
+                // A null cell that keeps a pen (a print into a wide char's second half left it, or
+                // a wide char that did not fit): written as such, not as erased cells.
+                if continues && x == cols - 1 {
+                    self.pen_null_tail = Some((Pen::of(cell), cell.hyperlink()));
+                } else {
+                    self.flush_gap(out);
+                    self.pen_null(out, Pen::of(cell), cell.hyperlink());
+                }
+                x += 1;
+                continue;
+            }
             match &mut self.gap {
                 Some((n, bg)) if *bg == cell.bg => *n += 1,
                 _ => {
@@ -630,7 +674,7 @@ impl Rows {
             }
             x += 1;
         }
-        self.placeholder = continues && x == cols && !printed(&cells[cols - 1]) && !cells[cols - 1].flags.contains(Flags::WIDE_CHAR_SPACER);
+        self.placeholder = continues && x == cols && !printed(&cells[cols - 1]) && !pen_null(&cells[cols - 1]) && !cells[cols - 1].flags.contains(Flags::WIDE_CHAR_SPACER);
         if !continues {
             // Trailing erased cells with a background: those reaching the row's end run to it (EL).
             match self.gap.take() {
@@ -648,6 +692,21 @@ impl Rows {
             self.end_line(out);
         }
         self.open = continues;
+    }
+
+    /// A [`GAP_PEN_NULL`] with its pen and link.
+    fn pen_null(&mut self, out: &mut Vec<u8>, pen: Pen, link: Option<Hyperlink>) {
+        self.set_pen(out, pen);
+        self.set_link(out, link);
+        out.extend_from_slice(&[GAP, GAP_PEN_NULL]);
+    }
+
+    /// Writes the null cell that keeps a pen the last row ended with, if any (the line goes on in
+    /// the hot part: it is a cell of the line there too).
+    pub(crate) fn flush_pen_null(&mut self, out: &mut Vec<u8>) {
+        if let Some((pen, link)) = self.pen_null_tail.take() {
+            self.pen_null(out, pen, link);
+        }
     }
 
     /// Writes the pending run of erased cells, if any.
@@ -794,6 +853,31 @@ impl<'a> Layout<'a> {
         self.joinable = false;
     }
 
+    /// Writes a null cell that keeps the pen and link set, at the column reached (as `Rows::row`
+    /// makes one): a wide char printed there, a space into its second half (CHA: the wide char
+    /// may end the row), which is erased again with the default pen. In the last column the wide
+    /// char does not fit and wraps, leaving the cell so; it is erased on the next row, where the
+    /// line goes on (`more`), or else that row's wrap is undone (EL from its first column) and the
+    /// cursor goes back up, for the line break that follows.
+    fn pen_null(&mut self, out: &mut Vec<u8>, more: bool) {
+        out.extend_from_slice("\u{65e5}".as_bytes());
+        if self.x + 1 == self.cols {
+            out.extend_from_slice(b"\r\x1b[0m");
+            out.extend_from_slice(if more { b"\x1b[2X" } else { b"\x1b[K\x1b[A" });
+            self.restore_pen(out);
+            self.x = 0;
+        } else {
+            let at = if self.x >= self.cols { 0 } else { self.x };
+            csi_n(out, at + 2, b'G');
+            out.push(b' ');
+            csi_n(out, at + 2, b'G');
+            out.extend_from_slice(b"\x1b[0m\x1b[X");
+            self.restore_pen(out);
+            self.x = at + 1;
+        }
+        self.joinable = false;
+    }
+
     fn restore_pen(&self, out: &mut Vec<u8>) {
         if self.pen != b"\x1b[0m" {
             out.extend_from_slice(self.pen);
@@ -852,6 +936,9 @@ fn prints_before_line_end(text: &[u8], open: bool) -> bool {
     while i < text.len() {
         match text[i] {
             0x1b => i = sequence_end(text, i),
+            // A null cell that keeps a pen takes a cell, as a print does; erased cells with a
+            // background to the row's end start where the run before them ends.
+            GAP if matches!(text.get(i + 1), Some(&GAP_PEN_NULL | &GAP_TO_END)) => return true,
             GAP => i += 2 + gap_count(text, i + 2).1,
             b'\r' => return false,
             _ => return true,
@@ -887,10 +974,14 @@ pub(crate) fn render_cold(out: &mut Vec<u8>, text: &[u8], cols: usize, open: boo
         layout.follow(&text[at..next]);
         out.extend_from_slice(&text[at..next]);
         let kind = text[next + 1];
-        let (n, len) = gap_count(text, next + 2);
+        let (n, len) = if kind == GAP_PEN_NULL { (1, 0) } else { gap_count(text, next + 2) };
         at = next + 2 + len;
         let more = prints_before_line_end(&text[at..], open);
-        layout.gap(out, kind, n, more);
+        if kind == GAP_PEN_NULL {
+            layout.pen_null(out, more);
+        } else {
+            layout.gap(out, kind, n, more);
+        }
     }
 }
 
@@ -945,7 +1036,7 @@ fn reach_pending_wrap(out: &mut Vec<u8>, rows: &mut Rows, row: &Row<Cell>, line:
     let cell = &row[at];
     if printed(cell) {
         rows.set_pen(out, Pen::of(cell));
-        rows.set_link(out, cell.hyperlink());
+        rows.set_link(out, rows.link(cell));
         print_cell(out, cell);
         None
     } else {
@@ -971,6 +1062,24 @@ fn grid_rows(rows: &mut Rows, grid: &Grid<Cell>, out: &mut Vec<u8>) {
         };
         rows.row(out, &grid[Line(line)], cols, end);
     }
+}
+
+/// The url ids of the links xterm.js has dropped (P13) that cells of the main or the active grid
+/// still hold.
+fn dead_links(term: &Term<Silent>) -> Vec<u32> {
+    let mut dead = Vec::new();
+    let grids: &[&Grid<Cell>] = if term.mode().contains(TermMode::ALT_SCREEN) { &[term.main_grid(), term.grid()] } else { &[term.grid()] };
+    for grid in grids {
+        for y in -(grid.history_size() as i32)..grid.screen_lines() as i32 {
+            for cell in &grid[Line(y)][..] {
+                let id = cell.url_id();
+                if id != 0 && !dead.contains(&id) && cell.hyperlink().is_some_and(|l| !term.link_alive(&l)) {
+                    dead.push(id);
+                }
+            }
+        }
+    }
+    dead
 }
 
 /// DECSC of `saved`, the cursor being where it goes: its character set and pen first.
@@ -1039,6 +1148,7 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     let screen = term.screen_lines();
     let saved_below = save_below_the_screen(term, cold, out);
     let mut rows = cold.write_to(out, cols, screen);
+    rows.dead = dead_links(term);
     let main = term.main_grid();
     // The oldest row continues one no longer there (`CSI S` or DL removed it).
     if cold.is_empty() && main[Line(-(main.history_size() as i32))].wrapped() {
@@ -1148,11 +1258,90 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
         cup(out, (line.0 - top) as usize, column.0);
     }
     rows.set_pen(out, Pen::of(&cursor.template));
-    rows.set_link(out, cursor.template.hyperlink());
+    rows.set_link(out, cursor.template.hyperlink().filter(|l| term.link_alive(l)));
     charsets(out, &cursor.charsets, active);
     if !mode.contains(TermMode::SHOW_CURSOR) {
         out.extend_from_slice(b"\x1b[?25l");
     }
+}
+
+/// A state [`write`] cannot rebuild in a terminal just reset (docs/plans/2026-11-23-headless-vt.md,
+/// Risk 5): only a resize (xterm.js's reflow) makes it, or the VT sequences that would make it
+/// would change more than it. Narrow, structural checks, for the fuzzers: a snapshot that does
+/// not draw as the reference must be explained by one, and one that does must have none. Of the
+/// grids only the active one is checked: what a reference xterm.js shows of the buffer (under the
+/// alternate screen, the main one's cells would show after `?1049l`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Unwritable {
+    /// The alternate screen holds lines above its screen (an empty alternate buffer keeps its
+    /// `maxLength` when its rows shrink): its lines scroll away as they are written.
+    AltHistory,
+    /// The saved cursor is past the screen's right edge (xterm.js leaves `savedX` past it when
+    /// the columns shrink), or below it where [`save_below_the_screen`] cannot put it (the
+    /// alternate screen, a cold history, or too far below).
+    SavedOffScreen,
+    /// A cell only a reflow makes: a wide char without its second half after it (also in the
+    /// last column), or a wide char of width 1
+    /// (`copyCellsFrom`'s combined-data FIXME). Printing always makes both halves.
+    ReflowOnlyCell,
+    /// The cursor at a pending wrap over a cell that is not printed (erased after the wrap was
+    /// pending): only printing that cell reaches the pending wrap, and DECSC/DECRC, the other way
+    /// there, would take the saved cursor's place.
+    PendingWrapOverErased,
+    /// A null cell that keeps a pen (or a link) in the last column of the screen's last row: the
+    /// wide char that makes it there wraps, and on that row the wrap would scroll.
+    PenNullInTheLastCell,
+    /// A link xterm.js has dropped (P13: no line marker of it is left), in a cell of the screen or
+    /// its history, or in the pen: its cells keep the url id, drawn underlined, and nothing opens.
+    /// Only a line that held it leaving the buffer makes one; the snapshot writes those cells
+    /// without a link.
+    DeadLink,
+}
+
+/// What [`write`] cannot rebuild of `term`'s state (none: it draws as the state is).
+pub fn unwritable(term: &Term<Silent>, cold: &Cold) -> Vec<Unwritable> {
+    let mut found = Vec::new();
+    let alt = term.mode().contains(TermMode::ALT_SCREEN);
+    let grid = term.grid();
+    let (cols, screen) = (grid.columns(), grid.screen_lines());
+    if alt && grid.history_size() > 0 {
+        found.push(Unwritable::AltHistory);
+    }
+    let saved = &grid.saved_cursor;
+    let past_edge = saved.point.column.0 + usize::from(saved.input_needs_wrap) > cols;
+    if past_edge || (saved.point.line.0 >= screen as i32 && scaffold_below(term, cold).is_none()) {
+        found.push(Unwritable::SavedOffScreen);
+    }
+    let reflow_only = (-(grid.history_size() as i32)..screen as i32).any(|y| {
+        let cells = &grid[Line(y)][..];
+        let cells = &cells[..cells.len().min(cols)];
+        cells.iter().enumerate().any(|(x, c)| {
+            let after = cells.get(x + 1).is_some_and(|n| n.flags.contains(Flags::WIDE_CHAR_SPACER));
+            c.flags.contains(Flags::WIDE_CHAR) && (!after || super::width::char_width(c.c) != Some(2))
+        })
+    });
+    if reflow_only {
+        found.push(Unwritable::ReflowOnlyCell);
+    }
+    let cursor = &grid.cursor;
+    if cursor.input_needs_wrap {
+        let row = &grid[cursor.point.line];
+        let column = cursor.point.column;
+        let at = if row[column].flags.contains(Flags::WIDE_CHAR_SPACER) && column.0 > 0 { column - 1 } else { column };
+        if !printed(&row[at]) {
+            found.push(Unwritable::PendingWrapOverErased);
+        }
+    }
+    let dead = |cell: &Cell| cell.url_id() != 0 && cell.hyperlink().is_some_and(|l| !term.link_alive(&l));
+    let dead_cell = (-(grid.history_size() as i32)..screen as i32).any(|y| grid[Line(y)][..].iter().take(cols).any(dead));
+    if dead_cell || dead(&cursor.template) {
+        found.push(Unwritable::DeadLink);
+    }
+    let last = &grid[Line(screen as i32 - 1)][Column(cols - 1)];
+    if pen_null(last) && !last.flags.contains(Flags::WIDE_CHAR_SPACER) {
+        found.push(Unwritable::PenNullInTheLastCell);
+    }
+    found
 }
 
 /// DEC private modes a snapshot may set or reset (`write`'s list, the alternate screen, the
@@ -1160,7 +1349,7 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
 const AUDIT_DEC_MODES: [u32; 16] = [1, 6, 7, 25, 45, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1042, 1049, 2004, 9001];
 
 /// Checks a snapshot against the sequences [`write`] may write: text, CR, LF, SO, SI; `ESC 7`,
-/// `ESC =`, `ESC ( B|0`, `ESC ) B|0`; CSI SGR, CUP, CUF, CUB, ECH, EL, ED 2 and 3, DL, DECSTBM, SM/RM 4
+/// `ESC =`, `ESC ( B|0`, `ESC ) B|0`; CSI SGR, CUP, CUU, CUF, CUB, CHA, ECH, EL, ED 2 and 3, DL, DECSTBM, SM/RM 4
 /// and 20, the DEC modes above, DECSCUSR; OSC 2 and OSC 8 with no control characters in them.
 /// Anything else (a query, OSC 52, DCS, a C1 control, which xterm.js acts on as it does on the
 /// 7-bit form) is reported, with its offset. Defence in depth for the tests and the fuzz: a
@@ -1192,7 +1381,7 @@ pub fn audit(snapshot: &[u8]) -> Result<(), String> {
                     let ok = match (fin, body.as_str()) {
                         ('m', p) => p.bytes().all(|b| b.is_ascii_digit() || b == b';' || b == b':'),
                         ('H' | 'r', p) => numbers(p),
-                        ('C' | 'D' | 'G' | 'X' | 'M', p) => p.is_empty() || p.parse::<u32>().is_ok(),
+                        ('A' | 'C' | 'D' | 'G' | 'X' | 'M', p) => p.is_empty() || p.parse::<u32>().is_ok(),
                         ('K', "") | ('J', "2" | "3") | ('h' | 'l', "4" | "20") => true,
                         ('h' | 'l', p) => p.strip_prefix('?').and_then(|m| m.parse::<u32>().ok()).is_some_and(|m| AUDIT_DEC_MODES.contains(&m)),
                         ('q', p) => p.strip_suffix(' ').and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (1..=6).contains(&n)),
@@ -1528,6 +1717,65 @@ mod tests {
         // Also under rows of history.
         let s = assert_redraws(5, 1, b"abcdefgh\x1b[3J\r\nij\r\nkl");
         assert!(Engine::restore(5, 1, &s).term().grid()[Line(-2)].wrapped());
+    }
+
+    /// The engine fed `stream` at `cols` x `rows`, then resized to each of `sizes`.
+    fn resized(cols: u16, rows: u16, stream: &[u8], sizes: &[(u16, u16)]) -> Engine {
+        let mut e = engine(cols, rows, stream);
+        sizes.iter().for_each(|&(c, r)| e.resize(c, r));
+        e
+    }
+
+    /// `state` has exactly the one unwritable `reason`, and a fresh engine given its snapshot
+    /// does not have its state (the engine draws as xterm.js does).
+    #[track_caller]
+    fn assert_unwritable(state: &Engine, reason: super::Unwritable) {
+        assert_eq!(super::unwritable(state.term(), state.cold()), vec![reason]);
+        let (cols, rows) = (state.term().columns() as u16, state.term().screen_lines() as u16);
+        let back = Engine::restore(cols, rows, &snap(state));
+        assert_ne!(canonical::dump(&back), canonical::dump(state), "{reason:?}: the snapshot rebuilt it after all");
+    }
+
+    #[test]
+    fn what_a_snapshot_cannot_write_is_named() {
+        use super::Unwritable::*;
+        // Nothing, for what the tests above rebuild.
+        // (A wide char's second half in the last cell is not a null cell that keeps a pen.)
+        let wide_last = "abc\x1b[31m日".as_bytes().to_vec();
+        // (A saved cursor below the main screen is written, `save_below_the_screen`.)
+        let mut below: Vec<u8> = (0..10).flat_map(|n| format!("line {n}\r\n").into_bytes()).collect();
+        below.extend_from_slice(b"\x1b[3;1H0123456789\x1b7\x1b[3J\x1b[3;1H\r\na\r\nb\r\nc");
+        for (cols, rows, stream) in [(120, 30, torture()), (5, 1, b"abcdefgh\x1b[3J".to_vec()), (10, 3, b"0123456789\x1b7\x1b[H".to_vec()), (5, 1, wide_last), (10, 3, below)] {
+            let e = engine(cols, rows, &stream);
+            assert_eq!(super::unwritable(e.term(), e.cold()), vec![], "{:?}", String::from_utf8_lossy(&stream[..stream.len().min(40)]));
+        }
+        // The alternate buffer, empty, keeps the length it had when the rows shrink: it then holds
+        // rows above its screen.
+        let mut e = resized(10, 6, b"x", &[(10, 3)]);
+        e.feed(b"\x1b[?1049h1\r\n2\r\n3\r\n4\r\n5\r\n6");
+        assert_unwritable(&e, AltHistory);
+        // A saved cursor below the alternate screen, under a cold history, or past the right edge.
+        assert_unwritable(&resized(10, 6, b"\x1b[?1049h\x1b[5;3H\x1b7\x1b[H", &[(10, 2)]), SavedOffScreen);
+        let mut long: Vec<u8> = (0..3_000).flat_map(|n| format!("{n}\r\n").into_bytes()).collect();
+        long.extend_from_slice(b"\x1b[2J\x1b[6;1H\x1b7\x1b[1;1H");
+        assert_unwritable(&resized(10, 8, &long, &[(10, 3)]), SavedOffScreen);
+        // (The alternate buffer's saved column is not clamped while it is not shown.)
+        let mut e = resized(10, 3, b"\x1b[?1049h\x1b[1;9H\x1b7\x1b[?1049l", &[(5, 3)]);
+        e.feed(b"\x1b[?1049h");
+        assert_eq!(e.term().grid().saved_cursor.point.column.0, 8);
+        assert_unwritable(&e, SavedOffScreen);
+        // A wide char cut from its second half: the alternate screen does not reflow.
+        assert_unwritable(&resized(4, 3, "\x1b[?1049hab日".as_bytes(), &[(3, 3)]), ReflowOnlyCell);
+        // A pending wrap over a cell erased since (EL 1 reaches the last cell).
+        assert_unwritable(&engine(10, 3, b"0123456789\x1b[1K"), PendingWrapOverErased);
+        // A wide char that did not fit left a null cell with its pen, then RI moved that row to
+        // the bottom.
+        assert_unwritable(&engine(4, 3, "\r\nabc\x1b[31m日\x1b[0m\x1b[H\x1bM\x1b[H".as_bytes()), PenNullInTheLastCell);
+        // A link whose only line marker went with SU (P13): the cells it wrapped onto keep its
+        // url id. The snapshot writes them without a link.
+        let e = engine(4, 3, b"\x1b]8;;http://e/1\x1b\\abcde\x1b]8;;\x1b\\\x1b[S");
+        assert_unwritable(&e, DeadLink);
+        assert!(!String::from_utf8_lossy(&snap(&e)).contains("\x1b]8;;http"), "written without the link");
     }
 
     #[test]

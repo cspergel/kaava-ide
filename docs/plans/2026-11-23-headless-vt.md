@@ -682,6 +682,31 @@ How it runs:
 
 **Step 5:** commit `test: engine snapshots match a reference xterm.js cell for cell`.
 
+**As built: the seeded differential at a fixed size (6592de9 and after).**
+- **6592de9's message miscounts the cases.** It says "313 committed cases (13 targeted ones from the review, 300 seeds, and the 9 streams the live run found)". It committed 321: 12 targeted, 300 seeds and 9 found. Its "196 of 321" is right. The list has grown since; `differential.json` holds the current count.
+- **The live runs** are ignored tests against a live reference xterm.js. They need node and `apps/desktop`'s `node_modules` (`pnpm install`). Run them from the repository root with a scratch `CARGO_TARGET_DIR`:
+
+  ```text
+  # P7's reflow fuzz: 2 000 seeds with resizes, then the same streams at a fixed size
+  cargo test -p kaava-supervisor --release --test reflow_fuzz -- --ignored --nocapture random_streams_and_resizes_match_xterm_js
+  KAAVA_FUZZ_RESIZES=0 cargo test -p kaava-supervisor --release --test reflow_fuzz -- --ignored --nocapture random_streams_and_resizes_match_xterm_js
+  # The fixed-size differential, both alphabets (KAAVA_FUZZ_FOUND keeps found streams out of the committed cases)
+  KAAVA_FUZZ_CASES=2000 KAAVA_FUZZ_ALPHABET=all KAAVA_FUZZ_FOUND=<scratch dir> cargo test -p kaava-supervisor --release --test snapshot_differential -- --ignored --nocapture differential_fuzz_against_xterm_js
+  KAAVA_FUZZ_CASES=2000 KAAVA_FUZZ_ALPHABET=settled KAAVA_FUZZ_FOUND=<scratch dir> cargo test -p kaava-supervisor --release --test snapshot_differential -- --ignored --nocapture differential_fuzz_against_xterm_js
+  ```
+
+  Options: `KAAVA_FUZZ_SEEDS` and `KAAVA_FUZZ_FIRST` for the reflow fuzz, `KAAVA_FUZZ_FROM` for the differential (default 1 000 000).
+- **What a run reports.** Grid differences are the engine's own model. A snapshot-only difference passes only in two cases:
+  - `snapshot::unwritable` names why it cannot be written;
+  - the seed is pinned in `SNAPSHOT_PINNED` (cold history, Risk 5).
+
+  A named or pinned seed that draws as the reference fails the run. Each summary line gives the counts per reason.
+- **At 4db5afa (P15) with the snapshot fixes:**
+  - **reflow fuzz with resizes:** 0 grid, 0 unexplained, 191 named, 3 pinned;
+  - **reflow fuzz at a fixed size:** 0 grid, 0 unexplained, 5 named;
+  - **differential, All:** 94 engine-grid, 0 unexplained, 277 named (DeadLink 271, PenNullInTheLastCell 4, PendingWrapOverErased 2), 9 pinned (8 cold dead links, 1 pending), 8 xterm.js throws;
+  - **differential, settled:** 90 engine-grid, 0 unexplained, 276 named (DeadLink 273, PendingWrapOverErased 3, PenNullInTheLastCell 2), 12 pinned (11 cold dead links, 1 pending), 8 throws.
+
 ---
 
 ### Task 6: P7, xterm.js 6.0.0's resize and reflow ported to the engine, with a cross-language reflow test
@@ -1100,16 +1125,27 @@ The port is the largest single piece, and the one most likely to grow: each disa
      - Widening joins the hot rows into fewer than the screen holds, and xterm.js then pulls history rows back onto it.
    - **Cold history: the flood.** `recorded_flood-tail_flips` fills xterm.js's buffer, and its ring wraps. Narrowing to 2 columns then makes xterm.js overwrite its own newest rows, the cursor's included, with rows of its oldest lines (`lines.set(-k)` in `_reflowSmaller`'s batched insert). The engine keeps its rows in order. A tab with a full 10 000-line history that is narrowed hard shows that corruption in the live UI too.
    - **Cold history: ED 3.** It clears the cold history too (399e8d3). The saved cursor across it still moves by the hot rows only, where xterm.js's moves by its whole history (the pinned seeds above).
-   - **Cold history: width.** Cold lines are written width-independent (fd1dad8): runs of erased cells (tabs, `CSI n G`, ECH) are laid out at the snapshot's width as xterm.js's reflow lays them out (`a\tb` held at 20 columns and drawn at 5 wraps as the reference does). A null cell in a cold line keeps only its background (pinned: `seed-10`, `seed-261`, `found-1000487` in `fixtures/vt/differential-pending.json`).
+   - **Cold history: width.** Cold lines are written width-independent (fd1dad8): runs of erased cells (tabs, `CSI n G`, ECH) are laid out at the snapshot's width as xterm.js's reflow lays them out (`a\tb` held at 20 columns and drawn at 5 wraps as the reference does). A null cell that keeps a pen is held as one (`GAP_PEN_NULL`) and drawn as `Rows::row` draws one, at the width drawn.
    - **One endless line** (a 32 MiB `type` with no line break): its oldest rows are dropped past `COLD_CAP` or 10 000 rows, and the snapshot starts it on a wrapped row, as xterm.js's trimmed buffer starts. Past the byte cap the snapshot carries fewer rows than xterm.js keeps (at 120 columns, 8 738 cold rows against xterm.js's 10 000): the newest rows are drawn cell for cell, the count differs.
-   **What a VT stream cannot write** (P7's reflow fuzz, 2 000 seeds, after 8fb935f: 280 seeds differ in the snapshot only, every one but seed 1184 in one of these, checked by replaying each; the committed ones are pinned in `SNAPSHOT_KNOWN` and `differential-pending.json`):
-   - **The alternate screen's own history** (xterm.js keeps lines above an alternate screen whose rows shrank): about a third of the differences. Only a resize makes such lines.
-   - **A saved cursor below the screen or past its right edge** after the rows or columns shrank (xterm.js's absolute `savedY`, an unclamped `savedX`): DECSC saves only a position on the screen, so it is saved at the clamped one, where DECRC would put it anyway.
-   - **Cells a reflow made that printing cannot:** a wide char in the last column without its second half, narrow cells of width 2 (`copyCellsFrom`'s combined-data FIXME); the rest of that line is laid out a cell further.
-   - **On a one-row main screen, a first row that continues a row no longer there** is written unwrapped: the row that would make it wrapped would stay in the scrollback.
-   - **The cursor at a pending wrap over an erased last cell** (an erase after the wrap became pending): only printing the last cell reaches the pending wrap, so it is printed.
-   - **A null cell that keeps a pen** in the screen's last row's last column (the wrap that makes it would scroll), or in a cold line (above); and the other way round, the plain null cell xterm.js's reflow leaves before a wrapped wide char, in a cold line, is drawn with the wide char's pen (the print that wraps leaves it so).
-   - **Open:** seed 1184 (100x4, a cold history) draws one row fewer than the reference where the cold part meets the hot one.
+   **What a VT stream cannot write, as built.** `snapshot::unwritable(term, cold)` names each state below. The fuzzers count a snapshot-only difference as known only when it names one, and fail when it names one for a snapshot that draws as the reference. Each reason has a test that makes exactly that state (`what_a_snapshot_cannot_write_is_named`), and the committed cases pinned in `differential-pending.json` must be exactly the ones it names (`the_pending_snapshot_cases_are_the_unwritable_ones`). It reads the active grid, which is all a reference dump shows. Under the alternate screen, the main grid's cells would show only after `?1049l`.
+   - **`AltHistory`: the alternate screen's own history.** An empty alternate buffer keeps its `maxLength` when the rows shrink, so it then holds rows above its screen. Written there, they scroll away; only a resize makes them.
+   - **`SavedOffScreen`: a saved cursor past the right edge, or below the screen where it cannot be put.** An alternate buffer not shown keeps `savedX` unclamped across a resize, and DECSC saves only a column on the screen. Below the main screen, it is written (688e9ef): DECSC on the last row under scaffold rows, which ED 3 then clears while leaving `savedY`. Three cases remain: the alternate screen, which has no scrollback to scaffold with; a cold history, whose rows at this width are not counted; and more scaffold than a restored engine keeps hot, since its ED 3 moves the saved line by its hot rows only.
+   - **`ReflowOnlyCell`:** a wide char without its second half (also in the last column), or of width 1 (`copyCellsFrom`'s combined-data FIXME). Printing always makes both halves.
+   - **`PendingWrapOverErased`: the cursor at a pending wrap over a cell erased since** (EL 1 reaches it). Only printing the cell reaches the pending wrap. DECSC/DECRC, the other way there, would take the saved cursor's slot. `?1047l` keeps the alternate buffer's cursor and would carry it, but the engine's `?47`/`?1047` model is pending.
+   - **`PenNullInTheLastCell`: a null cell that keeps a pen in the screen's last row's last column.** The wide char that makes it wraps, and on that row the wrap would scroll.
+   - **`DeadLink`: a link xterm.js has dropped (P13: no line marker left).** It can sit in a cell of the screen or its history, or in the pen. Its cells keep the url id, drawn underlined, and open nothing. Only the lines that held the link leaving the buffer makes one. The snapshot writes those cells without a link, losing the underline, rather than reviving a link the application let die.
+   - **Fixed in the writer:**
+     - a one-row main screen whose first row continues one no longer there: a junk row wraps into it, and ED 3 clears it (688e9ef);
+     - a null cell that keeps a pen in a cold line;
+     - erased cells with a background to a cold line's end, which started at the wrong column after a default run.
+
+     After the fixes, P7's reflow fuzz (2 000 seeds) has 0 unexplained differences, down from 280 at 8fb935f. 191 seeds are named, by reason: AltHistory 99, SavedOffScreen 42, ReflowOnlyCell 53, PendingWrapOverErased 8, PenNullInTheLastCell 8. At a fixed size, 5 seeds are named (PendingWrapOverErased 1, PenNullInTheLastCell 4).
+   - **The cold history, which the detector cannot see** (it reads cells, and the cold part is text). These are pinned by seed with why: `SNAPSHOT_PINNED` in `tests/reflow_fuzz.rs` and `tests/snapshot_differential.rs`, plus `cold:` entries in `differential-pending.json`. A pinned seed that starts to match fails.
+     - **The placeholder's pen.** xterm.js's reflow leaves a plain null cell before a wide char it moves to the next row. Printing the cold text again makes that cell with the wide char's pen. Reflow fuzz seeds 47 and 1345.
+     - **Reflow through several widths.** Each reflow drops an erased cell that ends a row before a wide char (`getWrappedLineTrimmedLength`), at every width the line passes through. The cold text is laid out once, at the snapshot's width. Seed 1184 is this: 100x4 after resizes through widths 1–98; its drawn line is a cell longer, so one row fewer.
+     - **A link that died after its line went cold** (P13). The cold text keeps links as they were written. Live differential at 4db5afa: 8 seeds (All) and 11 (settled) of 2 000.
+     - **Pending, writable:** two live seeds are explicitly `pending:`. One is a null cell at the end of a wrapped screen row that keeps a pen (settled 1 001 694). The other is a cold null cell drawn with the pen's background (All 1 001 453).
+     - An earlier class, cells changed after their line went cold through the extended attributes they share with the pen, was the engine's: P15 (4db5afa) models xterm.js's AttributeData, and those seeds now draw as the reference.
 6. **OpenConsole's reflow still differs from xterm.js's,** as it does today. An app's cursor-relative output right after a resize relies on ConPTY's CPR resync, and the engine now answers that CPR exactly as xterm.js would.
 7. **Lock hold time.** Parsing runs under the `sessions` lock (≈ 0.3 ms per 64 KiB at 200 MiB/s), as do snapshots (≤ 2 ms, G6) and resizes (≤ 3 ms, G13). If G3 regresses, move the engine behind a per-session lock: delivery is already serialized per session.
 8. **A panic in the engine** under the lock would end every session. It is contained by `catch_unwind`; the session falls back to its raw ring, losing modes past 512 KiB, for that session only (decision 4; check 37).

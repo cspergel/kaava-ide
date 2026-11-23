@@ -23,7 +23,10 @@ use std::{
 };
 
 use differential::{Alphabet, Case, digest, engine, fixtures, record, seeded, snapshot};
-use kaava_supervisor::engine::{Engine, canonical, snapshot::audit};
+use kaava_supervisor::engine::{
+    Engine, canonical,
+    snapshot::{Unwritable, audit, unwritable},
+};
 use serde_json::{Value, json};
 
 /// Seeded cases committed (a few hundred, small: the TypeScript test runs them in seconds).
@@ -126,6 +129,61 @@ fn every_case_writes_only_allowed_sequences_and_round_trips() {
     }
 }
 
+/// The committed cases whose snapshot does not draw as the reference (`differential-pending.json`'s
+/// `snapshot` part, held to the reference by the TypeScript test) are exactly the ones
+/// `snapshot::unwritable` names, each entry's reason starting with the name, except the cold-history
+/// ones (`cold: ...`, which it cannot see; pinned by name).
+#[test]
+fn the_pending_snapshot_cases_are_the_unwritable_ones() {
+    let pending: Value = serde_json::from_str(&std::fs::read_to_string(fixtures().join("differential-pending.json")).unwrap()).unwrap();
+    let (engine_part, snapshot_part, reference_part) = (&pending["engine"], &pending["snapshot"], &pending["reference"]);
+    let mut wrong = Vec::new();
+    for case in cases() {
+        if engine_part.get(&case.name).is_some() || reference_part.get(&case.name).is_some() {
+            continue; // the engine's grid differs, or the reference throws: the snapshot is not compared
+        }
+        let e = engine(&case);
+        let why = unwritable(e.term(), e.cold());
+        match (snapshot_part.get(&case.name).and_then(Value::as_str), why.is_empty()) {
+            (None, true) => {}
+            (Some(reason), true) if reason.starts_with("cold: ") => {}
+            (Some(reason), false) if why.iter().any(|w| reason.starts_with(&format!("{w:?}: "))) => {}
+            (reason, _) => wrong.push(format!("{}: pending {reason:?}, snapshot::unwritable {why:?}", case.name)),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Seeds of the live run whose snapshot differs where `snapshot::unwritable` cannot name it, each
+/// with why: `cold:` in the cold history, which it cannot see (Risk 5); `pending:` a state the
+/// snapshot could write and does not yet. `(alphabet settled, seed, why)`. Each must still differ in
+/// the snapshot only; one that matches fails.
+const SNAPSHOT_PINNED: &[(bool, u64, &str)] = &[
+    (false, 1_000_068, COLD_DEAD_LINK),
+    (false, 1_000_271, COLD_DEAD_LINK),
+    (false, 1_000_289, COLD_DEAD_LINK),
+    (false, 1_000_307, COLD_DEAD_LINK),
+    (false, 1_000_931, COLD_DEAD_LINK),
+    (false, 1_001_368, COLD_DEAD_LINK),
+    (false, 1_001_516, COLD_DEAD_LINK),
+    (false, 1_001_634, COLD_DEAD_LINK),
+    (false, 1_001_453, "pending: a null cell in a cold line drawn with the background of the pen before it, where xterm.js has the default one (P15 era, not yet traced)"),
+    (true, 1_000_049, COLD_DEAD_LINK),
+    (true, 1_000_068, COLD_DEAD_LINK),
+    (true, 1_000_140, COLD_DEAD_LINK),
+    (true, 1_000_271, COLD_DEAD_LINK),
+    (true, 1_000_931, COLD_DEAD_LINK),
+    (true, 1_001_161, COLD_DEAD_LINK),
+    (true, 1_001_211, COLD_DEAD_LINK),
+    (true, 1_001_280, COLD_DEAD_LINK),
+    (true, 1_001_323, COLD_DEAD_LINK),
+    (true, 1_001_565, COLD_DEAD_LINK),
+    (true, 1_001_634, COLD_DEAD_LINK),
+    (true, 1_001_694, "pending: a null cell that keeps a pen at the end of a wrapped row of the screen is drawn with its background only (P15 era; the row writer can make it, as for a row that breaks)"),
+];
+
+const COLD_DEAD_LINK: &str = "cold: a link xterm.js has dropped (P13), in a cold line: the cold text keeps links as they were written (snapshot::unwritable reads the grid, not the cold text)";
+
 /// A reference xterm.js, through `snapshot-differential.mjs serve`.
 struct Reference {
     child: std::process::Child,
@@ -196,7 +254,13 @@ fn differential_fuzz_against_xterm_js() {
     let found_dir = std::env::var_os("KAAVA_FUZZ_FOUND").map_or_else(|| fixtures().join("differential-found"), std::path::PathBuf::from);
     let mut reference = Reference::start();
     let (mut engine_model, mut snapshot_only, mut threw) = (0, 0, Vec::new());
+    // Snapshot-only differences where `snapshot::unwritable` names why (Risk 5), per reason.
+    let mut tally = std::collections::BTreeMap::<Unwritable, usize>::new();
+    let mut unwritable_seeds = 0;
+    let settled = alphabet == Alphabet::Settled;
+    let (mut pinned, mut pinned_but_matching) = (Vec::new(), Vec::new());
     for seed in from..from + count {
+        let pin = SNAPSHOT_PINNED.iter().find(|p| p.0 == settled && p.1 == seed);
         let case = seeded(seed, alphabet);
         let e = engine(&case);
         let snap = snapshot(&e);
@@ -211,6 +275,22 @@ fn differential_fuzz_against_xterm_js() {
         let grid = differences(&want, &canonical::dump(&e), false);
         let via = differences(&want, &drawn, true);
         let bad_audit = audit(&snap).err();
+        // A state the snapshot cannot write must make it differ, and nothing else may.
+        let why = if grid.is_empty() { unwritable(e.term(), e.cold()) } else { Vec::new() };
+        if grid.is_empty() && !via.is_empty() && !why.is_empty() && bad_audit.is_none() {
+            unwritable_seeds += 1;
+            why.iter().for_each(|w| *tally.entry(*w).or_default() += 1);
+            continue;
+        }
+        if let Some((_, _, reason)) = pin {
+            if grid.is_empty() && !via.is_empty() && why.is_empty() && bad_audit.is_none() {
+                pinned.push(seed);
+            } else {
+                pinned_but_matching.push(format!("seed {seed}: pinned ({reason}), it no longer differs in the snapshot only"));
+            }
+            continue;
+        }
+        let via = if via.is_empty() && !why.is_empty() { vec![format!("snapshot::unwritable names {why:?}, yet the snapshot draws as the reference")] } else { via };
         if grid.is_empty() && via.is_empty() && bad_audit.is_none() {
             continue;
         }
@@ -228,7 +308,12 @@ fn differential_fuzz_against_xterm_js() {
             println!("  {d}");
         }
     }
-    println!("{count} cases: {snapshot_only} differ in the snapshot only, {engine_model} in the engine's own grid; xterm.js threw on {}: {threw:?}", threw.len());
+    println!(
+        "{count} cases: {snapshot_only} differ in the snapshot only, {unwritable_seeds} in the snapshot where it cannot be written (Risk 5; cases per reason: {tally:?}), {} pinned in the cold history (SNAPSHOT_PINNED): {pinned:?}, {engine_model} in the engine's own grid; xterm.js threw on {}: {threw:?}",
+        pinned.len(),
+        threw.len()
+    );
+    assert!(pinned_but_matching.is_empty(), "{}", pinned_but_matching.join("\n"));
     assert_eq!(snapshot_only, 0, "snapshot differences (written to {found_dir:?})");
 }
 

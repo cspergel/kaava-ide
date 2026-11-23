@@ -148,6 +148,7 @@ impl Cold {
         let mut after = self.rows.clone();
         let mut tail = Vec::new();
         after.flush_gap(&mut tail);
+        after.flush_pen_null(&mut tail);
         let (a, b) = self.bytes.as_slices();
         let open = self.rows.open();
         if b.is_empty() && tail.is_empty() {
@@ -354,6 +355,100 @@ mod tests {
         cold.push_row(&row("a", 4, false), false);
         cold.push_row(&row("cdef", 4, true), false);
         assert!(!cold.cut());
+    }
+
+    /// The cold history `lines` (rows of `cols`; `'#'` a null cell with a red pen, `'_'` an erased
+    /// one; a line's rows continue each other) drawn at `width` into a terminal tall enough to keep
+    /// it all on its screen: each row as text (`#` and `_` again, `W` a wide char) and whether
+    /// it is wrapped.
+    fn drawn(lines: &[&[&str]], cols: usize, width: u16) -> Vec<(String, bool)> {
+        use alacritty_terminal::{grid::Dimensions, index::Line, vte::ansi::NamedColor};
+        let mut cold = Cold::default();
+        cold.set_max_lines(100);
+        for line in lines {
+            for (i, text) in line.iter().enumerate() {
+                let mut r = row("", cols, i > 0);
+                for (x, c) in text.chars().enumerate() {
+                    match c {
+                        '#' => r[Column(x)].fg = alacritty_terminal::vte::ansi::Color::Named(NamedColor::Red),
+                        '_' => {}
+                        'W' => {
+                            r[Column(x)].c = '日';
+                            r[Column(x)].flags = Flags::WRITTEN | Flags::WIDE_CHAR;
+                            r[Column(x + 1)].flags = Flags::WRITTEN | Flags::WIDE_CHAR_SPACER;
+                        }
+                        'w' => {}
+                        c => {
+                            r[Column(x)].c = c;
+                            r[Column(x)].flags = Flags::WRITTEN;
+                        }
+                    }
+                }
+                cold.push_row(&r, i + 1 < line.len());
+            }
+        }
+        let mut out = Vec::new();
+        cold.write_to(&mut out, width as usize, 40);
+        let mut e = super::super::Engine::new(width, 40);
+        e.feed(&out);
+        let g = e.term().grid();
+        let red = alacritty_terminal::vte::ansi::Color::Named(NamedColor::Red);
+        let mut rows: Vec<(String, bool)> = (0..g.screen_lines() as i32)
+            .map(|y| {
+                let r = &g[Line(y)];
+                let text: String = (0..width as usize)
+                    .map(|x| {
+                        let c = &r[Column(x)];
+                        match () {
+                            _ if c.flags.contains(Flags::WIDE_CHAR) => 'W',
+                            _ if c.flags.contains(Flags::WIDE_CHAR_SPACER) => 'w',
+                            _ if c.flags.contains(Flags::WRITTEN) => c.c,
+                            _ if c.fg == red => '#',
+                            _ => '_',
+                        }
+                    })
+                    .collect();
+                (text, r.wrapped())
+            })
+            .collect();
+        // The rows after the last one drawn on (the cursor's below it, and the rest of the screen).
+        while rows.last().is_some_and(|(t, w)| !w && t.chars().all(|c| c == '_')) {
+            rows.pop();
+        }
+        rows
+    }
+
+    #[test]
+    fn a_background_to_the_row_s_end_starts_after_the_erased_run_before_it() {
+        use alacritty_terminal::{index::Line, vte::ansi::NamedColor};
+        let blue = alacritty_terminal::vte::ansi::Color::Named(NamedColor::Blue);
+        let mut r = row("ab", 10, false);
+        r[Column(8)].bg = blue;
+        r[Column(9)].bg = blue;
+        let mut cold = Cold::default();
+        cold.set_max_lines(10);
+        cold.push_row(&r, false);
+        let mut out = Vec::new();
+        cold.write_to(&mut out, 10, 3);
+        let mut e = super::super::Engine::new(10, 3);
+        e.feed(&out);
+        let bgs: Vec<bool> = (0..10).map(|x| e.term().grid()[Line(0)][Column(x)].bg == blue).collect();
+        assert_eq!(bgs, [false, false, false, false, false, false, false, false, true, true], "{:?}", String::from_utf8_lossy(&out));
+    }
+
+    #[test]
+    fn null_cells_that_keep_a_pen_are_drawn_so() {
+        let rows = |v: &[(&str, bool)]| v.iter().map(|(t, w)| (t.to_string(), *w)).collect::<Vec<_>>();
+        // Inside a line, ending one, in the last column drawn with the line going on there, and
+        // ending a line there.
+        assert_eq!(drawn(&[&["a#b"], &["ab#"]], 5, 5), rows(&[("a#b__", false), ("ab#__", false)]));
+        assert_eq!(drawn(&[&["abcd#", "ef"]], 5, 5), rows(&[("abcd#", false), ("ef___", true)]));
+        assert_eq!(drawn(&[&["abcd#"], &["x"]], 5, 5), rows(&[("abcd#", false), ("x____", false)]));
+        // Laid out at another width, as xterm.js's reflow lays them out.
+        assert_eq!(drawn(&[&["abcd#", "ef"]], 5, 3), rows(&[("abc", false), ("d#e", true), ("f__", true)]));
+        // The one ending a row before a wide char is the placeholder of one that did not fit: it
+        // goes, and the wide char wraps again where it does not fit.
+        assert_eq!(drawn(&[&["abcd#", "Ww"]], 5, 5), rows(&[("abcd_", false), ("Ww___", true)]));
     }
 
     /// Release throughput of the engine in 4 KiB chunks (G2), with and without the cold writer:
