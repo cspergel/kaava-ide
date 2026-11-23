@@ -1,22 +1,31 @@
 // The Kaava window: tabs of xterm.js terminals attached to supervisor sessions. The webview talks
 // to the supervisor directly over WebSocket (JSON control frames, binary output frames); Tauri is
-// used only to find or start the supervisor. Session state, reconnects and key handling live in
-// pure modules (session.ts, reconnect.ts, keyhandler.ts) with their own tests.
+// used only to find or start the supervisor and to open links in the default browser. Every
+// decision lives in a pure module with its own tests: session.ts (one tab's attach / replay /
+// input), replyguard.ts (no replies to replayed queries), reconnect.ts and restore.ts (connection
+// and reattach), keyhandler.ts (keys), clipboard.ts (paste, right-click), links.ts, webgl.ts and
+// resize.ts. This file is the DOM and socket glue that carries them out.
 import { invoke } from '@tauri-apps/api/core';
-import { Terminal, type ITheme } from '@xterm/xterm';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { Terminal, type ITheme, type ITerminalOptions } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
+import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import './styles.css';
-import { decodeOutput, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionInfo } from './protocol';
-import { filterPaste } from './keys';
+import { decodeOutput, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo } from './protocol';
+import { pasteText, rightClickAction } from './clipboard';
 import { decideKey } from './keyhandler';
+import { linkToOpen } from './links';
+import { ConnectionPolicy, type Step, type Via } from './reconnect';
 import { guardReplies } from './replyguard';
-import { SessionView } from './session';
-import { ConnectionPolicy, type Step } from './reconnect';
+import { ResizeSender, spawnSize } from './resize';
+import { planRestore } from './restore';
+import { FULL_RESET, SessionView } from './session';
+import { loseContexts, switchWebgl, type WebglOps } from './webgl';
 
-/** What `ensure_supervisor` returns: the endpoint's port and token, nothing else. */
+/** What ensure_supervisor and find_supervisor return: the endpoint's port and token, nothing else. */
 interface Connection {
   port: number;
   token: string;
@@ -28,7 +37,10 @@ interface Tab {
   fit: FitAddon;
   pane: HTMLDivElement;
   button: HTMLButtonElement;
-  webgl: WebglAddon | null;
+  webgl: { addon: WebglAddon; canvases: HTMLCanvasElement[] } | null;
+  resize: ResizeSender;
+  /** Its supervisor is gone: shown as ended until closed, no longer in `tabs`. */
+  orphan: boolean;
 }
 
 const NAVY_GOLD: ITheme = {
@@ -36,19 +48,39 @@ const NAVY_GOLD: ITheme = {
   black: '#1b2233', red: '#e06c75', green: '#98c379', yellow: '#d6b25e', blue: '#61afef', magenta: '#c678dd', cyan: '#56b6c2', white: '#d7d2c4',
   brightBlack: '#5c6370', brightRed: '#ef8891', brightGreen: '#b5e08f', brightYellow: '#e8c97a', brightBlue: '#82c3ff', brightMagenta: '#dd9bf0', brightCyan: '#7fd3dc', brightWhite: '#ffffff',
 };
-const DEFAULT_SIZE = { cols: 120, rows: 32 };
-/** RIS: a full reset that xterm.js applies in order with the output already queued. */
-const FULL_RESET = '\x1bc';
+
+/** Opens a link if it was a Ctrl+click on an http(s) URL (links.ts), in the default browser. */
+function openLink(ev: MouseEvent, uri: string): void {
+  const url = linkToOpen(ev, uri);
+  if (url) openUrl(url).catch((err: unknown) => console.warn('could not open the link', err));
+}
+
+const TERMINAL_OPTIONS: ITerminalOptions = {
+  allowProposedApi: true, cursorBlink: true, fontSize: 14, scrollback: 10_000, theme: NAVY_GOLD,
+  fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, monospace', // canvas renderers can't read CSS vars
+  // OSC 8 hyperlinks: xterm.js's default asks with confirm() and opens a popup window.
+  linkHandler: { activate: openLink, allowNonHttpProtocols: false },
+};
 
 const tabsEl = document.querySelector<HTMLDivElement>('#tabs')!;
 const panesEl = document.querySelector<HTMLDivElement>('#panes')!;
 const statusEl = document.querySelector<HTMLSpanElement>('#status')!;
 const cwdInput = document.querySelector<HTMLInputElement>('#cwd')!;
 
-const tabs = new Map<number, Tab>();
-let activeId: number | null = null;
+/** The current supervisor's sessions that have a tab. */
+const tabs = new Map<SessionId, Tab>();
+/** Every tab, orphans included, in the order shown. */
+const order: Tab[] = [];
+let active: Tab | null = null;
 let socket: WebSocket | null = null;
-let restored = false;
+/** The token of the endpoint the current socket was opened with. */
+let socketToken: string | null = null;
+/** connecting: an attempt is under way; open: welcomed; down: nothing is (re)trying. */
+let link: 'connecting' | 'open' | 'down' = 'down';
+/** The next `sessions` reply is the first since start (or since the sessions ended). */
+let firstRestore = true;
+/** Spawns asked for while there was no connection; made after the next restore. */
+let pendingSpawns: Program[] = [];
 const policy = new ConnectionPolicy();
 
 const send = (m: ClientMsg): void => {
@@ -57,7 +89,55 @@ const send = (m: ClientMsg): void => {
 const setStatus = (text: string): void => {
   statusEl.textContent = text;
 };
-const activeTab = (): Tab | undefined => (activeId === null ? undefined : tabs.get(activeId));
+/** Dims the panes while input is not sent (reconnect.ts: dropped, not buffered). */
+const setOffline = (offline: boolean): void => {
+  panesEl.classList.toggle('offline', offline);
+};
+
+/**
+ * A terminal that is never shown (`visibility: hidden`) but laid out like a visible pane: its fit
+ * says what size a new tab will be, before the tab exists (spawnSize).
+ */
+const measure = (() => {
+  const pane = document.createElement('div');
+  pane.className = 'pane measure';
+  pane.setAttribute('aria-hidden', 'true');
+  panesEl.appendChild(pane);
+  const term = new Terminal({ ...TERMINAL_OPTIONS, scrollback: 0, disableStdin: true });
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+  term.open(pane);
+  return () => spawnSize(fit.proposeDimensions());
+})();
+
+const webglOps: WebglOps<Tab> = {
+  holds: (tab) => tab.webgl !== null,
+  load: (tab) => {
+    try {
+      const before = new Set(tab.pane.querySelectorAll('canvas'));
+      const addon = new WebglAddon();
+      addon.onContextLoss(() => {
+        // xterm.js falls back to its DOM renderer; the next activation tries WebGL again.
+        if (tab.webgl?.addon !== addon) return;
+        tab.webgl = null;
+        addon.dispose();
+      });
+      tab.term.loadAddon(addon);
+      tab.webgl = { addon, canvases: [...tab.pane.querySelectorAll('canvas')].filter((c) => !before.has(c)) };
+      return true;
+    } catch (err) {
+      console.warn('WebGL unavailable; using the DOM renderer', err);
+      return false;
+    }
+  },
+  release: (tab) => {
+    const gl = tab.webgl;
+    if (!gl) return;
+    tab.webgl = null;
+    gl.addon.dispose();
+    loseContexts(gl.canvases);
+  },
+};
 
 function createTab(info: SessionInfo, spawnedHere: boolean): Tab {
   const existing = tabs.get(info.session_id);
@@ -68,17 +148,15 @@ function createTab(info: SessionInfo, spawnedHere: boolean): Tab {
   pane.className = 'pane';
   panesEl.appendChild(pane);
 
-  const term = new Terminal({
-    allowProposedApi: true, cursorBlink: true, fontSize: 14, scrollback: 10_000, theme: NAVY_GOLD,
-    fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, monospace', // canvas renderers can't read CSS vars
-  });
+  const term = new Terminal(TERMINAL_OPTIONS);
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.loadAddon(new Unicode11Addon());
   term.unicode.activeVersion = '11';
+  term.loadAddon(new WebLinksAddon(openLink));
   term.open(pane);
-  const current = activeTab();
-  if (current) term.resize(current.term.cols, current.term.rows); // replay into the right width
+  const size = measure();
+  term.resize(size.cols, size.rows); // the replay is drawn at the width the tab will have
 
   const view = new SessionView(
     info,
@@ -86,14 +164,16 @@ function createTab(info: SessionInfo, spawnedHere: boolean): Tab {
     (data) => send(msg.input(id, data)),
     spawnedHere,
   );
+  const resize = new ResizeSender((cols, rows) => send(msg.resize(id, cols, rows)));
 
   // Queries in a replay are swallowed in the parser (replyguard.ts), so every onData is input
   // (typed, composed, pasted, clicked) or a reply to live output: all of it goes to the session.
   guardReplies(term.parser, () => view.isReplaying);
   term.onData((data) => view.onData(data));
-  // An exited session has no console to resize (the server would answer "session N has exited").
+  // xterm.js refits live during a drag; the PTY follows once the size settles (resize.ts). An
+  // exited session has no console to resize (the server would answer "session N has exited").
   term.onResize(({ cols, rows }) => {
-    if (view.info.alive) send(msg.resize(id, cols, rows));
+    if (view.info.alive && view.isAttached) resize.request(cols, rows);
   });
 
   // ConPTY asks for win32-input-mode with `CSI ? 9001 h` and clears it with `l`. Returning false
@@ -107,6 +187,16 @@ function createTab(info: SessionInfo, spawnedHere: boolean): Tab {
     return false;
   });
 
+  const copySelection = (): void => {
+    const text = term.getSelection();
+    if (text) void navigator.clipboard.writeText(text);
+    term.clearSelection();
+  };
+  const paste = (clipboard: string | null | undefined): void => {
+    const text = pasteText(clipboard);
+    if (text !== null) term.paste(text);
+  };
+
   term.attachCustomKeyEventHandler((ev) => {
     const decision = decideKey(ev, term.hasSelection(), view.win32);
     switch (decision.do) {
@@ -114,13 +204,10 @@ function createTab(info: SessionInfo, spawnedHere: boolean): Tab {
         return false;
       case 'paste': // no preventDefault: the browser fires its paste event (handled below)
         return false;
-      case 'copy': {
-        const text = term.getSelection();
-        if (text) void navigator.clipboard.writeText(text);
-        term.clearSelection();
+      case 'copy':
+        copySelection();
         ev.preventDefault();
         return false;
-      }
       case 'send':
         term.input(decision.data); // through onData, so the view scrolls to the bottom
         ev.preventDefault();
@@ -138,8 +225,21 @@ function createTab(info: SessionInfo, spawnedHere: boolean): Tab {
     (ev) => {
       ev.preventDefault();
       ev.stopImmediatePropagation();
-      const text = ev.clipboardData?.getData('text/plain') ?? '';
-      if (text) term.paste(filterPaste(text));
+      paste(ev.clipboardData?.getData('text/plain'));
+    },
+    { capture: true },
+  );
+  // Right-click copies the selection, or pastes, as in Windows Terminal (clipboard.ts).
+  pane.addEventListener(
+    'contextmenu',
+    (ev) => {
+      ev.preventDefault();
+      const action = rightClickAction(ev, term.hasSelection(), term.modes.mouseTrackingMode !== 'none');
+      if (action === 'app') return; // xterm.js reports the click to the app
+      ev.stopImmediatePropagation();
+      if (action === 'copy') copySelection();
+      else navigator.clipboard.readText().then(paste, (err: unknown) => console.warn('could not read the clipboard', err));
+      term.focus();
     },
     { capture: true },
   );
@@ -158,66 +258,55 @@ function createTab(info: SessionInfo, spawnedHere: boolean): Tab {
   button.append(label, close);
   tabsEl.appendChild(button);
 
-  const tab: Tab = { view, term, fit, pane, button, webgl: null };
+  const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false };
   tabs.set(id, tab);
-  button.addEventListener('click', () => activate(id));
+  order.push(tab);
+  button.addEventListener('click', () => activate(tab));
   close.addEventListener('click', (e) => {
     e.stopPropagation();
+    if (tab.orphan) {
+      removeTab(tab);
+      return;
+    }
     // On a live session, `exited` follows. On an exited one it is removed, with no reply.
     send(msg.kill(id));
-    if (!tab.view.info.alive) removeTab(id);
+    if (!tab.view.info.alive) removeTab(tab);
   });
   return tab;
 }
 
-function removeTab(id: number): void {
-  const tab = tabs.get(id);
-  if (!tab) return;
-  tab.webgl?.dispose();
+function removeTab(tab: Tab): void {
+  webglOps.release(tab);
+  tab.resize.cancel();
   tab.term.dispose();
   tab.pane.remove();
   tab.button.remove();
-  tabs.delete(id);
-  if (activeId === id) {
-    activeId = null;
-    const next = tabs.keys().next();
-    if (!next.done) activate(next.value);
+  if (tabs.get(tab.view.info.session_id) === tab) tabs.delete(tab.view.info.session_id);
+  order.splice(order.indexOf(tab), 1);
+  if (active === tab) {
+    active = null;
+    if (order.length > 0) activate(order[0]);
   }
 }
 
-/** Browsers cap WebGL contexts (~16 per page), so only the visible terminal holds one. Hidden
- * terminals are paused by xterm.js (no rendering) and keep parsing their output. */
-function loadWebgl(tab: Tab): void {
-  if (tab.webgl) return;
-  try {
-    const gl = new WebglAddon();
-    gl.onContextLoss(() => {
-      // xterm.js falls back to its DOM renderer; the next activation tries WebGL again.
-      if (tab.webgl === gl) tab.webgl = null;
-      gl.dispose();
-    });
-    tab.term.loadAddon(gl);
-    tab.webgl = gl;
-  } catch (err) {
-    console.warn('WebGL unavailable; using the DOM renderer', err);
-  }
+/** Its supervisor is gone: the tab stays, as ended, until it is closed. */
+function orphanTab(tab: Tab): void {
+  tabs.delete(tab.view.info.session_id);
+  tab.orphan = true;
+  tab.resize.cancel();
+  tab.view.onEnded();
+  tab.button.classList.add('exited');
 }
 
-function activate(id: number): void {
-  const tab = tabs.get(id);
-  if (!tab) return;
-  activeId = id;
-  for (const t of tabs.values()) {
+function activate(tab: Tab): void {
+  active = tab;
+  for (const t of order) {
     const shown = t === tab;
     t.pane.classList.toggle('active', shown);
     t.button.classList.toggle('active', shown);
     t.button.setAttribute('aria-selected', String(shown));
-    if (!shown && t.webgl) {
-      t.webgl.dispose();
-      t.webgl = null;
-    }
   }
-  loadWebgl(tab);
+  switchWebgl(tab, order, webglOps);
   tab.fit.fit();
   tab.term.focus();
 }
@@ -229,37 +318,71 @@ function spawn(program: Program): void {
   } catch {
     /* storage unavailable */
   }
-  const size = activeTab()?.term ?? DEFAULT_SIZE;
-  send(msg.spawn(program, cwd || null, size.cols, size.rows));
-}
-
-function restore(sessions: SessionInfo[]): void {
-  if (sessions.length === 0) {
-    spawn('claude');
+  if (link !== 'open') {
+    // Made after the next restore; with nothing (re)trying, this starts a supervisor again.
+    pendingSpawns.push(program);
+    if (link === 'down') void connect('launch');
     return;
   }
-  for (const s of sessions) createTab(s, false);
-  activate(sessions[0].session_id);
-  const { cols, rows } = activeTab()!.term;
-  for (const t of tabs.values()) t.term.resize(cols, rows);
-  for (const s of sessions) send(msg.attach(s.session_id));
+  const { cols, rows } = measure();
+  send(msg.spawn(program, cwd || null, cols, rows));
+}
+
+/** The `sessions` reply after a welcome: the supervisor's list is the truth (restore.ts). */
+function restore(sessions: SessionInfo[]): void {
+  const plan = planRestore({ first: firstRestore, tabIds: [...tabs.keys()], sessions, pending: pendingSpawns });
+  firstRestore = false;
+  pendingSpawns = [];
+  for (const id of plan.orphan) {
+    const tab = tabs.get(id);
+    if (tab) orphanTab(tab);
+  }
+  for (const s of plan.create) createTab(s, false);
+  if (!active && order.length > 0) activate(order[0]);
+  for (const id of plan.attach) send(msg.attach(id));
+  for (const program of plan.spawn) spawn(program);
+}
+
+function dropSocket(): void {
+  const ws = socket;
+  socket = null; // its close event is now ignored
+  ws?.close();
+  for (const t of tabs.values()) t.view.onDetached();
 }
 
 function apply(step: Step): void {
   switch (step.do) {
     case 'retry':
-    case 'give-up': {
-      const ws = socket;
-      socket = null; // its close event is now ignored
-      ws?.close();
-      for (const t of tabs.values()) t.view.onDetached();
+      dropSocket();
+      setOffline(true);
       setStatus(step.status);
-      if (step.do === 'retry') setTimeout(() => void connect(), step.afterMs);
+      setTimeout(() => void connect(step.via), step.afterMs);
       break;
-    }
+    case 'give-up':
+      dropSocket();
+      link = 'down';
+      setStatus(step.status);
+      break;
+    case 'find':
+      dropSocket();
+      setOffline(true);
+      setStatus(step.status);
+      setTimeout(() => void connect('find'), step.afterMs);
+      break;
+    case 'ended':
+      dropSocket();
+      for (const t of [...tabs.values()]) orphanTab(t);
+      link = 'down';
+      firstRestore = true;
+      setOffline(false);
+      setStatus(step.status);
+      // A tab asked for while reconnecting is made by a new supervisor.
+      if (pendingSpawns.length > 0) void connect('launch');
+      break;
     case 'show':
       setStatus(step.status);
       break;
+    case 'connect':
     case 'ignore':
       break;
   }
@@ -268,32 +391,36 @@ function apply(step: Step): void {
 function onServer(m: ServerMsg): void {
   switch (m.type) {
     case 'welcome':
-      apply(policy.welcome(m.supervisor_version));
+      link = 'open';
+      setOffline(false);
+      apply(policy.welcome(m.supervisor_version, socketToken ?? ''));
       send(msg.list());
       break;
     case 'sessions':
-      if (!restored) {
-        restored = true;
-        restore(m.sessions);
-      }
+      restore(m.sessions);
       break;
-    case 'spawned': // replies to concurrent spawns may arrive in any order: match by id
-      createTab(m.session, true);
-      activate(m.session.session_id);
+    case 'spawned': {
+      // Replies to concurrent spawns may arrive in any order: match by id.
+      const tab = createTab(m.session, true);
+      activate(tab);
       send(msg.attach(m.session.session_id));
       break;
+    }
     case 'attached': {
       // The reply to an attach, or an unsolicited resync: start over, the replay comes next.
       const tab = tabs.get(m.session.session_id);
       if (!tab) break;
       tab.view.onAttached(m.session);
       tab.button.classList.toggle('exited', !m.session.alive);
-      if (m.session.alive) send(msg.resize(m.session.session_id, tab.term.cols, tab.term.rows));
+      if (m.session.alive) tab.resize.sendNow(tab.term.cols, tab.term.rows);
       break;
     }
     case 'exited': {
       const tab = tabs.get(m.session_id);
-      if (tab?.view.onExited(m.exit_code)) tab.button.classList.add('exited');
+      if (tab?.view.onExited(m.exit_code)) {
+        tab.button.classList.add('exited');
+        tab.resize.cancel();
+      }
       break;
     }
     case 'error':
@@ -302,19 +429,30 @@ function onServer(m: ServerMsg): void {
   }
 }
 
-async function connect(): Promise<void> {
-  setStatus(policy.connecting());
-  let conn: Connection;
+async function connect(via: Via): Promise<void> {
+  link = 'connecting';
+  setStatus(policy.connecting(via));
+  let conn: Connection | null;
   try {
-    conn = await invoke<Connection>('ensure_supervisor');
+    conn = await invoke<Connection | null>(via === 'launch' ? 'ensure_supervisor' : 'find_supervisor');
   } catch (err) {
     apply(policy.launchFailed(String(err)));
     return;
   }
-  const ws = new WebSocket(`ws://127.0.0.1:${conn.port}`);
+  if (via === 'find') {
+    const step = policy.found(conn?.token ?? null);
+    if (step.do !== 'connect') {
+      apply(step);
+      return;
+    }
+  }
+  if (!conn) return; // ensure_supervisor always returns one
+  const { port, token } = conn;
+  const ws = new WebSocket(`ws://127.0.0.1:${port}`);
   ws.binaryType = 'arraybuffer';
   socket = ws;
-  ws.addEventListener('open', () => send(msg.hello(conn.token)));
+  socketToken = token;
+  ws.addEventListener('open', () => send(msg.hello(token)));
   ws.addEventListener('message', (ev) => {
     if (socket !== ws) return;
     if (typeof ev.data === 'string') {
@@ -330,12 +468,7 @@ async function connect(): Promise<void> {
   });
   ws.addEventListener('close', () => {
     if (socket !== ws) return; // superseded, or already acted on
-    const step = policy.closed();
-    if (step.do === 'show') {
-      socket = null;
-      for (const t of tabs.values()) t.view.onDetached();
-    }
-    apply(step);
+    apply(policy.closed());
   });
 }
 
@@ -346,5 +479,5 @@ try {
 }
 document.querySelector('#new-claude')!.addEventListener('click', () => spawn('claude'));
 document.querySelector('#new-shell')!.addEventListener('click', () => spawn('shell'));
-new ResizeObserver(() => activeTab()?.fit.fit()).observe(panesEl);
-void connect();
+new ResizeObserver(() => active?.fit.fit()).observe(panesEl);
+void connect('launch');

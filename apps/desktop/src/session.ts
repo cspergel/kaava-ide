@@ -3,6 +3,15 @@
 // socket. The protocol rules it follows are listed in protocol.ts.
 import type { SessionInfo } from './protocol';
 
+/**
+ * What `TermSink.reset` writes: RIS (`ESC c`), a full reset that xterm.js applies in order with
+ * the output already queued, then DECTCEM `ESC [ ? 25 h`, since xterm.js 6's RIS leaves a hidden
+ * cursor hidden. Modes an app set once at startup (bracketed paste `?2004h`, a hidden cursor
+ * `?25l`, focus reports `?1004h`) are back only if the replay still holds the sequence that set
+ * them: once the 4 MiB scrollback has wrapped past it, they are lost after a reattach (Task 13).
+ */
+export const FULL_RESET = '\x1bc\x1b[?25h';
+
 /** The parts of an xterm.js `Terminal` a session writes to. */
 export interface TermSink {
   /** Start over: a full reset, ordered after everything already written. */
@@ -84,6 +93,18 @@ export class SessionView {
     const code = exitCode === null ? '' : ` with code ${exitCode}`;
     this.term.write(`\r\n\x1b[2m[process exited${code}]\x1b[0m\r\n`);
     return true;
+  }
+
+  /**
+   * The supervisor that ran this session is gone (it stopped, or was killed), so the session is
+   * too, though no `exited` came for it. Shows that once, then takes no more output or input.
+   */
+  onEnded(): void {
+    this.attached = false;
+    this.replayNext = false;
+    if (!this.info.alive) return; // its `exited` was already shown
+    this.info = { ...this.info, alive: false };
+    this.term.write('\r\n\x1b[2m[session ended: the supervisor is gone]\x1b[0m\r\n');
   }
 
   /** We stopped receiving this session's output (we sent `detach`, or the connection closed). */

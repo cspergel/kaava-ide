@@ -83,7 +83,8 @@ pub const SPAWN_DRAIN: Duration = Duration::from_secs(3);
 /// app as `http://tauri.localhost` on Windows (`https://` with `useHttpsScheme`; `tauri://localhost`
 /// elsewhere), and `pnpm tauri dev` loads it from the Vite dev server. Clients that are not
 /// browsers send no `Origin` and are let through; any other web page is refused before it can
-/// try a token.
+/// try a token. The desktop app works out its own origin from tauri.conf.json (`app_url` in
+/// apps/desktop/src-tauri/src/lib.rs), and a test there checks that every one is in this list.
 pub const ALLOWED_ORIGINS: &[&str] = &["http://tauri.localhost", "https://tauri.localhost", "tauri://localhost", "http://localhost:1420"];
 
 #[derive(Clone)]

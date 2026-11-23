@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-find-supervisor"
+description = "Enables the find_supervisor command without any pre-configured scope."
+commands.allow = ["find_supervisor"]
+
+[[permission]]
+identifier = "deny-find-supervisor"
+description = "Denies the find_supervisor command without any pre-configured scope."
+commands.deny = ["find_supervisor"]

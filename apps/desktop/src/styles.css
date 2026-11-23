@@ -35,6 +35,14 @@ body {
 .cwd { width: 280px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-0); color: var(--text-primary); font: 12px/1.4 var(--font-mono); }
 .panes { position: relative; min-height: 0; background: var(--surface-1); }
 .pane { position: absolute; inset: 0; padding: 6px 4px 0 10px; display: none; }
+/* content-box: FitAddon sizes the terminal from the pane's computed height and width, which under
+   border-box include this padding; the terminal then overflows by it and the bottom row is hidden
+   under the status bar. */
+.pane { box-sizing: content-box; }
 .pane.active { display: block; }
+/* Laid out like a visible pane but never shown: it measures what size a new tab will be. */
+.pane.measure { display: block; visibility: hidden; pointer-events: none; }
+/* The connection is down: input is not sent until it is back. */
+.panes.offline .pane { opacity: 0.55; }
 .statusbar { padding: 3px 10px; background: var(--surface-1); border-top: 1px solid var(--border); color: var(--text-secondary); font-size: 12px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

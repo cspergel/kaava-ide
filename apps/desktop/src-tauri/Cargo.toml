@@ -14,6 +14,10 @@ tauri-build = { version = "2", features = [] }
 kaava-ipc = { path = "../../../crates/kaava-ipc" }
 serde.workspace = true
 tauri = { version = "2", features = [] }
+# A second launch focuses the running window and exits.
+tauri-plugin-single-instance = "2"
+# Links open in the default browser (scope: http and https only, capabilities/default.json).
+tauri-plugin-opener = "2"
 
 [target.'cfg(windows)'.dependencies]
 # The WebView2 bindings Tauri itself uses (keep in step with tauri's own webview2-com / windows-core).
@@ -22,3 +26,5 @@ windows-core = "0.62"
 
 [dev-dependencies]
 serde_json.workspace = true
+# For ALLOWED_ORIGINS: the origin the app is served from must be one the supervisor accepts.
+kaava-supervisor = { path = "../../../crates/kaava-supervisor" }

@@ -160,11 +160,11 @@ describe('SessionView: when a replay is being parsed (isReplaying, for replyguar
     const seen: boolean[] = [];
     term.whileParsing = () => seen.push(view.isReplaying);
     view.onAttached(info());
-    view.onOutput(bytes('[c[?1004h[?9001h')); // ConPTY's opening output
+    view.onOutput(bytes('\x1b[c\x1b[?1004h\x1b[?9001h')); // ConPTY's opening output
     term.parse();
     expect(seen).toEqual([false]);
     view.onAttached(info()); // a later resync replays the same output: answered already
-    view.onOutput(bytes('[c[?1004h[?9001h'));
+    view.onOutput(bytes('\x1b[c\x1b[?1004h\x1b[?9001h'));
     term.parse();
     expect(seen).toEqual([false, true]);
   });
@@ -207,6 +207,28 @@ describe('SessionView input to an exited session', () => {
     term.parse();
     expect(view.onData('x')).toBe(false);
     expect(sent).toEqual([]);
+  });
+});
+
+describe('SessionView when its supervisor is gone', () => {
+  it('says the session ended, and takes no more output or input', () => {
+    const { term, sent, view } = setup();
+    view.onAttached(info());
+    view.onEnded();
+    expect(term.log.at(-1)).toBe('text \r\n\x1b[2m[session ended: the supervisor is gone]\x1b[0m\r\n');
+    expect(view.info.alive).toBe(false);
+    expect(view.onOutput(bytes('late'))).toBe(false);
+    expect(view.onData('x')).toBe(false);
+    expect(sent).toEqual([]);
+  });
+
+  it('adds nothing to a session whose exit was already shown (a `stop` ends each session first)', () => {
+    const { term, view } = setup();
+    view.onAttached(info());
+    view.onExited(0);
+    const before = [...term.log];
+    view.onEnded();
+    expect(term.log).toEqual(before);
   });
 });
 
