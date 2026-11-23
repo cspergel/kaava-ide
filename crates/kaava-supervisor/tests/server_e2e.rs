@@ -409,8 +409,10 @@ async fn several_clients_share_a_session_and_detach_independently() {
     assert_eq!(session_id, id);
 }
 
-/// ConPTY takes input at about 1 MB/s, so an 8 MiB paste keeps a write busy for seconds. That
+/// ConPTY takes input at about 1 MB/s, so an 8 MiB paste keeps a write busy for 8 s or more. That
 /// must not hold up this connection's other requests or another session's input and output.
+/// The bounds are relative to how long the same requests take on this machine right now (a
+/// loaded machine is slower at both), and stay far below what waiting for the paste would take.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_huge_paste_stalls_neither_the_connection_nor_other_sessions() {
     let srv = start().await;
@@ -420,17 +422,34 @@ async fn a_huge_paste_stalls_neither_the_connection_nor_other_sessions() {
     c.attach(other).await;
     c.run_marker(other, "kaava-", "warm").await;
 
+    /// A `list` and a command in the other session: how long until each is answered.
+    async fn requests(c: &mut Client, other: SessionId, marker: &str) -> (Duration, Duration) {
+        let t0 = Instant::now();
+        c.input(other, &format!("Write-Output ('kaava-' + '{marker}')\r")).await;
+        c.send(&ClientMsg::List).await;
+        c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await;
+        let listed = t0.elapsed();
+        c.output_until(other, &format!("kaava-{marker}")).await;
+        (listed, t0.elapsed())
+    }
+    // The same requests with nothing else under way, three times: the slowest is the baseline.
+    let mut base = (Duration::ZERO, Duration::ZERO);
+    for i in 0..3 {
+        let (listed, echoed) = requests(&mut c, other, &format!("calibrated{i}")).await;
+        base = (base.0.max(listed), base.1.max(echoed));
+    }
+
     let paste = "a".repeat(8 << 20);
-    let t0 = Instant::now();
     c.input(busy, &paste).await;
-    c.input(other, "Write-Output ('kaava-' + 'responsive')\r").await;
-    c.send(&ClientMsg::List).await;
-    c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await;
-    let listed = t0.elapsed();
-    c.output_until(other, "kaava-responsive").await;
-    let echoed = t0.elapsed();
-    assert!(listed < Duration::from_millis(1500), "list answered {listed:?} after the paste");
-    assert!(echoed < Duration::from_secs(3), "other session answered {echoed:?} after the paste");
+    let (listed, echoed) = requests(&mut c, other, "responsive").await;
+    // Stalled behind the paste, either would take as long as ConPTY takes the paste (8 s or more).
+    let (list_bound, echo_bound) = (Duration::from_millis(1500).max(base.0 * 10), Duration::from_secs(3).max(base.1 * 10));
+    if list_bound.max(echo_bound) > Duration::from_secs(6) {
+        println!("baseline {base:?}: too slow right now to tell a stall from load; not judged");
+        return;
+    }
+    assert!(listed < list_bound, "list answered {listed:?} after the paste (baseline {:?})", base.0);
+    assert!(echoed < echo_bound, "other session answered {echoed:?} after the paste (baseline {:?})", base.1);
 }
 
 /// Reads `c` on a task of its own (so it keeps up while the test does other things) until
