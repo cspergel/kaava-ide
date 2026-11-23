@@ -18,6 +18,17 @@
 //! every subscriber at once, and the session's own arrival rhythm decides what is back to back
 //! (a writer sees every session's output interleaved).
 //!
+//! # Output frames end on whole characters
+//!
+//! No delivered chunk ends inside a UTF-8 sequence: a read that does (ConPTY's reads end wherever
+//! its pipe is) keeps the incomplete character's first bytes back, and the next read starts with
+//! them ([`partial_utf8_tail`]; at exit they go out as they are, before `Exited`). Everything a
+//! client is sent is made of whole chunks (live frames, merged frames, catch-ups from the
+//! scrollback at chunk ends) or is a snapshot, so no frame splits a character either. xterm.js
+//! 6.0.0's decoder drops a character split between two writes after a continuation byte 0x80
+//! (`Utf8ToUtf32.decode`): … – — • ‘ ’ “ ” and the ZWJ (apps/desktop/src/utf8-split.test.ts). The
+//! held bytes have no stream offset until they are delivered, so offsets and catch-ups are exact.
+//!
 //! # What the supervisor reads in the output
 //!
 //! Each delivered batch is also scanned ([`crate::vt`]) for the session's kitty keyboard flags and
@@ -93,8 +104,10 @@
 //! Every delivered byte has an offset in the session's stream ([`Chunk::end`]). A connection's
 //! backlog knows how far it has written each attachment ([`Backlog::close`], [`Lane::position`]),
 //! so when a held attachment streams again (by itself, or because the client shows it:
-//! [`SessionManager::resume`]) and the scrollback still holds everything since, only that is sent
-//! (a catch-up); otherwise the whole scrollback is replayed.
+//! [`SessionManager::resume`]) and the raw scrollback still holds everything since, only that is
+//! sent (a catch-up), if it is at most [`CATCH_UP_MAX`]; otherwise a snapshot of the screen
+//! (`Attached` with its size), as for any attach or resync. The raw scrollback is only that ring of
+//! recent output (`main.rs` `RAW_RING`, 512 KiB) and a session's replay after its engine failed.
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap},
@@ -107,6 +120,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use alacritty_terminal::grid::Dimensions;
 use anyhow::{Result, anyhow, bail};
 use bytes::Bytes;
 use kaava_ipc::{Program, SessionId, SessionInfo};
@@ -119,6 +133,10 @@ use crate::{
     scrollback::Scrollback,
     vt::{self, KittyFlags, Query, Scanner, VtEvent, XtermModes},
 };
+
+/// A catch-up larger than this is sent as a snapshot instead: 10 000 lines of snapshot parse in
+/// about 10 ms in xterm.js, 256 KiB of raw output in about 3 ms, 4 MiB in 36-45 ms.
+pub const CATCH_UP_MAX: u64 = 256 * 1024;
 
 /// Most reply bytes kept for a session whose writer does not exist yet (a few queries' worth).
 const OWED_MAX: usize = 4096;
@@ -482,14 +500,26 @@ pub struct Attachment {
     /// session id, then the bytes), built in place so the history is copied once. See
     /// [`Self::snapshot`].
     pub replay_frame: Vec<u8>,
+    /// The session's screen as of the same point: the snapshot a client attaching draws, at its
+    /// size (`None` if the session's engine has failed).
+    pub screen: Option<Screen>,
     /// Live events after the snapshot. Ends (`recv()` returns `None`) after `Exited`; for a session
     /// that had already exited when attached (`info.alive == false`), it ends at once.
     pub events: UnboundedReceiver<Event>,
     pub subscriber: u64,
 }
 
+/// A snapshot of a session's screen ([`Engine::snapshot`]) and the size it was taken at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Screen {
+    pub bytes: Vec<u8>,
+    pub cols: u16,
+    pub rows: u16,
+}
+
 impl Attachment {
-    /// The history replayed on attach: the scrollback as it was when the live stream began.
+    /// The raw scrollback as it was when the live stream began (what a client attaching got
+    /// before the snapshots; see [`Self::screen`] for what it gets now).
     pub fn snapshot(&self) -> &[u8] {
         &self.replay_frame[FRAME_HEADER..]
     }
@@ -527,7 +557,7 @@ pub struct Hidden {
 struct HiddenState {
     /// Streaming: the lane its output goes to. `None`: held.
     lane: Option<Arc<Lane>>,
-    /// Held: the stream offset the client's terminal is at, if known (else a whole replay).
+    /// Held: the stream offset the client's terminal is at, if known (else a snapshot).
     position: Option<u64>,
     /// `Activity` has been sent (once per pause).
     told: bool,
@@ -614,6 +644,9 @@ struct Session {
     out: Coalescer,
     /// Every output byte the program has written.
     produced: u64,
+    /// The start of a character the last read ended inside of, held for the next read (see the
+    /// module docs): at most 3 bytes.
+    utf8_carry: Vec<u8>,
     /// Every output byte delivered (recorded and broadcast): the stream offset of the next one.
     delivered: u64,
     /// Reads the delivered output (see the module docs).
@@ -656,6 +689,7 @@ impl Session {
             input: None,
             out: Coalescer::new(COALESCE_WINDOW, COALESCE_MAX),
             produced: 0,
+            utf8_carry: Vec::new(),
             delivered: 0,
             vt: Scanner::with_c1(),
             modes: XtermModes::default(),
@@ -722,14 +756,15 @@ impl Session {
             return;
         }
         let heavy = self.heavy(now);
+        let hidden: Vec<Arc<Hidden>> =
+            self.subscribers.values().filter_map(|s| if let Subscriber::Hidden(h) = s { Some(Arc::clone(h)) } else { None }).collect();
         let mut owed = Vec::new();
-        for sub in self.subscribers.values() {
-            let Subscriber::Hidden(h) = sub else { continue };
+        for h in hidden {
             let mut st = h.state.lock().unwrap();
             match &st.lane {
                 Some(lane) if heavy || lane.is_stale() => owed.extend(st.hold(&h.backlog)),
                 None if !heavy && !h.backlog.is_finished() => {
-                    let lane = open_lane(&self.info, &self.scrollback, self.delivered, self.flags, &h.backlog, st.position);
+                    let lane = self.open_lane(&h.backlog, st.position);
                     lane.set_lingers(true);
                     st.lane = Some(lane);
                 }
@@ -739,9 +774,52 @@ impl Session {
         self.answer(&owed);
     }
 
-    /// A new lane of this session in `backlog` (not subscribed): see [`open_lane`].
-    fn open_lane(&self, backlog: &Arc<Backlog>, from: Option<u64>) -> Arc<Lane> {
-        open_lane(&self.info, &self.scrollback, self.delivered, self.flags, backlog, from)
+    /// A new lane of this session in `backlog` (not subscribed): `Attached`, then a catch-up from
+    /// stream offset `from` if that is possible and small enough (see [`SessionManager::resume`]:
+    /// the session is alive, the raw scrollback still holds everything since `from`, and that is
+    /// at most [`CATCH_UP_MAX`]), else a snapshot of the session's screen, at its size (the raw
+    /// scrollback, with no size, if the session has no engine); `Exited` after it for a session
+    /// that has ended.
+    fn open_lane(&mut self, backlog: &Arc<Backlog>, from: Option<u64>) -> Arc<Lane> {
+        let lane = Lane::new(next_key(), self.info.session_id);
+        let end = self.delivered;
+        let ring_start = end.saturating_sub(self.scrollback.len() as u64);
+        match from {
+            Some(from) if self.info.alive && from >= ring_start && from <= end && end - from <= CATCH_UP_MAX => {
+                let mut frame = Vec::with_capacity(FRAME_HEADER + (end - from) as usize);
+                frame.extend_from_slice(&self.info.session_id.to_le_bytes());
+                self.scrollback.append_from((from - ring_start) as usize, &mut frame);
+                backlog.open_at(&lane, self.info.clone(), self.flags, frame, end, Some(from), None);
+            }
+            _ => match self.screen_frame() {
+                Some((frame, cols, rows)) => backlog.open_at(&lane, self.info.clone(), self.flags, frame, end, None, Some((cols, rows))),
+                // Only after the engine failed: the raw scrollback, as before it existed.
+                None => backlog.open_at(&lane, self.info.clone(), self.flags, self.replay_frame(), end, None, None),
+            },
+        }
+        lane
+    }
+
+    /// The session's screen as an output frame (the session id, then [`Engine::snapshot`]: a VT
+    /// stream that rebuilds screen, history and modes in a terminal just reset), and the size it
+    /// was taken at. `None` if the session has no engine (it failed, now or before).
+    fn screen_frame(&mut self) -> Option<(Vec<u8>, u16, u16)> {
+        let id = self.info.session_id;
+        self.with_engine("snapshot", |e| {
+            let mut frame = Vec::with_capacity(FRAME_HEADER + 64 * 1024);
+            frame.extend_from_slice(&id.to_le_bytes());
+            e.snapshot(&mut frame);
+            let term = e.term();
+            (frame, term.columns() as u16, term.screen_lines() as u16)
+        })
+    }
+
+    /// The raw scrollback as an output frame, copied once.
+    fn replay_frame(&self) -> Vec<u8> {
+        let mut frame = Vec::with_capacity(FRAME_HEADER + self.scrollback.len());
+        frame.extend_from_slice(&self.info.session_id.to_le_bytes());
+        self.scrollback.append_to(&mut frame);
+        frame
     }
 
     /// Stores the session's writer, and sends it the replies owed meanwhile.
@@ -900,29 +978,6 @@ impl Session {
     }
 }
 
-/// A new lane of a session in `backlog` (not subscribed): `Attached`, then a catch-up from stream
-/// offset `from` if that is possible (see [`SessionManager::resume`]), else the whole replay;
-/// `Exited` after it for a session that has ended.
-fn open_lane(info: &SessionInfo, scrollback: &Scrollback, delivered: u64, flags: u8, backlog: &Arc<Backlog>, from: Option<u64>) -> Arc<Lane> {
-    let lane = Lane::new(next_key(), info.session_id);
-    let ring_start = delivered.saturating_sub(scrollback.len() as u64);
-    match from {
-        Some(from) if info.alive && from >= ring_start && from <= delivered => {
-            let mut frame = Vec::with_capacity(FRAME_HEADER + (delivered - from) as usize);
-            frame.extend_from_slice(&info.session_id.to_le_bytes());
-            scrollback.append_from((from - ring_start) as usize, &mut frame);
-            backlog.open_at(&lane, info.clone(), flags, frame, delivered, Some(from));
-        }
-        _ => {
-            let mut frame = Vec::with_capacity(FRAME_HEADER + scrollback.len());
-            frame.extend_from_slice(&info.session_id.to_le_bytes());
-            scrollback.append_to(&mut frame);
-            backlog.open_at(&lane, info.clone(), flags, frame, delivered, None);
-        }
-    }
-    lane
-}
-
 type Sessions = Arc<Mutex<HashMap<SessionId, Session>>>;
 
 /// The reader thread's output callback.
@@ -946,6 +1001,20 @@ fn record_output_with(sessions: &Sessions, timers: &Arc<Timers>, id: SessionId, 
         && s.info.alive
     {
         s.produced += bytes.len() as u64;
+        // Output frames end on whole characters (see the module docs): an incomplete UTF-8
+        // sequence at the end of a read waits for the rest, in the next one.
+        let joined;
+        let bytes = if s.utf8_carry.is_empty() {
+            bytes
+        } else {
+            joined = [std::mem::take(&mut s.utf8_carry).as_slice(), bytes].concat();
+            &joined[..]
+        };
+        let (bytes, partial) = bytes.split_at(bytes.len() - partial_utf8_tail(bytes));
+        s.utf8_carry.extend_from_slice(partial);
+        if bytes.is_empty() {
+            return;
+        }
         match s.out.push(id, now, bytes) {
             Push::Send(chunk) => s.deliver(chunk, now),
             Push::Hold(Some(due)) => {
@@ -958,12 +1027,40 @@ fn record_output_with(sessions: &Sessions, timers: &Arc<Timers>, id: SessionId, 
     }
 }
 
+/// The length of the incomplete UTF-8 sequence `bytes` ends with, 0 if none: a lead byte among
+/// the last three that promises more bytes than follow it. Anything else (ASCII, a complete
+/// sequence, stray continuation bytes, bytes no UTF-8 starts with) is left as it is.
+fn partial_utf8_tail(bytes: &[u8]) -> usize {
+    for back in 1..=bytes.len().min(3) {
+        let b = bytes[bytes.len() - back];
+        if b & 0xc0 == 0x80 {
+            continue; // a continuation byte: its lead is further back
+        }
+        let need = match b {
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf4 => 4,
+            _ => return 0,
+        };
+        return if back < need { back } else { 0 };
+    }
+    0
+}
+
 /// The waiter thread's exit callback (runs once, after the output has drained).
 fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
     let released = {
         let mut map = sessions.lock().unwrap();
         map.get_mut(&id).map(|s| {
-            s.flush(Instant::now());
+            let now = Instant::now();
+            // An incomplete character the program never finished goes out as it is, before the end.
+            let partial = std::mem::take(&mut s.utf8_carry);
+            if !partial.is_empty()
+                && let Push::Send(chunk) = s.out.push(id, now, &partial)
+            {
+                s.deliver(chunk, now);
+            }
+            s.flush(now);
             s.info.alive = false;
             s.info.exit_code = code;
             s.broadcast(Event::Exited(id, code));
@@ -1177,8 +1274,8 @@ impl SessionManager {
     /// answered by `Attached` and a frame. One that streamed while hidden goes on in its lane,
     /// after what is queued there: `Attached` (`catch_up`) and an empty frame. A held one gets a
     /// new lane: if the client's terminal is at a known stream offset, the session is alive and
-    /// the scrollback still holds everything since, `Attached` (`catch_up`) and only that output;
-    /// otherwise `Attached` and the whole replay. Then live output.
+    /// the scrollback still holds everything since and it is at most [`CATCH_UP_MAX`], `Attached`
+    /// (`catch_up`) and only that output; otherwise `Attached` and a snapshot. Then live output.
     pub fn resume(&self, id: SessionId, backlog: &Arc<Backlog>, hidden: &Hidden) -> Result<Arc<Lane>> {
         let mut map = self.sessions.lock().unwrap();
         let s = Self::attachable(&mut map, id)?;
@@ -1236,12 +1333,16 @@ impl SessionManager {
         let s = Self::attachable(&mut map, id)?;
         let (tx, rx) = unbounded_channel();
         let subscriber = next_key();
-        let replay_frame = Self::replay_frame(s);
+        let replay_frame = s.replay_frame();
+        let screen = s.screen_frame().map(|(mut frame, cols, rows)| {
+            frame.drain(..FRAME_HEADER);
+            Screen { bytes: frame, cols, rows }
+        });
         // An exited session sends nothing more, so its subscriber's channel ends straight away.
         if s.info.alive {
             s.subscribers.insert(subscriber, Subscriber::Channel(tx));
         }
-        Ok(Attachment { info: s.info.clone(), kitty_flags: s.flags, replay_frame, events: rx, subscriber })
+        Ok(Attachment { info: s.info.clone(), kitty_flags: s.flags, replay_frame, screen, events: rx, subscriber })
     }
 
     fn attachable(map: &mut HashMap<SessionId, Session>, id: SessionId) -> Result<&mut Session> {
@@ -1252,13 +1353,6 @@ impl SessionManager {
         Ok(s)
     }
 
-    /// The scrollback as an output frame, copied once.
-    fn replay_frame(s: &Session) -> Vec<u8> {
-        let mut frame = Vec::with_capacity(FRAME_HEADER + s.scrollback.len());
-        frame.extend_from_slice(&s.info.session_id.to_le_bytes());
-        s.scrollback.append_to(&mut frame);
-        frame
-    }
 
     /// Ends an attachment (a lane, or a channel). What a lane still held unwritten is answered
     /// for (see [`Lane`]).
@@ -1641,6 +1735,7 @@ mod tests {
         let sessions = Arc::clone(&m.sessions);
         add_sessions(&sessions, [(1, vec![free]), (2, vec![])]);
         let (big, small) = (m.attach_bounded(1, &backlog).unwrap(), m.attach_bounded(2, &backlog).unwrap());
+        backlog.write(usize::MAX); // their snapshots
         let timers = Arc::new(Timers::new(true));
         let t0 = Instant::now();
         record_output_at(&sessions, &timers, 1, b"12345678", t0);
@@ -1684,8 +1779,12 @@ mod tests {
         assert_eq!(a.replay_frame, kaava_ipc::encode_output(7, b"cdef"));
         assert_eq!(a.snapshot(), b"cdef");
         let backlog = Arc::new(Backlog::new(1, 1));
+        let screen = a.screen.expect("no snapshot");
+        assert_eq!((screen.cols, screen.rows), (80, 24));
         let lane = m.attach_bounded(7, &backlog).unwrap();
-        assert_eq!((backlog.queued(), backlog.queued_for(&lane)), (4, 4), "the replay counts toward the backlog");
+        let n = screen.bytes.len();
+        assert!(n > 0);
+        assert_eq!((backlog.queued(), backlog.queued_for(&lane)), (n, n), "the snapshot counts toward the backlog");
     }
 
     // Kitty keyboard flags and the queries the supervisor answers (see `vt` and `Session::deliver`).
@@ -1866,7 +1965,17 @@ mod tests {
         st.lane.is_none().then_some(st.position)
     }
 
-    const ATTACHED_1: &str = r#"{"type":"attached","session":{"session_id":1,"title":"S01","program":"shell","alive":true,"exit_code":null},"kitty_flags":0}"#;
+    /// A plain `attached` of session 1: a snapshot of its 80x24 screen follows.
+    const ATTACHED_1: &str = r#"{"type":"attached","session":{"session_id":1,"title":"S01","program":"shell","alive":true,"exit_code":null},"kitty_flags":0,"cols":80,"rows":24}"#;
+    /// A plain `attached` with no size: the raw scrollback follows (the session has no engine).
+    const ATTACHED_RAW_1: &str = r#"{"type":"attached","session":{"session_id":1,"title":"S01","program":"shell","alive":true,"exit_code":null},"kitty_flags":0}"#;
+
+    /// The snapshot of an 80x24 terminal fed `stream`: what a replay of it is now.
+    fn snap(stream: &[u8]) -> String {
+        let mut e = Engine::new(80, 24);
+        e.feed(stream);
+        String::from_utf8(snapshot_of(&e)).unwrap()
+    }
     const CAUGHT_UP_1: &str = r#"{"type":"attached","session":{"session_id":1,"title":"S01","program":"shell","alive":true,"exit_code":null},"kitty_flags":0,"catch_up":true}"#;
     const ACTIVITY_1: &str = r#"{"type":"activity","session_id":1}"#;
 
@@ -1909,7 +2018,7 @@ mod tests {
         let timers = Arc::new(Timers::new(true));
         let backlog = Arc::new(Backlog::new(1 << 20, 1));
         let lane = m.attach_bounded(1, &backlog).unwrap();
-        assert_eq!(backlog.write(usize::MAX), vec![ATTACHED_1.to_string(), "1:".into()]);
+        assert_eq!(backlog.write(usize::MAX), vec![ATTACHED_1.to_string(), format!("1:{}", snap(b""))]);
         let paused = m.pause(1, &backlog, Some(&lane)).unwrap().unwrap();
         assert_eq!(held_at(&paused), None, "held before its session wrote anything");
         let t0 = Instant::now();
@@ -1956,10 +2065,11 @@ mod tests {
         assert_eq!(backlog.write(usize::MAX), vec!["1:D\x1b[c"]);
     }
 
-    /// A resume catches up only when it can, and otherwise replays the whole scrollback, from a
+    /// A resume catches up only when it can, and otherwise sends a snapshot of the screen, from a
     /// reset: the client's position is unknown (it paused before it was written the replay, or
     /// paused a session it was not attached to), the scrollback no longer holds it, or the session
-    /// has ended (the client has shown that on the stale screen).
+    /// has ended (the client has shown that on the stale screen). The snapshot holds what the raw
+    /// scrollback lost (`abc01` here).
     #[test]
     fn a_resume_replays_everything_when_it_cannot_catch_up() {
         let timers = Arc::new(Timers::new(true));
@@ -1972,7 +2082,7 @@ mod tests {
         assert_eq!(held_at(&p), Some(None));
         assert_eq!(backlog.write(usize::MAX), Vec::<String>::new(), "pausing an unattached session sends nothing");
         m.resume(1, &backlog, &p).unwrap();
-        assert_eq!(backlog.write(usize::MAX), vec![ATTACHED_1.to_string(), "1:abc".into()]);
+        assert_eq!(backlog.write(usize::MAX), vec![ATTACHED_1.to_string(), format!("1:{}", snap(b"abc"))]);
         // Paused before the replay was written.
         let backlog = Arc::new(Backlog::new(1 << 20, 1));
         let lane = m.attach_bounded(1, &backlog).unwrap();
@@ -1983,7 +2093,7 @@ mod tests {
         record_output_at(&m.sessions, &timers, 1, b"0123456789", quiet(t0, 1));
         p.state.lock().unwrap().position = Some(3);
         let lane = m.resume(1, &backlog, &p).unwrap();
-        assert_eq!(backlog.write(usize::MAX), vec![ACTIVITY_1.to_string(), ATTACHED_1.into(), "1:23456789".into()]);
+        assert_eq!(backlog.write(usize::MAX), vec![ACTIVITY_1.to_string(), ATTACHED_1.into(), format!("1:{}", snap(b"abc0123456789"))]);
         // Ended.
         let p = m.pause(1, &backlog, Some(&lane)).unwrap().unwrap();
         assert_eq!(held_at(&p), Some(Some(13)));
@@ -1994,7 +2104,7 @@ mod tests {
         assert!(m.pause(1, &backlog, Some(&lane)).unwrap().is_none(), "an ended session's lane was hidden");
         let written = backlog.write(usize::MAX);
         assert!(written[0].contains(r#""alive":false"#) && !written[0].contains("catch_up"), "{written:?}");
-        assert_eq!(written[1..], ["1:23456789".to_string(), EXITED_7.into()]);
+        assert_eq!(written[1..], [format!("1:{}", snap(b"abc0123456789")), EXITED_7.into()]);
         assert_eq!(backlog.take_control(), Vec::<String>::new(), "the exit was told again");
         // Pausing a session that has ended and is not attached here tells the client at once.
         m.pause(1, &backlog, None).unwrap();
@@ -2196,14 +2306,15 @@ mod tests {
             record_output_at(&m.sessions, &timers, 1, s.as_bytes(), at);
             stream.push_str(&s);
         };
-        for i in 0..10u32 {
-            put(t0 + MS * (i + 1), format!("{:032768}", i)); // 32 MiB/s
+        // Nine chunks of 32 KiB: 32 MiB/s, and what the client misses stays under CATCH_UP_MAX.
+        for i in 0..9u32 {
+            put(t0 + MS * (i + 1), format!("{:032768}", i));
             if i == 1 {
                 term.take(backlog.write(70_000)); // the client is written some of it
             }
         }
         assert!(held_at(&hidden).is_some(), "a flood was not held");
-        let flood_end = t0 + 10 * MS;
+        let flood_end = t0 + 9 * MS;
         put(flood_end + HIDDEN_HOLD_OFF / 2, "light, but too soon\x1b[c".into());
         assert!(held_at(&hidden).is_some(), "streamed again before the hold-off");
         assert_eq!(sent_to_program(&input).matches("\x1b[?1;2c").count(), 1, "the supervisor did not answer the held query");
@@ -2213,9 +2324,71 @@ mod tests {
         put(flood_end + HIDDEN_HOLD_OFF + 20 * MS, "and on".into());
         term.take(backlog.write(usize::MAX));
         assert_eq!((term.replays, term.catch_ups), (1, 1), "not one replay (the attach) and one catch-up");
-        assert_eq!(term.bytes.len(), stream.len());
-        assert!(term.bytes == stream, "the client's terminal is not the session's stream");
+        // After the attach's snapshot of the empty screen: the stream, byte for byte.
+        let after = term.bytes.strip_prefix(&snap(b"")).expect("the attach was not a snapshot");
+        assert_eq!(after.len(), stream.len());
+        assert!(after == stream, "the client's terminal is not the session's stream");
         assert!(term.live.ends_with("light again\x1b[cand on"), "the output that brought it back was not live");
+    }
+
+    /// The same, when the client missed more than [`CATCH_UP_MAX`] while held: it comes back with
+    /// a snapshot (a plain `attached` with the screen's size), not a catch-up, and its terminal
+    /// then holds what one fed the whole stream holds.
+    #[test]
+    fn a_held_tab_that_missed_more_than_catch_up_max_comes_back_with_a_snapshot() {
+        let (m, _input) = manager_with_policy(1 << 22, LIGHT);
+        let timers = Arc::new(Timers::new(true));
+        let backlog = Arc::new(Backlog::new(1 << 26, 1));
+        let lane = m.attach_bounded(1, &backlog).unwrap();
+        let mut term = Term::default();
+        term.take(backlog.write(usize::MAX));
+        let t0 = Instant::now();
+        let hidden = m.pause_at(1, &backlog, Some(&lane), t0).unwrap().unwrap();
+        let mut stream = String::new();
+        let mut put = |at: Instant, s: String| {
+            record_output_at(&m.sessions, &timers, 1, s.as_bytes(), at);
+            stream.push_str(&s);
+        };
+        for i in 0..10u32 {
+            put(t0 + MS * (i + 1), format!("line {i}\r\n{:032768}\r\n", i)); // 32 MiB/s: 320 KiB missed
+        }
+        assert!(held_at(&hidden).is_some(), "a flood was not held");
+        put(t0 + 10 * MS + HIDDEN_HOLD_OFF + MS, "light again".into());
+        assert_eq!(held_at(&hidden), None, "not streamed again after the hold-off");
+        let written = backlog.write(usize::MAX);
+        let attached = written.iter().rposition(|w| w.contains(r#""type":"attached""#)).expect("no attached");
+        assert_eq!(written[attached], ATTACHED_1, "not a plain attached with the snapshot's size");
+        term.take(written);
+        assert_eq!((term.replays, term.catch_ups), (2, 0), "not the attach's snapshot and the comeback's");
+        assert_eq!(term.bytes.strip_suffix("light again").map(str::to_string), Some(snap(stream.strip_suffix("light again").unwrap().as_bytes())));
+        assert_eq!(snap(term.bytes.as_bytes()), snap(stream.as_bytes()), "the client's terminal differs from the session's");
+    }
+
+    /// A tab hidden and held is caught up when shown (`resume`) if what it missed fits in
+    /// [`CATCH_UP_MAX`], and sent a snapshot otherwise; at exactly the limit, still a catch-up.
+    #[test]
+    fn a_resume_is_a_catch_up_up_to_catch_up_max_and_a_snapshot_past_it() {
+        for (missed, catch_up) in [(CATCH_UP_MAX as usize, true), (CATCH_UP_MAX as usize + 1, false)] {
+            let (m, _input) = manager_with_input(1 << 22);
+            let timers = Arc::new(Timers::new(true));
+            let backlog = Arc::new(Backlog::new(1 << 26, 1));
+            let lane = m.attach_bounded(1, &backlog).unwrap();
+            backlog.write(usize::MAX);
+            let t0 = Instant::now();
+            record_output_at(&m.sessions, &timers, 1, b"seen\r\n", t0);
+            backlog.write(usize::MAX);
+            let hidden = m.pause(1, &backlog, Some(&lane)).unwrap().unwrap();
+            let body = format!("{}\r\n", "m".repeat(missed - 2));
+            record_output_at(&m.sessions, &timers, 1, body.as_bytes(), quiet(t0, 1));
+            assert!(held_at(&hidden).is_some());
+            m.resume(1, &backlog, &hidden).unwrap();
+            let written: Vec<String> = backlog.write(usize::MAX).into_iter().filter(|w| *w != ACTIVITY_1).collect();
+            if catch_up {
+                assert_eq!(written, vec![CAUGHT_UP_1.to_string(), format!("1:{body}")], "{missed} missed");
+            } else {
+                assert_eq!(written, vec![ATTACHED_1.to_string(), format!("1:{}", snap(format!("seen\r\n{body}").as_bytes()))], "{missed} missed");
+            }
+        }
     }
 
     /// Every query gets exactly one reply across the transitions, wherever it falls: written
@@ -2300,7 +2473,7 @@ mod tests {
         record_output_at(&m.sessions, &timers, 1, b"!", quiet(t0, 4));
         assert_eq!(held_at(&hidden), None);
         term.take(backlog.write(usize::MAX));
-        assert_eq!((term.bytes.as_str(), term.catch_ups), ("0123456789ABCDEFGHIJabcdef\x1b[c!", 1));
+        assert_eq!((term.bytes.strip_prefix(&snap(b"")), term.catch_ups), (Some("0123456789ABCDEFGHIJabcdef\x1b[c!"), 1));
     }
 
     /// Overrun by another session's output (it held the connection's biggest share): the
@@ -2391,7 +2564,7 @@ mod tests {
         record_output_at(&m.sessions, &timers, 1, b"\x1b[c", quiet(t0, 2));
         assert_eq!(held_at(&hidden), None);
         assert!(hidden.state.lock().unwrap().lane.as_ref().unwrap().lingers(), "the lane a hidden tab streams in again does not linger");
-        assert_eq!(backlog.write(usize::MAX), vec![ATTACHED_1.to_string(), "1:history".into(), ACTIVITY_1.into(), "1:\x1b[c".into()]);
+        assert_eq!(backlog.write(usize::MAX), vec![ATTACHED_1.to_string(), format!("1:{}", snap(b"history")), ACTIVITY_1.into(), "1:\x1b[c".into()]);
         assert_eq!(sent_to_program(&input), "", "the client is sent the query live");
     }
 
@@ -2536,7 +2709,26 @@ mod tests {
         record_output_at(&m.sessions, &timers, 1, b"after", quiet(t0, 2));
         assert_eq!(drain(&mut a.events), vec![out(1, "before\r\n"), out(1, "\x1b[?2004hduring\r\n"), out(1, "after")]);
         m.sessions.lock().unwrap().get_mut(&1).unwrap().resize_engine(100, 30, quiet(t0, 3)); // no engine: nothing
-        assert_eq!(m.attach(1).unwrap().snapshot(), b"before\r\n\x1b[?2004hduring\r\nafter");
+        let a = m.attach(1).unwrap();
+        assert_eq!((a.snapshot(), &a.screen), (&b"before\r\n\x1b[?2004hduring\r\nafter"[..], &None));
+        // A client attaching gets the raw scrollback, with no size: as before the engine.
+        let backlog = Arc::new(Backlog::new(1 << 20, 1));
+        m.attach_bounded(1, &backlog).unwrap();
+        assert_eq!(backlog.write(usize::MAX), vec![ATTACHED_RAW_1.to_string(), "1:before\r\n\x1b[?2004hduring\r\nafter".into()]);
+    }
+
+    /// A snapshot that panics is contained too: that client gets the raw scrollback, and the
+    /// session goes on without its engine.
+    #[test]
+    fn a_snapshot_that_panics_falls_back_to_the_raw_scrollback() {
+        let (m, _input) = manager_with_input(1024);
+        let timers = Arc::new(Timers::new(true));
+        record_output_at(&m.sessions, &timers, 1, b"text", Instant::now());
+        m.sessions.lock().unwrap().get_mut(&1).unwrap().engine_fails = true;
+        let backlog = Arc::new(Backlog::new(1 << 20, 1));
+        m.attach_bounded(1, &backlog).unwrap();
+        assert_eq!(backlog.write(usize::MAX), vec![ATTACHED_RAW_1.to_string(), "1:text".into()]);
+        assert!(m.sessions.lock().unwrap()[&1].engine.is_none());
     }
 
     /// A resize reaches the engine after the output held so far, which the client's terminal
@@ -2751,5 +2943,104 @@ mod tests {
         assert_eq!(sent_to_program(&input), "", "the supervisor answered what the client is sent live");
         term.take(backlog.write(usize::MAX));
         assert_eq!(term.live.matches("\x1b[6n").count(), 2, "the client is not sent the first and last live");
+    }
+
+    // Output frames end on whole characters.
+
+    #[test]
+    fn partial_utf8_tails_are_found_and_nothing_else() {
+        assert_eq!(partial_utf8_tail(b""), 0);
+        assert_eq!(partial_utf8_tail(b"abc"), 0);
+        assert_eq!(partial_utf8_tail("a…".as_bytes()), 0);
+        assert_eq!(partial_utf8_tail(b"a\xe2"), 1);
+        assert_eq!(partial_utf8_tail(b"a\xe2\x80"), 2);
+        assert_eq!(partial_utf8_tail(b"\xf0\x9f\x98"), 3);
+        assert_eq!(partial_utf8_tail("😀".as_bytes()), 0);
+        assert_eq!(partial_utf8_tail(b"\xc2"), 1, "a C1 control's lead byte");
+        // Not UTF-8 (stray continuations, bytes no sequence starts with): left as they are.
+        assert_eq!(partial_utf8_tail(b"a\x80\x80\x80"), 0);
+        assert_eq!(partial_utf8_tail(b"a\xc0"), 0);
+        assert_eq!(partial_utf8_tail(b"a\xff"), 0);
+        assert_eq!(partial_utf8_tail(b"\xe2\x80\x8d\x80"), 0);
+    }
+
+    /// Reads that end inside characters (`E2 80 | 8D`, the ZWJ; `…` split each way; a 4-byte
+    /// emoji; a C1 CSI) are delivered as chunks that each hold whole characters only, merged or
+    /// alone, with every byte once, in order, and stream offsets that count exactly the bytes
+    /// delivered. A character the program never finished goes out as it is, before `Exited`.
+    #[test]
+    fn no_delivered_chunk_ends_inside_a_character() {
+        let (sub, mut rx) = subscriber(1);
+        let sessions = live_session_without_process(1, [sub]);
+        let timers = Arc::new(Timers::new(true));
+        let reads: [&[u8]; 9] = [b"a\xe2\x80", b"\x8d|", b"\xe2", b"\x80\xa6|\xe2\x80", b"\xa6", b"\xf0\x9f", b"\x98\x80 \xc2", b"\x9b6n", b"end\xc3"];
+        let t0 = Instant::now();
+        for (i, r) in reads.iter().enumerate() {
+            // Alternately alone and back to back (merged by the coalescer).
+            let at = if i % 2 == 0 { quiet(t0, i as u32) } else { quiet(t0, i as u32 - 1) + US };
+            fire_due(&sessions, &timers, at);
+            record_output_at(&sessions, &timers, 1, r, at);
+        }
+        fire_due(&sessions, &timers, quiet(t0, 20));
+        record_exit(&sessions, 1, Some(0));
+        let events = drain(&mut rx);
+        let mut all = Vec::new();
+        let mut end = 0;
+        for ev in &events {
+            if let Event::Output(_, c) = ev {
+                if ev != events.iter().rev().find(|e| matches!(e, Event::Output(..))).unwrap() {
+                    assert!(std::str::from_utf8(c).is_ok(), "a chunk splits a character: {c:?}");
+                }
+                end += c.len() as u64;
+                assert_eq!(c.end(), end, "a chunk's stream offset is not the bytes delivered");
+                all.extend_from_slice(c);
+            }
+        }
+        assert_eq!(all, reads.concat(), "bytes were lost, repeated or reordered");
+        assert!(events.iter().filter(|e| matches!(e, Event::Output(..))).count() >= 4);
+        assert!(all.ends_with(b"end\xc3") && events.last() == Some(&Event::Exited(1, Some(0))), "the unfinished character was not sent before the exit");
+        assert_eq!(sessions.lock().unwrap()[&1].scrollback.snapshot(), reads.concat());
+    }
+
+    /// The same through what a client is sent (the backlog's frames, merged as the writer merges
+    /// them): live frames, a held tab's catch-up and its snapshot all hold whole characters only,
+    /// when every read ends inside one. Decoded as xterm.js decodes each write on its own, no
+    /// character is lost: the client's terminal holds the stream's text.
+    #[test]
+    fn no_frame_a_client_is_sent_ends_inside_a_character() {
+        let (m, _input) = manager_with_policy(1 << 22, LIGHT);
+        let timers = Arc::new(Timers::new(true));
+        let backlog = Arc::new(Backlog::new(1 << 26, 1));
+        let lane = m.attach_bounded(1, &backlog).unwrap();
+        let mut frames = backlog.write(usize::MAX);
+        let t0 = Instant::now();
+        let hidden = m.pause_at(1, &backlog, Some(&lane), t0).unwrap().unwrap();
+        // Reads of 1 000 bytes of `…’` lines: nearly every one ends inside a character.
+        let text: String = (0..5_000).map(|n| format!("{}’{n}\r\n", "…".repeat(30))).collect();
+        let mut at = t0;
+        for (i, read) in text.as_bytes().chunks(1_000).enumerate() {
+            at += if i % 3 == 0 { 2 * MS } else { 100 * US };
+            fire_due(&m.sessions, &timers, at);
+            record_output_at(&m.sessions, &timers, 1, read, at);
+            if i % 7 == 0 {
+                frames.extend(backlog.write(usize::MAX)); // a client that reads now and then
+            }
+        }
+        assert!(held_at(&hidden).is_some(), "the flood was not held");
+        // Light again: the held tab comes back by itself (a snapshot: it missed more than
+        // CATCH_UP_MAX), then streams.
+        let back = at + HIDDEN_HOLD_OFF + MS;
+        record_output_at(&m.sessions, &timers, 1, "tail …".as_bytes(), back);
+        m.resume(1, &backlog, &hidden).unwrap();
+        frames.extend(backlog.write(usize::MAX));
+        let outputs: Vec<&str> = frames.iter().filter_map(|f| f.strip_prefix("1:")).collect();
+        assert!(outputs.len() > 10, "{} frames", outputs.len());
+        // `Backlog::write` decodes each frame lossily: a split character would show as U+FFFD.
+        let broken = outputs.iter().filter(|f| f.contains('\u{fffd}')).count();
+        assert_eq!(broken, 0, "{broken} of {} frames split a character", outputs.len());
+        let mut term = Term::default();
+        term.take(frames);
+        assert!(term.replays == 2, "the attach and the comeback: {} snapshots", term.replays);
+        assert_eq!(snap(term.bytes.as_bytes()), snap(format!("{text}tail …").as_bytes()));
     }
 }

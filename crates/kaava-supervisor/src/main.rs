@@ -20,7 +20,9 @@ use kaava_supervisor::{dll_search::ConsoleHost, instance::InstanceLock, server, 
 use tokio::{net::TcpListener, sync::Notify};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
-const SCROLLBACK_CAP: usize = 4 * 1024 * 1024;
+/// Each session's raw output ring: catch-ups of a tab held hidden (up to `session::CATCH_UP_MAX`),
+/// and full replays only after its engine failed; every other replay is a snapshot of the engine.
+const RAW_RING: usize = 512 * 1024;
 /// How long `stop` waits for the supervisor to exit. Stopping can take ~9 s: in-flight spawns
 /// (≤ 3 s), a session still starting (≤ 2 s), the close grace (3 s), terminating stragglers (1 s).
 const STOP_WAIT: Duration = Duration::from_secs(15);
@@ -90,7 +92,7 @@ async fn run(state_dir: &Path) -> Result<()> {
         ConsoleHost::Inbox(why) => eprintln!("sessions run under the inbox conhost: {why}"),
     }
 
-    let manager = Arc::new(SessionManager::new(SCROLLBACK_CAP));
+    let manager = Arc::new(SessionManager::new(RAW_RING));
     // The endpoint keeper runs alongside `serve` in this task and is dropped when `serve` returns
     // (never mid-write: its writes do not await), so it cannot bring the file back after removal.
     let result = tokio::select! {

@@ -4,8 +4,9 @@
 //! binary frames in the [`kaava_ipc::frame`] format. Each connection has one writer task that owns
 //! the socket and sends what the connection's [`Backlog`] holds: per attachment, its `Attached`,
 //! its replay frame, `Exited` if the session has ended, and then its live output, always in that
-//! order. The replay frame is sent even for an empty scrollback (header only), so a client never
-//! has to infer which frame is the replay. Sessions queue their output in the backlog directly;
+//! order. The replay frame is a snapshot of the session's screen (`attached` carries its size;
+//! the raw scrollback, with no size, only for a session whose engine failed), and it is sent even
+//! when it is empty (header only), so a client never has to infer which frame is the replay. Sessions queue their output in the backlog directly;
 //! the writer sends as soon as anything is queued (a lone keystroke echo is never held back), and
 //! takes the client's visible session first (see [`crate::backlog`]).
 //!
@@ -13,13 +14,13 @@
 //!
 //! Each connection counts the output bytes queued toward it (live output and replays) until they
 //! are written to its socket, and may not hold more than [`ServerConfig::max_queued_output`]
-//! ([`MAX_QUEUED_OUTPUT`] by default: twice a session's 4 MiB scrollback). Output that would pass
+//! ([`MAX_QUEUED_OUTPUT`] by default: 8 MiB, several snapshots' worth). Output that would pass
 //! it *overruns* the sessions responsible for the backlog on that connection, largest share first,
 //! the visible session and the one last typed into last ([`crate::backlog`]): their live stream
 //! there stops, and their output still queued there is dropped unsent. Once less than
 //! [`ServerConfig::resync_below`] ([`RESYNC_BELOW`]) is queued, the server re-attaches an overrun
 //! session exactly as for a client's `attach` (snapshot and subscription taken atomically):
-//! `Attached`, the scrollback as one replay frame, `Exited` if the session has ended, then live
+//! `Attached`, a snapshot of the screen as one replay frame, `Exited` if the session has ended, then live
 //! output again. Overrun sessions are resynced one at a time, the visible one first, each after
 //! the previous replay has drained. The PTY reader is never held up, and other connections,
 //! including other clients of the same session, are unaffected.
@@ -40,7 +41,8 @@
 //! [`crate::session`]). `resume` (the tab is shown) is answered by `Attached` and a frame,
 //! atomically as an attach: for a tab that streamed while hidden, `catch_up` and an empty frame;
 //! for a held one, only what came since the client last got the session's output (`catch_up`),
-//! when the scrollback still holds all of it, else the whole replay ([`SessionManager::resume`]).
+//! when the raw scrollback still holds all of it and it is at most `session::CATCH_UP_MAX`, else a
+//! snapshot ([`SessionManager::resume`]).
 use std::{
     collections::{HashMap, VecDeque},
     net::SocketAddr,
@@ -74,7 +76,8 @@ use crate::{
 
 /// A client must complete the WebSocket handshake and its `hello` within this time.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
-/// Most output bytes queued toward one connection: twice a session's 4 MiB scrollback.
+/// Most output bytes queued toward one connection (live output: snapshots and catch-ups are not
+/// held to it).
 pub const MAX_QUEUED_OUTPUT: usize = 8 << 20;
 /// An overrun session is resynced once less than this is queued toward its connection.
 pub const RESYNC_BELOW: usize = 1 << 20;
@@ -82,7 +85,7 @@ pub const RESYNC_BELOW: usize = 1 << 20;
 pub const RESYNC_CHECK: Duration = Duration::from_millis(250);
 /// An overrun hidden session that wrote no more than this since the last check (about 256 KiB/s)
 /// has quietened down and is resynced. One that writes more would only be overrun again: each
-/// resync sends its whole scrollback, which for a flood is megabytes the client cannot keep up
+/// resync sends a snapshot of its screen and history, which for a flood is about a megabyte the client cannot keep up
 /// with anyway, ahead of the visible session's output.
 pub const RESYNC_QUIET_BYTES: u64 = 64 * 1024;
 /// Largest message (and frame: clients send messages unfragmented) a client may send; a paste
@@ -340,17 +343,17 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
         let _ = sink.close().await;
         return Ok(());
     }
-    let welcome = ServerMsg::Welcome { supervisor_version: env!("CARGO_PKG_VERSION").into(), features: shared.features.clone() };
-    sink.send(text(&welcome)).await?;
-
     let (overrun_tx, mut overrun_rx) = unbounded_channel();
     let config = &shared.config;
     let backlog = Arc::new(
         Backlog::with_reports(config.max_queued_output, config.resync_below, overrun_tx).max_age(config.max_queue_age).linger(config.hidden_linger),
     );
+    // Before the welcome: a test that has its welcome finds its backlog there.
     if let Some(hook) = &shared.config.backlogs {
         hook.lock().unwrap().push(Arc::clone(&backlog));
     }
+    let welcome = ServerMsg::Welcome { supervisor_version: env!("CARGO_PKG_VERSION").into(), features: shared.features.clone() };
+    sink.send(text(&welcome)).await?;
     // Single writer task: it alone sends, what the backlog holds, in the backlog's order.
     let writer = tokio::spawn(write_loop(Arc::clone(&backlog), sink));
     let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new() };

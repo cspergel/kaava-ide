@@ -540,7 +540,7 @@ impl Backlog {
     /// [`Self::open_at`] a replay that ends at stream offset 0 (tests that track no offsets).
     #[cfg(test)]
     pub(crate) fn open(&self, lane: &Arc<Lane>, info: SessionInfo, kitty_flags: u8, replay_frame: Vec<u8>) {
-        self.open_at(lane, info, kitty_flags, replay_frame, 0, None);
+        self.open_at(lane, info, kitty_flags, replay_frame, 0, None, None);
     }
 
     /// Opens `lane` with what an attachment starts with: `Attached`, the replay frame (counted
@@ -548,7 +548,9 @@ impl Backlog {
     /// has ended, `Exited`. `end`: the stream offset just past the frame's last byte.
     /// `catch_up`: `Some(from)` when the frame holds only the output since offset `from`, where
     /// the client's terminal already is (`Attached` says so, and the lane's position starts there).
-    pub(crate) fn open_at(&self, lane: &Arc<Lane>, info: SessionInfo, kitty_flags: u8, frame: Vec<u8>, end: u64, catch_up: Option<u64>) {
+    /// `size`: the frame is a screen snapshot taken at that size (`Attached::cols` / `rows`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open_at(&self, lane: &Arc<Lane>, info: SessionInfo, kitty_flags: u8, frame: Vec<u8>, end: u64, catch_up: Option<u64>, size: Option<(u16, u16)>) {
         let mut st = self.state.lock().unwrap();
         if st.finished {
             lane.set_stale();
@@ -557,7 +559,7 @@ impl Backlog {
         let (alive, exit_code, now) = (info.alive, info.exit_code, Instant::now());
         let queue = Queue { lane: Arc::clone(lane), items: VecDeque::new(), queued: 0, replay: 0, position: catch_up };
         st.lanes.insert(lane.id, queue);
-        st.push(lane.id, Item::Msg(ServerMsg::Attached { session: info, kitty_flags, catch_up: catch_up.is_some(), cols: None, rows: None }), now);
+        st.push(lane.id, Item::Msg(ServerMsg::Attached { session: info, kitty_flags, catch_up: catch_up.is_some(), cols: size.map(|s| s.0), rows: size.map(|s| s.1) }), now);
         st.push(lane.id, Item::Replay(frame, end), now);
         if !alive {
             st.push(lane.id, Item::Msg(ServerMsg::Exited { session_id: lane.session, exit_code }), now);
@@ -1299,7 +1301,7 @@ mod tests {
     /// A lane whose replay (a catch-up from 0) has been written: its position is known.
     fn written_lane(b: &Backlog, id: SessionId) -> Arc<Lane> {
         let lane = Lane::new(u64::from(id), id);
-        b.open_at(&lane, info(id, true), 0, encode_output(id, b""), 0, Some(0));
+        b.open_at(&lane, info(id, true), 0, encode_output(id, b""), 0, Some(0), None);
         assert_eq!(drain(b, usize::MAX, 1024).concat().len(), 2, "Attached and the replay");
         lane
     }

@@ -10,6 +10,7 @@ use common::{Client, Frame, T};
 use kaava_ipc::{ClientMsg, Program, ServerMsg, SessionId};
 use kaava_supervisor::{
     server::{MAX_MESSAGE_BYTES, ServerConfig, serve_with},
+    engine::Engine,
     session::{Backlog, HiddenPolicy, SessionManager},
 };
 use serde_json::Value;
@@ -21,6 +22,8 @@ const SCROLLBACK: usize = 1 << 20;
 const FLOOD: &str = env!("CARGO_BIN_EXE_kaava-test-flood");
 /// The PTY reader's read size: the largest single chunk of output.
 const MAX_CHUNK: usize = 64 * 1024;
+/// More than a snapshot of a session here holds (G6: about 1.1 MB for 10 000 lines).
+const SNAPSHOT_MAX: usize = 3 << 19;
 
 /// A server on an ephemeral loopback port. Kills every session when the test ends, pass or fail,
 /// so no shell outlives its test.
@@ -449,18 +452,34 @@ fn record_until_exit(mut c: Client, id: SessionId) -> JoinHandle<(Client, usize)
     })
 }
 
-/// Whether `replay` followed by `live` appears in `stream` exactly as one contiguous run: the seam
-/// between them loses and repeats nothing.
-fn is_contiguous_in(stream: &[u8], replay: &[u8], live: &[u8]) -> bool {
-    let seg = [replay, live].concat();
-    // Flood lines are numbered, so the end of a replay occurs once in the stream.
-    let needle = &replay[replay.len().saturating_sub(256)..];
-    stream
-        .windows(needle.len())
-        .enumerate()
-        .filter(|(_, w)| *w == needle)
-        .filter_map(|(at, _)| (at + needle.len()).checked_sub(replay.len()))
-        .any(|start| stream[start..].starts_with(&seg))
+/// The terminal state `bytes` leave in a terminal just reset at the size `spawn_shell` gives
+/// (100x30, never resized here), as a snapshot: what a client's terminal shows after them.
+fn screen(bytes: &[u8]) -> Vec<u8> {
+    let mut e = Engine::new(100, 30);
+    e.feed(bytes);
+    let mut out = Vec::new();
+    e.snapshot(&mut out);
+    out
+}
+
+/// Whether a client that drew `snapshot` (taken when it attached) and then got `live` is exactly
+/// where a client that got the whole `stream` was at the same point: `live` is one contiguous run
+/// of the stream (flood lines are numbered, so it occurs once), and the snapshot plus it leave the
+/// terminal (screen, history, modes) as the stream up to there does. A seam that lost or repeated
+/// output would leave other lines in the history.
+fn seam_is_exact(stream: &[u8], snapshot: &[u8], live: &[u8]) -> bool {
+    let Some(start) = stream.windows(live.len()).position(|w| w == live) else { return false };
+    screen(&[snapshot, live].concat()) == screen(&stream[..start + live.len()])
+}
+
+/// A client's terminal (a `View`) holds what one that got the whole `stream` holds: since its last
+/// snapshot it got exactly the end of the stream, byte for byte, and its terminal state is the
+/// stream's.
+fn assert_same_terminal(view: &View, stream: &[u8]) {
+    let since = &view.bytes[view.replay_len..];
+    let same = since.iter().rev().zip(stream.iter().rev()).take_while(|(a, b)| a == b).count();
+    assert!(stream.ends_with(since), "after its last snapshot the tab got {} bytes, of which only the last {same} end the stream", since.len());
+    assert!(screen(&view.bytes) == screen(stream), "the tab's terminal differs from the stream's");
 }
 
 async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
@@ -473,8 +492,8 @@ async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 
 /// A client that stops reading while its session floods: what the supervisor queues for it stays
 /// within the cap (the session is overrun, not buffered), the PTY and the other client carry on,
-/// and once it reads again it gets `Attached`, the scrollback as a replay, and a live stream that
-/// continues the replay byte for byte.
+/// and once it reads again it gets `Attached` with the screen's size, a snapshot, and a live stream
+/// that continues it exactly.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stalled_client_is_bounded_then_resynced_and_other_clients_are_unaffected() {
     const CAP: usize = 4 << 20;
@@ -494,9 +513,9 @@ async fn a_stalled_client_is_bounded_then_resynced_and_other_clients_are_unaffec
     slow.input(id, &format!("& '{FLOOD}'\r")).await;
     wait_until("the stalled client is overrun", || slow_backlog.overruns() > 0).await;
     tokio::time::sleep(Duration::from_secs(1)).await; // the flood goes on; nothing more may queue
-    // Live output is held to the cap; a resync's replay (one scrollback) may sit on top of it.
+    // Live output is held to the cap; a resync's snapshot may sit on top of it.
     let peak = slow_backlog.peak();
-    assert!(peak <= CAP + SCROLLBACK + MAX_CHUNK, "{peak} bytes queued for a stalled client (cap {CAP})");
+    assert!(peak <= CAP + SNAPSHOT_MAX + MAX_CHUNK, "{peak} bytes queued for a stalled client (cap {CAP})");
 
     // Reading again. Segment 0: what was sent before the overrun; then one per `Attached`, each
     // starting with its replay.
@@ -514,8 +533,9 @@ async fn a_stalled_client_is_bounded_then_resynced_and_other_clients_are_unaffec
                     live.extend_from_slice(&data);
                 }
             }
-            Frame::Msg(ServerMsg::Attached { session, .. }) => {
+            Frame::Msg(ServerMsg::Attached { session, catch_up, cols, rows, .. }) => {
                 assert!(session.session_id == id && session.alive, "{session:?}");
+                assert_eq!((catch_up, cols, rows), (false, Some(100), Some(30)), "a resync is not a snapshot at the session's size");
                 segments.push((Vec::new(), Vec::new()));
             }
             Frame::Msg(ServerMsg::Exited { session_id, .. }) if session_id == id => break,
@@ -534,11 +554,12 @@ async fn a_stalled_client_is_bounded_then_resynced_and_other_clients_are_unaffec
     assert!(segments.len() >= 2, "no resync after the overrun");
     assert!(stream.starts_with(&segments[0].1), "output sent before the overrun is not the start of the stream");
     for (i, (replay, live)) in segments.iter().enumerate().skip(1) {
-        assert!(!replay.is_empty() && replay.len() <= SCROLLBACK, "resync {i}: replay of {} bytes", replay.len());
-        assert!(is_contiguous_in(stream, replay, live), "resync {i}: replay + live is not a contiguous part of the stream");
+        assert!(!replay.is_empty() && replay.len() <= SNAPSHOT_MAX, "resync {i}: a snapshot of {} bytes", replay.len());
+        assert!(seam_is_exact(stream, replay, live), "resync {i}: the snapshot + live output is not the stream up to there");
     }
     let (replay, live) = segments.last().unwrap();
-    assert!(stream.ends_with(&[&replay[..], live].concat()), "after the last resync the stream did not continue byte for byte to the exit");
+    assert!(stream.ends_with(live), "after the last resync the stream did not continue byte for byte to the exit");
+    assert!(screen(&[&replay[..], live].concat()) == screen(stream), "after the last resync the terminal is not the stream's");
 
     assert_eq!((fast_resyncs, fast_backlog.overruns()), (0, 0), "the client that kept up was disturbed");
     wait_until("every queued byte is released", || slow_backlog.queued() == 0 && fast_backlog.queued() == 0).await;
@@ -691,9 +712,10 @@ async fn a_hidden_session_is_judged_quiet_only_over_a_whole_check_window() {
     c.send(&ClientMsg::Kill { session_id: busy }).await;
 }
 
-/// Attaching while a session floods: `Attached` comes first, then the replay, then live output,
-/// and the seam between replay and live output is byte-exact (nothing lost, repeated, or
-/// reordered). Several attaches, each at a different point of the flood.
+/// Attaching while a session floods: `Attached` comes first (with the screen's size), then the
+/// snapshot, then live output, and the seam between them is exact (nothing lost, repeated, or
+/// reordered: the terminal is the stream's up to there). Several attaches, each at a different
+/// point of the flood.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn attaching_during_a_flood_replays_then_streams_with_a_byte_exact_seam() {
     let srv = start().await;
@@ -711,7 +733,10 @@ async fn attaching_during_a_flood_replays_then_streams_with_a_byte_exact_seam() 
         let mut b = Client::connect(srv.port, TOKEN).await;
         b.send(&ClientMsg::Attach { session_id: id }).await;
         match b.next().await {
-            Frame::Msg(ServerMsg::Attached { session, .. }) => assert!(session.session_id == id && session.alive, "{session:?}"),
+            Frame::Msg(ServerMsg::Attached { session, cols, rows, .. }) => {
+                assert!(session.session_id == id && session.alive, "{session:?}");
+                assert_eq!((cols, rows), (Some(100), Some(30)), "attach {i}: no snapshot size");
+            }
             other => panic!("attach {i}: expected Attached before any output, got {other:?}"),
         }
         let replay = match b.next().await {
@@ -732,7 +757,7 @@ async fn attaching_during_a_flood_replays_then_streams_with_a_byte_exact_seam() 
     let (recorder, _) = recorder.await.unwrap();
     let stream = recorder.raw(id);
     for (i, (replay, live)) in seams.iter().enumerate() {
-        assert!(is_contiguous_in(stream, replay, live), "attach {i}: replay + live is not a contiguous part of the stream");
+        assert!(seam_is_exact(stream, replay, live), "attach {i}: the snapshot + live output is not the stream up to there");
     }
 }
 
@@ -745,6 +770,8 @@ struct View {
     /// An `Attached` came: whether the next frame is a catch-up.
     next_is_catch_up: Option<bool>,
     replays: usize,
+    /// The length of the last replay (a snapshot): `bytes` starts with it.
+    replay_len: usize,
     catch_ups: usize,
     /// Each catch-up's length.
     caught_up: Vec<usize>,
@@ -767,6 +794,7 @@ impl View {
             bytes: Vec::new(),
             next_is_catch_up: None,
             replays: 0,
+            replay_len: 0,
             catch_ups: 0,
             caught_up: Vec::new(),
             activity: 0,
@@ -798,6 +826,7 @@ impl View {
                     }
                     Some(false) => {
                         self.replays += 1;
+                        self.replay_len = data.len();
                         self.bytes = data;
                         self.live.clear();
                     }
@@ -860,10 +889,10 @@ const DA1: &[u8] = b"\x1b[c";
 const DA1_REPLY_LEN: u64 = b"\x1b[?1;2c".len() as u64;
 
 /// A tab paused and resumed again and again while its session streams (as a user flicking between
-/// tabs), each pause holding it (`HiddenPolicy::ALWAYS_HOLD`): what its terminal ends up holding
-/// is the session's stream exactly, byte for byte, with nothing lost or repeated across any pause,
-/// whatever was in flight when it came. No resume is a replay of everything (the scrollback never
-/// wraps), only catch-ups. The tab reads slower than the session writes, so output
+/// tabs), each pause holding it (`HiddenPolicy::ALWAYS_HOLD`): after the snapshot it attached
+/// with, its terminal gets the session's stream exactly, byte for byte, with nothing lost or
+/// repeated across any pause, whatever was in flight when it came. Resumes are catch-ups, but for
+/// the few that missed more than `CATCH_UP_MAX`. The tab reads slower than the session writes, so output
 /// queues up toward it and goes out merged (the position must follow the last chunk of each
 /// merged frame). The pause lengths come from a seed, printed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -896,18 +925,12 @@ async fn pausing_and_resuming_a_streaming_tab_loses_and_repeats_nothing() {
         view.take(tab.next().await);
     }
     let (recorder, _) = recorder.await.unwrap();
-    let stream = recorder.raw(id);
-    let same = stream.iter().zip(&view.bytes).take_while(|(a, b)| a == b).count();
-    assert!(
-        view.bytes == stream,
-        "the paused tab holds {} bytes, the stream is {}; they part at byte {same}",
-        view.bytes.len(),
-        stream.len()
-    );
+    assert_same_terminal(&view, recorder.raw(id));
     // A pause that comes before the writer has taken a resume's catch-up drops it unsent (the
     // client's terminal is still where the previous pause left it), so behind a slow reader not
-    // every resume shows one; none is ever a whole replay.
-    assert_eq!(view.replays, 1, "a whole replay after the attach");
+    // every resume shows one. A resume after the pause dropped a long queue toward the slow reader
+    // (more than `CATCH_UP_MAX` missed) is a snapshot: a few of them at most.
+    assert!(view.replays <= 1 + ROUNDS / 5, "{} snapshots for {ROUNDS} resumes", view.replays - 1);
     assert!((ROUNDS / 3..=ROUNDS).contains(&view.catch_ups), "{} catch-ups for {ROUNDS} resumes", view.catch_ups);
     assert!(view.caught_up.iter().filter(|&&n| n > 0).count() >= view.catch_ups / 2, "the catch-ups were mostly empty: {:?}", view.caught_up);
     assert!(view.activity > 0 && view.activity <= ROUNDS, "{} activity notices for {ROUNDS} pauses", view.activity);
@@ -950,19 +973,16 @@ async fn with_every_client_held_or_flicked_each_query_gets_exactly_one_reply() {
     while !view.exited {
         view.take(tab.next().await);
     }
-    // The recorder gets the whole stream as the replay of the ended session.
     while !recorded.exited {
         recorded.take(recorder.next().await);
     }
-    recorder.send(&ClientMsg::Resume { session_id: id }).await;
-    while recorded.replays == 0 {
-        recorded.take(recorder.next().await);
-    }
-    let stream = &recorded.bytes;
-    assert!(view.bytes == *stream, "the tab holds {} bytes, the stream is {}", view.bytes.len(), stream.len());
-    let from = stream.windows(23).position(|w| w == b"kaava-flood 0000000000 ").expect("the flood never started");
-    let asked = stream[from..].windows(DA1.len()).filter(|w| *w == DA1).count();
-    let by_tab = view.live_ends(DA1, from);
+    // The whole stream, with its queries: the raw scrollback (64 MiB) of the ended session.
+    let attachment = srv.manager.attach(id).unwrap();
+    let stream = attachment.snapshot();
+    assert_same_terminal(&view, stream);
+    let flood = |b: &[u8]| b.windows(23).position(|w| w == b"kaava-flood 0000000000 ").expect("the flood never started");
+    let asked = stream[flood(stream)..].windows(DA1.len()).filter(|w| *w == DA1).count();
+    let by_tab = view.live_ends(DA1, flood(&view.bytes));
     let by_supervisor = (srv.manager.answered_bytes(id).unwrap() - answered) / DA1_REPLY_LEN;
     assert!(asked > 100 && by_tab > 0 && by_supervisor > 0, "asked {asked}, the tab {by_tab}, the supervisor {by_supervisor}");
     assert_eq!(by_tab + by_supervisor as usize, asked, "the tab got {by_tab} live, the supervisor answered {by_supervisor}");
@@ -970,9 +990,10 @@ async fn with_every_client_held_or_flicked_each_query_gets_exactly_one_reply() {
 
 /// The default policy (without the startup grace): a hidden tab whose session bursts is held
 /// through the burst (told once that output came), and once the session has been light for the
-/// hold-off it is caught up by itself (an `Attached` with `catch_up` it did not ask for) and
-/// streams on while still hidden. Shown again, it is answered with an empty catch-up. Its
-/// terminal holds the stream byte for byte.
+/// hold-off it streams again by itself, while still hidden: it missed 4 MiB, more than
+/// `CATCH_UP_MAX`, so it comes back with a snapshot (an `Attached` with the screen's size it did
+/// not ask for), then live output. Shown again, it is answered with an empty catch-up. Its
+/// terminal is the stream's, and since the snapshot it got the stream byte for byte.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hidden_tab_is_held_through_a_burst_and_streams_again_by_itself_once_light() {
     let policy = HiddenPolicy { grace: Duration::ZERO, ..HiddenPolicy::default() };
@@ -994,29 +1015,28 @@ async fn a_hidden_tab_is_held_through_a_burst_and_streams_again_by_itself_once_l
     view.read_for(&mut tab, Duration::from_millis(500)).await;
     let during = view.bytes.len();
     assert!(during < 1 << 20, "the hidden tab was sent {during} bytes of a 4 MiB burst");
-    assert_eq!((view.activity, view.catch_ups), (1, 0));
-    // The pulses (20 KiB/s) after the hold-off: caught up by itself, then live, still hidden.
+    assert_eq!((view.activity, view.catch_ups, view.replays), (1, 0, 1));
+    // The pulses (20 KiB/s) after the hold-off: a snapshot by itself, then live, still hidden.
     view.read_for(&mut tab, Duration::from_millis(2500)).await;
-    assert_eq!(view.catch_ups, 1, "not caught up once the session was light");
-    let live_after = view.live.iter().filter(|r| r.start > during).count();
-    assert!(live_after >= 3, "{live_after} live frames while hidden after the catch-up");
+    assert_eq!((view.replays, view.catch_ups), (2, 0), "not sent a snapshot once the session was light");
+    let live_after = view.live.len();
+    assert!(live_after >= 3, "{live_after} live frames while hidden after the snapshot");
     tab.send(&ClientMsg::Resume { session_id: id }).await;
     view.read_for(&mut tab, Duration::from_millis(300)).await;
-    assert_eq!((view.catch_ups, view.caught_up.last().copied()), (2, Some(0)), "shown: not an empty catch-up");
+    assert_eq!((view.catch_ups, view.caught_up.last().copied()), (1, Some(0)), "shown: not an empty catch-up");
     ctl.send(&ClientMsg::Kill { session_id: id }).await;
     while !view.exited {
         view.take(tab.next().await);
     }
     let (recorder, _) = recorder.await.unwrap();
-    let stream = recorder.raw(id);
-    assert!(view.bytes == stream, "the tab holds {} bytes, the stream is {}", view.bytes.len(), stream.len());
-    assert_eq!(view.replays, 1, "replayed whole (the attach aside)");
+    assert_same_terminal(&view, recorder.raw(id));
+    assert_eq!(view.replays, 2, "not the attach's snapshot and the comeback's");
 }
 
 /// A tab paused and held until its scrollback has wrapped past where the client left it cannot
-/// be caught up: it is replayed whole, from a reset, and from there streams on byte for byte.
+/// be caught up: it gets a snapshot, from a reset, and from there streams on byte for byte.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_tab_resumed_after_its_scrollback_wrapped_is_replayed_whole() {
+async fn a_resume_past_the_ring_is_a_snapshot() {
     let srv = start_with_policy(HiddenPolicy::ALWAYS_HOLD, SCROLLBACK).await;
     let mut recorder = Client::connect(srv.port, TOKEN).await;
     let id = recorder.spawn_shell().await;
@@ -1040,8 +1060,8 @@ async fn a_tab_resumed_after_its_scrollback_wrapped_is_replayed_whole() {
     }
     let (recorder, _) = recorder.await.unwrap();
     assert_eq!(view.catch_ups, 0, "caught up from a position the scrollback no longer holds");
-    assert!(view.replays >= 2, "the resume replayed nothing");
-    assert!(view.bytes.len() > SCROLLBACK / 2 && recorder.raw(id).ends_with(&view.bytes), "the resumed tab is not the end of the stream");
+    assert!(view.replays >= 2, "the resume sent no snapshot");
+    assert_same_terminal(&view, recorder.raw(id));
 }
 
 /// A held tab gets none of its session's output: it is told once that output came, and when the
@@ -1258,4 +1278,88 @@ async fn a_hidden_tabs_cpr_is_answered_within_100_ms() {
     tab.run_marker(id, "kaava-", "after").await;
     let shown = tab.output(id);
     assert!(!shown.contains(";1R") && !shown.contains("R'"), "a reply reached the shell: {shown}");
+}
+
+/// The limitation the headless VT closes: modes set once at a session's start are gone from its
+/// raw scrollback once it has wrapped, and a replay of it lost them. OpenConsole opens every
+/// session with focus reports and win32-input-mode (`ESC[?1004h ESC[?9001h`); after more output
+/// than the ring holds, an attach gets a snapshot that still sets both, drawn at the size the
+/// session was last resized to (`attached.cols` / `rows`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn attach_sends_a_snapshot_that_rebuilds_the_modes_after_the_ring_wrapped() {
+    let srv = start().await;
+    let mut c = Client::connect(srv.port, TOKEN).await;
+    let id = c.spawn_shell().await;
+    c.attach(id).await;
+    c.run_marker(id, "kaava-", "ready").await;
+    c.send(&ClientMsg::Detach { session_id: id }).await;
+    let start = srv.manager.attach(id).unwrap();
+    let raw_start = String::from_utf8_lossy(start.snapshot()).into_owned();
+    assert!(raw_start.contains("\x1b[?1004h") && raw_start.contains("\x1b[?9001h"), "OpenConsole did not open with them: {raw_start:?}");
+    srv.manager.detach(id, start.subscriber);
+    // 2 MiB of output, twice the ring, then a resize.
+    let mut ctl = Client::connect(srv.port, TOKEN).await;
+    let raw_has = |needle: &str| {
+        let a = srv.manager.attach(id).unwrap();
+        let found = String::from_utf8_lossy(a.snapshot()).contains(needle);
+        srv.manager.detach(id, a.subscriber);
+        found
+    };
+    ctl.input(id, &format!("& '{FLOOD}' 32000; Write-Output ('kaava-' + 'flooded')\r")).await;
+    wait_until("the flood is over", || raw_has("kaava-flooded")).await;
+    assert!(srv.manager.output_bytes(id).unwrap() > 2 * SCROLLBACK as u64);
+    ctl.send(&ClientMsg::Resize { session_id: id, cols: 90, rows: 25 }).await;
+    ctl.input(id, "Write-Output ('kaava-' + 'resized')\r").await;
+    wait_until("the shell answers after the resize", || raw_has("kaava-resized")).await;
+    let wrapped = srv.manager.attach(id).unwrap();
+    let raw = String::from_utf8_lossy(wrapped.snapshot()).into_owned();
+    srv.manager.detach(id, wrapped.subscriber);
+    assert!(!raw.contains("\x1b[?1004h"), "the raw scrollback still holds the session's first bytes");
+
+    let mut b = Client::connect(srv.port, TOKEN).await;
+    b.send(&ClientMsg::Attach { session_id: id }).await;
+    let ServerMsg::Attached { cols, rows, catch_up, .. } = b.expect(|m| matches!(m, ServerMsg::Attached { .. })).await else { unreachable!() };
+    assert_eq!((cols, rows, catch_up), (Some(90), Some(25), false), "not a snapshot at the session's size");
+    let snapshot = match b.next().await {
+        Frame::Output(sid, data) if sid == id => String::from_utf8(data).unwrap(),
+        other => panic!("expected the snapshot right after Attached, got {other:?}"),
+    };
+    assert!(snapshot.contains("\x1b[?1004h") && snapshot.contains("\x1b[?9001h"), "the snapshot lost the modes");
+    assert!(snapshot.contains("kaava-flood 0000031999") && snapshot.contains("kaava-resized"), "the snapshot lacks the latest output");
+}
+
+/// Through the real path (ConPTY, the reader, the coalescer, the backlog, the socket): a flood of
+/// characters whose middle byte is 0x80 (… and ’, three bytes each), which ConPTY's reads cut
+/// anywhere. Every frame the client gets holds whole characters only, so xterm.js 6.0.0's decoder
+/// (which drops such a character split between two writes) loses none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_output_frame_ends_inside_a_character() {
+    let srv = start().await;
+    let mut c = Client::connect(srv.port, TOKEN).await;
+    let id = c.spawn_shell().await;
+    c.attach(id).await;
+    c.run_marker(id, "kaava-", "ready").await;
+    c.input(id, "1..20000 | % { [string]::new([char]0x2026, 97) + [char]0x2019 + $_ }; Write-Output ('kaava-' + 'done')\r").await;
+    let (mut frames, mut split, mut chars) = (0, Vec::new(), 0usize);
+    loop {
+        match c.next().await {
+            Frame::Output(sid, data) if sid == id => {
+                frames += 1;
+                match std::str::from_utf8(&data) {
+                    Ok(text) => chars += text.matches('…').count(),
+                    Err(e) if e.error_len().is_none() => split.push(data[data.len().saturating_sub(4)..].to_vec()),
+                    Err(_) => {}
+                }
+                c.record(sid, &data);
+                if String::from_utf8_lossy(c.raw(id)).contains("kaava-done") {
+                    break;
+                }
+            }
+            Frame::Msg(ServerMsg::Error { message }) => panic!("supervisor error: {message}"),
+            Frame::Closed => panic!("closed"),
+            _ => {}
+        }
+    }
+    assert!(split.is_empty(), "{} of {frames} frames end inside a character, e.g. ...{:02x?}", split.len(), split.first());
+    assert!(chars >= 20000 * 97, "only {chars} of {} … reached the client in {frames} frames", 20000 * 97);
 }
