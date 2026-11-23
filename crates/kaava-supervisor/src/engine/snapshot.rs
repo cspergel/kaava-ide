@@ -900,15 +900,15 @@ pub(crate) fn render_cold(out: &mut Vec<u8>, text: &[u8], cols: usize, open: boo
 /// one more space wraps into the next row (which xterm.js and the engine mark wrapped), and DL
 /// removes the first, leaving the cursor at the start of the wrapped row. Its first cell holds
 /// a space, which the row written next replaces. On a screen of one row the first row scrolls
-/// off instead: gone in the alternate buffer (no DL then), but kept in the main one's scrollback,
-/// so there the row is left unwrapped. Returns whether it is wrapped.
-pub(crate) fn start_wrapped(out: &mut Vec<u8>, cols: usize, rows: usize, alternate: bool) -> bool {
-    if rows == 1 && !alternate {
-        return false;
-    }
+/// off instead: gone in the alternate buffer (no DL then), and kept in the main one's scrollback,
+/// which ED 3 then clears (nothing else is in it: the row starts the buffer).
+pub(crate) fn start_wrapped(out: &mut Vec<u8>, cols: usize, rows: usize, alternate: bool) {
     out.resize(out.len() + cols + 1, b' ');
-    out.extend_from_slice(if rows == 1 { b"\r" } else { b"\x1b[H\x1b[M" });
-    true
+    out.extend_from_slice(match (rows, alternate) {
+        (1, true) => b"\r",
+        (1, false) => b"\x1b[3J\r",
+        _ => b"\x1b[H\x1b[M",
+    });
 }
 
 fn cup(out: &mut Vec<u8>, line: usize, column: usize) {
@@ -973,6 +973,60 @@ fn grid_rows(rows: &mut Rows, grid: &Grid<Cell>, out: &mut Vec<u8>) {
     }
 }
 
+/// DECSC of `saved`, the cursor being where it goes: its character set and pen first.
+fn save_cursor(out: &mut Vec<u8>, rows: &mut Rows, saved: &alacritty_terminal::grid::Cursor<Cell>, active: CharsetIndex) {
+    // xterm.js saves the active set's mapping only: the active set is the one to designate.
+    let designated = charsets(out, &saved.charsets, active);
+    rows.set_pen(out, Pen::of(&saved.template));
+    out.extend_from_slice(b"\x1b7");
+    if designated {
+        out.extend_from_slice(b"\x1b(B\x1b)B\x0f");
+    }
+}
+
+/// The rows of scrollback [`save_below_the_screen`] writes under the saved cursor, if it is below
+/// the main screen and can be written there: not with the alternate screen up (its saved line
+/// cannot be below its screen without its own history, which no stream makes), nor with a cold
+/// history (how many rows its lines take at this width is not known here), nor past the rows a
+/// restored engine holds hot while it reads them (its ED 3 moves the saved line by those only).
+fn scaffold_below(term: &Term<Silent>, cold: &Cold) -> Option<usize> {
+    let grid = term.grid();
+    let line = grid.saved_cursor.point.line.0;
+    let (cols, screen) = (grid.columns(), grid.screen_lines());
+    if term.mode().contains(TermMode::ALT_SCREEN) || !cold.is_empty() || line < screen as i32 {
+        return None;
+    }
+    let scaffold = grid.history_size() + line as usize - (screen - 1);
+    (scaffold <= super::hot_lines(cols, screen) + super::DRAIN_SLACK).then_some(scaffold)
+}
+
+/// A saved cursor below the screen of the main buffer (the rows shrank after DECSC; xterm.js's
+/// `savedY` is absolute and only DECRC clamps it): written first, in a terminal just reset, and
+/// returns whether it was. DECSC can only save a line on the screen, but ED 3 leaves `savedY`
+/// as it is while the scrollback above goes: DECSC on the last row under as many rows of
+/// scrollback as the saved line will be below it, once the history is written, then ED 3 and ED 2
+/// clear the scaffolding.
+fn save_below_the_screen(term: &Term<Silent>, cold: &Cold, out: &mut Vec<u8>) -> bool {
+    let Some(scaffold) = scaffold_below(term, cold) else { return false };
+    let grid = term.grid();
+    let saved = &grid.saved_cursor;
+    let (cols, screen) = (grid.columns(), grid.screen_lines());
+    cup(out, screen - 1, 0);
+    out.resize(out.len() + scaffold, b'\n');
+    let mut rows = Rows::default();
+    if saved.input_needs_wrap {
+        // xterm.js's `savedX == cols`: the last cell printed (it is cleared below).
+        cup(out, screen - 1, cols - 1);
+        out.push(b' ');
+    } else {
+        cup(out, screen - 1, saved.point.column.0);
+    }
+    save_cursor(out, &mut rows, saved, term.active_charset());
+    rows.set_pen(out, Pen::default());
+    out.extend_from_slice(b"\x1b[3J\x1b[2J\x1b[H");
+    true
+}
+
 /// The snapshot of `term` and its cold history: a VT stream that rebuilds the state in a terminal
 /// just reset (`ESC c`, written by the client first). It writes, in order: the cold history; with
 /// the alternate screen up, the main screen and its cursor, then `?1049h`; the active screen's
@@ -983,10 +1037,12 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     let cols = term.columns();
     // A logical line the cold part holds only the start of continues in the hot part.
     let screen = term.screen_lines();
+    let saved_below = save_below_the_screen(term, cold, out);
     let mut rows = cold.write_to(out, cols, screen);
     let main = term.main_grid();
     // The oldest row continues one no longer there (`CSI S` or DL removed it).
-    if cold.is_empty() && main[Line(-(main.history_size() as i32))].wrapped() && start_wrapped(out, cols, screen, false) {
+    if cold.is_empty() && main[Line(-(main.history_size() as i32))].wrapped() {
+        start_wrapped(out, cols, screen, false);
         rows.set_open();
     }
     let mode = *term.mode();
@@ -1001,7 +1057,8 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
         rows.set_pen(out, Pen::default());
         out.extend_from_slice(b"\x1b[2J\x1b[H");
         rows.open = false;
-        if term.grid()[Line(0)].wrapped() && start_wrapped(out, cols, screen, true) {
+        if term.grid()[Line(0)].wrapped() {
+            start_wrapped(out, cols, screen, true);
             rows.set_open();
         }
     }
@@ -1013,10 +1070,10 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     let active = term.active_charset();
     // The saved line is absolute (P7, as xterm.js's `savedY`): above the screen once its row scrolled
     // into the history, below it after the rows shrank. DECRC clamps it to the screen, so the
-    // snapshot saves it there.
+    // snapshot saves it there, unless it was saved below the screen already (above).
     let line = saved.point.line.0.clamp(0, grid.screen_lines() as i32 - 1) as usize;
     let moved = line != 0 || saved.point.column.0 != 0 || saved.input_needs_wrap;
-    if moved || Pen::of(&saved.template) != Pen::default() || saved.charsets != Charsets::default() {
+    if !saved_below && (moved || Pen::of(&saved.template) != Pen::default() || saved.charsets != Charsets::default()) {
         // A wrap pending when it was saved is saved with it (xterm.js's `savedX == cols`).
         let unprinted = if saved.input_needs_wrap {
             reach_pending_wrap(out, &mut rows, &grid[Line(line as i32)], line, saved.point.column)
@@ -1024,13 +1081,7 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
             cup(out, line, saved.point.column.0);
             None
         };
-        // xterm.js saves the active set's mapping only: the active set is the one to designate.
-        let designated = charsets(out, &saved.charsets, active);
-        rows.set_pen(out, Pen::of(&saved.template));
-        out.extend_from_slice(b"\x1b7");
-        if designated {
-            out.extend_from_slice(b"\x1b(B\x1b)B\x0f");
-        }
+        save_cursor(out, &mut rows, saved, active);
         if let Some((x, bg)) = unprinted {
             cup(out, line, x);
             let pen = rows.erase_pen(bg);
@@ -1109,7 +1160,7 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
 const AUDIT_DEC_MODES: [u32; 16] = [1, 6, 7, 25, 45, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1042, 1049, 2004, 9001];
 
 /// Checks a snapshot against the sequences [`write`] may write: text, CR, LF, SO, SI; `ESC 7`,
-/// `ESC =`, `ESC ( B|0`, `ESC ) B|0`; CSI SGR, CUP, CUF, CUB, ECH, EL, ED 2, DL, DECSTBM, SM/RM 4
+/// `ESC =`, `ESC ( B|0`, `ESC ) B|0`; CSI SGR, CUP, CUF, CUB, ECH, EL, ED 2 and 3, DL, DECSTBM, SM/RM 4
 /// and 20, the DEC modes above, DECSCUSR; OSC 2 and OSC 8 with no control characters in them.
 /// Anything else (a query, OSC 52, DCS, a C1 control, which xterm.js acts on as it does on the
 /// 7-bit form) is reported, with its offset. Defence in depth for the tests and the fuzz: a
@@ -1142,7 +1193,7 @@ pub fn audit(snapshot: &[u8]) -> Result<(), String> {
                         ('m', p) => p.bytes().all(|b| b.is_ascii_digit() || b == b';' || b == b':'),
                         ('H' | 'r', p) => numbers(p),
                         ('C' | 'D' | 'G' | 'X' | 'M', p) => p.is_empty() || p.parse::<u32>().is_ok(),
-                        ('K', "") | ('J', "2") | ('h' | 'l', "4" | "20") => true,
+                        ('K', "") | ('J', "2" | "3") | ('h' | 'l', "4" | "20") => true,
                         ('h' | 'l', p) => p.strip_prefix('?').and_then(|m| m.parse::<u32>().ok()).is_some_and(|m| AUDIT_DEC_MODES.contains(&m)),
                         ('q', p) => p.strip_suffix(' ').and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (1..=6).contains(&n)),
                         _ => false,
@@ -1413,6 +1464,72 @@ mod tests {
         let s = snap(&engine(10, 3, b"\x1b[2;5H\x1b7\r\n\r\n\r\n\r\n"));
         assert!(String::from_utf8_lossy(&s).ends_with("\x1b[1;5H\x1b7\x1b[3;1H"), "{s:?}");
     }
+
+    /// `assert_redraws` for an engine fed `stream` at `cols` x `rows`, then resized.
+    #[track_caller]
+    fn assert_redraws_resized(cols: u16, rows: u16, stream: &[u8], to: (u16, u16)) -> (Engine, Vec<u8>) {
+        let mut a = engine(cols, rows, stream);
+        a.resize(to.0, to.1);
+        let s = snap(&a);
+        let b = Engine::restore(to.0, to.1, &s);
+        assert_eq!(canonical::dump(&b), canonical::dump(&a), "{:?}", String::from_utf8_lossy(&s));
+        assert!(snap(&b) == s, "the round trip differs:\n{}\n---\n{}", String::from_utf8_lossy(&s), String::from_utf8_lossy(&snap(&b)));
+        assert_eq!(super::audit(&s), Ok(()));
+        (a, s)
+    }
+
+    #[test]
+    fn a_saved_cursor_below_the_screen_is_saved_there() {
+        // xterm.js's `savedY` is absolute: once the rows shrink, the saved line can be below the
+        // screen (DECRC then clamps it). A snapshot saves it there: DECSC on the last row with
+        // as many rows of scrollback above as it lies below, which ED 3 then clears (it leaves
+        // `savedY` as it is).
+        let (a, _) = assert_redraws_resized(10, 6, b"top\x1b[5;3H\x1b[1;31m\x1b7\x1b[0m\x1b[1;1Hx", (10, 2));
+        assert_eq!(a.term().grid().saved_cursor.point.line.0, 4, "below a screen of 2 rows");
+        // ED 3 itself puts it there (no resize, so a pending wrap is kept), here with history
+        // above it again.
+        let mut lines: Vec<u8> = (0..10).flat_map(|n| format!("line {n}\r\n").into_bytes()).collect();
+        lines.extend_from_slice(b"\x1b[3;1H0123456789\x1b7\x1b[3J\x1b[3;1H\r\na\r\nb\r\nc");
+        let s = assert_redraws(10, 3, &lines);
+        let a = engine(10, 3, &lines);
+        let saved = &a.term().grid().saved_cursor;
+        assert!(saved.point.line.0 >= 3 && saved.input_needs_wrap && a.term().grid().history_size() > 0, "{:?}", saved.point);
+        // Saved 7 rows down (10 after ED 3, less the 3 rows scrolled since): 5 below the last
+        // row, under the 3 rows of history.
+        assert_eq!(saved.point.line.0, 7);
+        assert!(String::from_utf8_lossy(&s).starts_with("\x1b[3;1H\n\n\n\n\n\n\n\n\x1b[3;10H \x1b7\x1b[3J\x1b[2J\x1b[H"), "{:?}", String::from_utf8_lossy(&s));
+        // Not past the rows a restored engine keeps hot while it reads them (its ED 3 moves the
+        // saved line by those only): up to `hot_lines` + `DRAIN_SLACK`.
+        let hot = super::super::hot_lines(10, 3) + super::super::DRAIN_SLACK;
+        for (lfs, written) in [(hot - 2, true), (3_000, false)] {
+            let far = format!("{}\x1b[3;1H\x1b7\x1b[3J", "\n".repeat(lfs));
+            let e = engine(10, 3, far.as_bytes());
+            let s = snap(&e);
+            assert_eq!(s.starts_with(b"\x1b[3;1H\n"), written, "{lfs} line feeds: saved at {:?}", e.term().grid().saved_cursor.point);
+            if written {
+                assert_redraws(10, 3, far.as_bytes());
+            }
+        }
+        // Nor under a cold history (how many rows its lines take is not counted).
+        let mut long: Vec<u8> = (0..3_000).flat_map(|n| format!("{n}\r\n").into_bytes()).collect();
+        long.extend_from_slice(b"\x1b[2J\x1b[6;1H\x1b7\x1b[1;1H");
+        let mut e = engine(10, 8, &long);
+        e.resize(10, 3);
+        assert!(e.term().grid().saved_cursor.point.line.0 >= 3 && !e.cold().is_empty());
+        assert!(!snap(&e).starts_with(b"\x1b[3;1H\n"));
+    }
+
+    #[test]
+    fn a_one_row_main_screen_starts_on_a_wrapped_row() {
+        // ED 3 removed the row the screen's continues: the junk row that wraps into it is
+        // removed by ED 3 again.
+        let s = assert_redraws(5, 1, b"abcdefgh\x1b[3J");
+        assert!(Engine::restore(5, 1, &s).term().grid()[Line(0)].wrapped());
+        // Also under rows of history.
+        let s = assert_redraws(5, 1, b"abcdefgh\x1b[3J\r\nij\r\nkl");
+        assert!(Engine::restore(5, 1, &s).term().grid()[Line(-2)].wrapped());
+    }
+
     #[test]
     fn an_unset_cursor_style_writes_no_decscusr() {
         let s = snap(&engine(10, 3, b"x"));
@@ -1611,7 +1728,7 @@ mod tests {
 
     #[test]
     fn the_audit_rejects_what_a_snapshot_never_writes() {
-        for ok in ["ab\r\n\x1b[0;1;38;2;1;2;3;4:3m日\x1b[2;3H\x1b[5C\x1b[D\x1b[2X\x1b[K\x1b[M\x1b[2J\x1b[3;20r", "\x1b7\x1b=\x1b(0\x1b)B\x0e\x0f\x1b[?1049h\x1b[?25l\x1b[4h\x1b[20l\x1b[3 q", "\x1b]2;title ✓\x07\x1b]8;id=k;http://x/;y\x1b\\"] {
+        for ok in ["ab\r\n\x1b[0;1;38;2;1;2;3;4:3m日\x1b[2;3H\x1b[5C\x1b[D\x1b[2X\x1b[K\x1b[M\x1b[2J\x1b[3J\x1b[3;20r","\x1b7\x1b=\x1b(0\x1b)B\x0e\x0f\x1b[?1049h\x1b[?25l\x1b[4h\x1b[20l\x1b[3 q", "\x1b]2;title ✓\x07\x1b]8;id=k;http://x/;y\x1b\\"] {
             assert_eq!(super::audit(ok.as_bytes()), Ok(()), "{ok:?}");
         }
         for bad in [
@@ -1621,7 +1738,7 @@ mod tests {
             "\x1b[?2004$p",
             "\x1b[18t",
             "\x1b[2S",
-            "\x1b[3J",
+            "\x1b[1J",
             "\x1b[?9h",
             "\x1b]52;c;SGk=\x07",
             "\x1b]2;a\u{9c}b\x07",
