@@ -154,7 +154,9 @@ impl<T> Storage<T> {
     /// instructions. This implementation achieves the swap in only 8 movups
     /// instructions.
     pub fn swap(&mut self, a: Line, b: Line) {
-        debug_assert_eq!(mem::size_of::<Row<T>>(), mem::size_of::<usize>() * 4);
+        // Kaava P7: `Row` has a flag more (5 qwords, was 4).
+        const QWORDS: usize = 5;
+        debug_assert_eq!(mem::size_of::<Row<T>>(), mem::size_of::<usize>() * QWORDS);
 
         let a = self.compute_index(a);
         let b = self.compute_index(b);
@@ -170,7 +172,7 @@ impl<T> Storage<T> {
             //
             // The optimizer unrolls this loop and vectorizes it.
             let mut tmp: MaybeUninit<usize>;
-            for i in 0..4 {
+            for i in 0..QWORDS as isize {
                 tmp = *a_ptr.offset(i);
                 *a_ptr.offset(i) = *b_ptr.offset(i);
                 *b_ptr.offset(i) = tmp;
@@ -203,6 +205,15 @@ impl<T> Storage<T> {
         self.len = vec.len();
         self.inner = vec;
         self.zero = 0;
+    }
+
+    /// Kaava P7: replaces every row (`rows`, bottommost first, as [`Storage::take_all`] hands
+    /// them out), `visible_lines` of them on the screen.
+    #[inline]
+    pub fn replace_rows(&mut self, rows: Vec<Row<T>>, visible_lines: usize) {
+        debug_assert!(rows.len() >= visible_lines);
+        self.replace_inner(rows);
+        self.visible_lines = visible_lines;
     }
 
     /// Remove all rows from storage.

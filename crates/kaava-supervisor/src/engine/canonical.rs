@@ -118,13 +118,12 @@ pub fn dump(e: &Engine) -> String {
     let mode = *term.mode();
     let alt = mode.contains(TermMode::ALT_SCREEN);
     let (cols, rows) = (grid.columns(), grid.screen_lines());
-    let last = Column(cols - 1);
     let mut out = format!("size {cols} {rows}\n");
     let oldest = -(grid.history_size() as i32);
     for y in oldest..rows as i32 {
-        // xterm.js's `isWrapped`: this row continues the one above (alacritty marks the one above).
-        let wrapped = if y == oldest { !alt && e.cold().open_line() } else { grid[Line(y - 1)][last].flags.contains(Flags::WRAPLINE) };
+        // xterm.js's `isWrapped`: this row continues the one above (P7 keeps it on the row).
         let row = &grid[Line(y)];
+        let wrapped = row.wrapped();
         let cells: Vec<String> = (0..cols).map(|x| cell(&row[Column(x)])).collect();
         let _ = write!(out, "line {} ", u8::from(wrapped));
         runs(&cells, &mut out);
@@ -134,7 +133,9 @@ pub fn dump(e: &Engine) -> String {
     // With the pen each one writes with.
     let _ = writeln!(out, "cursor {} {} {}", cursor.point.column.0 + usize::from(cursor.input_needs_wrap), cursor.point.line.0, attrs(&cursor.template));
     let saved = &grid.saved_cursor;
-    let _ = writeln!(out, "saved {} {} {}", saved.point.column.0 + usize::from(saved.input_needs_wrap), saved.point.line.0, attrs(&saved.template));
+    // xterm.js's `savedY` is absolute; relative to the screen it may be above it (then DECRC goes
+    // to the first row, and the reference dump prints 0) or below it.
+    let _ = writeln!(out, "saved {} {} {}", saved.point.column.0 + usize::from(saved.input_needs_wrap), saved.point.line.0.max(0), attrs(&saved.template));
     let region = term.scroll_region();
     let _ = writeln!(out, "region {} {}", region.start.0, region.end.0 - 1);
     let on = |m: TermMode| u8::from(mode.contains(m));

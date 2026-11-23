@@ -357,6 +357,15 @@ pub struct Config {
     /// Kaava P3: the number of cells a printed char occupies (`None`: not printable). Defaults
     /// to unicode-width's, as upstream; Kaava gives xterm.js's unicode11 table.
     pub char_width: fn(char) -> Option<usize>,
+
+    /// Kaava P7: where the two differ, behave as xterm.js 6.0.0 does (the terminal Kaava draws
+    /// with), so that this state stays the one xterm.js shows: `ED 2` clears the screen in place
+    /// (nothing goes to the history), `ED 0` with a wrap pending and `ED 1` on the second row are
+    /// xterm.js's, `CSI S` and `DL` add nothing to the history and `IL` / `DL` home the column, the
+    /// saved cursor follows the lines it was saved on as they scroll into the history (xterm.js
+    /// saves an absolute line), `DECRC` clamps it and clears a pending wrap, and leaving `?1049`
+    /// restores it. Resizing as xterm.js does is `Term::xterm_resize`. Off by default (upstream).
+    pub xterm_js: bool,
 }
 
 impl Default for Config {
@@ -369,6 +378,7 @@ impl Default for Config {
             kitty_keyboard: Default::default(),
             osc52: Default::default(),
             char_width: UnicodeWidthChar::width,
+            xterm_js: false,
         }
     }
 }
@@ -699,10 +709,9 @@ impl<T> Term<T> {
         if history <= keep {
             return;
         }
-        let last = grid.last_column();
         let oldest = -(history as i32);
-        let continues =
-            |grid: &Grid<Cell>, line: i32| grid[Line(line)][last].flags.contains(Flags::WRAPLINE);
+        // Kaava P7: a row continues on the next one when the next one is wrapped.
+        let continues = |grid: &Grid<Cell>, line: i32| grid[Line(line + 1)].wrapped();
         let mut count = history - keep;
         while count < history && continues(grid, oldest + count as i32 - 1) {
             count += 1;
@@ -765,6 +774,39 @@ impl<T> Term<T> {
 
         // Resize damage information.
         self.damage.resize(num_cols, num_lines);
+    }
+
+    /// Kaava P7: resizes both screens as xterm.js 6.0.0 does (`BufferSet.resize`, ported in
+    /// `grid::xterm_reflow`): the main screen reflows, with `scrollback` lines of history as
+    /// xterm.js's option of that name; the alternate one does not. `history_above`: rows older than
+    /// the main screen's history are kept elsewhere (`XtermResize::history_above`). Unlike
+    /// [`Term::resize`], a resize to the same size still runs, as in xterm.js (it clears a pending
+    /// wrap and the scroll region). Selections and the vi mode cursor, which Kaava does not use,
+    /// are cleared and clamped rather than moved with the text.
+    pub fn xterm_resize<S: Dimensions>(&mut self, size: S, scrollback: usize, history_above: bool) {
+        use crate::grid::xterm_reflow::XtermResize;
+        let (old_cols, old_lines) = (self.columns(), self.screen_lines());
+        let (columns, lines) = (size.columns(), size.screen_lines());
+        let main = XtermResize { columns, lines, main: true, scrollback, history_above };
+        if self.mode.contains(TermMode::ALT_SCREEN) {
+            self.inactive_grid.xterm_resize(&main);
+            self.grid.xterm_resize(&XtermResize { main: false, ..main });
+        } else {
+            self.grid.xterm_resize(&main);
+            self.inactive_grid.xterm_resize_empty(columns, lines);
+        }
+        if old_cols != columns {
+            self.tabs.resize(columns);
+        }
+        self.selection = None;
+        let vi = &mut self.vi_mode_cursor.point;
+        vi.line = cmp::max(cmp::min(vi.line, Line(lines as i32 - 1)), Line(0));
+        vi.column = cmp::min(vi.column, Column(columns - 1));
+        self.scroll_region = Line(0)..Line(lines as i32);
+        if (old_cols, old_lines) != (columns, lines) {
+            self.damage.resize(columns, lines);
+        }
+        self.mark_fully_damaged();
     }
 
     /// Active terminal modes.
@@ -841,6 +883,12 @@ impl<T> Term<T> {
         self.selection = self.selection.take().and_then(|s| s.rotate(self, &region, lines as i32));
 
         self.grid.scroll_up(&region, lines);
+
+        // Kaava P7: xterm.js saves an absolute line: lines going into the history take the saved
+        // cursor up with them (it may then be above the screen).
+        if self.config.xterm_js && region.start == 0 && !self.mode.contains(TermMode::ALT_SCREEN) {
+            self.grid.saved_cursor.point.line -= lines as i32;
+        }
 
         // Scroll vi mode cursor.
         let viewport_top = Line(-(self.grid.display_offset() as i32));
@@ -1036,6 +1084,9 @@ impl<T> Term<T> {
             self.damage_cursor();
             self.grid.cursor.point.line += 1;
         }
+        // Kaava P7: the row wrapped into continues the one above (xterm.js's `isWrapped`).
+        let line = self.grid.cursor.point.line;
+        self.grid[line].set_wrapped(true);
 
         self.grid.cursor.point.column = Column(0);
         self.grid.cursor.input_needs_wrap = false;
@@ -1213,6 +1264,8 @@ impl<T: EventListener> Handler for Term<T> {
                 cell.c = 'E';
                 cell.flags = Flags::WRITTEN;
             }
+            // Kaava P7: as xterm.js's `screenAlignmentPattern`.
+            self.grid[line].set_wrapped(false);
         }
 
         self.mark_fully_damaged();
@@ -1488,13 +1541,16 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn linefeed(&mut self) {
         trace!("Linefeed");
-        let next = self.grid.cursor.point.line + 1;
+        let next: Line = self.grid.cursor.point.line + 1;
         if next == self.scroll_region.end {
-            self.scroll_up(1);
+            // Kaava P7: not `Handler::scroll_up`, which is `CSI S`.
+            self.scroll_up_relative(self.scroll_region.start, 1);
         } else if next < self.screen_lines() {
             self.damage_cursor();
             self.grid.cursor.point.line += 1;
             self.damage_cursor();
+            // Kaava P7: as xterm.js's `lineFeed`, an explicit line feed onto a row ends its wrap.
+            self.grid[next].set_wrapped(false);
         }
     }
 
@@ -1550,6 +1606,14 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn scroll_up(&mut self, lines: usize) {
         let origin = self.scroll_region.start;
+        if self.config.xterm_js {
+            // Kaava P7: xterm.js's `scrollUp` removes the region's top lines; none go to the
+            // history.
+            let region = origin..self.scroll_region.end;
+            self.grid.scroll_up_in_place(&region, lines);
+            self.mark_fully_damaged();
+            return;
+        }
         self.scroll_up_relative(origin, lines);
     }
 
@@ -1566,6 +1630,11 @@ impl<T: EventListener> Handler for Term<T> {
         let origin = self.grid.cursor.point.line;
         if self.scroll_region.contains(&origin) {
             self.scroll_down_relative(origin, lines);
+            // Kaava P7: xterm.js's `insertLines` homes the column.
+            if self.config.xterm_js {
+                self.grid.cursor.point.column = Column(0);
+                self.grid.cursor.input_needs_wrap = false;
+            }
         }
     }
 
@@ -1577,7 +1646,17 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Deleting {lines} lines");
 
         if lines > 0 && self.scroll_region.contains(&origin) {
-            self.scroll_up_relative(origin, lines);
+            if self.config.xterm_js {
+                // Kaava P7: xterm.js's `deleteLines` drops the lines (none go to the history, even
+                // from the top row) and homes the column.
+                let region = origin..self.scroll_region.end;
+                self.grid.scroll_up_in_place(&region, lines);
+                self.grid.cursor.point.column = Column(0);
+                self.grid.cursor.input_needs_wrap = false;
+                self.mark_fully_damaged();
+            } else {
+                self.scroll_up_relative(origin, lines);
+            }
         }
     }
 
@@ -1694,6 +1773,20 @@ impl<T: EventListener> Handler for Term<T> {
 
         self.damage_cursor();
         self.grid.cursor = self.grid.saved_cursor.clone();
+        if self.config.xterm_js {
+            // Kaava P7: xterm.js's `restoreCursor` clamps the position (`_restrictCursor`), which
+            // also ends a pending wrap.
+            let (top, bottom) = if self.mode.contains(TermMode::ORIGIN) {
+                (self.scroll_region.start, self.scroll_region.end - 1)
+            } else {
+                (Line(0), self.bottommost_line())
+            };
+            let last = self.grid.last_column();
+            let cursor = &mut self.grid.cursor;
+            cursor.point.line = cmp::max(cmp::min(cursor.point.line, bottom), top);
+            cursor.point.column = cmp::min(cursor.point.column, last);
+            cursor.input_needs_wrap = false;
+        }
         self.damage_cursor();
     }
 
@@ -1717,6 +1810,11 @@ impl<T: EventListener> Handler for Term<T> {
         let row = &mut self.grid[point.line];
         for cell in &mut row[left..right] {
             *cell = bg.into();
+        }
+        // Kaava P7: xterm.js's `eraseInLine` ends the row's wrap for `EL 2`, and for `EL 0` from
+        // the first column.
+        if left == 0 && !matches!(mode, ansi::LineClearMode::Left) {
+            self.grid[point.line].set_wrapped(false);
         }
 
         let range = self.grid.cursor.point.line..=self.grid.cursor.point.line;
@@ -1824,7 +1922,8 @@ impl<T: EventListener> Handler for Term<T> {
                 let cursor = self.grid.cursor.point;
 
                 // If clearing more than one line.
-                if cursor.line > 1 {
+                // Kaava P7: xterm.js clears the first line from the second one too.
+                if cursor.line > 1 || (self.config.xterm_js && cursor.line == 1) {
                     // Fully clear all lines before the current line.
                     self.grid.reset_region(..cursor.line);
                 }
@@ -1834,14 +1933,33 @@ impl<T: EventListener> Handler for Term<T> {
                 for cell in &mut self.grid[cursor.line][..end] {
                     *cell = bg.into();
                 }
+                // Kaava P7: as xterm.js's `eraseInDisplay`: the line's wrap ends, and when the
+                // whole line went, the wrap of the line after it ends too. xterm.js finds that line
+                // by its screen row used as a buffer index (`lines.get(j + 1)`), so it is a line in
+                // the history unless the history is empty (and with nothing there, it throws).
+                self.grid[cursor.line].set_wrapped(false);
+                if end == self.columns() {
+                    let line: Line = cursor.line + 1 - self.grid.history_size() as i32;
+                    if line < self.screen_lines() as i32 {
+                        self.grid[line].set_wrapped(false);
+                    }
+                }
 
                 let range = Line(0)..=cursor.line;
                 self.selection = self.selection.take().filter(|s| !s.intersects_range(range));
             },
             ansi::ClearMode::Below => {
                 let cursor = self.grid.cursor.point;
-                for cell in &mut self.grid[cursor.line][cursor.column..] {
-                    *cell = bg.into();
+                // Kaava P7: with a wrap pending, xterm.js's cursor is past the last column, and its
+                // line keeps every cell.
+                if !(self.config.xterm_js && self.grid.cursor.input_needs_wrap) {
+                    for cell in &mut self.grid[cursor.line][cursor.column..] {
+                        *cell = bg.into();
+                    }
+                    // Kaava P7: xterm.js's `eraseInDisplay` ends the line's wrap from column 0.
+                    if cursor.column == 0 {
+                        self.grid[cursor.line].set_wrapped(false);
+                    }
                 }
 
                 if (cursor.line.0 as usize) < screen_lines - 1 {
@@ -1852,7 +1970,9 @@ impl<T: EventListener> Handler for Term<T> {
                 self.selection = self.selection.take().filter(|s| !s.intersects_range(range));
             },
             ansi::ClearMode::All => {
-                if self.mode.contains(TermMode::ALT_SCREEN) {
+                // Kaava P7: xterm.js clears the main screen in place too: nothing goes to the
+                // history (`scrollOnEraseInDisplay` is off).
+                if self.mode.contains(TermMode::ALT_SCREEN) || self.config.xterm_js {
                     self.grid.reset_region(..);
                 } else {
                     let old_offset = self.grid.display_offset();
@@ -1869,6 +1989,11 @@ impl<T: EventListener> Handler for Term<T> {
                 self.selection = None;
             },
             ansi::ClearMode::Saved if self.history_size() > 0 => {
+                // Kaava P7: xterm.js's saved line is absolute and stays where it was while the
+                // lines above the screen go: relative to the screen, it moves down by as many.
+                if self.config.xterm_js {
+                    self.grid.saved_cursor.point.line += self.grid.history_size() as i32;
+                }
                 self.grid.clear_history();
 
                 self.vi_mode_cursor.point.line =
@@ -2080,6 +2205,11 @@ impl<T: EventListener> Handler for Term<T> {
             NamedPrivateMode::SwapScreenAndSetRestoreCursor => {
                 if self.mode.contains(TermMode::ALT_SCREEN) {
                     self.swap_alt();
+                    // Kaava P7: xterm.js restores the cursor saved on entering, which a resize may
+                    // have moved (and which the main screen's cursor is not).
+                    if self.config.xterm_js {
+                        self.restore_cursor_position();
+                    }
                 }
             },
             NamedPrivateMode::ShowCursor => self.mode.remove(TermMode::SHOW_CURSOR),

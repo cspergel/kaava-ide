@@ -22,6 +22,12 @@ pub struct Row<T> {
     /// This is the upper bound on the number of elements in the row, which have been modified
     /// since the last reset. All cells after this point are guaranteed to be equal.
     pub(crate) occ: usize,
+
+    /// Kaava P7: xterm.js's `isWrapped`: this row continues the one above it (a soft wrap). It
+    /// belongs to the row and moves with it, as xterm.js's flag does; alacritty's own `WRAPLINE`
+    /// marks the row above instead, and no longer follows when a scroll region moves rows apart.
+    #[cfg_attr(feature = "serde", serde(default))]
+    wrapped: bool,
 }
 
 impl<T: PartialEq> PartialEq for Row<T> {
@@ -52,7 +58,7 @@ impl<T: Default> Row<T> {
             inner.set_len(columns);
         }
 
-        Row { inner, occ: 0 }
+        Row { inner, occ: 0, wrapped: false }
     }
 
     /// Increase the number of columns in the row.
@@ -107,6 +113,19 @@ impl<T: Default> Row<T> {
         }
 
         self.occ = 0;
+        // Kaava P7: a blank row continues nothing (xterm.js's blank lines are not wrapped).
+        self.wrapped = false;
+    }
+
+    /// Kaava P7: xterm.js's `BufferLine.resize` for the cells: `columns` cells, cut off or
+    /// extended with default ones.
+    pub fn set_len(&mut self, columns: usize) {
+        if self.inner.len() > columns {
+            self.inner.truncate(columns);
+            self.occ = min(self.occ, columns);
+        } else {
+            self.inner.resize_with(columns, T::default);
+        }
     }
 }
 
@@ -114,7 +133,19 @@ impl<T: Default> Row<T> {
 impl<T> Row<T> {
     #[inline]
     pub fn from_vec(vec: Vec<T>, occ: usize) -> Row<T> {
-        Row { inner: vec, occ }
+        Row { inner: vec, occ, wrapped: false }
+    }
+
+    /// Kaava P7: whether this row continues the one above it (xterm.js's `isWrapped`).
+    #[inline]
+    pub fn wrapped(&self) -> bool {
+        self.wrapped
+    }
+
+    /// Kaava P7: sets [`Row::wrapped`].
+    #[inline]
+    pub fn set_wrapped(&mut self, wrapped: bool) {
+        self.wrapped = wrapped;
     }
 
     #[inline]

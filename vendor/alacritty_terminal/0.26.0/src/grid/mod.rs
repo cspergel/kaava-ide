@@ -15,6 +15,8 @@ mod row;
 mod storage;
 #[cfg(test)]
 mod tests;
+// Kaava P7: xterm.js 6.0.0's resize and reflow (`Term::xterm_resize`).
+pub mod xterm_reflow;
 
 pub use self::row::Row;
 use self::storage::Storage;
@@ -306,6 +308,23 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
 
         // Ensure all new lines are fully cleared.
+        for i in (region.end.0 - positions as i32..region.end.0).map(Line::from) {
+            self.raw[i].reset(&self.cursor.template);
+        }
+    }
+
+    /// Kaava P7: moves the lines of `region` up by `positions` without adding any to the
+    /// history, also when the region starts at the top (xterm.js's `CSI S` and `DL`), and clears
+    /// the lines left at its bottom.
+    pub fn scroll_up_in_place<D>(&mut self, region: &Range<Line>, positions: usize)
+    where
+        T: ResetDiscriminant<D>,
+        D: PartialEq,
+    {
+        let positions = min(positions, (region.end - region.start).0 as usize);
+        for i in (region.start.0..region.end.0 - positions as i32).map(Line::from) {
+            self.raw.swap(i, i + positions);
+        }
         for i in (region.end.0 - positions as i32..region.end.0).map(Line::from) {
             self.raw[i].reset(&self.cursor.template);
         }

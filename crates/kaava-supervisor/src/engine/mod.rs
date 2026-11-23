@@ -77,6 +77,7 @@ fn config(cols: usize, rows: usize) -> Config {
         scrolling_history: hot_lines(cols, rows) + HISTORY_HEADROOM,
         kitty_keyboard: false,
         char_width: width::char_width,
+        xterm_js: true,
         ..Config::default()
     }
 }
@@ -111,14 +112,16 @@ impl Engine {
         self.term.drain_history(keep, |row, continues| cold.push_row(row, continues));
     }
 
-    /// Resizes the terminal, clamped to xterm.js's minimum size; the hot budget follows. (Until P7,
-    /// Task 6, this is alacritty's own resize.)
+    /// Resizes the terminal as xterm.js 6.0.0 does (P7: `Term::xterm_resize`), clamped to its
+    /// minimum size; the hot budget follows. As in xterm.js, a resize to the current size does
+    /// nothing, but one that only clamps to it still runs (it clears a pending wrap and the scroll
+    /// region).
     pub fn resize(&mut self, cols: u16, rows: u16) {
-        let (c, r) = clamp(cols, rows);
-        if (c, r) == (self.term.columns(), self.term.screen_lines()) {
+        if (cols as usize, rows as usize) == (self.term.columns(), self.term.screen_lines()) {
             return;
         }
-        self.term.resize(TermSize::new(c, r));
+        let (c, r) = clamp(cols, rows);
+        self.term.xterm_resize(TermSize::new(c, r), cold::SCROLLBACK_LINES, !self.cold.is_empty());
         // Drain before lowering the cap: a smaller cap would drop the oldest rows unseen.
         let keep = hot_lines(c, r);
         self.drain(keep);
