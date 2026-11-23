@@ -5,7 +5,7 @@ These are the results of the hands-on pass (plan Task 13), run on 2026-11-23 on 
 - **Console host:** the inbox ConPTY (System32 `conhost.exe`).
 - **Comparison terminal:** Windows Terminal 1.25.3131.0.
 
-Status: **in progress.** Shift+Enter parity is being fixed by bundling Microsoft's ConPTY 1.25 and adding the Kitty keyboard protocol. Once that lands, the affected rows are re-run and the speed comparison is done.
+Status: **in progress.** Shift+Enter is fixed (`72de85a`): sessions now run under Microsoft's bundled OpenConsole 1.25, the same console host as WT, with WT's Kitty keyboard encoding. Remaining: the speed comparison against WT and row 27, which the user chose to skip for now.
 
 ## Gate rows (★)
 
@@ -21,7 +21,7 @@ Status: **in progress.** Shift+Enter parity is being fixed by bundling Microsoft
 | ★11 | Survival | PASS | Killed the UI mid-conversation and relaunched it. Tabs returned with their history, and Claude answered a new prompt. The supervisor (pid 66472) survived 4 UI kills and relaunches, plus Alt+F4 |
 | ★14 | Claude config parity (`/mcp`, `/status`) | PASS | |
 | ★15 | Desktop access | PASS | |
-| ★16 | Fresh environment | not yet run | Run by Claude after the rebuild |
+| ★16 | Fresh environment | PASS | A user variable set after Kaava started appeared in a new tab. `TERM_PROGRAM=kaava`, no `TERM`, no `WT_SESSION`, and no `CARGO_*`/`TAURI_*`/`CLAUDECODE`/`CLAUDE_CODE_*`/`npm_*` variables. Checked by Claude through a fresh supervisor session, and the probe variable was removed afterwards |
 | ★17 | Speed budgets | partial | See "Speed" below. The comparison against WT and VS Code on identical load is pending |
 | ★18 | Feel under load | PASS | With 8 claude-like tabs and 1 flood tab hidden, typing felt "snappy" and tab switching was immediate |
 
@@ -29,7 +29,7 @@ Status: **in progress.** Shift+Enter parity is being fixed by bundling Microsoft
 
 | # | Check | Result | Notes |
 |---|---|---|---|
-| 8 | Shift+Enter | **FAIL → fixing** | WT 1.25 inserts a newline through the Kitty keyboard protocol; Kaava sends a plain Enter. Root cause and fix are below. Workaround until then: Ctrl+J or `\`+Enter |
+| 8 | Shift+Enter | **PASS (after fix)** | It failed on the inbox ConPTY. After bundling OpenConsole 1.25 and adding the Kitty keyboard protocol (`72de85a`), Shift+Enter makes a new line in Claude, confirmed by the user by hand |
 | 9 | Unicode widths | PASS | |
 | 10 | Shell tab | PASS | |
 | 12 | `/exit` + × | PASS | |
@@ -50,7 +50,7 @@ Status: **in progress.** Shift+Enter parity is being fixed by bundling Microsoft
 
 ## Findings
 
-1. **Shift+Enter: native-parity gap. Root cause found; fix approved and in progress.**
+1. **Shift+Enter: native-parity gap, now FIXED (`72de85a`).**
    - WT 1.25 implements the Kitty keyboard protocol. Its bundled OpenConsole passes Claude's `CSI ? u` / `CSI > 5 u` through to WT, WT sends Shift+Enter as `ESC[13;2u`, and OpenConsole hands those bytes to the app unchanged.
    - The inbox conhost answers DA1 itself, so Claude never sees a Kitty reply, and it drops raw Kitty input.
    - The fix:
@@ -58,7 +58,8 @@ Status: **in progress.** Shift+Enter parity is being fixed by bundling Microsoft
      - track Kitty flags in the supervisor;
      - add a frontend Kitty encoder ported from WT.
 2. **Debug build opens a console window**, and closing it closes the UI (the sessions survive). The fix makes the desktop exe a GUI-subsystem program in debug builds too.
-3. **One leaked console host.** The console host of the very first session (started 07:29:14) is still alive with no child process, after that Claude session exited via Ctrl+Break and its tab was closed. Console hosts from later sessions were cleaned up. To be investigated after the ConPTY change, since the host process changes.
+3. **One leaked console host.** The console host of the very first session (started 07:29:14) stayed alive with no child process after that Claude session exited via Ctrl+Break and its tab was closed. Console hosts from later sessions were cleaned up. It went away when the supervisor was stopped. Whether this can still happen under OpenConsole is being checked in review.
+5. **A detached GUI app survives a session.** `dotflow.exe`, started from a load-test shell, kept running after `stop`, as a detached program would after closing a WT tab. It was left alone.
 4. **The sampler misattributes WebView2.** `perf-sample.ps1` counts the UI's `msedgewebview2.exe` processes under "Programs" instead of "UI".
 
 ## Speed (measured on the user's PC, 9 hidden busy tabs: 8 claude-like + 1 flood at ~3.7 MiB/s, 30 s)
