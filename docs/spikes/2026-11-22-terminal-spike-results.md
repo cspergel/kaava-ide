@@ -22,7 +22,7 @@ Status: **in progress.** Shift+Enter is fixed (`72de85a`): sessions now run unde
 | ★14 | Claude config parity (`/mcp`, `/status`) | PASS | |
 | ★15 | Desktop access | PASS | |
 | ★16 | Fresh environment | PASS | A user variable set after Kaava started appeared in a new tab. `TERM_PROGRAM=kaava`, no `TERM`, no `WT_SESSION`, and no `CARGO_*`/`TAURI_*`/`CLAUDECODE`/`CLAUDE_CODE_*`/`npm_*` variables. Checked by Claude through a fresh supervisor session, and the probe variable was removed afterwards |
-| ★17 | Speed budgets | partial | See "Speed" below. The comparison against WT and VS Code on identical load is pending |
+| ★17 | Speed budgets | **FAIL vs WT under heavy flood** | Echo latency passes everywhere (p95 ≈ 0.25 ms). Under identical load (9 hidden tabs, one flooding at 3.7 MiB/s) Kaava's overhead is 60 % of a core against WT's 26 %, mostly WebView2 parsing the hidden flood. A fix is being built: the UI stops parsing hidden tabs. VS Code is not measured yet (the user's live sessions are there) |
 | ★18 | Feel under load | PASS | With 8 claude-like tabs and 1 flood tab hidden, typing felt "snappy" and tab switching was immediate |
 
 ## Other rows
@@ -58,7 +58,7 @@ Status: **in progress.** Shift+Enter is fixed (`72de85a`): sessions now run unde
      - track Kitty flags in the supervisor;
      - add a frontend Kitty encoder ported from WT.
 2. **Debug build opens a console window**, and closing it closes the UI (the sessions survive). The fix makes the desktop exe a GUI-subsystem program in debug builds too.
-3. **One leaked console host.** The console host of the very first session (started 07:29:14) stayed alive with no child process after that Claude session exited via Ctrl+Break and its tab was closed. Console hosts from later sessions were cleaned up. It went away when the supervisor was stopped. Whether this can still happen under OpenConsole is being checked in review.
+3. **Console host that outlived its session: probably not a leak.** The console host of the very first session (started 07:29:14) stayed alive with no child process after that Claude session exited via Ctrl+Break and its tab was closed. Console hosts from later sessions were cleaned up. It went away when the supervisor was stopped. The review could not reproduce a leak under either host. The likely explanation is the supervisor's own hidden console (`conhost.exe 0x4`, created by `CREATE_NO_WINDOW`), which lives as long as the supervisor does.
 5. **A detached GUI app survives a session.** `dotflow.exe`, started from a load-test shell, kept running after `stop`, as a detached program would after closing a WT tab. It was left alone.
 4. **The sampler misattributes WebView2.** `perf-sample.ps1` counts the UI's `msedgewebview2.exe` processes under "Programs" instead of "UI".
 
@@ -73,3 +73,20 @@ Status: **in progress.** Shift+Enter is fixed (`72de85a`): sessions now run unde
 - **Overhead gate:** under a 3.7 MiB/s flood, Kaava's own overhead is far above the flat 10 %-of-a-core budget. The hidden tab's output still has to be parsed to keep its terminal state current.
 - **The meaningful comparison** is WT and VS Code on identical load. It is pending, and will be run after the ConPTY rebuild.
 - **Headless benchmarks** (plan Task 12 table): echo p95 ≈ 0.2–0.3 ms idle, under flood and with 20 sessions.
+
+## Speed comparison on identical load (2026-11-23, user's PC, 60 s each)
+
+Load in each terminal: 8 `kaava-loadgen claude-like` tabs and 1 `flood` tab (about 3.7 MiB/s), all hidden but one. The workload itself (OpenConsole about 49 %, the flood generator about 31 %) was the same in both runs.
+
+| | Windows Terminal 1.25 | Kaava debug build | Kaava release build |
+|---|---|---|---|
+| App overhead CPU (% of one core) | **25.9** (WindowsTerminal.exe) | 73.2 (UI 41.0 + supervisor 32.2) | **59.7** (UI 40.7 + supervisor 18.9) |
+| Of which: WebView2 renderer | n/a | 35.4 | 35.8 |
+| App working set / private, MiB | 160 / 206 | 582 / 369 | 561 / 355 |
+| Supervisor private, MiB | n/a | 16.4 | 16.5 ✅ |
+
+Where Kaava loses: the WebView2 renderer parses the hidden flood tab's output in xterm.js (about 36 % of a core). WT parses hidden tabs as well, but in native code. The memory gap is mostly WebView2's fixed baseline.
+
+Fix in progress: hidden tabs are not streamed to the UI and parsed there. The supervisor already holds their scrollback, so a tab is caught up (resync) when it is shown. Both the CPU saved and the cost of switching to a busy tab will be measured.
+
+Also found: `pnpm tauri build` (release) did not rebuild `targetelease\kaava-supervisor.exe` or copy the bundled ConPTY next to it (`prepare-supervisor.mjs` profile detection), so a release build would have shipped a stale supervisor on the inbox conhost. Being fixed, with a test.
