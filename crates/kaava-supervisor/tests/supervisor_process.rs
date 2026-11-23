@@ -187,8 +187,11 @@ async fn the_real_binarys_sessions_run_under_the_openconsole_beside_it() {
     let out = stop(state.path());
     assert!(out.status.success(), "stop failed: {}", String::from_utf8_lossy(&out.stderr));
     let log = std::fs::read_to_string(state.path().join("supervisor.log")).unwrap();
-    let said = format!("sessions run under the bundled OpenConsole in {}", Path::new(EXE).parent().unwrap().display());
-    assert!(log.contains(&said), "log: {log}");
+    // Compare paths, not their spelling: CARGO_TARGET_DIR may be written with `/` separators, while
+    // the supervisor logs the Windows form of its own directory.
+    let prefix = "sessions run under the bundled OpenConsole in ";
+    let logged = log.lines().find_map(|l| l.strip_prefix(prefix)).unwrap_or_else(|| panic!("no bundled-host line in log: {log}"));
+    assert_eq!(std::fs::canonicalize(logged.trim()).unwrap(), beside, "log names another directory: {log}");
 }
 
 #[test]
