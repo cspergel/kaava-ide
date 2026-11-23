@@ -22,6 +22,12 @@
 //! That is what exercises the per-connection output cap and the resync (Task 8). Unset, the
 //! client reads as fast as it can.
 //!
+//! Like the UI, the client sends `focus` for the visible session when the supervisor supports it;
+//! `--no-focus` measures a client that does not.
+//!
+//! Gates: the idle case, echo p95 ≤ 1 ms and p99 ≤ 5 ms (quiet output is never held for the
+//! supervisor's coalescing timer); `flood`, the plan's budget, p95 ≤ 15 ms and p99 ≤ 50 ms.
+//!
 //! Integrity: timestamps are `std::time::Instant` (QueryPerformanceCounter); the input messages
 //! are serialized before the loop, nothing is printed or collected per sample except the
 //! latency into a preallocated vector, and output frames are scanned in place. Exit code: 0 when
@@ -79,10 +85,36 @@ impl Summary {
 /// 1 flood running and one visible tab, echo p95 ≤ 15 ms and p99 ≤ 50 ms.
 const BUDGET_P95: Duration = Duration::from_millis(15);
 const BUDGET_P99: Duration = Duration::from_millis(50);
+/// The idle gate: a keystroke echo in a quiet session is sent at once, never held for a timer.
+/// The supervisor merges output that arrives back to back for up to a millisecond
+/// (`COALESCE_WINDOW`); an echo held for that would put p95 above this.
+const IDLE_P95: Duration = Duration::from_millis(1);
+const IDLE_P99: Duration = Duration::from_millis(5);
 
-/// (p95 within budget, p99 within budget). A value equal to the budget is within it.
-fn within_budget(s: &Summary) -> (bool, bool) {
-    (s.p95 <= BUDGET_P95.as_nanos() as u64, s.p99 <= BUDGET_P99.as_nanos() as u64)
+/// What a measurement is held to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    /// The plan's budget, shown but not enforced.
+    Shown,
+    /// The plan's budget, enforced.
+    Budget,
+    /// The idle gate, enforced.
+    Idle,
+}
+
+impl Gate {
+    /// (p95, p99) limits.
+    fn limits(self) -> (Duration, Duration) {
+        match self {
+            Gate::Idle => (IDLE_P95, IDLE_P99),
+            Gate::Shown | Gate::Budget => (BUDGET_P95, BUDGET_P99),
+        }
+    }
+}
+
+/// (p95 within the limits, p99 within them). A value equal to a limit is within it.
+fn within_budget(s: &Summary, (p95, p99): (Duration, Duration)) -> (bool, bool) {
+    (s.p95 <= p95.as_nanos() as u64, s.p99 <= p99.as_nanos() as u64)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -211,6 +243,8 @@ struct Args {
     loadgen: Option<PathBuf>,
     keep: bool,
     trace: bool,
+    /// Do not send `focus` for the visible session (a client that predates it).
+    no_focus: bool,
 }
 
 impl Default for Args {
@@ -233,6 +267,7 @@ impl Default for Args {
             loadgen: None,
             keep: false,
             trace: false,
+            no_focus: false,
         }
     }
 }
@@ -240,7 +275,7 @@ impl Default for Args {
 const USAGE: &str = "usage: kaava-echo-bench [--scenario idle|flood|agents|all] [--state-dir DIR] [--samples N]
   [--gap-ms N] [--consume-mibps X] [--frame-cost-us N] [--claude-like N] [--floods N] [--agents N]
   [--agents-claude-like N] [--agents-light N] [--settle-secs N] [--hold-secs N] [--seed N]
-  [--loadgen PATH] [--keep] [--trace]";
+  [--loadgen PATH] [--keep] [--trace] [--no-focus]";
 
 fn parse_args(argv: &[String]) -> Result<Args> {
     fn num<T: std::str::FromStr>(flag: &str, v: Option<&String>) -> Result<T> {
@@ -282,6 +317,7 @@ fn parse_args(argv: &[String]) -> Result<Args> {
             "--seed" => a.seed = num(flag, it.next())?,
             "--keep" => a.keep = true,
             "--trace" => a.trace = true,
+            "--no-focus" => a.no_focus = true,
             other => bail!("unknown argument {other:?}"),
         }
     }
@@ -318,6 +354,8 @@ struct Sess {
 
 struct Bench {
     ws: WebSocket<TcpStream>,
+    /// What the supervisor's `welcome` says it understands.
+    features: Vec<String>,
     timeout_set: Option<Duration>,
     /// Simulated consumer, and when it is next free.
     consumer: Consumer,
@@ -347,7 +385,7 @@ struct Measured {
     /// is first.
     roles: Vec<RoleStat>,
     client_cpu: f64,
-    gated: bool,
+    gate: Gate,
 }
 
 fn text_msg(m: &ClientMsg) -> Utf8Bytes {
@@ -363,6 +401,7 @@ impl Bench {
         let (ws, _) = tungstenite::client(format!("ws://127.0.0.1:{port}"), stream).map_err(|e| anyhow!("WebSocket handshake failed: {e}"))?;
         let mut b = Self {
             ws,
+            features: Vec::new(),
             timeout_set: None,
             consumer,
             busy_until: Instant::now(),
@@ -373,7 +412,13 @@ impl Bench {
         };
         b.send(text_msg(&ClientMsg::Hello { token: token.into() }))?;
         match b.ws.read()? {
-            Message::Text(t) if matches!(serde_json::from_str(t.as_str()), Ok(ServerMsg::Welcome { .. })) => Ok(b),
+            Message::Text(t) => match serde_json::from_str(t.as_str()) {
+                Ok(ServerMsg::Welcome { features, .. }) => {
+                    b.features = features;
+                    Ok(b)
+                }
+                _ => bail!("supervisor did not welcome the endpoint's token: {t:?}"),
+            },
             other => bail!("supervisor did not welcome the endpoint's token: {other:?}"),
         }
     }
@@ -599,7 +644,7 @@ fn verdict(ok: bool) -> &'static str {
 }
 
 /// Measures the echo session with the current sessions attached.
-fn run_measure(b: &mut Bench, a: &Args, name: &'static str, detail: String, gated: bool) -> Result<Measured> {
+fn run_measure(b: &mut Bench, a: &Args, name: &'static str, detail: String, gate: Gate) -> Result<Measured> {
     let before: Vec<(u64, u64, u32)> = b.sessions.iter().map(|s| (s.bytes, s.frames, s.attached)).collect();
     let cpu = process_cpu();
     let start = Instant::now();
@@ -639,7 +684,7 @@ fn run_measure(b: &mut Bench, a: &Args, name: &'static str, detail: String, gate
         window,
         roles,
         client_cpu,
-        gated,
+        gate,
     })
 }
 
@@ -663,16 +708,15 @@ fn report(m: &Measured) -> bool {
     let resyncs: Vec<String> = m.roles.iter().map(|r| format!("{} {}", r.label, r.resyncs)).collect();
     println!("  resyncs  {} during the window ({})", m.roles.iter().map(|r| r.resyncs).sum::<u32>(), resyncs.join(", "));
     println!("  client   {:.0}% of one core over {:.1} s", m.client_cpu, m.window.as_secs_f64());
-    let (p95, p99) = within_budget(e);
-    let kind = if m.gated { "gate" } else { "budget (not a plan gate here)" };
-    println!(
-        "  {kind}: echo p95 <= {} ms {} | echo p99 <= {} ms {}",
-        BUDGET_P95.as_millis(),
-        verdict(p95),
-        BUDGET_P99.as_millis(),
-        verdict(p99)
-    );
-    !m.gated || (p95 && p99)
+    let limits = m.gate.limits();
+    let (p95, p99) = within_budget(e, limits);
+    let kind = match m.gate {
+        Gate::Shown => "budget (not a plan gate here)",
+        Gate::Budget => "gate",
+        Gate::Idle => "idle gate (no timer on quiet output)",
+    };
+    println!("  {kind}: echo p95 <= {} ms {} | echo p99 <= {} ms {}", limits.0.as_millis(), verdict(p95), limits.1.as_millis(), verdict(p99));
+    m.gate == Gate::Shown || (p95 && p99)
 }
 
 fn loadgen_command(loadgen: &Path, mode: &str, seed: u64) -> String {
@@ -714,11 +758,18 @@ fn run(a: &Args) -> Result<bool> {
 
     let echo_cmd = format!("cmd.exe /d /k {}", ps_quote("prompt $Q$G"));
     b.spawn(Role::Echo, Some(echo_cmd), ECHO_PROMPT)?;
+    // As the UI does for the tab it shows.
+    let focus = !a.no_focus && b.features.iter().any(|f| f == kaava_ipc::FEATURE_FOCUS);
+    if focus {
+        let id = b.sessions[0].id;
+        b.send(text_msg(&ClientMsg::Focus { session_id: id }))?;
+    }
+    println!("  focus: {}", if focus { "sent for the visible session" } else { "not sent (--no-focus, or the supervisor predates it)" });
     b.wait_ready()?;
     b.settle(0, Duration::from_millis(300), Duration::from_secs(10))?;
 
     let mut ok = true;
-    let mut results = vec![run_measure(&mut b, a, "idle", "1 session attached, nothing else running".into(), false)?];
+    let mut results = vec![run_measure(&mut b, a, "idle", "1 session attached, nothing else running".into(), Gate::Idle)?];
     ok &= report(&results[0]);
 
     let mut seed = a.seed;
@@ -740,11 +791,11 @@ fn run(a: &Args) -> Result<bool> {
         if n > 0 {
             b.kill_from(1)?;
         }
-        let (name, detail, gated) = match sc {
+        let (name, detail, gate) = match sc {
             Scenario::Flood => {
                 load(&mut b, "claude-like", a.claude_like)?;
                 load(&mut b, "flood", a.floods)?;
-                ("flood", format!("1 visible + {} claude-like + {} flood hidden, all on this connection", a.claude_like, a.floods), true)
+                ("flood", format!("1 visible + {} claude-like + {} flood hidden, all on this connection", a.claude_like, a.floods), Gate::Budget)
             }
             Scenario::Agents => {
                 let idle = a.agents - 1 - a.agents_claude_like - a.agents_light;
@@ -759,14 +810,14 @@ fn run(a: &Args) -> Result<bool> {
                         "{} sessions, 1 visible + {} claude-like + {} light + {idle} idle shells hidden",
                         a.agents, a.agents_claude_like, a.agents_light
                     ),
-                    false,
+                    Gate::Shown,
                 )
             }
             Scenario::Idle | Scenario::All => unreachable!(),
         };
         b.wait_ready()?;
         b.pump(Instant::now() + a.settle, None)?;
-        let m = run_measure(&mut b, a, name, detail, gated)?;
+        let m = run_measure(&mut b, a, name, detail, gate)?;
         ok &= report(&m);
         results.push(m);
         if !a.hold.is_zero() {
@@ -839,9 +890,14 @@ mod tests {
     #[test]
     fn budget_is_inclusive_at_the_limit() {
         let s = |p95: u64, p99: u64| Summary { n: 1, p50: 0, p95, p99, max: p99 };
-        assert_eq!(within_budget(&s(15_000_000, 50_000_000)), (true, true));
-        assert_eq!(within_budget(&s(15_000_001, 50_000_001)), (false, false));
-        assert_eq!(within_budget(&s(1_000_000, 50_000_001)), (true, false));
+        let plan = Gate::Budget.limits();
+        assert_eq!(within_budget(&s(15_000_000, 50_000_000), plan), (true, true));
+        assert_eq!(within_budget(&s(15_000_001, 50_000_001), plan), (false, false));
+        assert_eq!(within_budget(&s(1_000_000, 50_000_001), plan), (true, false));
+        assert_eq!(Gate::Shown.limits(), plan);
+        let idle = Gate::Idle.limits();
+        assert_eq!(within_budget(&s(1_000_000, 5_000_000), idle), (true, true));
+        assert_eq!(within_budget(&s(1_000_001, 5_000_001), idle), (false, false));
     }
 
     #[test]
@@ -913,5 +969,6 @@ mod tests {
         assert!(parse_args(&s(&["--agents", "5", "--agents-claude-like", "2", "--agents-light", "3"])).is_err());
         assert!(parse_args(&s(&["--agents", "6", "--agents-claude-like", "2", "--agents-light", "3"])).is_ok());
         assert!(parse_args(&s(&["--bogus"])).is_err());
+        assert!(parse_args(&s(&["--no-focus"])).unwrap().no_focus);
     }
 }

@@ -1,117 +1,250 @@
+//! Sessions, their scrollback, and the path their output takes to subscribers.
+//!
+//! # Output: adaptive coalescing
+//!
+//! ConPTY hands the reader about one line per read, so a flood arrives as tens of thousands of
+//! small chunks a second. Each session merges its own output before it is recorded and broadcast
+//! ([`Coalescer`]): a chunk that arrives within [`COALESCE_WINDOW`] of the session's previous one is
+//! held, with what follows it, until the window since the first held chunk has passed or
+//! [`COALESCE_MAX`] bytes are held, whichever comes first. A chunk after a quiet period (the usual
+//! keystroke echo) is broadcast at once, with no timer involved. Held output is sent by the
+//! manager's timer thread ([`Timers`]: a high-resolution sleep, since tokio's timers on Windows
+//! tick at about 15.6 ms), or by the reader itself when the size cap is reached. The reader never
+//! waits for either, nor for any subscriber.
+//!
+//! Merging here, before the broadcast, rather than in each connection's writer: the per-chunk work
+//! (the `sessions` lock, the scrollback push, the shared allocation, a channel send and task wake
+//! per subscriber, the backlog accounting) is paid once per batch instead of once per read, for
+//! every subscriber at once, and the session's own arrival rhythm decides what is back to back
+//! (a writer sees every session's output interleaved).
 use std::{
-    collections::HashMap,
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap},
+    ops::Deref,
     sync::{
-        Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+        Arc, Condvar, Mutex, Weak,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Result, anyhow, bail};
+use bytes::Bytes;
 use kaava_ipc::{Program, SessionId, SessionInfo};
-use tokio::sync::{
-    Notify,
-    mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
-};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+pub use crate::backlog::{Backlog, Lane};
 use crate::{
     pty::{self, PtyHandles, SpawnSpec},
     scrollback::Scrollback,
 };
 
+/// Output that arrives within this long of the session's previous chunk is held and merged with
+/// what follows, and a held batch is sent at most this long after its first chunk arrived.
+pub const COALESCE_WINDOW: Duration = Duration::from_millis(1);
+/// A held batch is sent as soon as it holds this many bytes.
+pub const COALESCE_MAX: usize = 64 * 1024;
+/// What a held batch starts with room for (it grows if a batch is bigger). Not [`COALESCE_MAX`]:
+/// a sent batch keeps its allocation while it is queued, so it should not be mostly empty.
+const HELD_START: usize = 8 * 1024;
+
+/// One piece of a session's output, kept as a ready-to-send output frame (the
+/// [`kaava_ipc::encode_output`] layout: the session id, then the bytes) and shared by every
+/// subscriber without a copy. Derefs to the output bytes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Chunk(Bytes);
+
+impl Chunk {
+    /// Copies `bytes` once, into a frame.
+    pub fn new(id: SessionId, bytes: &[u8]) -> Self {
+        let mut frame = Vec::with_capacity(FRAME_HEADER + bytes.len());
+        frame.extend_from_slice(&id.to_le_bytes());
+        frame.extend_from_slice(bytes);
+        Self(Bytes::from(frame))
+    }
+
+    /// The whole frame, header included (a reference count, not a copy).
+    pub fn frame(&self) -> Bytes {
+        self.0.clone()
+    }
+}
+
+impl Deref for Chunk {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0[FRAME_HEADER..]
+    }
+}
+
+impl std::fmt::Debug for Chunk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Chunk({:?})", String::from_utf8_lossy(self))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    Output(SessionId, Arc<[u8]>),
+    Output(SessionId, Chunk),
     /// The last event of a session: its subscribers' channels close right after it.
     Exited(SessionId, Option<u32>),
 }
 
-/// Bytes of output on their way to one consumer (a client connection) and not yet delivered:
-/// the live output its attachments were handed, plus the replays they started with. The consumer
-/// [`release`](Self::release)s what it has delivered or dropped.
-///
-/// A bounded attachment ([`SessionManager::attach_bounded`]) is handed a chunk only if that keeps
-/// the backlog within its cap. Otherwise the attachment is *overrun*: its stream ends there and
-/// it is marked stale (see [`Attachment::stale`]). A session never waits on a backlog.
-pub struct Backlog {
-    queued: AtomicUsize,
-    peak: AtomicUsize,
-    overruns: AtomicUsize,
-    cap: usize,
-    low_water: usize,
-    drained: Notify,
+/// What [`Coalescer::push`] decided about a chunk.
+#[derive(Debug, PartialEq)]
+enum Push {
+    /// Broadcast this now: the chunk itself, or the held batch it completed.
+    Send(Chunk),
+    /// Held. `Some(due)`: it started a batch, which must be sent at `due` unless something sends
+    /// it first.
+    Hold(Option<Instant>),
 }
 
-impl Backlog {
-    pub fn new(cap: usize, low_water: usize) -> Self {
-        Self {
-            queued: AtomicUsize::new(0),
-            peak: AtomicUsize::new(0),
-            overruns: AtomicUsize::new(0),
-            cap,
-            low_water,
-            drained: Notify::new(),
+/// One session's output merger (see the module docs). Pure: every decision is given the time it
+/// is made at, so tests drive it with a clock of their own.
+struct Coalescer {
+    window: Duration,
+    max: usize,
+    /// The batch being built, as a frame (header, then bytes); empty when nothing is held.
+    held: Vec<u8>,
+    /// When the previous chunk arrived.
+    last: Option<Instant>,
+    /// When the held batch must go out.
+    due: Option<Instant>,
+}
+
+impl Coalescer {
+    fn new(window: Duration, max: usize) -> Self {
+        Self { window, max, held: Vec::new(), last: None, due: None }
+    }
+
+    fn push(&mut self, id: SessionId, now: Instant, bytes: &[u8]) -> Push {
+        let back_to_back = self.last.is_some_and(|t| now.saturating_duration_since(t) < self.window);
+        self.last = Some(now);
+        if self.held.is_empty() && !back_to_back {
+            // After a quiet period: out at once, no timer.
+            return Push::Send(Chunk::new(id, bytes));
         }
+        if self.held.is_empty() {
+            self.held.reserve(FRAME_HEADER + bytes.len().max(HELD_START));
+            self.held.extend_from_slice(&id.to_le_bytes());
+        }
+        self.held.extend_from_slice(bytes);
+        if self.held.len() - FRAME_HEADER >= self.max || self.due.is_some_and(|d| now >= d) {
+            return Push::Send(self.take().expect("a batch is held"));
+        }
+        if self.due.is_some() {
+            return Push::Hold(None);
+        }
+        let due = now + self.window;
+        self.due = Some(due);
+        Push::Hold(Some(due))
     }
 
-    pub fn queued(&self) -> usize {
-        self.queued.load(Ordering::SeqCst)
+    /// The held batch, if it is due at `now`.
+    fn due(&mut self, now: Instant) -> Option<Chunk> {
+        if self.due.is_some_and(|d| now >= d) { self.take() } else { None }
     }
 
-    /// The most that was ever queued at once.
-    pub fn peak(&self) -> usize {
-        self.peak.load(Ordering::SeqCst)
+    /// The held batch, due or not.
+    fn take(&mut self) -> Option<Chunk> {
+        self.due = None;
+        if self.held.is_empty() {
+            return None;
+        }
+        Some(Chunk(Bytes::from(std::mem::take(&mut self.held))))
+    }
+}
+
+/// When held output is due, for every session of a manager; one thread, started on first use.
+/// It sleeps with `std::thread::sleep`, which on Windows is a high-resolution waitable timer,
+/// where a tokio timer or a condvar timeout waits for the next 15.6 ms system tick.
+struct Timers {
+    state: Mutex<TimerState>,
+    wake: Condvar,
+    /// Tests: no thread; they fire due batches themselves ([`fire_due`]).
+    manual: bool,
+}
+
+#[derive(Default)]
+struct TimerState {
+    due: BinaryHeap<Reverse<(Instant, SessionId)>>,
+    started: bool,
+    stop: bool,
+}
+
+impl Timers {
+    fn new(manual: bool) -> Self {
+        Self { state: Mutex::default(), wake: Condvar::new(), manual }
     }
 
-    /// How many times an attachment has been overrun.
-    pub fn overruns(&self) -> usize {
-        self.overruns.load(Ordering::SeqCst)
-    }
-
-    /// Adds `n` if that keeps the backlog within its cap.
-    pub(crate) fn try_add(&self, n: usize) -> bool {
-        match self.queued.try_update(Ordering::SeqCst, Ordering::SeqCst, |q| (q + n <= self.cap).then_some(q + n)) {
-            Ok(before) => {
-                self.peak.fetch_max(before + n, Ordering::SeqCst);
-                true
+    /// Called with `sessions` locked. False if no timer thread could be started: send it now.
+    fn arm(self: &Arc<Self>, sessions: &Sessions, at: Instant, id: SessionId) -> bool {
+        let mut st = self.state.lock().unwrap();
+        if !st.started && !self.manual {
+            let (timers, sessions) = (Arc::clone(self), Arc::downgrade(sessions));
+            if std::thread::Builder::new().name("pty-coalesce".into()).spawn(move || timers.run(&sessions)).is_err() {
+                return false;
             }
-            Err(_) => {
-                self.overruns.fetch_add(1, Ordering::SeqCst);
-                false
-            }
+            st.started = true;
         }
+        st.due.push(Reverse((at, id)));
+        drop(st);
+        self.wake.notify_one();
+        true
     }
 
-    /// Adds `n` whatever the cap (a replay: the consumer asked for it, or is being resynced).
-    pub(crate) fn add(&self, n: usize) {
-        let now = self.queued.fetch_add(n, Ordering::SeqCst) + n;
-        self.peak.fetch_max(now, Ordering::SeqCst);
-    }
-
-    /// `n` bytes have been delivered, or dropped: they are no longer queued.
-    pub fn release(&self, n: usize) {
-        if n == 0 {
-            return;
-        }
-        let before = self.queued.fetch_sub(n, Ordering::SeqCst);
-        debug_assert!(before >= n, "released {n} of {before} queued bytes");
-        if before >= self.low_water && before - n < self.low_water {
-            self.drained.notify_waiters();
-        }
-    }
-
-    /// Returns once less than the low-water mark is queued.
-    pub async fn below_low_water(&self) {
+    fn run(&self, sessions: &Weak<Mutex<HashMap<SessionId, Session>>>) {
         loop {
-            let drained = self.drained.notified();
-            tokio::pin!(drained);
-            // Registered before the check, so a release in between still wakes this.
-            drained.as_mut().enable();
-            if self.queued() < self.low_water {
-                return;
+            let next = {
+                let mut st = self.state.lock().unwrap();
+                loop {
+                    if st.stop {
+                        return;
+                    }
+                    if let Some(Reverse((at, _))) = st.due.peek() {
+                        break *at;
+                    }
+                    st = self.wake.wait(st).unwrap();
+                }
+            };
+            let now = Instant::now();
+            if next > now {
+                // Every deadline is an arrival plus the same window, so none armed meanwhile is
+                // earlier than this one.
+                std::thread::sleep(next - now);
+                continue;
             }
-            drained.await;
+            let Some(sessions) = sessions.upgrade() else { return };
+            fire_due(&sessions, self, now);
+        }
+    }
+
+    fn stop(&self) {
+        self.state.lock().unwrap().stop = true;
+        self.wake.notify_one();
+    }
+}
+
+/// Broadcasts every held batch that is due at `now`.
+fn fire_due(sessions: &Sessions, timers: &Timers, now: Instant) {
+    let ids: Vec<SessionId> = {
+        let mut st = timers.state.lock().unwrap();
+        std::iter::from_fn(|| match st.due.peek() {
+            Some(Reverse((at, _))) if *at <= now => st.due.pop().map(|Reverse((_, id))| id),
+            _ => None,
+        })
+        .collect()
+    };
+    if ids.is_empty() {
+        return;
+    }
+    let mut map = sessions.lock().unwrap();
+    for id in ids {
+        if let Some(s) = map.get_mut(&id)
+            && let Some(chunk) = s.out.due(now)
+        {
+            s.deliver(chunk);
         }
     }
 }
@@ -126,13 +259,9 @@ pub struct Attachment {
     /// [`Self::snapshot`].
     pub replay_frame: Vec<u8>,
     /// Live events after the snapshot. Ends (`recv()` returns `None`) after `Exited`; for a session
-    /// that had already exited when attached (`info.alive == false`), it ends at once. A bounded
-    /// attachment's stream also ends, without `Exited`, when it is overrun.
+    /// that had already exited when attached (`info.alive == false`), it ends at once.
     pub events: UnboundedReceiver<Event>,
     pub subscriber: u64,
-    /// Set when the attachment is overrun (and by its consumer when it lets go of it): whatever
-    /// of its output is still queued is stale and is dropped rather than delivered.
-    pub stale: Arc<AtomicBool>,
 }
 
 impl Attachment {
@@ -142,11 +271,10 @@ impl Attachment {
     }
 }
 
-struct Subscriber {
-    tx: UnboundedSender<Event>,
-    /// `Some` for a bounded attachment.
-    backlog: Option<Arc<Backlog>>,
-    stale: Arc<AtomicBool>,
+enum Subscriber {
+    Channel(UnboundedSender<Event>),
+    /// A client connection's lane.
+    Backlog(Arc<Backlog>, Arc<Lane>),
 }
 
 /// Where a session's process stands.
@@ -166,6 +294,10 @@ struct Session {
     /// Feeds the session's writer thread (see [`SessionManager::send_input`]); `Some` only while
     /// the session is running.
     input: Option<mpsc::Sender<Vec<u8>>>,
+    /// Output not yet recorded or broadcast (see the module docs).
+    out: Coalescer,
+    /// Every output byte the program has written.
+    produced: u64,
 }
 
 impl Session {
@@ -176,6 +308,8 @@ impl Session {
             subscribers: HashMap::new(),
             pty: Pty::Starting { kill_requested: false },
             input: None,
+            out: Coalescer::new(COALESCE_WINDOW, COALESCE_MAX),
+            produced: 0,
         }
     }
 
@@ -183,28 +317,25 @@ impl Session {
         matches!(self.pty, Pty::Starting { .. })
     }
 
-    /// Never blocks: an attachment that cannot take more output is dropped instead (overrun).
+    /// Records a chunk in the scrollback and hands it to every subscriber.
+    fn deliver(&mut self, chunk: Chunk) {
+        self.scrollback.push(&chunk);
+        self.broadcast(Event::Output(self.info.session_id, chunk));
+    }
+
+    /// Sends whatever output is held, due or not (before `Exited`).
+    fn flush(&mut self) {
+        if let Some(chunk) = self.out.take() {
+            self.deliver(chunk);
+        }
+    }
+
+    /// Never blocks: a connection that cannot take more output overruns a lane instead (see
+    /// [`Backlog`]); a subscriber whose stream has ended is dropped.
     fn broadcast(&mut self, ev: Event) {
-        let len = match &ev {
-            Event::Output(_, bytes) => bytes.len(),
-            Event::Exited(..) => 0,
-        };
-        self.subscribers.retain(|_, sub| {
-            if let Some(backlog) = &sub.backlog
-                && len > 0
-                && !backlog.try_add(len)
-            {
-                // Its stream ends here (the sender is dropped), and what it has queued is stale.
-                sub.stale.store(true, Ordering::SeqCst);
-                return false;
-            }
-            if sub.tx.send(ev.clone()).is_ok() {
-                return true;
-            }
-            if let Some(backlog) = &sub.backlog {
-                backlog.release(len);
-            }
-            false
+        self.subscribers.retain(|_, sub| match sub {
+            Subscriber::Channel(tx) => tx.send(ev.clone()).is_ok(),
+            Subscriber::Backlog(backlog, lane) => backlog.push(lane, &ev),
         });
     }
 }
@@ -212,14 +343,27 @@ impl Session {
 type Sessions = Arc<Mutex<HashMap<SessionId, Session>>>;
 
 /// The reader thread's output callback.
-fn record_output(sessions: &Sessions, id: SessionId, bytes: &[u8]) {
-    if let Some(s) = sessions.lock().unwrap().get_mut(&id)
+fn record_output(sessions: &Sessions, timers: &Arc<Timers>, id: SessionId, bytes: &[u8]) {
+    record_output_at(sessions, timers, id, bytes, Instant::now());
+}
+
+fn record_output_at(sessions: &Sessions, timers: &Arc<Timers>, id: SessionId, bytes: &[u8], now: Instant) {
+    let mut map = sessions.lock().unwrap();
+    if let Some(s) = map.get_mut(&id)
         // If the waiter's drain wait timed out, the reader can still deliver bytes after `Exited`;
         // nothing may follow `Exited`, in the stream or in the scrollback a reattach replays.
         && s.info.alive
     {
-        s.scrollback.push(bytes);
-        s.broadcast(Event::Output(id, Arc::from(bytes)));
+        s.produced += bytes.len() as u64;
+        match s.out.push(id, now, bytes) {
+            Push::Send(chunk) => s.deliver(chunk),
+            Push::Hold(Some(due)) => {
+                if !timers.arm(sessions, due, id) {
+                    s.flush();
+                }
+            }
+            Push::Hold(None) => {}
+        }
     }
 }
 
@@ -228,6 +372,7 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
     let released = {
         let mut map = sessions.lock().unwrap();
         map.get_mut(&id).map(|s| {
+            s.flush();
             s.info.alive = false;
             s.info.exit_code = code;
             s.broadcast(Event::Exited(id, code));
@@ -264,6 +409,8 @@ pub const STARTING_WAIT: Duration = Duration::from_secs(2);
 
 pub struct SessionManager {
     sessions: Sessions,
+    /// Sends held output when it is due.
+    timers: Arc<Timers>,
     /// Signalled (with `sessions`) whenever a session stops starting: it runs, or is removed.
     started: Condvar,
     /// Set by `kill_all` under the `sessions` lock; no session is added after that.
@@ -273,10 +420,17 @@ pub struct SessionManager {
     scrollback_cap: usize,
 }
 
+impl Drop for SessionManager {
+    fn drop(&mut self) {
+        self.timers.stop();
+    }
+}
+
 impl SessionManager {
     pub fn new(scrollback_cap: usize) -> Self {
         Self {
             sessions: Arc::default(),
+            timers: Arc::new(Timers::new(false)),
             started: Condvar::new(),
             stopping: AtomicBool::new(false),
             next_id: AtomicU32::new(1),
@@ -305,8 +459,8 @@ impl SessionManager {
         }
 
         let on_output = {
-            let sessions = Arc::clone(&self.sessions);
-            move |bytes: &[u8]| record_output(&sessions, id, bytes)
+            let (sessions, timers) = (Arc::clone(&self.sessions), Arc::clone(&self.timers));
+            move |bytes: &[u8]| record_output(&sessions, &timers, id, bytes)
         };
         let on_exit = {
             let sessions = Arc::clone(&self.sessions);
@@ -351,45 +505,67 @@ impl SessionManager {
         }
     }
 
-    /// Snapshot and subscription are taken under one lock: nothing lost, nothing duplicated.
-    /// A session that is still starting cannot be attached to: it may yet fail to start, and is
+    /// Snapshot and subscription are taken under one lock: nothing lost, nothing duplicated (output
+    /// still held by the session's coalescer is in neither the snapshot nor any stream yet, and
+    /// reaches the new subscriber with everyone else's). A session that is still starting cannot be attached to: it may yet fail to start, and is
     /// then removed without an `Exited`.
     pub fn attach(&self, id: SessionId) -> Result<Attachment> {
-        self.attach_with(id, None)
+        self.attach_with(id)
     }
 
-    /// As [`Self::attach`], with the attachment's output counted in `backlog`: the replay is
-    /// added to it, and the live stream is overrun rather than take it past its cap.
-    pub fn attach_bounded(&self, id: SessionId, backlog: &Arc<Backlog>) -> Result<Attachment> {
-        self.attach_with(id, Some(backlog))
-    }
-
-    fn attach_with(&self, id: SessionId, backlog: Option<&Arc<Backlog>>) -> Result<Attachment> {
+    /// As [`Self::attach`], into a client connection's `backlog`: a new lane there holds
+    /// `Attached`, the replay, `Exited` if the session has ended, then the live stream. Detach
+    /// with the lane's id ([`Lane::id`]).
+    pub fn attach_bounded(&self, id: SessionId, backlog: &Arc<Backlog>) -> Result<Arc<Lane>> {
         let mut map = self.sessions.lock().unwrap();
+        let s = Self::attachable(&mut map, id)?;
+        let subscriber = self.next_subscriber.fetch_add(1, Ordering::SeqCst);
+        let lane = Lane::new(subscriber, id);
+        backlog.open(&lane, s.info.clone(), Self::replay_frame(s));
+        if s.info.alive {
+            s.subscribers.insert(subscriber, Subscriber::Backlog(Arc::clone(backlog), Arc::clone(&lane)));
+        }
+        Ok(lane)
+    }
+
+    fn attach_with(&self, id: SessionId) -> Result<Attachment> {
+        let mut map = self.sessions.lock().unwrap();
+        let s = Self::attachable(&mut map, id)?;
+        let (tx, rx) = unbounded_channel();
+        let subscriber = self.next_subscriber.fetch_add(1, Ordering::SeqCst);
+        let replay_frame = Self::replay_frame(s);
+        // An exited session sends nothing more, so its subscriber's channel ends straight away.
+        if s.info.alive {
+            s.subscribers.insert(subscriber, Subscriber::Channel(tx));
+        }
+        Ok(Attachment { info: s.info.clone(), replay_frame, events: rx, subscriber })
+    }
+
+    fn attachable(map: &mut HashMap<SessionId, Session>, id: SessionId) -> Result<&mut Session> {
         let s = map.get_mut(&id).ok_or_else(|| anyhow!("no session {id}"))?;
         if s.is_starting() {
             bail!("session {id} is still starting");
         }
-        let (tx, rx) = unbounded_channel();
-        let subscriber = self.next_subscriber.fetch_add(1, Ordering::SeqCst);
-        let stale = Arc::new(AtomicBool::new(false));
-        let mut replay_frame = Vec::with_capacity(FRAME_HEADER + s.scrollback.len());
-        replay_frame.extend_from_slice(&id.to_le_bytes());
-        s.scrollback.append_to(&mut replay_frame);
-        if let Some(backlog) = backlog {
-            backlog.add(replay_frame.len() - FRAME_HEADER);
-        }
-        // An exited session sends nothing more, so its subscriber's channel ends straight away.
-        if s.info.alive {
-            s.subscribers.insert(subscriber, Subscriber { tx, backlog: backlog.cloned(), stale: Arc::clone(&stale) });
-        }
-        Ok(Attachment { info: s.info.clone(), replay_frame, events: rx, subscriber, stale })
+        Ok(s)
+    }
+
+    /// The scrollback as an output frame, copied once.
+    fn replay_frame(s: &Session) -> Vec<u8> {
+        let mut frame = Vec::with_capacity(FRAME_HEADER + s.scrollback.len());
+        frame.extend_from_slice(&s.info.session_id.to_le_bytes());
+        s.scrollback.append_to(&mut frame);
+        frame
     }
 
     pub fn detach(&self, id: SessionId, subscriber: u64) {
         if let Some(s) = self.sessions.lock().unwrap().get_mut(&id) {
             s.subscribers.remove(&subscriber);
         }
+    }
+
+    /// Every output byte session `id` has produced so far (`None`: no such session).
+    pub fn output_bytes(&self, id: SessionId) -> Option<u64> {
+        self.sessions.lock().unwrap().get(&id).map(|s| s.produced)
     }
 
     /// Whether `id` is a session whose program has not exited (false for an unknown session).
@@ -502,83 +678,200 @@ mod tests {
         SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None }
     }
 
-    fn live_session_without_process(id: SessionId, subscribers: impl IntoIterator<Item = (u64, Subscriber)>) -> Sessions {
+    /// Sessions with no process (only `alive` matters to these tests), each with `subscribers`.
+    fn sessions_without_process(of: impl IntoIterator<Item = (SessionId, Vec<(u64, Subscriber)>)>) -> Sessions {
         let sessions: Sessions = Arc::default();
-        let mut s = Session::new(info(id), 1024);
-        s.pty = Pty::Released; // no process: only `alive` matters to these tests
-        s.subscribers.extend(subscribers);
-        sessions.lock().unwrap().insert(id, s);
+        add_sessions(&sessions, of);
         sessions
+    }
+
+    fn add_sessions(sessions: &Sessions, of: impl IntoIterator<Item = (SessionId, Vec<(u64, Subscriber)>)>) {
+        for (id, subscribers) in of {
+            let mut s = Session::new(info(id), 1024);
+            s.pty = Pty::Released;
+            s.subscribers.extend(subscribers);
+            sessions.lock().unwrap().insert(id, s);
+        }
+    }
+
+    fn live_session_without_process(id: SessionId, subscribers: impl IntoIterator<Item = (u64, Subscriber)>) -> Sessions {
+        sessions_without_process([(id, subscribers.into_iter().collect())])
+    }
+
+    /// A channel subscriber `key`, and its event stream.
+    fn subscriber(key: u64) -> ((u64, Subscriber), UnboundedReceiver<Event>) {
+        let (tx, rx) = unbounded_channel();
+        ((key, Subscriber::Channel(tx)), rx)
+    }
+
+    fn out(id: SessionId, s: &str) -> Event {
+        Event::Output(id, Chunk::new(id, s.as_bytes()))
+    }
+
+    fn drain(rx: &mut UnboundedReceiver<Event>) -> Vec<Event> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    fn sent(p: Push) -> String {
+        match p {
+            Push::Send(c) => String::from_utf8_lossy(&c).into_owned(),
+            held => panic!("expected a send, got {held:?}"),
+        }
+    }
+
+    const MS: Duration = Duration::from_millis(1);
+    const US: Duration = Duration::from_micros(1);
+
+    /// Far apart from each other (more than the window): the arrival times of quiet output.
+    fn quiet(t0: Instant, n: u32) -> Instant {
+        t0 + COALESCE_WINDOW * 10 * n
     }
 
     /// The drain wait after exit is bounded, so the reader can deliver bytes after `Exited`. They
     /// must reach neither subscribers nor the scrollback that a reattach replays.
     #[test]
     fn output_delivered_after_exit_is_dropped() {
-        let (tx, mut rx) = unbounded_channel();
-        let sessions = live_session_without_process(1, [(1, Subscriber { tx, backlog: None, stale: Arc::default() })]);
+        let (sub, mut rx) = subscriber(1);
+        let sessions = live_session_without_process(1, [sub]);
+        let timers = Arc::new(Timers::new(true));
+        let t0 = Instant::now();
 
-        record_output(&sessions, 1, b"before");
+        record_output_at(&sessions, &timers, 1, b"before", t0);
         record_exit(&sessions, 1, Some(0));
-        record_output(&sessions, 1, b"late");
+        record_output_at(&sessions, &timers, 1, b"late", quiet(t0, 1));
 
         assert_eq!(sessions.lock().unwrap()[&1].scrollback.snapshot(), b"before");
-        assert_eq!(rx.try_recv().unwrap(), Event::Output(1, Arc::from(&b"before"[..])));
+        assert_eq!(rx.try_recv().unwrap(), out(1, "before"));
         assert_eq!(rx.try_recv().unwrap(), Event::Exited(1, Some(0)));
         assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
     }
 
-    /// A chunk that would take a bounded attachment's backlog past its cap ends that attachment's
-    /// stream and marks it stale; nothing is added for it, and an unbounded attachment of the same
-    /// session carries on. The PTY reader is never held up.
+    /// The gate for keystroke echo: output after a quiet period is broadcast before
+    /// `record_output` returns, and arms no timer. On this clock no time passes at all, so any
+    /// wait would show.
     #[test]
-    fn an_attachment_whose_backlog_is_full_is_overrun_not_waited_for() {
-        let backlog = Arc::new(Backlog::new(10, 4));
-        let (bounded_tx, mut bounded) = unbounded_channel();
-        let (free_tx, mut free) = unbounded_channel();
-        let stale = Arc::new(AtomicBool::new(false));
-        let sessions = live_session_without_process(
-            1,
-            [
-                (1, Subscriber { tx: bounded_tx, backlog: Some(Arc::clone(&backlog)), stale: Arc::clone(&stale) }),
-                (2, Subscriber { tx: free_tx, backlog: None, stale: Arc::default() }),
-            ],
-        );
+    fn a_lone_chunk_after_quiet_is_sent_at_once_without_a_timer() {
+        let (sub, mut rx) = subscriber(1);
+        let sessions = live_session_without_process(1, [sub]);
+        let timers = Arc::new(Timers::new(true));
+        let t0 = Instant::now();
+        record_output_at(&sessions, &timers, 1, b"k", t0);
+        assert_eq!(drain(&mut rx), vec![out(1, "k")], "the first output was held back");
+        record_output_at(&sessions, &timers, 1, b"e", t0 + COALESCE_WINDOW);
+        assert_eq!(drain(&mut rx), vec![out(1, "e")], "output a whole window after the last was held back");
+        assert!(timers.state.lock().unwrap().due.is_empty(), "a timer was armed for quiet output");
+        assert_eq!(sessions.lock().unwrap()[&1].scrollback.snapshot(), b"ke");
+    }
 
-        record_output(&sessions, 1, b"123456");
-        record_output(&sessions, 1, b"7890"); // exactly at the cap: still fits
-        assert!(!stale.load(Ordering::SeqCst));
-        record_output(&sessions, 1, b"x"); // one over
-        record_output(&sessions, 1, b"y");
-
-        assert!(stale.load(Ordering::SeqCst), "not marked stale");
-        assert_eq!((backlog.queued(), backlog.peak(), backlog.overruns()), (10, 10, 1));
-        assert_eq!(bounded.try_recv().unwrap(), Event::Output(1, Arc::from(&b"123456"[..])));
-        assert_eq!(bounded.try_recv().unwrap(), Event::Output(1, Arc::from(&b"7890"[..])));
-        assert_eq!(bounded.try_recv(), Err(TryRecvError::Disconnected), "an overrun stream must end");
-        let got: Vec<_> = std::iter::from_fn(|| free.try_recv().ok()).collect();
-        assert_eq!(got.len(), 4, "the unbounded attachment lost output: {got:?}");
-        assert_eq!(sessions.lock().unwrap()[&1].subscribers.len(), 1);
+    /// Back to back (within the window of the previous chunk): held and merged into one chunk,
+    /// sent when the window since the first held chunk has passed, and not before.
+    #[test]
+    fn back_to_back_chunks_are_merged_until_the_window_has_passed() {
+        let mut c = Coalescer::new(MS, 1024);
+        let t0 = Instant::now();
+        assert_eq!(sent(c.push(1, t0, b"a")), "a", "the first chunk after quiet goes out at once");
+        let due = t0 + 100 * US + MS;
+        assert_eq!(c.push(1, t0 + 100 * US, b"b"), Push::Hold(Some(due)));
+        assert_eq!(c.push(1, t0 + 600 * US, b"c"), Push::Hold(None), "one timer per batch");
+        assert_eq!(c.push(1, t0 + 1050 * US, b"d"), Push::Hold(None), "still within the window of the previous chunk");
+        assert_eq!(c.due(due - US), None, "sent before its window had passed");
+        let batch = c.due(due).expect("not sent when due");
+        assert_eq!(&*batch, b"bcd");
+        assert_eq!(batch.frame()[..FRAME_HEADER], 1u32.to_le_bytes(), "the batch is a frame of its session");
+        assert_eq!(c.due(due + MS), None, "sent twice");
+        // Still back to back: the next batch starts at once, with a timer of its own.
+        assert_eq!(c.push(1, due + 200 * US, b"e"), Push::Hold(Some(due + 200 * US + MS)));
+        // Late timer: a chunk arriving after the deadline goes out with the batch.
+        assert_eq!(sent(c.push(1, due + 1300 * US, b"f")), "ef");
+        // Quiet again: straight out.
+        assert_eq!(sent(c.push(1, due + 1300 * US + MS, b"g")), "g");
+        assert_eq!(c.take(), None);
     }
 
     #[test]
-    fn released_bytes_leave_the_backlog_and_wake_a_waiter_below_low_water() {
-        let backlog = Arc::new(Backlog::new(100, 10));
-        assert!(backlog.try_add(60));
-        backlog.add(200); // a replay may exceed the cap
-        assert_eq!((backlog.queued(), backlog.peak()), (260, 260));
+    fn a_held_batch_goes_out_as_soon_as_it_reaches_the_size_cap() {
+        let mut c = Coalescer::new(MS, 10);
+        let t0 = Instant::now();
+        assert_eq!(sent(c.push(1, t0, b"x")), "x");
+        assert!(matches!(c.push(1, t0 + US, b"1234"), Push::Hold(Some(_))));
+        assert_eq!(c.push(1, t0 + 2 * US, b"5678"), Push::Hold(None));
+        assert_eq!(sent(c.push(1, t0 + 3 * US, b"90ab")), "1234567890ab", "not sent at the size cap");
+        assert_eq!(c.due(t0 + 10 * MS), None, "the timer of a batch sent early must find nothing");
+        assert!(matches!(c.push(1, t0 + 4 * US, b"c"), Push::Hold(Some(_))), "the next batch needs a timer of its own");
+    }
+
+    /// The timer sends a held batch to its own session's subscribers only, as that session's
+    /// frame, and each session's batch holds only its own output however their chunks interleave.
+    #[test]
+    fn interleaved_sessions_are_merged_separately() {
+        let (sub1, mut rx1) = subscriber(1);
+        let (sub2, mut rx2) = subscriber(2);
+        let sessions = sessions_without_process([(1, vec![sub1]), (2, vec![sub2])]);
+        let timers = Arc::new(Timers::new(true));
+        let t0 = Instant::now();
+        for (i, (id, s)) in [(1, "a"), (2, "A"), (1, "b"), (2, "B"), (1, "c"), (2, "C")].into_iter().enumerate() {
+            record_output_at(&sessions, &timers, id, s.as_bytes(), t0 + 10 * US * i as u32);
+        }
+        assert_eq!((drain(&mut rx1), drain(&mut rx2)), (vec![out(1, "a")], vec![out(2, "A")]));
+        fire_due(&sessions, &timers, t0 + 5 * MS);
+        let (got1, got2) = (drain(&mut rx1), drain(&mut rx2));
+        assert_eq!((got1, got2), (vec![out(1, "bc")], vec![out(2, "BC")]));
+        assert_eq!(sessions.lock().unwrap()[&2].scrollback.snapshot(), b"ABC");
+    }
+
+    /// Exit sends what is held first: nothing is lost, and nothing follows `Exited`.
+    #[test]
+    fn exit_sends_held_output_first() {
+        let (sub, mut rx) = subscriber(1);
+        let sessions = live_session_without_process(1, [sub]);
+        let timers = Arc::new(Timers::new(true));
+        let t0 = Instant::now();
+        record_output_at(&sessions, &timers, 1, b"a", t0);
+        record_output_at(&sessions, &timers, 1, b"b", t0 + US);
+        record_exit(&sessions, 1, Some(3));
+        assert_eq!(drain(&mut rx), vec![out(1, "a"), out(1, "b"), Event::Exited(1, Some(3))]);
+        fire_due(&sessions, &timers, t0 + 5 * MS);
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
+    }
+
+    /// The real timer thread sends a held batch with no further output to push it out.
+    #[test]
+    fn the_timer_thread_sends_a_held_batch() {
+        let (sub, mut rx) = subscriber(1);
+        let sessions = live_session_without_process(1, [sub]);
+        let timers = Arc::new(Timers::new(false));
+        let t0 = Instant::now();
+        record_output_at(&sessions, &timers, 1, b"a", t0);
+        record_output_at(&sessions, &timers, 1, b"b", t0);
+        assert_eq!(drain(&mut rx), vec![out(1, "a")]);
         let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
-        rt.block_on(async {
-            let waiter = tokio::spawn({
-                let backlog = Arc::clone(&backlog);
-                async move { backlog.below_low_water().await }
-            });
-            tokio::task::yield_now().await;
-            backlog.release(251); // 9 left: below the mark
-            tokio::time::timeout(Duration::from_secs(5), waiter).await.expect("waiter not woken").unwrap();
-        });
-        assert_eq!(backlog.queued(), 9);
-        assert!(!backlog.try_add(92) && backlog.try_add(91));
+        let got = rt.block_on(async { tokio::time::timeout(Duration::from_secs(10), rx.recv()).await });
+        assert_eq!(got.expect("the held batch never went out"), Some(out(1, "b")));
+        timers.stop();
+    }
+
+    /// Through the sessions: output of session 2 that does not fit overruns session 1, which holds
+    /// the connection's backlog. Session 1's lane is gone at once, its subscriber entry at its next
+    /// output, its channel subscriber carries on, and the PTY reader is never held up.
+    #[test]
+    fn an_overrun_ends_the_responsible_stream_not_the_arriving_one() {
+        let (tx, mut reports) = unbounded_channel();
+        let backlog = Arc::new(Backlog::with_reports(10, 4, tx));
+        let (free, mut free_rx) = subscriber(12);
+        let m = SessionManager::new(1024);
+        let sessions = Arc::clone(&m.sessions);
+        add_sessions(&sessions, [(1, vec![free]), (2, vec![])]);
+        let (big, small) = (m.attach_bounded(1, &backlog).unwrap(), m.attach_bounded(2, &backlog).unwrap());
+        let timers = Arc::new(Timers::new(true));
+        let t0 = Instant::now();
+        record_output_at(&sessions, &timers, 1, b"12345678", t0);
+        record_output_at(&sessions, &timers, 2, b"xyz", quiet(t0, 1));
+        assert!(big.is_stale() && !small.is_stale());
+        assert_eq!(reports.try_recv().map(|l| l.session()), Ok(1));
+        assert_eq!((backlog.queued_for(&big), backlog.queued_for(&small), backlog.queued()), (0, 3, 3));
+        record_output_at(&sessions, &timers, 1, b"more", quiet(t0, 2));
+        assert_eq!(sessions.lock().unwrap()[&1].subscribers.len(), 1, "the overrun subscriber is still subscribed");
+        assert_eq!(drain(&mut free_rx), vec![out(1, "12345678"), out(1, "more")], "the channel subscriber lost output");
     }
 
     /// A session whose process has not started yet may still fail to start, and is then removed
@@ -608,10 +901,11 @@ mod tests {
         s.pty = Pty::Released;
         s.scrollback.push(b"abcdef"); // wraps: kept "cdef"
         m.sessions.lock().unwrap().insert(7, s);
-        let backlog = Arc::new(Backlog::new(1, 1));
-        let a = m.attach_bounded(7, &backlog).unwrap();
+        let a = m.attach(7).unwrap();
         assert_eq!(a.replay_frame, kaava_ipc::encode_output(7, b"cdef"));
         assert_eq!(a.snapshot(), b"cdef");
-        assert_eq!(backlog.queued(), 4, "the replay counts toward the backlog");
+        let backlog = Arc::new(Backlog::new(1, 1));
+        let lane = m.attach_bounded(7, &backlog).unwrap();
+        assert_eq!((backlog.queued(), backlog.queued_for(&lane)), (4, 4), "the replay counts toward the backlog");
     }
 }

@@ -8,4 +8,4 @@ pub mod paths;
 
 pub use endpoint::Endpoint;
 pub use frame::{decode_output, encode_output};
-pub use messages::{ClientMsg, Program, ServerMsg, SessionId, SessionInfo};
+pub use messages::{ClientMsg, FEATURE_FOCUS, Program, ServerMsg, SessionId, SessionInfo};

@@ -14,7 +14,7 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import './styles.css';
-import { decodeOutput, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo } from './protocol';
+import { decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo } from './protocol';
 import { pasteText, rightClickAction } from './clipboard';
 import { decideKey } from './keyhandler';
 import { linkToOpen } from './links';
@@ -75,6 +75,8 @@ let active: Tab | null = null;
 let socket: WebSocket | null = null;
 /** The token of the endpoint the current socket was opened with. */
 let socketToken: string | null = null;
+/** `features` from this connection's `welcome` (none until then, and from older supervisors). */
+let features: readonly string[] = [];
 /** connecting: an attempt is under way; open: welcomed; down: nothing is (re)trying. */
 let link: 'connecting' | 'open' | 'down' = 'down';
 /** The next `sessions` reply is the first since start (or since the sessions ended). */
@@ -309,6 +311,13 @@ function activate(tab: Tab): void {
   switchWebgl(tab, order, webglOps);
   tab.fit.fit();
   tab.term.focus();
+  sendFocus();
+}
+
+/** Tells the supervisor which session is shown: its output goes first (protocol.ts, `focus`). */
+function sendFocus(): void {
+  const m = focusMsg(features, active && !active.orphan ? active.view.info.session_id : null);
+  if (m) send(m);
 }
 
 function spawn(program: Program): void {
@@ -340,6 +349,7 @@ function restore(sessions: SessionInfo[]): void {
   for (const s of plan.create) createTab(s, false);
   if (!active && order.length > 0) activate(order[0]);
   for (const id of plan.attach) send(msg.attach(id));
+  sendFocus(); // a new connection knows no focus yet
   for (const program of plan.spawn) spawn(program);
 }
 
@@ -391,6 +401,7 @@ function apply(step: Step): void {
 function onServer(m: ServerMsg): void {
   switch (m.type) {
     case 'welcome':
+      features = m.features ?? [];
       link = 'open';
       setOffline(false);
       apply(policy.welcome(m.supervisor_version, socketToken ?? ''));
@@ -452,6 +463,7 @@ async function connect(via: Via): Promise<void> {
   ws.binaryType = 'arraybuffer';
   socket = ws;
   socketToken = token;
+  features = []; // until this supervisor's welcome says otherwise
   ws.addEventListener('open', () => send(msg.hello(token)));
   ws.addEventListener('message', (ev) => {
     if (socket !== ws) return;

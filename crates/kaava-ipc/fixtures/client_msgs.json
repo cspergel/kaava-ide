@@ -8,5 +8,6 @@
   { "name": "input",        "json": { "type": "input", "session_id": 3, "data": "\u0003" } },
   { "name": "resize",       "json": { "type": "resize", "session_id": 3, "cols": 100, "rows": 30 } },
   { "name": "kill",         "json": { "type": "kill", "session_id": 3 } },
-  { "name": "shutdown",     "json": { "type": "shutdown" } }
+  { "name": "shutdown",     "json": { "type": "shutdown" } },
+  { "name": "focus",        "json": { "type": "focus", "session_id": 3 } }
 ]

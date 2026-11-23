@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import clientFixtures from '../../../crates/kaava-ipc/fixtures/client_msgs.json';
 import serverFixtures from '../../../crates/kaava-ipc/fixtures/server_msgs.json';
 import frameFixtures from '../../../crates/kaava-ipc/fixtures/output_frames.json';
-import { UNAUTHORIZED, decodeOutput, msg, parseServerMsg, type ClientMsg } from './protocol';
+import { FEATURE_FOCUS, UNAUTHORIZED, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg } from './protocol';
 
 // The fixtures are shared with crates/kaava-ipc/tests/{contract,server_contract}.rs, which check that
 // the Rust side parses and produces exactly the same JSON and frames.
@@ -18,6 +18,7 @@ const built: Record<string, ClientMsg> = {
   resize: msg.resize(3, 100, 30),
   kill: msg.kill(3),
   shutdown: msg.shutdown(),
+  focus: msg.focus(3),
 };
 
 describe('client messages', () => {
@@ -26,6 +27,25 @@ describe('client messages', () => {
   });
   it('serialize to the fixture JSON', () => {
     for (const f of clientFixtures) expect(JSON.parse(JSON.stringify(built[f.name])), f.name).toEqual(f.json);
+  });
+});
+
+describe('focusMsg', () => {
+  it('is sent only to a supervisor whose welcome lists the feature', () => {
+    const welcome = (name: string) => {
+      const m = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === name)!.json));
+      return m?.type === 'welcome' ? m.features : undefined;
+    };
+    expect(welcome('welcome')).toContain(FEATURE_FOCUS);
+    expect(focusMsg(welcome('welcome'), 7)).toEqual({ type: 'focus', session_id: 7 });
+    expect(focusMsg(welcome('welcome_no_features'), 7)).toBeNull();
+    // An older supervisor's welcome has no `features` at all; it would answer `focus` with an error.
+    const old = parseServerMsg('{"type":"welcome","supervisor_version":"0.0.0"}');
+    expect(old).toEqual({ type: 'welcome', supervisor_version: '0.0.0' });
+    expect(focusMsg(old?.type === 'welcome' ? old.features : undefined, 7)).toBeNull();
+  });
+  it('is not sent when no tab is shown', () => {
+    expect(focusMsg([FEATURE_FOCUS], null)).toBeNull();
   });
 });
 
@@ -67,6 +87,8 @@ describe('parseServerMsg', () => {
     expect(parseServerMsg('{"type":"sessions"}')).toBeNull();
     expect(parseServerMsg('{"type":"error"}')).toBeNull();
     expect(parseServerMsg('{"type":"welcome"}')).toBeNull();
+    expect(parseServerMsg('{"type":"welcome","supervisor_version":"1","features":"focus"}')).toBeNull();
+    expect(parseServerMsg('{"type":"welcome","supervisor_version":"1","features":[1]}')).toBeNull();
   });
   it('accepts only u32 session ids and exit codes, as the Rust side does', () => {
     const exited = (id: string, code: string) => parseServerMsg(`{"type":"exited","session_id":${id},"exit_code":${code}}`);

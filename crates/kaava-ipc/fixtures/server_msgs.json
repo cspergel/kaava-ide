@@ -1,5 +1,6 @@
 [
-  { "name": "welcome",          "json": { "type": "welcome", "supervisor_version": "0.0.1" } },
+  { "name": "welcome",          "json": { "type": "welcome", "supervisor_version": "0.0.1", "features": ["focus"] } },
+  { "name": "welcome_no_features", "json": { "type": "welcome", "supervisor_version": "0.0.1", "features": [] } },
   { "name": "spawned",          "json": { "type": "spawned", "session": { "session_id": 1, "title": "S01 · Claude Code", "program": "claude", "alive": true, "exit_code": null } } },
   { "name": "sessions_empty",   "json": { "type": "sessions", "sessions": [] } },
   { "name": "sessions",         "json": { "type": "sessions", "sessions": [

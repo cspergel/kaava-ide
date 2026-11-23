@@ -32,13 +32,27 @@ pub enum ClientMsg {
     /// Kills a live session; removes an already-exited session from the list.
     Kill { session_id: SessionId },
     Shutdown,
+    /// Optional, and only to a supervisor whose `welcome` lists [`FEATURE_FOCUS`]: the session the
+    /// client shows. Its output is sent first and it is the last to be overrun when the client
+    /// falls behind; a hidden session that keeps flooding after an overrun is resynced once it is
+    /// shown or has quietened down. No reply. Sent on every tab switch, and after each `welcome`.
+    Focus { session_id: SessionId },
 }
+
+/// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
+pub const FEATURE_FOCUS: &str = "focus";
 
 /// Supervisor → client text frames. PTY output travels as binary frames (see `frame`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
-    Welcome { supervisor_version: String },
+    /// `features`: optional messages this supervisor understands (e.g. [`FEATURE_FOCUS`]). Absent
+    /// from older supervisors, so a client must not send such a message unless it is listed.
+    Welcome {
+        supervisor_version: String,
+        #[serde(default)]
+        features: Vec<String>,
+    },
     Spawned { session: SessionInfo },
     Sessions { sessions: Vec<SessionInfo> },
     /// The reply to an attach, or an unsolicited resync. The next output frame for the session is

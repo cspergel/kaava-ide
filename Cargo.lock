@@ -2079,10 +2079,12 @@ name = "kaava-supervisor"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "bytes",
  "futures-util",
  "kaava-ipc",
  "portable-pty",
  "serde_json",
+ "socket2",
  "tempfile",
  "tokio",
  "tokio-tungstenite",

@@ -22,6 +22,7 @@ fn expected(name: &str) -> ClientMsg {
         "resize" => ClientMsg::Resize { session_id: 3, cols: 100, rows: 30 },
         "kill" => ClientMsg::Kill { session_id: 3 },
         "shutdown" => ClientMsg::Shutdown,
+        "focus" => ClientMsg::Focus { session_id: 3 },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
@@ -29,7 +30,7 @@ fn expected(name: &str) -> ClientMsg {
 #[test]
 fn client_messages_match_shared_fixture_in_both_directions() {
     let fx = fixture();
-    assert_eq!(fx.len(), 10, "every ClientMsg variant needs a fixture entry");
+    assert_eq!(fx.len(), 11, "every ClientMsg variant needs a fixture entry");
     for (name, json) in fx {
         let want = expected(&name);
         let parsed: ClientMsg =
@@ -81,8 +82,13 @@ fn claude_info() -> SessionInfo {
 fn remaining_server_messages_have_the_shape_the_frontend_switches_on() {
     let info_json = json!({"session_id":1,"title":"S01 · Claude","program":"claude","alive":true,"exit_code":null});
     assert_eq!(
-        serde_json::to_value(ServerMsg::Welcome { supervisor_version: "0.0.1".into() }).unwrap(),
-        json!({"type":"welcome","supervisor_version":"0.0.1"})
+        serde_json::to_value(ServerMsg::Welcome { supervisor_version: "0.0.1".into(), features: vec!["focus".into()] }).unwrap(),
+        json!({"type":"welcome","supervisor_version":"0.0.1","features":["focus"]})
+    );
+    // An older supervisor's welcome has no `features`: it understands none of the optional messages.
+    assert_eq!(
+        serde_json::from_value::<ServerMsg>(json!({"type":"welcome","supervisor_version":"0.0.0"})).unwrap(),
+        ServerMsg::Welcome { supervisor_version: "0.0.0".into(), features: vec![] }
     );
     assert_eq!(
         serde_json::to_value(ServerMsg::Sessions { sessions: vec![claude_info()] }).unwrap(),
@@ -101,7 +107,7 @@ fn remaining_server_messages_have_the_shape_the_frontend_switches_on() {
 #[test]
 fn server_messages_round_trip() {
     let all = [
-        ServerMsg::Welcome { supervisor_version: "0.0.1".into() },
+        ServerMsg::Welcome { supervisor_version: "0.0.1".into(), features: vec![kaava_ipc::FEATURE_FOCUS.into()] },
         ServerMsg::Spawned { session: claude_info() },
         ServerMsg::Sessions { sessions: vec![claude_info()] },
         ServerMsg::Attached { session: claude_info() },

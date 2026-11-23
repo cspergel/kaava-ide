@@ -15,7 +15,8 @@ fn info(session_id: u32, title: &str, program: Program, alive: bool, exit_code: 
 fn expected(name: &str) -> ServerMsg {
     let claude = || info(1, "S01 · Claude Code", Program::Claude, true, None);
     match name {
-        "welcome" => ServerMsg::Welcome { supervisor_version: "0.0.1".into() },
+        "welcome" => ServerMsg::Welcome { supervisor_version: "0.0.1".into(), features: vec!["focus".into()] },
+        "welcome_no_features" => ServerMsg::Welcome { supervisor_version: "0.0.1".into(), features: vec![] },
         "spawned" => ServerMsg::Spawned { session: claude() },
         "sessions_empty" => ServerMsg::Sessions { sessions: vec![] },
         "sessions" => ServerMsg::Sessions {

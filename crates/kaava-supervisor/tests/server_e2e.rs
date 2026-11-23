@@ -134,7 +134,10 @@ async fn server_understands_every_message_of_the_shared_fixture() {
 
     send(&mut c, &mut sent, "hello", get("hello")).await;
     match c.next().await {
-        Frame::Msg(ServerMsg::Welcome { supervisor_version }) => assert_eq!(supervisor_version, env!("CARGO_PKG_VERSION")),
+        Frame::Msg(ServerMsg::Welcome { supervisor_version, features }) => {
+            assert_eq!(supervisor_version, env!("CARGO_PKG_VERSION"));
+            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS]);
+        }
         other => panic!("expected welcome, got {other:?}"),
     }
     send(&mut c, &mut sent, "hello", get("hello")).await;
@@ -163,6 +166,15 @@ async fn server_understands_every_message_of_the_shared_fixture() {
     send(&mut c, &mut sent, "spawn_no_cwd", get("spawn_no_cwd")).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     assert_eq!((session.program, session.alive), (Program::Shell, true));
+
+    // `focus` gets no reply, not even an error for a session that does not exist: the next
+    // message is the reply to the `list` after it.
+    send(&mut c, &mut sent, "focus", get("focus")).await;
+    c.send(&ClientMsg::List).await;
+    match c.next().await {
+        Frame::Msg(ServerMsg::Sessions { .. }) => {}
+        other => panic!("focus was answered: {other:?}"),
+    }
 
     send(&mut c, &mut sent, "shutdown", get("shutdown")).await;
     let served = tokio::time::timeout(T, srv.task.take().unwrap()).await.expect("serve did not return after shutdown");
@@ -519,6 +531,48 @@ async fn a_stalled_client_is_bounded_then_resynced_and_other_clients_are_unaffec
 
     assert_eq!((fast_resyncs, fast_backlog.overruns()), (0, 0), "the client that kept up was disturbed");
     wait_until("every queued byte is released", || slow_backlog.queued() == 0 && fast_backlog.queued() == 0).await;
+}
+
+/// A client that says which tab it shows falls behind a hidden flood: the flood is overrun, not
+/// the visible session, and it is not resynced while it keeps flooding (each resync would send its
+/// whole scrollback ahead of the visible session's echo, only to be overrun again). Once the
+/// client shows it, it is resynced at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hidden_flood_is_resynced_once_shown_not_while_it_floods() {
+    let config = ServerConfig { max_queued_output: 1 << 20, resync_below: 256 << 10, max_queue_age: Duration::from_millis(200), ..ServerConfig::default() };
+    let srv = start_with_config(TOKEN, config).await;
+    let mut c = Client::connect(srv.port, TOKEN).await;
+    let backlog = srv.backlog(0);
+    let (visible, flood) = (c.spawn_shell().await, c.spawn_shell().await);
+    c.attach(visible).await;
+    c.attach(flood).await;
+    c.send(&ClientMsg::Focus { session_id: visible }).await;
+    c.run_marker(visible, "kaava-", "visible").await;
+    c.run_marker(flood, "kaava-", "flood").await;
+
+    // From here until the overrun the client does not read.
+    c.input(flood, &format!("& '{FLOOD}'\r")).await;
+    wait_until("the hidden flood is overrun", || backlog.overruns() > 0).await;
+
+    // Reading again, for a while: the flood goes on, and its tab must not be reset meanwhile.
+    let mut attached = Vec::new();
+    let until = tokio::time::Instant::now() + Duration::from_millis(1500);
+    while let Ok(frame) = tokio::time::timeout_at(until, c.next()).await {
+        match frame {
+            Frame::Msg(ServerMsg::Attached { session }) => attached.push(session.session_id),
+            Frame::Msg(ServerMsg::Error { message }) => panic!("supervisor error: {message}"),
+            Frame::Closed => panic!("closed"),
+            _ => {}
+        }
+    }
+    assert!(srv.manager.is_alive(flood), "the flood ended: the test did not exercise a flood");
+    assert_eq!(attached, Vec::<SessionId>::new(), "resynced while it was hidden and flooding");
+    c.run_marker(visible, "kaava-", "still-live").await;
+
+    // Shown: resynced at once.
+    c.send(&ClientMsg::Focus { session_id: flood }).await;
+    c.expect(|m| matches!(m, ServerMsg::Attached { session } if session.session_id == flood)).await;
+    c.send(&ClientMsg::Kill { session_id: flood }).await;
 }
 
 /// Attaching while a session floods: `Attached` comes first, then the replay, then live output,

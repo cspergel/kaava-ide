@@ -1,3 +1,4 @@
+pub mod backlog;
 pub mod dll_search;
 pub mod environment;
 pub mod instance;

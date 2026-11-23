@@ -9,12 +9,17 @@
 // - Drop output frames (and `exited`) for sessions the client has no terminal for or has detached
 //   from. `detach` gets no reply, and output already queued for it may still arrive.
 // - Every `attached` — the reply to an attach or re-attach, or an unsolicited resync for a session
-//   the client is already attached to (it fell more than 8 MiB behind) — means: reset that
+//   the client is already attached to (it fell more than 8 MiB or 500 ms behind) — means: reset that
 //   session's terminal; the next output frame for it is always the replay of its whole scrollback
 //   (a header-only frame when the scrollback is empty). For a session that has already exited,
 //   `exited` follows the replay.
 // - `kill` on a live session ends it and `exited` follows; on an exited session it removes it from
 //   the list, with no reply.
+// - `focus` (optional) names the session the client shows: the supervisor sends its output first
+//   and overruns it last when the client falls behind; a hidden session that keeps flooding after
+//   an overrun is resynced once it is shown or has quietened. Send it only if `welcome.features`
+//   lists FEATURE_FOCUS (older supervisors answer an unknown message with an `error`), on every
+//   tab switch and after every `welcome`. It gets no reply.
 // - Any other failure is an `error` whose message is human-readable text, e.g. "no session 3",
 //   "already attached to session 3", "session 3 has exited", "session 3 is still starting",
 //   "supervisor is stopping", "bad message: …", "spawn failed: …". Only UNAUTHORIZED is meant
@@ -39,10 +44,11 @@ export type ClientMsg =
   | { type: 'input'; session_id: SessionId; data: string }
   | { type: 'resize'; session_id: SessionId; cols: number; rows: number }
   | { type: 'kill'; session_id: SessionId }
-  | { type: 'shutdown' };
+  | { type: 'shutdown' }
+  | { type: 'focus'; session_id: SessionId };
 
 export type ServerMsg =
-  | { type: 'welcome'; supervisor_version: string }
+  | { type: 'welcome'; supervisor_version: string; features?: string[] }
   | { type: 'spawned'; session: SessionInfo }
   | { type: 'sessions'; sessions: SessionInfo[] }
   | { type: 'attached'; session: SessionInfo }
@@ -51,6 +57,9 @@ export type ServerMsg =
 
 /** The `error` message the server sends to a client whose `hello` is wrong, just before closing. */
 export const UNAUTHORIZED = 'unauthorized';
+
+/** In `welcome.features`: the supervisor understands `focus`. */
+export const FEATURE_FOCUS = 'focus';
 
 export const msg = {
   hello: (token: string): ClientMsg => ({ type: 'hello', token }),
@@ -62,7 +71,16 @@ export const msg = {
   resize: (session_id: SessionId, cols: number, rows: number): ClientMsg => ({ type: 'resize', session_id, cols, rows }),
   kill: (session_id: SessionId): ClientMsg => ({ type: 'kill', session_id }),
   shutdown: (): ClientMsg => ({ type: 'shutdown' }),
+  focus: (session_id: SessionId): ClientMsg => ({ type: 'focus', session_id }),
 };
+
+/**
+ * The `focus` to send for the tab shown, or null: none is shown, or the supervisor (`features`
+ * from its `welcome`; absent from older ones) does not understand it.
+ */
+export function focusMsg(features: readonly string[] | undefined, shown: SessionId | null): ClientMsg | null {
+  return shown !== null && (features ?? []).includes(FEATURE_FOCUS) ? msg.focus(shown) : null;
+}
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -87,7 +105,10 @@ export function parseServerMsg(text: string): ServerMsg | null {
   if (!isObj(m)) return null;
   switch (m.type) {
     case 'welcome':
-      return typeof m.supervisor_version === 'string' ? (m as ServerMsg) : null;
+      return typeof m.supervisor_version === 'string' &&
+        (m.features === undefined || (Array.isArray(m.features) && m.features.every((f) => typeof f === 'string')))
+        ? (m as ServerMsg)
+        : null;
     case 'spawned':
     case 'attached':
       return isSession(m.session) ? (m as ServerMsg) : null;
