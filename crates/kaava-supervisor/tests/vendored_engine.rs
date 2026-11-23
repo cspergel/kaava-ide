@@ -16,6 +16,8 @@ use alacritty_terminal::{
 mod common {
     pub mod alloc;
 }
+#[path = "common/differential.rs"]
+mod differential;
 
 #[derive(Default)]
 struct NoSync;
@@ -141,4 +143,38 @@ fn p9_a_char_after_a_utf8_sequence_split_between_calls_is_kept() {
     assert_eq!((row[Column(0)].c, row[Column(1)].c), ('a', 'n'));
     assert_eq!(row[Column(1)].zerowidth(), Some(&['\u{303}'][..]));
     assert_eq!(t.grid().cursor.point.column.0, 2);
+}
+
+/// Every row of `grid`: the cells at or past `occ` all equal its last cell (P10's contract).
+fn check_occ(grid: &alacritty_terminal::grid::Grid<Cell>, what: &str) {
+    for y in -(grid.history_size() as i32)..grid.screen_lines() as i32 {
+        let row = &grid[Line(y)];
+        let (occ, len) = (row.occ(), row.len());
+        if let Some(x) = (occ..len).find(|&x| row[Column(x)] != row[Column(len - 1)]) {
+            panic!("{what}: row {y} (occ {occ}, len {len}): cell {x} differs from the last one");
+        }
+    }
+}
+
+#[test]
+fn p10_cells_past_occ_equal_the_last_cell_through_printing_erasing_and_reflow() {
+    use differential::{Alphabet, Rng, seeded};
+    use kaava_supervisor::engine::Engine;
+    for seed in 0..400 {
+        for alphabet in [Alphabet::Settled, Alphabet::All] {
+            let case = seeded(seed, alphabet);
+            let mut r = Rng::new(seed ^ 0x5eed);
+            let mut e = Engine::new(case.cols, case.rows);
+            // The stream in pieces, a resize (P7's reflow, `set_len`) between some of them.
+            for (i, part) in case.stream.chunks(97).enumerate() {
+                e.feed(part);
+                if i % 3 == 2 {
+                    e.resize(2 + r.below(60) as u16, 1 + r.below(12) as u16);
+                }
+                let what = format!("seed {seed} {alphabet:?}, after part {i}");
+                check_occ(e.term().grid(), &what);
+                check_occ(e.term().main_grid(), &what);
+            }
+        }
+    }
 }

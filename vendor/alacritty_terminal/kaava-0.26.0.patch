@@ -163,12 +163,19 @@ diff -ruN -x grid.json a/src/grid/row.rs b/src/grid/row.rs
      }
  }
  
-@@ -114,7 +149,34 @@
+@@ -114,7 +149,41 @@
  impl<T> Row<T> {
      #[inline]
      pub fn from_vec(vec: Vec<T>, occ: usize) -> Row<T> {
 -        Row { inner: vec, occ }
 +        Row { inner: vec, occ, wrapped: false, combined: None }
++    }
++
++    /// Kaava P10: [`Row::occ`]'s bound, read-only: every cell at or past it equals the row's last
++    /// cell (a reader may stop there, as `Row::reset` does).
++    #[inline]
++    pub fn occ(&self) -> usize {
++        self.occ
 +    }
 +
 +    /// Kaava P7: whether this row continues the one above it (xterm.js's `isWrapped`).

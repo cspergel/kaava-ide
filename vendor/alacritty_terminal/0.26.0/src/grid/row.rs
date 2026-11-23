@@ -152,6 +152,13 @@ impl<T> Row<T> {
         Row { inner: vec, occ, wrapped: false, combined: None }
     }
 
+    /// Kaava P10: [`Row::occ`]'s bound, read-only: every cell at or past it equals the row's last
+    /// cell (a reader may stop there, as `Row::reset` does).
+    #[inline]
+    pub fn occ(&self) -> usize {
+        self.occ
+    }
+
     /// Kaava P7: whether this row continues the one above it (xterm.js's `isWrapped`).
     #[inline]
     pub fn wrapped(&self) -> bool {
