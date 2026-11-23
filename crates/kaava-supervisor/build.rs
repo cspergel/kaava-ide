@@ -26,6 +26,14 @@ const FILES: [(&str, &str); 2] = [
 ];
 
 fn main() {
+    // The vendored binaries are x64 only (vendor/conpty/<version>/x64).
+    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    if arch != "x86_64" {
+        println!(
+            "cargo:warning=the bundled ConPTY is x64 only; not copying it for target arch {arch:?}: sessions will run under the inbox conhost"
+        );
+        return;
+    }
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     let profile_dir = out

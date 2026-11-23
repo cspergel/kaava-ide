@@ -62,7 +62,8 @@ pub enum VtEvent {
     Query(Query),
     KittyPush(u8),
     KittyPop(usize),
-    KittySet(u8, KittyMode),
+    /// `CSI = flags ; mode u`; `None`: a mode WT has no case for (it changes no flags).
+    KittySet(u8, Option<KittyMode>),
     /// `CSI ? 1049/1047/47 h` (true) or `l`.
     AltScreen(bool),
     /// RIS, `ESC c`.
@@ -112,6 +113,7 @@ impl KittyFlags {
                 s.len -= n.min(s.len);
             }
             VtEvent::KittySet(flags, mode) => {
+                // WT makes the entry first, whatever the mode (terminalInput.cpp).
                 let s = self.active();
                 if s.len == 0 {
                     s.flags[0] = 0;
@@ -119,9 +121,10 @@ impl KittyFlags {
                 }
                 let (flags, top) = (flags & KITTY_ALL, &mut s.flags[s.len - 1]);
                 match mode {
-                    KittyMode::Replace => *top = flags,
-                    KittyMode::Set => *top |= flags,
-                    KittyMode::Reset => *top &= !flags,
+                    Some(KittyMode::Replace) => *top = flags,
+                    Some(KittyMode::Set) => *top |= flags,
+                    Some(KittyMode::Reset) => *top &= !flags,
+                    None => {}
                 }
             }
             VtEvent::AltScreen(true) => self.in_alt = true,
@@ -276,15 +279,17 @@ impl Scanner {
         // WT's `gsl::narrow_cast<uint8_t>` of the clamped value.
         let byte = |v: u32| v as u8;
         match (self.prefix, self.intermediate, fin) {
-            (Some(b'?'), None, b'u') if single && p(0).is_none() => on(VtEvent::Query(Query::KittyFlags)),
+            // WT answers `CSI ? … u` whatever its parameters (`VTID("?u")`).
+            (Some(b'?'), None, b'u') => on(VtEvent::Query(Query::KittyFlags)),
             (Some(b'>'), None, b'u') => on(VtEvent::KittyPush(byte(p(0).unwrap_or(0)))),
             (Some(b'<'), None, b'u') => on(VtEvent::KittyPop(p(0).unwrap_or(1) as usize)),
             (Some(b'='), None, b'u') => {
-                let mode = match p(1).unwrap_or(1) {
-                    1 => KittyMode::Replace,
-                    2 => KittyMode::Set,
-                    3 => KittyMode::Reset,
-                    _ => return,
+                // WT's `static_cast` to its `uint8_t` enum: only the low byte counts.
+                let mode = match byte(p(1).unwrap_or(1)) {
+                    1 => Some(KittyMode::Replace),
+                    2 => Some(KittyMode::Set),
+                    3 => Some(KittyMode::Reset),
+                    _ => None,
                 };
                 on(VtEvent::KittySet(byte(p(0).unwrap_or(0)), mode));
             }
@@ -344,11 +349,11 @@ mod tests {
                 VtEvent::KittyPush(0),
                 VtEvent::KittyPop(1),
                 VtEvent::KittyPop(3),
-                VtEvent::KittySet(7, KittyMode::Replace),
-                VtEvent::KittySet(7, KittyMode::Replace),
-                VtEvent::KittySet(7, KittyMode::Set),
-                VtEvent::KittySet(7, KittyMode::Reset),
-                VtEvent::KittySet(0, KittyMode::Replace),
+                VtEvent::KittySet(7, Some(KittyMode::Replace)),
+                VtEvent::KittySet(7, Some(KittyMode::Replace)),
+                VtEvent::KittySet(7, Some(KittyMode::Set)),
+                VtEvent::KittySet(7, Some(KittyMode::Reset)),
+                VtEvent::KittySet(0, Some(KittyMode::Replace)),
                 VtEvent::Query(Query::KittyFlags),
             ]
         );
@@ -383,7 +388,18 @@ mod tests {
     #[test]
     fn other_device_attribute_requests_and_replies_are_not_da1() {
         // DA2, DA3, a DA1 reply (`CSI ? … c`), DA1 with a non-zero parameter, XTVERSION.
-        assert_eq!(evs(b"\x1b[>c\x1b[=c\x1b[?1;2c\x1b[1c\x1b[>0q\x1b[?1u"), vec![]);
+        assert_eq!(evs(b"\x1b[>c\x1b[=c\x1b[?1;2c\x1b[1c\x1b[>0q"), vec![]);
+    }
+
+    /// WT dispatches every `CSI ? … u` as the query, whatever its parameters
+    /// (OutputStateMachineEngine.cpp `KKP_KittyKeyboardQuery = VTID("?u")`), so an app that sends
+    /// `CSI ? 1 u` gets an answer there; it gets one here too.
+    #[test]
+    fn every_csi_question_u_is_the_kitty_query_as_in_wt() {
+        let q = VtEvent::Query(Query::KittyFlags);
+        assert_eq!(evs(b"\x1b[?u\x1b[?1u\x1b[?0u\x1b[?5;7u\x1b[?;u"), vec![q, q, q, q, q]);
+        // Still not with an intermediate (`CSI ? 1 $ u`).
+        assert_eq!(evs(b"\x1b[?1$u"), vec![]);
     }
 
     #[test]
@@ -555,21 +571,48 @@ mod tests {
         let mut k = KittyFlags::default();
         let got = apply_all(
             &mut k,
-            &[KittySet(5, KittyMode::Set), KittySet(2, KittyMode::Set), KittySet(4, KittyMode::Reset), KittySet(16, KittyMode::Replace), KittySet(0xE0, KittyMode::Set)],
+            &[
+                KittySet(5, Some(KittyMode::Set)),
+                KittySet(2, Some(KittyMode::Set)),
+                KittySet(4, Some(KittyMode::Reset)),
+                KittySet(16, Some(KittyMode::Replace)),
+                KittySet(0xE0, Some(KittyMode::Set)),
+            ],
         );
         assert_eq!(got, vec![(5, true), (7, true), (3, true), (16, true), (16, false)]);
         // It made one entry, which a pop removes.
         k.apply(KittyPop(1));
         assert_eq!(k.current(), 0);
         // On a non-empty stack it changes only the top.
-        apply_all(&mut k, &[KittyPush(1), KittyPush(8), KittySet(2, KittyMode::Replace), KittyPop(1)]);
+        apply_all(&mut k, &[KittyPush(1), KittyPush(8), KittySet(2, Some(KittyMode::Replace)), KittyPop(1)]);
         assert_eq!(k.current(), 1);
     }
 
+    /// WT casts the mode to its `uint8_t` enum (`static_cast<KittyKeyboardProtocolMode>`), so 257,
+    /// 258 and 259 are 1, 2 and 3; any other mode reaches `SetKittyKeyboardProtocol` and changes
+    /// no flags, but an empty stack still gets its entry first (terminalInput.cpp), which a later
+    /// pop then removes.
     #[test]
-    fn an_unknown_set_mode_changes_nothing() {
-        // `CSI = 5 ; 9 u`: WT's switch has no case for mode 9.
-        assert_eq!(evs(b"\x1b[=5;9u"), vec![]);
+    fn an_unknown_set_mode_makes_the_entry_wt_makes_and_changes_no_flags() {
+        assert_eq!(
+            evs(b"\x1b[=5;9u\x1b[=5;0u\x1b[=5;257u\x1b[=5;258u\x1b[=5;259u\x1b[=5;99999u"),
+            vec![
+                VtEvent::KittySet(5, None),
+                VtEvent::KittySet(5, None),
+                VtEvent::KittySet(5, Some(KittyMode::Replace)),
+                VtEvent::KittySet(5, Some(KittyMode::Set)),
+                VtEvent::KittySet(5, Some(KittyMode::Reset)),
+                // Clamped to 32767, whose low byte is 255.
+                VtEvent::KittySet(5, None),
+            ]
+        );
+        let mut k = KittyFlags::default();
+        assert!(!k.apply(VtEvent::KittySet(5, None)));
+        assert_eq!((k.current(), k.main.len), (0, 1), "no entry was made on the empty stack");
+        // On a non-empty stack it leaves the top alone.
+        k.apply(VtEvent::KittyPush(6));
+        assert!(!k.apply(VtEvent::KittySet(1, None)));
+        assert_eq!((k.current(), k.main.len), (6, 2));
     }
 
     #[test]

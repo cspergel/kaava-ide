@@ -31,17 +31,23 @@ microsoft/terminal repository it is built from (`Copyright (c) Microsoft Corpora
 ## How the files are used
 
 - `crates/kaava-supervisor/build.rs` checks both files against the SHA-256 values above (a
-  replaced binary fails the build) and copies them next to every binary of the build profile
-  (`target/<profile>/` and `target/<profile>/deps/`), so `cargo build`, `cargo test`,
-  `pnpm dev` / `pnpm build` (via `apps/desktop/scripts/prepare-supervisor.mjs`) all run sessions
-  under them. A copy that is already identical is left alone, so a running supervisor (which
-  holds both files open) never blocks a rebuild.
+  replaced binary fails the build) and copies them into `target/<profile>/`, next to
+  `kaava-supervisor.exe`, so `cargo build` and `pnpm dev` / `pnpm build` / `pnpm tauri build`
+  (via `apps/desktop/scripts/prepare-supervisor.mjs`) run sessions under them. Only for an x64
+  target (the files are x64); for another it warns and copies nothing. A copy that is already
+  identical is left alone, so a running supervisor (which holds both files open) never blocks a
+  rebuild. Test binaries live in directories of their own, so tests that host sessions load the
+  bundle from this directory (`dll_search::use_conpty_from`); tests of the real exe use the copy
+  beside it.
 - `apps/desktop/src-tauri/tauri.bundle.json` lists them as bundle resources (installed next to
   the app's executables) for `pnpm tauri build --config src-tauri/tauri.bundle.json`.
-- `conpty.dll` is loaded by bare name (portable-pty), and the supervisor restricts DLL search to
-  its own directory and System32 (`crates/kaava-supervisor/src/dll_search.rs`). `conpty.dll`
-  starts `OpenConsole.exe` from its own directory; if that file is missing it silently falls back
-  to the inbox conhost, which the supervisor's tests check against.
+- The supervisor loads `conpty.dll` by its full path from its own directory, and only when
+  `OpenConsole.exe` is beside it (`dll_search::load_conpty` in
+  `crates/kaava-supervisor/src/dll_search.rs`); portable-pty's later bare-name load then gets that
+  module. DLL search is restricted to System32, so without the whole bundle (no `conpty.dll`, or
+  one without `OpenConsole.exe`, which would silently start the inbox conhost itself) sessions use
+  kernel32's inbox ConPTY, and nothing is ever loaded from PATH. `supervisor.log` says which host
+  the sessions get.
 
 To update: download the new package, verify its hash against nuget.org and both signatures, put
 the files in a new `vendor/conpty/<version>/` directory with this README updated, and change the

@@ -158,6 +158,39 @@ async fn detached_supervisor_keeps_sessions_across_clients_and_stops_on_request(
     assert!(!log.contains(&ep.token), "the token must never be logged");
 }
 
+/// The production path of the bundled ConPTY (`dll_search::default_conpty_dir`, outside tests):
+/// the real binary, started as the desktop app starts it, loads the `conpty.dll` beside it (build.rs
+/// puts the bundle there), so its sessions' console host is the `OpenConsole.exe` beside it, not
+/// System32's conhost; and `supervisor.log` says so. (The crate's other tests load the bundle from
+/// the vendor directory, so only the real exe exercises this.)
+#[tokio::test(flavor = "multi_thread")]
+async fn the_real_binarys_sessions_run_under_the_openconsole_beside_it() {
+    let state = tempfile::tempdir().unwrap();
+    let _guard = StopOnDrop(state.path().to_path_buf());
+    let beside = std::fs::canonicalize(Path::new(EXE).parent().unwrap()).unwrap();
+    assert!(beside.join("OpenConsole.exe").is_file() && beside.join("conpty.dll").is_file(), "build.rs put no bundle in {}", beside.display());
+
+    let ep = ensure_supervisor(state.path(), Path::new(EXE), START).expect("supervisor starts");
+    let mut c = Client::connect(ep.port, &ep.token).await;
+    shell_session(&mut c).await;
+    let tree = process_tree(ep.pid);
+    let named = |n: &str| tree.iter().filter(|p| p.name.eq_ignore_ascii_case(n)).map(|p| common::image_path(p.pid)).collect::<Vec<_>>();
+    let (open_console, conhost) = (named("OpenConsole.exe"), named("conhost.exe"));
+    c.close().await;
+    // The supervisor's own hidden console (it is started with CREATE_NO_WINDOW) is a conhost.exe;
+    // the session's host must not be one.
+    assert!(open_console.len() == 1 && conhost.len() <= 1, "one session: OpenConsole {open_console:?}, conhost {conhost:?}");
+    let path = &open_console[0];
+    let dir = path.as_deref().and_then(Path::parent).map(|d| std::fs::canonicalize(d).unwrap());
+    assert_eq!(dir.as_deref(), Some(beside.as_path()), "the OpenConsole is not the one beside the supervisor: {path:?}");
+
+    let out = stop(state.path());
+    assert!(out.status.success(), "stop failed: {}", String::from_utf8_lossy(&out.stderr));
+    let log = std::fs::read_to_string(state.path().join("supervisor.log")).unwrap();
+    let said = format!("sessions run under the bundled OpenConsole in {}", Path::new(EXE).parent().unwrap().display());
+    assert!(log.contains(&said), "log: {log}");
+}
+
 #[test]
 fn stop_when_not_running_succeeds_quietly() {
     let state = tempfile::tempdir().unwrap();

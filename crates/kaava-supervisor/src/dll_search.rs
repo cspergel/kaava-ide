@@ -5,8 +5,8 @@ use std::{
     sync::OnceLock,
 };
 
-/// Restricts this process's default DLL search to the application directory and System32, so a
-/// DLL loaded by bare name can never come from PATH or the current directory.
+/// Restricts this process's default DLL search to System32, so a DLL loaded by bare name can never
+/// come from PATH, the current directory, or the supervisor's own directory.
 ///
 /// Why: portable-pty 0.9 checks that kernel32 has ConPTY and then still calls
 /// `LoadLibrary("conpty.dll")`, preferring whatever that finds — and the standard search order
@@ -17,10 +17,13 @@ use std::{
 /// Kaava ships its own `conpty.dll` and `OpenConsole.exe` next to `kaava-supervisor.exe`, as
 /// Windows Terminal does (vendor/conpty, see [`load_conpty`]), and loads that by full path before
 /// portable-pty asks for it by name. Without them, sessions use the inbox ConPTY in kernel32
-/// (hosted by System32's conhost.exe), never anything on PATH. Libraries the supervisor links
-/// against are resolved at process start and unaffected; anything it loads at run time by bare
-/// name must live in System32 or the application directory (userenv.dll, used by
-/// `environment::user_environment`, is in System32).
+/// (hosted by System32's conhost.exe), never anything on PATH. The application directory is not
+/// searched either: a `conpty.dll` there without its `OpenConsole.exe` is no bundle
+/// ([`load_conpty`] reports the inbox conhost), and portable-pty must not load it by name anyway
+/// (it would start the inbox conhost itself, through a module nobody chose). Libraries the
+/// supervisor links against are resolved at process start and unaffected; anything it loads at
+/// run time by bare name must live in System32 (userenv.dll, used by
+/// `environment::user_environment`, does).
 ///
 /// Must run before portable-pty first loads ConPTY: it keeps the first module it got for the life
 /// of the process. [`load_conpty`] calls this first; `main` calls it before anything else.
@@ -28,11 +31,9 @@ use std::{
 pub fn harden_dll_search() -> std::io::Result<()> {
     static OUTCOME: OnceLock<Option<i32>> = OnceLock::new();
     let failed = *OUTCOME.get_or_init(|| {
-        use windows_sys::Win32::System::LibraryLoader::{
-            LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
-        };
+        use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
         // SAFETY: takes only flags; affects later LoadLibrary calls in this process.
-        let ok = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        let ok = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
         (ok == 0).then(|| std::io::Error::last_os_error().raw_os_error().unwrap_or(0))
     });
     match failed {

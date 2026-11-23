@@ -154,6 +154,27 @@ pub fn descendants(all: &[Entry], root: u32) -> Vec<u32> {
     tree
 }
 
+/// The full path of a running process's executable (`None` if it has exited or cannot be opened).
+pub fn image_path(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
+    };
+    // SAFETY: a handle opened and closed here, and a correctly sized buffer.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 32 * 1024];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut n) != 0;
+        CloseHandle(h);
+        ok.then(|| std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..n as usize])))
+    }
+}
+
 /// `root` and all of its running descendants, each held open. A descendant whose parent has
 /// already exited is not found (Windows does not reparent), so take this while the tree is whole.
 pub fn process_tree(root: u32) -> Vec<Proc> {
