@@ -72,6 +72,19 @@ describe('ResizeSender: the PTY is resized once the size settles', () => {
     expect(sent).toEqual(['100x30', '100x30']);
   });
 
+  it('markSent: the PTY is at a snapshot size already; nothing pending goes, nor a request for it', () => {
+    const { sent, sender, advance } = setup();
+    sender.request(90, 30); // a drag before the snapshot came
+    sender.markSent(50, 10);
+    advance(200);
+    sender.request(50, 10); // the terminal is resized to the snapshot's size
+    advance(200);
+    expect(sent).toEqual([]);
+    sender.request(90, 30); // then fitted
+    advance(75);
+    expect(sent).toEqual(['90x30']);
+  });
+
   it('cancel drops a pending resize (the tab closed, or the session exited)', () => {
     const { sent, sender, advance } = setup();
     sender.request(90, 30);

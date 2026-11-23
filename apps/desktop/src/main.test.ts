@@ -414,3 +414,101 @@ describe('main.ts never sends `focus` to a supervisor that does not list it', ()
     });
   }
 });
+
+describe('main.ts draws a snapshot at the size it was taken at, then fits (FEATURE_SNAPSHOT)', () => {
+  const FEATURES = ['focus', 'kitty', 'pause', 'snapshot'];
+  const resizes = (ws: FakeSocket, id: number) => ws.sent.filter((m) => m.type === 'resize' && m.session_id === id).map((m) => `${m.cols}x${m.rows}`);
+  /** The size the panes fit to (jsdom lays nothing out: the fit addon is told). */
+  async function fitsTo(cols: number, rows: number): Promise<void> {
+    const { FitAddon } = await import('@xterm/addon-fit'); // the instance main.ts uses
+    vi.spyOn(FitAddon.prototype, 'proposeDimensions').mockReturnValue({ cols, rows });
+  }
+  /** The terminals main.ts made, in order, as xterm.js sees its own size. */
+  async function terminals(): Promise<{ cols: number; rows: number }[]> {
+    const { Terminal } = await import('@xterm/xterm');
+    return made.filter((t) => t instanceof Terminal);
+  }
+  let made: { cols: number; rows: number }[] = [];
+  beforeEach(async () => {
+    made = [];
+  });
+  async function trackTerminals(): Promise<void> {
+    const { Terminal } = await import('@xterm/xterm');
+    const open = Terminal.prototype.open;
+    vi.spyOn(Terminal.prototype, 'open').mockImplementation(function (this: InstanceType<typeof Terminal>, el: HTMLElement) {
+      made.push(this);
+      open.call(this, el);
+    });
+  }
+
+  it('after a snapshot the tab shown is fitted, and its size sent once', async () => {
+    const ws = await start(FEATURES);
+    await fitsTo(90, 20);
+    await trackTerminals();
+    ws.receive({ type: 'sessions', sessions: [session(1)] });
+    const [term] = (await terminals()).slice(-1);
+    // What xterm.js does, in order: each resize, and each write as it finishes parsing.
+    const events: string[] = [];
+    const { Terminal } = await import('@xterm/xterm');
+    const resize = Terminal.prototype.resize;
+    vi.spyOn(Terminal.prototype, 'resize').mockImplementation(function (this: InstanceType<typeof Terminal>, cols: number, rows: number) {
+      if (this === term) events.push(`resize ${cols}x${rows}`);
+      resize.call(this, cols, rows);
+    });
+    const write = Terminal.prototype.write;
+    vi.spyOn(Terminal.prototype, 'write').mockImplementation(function (this: InstanceType<typeof Terminal>, data: string | Uint8Array, done?: () => void) {
+      const text = typeof data === 'string' ? data : new TextDecoder().decode(data);
+      write.call(this, data, () => {
+        if (this === term && text) events.push(`parsed ${text === '\x1bc\x1b[?25h' ? 'reset' : text}`);
+        done?.();
+      });
+    });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0, cols: 50, rows: 10 });
+    expect(resizes(ws, 1), 'the PTY is at the snapshot size: nothing to send at attached').toEqual([]);
+    ws.receiveOutput(1, 'snapshot');
+    await vi.waitFor(() => expect(resizes(ws, 1)).toEqual(['90x20']));
+    // Reset, sized as taken, drawn, then fitted.
+    expect(events).toEqual(['parsed reset', 'resize 50x10', 'parsed snapshot', 'resize 90x20']);
+    await new Promise((r) => setTimeout(r, 150)); // longer than the resize debounce
+    expect(resizes(ws, 1), 'sent twice').toEqual(['90x20']);
+  });
+
+  it('a snapshot already at the pane size sends no resize', async () => {
+    const ws = await start(FEATURES);
+    await fitsTo(90, 20);
+    ws.receive({ type: 'sessions', sessions: [session(1)] });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0, cols: 90, rows: 20 });
+    ws.receiveOutput(1, 'snapshot');
+    await new Promise((r) => setTimeout(r, 150));
+    expect(resizes(ws, 1)).toEqual([]);
+  });
+
+  it('an older supervisor (no size) still gets the terminal size at attach', async () => {
+    const ws = await start(['focus', 'kitty', 'pause']);
+    await fitsTo(90, 20);
+    await trackTerminals();
+    ws.receive({ type: 'sessions', sessions: [session(1)] });
+    const [term] = (await terminals()).slice(-1);
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0 });
+    expect(resizes(ws, 1)).toEqual([`${term.cols}x${term.rows}`]);
+  });
+
+  it('a hidden tab restored with a snapshot is fitted when it is shown, not before', async () => {
+    const ws = await start(FEATURES);
+    await fitsTo(90, 20);
+    await trackTerminals();
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    const [, hiddenTerm] = (await terminals()).slice(-2);
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0, cols: 90, rows: 20 });
+    ws.receiveOutput(1, 'shown');
+    // The hidden tab comes back by itself after its session's flood: a snapshot at 50x10.
+    ws.receive({ type: 'attached', session: session(2), kitty_flags: 0, cols: 50, rows: 10 });
+    ws.receiveOutput(2, 'hidden');
+    await vi.waitFor(() => expect(`${hiddenTerm.cols}x${hiddenTerm.rows}`).toBe('50x10'));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(resizes(ws, 2), 'a hidden tab was fitted').toEqual([]);
+    tabButtons()[1].click();
+    expect(`${hiddenTerm.cols}x${hiddenTerm.rows}`).toBe('90x20');
+    await vi.waitFor(() => expect(resizes(ws, 2)).toEqual(['90x20']));
+  });
+});

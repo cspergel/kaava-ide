@@ -44,6 +44,15 @@ export class ResizeSender {
     this.send(cols, rows);
   }
 
+  /**
+   * The PTY is at this size already (a snapshot was taken at it): nothing pending is sent, and a
+   * later request for this size sends nothing.
+   */
+  markSent(cols: number, rows: number): void {
+    this.cancel();
+    this.sent = `${cols}x${rows}`;
+  }
+
   /** Drops a pending resize. */
   cancel(): void {
     if (this.timer !== null) this.timers.clear(this.timer);

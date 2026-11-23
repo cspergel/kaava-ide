@@ -6,11 +6,12 @@ import type { SessionInfo } from './protocol';
 /**
  * What `TermSink.reset` writes: RIS (`ESC c`), a full reset that xterm.js applies in order with
  * the output already queued, then DECTCEM `ESC [ ? 25 h`, since xterm.js 6's RIS leaves a hidden
- * cursor hidden. Modes an app set once at startup (bracketed paste `?2004h`, a hidden cursor
- * `?25l`, focus reports `?1004h`) are back only if the replay still holds the sequence that set
- * them: once the 4 MiB scrollback has wrapped past it, they are lost after a full replay (a
- * reattach, a resync, or a tab resumed too late to be caught up; a catch-up keeps the terminal and
- * its modes). The supervisor's headless VT (the next task) replaces the replay with a snapshot.
+ * cursor hidden. The frame after it rebuilds the rest. From a supervisor that lists
+ * FEATURE_SNAPSHOT that is a snapshot of the session's terminal (screen, history, the modes an
+ * app set once at startup such as bracketed paste `?2004h`, a hidden cursor `?25l` or focus
+ * reports `?1004h`, the cursor and the title), whatever has scrolled out of the supervisor's raw
+ * output ring. From an older supervisor (or for a session whose snapshot failed) it is the raw
+ * scrollback, which holds a mode only while it still holds the sequence that set it.
  */
 export const FULL_RESET = '\x1bc\x1b[?25h';
 
@@ -20,6 +21,14 @@ export interface TermSink {
   reset(): void;
   /** Queue output; `done` runs once xterm.js has parsed it (its `write` callback). */
   write(data: Uint8Array | string, done?: () => void): void;
+  /** Resize the terminal now (xterm.js reflows what it holds). */
+  resize(cols: number, rows: number): void;
+}
+
+/** The size a snapshot was taken at (`attached.cols` / `rows`). */
+export interface Size {
+  cols: number;
+  rows: number;
 }
 
 export class SessionView {
@@ -36,6 +45,8 @@ export class SessionView {
   private wanted: 'none' | 'live' | 'paused' = 'none';
   /** The next output frame is the replay of the session's scrollback. */
   private replayNext = false;
+  /** That replay is a snapshot taken at this size. */
+  private snapshotNext: Size | undefined;
   /** The terminal shows the session's exit (since its last reset). */
   private exitShown = false;
   /** Replays xterm.js has started parsing and not yet finished. */
@@ -95,19 +106,25 @@ export class SessionView {
    * when it was new (by the supervisor, if no client received it), so none is answered again.
    * `kittyFlags`: the flags as of the end of that replay. `catchUp` (after a `resume`): the
    * terminal is kept and the next frame is only the output it missed, appended (and guarded like a
-   * replay: its queries were answered while the tab was paused).
+   * replay: its queries were answered while the tab was paused). `size` (FEATURE_SNAPSHOT, never
+   * with a catch-up): the frame is a snapshot taken at that size. The terminal is resized to it
+   * after the reset and before the frame (in order with the writes, from a write callback), so it
+   * is drawn as it was taken; once it is parsed, `onSnapshotDrawn` says so, and main.ts fits.
    */
-  onAttached(info: SessionInfo, kittyFlags = 0, catchUp = false): void {
+  onAttached(info: SessionInfo, kittyFlags = 0, catchUp = false, size?: Size): void {
     this.info = info;
     this.attached = true;
     if (!catchUp) {
       this.term.reset();
       this.exitShown = false;
     }
+    const snapshot = catchUp ? undefined : size;
     this.term.write('', () => {
       this.kittyFlags = kittyFlags;
+      if (snapshot) this.term.resize(snapshot.cols, snapshot.rows);
     });
     this.replayNext = true;
+    this.snapshotNext = snapshot;
   }
 
   /**
@@ -145,6 +162,8 @@ export class SessionView {
       return true;
     }
     this.replayNext = false;
+    const snapshot = this.snapshotNext;
+    this.snapshotNext = undefined;
     // The replay counts from the moment xterm.js reaches it, not from when it arrives: output
     // xterm.js still has queued ahead of it (live output before a resync) is answered as usual.
     this.term.write('', () => {
@@ -153,10 +172,17 @@ export class SessionView {
     const bytes = data.length;
     this.term.write(data, () => {
       this.replaying -= 1;
+      if (snapshot) this.onSnapshotDrawn?.(snapshot);
       this.onCaughtUp?.(bytes);
     });
     return true;
   }
+
+  /**
+   * Called once xterm.js has parsed a snapshot, drawn at the size it was taken at (`size`):
+   * main.ts fits the terminal to its pane then (a hidden tab when it is shown).
+   */
+  onSnapshotDrawn?: (size: Size) => void;
 
   /** Called once xterm.js has parsed a replay or catch-up, with its length (main.ts times tab switches). */
   onCaughtUp?: (bytes: number) => void;
@@ -184,6 +210,7 @@ export class SessionView {
     this.attached = false;
     this.wanted = 'none';
     this.replayNext = false;
+    this.snapshotNext = undefined;
     if (!this.info.alive) return; // its `exited` was already shown
     this.info = { ...this.info, alive: false };
     this.term.write('\r\n\x1b[2m[session ended: the supervisor is gone]\x1b[0m\r\n');
@@ -194,6 +221,7 @@ export class SessionView {
     this.attached = false;
     this.wanted = 'none';
     this.replayNext = false;
+    this.snapshotNext = undefined;
   }
 
   /**

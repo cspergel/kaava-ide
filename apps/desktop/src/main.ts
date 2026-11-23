@@ -187,7 +187,7 @@ function createTab(info: SessionInfo): Tab {
 
   const view = new SessionView(
     info,
-    { reset: () => term.write(FULL_RESET), write: (data, done) => term.write(data, done) },
+    { reset: () => term.write(FULL_RESET), write: (data, done) => term.write(data, done), resize: (cols, rows) => term.resize(cols, rows) },
     (data) => send(msg.input(id, data)),
   );
   const resize = new ResizeSender((cols, rows) => send(msg.resize(id, cols, rows)));
@@ -294,6 +294,14 @@ function createTab(info: SessionInfo): Tab {
   tabsEl.appendChild(button);
 
   const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false };
+  // A snapshot is drawn at the size it was taken at; once it is, the tab shown is fitted to its
+  // pane (xterm.js reflows it; the supervisor's engine does the same when the resize reaches it),
+  // and the PTY is told at once if that changed the size. A hidden tab is fitted when shown.
+  view.onSnapshotDrawn = (size) => {
+    if (active !== tab) return;
+    fit.fit();
+    if (view.info.alive && view.isAttached && (term.cols !== size.cols || term.rows !== size.rows)) resize.sendNow(term.cols, term.rows);
+  };
   tabs.set(id, tab);
   order.push(tab);
   button.addEventListener('click', () => activate(tab));
@@ -503,9 +511,17 @@ function onServer(m: ServerMsg): void {
       // The reply to an attach, or an unsolicited resync: start over, the replay comes next.
       const tab = tabs.get(m.session.session_id);
       if (!tab) break;
-      tab.view.onAttached(m.session, m.kitty_flags ?? 0, m.catch_up ?? false);
+      // FEATURE_SNAPSHOT: a snapshot taken at this size follows (protocol.ts: never with catch_up).
+      const size = m.cols !== undefined && m.rows !== undefined && !m.catch_up ? { cols: m.cols, rows: m.rows } : undefined;
+      tab.view.onAttached(m.session, m.kitty_flags ?? 0, m.catch_up ?? false, size);
       tab.button.classList.toggle('exited', !m.session.alive);
-      if (m.session.alive) tab.resize.sendNow(tab.term.cols, tab.term.rows);
+      // The PTY is at the snapshot's size: the fit once it is drawn says whether to change it
+      // (view.onSnapshotDrawn). An older supervisor's replay is drawn at the terminal's own size,
+      // so the PTY is given that one.
+      if (m.session.alive) {
+        if (size) tab.resize.markSent(size.cols, size.rows);
+        else tab.resize.sendNow(tab.term.cols, tab.term.rows);
+      }
       break;
     }
     case 'kitty':

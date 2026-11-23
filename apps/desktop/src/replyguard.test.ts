@@ -55,7 +55,7 @@ function setup(kittySupported = true) {
   const sent: string[] = [];
   const view = new SessionView(
     info,
-    { reset: () => term.write('\x1bc'), write: (data, done) => term.write(data, done) },
+    { reset: () => term.write('\x1bc'), write: (data, done) => term.write(data, done), resize: (c, r) => term.resize(c, r) },
     (d) => sent.push(d),
   );
   // As main.ts registers them: the kitty answer first, then the guard (asked first by xterm.js).

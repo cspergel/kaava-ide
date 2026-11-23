@@ -71,7 +71,7 @@ describe.skipIf(!SUPERVISOR || !STATE)('end to end: Claude Code keys under the b
       }
       if (m.type === 'spawned') {
         sid = m.session.session_id;
-        view = new SessionView(m.session, { reset: () => term.write('\x1bc\x1b[?25h'), write: (d, done) => term.write(d, done) }, (d) => {
+        view = new SessionView(m.session, { reset: () => term.write('\x1bc\x1b[?25h'), write: (d, done) => term.write(d, done), resize: (c, r) => term.resize(c, r) }, (d) => {
           sent.push(d);
           send(msg.input(sid!, d));
         });

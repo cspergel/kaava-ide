@@ -5,17 +5,26 @@ import { SessionView, type TermSink } from './session';
 /** Records what the session does to its terminal; `parse()` plays xterm.js finishing its writes. */
 class FakeTerm implements TermSink {
   log: string[] = [];
-  private pending: { empty: boolean; done?: () => void }[] = [];
+  /** What xterm.js did, in the order it parsed the writes: resets, resizes, output. */
+  parsed: string[] = [];
+  private pending: { empty: boolean; label?: string; done?: () => void }[] = [];
   /** Like xterm.js right after user input: the write is parsed (and called back) inside `write`. */
   parsesSynchronously = false;
   /** What xterm.js does while it parses a write, such as answering a query (onData). */
   whileParsing: () => void = () => {};
   reset(): void {
     this.log.push('reset');
+    const write = { empty: true, label: 'reset' }; // main.ts writes FULL_RESET
+    if (this.parsesSynchronously) this.run(write);
+    else this.pending.push(write);
+  }
+  resize(cols: number, rows: number): void {
+    this.parsed.push(`resize ${cols}x${rows}`);
   }
   write(data: Uint8Array | string, done?: () => void): void {
-    if (data.length > 0) this.log.push(typeof data === 'string' ? `text ${data}` : `bytes ${new TextDecoder().decode(data)}`);
-    const write = { empty: data.length === 0, done };
+    const label = data.length === 0 ? undefined : typeof data === 'string' ? `text ${data}` : `bytes ${new TextDecoder().decode(data)}`;
+    if (label) this.log.push(label);
+    const write = { empty: data.length === 0, label, done };
     if (this.parsesSynchronously) this.run(write);
     else this.pending.push(write);
   }
@@ -23,7 +32,8 @@ class FakeTerm implements TermSink {
   parse(): void {
     for (const write of this.pending.splice(0)) this.run(write);
   }
-  private run({ empty, done }: { empty: boolean; done?: () => void }): void {
+  private run({ empty, label, done }: { empty: boolean; label?: string; done?: () => void }): void {
+    if (label) this.parsed.push(label);
     if (!empty) this.whileParsing(); // an empty write is only a marker: nothing to parse
     done?.();
   }
@@ -421,5 +431,54 @@ describe('SessionView paused (a hidden tab, FEATURE_PAUSE)', () => {
     view.onDetached();
     expect(view.isPaused).toBe(false);
     expect(view.onExited(0)).toBe(false);
+  });
+});
+
+describe('SessionView snapshots (FEATURE_SNAPSHOT)', () => {
+  it('a snapshot is drawn at its size: resized after the reset, before the frame', () => {
+    const { term, view } = setup();
+    view.onAttached(info(), 0, false, { cols: 50, rows: 10 });
+    view.onOutput(bytes('snapshot'));
+    expect(term.parsed).toEqual([]);
+    term.parse();
+    expect(term.parsed).toEqual(['reset', 'resize 50x10', 'bytes snapshot']);
+  });
+
+  it('says once that the snapshot is drawn, with its size, only after it is parsed', () => {
+    const { term, view } = setup();
+    const drawn: string[] = [];
+    view.onSnapshotDrawn = (size) => drawn.push(`${size.cols}x${size.rows} after ${term.parsed.join(', ')}`);
+    view.onAttached(info(), 0, false, { cols: 50, rows: 10 });
+    view.onOutput(bytes('snapshot'));
+    expect(drawn).toEqual([]);
+    term.parse();
+    view.onOutput(bytes('live'));
+    term.parse();
+    expect(drawn).toEqual(['50x10 after reset, resize 50x10, bytes snapshot']);
+  });
+
+  it('a catch-up never resizes, and neither does a replay without a size (an older supervisor)', () => {
+    const { term, view } = setup();
+    const drawn: unknown[] = [];
+    view.onSnapshotDrawn = (size) => drawn.push(size);
+    view.onAttached(info(), 0, true, { cols: 50, rows: 10 }); // never sent so; ignored if it were
+    view.onOutput(bytes('missed'));
+    view.onAttached(info());
+    view.onOutput(bytes('raw replay'));
+    term.parse();
+    expect(term.parsed).toEqual(['bytes missed', 'reset', 'bytes raw replay']);
+    expect(drawn).toEqual([]);
+  });
+
+  it('a snapshot still to come is forgotten once detached', () => {
+    const { term, view } = setup();
+    const drawn: unknown[] = [];
+    view.onSnapshotDrawn = (size) => drawn.push(size);
+    view.onAttached(info(), 0, false, { cols: 50, rows: 10 });
+    view.onDetached();
+    view.onAttached(info());
+    view.onOutput(bytes('raw replay'));
+    term.parse();
+    expect(drawn).toEqual([]);
   });
 });
