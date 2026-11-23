@@ -5,7 +5,7 @@ These are the results of the hands-on pass (plan Task 13), run on 2026-11-23 on 
 - **Console host:** the inbox ConPTY (System32 `conhost.exe`).
 - **Comparison terminal:** Windows Terminal 1.25.3131.0.
 
-Status: **in progress.** Shift+Enter is fixed (`72de85a`): sessions now run under Microsoft's bundled OpenConsole 1.25, the same console host as WT, with WT's Kitty keyboard encoding. Hidden tabs no longer cost the UI anything (2026-11-23): under the WT comparison's load Kaava's overhead is now 18-19 % of a core against WT's 26 % (it was 60 %). Remaining: a hands-on pass of the new build (★17/★18 by the user), VS Code, and row 27, which the user chose to skip for now.
+Status: **in progress.** Shift+Enter is fixed (`72de85a`): sessions now run under Microsoft's bundled OpenConsole 1.25, the same console host as WT, with WT's Kitty keyboard encoding. Hidden tabs no longer cost the UI anything worth counting (2026-11-23). Under the WT comparison's load, Kaava's overhead is now 18-20 % of a core against WT's 26 % (it was 60 %). Hidden tabs now stream while light, so programs started and switched away from get their terminal queries answered (see below). Remaining: a hands-on pass of the new build (★17/★18 by the user), VS Code, and row 27, which the user chose to skip for now.
 
 ## Gate rows (★)
 
@@ -22,7 +22,7 @@ Status: **in progress.** Shift+Enter is fixed (`72de85a`): sessions now run unde
 | ★14 | Claude config parity (`/mcp`, `/status`) | PASS | |
 | ★15 | Desktop access | PASS | |
 | ★16 | Fresh environment | PASS | A user variable set after Kaava started appeared in a new tab. `TERM_PROGRAM=kaava`, no `TERM`, no `WT_SESSION`, and no `CARGO_*`/`TAURI_*`/`CLAUDECODE`/`CLAUDE_CODE_*`/`npm_*` variables. Checked by Claude through a fresh supervisor session, and the probe variable was removed afterwards |
-| ★17 | Speed budgets | **PASS vs WT (measured headless-driven; hands-on pending)** | Echo latency passes everywhere (p95 ≈ 0.25 ms). Under identical load (9 tabs, one flooding at 3.7 MiB/s, a claude-like one shown) Kaava's overhead was 60 % of a core against WT's 26 %, mostly WebView2 parsing the hidden flood. With hidden tabs paused it is **18-19 %** (renderer 1-1.5 %, supervisor 15 %). Still over the plan's flat 10 % budget under a flood: what is left is the supervisor reading ConPTY's ~61 000 small writes a second (see below). VS Code is not measured yet (the user's live sessions are there) |
+| ★17 | Speed budgets | **PASS vs WT (measured headless-driven; hands-on pending)** | Echo latency passes everywhere (p95 ≈ 0.25 ms). Under identical load (9 tabs, one flooding at 3.7 MiB/s, a claude-like one shown) Kaava's overhead was 60 % of a core against WT's 26 %, mostly WebView2 parsing the hidden flood. With hidden tabs paused it is **18-19 %** (renderer 1-1.5 %, supervisor 15 %); with light hidden tabs streaming again (so their queries are answered live) **18-20 %** (renderer 1.5-2.7 %). Still over the plan's flat 10 % budget under a flood: what is left is the supervisor reading ConPTY's ~61 000 small writes a second (see below). VS Code is not measured yet (the user's live sessions are there) |
 | ★18 | Feel under load | PASS | With 8 claude-like tabs and 1 flood tab hidden, typing felt "snappy" and tab switching was immediate |
 
 ## Other rows
@@ -102,6 +102,20 @@ Measured on this PC with release builds before (`42b7c56`) and after, each run i
 | Renderer working set | 215 MiB | 105 MiB | |
 
 The workload (OpenConsole about 50 %, the programs about 30 %) was the same in every run. What remains is the supervisor taking in ConPTY's output: OpenConsole writes one line per write, about 61 000 reads a second for this flood, and that is what the 15 % pays for (14.5 % with no UI at all). Reading less often would cut it to 2-4 %, but ConPTY's pipe holds only about 4 KiB, so it slows the program down (by 18-63 % in the tries): not adopted. A larger pipe needs Kaava to create the pseudoconsole itself (a Phase 1 candidate).
+
+### Review: hidden tabs stream while light (2026-11-23)
+
+Pausing every hidden tab had a cost. A program started and switched away from during its first second or two (Claude Code, nvim, fish, a WSL distribution) had its terminal queries answered by the supervisor, which can answer only a few: no cursor position, no colours, no DA2, XTVERSION or DECRQSS, and every DECRQM "not recognized". Now a hidden tab is held only while its session writes heavily: over 128 KiB/s, with bursts of 64 KiB, and for 1 s after. Otherwise it streams and its own terminal answers. A new session streams for its first 2 s whatever it writes. A held tab is caught up by itself once its session is light again. A flooding hidden tab still gets the supervisor's limited answers until the headless terminal exists; that is accepted. Plan Task 8, "As built: hidden tabs stream while light".
+
+Measuring it found a bug in xterm.js 6.0.0: a hidden terminal re-rendered every row each time its output scrolled, measuring every glyph in its hidden pane. With 7 hidden claude-like tabs streaming, that cost the renderer 6 % of a core. Kaava now carries a small patch to xterm.js for it (to be reported upstream). Hidden tabs' output is also merged into a few messages a second, except output with a query in it.
+
+| % of one core | Every hidden tab paused | Light hidden tabs stream (as built) | Windows Terminal 1.25 |
+|---|---|---|---|
+| WebView2 renderer | 1.1-1.4 | **1.5 / 2.7 / 1.5** | n/a |
+| Supervisor | 13.3-15.5 | 14.6 / 14.7 / 15.6 | n/a |
+| **Kaava overhead** | **15.8-19.1** (6 rounds) | **18.0 / 20.0 / 18.7** | **25.9** |
+
+The first build of the policy, before those two fixes, measured 22-25 %.
 
 **Tab switch, click to a caught-up, drawn screen** (real WebView2, measured in the page):
 
