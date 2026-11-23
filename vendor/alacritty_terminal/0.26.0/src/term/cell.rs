@@ -87,7 +87,8 @@ impl From<Hyperlink> for VteHyperlink {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Hash)]
+// Kaava P8: equality and hashing leave out `generated` (written by hand below).
+#[derive(Debug)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 struct HyperlinkInner {
     /// Identifier for the given hyperlink.
@@ -99,6 +100,21 @@ struct HyperlinkInner {
     /// Kaava P8: `id` was generated (see `Hyperlink::id_is_generated`).
     #[cfg_attr(feature = "serde", serde(default))]
     generated: bool,
+}
+
+impl PartialEq for HyperlinkInner {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.uri == other.uri
+    }
+}
+
+impl Eq for HyperlinkInner {}
+
+impl std::hash::Hash for HyperlinkInner {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+        self.uri.hash(state);
+    }
 }
 
 impl HyperlinkInner {
