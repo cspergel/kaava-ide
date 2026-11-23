@@ -127,3 +127,18 @@ fn p6_written_blink_overline_and_sgr21_are_kept_in_24_byte_cells() {
     assert!(row[Column(1)].flags.contains(Flags::WRITTEN | Flags::WIDE_CHAR));
     assert!(!row[Column(2)].flags.contains(Flags::WRITTEN));
 }
+
+#[test]
+fn p9_a_char_after_a_utf8_sequence_split_between_calls_is_kept() {
+    // U+0323 split after its first byte; the next call holds its last byte, an 'n' and the first
+    // byte of another mark. Upstream vte took the 'n' as part of the split character and dropped it
+    // (found by the reflow fuzz, seed 1366, at a 1 KiB parse step).
+    let (mut t, mut p) = term(0);
+    p.advance(&mut t, b"a\xcc");
+    p.advance(&mut t, b"\xa3n\xcc");
+    p.advance(&mut t, b"\x83");
+    let row = &t.grid()[Line(0)];
+    assert_eq!((row[Column(0)].c, row[Column(1)].c), ('a', 'n'));
+    assert_eq!(row[Column(1)].zerowidth(), Some(&['\u{303}'][..]));
+    assert_eq!(t.grid().cursor.point.column.0, 2);
+}

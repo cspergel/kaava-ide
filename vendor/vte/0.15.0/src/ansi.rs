@@ -1315,6 +1315,13 @@ where
             C0::SUB => self.handler.substitute(),
             C0::SI => self.handler.set_active_charset(CharsetIndex::G0),
             C0::SO => self.handler.set_active_charset(CharsetIndex::G1),
+            // Kaava P9: the C1 controls xterm.js 6.0.0 executes: IND, NEL and HTS.
+            0x84 => self.handler.linefeed(),
+            0x85 => {
+                self.handler.carriage_return();
+                self.handler.linefeed();
+            },
+            0x88 => self.handler.set_horizontal_tabstop(),
             _ => debug!("[unhandled] execute byte={:02x}", byte),
         }
     }
@@ -1368,7 +1375,7 @@ where
                         .flat_map(|x| str::from_utf8(x))
                         .collect::<Vec<&str>>()
                         .join(";")
-                        .trim()
+                        // Kaava P9: kept as sent (xterm.js does not trim a title).
                         .to_owned();
                     self.handler.set_title(Some(title));
                     return;

@@ -67,6 +67,8 @@ pub struct Parser<const OSC_RAW_BUF_SIZE: usize = MAX_OSC_RAW> {
     ignoring: bool,
     partial_utf8: [u8; 4],
     partial_utf8_len: usize,
+    /// Kaava P9: the last call ended in a 0xC2 outside the ground state (perhaps a C1 control).
+    partial_c1: bool,
 }
 
 impl Parser {
@@ -114,12 +116,34 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             i += self.advance_partial_utf8(performer, bytes);
         }
 
+        // Kaava P9: a C1 control split from its first byte by the previous call.
+        if self.partial_c1 && i < bytes.len() {
+            i += self.finish_partial_c1(performer, bytes[i]);
+        }
+
         while i != bytes.len() {
             match self.state {
                 State::Ground => i += self.advance_ground(performer, &bytes[i..]),
                 _ => {
                     // Inlining it results in worse codegen.
                     let byte = bytes[i];
+                    // Kaava P9: a C1 control encoded in UTF-8 (U+0080..U+009F) is a control in
+                    // every state, as xterm.js parses codepoints.
+                    if byte == 0xC2 {
+                        match bytes.get(i + 1) {
+                            Some(&next @ 0x80..=0x9F) => {
+                                self.c1(performer, next);
+                                i += 2;
+                                continue;
+                            },
+                            None => {
+                                self.partial_c1 = true;
+                                i += 1;
+                                continue;
+                            },
+                            Some(_) => (),
+                        }
+                    }
                     self.change_state(performer, byte);
                     i += 1;
                 },
@@ -149,12 +173,32 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             i += self.advance_partial_utf8(performer, bytes);
         }
 
+        if self.partial_c1 && i < bytes.len() {
+            i += self.finish_partial_c1(performer, bytes[i]);
+        }
+
         while i != bytes.len() && !performer.terminated() {
             match self.state {
                 State::Ground => i += self.advance_ground(performer, &bytes[i..]),
                 _ => {
                     // Inlining it results in worse codegen.
                     let byte = bytes[i];
+                    // Kaava P9: as in `advance`.
+                    if byte == 0xC2 {
+                        match bytes.get(i + 1) {
+                            Some(&next @ 0x80..=0x9F) => {
+                                self.c1(performer, next);
+                                i += 2;
+                                continue;
+                            },
+                            None => {
+                                self.partial_c1 = true;
+                                i += 1;
+                                continue;
+                            },
+                            Some(_) => (),
+                        }
+                    }
                     self.change_state(performer, byte);
                     i += 1;
                 },
@@ -411,8 +455,10 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                 self.osc_end(performer, byte);
                 self.state = State::Ground
             },
+            // Kaava P9: as xterm.js, CAN and SUB abort the OSC: it is not dispatched.
             0x18 | 0x1A => {
-                self.osc_end(performer, byte);
+                self.osc_raw.clear();
+                self.osc_num_params = 0;
                 performer.execute(byte);
                 self.state = State::Ground
             },
@@ -588,6 +634,55 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
         }
     }
 
+    /// Kaava P9: the byte after a 0xC2 that ended the previous call: a C1 control, or 0xC2 was an
+    /// ordinary byte of the state. Returns the bytes of this call used (0 or 1).
+    fn finish_partial_c1<P: Perform>(&mut self, performer: &mut P, next: u8) -> usize {
+        self.partial_c1 = false;
+        if (0x80..=0x9F).contains(&next) {
+            self.c1(performer, next);
+            1
+        } else {
+            self.change_state(performer, 0xC2);
+            0
+        }
+    }
+
+    /// Kaava P9: a C1 control (U+0080..U+009F) as xterm.js 6.0.0's parser handles it in any state
+    /// (`VT500_TRANSITION_TABLE`): ST ends an OSC string (dispatching it), a DCS and a SOS / PM /
+    /// APC string, and is ignored elsewhere; CSI, OSC and DCS start their sequence; SOS, PM and APC
+    /// start an ignored string; every other one is executed, back in the ground state.
+    fn c1<P: Perform>(&mut self, performer: &mut P, code: u8) {
+        match (self.state, code) {
+            (State::OscString, 0x9C) => {
+                self.osc_end(performer, code);
+                self.state = State::Ground;
+            },
+            (State::DcsPassthrough, 0x9C) => {
+                performer.unhook();
+                self.state = State::Ground;
+            },
+            (_, 0x9C) => self.state = State::Ground,
+            (_, 0x9D) => {
+                self.osc_raw.clear();
+                self.osc_num_params = 0;
+                self.state = State::OscString;
+            },
+            (_, 0x9B) => {
+                self.reset_params();
+                self.state = State::CsiEntry;
+            },
+            (_, 0x90) => {
+                self.reset_params();
+                self.state = State::DcsEntry;
+            },
+            (_, 0x98 | 0x9E | 0x9F) => self.state = State::SosPmApcString,
+            (_, _) => {
+                performer.execute(code);
+                self.state = State::Ground;
+            },
+        }
+    }
+
     /// Advance the parser state from ground.
     ///
     /// The ground state is handled separately since it can only be left using
@@ -597,7 +692,22 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     fn advance_ground<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) -> usize {
         // Find the next escape character.
         let num_bytes = bytes.len();
-        let plain_chars = memchr::memchr(0x1B, bytes).unwrap_or(num_bytes);
+        let mut plain_chars = memchr::memchr(0x1B, bytes).unwrap_or(num_bytes);
+
+        // Kaava P9: or a C1 control that starts a sequence (CSI, OSC, DCS, SOS / PM / APC), in
+        // UTF-8: the text before it is plain, then it is handled as xterm.js does.
+        let mut c1_at = None;
+        for at in memchr::memchr_iter(0xC2, &bytes[..plain_chars]) {
+            if let Some(&next @ (0x90 | 0x98 | 0x9B | 0x9D | 0x9E | 0x9F)) = bytes.get(at + 1) {
+                c1_at = Some((at, next));
+                plain_chars = at;
+                break;
+            }
+        }
+        if let Some((0, code)) = c1_at {
+            self.c1(performer, code);
+            return 2;
+        }
 
         // If the next character is ESC, just process it and short-circuit.
         if plain_chars == 0 {
@@ -610,6 +720,11 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             Ok(parsed) => {
                 Self::ground_dispatch(performer, parsed);
                 let mut processed = plain_chars;
+
+                // Kaava P9: the C1 control found above comes next.
+                if c1_at.is_some() {
+                    return processed;
+                }
 
                 // If there's another character, it must be escape so process it directly.
                 if processed < num_bytes {
@@ -644,7 +759,11 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                         valid_bytes + len
                     },
                     None => {
-                        if plain_chars < num_bytes {
+                        if c1_at.is_some() {
+                            // Kaava P9: bytes cut off by a C1 control.
+                            performer.print('�');
+                            plain_chars
+                        } else if plain_chars < num_bytes {
                             // Process bytes cut off by escape.
                             performer.print('�');
                             self.state = State::Escape;
@@ -698,7 +817,9 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                     performer.print(c);
 
                     self.partial_utf8_len = 0;
-                    return valid_bytes - old_bytes;
+                    // Kaava P9: only the first character's bytes are used (upstream returned
+                    // `valid_bytes - old_bytes`, dropping any valid characters copied after it).
+                    return c.len_utf8() - old_bytes;
                 }
 
                 match err.error_len() {
@@ -722,6 +843,8 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     fn ground_dispatch<P: Perform>(performer: &mut P, text: &str) {
         for c in text.chars() {
             match c {
+                // Kaava P9: xterm.js ignores ST in the ground state (no execute).
+                '\u{9c}' => (),
                 '\x00'..='\x1f' | '\u{80}'..='\u{9f}' => performer.execute(c as u8),
                 _ => performer.print(c),
             }
