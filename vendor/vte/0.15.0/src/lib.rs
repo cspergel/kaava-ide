@@ -69,6 +69,8 @@ pub struct Parser<const OSC_RAW_BUF_SIZE: usize = MAX_OSC_RAW> {
     partial_utf8_len: usize,
     /// Kaava P9: the last call ended in a 0xC2 outside the ground state (perhaps a C1 control).
     partial_c1: bool,
+    /// Kaava P16: continuation bytes still to skip of a character that ended a sequence.
+    utf8_skip: u8,
 }
 
 impl Parser {
@@ -122,31 +124,18 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
         }
 
         while i != bytes.len() {
+            // Kaava P16: the rest of a character that ended a sequence (`advance_non_ground`).
+            if self.utf8_skip != 0 {
+                if (0x80..=0xBF).contains(&bytes[i]) {
+                    self.utf8_skip -= 1;
+                    i += 1;
+                    continue;
+                }
+                self.utf8_skip = 0;
+            }
             match self.state {
                 State::Ground => i += self.advance_ground(performer, &bytes[i..]),
-                _ => {
-                    // Inlining it results in worse codegen.
-                    let byte = bytes[i];
-                    // Kaava P9: a C1 control encoded in UTF-8 (U+0080..U+009F) is a control in
-                    // every state, as xterm.js parses codepoints.
-                    if byte == 0xC2 {
-                        match bytes.get(i + 1) {
-                            Some(&next @ 0x80..=0x9F) => {
-                                self.c1(performer, next);
-                                i += 2;
-                                continue;
-                            },
-                            None => {
-                                self.partial_c1 = true;
-                                i += 1;
-                                continue;
-                            },
-                            Some(_) => (),
-                        }
-                    }
-                    self.change_state(performer, byte);
-                    i += 1;
-                },
+                _ => i += self.advance_non_ground(performer, &bytes[i..]),
             }
         }
     }
@@ -178,30 +167,18 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
         }
 
         while i != bytes.len() && !performer.terminated() {
+            // Kaava P16: as in `advance`.
+            if self.utf8_skip != 0 {
+                if (0x80..=0xBF).contains(&bytes[i]) {
+                    self.utf8_skip -= 1;
+                    i += 1;
+                    continue;
+                }
+                self.utf8_skip = 0;
+            }
             match self.state {
                 State::Ground => i += self.advance_ground(performer, &bytes[i..]),
-                _ => {
-                    // Inlining it results in worse codegen.
-                    let byte = bytes[i];
-                    // Kaava P9: as in `advance`.
-                    if byte == 0xC2 {
-                        match bytes.get(i + 1) {
-                            Some(&next @ 0x80..=0x9F) => {
-                                self.c1(performer, next);
-                                i += 2;
-                                continue;
-                            },
-                            None => {
-                                self.partial_c1 = true;
-                                i += 1;
-                                continue;
-                            },
-                            Some(_) => (),
-                        }
-                    }
-                    self.change_state(performer, byte);
-                    i += 1;
-                },
+                _ => i += self.advance_non_ground(performer, &bytes[i..]),
             }
         }
 
@@ -641,10 +618,72 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
         if (0x80..=0x9F).contains(&next) {
             self.c1(performer, next);
             1
+        } else if (0xA0..=0xBF).contains(&next) && self.non_ascii_ends_sequence() {
+            // Kaava P16: U+00A0..U+00BF, split after its first byte.
+            self.state = State::Ground;
+            1
         } else {
             self.change_state(performer, 0xC2);
             0
         }
+    }
+
+    /// Kaava P9 / P16: one byte outside the ground state, or the character it starts. Returns
+    /// the bytes used. A C1 control encoded in UTF-8 (U+0080..U+009F) is a control in every state
+    /// (P9), as xterm.js parses codepoints. Any other character from U+00A0 is
+    /// `NON_ASCII_PRINTABLE` to xterm.js 6.0.0's parser (P16): put into an OSC or DCS string,
+    /// ignored by a CSI or DCS being ignored, and everywhere else an error that ends the sequence
+    /// (back to the ground state, the character used up); vte took its bytes one by one, so a
+    /// sequence went on after it.
+    #[inline(always)]
+    fn advance_non_ground<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) -> usize {
+        let byte = bytes[0];
+        if byte == 0xC2 {
+            match bytes.get(1) {
+                Some(&next @ 0x80..=0x9F) => {
+                    self.c1(performer, next);
+                    return 2;
+                },
+                None => {
+                    self.partial_c1 = true;
+                    return 1;
+                },
+                Some(_) => (),
+            }
+        }
+        if byte >= 0xC2 && (self.state == State::DcsPassthrough || self.non_ascii_ends_sequence()) {
+            // In a DCS string the character is data: its bytes are not taken one by one (a raw
+            // 0x9C, an 8-bit ST to vte, is one of them in U+672C).
+            if self.state != State::DcsPassthrough {
+                self.state = State::Ground;
+            }
+            self.utf8_skip = match byte {
+                0xC2..=0xDF => 1,
+                0xE0..=0xEF => 2,
+                _ => 3,
+            };
+            return 1;
+        }
+        self.change_state(performer, byte);
+        1
+    }
+
+    /// Kaava P16: whether a character from U+00A0 is an error in this state (see
+    /// `advance_non_ground`).
+    #[inline]
+    fn non_ascii_ends_sequence(&self) -> bool {
+        matches!(
+            self.state,
+            State::CsiEntry
+                | State::CsiParam
+                | State::CsiIntermediate
+                | State::DcsEntry
+                | State::DcsParam
+                | State::DcsIntermediate
+                | State::Escape
+                | State::EscapeIntermediate
+                | State::SosPmApcString
+        )
     }
 
     /// Kaava P9: a C1 control (U+0080..U+009F) as xterm.js 6.0.0's parser handles it in any state

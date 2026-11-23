@@ -147,6 +147,9 @@ fn the_pending_snapshot_cases_are_the_unwritable_ones() {
         match (snapshot_part.get(&case.name).and_then(Value::as_str), why.is_empty()) {
             (None, true) => {}
             (Some(reason), true) if reason.starts_with("cold: ") => {}
+            // Writable, not written yet (the snapshot's to do; the TypeScript test still fails
+            // the entry once the case draws as the reference).
+            (Some(reason), _) if reason.starts_with("pending: ") => {}
             (Some(reason), false) if why.iter().any(|w| reason.starts_with(&format!("{w:?}: "))) => {}
             (reason, _) => wrong.push(format!("{}: pending {reason:?}, snapshot::unwritable {why:?}", case.name)),
         }

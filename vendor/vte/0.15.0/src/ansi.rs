@@ -522,6 +522,12 @@ pub trait Handler {
         self.linefeed();
     }
 
+    /// Kaava P16: `CSI Ps e` (VPR), which xterm.js moves by without the margins `CSI Ps B` (CUD)
+    /// stops at. Defaults to [`Handler::move_down`] (upstream).
+    fn move_down_relative(&mut self, rows: usize) {
+        self.move_down(rows);
+    }
+
     /// Kaava P12: a run of printable ASCII, each char as [`Handler::input`] prints it (the
     /// default does just that); a handler may print the run faster.
     fn input_ascii(&mut self, s: &str) {
@@ -1612,7 +1618,9 @@ where
         match (action, intermediates) {
             ('@', []) => handler.insert_blank(next_param_or(1) as usize),
             ('A', []) => handler.move_up(next_param_or(1) as usize),
-            ('B', []) | ('e', []) => handler.move_down(next_param_or(1) as usize),
+            ('B', []) => handler.move_down(next_param_or(1) as usize),
+            // Kaava P16: VPR on its own (upstream: as CUD).
+            ('e', []) => handler.move_down_relative(next_param_or(1) as usize),
             ('b', []) => {
                 let count = next_param_or(1);
                 // Kaava P11: the handler's REP, if it has one.

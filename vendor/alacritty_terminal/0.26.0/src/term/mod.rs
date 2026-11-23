@@ -293,6 +293,10 @@ pub struct Term<T> {
     /// Tabstops.
     tabs: TabStops,
 
+    /// Kaava P16: the inactive buffer's tab stops (xterm.js's are each buffer's: the alternate
+    /// buffer's are the defaults again whenever it is cleared, on leaving it).
+    inactive_tabs: TabStops,
+
     /// Mode flags.
     mode: TermMode,
 
@@ -536,6 +540,7 @@ impl<T> Term<T> {
             main_scroll_region: Line(0)..Line(num_lines as i32),
             config,
             grid,
+            inactive_tabs: TabStops::new(num_cols),
             tabs,
             inactive_keyboard_mode_stack: Default::default(),
             keyboard_mode_stack: Default::default(),
@@ -1047,7 +1052,11 @@ impl<T> Term<T> {
             self.inactive_grid.xterm_resize_empty(columns, lines);
             self.alt_max_length = cmp::max(self.alt_max_length, lines);
         }
-        if old_cols != columns {
+        if self.config.xterm_js {
+            // Kaava P16: `BufferSet.setupTabStops(newCols)`, for both buffers.
+            self.tabs.xterm_setup(columns);
+            self.inactive_tabs.xterm_setup(columns);
+        } else if old_cols != columns {
             self.tabs.resize(columns);
         }
         // Kaava P13: `ybase` after the resize (the cold rows are not reflowed: they keep counting
@@ -1105,6 +1114,14 @@ impl<T> Term<T> {
         // Kaava P13: leaving the alternate buffer clears its markers (`activateNormalBuffer`).
         if self.config.xterm_js && self.mode.contains(TermMode::ALT_SCREEN) {
             self.links.event(xterm_links::Buffer::Alt, xterm_links::Event::ClearAll);
+        }
+        // Kaava P16: each buffer has its own tab stops; the alternate one's are reset when it is
+        // cleared, on leaving it.
+        if self.config.xterm_js {
+            mem::swap(&mut self.tabs, &mut self.inactive_tabs);
+            if self.mode.contains(TermMode::ALT_SCREEN) {
+                self.inactive_tabs = TabStops::new(self.columns());
+            }
         }
         mem::swap(&mut self.grid, &mut self.inactive_grid);
         // Kaava P7: each screen has its own scroll region, the alternate one starting as the
@@ -1412,18 +1429,9 @@ impl<T> Term<T> {
             let wide = cursor_cell.flags.contains(Flags::WIDE_CHAR);
             let point = self.grid.cursor.point;
             if self.config.xterm_js {
-                // Kaava P7: as xterm.js's `print`, only a print into a wide char's second half
-                // changes another cell: the first half becomes a null cell with the pen. Printing
-                // into a first half leaves the second one a zero-width null cell.
-                // (Not for the spacer of the wide char being printed.)
-                if !wide && point.column > 0 && !flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    let left = &mut self.grid[point.line][point.column - 1];
-                    if left.flags.contains(Flags::WIDE_CHAR) {
-                        let mut null = Cell { fg, bg, flags: flags - (Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER), extra: extra.clone(), c: ' ' };
-                        null.set_zerowidth(&[]);
-                        *left = null;
-                    }
-                }
+                // Kaava P7: as xterm.js's `print`, writing a cell changes no other: printing into
+                // a first half leaves the second one a zero-width null cell, and a print run's
+                // start nulls a first half left of the cursor (Kaava P16, `xterm_print_start`).
             } else if wide && point.column < self.last_column() {
                 self.grid[point.line][point.column + 1].flags.remove(Flags::WIDE_CHAR_SPACER);
             } else if point.column > 0 {
@@ -1491,6 +1499,106 @@ impl<T> Term<T> {
         self.xpen.update_extended();
         self.apply_xterm_pen();
         true
+    }
+
+    /// Kaava P16: xterm.js's ICH and DCH (`insertChars` / `deleteChars`: `_restrictCursor`, which
+    /// ends a pending wrap, then `BufferLine.insertCells` / `deleteCells` over the whole row, which
+    /// on the alternate screen can be longer than the screen). The cells move with their combined
+    /// strings (`setCell`); a wide char cut at the cursor, at the row's end (ICH) or at the cursor
+    /// after the shift (DCH, either half) becomes an erased cell. Upstream's DCH kept the row's
+    /// last cell when the deletion reached the end.
+    fn xterm_shift_cells(&mut self, count: usize, insert: bool) {
+        self.grid.cursor.input_needs_wrap = false;
+        let fill: Cell = self.grid.cursor.template.bg.into();
+        let point = self.grid.cursor.point;
+        let row = &mut self.grid[point.line];
+        let len = row.len();
+        let pos = point.column.0 % len;
+        let n = count.max(1);
+        let wide = |row: &Row<Cell>, x: usize| row[Column(x)].flags.contains(Flags::WIDE_CHAR);
+        let set = |row: &mut Row<Cell>, to: usize, from: usize| {
+            let cell = row[Column(from)].clone();
+            if let Some(marks) = cell.zerowidth().filter(|m| !m.is_empty()) {
+                let chars: Box<[char]> = std::iter::once(cell.c).chain(marks.iter().copied()).collect();
+                row.set_combined(to, chars);
+            }
+            row[Column(to)] = cell;
+        };
+        if insert {
+            if pos > 0 && wide(row, pos - 1) {
+                row[Column(pos - 1)] = fill.clone();
+            }
+            if n < len - pos {
+                for i in (0..len - pos - n).rev() {
+                    set(row, pos + n + i, pos + i);
+                }
+                for i in 0..n {
+                    row[Column(pos + i)] = fill.clone();
+                }
+            } else {
+                for i in pos..len {
+                    row[Column(i)] = fill.clone();
+                }
+            }
+            if wide(row, len - 1) {
+                row[Column(len - 1)] = fill;
+            }
+        } else {
+            if n < len - pos {
+                for i in 0..len - pos - n {
+                    set(row, pos + i, pos + n + i);
+                }
+                for i in len - n..len {
+                    row[Column(i)] = fill.clone();
+                }
+            } else {
+                for i in pos..len {
+                    row[Column(i)] = fill.clone();
+                }
+            }
+            if pos > 0 && wide(row, pos - 1) {
+                row[Column(pos - 1)] = fill.clone();
+            }
+            let at = &row[Column(pos)];
+            if at.flags.contains(Flags::WIDE_CHAR_SPACER) && !at.flags.contains(Flags::WRITTEN) {
+                row[Column(pos)] = fill;
+            }
+        }
+        let line = point.line.0 as usize;
+        self.damage.damage_line(line, 0, self.columns() - 1);
+    }
+
+    /// Kaava P16: the check xterm.js's `print` makes before its loop, once a print run: with a wide
+    /// char left of the cursor (`x - 1`, xterm.js's `x` being past the last column while a wrap is
+    /// pending), its first half becomes a null cell with the pen. Within a run the cell left of the
+    /// cursor is the one just written, except where autowrap is off and the cursor was put back on
+    /// the last column; there the first half stays.
+    fn xterm_print_start(&mut self) {
+        let point = self.grid.cursor.point;
+        let x = point.column.0 + usize::from(self.grid.cursor.input_needs_wrap);
+        if x == 0 || x > self.grid[point.line].len() {
+            return;
+        }
+        if self.grid[point.line][Column(x - 1)].flags.contains(Flags::WIDE_CHAR) {
+            let mut null = self.grid.cursor.template.clone();
+            null.flags.remove(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
+            null.c = ' ';
+            null.set_zerowidth(&[]);
+            self.grid[point.line][Column(x - 1)] = null;
+        }
+    }
+
+    /// Kaava P16: xterm.js's `_moveCursor` (CUF, CUB, HPR) sets the cursor with `_setCursor`,
+    /// which in origin mode adds the scroll region's top to the row it is given, an absolute one
+    /// here: the cursor goes that many rows down, kept in the region (as `goto`).
+    fn xterm_origin_move(&mut self)
+    where
+        T: EventListener,
+    {
+        if self.config.xterm_js && self.mode.contains(TermMode::ORIGIN) {
+            let point = self.grid.cursor.point;
+            self.goto(point.line.0, point.column.0);
+        }
     }
 
     /// Kaava P7: the private modes xterm.js 6.0.0 treats otherwise; `true` when handled here.
@@ -1666,7 +1774,9 @@ impl<T: EventListener> Handler for Term<T> {
     /// A character to be displayed.
     #[inline(never)]
     fn input(&mut self, c: char) {
-        self.printing = true;
+        if !mem::replace(&mut self.printing, true) && self.config.xterm_js {
+            self.xterm_print_start();
+        }
         // Number of cells the char will occupy (Kaava P3: the configured width function).
         // Kaava P12: printable ASCII is one cell in every width table, without the indirect call.
         let width = if (' '..='~').contains(&c) {
@@ -1711,6 +1821,13 @@ impl<T: EventListener> Handler for Term<T> {
             }
 
             self.grid[line][column].push_zerowidth(c);
+            // Kaava P16: and the cell's width becomes the joined width, the preceding char's
+            // (which differs from the cell's only when that char was not printed: a wide char that
+            // did not fit with autowrap off).
+            if self.config.xterm_js {
+                let cell = &mut self.grid[line][column];
+                cell.flags.set(Flags::WIDE_CHAR, self.join_width == 2);
+            }
             // Kaava P7: xterm.js keeps the combined string by column (`addCodepointToCell`).
             let cell = &self.grid[line][column];
             let chars: Box<[char]> = std::iter::once(cell.c).chain(cell.zerowidth().unwrap_or_default().iter().copied()).collect();
@@ -1755,6 +1872,13 @@ impl<T: EventListener> Handler for Term<T> {
                         self.grid[Line(0)][column] = null;
                     }
                 } else {
+                    // Kaava P16: xterm.js puts the cursor on the last column and skips the char
+                    // (`x = cols - 1`, "FIXME: check for xterm behavior").
+                    if self.config.xterm_js {
+                        self.grid.cursor.point.column = Column(columns - 1);
+                        self.grid.cursor.input_needs_wrap = false;
+                        return;
+                    }
                     // Prevent out of bounds crash when linewrapping is disabled.
                     self.grid.cursor.input_needs_wrap = true;
                     return;
@@ -1793,6 +1917,10 @@ impl<T: EventListener> Handler for Term<T> {
         }
         let bytes = s.as_bytes();
         let cols = self.columns();
+        // Kaava P16: a print run's start (see `xterm_print_start`).
+        if !self.printing {
+            self.xterm_print_start();
+        }
         let mut i = 0;
         while i < bytes.len() {
             if self.grid.cursor.input_needs_wrap {
@@ -1811,6 +1939,7 @@ impl<T: EventListener> Handler for Term<T> {
             let row = &mut self.grid[point.line];
             let mut col = point.column.0;
             let mut wrap = false;
+            let first = i;
             while i < bytes.len() {
                 let cell = &mut row[Column(col)];
                 if cell.flags.intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER) {
@@ -1832,8 +1961,12 @@ impl<T: EventListener> Handler for Term<T> {
             }
             self.grid.cursor.point.column = Column(col);
             self.grid.cursor.input_needs_wrap = wrap;
-            self.printing = true;
-            self.join_width = 1;
+            // Kaava P16: a char written makes this a print run (and the join state its width);
+            // stopped at the first one, nothing changed.
+            if i > first {
+                self.printing = true;
+                self.join_width = 1;
+            }
             // Stopped at half of a wide char: that one char the slow way.
             if !wrap && i < bytes.len() {
                 self.input(bytes[i] as char);
@@ -1965,6 +2098,9 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn insert_blank(&mut self, count: usize) {
+        if self.config.xterm_js {
+            return self.xterm_shift_cells(count, true);
+        }
         let cursor = &self.grid.cursor;
         let bg = cursor.template.bg;
 
@@ -2011,6 +2147,18 @@ impl<T: EventListener> Handler for Term<T> {
         self.goto(line.0, column.0)
     }
 
+    /// Kaava P16: xterm.js's `vPositionRelative` (VPR) is `_moveCursor(0, n)`: no margins (CUD
+    /// stops at the scroll region's bottom), to the last row.
+    #[inline]
+    fn move_down_relative(&mut self, rows: usize) {
+        if !self.config.xterm_js {
+            return self.move_down(rows);
+        }
+        let point = self.grid.cursor.point;
+        self.goto(point.line.0 + rows as i32, point.column.0);
+        self.grid.cursor.input_needs_wrap = false;
+    }
+
     #[inline]
     fn move_forward(&mut self, cols: usize) {
         trace!("Moving forward: {cols}");
@@ -2021,6 +2169,7 @@ impl<T: EventListener> Handler for Term<T> {
 
         self.grid.cursor.point.column = last_column;
         self.grid.cursor.input_needs_wrap = false;
+        self.xterm_origin_move();
     }
 
     #[inline]
@@ -2033,6 +2182,7 @@ impl<T: EventListener> Handler for Term<T> {
 
         self.grid.cursor.point.column = Column(column);
         self.grid.cursor.input_needs_wrap = false;
+        self.xterm_origin_move();
     }
 
     #[inline]
@@ -2148,6 +2298,10 @@ impl<T: EventListener> Handler for Term<T> {
     /// Insert tab at cursor position.
     #[inline]
     fn put_tab(&mut self, mut count: u16) {
+        // Kaava P16: xterm.js's `tab` does nothing past the last column (a wrap stays pending).
+        if self.config.xterm_js && self.grid.cursor.input_needs_wrap {
+            return;
+        }
         // A tab after the last column is the same as a linebreak.
         if self.grid.cursor.input_needs_wrap {
             self.wrapline();
@@ -2369,6 +2523,11 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn insert_blank_lines(&mut self, lines: usize) {
         trace!("Inserting blank {lines} lines");
+        // Kaava P16: xterm.js's `insertLines` clamps the cursor first (a pending wrap ends), also
+        // when the cursor is outside the region and nothing else happens.
+        if self.config.xterm_js {
+            self.grid.cursor.input_needs_wrap = false;
+        }
 
         let origin = self.grid.cursor.point.line;
         if self.scroll_region.contains(&origin) {
@@ -2389,6 +2548,10 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn delete_lines(&mut self, lines: usize) {
+        // Kaava P16: as `insert_blank_lines`.
+        if self.config.xterm_js {
+            self.grid.cursor.input_needs_wrap = false;
+        }
         let origin = self.grid.cursor.point.line;
         let lines = cmp::min(self.screen_lines() - origin.0 as usize, lines);
 
@@ -2436,6 +2599,9 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn delete_chars(&mut self, count: usize) {
+        if self.config.xterm_js {
+            return self.xterm_shift_cells(count, false);
+        }
         let columns = self.columns();
         let cursor = &self.grid.cursor;
         let bg = cursor.template.bg;
@@ -2844,6 +3010,7 @@ impl<T: EventListener> Handler for Term<T> {
             self.alt_max_length = self.screen_lines();
         }
         self.tabs = TabStops::new(self.columns());
+        self.inactive_tabs = TabStops::new(self.columns());
         self.title_stack = Vec::new();
         self.title = None;
         self.selection = None;
@@ -3407,6 +3574,32 @@ impl TabStops {
     fn clear_all(&mut self) {
         unsafe {
             ptr::write_bytes(self.tabs.as_mut_ptr(), 0, self.tabs.len());
+        }
+    }
+
+    /// Kaava P16: xterm.js's `Buffer.setupTabStops(cols)` after a resize to `columns`: from the
+    /// stop before the new width (`prevStop`, which looks from two columns before it), a stop every
+    /// 8 columns. Stops past the width are kept, as xterm.js's `tabs` object keeps them.
+    fn xterm_setup(&mut self, columns: usize) {
+        if self.tabs.len() < columns {
+            self.tabs.resize(columns, false);
+        }
+        let stop = |x: usize| self.tabs.get(x).copied().unwrap_or(false);
+        let mut i = columns;
+        if !stop(i) {
+            // `prevStop(i)`: `for (x--; !this.tabs[--x] && x > 0;)`, then clamped.
+            let mut x = i as isize - 1;
+            loop {
+                x -= 1;
+                if x <= 0 || stop(x as usize) {
+                    break;
+                }
+            }
+            i = if x >= columns as isize { columns - 1 } else { x.max(0) as usize };
+        }
+        while i < columns {
+            self.tabs[i] = true;
+            i += INITIAL_TABSTOPS;
         }
     }
 

@@ -253,3 +253,23 @@ fn the_same_stream_in_any_chunks_gives_the_same_state() {
         }
     }
 }
+
+#[test]
+fn p16_within_a_print_run_a_wide_char_left_of_the_cursor_stays() {
+    // xterm.js's `print` nulls a wide char's first half left of the cursor only before its loop:
+    // with autowrap off, the cursor put back on the last column prints over the second half and
+    // the first stays (a state the snapshot cannot write, so not a differential case). Expected
+    // rows: `node apps/desktop/scripts/xterm-dump.mjs` on the same streams.
+    use kaava_supervisor::engine::{Engine, canonical};
+    let row = |cols: u16, stream: &str| {
+        let mut e = Engine::new(cols, 2);
+        e.feed(stream.as_bytes());
+        canonical::dump(&e).lines().find(|l| l.starts_with("line ")).unwrap().to_string()
+    };
+    assert_eq!(
+        row(8, "\x1b[?7lex日🚀日x"),
+        "line 0 65|1|1|d|d||| 78|1|1|d|d||| 65e5|2|1|d|d||| |0|0|d|d||| 1f680|2|1|d|d||| |0|0|d|d||| 65e5|2|1|d|d||| 78|1|1|d|d|||"
+    );
+    // Through `Term::input` (not the ASCII run), after a wide char that did not fit.
+    assert_eq!(row(6, "\x1b[?7lxxxx日日é"), "line 0 78|1|1|d|d|||*4 65e5|2|1|d|d||| e9|1|1|d|d|||");
+}
