@@ -6,6 +6,8 @@
 //! - `kaava-test-flood --kibps N`: paced at N KiB/s, until killed.
 //! - `kaava-test-flood --burst-kib B --pause-ms P --pulse-kib K --every-ms M`: B KiB as fast as
 //!   the console accepts, nothing for P ms, then K KiB every M ms, until killed.
+//! - `--query-every N` (after any of these): a DA1 query (`ESC [ c`) after every N-th line, so a
+//!   test can count who answers it.
 use std::{
     io::Write,
     time::{Duration, Instant},
@@ -15,6 +17,8 @@ struct Lines<W: Write> {
     out: W,
     next: u64,
     line: String,
+    /// A DA1 query after every this many lines (0: none).
+    query_every: u64,
 }
 
 impl<W: Write> Lines<W> {
@@ -24,6 +28,9 @@ impl<W: Write> Lines<W> {
         self.line.clear();
         let _ = writeln!(self.line, "kaava-flood {:010} the quick brown fox jumps over the lazy dog", self.next);
         self.next += 1;
+        if self.query_every > 0 && self.next.is_multiple_of(self.query_every) {
+            self.line.push_str("\x1b[c");
+        }
         self.out.write_all(self.line.as_bytes()).ok()?;
         Some(self.line.len() as u64)
     }
@@ -50,7 +57,8 @@ fn main() {
         let at = args.iter().position(|a| a == name).unwrap_or_else(|| panic!("missing {name}"));
         args.get(at + 1).and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("{name} needs a number"))
     };
-    let mut lines = Lines { out: std::io::stdout().lock(), next: 0, line: String::new() };
+    let query_every = args.iter().position(|a| a == "--query-every").map_or(0, |_| flag("--query-every"));
+    let mut lines = Lines { out: std::io::stdout().lock(), next: 0, line: String::new(), query_every };
     match args.first().map(String::as_str) {
         Some("--kibps") => {
             let rate = (flag("--kibps") * 1024) as f64;

@@ -34,23 +34,45 @@
 //!   client attached, or only overrun ones) is answered by the supervisor, at once, with the reply
 //!   in [`crate::vt::reply`]. Delivery and attach both run under the `sessions` lock, so every
 //!   batch is either in the replay a client attaches with (whose queries clients never answer) or
-//!   in its live stream, never both. A *paused* attachment ([`SessionManager::pause`]: a hidden
-//!   tab) is no live client: output that reaches only paused (or overrun) attachments is answered
-//!   by the supervisor. Output queued toward a client but dropped before it was written (the
-//!   attachment was paused, detached or overrun, or the connection dropped) carries its replies
+//!   in its live stream, never both. A hidden attachment that is *held* (see below) is no live
+//!   client: output that reaches only held (or overrun) attachments is answered by the
+//!   supervisor. Output queued toward a client but dropped before it was written (the attachment
+//!   was held, detached or overrun, or the connection dropped) carries its replies
 //!   ([`Chunk::replies`]) and is answered by the supervisor when it is dropped ([`Lane`]): only
 //!   what was written to the socket is the client's. What a client receives but never parses (its
 //!   connection drops with the output in flight) goes unanswered: the app's own timeout applies,
-//!   as with a terminal closed mid-query. The cursor position (CPR) cannot be answered without the
-//!   screen, so a detached session's CPR waits for a client (Phase 1: headless VT state). With
-//!   several clients attached, each answers.
+//!   as with a terminal closed mid-query. The cursor position (CPR), the colours (OSC 10/11), DA2,
+//!   XTVERSION and DECRQSS cannot be answered without the screen (and DECRQM only as "not
+//!   recognized"), so a session no client streams gets only the limited answers of
+//!   [`crate::vt::reply`] until the headless VT exists. With several clients attached, each answers.
+//!   The order of replies is kept among the supervisor's own, and among each client's; across a
+//!   hold, a client's reply to a query it was sent before the hold can reach the program after
+//!   the supervisor's reply to a later query (the client parses at its own pace).
 //!
-//! # Stream offsets, and pausing
+//! # Hidden attachments: streamed while light, held while heavy
+//!
+//! A client's `pause` says it does not show the session (a hidden tab,
+//! [`SessionManager::pause`]). The attachment keeps streaming, as a shown one does, while the
+//! session's output stays light, so the client's terminal answers its queries live (an app
+//! starting up asks several, and waits for the answers); only a heavy producer costs the client
+//! enough to be worth holding. The supervisor decides per session, at each delivered chunk
+//! ([`HiddenPolicy`]: a token bucket of [`HIDDEN_RATE`] with bursts of [`HIDDEN_BURST`]): a session
+//! that goes over it is *heavy* for [`HIDDEN_HOLD_OFF`] after, and its hidden attachments are held
+//! (their lanes closed, exactly as a pause was first built: no output, `Activity` once, `Exited`).
+//! At the first chunk once it is light again, each held attachment streams again from where its
+//! client's terminal is, atomically, with a catch-up ([`Backlog::open_at`]: `Attached` with
+//! `catch_up`, the output it missed), then live output. A session streams to hidden attachments
+//! for its first [`STARTUP_GRACE`] whatever it writes (a program starting up asks its queries
+//! then). Both transitions run under the `sessions` lock with the delivery: every byte goes to the
+//! lane before the hold, to the catch-up, or live after it, exactly once.
+//!
+//! # Stream offsets
 //!
 //! Every delivered byte has an offset in the session's stream ([`Chunk::end`]). A connection's
-//! backlog knows how far it has written each attachment ([`Backlog::close`]), so when a paused
-//! attachment is resumed ([`SessionManager::resume`]) and the scrollback still holds everything
-//! since, only that is sent (a catch-up); otherwise the whole scrollback is replayed.
+//! backlog knows how far it has written each attachment ([`Backlog::close`], [`Lane::position`]),
+//! so when a held attachment streams again (by itself, or because the client shows it:
+//! [`SessionManager::resume`]) and the scrollback still holds everything since, only that is sent
+//! (a catch-up); otherwise the whole scrollback is replayed.
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap},
@@ -77,6 +99,80 @@ use crate::{
 
 /// Most reply bytes kept for a session whose writer does not exist yet (a few queries' worth).
 const OWED_MAX: usize = 4096;
+
+/// The output rate (bytes per second) under which a session streams to hidden attachments. A
+/// hidden xterm.js parses 1 MiB in about 15-25 ms, so this costs the UI at most about 0.5 % of a
+/// core per hidden tab; the 3.7 MiB/s flood that made hiding worth it is 30 times more, and an
+/// active Claude Code session is well under it (`kaava-loadgen claude-like`: about 2 KiB/s; a
+/// real one's busiest redraws: tens of KiB/s, in bursts).
+pub const HIDDEN_RATE: u64 = 128 * 1024;
+/// What a session may write at once on top of [`HIDDEN_RATE`] (the bucket's size: half a second
+/// at the rate) before it counts as heavy: a full-screen redraw or a burst of startup output.
+pub const HIDDEN_BURST: u64 = 64 * 1024;
+/// A session that went over the rate is heavy until it has stayed under it this long: a held
+/// attachment then streams again (at the session's next output), and a flood that pauses for a
+/// moment between bursts is not caught up and held again every time.
+pub const HIDDEN_HOLD_OFF: Duration = Duration::from_secs(1);
+/// A new session streams to hidden attachments for this long, however much it writes: a program
+/// starting up (Claude Code, nvim, fish, a WSL distribution) asks its queries in its first second
+/// or two, often in its biggest burst of output, and a user may switch away meanwhile.
+pub const STARTUP_GRACE: Duration = Duration::from_secs(2);
+
+/// When a session's hidden attachments stream and when they are held (see the module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HiddenPolicy {
+    /// Bytes per second.
+    pub rate: u64,
+    pub burst: u64,
+    pub hold_off: Duration,
+    pub grace: Duration,
+}
+
+impl Default for HiddenPolicy {
+    fn default() -> Self {
+        Self { rate: HIDDEN_RATE, burst: HIDDEN_BURST, hold_off: HIDDEN_HOLD_OFF, grace: STARTUP_GRACE }
+    }
+}
+
+impl HiddenPolicy {
+    /// A hidden attachment is held as soon as its session writes anything, and never streams
+    /// again until the client shows it (tests of holding itself).
+    pub const ALWAYS_HOLD: Self = Self { rate: 0, burst: 0, hold_off: Duration::MAX, grace: Duration::ZERO };
+}
+
+/// A token bucket over a session's delivered output (see [`HiddenPolicy`]).
+#[derive(Debug, Default)]
+struct Meter {
+    tokens: f64,
+    at: Option<Instant>,
+    /// When output last went over the rate.
+    over_at: Option<Instant>,
+}
+
+impl Meter {
+    fn note(&mut self, p: &HiddenPolicy, n: usize, now: Instant) {
+        let burst = p.burst as f64;
+        let tokens = match self.at {
+            None => burst,
+            Some(at) => (self.tokens + p.rate as f64 * now.saturating_duration_since(at).as_secs_f64()).min(burst),
+        };
+        self.at = Some(self.at.map_or(now, |at| at.max(now)));
+        if n as f64 <= tokens {
+            self.tokens = tokens - n as f64;
+        } else {
+            self.tokens = 0.0;
+            self.over_at = Some(self.over_at.map_or(now, |t| t.max(now)));
+        }
+    }
+}
+
+/// Subscriber keys and lane ids: unique in the process, so a lane opened by a session itself (a
+/// held attachment streaming again) never takes an id a connection still knows.
+static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
+
+fn next_key() -> u64 {
+    NEXT_KEY.fetch_add(1, Ordering::SeqCst)
+}
 
 /// Output that arrives within this long of the session's previous chunk is held and merged with
 /// what follows, and a held batch is sent at most this long after its first chunk arrived.
@@ -130,6 +226,13 @@ impl Chunk {
     /// drops it sends these to the program instead ([`Lane`]).
     pub fn replies(&self) -> &[u8] {
         &self.replies
+    }
+
+    /// The same chunk, as if delivered with stream offset `end`.
+    #[cfg(test)]
+    pub(crate) fn ending_at(mut self, end: u64) -> Self {
+        self.end = end;
+        self
     }
 
     /// The bytes its allocation holds (it must be the only handle to it).
@@ -333,7 +436,7 @@ fn fire_due(sessions: &Sessions, timers: &Timers, now: Instant) {
         if let Some(s) = map.get_mut(&id)
             && let Some(chunk) = s.out.due(now)
         {
-            s.deliver(chunk);
+            s.deliver(chunk, now);
         }
     }
 }
@@ -366,51 +469,86 @@ enum Subscriber {
     Channel(UnboundedSender<Event>),
     /// A client connection's lane.
     Backlog(Arc<Backlog>, Arc<Lane>),
-    /// A paused attachment of a client connection: no output, only `Activity` and `Exited`. Not a
-    /// live client: queries in output only it sees are the supervisor's to answer.
-    Watch(Watch),
+    /// A client connection's attachment to a session it does not show ([`Hidden`]).
+    Hidden(Arc<Hidden>),
 }
 
 impl Subscriber {
-    /// Whether output it gets is parsed by a client, which then answers the queries in it.
+    /// Whether output it gets is parsed by a client, which then answers the queries in it. A held
+    /// hidden attachment gets none: queries in output only it sees are the supervisor's to answer.
     fn is_live(&self) -> bool {
-        !matches!(self, Subscriber::Watch(_))
-    }
-}
-
-/// What a paused client is told about its session.
-struct Watch {
-    backlog: Arc<Backlog>,
-    session: SessionId,
-    /// `Activity` has been sent (once per pause).
-    told: bool,
-}
-
-impl Watch {
-    /// `Activity` at the first output, `Exited` at the end. False once the connection is gone.
-    fn notice(&mut self, ev: &Event) -> bool {
-        match ev {
-            Event::Output(..) if !self.told => {
-                self.told = true;
-                self.backlog.send(kaava_ipc::ServerMsg::Activity { session_id: self.session })
-            }
-            Event::Exited(session_id, exit_code) => {
-                self.backlog.send(kaava_ipc::ServerMsg::Exited { session_id: *session_id, exit_code: *exit_code })
-            }
+        match self {
+            Subscriber::Hidden(h) => h.is_streaming(),
             _ => true,
         }
     }
 }
 
-/// What [`SessionManager::pause`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Paused {
-    /// The paused attachment's subscriber id: resume or detach it with this.
-    pub watch: u64,
-    /// The stream offset the client's terminal has reached (all it was written of the live
-    /// attachment that was paused), if it is known: the caller passes it to
-    /// [`SessionManager::resume`].
-    pub position: Option<u64>,
+/// A client's attachment to a session it does not show (a hidden tab: [`SessionManager::pause`]).
+/// It streams like any attachment while the session's output is light, and is held while it is
+/// heavy (see the module docs); the session switches it, under the `sessions` lock.
+pub struct Hidden {
+    key: u64,
+    session: SessionId,
+    backlog: Arc<Backlog>,
+    state: Mutex<HiddenState>,
+}
+
+struct HiddenState {
+    /// Streaming: the lane its output goes to. `None`: held.
+    lane: Option<Arc<Lane>>,
+    /// Held: the stream offset the client's terminal is at, if known (else a whole replay).
+    position: Option<u64>,
+    /// `Activity` has been sent (once per pause).
+    told: bool,
+}
+
+impl HiddenState {
+    /// Holds it: its lane (if any) is closed, and the client's position is where the writer
+    /// left it. Returns the replies owed for what the lane dropped unwritten.
+    fn hold(&mut self, backlog: &Backlog) -> Vec<u8> {
+        let Some(lane) = self.lane.take() else { return Vec::new() };
+        backlog.close(&lane);
+        self.position = lane.position();
+        lane.take_unanswered()
+    }
+}
+
+impl Hidden {
+    fn new(session: SessionId, backlog: &Arc<Backlog>, lane: Option<Arc<Lane>>) -> Arc<Self> {
+        let state = HiddenState { lane, position: None, told: false };
+        Arc::new(Self { key: next_key(), session, backlog: Arc::clone(backlog), state: Mutex::new(state) })
+    }
+
+    /// Whether its session's output streams to the client (else it is held).
+    pub fn is_streaming(&self) -> bool {
+        self.state.lock().unwrap().lane.is_some()
+    }
+
+    /// The session's event: into the lane while streaming; while held, `Activity` at the first
+    /// output and `Exited` at the end. A lane that takes no more (overrun, or the connection is
+    /// gone) is held from here, and what it dropped is owed. False once the connection is gone.
+    fn notice(&self, ev: &Event, owed: &mut Vec<u8>) -> bool {
+        let mut st = self.state.lock().unwrap();
+        if matches!(ev, Event::Output(..)) && !st.told {
+            st.told = true;
+            if !self.backlog.send(kaava_ipc::ServerMsg::Activity { session_id: self.session }) {
+                return false;
+            }
+        }
+        if let Some(lane) = &st.lane {
+            if self.backlog.push(lane, ev) {
+                return true;
+            }
+            owed.extend(st.hold(&self.backlog));
+        }
+        match ev {
+            Event::Exited(session_id, exit_code) => {
+                self.backlog.send(kaava_ipc::ServerMsg::Exited { session_id: *session_id, exit_code: *exit_code })
+            }
+            _ => !self.backlog.is_finished(),
+        }
+    }
 }
 
 /// Where a session's process stands.
@@ -439,8 +577,17 @@ struct Session {
     /// Reads the delivered output (see the module docs).
     vt: Scanner,
     kitty: KittyFlags,
+    /// The kitty flags as of the end of the delivered output (`kitty` runs ahead of it while a
+    /// chunk is split at its changes).
+    flags: u8,
     /// Replies owed to queries that reached no client, while there is no writer yet to send them.
     owed: Vec<u8>,
+    /// Every reply byte the supervisor has answered the program with.
+    answered: u64,
+    /// When hidden attachments stream (see the module docs).
+    policy: HiddenPolicy,
+    meter: Meter,
+    started: Instant,
 }
 
 impl Session {
@@ -456,8 +603,48 @@ impl Session {
             delivered: 0,
             vt: Scanner::default(),
             kitty: KittyFlags::default(),
+            flags: 0,
             owed: Vec::new(),
+            answered: 0,
+            policy: HiddenPolicy::default(),
+            meter: Meter::default(),
+            started: Instant::now(),
         }
+    }
+
+    /// Whether its hidden attachments are held now: it went over the rate less than the hold-off
+    /// ago, and is past its startup grace.
+    fn heavy(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.started) >= self.policy.grace
+            && self.meter.over_at.is_some_and(|t| now.saturating_duration_since(t) < self.policy.hold_off)
+    }
+
+    /// Holds or streams each hidden attachment as the session's output now calls for, before the
+    /// next chunk is recorded: a held one streams again with what it missed, the chunk follows.
+    fn steer_hidden(&mut self, now: Instant) {
+        if !self.subscribers.values().any(|s| matches!(s, Subscriber::Hidden(_))) {
+            return;
+        }
+        let heavy = self.heavy(now);
+        let mut owed = Vec::new();
+        for sub in self.subscribers.values() {
+            let Subscriber::Hidden(h) = sub else { continue };
+            let mut st = h.state.lock().unwrap();
+            match &st.lane {
+                Some(lane) if heavy || lane.is_stale() => owed.extend(st.hold(&h.backlog)),
+                None if !heavy && !h.backlog.is_finished() => {
+                    let lane = open_lane(&self.info, &self.scrollback, self.delivered, self.flags, &h.backlog, st.position);
+                    st.lane = Some(lane);
+                }
+                _ => {}
+            }
+        }
+        self.answer(&owed);
+    }
+
+    /// A new lane of this session in `backlog` (not subscribed): see [`open_lane`].
+    fn open_lane(&self, backlog: &Arc<Backlog>, from: Option<u64>) -> Arc<Lane> {
+        open_lane(&self.info, &self.scrollback, self.delivered, self.flags, backlog, from)
     }
 
     /// Stores the session's writer, and sends it the replies owed meanwhile.
@@ -473,6 +660,7 @@ impl Session {
         if replies.is_empty() {
             return;
         }
+        self.answered += replies.len() as u64;
         match &self.input {
             Some(input) => {
                 let _ = input.send(replies.to_vec());
@@ -489,10 +677,10 @@ impl Session {
 
     /// Records a chunk in the scrollback and hands it to every subscriber, following the kitty
     /// flags and answering the queries no subscriber receives (see the module docs).
-    fn deliver(&mut self, chunk: Chunk) {
+    fn deliver(&mut self, chunk: Chunk, now: Instant) {
         // Most output: no sequence in it, nor half of one, so nothing to look at.
         if self.vt.is_idle() && memchr::memchr(0x1b, &chunk).is_none() {
-            self.send(chunk, Vec::new());
+            self.send(chunk, Vec::new(), now);
             return;
         }
         enum Mark {
@@ -511,7 +699,7 @@ impl Session {
         });
         if !marks.iter().any(|(_, m)| matches!(m, Mark::Kitty(_))) {
             let replies: Vec<u8> = marks.into_iter().flat_map(|(_, m)| if let Mark::Reply(r) = m { r } else { Vec::new() }).collect();
-            self.send(chunk, replies);
+            self.send(chunk, replies, now);
             return;
         }
         // Split after each change, so that it reaches subscribers exactly where it happened.
@@ -521,20 +709,24 @@ impl Session {
             match mark {
                 Mark::Reply(r) => replies.extend(r),
                 Mark::Kitty(flags) => {
-                    self.send(Chunk::new(id, &chunk[start..at]), std::mem::take(&mut replies));
+                    self.send(Chunk::new(id, &chunk[start..at]), std::mem::take(&mut replies), now);
+                    self.flags = flags;
                     self.broadcast(Event::Kitty(id, flags));
                     start = at;
                 }
             }
         }
         if start < chunk.len() {
-            self.send(Chunk::new(id, &chunk[start..]), replies);
+            self.send(Chunk::new(id, &chunk[start..]), replies, now);
         }
     }
 
     /// Records `chunk` and broadcasts it with `replies`, its queries' answers, which the
-    /// supervisor sends the program itself if no live client received it.
-    fn send(&mut self, mut chunk: Chunk, replies: Vec<u8>) {
+    /// supervisor sends the program itself if no live client received it. Hidden attachments are
+    /// held or streamed first, as the session's output rate now calls for.
+    fn send(&mut self, mut chunk: Chunk, replies: Vec<u8>, now: Instant) {
+        self.meter.note(&self.policy, chunk.len(), now);
+        self.steer_hidden(now);
         self.scrollback.push(&chunk);
         self.delivered += chunk.len() as u64;
         chunk.end = self.delivered;
@@ -546,15 +738,10 @@ impl Session {
         }
     }
 
-    /// The stream offset of the oldest byte the scrollback holds.
-    fn ring_start(&self) -> u64 {
-        self.delivered.saturating_sub(self.scrollback.len() as u64)
-    }
-
     /// Sends whatever output is held, due or not (before `Exited`).
-    fn flush(&mut self) {
+    fn flush(&mut self, now: Instant) {
         if let Some(chunk) = self.out.take() {
-            self.deliver(chunk);
+            self.deliver(chunk, now);
         }
     }
 
@@ -573,18 +760,43 @@ impl Session {
                 }
                 kept
             }
-            Subscriber::Watch(w) => w.notice(&ev),
+            Subscriber::Hidden(h) => h.notice(&ev, &mut owed),
         });
         self.answer(&owed);
     }
 
-    /// Removes a subscriber; a lane's unwritten queries are answered (see [`Lane`]).
+    /// Removes a lane or channel subscriber; a lane's unwritten queries are answered (see
+    /// [`Lane`]). A hidden attachment is ended with [`SessionManager::detach_hidden`], which also
+    /// closes the lane it may stream in after its session has ended.
     fn unsubscribe(&mut self, subscriber: u64) {
         if let Some(Subscriber::Backlog(_, lane)) = self.subscribers.remove(&subscriber) {
             let owed = lane.take_unanswered();
             self.answer(&owed);
         }
     }
+}
+
+/// A new lane of a session in `backlog` (not subscribed): `Attached`, then a catch-up from stream
+/// offset `from` if that is possible (see [`SessionManager::resume`]), else the whole replay;
+/// `Exited` after it for a session that has ended.
+fn open_lane(info: &SessionInfo, scrollback: &Scrollback, delivered: u64, flags: u8, backlog: &Arc<Backlog>, from: Option<u64>) -> Arc<Lane> {
+    let lane = Lane::new(next_key(), info.session_id);
+    let ring_start = delivered.saturating_sub(scrollback.len() as u64);
+    match from {
+        Some(from) if info.alive && from >= ring_start && from <= delivered => {
+            let mut frame = Vec::with_capacity(FRAME_HEADER + (delivered - from) as usize);
+            frame.extend_from_slice(&info.session_id.to_le_bytes());
+            scrollback.append_from((from - ring_start) as usize, &mut frame);
+            backlog.open_at(&lane, info.clone(), flags, frame, delivered, Some(from));
+        }
+        _ => {
+            let mut frame = Vec::with_capacity(FRAME_HEADER + scrollback.len());
+            frame.extend_from_slice(&info.session_id.to_le_bytes());
+            scrollback.append_to(&mut frame);
+            backlog.open_at(&lane, info.clone(), flags, frame, delivered, None);
+        }
+    }
+    lane
 }
 
 type Sessions = Arc<Mutex<HashMap<SessionId, Session>>>;
@@ -611,10 +823,10 @@ fn record_output_with(sessions: &Sessions, timers: &Arc<Timers>, id: SessionId, 
     {
         s.produced += bytes.len() as u64;
         match s.out.push(id, now, bytes) {
-            Push::Send(chunk) => s.deliver(chunk),
+            Push::Send(chunk) => s.deliver(chunk, now),
             Push::Hold(Some(due)) => {
                 if !timers.arm(sessions, due, id) {
-                    s.flush();
+                    s.flush(now);
                 }
             }
             Push::Hold(None) => {}
@@ -627,7 +839,7 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
     let released = {
         let mut map = sessions.lock().unwrap();
         map.get_mut(&id).map(|s| {
-            s.flush();
+            s.flush(Instant::now());
             s.info.alive = false;
             s.info.exit_code = code;
             s.broadcast(Event::Exited(id, code));
@@ -671,8 +883,8 @@ pub struct SessionManager {
     /// Set by `kill_all` under the `sessions` lock; no session is added after that.
     stopping: AtomicBool,
     next_id: AtomicU32,
-    next_subscriber: AtomicU64,
     scrollback_cap: usize,
+    policy: HiddenPolicy,
 }
 
 impl Drop for SessionManager {
@@ -683,14 +895,19 @@ impl Drop for SessionManager {
 
 impl SessionManager {
     pub fn new(scrollback_cap: usize) -> Self {
+        Self::with_policy(scrollback_cap, HiddenPolicy::default())
+    }
+
+    /// With hidden attachments streamed and held by `policy` instead of the default.
+    pub fn with_policy(scrollback_cap: usize, policy: HiddenPolicy) -> Self {
         Self {
             sessions: Arc::default(),
             timers: Arc::new(Timers::new(false)),
             started: Condvar::new(),
             stopping: AtomicBool::new(false),
             next_id: AtomicU32::new(1),
-            next_subscriber: AtomicU64::new(1),
             scrollback_cap,
+            policy,
         }
     }
 
@@ -710,7 +927,9 @@ impl SessionManager {
                 bail!("supervisor is stopping");
             }
             // Registered before the PTY starts so the very first output byte has somewhere to go.
-            map.insert(id, Session::new(info.clone(), self.scrollback_cap));
+            let mut session = Session::new(info.clone(), self.scrollback_cap);
+            session.policy = self.policy;
+            map.insert(id, session);
         }
 
         let on_output = {
@@ -776,76 +995,125 @@ impl SessionManager {
     pub fn attach_bounded(&self, id: SessionId, backlog: &Arc<Backlog>) -> Result<Arc<Lane>> {
         let mut map = self.sessions.lock().unwrap();
         let s = Self::attachable(&mut map, id)?;
-        Ok(self.open_lane(s, backlog, None))
+        let lane = s.open_lane(backlog, None);
+        Self::subscribe(s, backlog, &lane);
+        Ok(lane)
     }
 
-    /// A new lane of `s` in `backlog`, subscribed if `s` is alive: a catch-up from stream offset
-    /// `from` if that is possible (see [`Self::resume`]), else the whole replay.
-    fn open_lane(&self, s: &mut Session, backlog: &Arc<Backlog>, from: Option<u64>) -> Arc<Lane> {
-        let subscriber = self.next_subscriber.fetch_add(1, Ordering::SeqCst);
-        let lane = Lane::new(subscriber, s.info.session_id);
-        let (info, kitty, end) = (s.info.clone(), s.kitty.current(), s.delivered);
-        match from {
-            Some(from) if s.info.alive && from >= s.ring_start() && from <= end => {
-                let mut frame = Vec::with_capacity(FRAME_HEADER + (end - from) as usize);
-                frame.extend_from_slice(&s.info.session_id.to_le_bytes());
-                s.scrollback.append_from((from - s.ring_start()) as usize, &mut frame);
-                backlog.open_at(&lane, info, kitty, frame, end, Some(from));
+    /// Subscribes `lane` to `s`'s live output, if `s` is alive (an ended session sends nothing more).
+    fn subscribe(s: &mut Session, backlog: &Arc<Backlog>, lane: &Arc<Lane>) {
+        if s.info.alive {
+            s.subscribers.insert(lane.id(), Subscriber::Backlog(Arc::clone(backlog), Arc::clone(lane)));
+        }
+    }
+
+    /// A client no longer shows session `id` (a hidden tab): its attachment becomes a hidden one
+    /// ([`Hidden`]), which streams on in its `live` lane while the session's output is light, and
+    /// is held while it is heavy (see the module docs): at once if it is heavy now, all under one
+    /// lock, so every byte of output goes either to the lane or after the hold. A held attachment
+    /// gets `Activity` once (at the first output after the pause; a streaming one too) and
+    /// `Exited`, at once for a session that has already ended and is not attached here (`live`
+    /// is `None`). Queries in output it is held for, and in what the lane held unwritten, are
+    /// answered by the supervisor (unless another client streams the session).
+    ///
+    /// `Ok(None)`: the session has ended and `live` delivers the rest and its exit; it stays as it is.
+    pub fn pause(&self, id: SessionId, backlog: &Arc<Backlog>, live: Option<&Arc<Lane>>) -> Result<Option<Arc<Hidden>>> {
+        self.pause_at(id, backlog, live, Instant::now())
+    }
+
+    fn pause_at(&self, id: SessionId, backlog: &Arc<Backlog>, live: Option<&Arc<Lane>>, now: Instant) -> Result<Option<Arc<Hidden>>> {
+        let mut map = self.sessions.lock().unwrap();
+        let s = Self::attachable(&mut map, id)?;
+        if !s.info.alive {
+            if live.is_some() {
+                return Ok(None);
             }
-            _ => backlog.open_at(&lane, info, kitty, Self::replay_frame(s), end, None),
-        }
-        if s.info.alive {
-            s.subscribers.insert(subscriber, Subscriber::Backlog(Arc::clone(backlog), Arc::clone(&lane)));
-        }
-        lane
-    }
-
-    /// Pauses a client's attachment to session `id` (a hidden tab): its `live` lane, if it has
-    /// one, is closed, and a paused attachment takes its place, all under one lock, so every byte
-    /// of output goes either to the lane or after the pause. The client gets no more output, only
-    /// `Activity` once (at the first output after the pause) and `Exited` (at once, for a session
-    /// that has already ended). Queries in output after the pause, and in what the lane held
-    /// unwritten, are answered by the supervisor (unless another client streams the session).
-    pub fn pause(&self, id: SessionId, backlog: &Arc<Backlog>, live: Option<&Arc<Lane>>) -> Result<Paused> {
-        let mut map = self.sessions.lock().unwrap();
-        let s = Self::attachable(&mut map, id)?;
-        let position = live.and_then(|lane| {
-            let position = backlog.close(lane);
-            s.unsubscribe(lane.id());
-            position
-        });
-        let watch = self.next_subscriber.fetch_add(1, Ordering::SeqCst);
-        if s.info.alive {
-            s.subscribers.insert(watch, Subscriber::Watch(Watch { backlog: Arc::clone(backlog), session: id, told: false }));
-        } else {
             backlog.send(kaava_ipc::ServerMsg::Exited { session_id: id, exit_code: s.info.exit_code });
+            return Ok(Some(Hidden::new(id, backlog, None)));
         }
-        Ok(Paused { watch, position })
+        let lane = live.map(|lane| {
+            s.subscribers.remove(&lane.id());
+            Arc::clone(lane)
+        });
+        let hidden = Hidden::new(id, backlog, lane);
+        {
+            let mut st = hidden.state.lock().unwrap();
+            if st.lane.as_ref().is_some_and(|lane| lane.is_stale()) || s.heavy(now) {
+                let owed = st.hold(backlog);
+                s.answer(&owed);
+            }
+        }
+        s.subscribers.insert(hidden.key, Subscriber::Hidden(Arc::clone(&hidden)));
+        Ok(Some(hidden))
     }
 
-    /// Resumes a paused attachment (`watch`, from [`Self::pause`]) as a lane of `backlog`,
-    /// atomically as an attach: if the client's terminal is at stream offset `from` (the pause's
-    /// [`Paused::position`]), the session is alive and the scrollback still holds everything since,
-    /// the lane starts with `Attached` (`catch_up`) and only that output; otherwise with `Attached`
-    /// and the whole replay. Then live output.
-    pub fn resume(&self, id: SessionId, backlog: &Arc<Backlog>, watch: u64, from: Option<u64>) -> Result<Arc<Lane>> {
+    /// The client shows session `id` again: its hidden attachment (from [`Self::pause`]) becomes a
+    /// lane of `backlog` that streams as any does, atomically as an attach. Every resume is
+    /// answered by `Attached` and a frame. One that streamed while hidden goes on in its lane,
+    /// after what is queued there: `Attached` (`catch_up`) and an empty frame. A held one gets a
+    /// new lane: if the client's terminal is at a known stream offset, the session is alive and
+    /// the scrollback still holds everything since, `Attached` (`catch_up`) and only that output;
+    /// otherwise `Attached` and the whole replay. Then live output.
+    pub fn resume(&self, id: SessionId, backlog: &Arc<Backlog>, hidden: &Hidden) -> Result<Arc<Lane>> {
         let mut map = self.sessions.lock().unwrap();
         let s = Self::attachable(&mut map, id)?;
-        s.subscribers.remove(&watch);
-        Ok(self.open_lane(s, backlog, from))
+        s.subscribers.remove(&hidden.key);
+        let mut st = hidden.state.lock().unwrap();
+        let lane = match st.lane.take() {
+            Some(lane) if backlog.caught_up(&lane, s.info.clone(), s.flags, s.delivered) => lane,
+            streaming => {
+                st.lane = streaming;
+                let owed = st.hold(backlog);
+                s.answer(&owed);
+                s.open_lane(backlog, st.position)
+            }
+        };
+        Self::subscribe(s, backlog, &lane);
+        Ok(lane)
+    }
+
+    /// Ends a hidden attachment (from [`Self::pause`]); what its lane held unwritten is answered for.
+    pub fn detach_hidden(&self, id: SessionId, hidden: &Hidden) {
+        let mut map = self.sessions.lock().unwrap();
+        let owed = hidden.state.lock().unwrap().hold(&hidden.backlog);
+        if let Some(s) = map.get_mut(&id) {
+            s.subscribers.remove(&hidden.key);
+            s.answer(&owed);
+        }
+    }
+
+    /// The backlog overran `lane` (or let go of it): whatever attachment it belongs to here stops
+    /// using it (a hidden one is held), and the queries in what it dropped unwritten are answered.
+    pub fn lane_dropped(&self, id: SessionId, lane: &Arc<Lane>) {
+        let mut map = self.sessions.lock().unwrap();
+        let Some(s) = map.get_mut(&id) else { return };
+        let mut owed = Vec::new();
+        s.subscribers.retain(|_, sub| match sub {
+            Subscriber::Backlog(_, l) => !Arc::ptr_eq(l, lane),
+            Subscriber::Hidden(h) => {
+                let mut st = h.state.lock().unwrap();
+                if st.lane.as_ref().is_some_and(|l| Arc::ptr_eq(l, lane)) {
+                    owed.extend(st.hold(&h.backlog));
+                }
+                true
+            }
+            Subscriber::Channel(_) => true,
+        });
+        owed.extend(lane.take_unanswered());
+        s.answer(&owed);
     }
 
     fn attach_with(&self, id: SessionId) -> Result<Attachment> {
         let mut map = self.sessions.lock().unwrap();
         let s = Self::attachable(&mut map, id)?;
         let (tx, rx) = unbounded_channel();
-        let subscriber = self.next_subscriber.fetch_add(1, Ordering::SeqCst);
+        let subscriber = next_key();
         let replay_frame = Self::replay_frame(s);
         // An exited session sends nothing more, so its subscriber's channel ends straight away.
         if s.info.alive {
             s.subscribers.insert(subscriber, Subscriber::Channel(tx));
         }
-        Ok(Attachment { info: s.info.clone(), kitty_flags: s.kitty.current(), replay_frame, events: rx, subscriber })
+        Ok(Attachment { info: s.info.clone(), kitty_flags: s.flags, replay_frame, events: rx, subscriber })
     }
 
     fn attachable(map: &mut HashMap<SessionId, Session>, id: SessionId) -> Result<&mut Session> {
@@ -864,8 +1132,8 @@ impl SessionManager {
         frame
     }
 
-    /// Ends an attachment (live, paused or a channel). What a lane still held unwritten is
-    /// answered for (see [`Lane`]).
+    /// Ends an attachment (a lane, or a channel). What a lane still held unwritten is answered
+    /// for (see [`Lane`]).
     pub fn detach(&self, id: SessionId, subscriber: u64) {
         if let Some(s) = self.sessions.lock().unwrap().get_mut(&id) {
             s.unsubscribe(subscriber);
@@ -874,7 +1142,13 @@ impl SessionManager {
 
     /// The kitty keyboard flags of session `id` as of its delivered output (`None`: no such session).
     pub fn kitty_flags(&self, id: SessionId) -> Option<u8> {
-        self.sessions.lock().unwrap().get(&id).map(|s| s.kitty.current())
+        self.sessions.lock().unwrap().get(&id).map(|s| s.flags)
+    }
+
+    /// Every reply byte the supervisor has answered session `id`'s queries with (`None`: no such
+    /// session). For tests and diagnostics: who answered what.
+    pub fn answered_bytes(&self, id: SessionId) -> Option<u64> {
+        self.sessions.lock().unwrap().get(&id).map(|s| s.answered)
     }
 
     /// Every output byte session `id` has produced so far (`None`: no such session).
@@ -1424,15 +1698,26 @@ mod tests {
     // Pausing (a hidden tab), stream offsets, and who answers which query.
 
     /// A manager with live session 1 (no process; a scrollback of `cap` bytes) whose writer is the
-    /// returned receiver.
+    /// returned receiver. Hidden attachments are held as soon as the session writes anything
+    /// ([`HiddenPolicy::ALWAYS_HOLD`]): what holding does, apart from when.
     fn manager_with_input(cap: usize) -> (SessionManager, mpsc::Receiver<Vec<u8>>) {
-        let m = SessionManager::new(cap);
+        manager_with_policy(cap, HiddenPolicy::ALWAYS_HOLD)
+    }
+
+    fn manager_with_policy(cap: usize, policy: HiddenPolicy) -> (SessionManager, mpsc::Receiver<Vec<u8>>) {
+        let m = SessionManager::with_policy(cap, policy);
         let mut s = Session::new(info(1), cap);
-        s.pty = Pty::Released;
+        (s.pty, s.policy) = (Pty::Released, policy);
         let (tx, rx) = mpsc::channel();
         s.input = Some(tx);
         m.sessions.lock().unwrap().insert(1, s);
         (m, rx)
+    }
+
+    /// `None` while it streams; held: `Some` of where its client's terminal is.
+    fn held_at(h: &Hidden) -> Option<Option<u64>> {
+        let st = h.state.lock().unwrap();
+        st.lane.is_none().then_some(st.position)
     }
 
     const ATTACHED_1: &str = r#"{"type":"attached","session":{"session_id":1,"title":"S01","program":"shell","alive":true,"exit_code":null},"kitty_flags":0}"#;
@@ -1479,16 +1764,17 @@ mod tests {
         let backlog = Arc::new(Backlog::new(1 << 20, 1));
         let lane = m.attach_bounded(1, &backlog).unwrap();
         assert_eq!(backlog.write(usize::MAX), vec![ATTACHED_1.to_string(), "1:".into()]);
-        let paused = m.pause(1, &backlog, Some(&lane)).unwrap();
-        assert_eq!(paused.position, Some(0), "the client was written the (empty) replay");
+        let paused = m.pause(1, &backlog, Some(&lane)).unwrap().unwrap();
+        assert_eq!(held_at(&paused), None, "held before its session wrote anything");
         let t0 = Instant::now();
         record_output_at(&m.sessions, &timers, 1, b"x\x1b[c", t0);
+        assert_eq!(held_at(&paused), Some(Some(0)), "the client was written the (empty) replay");
         record_output_at(&m.sessions, &timers, 1, b"y", quiet(t0, 1));
         assert_eq!(sent_to_program(&input), "\x1b[?1;2c");
         assert_eq!(backlog.take_control(), vec![ACTIVITY_1]);
         assert_eq!(backlog.write(usize::MAX), Vec::<String>::new(), "output was queued for a paused tab");
         // Each pause tells once.
-        let lane = m.resume(1, &backlog, paused.watch, paused.position).unwrap();
+        let lane = m.resume(1, &backlog, &paused).unwrap();
         assert_eq!(backlog.write(usize::MAX), vec![CAUGHT_UP_1.to_string(), "1:x\x1b[cy".into()]);
         m.pause(1, &backlog, Some(&lane)).unwrap();
         record_output_at(&m.sessions, &timers, 1, b"z", quiet(t0, 2));
@@ -1512,12 +1798,12 @@ mod tests {
         record_output_at(&m.sessions, &timers, 1, b"A\x1b[c", t0);
         record_output_at(&m.sessions, &timers, 1, b"B\x1b[?u", quiet(t0, 1));
         assert_eq!(backlog.write(4), vec!["1:A\x1b[c"], "the writer takes A alone");
-        let paused = m.pause(1, &backlog, Some(&lane)).unwrap();
+        let paused = m.pause(1, &backlog, Some(&lane)).unwrap().unwrap();
         assert_eq!(sent_to_program(&input), "\x1b[?0u", "the query dropped with B was not answered (once)");
-        assert_eq!(paused.position, Some(4));
+        assert_eq!(held_at(&paused), Some(Some(4)), "not held at once, or not from what was written");
         record_output_at(&m.sessions, &timers, 1, b"C\x1b[c", quiet(t0, 2));
         assert_eq!(sent_to_program(&input), "\x1b[?1;2c");
-        m.resume(1, &backlog, paused.watch, paused.position).unwrap();
+        m.resume(1, &backlog, &paused).unwrap();
         assert_eq!(backlog.write(usize::MAX), vec![ACTIVITY_1.to_string(), CAUGHT_UP_1.into(), "1:B\x1b[?uC\x1b[c".into()]);
         record_output_at(&m.sessions, &timers, 1, b"D\x1b[c", quiet(t0, 3));
         assert_eq!(sent_to_program(&input), "", "live output after the resume is the client's to answer");
@@ -1536,34 +1822,40 @@ mod tests {
         let (m, _input) = manager_with_input(8);
         let backlog = Arc::new(Backlog::new(1 << 20, 1));
         record_output_at(&m.sessions, &timers, 1, b"abc", t0);
-        let p = m.pause(1, &backlog, None).unwrap();
-        assert_eq!(p.position, None);
+        let p = m.pause(1, &backlog, None).unwrap().unwrap();
+        assert_eq!(held_at(&p), Some(None));
         assert_eq!(backlog.write(usize::MAX), Vec::<String>::new(), "pausing an unattached session sends nothing");
-        m.resume(1, &backlog, p.watch, p.position).unwrap();
+        m.resume(1, &backlog, &p).unwrap();
         assert_eq!(backlog.write(usize::MAX), vec![ATTACHED_1.to_string(), "1:abc".into()]);
         // Paused before the replay was written.
         let backlog = Arc::new(Backlog::new(1 << 20, 1));
         let lane = m.attach_bounded(1, &backlog).unwrap();
-        let p = m.pause(1, &backlog, Some(&lane)).unwrap();
-        assert_eq!(p.position, None, "a client not yet written its replay may not have reset");
+        let p = m.pause(1, &backlog, Some(&lane)).unwrap().unwrap();
+        assert_eq!(held_at(&p), Some(None), "a client not yet written its replay may not have reset");
         assert_eq!(backlog.write(usize::MAX), Vec::<String>::new(), "the unwritten replay was not dropped");
         // The scrollback (8 bytes) no longer holds the position.
         record_output_at(&m.sessions, &timers, 1, b"0123456789", quiet(t0, 1));
-        let lane = m.resume(1, &backlog, p.watch, Some(3)).unwrap();
+        p.state.lock().unwrap().position = Some(3);
+        let lane = m.resume(1, &backlog, &p).unwrap();
         assert_eq!(backlog.write(usize::MAX), vec![ACTIVITY_1.to_string(), ATTACHED_1.into(), "1:23456789".into()]);
         // Ended.
-        let p = m.pause(1, &backlog, Some(&lane)).unwrap();
-        assert_eq!(p.position, Some(13));
+        let p = m.pause(1, &backlog, Some(&lane)).unwrap().unwrap();
+        assert_eq!(held_at(&p), Some(Some(13)));
         record_exit(&m.sessions, 1, Some(7));
-        assert_eq!(backlog.take_control(), vec![r#"{"type":"exited","session_id":1,"exit_code":7}"#], "a paused tab was not told of the exit");
-        m.resume(1, &backlog, p.watch, p.position).unwrap();
+        assert_eq!(backlog.take_control(), vec![EXITED_7], "a paused tab was not told of the exit");
+        let lane = m.resume(1, &backlog, &p).unwrap();
+        // Pausing it again changes nothing: its lane delivers the rest and the exit, once.
+        assert!(m.pause(1, &backlog, Some(&lane)).unwrap().is_none(), "an ended session's lane was hidden");
         let written = backlog.write(usize::MAX);
         assert!(written[0].contains(r#""alive":false"#) && !written[0].contains("catch_up"), "{written:?}");
-        assert_eq!(written[1..], ["1:23456789".to_string(), r#"{"type":"exited","session_id":1,"exit_code":7}"#.into()]);
-        // Pausing a session that has ended tells the client at once.
+        assert_eq!(written[1..], ["1:23456789".to_string(), EXITED_7.into()]);
+        assert_eq!(backlog.take_control(), Vec::<String>::new(), "the exit was told again");
+        // Pausing a session that has ended and is not attached here tells the client at once.
         m.pause(1, &backlog, None).unwrap();
-        assert_eq!(backlog.take_control(), vec![r#"{"type":"exited","session_id":1,"exit_code":7}"#]);
+        assert_eq!(backlog.take_control(), vec![EXITED_7]);
     }
+
+    const EXITED_7: &str = r#"{"type":"exited","session_id":1,"exit_code":7}"#;
 
     /// Output an overrun dropped unwritten held a query: the supervisor answers it, once, before the
     /// reply to anything the session writes later (when the session finds its lane gone).
@@ -1606,6 +1898,372 @@ mod tests {
         assert_eq!(sent_to_program(&input), "\x1b[?1;2c");
         record_output_at(&m.sessions, &timers, 1, b"x", quiet(t0, 2));
         assert_eq!(sent_to_program(&input), "");
+    }
+
+    /// A connection that drops (its socket fails: `Backlog::abandon`) takes with it the output
+    /// queued for it unwritten. The queries in it are answered by the supervisor, each once:
+    /// whether the session next writes (and finds the lane stale) or the connection detaches first.
+    #[test]
+    fn queries_a_dropped_connection_never_wrote_are_answered_once() {
+        for session_writes_first in [true, false] {
+            let (m, input) = manager_with_input(1024);
+            let timers = Arc::new(Timers::new(true));
+            let backlog = Arc::new(Backlog::new(1 << 20, 1));
+            let lane = m.attach_bounded(1, &backlog).unwrap();
+            backlog.write(usize::MAX);
+            let t0 = Instant::now();
+            record_output_at(&m.sessions, &timers, 1, b"x\x1b[c", t0);
+            record_output_at(&m.sessions, &timers, 1, b"\x1b[?u", quiet(t0, 1));
+            assert_eq!(sent_to_program(&input), "", "answered although a client was to receive it");
+            backlog.abandon();
+            if session_writes_first {
+                record_output_at(&m.sessions, &timers, 1, b"y", quiet(t0, 2));
+                assert_eq!(sent_to_program(&input), "\x1b[?1;2c\x1b[?0u", "not answered when the session found the lane gone");
+                m.detach(1, lane.id());
+            } else {
+                m.detach(1, lane.id());
+                assert_eq!(sent_to_program(&input), "\x1b[?1;2c\x1b[?0u", "not answered when the connection let go");
+                record_output_at(&m.sessions, &timers, 1, b"y", quiet(t0, 2));
+            }
+            assert_eq!(sent_to_program(&input), "", "answered twice ({session_writes_first})");
+        }
+    }
+
+    // Hidden attachments under the real policy: streamed while light, held while heavy.
+
+    /// The default policy without its startup grace (the session started long ago).
+    const LIGHT: HiddenPolicy = HiddenPolicy { rate: HIDDEN_RATE, burst: HIDDEN_BURST, hold_off: HIDDEN_HOLD_OFF, grace: Duration::ZERO };
+
+    /// What a client's terminal holds of session 1, rebuilt from what the writer sends as the UI
+    /// handles it (session.ts): `Attached` starts over with the frame after it, unless it is a
+    /// catch-up, whose frame is appended; live output is appended.
+    #[derive(Default)]
+    struct Term {
+        bytes: String,
+        next: Option<bool>,
+        catch_ups: usize,
+        replays: usize,
+        /// Live output (the client's to answer), apart from replays and catch-ups.
+        live: String,
+    }
+
+    impl Term {
+        fn take(&mut self, written: Vec<String>) {
+            for m in written {
+                if let Some(data) = m.strip_prefix("1:") {
+                    match self.next.take() {
+                        Some(true) => {
+                            self.catch_ups += 1;
+                            self.bytes.push_str(data);
+                        }
+                        Some(false) => {
+                            self.replays += 1;
+                            self.bytes = data.to_string();
+                        }
+                        None => {
+                            self.bytes.push_str(data);
+                            self.live.push_str(data);
+                        }
+                    }
+                } else if m.contains(r#""type":"attached""#) {
+                    self.next = Some(m.contains(r#""catch_up":true"#));
+                }
+            }
+        }
+    }
+
+    /// The reviewer's case: start a program, switch away during its startup. A hidden session
+    /// that writes little streams on to its client, whose terminal answers every query in it
+    /// (CPR, the colours, DECRQM, DA1: the supervisor could answer only some, and CPR not at all);
+    /// the supervisor answers none. The client is told once that output came.
+    #[test]
+    fn a_hidden_quiet_session_streams_on_and_its_client_answers_the_queries() {
+        let (m, input) = manager_with_policy(1 << 20, LIGHT);
+        let timers = Arc::new(Timers::new(true));
+        let backlog = Arc::new(Backlog::new(1 << 20, 1));
+        let lane = m.attach_bounded(1, &backlog).unwrap();
+        backlog.write(usize::MAX);
+        let t0 = Instant::now();
+        let hidden = m.pause_at(1, &backlog, Some(&lane), t0).unwrap().unwrap();
+        let queries = ["\x1b[6n", "\x1b]11;?\x07", "\x1b[?2026$p", "\x1b[c", "\x1b[?u"];
+        for (i, q) in queries.iter().enumerate() {
+            let at = quiet(t0, i as u32 + 1);
+            record_output_at(&m.sessions, &timers, 1, format!("{}{q}", "x".repeat(1000)).as_bytes(), at);
+        }
+        assert_eq!(held_at(&hidden), None, "a session writing 1 KiB every 10 ms was held");
+        assert_eq!(sent_to_program(&input), "", "the supervisor answered a query its client received");
+        assert_eq!(m.answered_bytes(1), Some(0));
+        let written = backlog.write(usize::MAX);
+        assert_eq!(written.iter().filter(|w| *w == ACTIVITY_1).count(), 1, "{written:?}");
+        let mut term = Term::default();
+        term.take(written);
+        assert_eq!(term.live.matches("x".repeat(1000).as_str()).count(), 5, "not every chunk reached the client live");
+        assert!(queries.iter().all(|q| term.live.contains(q)));
+    }
+
+    /// A hidden session that floods is held: past its burst and the rate, its output is no longer
+    /// queued for the client, and the supervisor answers the queries in it, once each. The hold
+    /// comes at the chunk that went over: it and all after it are the supervisor's.
+    #[test]
+    fn a_hidden_flooding_session_is_held_and_the_supervisor_answers_for_it() {
+        let (m, input) = manager_with_policy(1 << 22, LIGHT);
+        let timers = Arc::new(Timers::new(true));
+        let backlog = Arc::new(Backlog::new(1 << 26, 1));
+        let lane = m.attach_bounded(1, &backlog).unwrap();
+        backlog.write(usize::MAX);
+        let t0 = Instant::now();
+        let hidden = m.pause_at(1, &backlog, Some(&lane), t0).unwrap().unwrap();
+        // 16 KiB every 2 ms: 8 MiB/s. The 64 KiB bucket lasts four chunks (and what 8 ms refill).
+        let chunk = |i: usize| format!("{:016384}", i).into_bytes();
+        let (mut held_from, mut term) = (None, Term::default());
+        for i in 0..20 {
+            let mut bytes = chunk(i);
+            bytes.extend_from_slice(b"\x1b[c");
+            record_output_at(&m.sessions, &timers, 1, &bytes, t0 + 2 * MS * (i as u32 + 1));
+            term.take(backlog.write(usize::MAX)); // a client that keeps up
+            if held_from.is_none() && held_at(&hidden).is_some() {
+                held_from = Some(i);
+            }
+        }
+        assert_eq!(held_from, Some(4), "held at the wrong chunk");
+        assert_eq!(sent_to_program(&input), "\x1b[?1;2c".repeat(16), "the queries the client was not sent were not answered once each");
+        assert_eq!(term.live.len(), 4 * (16384 + 3), "output after the hold was queued for the client");
+        assert_eq!(held_at(&hidden), Some(Some(4 * (16384 + 3))), "the client's position is not the end of what it was written");
+    }
+
+    /// Back from held: once the session has stayed under the rate for the hold-off, its next output
+    /// catches the client up (exactly what it missed, as a catch-up) and goes on live after it.
+    /// What the client's terminal holds is the session's stream byte for byte. Under the rate but
+    /// within the hold-off it stays held.
+    #[test]
+    fn a_held_session_streams_again_once_light_for_the_hold_off_and_loses_nothing() {
+        let (m, input) = manager_with_policy(1 << 22, LIGHT);
+        let timers = Arc::new(Timers::new(true));
+        let backlog = Arc::new(Backlog::new(1 << 26, 1));
+        let lane = m.attach_bounded(1, &backlog).unwrap();
+        let mut term = Term::default();
+        term.take(backlog.write(usize::MAX));
+        let t0 = Instant::now();
+        let hidden = m.pause_at(1, &backlog, Some(&lane), t0).unwrap().unwrap();
+        let mut stream = String::new();
+        let mut put = |at: Instant, s: String| {
+            record_output_at(&m.sessions, &timers, 1, s.as_bytes(), at);
+            stream.push_str(&s);
+        };
+        for i in 0..10u32 {
+            put(t0 + MS * (i + 1), format!("{:032768}", i)); // 32 MiB/s
+            if i == 1 {
+                term.take(backlog.write(70_000)); // the client is written some of it
+            }
+        }
+        assert!(held_at(&hidden).is_some(), "a flood was not held");
+        let flood_end = t0 + 10 * MS;
+        put(flood_end + HIDDEN_HOLD_OFF / 2, "light, but too soon\x1b[c".into());
+        assert!(held_at(&hidden).is_some(), "streamed again before the hold-off");
+        assert_eq!(sent_to_program(&input).matches("\x1b[?1;2c").count(), 1, "the supervisor did not answer the held query");
+        put(flood_end + HIDDEN_HOLD_OFF + MS, "light again\x1b[c".into());
+        assert_eq!(held_at(&hidden), None, "not streamed again after the hold-off");
+        assert_eq!(sent_to_program(&input), "", "the supervisor answered a query its client is sent live");
+        put(flood_end + HIDDEN_HOLD_OFF + 20 * MS, "and on".into());
+        term.take(backlog.write(usize::MAX));
+        assert_eq!((term.replays, term.catch_ups), (1, 1), "not one replay (the attach) and one catch-up");
+        assert_eq!(term.bytes.len(), stream.len());
+        assert!(term.bytes == stream, "the client's terminal is not the session's stream");
+        assert!(term.live.ends_with("light again\x1b[cand on"), "the output that brought it back was not live");
+    }
+
+    /// Every query gets exactly one reply across the transitions, wherever it falls: written
+    /// before a hold (the client), queued unwritten at the hold (the supervisor, at the hold), in
+    /// the chunk that brings the hold (the supervisor), while held (the supervisor), in the catch-up
+    /// (nobody: answered already), in the chunk that brings the attachment back (the client).
+    #[test]
+    fn a_query_on_either_side_of_a_transition_gets_exactly_one_reply() {
+        let (m, input) = manager_with_policy(1 << 22, LIGHT);
+        let timers = Arc::new(Timers::new(true));
+        let backlog = Arc::new(Backlog::new(1 << 26, 1));
+        let lane = m.attach_bounded(1, &backlog).unwrap();
+        let mut term = Term::default();
+        term.take(backlog.write(usize::MAX));
+        let t0 = Instant::now();
+        let hidden = m.pause_at(1, &backlog, Some(&lane), t0).unwrap().unwrap();
+        let big = |q: &str| format!("{}{q}", "f".repeat(40 << 10));
+        record_output_at(&m.sessions, &timers, 1, big("\x1b[?u").as_bytes(), t0 + MS); // written
+        term.take(backlog.write(usize::MAX));
+        record_output_at(&m.sessions, &timers, 1, b"queued\x1b[?2026$p", t0 + 2 * MS); // unwritten at the hold
+        record_output_at(&m.sessions, &timers, 1, big("\x1b[c").as_bytes(), t0 + 3 * MS); // brings the hold
+        assert!(held_at(&hidden).is_some());
+        assert_eq!(sent_to_program(&input), "\x1b[?2026;0$y\x1b[?1;2c", "not answered once each, in order");
+        record_output_at(&m.sessions, &timers, 1, b"held\x1b[?1$p", t0 + 4 * MS);
+        assert_eq!(sent_to_program(&input), "\x1b[?1;0$y");
+        let back = t0 + 3 * MS + HIDDEN_HOLD_OFF;
+        record_output_at(&m.sessions, &timers, 1, b"back\x1b[?u", back);
+        assert_eq!(held_at(&hidden), None);
+        assert_eq!(sent_to_program(&input), "", "the supervisor answered what the client is sent live");
+        term.take(backlog.write(usize::MAX));
+        // The client answers the queries in its live output: the first and the last.
+        assert_eq!(term.live.matches("\x1b[?u").count(), 2);
+        assert!(!term.live.contains("\x1b[c") && !term.live.contains("$p"), "a query the supervisor answered was sent live: {:?}", &term.live[term.live.len() - 20..]);
+        assert_eq!(m.answered_bytes(1), Some(("\x1b[?2026;0$y\x1b[?1;2c\x1b[?1;0$y").len() as u64));
+    }
+
+    /// For its first seconds a session streams to hidden attachments whatever it writes (a
+    /// program starting up asks its queries then); past the grace, a flood is held.
+    #[test]
+    fn a_new_session_streams_to_hidden_attachments_through_its_startup_grace() {
+        let (m, input) = manager_with_policy(1 << 22, HiddenPolicy::default());
+        let t0 = m.sessions.lock().unwrap()[&1].started;
+        let timers = Arc::new(Timers::new(true));
+        let backlog = Arc::new(Backlog::new(1 << 28, 1));
+        let lane = m.attach_bounded(1, &backlog).unwrap();
+        backlog.write(usize::MAX);
+        let hidden = m.pause_at(1, &backlog, Some(&lane), t0).unwrap().unwrap();
+        // 64 KiB every 10 ms: 6.4 MiB/s, a query in each.
+        let mut at = t0;
+        while at < t0 + STARTUP_GRACE - 10 * MS {
+            at += 10 * MS;
+            record_output_at(&m.sessions, &timers, 1, format!("{}\x1b[c", "s".repeat(64 << 10)).as_bytes(), at);
+            backlog.write(usize::MAX);
+        }
+        assert_eq!(held_at(&hidden), None, "held during the startup grace");
+        assert_eq!(sent_to_program(&input), "");
+        record_output_at(&m.sessions, &timers, 1, format!("{}\x1b[c", "s".repeat(64 << 10)).as_bytes(), t0 + STARTUP_GRACE);
+        assert!(held_at(&hidden).is_some(), "a flood past the grace was not held");
+        assert_eq!(sent_to_program(&input), "\x1b[?1;2c");
+    }
+
+    /// A hidden attachment that is overrun while streaming is held from there, from where its
+    /// client's terminal is; it streams again once light, with exactly what it missed.
+    #[test]
+    fn a_hidden_attachment_overrun_while_streaming_is_held_and_comes_back_exactly() {
+        let (m, input) = manager_with_policy(1 << 20, LIGHT);
+        let timers = Arc::new(Timers::new(true));
+        let backlog = Arc::new(Backlog::new(16, 1));
+        let lane = m.attach_bounded(1, &backlog).unwrap();
+        let mut term = Term::default();
+        term.take(backlog.write(usize::MAX));
+        let t0 = Instant::now();
+        let hidden = m.pause_at(1, &backlog, Some(&lane), t0).unwrap().unwrap();
+        record_output_at(&m.sessions, &timers, 1, b"0123456789", quiet(t0, 1));
+        term.take(backlog.write(4));
+        record_output_at(&m.sessions, &timers, 1, b"ABCDEFGHIJ", quiet(t0, 2)); // queued
+        record_output_at(&m.sessions, &timers, 1, b"abcdef\x1b[c", quiet(t0, 3)); // over the cap of 16
+        assert_eq!(held_at(&hidden), Some(Some(10)), "not held from what the client was written");
+        assert_eq!(sent_to_program(&input), "\x1b[?1;2c");
+        m.lane_dropped(1, &lane); // the connection's report: nothing more to do, or answer
+        assert_eq!(sent_to_program(&input), "");
+        record_output_at(&m.sessions, &timers, 1, b"!", quiet(t0, 4));
+        assert_eq!(held_at(&hidden), None);
+        term.take(backlog.write(usize::MAX));
+        assert_eq!((term.bytes.as_str(), term.catch_ups), ("0123456789ABCDEFGHIJabcdef\x1b[c!", 1));
+    }
+
+    /// Overrun by another session's output (it held the connection's biggest share): the
+    /// connection's report holds the hidden attachment at once, from where its client is, and
+    /// answers what its lane dropped, before the session writes again.
+    #[test]
+    fn a_hidden_attachment_overrun_by_another_session_is_held_by_the_report() {
+        let (m, input) = manager_with_policy(1 << 20, LIGHT);
+        add_sessions(&m.sessions, [(2, vec![])]);
+        m.sessions.lock().unwrap().get_mut(&2).unwrap().info.alive = true;
+        let timers = Arc::new(Timers::new(true));
+        let backlog = Arc::new(Backlog::new(16, 1));
+        let (one, _two) = (m.attach_bounded(1, &backlog).unwrap(), m.attach_bounded(2, &backlog).unwrap());
+        backlog.write(usize::MAX);
+        let t0 = Instant::now();
+        let hidden = m.pause_at(1, &backlog, Some(&one), t0).unwrap().unwrap();
+        record_output_at(&m.sessions, &timers, 1, b"abc", quiet(t0, 1));
+        backlog.write(usize::MAX);
+        record_output_at(&m.sessions, &timers, 1, b"0123456789\x1b[c", quiet(t0, 2));
+        record_output_at(&m.sessions, &timers, 2, b"wxyz", quiet(t0, 3)); // 17 > 16: overruns session 1
+        assert!(one.is_stale());
+        m.lane_dropped(1, &one);
+        assert_eq!(held_at(&hidden), Some(Some(3)));
+        assert_eq!(sent_to_program(&input), "\x1b[?1;2c");
+    }
+
+    /// A hidden tab closed (or its connection gone) while it streamed: its lane is closed, and the
+    /// queries in what it held unwritten are answered, once. Its session writes nothing more to it.
+    #[test]
+    fn detaching_a_hidden_tab_closes_its_lane_and_answers_what_it_dropped() {
+        let (m, input) = manager_with_policy(1 << 20, LIGHT);
+        let timers = Arc::new(Timers::new(true));
+        let backlog = Arc::new(Backlog::new(1 << 20, 1));
+        let lane = m.attach_bounded(1, &backlog).unwrap();
+        backlog.write(usize::MAX);
+        let t0 = Instant::now();
+        let hidden = m.pause_at(1, &backlog, Some(&lane), t0).unwrap().unwrap();
+        record_output_at(&m.sessions, &timers, 1, b"x\x1b[c", quiet(t0, 1));
+        assert_eq!((sent_to_program(&input).as_str(), backlog.queued_for(&lane)), ("", 4));
+        m.detach_hidden(1, &hidden);
+        assert_eq!((sent_to_program(&input).as_str(), backlog.queued_for(&lane)), ("\x1b[?1;2c", 0));
+        assert!(lane.is_stale());
+        record_output_at(&m.sessions, &timers, 1, b"\x1b[c", quiet(t0, 2));
+        assert_eq!(sent_to_program(&input), "\x1b[?1;2c", "no client receives it now");
+        assert_eq!(m.subscriber_count(1), 0);
+        m.detach_hidden(1, &hidden);
+        assert_eq!(sent_to_program(&input), "", "answered twice");
+    }
+
+    /// Shown again (`resume`): one that streamed while hidden goes on in its lane, after what is
+    /// queued there, answered by `Attached` (catch-up) and an empty frame; it is a live attachment
+    /// again (held no more, whatever its session writes).
+    #[test]
+    fn a_tab_that_streamed_while_hidden_is_shown_without_a_new_lane() {
+        let (m, input) = manager_with_policy(1 << 20, LIGHT);
+        let timers = Arc::new(Timers::new(true));
+        let backlog = Arc::new(Backlog::new(1 << 26, 1));
+        let lane = m.attach_bounded(1, &backlog).unwrap();
+        backlog.write(usize::MAX);
+        let t0 = Instant::now();
+        let hidden = m.pause_at(1, &backlog, Some(&lane), t0).unwrap().unwrap();
+        record_output_at(&m.sessions, &timers, 1, b"queued", quiet(t0, 1));
+        let shown = m.resume(1, &backlog, &hidden).unwrap();
+        assert!(Arc::ptr_eq(&shown, &lane), "a new lane");
+        assert_eq!(backlog.write(usize::MAX), vec![ACTIVITY_1.to_string(), "1:queued".into(), CAUGHT_UP_1.into(), "1:".into()]);
+        for i in 0..10u32 {
+            record_output_at(&m.sessions, &timers, 1, format!("{}{i}\x1b[c", "s".repeat(64 << 10)).as_bytes(), quiet(t0, 2) + MS * i);
+        }
+        assert!(!shown.is_stale(), "a shown tab was held");
+        assert_eq!(sent_to_program(&input), "");
+        assert_eq!(backlog.take_control(), Vec::<String>::new(), "told of activity once shown");
+    }
+
+    /// A tab restored hidden (paused without being attached) has nothing on its screen: it gets
+    /// nothing while its session is quiet, and at the session's next light output, the whole
+    /// scrollback (from a reset) and then live output.
+    #[test]
+    fn a_tab_restored_hidden_is_replayed_at_its_sessions_next_light_output() {
+        let (m, input) = manager_with_policy(1 << 20, LIGHT);
+        let timers = Arc::new(Timers::new(true));
+        let t0 = Instant::now();
+        record_output_at(&m.sessions, &timers, 1, b"history", t0);
+        let backlog = Arc::new(Backlog::new(1 << 26, 1));
+        let hidden = m.pause_at(1, &backlog, None, quiet(t0, 1)).unwrap().unwrap();
+        assert_eq!(backlog.write(usize::MAX), Vec::<String>::new());
+        record_output_at(&m.sessions, &timers, 1, b"\x1b[c", quiet(t0, 2));
+        assert_eq!(held_at(&hidden), None);
+        assert_eq!(backlog.write(usize::MAX), vec![ATTACHED_1.to_string(), "1:history".into(), ACTIVITY_1.into(), "1:\x1b[c".into()]);
+        assert_eq!(sent_to_program(&input), "", "the client is sent the query live");
+    }
+
+    /// A held attachment brought back by a chunk that changes the kitty flags: the catch-up's
+    /// `Attached` carries the flags as of its end (before the chunk), and the change follows it.
+    #[test]
+    fn a_catch_up_brought_by_a_kitty_change_carries_the_flags_of_its_own_end() {
+        let (m, _input) = manager_with_policy(1 << 22, LIGHT);
+        let timers = Arc::new(Timers::new(true));
+        let backlog = Arc::new(Backlog::new(1 << 26, 1));
+        let lane = m.attach_bounded(1, &backlog).unwrap();
+        backlog.write(usize::MAX);
+        let t0 = Instant::now();
+        let hidden = m.pause_at(1, &backlog, Some(&lane), t0).unwrap().unwrap();
+        record_output_at(&m.sessions, &timers, 1, "f".repeat(200 << 10).as_bytes(), t0 + MS);
+        assert!(held_at(&hidden).is_some());
+        record_output_at(&m.sessions, &timers, 1, b"a\x1b[>5ub", t0 + MS + HIDDEN_HOLD_OFF);
+        let written = backlog.write(usize::MAX);
+        let attached = written.iter().position(|w| w.contains("catch_up")).expect("no catch-up");
+        assert!(written[attached].contains(r#""kitty_flags":0"#), "{}", written[attached]);
+        assert_eq!(written[attached + 2..], ["1:a\x1b[>5u".to_string(), r#"{"type":"kitty","session_id":1,"flags":5}"#.into(), "1:b".into()]);
     }
 
     /// Detaching (a client closing a tab, or its connection dropping) drops what its lane held

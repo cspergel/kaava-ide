@@ -94,11 +94,20 @@ pub struct Lane {
     session: SessionId,
     stale: AtomicBool,
     unanswered: Mutex<Vec<u8>>,
+    /// Once it is removed from its backlog: the stream offset the writer had taken it to.
+    left_at: Mutex<Option<u64>>,
 }
 
 impl Lane {
     pub fn new(id: u64, session: SessionId) -> Arc<Self> {
-        Arc::new(Self { id, session, stale: AtomicBool::new(false), unanswered: Mutex::default() })
+        Arc::new(Self { id, session, stale: AtomicBool::new(false), unanswered: Mutex::default(), left_at: Mutex::default() })
+    }
+
+    /// Once the lane has been removed from its backlog (overrun or closed): the stream offset the
+    /// writer had taken its output up to, the client's terminal position (see `Queue::position`).
+    /// `None` while it is open, or if that is unknown (its replay was never taken).
+    pub fn position(&self) -> Option<u64> {
+        *self.left_at.lock().unwrap()
     }
 
     /// The replies owed for output this lane dropped unwritten; each is taken once.
@@ -176,9 +185,11 @@ impl Queue {
         self.queued - self.replay
     }
 
-    /// The next message: its front item, with the output queued right behind it merged in.
-    fn pop_message(&mut self, max_frame: usize) -> (Message, Taken) {
+    /// The next message: its front item, with the output queued right behind it merged in (the
+    /// flag: whether anything was).
+    fn pop_message(&mut self, max_frame: usize) -> (Message, Taken, bool) {
         let (_, _, first) = self.items.pop_front().expect("pop from an empty lane");
+        let mut merged = false;
         let (msg, n, replay) = match first {
             Item::Msg(m) => (text(&m), 0, 0),
             Item::Replay(frame, end) => {
@@ -200,6 +211,7 @@ impl Queue {
                 let msg = if let [only] = &run[..] {
                     Message::Binary(only.frame())
                 } else {
+                    merged = true;
                     let mut frame = Vec::with_capacity(FRAME_HEADER + len);
                     frame.extend_from_slice(&self.lane.session.to_le_bytes());
                     for c in &run {
@@ -212,7 +224,7 @@ impl Queue {
         };
         self.queued -= n;
         self.replay -= replay;
-        (msg, Taken { bytes: n, replay })
+        (msg, Taken { bytes: n, replay }, merged)
     }
 }
 
@@ -228,6 +240,8 @@ struct State {
     live: usize,
     peak: usize,
     overruns: usize,
+    /// Frames the writer merged from more than one chunk.
+    merged: usize,
     lanes: HashMap<u64, Queue>,
     /// With their sequence numbers: they keep their place among the lanes' output.
     control: VecDeque<(u64, ServerMsg)>,
@@ -292,6 +306,7 @@ impl State {
         let q = self.lanes.remove(&lane)?;
         q.lane.set_stale();
         q.lane.owe(&q.items);
+        *q.lane.left_at.lock().unwrap() = q.position;
         self.queued -= q.queued;
         self.live -= q.live();
         Some((q.lane, q.position))
@@ -366,6 +381,11 @@ impl Backlog {
     /// How many times a lane has been overrun.
     pub fn overruns(&self) -> usize {
         self.state.lock().unwrap().overruns
+    }
+
+    /// How many frames the writer has merged from more than one chunk (tests: that merging ran).
+    pub fn merged_frames(&self) -> usize {
+        self.state.lock().unwrap().merged
     }
 
     /// The output bytes `lane` holds (0 once it is gone).
@@ -480,6 +500,22 @@ impl Backlog {
         self.ready.notify_one();
     }
 
+    /// Queues, in `lane`, an `Attached` with `catch_up` and an empty frame that ends at stream
+    /// offset `end`: the answer to a `resume` of an attachment that streamed while hidden, whose
+    /// lane already holds everything up to `end`. False if `lane` is stale or gone.
+    pub(crate) fn caught_up(&self, lane: &Lane, info: SessionInfo, kitty_flags: u8, end: u64) -> bool {
+        let mut st = self.state.lock().unwrap();
+        if st.finished || !st.lanes.contains_key(&lane.id) {
+            return false;
+        }
+        let now = Instant::now();
+        st.push(lane.id, Item::Msg(ServerMsg::Attached { session: info, kitty_flags, catch_up: true }), now);
+        st.push(lane.id, Item::Replay(lane.session.to_le_bytes().to_vec(), end), now);
+        drop(st);
+        self.ready.notify_one();
+        true
+    }
+
     /// Queues a session's event in `lane`, overrunning the lanes responsible if it would not fit
     /// or the queue has fallen too far behind (see the module docs). False if `lane` is (now)
     /// stale or gone: its stream ends.
@@ -551,6 +587,11 @@ impl Backlog {
         };
         self.crossed(before, after);
         position
+    }
+
+    /// Whether nothing more is queued: [`Self::finish`]ed, or the socket is gone.
+    pub fn is_finished(&self) -> bool {
+        self.state.lock().unwrap().finished
     }
 
     /// Nothing more is queued; the writer sends what is left, then [`Self::next`] returns `None`.
@@ -662,7 +703,8 @@ fn take(st: &mut State, budget: usize, max_frame: usize) -> Option<Batch> {
                 messages.push(text(&m));
             }
             Some((_, Some(id))) => {
-                let (m, t) = st.lanes.get_mut(&id).expect("picked from the map").pop_message(max_frame);
+                let (m, t, merged) = st.lanes.get_mut(&id).expect("picked from the map").pop_message(max_frame);
+                st.merged += usize::from(merged);
                 messages.push(m);
                 taken.bytes += t.bytes;
                 taken.replay += t.replay;
@@ -1168,6 +1210,60 @@ mod tests {
             sent.extend(shown(batch.messages).into_iter().map(|m| if m == error { m } else { m[..3].to_string() }));
         }
         assert_eq!(sent[..5], ["1:b", "1:b", "1:b", &error, "1:a"], "{sent:?}");
+    }
+
+    /// A lane whose replay (a catch-up from 0) has been written: its position is known.
+    fn written_lane(b: &Backlog, id: SessionId) -> Arc<Lane> {
+        let lane = Lane::new(u64::from(id), id);
+        b.open_at(&lane, info(id, true), 0, encode_output(id, b""), 0, Some(0));
+        assert_eq!(drain(b, usize::MAX, 1024).concat().len(), 2, "Attached and the replay");
+        lane
+    }
+
+    fn at(b: &Backlog, lane: &Lane, s: &str, end: u64) -> bool {
+        b.push(lane, &Event::Output(lane.session, Chunk::new(lane.session, s.as_bytes()).ending_at(end)))
+    }
+
+    /// Output merged into one frame moves the lane's position to the end of the last chunk in it:
+    /// that is where the client's terminal is once the frame arrives.
+    #[test]
+    fn a_merged_frame_moves_the_position_to_the_end_of_its_last_chunk() {
+        let b = Backlog::new(1024, 1);
+        let l = written_lane(&b, 1);
+        assert!(at(&b, &l, "ab", 2) && at(&b, &l, "cde", 5));
+        assert_eq!(b.write(64), ["1:abcde"], "the two chunks were not merged");
+        assert_eq!(b.merged_frames(), 1);
+        assert!(at(&b, &l, "f", 6)); // queued, never written
+        assert_eq!(b.close(&l), Some(5));
+        assert_eq!(l.position(), Some(5), "the lane does not keep where it was left");
+    }
+
+    /// The same for a lane that is overrun: it keeps the position the writer had reached.
+    #[test]
+    fn an_overrun_lane_keeps_the_position_the_writer_reached() {
+        let b = Backlog::new(8, 1);
+        let (l, other) = (written_lane(&b, 1), written_lane(&b, 2));
+        assert!(at(&b, &l, "abc", 3));
+        assert_eq!(b.write(64), ["1:abc"]);
+        assert!(at(&b, &l, "defgh", 8) && at(&b, &other, "1234", 4));
+        assert!(l.is_stale() && !other.is_stale());
+        assert_eq!(l.position(), Some(3));
+    }
+
+    /// Answering a `resume` of a lane that streamed while hidden: `Attached` (catch-up) and an
+    /// empty frame, after everything already queued, and the position moves to where it ends.
+    #[test]
+    fn a_hidden_lane_shown_again_is_marked_caught_up_after_what_it_holds() {
+        let b = Backlog::new(1024, 1);
+        let l = written_lane(&b, 3);
+        assert!(at(&b, &l, "queued", 6));
+        assert!(b.caught_up(&l, info(3, true), 4, 6));
+        assert_eq!(
+            all(&b),
+            ["3:queued".to_string(), r#"{"type":"attached","session":{"session_id":3,"title":"S03 · Shell","program":"shell","alive":true,"exit_code":null},"kitty_flags":4,"catch_up":true}"#.into(), "3:".into()]
+        );
+        assert_eq!(b.close(&l), Some(6));
+        assert!(!b.caught_up(&l, info(3, true), 4, 6), "marked a lane that is gone");
     }
 
     const MAX_QUEUED: usize = 8 << 20;

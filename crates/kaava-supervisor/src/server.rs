@@ -30,13 +30,17 @@
 //!
 //! # Hidden tabs: pause and resume
 //!
-//! A client that shows one tab need not receive, let alone parse, the others' output.
-//! `pause` (feature [`FEATURE_PAUSE`]) stops an attachment's live output on the connection
-//! ([`SessionManager::pause`]); the client is told only that new output came (`Activity`, once)
-//! and that the session ended (`Exited`), and the supervisor answers the queries in output only
-//! paused attachments see. `resume` catches the tab up atomically, as an attach does: only what
-//! came since the client last got the session's output (`Attached` with `catch_up`), when the
-//! scrollback still holds all of it, else the whole replay ([`SessionManager::resume`]).
+//! A client that shows one tab need not parse the others' heavy output. `pause` (feature
+//! [`FEATURE_PAUSE`]) says the client does not show the session ([`SessionManager::pause`]): the
+//! supervisor streams it on while its output is light, so the client's terminal answers its
+//! queries live, and holds it while it is heavy (a flood): the client is then told only that new
+//! output came (`Activity`, once per pause) and that the session ended (`Exited`), the supervisor
+//! answers the queries in output only held attachments see, and once the session is light again
+//! the tab is caught up by itself (`Attached` with `catch_up`) and streams on (see
+//! [`crate::session`]). `resume` (the tab is shown) is answered by `Attached` and a frame,
+//! atomically as an attach: for a tab that streamed while hidden, `catch_up` and an empty frame;
+//! for a held one, only what came since the client last got the session's output (`catch_up`),
+//! when the scrollback still holds all of it, else the whole replay ([`SessionManager::resume`]).
 use std::{
     collections::{HashMap, VecDeque},
     net::SocketAddr,
@@ -65,7 +69,7 @@ pub use crate::backlog::MAX_FRAME_BYTES;
 use crate::{
     dll_search::ConsoleHost,
     programs,
-    session::{Backlog, Lane, SessionManager},
+    session::{Backlog, Hidden, Lane, SessionManager},
 };
 
 /// A client must complete the WebSocket handshake and its `hello` within this time.
@@ -385,9 +389,9 @@ enum Slot {
     Live(Arc<Lane>),
     /// Overrun: waiting for the connection's queue to drain before it is re-attached.
     Resync,
-    /// Paused by the client (see [`SessionManager::pause`]): `watch` is the paused attachment,
-    /// `from` where the client's terminal is, if known.
-    Paused { watch: u64, from: Option<u64> },
+    /// The client does not show it (`pause`): streamed or held by the session (see
+    /// [`SessionManager::pause`]).
+    Hidden(Arc<Hidden>),
 }
 
 /// One authenticated connection, run by its reader loop alone (so attach, detach and resync never
@@ -487,20 +491,22 @@ impl Conn {
         Ok(())
     }
 
-    /// Stops the session's live output to this connection (attaching it, paused, if it is not
-    /// attached): see [`SessionManager::pause`]. A paused session stays paused.
+    /// The client no longer shows the session (attaching it, hidden, if it is not attached): see
+    /// [`SessionManager::pause`]. A hidden session stays hidden; an ended one that is attached
+    /// stays as it is (nothing more comes).
     fn pause(&mut self, id: SessionId) -> Result<()> {
         let live = match self.attached.get(&id) {
-            Some(Slot::Paused { .. }) => return Ok(()),
+            Some(Slot::Hidden(_)) => return Ok(()),
             Some(Slot::Live(lane)) => Some(Arc::clone(lane)),
             Some(Slot::Resync) | None => None,
         };
         self.resync.retain(|p| p.id != id);
         match self.shared.manager.pause(id, &self.backlog, live.as_ref()) {
-            Ok(p) => {
-                self.attached.insert(id, Slot::Paused { watch: p.watch, from: p.position });
+            Ok(Some(hidden)) => {
+                self.attached.insert(id, Slot::Hidden(hidden));
                 Ok(())
             }
+            Ok(None) => Ok(()),
             Err(e) => {
                 // Removed while attached (only an exited session is): let go of it.
                 if let Some(lane) = live {
@@ -512,12 +518,12 @@ impl Conn {
         }
     }
 
-    /// Streams a paused session again, caught up atomically (see [`SessionManager::resume`]);
+    /// Shows a hidden session again, caught up atomically (see [`SessionManager::resume`]);
     /// attaches one that is not attached; leaves one that streams (or waits for a resync) alone.
     fn resume(&mut self, id: SessionId) -> Result<()> {
         match self.attached.get(&id) {
             Some(Slot::Live(_) | Slot::Resync) => Ok(()),
-            Some(&Slot::Paused { watch, from }) => match self.shared.manager.resume(id, &self.backlog, watch, from) {
+            Some(Slot::Hidden(hidden)) => match self.shared.manager.resume(id, &self.backlog, &Arc::clone(hidden)) {
                 Ok(lane) => {
                     self.attached.insert(id, Slot::Live(lane));
                     Ok(())
@@ -546,7 +552,7 @@ impl Conn {
                 self.backlog.close(&lane);
                 self.shared.manager.detach(id, lane.id());
             }
-            Some(Slot::Paused { watch, .. }) => self.shared.manager.detach(id, watch),
+            Some(Slot::Hidden(hidden)) => self.shared.manager.detach_hidden(id, &hidden),
             Some(Slot::Resync) | None => {}
         }
         self.resync.retain(|p| p.id != id);
@@ -556,8 +562,9 @@ impl Conn {
     /// replaced meanwhile), resync it once the queue has drained.
     fn overrun(&mut self, lane: &Arc<Lane>) {
         let id = lane.session();
-        // Whatever became of it since, its unwritten queries are answered now (see `Lane`).
-        self.shared.manager.detach(id, lane.id());
+        // Whatever became of it since, its unwritten queries are answered now (see `Lane`), and
+        // a hidden attachment streaming in it is held.
+        self.shared.manager.lane_dropped(id, lane);
         if let Some(Slot::Live(current)) = self.attached.get(&id)
             && Arc::ptr_eq(current, lane)
         {

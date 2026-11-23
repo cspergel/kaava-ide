@@ -28,16 +28,23 @@
 // - Terminal queries in live output (DA1, CPR, DECRQM, kitty's `CSI ? u`, ...) are the client's to
 //   answer; queries in a replay or a catch-up never are (the supervisor answered every query that
 //   reached no live client, and a client answered the rest when it first received them).
-// - `pause` / `resume` (only if `welcome.features` lists FEATURE_PAUSE): `pause` stops a session's
-//   live output to this client (a hidden tab), attaching it first if needed, with no `attached`
-//   and no replay. Output already on its way still arrives: write it as usual (its queries are
-//   this client's to answer). While paused the client gets `activity` once (new output came) and
-//   `exited` when the session ends. `resume` streams it again, caught up atomically by `attached`
-//   and the frame after it: with `catch_up: true`, do not reset, write the frame as is (it brings
-//   the terminal from where this connection left it to now: today the output it missed); a plain
-//   `attached` means reset, then the frame rebuilds the terminal (today the scrollback). What the
-//   frame holds is the supervisor's choice; the client only follows `catch_up`. `resume` attaches
-//   a session that is not attached. Neither gets any other reply.
+// - `pause` / `resume` (only if `welcome.features` lists FEATURE_PAUSE): `pause` says the client
+//   does not show a session (a hidden tab), attaching it first if needed, with no `attached` and
+//   no replay. The supervisor decides what a hidden tab gets: while the session's output is light
+//   it streams on as if shown (write it, and answer its queries, as usual: an app starting up
+//   waits for its answers); while it is heavy (a flood) it is held: no output, `activity` once per
+//   pause (new output came) and `exited` when the session ends. Output already on its way when it
+//   is held still arrives: write it as usual (its queries are this client's to answer). Once the
+//   session is light again the supervisor catches the hidden tab up by itself: an `attached` with
+//   `catch_up: true` the client did not ask for, then the frame, then live output; the tab stays
+//   hidden (only `pause` and `resume` say what the client asked for). `resume` (the tab is shown)
+//   is always answered by `attached` and a frame, atomically: with `catch_up: true`, do not reset,
+//   write the frame as is (it brings the terminal from where this connection left it to now: the
+//   output it missed, or nothing for a tab that streamed while hidden); a plain `attached` means
+//   reset, then the frame rebuilds the terminal (today the scrollback). What the frame holds is the
+//   supervisor's choice; the client only follows `catch_up`. `resume` attaches a session that is
+//   not attached. Neither gets any other reply. Pausing a session that has ended changes nothing
+//   (nothing more comes); `exited` may still come more than once, and is shown once.
 // - Any other failure is an `error` whose message is human-readable text, e.g. "no session 3",
 //   "already attached to session 3", "session 3 has exited", "session 3 is still starting",
 //   "supervisor is stopping", "bad message: …", "spawn failed: …". Only UNAUTHORIZED is meant
@@ -92,7 +99,7 @@ export const FEATURE_KITTY = 'kitty';
 
 /**
  * In `welcome.features`: the supervisor understands `pause` and `resume` (and sends `activity` and
- * `attached.catch_up`), so hidden tabs need not receive or parse their sessions' output.
+ * `attached.catch_up`), so hidden tabs need not receive or parse their sessions' heavy output.
  */
 export const FEATURE_PAUSE = 'pause';
 
