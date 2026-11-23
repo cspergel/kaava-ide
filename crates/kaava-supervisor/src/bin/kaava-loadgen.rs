@@ -1,0 +1,261 @@
+//! Synthetic terminal load for benchmarks (Task 12).
+//!
+//! ```text
+//! kaava-loadgen claude-like [secs] [--seed N]  spinner/status redraw at 12 Hz plus a line every ~0.5 s
+//!                                              (roughly an active Claude Code session)
+//! kaava-loadgen light [secs] [--seed N]        status redraw once a second plus a line every 10 s
+//!                                              (an agent that is waiting or thinking)
+//! kaava-loadgen flood [secs] [--seed N]        coloured log lines as fast as the console accepts
+//!                                              (a test runner)
+//! ```
+//!
+//! The bytes are a pure function of the mode, the seed and the frame number: two runs with the
+//! same seed write the same stream (only the pacing depends on the clock), so runs are comparable.
+//! Without `secs` it runs until killed.
+use std::{
+    io::Write,
+    time::{Duration, Instant},
+};
+
+/// SplitMix64 (Steele, Lea, Flood 2014): tiny, fast, and fully determined by its seed.
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    ClaudeLike,
+    Light,
+    Flood,
+}
+
+impl Mode {
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "claude-like" => Some(Self::ClaudeLike),
+            "light" => Some(Self::Light),
+            "flood" => Some(Self::Flood),
+            _ => None,
+        }
+    }
+
+    /// Time between frames; `None`: as fast as the console accepts.
+    fn period(self) -> Option<Duration> {
+        match self {
+            Self::ClaudeLike => Some(Duration::from_millis(83)),
+            Self::Light => Some(Duration::from_millis(1000)),
+            Self::Flood => None,
+        }
+    }
+
+    /// A status-mode session prints a finished line every this many frames.
+    fn line_every(self) -> u64 {
+        match self {
+            Self::ClaudeLike => 6,
+            Self::Light | Self::Flood => 10,
+        }
+    }
+}
+
+const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+const VERBS: [&str; 4] = ["Reading", "Editing", "Searching", "Writing"];
+const DIRS: [&str; 6] = ["components", "server", "lib", "routes", "hooks", "utils"];
+
+/// Produces the stream one frame at a time.
+struct Gen {
+    mode: Mode,
+    rng: SplitMix64,
+    frame: u64,
+    tokens: u64,
+}
+
+impl Gen {
+    fn new(mode: Mode, seed: u64) -> Self {
+        Self { mode, rng: SplitMix64(seed), frame: 0, tokens: 0 }
+    }
+
+    /// Appends the next frame's bytes to `buf`.
+    fn next_frame(&mut self, buf: &mut Vec<u8>) {
+        let i = self.frame;
+        self.frame += 1;
+        match self.mode {
+            Mode::Flood => {
+                let r = self.rng.next();
+                let _ = writeln!(
+                    buf,
+                    "\x1b[32m✓\x1b[0m case {i:>8} \x1b[2m({}ms)\x1b[0m src/module_{}/file_{}.test.ts",
+                    r % 900,
+                    (r >> 16) % 13,
+                    (r >> 32) % 1000
+                );
+            }
+            Mode::ClaudeLike | Mode::Light => {
+                self.tokens += 20 + self.rng.next() % 40;
+                // Virtual elapsed time, so the text does not depend on the clock.
+                let period_ms = self.mode.period().map_or(0, |p| p.as_millis() as u64);
+                let _ = write!(
+                    buf,
+                    "\r\x1b[2K\x1b[38;2;214;178;94m{}\x1b[0m Working… \x1b[2m({}s · {} tokens)\x1b[0m",
+                    SPINNER[(i % 10) as usize],
+                    i * period_ms / 1000,
+                    self.tokens
+                );
+                if i.is_multiple_of(self.mode.line_every()) {
+                    let r = self.rng.next();
+                    let _ = write!(
+                        buf,
+                        "\r\x1b[2K\x1b[38;2;152;195;121m●\x1b[0m {} src/{}/file_{}.tsx and updating imports\r\n",
+                        VERBS[(r % 4) as usize],
+                        DIRS[((r >> 8) % 6) as usize],
+                        (r >> 16) % 1000
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Args {
+    mode: Mode,
+    limit: Option<Duration>,
+    seed: u64,
+}
+
+fn parse_args(args: &[String]) -> Result<Args, String> {
+    let mut mode = None;
+    let mut limit = None;
+    let mut seed = 0;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--seed" => {
+                let v = it.next().ok_or("--seed needs a value")?;
+                seed = v.parse().map_err(|_| format!("bad --seed {v:?}"))?;
+            }
+            _ if mode.is_none() => mode = Some(Mode::parse(a).ok_or_else(|| format!("unknown mode {a:?}"))?),
+            _ if limit.is_none() => limit = Some(Duration::from_secs(a.parse().map_err(|_| format!("bad secs {a:?}"))?)),
+            _ => return Err(format!("unexpected argument {a:?}")),
+        }
+    }
+    Ok(Args { mode: mode.unwrap_or(Mode::ClaudeLike), limit, seed })
+}
+
+fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let args = match parse_args(&argv) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("kaava-loadgen: {e}\nusage: kaava-loadgen <claude-like|light|flood> [secs] [--seed N]");
+            std::process::exit(2);
+        }
+    };
+    let mut generator = Gen::new(args.mode, args.seed);
+    let mut out = std::io::stdout().lock();
+    let mut buf = Vec::with_capacity(512);
+    let start = Instant::now();
+    let mut next = start;
+    loop {
+        if args.limit.is_some_and(|l| start.elapsed() >= l) {
+            break;
+        }
+        buf.clear();
+        generator.next_frame(&mut buf);
+        // Stdout is line-buffered: a flood is one console write per line, as a test runner's is.
+        if out.write_all(&buf).and_then(|()| out.flush()).is_err() {
+            return; // the console has gone
+        }
+        if let Some(period) = args.mode.period() {
+            // Paced against the start, not the previous frame, so the rate does not drift.
+            next += period;
+            if let Some(wait) = next.checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frames(mode: Mode, seed: u64, n: usize) -> Vec<String> {
+        let mut g = Gen::new(mode, seed);
+        (0..n)
+            .map(|_| {
+                let mut b = Vec::new();
+                g.next_frame(&mut b);
+                String::from_utf8(b).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn splitmix64_matches_the_reference_vectors() {
+        // Published outputs of the reference implementation for seed 0.
+        let mut r = SplitMix64(0);
+        assert_eq!(r.next(), 0xE220_A839_7B1D_CDAF);
+        assert_eq!(r.next(), 0x6E78_9E6A_A1B9_65F4);
+        assert_eq!(r.next(), 0x06C4_5D18_8009_454F);
+    }
+
+    #[test]
+    fn flood_lines_are_exact_for_a_seed() {
+        let f = frames(Mode::Flood, 0, 2);
+        assert_eq!(f[0], "\x1b[32m✓\x1b[0m case        0 \x1b[2m(835ms)\x1b[0m src/module_10/file_33.test.ts\n");
+        assert_eq!(f[1], "\x1b[32m✓\x1b[0m case        1 \x1b[2m(0ms)\x1b[0m src/module_10/file_634.test.ts\n");
+    }
+
+    #[test]
+    fn claude_like_frames_are_exact_for_a_seed() {
+        let f = frames(Mode::ClaudeLike, 0, 2);
+        assert_eq!(
+            f[0],
+            "\r\x1b[2K\x1b[38;2;214;178;94m⠋\x1b[0m Working… \x1b[2m(0s · 35 tokens)\x1b[0m\
+             \r\x1b[2K\x1b[38;2;152;195;121m●\x1b[0m Reading src/utils/file_225.tsx and updating imports\r\n"
+        );
+        assert_eq!(f[1], "\r\x1b[2K\x1b[38;2;214;178;94m⠙\x1b[0m Working… \x1b[2m(0s · 94 tokens)\x1b[0m");
+    }
+
+    #[test]
+    fn status_modes_print_a_line_on_their_own_cadence() {
+        let lines = |mode| frames(mode, 9, 25).iter().enumerate().filter(|(_, f)| f.contains("\r\n")).map(|(i, _)| i).collect::<Vec<_>>();
+        assert_eq!(lines(Mode::ClaudeLike), [0, 6, 12, 18, 24]);
+        assert_eq!(lines(Mode::Light), [0, 10, 20]);
+        // Light shows one second per frame, claude-like 83 ms.
+        assert!(frames(Mode::Light, 9, 4)[3].contains("(3s ·"));
+        assert!(frames(Mode::ClaudeLike, 9, 13)[12].contains("(0s ·"));
+        assert!(frames(Mode::ClaudeLike, 9, 14)[13].contains("(1s ·"));
+    }
+
+    #[test]
+    fn same_seed_same_stream_and_seeds_differ() {
+        for mode in [Mode::ClaudeLike, Mode::Light, Mode::Flood] {
+            assert_eq!(frames(mode, 7, 500), frames(mode, 7, 500), "{mode:?}");
+            assert_ne!(frames(mode, 7, 500), frames(mode, 8, 500), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn args_take_a_mode_optional_secs_and_a_seed() {
+        let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            parse_args(&s(&["flood", "5", "--seed", "3"])),
+            Ok(Args { mode: Mode::Flood, limit: Some(Duration::from_secs(5)), seed: 3 })
+        );
+        assert_eq!(parse_args(&s(&["--seed", "4", "light"])), Ok(Args { mode: Mode::Light, limit: None, seed: 4 }));
+        assert_eq!(parse_args(&s(&[])), Ok(Args { mode: Mode::ClaudeLike, limit: None, seed: 0 }));
+        assert!(parse_args(&s(&["fast"])).is_err());
+        assert!(parse_args(&s(&["flood", "x"])).is_err());
+        assert!(parse_args(&s(&["flood", "--seed"])).is_err());
+        assert!(parse_args(&s(&["flood", "1", "2"])).is_err());
+    }
+}

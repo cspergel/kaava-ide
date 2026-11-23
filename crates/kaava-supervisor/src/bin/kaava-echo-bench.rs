@@ -1,0 +1,917 @@
+//! Keystroke → echo latency through a running supervisor (Task 12).
+//!
+//! Connects to the supervisor of a state directory as a native client (as the webview does: one
+//! WebSocket, every tab attached on it), opens a visible session running `cmd.exe`, and types into
+//! it one key at a time. A sample is the time from just before the `input` message is written to
+//! the socket until the first output frame of that session that shows the key as text has been
+//! read: client → supervisor → ConPTY → conhost's line editor echo → PTY reader → coalescer →
+//! client. `cmd.exe`'s cooked-mode echo is done by conhost itself, so no shell (PSReadLine) work
+//! is in the number.
+//!
+//! Scenarios (each measures the idle case first, then adds hidden sessions on the same
+//! connection; hidden output is read and counted but not looked at):
+//!   flood   8 claude-like + 1 flood hidden (the plan's budget scenario)
+//!   agents  20 sessions in all, 1 visible: 3 claude-like, 8 light, the rest idle shells
+//!   all     flood, then agents
+//!   idle    the idle case only
+//!
+//! `--consume-mibps X` and `--frame-cost-us N` model a UI that parses at most X MiB/s and spends
+//! N µs on each WebSocket message (xterm.js and the message event on the webview's main thread):
+//! after each output frame the client spins for `N µs + len / X`, so the socket is not read
+//! meanwhile and output backs up in the supervisor exactly as it would behind a busy webview.
+//! That is what exercises the per-connection output cap and the resync (Task 8). Unset, the
+//! client reads as fast as it can.
+//!
+//! Integrity: timestamps are `std::time::Instant` (QueryPerformanceCounter); the input messages
+//! are serialized before the loop, nothing is printed or collected per sample except the
+//! latency into a preallocated vector, and output frames are scanned in place. Exit code: 0 when
+//! every gate passes, 1 when one fails, 2 on error.
+use std::{
+    io,
+    net::TcpStream,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, anyhow, bail};
+use kaava_ipc::{ClientMsg, Program, ServerMsg, SessionId, decode_output, endpoint};
+use tokio_tungstenite::tungstenite::{self, Message, Utf8Bytes, WebSocket};
+
+// ---------------------------------------------------------------------------------------------
+// Statistics and gates (pure).
+
+/// The nearest-rank percentile of an ascending slice: the smallest sample with at least `pct`
+/// percent of the samples at or below it. Integer arithmetic, so p95 of 100 samples is the 95th.
+fn percentile(sorted: &[u64], pct: u64) -> u64 {
+    assert!(!sorted.is_empty() && pct <= 100);
+    let n = sorted.len() as u64;
+    let rank = (pct * n).div_ceil(100).max(1);
+    sorted[(rank - 1) as usize]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Summary {
+    n: usize,
+    p50: u64,
+    p95: u64,
+    p99: u64,
+    max: u64,
+}
+
+impl Summary {
+    /// Sorts `samples` (nanoseconds) in place. `None` if there are none.
+    fn of(samples: &mut [u64]) -> Option<Self> {
+        if samples.is_empty() {
+            return None;
+        }
+        samples.sort_unstable();
+        Some(Self {
+            n: samples.len(),
+            p50: percentile(samples, 50),
+            p95: percentile(samples, 95),
+            p99: percentile(samples, 99),
+            max: percentile(samples, 100),
+        })
+    }
+}
+
+/// The plan's proposed echo budget ("Performance principles"): with 8 claude-like sessions and
+/// 1 flood running and one visible tab, echo p95 ≤ 15 ms and p99 ≤ 50 ms.
+const BUDGET_P95: Duration = Duration::from_millis(15);
+const BUDGET_P99: Duration = Duration::from_millis(50);
+
+/// (p95 within budget, p99 within budget). A value equal to the budget is within it.
+fn within_budget(s: &Summary) -> (bool, bool) {
+    (s.p95 <= BUDGET_P95.as_nanos() as u64, s.p99 <= BUDGET_P99.as_nanos() as u64)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Terminal stream scanning (pure).
+
+/// Finds the printable text in a VT stream, skipping control characters and escape sequences
+/// (CSI, OSC, DCS/SOS/PM/APC, two-byte and nF escapes), across frame boundaries. A key's echo must
+/// be found as text: a cursor-visibility toggle (`ESC[?25h`) or an SGR (`ESC[0m`) also contains
+/// letters, and matching those would time an echo that has not happened.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Scan {
+    #[default]
+    Ground,
+    Esc,
+    /// ESC followed by intermediate bytes (0x20–0x2F).
+    EscInter,
+    Csi,
+    /// OSC, DCS, SOS, PM or APC: ends at BEL or ST (ESC \).
+    Str,
+    StrEsc,
+}
+
+impl Scan {
+    fn feed(&mut self, data: &[u8], mut text: impl FnMut(u8)) {
+        for &b in data {
+            *self = match (*self, b) {
+                (Scan::Str, 0x07) => Scan::Ground,
+                (Scan::Str, 0x1b) => Scan::StrEsc,
+                (Scan::Str, _) => Scan::Str,
+                (Scan::StrEsc, b'\\') => Scan::Ground,
+                (_, 0x1b) => Scan::Esc,
+                (Scan::StrEsc, _) => Scan::Str,
+                (Scan::Esc, b'[') => Scan::Csi,
+                (Scan::Esc, b']' | b'P' | b'X' | b'^' | b'_') => Scan::Str,
+                (Scan::Esc | Scan::EscInter, 0x20..=0x2f) => Scan::EscInter,
+                (Scan::Esc | Scan::EscInter, _) => Scan::Ground,
+                (Scan::Csi, 0x40..=0x7e) => Scan::Ground,
+                (Scan::Csi, _) => Scan::Csi,
+                (Scan::Ground, 0x00..=0x1f | 0x7f) => Scan::Ground,
+                (Scan::Ground, _) => {
+                    text(b);
+                    Scan::Ground
+                }
+            };
+        }
+    }
+}
+
+/// Watches a session's text for `needle` with bounded memory (setup only).
+#[derive(Debug)]
+struct Watch {
+    needle: &'static [u8],
+    tail: Vec<u8>,
+    found: bool,
+}
+
+impl Watch {
+    fn new(needle: &'static [u8]) -> Self {
+        Self { needle, tail: Vec::with_capacity(needle.len()), found: false }
+    }
+
+    fn push(&mut self, b: u8) {
+        if self.found {
+            return;
+        }
+        if self.tail.len() == self.needle.len() {
+            self.tail.remove(0);
+        }
+        self.tail.push(b);
+        self.found = self.tail == self.needle;
+    }
+}
+
+/// The keys typed on one line of `cmd.exe`: 40 distinct characters, then Esc clears the line. A
+/// late repaint of the line can only show keys typed before, never the one being timed.
+const KEYS: &[u8; 40] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN";
+
+/// `cmd.exe`'s prompt in the echo session: no letters, so it can never be mistaken for an echo.
+const ECHO_PROMPT: &[u8] = b"=>";
+
+/// The simulated UI: how long it is busy with one output frame of `len` bytes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Consumer {
+    bytes_per_sec: Option<f64>,
+    per_frame: Duration,
+}
+
+impl Consumer {
+    fn cost(&self, len: usize) -> Duration {
+        self.per_frame + self.bytes_per_sec.map_or(Duration::ZERO, |r| Duration::from_secs_f64(len as f64 / r))
+    }
+}
+
+/// A PowerShell single-quoted string literal.
+fn ps_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Arguments.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    Idle,
+    Flood,
+    Agents,
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Args {
+    state_dir: Option<PathBuf>,
+    scenario: Scenario,
+    samples: usize,
+    gap: Duration,
+    consume_mibps: Option<f64>,
+    frame_cost: Duration,
+    claude_like: usize,
+    floods: usize,
+    agents: usize,
+    agents_claude_like: usize,
+    agents_light: usize,
+    settle: Duration,
+    hold: Duration,
+    seed: u64,
+    loadgen: Option<PathBuf>,
+    keep: bool,
+    trace: bool,
+}
+
+impl Default for Args {
+    fn default() -> Self {
+        Self {
+            state_dir: None,
+            scenario: Scenario::Flood,
+            samples: 300,
+            gap: Duration::from_millis(30),
+            consume_mibps: None,
+            frame_cost: Duration::ZERO,
+            claude_like: 8,
+            floods: 1,
+            agents: 20,
+            agents_claude_like: 3,
+            agents_light: 8,
+            settle: Duration::from_secs(3),
+            hold: Duration::ZERO,
+            seed: 1,
+            loadgen: None,
+            keep: false,
+            trace: false,
+        }
+    }
+}
+
+const USAGE: &str = "usage: kaava-echo-bench [--scenario idle|flood|agents|all] [--state-dir DIR] [--samples N]
+  [--gap-ms N] [--consume-mibps X] [--frame-cost-us N] [--claude-like N] [--floods N] [--agents N]
+  [--agents-claude-like N] [--agents-light N] [--settle-secs N] [--hold-secs N] [--seed N]
+  [--loadgen PATH] [--keep] [--trace]";
+
+fn parse_args(argv: &[String]) -> Result<Args> {
+    fn num<T: std::str::FromStr>(flag: &str, v: Option<&String>) -> Result<T> {
+        let v = v.ok_or_else(|| anyhow!("{flag} needs a value"))?;
+        v.parse().map_err(|_| anyhow!("bad value for {flag}: {v:?}"))
+    }
+    let mut a = Args::default();
+    let mut it = argv.iter();
+    while let Some(flag) = it.next() {
+        match flag.as_str() {
+            "--scenario" => {
+                a.scenario = match it.next().map(String::as_str) {
+                    Some("idle") => Scenario::Idle,
+                    Some("flood") => Scenario::Flood,
+                    Some("agents") => Scenario::Agents,
+                    Some("all") => Scenario::All,
+                    other => bail!("bad --scenario {other:?}"),
+                }
+            }
+            "--state-dir" => a.state_dir = Some(PathBuf::from(it.next().ok_or_else(|| anyhow!("--state-dir needs a value"))?)),
+            "--loadgen" => a.loadgen = Some(PathBuf::from(it.next().ok_or_else(|| anyhow!("--loadgen needs a value"))?)),
+            "--samples" => a.samples = num(flag, it.next())?,
+            "--gap-ms" => a.gap = Duration::from_millis(num(flag, it.next())?),
+            "--consume-mibps" => {
+                let x: f64 = num(flag, it.next())?;
+                if !(x > 0.0 && x.is_finite()) {
+                    bail!("--consume-mibps must be positive");
+                }
+                a.consume_mibps = Some(x);
+            }
+            "--frame-cost-us" => a.frame_cost = Duration::from_micros(num(flag, it.next())?),
+            "--claude-like" => a.claude_like = num(flag, it.next())?,
+            "--floods" => a.floods = num(flag, it.next())?,
+            "--agents" => a.agents = num(flag, it.next())?,
+            "--agents-claude-like" => a.agents_claude_like = num(flag, it.next())?,
+            "--agents-light" => a.agents_light = num(flag, it.next())?,
+            "--settle-secs" => a.settle = Duration::from_secs(num(flag, it.next())?),
+            "--hold-secs" => a.hold = Duration::from_secs(num(flag, it.next())?),
+            "--seed" => a.seed = num(flag, it.next())?,
+            "--keep" => a.keep = true,
+            "--trace" => a.trace = true,
+            other => bail!("unknown argument {other:?}"),
+        }
+    }
+    if a.samples == 0 {
+        bail!("--samples must be at least 1");
+    }
+    if a.agents == 0 || a.agents_claude_like + a.agents_light > a.agents - 1 {
+        bail!("--agents counts the visible session too: it must exceed --agents-claude-like + --agents-light");
+    }
+    Ok(a)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The client.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Echo,
+    Idle,
+    Load(&'static str),
+}
+
+struct Sess {
+    id: SessionId,
+    role: Role,
+    bytes: u64,
+    frames: u64,
+    /// `Attached` messages received: the first answers our attach, every later one is a resync.
+    attached: u32,
+    exited: bool,
+    scan: Scan,
+    watch: Option<Watch>,
+}
+
+struct Bench {
+    ws: WebSocket<TcpStream>,
+    timeout_set: Option<Duration>,
+    /// Simulated consumer, and when it is next free.
+    consumer: Consumer,
+    busy_until: Instant,
+    sessions: Vec<Sess>,
+    spawned: Vec<SessionId>,
+    errors: Vec<String>,
+    /// `--trace`: a copy of each frame an echo was found in (off by default: it allocates).
+    trace: Option<Vec<Vec<u8>>>,
+}
+
+/// One scenario's result.
+struct RoleStat {
+    label: &'static str,
+    sessions: usize,
+    bytes: u64,
+    frames: u64,
+    resyncs: u32,
+}
+
+struct Measured {
+    name: &'static str,
+    detail: String,
+    echo: Summary,
+    window: Duration,
+    /// By role, during the window: sessions, output bytes received, resyncs. The visible session
+    /// is first.
+    roles: Vec<RoleStat>,
+    client_cpu: f64,
+    gated: bool,
+}
+
+fn text_msg(m: &ClientMsg) -> Utf8Bytes {
+    serde_json::to_string(m).expect("ClientMsg serializes").into()
+}
+
+impl Bench {
+    fn connect(port: u16, token: &str, consumer: Consumer, trace: bool) -> Result<Self> {
+        let stream = TcpStream::connect(("127.0.0.1", port)).context("connecting to the supervisor")?;
+        // Chromium (the webview) sets TCP_NODELAY on its sockets; so does the supervisor.
+        stream.set_nodelay(true)?;
+        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        let (ws, _) = tungstenite::client(format!("ws://127.0.0.1:{port}"), stream).map_err(|e| anyhow!("WebSocket handshake failed: {e}"))?;
+        let mut b = Self {
+            ws,
+            timeout_set: None,
+            consumer,
+            busy_until: Instant::now(),
+            sessions: Vec::new(),
+            spawned: Vec::new(),
+            errors: Vec::new(),
+            trace: trace.then(Vec::new),
+        };
+        b.send(text_msg(&ClientMsg::Hello { token: token.into() }))?;
+        match b.ws.read()? {
+            Message::Text(t) if matches!(serde_json::from_str(t.as_str()), Ok(ServerMsg::Welcome { .. })) => Ok(b),
+            other => bail!("supervisor did not welcome the endpoint's token: {other:?}"),
+        }
+    }
+
+    fn send(&mut self, t: Utf8Bytes) -> Result<()> {
+        self.ws.send(Message::Text(t)).context("sending to the supervisor")
+    }
+
+    /// The next message, or `None` once `until` has passed.
+    fn read_until(&mut self, until: Instant) -> Result<Option<Message>> {
+        let now = Instant::now();
+        if now >= until {
+            return Ok(None);
+        }
+        // Whole milliseconds (the socket's resolution), changed only when it differs.
+        let ms = Duration::from_millis(((until - now).as_micros().div_ceil(1000) as u64).max(1));
+        if self.timeout_set != Some(ms) {
+            self.ws.get_mut().set_read_timeout(Some(ms))?;
+            self.timeout_set = Some(ms);
+        }
+        match self.ws.read() {
+            Ok(m) => Ok(Some(m)),
+            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Ok(None),
+            Err(e) => Err(anyhow!("reading from the supervisor: {e}")),
+        }
+    }
+
+    /// Reads until `until`, or until session `want.0` shows key `want.1` as text; then returns
+    /// when that frame was read.
+    fn pump(&mut self, until: Instant, want: Option<(SessionId, u8)>) -> Result<Option<Instant>> {
+        loop {
+            let Some(msg) = self.read_until(until)? else {
+                if Instant::now() >= until {
+                    return Ok(None);
+                }
+                continue;
+            };
+            match msg {
+                Message::Binary(b) => {
+                    let at = Instant::now();
+                    let (id, data) = decode_output(&b).ok_or_else(|| anyhow!("malformed output frame"))?;
+                    let mut hit = false;
+                    if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+                        s.bytes += data.len() as u64;
+                        s.frames += 1;
+                        let key = want.filter(|w| w.0 == id).map(|w| w.1);
+                        let Sess { scan, watch, .. } = s;
+                        scan.feed(data, |c| {
+                            hit |= Some(c) == key;
+                            if let Some(w) = watch {
+                                w.push(c);
+                            }
+                        });
+                    }
+                    let cost = self.consumer.cost(data.len());
+                    if !cost.is_zero() {
+                        // A single-threaded consumer: busy with this frame, not reading the socket
+                        // meanwhile.
+                        self.busy_until = self.busy_until.max(at) + cost;
+                        while Instant::now() < self.busy_until {
+                            std::hint::spin_loop();
+                        }
+                    }
+                    if hit {
+                        if let Some(t) = &mut self.trace {
+                            t.push(data.to_vec());
+                        }
+                        return Ok(Some(at));
+                    }
+                }
+                Message::Text(t) => match serde_json::from_str::<ServerMsg>(t.as_str())? {
+                    ServerMsg::Spawned { session } => self.spawned.push(session.session_id),
+                    ServerMsg::Attached { session } => {
+                        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == session.session_id) {
+                            s.attached += 1;
+                        }
+                    }
+                    ServerMsg::Exited { session_id, .. } => {
+                        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+                            s.exited = true;
+                        }
+                    }
+                    ServerMsg::Error { message } => self.errors.push(message),
+                    ServerMsg::Welcome { .. } | ServerMsg::Sessions { .. } => {}
+                },
+                Message::Close(_) => bail!("the supervisor closed the connection"),
+                _ => {}
+            }
+        }
+    }
+
+    /// Reads until `done` holds, failing after `limit` or on a supervisor error.
+    fn wait_for(&mut self, limit: Duration, what: &str, done: impl Fn(&Self) -> bool) -> Result<()> {
+        let deadline = Instant::now() + limit;
+        let errors = self.errors.len();
+        while !done(self) {
+            if let Some(e) = self.errors.get(errors) {
+                bail!("supervisor error while waiting for {what}: {e}");
+            }
+            if Instant::now() >= deadline {
+                bail!("timed out after {limit:?} waiting for {what}");
+            }
+            self.pump(Instant::now() + Duration::from_millis(50), None)?;
+        }
+        Ok(())
+    }
+
+    /// Reads until session `idx` has sent nothing for `quiet`.
+    fn settle(&mut self, idx: usize, quiet: Duration, limit: Duration) -> Result<()> {
+        let deadline = Instant::now() + limit;
+        loop {
+            let before = self.sessions[idx].bytes;
+            self.pump(Instant::now() + quiet, None)?;
+            if self.sessions[idx].bytes == before {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                bail!("session {} did not go quiet within {limit:?}", self.sessions[idx].id);
+            }
+        }
+    }
+
+    /// Spawns a PowerShell session, attaches to it, and types `command` (if any) into it.
+    fn spawn(&mut self, role: Role, command: Option<String>, watch: &'static [u8]) -> Result<usize> {
+        self.spawned.clear();
+        self.send(text_msg(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 120, rows: 30 }))?;
+        self.wait_for(Duration::from_secs(30), "a spawned session", |b| !b.spawned.is_empty())?;
+        let id = self.spawned[0];
+        self.sessions.push(Sess { id, role, bytes: 0, frames: 0, attached: 0, exited: false, scan: Scan::default(), watch: Some(Watch::new(watch)) });
+        let idx = self.sessions.len() - 1;
+        self.send(text_msg(&ClientMsg::Attach { session_id: id }))?;
+        self.wait_for(Duration::from_secs(30), "attached", |b| b.sessions[idx].attached > 0)?;
+        if let Some(c) = command {
+            // Typed before PowerShell is ready: the console keeps it until PowerShell reads input.
+            self.send(text_msg(&ClientMsg::Input { session_id: id, data: format!("{c}\r") }))?;
+        }
+        Ok(idx)
+    }
+
+    /// Waits until every session's watched text has shown, then stops watching.
+    fn wait_ready(&mut self) -> Result<()> {
+        let ready = |s: &Sess| s.watch.as_ref().is_none_or(|w| w.found);
+        if let Err(e) = self.wait_for(Duration::from_secs(60), "sessions to start", |b| b.sessions.iter().all(ready)) {
+            let waiting: Vec<String> =
+                self.sessions.iter().filter(|s| !ready(s)).map(|s| format!("session {} ({:?}, {} bytes so far)", s.id, s.role, s.bytes)).collect();
+            bail!("{e:#}; still waiting for {}", waiting.join(", "));
+        }
+        for s in &mut self.sessions {
+            s.watch = None;
+        }
+        Ok(())
+    }
+
+    /// Types keys into the echo session and times each echo. Returns nanoseconds, unsorted.
+    fn measure(&mut self, echo: usize, samples: usize, gap: Duration) -> Result<Vec<u64>> {
+        let id = self.sessions[echo].id;
+        let keys: Vec<Utf8Bytes> = KEYS.iter().map(|&k| text_msg(&ClientMsg::Input { session_id: id, data: (k as char).to_string() })).collect();
+        let esc = text_msg(&ClientMsg::Input { session_id: id, data: "\x1b".into() });
+        let mut lat = Vec::with_capacity(samples);
+        for i in 0..samples {
+            let k = i % KEYS.len();
+            if k == 0 {
+                // Esc clears cmd's line; wait out its redraw so it cannot be mistaken for an echo.
+                self.send(esc.clone())?;
+                self.settle(echo, Duration::from_millis(100), Duration::from_secs(60))?;
+            } else if !gap.is_zero() {
+                self.pump(Instant::now() + gap, None)?;
+            }
+            let msg = keys[k].clone();
+            let sent = Instant::now();
+            self.send(msg)?;
+            let Some(got) = self.pump(sent + Duration::from_secs(60), Some((id, KEYS[k])))? else {
+                bail!("no echo of {:?} within 60 s (sample {i})", KEYS[k] as char);
+            };
+            lat.push((got - sent).as_nanos() as u64);
+        }
+        Ok(lat)
+    }
+
+    fn resyncs(&self) -> u32 {
+        self.sessions.iter().map(|s| s.attached.saturating_sub(1)).sum()
+    }
+
+    /// Kills every session but the first `keep`, and waits for them to exit.
+    fn kill_from(&mut self, keep: usize) -> Result<()> {
+        for i in keep..self.sessions.len() {
+            let id = self.sessions[i].id;
+            self.send(text_msg(&ClientMsg::Kill { session_id: id }))?;
+        }
+        self.wait_for(Duration::from_secs(20), "killed sessions to exit", |b| b.sessions[keep..].iter().all(|s| s.exited))?;
+        self.sessions.truncate(keep);
+        Ok(())
+    }
+}
+
+/// This process's CPU time (kernel + user).
+fn process_cpu() -> Duration {
+    use windows_sys::Win32::{
+        Foundation::FILETIME,
+        System::Threading::{GetCurrentProcess, GetProcessTimes},
+    };
+    let mut t = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+    // SAFETY: the pseudo-handle needs no closing; the out pointers are valid FILETIMEs.
+    let ok = unsafe { GetProcessTimes(GetCurrentProcess(), &mut t[0], &mut t[1], &mut t[2], &mut t[3]) };
+    if ok == 0 {
+        return Duration::ZERO;
+    }
+    let ticks = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+    Duration::from_nanos((ticks(t[2]) + ticks(t[3])) * 100)
+}
+
+fn ms(ns: u64) -> String {
+    format!("{:.2} ms", ns as f64 / 1e6)
+}
+
+fn kib_s(bytes: u64, window: Duration) -> String {
+    let rate = bytes as f64 / window.as_secs_f64();
+    if rate >= 1024.0 * 1024.0 { format!("{:.2} MiB/s", rate / 1024.0 / 1024.0) } else { format!("{:.1} KiB/s", rate / 1024.0) }
+}
+
+fn verdict(ok: bool) -> &'static str {
+    if ok { "PASS" } else { "FAIL" }
+}
+
+/// Measures the echo session with the current sessions attached.
+fn run_measure(b: &mut Bench, a: &Args, name: &'static str, detail: String, gated: bool) -> Result<Measured> {
+    let before: Vec<(u64, u64, u32)> = b.sessions.iter().map(|s| (s.bytes, s.frames, s.attached)).collect();
+    let cpu = process_cpu();
+    let start = Instant::now();
+    let mut lat = b.measure(0, a.samples, a.gap)?;
+    let window = start.elapsed();
+    if let Some(t) = b.trace.as_mut().map(std::mem::take) {
+        for (i, (frame, ns)) in t.iter().zip(&lat).enumerate() {
+            println!("  trace {name} #{i}: {} {:?}", ms(*ns), String::from_utf8_lossy(frame));
+        }
+    }
+    let client_cpu = (process_cpu() - cpu).as_secs_f64() / window.as_secs_f64() * 100.0;
+    let mut roles: Vec<RoleStat> = Vec::new();
+    for (s, (bytes, frames, attached)) in b.sessions.iter().zip(before) {
+        let label = match s.role {
+            Role::Load(m) => m,
+            Role::Idle => "idle",
+            Role::Echo => "visible",
+        };
+        let (bytes, frames, resyncs) = (s.bytes - bytes, s.frames - frames, s.attached - attached);
+        match roles.iter_mut().find(|r| r.label == label) {
+            Some(r) => {
+                r.sessions += 1;
+                r.bytes += bytes;
+                r.frames += frames;
+                r.resyncs += resyncs;
+            }
+            None => roles.push(RoleStat { label, sessions: 1, bytes, frames, resyncs }),
+        }
+    }
+    if let Some(s) = b.sessions.iter().skip(1).find(|s| s.exited) {
+        bail!("hidden session {} ({:?}) exited during the measurement", s.id, s.role);
+    }
+    Ok(Measured {
+        name,
+        detail,
+        echo: Summary::of(&mut lat).expect("at least one sample"),
+        window,
+        roles,
+        client_cpu,
+        gated,
+    })
+}
+
+fn report(m: &Measured) -> bool {
+    let e = &m.echo;
+    println!("[{}] {}", m.name, m.detail);
+    println!("  echo     n={}  p50 {}  p95 {}  p99 {}  max {}", e.n, ms(e.p50), ms(e.p95), ms(e.p99), ms(e.max));
+    let hidden = &m.roles[1..];
+    if !hidden.is_empty() {
+        let total: u64 = hidden.iter().map(|r| r.bytes).sum();
+        let parts: Vec<String> = hidden
+            .iter()
+            .map(|r| {
+                let per_s = r.frames as f64 / m.window.as_secs_f64();
+                let avg = r.bytes.checked_div(r.frames).unwrap_or(0);
+                format!("{} {} {} in {per_s:.0} frames/s of {avg} B", r.sessions, r.label, kib_s(r.bytes, m.window))
+            })
+            .collect();
+        println!("  hidden   {} received ({})", kib_s(total, m.window), parts.join(", "));
+    }
+    let resyncs: Vec<String> = m.roles.iter().map(|r| format!("{} {}", r.label, r.resyncs)).collect();
+    println!("  resyncs  {} during the window ({})", m.roles.iter().map(|r| r.resyncs).sum::<u32>(), resyncs.join(", "));
+    println!("  client   {:.0}% of one core over {:.1} s", m.client_cpu, m.window.as_secs_f64());
+    let (p95, p99) = within_budget(e);
+    let kind = if m.gated { "gate" } else { "budget (not a plan gate here)" };
+    println!(
+        "  {kind}: echo p95 <= {} ms {} | echo p99 <= {} ms {}",
+        BUDGET_P95.as_millis(),
+        verdict(p95),
+        BUDGET_P99.as_millis(),
+        verdict(p99)
+    );
+    !m.gated || (p95 && p99)
+}
+
+fn loadgen_command(loadgen: &Path, mode: &str, seed: u64) -> String {
+    format!("& {} {mode} --seed {seed}", ps_quote(&loadgen.to_string_lossy()))
+}
+
+fn run(a: &Args) -> Result<bool> {
+    let state_dir = match &a.state_dir {
+        Some(d) => d.clone(),
+        None => kaava_ipc::paths::state_dir()?,
+    };
+    let ep = endpoint::read_live(&state_dir).ok_or_else(|| {
+        anyhow!("no live supervisor for state dir {} (start one: set KAAVA_STATE_DIR and run `kaava-supervisor run`)", state_dir.display())
+    })?;
+    let loadgen = match &a.loadgen {
+        Some(p) => p.clone(),
+        None => std::env::current_exe()?.with_file_name("kaava-loadgen.exe"),
+    };
+    if a.scenario != Scenario::Idle && !loadgen.is_file() {
+        bail!("load generator not found at {} (build it, or pass --loadgen)", loadgen.display());
+    }
+    let consumer = Consumer { bytes_per_sec: a.consume_mibps.map(|m| m * 1024.0 * 1024.0), per_frame: a.frame_cost };
+    let mut b = Bench::connect(ep.port, &ep.token, consumer, a.trace)?;
+    let consume = match (a.consume_mibps, a.frame_cost.is_zero()) {
+        (None, true) => "unlimited".to_string(),
+        (rate, _) => format!(
+            "simulated: {} + {} µs per message",
+            rate.map_or("no byte limit".to_string(), |x| format!("{x} MiB/s")),
+            a.frame_cost.as_micros()
+        ),
+    };
+    println!("kaava-echo-bench: supervisor pid {} on port {}, state dir {}", ep.pid, ep.port, state_dir.display());
+    println!(
+        "  visible session: cmd.exe line editor in PowerShell, 120x30; {} samples, {} ms between keys; client consume rate {consume}",
+        a.samples,
+        a.gap.as_millis()
+    );
+    println!("  clock: std::time::Instant (QueryPerformanceCounter); load seeds start at {}", a.seed);
+
+    let echo_cmd = format!("cmd.exe /d /k {}", ps_quote("prompt $Q$G"));
+    b.spawn(Role::Echo, Some(echo_cmd), ECHO_PROMPT)?;
+    b.wait_ready()?;
+    b.settle(0, Duration::from_millis(300), Duration::from_secs(10))?;
+
+    let mut ok = true;
+    let mut results = vec![run_measure(&mut b, a, "idle", "1 session attached, nothing else running".into(), false)?];
+    ok &= report(&results[0]);
+
+    let mut seed = a.seed;
+    let mut load = |b: &mut Bench, mode: &'static str, n: usize| -> Result<()> {
+        for _ in 0..n {
+            let watch: &'static [u8] = if mode == "flood" { b"case" } else { b"Working" };
+            b.spawn(Role::Load(mode), Some(loadgen_command(&loadgen, mode, seed)), watch)?;
+            seed += 1;
+        }
+        Ok(())
+    };
+    let scenarios: &[Scenario] = match a.scenario {
+        Scenario::Idle => &[],
+        Scenario::Flood => &[Scenario::Flood],
+        Scenario::Agents => &[Scenario::Agents],
+        Scenario::All => &[Scenario::Flood, Scenario::Agents],
+    };
+    for (n, sc) in scenarios.iter().enumerate() {
+        if n > 0 {
+            b.kill_from(1)?;
+        }
+        let (name, detail, gated) = match sc {
+            Scenario::Flood => {
+                load(&mut b, "claude-like", a.claude_like)?;
+                load(&mut b, "flood", a.floods)?;
+                ("flood", format!("1 visible + {} claude-like + {} flood hidden, all on this connection", a.claude_like, a.floods), true)
+            }
+            Scenario::Agents => {
+                let idle = a.agents - 1 - a.agents_claude_like - a.agents_light;
+                load(&mut b, "claude-like", a.agents_claude_like)?;
+                load(&mut b, "light", a.agents_light)?;
+                for _ in 0..idle {
+                    b.spawn(Role::Idle, None, b"PS ")?;
+                }
+                (
+                    "agents",
+                    format!(
+                        "{} sessions, 1 visible + {} claude-like + {} light + {idle} idle shells hidden",
+                        a.agents, a.agents_claude_like, a.agents_light
+                    ),
+                    false,
+                )
+            }
+            Scenario::Idle | Scenario::All => unreachable!(),
+        };
+        b.wait_ready()?;
+        b.pump(Instant::now() + a.settle, None)?;
+        let m = run_measure(&mut b, a, name, detail, gated)?;
+        ok &= report(&m);
+        results.push(m);
+        if !a.hold.is_zero() {
+            println!("  holding this load for {} s (run scripts\\perf-sample.ps1 now)", a.hold.as_secs());
+            let before = b.resyncs();
+            b.pump(Instant::now() + a.hold, None)?;
+            println!("  resyncs while holding: {}", b.resyncs() - before);
+        }
+    }
+    println!("total resyncs this run: {}", b.resyncs());
+    if !b.errors.is_empty() {
+        println!("supervisor errors: {:?}", b.errors);
+    }
+    if !a.keep {
+        b.kill_from(0)?;
+    }
+    let _ = b.ws.close(None);
+    Ok(ok)
+}
+
+fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let args = match parse_args(&argv) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("kaava-echo-bench: {e:#}\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    match run(&args) {
+        Ok(true) => {}
+        Ok(false) => std::process::exit(1),
+        Err(e) => {
+            eprintln!("kaava-echo-bench: {e:#}");
+            std::process::exit(2);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(chunks: &[&[u8]]) -> String {
+        let mut s = Scan::default();
+        let mut out = Vec::new();
+        for c in chunks {
+            s.feed(c, |b| out.push(b));
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn nearest_rank_percentiles() {
+        let hundred: Vec<u64> = (1..=100).collect();
+        assert_eq!([50, 95, 99, 100].map(|p| percentile(&hundred, p)), [50, 95, 99, 100]);
+        let three_hundred: Vec<u64> = (1..=300).collect();
+        assert_eq!([50, 95, 99, 100].map(|p| percentile(&three_hundred, p)), [150, 285, 297, 300]);
+        assert_eq!([0, 50, 95, 100].map(|p| percentile(&[10, 20, 30], p)), [10, 20, 30, 30]);
+        assert_eq!([50, 99].map(|p| percentile(&[7], p)), [7, 7]);
+    }
+
+    #[test]
+    fn summary_sorts_and_reports_max() {
+        let mut v = vec![9_000, 1_000, 5_000, 3_000, 7_000];
+        assert_eq!(Summary::of(&mut v), Some(Summary { n: 5, p50: 5_000, p95: 9_000, p99: 9_000, max: 9_000 }));
+        assert_eq!(Summary::of(&mut []), None);
+    }
+
+    #[test]
+    fn budget_is_inclusive_at_the_limit() {
+        let s = |p95: u64, p99: u64| Summary { n: 1, p50: 0, p95, p99, max: p99 };
+        assert_eq!(within_budget(&s(15_000_000, 50_000_000)), (true, true));
+        assert_eq!(within_budget(&s(15_000_001, 50_000_001)), (false, false));
+        assert_eq!(within_budget(&s(1_000_000, 50_000_001)), (true, false));
+    }
+
+    #[test]
+    fn scanner_skips_escape_sequences() {
+        assert_eq!(text(&[b"\x1b[?25l=>\x1b[?25h"]), "=>");
+        assert_eq!(text(&[b"\x1b[38;2;214;178;94mab\x1b[0m"]), "ab");
+        assert_eq!(text(&[b"\x1b]0;title here\x07x\x1b]8;;uri\x1b\\y"]), "xy");
+        assert_eq!(text(&[b"\x1bc\x1b7\x1b(Bz\r\n\x08\x7f"]), "z");
+        assert_eq!(text(&[b"\x1bP1$rq\x1b\\k"]), "k");
+    }
+
+    #[test]
+    fn scanner_state_carries_across_frames() {
+        assert_eq!(text(&[b"\x1b[?2", b"5h", b"a"]), "a");
+        assert_eq!(text(&[b"\x1b", b"[0m", b"b"]), "b");
+        assert_eq!(text(&[b"\x1b]0;ti", b"tle\x1b", b"\\c"]), "c");
+    }
+
+    #[test]
+    fn watch_finds_a_needle_across_pushes() {
+        let mut w = Watch::new(b"=>");
+        for &b in b"PS C:\\> cmd =$G" {
+            w.push(b);
+        }
+        assert!(!w.found);
+        for &b in b"=>" {
+            w.push(b);
+        }
+        assert!(w.found);
+    }
+
+    #[test]
+    fn keys_on_a_line_are_distinct_and_never_in_the_prompt() {
+        let mut k = KEYS.to_vec();
+        k.sort_unstable();
+        k.dedup();
+        assert_eq!(k.len(), KEYS.len());
+        assert!(KEYS.iter().all(|c| !ECHO_PROMPT.contains(c)));
+    }
+
+    #[test]
+    fn consumer_cost_is_per_message_plus_per_byte() {
+        let mib = 1024.0 * 1024.0;
+        assert_eq!(Consumer { bytes_per_sec: None, per_frame: Duration::ZERO }.cost(1 << 20), Duration::ZERO);
+        assert_eq!(Consumer { bytes_per_sec: Some(2.0 * mib), per_frame: Duration::ZERO }.cost(1 << 20), Duration::from_millis(500));
+        assert_eq!(Consumer { bytes_per_sec: Some(mib), per_frame: Duration::from_micros(30) }.cost(2048), Duration::from_nanos(30_000 + 1_953_125));
+        assert_eq!(Consumer { bytes_per_sec: None, per_frame: Duration::from_micros(30) }.cost(77), Duration::from_micros(30));
+    }
+
+    #[test]
+    fn powershell_quoting() {
+        assert_eq!(ps_quote(r"C:\a b\x.exe"), r"'C:\a b\x.exe'");
+        assert_eq!(ps_quote("it's"), "'it''s'");
+        assert_eq!(loadgen_command(Path::new(r"C:\t\kaava-loadgen.exe"), "flood", 3), r"& 'C:\t\kaava-loadgen.exe' flood --seed 3");
+    }
+
+    #[test]
+    fn args() {
+        let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let a = parse_args(&s(&["--scenario", "agents", "--samples", "50", "--consume-mibps", "2.5", "--hold-secs", "30", "--frame-cost-us", "20"])).unwrap();
+        assert_eq!(
+            (a.scenario, a.samples, a.consume_mibps, a.hold, a.frame_cost),
+            (Scenario::Agents, 50, Some(2.5), Duration::from_secs(30), Duration::from_micros(20))
+        );
+        assert_eq!(parse_args(&[]).unwrap(), Args::default());
+        assert!(parse_args(&s(&["--scenario", "fast"])).is_err());
+        assert!(parse_args(&s(&["--samples", "0"])).is_err());
+        assert!(parse_args(&s(&["--consume-mibps", "0"])).is_err());
+        assert!(parse_args(&s(&["--agents", "5", "--agents-claude-like", "2", "--agents-light", "3"])).is_err());
+        assert!(parse_args(&s(&["--agents", "6", "--agents-claude-like", "2", "--agents-light", "3"])).is_ok());
+        assert!(parse_args(&s(&["--bogus"])).is_err());
+    }
+}
