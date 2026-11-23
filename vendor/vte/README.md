@@ -18,7 +18,7 @@ Every file of the `.crate` is kept, byte for byte, except the hunks below (`.git
 them out of line-ending conversion). Its own `.gitignore` hides `0.15.0/Cargo.lock` from git; the
 lock file is still the published one.
 
-**Modified files (Apache-2.0 §4(b)):** Kaava modified `src/ansi.rs` (2026-11-23). Each changed
+**Modified files (Apache-2.0 §4(b)):** Kaava modified `src/ansi.rs` and `src/lib.rs` (2026-11-23). Each changed
 place carries a `Kaava P<n>` comment. The full diff against the published crate is
 [`kaava-0.15.0.patch`](kaava-0.15.0.patch).
 
@@ -29,11 +29,17 @@ place carries a `Kaava P<n>` comment. The full diff against the published crate 
 | P5 | `src/ansi.rs`, `impl Default for SyncState` | `Vec::new()` instead of `Vec::with_capacity(SYNC_BUFFER_SIZE)` | Every `Processor` held 2 MiB up front for synchronized updates (`?2026`). Kaava's engine never holds an update (its `Timeout` is never pending), so the buffer is never used; it now grows only if it is. |
 | P6 | `src/ansi.rs`, `enum Attr` | new `Attr::Overline` and `Attr::CancelOverline` | xterm.js draws SGR 53 / 55 (overline); the engine must keep them for its snapshots (`alacritty_terminal` P6). |
 | P6 | `src/ansi.rs`, `attrs_from_sgr_parameters` | `[21]` → `Attr::DoubleUnderline` (was `Attr::CancelBold`); `[53]` → `Attr::Overline`, `[55]` → `Attr::CancelOverline` | xterm.js reads SGR 21 as a double underline (as ECMA-48 does); the engine's state must be xterm.js's. `Attr::CancelBold` is kept, unused, so the enum only grows. |
+| P7 | `src/ansi.rs`, `trait Handler` and `Performer` | new `Handler::reset_join_state()`, called before every execute, CSI / ESC / OSC dispatch and DCS unhook; new `Handler::soft_reset()` for `CSI ! p` (DECSTR); both default to nothing | xterm.js joins a zero-width char only to a cell printed with nothing else in between (its parser's `precedingJoinState`); and DECSTR is xterm.js's `softReset` (alacritty_terminal P7). |
+| P9 | `src/lib.rs`, `Parser` | C1 controls encoded in UTF-8 (U+0080..U+009F) are controls in every state, as in xterm.js 6.0.0's `VT500_TRANSITION_TABLE`. ST ends an OSC (dispatched), a DCS or a SOS / PM / APC string, and is ignored elsewhere. CSI, OSC and DCS start their sequence from anywhere; SOS / PM / APC start an ignored string; every other C1 is executed and returns to ground. A 0xC2 at the end of a call is held for the next one (`partial_c1`). | vte took them as plain bytes outside the ground state, so a title or link could carry an ST, CSI or OSC that xterm.js acts on (review I3). |
+| P9 | `src/lib.rs`, `advance_osc_string` | CAN and SUB abort an OSC: it is not dispatched | As xterm.js (`OSC_END` with `success` false). |
+| P9 | `src/lib.rs`, `advance_partial_utf8` | returns the bytes of the first character only (`c.len_utf8() - old_bytes`; was `valid_bytes - old_bytes`) | **An upstream bug:** a character completed across two `advance` calls was printed, but every valid byte copied after it counted as used, so the next character was dropped (found by Kaava's reflow fuzz, seed 1366, at the engine's 1 KiB parse step). |
+| P9 | `src/ansi.rs` | `Performer::execute` runs IND (0x84), NEL (0x85) and HTS (0x88); the OSC 0 / 2 title is not trimmed | xterm.js 6.0.0's C1 handlers; xterm.js keeps a title as sent. |
 
 The crate's own tests pass with the patches (`cargo test --manifest-path
 vendor/vte/0.15.0/Cargo.toml --all-features`, with a scratch `CARGO_TARGET_DIR`): none of them
-covered SGR 21, 53 or 55. Kaava's tests of the patches are in
-`crates/kaava-supervisor/tests/vendored_engine.rs`.
+covered SGR 21, 53 or 55, nor C1 controls in UTF-8. Kaava's tests of the patches are in
+`crates/kaava-supervisor/tests/vendored_engine.rs` and, against `@xterm/headless`, in the
+`parser_*` scenarios of `crates/kaava-supervisor/fixtures/reflow/` (`tests/reflow_fixtures.rs`).
 
 ## Updating
 

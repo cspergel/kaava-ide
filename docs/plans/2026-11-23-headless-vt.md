@@ -783,6 +783,44 @@ Each must fail a named scenario.
 
 **Step 5:** commit `feat(engine): xterm.js 6.0.0's resize and reflow, so the engine and xterm.js reflow alike`.
 
+**As built (2026-11-23):**
+- **Commits.**
+  - 717b52f: the row's `isWrapped` and the port.
+  - 5ae145e: the port completed, with the tests.
+  - 8fcd8d5: vte P9.
+  - a6b654b: modes, and the review's cases.
+  - a3af7b9 and 4a8f7ab: P8, a hyperlink flag the snapshot writer asked for.
+- **Where it lives.** `Term::xterm_resize(size, scrollback, history_above)` sits beside alacritty's `Term::resize`, which stays as upstream. xterm.js's parser semantics are behind `Config::xterm_js`. This keeps the crate's own tests valid (135 unit, 45 ref, 1 doc).
+- **The model.** `isWrapped` became a flag on the row (`Row::wrapped`), kept by the parser as xterm.js keeps it. `WRAPLINE` marks the row above, so it loses the flag when a scroll region moves rows apart; Kaava no longer reads it. A row also keeps xterm.js's `_combined` map (`Row::combined`).
+- **Fork size.** alacritty_terminal: +1 431 / −36 lines, of which `xterm_reflow.rs` is 681 (P1–P6 were +103). vte: +161 / −7.
+- **Step 2** (on alacritty's own resize): 20 of the 21 scenarios failed. The one that passed was `scroll_region_reset_by_resize`; torture failed at step 0, on `isWrapped`.
+- **Step 4.**
+  - The fixtures: 21 recorded and targeted scenarios, 96 `parser_*` fixed-size differentials (the review's cases and six more), `region_after_resize`, and 24 `found-<seed>` regressions.
+  - Random, with resizes (`reflow_fuzz`, release, 8 workers, 39 s): **2 000 seeds, 0 grid differences.**
+    - 7 seeds are pinned as known, all cold-history cases (Risks 5).
+    - On 40 seeds, xterm.js's own buffer becomes inconsistent or it throws (Risks 12). Those seeds are compared up to that step.
+  - Random at a fixed size (`KAAVA_FUZZ_RESIZES=0`, 11 s): 2 000 seeds, 0 grid differences.
+  - The snapshot drawn after the last step (`engine/snapshot.rs`) still differs on 328 of 2 000 resize seeds and 92 of 2 000 fixed-size ones. The committed cases are listed with reasons in `SNAPSHOT_KNOWN` (`reflow.fixtures.test.ts`).
+- **G13:** 0.61 ms at most (120 ↔ 80 columns with a full hot history, and 60 ↔ 40 with ~1 500 rows).
+- **Mutants**, each failing named scenarios:
+  - dropping `addToY`: `rows_grow_pulls_from_scrollback_only_when_nothing_is_below`, `saved_cursor_follows_reflow`;
+  - reflowing the cursor line: `cursor_line_wrapped_is_not_reflowed`, `content_below_cursor_shrink_grow`;
+  - trimming by cells instead of content: `background_only_trailing_cells`;
+  - skipping the wide-char null: `wide_char_at_the_new_wrap_point`, `wide_char_spacer_at_old_wrap_point_rejoins`;
+  - forgetting `savedY`: `pending_wrap_at_resize`, `ink_redraw_region_then_resize` and others;
+  - dropping popped slots: `found-77`;
+  - vte's upstream partial-UTF-8 return: `vendored_engine::p9_a_char_after_a_utf8_sequence_split_between_calls_is_kept`.
+- **The xterm.js behaviour reproduced as it is** (the fuzz found each one beyond the four listed above):
+  - `CircularList.pop` leaves the line in its slot, so `_reflowSmaller` reflows lines it has just popped and inserts their rows.
+  - A push into a full list drops the oldest line.
+  - `copyCellsFrom` reads past a row's end as 0 (a width-0 cell), and copies combined strings by key (its FIXME).
+  - An empty alternate buffer never shrinks its `maxLength`, so it keeps history. The alternate screen also keeps cells past its width when narrowed; `replaceCells` and EL 1 with a wrap pending reach into them.
+  - `savedY` is absolute: it moves with scrolling, ED 3 and a cleared alternate buffer. `savedX` keeps a pending wrap.
+  - LF, RI, ECH and DECRC end a pending wrap.
+  - A print run's join state, and its end-of-run null.
+  - On a one-row screen, the scroll recycles the old row as the new one.
+- **An upstream vte bug** (P9): a character after a UTF-8 sequence split between two parse calls was dropped. The engine parses in 1 KiB steps, so real output can hit it.
+
 ---
 
 ### Task 7: The engine in the session (shadow)
@@ -1056,12 +1094,22 @@ The port is the largest single piece, and the one most likely to grow: each disa
    - **histories over 10 000 lines,** where xterm.js trims by its own row count and the engine by lines and bytes, so the oldest rows can differ by a few.
 
    Both are measured in Task 6's "snapshot after resizes" check and accepted there.
+   **Measured in Task 6:**
+   - **Cold history: pinned as known.** Seven random seeds differ where xterm.js counts rows the engine holds only as cold text.
+     - The saved cursor: ED 3 and every reflowed line move xterm.js's absolute `savedY`.
+     - Widening joins the hot rows into fewer than the screen holds, and xterm.js then pulls history rows back onto it.
+   - **Cold history: the flood.** `recorded_flood-tail_flips` fills xterm.js's buffer, and its ring wraps. Narrowing to 2 columns then makes xterm.js overwrite its own newest rows, the cursor's included, with rows of its oldest lines (`lines.set(-k)` in `_reflowSmaller`'s batched insert). The engine keeps its rows in order. A tab with a full 10 000-line history that is narrowed hard shows that corruption in the live UI too.
+   - **Cold history: still open.** ED 3 does not yet clear the engine's cold history.
 6. **OpenConsole's reflow still differs from xterm.js's,** as it does today. An app's cursor-relative output right after a resize relies on ConPTY's CPR resync, and the engine now answers that CPR exactly as xterm.js would.
 7. **Lock hold time.** Parsing runs under the `sessions` lock (≈ 0.3 ms per 64 KiB at 200 MiB/s), as do snapshots (≤ 2 ms, G6) and resizes (≤ 3 ms, G13). If G3 regresses, move the engine behind a per-session lock: delivery is already serialized per session.
 8. **A panic in the engine** under the lock would end every session. It is contained by `catch_unwind`; the session falls back to its raw ring, losing modes past 512 KiB, for that session only (decision 4; check 37).
 9. **Palette sets (OSC 4/10/11/12) and the title stack are not in snapshots.** No Claude Code use was found.
 10. **An old UI with a new supervisor** draws snapshots at its own size. This only happens on a downgrade.
 11. **Very wide windows.** Hot rows are bounded by bytes, not width (`hot_lines`), and the cold ring by bytes, so wide output means fewer lines of history. G5 is measured at 120 columns; check 35 covers a wide window.
+12. **xterm.js corrupting its own buffer.** On 40 of 2 000 random seeds, an alternate screen holding history grows past its `maxLength` on a resize. xterm.js then holds fewer lines than `ybase + rows`: its viewport covers lines that do not exist, and a print into one throws (`Cannot read properties of undefined`). A grid cannot hold that state, so the fuzz compares those seeds only up to it. What the user sees, measured on seeds 195, 14 and 321:
+    - **After a snapshot**, the drawn screen is the engine's: the bottom rows, in order, one row away from the live viewport. It converges with the live terminal once the application redraws.
+    - **On seed 321**, the live terminal throws at its next write, and the terminal drawn from the snapshot does not.
+    - **So a reattach heals the state** rather than making it worse.
 
 ## Still open
 

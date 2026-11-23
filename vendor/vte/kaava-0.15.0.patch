@@ -12,7 +12,22 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      }
  }
  
-@@ -1162,6 +1164,8 @@
+@@ -505,6 +507,14 @@
+     /// A character to be displayed.
+     fn input(&mut self, _c: char) {}
+ 
++    /// Kaava P7: `CSI ! p` (DECSTR, soft terminal reset).
++    fn soft_reset(&mut self) {}
++
++    /// Kaava P7: anything but a printed character was parsed (a control, an escape or control
++    /// sequence, the end of an OSC or DCS string). xterm.js resets its parser's
++    /// `precedingJoinState` there, so a zero-width character after it joins nothing.
++    fn reset_join_state(&mut self) {}
++
+     /// Set cursor to position.
+     fn goto(&mut self, _line: i32, _col: usize) {}
+ 
+@@ -1162,6 +1172,8 @@
      Hidden,
      /// Strikeout text.
      Strike,
@@ -21,7 +36,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      /// Cancel bold.
      CancelBold,
      /// Cancel bold and dim.
-@@ -1178,6 +1182,8 @@
+@@ -1178,6 +1190,8 @@
      CancelHidden,
      /// Cancel strikeout.
      CancelStrike,
@@ -30,7 +45,77 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      /// Set indexed foreground color.
      Foreground(Color),
      /// Set indexed background color.
-@@ -1846,7 +1852,8 @@
+@@ -1294,6 +1308,7 @@
+ 
+     #[inline]
+     fn execute(&mut self, byte: u8) {
++        self.handler.reset_join_state();
+         match byte {
+             C0::HT => self.handler.put_tab(1),
+             C0::BS => self.handler.backspace(),
+@@ -1303,6 +1318,13 @@
+             C0::SUB => self.handler.substitute(),
+             C0::SI => self.handler.set_active_charset(CharsetIndex::G0),
+             C0::SO => self.handler.set_active_charset(CharsetIndex::G1),
++            // Kaava P9: the C1 controls xterm.js 6.0.0 executes: IND, NEL and HTS.
++            0x84 => self.handler.linefeed(),
++            0x85 => {
++                self.handler.carriage_return();
++                self.handler.linefeed();
++            },
++            0x88 => self.handler.set_horizontal_tabstop(),
+             _ => debug!("[unhandled] execute byte={:02x}", byte),
+         }
+     }
+@@ -1322,11 +1344,13 @@
+ 
+     #[inline]
+     fn unhook(&mut self) {
++        self.handler.reset_join_state();
+         debug!("[unhandled unhook]");
+     }
+ 
+     #[inline]
+     fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
++        self.handler.reset_join_state();
+         let terminator = if bell_terminated { "\x07" } else { "\x1b\\" };
+ 
+         fn unhandled(params: &[&[u8]]) {
+@@ -1354,7 +1378,7 @@
+                         .flat_map(|x| str::from_utf8(x))
+                         .collect::<Vec<&str>>()
+                         .join(";")
+-                        .trim()
++                        // Kaava P9: kept as sent (xterm.js does not trim a title).
+                         .to_owned();
+                     self.handler.set_title(Some(title));
+                     return;
+@@ -1533,6 +1557,7 @@
+         has_ignored_intermediates: bool,
+         action: char,
+     ) {
++        self.handler.reset_join_state();
+         macro_rules! unhandled {
+             () => {{
+                 debug!(
+@@ -1700,6 +1725,8 @@
+             },
+             ('n', []) => handler.device_status(next_param_or(0) as usize),
+             ('P', []) => handler.delete_chars(next_param_or(1) as usize),
++            // Kaava P7: DECSTR.
++            ('p', [b'!']) => handler.soft_reset(),
+             ('p', [b'$']) => {
+                 let mode = next_param_or(0);
+                 handler.report_mode(Mode::new(mode));
+@@ -1771,6 +1798,7 @@
+ 
+     #[inline]
+     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
++        self.handler.reset_join_state();
+         macro_rules! unhandled {
+             () => {{
+                 debug!(
+@@ -1846,7 +1874,8 @@
              [7] => Some(Attr::Reverse),
              [8] => Some(Attr::Hidden),
              [9] => Some(Attr::Strike),
@@ -40,7 +125,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
              [22] => Some(Attr::CancelBoldDim),
              [23] => Some(Attr::CancelItalic),
              [24] => Some(Attr::CancelUnderline),
-@@ -1854,6 +1861,8 @@
+@@ -1854,6 +1883,8 @@
              [27] => Some(Attr::CancelReverse),
              [28] => Some(Attr::CancelHidden),
              [29] => Some(Attr::CancelStrike),
@@ -49,3 +134,220 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
              [30] => Some(Attr::Foreground(Color::Named(NamedColor::Black))),
              [31] => Some(Attr::Foreground(Color::Named(NamedColor::Red))),
              [32] => Some(Attr::Foreground(Color::Named(NamedColor::Green))),
+diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -67,6 +67,8 @@
+     ignoring: bool,
+     partial_utf8: [u8; 4],
+     partial_utf8_len: usize,
++    /// Kaava P9: the last call ended in a 0xC2 outside the ground state (perhaps a C1 control).
++    partial_c1: bool,
+ }
+ 
+ impl Parser {
+@@ -114,12 +116,34 @@
+             i += self.advance_partial_utf8(performer, bytes);
+         }
+ 
++        // Kaava P9: a C1 control split from its first byte by the previous call.
++        if self.partial_c1 && i < bytes.len() {
++            i += self.finish_partial_c1(performer, bytes[i]);
++        }
++
+         while i != bytes.len() {
+             match self.state {
+                 State::Ground => i += self.advance_ground(performer, &bytes[i..]),
+                 _ => {
+                     // Inlining it results in worse codegen.
+                     let byte = bytes[i];
++                    // Kaava P9: a C1 control encoded in UTF-8 (U+0080..U+009F) is a control in
++                    // every state, as xterm.js parses codepoints.
++                    if byte == 0xC2 {
++                        match bytes.get(i + 1) {
++                            Some(&next @ 0x80..=0x9F) => {
++                                self.c1(performer, next);
++                                i += 2;
++                                continue;
++                            },
++                            None => {
++                                self.partial_c1 = true;
++                                i += 1;
++                                continue;
++                            },
++                            Some(_) => (),
++                        }
++                    }
+                     self.change_state(performer, byte);
+                     i += 1;
+                 },
+@@ -149,12 +173,32 @@
+             i += self.advance_partial_utf8(performer, bytes);
+         }
+ 
++        if self.partial_c1 && i < bytes.len() {
++            i += self.finish_partial_c1(performer, bytes[i]);
++        }
++
+         while i != bytes.len() && !performer.terminated() {
+             match self.state {
+                 State::Ground => i += self.advance_ground(performer, &bytes[i..]),
+                 _ => {
+                     // Inlining it results in worse codegen.
+                     let byte = bytes[i];
++                    // Kaava P9: as in `advance`.
++                    if byte == 0xC2 {
++                        match bytes.get(i + 1) {
++                            Some(&next @ 0x80..=0x9F) => {
++                                self.c1(performer, next);
++                                i += 2;
++                                continue;
++                            },
++                            None => {
++                                self.partial_c1 = true;
++                                i += 1;
++                                continue;
++                            },
++                            Some(_) => (),
++                        }
++                    }
+                     self.change_state(performer, byte);
+                     i += 1;
+                 },
+@@ -411,8 +455,10 @@
+                 self.osc_end(performer, byte);
+                 self.state = State::Ground
+             },
++            // Kaava P9: as xterm.js, CAN and SUB abort the OSC: it is not dispatched.
+             0x18 | 0x1A => {
+-                self.osc_end(performer, byte);
++                self.osc_raw.clear();
++                self.osc_num_params = 0;
+                 performer.execute(byte);
+                 self.state = State::Ground
+             },
+@@ -588,6 +634,55 @@
+         }
+     }
+ 
++    /// Kaava P9: the byte after a 0xC2 that ended the previous call: a C1 control, or 0xC2 was an
++    /// ordinary byte of the state. Returns the bytes of this call used (0 or 1).
++    fn finish_partial_c1<P: Perform>(&mut self, performer: &mut P, next: u8) -> usize {
++        self.partial_c1 = false;
++        if (0x80..=0x9F).contains(&next) {
++            self.c1(performer, next);
++            1
++        } else {
++            self.change_state(performer, 0xC2);
++            0
++        }
++    }
++
++    /// Kaava P9: a C1 control (U+0080..U+009F) as xterm.js 6.0.0's parser handles it in any state
++    /// (`VT500_TRANSITION_TABLE`): ST ends an OSC string (dispatching it), a DCS and a SOS / PM /
++    /// APC string, and is ignored elsewhere; CSI, OSC and DCS start their sequence; SOS, PM and APC
++    /// start an ignored string; every other one is executed, back in the ground state.
++    fn c1<P: Perform>(&mut self, performer: &mut P, code: u8) {
++        match (self.state, code) {
++            (State::OscString, 0x9C) => {
++                self.osc_end(performer, code);
++                self.state = State::Ground;
++            },
++            (State::DcsPassthrough, 0x9C) => {
++                performer.unhook();
++                self.state = State::Ground;
++            },
++            (_, 0x9C) => self.state = State::Ground,
++            (_, 0x9D) => {
++                self.osc_raw.clear();
++                self.osc_num_params = 0;
++                self.state = State::OscString;
++            },
++            (_, 0x9B) => {
++                self.reset_params();
++                self.state = State::CsiEntry;
++            },
++            (_, 0x90) => {
++                self.reset_params();
++                self.state = State::DcsEntry;
++            },
++            (_, 0x98 | 0x9E | 0x9F) => self.state = State::SosPmApcString,
++            (_, _) => {
++                performer.execute(code);
++                self.state = State::Ground;
++            },
++        }
++    }
++
+     /// Advance the parser state from ground.
+     ///
+     /// The ground state is handled separately since it can only be left using
+@@ -597,7 +692,22 @@
+     fn advance_ground<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) -> usize {
+         // Find the next escape character.
+         let num_bytes = bytes.len();
+-        let plain_chars = memchr::memchr(0x1B, bytes).unwrap_or(num_bytes);
++        let mut plain_chars = memchr::memchr(0x1B, bytes).unwrap_or(num_bytes);
++
++        // Kaava P9: or a C1 control that starts a sequence (CSI, OSC, DCS, SOS / PM / APC), in
++        // UTF-8: the text before it is plain, then it is handled as xterm.js does.
++        let mut c1_at = None;
++        for at in memchr::memchr_iter(0xC2, &bytes[..plain_chars]) {
++            if let Some(&next @ (0x90 | 0x98 | 0x9B | 0x9D | 0x9E | 0x9F)) = bytes.get(at + 1) {
++                c1_at = Some((at, next));
++                plain_chars = at;
++                break;
++            }
++        }
++        if let Some((0, code)) = c1_at {
++            self.c1(performer, code);
++            return 2;
++        }
+ 
+         // If the next character is ESC, just process it and short-circuit.
+         if plain_chars == 0 {
+@@ -611,6 +721,11 @@
+                 Self::ground_dispatch(performer, parsed);
+                 let mut processed = plain_chars;
+ 
++                // Kaava P9: the C1 control found above comes next.
++                if c1_at.is_some() {
++                    return processed;
++                }
++
+                 // If there's another character, it must be escape so process it directly.
+                 if processed < num_bytes {
+                     self.state = State::Escape;
+@@ -644,7 +759,11 @@
+                         valid_bytes + len
+                     },
+                     None => {
+-                        if plain_chars < num_bytes {
++                        if c1_at.is_some() {
++                            // Kaava P9: bytes cut off by a C1 control.
++                            performer.print('�');
++                            plain_chars
++                        } else if plain_chars < num_bytes {
+                             // Process bytes cut off by escape.
+                             performer.print('�');
+                             self.state = State::Escape;
+@@ -698,7 +817,9 @@
+                     performer.print(c);
+ 
+                     self.partial_utf8_len = 0;
+-                    return valid_bytes - old_bytes;
++                    // Kaava P9: only the first character's bytes are used (upstream returned
++                    // `valid_bytes - old_bytes`, dropping any valid characters copied after it).
++                    return c.len_utf8() - old_bytes;
+                 }
+ 
+                 match err.error_len() {
+@@ -722,6 +843,8 @@
+     fn ground_dispatch<P: Perform>(performer: &mut P, text: &str) {
+         for c in text.chars() {
+             match c {
++                // Kaava P9: xterm.js ignores ST in the ground state (no execute).
++                '\u{9c}' => (),
+                 '\x00'..='\x1f' | '\u{80}'..='\u{9f}' => performer.execute(c as u8),
+                 _ => performer.print(c),
+             }
