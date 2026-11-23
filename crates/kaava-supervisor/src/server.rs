@@ -104,6 +104,10 @@ pub struct ServerConfig {
     pub max_unauthenticated: usize,
     /// Test hook: each authenticated connection's output backlog, in the order they authenticated.
     pub backlogs: Option<Arc<Mutex<Vec<Arc<Backlog>>>>>,
+    /// Test hook: the address `serve` checks is loopback, instead of the listener's own. Lets a
+    /// test prove the check is applied without binding outside loopback (which makes Windows
+    /// Defender Firewall prompt for every rebuilt test binary). `None` everywhere else.
+    pub checked_addr: Option<SocketAddr>,
 }
 
 impl Default for ServerConfig {
@@ -116,6 +120,7 @@ impl Default for ServerConfig {
             resync_check_every: RESYNC_CHECK,
             max_unauthenticated: MAX_UNAUTHENTICATED,
             backlogs: None,
+            checked_addr: None,
         }
     }
 }
@@ -235,7 +240,10 @@ pub async fn serve_with(
     shutdown: Arc<Notify>,
     config: ServerConfig,
 ) -> Result<()> {
-    check_loopback(listener.local_addr()?)?;
+    check_loopback(match config.checked_addr {
+        Some(addr) => addr,
+        None => listener.local_addr()?,
+    })?;
     let unauthenticated = Arc::new(Semaphore::new(config.max_unauthenticated));
     let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config });
     loop {
@@ -619,6 +627,10 @@ mod tests {
         assert!(check_loopback("0.0.0.0:1".parse().unwrap()).is_err());
         assert!(check_loopback("192.168.1.5:1".parse().unwrap()).is_err());
         assert!(check_loopback("[::]:1".parse().unwrap()).is_err());
+        assert!(check_loopback("127.8.9.10:1".parse().unwrap()).is_ok(), "all of 127/8 is loopback");
+        assert!(check_loopback("10.0.0.1:1".parse().unwrap()).is_err());
+        assert!(check_loopback("[fe80::1]:1".parse().unwrap()).is_err());
+        assert!(check_loopback("[::ffff:192.168.1.5]:1".parse().unwrap()).is_err());
     }
 
     /// A sink that hands every message to a channel; it can be held up to simulate a slow socket.

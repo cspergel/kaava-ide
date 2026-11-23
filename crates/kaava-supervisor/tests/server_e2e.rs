@@ -9,7 +9,7 @@ use std::{
 use common::{Client, Frame, T};
 use kaava_ipc::{ClientMsg, Program, ServerMsg, SessionId};
 use kaava_supervisor::{
-    server::{MAX_MESSAGE_BYTES, ServerConfig, serve, serve_with},
+    server::{MAX_MESSAGE_BYTES, ServerConfig, serve_with},
     session::{Backlog, SessionManager},
 };
 use serde_json::Value;
@@ -755,15 +755,23 @@ async fn a_message_over_the_size_limit_ends_the_connection() {
     assert!(matches!(c.next().await, Frame::Closed), "an oversized message was accepted");
 }
 
-/// The loopback check is wired into `serve`, not just available.
+/// The loopback check is wired into `serve`, not just available. Without binding outside
+/// loopback (which makes Windows Defender Firewall ask about every rebuilt test binary): the
+/// listener is on 127.0.0.1, and the test hook hands `serve` the unspecified address to check, as
+/// if the listener were bound there. `check_loopback` itself is tested with literal addresses
+/// (src/server.rs).
 #[tokio::test]
 async fn serving_on_a_non_loopback_address_is_refused() {
-    let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
-    common::bundled_conpty();
-    let manager = Arc::new(SessionManager::new(SCROLLBACK));
-    let served = tokio::time::timeout(T, serve(listener, TOKEN.into(), manager, Arc::new(Notify::new()))).await.expect("serve ran on");
-    let err = served.expect_err("served on 0.0.0.0").to_string();
-    assert!(err.contains("non-loopback"), "{err}");
+    for unspecified in ["0.0.0.0:0", "[::]:0", "192.168.1.5:0"] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let manager = Arc::new(SessionManager::new(SCROLLBACK));
+        let config = ServerConfig { checked_addr: Some(unspecified.parse().unwrap()), ..ServerConfig::default() };
+        let served = tokio::time::timeout(T, serve_with(listener, TOKEN.into(), manager, Arc::new(Notify::new()), config))
+            .await
+            .expect("serve ran on");
+        let err = served.expect_err(unspecified).to_string();
+        assert!(err.contains("non-loopback") && err.contains(unspecified), "{err}");
+    }
 }
 
 #[tokio::test]
