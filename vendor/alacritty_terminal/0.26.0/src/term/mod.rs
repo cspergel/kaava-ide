@@ -355,6 +355,11 @@ pub struct Term<T> {
     /// Kaava P11: each buffer's `savedCharset` (main, alternate): the mapping DECSC saved.
     saved_charset: [StandardCharset; 2],
 
+    /// Kaava P15: xterm.js's pen beyond the template cell (`XtermPen`), and each buffer's saved
+    /// `FgFlags.UNDERLINE` and `HAS_EXTENDED` (main, alternate).
+    xpen: XtermPen,
+    saved_pen: [(bool, bool); 2],
+
     /// Kaava P13: xterm.js's link service and its line markers (`xterm_links`).
     links: xterm_links::Links,
 
@@ -373,6 +378,32 @@ pub struct Term<T> {
 
     /// Config directly for the terminal.
     config: Config,
+}
+
+/// Kaava P15: the parts of xterm.js's pen (`AttributeData`) that a cell does not hold as they
+/// are. xterm.js keeps the underline style, its colour and the link in `extended`, which a cell
+/// takes only while `BgFlags.HAS_EXTENDED` is set; `updateExtended` sets that bit from the
+/// style and the link alone, and only some sequences call it (not SGR 58). DECSC saves `fg` and
+/// `bg` (the underline bit, `HAS_EXTENDED`), not `extended`, and DECRC keeps the `extended` in use.
+#[derive(Clone, Debug, Default)]
+pub struct XtermPen {
+    /// `FgFlags.UNDERLINE`.
+    pub underline: bool,
+    /// `BgFlags.HAS_EXTENDED`.
+    pub has_extended: bool,
+    /// `extended.underlineStyle`: 0 none, 1 single, 2 double, 3 curly, 4 dotted, 5 dashed.
+    pub style: u8,
+    /// `extended.underlineColor`, `None` while its colour mode is the default.
+    pub underline_color: Option<Color>,
+    /// The link of `extended.urlId`.
+    pub link: Option<cell::Hyperlink>,
+}
+
+impl XtermPen {
+    /// `ExtendedAttrs.isEmpty` (its style reads as dashed while there is a link).
+    fn update_extended(&mut self) {
+        self.has_extended = self.style != 0 || self.link.is_some();
+    }
 }
 
 /// Configuration options for the [`Term`].
@@ -494,6 +525,8 @@ impl<T> Term<T> {
             last_join_width: 0,
             charset: StandardCharset::Ascii,
             saved_charset: [StandardCharset::Ascii; 2],
+            xpen: Default::default(),
+            saved_pen: [(false, false); 2],
             links: Default::default(),
             xbase_main: 0,
             xterm_scrollback: 10_000,
@@ -778,6 +811,50 @@ impl<T> Term<T> {
         }
     }
 
+    /// Kaava P15: xterm.js's pen beyond the cursor's template cell, and each buffer's saved
+    /// underline bit and `HAS_EXTENDED` (main, alternate), with `Config::xterm_js`.
+    pub fn xterm_pen(&self) -> (&XtermPen, [(bool, bool); 2]) {
+        (&self.xpen, self.saved_pen)
+    }
+
+    /// Kaava P15: the template cell's underline, its colour and its link as xterm.js's pen gives
+    /// them to a cell: the underline style and colour from `extended` only while it is used, the
+    /// style single without it; the link only while it is used.
+    fn apply_xterm_pen(&mut self) {
+        let pen = &self.xpen;
+        let template = &mut self.grid.cursor.template;
+        template.flags.remove(Flags::ALL_UNDERLINES);
+        if pen.underline {
+            template.flags.insert(match if pen.has_extended { pen.style } else { 0 } {
+                2 => Flags::DOUBLE_UNDERLINE,
+                3 => Flags::UNDERCURL,
+                4 => Flags::DOTTED_UNDERLINE,
+                5 => Flags::DASHED_UNDERLINE,
+                _ => Flags::UNDERLINE,
+            });
+        }
+        let color = if pen.underline && pen.has_extended { pen.underline_color } else { None };
+        let link = if pen.has_extended { pen.link.clone() } else { None };
+        template.set_underline_color(color);
+        template.set_hyperlink(link);
+    }
+
+    /// Kaava P15: what xterm.js's `saveCursor` keeps of the pen: `fg` and `bg`. The saved template
+    /// is the pen without `extended` (an underline is single), as xterm.js's `savedCurAttrData`
+    /// reads.
+    fn save_xterm_pen(&mut self) {
+        let buffer = self.buffer_index();
+        self.saved_pen[buffer] = (self.xpen.underline, self.xpen.has_extended);
+        let saved = &mut self.grid.saved_cursor.template;
+        let underline = self.xpen.underline;
+        saved.flags.remove(Flags::ALL_UNDERLINES);
+        if underline {
+            saved.flags.insert(Flags::UNDERLINE);
+        }
+        saved.set_underline_color(None);
+        saved.set_hyperlink(None);
+    }
+
     /// Kaava P13: the buffer whose markers an event of the active screen moves.
     fn link_buffer(&self) -> xterm_links::Buffer {
         if self.mode.contains(TermMode::ALT_SCREEN) { xterm_links::Buffer::Alt } else { xterm_links::Buffer::Main }
@@ -827,7 +904,8 @@ impl<T> Term<T> {
     /// `print` does for every char (before the char wraps).
     #[inline]
     fn link_print_line(&mut self) {
-        let url_id = self.grid.cursor.template.url_id();
+        // Kaava P15: the pen's link, also while `HAS_EXTENDED` hides it from the cells.
+        let url_id = self.xpen.link.as_ref().map_or(0, cell::Hyperlink::url_id);
         if url_id != 0 {
             let (buffer, line) = (self.link_buffer(), self.xbase() + self.grid.cursor.point.line.0 as i64);
             self.links.add_line(url_id, buffer, line);
@@ -1003,6 +1081,9 @@ impl<T> Term<T> {
             self.grid.saved_cursor = self.grid.cursor.clone();
             // Kaava P11: that is xterm.js's `saveCursor` of `?1049h`: the mapping in use too.
             self.saved_charset[0] = self.charset;
+            if self.config.xterm_js {
+                self.save_xterm_pen();
+            }
 
             // Kaava P7: xterm.js's alternate buffer is filled anew, at the screen's width.
             if self.config.xterm_js {
@@ -1365,6 +1446,53 @@ impl<T> Term<T> {
         cursor_cell.extra = extra;
     }
 
+    /// Kaava P15: the SGR attributes that touch xterm.js's `extended` (`charAttributes`,
+    /// `_processUnderline`, `_processSGR0`, `_extractColor`); `true` when handled here.
+    fn xterm_attribute(&mut self, attr: &Attr) -> bool {
+        let style = match attr {
+            Attr::Underline => 1,
+            Attr::DoubleUnderline => 2,
+            Attr::Undercurl => 3,
+            Attr::DottedUnderline => 4,
+            Attr::DashedUnderline => 5,
+            Attr::CancelUnderline => 0,
+            // SGR 58: the colour only; `HAS_EXTENDED` is not updated.
+            Attr::UnderlineColor(Some(color)) => {
+                self.xpen.underline_color = Some(*color);
+                self.apply_xterm_pen();
+                return true;
+            },
+            // SGR 59 sets `underlineColor` to -1, which xterm.js 6.0.0 then reads as the colour
+            // mode RGB with the colour 0xFFFFFF: a white underline.
+            Attr::UnderlineColor(None) => {
+                self.xpen.underline_color = Some(Color::Spec(Rgb { r: 255, g: 255, b: 255 }));
+                self.xpen.update_extended();
+                self.apply_xterm_pen();
+                return true;
+            },
+            // SGR 0: `fg` and `bg` to the defaults (the template's part), and in `extended` the
+            // underline style and colour, not the link.
+            Attr::Reset => {
+                let template = &mut self.grid.cursor.template;
+                template.fg = Color::Named(NamedColor::Foreground);
+                template.bg = Color::Named(NamedColor::Background);
+                template.flags = Flags::empty();
+                self.xpen.underline = false;
+                self.xpen.style = 0;
+                self.xpen.underline_color = None;
+                self.xpen.update_extended();
+                self.apply_xterm_pen();
+                return true;
+            },
+            _ => return false,
+        };
+        self.xpen.underline = style != 0;
+        self.xpen.style = style;
+        self.xpen.update_extended();
+        self.apply_xterm_pen();
+        true
+    }
+
     /// Kaava P7: the private modes xterm.js 6.0.0 treats otherwise; `true` when handled here.
     fn xterm_private_mode(&mut self, mode: PrivateMode, set: bool) -> bool
     where
@@ -1403,10 +1531,10 @@ impl<T> Term<T> {
             (PrivateMode::Unknown(47 | 1047), true) => {
                 if !self.mode.contains(TermMode::ALT_SCREEN) {
                     let saved = self.grid.saved_cursor.clone();
-                    let charset = self.saved_charset[0];
+                    let (charset, pen) = (self.saved_charset[0], self.saved_pen[0]);
                     self.swap_alt();
                     self.inactive_grid.saved_cursor = saved;
-                    self.saved_charset[0] = charset;
+                    (self.saved_charset[0], self.saved_pen[0]) = (charset, pen);
                 }
                 true
             },
@@ -1552,7 +1680,7 @@ impl<T: EventListener> Handler for Term<T> {
 
         // Kaava P13: xterm.js's `print` adds the cursor's line to the pen's link, for every char
         // and before the char wraps.
-        if self.config.xterm_js && self.grid.cursor.template.extra.is_some() {
+        if self.config.xterm_js && self.xpen.link.is_some() {
             self.link_print_line();
         }
 
@@ -1672,7 +1800,7 @@ impl<T: EventListener> Handler for Term<T> {
                 i += 1;
                 continue;
             }
-            if self.grid.cursor.template.extra.is_some() {
+            if self.xpen.link.is_some() {
                 // Kaava P13: every char of the run until the row ends prints on this line.
                 self.link_print_line();
             }
@@ -1738,6 +1866,9 @@ impl<T: EventListener> Handler for Term<T> {
         self.active_charset = Default::default();
         self.charset = StandardCharset::Ascii;
         self.saved_charset[self.buffer_index()] = StandardCharset::Ascii;
+        // Kaava P15: `DEFAULT_ATTR_DATA.clone()`, saved too.
+        self.xpen = XtermPen::default();
+        self.saved_pen[self.buffer_index()] = (false, false);
         let mut saved = self.grid.cursor.clone();
         saved.point = Point::new(Line(0), Column(0));
         saved.input_needs_wrap = false;
@@ -2392,6 +2523,9 @@ impl<T: EventListener> Handler for Term<T> {
         // Kaava P11: xterm.js's `saveCursor` saves the mapping in use, not the designations.
         let buffer = self.buffer_index();
         self.saved_charset[buffer] = self.charset;
+        if self.config.xterm_js {
+            self.save_xterm_pen();
+        }
     }
 
     #[inline]
@@ -2404,6 +2538,9 @@ impl<T: EventListener> Handler for Term<T> {
             // Kaava P11: only the mapping in use is restored (the saved cursor's designations are
             // the global ones, `set_charsets`).
             self.charset = self.saved_charset[self.buffer_index()];
+            // Kaava P15: `fg` and `bg` come back; the `extended` in use stays.
+            (self.xpen.underline, self.xpen.has_extended) = self.saved_pen[self.buffer_index()];
+            self.apply_xterm_pen();
             // Kaava P7: xterm.js's `restoreCursor` clamps the position (`_restrictCursor`), which
             // also ends a pending wrap.
             let (top, bottom) = if self.mode.contains(TermMode::ORIGIN) {
@@ -2685,6 +2822,9 @@ impl<T: EventListener> Handler for Term<T> {
         // Kaava P13: xterm.js's reset makes new buffers; the old ones' markers stay as they are.
         self.links.orphan();
         self.xbase_main = 0;
+        // Kaava P15: a new pen and new buffers.
+        self.xpen = XtermPen::default();
+        self.saved_pen = [(false, false); 2];
         // Kaava P14: xterm.js's reset (`CoreTerminal.reset`) keeps what is not one of the services
         // it resets: a hidden cursor (`CoreService.isCursorHidden`), LNM (the `convertEol` option)
         // and the title and its stack (the client's, and `InputHandler`'s).
@@ -2756,7 +2896,10 @@ impl<T: EventListener> Handler for Term<T> {
                 let url_id = self.links.register(id.as_deref(), &link.uri, buffer, line);
                 cell::Hyperlink::with_url_id(id, link.uri, url_id)
             });
-            self.grid.cursor.template.set_hyperlink(link);
+            // Kaava P15: into `extended`, then `updateExtended`.
+            self.xpen.link = link;
+            self.xpen.update_extended();
+            self.apply_xterm_pen();
             return;
         }
         self.grid.cursor.template.set_hyperlink(hyperlink.map(|e| e.into()));
@@ -2766,6 +2909,9 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn terminal_attribute(&mut self, attr: Attr) {
         trace!("Setting attribute: {attr:?}");
+        if self.config.xterm_js && self.xterm_attribute(&attr) {
+            return;
+        }
         let cursor = &mut self.grid.cursor;
         match attr {
             Attr::Foreground(color) => cursor.template.fg = color,
