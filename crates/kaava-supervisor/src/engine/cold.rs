@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 
 use alacritty_terminal::{grid::Row, term::cell::Cell};
 
-use super::snapshot::Rows;
+use super::snapshot::{End, Rows};
 
 /// Bytes of history text kept (the plan's memory strategy).
 pub const COLD_CAP: usize = 1024 * 1024;
@@ -65,10 +65,7 @@ impl Cold {
         if self.rows.open() {
             self.rows.forget_pen();
         }
-        self.rows.row(&mut out, row, row.len(), continues);
-        if !continues {
-            self.rows.end_line(&mut out);
-        }
+        self.rows.row(&mut out, row, row.len(), if continues { End::Wraps } else { End::Breaks });
         // Room first, so the text never grows past the cap (nor its buffer: grown by hand).
         self.evict(out.len());
         let need = self.bytes.len() + out.len();
@@ -119,13 +116,10 @@ impl Cold {
     }
 
     /// Appends the history to `out`, a terminal just reset and `cols` wide. A line cut short
-    /// starts with a row xterm.js marks wrapped: a row of `cols` spaces is printed, a space wraps
-    /// it into the next (which xterm.js and the engine mark wrapped), and DL removes the first,
-    /// leaving the cursor at the start of the wrapped row, where the line's text then goes.
+    /// starts with a row xterm.js marks wrapped (`snapshot::start_wrapped`).
     pub fn write_to(&self, out: &mut Vec<u8>, cols: usize) {
         if self.cut {
-            out.resize(out.len() + cols + 1, b' ');
-            out.extend_from_slice(b"\x1b[H\x1b[M");
+            super::snapshot::start_wrapped(out, cols);
         }
         let (a, b) = self.bytes.as_slices();
         out.extend_from_slice(a);

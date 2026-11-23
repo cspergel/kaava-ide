@@ -32,14 +32,10 @@ function finalSize(s: Scenario): [number, number] {
  * writer is engine/snapshot.rs). Any other difference, or one of these going away, fails.
  */
 const SNAPSHOT_KNOWN: Record<string, string> = {
-  background_only_trailing_cells: "null cells after a reflow, ending a wrapped row, are drawn with the row writer's erase background",
   combining_marks_across_a_wrap_point: 'a row ending in a combining mark at the last column, followed by a wrapped row, is drawn a row short',
   'recorded_flood-tail': 'the cold history drops lines when its line cap falls with the hot budget (hot_lines grows at a narrower width): 9 415 lines drawn, 10 020 in the reference',
   recorded_torture_flips: 'after the 2 <-> 200 column flips with a cold history, rows of the history are drawn out of order',
-  'found-3': "the buffer's first line is wrapped (the line it continued was trimmed or scrolled off): a snapshot starts it unwrapped",
   'found-4': "the alternate screen's first line is wrapped: a snapshot starts it unwrapped",
-  'found-6': "the alternate screen's first line is wrapped: a snapshot starts it unwrapped",
-  'found-10': 'a null cell starting a wrapped row, with the pen (inverse), is drawn without its flags',
   'found-12': "the alternate screen's own history (it keeps lines up to the rows it had when last cleared) is not in the snapshot",
   'found-74': "the alternate screen's own history (it keeps lines up to the rows it had when last cleared) is not in the snapshot",
 };

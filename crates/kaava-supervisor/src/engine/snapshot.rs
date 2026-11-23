@@ -184,19 +184,39 @@ pub(crate) struct Rows {
     link: Option<Hyperlink>,
     /// The last row written continues on the next one.
     open: bool,
+    /// The last row ended by wrapping with a wide char (see `row`) printed in this background.
+    wrap_fill: Option<Color>,
 }
 
 /// A terminal just reset: the default pen, no link.
 impl Default for Rows {
     fn default() -> Self {
-        Self { pen: Some(Pen::default()), link: None, open: false }
+        Self { pen: Some(Pen::default()), link: None, open: false, wrap_fill: None }
     }
+}
+
+/// How a row written by [`Rows::row`] ends.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum End {
+    /// The logical line continues on the next row: xterm.js wraps into it.
+    Wraps,
+    /// The logical line ends, and another row follows: the default pen, then CRLF.
+    Breaks,
+    /// The screen's last row: nothing follows.
+    Last,
 }
 
 /// A cell xterm.js has content in (`hasContent`): printed, and not the placeholder a wide char
 /// that did not fit leaves at a row's end.
 fn printed(cell: &Cell) -> bool {
     cell.flags.contains(Flags::WRITTEN) && !cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
+}
+
+/// A null cell that keeps more of a pen than its background (or a link): what xterm.js leaves
+/// where a wide char did not fit at a row's end, or where a print went into a wide char's second
+/// half. Erasing gives a null cell only the background.
+fn pen_null(cell: &Cell) -> bool {
+    !printed(cell) && (Pen::of(cell) != Pen { bg: cell.bg, ..Pen::default() } || cell.extra.as_ref().is_some_and(|_| cell.hyperlink().is_some()))
 }
 
 /// Prints a cell's character and its zero-width ones.
@@ -269,27 +289,76 @@ impl Rows {
     /// alternate screen's rows can be longer than the grid: xterm.js keeps their hidden tail).
     /// Printed cells are written with their pen; erased ones are skipped (CUF), or erased with
     /// their background (ECH, or EL where they run to the row's end) when it is not the default.
-    /// With `continues`, the row ends with xterm.js wrapping into the next one.
-    pub(crate) fn row(&mut self, out: &mut Vec<u8>, row: &Row<Cell>, cols: usize, continues: bool) {
+    /// How it ends: see [`End`].
+    pub(crate) fn row(&mut self, out: &mut Vec<u8>, row: &Row<Cell>, cols: usize, end_of_row: End) {
+        let continues = end_of_row == End::Wraps;
         let default_bg = Color::Named(NamedColor::Background);
         let cells = &row[..][..cols];
         out.reserve(cols + 16);
         let mut x = 0;
-        if std::mem::take(&mut self.open) && !printed(&row[Column(0)]) {
-            // The row continues the one before, which left a wrap pending (or wrapped already,
-            // below): wrap into the row with a printed space, then erase it again.
-            self.set_link(out, None);
-            out.extend_from_slice(b" \x1b[D");
-            let pen = self.erase_pen(row[Column(0)].bg);
-            self.set_pen(out, pen);
-            out.extend_from_slice(b"\x1b[X");
+        // A row entered by a wrap at the screen's bottom is a new row that xterm.js fills with
+        // the background of the pen that printed (its erase attribute): `fill`, which erased
+        // cells of another background must then be erased from.
+        let mut fill = default_bg;
+        if std::mem::take(&mut self.open) {
+            fill = self.wrap_fill.take().unwrap_or(cells[0].bg);
+            if !printed(&cells[0]) || cells[0].flags.contains(Flags::ZERO_WIDTH) {
+                // The row continues the one before, which left a wrap pending (or wrapped
+                // already, below): wrap into the row with a printed space, then erase it again.
+                self.set_link(out, None);
+                let pen = self.erase_pen(cells[0].bg);
+                self.set_pen(out, pen);
+                out.extend_from_slice(b" \x1b[D\x1b[X");
+            }
         }
         // A row that does not continue is written up to its last cell that is printed or has a
         // background: after it, every cell is as a reset terminal has it.
-        let used = if continues { cols } else { cells.iter().rposition(|c| printed(c) || c.bg != default_bg).map_or(0, |i| i + 1) };
+        // A null cell that keeps a pen (a wide char that wrapped left it in the last column) where
+        // the row no longer continues: it is made the same way, and the next row's wrap undone
+        // (EL from its first column). Not on the last row, where the wrap would scroll.
+        let last_pen_null = end_of_row == End::Breaks && pen_null(&cells[cols - 1]);
+        let mut used = if continues || last_pen_null || fill != default_bg {
+            cols
+        } else {
+            cells.iter().rposition(|c| printed(c) || c.bg != default_bg || pen_null(c)).map_or(0, |i| i + 1)
+        };
+        if used > 0 && used < cols && pen_null(&cells[used - 1]) {
+            used += 1; // the space written after it (below), erased again
+        }
+        let mut broke = false;
+        // The cell at `x` holds a space written there to make the one before it (see below).
+        let mut dirty = false;
         while x < used {
             let cell = &cells[x];
+            if !printed(cell) && x + 1 < cols && pen_null(cell) {
+                // A null cell that keeps a pen inside a row: xterm.js leaves one where a print
+                // goes into a wide char's second half (and so does the engine, P7). A wide char
+                // is printed here, then a space into its second half, which the next cell
+                // replaces or erases again. CHA, not CUB: the wide char may end the row.
+                self.set_pen(out, Pen::of(cell));
+                self.set_link(out, cell.hyperlink());
+                out.extend_from_slice("\u{65e5}".as_bytes());
+                csi_n(out, x + 2, b'G');
+                out.push(b' ');
+                csi_n(out, x + 2, b'G');
+                x += 1;
+                dirty = true;
+                continue;
+            }
+            if printed(cell) && cell.flags.contains(Flags::ZERO_WIDTH) {
+                // A zero-width char that joined nothing (P7): xterm.js would join it to the cell
+                // before, but a CSI in between resets its join state, as it did for the app.
+                dirty = false;
+                let pen = Pen::of(cell);
+                pen.write_sgr(out);
+                self.pen = Some(pen);
+                self.set_link(out, cell.hyperlink());
+                print_cell(out, cell);
+                x += 1;
+                continue;
+            }
             if printed(cell) {
+                dirty = false;
                 if !self.plain(cell) {
                     self.set_pen(out, Pen::of(cell));
                     self.set_link(out, cell.hyperlink());
@@ -316,11 +385,11 @@ impl Rows {
             // A run of erased cells with one background.
             let bg = cell.bg;
             let mut end = x + 1;
-            while end < used && !printed(&cells[end]) && cells[end].bg == bg {
+            while end < used && !printed(&cells[end]) && cells[end].bg == bg && !(end + 1 < cols && pen_null(&cells[end])) {
                 end += 1;
             }
-            let to_end = end == cols && !continues;
-            if bg != default_bg {
+            let to_end = end == cols && !continues && !last_pen_null;
+            if bg != fill || bg != default_bg || std::mem::take(&mut dirty) {
                 self.set_link(out, None);
                 let pen = self.erase_pen(bg);
                 self.set_pen(out, pen);
@@ -347,7 +416,15 @@ impl Rows {
                 out.extend_from_slice("\u{65e5}\r".as_bytes());
                 self.set_link(out, None);
                 self.set_pen(out, Pen::default());
-                out.extend_from_slice(b"\x1b[2X");
+                if continues {
+                    out.extend_from_slice(b"\x1b[2X");
+                    self.wrap_fill = Some(last.bg);
+                } else {
+                    // EL from the first column also clears the wrap (xterm.js's `isWrapped`):
+                    // the line break is done.
+                    out.extend_from_slice(b"\x1b[K");
+                    broke = true;
+                }
             } else {
                 csi_n(out, end - x, b'C');
             }
@@ -355,6 +432,9 @@ impl Rows {
         }
         self.set_link(out, None);
         self.open = continues;
+        if end_of_row == End::Breaks && !broke {
+            self.end_line(out);
+        }
     }
 
     /// Ends a logical line: the default pen, then CRLF.
@@ -363,6 +443,17 @@ impl Rows {
         self.set_pen(out, Pen::default());
         out.extend_from_slice(b"\r\n");
     }
+}
+
+/// From the first column of a terminal's first row, just reset: makes it a row xterm.js marks
+/// wrapped, continuing one that is not there (as xterm.js's buffer starts once its scrollback
+/// dropped the start of a line, or `CSI S` or DL removed it). A row of `cols` spaces is printed,
+/// one more space wraps into the next row (which xterm.js and the engine mark wrapped), and DL
+/// removes the first, leaving the cursor at the start of the wrapped row. Its first cell holds
+/// a space, which the row written next replaces.
+pub(crate) fn start_wrapped(out: &mut Vec<u8>, cols: usize) {
+    out.resize(out.len() + cols + 1, b' ');
+    out.extend_from_slice(b"\x1b[H\x1b[M");
 }
 
 fn cup(out: &mut Vec<u8>, line: usize, column: usize) {
@@ -416,10 +507,14 @@ fn grid_rows(rows: &mut Rows, grid: &Grid<Cell>, out: &mut Vec<u8>) {
     for line in -(grid.history_size() as i32)..=bottom {
         // xterm.js's `isWrapped` (P7): the next row continues this one.
         let continues = line < bottom && grid[Line(line + 1)].wrapped();
-        rows.row(out, &grid[Line(line)], cols, continues);
-        if line < bottom && !continues {
-            rows.end_line(out);
-        }
+        let end = if continues {
+            End::Wraps
+        } else if line < bottom {
+            End::Breaks
+        } else {
+            End::Last
+        };
+        rows.row(out, &grid[Line(line)], cols, end);
     }
 }
 
@@ -430,12 +525,18 @@ fn grid_rows(rows: &mut Rows, grid: &Grid<Cell>, out: &mut Vec<u8>) {
 /// rewriting the last cell), its pen, the character sets and the cursor's visibility. It never
 /// writes a query.
 pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
-    cold.write_to(out, term.columns());
+    let cols = term.columns();
+    cold.write_to(out, cols);
     // A logical line the cold part holds only the start of continues in the hot part.
     let mut rows = cold.rows().clone();
+    let main = term.main_grid();
+    if cold.is_empty() && main[Line(-(main.history_size() as i32))].wrapped() {
+        // The oldest row continues one no longer there (`CSI S` or DL removed it).
+        start_wrapped(out, cols);
+        rows.set_open();
+    }
     let mode = *term.mode();
     if mode.contains(TermMode::ALT_SCREEN) {
-        let main = term.main_grid();
         grid_rows(&mut rows, main, out);
         // `?1049h` saves the main cursor with its pen, as when the application entered it.
         cup(out, main.cursor.point.line.0 as usize, main.cursor.point.column.0);
@@ -446,6 +547,10 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
         rows.set_pen(out, Pen::default());
         out.extend_from_slice(b"\x1b[2J\x1b[H");
         rows.open = false;
+        if term.grid()[Line(0)].wrapped() {
+            start_wrapped(out, cols);
+            rows.set_open();
+        }
     }
     let grid = term.grid();
     grid_rows(&mut rows, grid, out);
@@ -581,7 +686,7 @@ pub fn audit(snapshot: &[u8]) -> Result<(), String> {
                     let ok = match (fin, body.as_str()) {
                         ('m', p) => p.bytes().all(|b| b.is_ascii_digit() || b == b';' || b == b':'),
                         ('H' | 'r', p) => numbers(p),
-                        ('C' | 'D' | 'X' | 'M', p) => p.is_empty() || p.parse::<u32>().is_ok(),
+                        ('C' | 'D' | 'G' | 'X' | 'M', p) => p.is_empty() || p.parse::<u32>().is_ok(),
                         ('K', "") | ('J', "2") | ('h' | 'l', "4" | "20") => true,
                         ('h' | 'l', p) => p.strip_prefix('?').and_then(|m| m.parse::<u32>().ok()).is_some_and(|m| AUDIT_DEC_MODES.contains(&m)),
                         ('q', p) => p.strip_suffix(' ').and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (1..=6).contains(&n)),
@@ -627,7 +732,7 @@ mod tests {
         vte::ansi::{CharsetIndex, Color, NamedColor},
     };
 
-    use super::super::Engine;
+    use super::super::{Engine, canonical};
     use crate::vt::{Scanner, VtEvent};
 
     fn snap(e: &Engine) -> Vec<u8> {
@@ -781,12 +886,62 @@ mod tests {
         assert_eq!(cells(&e, 1), ("X_________".into(), true), "the row is wrapped, X in its first cell");
         // The erased last cell keeps its background, and a run of erased cells before it.
         let s = assert_round_trip(10, 3, b"abcdefghij\x1b[44mk\x1b[1;4H\x1b[K\x1b[0m");
-        assert_eq!(String::from_utf8_lossy(&s), "abc\x1b[0;44m\x1b[7X\x1b[6C\u{65e5}\r\x1b[0m\x1b[2X\x1b[0;44mk\x1b[0m\r\n\x1b[1;4H");
+        assert_eq!(String::from_utf8_lossy(&s), "abc\x1b[0;44m\x1b[7X\x1b[6C\u{65e5}\r\x1b[0m\x1b[2X\x1b[0;44mk\x1b[0m\x1b[K\r\n\x1b[1;4H");
         let e = Engine::restore(10, 3, &s);
         assert_eq!(e.term().grid()[Line(0)][Column(9)].bg, Color::Named(NamedColor::Blue));
         assert_eq!(cells(&e, 1), ("k_________".into(), true));
         // A whole row erased, still continuing.
         assert_round_trip(10, 3, b"0123456789abc\x1b[1;1H\x1b[2K");
+    }
+
+    #[test]
+    fn a_first_row_continuing_one_no_longer_there_stays_wrapped() {
+        // CSI S (P7: no history) and DL leave the buffer's first row wrapped, as in xterm.js.
+        for stream in [&b"0123456789abc\x1b[S"[..], b"0123456789abc\x1b[H\x1b[M", b"\x1b[?1049h0123456789abc\x1b[S"] {
+            let s = assert_redraws(10, 3, stream);
+            let e = Engine::restore(10, 3, &s);
+            assert!(e.term().grid()[Line(0)].wrapped(), "{stream:?}: {s:?}");
+        }
+    }
+
+    /// A fresh engine given the snapshot has the same state, cell for cell (the engine keeps
+    /// xterm.js's model, P7: this is drawing it), and the round trip holds (G11).
+    #[track_caller]
+    fn assert_redraws(cols: u16, rows: u16, stream: &[u8]) -> Vec<u8> {
+        let s = assert_round_trip(cols, rows, stream);
+        let a = engine(cols, rows, stream);
+        assert_eq!(canonical::dump(&Engine::restore(cols, rows, &s)), canonical::dump(&a), "{:?}", String::from_utf8_lossy(&s));
+        assert_eq!(super::audit(&s), Ok(()));
+        s
+    }
+
+    #[test]
+    fn null_cells_keep_their_pen() {
+        // A wide char that did not fit leaves a null cell with the pen in the last column; the
+        // row below lost its wrap (EL), so the row no longer continues.
+        assert_redraws(10, 3, "abcdefghi\x1b[1;7m日\x1b[0m\x1b[2;1H\x1b[Kx".as_bytes());
+        // A print into a wide char's second half leaves its first half a null cell with the pen.
+        assert_redraws(10, 3, "ab日cd\x1b[4;9m\x1b[1;4Hx\x1b[0m".as_bytes());
+        assert_redraws(10, 3, "\x1b]8;;http://x\x1b\\ab日日cd\x1b[1;4Hx\x1b[1;6Hy\x1b]8;;\x1b\\".as_bytes());
+        // At a row's end, before the wide char's second half is the last column.
+        assert_redraws(10, 3, "abcdefgh日\x1b[7m\x1b[1;10Hz\x1b[0m".as_bytes());
+    }
+
+    #[test]
+    fn a_row_scrolled_in_by_a_wrap_is_cleared_from_the_pen_s_background() {
+        // xterm.js fills a row that scrolls in with the background of the pen that wrapped
+        // into it; the rest of the row is the default background here.
+        assert_redraws(4, 2, b"ab\r\n\x1b[44mcdef\x1b[0mg\x1b[44mh\x1b[0m\r\nij");
+        assert_redraws(4, 2, b"\x1b[44mabcdefghijkl\x1b[0m\x1b[3D\x1b[K");
+    }
+
+    #[test]
+    fn a_zero_width_char_that_joined_nothing_is_written_apart() {
+        // P7: a combining mark after a sequence joins nothing (a cell of width 0, with content):
+        // a CSI before it keeps it apart in xterm.js too.
+        let s = assert_redraws(10, 3, "a\x1b[1m\u{301}b\x1b[0m".as_bytes());
+        assert!(String::from_utf8_lossy(&s).contains("\x1b[0;1m\u{301}"), "{s:?}");
+        assert_redraws(4, 3, "abcd\x1b[m\u{301}x".as_bytes());
     }
 
     #[test]
