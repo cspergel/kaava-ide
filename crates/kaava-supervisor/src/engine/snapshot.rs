@@ -1103,7 +1103,7 @@ mod tests {
             assert!(!text.contains(|c| ('\u{80}'..='\u{9f}').contains(&c)), "{text:?}");
         }
         // The rest of the string is written as the engine holds it (C0 and DEL go too).
-        let e = engine(10, 3, "\x1b]2;t\u{7f}i\u{85}tle ✓\x07".as_bytes());
+        let e = engine(10, 3, "\x1b]2;t\u{7f}i\x01tle ✓\x07".as_bytes());
         let want: String = e.term().title().unwrap().chars().filter(|&c| c >= ' ' && !('\x7f'..='\u{9f}').contains(&c)).collect();
         assert!(want.starts_with('t') && want.ends_with("✓"), "{want:?}");
         let s = String::from_utf8(snap(&e)).unwrap();
