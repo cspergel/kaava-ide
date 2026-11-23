@@ -66,6 +66,13 @@ impl Hyperlink {
     pub fn uri(&self) -> &str {
         &self.inner.uri
     }
+
+    /// Kaava P8: the id was generated (the link came without one), not given by the
+    /// application: a snapshot writes the link without it. The generated ids end in
+    /// `_alacritty`, but so may one an application gives.
+    pub fn id_is_generated(&self) -> bool {
+        self.inner.generated
+    }
 }
 
 impl From<VteHyperlink> for Hyperlink {
@@ -88,10 +95,15 @@ struct HyperlinkInner {
 
     /// Resource identifier of the hyperlink.
     uri: String,
+
+    /// Kaava P8: `id` was generated (see `Hyperlink::id_is_generated`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    generated: bool,
 }
 
 impl HyperlinkInner {
     pub fn new<T: ToString>(id: Option<T>, uri: String) -> Self {
+        let generated = id.is_none();
         let id = match id {
             Some(id) => id.to_string(),
             None => {
@@ -101,7 +113,7 @@ impl HyperlinkInner {
             },
         };
 
-        Self { id, uri }
+        Self { id, uri, generated }
     }
 }
 
