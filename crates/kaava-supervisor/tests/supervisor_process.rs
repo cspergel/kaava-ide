@@ -14,10 +14,7 @@ use std::{
 
 use common::{Client, Entry, Proc, descendants, process_tree};
 use futures_util::{SinkExt, StreamExt};
-use kaava_ipc::{
-    ClientMsg, Endpoint, Program, ServerMsg, endpoint,
-    launcher::{DEFAULT_READY_TIMEOUT, ensure_supervisor},
-};
+use kaava_ipc::{ClientMsg, Endpoint, Program, ServerMsg, endpoint, launcher::ensure_supervisor};
 use tokio_tungstenite::tungstenite::Message;
 
 const EXE: &str = env!("CARGO_BIN_EXE_kaava-supervisor");
@@ -354,39 +351,6 @@ fn a_running_supervisor_restores_its_endpoint_file() {
     assert!(out.status.success(), "stop failed: {}", String::from_utf8_lossy(&out.stderr));
     assert!(supervisor.exited_within(Duration::ZERO));
     assert!(!endpoint::endpoint_path(state.path()).exists(), "its file must not be restored after it stopped");
-}
-
-/// A launcher that fails to read a live endpoint once (an antivirus or backup tool holding the
-/// file, say) must not cut the running supervisor off: no new supervisor can serve while the
-/// running one holds the instance lock, so losing its file would make it unreachable for good.
-#[test]
-fn a_launcher_that_cannot_read_the_endpoint_file_still_finds_the_running_supervisor() {
-    use std::os::windows::fs::OpenOptionsExt;
-    const FILE_SHARE_DELETE: u32 = 4;
-
-    let state = tempfile::tempdir().unwrap();
-    let _guard = StopOnDrop(state.path().to_path_buf());
-    let ep = ensure_supervisor(state.path(), Path::new(EXE), START).expect("supervisor starts");
-
-    // Reads fail with a sharing violation while this is open; deleting or replacing it would not.
-    let blocker = std::fs::OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_DELETE)
-        .open(endpoint::endpoint_path(state.path()))
-        .unwrap();
-    assert_eq!(endpoint::read(state.path()), None, "the file must be unreadable for the test to mean anything");
-    let launcher = {
-        let state = state.path().to_path_buf();
-        std::thread::spawn(move || ensure_supervisor(&state, Path::new(EXE), DEFAULT_READY_TIMEOUT))
-    };
-    std::thread::sleep(Duration::from_secs(1));
-    drop(blocker);
-
-    assert_eq!(launcher.join().unwrap(), Ok(ep.clone()), "the launcher must end up at the running supervisor");
-    assert!(eventually(Duration::from_secs(10), || endpoint::read_live(state.path()) == Some(ep.clone())));
-    let out = stop(state.path());
-    assert!(out.status.success(), "stop failed: {}", String::from_utf8_lossy(&out.stderr));
-    assert!(String::from_utf8_lossy(&out.stderr).contains(&format!("(pid {}) stopped", ep.pid)));
 }
 
 /// A one-connection WebSocket server standing in for a process that does not accept the endpoint

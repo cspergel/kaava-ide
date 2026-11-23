@@ -29,7 +29,8 @@ pub const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(LOCK_WAIT.as_sec
 /// one a concurrently started supervisor has just written, or a live one that failed to read once
 /// (a sharing violation, say). The supervisor started here replaces a stale file itself, once it
 /// holds the instance lock; one that loses the race to a concurrent launch exits, and the winner's
-/// endpoint is returned.
+/// endpoint is returned once it has (so, barring a timeout, a supervisor started here outlives this
+/// call only if it is the one serving).
 pub fn ensure_supervisor(state_dir: &Path, exe: &Path, timeout: Duration) -> Result<Endpoint, String> {
     if let Some(ep) = endpoint::read_live(state_dir) {
         return Ok(ep);
@@ -45,28 +46,30 @@ pub fn ensure_supervisor(state_dir: &Path, exe: &Path, timeout: Duration) -> Res
     let mut child = spawn_detached(exe, state_dir, log)
         .map_err(|e| format!("failed to start supervisor {}: {e}", exe.display()))?;
 
+    let ours = child.pid();
     let deadline = Instant::now() + timeout;
     loop {
-        if let Some(ep) = endpoint::read_live(state_dir) {
-            return Ok(ep);
-        }
-        if let Some(code) = child.exit_code() {
-            // It may have exited because a concurrent launch won the race; that one counts.
-            if let Some(ep) = endpoint::read_live(state_dir) {
-                return Ok(ep);
+        let live = endpoint::read_live(state_dir);
+        match (live, child.exit_code()) {
+            (Some(ep), _) if ep.pid == ours => return Ok(ep),
+            // Another supervisor serves (a concurrent launch's, or one whose file could not be read
+            // a moment ago), and ours has exited, as it does once it sees that one live.
+            (Some(ep), Some(_)) => return Ok(ep),
+            (None, Some(code)) => {
+                return Err(format!(
+                    "supervisor exited with code {code} before it was ready; see {}",
+                    log_path.display()
+                ));
             }
-            return Err(format!(
-                "supervisor exited with code {code} before it was ready; see {}",
-                log_path.display()
-            ));
+            // Ours is still starting or waiting for the lock. Even if another one serves, wait
+            // for ours to exit: left running, it would take over, unasked, once that one stops.
+            (live, None) if Instant::now() >= deadline => {
+                return live.ok_or_else(|| {
+                    format!("supervisor did not become ready within {timeout:?}; see {}", log_path.display())
+                });
+            }
+            (_, None) => thread::sleep(Duration::from_millis(100)),
         }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "supervisor did not become ready within {timeout:?}; see {}",
-                log_path.display()
-            ));
-        }
-        thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -78,6 +81,10 @@ impl Process {
     /// `Some` once the child has exited (-1 if killed by a signal).
     fn exit_code(&mut self) -> Option<i32> {
         self.0.try_wait().ok().flatten().map(|s| s.code().unwrap_or(-1))
+    }
+
+    fn pid(&self) -> u32 {
+        self.0.id()
     }
 }
 
