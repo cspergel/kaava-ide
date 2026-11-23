@@ -94,7 +94,7 @@ export function parseServerMsg(text: string): ServerMsg | null {
     case 'sessions':
       return Array.isArray(m.sessions) && m.sessions.every(isSession) ? (m as ServerMsg) : null;
     case 'exited':
-      return isId(m.session_id) && 'exit_code' in m && isExitCode(m.exit_code) ? (m as ServerMsg) : null;
+      return isId(m.session_id) && isExitCode(m.exit_code) ? (m as ServerMsg) : null;
     case 'error':
       return typeof m.message === 'string' ? (m as ServerMsg) : null;
     default:
