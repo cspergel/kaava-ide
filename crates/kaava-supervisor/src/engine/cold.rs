@@ -70,7 +70,9 @@ impl Cold {
         }
         let mut out = std::mem::take(&mut self.scratch);
         out.clear();
-        let (pen, link) = self.rows.state();
+        // The pen and link a row of a line of several rows starts with (a line of one row, most
+        // of them, is never held open).
+        let state = (continues || self.rows.open()).then(|| self.rows.state());
         self.rows.cold_row(&mut out, row, continues);
         // Room first, so the text never grows past the cap (nor its buffer: grown by hand).
         self.evict(out.len());
@@ -80,10 +82,16 @@ impl Cold {
             self.bytes.reserve_exact(target - self.bytes.len());
         }
         self.bytes.extend(&out);
-        self.open.push_back((out.len(), pen, link));
+        let len = out.len();
         self.scratch = out;
-        if !continues {
-            self.lines.push_back(self.open.drain(..).map(|r| r.0).sum());
+        match state {
+            Some((pen, link)) => {
+                self.open.push_back((len, pen, link));
+                if !continues {
+                    self.lines.push_back(self.open.drain(..).map(|r| r.0).sum());
+                }
+            }
+            None => self.lines.push_back(len),
         }
         self.evict(0);
     }
@@ -346,5 +354,71 @@ mod tests {
         cold.push_row(&row("a", 4, false), false);
         cold.push_row(&row("cdef", 4, true), false);
         assert!(!cold.cut());
+    }
+
+    /// Release throughput of the engine in 4 KiB chunks (G2), with and without the cold writer:
+    /// `cargo test -p kaava-supervisor --release --lib cold::tests::cold_writer_throughput --
+    /// --ignored --nocapture`. "drain": the hot history drained as the engine drains it, the rows
+    /// discarded (the parse alone); "engine": `Engine::feed`, the rows going to the cold history.
+    /// The modes alternate, best of `KAAVA_PERF_ROUNDS` (default 9) each, for a busy machine.
+    #[test]
+    #[ignore = "perf: run in release with --ignored --nocapture"]
+    fn cold_writer_throughput() {
+        use alacritty_terminal::grid::Dimensions;
+
+        use super::super::{DRAIN_SLACK, Engine, FEED_STEP, hot_lines};
+        let rounds: usize = std::env::var("KAAVA_PERF_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(9);
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/vt");
+        let modes = ["drain", "serialize", "engine"];
+        for (name, file, reps) in [("flood", "flood-tail.bin", 8), ("claude-like", "claude-like.bin", 256), ("torture", "torture.bin", 100)] {
+            let data = std::fs::read(fixtures.join(file)).unwrap().repeat(reps);
+            let mib = data.len() as f64 / (1024.0 * 1024.0);
+            let mut best = [f64::MAX; 3];
+            let mut cold = (0, 0);
+            for _ in 0..rounds {
+                for (m, mode) in modes.iter().enumerate() {
+                    let mut e = Engine::new(120, 30);
+                    let mut rows = super::super::snapshot::Rows::default();
+                    let mut out: Vec<u8> = Vec::new();
+                    let t = std::time::Instant::now();
+                    for chunk in data.chunks(4096) {
+                        if *mode == "engine" {
+                            e.feed(chunk);
+                            continue;
+                        }
+                        for step in chunk.chunks(FEED_STEP) {
+                            e.parser.advance(&mut e.term, step);
+                            let keep = hot_lines(e.term.columns(), e.term.screen_lines());
+                            if e.term.main_grid().history_size() > keep + DRAIN_SLACK {
+                                if *mode == "drain" {
+                                    e.term.drain_history(keep, |_, _| {});
+                                } else {
+                                    let (rows, out) = (&mut rows, &mut out);
+                                    e.term.drain_history(keep, |r, c| {
+                                        rows.cold_row(out, r, c);
+                                        out.clear();
+                                    });
+                                }
+                            }
+                        }
+                        e.term.end_print_run();
+                    }
+                    best[m] = best[m].min(t.elapsed().as_secs_f64());
+                    if *mode == "engine" {
+                        cold = (e.cold().len(), e.cold().line_count());
+                    }
+                }
+            }
+            let rate = |m: usize| mib / best[m];
+            println!(
+                "{name:12} {mib:5.1} MiB: drain {:6.1} MiB/s, serialize {:6.1}, engine {:6.1} MiB/s ({:4.1} % below drain); cold {} KiB, {} lines",
+                rate(0),
+                rate(1),
+                rate(2),
+                100.0 * (1.0 - rate(2) / rate(0)),
+                cold.0 / 1024,
+                cold.1
+            );
+        }
     }
 }

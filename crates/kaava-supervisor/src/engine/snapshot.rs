@@ -234,6 +234,73 @@ fn pen_null(cell: &Cell) -> bool {
     !printed(cell) && (Pen::of(cell) != Pen { bg: cell.bg, ..Pen::default() } || cell.extra.as_ref().is_some_and(|_| cell.hyperlink().is_some()))
 }
 
+/// The flags that take a cell off the cold writer's fast path: it is wide, a spacer, or a
+/// zero-width char that joined nothing.
+const SPECIAL: Flags = Flags::WIDE_CHAR.union(Flags::WIDE_CHAR_SPACER).union(Flags::LEADING_WIDE_CHAR_SPACER).union(Flags::ZERO_WIDTH);
+
+/// Appends a printed cell's character (a tab stop moved over a written space leaves '\t' in it:
+/// it is still a space).
+#[inline(always)]
+fn push_char(out: &mut Vec<u8>, c: char) {
+    if c.is_ascii() {
+        out.push(if c == '\t' { b' ' } else { c as u8 });
+    } else {
+        out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+    }
+}
+
+/// Not [`printed`], and the default background: as a reset terminal has the cell.
+#[inline(always)]
+fn blank(cell: &Cell) -> bool {
+    !printed(cell) & matches!(cell.bg, Color::Named(NamedColor::Background))
+}
+
+/// The length of a row up to its last cell that is [`printed`] or has a background (the cold
+/// writer's hot path: most of a row is often blank). Every cell at or past the row's `occ` (P10)
+/// equals its last cell: when that one is blank, so are they all, and the scan starts there.
+#[inline]
+fn used_len(row: &Row<Cell>) -> usize {
+    let cells = &row[..];
+    let mut end = cells.len();
+    if end > 0 && blank(&cells[end - 1]) {
+        end = end.min(row.occ());
+    }
+    while end >= 8 && cells[end - 8..end].iter().fold(true, |all, c| all & blank(c)) {
+        end -= 8;
+    }
+    while end > 0 && blank(&cells[end - 1]) {
+        end -= 1;
+    }
+    end
+}
+
+/// Writes the run of cells from `cells[x]` (a narrow printed one with nothing else) that have
+/// its attributes and nothing else, up to `used`; returns where the run ends. A pen of named
+/// colours (most of them) is compared without the general colour comparison.
+#[inline(always)]
+fn push_run(out: &mut Vec<u8>, cells: &[Cell], mut x: usize, used: usize) -> usize {
+    let cell = &cells[x];
+    let (flags, fg, bg) = (cell.flags, cell.fg, cell.bg);
+    if let (Color::Named(f), Color::Named(b)) = (fg, bg) {
+        for c in &cells[x..used] {
+            if !(c.flags == flags && c.extra.is_none() && matches!(c.fg, Color::Named(n) if n == f) && matches!(c.bg, Color::Named(n) if n == b)) {
+                break;
+            }
+            push_char(out, c.c);
+            x += 1;
+        }
+    } else {
+        for c in &cells[x..used] {
+            if c.flags != flags || c.extra.is_some() || c.fg != fg || c.bg != bg {
+                break;
+            }
+            push_char(out, c.c);
+            x += 1;
+        }
+    }
+    x
+}
+
 /// Prints a cell's character and its zero-width ones.
 fn print_cell(out: &mut Vec<u8>, cell: &Cell) {
     // A tab stop moved over a written space leaves '\t' in it: it is still a space.
@@ -485,7 +552,6 @@ impl Rows {
     pub(crate) fn cold_row(&mut self, out: &mut Vec<u8>, row: &Row<Cell>, continues: bool) {
         let cells = &row[..];
         let cols = cells.len();
-        out.reserve(cols + 16);
         // A null cell ending the row before, where this one starts with a wide char, is the
         // placeholder of a wide char that did not fit (as xterm.js's reflow leaves it, a plain
         // null cell), not a cell of the line.
@@ -499,10 +565,24 @@ impl Rows {
         // A line that ends here ends at its last cell that is printed or has a background: the
         // default cells after it are as a reset terminal has them.
         let default_bg = Color::Named(NamedColor::Background);
-        let used = if continues { cols } else { cells.iter().rposition(|c| printed(c) || c.bg != default_bg).map_or(0, |i| i + 1) };
+        let used = if continues { cols } else { used_len(row) };
+        out.reserve(used + 32);
         let mut x = 0;
         while x < used {
             let cell = &cells[x];
+            let flags = cell.flags;
+            if cell.extra.is_none() && flags & (Flags::WRITTEN | SPECIAL) == Flags::WRITTEN {
+                // A run of narrow printed cells with one pen and nothing else (most of them).
+                if self.gap.is_some() {
+                    self.flush_gap(out);
+                }
+                if !self.plain(cell) {
+                    self.set_pen(out, Pen::of(cell));
+                    self.set_link(out, None);
+                }
+                x = push_run(out, cells, x, used);
+                continue;
+            }
             if printed(cell) {
                 self.flush_gap(out);
                 if cell.flags.contains(Flags::ZERO_WIDTH) {
@@ -1408,6 +1488,34 @@ mod tests {
         let s = assert_redraws(20, 5, b"ab\r\ncd\x1b[?45h");
         assert!(s.ends_with(b"\x1b[?45h\x1b[2;3H"), "{:?}", String::from_utf8_lossy(&s));
         assert!(Engine::restore(20, 5, &s).term().reverse_wraparound());
+    }
+
+    #[test]
+    fn a_row_is_used_up_to_its_last_printed_or_coloured_cell() {
+        use alacritty_terminal::{grid::Row, term::cell::Cell};
+        let written = |r: &mut Row<Cell>, x: usize| {
+            r[Column(x)].c = 'x';
+            r[Column(x)].flags = Flags::WRITTEN;
+        };
+        // Past the last cell touched (`occ`), the cells are as the last one: blank here.
+        let mut r = Row::<Cell>::new(20);
+        assert_eq!(super::used_len(&r), 0);
+        written(&mut r, 11);
+        assert_eq!((super::used_len(&r), r.occ()), (12, 12));
+        written(&mut r, 2);
+        assert_eq!(super::used_len(&r), 12);
+        // A row reset to a coloured background holds no cell it touched, yet every cell has the
+        // background (an erase scrolled it in): all of it is used.
+        let blue = Cell { bg: Color::Named(NamedColor::Blue), ..Cell::default() };
+        r.reset(&blue);
+        assert_eq!((super::used_len(&r), r.occ()), (20, 0));
+        // A wide char's placeholder at the row's end is not printed.
+        let mut r = Row::<Cell>::new(9);
+        written(&mut r, 0);
+        r[Column(8)].flags = Flags::WRITTEN | Flags::LEADING_WIDE_CHAR_SPACER;
+        assert_eq!(super::used_len(&r), 1);
+        r[Column(8)].bg = Color::Named(NamedColor::Red);
+        assert_eq!(super::used_len(&r), 9);
     }
 
     #[test]
