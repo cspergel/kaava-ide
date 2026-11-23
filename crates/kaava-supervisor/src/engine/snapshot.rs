@@ -265,7 +265,13 @@ impl Rows {
     }
 
     pub(crate) fn set_link(&mut self, out: &mut Vec<u8>, link: Option<Hyperlink>) {
-        if link != self.link {
+        // Links that came without an id are told apart by their URI only: each OSC 8 an engine
+        // reads makes a new id, so one rebuilt from a snapshot would differ there (G11).
+        let same = match (&link, &self.link) {
+            (Some(a), Some(b)) if a.id_is_generated() && b.id_is_generated() => a.uri() == b.uri(),
+            (a, b) => a == b,
+        };
+        if !same {
             match &link {
                 Some(l) => open_link(out, l),
                 None => out.extend_from_slice(CLOSE_LINK),

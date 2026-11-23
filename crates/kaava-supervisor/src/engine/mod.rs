@@ -125,8 +125,14 @@ impl Engine {
         // Then down to `hot_lines` itself: after a feed, the split between the hot and the cold
         // history depends only on the rows, not on how the output came in chunks, so an engine
         // restored from a snapshot splits it as the one it came from (G11, also once the cold
-        // caps cut it).
+        // caps cut it). Likewise the rest of a line the cold part holds the start of: all of its
+        // rows above the screen follow it (`drain_history` takes whole lines), however many
+        // came since the last move.
         self.drain(hot_lines(self.term.columns(), self.term.screen_lines()));
+        let history = self.term.main_grid().history_size();
+        if self.cold.open_line() && history > 0 {
+            self.drain(history - 1);
+        }
     }
 
     /// Where ED 3 (`CSI 3 J`, as applications write it) ends in `step`, into `self.ed3`, also one
