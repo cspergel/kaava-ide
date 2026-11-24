@@ -73,6 +73,8 @@ let prefetchQueued = false;
 let prefetched = new WeakSet<Tab>();
 /** A background draw whose snapshot has not come by then is given up (the tab is paused again). */
 const PREFETCH_TIMEOUT_MS = 5000;
+/** A refit of the hidden tabs is queued for idle time (after a layout switch). */
+let refitQueued = false;
 
 // The theme before anything is drawn: dark unless `kaava.theme` says light or auto (design/theme.ts).
 document.documentElement.dataset.theme = storedTheme(() => localStorage.getItem('kaava.theme'));
@@ -701,12 +703,37 @@ function restore(sessions: SessionInfo[]): void {
 function schedulePrefetch(): void {
   if (prefetchQueued) return;
   prefetchQueued = true;
-  const run = (): void => {
+  whenIdle(() => {
     prefetchQueued = false;
     prefetchNext();
-  };
-  if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 1000 });
-  else setTimeout(run, 50);
+  });
+}
+
+/** Runs `fn` in idle time (within a second at the latest). */
+function whenIdle(fn: () => void): void {
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(fn, { timeout: 1000 });
+  else setTimeout(fn, 50);
+}
+
+/**
+ * After a layout switch, the hidden tabs are fitted in idle time, one tab per idle callback, as
+ * the prefetch draws their snapshots after a reconnect: each is resized to the size the tab shown
+ * now has (every pane has the same size), so that showing it later reflows nothing. A tab still
+ * attached hears of it as any resize (its PTY follows, debounced); a paused one is told when shown.
+ */
+function scheduleHiddenRefit(): void {
+  if (refitQueued) return;
+  refitQueued = true;
+  whenIdle(() => {
+    refitQueued = false;
+    if (!active) return; // nothing shown: the next tab shown is fitted then
+    const { cols, rows } = active.term;
+    const tab = order.find((t) => t !== active && (t.term.cols !== cols || t.term.rows !== rows));
+    if (!tab) return;
+    counters.fit++;
+    tab.term.resize(cols, rows);
+    scheduleHiddenRefit();
+  });
 }
 
 function prefetchNext(): void {
@@ -938,6 +965,7 @@ const actions: Actions = {
     // Instant (DESIGN §4): the grid changes now, and the shown terminal is fitted once.
     applyLayout(layout);
     if (active) fitTab(active);
+    scheduleHiddenRefit();
   },
   feed: (event) => store.feed(event),
 };

@@ -303,6 +303,42 @@ describe('the terminal panel, the tab states and the layout switcher (plan Task 
     expect(localStorage.getItem('kaava.layout')).toBe('agents');
   });
 
+  it('after a switch, the hidden tabs are fitted in idle time, one per idle callback, so a later show reflows nothing', async () => {
+    const { runIdle } = stubApp(); // main.ts asks requestIdleCallback when it needs idle time
+    const ws = await twoProjects();
+    const { FitAddon } = await import('@xterm/addon-fit'); // the instances main.ts uses
+    const { Terminal } = await import('@xterm/xterm');
+    // jsdom has no layout: the pane's size in each preset, as the FitAddon would measure it.
+    const app = document.querySelector<HTMLElement>('#app')!;
+    vi.spyOn(FitAddon.prototype, 'proposeDimensions').mockImplementation(() => (app.dataset.layout === 'focus' ? { cols: 150, rows: 40 } : { cols: 90, rows: 40 }));
+    const resize = vi.spyOn(Terminal.prototype, 'resize');
+    runIdle(); // whatever was queued before the switch (the prefetch)
+    resize.mockClear();
+    document.querySelector<HTMLButtonElement>('[data-layout-option="focus"]')!.click();
+    expect(resize.mock.calls, 'the shown tab, at once').toEqual([[150, 40]]);
+    // Tabs 2, 3 and 4 are hidden (3 and 4 in the other project): one each, in idle time only.
+    for (let i = 0; i < 3; i++) {
+      resize.mockClear();
+      runIdle();
+      expect(resize.mock.calls, `idle callback ${i + 1}`).toEqual([[150, 40]]);
+    }
+    resize.mockClear();
+    runIdle();
+    expect(resize, 'every tab fits: nothing more is queued').not.toHaveBeenCalled();
+    // Showing a hidden tab now: fitted (the FitAddon proposes its size), but it is that size already.
+    tabButtons()[1].click();
+    expect(resize, 'no reflow on the show').not.toHaveBeenCalled();
+    // And back to Agents: the same again, at the Agents size.
+    ws.receive({ type: 'attached', session: session(2, A), kitty_flags: 0, catch_up: true });
+    document.querySelector<HTMLButtonElement>('[data-layout-option="agents"]')!.click();
+    expect(resize.mock.calls).toEqual([[90, 40]]);
+    for (let i = 0; i < 3; i++) runIdle();
+    expect(resize.mock.calls).toHaveLength(4);
+    resize.mockClear();
+    row('Beta').click();
+    expect(resize, 'a project row after the switch: no reflow either').not.toHaveBeenCalled();
+  });
+
   it("the + menu starts a Claude session or a shell in the current project, from the agent adapters' words", async () => {
     const ws = await twoProjects();
     document.querySelector<HTMLButtonElement>('#new-session')!.click();
