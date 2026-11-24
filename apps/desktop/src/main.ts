@@ -24,6 +24,7 @@ import { ResizeSender, spawnSize } from './resize';
 import { planRestore } from './restore';
 import { FULL_RESET, SessionView } from './session';
 import { SLICE_BYTES, sliceAtLineEnds } from './slices';
+import { visibilityStep } from './visibility';
 import { loseContexts, releaseHidden, type WebglOps } from './webgl';
 
 /** What ensure_supervisor and find_supervisor return: the endpoint's port and token, nothing else. */
@@ -99,6 +100,8 @@ const kittySupported = (): boolean => features.includes(FEATURE_KITTY);
  * third of a core).
  */
 const pausing = (): boolean => features.includes(FEATURE_PAUSE);
+/** The page is hidden: the window is minimized (visibility.ts). */
+const pageHidden = (): boolean => document.visibilityState === 'hidden';
 /**
  * The Keyboard Map API's `code` -> unshifted character for the current layout (kitty's base key:
  * keys.ts `browserLayout`), refreshed whenever the window gets focus (the layout may have changed).
@@ -403,18 +406,38 @@ function activate(tab: Tab): void {
       send(msg.pause(left.view.info.session_id));
       left.view.pause();
     }
-    if (current(tab) && tab.view.isPaused) {
-      timeSwitch(tab, clicked);
-      // The PTY is told the pane's size before the resume: a snapshot then comes at that size,
-      // and xterm.js only parses it (a fit after it would reflow every line it holds).
-      if (tab.view.info.alive) tab.resize.sync(tab.term.cols, tab.term.rows);
-      send(msg.resume(tab.view.info.session_id));
-      tab.view.stream();
-    }
+    if (current(tab) && tab.view.isPaused) resume(tab, clicked, 'kaava:switch');
   }
   tab.term.focus();
   sendFocus();
 }
+
+/** Resumes the paused `tab`, now shown, and times it from `start` as the measure `name`. */
+function resume(tab: Tab, start: number, name: string): void {
+  timeSwitch(tab, start, name);
+  // The PTY is told the pane's size before the resume: a snapshot then comes at that size, and
+  // xterm.js only parses it (a fit after it would reflow every line it holds).
+  if (tab.view.info.alive) tab.resize.sync(tab.term.cols, tab.term.rows);
+  send(msg.resume(tab.view.info.session_id));
+  tab.view.stream();
+}
+
+/**
+ * The page hidden (the window minimized) pauses the tab shown, and shown again resumes it
+ * (visibility.ts), timed as `kaava:restore`: from the page shown to its catch-up drawn.
+ */
+document.addEventListener('visibilitychange', () => {
+  const tab = active;
+  if (!current(tab)) return;
+  const shown = { streaming: tab.view.isStreaming, paused: tab.view.isPaused, alive: tab.view.info.alive };
+  const step = visibilityStep(pageHidden(), shown, pausing() && link === 'open');
+  if (step === 'pause') {
+    send(msg.pause(tab.view.info.session_id));
+    tab.view.pause();
+  } else if (step === 'resume') {
+    resume(tab, performance.now(), 'kaava:restore');
+  }
+});
 
 let releaseQueued = false;
 /**
@@ -438,13 +461,14 @@ function afterFrames(n: number, fn: () => void): void {
 
 /**
  * Measures a tab switch: from the click to its catch-up (or replay) parsed and the next frame
- * drawn, as a `kaava:switch` performance measure (read with devtools, or over CDP).
+ * drawn, as a performance measure `name` (`kaava:switch`, or `kaava:restore` for the page shown
+ * again; read with devtools, or over CDP).
  */
-function timeSwitch(tab: Tab, start: number): void {
+function timeSwitch(tab: Tab, start: number, name: string): void {
   tab.view.onCaughtUp = (bytes) => {
     tab.view.onCaughtUp = undefined;
     const drawn = (): void => {
-      performance.measure('kaava:switch', { start, end: performance.now(), detail: { session: tab.view.info.session_id, bytes } });
+      performance.measure(name, { start, end: performance.now(), detail: { session: tab.view.info.session_id, bytes } });
     };
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(drawn);
     else drawn();
@@ -485,7 +509,8 @@ function restore(sessions: SessionInfo[]): void {
   }
   for (const s of plan.create) createTab(s);
   if (!active && order.length > 0) activate(order[0]);
-  const shown = current(active) ? active.view.info.session_id : null;
+  // While the page is hidden even the tab shown is paused: showing the page resumes it.
+  const shown = current(active) && !pageHidden() ? active.view.info.session_id : null;
   for (const id of plan.attach) {
     const view = tabs.get(id)?.view;
     if (pausing() && id !== shown) {

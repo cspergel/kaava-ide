@@ -1,10 +1,12 @@
 //! The Kaava window. Its job on the Rust side is to find or start the supervisor and tell the
 //! webview how to reach it (the webview then talks to the supervisor directly over WebSocket),
 //! and to set up the webview itself.
+use std::sync::Mutex;
+
 use kaava_ipc::{Endpoint, endpoint, launcher, paths};
 use serde::Serialize;
 use tauri::{
-    AppHandle, Config, Manager, Url, WebviewUrl, WebviewWindowBuilder,
+    AppHandle, Config, Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
     utils::config::{FrontendDist, WindowConfig},
 };
 
@@ -148,7 +150,8 @@ pub fn run() {
 /// Builds the main window (`create: false` in tauri.conf.json) on about:blank, turns off WebView2's
 /// browser shortcuts and the browser features a terminal has no use for, and only then loads the
 /// app: WebView2 applies `AreBrowserAcceleratorKeysEnabled` from the next navigation on, so the
-/// page must not load before it is set.
+/// page must not load before it is set. While the window is minimized its webview is hidden and
+/// asked to use less memory ([`Minimized`]).
 fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
     let mut config = app
         .config()
@@ -169,12 +172,46 @@ fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
         webview2::disable_tracking_prevention(&webview);
     })?;
     window.navigate(app_url)?;
+    let minimized = Mutex::new(Minimized::default());
+    let handle = window.clone();
+    window.on_window_event(move |event| {
+        // A minimize and a restore each resize the window; focus is a second chance to see either.
+        if !matches!(event, WindowEvent::Resized(_) | WindowEvent::Focused(_)) {
+            return;
+        }
+        let Ok(now) = handle.is_minimized() else { return };
+        let Some(change) = minimized.lock().unwrap_or_else(|e| e.into_inner()).update(now) else { return };
+        if let Err(e) = handle.with_webview(move |webview| webview2::set_minimized(&webview, change)) {
+            eprintln!("could not tell the webview the window was {}: {e}", if change { "minimized" } else { "restored" });
+        }
+    });
     #[cfg(debug_assertions)]
     if std::env::var_os("KAAVA_DEVTOOLS").is_some_and(|v| !v.is_empty()) {
         // F12 and Ctrl+Shift+I are browser shortcuts, off above; debug builds open devtools on request.
         window.open_devtools();
     }
     Ok(())
+}
+
+/// Whether the window is minimized, as the webview was last told; [`Minimized::update`] says when
+/// to tell it again. Minimized, the webview is hidden (`IsVisible` false, as Microsoft asks apps
+/// to do on minimize and wry does not: Chromium then throttles the page's timers and stops
+/// drawing) and its memory target is Low (WebView2 trims its working set; scripts keep running,
+/// so the WebSocket to the supervisor stays up; never `TrySuspend`, which would stop them).
+/// Restored, both go back. The page sees `document.visibilityState` change, and pauses the tab
+/// shown while it is hidden (main.ts; `visibility.ts`).
+#[derive(Debug, Default)]
+struct Minimized(bool);
+
+impl Minimized {
+    /// `Some(minimized)` when the window has just been minimized (`true`) or restored (`false`);
+    /// `None` when that is what the webview was last told.
+    fn update(&mut self, minimized: bool) -> Option<bool> {
+        (self.0 != minimized).then(|| {
+            self.0 = minimized;
+            minimized
+        })
+    }
 }
 
 /// Brings the main window to the front (a second launch of Kaava asked for it).
@@ -222,7 +259,8 @@ fn app_url(config: &Config, window: &WindowConfig, dev: bool) -> tauri::Result<U
 mod webview2 {
     use tauri::webview::PlatformWebview;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE, ICoreWebView2_13, ICoreWebView2Profile3, ICoreWebView2Settings3,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
+        ICoreWebView2_13, ICoreWebView2_19, ICoreWebView2Profile3, ICoreWebView2Settings3,
     };
     use windows_core::Interface;
 
@@ -258,6 +296,20 @@ mod webview2 {
         }
     }
 
+    /// The window was minimized (`true`) or restored (`false`): see `Minimized` in lib.rs.
+    pub fn set_minimized(webview: &PlatformWebview, minimized: bool) {
+        let level = if minimized { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+        let controller = webview.controller();
+        // SAFETY: as above.
+        let result = unsafe {
+            controller
+                .SetIsVisible(!minimized)
+                .and_then(|()| controller.CoreWebView2()?.cast::<ICoreWebView2_19>()?.SetMemoryUsageTargetLevel(level))
+        };
+        if let Err(e) = result {
+            eprintln!("could not set the WebView2 visibility and memory target (minimized: {minimized}): {e}");
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -266,6 +318,7 @@ mod webview2 {
 
     pub fn disable_browser_shortcuts(_webview: &PlatformWebview) {}
     pub fn disable_tracking_prevention(_webview: &PlatformWebview) {}
+    pub fn set_minimized(_webview: &PlatformWebview, _minimized: bool) {}
 }
 
 #[cfg(test)]
@@ -349,6 +402,19 @@ mod tests {
             assert!(path.is_file(), "{} is not there", path.display());
             assert_eq!(path.file_name().unwrap().to_str(), target.as_str(), "{src}");
         }
+    }
+
+    /// The webview is told once per minimize and once per restore, however many resizes and focus
+    /// changes come in between, and not at all before the first minimize.
+    #[test]
+    fn the_webview_is_told_of_each_minimize_and_restore_once() {
+        let mut m = Minimized::default();
+        assert_eq!(m.update(false), None, "a resize of a window never minimized");
+        assert_eq!(m.update(true), Some(true), "minimized");
+        assert_eq!(m.update(true), None, "still minimized");
+        assert_eq!(m.update(false), Some(false), "restored");
+        assert_eq!(m.update(false), None, "a resize after the restore");
+        assert_eq!(m.update(true), Some(true), "minimized again");
     }
 
     #[test]

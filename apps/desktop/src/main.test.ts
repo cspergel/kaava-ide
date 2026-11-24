@@ -136,7 +136,14 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  delete (document as { visibilityState?: unknown }).visibilityState; // setVisibility's, if any
 });
+
+/** The page hidden or shown, as WebView2 does it when the desktop minimizes or restores the window. */
+function setVisibility(state: 'hidden' | 'visible'): void {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
 
 describe('main.ts tells a supervisor that lists `focus` which tab is shown', () => {
   it('after the restore, once its tabs are attached', async () => {
@@ -385,6 +392,77 @@ describe('main.ts streams only the tab shown from a supervisor that lists `pause
     ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
     ws.receive({ type: 'exited', session_id: 2, exit_code: 0 });
     expect(tabButtons().map((b) => b.classList.contains('exited'))).toEqual([false, true]);
+  });
+});
+
+describe('main.ts pauses the tab shown while the page is hidden (the window minimized), and catches it up when shown', () => {
+  const FEATURES = ['focus', 'kitty', 'pause'];
+  const restores = (): PerformanceMeasure[] =>
+    (performance.getEntriesByName('kaava:restore') as PerformanceMeasure[]).filter((m) => m.startTime >= testStart);
+
+  it('hidden: the tab shown is paused; shown: it is resumed, its catch-up appended and timed', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0 });
+    const from = ws.sent.length;
+    setVisibility('hidden');
+    expect(ws.since(from)).toEqual(['pause 1']);
+    const shown = ws.sent.length;
+    setVisibility('visible');
+    expect(ws.since(shown)).toEqual(['resume 1']);
+    const writes = await spyWrites();
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0, catch_up: true });
+    ws.receiveOutput(1, 'what arrived meanwhile');
+    expect(writes).toEqual(['', '', 'what arrived meanwhile']); // no reset: appended to what it had
+    await vi.waitFor(() => expect(restores()).toHaveLength(1));
+    expect(restores()[0].detail).toEqual({ session: 1, bytes: 22 });
+    expect(switches()).toHaveLength(0);
+  });
+
+  it('tab switches still pause and resume as before once the page is shown again', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0 });
+    setVisibility('hidden');
+    setVisibility('visible');
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0, catch_up: true });
+    const from = ws.sent.length;
+    tabButtons()[1].click();
+    expect(ws.since(from)).toEqual(['pause 1', 'resize 2', 'resume 2', 'focus 2']);
+  });
+
+  it('a reconnect while hidden pauses the tab shown as well; showing the page resumes it', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    setVisibility('hidden');
+    ws.drop();
+    const again = await vi.waitFor(() => FakeSocket.all[1] ?? Promise.reject(new Error('no reconnect yet')), { timeout: REFIND_DELAY_MS + 2000 });
+    again.open();
+    welcome(again, FEATURES);
+    const from = again.sent.length;
+    again.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    expect(again.since(from)).toEqual(['pause 1', 'pause 2', 'focus 1']);
+    const shown = again.sent.length;
+    setVisibility('visible');
+    // Its size first, as for any tab not attached on this connection.
+    expect(again.since(shown)).toEqual(['resize 1', 'resume 1']);
+  });
+
+  it('an ended tab is not paused; a supervisor without pause is sent nothing', async () => {
+    const ws = await start(FEATURES);
+    ws.receive({ type: 'sessions', sessions: [session(1)] });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0 });
+    ws.receive({ type: 'exited', session_id: 1, exit_code: 0 });
+    const from = ws.sent.length;
+    setVisibility('hidden');
+    setVisibility('visible');
+    expect(ws.since(from)).toEqual([]);
+    const old = await start(['focus']);
+    old.receive({ type: 'sessions', sessions: [session(1)] });
+    const before = old.sent.length;
+    setVisibility('hidden');
+    setVisibility('visible');
+    expect(old.since(before)).toEqual([]);
   });
 });
 
