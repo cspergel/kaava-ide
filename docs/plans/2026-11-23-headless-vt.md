@@ -192,21 +192,23 @@ In WebView2 a 4 MiB replay measured 91–118 ms click-to-drawn, about 2.3× this
 
 Each is measured in Task 12. A FAIL blocks the merge, or gets a recorded deferral with the user's agreement.
 
-| # | Gate | Budget | Research |
-|---|---|---|---|
-| G1 | Supervisor CPU, `--scenario flood` (fast client), engine on vs off, median of ≥ 4 rounds each | ≤ +3 points of one core | within noise; ≈ 2.2 % expected |
-| G2 | Engine parse throughput, flood and claude-like, 4 KiB chunks | ≥ 150 MiB/s | 196 / 202–208 |
-| G3 | Echo latency (unchanged gates) | idle p95 ≤ 1 ms, p99 ≤ 5 ms; flood p95 ≤ 15 ms, p99 ≤ 50 ms | idle 0.20 / 0.27 / 0.31 |
-| G4 | One busy session at 120×30 (engine + cold + raw ring; counting allocator) | ≤ 4 MiB; empty session ≤ 0.5 MiB | design ≈ 3.0 MiB |
-| G5 | Supervisor private bytes, 20 sessions (`--scenario agents --fill-lines 10000`) | ≤ 130 MiB | design ≈ 80 MiB |
-| G6 | Snapshot build under the `sessions` lock | ≤ 2 ms; frame ≤ 1.1 MB for 10 000 lines | 0.65 ms / 1 000 lines; 782 KB / 10 030 |
-| G7 | Tab show, click to drawn (WebView2, `kaava:switch`): a 10 000-line tab restored hidden; a quiet 4 MiB tab; the tab flooding at 3.7 MiB/s | ≤ 50 ms each | today 94–118 ms |
-| G8 | Fidelity at fixed size (claude-like, flood-tail, torture) vs reference xterm.js, erased vs written cells told apart | 0 differing cells; cursor, modes and title equal | 0 / 0 / 720 (attributes P6 adds) |
-| G9 | **Reflow:** the engine grid vs reference xterm.js after every resize: the recorded scenarios (Task 6) and ≥ 2 000 random seeds | 0 differing cells, `isWrapped`, cursor and saved cursor equal, after every step | today: 0 with the cursor on the last row, up to 70 % otherwise |
-| G10 | Widths, every codepoint | 0 mismatches | 1 146 before P3 |
-| G11 | Round trip: engine → snapshot → fresh engine → snapshot | byte for byte equal | (new) |
-| G12 | Queries: CPR, DSR 5, DECRQM, DA1 and kitty answered exactly once, and identical to xterm.js's replies (fixture) | exact | (new) |
-| G13 | Engine resize (P7) at 120 ↔ 80 columns with a full hot history (≈ 2 500 rows), under the lock | ≤ 3 ms | (new) |
+Final results: Task 12, "As built" (release builds on this PC, 2026-11-24, at `5aa438d`).
+
+| # | Gate | Budget | Research | Final | Result |
+|---|---|---|---|---|---|
+| G1 | Supervisor CPU, `--scenario flood` (fast client), engine on vs off, median of ≥ 4 rounds each | ≤ +3 points of one core | within noise; ≈ 2.2 % expected | (a) bench flood **+1.8** (19.1 vs 17.3); (b) the same 8 claude-like + 1 flood with no client attached **+3.7** (17.2 vs 13.5); (c) `yes` through ConPTY **+35** (38.7 vs 3.7) | (a) PASS; (b) **FAIL** by 0.7; (c) **FAIL** |
+| G2 | Engine parse throughput, flood and claude-like, 4 KiB chunks | ≥ 150 MiB/s | 196 / 202–208 | parse 259 / 250 (torture 171); `Engine::feed` with the cold writer 142 / 228 (torture 142) | PASS (the parse); `Engine::feed` on flood 8 short |
+| G3 | Echo latency (unchanged gates) | idle p95 ≤ 1 ms, p99 ≤ 5 ms; flood p95 ≤ 15 ms, p99 ≤ 50 ms | idle 0.20 / 0.27 / 0.31 | idle p95 0.28–0.30, p99 0.32–0.44; flood p95 0.11–0.14, p99 0.15–0.31; 20 sessions p95 0.29, p99 0.35–0.41 ms | PASS |
+| G4 | One busy session at 120×30 (engine + cold + raw ring; counting allocator) | ≤ 4 MiB; empty session ≤ 0.5 MiB | design ≈ 3.0 MiB | 3.47 MiB (0.50 raw ring, 2.72 engine); 0.24 MiB with 10 lines | PASS |
+| G5 | Supervisor private bytes, 20 sessions (`--scenario agents --fill-lines 10000`) | ≤ 130 MiB | design ≈ 80 MiB | 78.0 / 78.4 MiB | PASS |
+| G6 | Snapshot build under the `sessions` lock | ≤ 2 ms; frame ≤ 1.1 MB for 10 000 lines | 0.65 ms / 1 000 lines; 782 KB / 10 030 | 0.42 ms, 939 KB for 10 031 lines | PASS |
+| G7 | Tab show, click to drawn (WebView2, `kaava:switch`): a 10 000-line tab restored hidden; a quiet 4 MiB tab; the tab flooding at 3.7 MiB/s | ≤ 50 ms each | today 94–118 ms | 14.8 / 12.8; 9.9 / 17.2; 35.3 / 36.8 first, 26.6–47.8 later; catch-ups 10.0–13.1 ms | PASS |
+| G8 | Fidelity at fixed size (claude-like, flood-tail, torture) vs reference xterm.js, erased vs written cells told apart | 0 differing cells; cursor, modes and title equal | 0 / 0 / 720 (attributes P6 adds) | 0 / 0 / 0 (`snapshot.fidelity.test.ts`); differential 2 000 + 2 000 live: 0 unexplained | PASS |
+| G9 | **Reflow:** the engine grid vs reference xterm.js after every resize: the recorded scenarios (Task 6) and ≥ 2 000 random seeds | 0 differing cells, `isWrapped`, cursor and saved cursor equal, after every step | today: 0 with the cursor on the last row, up to 70 % otherwise | 22 scenarios + 96 + 24 found; 2 000 seeds with resizes and 2 000 at a fixed size: 0 grid differences | PASS |
+| G10 | Widths, every codepoint | 0 mismatches | 1 146 before P3 | 0 | PASS |
+| G11 | Round trip: engine → snapshot → fresh engine → snapshot | byte for byte equal | (new) | every committed case | PASS |
+| G12 | Queries: CPR, DSR 5, DECRQM, DA1 and kitty answered exactly once, and identical to xterm.js's replies (fixture) | exact | (new) | 71 fixture cases, `REPLIES_KNOWN` empty | PASS |
+| G13 | Engine resize (P7) at 120 ↔ 80 columns with a full hot history (≈ 2 500 rows), under the lock | ≤ 3 ms | (new) | 0.92 ms (120 ↔ 80), 1.02 ms (60 ↔ 40) | PASS |
 
 ---
 
@@ -717,7 +719,7 @@ How it runs:
     - `HiddenPen`: a link or style the pen holds without `HAS_EXTENDED` where the saved pen is not the one in use. Only `?1047` with an alternate-slot DECSC/DECRC would make it.
     - `SavedAbove`: the saved line above the screen, absolute in xterm.js, which ED 3 then moves.
     - `AltTail`, `ColdReflow`.
-    - `AfterResize`: 30 reflow seeds, not identified yet. The drawn history ends rows short after resizes.
+    - `AfterResize`: 30 reflow seeds, not identified yet. The drawn history ends rows short after resizes. Identified since (Task 12's "As built"): 3 were the snapshot's and are fixed, 19 are `AltMaxLength` and 8 are `AltSavedOffScreen`, and the catch-all is gone.
   - Link fields are masked after the continuation where the state holds a link: which cells share one xterm.js link (one OSC 8 across rows) is not written.
 - **Live, 2 000 seeds each, at 0e1cf5e** (0 unexplained in every run, before and after the continuation):
   - **differential, All:** 0 engine-grid (the 4 zero-width seeds match since P23), 182 named: DeadLink 174, ReflowOnlyCell 5, PendingWrapOverErased 3. 9 throws.
@@ -815,7 +817,7 @@ How it runs:
 - **G2, the parse alone** (Term + Processor, 4 KiB chunks, best of 5), flood-tail / claude-like / torture, MiB/s: 245 / 230 / 170 at da9cb2b, 274 / 259 / 151–156 after P18 and P24. P18 validates the input once more (torture is mostly non-ASCII) and lets the ground state skip its own validation; `Engine::feed`: 158 / 211 / 142.
 - **Licence:** `vendor/alacritty_terminal/LICENSE-xterm.js` and `vendor/vte/LICENSE-xterm.js` hold the `@xterm/xterm` 6.0.0 package's MIT notice, referenced from both READMEs for the ported files and data (fbc9e4e).
 - **Live counts at 3d10116** (release, 2 000 seeds each), all four runs pass: reflow fuzz with resizes 0 grid differences (187 named, 4 known, 40 where xterm.js became inconsistent), at a fixed size 0 (1 named); differential, All 0 engine-grid and 0 pinned (182 named, 9 throws), settled 0 engine-grid (147 named, 8 throws).
-- **Left:** DECALN still fills with the default pen where xterm.js's `screenAlignmentPattern` uses the current `fg` / `bg` (found while porting DECSCA; no fuzz alphabet sends DECALN; not fixed here).
+- **Left then, done since (P25, c4c2ebf):** DECALN filled with the default pen where xterm.js's `screenAlignmentPattern` uses the current `fg` / `bg`. It also left the cursor where it was, and covered only the screen's width. See Task 12's "As built".
 
 ---
 
@@ -1286,6 +1288,108 @@ The runs:
 - **G9:** the fuzz at 2 000 seeds, from Task 6, rerun on the final tree.
 
 **Commit:** `perf: headless VT gates measured`.
+
+**As built (2026-11-24, at `5aa438d`): every gate measured.** The gates table above has the results. All runs are on this PC (Windows 11 26200, 16 logical cores), with release builds in scratch target dirs, a scratch `KAAVA_STATE_DIR` per run, and the user's own Kaava (`target\debug`, `%LOCALAPPDATA%\Kaava`) left running and untouched. "Engine off" is the same tree with `Session::send`'s final `Engine::feed` call removed, which was the shadow variant of Task 7; queries still feed up to their mark. Every run's output is kept under the session scratchpad (`fin/m/out-*`).
+
+**First, the cleanups this pass made** (each in its own commit):
+- **Two flaky e2e tests (b53692d).**
+  - `server_e2e::a_hidden_tabs_cpr_is_answered_within_100_ms` waited for its helper by attaching and detaching a channel every 20 ms. An attachment is a live client while it lasts, so a CPR delivered in that window was left to it and never answered ("cpr timeout"); load widened the window. Holding the poll's attachment for 150 ms made all five queries time out. The test now reads `SessionManager::raw_scrollback` (new, read without subscribing); with the same 150 ms hold it passes.
+  - `supervisor_process::stop_waits_for_a_supervisor_that_is_already_shutting_down`: its stand-in (`PING -n 600`) now runs until the test ends it, after `stop` said it is waiting and kept waiting for 2 s. Mutants killed: `stop` returning at once; a closed port taken as "not running".
+  - A third, found by the ten runs (d715f83): `server_e2e::pausing_and_resuming_a_streaming_tab_loses_and_repeats_nothing` requires frames that went out merged. Under the parallel load its session wrote slower than its tab read, so nothing queued ("no frame was merged", 1 of 3 runs). If nothing merged while flicking, the shown tab now stops reading for a moment until frames merge. With the flood slowed to 96 KiB/s, the old test fails and the new one passes.
+  - **Proof:** 10 consecutive `cargo test --workspace` runs, each while every workspace test binary ran a second time alongside (`par.sh`: all 30 at once), with 0 failures in either (below).
+- **DECALN, P25 (c4c2ebf).** It now follows xterm.js's `screenAlignmentPattern`:
+  - the cursor goes home first: the region's top in origin mode, where the rows above stay;
+  - every row from there is filled over its whole length;
+  - each `E` has the pen's colours, SGR flags and DECSCA protection, with a new, empty `extended`;
+  - combined strings go.
+
+  Red first: five `differential-found/decaln-*` streams and the reflow scenario `decaln_fills_the_alternate_screens_whole_rows`. Seven mutants killed.
+- **The 30 `AfterResize` seeds, identified (5c9d1cf).** The continuation check was bisected to the byte where the drawn terminal starts to differ, and xterm.js's hidden alternate buffer was read at that point.
+  - **3 were the snapshot's: fixed** (seeds 1226, 1249, 1750). The alternate buffer's saved cursor was saved at a pending wrap. xterm.js keeps that as the number `cols` across a resize while the buffer is hidden, and the snapshot wrote it as `savedX == cols` at the new width. `alt_saved_cursor` now writes `savedX` as it is.
+  - **P26**, found beside it: DECRC also dropped P23's `cols + 1` once the buffer was widened. The vendor patch also adds the accessor `Term::xterm_alt_max_length`.
+  - **19 are `AltMaxLength`**. The alternate buffer's `maxLength` is more than its rows, since xterm.js never shrinks it while the buffer is empty. A line scrolled off its top therefore stays as history, where a fresh terminal drops it. Only a resize makes this, so no snapshot can write it.
+  - **8 are `AltSavedOffScreen`**: the hidden alternate buffer's saved cursor is past `cols + 1` or below the screen, where CUP cannot put it.
+
+  `accept::hidden_state` now names these two reasons; the catch-all is gone. Both are per-seed and apply after the continuation only, because what follows the difference cascades (a DECRC that lands on another row moves everything printed after it), so a spot cannot bound it.
+- **Task 12's bench options (5aa438d).** `kaava-echo-bench --fill-lines N` makes every hidden session first write N flood lines (`kaava-loadgen flood --frames N`).
+
+**The four live fuzzers on the final tree** (release, 2 000 seeds or cases each, the commands of Task 5's "As built"): all pass.
+
+| Run | Grid | Unexplained | Named in the snapshot | After the continuation | Reference threw |
+|---|---|---|---|---|---|
+| reflow, with resizes | 0 | 0 | 187: AltHistory 99, ReflowOnlyCell 53, SavedOffScreen 42, PendingWrapOverErased 9, PenNullInTheLastCell 3 | AltMaxLength 19, AltSavedOffScreen 8, SavedAbove 35 (4 known) | 40 |
+| reflow, fixed size | 0 | 0 | 1: PendingWrapOverErased | SavedAbove 14 | 0 |
+| differential, All | 0 | 0 | 182: DeadLink 174, ReflowOnlyCell 5, PendingWrapOverErased 3 | none | 9 |
+| differential, settled | 0 | 0 | 147: DeadLink 138, ReflowOnlyCell 8, PendingWrapOverErased 4 | HiddenPen 2 | 8 |
+
+**G1, the supervisor's CPU added by the engine** (% of one core, `perf-sample.ps1` over 20 s during the hold). 4 rounds each, alternating on and off:
+
+| Load | Engine on | Engine off | Median added | Gate (+3) |
+|---|---|---|---|---|
+| (a) `kaava-echo-bench --scenario flood` (1 visible + 8 claude-like + 1 flood, all on the bench's fast connection); flood 4.7–4.9 MiB/s | 19.22, 18.61, 19.69, 18.91 (median 19.07) | 17.67, 17.43, 17.19, 16.73 (17.31) | **+1.8** | PASS |
+| (b) the agents-all-day load: 8 claude-like + 1 flood, no client attached (each session as a held hidden tab is to the supervisor); flood 4.6–4.9 MiB/s | 17.28, 17.20, 17.28, 16.42 (17.24) | 14.09, 13.54, 13.46, 11.76 (13.50) | **+3.7** | **FAIL** by 0.7 |
+| (c) Git for Windows' `yes.exe` in a shell, through ConPTY | 38.06, 39.31, 37.21, 39.31 (38.7) | 3.81, 3.66, 4.36, 2.96 (3.7) | **+35** | **FAIL** |
+
+- **(a) and (b) are the same flood, and the engine costs about 2 points more in (b).** In (a) the bench's client takes the whole stream, which costs the supervisor as much with the engine as without. The engine's own cost is what parsing 4.7 MiB/s of the loadgen's short coloured lines at about 140 MiB/s comes to, about 3.4 % of a core. (b) measures that alone, and its every on-round is above every off-round. The research's "within noise" (Task 7: +2.9) was measured the way (a) is.
+- **(c): ConPTY delivers a `yes` flood at 16.1 MiB/s (15.9–16.4) with the engine off, and 13.4 MiB/s (13.3–13.5) with it on.** OpenConsole hands over large reads here, about 22 000 context switches a second against 110 000 for the loadgen flood, so without the engine the supervisor costs only 3.7 %.
+  - The engine parses `y\r\n` at about 40 MiB/s in 64 KiB chunks (`vendored_engine::p24_short_line_floods_feed_fast_enough`: 40.0; 26.4 in 4 KiB). Each line is a scrolled row and a cold line, which caps it at about a third of a core.
+  - Parsing under the `sessions` lock on the reader thread also slows the reads, so the program writes 17 % less.
+  - This is the cost of a hidden tab holding a real short-line flood. P24 halved it, and what is left per row is the cold writer's (`Rows::cold_row`, `Cold::push_row` / `evict`).
+- **Typical case, 8 claude-like tabs and no flood:** supervisor 0.08 / 0.23 % with the engine, 0.08 / 0.08 % without, about 220 context switches a second.
+- **Idle, 9 shells at their prompt:** supervisor 0.08 / 0.00 %, 6.8 / 7.8 context switches a second (the `\Thread(kaava-supervisor*)\Context Switches/sec` counters, filtered by pid).
+
+**G2:** `cold::tests::cold_writer_throughput` (release, 4 KiB chunks, best of 9), MiB/s:
+
+| Stream | The parse alone (drain) | Serialize | `Engine::feed` |
+|---|---|---|---|
+| flood | 259.4 | 165.0 | 141.7 |
+| claude-like | 249.5 | 235.8 | 228.2 |
+| torture | 171.1 | 156.1 | 141.8 |
+
+Short lines (`short_line_flood_throughput`, 4 KiB), MiB/s: LF 11.3, CRLF 23.5, `y\r\n` 26.6, `hello world\r\n` 74.0, `line\e[K\r\n` 65.4, 120-column lines 237.2.
+
+**G3, echo latency** (`kaava-echo-bench`, 300 samples each, engine on), p50 / p95 / p99 in ms:
+- idle (8 runs): 0.20–0.21 / 0.28–0.30 / 0.32–0.44;
+- under the hidden flood (4 runs): 0.08 / 0.13–0.14 / 0.21–0.31;
+- with 20 sessions, 19 of them filled with 10 000 lines (2 runs): 0.19 / 0.29 / 0.35–0.41;
+- largest single sample 0.92 ms.
+
+**G4** (`session_memory`, release, through ConPTY): 0.24 MiB for a session with 10 lines. 3.47 MiB with 20 000 flood lines: 0.50 MiB of raw ring and 2.72 MiB of engine (hot and cold).
+
+**G5** (`--scenario agents --fill-lines 10000 --settle-secs 10`, 2 runs): supervisor private 78.4 / 78.0 MiB, working set 77 MiB. For comparison, the bench flood load (10 sessions) holds 12.3–12.8 MiB with the engine and 8.1–8.5 MiB without.
+
+**G6** (`snapshot_of_10k_flood_lines…`, release): 0.42 ms and 938 921 bytes for 10 031 lines.
+
+**G7** (the G7 harness of Task 11; a release desktop with the identifier `ai.kaava.desktop.g7test`, a scratch state dir and WebView2 profile; 11 restored tabs at 160x45; the pane 156x45), ms, orders A / B:
+
+| Show | A | B |
+|---|---|---|
+| 10 000-line tab, first show | 14.8 | 12.8 |
+| quiet 4 MiB Claude tab, first show | 9.9 | 17.2 |
+| flood tab (4.5–4.7 MiB/s), first show | 35.3 | 36.8 |
+| flood tab, later shows (812 KB snapshots) | 37.4, 26.6, 31.0 | 35.5, 47.8, 29.9 |
+| a quiet tab hidden for 10 s (catch-up) | 13.1, 12.5 | 10.0, 13.1 |
+
+**G13** (`reflow_fixtures`, ignored, release): the slowest resize was 0.92 ms (120 ↔ 80, up to 750 rows) and 1.02 ms (60 ↔ 40, up to 1 485 rows).
+
+**The whole app.** `perf-sample.ps1 -DesktopPid` covers the release desktop (scratch identifier) and its supervisor; the load is as in the Windows Terminal comparison (160x45 tabs, tab 1 shown, the rest hidden, restored by the UI); 60 s, after 25 s to settle. % of one core:
+
+| Load | UI | Supervisor | Kaava overhead | Working set / private, MiB |
+|---|---|---|---|---|
+| agents-all-day: 8 claude-like + 1 flood | 3.36 / 3.46 | 17.30 / 17.06 | **20.65 / 20.52** | 430 / 248–252 |
+| typical: 8 claude-like, no flood | 3.69 / 5.02 | 0.60 / 0.75 | **4.29 / 5.77** | 429 / 254–255 |
+| idle: 9 shells at their prompt | 1.53 / 0.86 | 0.00 / 0.00 | **1.53 / 0.86** | 396–402 / 217 |
+
+Against the same load in Windows Terminal 1.25 (results doc: 25.9 % of a core, 160 MiB working set, 206 MiB private), Kaava's overhead is 20.5–20.7 %. It was 59.7 % before hidden tabs were paused, and 18–20 % after (supervisor 14.6–15.6), both before the engine. The engine's share is the supervisor's rise to 17.1–17.3, about 2 points. The UI is not quite idle with nothing happening, at 0.9–1.5 %. That is probably the shown tab's blinking cursor (`cursorBlink`) and WebView2's own timers, which this plan did not change; its wakeups were not counted.
+
+**Ten runs under load.** Each of 10 consecutive `cargo test --workspace` runs had every workspace test binary running a second time beside it (`par.sh`). Results: all 10 passed with 0 failures, and so did every binary of the 10 loads (32 test binaries a run). Before d715f83, run 2 of 3 had failed in `pausing_and_resuming_a_streaming_tab_loses_and_repeats_nothing`.
+
+**What fails, and why:**
+- **G1 (b), +3.7 against +3, and G1 (c), +35.** Both are the engine's per-row cost on short lines, mostly the cold writer. A real `yes` flood in a hidden tab costs about a third of a core and slows the program by 17 %. Ways out, none built:
+  - write cold lines lazily, from the rows at drain time in batches, or keep drained rows raw until a snapshot needs them;
+  - let a held session skip the cold writer for a line the cold cap will evict before any snapshot could read it;
+  - feed the engine outside the `sessions` lock, on the session's own thread (Risk 7).
+- **G2's `Engine::feed` on flood, 142 MiB/s.** The gate is the parse (259, a PASS), but with the cold writer a flood is 8 MiB/s under the 150. This is the same cost as above.
 
 ---
 

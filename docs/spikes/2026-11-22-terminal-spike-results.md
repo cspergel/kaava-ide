@@ -129,3 +129,38 @@ The first build of the policy, before those two fixes, measured 22-25 %.
 Typing during a replay is not held back. The whole-replay cases go away with the headless terminal in the supervisor (next task), which replaces the replay with a screen snapshot.
 
 Also found and fixed: `pnpm tauri build` (release) did not rebuild `target\release\kaava-supervisor.exe` or copy the bundled ConPTY next to it, so a release build would have shipped a stale supervisor on the inbox conhost. The cause: `prepare-supervisor.mjs` took `TAURI_ENV_DEBUG === 'false'` to mean a release build, but the Tauri CLI sets that variable only for debug builds (`true`) and leaves it unset for a release one. It now decides from the Tauri CLI's other variables (and takes `--release` / `--debug`), with a test, and a real release build was checked to rebuild the supervisor and put both ConPTY files beside it.
+
+## Final measurements: the headless terminal in the supervisor (2026-11-24)
+
+**In short:** the supervisor now keeps a full copy of every tab's terminal, and tabs show fast. Every tab shows in under 50 ms: a tab with 10 000 lines of history in about 13–15 ms (it was 85–118 ms), the flooding tab in 27–48 ms. Under the Windows Terminal comparison's load, Kaava costs 20.5–20.7 % of a core against Windows Terminal's 25.9 %. With 8 Claude-like tabs and no flood it costs 4–6 %, and with nothing happening about 1 %, all of it the UI. Twenty tabs, each with 10 000 lines, hold 78 MiB in the supervisor. Typing latency is unchanged at about 0.3 ms.
+
+The cost is a fast stream of short lines in a hidden tab. Keeping that tab's terminal costs about 3.7 points of a core for the test-runner flood, against a budget of 3. For a real `yes` it costs about 35 points, and the program writes 17 % slower.
+
+Measured on this PC with release builds, each in its own scratch state and WebView2 profile, beside the user's Kaava. The Windows Terminal figures are the ones above (same PC, same load). Details and every round are in `docs/plans/2026-11-23-headless-vt.md`, Task 12's "As built".
+
+**Whole app, % of one core** (60 s, tabs at 160x45, tab 1 shown, the rest hidden):
+
+| Load | Kaava UI | Supervisor | Kaava overhead | Windows Terminal 1.25 |
+|---|---|---|---|---|
+| 8 claude-like + 1 flood (~4.6 MiB/s) | 3.4 / 3.5 | 17.3 / 17.1 | **20.7 / 20.5** | **25.9** |
+| 8 claude-like, no flood | 3.7 / 5.0 | 0.6 / 0.8 | **4.3 / 5.8** | not measured |
+| idle: 9 shells at their prompt | 1.5 / 0.9 | 0.0 / 0.0 | **1.5 / 0.9** | not measured |
+
+- **Memory:** Kaava's working set is 430 MiB and its private bytes 248–252 MiB, against Windows Terminal's 160 / 206 MiB. The supervisor's share is 19 MiB; the rest is mostly WebView2's fixed baseline, as before.
+- **Kaava over time on the first load:** 59.7 % (hidden tabs parsed in the UI), then 18–20 % (hidden tabs paused, supervisor 15 %), now 20.5–20.7 % with the engine (supervisor 17 %).
+
+**Supervisor CPU added by the engine** (the plan's gate G1: at most +3 points; engine on against the same build with the engine not fed, median of 4 rounds):
+
+| Load | Added | Result |
+|---|---|---|
+| the echo bench's flood (a fast client takes everything) | +1.8 (19.1 vs 17.3) | PASS |
+| 8 claude-like + 1 flood, no client attached | +3.7 (17.2 vs 13.5) | **FAIL**, by 0.7 |
+| `yes` in a shell, through ConPTY (16.1 MiB/s without the engine, 13.4 with) | +35 (38.7 vs 3.7) | **FAIL** |
+
+The engine parses a terminal's output at 250–260 MiB/s, but short lines cost per line: each one scrolls a row out of the screen, and the supervisor writes it to the tab's stored history. For `y\r\n` that comes to about 40 MiB/s. Batching or deferring that history write is the way out; it is not built.
+
+**Tab show, click to drawn** (G7, budget 50 ms), ms: the 10 000-line tab 14.8 / 12.8; the quiet 4 MiB Claude tab 9.9 / 17.2; the flood tab 35.3 / 36.8 first, 26.6–47.8 later; a tab hidden for 10 s 10.0–13.1.
+
+**Echo latency** (p95 / p99, ms): idle 0.28–0.30 / 0.32–0.44; under a hidden flood 0.13–0.14 / 0.21–0.31; with 20 sessions 0.29 / 0.35–0.41.
+
+**Idle:** the supervisor uses 0.0–0.1 % of a core with 9 idle shells, and wakes about 7 times a second (its threads' context switches). With 8 claude-like tabs it wakes about 220 times a second at 0.1–0.2 %.
