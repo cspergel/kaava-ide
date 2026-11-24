@@ -622,11 +622,13 @@ The user's decisions (2026-11-23). They are final and are applied throughout thi
 | 15 | Isolation and collisions | Isolated sessions run in their own worktree ("own copy · branch"). Two shared sessions editing one file get a calm banner in both panes with **Isolate this session** and **Pause one**. Design only: detection comes from read-only transcript tailing (Spy), worktrees from the Phase 0 repo-safety research. | §7c |
 | 16 | Build Map | Mission Control → Build Map, with a header chip ("Phase 2/4 · 6/10"): phases, tasks, dependencies, a scrubbable timeline and plan revisions. Counts only, never percentages. Read-only from the lead's plan file, git and test results. | §7d |
 
-**Open questions from round 2:**
+**Round 2, resolved** (approved by the user, 2026-11-23):
 
-1. **Isolating a running session.** A Claude session can't change folder. Should Kaava resume it inside the new worktree, or start fresh with a recovery brief? This depends on the Claude Code sessions research.
-2. **Failed toasts** stay until handled, like Needs you. Should they fold into the bell after 8s, like Done?
-3. **The plan file.** Is `docs/BUILD-PLAN.md` with a fenced JSON block the right default, and should a playbook step seed one for existing projects?
+| # | Topic | Decision | Where it shows |
+|---|---|---|---|
+| 17 | Isolating a running session | Start a **fresh session in the new worktree**, handed a **recovery brief** of what the old session was doing (the session-recovery feature). Keep the old session viewable. Revisit after the Claude Code sessions research, in case resuming across folders becomes possible. | §7c |
+| 18 | Failed toasts | **Fold into the bell after about 8 s**, like Done. The project's red Failed badge stays until the project is visited, so a failure is never missed. | §7, §7a |
+| 19 | Plan file | **`docs/BUILD-PLAN.md`** in each project, with a fenced JSON block that the lead agent keeps current. A **"Create a build plan"** playbook step sets one up for existing projects. | §7d |
 
 ---
 
