@@ -1382,3 +1382,49 @@ async fn no_output_frame_ends_inside_a_character() {
     assert!(split.is_empty(), "{} of {frames} frames end inside a character, e.g. ...{:02x?}", split.len(), split.first());
     assert!(chars >= 20000 * 97, "only {chars} of {} … reached the client in {frames} frames", 20000 * 97);
 }
+
+/// No client can give a session a size it cannot hold (`session::session_size`). A `resize` or a
+/// `spawn` of 65 535 x 65 535 is clamped to `MAX_COLS` x `MAX_ROWS`, for the engine and the console
+/// alike: before the clamp, the engine's allocation failed, which aborts the supervisor and every
+/// session in it. An empty size is refused with an error and changes nothing. The other session
+/// carries on throughout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_huge_size_is_clamped_an_empty_one_refused_and_every_session_lives_on() {
+    let srv = start().await;
+    let mut c = Client::connect(srv.port, TOKEN).await;
+    let (other, big) = (c.spawn_shell().await, c.spawn_shell().await);
+    c.attach(other).await;
+    c.attach(big).await;
+    c.run_marker(big, "kaava-", "ready").await;
+    let console_size = "Write-Output ('kaava-' + [Console]::WindowWidth + 'x' + [Console]::WindowHeight)\r";
+
+    c.send(&ClientMsg::Resize { session_id: big, cols: u16::MAX, rows: u16::MAX }).await;
+    c.input(big, console_size).await;
+    c.output_until(big, "kaava-1000x500").await;
+    c.run_marker(other, "kaava-", "alive").await;
+    // A snapshot is taken at the engine's size: the same.
+    let mut d = Client::connect(srv.port, TOKEN).await;
+    d.send(&ClientMsg::Attach { session_id: big }).await;
+    let ServerMsg::Attached { cols, rows, .. } = d.expect(|m| matches!(m, ServerMsg::Attached { .. })).await else { unreachable!() };
+    assert_eq!((cols, rows), (Some(1000), Some(500)), "the engine's size");
+
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: u16::MAX, rows: u16::MAX }).await;
+    let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    c.attach(session.session_id).await;
+    c.input(session.session_id, console_size).await;
+    c.output_until(session.session_id, "kaava-1000x500").await;
+
+    for (cols, rows) in [(0, 30), (120, 0)] {
+        c.send(&ClientMsg::Resize { session_id: big, cols, rows }).await;
+        let ServerMsg::Error { message } = c.expect(|m| matches!(m, ServerMsg::Error { .. })).await else { unreachable!() };
+        assert!(message.starts_with(&format!("bad size {cols}x{rows}")), "{message}");
+        c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols, rows }).await;
+        let ServerMsg::Error { message } = c.expect(|m| matches!(m, ServerMsg::Error { .. })).await else { unreachable!() };
+        assert!(message.starts_with(&format!("bad size {cols}x{rows}")), "{message}");
+    }
+    c.input(big, console_size).await;
+    c.output_until(big, "kaava-1000x500").await;
+    c.run_marker(other, "kaava-", "still-alive").await;
+    assert!(srv.manager.is_alive(other) && srv.manager.is_alive(big));
+    assert_eq!(srv.manager.list().len(), 3, "a session was spawned at an empty size");
+}

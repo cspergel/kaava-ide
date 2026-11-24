@@ -23,11 +23,15 @@ pub struct SessionInfo {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMsg {
     Hello { token: String },
+    /// `cols` x `rows`: at most 1000 x 500 (larger is clamped to it); 0 of either is refused
+    /// (`error` "bad size ..."). The supervisor's `session::session_size`.
     Spawn { program: Program, cwd: Option<String>, cols: u16, rows: u16 },
     List,
     Attach { session_id: SessionId },
     Detach { session_id: SessionId },
     Input { session_id: SessionId, data: String },
+    /// The same limits as [`ClientMsg::Spawn`]'s size: clamped to 1000 x 500, 0 refused. The
+    /// console and the session's terminal state get the same, clamped, size.
     Resize { session_id: SessionId, cols: u16, rows: u16 },
     /// Kills a live session; removes an already-exited session from the list.
     Kill { session_id: SessionId },

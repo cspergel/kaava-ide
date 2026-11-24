@@ -52,6 +52,10 @@
 //   terminal and send `resize` if the size differs. A plain `attached` without them is followed by
 //   the raw scrollback (an older supervisor, or a session whose snapshot failed): as before. A
 //   snapshot holds no queries; a frame after `attached` is still never the client's to answer.
+// - Sizes (`spawn`, `resize`): a session's terminal is at most 1000 columns by 500 rows. A larger
+//   size is clamped to that (the console and the supervisor's terminal state both get the clamped
+//   one; nothing tells the client), and one with 0 columns or rows is refused with an `error`
+//   "bad size {cols}x{rows}: ..." and changes nothing.
 // - Any other failure is an `error` whose message is human-readable text, e.g. "no session 3",
 //   "already attached to session 3", "session 3 has exited", "session 3 is still starting",
 //   "supervisor is stopping", "bad message: …", "spawn failed: …". Only UNAUTHORIZED is meant

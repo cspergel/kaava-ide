@@ -1095,6 +1095,23 @@ fn start_writer(id: SessionId, handles: Arc<PtyHandles>) -> Option<mpsc::Sender<
 /// process it can end.
 pub const STARTING_WAIT: Duration = Duration::from_secs(2);
 
+/// The widest terminal a session may have: an 8K screen of 8-pixel cells is 960 columns.
+pub const MAX_COLS: u16 = 1000;
+/// The tallest: 500 rows of 16-pixel cells is 8 000 pixels.
+pub const MAX_ROWS: u16 = 500;
+
+/// The size a client asks for (`spawn`, `resize`) as the session's terminal and console get it:
+/// clamped to [`MAX_COLS`] x [`MAX_ROWS`], an empty one refused. A session's engine holds its
+/// screen in memory (at 3 000 x 3 000, 412 MiB; at 65 535 x 65 535 the allocation fails, which
+/// aborts the process and every session with it: no `catch_unwind` contains that), so no client
+/// may choose more. The console gets the same size as the engine, so the two stay in step.
+pub fn session_size(cols: u16, rows: u16) -> Result<(u16, u16)> {
+    if cols == 0 || rows == 0 {
+        bail!("bad size {cols}x{rows}: a terminal has at least one column and one row");
+    }
+    Ok((cols.min(MAX_COLS), rows.min(MAX_ROWS)))
+}
+
 pub struct SessionManager {
     sessions: Sessions,
     /// Sends held output when it is due.
@@ -1132,8 +1149,10 @@ impl SessionManager {
         }
     }
 
-    /// Refused ("supervisor is stopping") once [`Self::kill_all`] has started.
-    pub fn spawn(&self, program: Program, spec: SpawnSpec) -> Result<SessionInfo> {
+    /// Refused ("supervisor is stopping") once [`Self::kill_all`] has started, and for an empty
+    /// size; a larger one than [`MAX_COLS`] x [`MAX_ROWS`] is clamped ([`session_size`]).
+    pub fn spawn(&self, program: Program, mut spec: SpawnSpec) -> Result<SessionInfo> {
+        (spec.cols, spec.rows) = session_size(spec.cols, spec.rows)?;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let label = match program {
             Program::Claude => "Claude Code",
@@ -1416,8 +1435,9 @@ impl SessionManager {
     }
 
     /// Resizes the session's terminal state (after the output held so far: see the module docs),
-    /// then its console.
+    /// then its console, both to the size [`session_size`] makes of the one asked for.
     pub fn resize(&self, id: SessionId, cols: u16, rows: u16) -> Result<()> {
+        let (cols, rows) = session_size(cols, rows)?;
         let handles = {
             let mut map = self.sessions.lock().unwrap();
             let s = map.get_mut(&id).ok_or_else(|| anyhow!("no session {id}"))?;
@@ -1557,6 +1577,20 @@ mod tests {
 
     /// The drain wait after exit is bounded, so the reader can deliver bytes after `Exited`. They
     /// must reach neither subscribers nor the scrollback that a reattach replays.
+    #[test]
+    fn a_session_size_is_clamped_to_the_maximum_and_an_empty_one_refused() {
+        assert_eq!(session_size(120, 30).unwrap(), (120, 30));
+        assert_eq!(session_size(MAX_COLS, MAX_ROWS).unwrap(), (1000, 500));
+        assert_eq!(session_size(MAX_COLS + 1, 30).unwrap(), (1000, 30));
+        assert_eq!(session_size(80, MAX_ROWS + 1).unwrap(), (80, 500));
+        assert_eq!(session_size(u16::MAX, u16::MAX).unwrap(), (1000, 500));
+        assert_eq!(session_size(1, 1).unwrap(), (1, 1));
+        for (cols, rows) in [(0, 30), (120, 0), (0, 0)] {
+            let err = session_size(cols, rows).unwrap_err().to_string();
+            assert!(err.starts_with(&format!("bad size {cols}x{rows}")), "{err}");
+        }
+    }
+
     #[test]
     fn output_delivered_after_exit_is_dropped() {
         let (sub, mut rx) = subscriber(1);
