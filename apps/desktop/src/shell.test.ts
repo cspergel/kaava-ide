@@ -558,3 +558,130 @@ describe('the terminal panel, the tab states and the layout switcher (plan Task 
     expect(ws.sent.at(-1)).toMatchObject({ type: 'spawn', program: 'shell', cwd: A });
   });
 });
+
+describe('the theme and Customize (plan Task 10)', () => {
+  /** matchMedia whose `prefers-color-scheme: dark` answer the test sets, telling the app's listeners. */
+  function osTheme(dark: boolean): { set: (dark: boolean) => void } {
+    const query = '(prefers-color-scheme: dark)';
+    const listeners: Array<(e: { matches: boolean }) => void> = [];
+    let now = dark;
+    vi.stubGlobal('matchMedia', (q: string) => ({
+      matches: q === query ? now : false,
+      media: q,
+      addEventListener: (_: string, cb: (e: { matches: boolean }) => void) => {
+        if (q === query) listeners.push(cb);
+      },
+      removeEventListener() {},
+      addListener() {},
+      removeListener() {},
+    }));
+    return {
+      set: (d) => {
+        now = d;
+        for (const cb of listeners) cb({ matches: d });
+      },
+    };
+  }
+  const html = (): HTMLElement => document.documentElement;
+  const themeButton = (): HTMLButtonElement => document.querySelector<HTMLButtonElement>('#topbar [data-theme-toggle]')!;
+  const openCustomize = (): HTMLElement => {
+    document.querySelector<HTMLButtonElement>('#header [data-opens="customize"]')!.click();
+    return document.querySelector<HTMLElement>('#overlays [role="menu"][aria-label="Customize"]')!;
+  };
+  const item = (menu: HTMLElement, name: string): HTMLButtonElement => {
+    const b = [...menu.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]')].find((el) => el.querySelector('.lbl')?.textContent === name);
+    if (!b) throw new Error(`no item ${name}`);
+    return b;
+  };
+  const darkIslands = (): boolean => document.querySelector('#terminal')!.classList.contains('k-dark') && document.querySelector('#panes')!.classList.contains('k-dark');
+
+  it('the theme button flips data-theme between dark and light, stores it, and a reload starts in it; the terminal stays dark', async () => {
+    delete html().dataset.theme;
+    const ws = await startApp();
+    ws.receive({ type: 'sessions', sessions: [session(1, A)] });
+    expect(html().dataset.theme).toBe('dark');
+    expect(themeButton().getAttribute('aria-label')).toBe('Switch to light theme');
+    themeButton().click();
+    expect(html().dataset.theme).toBe('light');
+    expect(localStorage.getItem('kaava.theme')).toBe('light');
+    expect(themeButton().getAttribute('aria-label')).toBe('Switch to dark theme');
+    expect(darkIslands(), 'the terminal panel and the panes are dark islands in light').toBe(true);
+    delete html().dataset.theme;
+    await startApp(); // a reload
+    expect(html().dataset.theme).toBe('light');
+    expect(themeButton().getAttribute('aria-label')).toBe('Switch to dark theme');
+    themeButton().click();
+    expect(html().dataset.theme).toBe('dark');
+    expect(localStorage.getItem('kaava.theme')).toBe('dark');
+  });
+
+  it('Auto follows Windows: the button names the other of what Windows asks for, and follows a change', async () => {
+    const os = osTheme(true);
+    await startApp();
+    item(openCustomize(), 'Auto').click();
+    expect(html().dataset.theme).toBe('auto');
+    expect(localStorage.getItem('kaava.theme')).toBe('auto');
+    expect(themeButton().getAttribute('aria-label'), 'Windows is dark').toBe('Switch to light theme');
+    os.set(false);
+    expect(themeButton().getAttribute('aria-label'), 'Windows turned light').toBe('Switch to dark theme');
+    expect(darkIslands()).toBe(true);
+    themeButton().click();
+    expect(html().dataset.theme, 'an explicit choice').toBe('dark');
+  });
+
+  it('Customize is a menu of radios and a checkbox; the arrows move; Esc closes it and gives the keyboard back to the terminal', async () => {
+    const ws = await startApp();
+    ws.receive({ type: 'sessions', sessions: [session(1, A)] });
+    ws.receive({ type: 'attached', session: session(1, A), kitty_flags: 0, cols: 80, rows: 24 });
+    const textarea = document.querySelector<HTMLTextAreaElement>('.pane.active textarea')!;
+    textarea.focus();
+    const menu = openCustomize();
+    const items = [...menu.querySelectorAll<HTMLElement>('[role^="menuitem"]')].map((el) => `${el.getAttribute('role')} ${el.querySelector('.lbl')!.textContent} ${el.getAttribute('aria-checked')}`);
+    expect(items).toEqual([
+      'menuitemradio Dark true',
+      'menuitemradio Light false',
+      'menuitemradio Auto false',
+      'menuitemcheckbox Ambient light true',
+      'menuitemradio Focus false',
+      'menuitemradio Agents true',
+    ]);
+    expect(document.activeElement, 'focus on the theme in use').toBe(item(menu, 'Dark'));
+    const key = (k: string): void => void document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+    key('ArrowDown');
+    expect(document.activeElement).toBe(item(menu, 'Light'));
+    key('End');
+    expect(document.activeElement).toBe(item(menu, 'Agents'));
+    key('ArrowDown');
+    expect(document.activeElement, 'around').toBe(item(menu, 'Dark'));
+    key('Escape');
+    expect(document.querySelector('#overlays [aria-label="Customize"]')).toBeNull();
+    expect(document.activeElement).toBe(textarea);
+  });
+
+  it('a choice applies at once and the menu stays open: ambient light off and on (stored), Focus and Agents', async () => {
+    const ws = await startApp();
+    ws.receive({ type: 'sessions', sessions: [session(1, A)] });
+    const menu = openCustomize();
+    expect(html().dataset.ambient).toBe('on');
+    item(menu, 'Ambient light').click();
+    expect(html().dataset.ambient).toBe('off');
+    expect(localStorage.getItem('kaava.ambient')).toBe('off');
+    expect(item(menu, 'Ambient light').getAttribute('aria-checked')).toBe('false');
+    item(menu, 'Focus').click();
+    expect(document.querySelector<HTMLElement>('#app')!.dataset.layout).toBe('focus');
+    expect(item(menu, 'Focus').getAttribute('aria-checked')).toBe('true');
+    expect(localStorage.getItem('kaava.layout')).toBe('focus');
+    item(menu, 'Light').click();
+    expect(html().dataset.theme).toBe('light');
+    expect(document.querySelector('#overlays [aria-label="Customize"]'), 'still open').not.toBeNull();
+    document.querySelector<HTMLButtonElement>('#header [data-opens="customize"]')!.click(); // closes
+    expect(document.querySelector('#overlays [aria-label="Customize"]')).toBeNull();
+    const again = openCustomize();
+    expect(document.activeElement, 'reopened: focus on the theme in use').toBe(item(again, 'Light'));
+    delete html().dataset.ambient;
+    await startApp();
+    expect(html().dataset.ambient, 'a reload keeps it off').toBe('off');
+    item(openCustomize(), 'Ambient light').click();
+    expect(html().dataset.ambient).toBe('on');
+  });
+});

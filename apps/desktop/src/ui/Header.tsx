@@ -1,8 +1,10 @@
-// The header row (breadcrumb: project ▾ / session, and the status pill at the right), the top bar
-// (brand, and the bell), and the project menu the breadcrumb opens.
+// The header row (breadcrumb: project ▾ / session, and at the right the status pill and Customize),
+// the top bar (brand, the Terminal view, the theme button and the bell), and the project menu the
+// breadcrumb opens.
 import type { JSX } from 'preact';
 import type { Actions, Rect, Store } from '../state/store';
 import { Bell, StatusPill } from './Alerts';
+import { CustomizeButton, ThemeButton } from './Customize';
 import { Icon } from './icons';
 import { Popover, rectOf, type CloseReason } from './Popover';
 import { Glyph } from './StateBadge';
@@ -19,8 +21,14 @@ export function TopBar(props: Props): JSX.Element {
         <Icon name="brand" class="mark" />
         <b>Kaava</b>
       </div>
-      {/* The right of the bar: the bell; Task 11 adds the Windows caption buttons after it. */}
+      {/* The session views: Terminal is the only one built (the others need data: Decision 5). */}
+      <span class="view" aria-current="page">
+        <Icon name="terminal" />
+        Terminal
+      </span>
+      {/* The right of the bar: the theme and the bell; Task 11 adds the Windows caption buttons after them. */}
       <div class="top-right">
+        <ThemeButton {...props} />
         <Bell {...props} />
       </div>
     </>
@@ -58,6 +66,7 @@ export function Header(props: Props): JSX.Element {
       </div>
       <div class="header-right">
         <StatusPill {...props} />
+        <CustomizeButton {...props} />
       </div>
     </>
   );

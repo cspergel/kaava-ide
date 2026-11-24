@@ -10,6 +10,7 @@
 // turned a title's spinner glyph (`titleOf`). Output frames never touch the store.
 import { computed, signal, type ReadonlySignal, type Signal } from '@preact/signals';
 import type { Program } from '../protocol';
+import type { Theme } from '../design/theme';
 import { Projects, type ProjectInfo, type ProjectKey } from './projects';
 import { StatusModel, publishThrottled, type SessionId, type StatusEvent, type StatusView } from './status';
 
@@ -50,6 +51,10 @@ export interface Actions {
   /** Gives the keyboard back to the shown terminal. */
   focusTerminal(): void;
   setLayout(layout: Layout): void;
+  /** Dark, light or auto (stored under `kaava.theme`, on `<html data-theme>`). */
+  setTheme(theme: Theme): void;
+  /** The sidebar's ambient light on or off (`kaava.ambient`, `<html data-ambient>`). */
+  setAmbient(on: boolean): void;
   /** For the status model's events the chrome causes (Mark all seen, Later, the toast's timer). */
   feed(event: StatusEvent): void;
 }
@@ -76,7 +81,9 @@ export type Overlay =
   /** The tab row's +: a new session in the current project. */
   | { kind: 'new'; anchor: Rect }
   /** The terminal strip's ⋯: Kill session, Close tab. */
-  | { kind: 'session'; anchor: Rect; session: SessionId };
+  | { kind: 'session'; anchor: Rect; session: SessionId }
+  /** The header's Customize: appearance and layout, only rows that work. */
+  | { kind: 'customize'; anchor: Rect };
 
 export const EMPTY_VIEW: StatusView = {
   current: null, sessions: new Map(), rows: [], pill: '', bell: 0,
@@ -93,6 +100,10 @@ export interface Store {
   current: Signal<ProjectKey | null>;
   connection: Signal<string>;
   layout: Signal<Layout>;
+  theme: Signal<Theme>;
+  /** Windows asks for dark (`prefers-color-scheme: dark`): what auto shows. main.ts follows matchMedia. */
+  osDark: Signal<boolean>;
+  ambient: Signal<boolean>;
   /** The window is narrower than 960 px: the sidebar collapses (DESIGN §3). main.ts follows matchMedia. */
   narrow: Signal<boolean>;
   /** The sidebar shows icons only: in Focus, or in a narrow window. */
@@ -118,7 +129,7 @@ export interface Store {
   publishNow(): void;
 }
 
-export function createStore(opts: { layout?: Layout; recent?: readonly string[]; publishMs?: number; status?: StatusModel } = {}): Store {
+export function createStore(opts: { layout?: Layout; theme?: Theme; ambient?: boolean; recent?: readonly string[]; publishMs?: number; status?: StatusModel } = {}): Store {
   const model = new Projects();
   const sessions = signal<readonly SessionFacts[]>([]);
   const current = signal<ProjectKey | null>(null);
@@ -149,6 +160,9 @@ export function createStore(opts: { layout?: Layout; recent?: readonly string[];
     current,
     connection: signal('Starting…'),
     layout,
+    theme: signal<Theme>(opts.theme ?? 'dark'),
+    osDark: signal(true),
+    ambient: signal(opts.ambient ?? true),
     narrow,
     collapsed: computed(() => layout.value === 'focus' || narrow.value),
     recent: signal<readonly string[]>(opts.recent ?? []),

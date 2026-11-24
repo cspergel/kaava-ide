@@ -5,6 +5,7 @@ import { render, type JSX } from 'preact';
 import type { Actions, Store } from '../state/store';
 import { launchers } from '../state/agents';
 import { AttentionQueue, Toast } from './Alerts';
+import { CustomizeMenu } from './Customize';
 import { Header, ProjectMenu, TopBar } from './Header';
 import { Popover, type CloseReason } from './Popover';
 import { PathBox, Sidebar } from './Sidebar';
@@ -52,6 +53,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       {o?.kind === 'queue' && <AttentionQueue store={store} actions={actions} overlay={o} onClose={close} key="queue" />}
       {o?.kind === 'projects' && <ProjectMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="projects" />}
       {o?.kind === 'new' && <NewSessionMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="new" />}
+      {o?.kind === 'customize' && <CustomizeMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="customize" />}
       {o?.kind === 'session' && <SessionMenu store={store} actions={actions} anchor={o.anchor} session={o.session} onClose={close} key="session" />}
       {o?.kind === 'pathbox' && (
         <Popover anchor={o.anchor} role="dialog" label="Open a folder" class="pathpop" trigger="pathbox" onClose={close} key="pathbox">

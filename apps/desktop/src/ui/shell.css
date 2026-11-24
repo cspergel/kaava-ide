@@ -51,7 +51,12 @@
 .brand .mark { width: 26px; height: 26px; color: var(--k-accent-base); stroke-width: 2; }
 .brand b { font-size: var(--k-fs-xl); font-weight: var(--k-fw-semibold); letter-spacing: -0.015em; }
 .app[data-sidebar="collapsed"] .brand b { display: none; }
-/* The right of the bar: the bell, and room for the Windows caption buttons (plan Task 11). */
+/* The one session view built (Terminal): the active view's gold outline and text (DESIGN §3). */
+.view {
+  display: flex; align-items: center; gap: var(--k-space-4); height: 34px; padding: 0 var(--k-space-6); border-radius: var(--k-radius-md);
+  background: var(--k-surface-selected); color: var(--k-text-accent); border: 1px solid var(--k-border-accent); font-weight: var(--k-fw-medium);
+}
+/* The right of the bar: the theme, the bell, and the Windows caption buttons (plan Task 11). */
 .top-right { margin-left: auto; display: flex; align-items: center; gap: var(--k-space-3); height: 100%; padding-right: var(--k-space-4); }
 
 /* ============ sidebar ============ */
@@ -60,6 +65,8 @@
   background: var(--k-ambient), var(--k-surface-1); border-right: 1px solid var(--k-border-subtle);
   padding: var(--k-space-7) var(--k-space-5) var(--k-space-5);
 }
+/* Ambient light off (Customize): the flat panel. */
+:root[data-ambient="off"] .sidebar { background: var(--k-surface-1); }
 .side-head { display: flex; align-items: center; justify-content: space-between; padding: 0 var(--k-space-3) var(--k-space-5) var(--k-space-4); }
 .side-head h2 { margin: 0; font-size: var(--k-fs-lg); font-weight: var(--k-fw-semibold); }
 .projects { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; overflow-y: auto; min-height: 0; }
@@ -248,6 +255,8 @@
 .menu-row[aria-checked="true"] .lbl { color: var(--k-text-accent); font-weight: var(--k-fw-semibold); }
 .menu-row .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu-row .hint { color: var(--k-text-muted); font-size: var(--k-fs-xs); white-space: nowrap; }
+.menu-title { font-size: var(--k-fs-xs); font-weight: var(--k-fw-semibold); color: var(--k-text-muted); padding: var(--k-space-4) var(--k-space-5) var(--k-space-2); }
+.customize { height: 36px; gap: var(--k-space-4); }
 .menu-sep { height: 1px; background: var(--k-border-subtle); margin: var(--k-space-3) var(--k-space-2); }
 .pathpop { width: 340px; padding: 0; }
 .pathpop .pathbox { margin: 0; border: 0; background: transparent; }

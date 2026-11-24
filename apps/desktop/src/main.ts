@@ -20,7 +20,7 @@ import '@xterm/xterm/css/xterm.css';
 import './design/tokens.css';
 import './styles.css';
 import { TERMINAL_THEME } from './design/tokens';
-import { storedTheme } from './design/theme';
+import { storedAmbient, storedTheme, type Theme } from './design/theme';
 import { FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SIGNALS, FEATURE_SNAPSHOT, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type SignalsMsg } from './protocol';
 import { pasteText, rightClickAction } from './clipboard';
 import { stepTab, type AppAction } from './appkeys';
@@ -80,8 +80,14 @@ const PREFETCH_TIMEOUT_MS = 5000;
 /** A refit of the hidden tabs is queued for idle time (after a layout switch). */
 let refitQueued = false;
 
-// The theme before anything is drawn: dark unless `kaava.theme` says light or auto (design/theme.ts).
-document.documentElement.dataset.theme = storedTheme(() => localStorage.getItem('kaava.theme'));
+// The theme before anything is drawn: dark unless `kaava.theme` says light or auto (design/theme.ts),
+// and the sidebar's ambient light, on unless `kaava.ambient` says off.
+const THEME_KEY = 'kaava.theme';
+const AMBIENT_KEY = 'kaava.ambient';
+const startTheme = storedTheme(() => localStorage.getItem(THEME_KEY));
+const startAmbient = storedAmbient(() => localStorage.getItem(AMBIENT_KEY));
+document.documentElement.dataset.theme = startTheme;
+document.documentElement.dataset.ambient = startAmbient ? 'on' : 'off';
 
 /** Opens a link if it was a Ctrl+click on an http(s) URL (links.ts), in the default browser. */
 function openLink(ev: MouseEvent, uri: string): void {
@@ -115,7 +121,16 @@ function recentFolders(): string[] {
   }
   return legacy.trim() ? pushRecent(storage, legacy.trim()) : [];
 }
-const store = createStore({ layout: storedLayout(() => localStorage.getItem(LAYOUT_KEY)), recent: recentFolders() });
+const store = createStore({ layout: storedLayout(() => localStorage.getItem(LAYOUT_KEY)), theme: startTheme, ambient: startAmbient, recent: recentFolders() });
+
+/** Stores a preference; storage that throws leaves it for this run. */
+function remember(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* storage unavailable */
+  }
+}
 
 /** The current supervisor's sessions that have a tab. */
 const tabs = new Map<SessionId, Tab>();
@@ -1024,6 +1039,18 @@ const actions: Actions = {
     if (active) fitTab(active);
     scheduleHiddenRefit();
   },
+  // The theme and the ambient light are CSS only (tokens.css by `data-theme`, shell.css by
+  // `data-ambient`): nothing is refitted, and the terminal stays dark (`k-dark`) in every theme.
+  setTheme: (theme: Theme) => {
+    store.theme.value = theme;
+    document.documentElement.dataset.theme = theme;
+    remember(THEME_KEY, theme);
+  },
+  setAmbient: (on) => {
+    store.ambient.value = on;
+    document.documentElement.dataset.ambient = on ? 'on' : 'off';
+    remember(AMBIENT_KEY, on ? 'on' : 'off');
+  },
   feed: (event) => store.feed(event),
 };
 
@@ -1035,6 +1062,12 @@ narrowQuery?.addEventListener?.('change', (e) => {
   applyLayout(store.layout.peek());
 });
 applyLayout(store.layout.peek());
+// What auto shows (the theme button's icon and words follow it; the colours are CSS's).
+const darkQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+store.osDark.value = darkQuery?.matches ?? true;
+darkQuery?.addEventListener?.('change', (e) => {
+  store.osDark.value = e.matches;
+});
 window.addEventListener('focus', () => store.feed({ type: 'windowFocus', at: Date.now(), focused: true }));
 window.addEventListener('blur', () => store.feed({ type: 'windowFocus', at: Date.now(), focused: false }));
 mountChrome(store, actions);

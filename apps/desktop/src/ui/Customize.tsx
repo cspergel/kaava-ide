@@ -1,0 +1,89 @@
+// The top bar's theme button and the header's Customize menu (DESIGN §2, §4, §12; plan Task 10).
+// Customize has only rows that work today: Appearance (Theme: Dark · Light · Auto; Ambient light)
+// and Layout & panels (Focus · Agents). Its other rows wait for what they control.
+import type { JSX } from 'preact';
+import { flippedTheme, shownTheme, type Theme } from '../design/theme';
+import type { Actions, Layout, Rect, Store } from '../state/store';
+import { Icon } from './icons';
+import { Popover, rectOf, type CloseReason } from './Popover';
+
+interface Props {
+  store: Store;
+  actions: Actions;
+}
+
+/** Dark ↔ light: the other of the theme on screen (auto included). Auto itself is in Customize. */
+export function ThemeButton({ store, actions }: Props): JSX.Element {
+  const shown = shownTheme(store.theme.value, store.osDark.value);
+  const label = shown === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
+  return (
+    <button type="button" class="icon-btn" data-theme-toggle aria-label={label} title={label} onClick={() => actions.setTheme(flippedTheme(store.theme.peek(), store.osDark.peek()))}>
+      <Icon name={shown === 'dark' ? 'sun' : 'moon'} />
+    </button>
+  );
+}
+
+export function CustomizeButton({ store }: Props): JSX.Element {
+  const open = store.overlay.value?.kind === 'customize';
+  return (
+    <button
+      type="button"
+      class="btn btn-quiet customize"
+      data-opens="customize"
+      aria-haspopup="menu"
+      aria-expanded={open}
+      onClick={(e) => (store.overlay.value = open ? null : { kind: 'customize', anchor: rectOf(e.currentTarget) })}
+    >
+      <Icon name="sliders" />
+      Customize
+    </button>
+  );
+}
+
+const THEMES: Array<{ theme: Theme; label: string }> = [
+  { theme: 'dark', label: 'Dark' },
+  { theme: 'light', label: 'Light' },
+  { theme: 'auto', label: 'Auto' },
+];
+const LAYOUTS: Array<{ layout: Layout; label: string; hint: string }> = [
+  { layout: 'focus', label: 'Focus', hint: 'Terminal only' },
+  { layout: 'agents', label: 'Agents', hint: 'Terminal and agent rail' },
+];
+
+/** A choice applies at once and the menu stays open (Esc, or a click outside, closes it). */
+export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anchor: Rect; onClose: (r: CloseReason) => void }): JSX.Element {
+  const theme = store.theme.value;
+  const layout = store.layout.value;
+  const ambient = store.ambient.value;
+  return (
+    <Popover anchor={anchor} align="end" role="menu" label="Customize" class="menu customize-menu" trigger="customize" onClose={onClose}>
+      <div class="menu-title" id="cz-theme">
+        Theme
+      </div>
+      <div role="group" aria-labelledby="cz-theme">
+        {THEMES.map((t) => (
+          <button type="button" role="menuitemradio" class="menu-row" key={t.theme} aria-checked={theme === t.theme} data-autofocus={theme === t.theme ? '' : undefined} onClick={() => actions.setTheme(t.theme)}>
+            <span class="lbl">{t.label}</span>
+            {t.theme === 'auto' && <span class="hint">follows Windows</span>}
+          </button>
+        ))}
+      </div>
+      <button type="button" role="menuitemcheckbox" class="menu-row" aria-checked={ambient} onClick={() => actions.setAmbient(!store.ambient.peek())}>
+        <span class="lbl">Ambient light</span>
+        <span class="hint">{ambient ? 'On' : 'Off'}</span>
+      </button>
+      <div class="menu-sep" />
+      <div class="menu-title" id="cz-layout">
+        Layout &amp; panels
+      </div>
+      <div role="group" aria-labelledby="cz-layout">
+        {LAYOUTS.map((l) => (
+          <button type="button" role="menuitemradio" class="menu-row" key={l.layout} aria-checked={layout === l.layout} onClick={() => actions.setLayout(l.layout)}>
+            <span class="lbl">{l.label}</span>
+            <span class="hint">{l.hint}</span>
+          </button>
+        ))}
+      </div>
+    </Popover>
+  );
+}
