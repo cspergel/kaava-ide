@@ -184,10 +184,14 @@ impl Engine {
         let keep = self.keep_lines();
         if self.held.lines() > keep + DROP_BATCH {
             self.drop_held(keep);
-        } else if self.held.len() > HELD_MAX
-            && let Some((lines, end)) = self.held.mark_within(HELD_MAX / 2)
-        {
-            self.parse_held(lines, end);
+        } else if self.held.len() > HELD_MAX {
+            // The oldest are parsed to a mark; with none to cut at (a line that never ends, such
+            // as a CR-only progress meter, or lines longer than a mark's 64 between them), all
+            // of it is. Holding starts again only at a line's start.
+            match self.held.mark_within(HELD_MAX / 2) {
+                Some((lines, end)) => self.parse_held(lines, end),
+                None => self.settle(),
+            }
         }
     }
 
@@ -1022,5 +1026,64 @@ mod tests {
         assert!(peak < 128 * 1024, "holding lines grew the engine by {peak} bytes at most");
         assert!(held < 0, "a flood held takes less than the history it pushed out: {held}");
         assert!(settled < 64 * 1024, "settled: {settled} bytes more than before");
+    }
+
+    #[test]
+    fn a_progress_line_with_no_line_feed_is_held_no_further_than_the_cap() {
+        // The review's case (a): a CR-only meter (curl's `-#`) never ends its line, so no mark
+        // is ever made; held bytes must still stop at `HELD_MAX`.
+        let mut piece = Vec::new();
+        for n in 0..1000 {
+            piece.extend_from_slice(format!("\rDownloading {:3}%", n % 100).as_bytes());
+        }
+        let (mut a, mut b) = (Engine::new(80, 24), Engine::new(80, 24));
+        let mut peak = 0;
+        for _ in 0..500 {
+            a.feed(&piece);
+            b.feed_deferred(&piece);
+            peak = peak.max(b.held_bytes());
+        }
+        assert!(peak <= HELD_MAX + piece.len(), "held {peak} bytes");
+        b.settle();
+        same(&a, &b, "a progress line");
+    }
+
+    #[test]
+    fn lines_longer_than_the_cap_between_marks_are_held_no_further_than_it() {
+        // The review's case (b): 60 lines of about 100 KB (a meter that ends each line), fewer
+        // than a mark's 64 lines.
+        let mut line = Vec::new();
+        for n in 0..10_000 {
+            line.extend_from_slice(format!("\r{:3}% done", n % 100).as_bytes());
+        }
+        line.extend_from_slice(b"\r\n");
+        let (mut a, mut b) = (Engine::new(80, 24), Engine::new(80, 24));
+        let mut peak = 0;
+        for _ in 0..60 {
+            a.feed(&line);
+            b.feed_deferred(&line);
+            peak = peak.max(b.held_bytes());
+        }
+        assert!(peak <= HELD_MAX + line.len(), "held {peak} bytes");
+        b.settle();
+        same(&a, &b, "long meter lines");
+    }
+
+    /// P28 end to end: 2^31 lines of `yes` held and dropped (about 6 s in release: `cargo test
+    /// -p kaava-supervisor --release --lib saved_cursor_survives -- --ignored`), then DECRC.
+    #[test]
+    #[ignore = "slow: run in release with --ignored"]
+    fn the_saved_cursor_survives_two_to_the_31_lines() {
+        let mut e = Engine::new(80, 24);
+        e.feed(b"\x1b[H\x1b7");
+        let chunk = b"y\r\n".repeat(349_525);
+        let mut lines = 0u64;
+        while lines < (1 << 31) + 1_000 {
+            e.feed_deferred(&chunk);
+            lines += 349_525;
+        }
+        e.settle();
+        e.feed(b"\x1b8");
+        assert_eq!(e.cursor_report().0, 1, "DECRC goes to the first row");
     }
 }
