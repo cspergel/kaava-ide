@@ -266,6 +266,15 @@ export function scenarios() {
     r(50, 10),
   ]);
 
+  add('decaln_fills_the_alternate_screens_whole_rows', "DECALN fills each row's whole length (an alternate screen narrowed keeps its cells past the width), with the pen, from the cursor homed.", 10, 4, [
+    w(csi('?1049h') + 'abcdefghij' + 'klmnopqrst' + csi('3;1H') + 'é'.repeat(10)),
+    r(6, 4),
+    w(csi('1;32;44m') + '\x1b#8' + csi('0m')),
+    r(10, 4),
+    w('x'),
+    w(csi('?1049l')),
+  ]);
+
   add('minimum_size_clamp', "Sizes below xterm.js's minimum (2 x 1) are clamped; a resize to the same clamped size still runs.", 1, 1, [
     w('abc'),
     r(1, 1),

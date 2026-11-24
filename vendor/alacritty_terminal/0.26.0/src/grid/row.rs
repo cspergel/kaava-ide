@@ -212,6 +212,11 @@ impl<T> Row<T> {
         false
     }
 
+    /// Kaava P25: drops every combined-string entry (`BufferLine.fill`'s `_combined = {}`).
+    pub fn clear_combined(&mut self) {
+        self.combined = None;
+    }
+
     /// Kaava P7: sets the combined-string entry of column `x`.
     pub fn set_combined(&mut self, x: usize, chars: Vec<char>) {
         let entries = self.combined.get_or_insert_with(Default::default);

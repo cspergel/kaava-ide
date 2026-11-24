@@ -2263,15 +2263,48 @@ impl<T: EventListener> Handler for Term<T> {
     fn decaln(&mut self) {
         trace!("Decalnning");
 
-        for line in (0..self.screen_lines()).map(Line::from) {
-            for column in 0..self.columns() {
-                let cell = &mut self.grid[line][Column(column)];
-                *cell = Cell::default();
-                cell.c = 'E';
-                cell.flags = Flags::WRITTEN;
+        // Kaava P25: with `Config::xterm_js`, xterm.js's `screenAlignmentPattern`: each `E` has
+        // the pen's `fg` and `bg` (its colours and every SGR flag, DECSCA's protection included)
+        // with a new, empty `extended` (an underline is single, with no colour, and no link);
+        // `BufferLine.fill` covers the row's whole length and drops its combined strings; the
+        // cursor goes home first (`_setCursor(0, 0)`: the region's top in origin mode).
+        let mut fill = Cell { c: 'E', flags: Flags::WRITTEN, ..Cell::default() };
+        if self.config.xterm_js {
+            let template = &self.grid.cursor.template;
+            let pen = Flags::BOLD
+                | Flags::ITALIC
+                | Flags::DIM
+                | Flags::INVERSE
+                | Flags::HIDDEN
+                | Flags::STRIKEOUT
+                | Flags::BLINK
+                | Flags::OVERLINE
+                | Flags::PROTECTED;
+            fill.fg = template.fg;
+            fill.bg = template.bg;
+            fill.flags |= template.flags & pen;
+            if self.xpen.underline {
+                fill.flags |= Flags::UNDERLINE;
+            }
+        }
+        // xterm.js fills `rows` lines from the cursor's, once homed: in origin mode from the
+        // region's top, and the rows above it stay.
+        let (xterm, columns) = (self.config.xterm_js, self.columns());
+        if xterm {
+            self.goto(0, 0);
+        }
+        let top = if xterm { self.grid.cursor.point.line.0 } else { 0 };
+        for line in (top..self.screen_lines() as i32).map(Line) {
+            let row = &mut self.grid[line];
+            let len = if xterm { row.len() } else { columns };
+            for column in 0..len {
+                row[Column(column)] = fill.clone();
             }
             // Kaava P7: as xterm.js's `screenAlignmentPattern`.
-            self.grid[line].set_wrapped(false);
+            row.set_wrapped(false);
+            if xterm {
+                row.clear_combined();
+            }
         }
 
         self.mark_fully_damaged();

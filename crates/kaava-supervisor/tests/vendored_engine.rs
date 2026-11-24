@@ -702,3 +702,17 @@ fn p24_short_line_floods_feed_fast_enough() {
     }
     assert!(slow.is_empty(), "{slow:?}");
 }
+
+#[test]
+fn p25_decaln_drops_the_rows_combined_strings() {
+    // xterm.js's `screenAlignmentPattern` fills each row with `BufferLine.fill`, which empties
+    // its `_combined` map: no entry is left for a reflow's `copyCellsFrom` to carry onto a cell
+    // with marks later (the cells' own fill is held to xterm.js by the differential streams
+    // `decaln-*` and the reflow scenario `decaln_fills_the_alternate_screens_whole_rows`).
+    let (mut t, mut p) = xterm_term(10, 3, 100);
+    p.advance(&mut t, "e\u{301}xa\u{308}".as_bytes());
+    assert_eq!(t.grid()[Line(0)].combined().len(), 2);
+    p.advance(&mut t, b"\x1b#8");
+    assert!(t.grid()[Line(0)].combined().is_empty(), "{:?}", t.grid()[Line(0)].combined());
+    assert_eq!(t.grid()[Line(0)][Column(0)].c, 'E');
+}
