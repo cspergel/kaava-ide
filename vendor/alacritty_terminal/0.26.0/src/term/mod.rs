@@ -826,6 +826,13 @@ impl<T> Term<T> {
         if self.mode.contains(TermMode::ALT_SCREEN) { &self.grid } else { &self.inactive_grid }
     }
 
+    /// Kaava P26: the alternate buffer's `lines.maxLength` in xterm.js, read-only. It never shrinks
+    /// while the buffer is empty (`Buffer.resize`), so after the rows shrank it is more than the
+    /// screen's rows and the buffer keeps lines scrolled off its top; a fresh terminal's is the rows.
+    pub fn xterm_alt_max_length(&self) -> usize {
+        self.alt_max_length
+    }
+
     /// Kaava P22: each buffer's tab stops by column, `true` where one is set: `(main, alternate)`,
     /// whichever is active. xterm.js keeps them per buffer (P16; the alternate one's are the
     /// defaults again whenever it is left), and keeps stops past a narrowing, so a slice can be
@@ -3030,10 +3037,14 @@ impl<T: EventListener> Handler for Term<T> {
                 (Line(0), self.bottommost_line())
             };
             let last = self.grid.last_column();
+            let saved_overflow = self.saved_overflow[self.buffer_index()];
             let cursor = &mut self.grid.cursor;
             cursor.point.line = cmp::max(cmp::min(cursor.point.line, bottom), top);
-            // `x = savedX`: past the last column with a wrap pending when saved.
-            let x = cursor.point.column + usize::from(cursor.input_needs_wrap);
+            // `x = savedX`: past the last column with a wrap pending when saved; Kaava P26: one
+            // further with P23's `cols + 1`, which counts once an alternate buffer not shown has
+            // been widened (it keeps `savedX` across the resize).
+            let overflow = cursor.input_needs_wrap && saved_overflow;
+            let x = cursor.point.column + usize::from(cursor.input_needs_wrap) + usize::from(overflow);
             cursor.point.column = cmp::min(x, last);
             cursor.input_needs_wrap = false;
         }

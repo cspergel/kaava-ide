@@ -87,7 +87,10 @@ pub fn continuation_spots(e: &kaava_supervisor::engine::Engine) -> Vec<(Unwritab
 ///   clamps to the first row; ED 3 then moves the screen under it (the snapshot saves it on the
 ///   first row).
 /// - `AltTail`: an alternate screen narrowed keeps its rows' cells past the width;
-/// - `AfterResize`: xterm.js state after a resize that no dump shows, not identified yet;
+/// - `AltSavedOffScreen`: the alternate buffer's saved cursor, while the main one is shown, past
+///   the right edge or below the screen (a resize leaves it there);
+/// - `AltMaxLength`: the alternate buffer keeps more lines than its rows (a resize made its
+///   `maxLength`), so a line scrolled off its top stays as history;
 /// - `ColdReflow` (`resized`: the stream had resizes): the rows the engine counts its cold history
 ///   at, at the width, can differ from xterm.js's reflowed history (Risk 5), which ED 3 then moves
 ///   the saved cursor by.
@@ -111,10 +114,24 @@ pub fn hidden_state(e: &kaava_supervisor::engine::Engine, resized: bool) -> Opti
     if resized && term.mode().contains(alacritty_terminal::term::TermMode::ALT_SCREEN) && tail {
         return Some("AltTail");
     }
-    if resized {
-        // Found by the continuation after resizes, not identified yet (10 of 2 000 seeds): the
-        // drawn terminal's history ends up rows short of the reference's.
-        return Some("AfterResize");
+    let alt = term.mode().contains(alacritty_terminal::term::TermMode::ALT_SCREEN);
+    // The alternate buffer's saved cursor while the main one is shown: xterm.js keeps its `savedX`
+    // and `savedY` as they are across a resize, past the right edge or below the screen, where
+    // `?1049h` CUP DECSC (the snapshot's way to it) cannot put them (`savedX == cols + 1` is
+    // written).
+    let a = term.alt_grid();
+    let s = &a.saved_cursor;
+    let over = s.input_needs_wrap && term.xterm_saved_overflow()[1];
+    let saved_x = s.point.column.0 + usize::from(s.input_needs_wrap) + usize::from(over);
+    if resized && !alt && (saved_x > g.columns() + 1 || s.point.line.0 >= g.screen_lines() as i32) {
+        return Some("AltSavedOffScreen");
+    }
+    // The alternate buffer's `maxLength` (P26) is more than its rows: xterm.js never shrinks it
+    // while the buffer is empty, so a line scrolled off the alternate screen's top stays as its
+    // history (and its absolute `savedY` with it); a fresh terminal's is the rows, and drops it.
+    // Only a resize makes it, and the history it then grows is `AltHistory`.
+    if resized && term.xterm_alt_max_length() > g.screen_lines() {
+        return Some("AltMaxLength");
     }
     None
 }

@@ -1768,15 +1768,23 @@ fn alt_saved_cursor(term: &Term<Silent>, out: &mut Vec<u8>) {
     out.extend_from_slice(b"\x1b[?1049h");
     let line = saved.point.line.0.clamp(0, screen as i32 - 1) as usize;
     let mut rows = Rows::default();
-    if saved.input_needs_wrap {
-        // xterm.js's `savedX == cols`: the last cell printed (the buffer is cleared below).
+    // xterm.js's `savedX`: a number, kept as it is while the buffer is not shown, also across a
+    // resize. A wrap pending when it was saved is one past the column it was saved at, which is
+    // `cols` only while the width is the one it was saved at.
+    // (P23's `savedX == cols + 1` is one more.)
+    let over = saved.input_needs_wrap && term.xterm_saved_overflow()[1];
+    let saved_x = saved.point.column.0 + usize::from(saved.input_needs_wrap) + usize::from(over);
+    if saved_x == cols || saved_x == cols + 1 {
+        // `savedX == cols`: the last cell printed (the buffer is cleared below).
         cup(out, line, cols - 1);
         out.push(b' ');
-        if term.xterm_saved_overflow()[1] {
+        if saved_x == cols + 1 {
             overflow(out, &mut rows, &saved.template);
         }
     } else {
-        cup(out, line, saved.point.column.0);
+        // (Past `cols + 1`, CUP stops at the last column: `accept::hidden_state`'s
+        // `AltSavedOffScreen`.)
+        cup(out, line, saved_x);
     }
     save_cursor(out, &mut rows, saved, CharsetIndex::G0, bits, mapping);
     rows.set_pen(out, Pen::default());
@@ -2502,6 +2510,27 @@ mod tests {
         assert_eq!(super::unwritable(e.term(), e.cold()), vec![]);
         // The main buffer's scroll region under the alternate screen, which leaving it shows.
         assert_continues(10, 5, b"\x1b[2;4r\x1b[?1049h", b"\x1b[?1049l\x1b[4;1H\n\nX");
+    }
+
+    #[test]
+    fn the_alternate_buffers_saved_cursor_keeps_its_column_across_a_resize() {
+        // xterm.js's `savedX` is a number: saved at a pending wrap at 10 columns it is 10 (or 11,
+        // P23), and the empty alternate buffer keeps it across a resize to 20. The snapshot wrote
+        // it as `savedX == cols` at the new width, 20 (reflow fuzz seeds 1226, 1249, 1750, found
+        // by the continuation check after resizes).
+        for (stream, x) in [("\x1b[?1049h0123456789\x1b7\x1b[?1049l", 10), ("\x1b[?1049h0123456789\x1b[m\u{301}\x1b7\x1b[?1049l", 11)] {
+            let mut a = engine(10, 3, stream.as_bytes());
+            a.resize(20, 3);
+            let s = snap(&a);
+            let mut b = Engine::restore(20, 3, &s);
+            assert_eq!(canonical::dump(&b), canonical::dump(&a), "before: {:?}", String::from_utf8_lossy(&s));
+            for e in [&mut a, &mut b] {
+                e.feed(b"\x1b[?1049h\x1b8Y");
+            }
+            assert_eq!(a.cursor_report(), (1, x + 2), "{stream:?}: DECRC goes back to x = savedX, then Y");
+            assert_eq!(canonical::dump(&b), canonical::dump(&a), "{stream:?}: {:?}", String::from_utf8_lossy(&s));
+            assert_eq!(super::audit(&s), Ok(()));
+        }
     }
 
     #[test]
