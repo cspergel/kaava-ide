@@ -59,5 +59,11 @@ Order agreed with the user. **R** marks a research step that must finish before 
 - **R: project model.** How Paradev/Superset, VS Code workspaces and Zed model projects, worktrees and tasks. Keep it light, then design binders.
 - **Project binders, tabs and splits, layout restore.** Layout restore includes the window's size and position: the hands-on test found these aren't remembered across a relaunch.
 
+## Later: every major agent CLI and model provider (a goal from 2026-11-24)
+The user's words: "we should be able to work with all major providers and distributors of models easily." Claude comes first. Every phase keeps the door open:
+- **Agent adapters.** Status signals, session recovery and transcripts, Spy, worktree creation and the Build Map lead role sit behind one adapter interface, with Claude Code as the first adapter. Adding Codex, Gemini CLI and others means writing an adapter plus recording its signals (as the Kaava look's Task 3 does for Claude).
+- **R: launch profiles.** Providers and distributors (Anthropic, AWS Bedrock, Google Vertex, OpenRouter, local models such as Ollama) are mostly chosen by how an agent CLI is started. A profile sets a tab's start environment, like Windows Terminal profiles, per tab or per project. Kaava never edits the agents' own config files.
+- **Key store.** API keys are encrypted at rest with DPAPI and passed only to the tab whose profile needs them. They are never written into a project, a log or a snapshot.
+
 ## Alongside, low priority
 - **kaava-native** (separate private repo): M1 is one live tab from the supervisor in a GPUI window, built against the tagged protocol.
