@@ -2,23 +2,17 @@
 
 Order agreed with the user. **R** marks a research step that must finish before the build step it feeds. Each phase keeps the same gates: speed, native parity with Windows Terminal, and tests that fail when the behaviour is broken.
 
-## 1. Wrap up the headless terminal engine (in progress)
-- Full review of the engine work. This includes challenging every `snapshot::unwritable` reason.
-- Final measurements (plan Task 12):
-  - against Windows Terminal: G1 CPU, memory with 20 tabs, G7 tab-show time;
-  - against VS Code, once the user's VS Code sessions are free.
-- Hands-on checks with the user (★29–★37 in the plan). Rebuild the user's Kaava first, which ends its live tabs, so ask before doing it.
-- Results doc, and the pass/fail decision for Phase 0 · Experiment 1.
-- Upstream reports, each posted only with the user's OK:
-  - xterm.js `Utf8ToUtf32` drops characters split after `E2 80`;
-  - xterm.js overwrites its own newest rows when a full buffer is narrowed;
-  - vte drops a character after a UTF-8 sequence split between calls.
-- Tag a stable protocol version. This unblocks kaava-native M1.
+## 1. Wrap up the headless terminal engine (done 2026-11-24)
+- **Done:** the review, the final measurements, the G1 fix, the hands-on test with the user (all ★ checks pass), and the results doc. **Phase 0 · Experiment 1 passes:** 6.6 % of a core against Windows Terminal's 25.9 % on the same load. See `docs/spikes/2026-11-22-terminal-spike-results.md`, "Hands-on test with the user".
+- **The protocol is tagged `protocol-v1`.** This unblocks kaava-native M1.
+- **Still open:**
+  - against VS Code, once the user's VS Code sessions are free;
+  - upstream reports, each posted only with the user's OK: the xterm.js narrowing overwrite (unreported) and a comment on xterm.js #6102 about the scrollbar timer per line. The UTF-8 split items are fixed or in fix upstream.
 - **R: platform optimization.** Researched on 2026-11-24 in `docs/research/2026-11-24-platform-optimization.md`, which has the ranked build list.
   - Passthrough mode no longer exists in ConPTY 1.25.
   - The big win is Kaava creating its own pseudoconsole with large overlapped pipes, as WT 1.25 does.
   - xterm.js has already fixed the UTF-8 split on master (6.1), and vte has a fix PR open (#174), so neither needs a report from us.
-  - **Built on 2026-11-24: the low-risk ranks 1, 2, 3, 6 and 7** (the endpoint keeper's change notification, WebView2 minimized, the supervisor's LTO profile, autofill and tracking prevention off, no cursor blink when Windows turns it off). The research doc has an "As built" note with the measured numbers for each. Left: ranks 4–5 (Kaava's own pseudoconsole and WT's ConPTY flags), and the blink rate.
+  - **Built on 2026-11-24: the low-risk ranks 1, 2, 3, 6 and 7** (the endpoint keeper's change notification, WebView2 minimized, the supervisor's LTO profile, autofill and tracking prevention off, no cursor blink when Windows turns it off). The research doc has an "As built" note with the measured numbers for each. Ranks 4–5 were built the same day: Kaava's own pseudoconsole, WT's ConPTY flags, and wcswidth glyph width. The whole app went from 18.2 % to 6.6 % of a core. Left: the blink rate. PGO was declined by the user, so there are no tool downloads.
   - The original list follows. This step was added on 2026-11-23 at the user's request. Measure each item on the user's PC, ship the clear wins, and check WT parity for anything that changes behaviour.
   1. OpenConsole's experimental **passthrough mode**: about 50 % of a core went to OpenConsole re-rendering under a flood. Research WT's default and the parity implications. It may ship as an option.
   2. **Kaava-created ConPTY pipes with large buffers**, which also means creating the pseudoconsole ourselves. That cuts the ~60k small reads/s, the main supervisor flood cost.
@@ -63,7 +57,7 @@ Order agreed with the user. **R** marks a research step that must finish before 
   - one-click Resume of the exact Claude conversation with its screen;
   - a recovery brief when resume isn't possible: transcript tail, git diff and branch, last output.
 - **R: project model.** How Paradev/Superset, VS Code workspaces and Zed model projects, worktrees and tasks. Keep it light, then design binders.
-- **Project binders, tabs and splits, layout restore.**
+- **Project binders, tabs and splits, layout restore.** Layout restore includes the window's size and position: the hands-on test found these aren't remembered across a relaunch.
 
 ## Alongside, low priority
 - **kaava-native** (separate private repo): M1 is one live tab from the supervisor in a GPUI window, built against the tagged protocol.
