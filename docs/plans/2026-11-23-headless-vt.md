@@ -927,6 +927,20 @@ Each must fail a named scenario.
 
 **Step 5:** commit `feat(supervisor): every session keeps a headless terminal (shadow: not yet sent)`.
 
+**As built (0f66c70):**
+- **Where it is fed.** Each session owns an `Engine` sized at spawn (`Session::new(info, cols, rows, raw_cap)`). `Session::send` feeds it under the `sessions` lock, after the hidden lanes are steered and before the scrollback push: exactly the delivered chunks (coalesced batches, split only at kitty changes), once each. Its state is then the stream up to `delivered`.
+- **Print runs.** The engine ends xterm.js's print run at each feed's end. A client's writes are WebSocket frames, which the backlog may merge from several chunks, so that boundary can differ from a client's; the module docs say so.
+- **Resize.** `SessionManager::resize` flushes the coalescer, resizes the engine, then the console, outside the lock.
+- **Panics.** Every engine call goes through `catch_unwind`. A panic drops the engine, is logged once, and the session carries on with raw replays. `KAAVA_ENGINE_FAIL=1` in a debug build makes every engine fail at its first use (check 37).
+- **Sizes** (9ae6a0d, 660391b): a client's `spawn` and `resize` size reached `Engine::new` and `resize` unchecked, and at 65 535 x 65 535 the failed allocation aborted the supervisor (no `catch_unwind` contains that). `session::session_size` clamps it to the engine's `MAX_COLS` x `MAX_ROWS` (1000 x 500) for the engine and the console alike, and refuses 0 with an error.
+- **Tests,** each seen failing:
+  - `the_engine_sees_every_delivered_byte_once`: 8 seeds, chunks of 1 to 4 000 bytes, merged or alone, kitty splits, cold history, against an engine fed the whole stream;
+  - `a_panicking_engine_falls_back_to_raw_replays`;
+  - `resize_reaches_the_engine_after_held_output`;
+  - the memory test is `tests/session_memory.rs` (ignored, release: 20 000 flood lines at 120x30 through ConPTY), not `pty_session.rs`.
+- **Mutants killed:** feeding twice, never feeding, a panic propagated, a failed engine kept, the resize before the held output.
+- **G1** (`--scenario flood`, fast client, 4 rounds each, release, the engine's feed turned off for "off"): supervisor CPU median 21.7 % of one core with the engine, 18.9 % without: **+2.9 points** against a budget of +3. Live, a feed of about 4.6 KB costs about 46 µs, against 172 MiB/s standalone.
+
 ---
 
 ### Task 8: CPR, DSR 5 and DECRQM from engine state
@@ -959,6 +973,22 @@ Each must fail a named scenario.
 **Step 4:** `cargo test -p kaava-supervisor vt:: session::`, `--test server_e2e`, `pnpm test replies` → pass.
 
 **Step 5:** commit `feat(supervisor): answer CPR, DSR and DECRQM from the engine while no client sees the output`.
+
+**As built (ecc02d3):**
+- **The policy is unchanged:** exactly one reply. The client answers what it is written live; the supervisor answers what reaches no live client, or is dropped unwritten. Replies are still computed at delivery and carried by their chunk (`Chunk::replies`).
+- **A query is what xterm.js 6.0.0's parser takes for one.** The scanner reads the C1 forms (U+009B as UTF-8); a sub-parameter keeps a query; only the first parameter counts; values clamp at xterm.js's maximum. The kitty sequences keep WT's reading. DA1 is any `CSI c` whose first parameter is 0.
+- **CPR and DECRQM are read from the engine at the query's point.** `Session::send` feeds it up to each such query, reads the reply, then feeds the rest: every byte once, and only after a sequence's final byte, so the pieces end no print run that one feed would not. DSR 5 is `CSI 0 n`.
+- **DECRQM covers every mode xterm.js's `requestMode` knows.** Those the engine does not keep as xterm.js does are tracked beside it (`vt::XtermModes`):
+  - the mouse protocol and the encoding (one of each, `?9` and `?1016` included);
+  - `?2026`, synchronized output, which the engine applies at once;
+  - `?12`, xterm.js's `cursorBlink` option, on in Kaava's terminals.
+
+  `?9001` reaches the engine (`Engine::set_win32`) for the snapshot.
+- **The fixture.** `dump-replies.mjs` records 71 reply cases from `@xterm/headless`: 67 writes and 4 resizes, in 63 named streams (ecc02d3's message says 70). `replies.test.ts` keeps it current. `replies_match_xterm_js` replays each through a session, whole and a byte at a time.
+  - Three cases differed at ecc02d3, from the engine's state, and were listed in `REPLIES_KNOWN`, which fails once one of them matches.
+  - P14 (d5e9506) fixed all three: a C1 control split between feeds, DECNKM, and what xterm.js's RIS keeps. `REPLIES_KNOWN` is empty.
+- **e2e:** `a_hidden_tabs_cpr_is_answered_within_100_ms`, with the helper `kaava-test-cpr`: 5 replies, each in 0 ms.
+- So a held hidden tab, its session flooding, now gets correct CPR and DECRQM answers. The limitation documented in `session.rs` is closed.
 
 ---
 
@@ -999,6 +1029,15 @@ pub const FEATURE_SNAPSHOT: &str = "snapshot";
 **Step 4:** `cargo test -p kaava-ipc`, `cargo test -p kaava-supervisor server::`, `pnpm test protocol` → pass.
 
 **Step 5:** commit `feat(ipc): snapshot feature, and attached's snapshot size`.
+
+**As built (e7a1304):**
+- **`FEATURE_SNAPSHOT`** (`"snapshot"`) is listed by every supervisor from this commit on. At e7a1304 a plain `attached` still carried no size, and its frame was the raw scrollback; the snapshots came with Task 10.
+- **`attached.cols` / `rows`:** u16, both or neither, never with `catch_up`. They are serialized only when present, so every other `attached` reads exactly as before.
+- **Fixtures:** `welcome` lists `snapshot`; new `attached_snapshot` (120 x 30), `attached_snapshot_max` (65535 x 65535) and `attached_no_size`.
+  - Both contract suites check them.
+  - `contract.rs` also refuses 65536, -1, a string and a fraction.
+  - `protocol.test.ts` refuses those, one without the other, and a size with `catch_up`.
+- **Mutants killed:** no validation of the size, the u16 bound off by one, a size accepted with `catch_up`, one without the other accepted, the feature not offered, the size always serialized.
 
 ---
 
@@ -1046,6 +1085,46 @@ An exited session gets a snapshot too (its last screen), then `Exited`.
 
 **Step 5:** commit `feat(supervisor): full replays are screen snapshots; large catch-ups too; 512 KiB raw ring`.
 
+**As built (978bbf0, with 36376b2 and the e2e follow-up below):**
+- **`Session::open_lane`.** A catch-up needs all of:
+  - the session is alive;
+  - the raw ring still holds everything since the client's position;
+  - that is at most `CATCH_UP_MAX` (256 KiB, about 3 ms of parsing in xterm.js).
+
+  Anything else gets a snapshot of the engine, with `attached.cols` / `rows` its size: an attach, a resync, a resume with no usable position or more missed, a held hidden tab coming back by itself after a flood, an ended session. Only a session whose engine has failed (now, while snapshotting, or before) gets the raw ring, with no size.
+- **`steer_hidden`** reopens lanes with the session borrowed mutably, since a snapshot can fail and drop the engine. The engine is still fed after the steering, so a snapshot taken for a lane opened at a chunk is the stream up to it, and the chunk goes live after it.
+- **`Attachment::screen`** (channel attaches: tests, tools) holds the snapshot and its size. `Attachment::snapshot()` is still the raw scrollback.
+- **`main.rs`:** `RAW_RING` is 512 KiB (was 4 MiB).
+- **Output frames end on whole characters** (the lead's requirement, beyond the plan).
+  - A read that ends inside a UTF-8 sequence holds its first bytes back for the next read. At exit they go out as they are, before `Exited`.
+  - Chunks, merged frames, catch-ups (at chunk ends) and snapshots then never split a character. xterm.js 6.0.0's decoder drops one split after a 0x80 continuation byte (… – — • ‘ ’ “ ” and the ZWJ; `utf8-split.test.ts` pins the bug).
+  - Offsets count only delivered bytes, so catch-ups stay exact. The carry also keeps a C1 control's two bytes together.
+- **`server.rs`:** a connection's backlog reaches the test hook before its welcome. That race made `a_hidden_flood_is_resynced_once_shown_not_while_it_floods` fail now and then.
+- **Tests.** The e2e tests that pinned "wrapped ring: whole replay" and byte-exact replays now pin snapshots. Each is checked through an `Engine` rebuild (the terminal after snapshot + live output is the stream's up to there), plus byte-exactness since the last snapshot:
+  - the seams of attaches during a flood;
+  - resyncs of a stalled client, each a snapshot at 100x30;
+  - 25 paused and resumed rounds;
+  - the query-count test, its stream from the raw ring;
+  - a held tab's comeback after a 4 MiB burst, now a snapshot;
+  - a resume past the ring.
+
+  New:
+  - an attach after the ring wrapped rebuilds `?1004h` and `?9001h` (OpenConsole's opening modes, gone from the raw ring), at the size of the last resize;
+  - a resume is a catch-up up to `CATCH_UP_MAX` and a snapshot past it;
+  - a held tab that missed more comes back with a snapshot;
+  - a snapshot that panics falls back to the ring;
+  - no delivered chunk, and no frame a client is sent, ends inside a character;
+  - an e2e flood of … through ConPTY. Measured, ConPTY did not split one in 20 000 lines: the unit tests are the ones that fail without the carry.
+- **Mutants killed:** the limit off by one, no limit, never a catch-up, the size not sent, the size swapped, a raw replay though the engine works, the engine fed before the steering, the resize not reaching the engine, no UTF-8 carry, the carry dropped at exit, a 4-byte lead taken as 3.
+- **Tests made robust on a loaded machine.**
+  - 36376b2: `a_huge_paste_stalls_neither_the_connection_nor_other_sessions` bounds its requests by ten times their slowest of three runs with nothing else under way, never below the old 1.5 s and 3 s. A stall behind the paste would take 8 s or more; if the bounds pass 6 s, the run says so and does not judge.
+  - e09df72: under the same load (every other workspace test binary running alongside), `server_e2e` failed in 4 of 6 runs, in four tests. Each judged by the rate its program meant to write, or by how fast the test itself read; a loaded machine slows ConPTY (and the reader) for longer than the rules look, and the supervisor then does the right thing.
+    - `a_hidden_flood_is_resynced_once_shown_not_while_it_floods` and `a_hidden_session_is_judged_quiet_only_over_a_whole_check_window`: `OutputTimeline` samples the session's `output_bytes` (what the quiet rule reads). A resync fails the test only if no whole check window since the overrun was quiet by the rule's own measure.
+    - `pausing_and_resuming_a_streaming_tab_loses_and_repeats_nothing`: it waits until the flood has written 256 KiB before flicking, and flicks until it has seen `ROUNDS / 3` catch-ups (at most four times as many rounds), judging its counts against the rounds it took.
+    - `a_hidden_tab_is_held_through_a_burst_and_streams_again_by_itself_once_light`: an early comeback is checked against the policy (some whole hold-off light), and the run tried again, at most three times.
+    - After: 10 runs, 32 of 32 each time. The rules rightly resynced after a quiet window 7 times meanwhile. Mutants killed: a hidden overrun session resynced at once, the rule judging before a whole window, a held tab reopened while heavy.
+    - Not changed: `supervisor_process`'s `stop_waits_for_a_supervisor_that_is_already_shutting_down` failed 3 times in those runs; its 2 s `PING` stand-in can exit before `stop` starts.
+
 ---
 
 ### Task 11: Client: draw a snapshot at its size, then fit
@@ -1082,6 +1161,47 @@ if (size) this.term.write('', () => this.term.resize(size.cols, size.rows)); // 
 **Step 4:** `pnpm test`, `pnpm typecheck` → pass.
 
 **Step 5:** commit `feat(desktop): draw snapshots at the size they were taken, then fit`.
+
+**As built (9fe997b, then G7: 8a1bff4 and 9627cdf):**
+- **`session.ts`:** `TermSink.resize`. A plain `attached` with a size resets, then resizes the terminal to the snapshot's size from a write callback (after the reset, before the frame, in order with what xterm.js still has queued). Once the frame is parsed, it calls `onSnapshotDrawn`. A catch-up never resizes, nor does a replay without a size (an older supervisor). `FULL_RESET`'s comment says what the snapshot restores.
+- **`main.ts`:**
+  - at such an `attached`, the PTY is marked as already at the snapshot's size (`ResizeSender.markSent`: nothing pending goes out);
+  - once the snapshot is drawn, the tab shown is fitted to its pane, and the size is sent at once if it changed;
+  - a hidden tab is fitted when it is shown;
+  - an older supervisor's `attached` is answered with the terminal's size, as before.
+- **Tests,** seen failing first:
+  - the parse order reset, resize, frame (a recording `TermSink`);
+  - the drawn callback once, after the parse, with the size;
+  - no resize for a catch-up or a raw replay;
+  - in the real `main.ts` (jsdom): xterm.js resizes to the snapshot size, parses it, then fits, and the PTY gets one resize; none when the snapshot is the pane's size; an older supervisor still gets its size at attach; a hidden tab restored with a snapshot is fitted (and resized) only when shown;
+  - `markSent` drops a pending resize and makes a request for that size a no-op.
+- **Mutants killed (10):** resize before the reset, resized outside the write order, fit before the parse, a catch-up resized, the size sent at `attached` anyway, never fitted, a hidden tab fitted, the fitted size not sent, the size ignored, `markSent` keeping a pending resize.
+- **G7 after Task 11 was not met.** The supervisor builds a snapshot in under a millisecond; the rest was the UI's. A WebView2 profile of the first show of the 10 000-line tab showed:
+  - the fit after the snapshot reflowing every line (`BufferLine.resize` and `clone`, 30-40 ms): a hidden tab was resumed at whatever size its PTY had;
+  - the scrollbar moved, and its hide timer reset, at every line;
+  - the tab left drawn by its replacement DOM renderer while its pane was already hidden.
+- **What fixed it** (9627cdf unless marked):
+  - **The snapshot comes at the pane's size.** `activate()` loads the WebGL renderer and fits the pane before the resume, and sends that size first (`ResizeSender.sync`, unless it is the size last sent or marked). The engine resizes (its cold history is text: nothing to reflow), and xterm.js only parses the snapshot. WebGL comes before the fit because its cells are whole device pixels and the DOM renderer's are not (156 against 154 columns here).
+  - **The panes are the window's width.** `body`'s grid had an `auto` column, which grows to the toolbar's min-content (every tab, `nowrap`). With 11 tabs the panes were 1 692-1 701 px in a 1 280 px window: columns were cut off on the right, and the width changed with the tab bar (an activity dot), so two fits disagreed. The column is `minmax(0, 1fr)`.
+  - **Hidden tabs' snapshots are drawn in idle time** after a restore or reconnect (`requestIdleCallback`, one tab at a time).
+    - The candidates: hidden, paused, not attached on this connection, alive, and with no `activity` since. A tab with `activity` and no `attached` is held (a flood) and would get a new snapshot when shown anyway; the supervisor attaches a light one by itself.
+    - Each is resumed at the shown tab's size and paused again once its snapshot is parsed, or after 5 s without one; each tab once per connection. Its first show is then a catch-up.
+    - A hidden tab's frame over 64 KiB is written in slices that end after a line feed (`slices.ts`), so its parse yields to the tab shown. A cut there parses as the whole; one inside a character does not (xterm.js's decoder).
+    - The cost: one snapshot parse per quiet hidden tab per connection, and its xterm.js buffer, which before was allocated only when the tab was first shown.
+  - **The tab left keeps its WebGL renderer for two more frames** (`webgl.ts` `releaseHidden`). Released at once, its replacement DOM renderer drew every row of its now hidden pane before xterm.js's IntersectionObserver paused it, measuring each glyph: about 8 ms a switch.
+  - **xterm.js patch (8a1bff4).** Viewport synced its scrollbar at every buffer scroll, and each sync moved it twice, each move resetting the scrollbar's hide timer: 20 000 moves and timers for a 10 000-line snapshot. It now syncs once the task that scrolled is over (a microtask). `scroll-sync.test.ts`: 3 984 timers for 2 000 lines unpatched, fewer than 20 patched.
+- **G7, measured** (release builds with their own app identifier, real WebView2 over CDP, the harness of Task 12: 11 restored tabs, sessions spawned at 160x45, the window 1280x820). Two launches each, the G7 tabs shown in two orders (A / B):
+
+  | Show | Before (e49dd2a) | After (9627cdf) | After, shown before its background draw |
+  |---|---|---|---|
+  | 10 000-line tab, first show | 84.6 / 69.6 ms | **24.7 / 16.0** (a catch-up) | 48.9 / 35.7 |
+  | quiet 4 MiB Claude tab, first show | 50.5 / 51.2 | **12.0 / 9.0** | 27.4 / 27.3 |
+  | flood tab (3.9-4.1 MiB/s), first show | 76.4 / 100.4 | **42.4 / 38.1** | 39.1 / 47.1 |
+  | flood tab, each later show (an 812 KB snapshot) | 59.7-73.5 | **27.5-40.0** | 32.8-44.2 |
+  | a quiet tab hidden for 10 s (a catch-up) | 15.5-29.0 | **8.9-18.5** | 8.1-22.4 |
+
+  - The CSS fix alone (pane 156 instead of 209 columns) changes none of these much: 93.9 / 60.4 ms for the 10 000-line tab, 52.7-92.0 for the flood.
+  - Every show is within 50 ms, also before the background draw. The flood tab is the closest (47.1 ms once) and needs no smaller snapshot.
 
 ---
 
