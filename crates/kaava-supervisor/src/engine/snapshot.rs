@@ -1198,6 +1198,10 @@ pub(crate) fn line_rows(line: &[u8], cols: usize) -> usize {
 /// of erased cells and sequences (`None`: a wide or zero-width char, or a null cell that keeps a
 /// pen, which wrap by their own rules).
 pub(crate) fn line_cells(line: &[u8]) -> Option<usize> {
+    // Most lines: printable ASCII and a line break only (the cold push's hot path, the review's I9).
+    if line.is_ascii() && memchr::memchr(0x1b, line).is_none() {
+        return Some(line.len() - line.iter().rev().take(2).filter(|&&b| b == b'\r' || b == b'\n').count());
+    }
     let (mut i, mut cells) = (0, 0);
     while i < line.len() {
         match line[i] {
