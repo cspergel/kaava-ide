@@ -1095,10 +1095,10 @@ fn start_writer(id: SessionId, handles: Arc<PtyHandles>) -> Option<mpsc::Sender<
 /// process it can end.
 pub const STARTING_WAIT: Duration = Duration::from_secs(2);
 
-/// The widest terminal a session may have: an 8K screen of 8-pixel cells is 960 columns.
-pub const MAX_COLS: u16 = 1000;
-/// The tallest: 500 rows of 16-pixel cells is 8 000 pixels.
-pub const MAX_ROWS: u16 = 500;
+/// The largest terminal a session may have: the engine's own limits (`engine::MAX_COLS` x
+/// `MAX_ROWS`, 1000 x 500: an 8K screen of 8-pixel cells is 960 columns), so that the console and
+/// the engine always agree on a session's size.
+pub use crate::engine::{MAX_COLS, MAX_ROWS};
 
 /// The size a client asks for (`spawn`, `resize`) as the session's terminal and console get it:
 /// clamped to [`MAX_COLS`] x [`MAX_ROWS`], an empty one refused. A session's engine holds its
