@@ -374,6 +374,16 @@ pub struct Term<T> {
     /// Kaava P13: xterm.js's `scrollback` (Kaava's 10 000; `Term::xterm_resize` sets it again).
     xterm_scrollback: usize,
 
+    /// Kaava P20: how many times xterm.js would have cleared its main buffer's scrollback: ED 3
+    /// in any form (`Handler::clear_screen` with `ClearMode::Saved`, from `CSI ? 3 J` too) while
+    /// the main screen is active, and RIS. Its embedder clears what it keeps of that history
+    /// beyond this `Term` (Kaava's cold history) when the count moves.
+    scrollback_clears: u64,
+
+    /// Kaava P20: the history rows xterm.js holds above this `Term`'s own history (Kaava's cold
+    /// rows at the current width), set by the embedder: ED 3 moves the saved cursor by them too.
+    rows_above: usize,
+
     /// Kaava P7: xterm.js's alternate buffer `lines.maxLength`. It is the rows when the buffer
     /// was last cleared (on leaving it, and on reset), and grows with every resize while it is
     /// empty (its shrink is skipped then): until it is next resized, the alternate screen keeps
@@ -534,6 +544,8 @@ impl<T> Term<T> {
             links: Default::default(),
             xbase_main: 0,
             xterm_scrollback: 10_000,
+            scrollback_clears: 0,
+            rows_above: 0,
             printing: false,
             reverse_wrap: false,
             alt_max_length: num_lines,
@@ -928,6 +940,21 @@ impl<T> Term<T> {
     /// Kaava P11: which `saved_charset` belongs to the active buffer.
     fn buffer_index(&self) -> usize {
         usize::from(self.mode.contains(TermMode::ALT_SCREEN))
+    }
+
+    /// Kaava P20: how many times xterm.js would have cleared its main buffer's scrollback so far
+    /// (ED 3 in any form with the main screen active, and RIS): when it moves, the history an
+    /// embedder keeps beyond this `Term` is gone too.
+    pub fn scrollback_clears(&self) -> u64 {
+        self.scrollback_clears
+    }
+
+    /// Kaava P20: the history rows xterm.js holds above this `Term`'s own history, at the current
+    /// width (an embedder's cold rows). ED 3 moves the saved cursor down by them as well as by the
+    /// rows it clears here, as xterm.js's absolute `savedY` stays while its whole scrollback goes;
+    /// it then sets them back to 0, as does RIS.
+    pub fn set_rows_above(&mut self, rows: usize) {
+        self.rows_above = rows;
     }
 
     /// Kaava P2: the window title (OSC 0 / 2), if one is set.
@@ -2878,6 +2905,8 @@ impl<T: EventListener> Handler for Term<T> {
         }
         if self.config.xterm_js && matches!(mode, ansi::ClearMode::Saved) && !self.mode.contains(TermMode::ALT_SCREEN) {
             self.xbase_main = 0;
+            // Kaava P20: the embedder's history beyond this `Term` goes too.
+            self.scrollback_clears += 1;
         }
 
         match mode {
@@ -2950,11 +2979,16 @@ impl<T: EventListener> Handler for Term<T> {
 
                 self.selection = None;
             },
-            ansi::ClearMode::Saved if self.history_size() > 0 => {
+            ansi::ClearMode::Saved if self.history_size() > 0 || (self.config.xterm_js && self.rows_above > 0 && !self.mode.contains(TermMode::ALT_SCREEN)) => {
                 // Kaava P7: xterm.js's saved line is absolute and stays where it was while the
                 // lines above the screen go: relative to the screen, it moves down by as many.
+                // Kaava P20: all of xterm.js's scrollback goes, the rows above this `Term`'s own
+                // history too (`trimStart(lines.length - rows)`; its `ybase` is at most its
+                // `scrollback`).
                 if self.config.xterm_js {
-                    self.grid.saved_cursor.point.line += self.grid.history_size() as i32;
+                    let above = if self.mode.contains(TermMode::ALT_SCREEN) { 0 } else { mem::take(&mut self.rows_above) };
+                    let ybase = cmp::min(self.grid.history_size() + above, cmp::max(self.xterm_scrollback, self.grid.history_size()));
+                    self.grid.saved_cursor.point.line += ybase as i32;
                 }
                 self.grid.clear_history();
 
@@ -2995,6 +3029,9 @@ impl<T: EventListener> Handler for Term<T> {
         // Kaava P13: xterm.js's reset makes new buffers; the old ones' markers stay as they are.
         self.links.orphan();
         self.xbase_main = 0;
+        // Kaava P20: new buffers, so no scrollback beyond this `Term` either.
+        self.scrollback_clears += 1;
+        self.rows_above = 0;
         // Kaava P15: a new pen and new buffers.
         self.xpen = XtermPen::default();
         self.saved_pen = [(false, false); 2];

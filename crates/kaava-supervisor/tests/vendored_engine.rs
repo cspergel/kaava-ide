@@ -369,3 +369,90 @@ fn p19_combining_marks_on_one_cell_cost_linear_time_and_memory() {
     assert!(grown < MARKS * 4 * 2 * 2 + (1 << 20), "{MARKS} marks held {grown} bytes");
     assert!(took.as_secs() < 20, "{MARKS} marks on one cell took {took:?}");
 }
+
+/// A `Term` with Kaava's engine options (xterm.js semantics, its widths), and its parser.
+fn xterm_term(cols: usize, rows: usize, history: usize) -> (Term<VoidListener>, Processor<NoSync>) {
+    let cfg = Config { scrolling_history: history, xterm_js: true, char_width: kaava_supervisor::engine::width::char_width, ..Config::default() };
+    (Term::new(cfg, &TermSize::new(cols, rows), VoidListener), Processor::new())
+}
+
+#[test]
+fn p20_every_form_of_ed_3_and_ris_counts_as_a_scrollback_clear() {
+    // xterm.js's `eraseInDisplay` reads `params.params[0]`: each of these is ED 3 there and clears
+    // its scrollback (`trimStart`); so does RIS (new buffers). An embedder's history beyond the
+    // `Term` (Kaava's cold rows) goes with it, so each must move the count, also with no history
+    // left in the `Term` itself. Engine::feed matched only the literal `ESC [ 3 J`.
+    let forms: [&[u8]; 6] = [b"\x1b[3J", b"\x1b[03J", b"\x1b[3;1J", b"\x1b[3:1J", "\u{9b}3J".as_bytes(), b"\x1bc"];
+    for form in forms {
+        let (mut t, mut p) = xterm_term(10, 3, 100);
+        p.advance(&mut t, b"a\r\nb\r\nc\r\nd\r\n");
+        let before = t.scrollback_clears();
+        p.advance(&mut t, form);
+        assert_eq!(t.scrollback_clears(), before + 1, "{form:?}");
+        assert_eq!(t.grid().history_size(), 0, "{form:?}");
+        // With nothing left in the `Term`'s own history, still a clear.
+        p.advance(&mut t, form);
+        assert_eq!(t.scrollback_clears(), before + 2, "{form:?} with no history");
+    }
+    // Not ED 0-2, nor ED 3 on the alternate screen (xterm.js clears that buffer's own).
+    let (mut t, mut p) = xterm_term(10, 3, 100);
+    p.advance(&mut t, b"\x1b[J\x1b[1J\x1b[2J\x1b[?1049h\x1b[3J\x1b[?1049l\x1b[3K\x1b[4J");
+    assert_eq!(t.scrollback_clears(), 0);
+}
+
+#[test]
+fn p20_ed_3_moves_the_saved_cursor_by_the_rows_above_too() {
+    // The review's I7 at 80x3: `ESC[3;5H ESC7 ESC[H`, 1 200 lines, `ESC[3J ESC8 X`. xterm.js's
+    // savedY is absolute and stays while ED 3 trims its whole scrollback, so the cursor comes back
+    // to row 2 (`@xterm/headless` 6.0.0). Here the `Term` keeps 100 history rows and the rows above
+    // them are an embedder's (handed over by `drain_history`, as Kaava's engine does).
+    let lines: String = (0..1200).map(|n| format!("line {n}\r\n")).collect();
+    let run = |rows_above: bool| {
+        let (mut t, mut p) = xterm_term(80, 3, 2_000);
+        p.advance(&mut t, b"\x1b[3;5H\x1b7\x1b[H");
+        p.advance(&mut t, lines.as_bytes());
+        let mut drained = 0;
+        t.drain_history(100, |_, _| drained += 1);
+        if rows_above {
+            t.set_rows_above(drained);
+        }
+        p.advance(&mut t, b"\x1b[3J\x1b8X");
+        (t.grid().cursor.point.line.0, t.grid().cursor.point.column.0, drained)
+    };
+    let (line, column, drained) = run(true);
+    assert_eq!(drained, 1098);
+    assert_eq!((line, column), (2, 5), "row 2 after the X, as xterm.js");
+    assert_eq!(run(false).0, 0, "without the rows above, the saved line is moved by the 100 hot rows only");
+
+    // ED 3 takes them: a second ED 3 moves the saved cursor no further.
+    let (mut t, mut p) = xterm_term(10, 3, 100);
+    p.advance(&mut t, b"\x1b7");
+    t.set_rows_above(5);
+    p.advance(&mut t, b"\x1b[3J");
+    assert_eq!(t.grid().saved_cursor.point.line.0, 5);
+    p.advance(&mut t, b"\x1b[3J");
+    assert_eq!(t.grid().saved_cursor.point.line.0, 5);
+    // xterm.js's `ybase` is at most its scrollback (10 000 lines).
+    let (mut t, mut p) = xterm_term(10, 3, 100);
+    p.advance(&mut t, b"\x1b7");
+    t.set_rows_above(50_000);
+    p.advance(&mut t, b"\x1b[3J");
+    assert_eq!(t.grid().saved_cursor.point.line.0, 10_000);
+    // Not on the alternate screen (its own history only), and not after RIS.
+    let (mut t, mut p) = xterm_term(10, 3, 100);
+    t.set_rows_above(7);
+    p.advance(&mut t, b"\x1b[?1049h\x1b7\x1b[3J");
+    assert_eq!(t.grid().saved_cursor.point.line.0, 0);
+    p.advance(&mut t, b"\x1b[?1049l\x1bc\x1b7\x1b[3J");
+    assert_eq!(t.grid().saved_cursor.point.line.0, 0, "RIS dropped the rows above");
+    // An alternate screen with history of its own (an empty one keeps its length when the rows
+    // shrink): ED 3 moves its saved cursor by that history alone.
+    let (mut t, mut p) = xterm_term(10, 6, 100);
+    t.xterm_resize(TermSize::new(10, 3), 10_000, false);
+    p.advance(&mut t, b"\x1b[?1049h1\r\n2\r\n3\r\n4\r\n5\r\n6");
+    let alt_history = t.grid().history_size() as i32;
+    assert!(alt_history > 0);
+    t.set_rows_above(7);
+    p.advance(&mut t, b"\x1b7\x1b[3J");
+    assert_eq!(t.grid().saved_cursor.point.line.0, 2 + alt_history, "saved on the last row");
+}
