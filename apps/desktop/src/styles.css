@@ -14,6 +14,10 @@ html, body { height: 100%; margin: 0; }
 body {
   display: grid;
   grid-template-rows: auto 1fr auto;
+  /* One column, the window's width: an auto column grows to the toolbar's min-content, which holds
+     every tab (nowrap), so with many tabs the panes were wider than the window (columns cut off on
+     the right) and their width changed with the tab bar (an activity dot), each change a refit. */
+  grid-template-columns: minmax(0, 1fr);
   background: var(--surface-0);
   color: var(--text-primary);
   font: 13px/1.4 var(--font-ui);

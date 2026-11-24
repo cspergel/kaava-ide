@@ -110,7 +110,17 @@ const switches = (): PerformanceMeasure[] =>
 
 const tabButtons = (): HTMLButtonElement[] => [...document.querySelectorAll<HTMLButtonElement>('#tabs button.tab')];
 
+/** What main.ts asked to run in idle time (`requestIdleCallback`), not run until `runIdle`. */
+let idleQueue: (() => void)[] = [];
+const runIdle = (): void => {
+  const due = idleQueue;
+  idleQueue = [];
+  for (const fn of due) fn();
+};
+
 beforeEach(() => {
+  idleQueue = [];
+  vi.stubGlobal('requestIdleCallback', (cb: () => void) => idleQueue.push(cb));
   stubBrowser();
   vi.stubGlobal('WebSocket', FakeSocket);
   vi.stubGlobal('ResizeObserver', class { observe(): void {} disconnect(): void {} });
@@ -183,7 +193,8 @@ describe('main.ts streams only the tab shown from a supervisor that lists `pause
     ws.receive({ type: 'attached', session: session(1), kitty_flags: 0 });
     const from = ws.sent.length;
     tabButtons()[1].click();
-    expect(ws.since(from)).toEqual(['pause 1', 'resume 2', 'focus 2']);
+    // Its size first: it was never attached, so the PTY may be at any size.
+    expect(ws.since(from)).toEqual(['pause 1', 'resize 2', 'resume 2', 'focus 2']);
     ws.receive({ type: 'attached', session: session(2), kitty_flags: 0 });
     const back = ws.sent.length;
     tabButtons()[0].click();
@@ -348,7 +359,7 @@ describe('main.ts streams only the tab shown from a supervisor that lists `pause
     ws.receive({ type: 'exited', session_id: 1, exit_code: 0 });
     const from = ws.sent.length;
     tabButtons()[1].click();
-    expect(ws.since(from)).toEqual(['resume 2', 'focus 2']);
+    expect(ws.since(from)).toEqual(['resize 2', 'resume 2', 'focus 2']);
     const back = ws.sent.length;
     tabButtons()[0].click();
     expect(ws.since(back)).toEqual(['pause 2', 'focus 1']);
@@ -491,6 +502,136 @@ describe('main.ts draws a snapshot at the size it was taken at, then fits (FEATU
     const [term] = (await terminals()).slice(-1);
     ws.receive({ type: 'attached', session: session(1), kitty_flags: 0 });
     expect(resizes(ws, 1)).toEqual([`${term.cols}x${term.rows}`]);
+  });
+
+  /** The fit addon proposes `pane` for the tabs' terminals, and `measured` for main.ts's measuring one (no scrollback). */
+  async function fitsAs(pane: [number, number], measured: [number, number]): Promise<void> {
+    const { FitAddon } = await import('@xterm/addon-fit');
+    vi.spyOn(FitAddon.prototype, 'proposeDimensions').mockImplementation(function (this: { _terminal?: { options: { scrollback?: number } } }) {
+      const [cols, rows] = this._terminal?.options.scrollback === 0 ? measured : pane;
+      return { cols, rows };
+    });
+  }
+
+  it('a hidden tab is fitted, and its PTY given that size, before it is resumed: its snapshot comes at the pane size', async () => {
+    const ws = await start(FEATURES);
+    // As in WebView2: the measuring terminal (DOM renderer) fits fewer columns than a shown one (WebGL).
+    await fitsAs([90, 20], [88, 20]);
+    await trackTerminals();
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    const [, hiddenTerm] = (await terminals()).slice(-2);
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0, cols: 90, rows: 20 });
+    ws.receiveOutput(1, 'shown');
+    expect(`${hiddenTerm.cols}x${hiddenTerm.rows}`, 'created at the measured size').toBe('88x20');
+    const from = ws.sent.length;
+    tabButtons()[1].click();
+    expect(ws.since(from)).toEqual(['pause 1', 'resize 2', 'resume 2', 'focus 2']);
+    expect(resizes(ws, 2)).toEqual(['90x20']);
+    ws.receive({ type: 'attached', session: session(2), kitty_flags: 0, cols: 90, rows: 20 });
+    ws.receiveOutput(2, 'snapshot');
+    await new Promise((r) => setTimeout(r, 150));
+    expect(resizes(ws, 2), 'resized again after the snapshot').toEqual(['90x20']);
+    expect(`${hiddenTerm.cols}x${hiddenTerm.rows}`).toBe('90x20');
+  });
+
+  it("after a restore, the hidden tabs' snapshots are drawn in idle time, one at a time, at the shown tab's size", async () => {
+    const ws = await start(FEATURES);
+    await fitsAs([90, 20], [88, 20]);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2), session(3), session(4), session(5)] });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0, cols: 90, rows: 20 });
+    ws.receiveOutput(1, 'shown');
+    // 3 floods (held: its activity, and no attached); 4 the supervisor attached by itself (light output).
+    ws.receive({ type: 'activity', session_id: 3 });
+    ws.receive({ type: 'attached', session: session(4), kitty_flags: 0, cols: 80, rows: 24 });
+    ws.receiveOutput(4, 'light');
+    const from = ws.sent.length;
+    runIdle();
+    expect(ws.since(from)).toEqual(['resize 2', 'resume 2']);
+    expect(resizes(ws, 2)).toEqual(['90x20']);
+    runIdle();
+    expect(ws.since(from), 'a second one while the first is drawn').toEqual(['resize 2', 'resume 2']);
+    ws.receive({ type: 'attached', session: session(2), kitty_flags: 0, cols: 90, rows: 20 });
+    ws.receiveOutput(2, 'drawn hidden');
+    await vi.waitFor(() => expect(ws.since(from)).toEqual(['resize 2', 'resume 2', 'pause 2']));
+    runIdle();
+    expect(ws.since(from).slice(3)).toEqual(['resize 5', 'resume 5']);
+    ws.receive({ type: 'attached', session: session(5), kitty_flags: 0, cols: 90, rows: 20 });
+    ws.receiveOutput(5, 'drawn hidden');
+    await vi.waitFor(() => expect(ws.since(from).slice(5)).toEqual(['pause 5']));
+    runIdle();
+    expect(ws.since(from).length, 'only the quiet tabs never drawn').toBe(6);
+    // Shown later: only a catch-up, at the size it already has.
+    const shown = ws.sent.length;
+    tabButtons()[1].click();
+    expect(ws.since(shown)).toEqual(['pause 1', 'resume 2', 'focus 2']);
+  });
+
+  it('a tab shown while its snapshot is drawn in the background streams on', async () => {
+    const ws = await start(FEATURES);
+    await fitsTo(90, 20);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0, cols: 90, rows: 20 });
+    runIdle();
+    const from = ws.sent.length;
+    tabButtons()[1].click();
+    expect(ws.since(from), 'resumed twice').toEqual(['pause 1', 'focus 2']);
+    ws.receive({ type: 'attached', session: session(2), kitty_flags: 0, cols: 90, rows: 20 });
+    ws.receiveOutput(2, 'snapshot');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(ws.since(from), 'paused though shown').toEqual(['pause 1', 'focus 2']);
+  });
+
+  it('a background draw whose snapshot does not come is given up after 5 s: the tab is paused again', async () => {
+    const ws = await start(FEATURES);
+    await fitsTo(90, 20);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2), session(3)] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      runIdle();
+      const from = ws.sent.length;
+      vi.advanceTimersByTime(4999);
+      expect(ws.since(from)).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(ws.since(from)).toEqual(['pause 2']);
+      runIdle();
+      expect(ws.since(from)).toEqual(['pause 2', 'resize 3', 'resume 3']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a supervisor without snapshots gets no background draws (each would be a whole raw replay)', async () => {
+    const ws = await start(['focus', 'kitty', 'pause']);
+    await fitsTo(90, 20);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    const from = ws.sent.length;
+    runIdle();
+    expect(ws.since(from)).toEqual([]);
+  });
+
+  it("a hidden tab's large frame is parsed in slices that end at line ends; the shown tab's whole", async () => {
+    const ws = await start(FEATURES);
+    await fitsTo(90, 20);
+    await trackTerminals();
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    const [shownTerm, hiddenTerm] = (await terminals()).slice(-2);
+    const { Terminal } = await import('@xterm/xterm');
+    // Recorded, not parsed (a DOM-rendered terminal in jsdom takes seconds over 300 KB).
+    const written = new Map<unknown, string[]>();
+    vi.spyOn(Terminal.prototype, 'write').mockImplementation(function (this: InstanceType<typeof Terminal>, data: string | Uint8Array, done?: () => void) {
+      if (typeof data !== 'string') written.set(this, [...(written.get(this) ?? []), new TextDecoder().decode(data)]);
+      done?.();
+    });
+    const frame = Array.from({ length: 3000 }, (_, i) => `line ${i} ${'x'.repeat(40)}\r\n`).join(''); // about 150 KB
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0, cols: 90, rows: 20 });
+    ws.receiveOutput(1, frame);
+    ws.receive({ type: 'attached', session: session(2), kitty_flags: 0, cols: 90, rows: 20 });
+    ws.receiveOutput(2, frame);
+    expect(written.get(shownTerm)).toEqual([frame]);
+    const slices = written.get(hiddenTerm)!;
+    expect(slices.length).toBe(3);
+    expect(slices.join('')).toBe(frame);
+    for (const slice of slices.slice(0, -1)) expect(slice.endsWith('\n')).toBe(true);
   });
 
   it('a hidden tab restored with a snapshot is fitted when it is shown, not before', async () => {

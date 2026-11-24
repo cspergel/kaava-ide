@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loseContexts, switchWebgl, type WebglOps } from './webgl';
+import { loseContexts, releaseHidden, switchWebgl, type WebglOps } from './webgl';
 
 /** Tabs by name; `log` records the calls in order. */
 function fakeOps(holding: string[], loads = true) {
@@ -51,6 +51,21 @@ describe('switchWebgl: only the visible terminal holds a WebGL context', () => {
       expect(held.size).toBe(1);
     }
     expect(most).toBe(2); // for a moment: the new one is loaded before the old one goes
+  });
+});
+
+describe('releaseHidden: a little after a switch, every tab but the one shown by then lets its context go', () => {
+  it('spares the tab shown, whichever holds one', () => {
+    const { ops, log, held } = fakeOps(['a', 'b', 'c']);
+    releaseHidden('b', ['a', 'b', 'c'], ops);
+    expect(log).toEqual(['release a', 'release c']);
+    expect([...held]).toEqual(['b']);
+  });
+
+  it('releases them all when no tab is shown, and loads nothing', () => {
+    const { ops, log } = fakeOps(['a']);
+    releaseHidden(null, ['a', 'b'], ops);
+    expect(log).toEqual(['release a']);
   });
 });
 

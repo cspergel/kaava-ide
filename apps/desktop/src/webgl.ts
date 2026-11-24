@@ -19,8 +19,18 @@ export interface WebglOps<T> {
  */
 export function switchWebgl<T>(target: T, tabs: Iterable<T>, ops: WebglOps<T>): void {
   if (!ops.holds(target)) ops.load(target);
+  releaseHidden(target, tabs, ops);
+}
+
+/**
+ * Releases the renderer of every tab but `shown`. main.ts loads the shown tab's at once and calls
+ * this a little later (two frames), with the tab shown by then: a tab just hidden is paused by
+ * xterm.js only once its IntersectionObserver reports, and until then the DOM renderer that
+ * replaces a released WebGL one draws every row of its `display: none` pane, measuring each glyph.
+ */
+export function releaseHidden<T>(shown: T | null, tabs: Iterable<T>, ops: WebglOps<T>): void {
   for (const tab of tabs) {
-    if (tab !== target && ops.holds(tab)) ops.release(tab);
+    if (tab !== shown && ops.holds(tab)) ops.release(tab);
   }
 }
 

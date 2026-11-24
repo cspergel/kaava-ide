@@ -14,7 +14,7 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import './styles.css';
-import { FEATURE_KITTY, FEATURE_PAUSE, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo } from './protocol';
+import { FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo } from './protocol';
 import { pasteText, rightClickAction } from './clipboard';
 import { decideKey } from './keyhandler';
 import { linkToOpen } from './links';
@@ -23,7 +23,8 @@ import { guardReplies } from './replyguard';
 import { ResizeSender, spawnSize } from './resize';
 import { planRestore } from './restore';
 import { FULL_RESET, SessionView } from './session';
-import { loseContexts, switchWebgl, type WebglOps } from './webgl';
+import { SLICE_BYTES, sliceAtLineEnds } from './slices';
+import { loseContexts, releaseHidden, type WebglOps } from './webgl';
 
 /** What ensure_supervisor and find_supervisor return: the endpoint's port and token, nothing else. */
 interface Connection {
@@ -42,6 +43,18 @@ interface Tab {
   /** Its supervisor is gone: shown as ended until closed, no longer in `tabs`. */
   orphan: boolean;
 }
+
+/**
+ * The hidden tab whose snapshot is being drawn in the background (`prefetch`), if any: it is
+ * resumed for that, and paused again once the snapshot is parsed.
+ */
+let prefetching: Tab | null = null;
+let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
+let prefetchQueued = false;
+/** The tabs drawn in the background on this connection (or tried): each once. */
+let prefetched = new WeakSet<Tab>();
+/** A background draw whose snapshot has not come by then is given up (the tab is paused again). */
+const PREFETCH_TIMEOUT_MS = 5000;
 
 const NAVY_GOLD: ITheme = {
   background: '#0b1120', foreground: '#e6dfcf', cursor: '#d6b25e', cursorAccent: '#0b1120', selectionBackground: '#d6b25e44',
@@ -187,7 +200,20 @@ function createTab(info: SessionInfo): Tab {
 
   const view = new SessionView(
     info,
-    { reset: () => term.write(FULL_RESET), write: (data, done) => term.write(data, done), resize: (cols, rows) => term.resize(cols, rows) },
+    {
+      reset: () => term.write(FULL_RESET),
+      write: (data, done) => {
+        // A hidden tab's large frame (a snapshot drawn in the background) is parsed in slices, so
+        // that it yields to the tab shown (slices.ts).
+        if (typeof data === 'string' || data.length <= SLICE_BYTES || pane.classList.contains('active')) {
+          term.write(data, done);
+          return;
+        }
+        const slices = sliceAtLineEnds(data);
+        slices.forEach((slice, i) => term.write(slice, i === slices.length - 1 ? done : undefined));
+      },
+      resize: (cols, rows) => term.resize(cols, rows),
+    },
     (data) => send(msg.input(id, data)),
   );
   const resize = new ResizeSender((cols, rows) => send(msg.resize(id, cols, rows)));
@@ -298,6 +324,7 @@ function createTab(info: SessionInfo): Tab {
   // pane (xterm.js reflows it; the supervisor's engine does the same when the resize reaches it),
   // and the PTY is told at once if that changed the size. A hidden tab is fitted when shown.
   view.onSnapshotDrawn = (size) => {
+    if (prefetching === tab) endPrefetch(tab);
     if (active !== tab) return;
     fit.fit();
     if (view.info.alive && view.isAttached && (term.cols !== size.cols || term.rows !== size.rows)) resize.sendNow(term.cols, term.rows);
@@ -345,6 +372,7 @@ function orphanTab(tab: Tab): void {
 const current = (tab: Tab | null): tab is Tab => tab !== null && !tab.orphan && tabs.get(tab.view.info.session_id) === tab;
 
 function activate(tab: Tab): void {
+  const clicked = performance.now();
   const left = active;
   active = tab;
   for (const t of order) {
@@ -354,8 +382,19 @@ function activate(tab: Tab): void {
     t.button.setAttribute('aria-selected', String(shown));
   }
   tab.button.classList.remove('activity');
+  if (prefetching === tab) {
+    // Shown while its snapshot is drawn in the background: it streams on, as any tab shown.
+    prefetching = null;
+    clearTimeout(prefetchTimer);
+    schedulePrefetch();
+  }
   // A switch still waiting for its catch-up is over (the catch-up may never come: a pause dropped it).
   for (const t of order) t.view.onCaughtUp = undefined;
+  // WebGL before the fit: its cells are whole device pixels and the DOM renderer's are not, so the
+  // two fit a pane to different sizes.
+  if (!webglOps.holds(tab)) webglOps.load(tab);
+  releaseHiddenWebgl();
+  tab.fit.fit();
   if (pausing() && link === 'open') {
     // The tab left is hidden: the supervisor streams it while its output is light and holds it
     // (to be caught up) while it is heavy; the tab shown streams. An ended
@@ -365,23 +404,43 @@ function activate(tab: Tab): void {
       left.view.pause();
     }
     if (current(tab) && tab.view.isPaused) {
-      timeSwitch(tab);
+      timeSwitch(tab, clicked);
+      // The PTY is told the pane's size before the resume: a snapshot then comes at that size,
+      // and xterm.js only parses it (a fit after it would reflow every line it holds).
+      if (tab.view.info.alive) tab.resize.sync(tab.term.cols, tab.term.rows);
       send(msg.resume(tab.view.info.session_id));
       tab.view.stream();
     }
   }
-  switchWebgl(tab, order, webglOps);
-  tab.fit.fit();
   tab.term.focus();
   sendFocus();
+}
+
+let releaseQueued = false;
+/**
+ * Releases the WebGL renderers of the tabs not shown, two frames from now: by then xterm.js has
+ * paused the tab just hidden (webgl.ts `releaseHidden`; at once, its replacement DOM renderer drew
+ * every row of the hidden pane first: about 8 ms a switch). The tab shown then keeps its own.
+ */
+function releaseHiddenWebgl(): void {
+  if (releaseQueued) return;
+  releaseQueued = true;
+  afterFrames(2, () => {
+    releaseQueued = false;
+    releaseHidden(active, order, webglOps);
+  });
+}
+
+function afterFrames(n: number, fn: () => void): void {
+  if (n === 0 || typeof requestAnimationFrame !== 'function') fn();
+  else requestAnimationFrame(() => afterFrames(n - 1, fn));
 }
 
 /**
  * Measures a tab switch: from the click to its catch-up (or replay) parsed and the next frame
  * drawn, as a `kaava:switch` performance measure (read with devtools, or over CDP).
  */
-function timeSwitch(tab: Tab): void {
-  const start = performance.now();
+function timeSwitch(tab: Tab, start: number): void {
   tab.view.onCaughtUp = (bytes) => {
     tab.view.onCaughtUp = undefined;
     const drawn = (): void => {
@@ -440,9 +499,61 @@ function restore(sessions: SessionInfo[]): void {
   }
   sendFocus(); // a new connection knows no focus yet
   for (const program of plan.spawn) spawn(program);
+  schedulePrefetch();
+}
+
+/**
+ * After a restore (a reconnect included), the hidden tabs' snapshots are drawn in idle time, one
+ * tab at a time, so that showing one later is only a catch-up. Only a tab that would otherwise
+ * draw its snapshot when shown: hidden, paused, not attached on this connection (the supervisor
+ * attaches a hidden tab by itself once its session writes a little, with a snapshot), alive, and
+ * quiet since (a held tab, one that floods, is told of output with `activity` and would get a new
+ * snapshot when shown anyway). Each is resumed at the size the tab shown has (every pane fits to
+ * it), and paused again once its snapshot is parsed: a cost of one snapshot per tab, once.
+ */
+function schedulePrefetch(): void {
+  if (prefetchQueued) return;
+  prefetchQueued = true;
+  const run = (): void => {
+    prefetchQueued = false;
+    prefetchNext();
+  };
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 1000 });
+  else setTimeout(run, 50);
+}
+
+function prefetchNext(): void {
+  if (prefetching || link !== 'open' || !pausing() || !features.includes(FEATURE_SNAPSHOT)) return;
+  const tab = order.find(
+    (t) => t !== active && current(t) && !prefetched.has(t) && t.view.isPaused && !t.view.isAttached && t.view.info.alive && !t.button.classList.contains('activity'),
+  );
+  if (!tab) return;
+  prefetching = tab;
+  prefetched.add(tab);
+  const id = tab.view.info.session_id;
+  const size = current(active) ? { cols: active.term.cols, rows: active.term.rows } : measure();
+  tab.resize.sync(size.cols, size.rows);
+  send(msg.resume(id));
+  tab.view.stream();
+  prefetchTimer = setTimeout(() => endPrefetch(tab), PREFETCH_TIMEOUT_MS);
+}
+
+/** The background draw of `tab` is over (its snapshot is parsed, or never came): paused again. */
+function endPrefetch(tab: Tab): void {
+  if (prefetching !== tab) return;
+  prefetching = null;
+  clearTimeout(prefetchTimer);
+  if (tab !== active && current(tab) && tab.view.isStreaming && link === 'open') {
+    send(msg.pause(tab.view.info.session_id));
+    tab.view.pause();
+  }
+  schedulePrefetch();
 }
 
 function dropSocket(): void {
+  prefetching = null;
+  prefetched = new WeakSet();
+  clearTimeout(prefetchTimer);
   const ws = socket;
   socket = null; // its close event is now ignored
   ws?.close();

@@ -45,6 +45,16 @@ export class ResizeSender {
   }
 
   /**
+   * The PTY must be at this size before what is sent next (a `resume`, whose snapshot is taken at
+   * the session's size): sent now, unless it is the size last sent or marked; a pending one is
+   * dropped.
+   */
+  sync(cols: number, rows: number): void {
+    if (this.sent === `${cols}x${rows}`) this.cancel();
+    else this.sendNow(cols, rows);
+  }
+
+  /**
    * The PTY is at this size already (a snapshot was taken at it): nothing pending is sent, and a
    * later request for this size sends nothing.
    */

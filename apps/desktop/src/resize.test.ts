@@ -85,6 +85,20 @@ describe('ResizeSender: the PTY is resized once the size settles', () => {
     expect(sent).toEqual(['90x30']);
   });
 
+  it('sync: before a resume, the size goes now unless it is the one last sent or marked; nothing pending is left', () => {
+    const { sent, sender, advance } = setup();
+    sender.sync(90, 30); // never sent: the PTY may be at any size
+    expect(sent).toEqual(['90x30']);
+    sender.request(80, 30); // a drag meanwhile, back where it was
+    sender.sync(90, 30);
+    advance(200);
+    expect(sent).toEqual(['90x30']);
+    sender.markSent(50, 10); // a snapshot's size
+    sender.sync(50, 10);
+    sender.sync(60, 10);
+    expect(sent).toEqual(['90x30', '60x10']);
+  });
+
   it('cancel drops a pending resize (the tab closed, or the session exited)', () => {
     const { sent, sender, advance } = setup();
     sender.request(90, 30);
