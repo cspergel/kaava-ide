@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REFIND_DELAY_MS } from './reconnect';
 import type { SessionInfo } from './protocol';
+import INDEX_HTML from '../index.html?raw';
 import { stubBrowser } from './testing/dom-terminal';
 
 /** What `caret_blink` answers (lib.rs): Windows' caret blink time, or null for no blinking. */
@@ -69,14 +70,16 @@ class FakeSocket {
 
 const session = (id: number): SessionInfo => ({ session_id: id, title: `S0${id} · Shell`, program: 'shell', alive: true, exit_code: null });
 
+/** The real index.html's body (its markup is what main.ts runs in), without its script tag. */
+const INDEX_BODY = INDEX_HTML.replace(/^[\s\S]*<body>|<\/body>[\s\S]*$/g, '')
+  .replace(/<script[\s\S]*?<\/script>/g, '');
+
 /** Loads a fresh main.ts and returns its first socket, open and welcomed with `features`. */
 async function start(features: string[] | undefined): Promise<FakeSocket> {
   testStart = performance.now();
   vi.resetModules();
   FakeSocket.all = [];
-  document.body.innerHTML = `
-    <div id="tabs"></div><button id="new-claude"></button><button id="new-shell"></button>
-    <input id="cwd" /><main id="panes"></main><span id="status"></span>`;
+  document.body.innerHTML = INDEX_BODY;
   await import('./main');
   const ws = await vi.waitFor(() => FakeSocket.all[0] ?? Promise.reject(new Error('no socket yet')));
   ws.open();

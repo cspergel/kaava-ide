@@ -521,3 +521,27 @@ describe('publishThrottled', () => {
     expect(fn).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('a session restored already ended (a reload, a reconnect)', () => {
+  it('shows Done or Failed by its exit code, and raises nothing: it ended while no one was looking', () => {
+    const r = new Run().do(
+      { type: 'spawned', session: 1, project: 'b', program: 'claude', ended: { code: 0 } },
+      { type: 'spawned', session: 2, project: 'b', program: 'shell', ended: { code: 3 } },
+      { type: 'spawned', session: 3, project: 'b', program: 'shell', ended: { code: null } },
+    );
+    const v = r.view();
+    expect([1, 2, 3].map((s) => v.sessions.get(s)!.state)).toEqual(['done', 'failed', 'failed']);
+    expect(v.sessions.get(2)!.exitCode).toBe(3);
+    expect(r.row('b')).toMatchObject({ state: 'idle', badge: null, lit: false, arrival: null });
+    expect(v.toast).toBeNull();
+    expect(v.pill).toBe('');
+    expect(v.queue.failed).toEqual([]);
+    expect(v.queue.finished).toEqual([]);
+  });
+
+  it('a later exit event for it raises nothing either', () => {
+    const r = new Run().do({ type: 'spawned', session: 1, project: 'b', program: 'shell', ended: { code: 1 } }, { type: 'exited', session: 1, code: 1 });
+    expect(r.view().toast).toBeNull();
+    expect(r.row('b').badge).toBeNull();
+  });
+});

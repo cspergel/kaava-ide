@@ -4,6 +4,8 @@ export default defineConfig({
   clearScreen: false,
   server: { port: 1420, strictPort: true },
   build: { target: 'es2022' },
+  // The chrome's TSX (src/ui): Vite's own transform, the automatic runtime from Preact. No plugin.
+  oxc: { jsx: { runtime: 'automatic', importSource: 'preact' } },
   test: {
     environment: 'node',
     // The bundle the app ships (Vite takes xterm.js's `module`, lib/xterm.mjs), not the CommonJS

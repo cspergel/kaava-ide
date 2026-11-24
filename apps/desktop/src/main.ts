@@ -5,6 +5,10 @@
 // input), replyguard.ts (no replies to replayed queries), reconnect.ts and restore.ts (connection
 // and reattach), keyhandler.ts (keys), clipboard.ts (paste, right-click), links.ts, webgl.ts and
 // resize.ts. This file is the DOM and socket glue that carries them out.
+//
+// The chrome around the terminal (src/ui, Preact) reads the store (state/store.ts) and calls the
+// `actions` this file implements. This file writes the session facts into the store where it
+// changes the DOM; the chrome never renders into #panes or the tab buttons, which stay this file's.
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Terminal, type ITerminalOptions } from '@xterm/xterm';
@@ -29,6 +33,9 @@ import { FULL_RESET, SessionView } from './session';
 import { SLICE_BYTES, sliceAtLineEnds } from './slices';
 import { visibilityStep } from './visibility';
 import { loseContexts, releaseHidden, type WebglOps } from './webgl';
+import { LAYOUT_KEY, counters, createStore, storedLayout, type Actions, type Layout, type SessionFacts } from './state/store';
+import { loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/projects';
+import { mountChrome } from './ui/mount';
 
 /** What ensure_supervisor and find_supervisor return: the endpoint's port and token, nothing else. */
 interface Connection {
@@ -46,6 +53,10 @@ interface Tab {
   resize: ResizeSender;
   /** Its supervisor is gone: shown as ended until closed, no longer in `tabs`. */
   orphan: boolean;
+  /** The project (folder) its session runs in (state/projects.ts). */
+  project: ProjectKey;
+  /** Hidden, with output it has not shown yet (the supervisor's `activity`); mirrored to the button's class. */
+  activity: boolean;
 }
 
 /**
@@ -79,7 +90,23 @@ const TERMINAL_OPTIONS: ITerminalOptions = {
 const tabsEl = document.querySelector<HTMLDivElement>('#tabs')!;
 const panesEl = document.querySelector<HTMLDivElement>('#panes')!;
 const statusEl = document.querySelector<HTMLSpanElement>('#status')!;
-const cwdInput = document.querySelector<HTMLInputElement>('#cwd')!;
+const appEl = document.querySelector<HTMLElement>('#app');
+
+/** localStorage, which may throw (storage turned off); state/projects.ts catches that. */
+const storage: KeyValue = { getItem: (k) => localStorage.getItem(k), setItem: (k, v) => localStorage.setItem(k, v) };
+/** The recent folders; the folder box of earlier builds (`kaava.cwd`) seeds an empty list. */
+function recentFolders(): string[] {
+  const recent = loadRecent(storage);
+  if (recent.length > 0) return recent;
+  let legacy = '';
+  try {
+    legacy = localStorage.getItem('kaava.cwd') ?? '';
+  } catch {
+    /* storage unavailable */
+  }
+  return legacy.trim() ? pushRecent(storage, legacy.trim()) : [];
+}
+const store = createStore({ layout: storedLayout(() => localStorage.getItem(LAYOUT_KEY)), recent: recentFolders() });
 
 /** The current supervisor's sessions that have a tab. */
 const tabs = new Map<SessionId, Tab>();
@@ -142,6 +169,7 @@ const send = (m: ClientMsg): void => {
 };
 const setStatus = (text: string): void => {
   statusEl.textContent = text;
+  store.connection.value = text;
 };
 /** Dims the panes while input is not sent (reconnect.ts: dropped, not buffered). */
 const setOffline = (offline: boolean): void => {
@@ -197,6 +225,7 @@ function createTab(info: SessionInfo): Tab {
   const existing = tabs.get(info.session_id);
   if (existing) return existing;
   const id = info.session_id;
+  const project = store.model.add(info.cwd);
 
   const pane = document.createElement('div');
   pane.className = 'pane';
@@ -270,6 +299,7 @@ function createTab(info: SessionInfo): Tab {
   term.attachCustomKeyEventHandler((ev) => {
     const kitty = kittySupported() ? { flags: view.kittyFlags, cursorKeys: term.modes.applicationCursorKeysMode, layoutMap } : null;
     const decision = decideKey(ev, term.hasSelection(), view.win32, kitty);
+    if ((decision.do === 'send' || decision.do === 'xterm') && ev.type === 'keydown') answered(tab);
     switch (decision.do) {
       case 'os': // no preventDefault: Windows acts on Alt+F4 / Alt+Space
         return false;
@@ -300,6 +330,7 @@ function createTab(info: SessionInfo): Tab {
     (ev) => {
       ev.preventDefault();
       ev.stopImmediatePropagation();
+      answered(tab);
       paste(ev.clipboardData?.getData('text/plain'));
     },
     { capture: true },
@@ -313,7 +344,10 @@ function createTab(info: SessionInfo): Tab {
       if (action === 'app') return; // xterm.js reports the click to the app
       ev.stopImmediatePropagation();
       if (action === 'copy') copySelection();
-      else navigator.clipboard.readText().then(paste, (err: unknown) => console.warn('could not read the clipboard', err));
+      else {
+        answered(tab);
+        navigator.clipboard.readText().then(paste, (err: unknown) => console.warn('could not read the clipboard', err));
+      }
       term.focus();
     },
     { capture: true },
@@ -331,16 +365,17 @@ function createTab(info: SessionInfo): Tab {
   close.textContent = '×';
   close.title = 'Kill session (click again to close an exited tab)';
   button.append(label, close);
+  button.hidden = store.current.peek() !== null && project !== store.current.peek();
   tabsEl.appendChild(button);
 
-  const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false };
+  const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false, project, activity: false };
   // A snapshot is drawn at the size it was taken at; once it is, the tab shown is fitted to its
   // pane (xterm.js reflows it; the supervisor's engine does the same when the resize reaches it),
   // and the PTY is told at once if that changed the size. A hidden tab is fitted when shown.
   view.onSnapshotDrawn = (size) => {
     if (prefetching === tab) endPrefetch(tab);
     if (active !== tab) return;
-    fit.fit();
+    fitTab(tab);
     if (view.info.alive && view.isAttached && (term.cols !== size.cols || term.rows !== size.rows)) resize.sendNow(term.cols, term.rows);
   };
   tabs.set(id, tab);
@@ -348,15 +383,60 @@ function createTab(info: SessionInfo): Tab {
   button.addEventListener('click', () => activate(tab));
   close.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (tab.orphan) {
-      removeTab(tab);
-      return;
-    }
-    // On a live session, `exited` follows. On an exited one it is removed, with no reply.
-    send(msg.kill(id));
-    if (!tab.view.info.alive) removeTab(tab);
+    closeTab(tab);
   });
+  store.feed({ type: 'spawned', at: Date.now(), session: id, project, program: info.program, title: info.title, ...(info.alive ? {} : { ended: { code: info.exit_code } }) });
+  syncSessions();
   return tab;
+}
+
+/** The close button (and the strip's Close tab): kills a live session; removes an ended tab. */
+function closeTab(tab: Tab): void {
+  if (tab.orphan) {
+    removeTab(tab);
+    return;
+  }
+  // On a live session, `exited` follows. On an exited one it is removed, with no reply.
+  if (tab.view.info.alive) store.feed({ type: 'killedByUser', at: Date.now(), session: tab.view.info.session_id });
+  send(msg.kill(tab.view.info.session_id));
+  if (!tab.view.info.alive) removeTab(tab);
+}
+
+/** The store's copy of the session facts, in tab order (the chrome reads it). */
+function syncSessions(): void {
+  store.sessions.value = order.map(
+    (t): SessionFacts => ({
+      id: t.view.info.session_id, title: t.view.info.title, program: t.view.info.program, folder: t.view.info.cwd ?? null, project: t.project,
+      alive: t.view.info.alive && !t.orphan, exitCode: t.view.info.exit_code, orphan: t.orphan,
+    }),
+  );
+}
+
+/** The tab row shows the current project's tabs only (the others are `hidden`). */
+function filterTabs(): void {
+  const project = store.current.peek();
+  for (const t of order) t.button.hidden = project !== null && t.project !== project;
+}
+
+function setActivity(tab: Tab, on: boolean): void {
+  tab.activity = on;
+  tab.button.classList.toggle('activity', on);
+}
+
+/** The user typed or pasted into `tab`: that answers a session that needs you (status.ts `inputSent`). */
+function answered(tab: Tab): void {
+  if (store.status.peek().sessions.get(tab.view.info.session_id)?.state === 'needsYou') {
+    store.feed({ type: 'inputSent', at: Date.now(), session: tab.view.info.session_id });
+  }
+}
+
+/** The panes' size when the shown terminal was last fitted. */
+let fitted = { w: -1, h: -1 };
+/** Fits `tab`'s terminal to its pane (counted for the perf harness, K5). */
+function fitTab(tab: Tab): void {
+  counters.fit++;
+  tab.fit.fit();
+  if (tab === active) fitted = { w: panesEl.clientWidth, h: panesEl.clientHeight };
 }
 
 function removeTab(tab: Tab): void {
@@ -367,9 +447,14 @@ function removeTab(tab: Tab): void {
   tab.button.remove();
   if (tabs.get(tab.view.info.session_id) === tab) tabs.delete(tab.view.info.session_id);
   order.splice(order.indexOf(tab), 1);
+  store.feed({ type: 'removed', at: Date.now(), session: tab.view.info.session_id });
+  syncSessions();
   if (active === tab) {
     active = null;
-    if (order.length > 0) activate(order[0]);
+    // The next tab of the same project; with none left, the project stays current with none shown.
+    const next = order.find((t) => t.project === tab.project);
+    if (next) activate(next);
+    else showNothing(tab.project);
   }
 }
 
@@ -380,12 +465,17 @@ function orphanTab(tab: Tab): void {
   tab.resize.cancel();
   tab.view.onEnded();
   tab.button.classList.add('exited');
+  syncSessions();
 }
 
 /** Whether `tab` is one of the current supervisor's tabs (not ended with a supervisor gone). */
 const current = (tab: Tab | null): tab is Tab => tab !== null && !tab.orphan && tabs.get(tab.view.info.session_id) === tab;
 
-function activate(tab: Tab): void {
+/**
+ * Shows `tab` (and makes its project current), timed as `measure` from now: `kaava:switch` for a
+ * tab click, `kaava:project` for a project row.
+ */
+function activate(tab: Tab, measure = 'kaava:switch'): void {
   const clicked = performance.now();
   const left = active;
   active = tab;
@@ -395,7 +485,14 @@ function activate(tab: Tab): void {
     t.button.classList.toggle('active', shown);
     t.button.setAttribute('aria-selected', String(shown));
   }
-  tab.button.classList.remove('activity');
+  setActivity(tab, false);
+  store.model.setShown(tab.project, tab.view.info.session_id);
+  if (store.current.peek() !== tab.project) {
+    store.current.value = tab.project;
+    filterTabs();
+  }
+  store.shown.value = tab.view.info.session_id;
+  store.feed({ type: 'shown', at: Date.now(), session: tab.view.info.session_id });
   if (prefetching === tab) {
     // Shown while its snapshot is drawn in the background: it streams on, as any tab shown.
     prefetching = null;
@@ -408,19 +505,64 @@ function activate(tab: Tab): void {
   // two fit a pane to different sizes.
   if (!webglOps.holds(tab)) webglOps.load(tab);
   releaseHiddenWebgl();
-  tab.fit.fit();
+  fitTab(tab);
+  let resumed = false;
   if (pausing() && link === 'open') {
     // The tab left is hidden: the supervisor streams it while its output is light and holds it
     // (to be caught up) while it is heavy; the tab shown streams. An ended
     // session writes nothing more: pausing it would save nothing, and cost a replay when shown.
-    if (left !== tab && current(left) && left.view.isStreaming && left.view.info.alive) {
-      send(msg.pause(left.view.info.session_id));
-      left.view.pause();
+    if (left !== tab) pauseLeft(left);
+    if (current(tab) && tab.view.isPaused) {
+      resume(tab, clicked, measure);
+      resumed = true;
     }
-    if (current(tab) && tab.view.isPaused) resume(tab, clicked, 'kaava:switch');
+  }
+  // A project switch to a tab that streams already (or has ended) is drawn by the next frame.
+  if (!resumed && measure === 'kaava:project') {
+    const id = tab.view.info.session_id;
+    afterFrames(1, () => performance.measure(measure, { start: clicked, end: performance.now(), detail: { session: id, bytes: 0 } }));
   }
   tab.term.focus();
   sendFocus();
+}
+
+/** The tab left is hidden: paused, unless it has ended or does not stream. */
+function pauseLeft(left: Tab | null): void {
+  if (current(left) && left.view.isStreaming && left.view.info.alive) {
+    send(msg.pause(left.view.info.session_id));
+    left.view.pause();
+  }
+}
+
+/** `project` becomes current with no tab shown (it has none yet, or its last one closed). */
+function showNothing(project: ProjectKey): void {
+  const left = active;
+  active = null;
+  for (const t of order) {
+    t.pane.classList.remove('active');
+    t.button.classList.remove('active');
+    t.button.setAttribute('aria-selected', 'false');
+    t.view.onCaughtUp = undefined;
+  }
+  if (pausing() && link === 'open') pauseLeft(left);
+  releaseHiddenWebgl();
+  store.current.value = project;
+  store.shown.value = null;
+  filterTabs();
+  store.feed({ type: 'visited', at: Date.now(), project });
+  sendFocus();
+}
+
+/** A project row: its last shown tab (or its first), or the project with none shown. */
+function openProject(project: ProjectKey): void {
+  if (active && active.project === project) {
+    active.term.focus();
+    return;
+  }
+  const last = store.model.lastShown(project);
+  const tab = order.find((t) => t.project === project && t.view.info.session_id === last) ?? order.find((t) => t.project === project);
+  if (tab) activate(tab, 'kaava:project');
+  else showNothing(project);
 }
 
 /** Resumes the paused `tab`, now shown, and times it from `start` as the measure `name`. */
@@ -492,13 +634,11 @@ function sendFocus(): void {
   if (m) send(m);
 }
 
+/** A new session in the current project's folder (none: the supervisor's default, the profile folder). */
 function spawn(program: Program): void {
-  const cwd = cwdInput.value.trim();
-  try {
-    localStorage.setItem('kaava.cwd', cwd);
-  } catch {
-    /* storage unavailable */
-  }
+  const project = store.current.peek();
+  const cwd = (project !== null ? store.model.get(project)?.folder : null) ?? '';
+  if (cwd) store.recent.value = pushRecent(storage, cwd);
   if (link !== 'open') {
     // Made after the next restore; with nothing (re)trying, this starts a supervisor again.
     pendingSpawns.push(program);
@@ -519,7 +659,12 @@ function restore(sessions: SessionInfo[]): void {
     if (tab) orphanTab(tab);
   }
   for (const s of plan.create) createTab(s);
-  if (!active && order.length > 0) activate(order[0]);
+  if (!active) {
+    // The current project's first tab; before any project is current, the first tab.
+    const project = store.current.peek();
+    const tab = project === null ? order[0] : order.find((t) => t.project === project);
+    if (tab) activate(tab);
+  }
   // While the page is hidden even the tab shown is paused: showing the page resumes it.
   const shown = current(active) && !pageHidden() ? active.view.info.session_id : null;
   for (const id of plan.attach) {
@@ -560,9 +705,7 @@ function schedulePrefetch(): void {
 
 function prefetchNext(): void {
   if (prefetching || link !== 'open' || !pausing() || !features.includes(FEATURE_SNAPSHOT)) return;
-  const tab = order.find(
-    (t) => t !== active && current(t) && !prefetched.has(t) && t.view.isPaused && !t.view.isAttached && t.view.info.alive && !t.button.classList.contains('activity'),
-  );
+  const tab = order.find((t) => t !== active && current(t) && !prefetched.has(t) && t.view.isPaused && !t.view.isAttached && t.view.info.alive && !t.activity);
   if (!tab) return;
   prefetching = tab;
   prefetched.add(tab);
@@ -617,6 +760,7 @@ function apply(step: Step): void {
       break;
     case 'ended':
       dropSocket();
+      store.feed({ type: 'supervisorGone', at: Date.now() });
       for (const t of [...tabs.values()]) orphanTab(t);
       link = 'down';
       firstRestore = true;
@@ -660,8 +804,10 @@ function onServer(m: ServerMsg): void {
       if (!tab) break;
       // FEATURE_SNAPSHOT: a snapshot taken at this size follows (protocol.ts: never with catch_up).
       const size = m.cols !== undefined && m.rows !== undefined && !m.catch_up ? { cols: m.cols, rows: m.rows } : undefined;
+      const wasAlive = tab.view.info.alive;
       tab.view.onAttached(m.session, m.kitty_flags ?? 0, m.catch_up ?? false, size);
       tab.button.classList.toggle('exited', !m.session.alive);
+      if (wasAlive !== m.session.alive) syncSessions();
       // The PTY is at the snapshot's size: the fit once it is drawn says whether to change it
       // (view.onSnapshotDrawn). An older supervisor's replay is drawn at the terminal's own size,
       // so the PTY is given that one.
@@ -677,7 +823,10 @@ function onServer(m: ServerMsg): void {
     case 'activity': {
       // A hidden (paused) tab has new output: shown on its button until it is shown.
       const tab = tabs.get(m.session_id);
-      if (tab && tab !== active) tab.button.classList.add('activity');
+      if (tab && tab !== active) {
+        setActivity(tab, true);
+        store.feed({ type: 'activity', at: Date.now(), session: m.session_id });
+      }
       break;
     }
     case 'exited': {
@@ -685,6 +834,8 @@ function onServer(m: ServerMsg): void {
       if (tab?.view.onExited(m.exit_code)) {
         tab.button.classList.add('exited');
         tab.resize.cancel();
+        store.feed({ type: 'exited', at: Date.now(), session: m.session_id, code: m.exit_code });
+        syncSessions();
       }
       break;
     }
@@ -738,12 +889,58 @@ async function connect(via: Via): Promise<void> {
   });
 }
 
-try {
-  cwdInput.value = localStorage.getItem('kaava.cwd') ?? '';
-} catch {
-  /* storage unavailable */
+/** The layout preset on #app (its grid reads it). */
+function applyLayout(layout: Layout): void {
+  if (appEl) appEl.dataset.layout = layout;
 }
-document.querySelector('#new-claude')!.addEventListener('click', () => spawn('claude'));
-document.querySelector('#new-shell')!.addEventListener('click', () => spawn('shell'));
-new ResizeObserver(() => active?.fit.fit()).observe(panesEl);
+
+const actions: Actions = {
+  activate: (id) => {
+    const tab = order.find((t) => t.view.info.session_id === id);
+    if (tab) activate(tab);
+  },
+  spawn: (program) => spawn(program),
+  kill: (id) => {
+    const tab = tabs.get(id);
+    if (!tab || !tab.view.info.alive) return;
+    store.feed({ type: 'killedByUser', at: Date.now(), session: id });
+    send(msg.kill(id));
+  },
+  close: (id) => {
+    const tab = order.find((t) => t.view.info.session_id === id);
+    if (tab) closeTab(tab);
+  },
+  openProject,
+  openFolder: (folder) => {
+    const f = folder.trim();
+    if (!f) return;
+    const project = store.model.add(f);
+    store.recent.value = pushRecent(storage, f);
+    openProject(project);
+  },
+  focusTerminal: () => active?.term.focus(),
+  setLayout: (layout) => {
+    if (store.layout.peek() === layout) return;
+    store.layout.value = layout;
+    try {
+      localStorage.setItem(LAYOUT_KEY, layout);
+    } catch {
+      /* storage unavailable: the preset lasts for this run */
+    }
+    // Instant (DESIGN §4): the grid changes now, and the shown terminal is fitted once.
+    applyLayout(layout);
+    if (active) fitTab(active);
+  },
+  feed: (event) => store.feed(event),
+};
+
+applyLayout(store.layout.peek());
+window.addEventListener('focus', () => store.feed({ type: 'windowFocus', at: Date.now(), focused: true }));
+window.addEventListener('blur', () => store.feed({ type: 'windowFocus', at: Date.now(), focused: false }));
+mountChrome(store, actions);
+// The window or the chrome's grid changed the panes' size: the shown terminal is fitted, once per
+// size (a layout switch has fitted it already).
+new ResizeObserver(() => {
+  if (active && (panesEl.clientWidth !== fitted.w || panesEl.clientHeight !== fitted.h)) fitTab(active);
+}).observe(panesEl);
 void connect('launch');

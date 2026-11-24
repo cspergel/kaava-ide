@@ -1,38 +1,33 @@
 /* Every colour, font and size comes from the design tokens (design/tokens.css, generated from
-   docs/design/tokens.json); styles.lint.test.ts fails on a colour literal here. */
+   docs/design/tokens.json); styles.lint.test.ts fails on a colour literal here. This file holds the
+   page and the terminal area (#tabs and #panes, main.ts's); the chrome around them is ui/shell.css. */
 * { box-sizing: border-box; }
-html, body { height: 100%; margin: 0; }
+html, body { height: 100%; margin: 0; overflow: hidden; }
 body {
-  display: grid;
-  grid-template-rows: auto 1fr auto;
-  /* One column, the window's width: an auto column grows to the toolbar's min-content, which holds
-     every tab (nowrap), so with many tabs the panes were wider than the window (columns cut off on
-     the right) and their width changed with the tab bar (an activity dot), each change a refit. */
-  grid-template-columns: minmax(0, 1fr);
   background: var(--k-bg-canvas);
   color: var(--k-text-primary);
   font: var(--k-fs-sm)/var(--k-lh-ui) var(--k-font-ui);
 }
-.toolbar { display: flex; align-items: center; gap: var(--k-space-4); padding: var(--k-space-3) var(--k-space-5); background: var(--k-bg-chrome); border-bottom: 1px solid var(--k-border-subtle); }
-.brand { color: var(--k-text-accent); font-weight: var(--k-fw-semibold); letter-spacing: 0.04em; margin-right: var(--k-space-4); }
-.tabs { display: flex; gap: var(--k-space-2); flex: 1; min-width: 0; overflow-x: auto; }
+button { font: inherit; color: inherit; }
+
+/* Session tabs (main.ts creates them; only the current project's are shown). */
+.tabs { display: flex; align-items: center; gap: var(--k-space-3); flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .tab {
-  display: flex; align-items: center; gap: var(--k-space-4); padding: 5px var(--k-space-5);
-  border: 1px solid transparent; border-radius: var(--k-radius-sm); background: transparent;
-  color: var(--k-text-secondary); font: inherit; cursor: pointer; white-space: nowrap;
+  position: relative; display: flex; align-items: center; gap: var(--k-space-4); height: 34px; padding: 0 var(--k-space-4) 0 var(--k-space-6); flex: none;
+  border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); background: var(--k-surface-2);
+  color: var(--k-text-secondary); font-weight: var(--k-fw-medium); cursor: pointer; white-space: nowrap;
 }
-.tab:hover { background: var(--k-surface-hover); }
-.tab.active { background: var(--k-surface-2); border-color: var(--k-border-default); color: var(--k-text-primary); box-shadow: inset 0 -2px 0 var(--k-accent-base); }
+.tab[hidden] { display: none; }
+.tab:hover { color: var(--k-text-primary); border-color: var(--k-border-strong); }
+.tab.active { color: var(--k-text-primary); border-color: var(--k-accent-base); background: var(--k-surface-selected); }
 .tab.exited .label { text-decoration: line-through; opacity: 0.6; }
 /* A hidden tab with output it has not shown yet. */
 .tab.activity .label::after { content: " \2022"; color: var(--k-accent-base); }
-.tab .close { opacity: 0.5; padding: 0 var(--k-space-1); }
-.tab .close:hover { opacity: 1; color: var(--k-accent-base); }
-.action { padding: 5px var(--k-space-5); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-sm); background: var(--k-surface-2); color: var(--k-text-primary); font: inherit; cursor: pointer; }
-.action:hover { border-color: var(--k-accent-base); background: var(--k-surface-hover); }
-.cwd { width: 280px; padding: 5px var(--k-space-4); border: 1px solid var(--k-border-strong); border-radius: var(--k-radius-sm); background: var(--k-bg-canvas); color: var(--k-text-primary); font: var(--k-fs-xs)/var(--k-lh-ui) var(--k-font-mono); }
-.cwd::placeholder { color: var(--k-text-muted); }
-.panes { position: relative; min-height: 0; background: var(--k-surface-terminal); }
+.tab .close { display: grid; place-items: center; width: 22px; height: 22px; border-radius: var(--k-radius-sm); color: var(--k-text-muted); }
+.tab .close:hover { background: var(--k-surface-hover); color: var(--k-text-primary); }
+
+/* The terminals. */
+.panes { position: relative; flex: 1; min-height: 0; background: var(--k-surface-terminal); }
 .pane { position: absolute; inset: 0; padding: var(--k-space-3) var(--k-space-2) 0 var(--k-space-5); display: none; }
 /* content-box: FitAddon sizes the terminal from the pane's computed height and width, which under
    border-box include this padding; the terminal then overflows by it and the bottom row is hidden
@@ -43,5 +38,4 @@ body {
 .pane.measure { display: block; visibility: hidden; pointer-events: none; }
 /* The connection is down: input is not sent until it is back. */
 .panes.offline .pane { opacity: 0.55; }
-.statusbar { padding: 3px var(--k-space-5); background: var(--k-bg-chrome); border-top: 1px solid var(--k-border-subtle); color: var(--k-text-secondary); font-size: var(--k-fs-xs); }
 :focus-visible { outline: 2px solid var(--k-focus); outline-offset: 1px; }

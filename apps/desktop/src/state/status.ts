@@ -24,7 +24,9 @@ export type RowState = 'needsYou' | 'failed' | 'done' | 'working' | 'idle';
 export type AlertKind = 'needsYou' | 'failed' | 'done';
 
 export type StatusEvent = { at: number } & (
-  | { type: 'spawned'; session: SessionId; project: ProjectKey; program: string; title?: string }
+  /** A session the client now holds. `ended`: it had already ended when restored (a reload, a
+   *  reconnect): it shows Done or Failed by its exit code and raises nothing. */
+  | { type: 'spawned'; session: SessionId; project: ProjectKey; program: string; title?: string; ended?: { code: number | null } }
   | { type: 'exited'; session: SessionId; code: number | null }
   /** The user killed or closed it: it raises nothing, not even when its exit follows. */
   | { type: 'killedByUser'; session: SessionId }
@@ -232,6 +234,11 @@ export class StatusModel {
         id: e.session, project: e.project, program: e.program, agent, state: 'starting', title: e.title,
         signals: {}, killed: false, activity: false, alert: null, needs: null, pulse: false,
       });
+      if (e.ended) {
+        const s = this.sessions.get(e.session)!;
+        s.exitCode = e.ended.code;
+        s.state = e.ended.code === 0 ? 'done' : 'failed';
+      }
       return;
     }
     switch (e.type) {
@@ -266,7 +273,8 @@ export class StatusModel {
     if (!s) return;
     switch (e.type) {
       case 'exited':
-        if (s.killed || s.state === 'ended') return;
+        // Killed by the user, or its exit already known (restored ended): nothing to raise.
+        if (s.killed || s.state === 'ended' || s.exitCode !== undefined) return;
         s.exitCode = e.code;
         this.finished(s, e.code === 0 ? 'done' : 'failed', e.at);
         return;

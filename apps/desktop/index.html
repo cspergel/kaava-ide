@@ -6,15 +6,30 @@
     <title>Kaava</title>
   </head>
   <body>
-    <header class="toolbar">
-      <span class="brand">Kaava</span>
-      <div id="tabs" class="tabs" role="tablist"></div>
-      <button id="new-claude" class="action" type="button">+ Claude</button>
-      <button id="new-shell" class="action" type="button">+ Shell</button>
-      <input id="cwd" class="cwd" placeholder="Working directory (blank = home)" spellcheck="false" />
-    </header>
-    <main id="panes" class="panes k-dark"></main>
-    <footer class="statusbar"><span id="status">Starting…</span></footer>
+    <!-- One grid of static containers, never re-created (docs/plans/2026-11-24-kaava-look.md,
+         "Architecture"). The chrome (src/ui, Preact) renders into its own containers only; #tabs
+         and #panes belong to main.ts. -->
+    <div id="app" class="app" data-layout="agents">
+      <header id="topbar" class="topbar"></header>
+      <nav id="sidebar" class="sidebar" aria-label="Workspaces"></nav>
+      <section class="work">
+        <div id="header" class="header"></div>
+        <div class="tabrow">
+          <div id="tabs" class="tabs" role="tablist" aria-label="Sessions"></div>
+          <div id="tab-actions" class="tab-actions"></div>
+        </div>
+        <div class="stage">
+          <section id="terminal" class="term k-dark" aria-label="Terminal">
+            <div id="strip" class="strip"></div>
+            <main id="panes" class="panes k-dark"></main>
+            <div id="term-empty"></div>
+          </section>
+        </div>
+      </section>
+      <aside id="rail" class="rail" aria-label="Sessions of this project"></aside>
+      <footer class="statusbar"><span id="status" class="sb">Starting…</span><div id="statusbar" class="sb-main"></div></footer>
+    </div>
+    <div id="overlays"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

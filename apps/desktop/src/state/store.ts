@@ -1,0 +1,124 @@
+// The chrome's one store: signals the chrome (src/ui) reads, and the `Actions` it calls.
+//
+// Two writers' rules:
+// - main.ts (the terminal glue) writes the session facts, at the points where it already changes
+//   the DOM, and implements `Actions`. Nothing else writes them.
+// - The chrome only reads, and calls actions. It holds no session state of its own.
+//
+// The status model's view is published at most 4 times a second (publishThrottled, leading and
+// trailing; one timer, armed only while something changes). Output frames never touch the store.
+import { computed, signal, type ReadonlySignal, type Signal } from '@preact/signals';
+import { Projects, type ProjectInfo, type ProjectKey } from './projects';
+import { StatusModel, publishThrottled, type SessionId, type StatusEvent, type StatusView } from './status';
+
+export type Layout = 'agents' | 'focus';
+export const LAYOUTS: readonly Layout[] = ['focus', 'agents'];
+export const LAYOUT_KEY = 'kaava.layout';
+/** How often the status view may be published, at most: 4 times a second. */
+export const PUBLISH_MS = 250;
+
+/** What the chrome knows of a session (one per tab, in tab order). */
+export interface SessionFacts {
+  id: SessionId;
+  /** The supervisor's "S01 · Claude". */
+  title: string;
+  program: string;
+  folder: string | null;
+  project: ProjectKey;
+  alive: boolean;
+  exitCode: number | null;
+  /** Its supervisor is gone: shown ended until closed. */
+  orphan: boolean;
+}
+
+/** What the chrome may ask for; main.ts carries each out. */
+export interface Actions {
+  /** Shows the session's tab (and makes its project current). */
+  activate(session: SessionId): void;
+  /** A new session in the current project. */
+  spawn(program: 'claude' | 'shell'): void;
+  /** Kills a live session (the user's own act: it raises no alert). */
+  kill(session: SessionId): void;
+  /** Closes a tab (killing its session first if it is live). */
+  close(session: SessionId): void;
+  /** Makes a project current: its last shown tab is shown. */
+  openProject(project: ProjectKey): void;
+  /** Opens a folder as a project (from the path box), even with no session in it yet. */
+  openFolder(folder: string): void;
+  /** Gives the keyboard back to the shown terminal. */
+  focusTerminal(): void;
+  setLayout(layout: Layout): void;
+  /** For the status model's events the chrome causes (Mark all seen, Later, the toast's timer). */
+  feed(event: StatusEvent): void;
+}
+
+export const EMPTY_VIEW: StatusView = {
+  current: null, sessions: new Map(), rows: [], pill: '', bell: 0,
+  queue: { needsYou: [], failed: [], finished: [], working: [] }, toast: null,
+};
+
+/** Counters the UI perf harness reads (K2, K5): how often the chrome published, how often a terminal was fitted. */
+export const counters = { render: 0, fit: 0 };
+(globalThis as { kaavaCounters?: typeof counters }).kaavaCounters = counters;
+
+export interface Store {
+  sessions: Signal<readonly SessionFacts[]>;
+  shown: Signal<SessionId | null>;
+  current: Signal<ProjectKey | null>;
+  connection: Signal<string>;
+  layout: Signal<Layout>;
+  recent: Signal<readonly string[]>;
+  /** The shown projects: those with a session, and the current one, in the order first seen. */
+  projects: ReadonlySignal<readonly ProjectInfo[]>;
+  status: Signal<StatusView>;
+  /** The folders seen so far (main.ts adds each session's). */
+  model: Projects;
+  /** Applies a status event and publishes (throttled). */
+  feed(event: StatusEvent): void;
+  /** Publishes now (tests, and a layout switch that should show the latest at once). */
+  publishNow(): void;
+}
+
+export function createStore(opts: { layout?: Layout; recent?: readonly string[]; publishMs?: number; status?: StatusModel } = {}): Store {
+  const model = new Projects();
+  const sessions = signal<readonly SessionFacts[]>([]);
+  const current = signal<ProjectKey | null>(null);
+  const projects = computed(() => {
+    const keys = new Set(sessions.value.map((s) => s.project));
+    if (current.value !== null) keys.add(current.value);
+    return model.list(keys);
+  });
+  const status = signal<StatusView>(EMPTY_VIEW);
+  const tracker = opts.status ?? new StatusModel();
+  const nameOf = (key: ProjectKey): string => projects.peek().find((p) => p.key === key)?.name ?? model.get(key)?.name ?? key;
+  const publishNow = (): void => {
+    counters.render++;
+    status.value = tracker.publish(nameOf);
+  };
+  const publish = publishThrottled(publishNow, opts.publishMs ?? PUBLISH_MS);
+  return {
+    sessions,
+    shown: signal<SessionId | null>(null),
+    current,
+    connection: signal('Starting…'),
+    layout: signal<Layout>(opts.layout ?? 'agents'),
+    recent: signal<readonly string[]>(opts.recent ?? []),
+    projects,
+    status,
+    model,
+    feed(event) {
+      tracker.apply(event);
+      publish();
+    },
+    publishNow,
+  };
+}
+
+/** The layout stored under `kaava.layout`: Agents unless it says Focus (or storage throws). */
+export function storedLayout(read: () => string | null): Layout {
+  try {
+    return read() === 'focus' ? 'focus' : 'agents';
+  } catch {
+    return 'agents';
+  }
+}

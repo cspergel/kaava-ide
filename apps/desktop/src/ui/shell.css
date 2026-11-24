@@ -1,0 +1,137 @@
+/* The chrome around the terminal (DESIGN.md §3): one CSS grid of static containers, every track a
+   fixed size, so a changing count or word can never change the stage's size and refit a terminal.
+   Colours, fonts and sizes come only from the tokens (styles.lint.test.ts). */
+
+/* ============ the grid ============ */
+.app {
+  --sb-w: var(--k-size-sidebar);
+  --rail-w: calc(var(--k-size-rail) + var(--k-size-gutter));
+  height: 100vh; display: grid;
+  grid-template-rows: var(--k-size-topbar) minmax(0, 1fr) var(--k-size-statusbar);
+  grid-template-columns: var(--sb-w) minmax(0, 1fr) var(--rail-w);
+  grid-template-areas: "top top top" "side work rail" "status status status";
+}
+/* DESIGN §3: 228 and 284 under 1600 px wide (no token holds these). */
+@media (max-width: 1599.98px) { .app { --sb-w: 228px; --rail-w: calc(284px + var(--k-size-gutter)); } }
+/* The terminal keeps at least 60 % of the window: the rail goes slim under 1200 px, the sidebar
+   collapses under 960 px. */
+@media (max-width: 1199.98px) { .app { --rail-w: calc(var(--k-size-rail-slim) + var(--k-size-gutter)); } }
+@media (max-width: 959.98px) { .app { --sb-w: var(--k-size-sidebar-collapsed); } }
+/* Focus: the sidebar collapsed to icons, no rail. Switching is instant (DESIGN §4): no transition. */
+.app[data-layout="focus"] { --sb-w: var(--k-size-sidebar-collapsed); --rail-w: 0px; }
+
+/* Every chrome region is contained: what changes inside never lays out the stage. */
+.topbar, .sidebar, .header, .tabrow, .rail, .statusbar { contain: strict; }
+
+/* ============ shared pieces ============ */
+.i { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.icon-btn {
+  display: grid; place-items: center; width: 34px; height: 34px; padding: 0; position: relative;
+  border: 0; border-radius: var(--k-radius-md); background: transparent; color: var(--k-text-secondary); cursor: pointer;
+}
+.icon-btn:hover { background: var(--k-surface-hover); color: var(--k-text-primary); }
+.btn {
+  display: inline-flex; align-items: center; gap: var(--k-space-3); height: 34px; padding: 0 var(--k-space-6);
+  border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); background: var(--k-surface-2);
+  color: var(--k-text-primary); font-weight: var(--k-fw-medium); white-space: nowrap; cursor: pointer;
+}
+.btn:hover { background: var(--k-surface-hover); border-color: var(--k-border-strong); }
+.btn-quiet { background: var(--k-accent-quiet); border-color: var(--k-border-accent); color: var(--k-text-accent); }
+.btn-quiet:hover { background: var(--k-accent-quiet-hover); border-color: var(--k-accent-base); }
+.btn-ghost { background: transparent; border-color: transparent; color: var(--k-text-secondary); }
+.btn-ghost:hover { background: var(--k-surface-hover); color: var(--k-text-primary); border-color: transparent; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ============ top bar ============ */
+.topbar {
+  grid-area: top; display: flex; align-items: center; gap: var(--k-space-2); padding-left: var(--k-space-7);
+  background: var(--k-bg-chrome); border-bottom: 1px solid var(--k-border-subtle); user-select: none;
+}
+.brand { display: flex; align-items: center; gap: var(--k-space-5); width: calc(var(--sb-w) - var(--k-space-7)); min-width: 0; color: var(--k-text-primary); }
+.brand .mark { width: 26px; height: 26px; color: var(--k-accent-base); stroke-width: 2; }
+.brand b { font-size: var(--k-fs-xl); font-weight: var(--k-fw-semibold); letter-spacing: -0.015em; }
+.app[data-layout="focus"] .brand b { display: none; }
+/* The right of the bar: the bell, and room for the Windows caption buttons (plan Task 11). */
+.top-right { margin-left: auto; display: flex; align-items: center; gap: var(--k-space-3); height: 100%; padding-right: var(--k-space-4); }
+
+/* ============ sidebar ============ */
+.sidebar {
+  grid-area: side; display: flex; flex-direction: column; min-height: 0; position: relative;
+  background: var(--k-ambient), var(--k-surface-1); border-right: 1px solid var(--k-border-subtle);
+  padding: var(--k-space-7) var(--k-space-5) var(--k-space-5);
+}
+.side-head { display: flex; align-items: center; justify-content: space-between; padding: 0 var(--k-space-3) var(--k-space-5) var(--k-space-4); }
+.side-head h2 { margin: 0; font-size: var(--k-fs-lg); font-weight: var(--k-fw-semibold); }
+.projects { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; overflow-y: auto; min-height: 0; }
+.proj {
+  position: relative; display: flex; align-items: center; gap: var(--k-space-5); width: 100%; height: var(--k-size-proj-row); padding: 0 var(--k-space-4) 0 var(--k-space-5);
+  border: 1px solid transparent; border-radius: var(--k-radius-md); background: transparent; color: var(--k-text-secondary); cursor: pointer; text-align: left;
+}
+.proj:hover { background: var(--k-surface-hover); color: var(--k-text-primary); }
+.proj[aria-current="true"] { background: var(--k-surface-selected); border-color: var(--k-border-accent); color: var(--k-text-primary); }
+.proj .txt { flex: 1; min-width: 0; display: grid; gap: var(--k-space-1); line-height: 1.25; }
+.proj .l1 { display: flex; align-items: center; gap: var(--k-space-3); min-width: 0; height: 20px; }
+.proj .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--k-fw-medium); color: var(--k-text-primary); }
+.proj[aria-current="true"] .name { font-weight: var(--k-fw-semibold); }
+.proj .line { display: flex; align-items: center; gap: var(--k-space-3); font-size: var(--k-fs-xs); color: var(--k-text-secondary); white-space: nowrap; overflow: hidden; }
+.proj .line span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.proj .ico { position: relative; display: grid; flex: none; }
+
+/* The + path box: a folder to open as a project, and the recent ones. */
+.pathbox { display: grid; gap: var(--k-space-3); margin: 0 0 var(--k-space-5); padding: var(--k-space-4); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); background: var(--k-surface-2); }
+.pathbox input {
+  width: 100%; height: 30px; padding: 0 var(--k-space-4); border: 1px solid var(--k-border-strong); border-radius: var(--k-radius-sm);
+  background: var(--k-bg-canvas); color: var(--k-text-primary); font: var(--k-fs-xs)/var(--k-lh-ui) var(--k-font-mono);
+}
+.pathbox input::placeholder { color: var(--k-text-muted); }
+.pathbox .recent { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--k-space-1); max-height: 220px; overflow-y: auto; }
+.pathbox .recent button {
+  width: 100%; padding: var(--k-space-2) var(--k-space-3); border: 0; border-radius: var(--k-radius-sm); background: transparent; text-align: left;
+  color: var(--k-text-secondary); font: var(--k-fs-xs)/var(--k-lh-ui) var(--k-font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+}
+.pathbox .recent button:hover { background: var(--k-surface-hover); color: var(--k-text-primary); }
+.pathbox .hint { font-size: var(--k-fs-xs); color: var(--k-text-muted); }
+
+/* ============ work column ============ */
+.work {
+  grid-area: work; display: grid; min-width: 0; min-height: 0;
+  grid-template-rows: var(--k-size-header) var(--k-size-tabrow) minmax(0, 1fr);
+  padding: 0 var(--k-space-7) var(--k-space-6);
+}
+.header { display: flex; align-items: center; gap: var(--k-space-5); min-width: 0; }
+.crumbs { display: flex; align-items: center; gap: var(--k-space-6); min-width: 0; }
+.crumbs .proj-name { display: flex; align-items: center; gap: var(--k-space-5); font-size: var(--k-fs-xl); font-weight: var(--k-fw-semibold); letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crumbs .path { display: flex; align-items: center; gap: var(--k-space-5); color: var(--k-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crumbs .slash { color: var(--k-text-muted); }
+.header-right { margin-left: auto; display: flex; align-items: center; gap: var(--k-space-5); flex: none; }
+
+.tabrow { display: flex; align-items: center; gap: var(--k-space-3); min-width: 0; padding-bottom: var(--k-space-3); }
+.tab-actions { display: flex; align-items: center; gap: var(--k-space-3); flex: none; }
+
+.stage { display: grid; min-width: 0; min-height: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+/* The terminal panel: a dark island in both themes (DESIGN §12). The gold frame marks the input
+   owner, while the terminal holds focus: a repaint on a focus change, nothing at idle. */
+.term {
+  position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden;
+  background: var(--k-surface-terminal); border-radius: var(--k-radius-xl); box-shadow: 0 0 0 1px var(--k-border-default);
+}
+.term:focus-within { box-shadow: var(--k-shadow-active-panel); }
+.term .empty { position: absolute; inset: 0; display: grid; place-content: center; gap: var(--k-space-4); text-align: center; color: var(--k-text-secondary); font-size: var(--k-fs-md); }
+.term .empty .row { display: flex; justify-content: center; gap: var(--k-space-4); }
+
+/* ============ rail ============ */
+.rail {
+  grid-area: rail; display: flex; flex-direction: column; min-height: 0; margin: var(--k-size-gutter) var(--k-size-gutter) var(--k-size-gutter) 0;
+  background: var(--k-surface-1); border: 1px solid var(--k-border-subtle); border-radius: var(--k-radius-xl); padding: var(--k-space-7);
+}
+.app[data-layout="focus"] .rail { display: none; }
+.rail h2 { margin: 0 0 var(--k-space-4); font-size: var(--k-fs-lg); font-weight: var(--k-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rail .note { margin: 0; color: var(--k-text-muted); font-size: var(--k-fs-sm); }
+
+/* ============ status bar ============ */
+.statusbar {
+  grid-area: status; display: flex; align-items: center; gap: var(--k-space-1); padding: 0 var(--k-space-4);
+  background: var(--k-bg-chrome); border-top: 1px solid var(--k-border-subtle); font-size: var(--k-fs-xs); color: var(--k-text-secondary);
+}
+.sb { display: inline-flex; align-items: center; gap: var(--k-space-3); height: 24px; padding: 0 var(--k-space-4); border-radius: var(--k-radius-sm); white-space: nowrap; }
+.sb-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--k-space-1); height: 100%; }
