@@ -182,7 +182,8 @@ const ZERO_WIDTH_OVERFLOW: &str = "a zero-width char that joins nothing, at a pe
 
 /// What both terminals are fed after the snapshot is drawn (the continuation check): DECRC, SO
 /// and SI with a line-drawing char (the saved cursor, the character sets and mapping), SGR 4 (the
-/// pen's hidden `extended`), then a stream of the same alphabet. State a dump does not show, but
+/// pen's hidden `extended`), tabs (the tab stops), then a stream of the same alphabet, then DECSED
+/// (protected cells). State a dump does not show, but
 /// what follows does, makes them differ. Left out until the snapshot can carry what they show
 /// (`accept::CONTINUATION_GAPS`).
 fn continuation(case: &Case, alphabet: Alphabet) -> Vec<u8> {
@@ -191,8 +192,10 @@ fn continuation(case: &Case, alphabet: Alphabet) -> Vec<u8> {
         return (0..then.len() / 2).map(|i| u8::from_str_radix(&then[2 * i..2 * i + 2], 16).unwrap()).collect();
     }
     let mut r = differential::Rng::new(case.stream.len() as u64 ^ 0x5eed_c0de);
-    let mut then = b"\x1b8qX\x0eq\x0fq\x1b[4mX\x1b[24m\r\n".to_vec();
+    let mut then = b"\x1b8qX\x0eq\x0fq\x1b[4mX\x1b[24m\r\n\tq\tq\r\n".to_vec();
     then.extend(differential::stream(&mut r, case.cols, case.rows, 160, alphabet));
+    // DECSED: protected cells (DECSCA, P21) stay.
+    then.extend_from_slice(b"\x1b[?2J");
     accept::without_gaps(&then)
 }
 

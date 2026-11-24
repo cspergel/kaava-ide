@@ -23,7 +23,8 @@ const PEN_FLAGS: Flags = Flags::BOLD
     .union(Flags::INVERSE)
     .union(Flags::HIDDEN)
     .union(Flags::STRIKEOUT)
-    .union(Flags::OVERLINE);
+    .union(Flags::OVERLINE)
+    .union(Flags::PROTECTED);
 
 /// The attributes SGR sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +74,10 @@ impl Pen {
             color(out, c, Layer::Underline);
         }
         out.push(b'm');
+        // DECSCA 1 (P21): SGR 0 ends it.
+        if self.flags.contains(Flags::PROTECTED) {
+            out.extend_from_slice(b"\x1b[1\"q");
+        }
     }
 }
 
@@ -1216,13 +1221,7 @@ fn cup(out: &mut Vec<u8>, line: usize, column: usize) {
 /// them), and SO when G1 is the active set. Returns whether it wrote anything; [`reset_charsets`]
 /// undoes it.
 fn charsets(out: &mut Vec<u8>, sets: &Charsets, active: CharsetIndex) -> bool {
-    let code = |c: StandardCharset| match c {
-        StandardCharset::Ascii => b'B',
-        StandardCharset::SpecialCharacterAndLineDrawing => b'0',
-        // Sets the engine may model later (the NRCS): not written until the snapshot designates them.
-        #[allow(unreachable_patterns)]
-        _ => b'B',
-    };
+    let code = StandardCharset::designation;
     let ascii = StandardCharset::Ascii;
     if *sets == Charsets::default() && active == CharsetIndex::G0 {
         return false;
@@ -1453,6 +1452,7 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     // A logical line the cold part holds only the start of continues in the hot part.
     let screen = term.screen_lines();
     let dead = dead_links(term);
+    alt_saved_cursor(term, out);
     let saved_below = {
         let r = Rows { dead: dead.clone(), ..Rows::default() };
         save_ahead(term, cold, |c| r.keeps_pen(c), out)
@@ -1468,6 +1468,8 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     let mode = *term.mode();
     if mode.contains(TermMode::ALT_SCREEN) {
         grid_rows(&mut rows, main, out);
+        // The main buffer's own tab stops, set while it is the active one.
+        tab_stops(out, term.tab_stops().0, cols);
         // `?1049h` saves the main cursor with its pen, as when the application entered it.
         cup(out, main.cursor.point.line.0 as usize, main.cursor.point.column.0);
         rows.set_pen(out, Pen::of(&main.cursor.template));
@@ -1516,6 +1518,7 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     for (on, set) in [
         (mode.contains(TermMode::APP_CURSOR), &b"\x1b[?1h"[..]),
         (mode.contains(TermMode::APP_KEYPAD), b"\x1b="),
+        (mode.contains(TermMode::MOUSE_X10), b"\x1b[?9h"),
         (mode.contains(TermMode::MOUSE_REPORT_CLICK), b"\x1b[?1000h"),
         (mode.contains(TermMode::MOUSE_DRAG), b"\x1b[?1002h"),
         (mode.contains(TermMode::MOUSE_MOTION), b"\x1b[?1003h"),
@@ -1552,6 +1555,9 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
         out.push(0x07);
     }
 
+    // The active buffer's tab stops (TBC, then HTS at each), before the cursor goes where it is.
+    let (main_tabs, alt_tabs) = term.tab_stops();
+    tab_stops(out, if mode.contains(TermMode::ALT_SCREEN) { alt_tabs } else { main_tabs }, cols);
     // The cursor, relative to the region in origin mode.
     let cursor = &grid.cursor;
     let top = if mode.contains(TermMode::ORIGIN) {
@@ -1605,6 +1611,51 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     if !mode.contains(TermMode::SHOW_CURSOR) {
         out.extend_from_slice(b"\x1b[?25l");
     }
+}
+
+/// The tab stops `stops` (by column) where they are not xterm.js's default ones (every 8 columns
+/// from the first): TBC 3, then HTS at each, from the first row. The cursor goes where it is
+/// afterwards. (A stop past the width, kept from before a narrowing, cannot be set.)
+fn tab_stops(out: &mut Vec<u8>, stops: &[bool], cols: usize) {
+    let default = |x: usize| x.is_multiple_of(8);
+    if (0..cols).all(|x| stops.get(x).copied().unwrap_or_else(|| default(x)) == default(x)) {
+        return;
+    }
+    out.extend_from_slice(b"\x1b[3g");
+    for x in (0..cols).filter(|&x| stops.get(x).copied().unwrap_or_else(|| default(x))) {
+        csi_n(out, x + 1, b'G');
+        out.extend_from_slice(b"\x1bH");
+    }
+}
+
+/// With the main screen up, the alternate buffer's saved cursor, which xterm.js keeps across
+/// `?1049l` (P22: `Term::alt_grid`): entering it shows it to DECRC. It is saved in the alternate
+/// buffer first thing (`?1049h` saves the main cursor, which is the reset one then, and `?1049l`
+/// restores it and clears the buffer), with its pen, `HAS_EXTENDED` and mapping.
+fn alt_saved_cursor(term: &Term<Silent>, out: &mut Vec<u8>) {
+    if term.mode().contains(TermMode::ALT_SCREEN) {
+        return;
+    }
+    let saved = &term.alt_grid().saved_cursor;
+    let (bits, mapping) = (term.xterm_pen().1[1].1, term.xterm_charsets().1[1]);
+    let moved = saved.point.line.0 != 0 || saved.point.column.0 != 0 || saved.input_needs_wrap;
+    if !moved && Pen::of(&saved.template) == Pen::default() && !bits && mapping == StandardCharset::Ascii {
+        return;
+    }
+    let (cols, screen) = (term.columns(), term.screen_lines());
+    out.extend_from_slice(b"\x1b[?1049h");
+    let line = saved.point.line.0.clamp(0, screen as i32 - 1) as usize;
+    let mut rows = Rows::default();
+    if saved.input_needs_wrap {
+        // xterm.js's `savedX == cols`: the last cell printed (the buffer is cleared below).
+        cup(out, line, cols - 1);
+        out.push(b' ');
+    } else {
+        cup(out, line, saved.point.column.0);
+    }
+    save_cursor(out, &mut rows, saved, CharsetIndex::G0, bits, mapping);
+    rows.set_pen(out, Pen::default());
+    out.extend_from_slice(b"\x1b[?1049l");
 }
 
 /// An underline colour the pen holds and does not show, without an underline: SGR 58 sets it
@@ -1772,10 +1823,10 @@ pub fn unwritable_where(term: &Term<Silent>, cold: &Cold) -> Vec<(Unwritable, Ve
 
 /// DEC private modes a snapshot may set or reset (`write`'s list, the alternate screen, the
 /// cursor's visibility, origin mode).
-const AUDIT_DEC_MODES: [u32; 16] = [1, 6, 7, 25, 45, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1042, 1049, 2004, 9001];
+const AUDIT_DEC_MODES: [u32; 17] = [1, 6, 7, 9, 25, 45, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1042, 1049, 2004, 9001];
 
 /// Checks a snapshot against the sequences [`write`] may write: text, CR, LF, SO, SI; `ESC 7`, `ESC 8`,
-/// `ESC =`, `ESC M`, `ESC ( B|0`, `ESC ) B|0`, `ESC * B|0`, `ESC + B|0`; CSI SGR, CUP, CUU, CUF, CUB, CHA, ECH, ICH, EL, ED 2 and 3, DL, DECSTBM, SM/RM 4
+/// `ESC =`, `ESC M`, `ESC H`, `ESC ( / ) / * / +` with a set xterm.js has (`StandardCharset::designation`); CSI SGR, CUP, CUU, CUF, CUB, CHA, ECH, ICH, EL, ED 2 and 3, DL, DECSTBM, SM/RM 4
 /// and 20, the DEC modes above, DECSCUSR; OSC 2 and OSC 8 with no control characters in them.
 /// Anything else (a query, OSC 52, DCS, a C1 control, which xterm.js acts on as it does on the
 /// 7-bit form) is reported, with its offset. Defence in depth for the tests and the fuzz: a
@@ -1788,10 +1839,10 @@ pub fn audit(snapshot: &[u8]) -> Result<(), String> {
         match c {
             '\r' | '\n' | '\x0e' | '\x0f' => {}
             '\x1b' => match chars.next().map(|(_, c)| c) {
-                Some('7' | '8' | '=' | 'M') => {}
+                Some('7' | '8' | '=' | 'M' | 'H') => {}
                 Some('(' | ')' | '*' | '+') => {
-                    if !matches!(chars.next(), Some((_, 'B' | '0'))) {
-                        return bad(at, "a character set other than ASCII or DEC line drawing");
+                    if !matches!(chars.next(), Some((_, 'B' | '0' | 'A' | '4' | 'C' | 'R' | 'Q' | 'K' | 'Y' | 'E' | 'Z' | 'H' | '='))) {
+                        return bad(at, "a character set xterm.js does not have");
                     }
                 }
                 Some('[') => {
@@ -1808,7 +1859,7 @@ pub fn audit(snapshot: &[u8]) -> Result<(), String> {
                         ('m', p) => p.bytes().all(|b| b.is_ascii_digit() || b == b';' || b == b':'),
                         ('H' | 'r', p) => numbers(p),
                         ('@' | 'A' | 'C' | 'D' | 'G' | 'X' | 'M', p) => p.is_empty() || p.parse::<u32>().is_ok(),
-                        ('K', "") | ('J', "2" | "3") | ('h' | 'l', "4" | "20") => true,
+                        ('K', "") | ('J', "2" | "3") | ('h' | 'l', "4" | "20") | ('g', "3") | ('q', "1\"") => true,
                         ('h' | 'l', p) => p.strip_prefix('?').and_then(|m| m.parse::<u32>().ok()).is_some_and(|m| AUDIT_DEC_MODES.contains(&m)),
                         ('q', p) => p.strip_suffix(' ').and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (1..=6).contains(&n)),
                         _ => false,
@@ -2295,6 +2346,25 @@ mod tests {
     }
 
     #[test]
+    fn tab_stops_the_alternate_saved_cursor_protection_and_x10_are_carried() {
+        // The review's I6: tab stops (P22's accessor), here 5 and 13 only.
+        assert_continues(20, 3, b"\x1b[3g\x1b[5G\x1bH\x1b[13G\x1bH\r", b"\tX\tY\r\n\tZ");
+        // Both buffers' own stops.
+        assert_continues(20, 3, b"\x1b[3g\x1b[7G\x1bH\x1b[?1049h\x1b[3g\x1b[3G\x1bH\r", b"\tX\x1b[?1049l\r\tY");
+        // The alternate buffer's saved cursor, its pen and mapping, kept across `?1049l`.
+        assert_continues(10, 3, b"\x1b[?1049h\x1b[2;5H\x1b[31m\x1b(0\x1b7\x1b[?1049l\x1b(B\x1b[m", b"\x1b[?1049h\x1b8qX");
+        assert_continues(10, 3, b"\x1b[?1049h\x1b[1;10Hx\x1b7\x1b[?1049l", b"\x1b[?1049h\x1b8Y");
+        // DECSCA (P21): protected cells survive DECSED / DECSEL, and the pen keeps protecting.
+        assert_continues(10, 3, b"ab\x1b[1\"qcd\x1b[0\"qef\r\n\x1b[1\"qg", b"h\x1b[?2J\x1b[H\x1b[?K");
+        // X10 mouse (`?9h`).
+        let s = assert_round_trip(10, 3, b"\x1b[?9h");
+        assert!(String::from_utf8_lossy(&s).contains("\x1b[?9h"), "{s:?}");
+        assert!(canonical::dump(&Engine::restore(10, 3, &s)).contains("mouse=x10"));
+        // A national set (P22), designated by its final byte.
+        assert_continues(10, 3, b"\x1b(A\x1b)K\x1b7\x1b[2;2H", b"#{\x0e#{\x0f\x1b8#");
+    }
+
+    #[test]
     fn the_pen_s_hidden_parts_are_carried() {
         // An underline colour without an underline (SGR 58 alone): SGR 4 shows it.
         assert_continues(10, 3, b"ab\x1b[58;2;9;9;9m", b"\x1b[4mX");
@@ -2525,7 +2595,6 @@ mod tests {
             "\x1b[18t",
             "\x1b[2S",
             "\x1b[1J",
-            "\x1b[?9h",
             "\x1b]52;c;SGk=\x07",
             "\x1b]2;a\u{9c}b\x07",
             "\x1b]4;1;?\x07",

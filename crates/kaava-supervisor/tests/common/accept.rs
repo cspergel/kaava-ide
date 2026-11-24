@@ -48,10 +48,6 @@ pub struct Verdict {
 /// What the continuation check feeds neither terminal, with why: each shows state the engine holds
 /// and the snapshot cannot write yet. `(sequence, why)`.
 pub const CONTINUATION_GAPS: &[(&[u8], &str)] = &[
-    (b"\t", "tab stops: the engine does not expose them yet (vendor accessor, the review's I6)"),
-    (b"\x1b[?1049h", "the hidden alternate buffer's saved cursor, which DECRC there shows (vendor accessor `alt_grid`)"),
-    (b"\x1b[?47h", "the same, through ?47"),
-    (b"\x1b[?1047h", "the same, through ?1047"),
     (b"\x1b[?1049l", "the main buffer's own scroll region under the alternate screen, which leaving it shows: the engine does not expose it (vendor accessor)"),
 ];
 

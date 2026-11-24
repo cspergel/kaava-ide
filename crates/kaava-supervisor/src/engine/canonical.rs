@@ -143,7 +143,9 @@ pub fn dump(e: &Engine) -> String {
     let region = term.scroll_region();
     let _ = writeln!(out, "region {} {}", region.start.0, region.end.0 - 1);
     let on = |m: TermMode| u8::from(mode.contains(m));
-    let mouse = if mode.contains(TermMode::MOUSE_MOTION) {
+    let mouse = if mode.contains(TermMode::MOUSE_X10) {
+        "x10"
+    } else if mode.contains(TermMode::MOUSE_MOTION) {
         "any"
     } else if mode.contains(TermMode::MOUSE_DRAG) {
         "drag"
@@ -169,8 +171,8 @@ pub fn dump(e: &Engine) -> String {
     let set = |g: CharsetIndex| match cursor.charsets[g] {
         StandardCharset::Ascii => 'B',
         StandardCharset::SpecialCharacterAndLineDrawing => '0',
-        // Sets the engine may model later (the NRCS).
-        #[allow(unreachable_patterns)]
+        // As xterm-dump.mjs prints them: it tells the DEC graphics set apart from the others only
+        // (its probe is `q`), so a national set is `B` in both dumps.
         _ => 'B',
     };
     let _ = writeln!(out, "charsets g{} {}{}", term.active_charset() as usize, set(CharsetIndex::G0), set(CharsetIndex::G1));

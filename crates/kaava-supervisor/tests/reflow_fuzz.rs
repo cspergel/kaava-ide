@@ -259,7 +259,7 @@ fn continuation(s: &Scenario) -> Vec<u8> {
             (cols, rows) = (u64::from(*c).max(2), u64::from(*r).max(1));
         }
     }
-    let mut then = String::from("\x1b8\x1b(0q\x1b(BqX\x1b[4mX\x1b[24m\r\n");
+    let mut then = String::from("\x1b8\x1b(0q\x1b(BqX\x1b[4mX\x1b[24m\r\n\tq\tq\r\n");
     for _ in 0..24 {
         token(&mut r, cols, rows, &mut then);
     }
