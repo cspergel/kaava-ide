@@ -14,7 +14,11 @@ Order agreed with the user. **R** marks a research step that must finish before 
   - xterm.js overwrites its own newest rows when a full buffer is narrowed;
   - vte drops a character after a UTF-8 sequence split between calls.
 - Tag a stable protocol version. This unblocks kaava-native M1.
-- **R: platform optimization.** This was added on 2026-11-23 at the user's request. Measure each item on the user's PC, ship the clear wins, and check WT parity for anything that changes behaviour.
+- **R: platform optimization.** Researched on 2026-11-24 in `docs/research/2026-11-24-platform-optimization.md`, which has the ranked build list.
+  - Passthrough mode no longer exists in ConPTY 1.25.
+  - The big win is Kaava creating its own pseudoconsole with large overlapped pipes, as WT 1.25 does.
+  - xterm.js has already fixed the UTF-8 split on master (6.1), and vte has a fix PR open (#174), so neither needs a report from us.
+  - The original list follows. This step was added on 2026-11-23 at the user's request. Measure each item on the user's PC, ship the clear wins, and check WT parity for anything that changes behaviour.
   1. OpenConsole's experimental **passthrough mode**: about 50 % of a core went to OpenConsole re-rendering under a flood. Research WT's default and the parity implications. It may ship as an option.
   2. **Kaava-created ConPTY pipes with large buffers**, which also means creating the pseudoconsole ourselves. That cuts the ~60k small reads/s, the main supervisor flood cost.
   3. **WebView2 memory:**
