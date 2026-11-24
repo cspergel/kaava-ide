@@ -1,0 +1,6 @@
+0.40 24.59 waiting   # trust dialog
+24.98 46.14 idle
+46.14 51.74 working  # P5 until the permission prompt
+51.74 71.30 waiting  # permission
+71.30 91.24 working  # ping, 20 s
+91.24 151.85 idle    # done, Ctrl+C presses included

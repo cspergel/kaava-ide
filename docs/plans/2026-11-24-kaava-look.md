@@ -240,6 +240,8 @@ Today `SessionInfo` has no folder, so a UI that reconnects cannot tell which pro
 
 **Commit:** `docs: R what Claude Code tells the terminal (working, done, needs you), with recordings`.
 
+**As built:** `docs/research/2026-11-24-claude-terminal-signals.md`, recordings in `crates/kaava-supervisor/tests/fixtures/claude-signals/` (Claude Code 2.1.330, 5 turns). Claude Code writes no OSC 9;4, BEL or OSC 9/777/99 here, with or without `WT_SESSION`. The rule for Tasks 4 and 13: **working** when the OSC 0 title starts with a spinner glyph (`◐`/`◑`, anything but `✳`); otherwise **needs you** when the cursor is hidden (DECTCEM); otherwise **idle / done**; each state counts after holding 300 ms. On the recordings: every sample agrees with the hand labels (3 782 of 3 782), with 5 of 5 "needs you", 5 of 5 "done" and no false change. No screen marker is needed. The Windows Terminal by-eye check moves to the next hands-on round, and `WT_SESSION` parity is a question for the user (the doc, section 5).
+
 ---
 
 ### Task 4: The status model (pure)

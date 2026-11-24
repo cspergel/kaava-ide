@@ -1,0 +1,31 @@
+28141	1508	mark trust-dialog-answer
+28141	1508	send \e[B
+28486	1640	send (nothing: a recorder slip, the Enter was dropped; the next Enter confirmed)
+57234	1640	send \r
+74317	4148	mark P1 type
+74641	4148	send What is 2+2? Answer in one word.
+79770	4280	mark P1 submit
+79832	4280	send \r
+106325	7945	mark mode cycle
+106402	7945	send \em
+114541	8089	mark P2 type
+114603	8089	send Create a file hello.txt containing the word hi. Nothing else.
+115998	8286	mark P2 submit
+116060	8286	send \r
+139806	12555	mark P2 answer-permission
+139994	12555	send 1
+156748	16936	mark P3 type
+156826	16936	send Use the AskUserQuestion tool to ask me one question: red or blue? Then reply with my answer in one word.
+157969	17217	mark P3 submit
+158047	17217	send \r
+181794	23801	mark P3 answer-question
+181858	23801	send \e[B
+182610	23930	send \r
+207154	32833	mark exit type
+207233	32833	send C:/Program Files/Git/exit
+208383	32962	send \r
+241082	40014	mark exit type-again
+241175	40014	send /exit
+248457	40603	mark exit submit
+248535	40603	send \r
+249941	41077	exited Some(0)

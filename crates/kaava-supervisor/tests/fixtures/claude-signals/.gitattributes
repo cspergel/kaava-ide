@@ -1,0 +1,3 @@
+# Recorded terminal output and its sidecars: byte for byte, never line-ending converted
+# (the raw streams hold CR LF pairs, and every offset in the sidecars counts them).
+* -text

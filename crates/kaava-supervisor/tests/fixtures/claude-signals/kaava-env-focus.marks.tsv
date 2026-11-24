@@ -1,0 +1,8 @@
+20345	2160	mark focus out
+20437	2160	send \e[O
+36519	2220	mark focus in
+36580	2220	send \e[I
+39745	2280	mark exit
+39825	2280	send /exit
+42489	2767	send \r
+44108	3062	exited Some(0)

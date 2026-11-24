@@ -1,0 +1,19 @@
+23355	1526	mark trust-dialog-answer
+23432	1526	send \e[B
+24588	1676	send \r
+42250	4278	mark mode cycle
+42576	4278	send \em
+44830	4438	mark P5 type
+44909	4438	send Run the shell command: ping -n 15 127.0.0.1 and then tell me only its last line.
+46064	4606	mark P5 submit
+46142	4606	send \r
+71239	12246	mark P5 answer-permission
+71302	12246	send 1
+114399	35988	mark ctrl-c first
+114492	35988	send \x03
+115800	36253	mark ctrl-c second
+115878	36253	send \x03
+151128	36458	mark ctrl-c twice fast
+151190	36458	send \x03
+151846	36623	send \x03
+153418	37053	exited Some(0)

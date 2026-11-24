@@ -1,0 +1,14 @@
+1.78 57.23 waiting   # trust dialog
+57.90 79.83 idle     # fresh prompt
+79.83 85.47 working  # P1
+85.47 116.06 idle    # done
+116.06 119.82 working # P2 until the permission prompt
+119.82 139.99 waiting # permission
+139.99 143.23 working
+143.23 158.05 idle
+158.05 162.39 working # P3 until the question
+162.39 182.61 waiting # question
+182.61 186.44 working
+186.44 208.38 idle
+208.38 211.99 working # the accidental prompt
+211.99 248.53 idle
