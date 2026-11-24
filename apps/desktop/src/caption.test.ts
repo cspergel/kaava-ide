@@ -4,7 +4,7 @@
 // follows whether the window is maximized; the top bar is the drag region, its controls are not.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startApp, stubApp } from './testing/fake-socket';
-import { GLYPHS } from './ui/Caption';
+import { GLYPHS, isDragRegion } from './ui/Caption';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async (cmd: string) => (cmd === 'caret_blink' ? 530 : { port: 1, token: 'tok' })) }));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
@@ -85,5 +85,41 @@ describe("Kaava's own title bar", () => {
     // Tauri's drag script leaves buttons alone (they are clickable); every control of the bar is one.
     const controls = [...bar.querySelectorAll<HTMLElement>('[role], [onclick], [tabindex]')].filter((el) => el.tagName !== 'BUTTON' && el.getAttribute('aria-current') === null);
     expect(controls).toEqual([]);
+  });
+
+  it("a right-click on the drag region opens the window's system menu (at the cursor, lib.rs), as in Windows Terminal; on a control it does not", async () => {
+    await startApp();
+    const { invoke } = await import('@tauri-apps/api/core');
+    const menus = (): number => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'system_menu').length;
+    const rightClick = (el: Element): boolean => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+    const bar = document.querySelector<HTMLElement>('#topbar')!;
+    // The bar itself, the brand's word and the Terminal view: each is the drag region.
+    for (const [i, el] of [bar, bar.querySelector('.brand b')!, bar.querySelector('.view')!].entries()) {
+      expect(rightClick(el), 'the webview shows no menu of its own').toBe(false);
+      expect(menus(), `right-click ${i + 1}`).toBe(i + 1);
+    }
+    // The caption buttons, the theme button and the bell are controls: no system menu.
+    const controls = [...bar.querySelectorAll('button')];
+    expect(controls.length).toBeGreaterThanOrEqual(5);
+    for (const el of controls) {
+      rightClick(el.firstElementChild ?? el);
+      rightClick(el);
+    }
+    expect(menus()).toBe(3);
+    // Elsewhere in the window (the terminal's own right-click is copy and paste): no system menu.
+    rightClick(document.querySelector('#header')!);
+    expect(menus()).toBe(3);
+  });
+});
+
+describe("isDragRegion (Tauri's rule for its drag region, which the right-click follows)", () => {
+  it('deep drag regions, clickable elements, explicit off and bare regions', () => {
+    document.body.innerHTML = `<header id="bar" data-tauri-drag-region="deep"><span id="t">x</span><button id="b"><span id="bs">b</span></button>
+      <a id="a">a</a><input id="i"><label id="l">l</label><span id="r" role="menuitem">m</span><span id="ti" tabindex="0">t</span><span id="tm" tabindex="-1">t</span>
+      <span id="ce" contenteditable="true">c</span><span id="cf" contenteditable="false">c</span><div id="off" data-tauri-drag-region="false"><span id="offc">o</span></div>
+      <button id="db" data-tauri-drag-region="deep">d</button></header><div id="bare" data-tauri-drag-region><span id="barec">c</span></div><div id="none"><span id="nonec">n</span></div>`;
+    const at = (id: string): boolean => isDragRegion(document.getElementById(id)!);
+    expect(['bar', 't', 'tm', 'cf', 'db', 'bare'].filter(at), 'drag').toEqual(['bar', 't', 'tm', 'cf', 'db', 'bare']);
+    expect(['b', 'bs', 'a', 'i', 'l', 'r', 'ti', 'ce', 'off', 'offc', 'barec', 'none', 'nonec'].filter(at), 'not drag').toEqual([]);
   });
 });

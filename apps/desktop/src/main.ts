@@ -40,6 +40,7 @@ import { loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/
 import type { SessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
 import { bindTabState, tabParts } from './ui/tabState';
+import { isDragRegion } from './ui/Caption';
 import { FALLBACK_FONT, fontOptions, isTerminalFont, sameFont, type TerminalFont } from './terminalFont';
 
 /** What ensure_supervisor and find_supervisor return: the endpoint's port and token, nothing else. */
@@ -1129,6 +1130,13 @@ const followMaximized = (): void => {
 };
 followMaximized();
 appWindow?.onResized(followMaximized).catch(warnWindow);
+// A right-click on the title bar's drag region opens the window's system menu at the cursor, as
+// Windows Terminal does (lib.rs `system_menu`); a right-click on a control in it does nothing.
+document.querySelector('#topbar')?.addEventListener('contextmenu', (ev) => {
+  if (!isDragRegion(ev.target)) return;
+  ev.preventDefault();
+  invoke('system_menu').catch(warnWindow);
+});
 // What auto shows (the theme button's icon and words follow it; the colours are CSS's).
 const darkQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 store.osDark.value = darkQuery?.matches ?? true;

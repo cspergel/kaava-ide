@@ -115,6 +115,43 @@ async fn terminal_font() -> wt_font::TerminalFont {
     .unwrap_or_else(|_| wt_font::TerminalFont::fallback())
 }
 
+/// A right-click on the title bar's drag region (main.ts asks; the page cannot show it itself):
+/// the window's system menu at the cursor, as Windows Terminal shows it for a right-click on its
+/// title bar. The menu is shown on the window's thread; the command the user picks (Restore,
+/// Move, Size, Minimize, Maximize, Close) is sent to the window as Windows itself would send it.
+#[tauri::command]
+fn system_menu(window: tauri::WebviewWindow) {
+    #[cfg(windows)]
+    match window.hwnd() {
+        Ok(hwnd) => {
+            let hwnd = hwnd.0 as isize;
+            if let Err(e) = window.run_on_main_thread(move || webview2::open_system_menu(hwnd)) {
+                eprintln!("could not show the system menu: {e}");
+            }
+        }
+        Err(e) => eprintln!("could not show the system menu: {e}"),
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
+/// The system menu's commands (WM_SYSCOMMAND): SC_RESTORE, SC_MOVE, SC_SIZE, SC_MINIMIZE,
+/// SC_MAXIMIZE and SC_CLOSE.
+const SC_RESTORE: u32 = 0xF120;
+const SC_MOVE: u32 = 0xF010;
+const SC_SIZE: u32 = 0xF000;
+const SC_MINIMIZE: u32 = 0xF020;
+const SC_MAXIMIZE: u32 = 0xF030;
+const SC_CLOSE: u32 = 0xF060;
+
+/// Which of the system menu's items are enabled before it is shown, as Windows Terminal sets them
+/// (`IslandWindow::OpenSystemMenu`): an undecorated window's menu is not kept up to date by
+/// Windows. Restore only while maximized; Move, Size and Maximize only while not; Minimize and
+/// Close always.
+fn system_menu_items(maximized: bool) -> [(u32, bool); 6] {
+    [(SC_RESTORE, maximized), (SC_MOVE, !maximized), (SC_SIZE, !maximized), (SC_MINIMIZE, true), (SC_MAXIMIZE, !maximized), (SC_CLOSE, true)]
+}
+
 /// WebView2's `COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN`: a key pressed with Alt (WM_SYSKEYDOWN).
 const SYSTEM_KEY_DOWN: i32 = 2;
 const VK_SPACE: u32 = 0x20;
@@ -213,7 +250,7 @@ pub fn run() {
         // First: a second Kaava focuses this window and exits before it builds anything.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| focus_main_window(app)))
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![ensure_supervisor, find_supervisor, caret_blink, terminal_font])
+        .invoke_handler(tauri::generate_handler![ensure_supervisor, find_supervisor, caret_blink, terminal_font, system_menu])
         .setup(|app| Ok(open_main_window(app.handle())?))
         .build(tauri::generate_context!());
     let app = match app {
@@ -436,6 +473,82 @@ mod webview2 {
     unsafe extern "system" {
         fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
         fn GetKeyState(virtual_key: i32) -> i16;
+        fn GetSystemMenu(hwnd: isize, revert: i32) -> isize;
+        fn IsZoomed(hwnd: isize) -> i32;
+        fn SetMenuItemInfoW(menu: isize, item: u32, by_position: i32, info: *const MenuItemInfo) -> i32;
+        fn SetMenuDefaultItem(menu: isize, item: u32, by_position: u32) -> i32;
+        fn GetCursorPos(point: *mut Point) -> i32;
+        fn TrackPopupMenu(menu: isize, flags: u32, x: i32, y: i32, reserved: i32, hwnd: isize, rect: *const std::ffi::c_void) -> i32;
+    }
+
+    /// Win32's POINT.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    /// Win32's MENUITEMINFOW.
+    #[repr(C)]
+    struct MenuItemInfo {
+        size: u32,
+        mask: u32,
+        kind: u32,
+        state: u32,
+        id: u32,
+        submenu: isize,
+        checked: isize,
+        unchecked: isize,
+        data: usize,
+        type_data: *mut u16,
+        chars: u32,
+        bitmap: isize,
+    }
+    const MIIM_STATE: u32 = 0x1;
+    const MFS_ENABLED: u32 = 0x0;
+    const MFS_DISABLED: u32 = 0x3;
+    const TPM_RETURNCMD: u32 = 0x100;
+    const TPM_RIGHTBUTTON: u32 = 0x2;
+
+    /// Shows the window's system menu at the cursor and sends it the command picked, if any (see
+    /// `crate::system_menu`). Run on the window's thread: the menu runs its own message loop there
+    /// until it closes.
+    pub fn open_system_menu(hwnd: isize) {
+        // SAFETY: Win32 calls on our own window and its system menu, on the window's thread; the
+        // structures passed live across each call.
+        unsafe {
+            let menu = GetSystemMenu(hwnd, 0);
+            if menu == 0 {
+                return;
+            }
+            for (item, enabled) in crate::system_menu_items(IsZoomed(hwnd) != 0) {
+                let info = MenuItemInfo {
+                    size: size_of::<MenuItemInfo>() as u32,
+                    mask: MIIM_STATE,
+                    kind: 0,
+                    state: if enabled { MFS_ENABLED } else { MFS_DISABLED },
+                    id: 0,
+                    submenu: 0,
+                    checked: 0,
+                    unchecked: 0,
+                    data: 0,
+                    type_data: std::ptr::null_mut(),
+                    chars: 0,
+                    bitmap: 0,
+                };
+                SetMenuItemInfoW(menu, item, 0, &info);
+            }
+            SetMenuDefaultItem(menu, u32::MAX, 0);
+            let mut at = Point::default();
+            if GetCursorPos(&mut at) == 0 {
+                return;
+            }
+            let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, 0, hwnd, std::ptr::null());
+            if picked != 0 {
+                PostMessageW(hwnd, WM_SYSCOMMAND, picked as usize, 0);
+            }
+        }
     }
     const WM_SYSCOMMAND: u32 = 0x0112;
     const SC_KEYMENU: usize = 0xF100;
@@ -637,6 +750,28 @@ mod tests {
                 "core:window:allow-toggle-maximize",
             ]
         );
+    }
+
+    /// The system menu a right-click on the title bar shows has the items of the window's state
+    /// enabled, as Windows Terminal sets them: maximized, Restore and not Move, Size or Maximize.
+    #[test]
+    fn the_system_menu_enables_the_items_of_the_window_s_state() {
+        let enabled = |maximized: bool| -> Vec<u32> { system_menu_items(maximized).iter().filter(|(_, on)| *on).map(|(item, _)| *item).collect() };
+        assert_eq!(enabled(true), [SC_RESTORE, SC_MINIMIZE, SC_CLOSE]);
+        assert_eq!(enabled(false), [SC_MOVE, SC_SIZE, SC_MINIMIZE, SC_MAXIMIZE, SC_CLOSE]);
+        // Windows' own command numbers: a wrong one would send the window a command it ignores.
+        assert_eq!([SC_SIZE, SC_MOVE, SC_MINIMIZE, SC_MAXIMIZE, SC_CLOSE, SC_RESTORE], [0xF000, 0xF010, 0xF020, 0xF030, 0xF060, 0xF120]);
+        assert_eq!(system_menu_items(false).len(), 6, "every item is set, none left as it was");
+    }
+
+    /// The page may ask for the system menu (a right-click on the title bar), and for nothing else
+    /// of the app's own than it could before.
+    #[test]
+    fn the_page_may_ask_for_the_system_menu() {
+        let capability: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        let mut own: Vec<&str> = capability["permissions"].as_array().unwrap().iter().filter_map(|p| p.as_str()).filter(|p| p.starts_with("allow-")).collect();
+        own.sort_unstable();
+        assert_eq!(own, ["allow-caret-blink", "allow-ensure-supervisor", "allow-find-supervisor", "allow-system-menu", "allow-terminal-font"]);
     }
 
     /// Alt+Space opens the window's system menu, as in Windows Terminal (its `openSystemMenu`):

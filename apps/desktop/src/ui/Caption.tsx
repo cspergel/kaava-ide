@@ -30,3 +30,30 @@ export function CaptionButtons({ store, actions }: Props): JSX.Element {
     </div>
   );
 }
+
+const CLICKABLE_TAGS = new Set(['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'LABEL', 'SUMMARY']);
+const INTERACTIVE_ROLES = new Set(['button', 'link', 'menuitem', 'tab', 'checkbox', 'radio', 'switch', 'option']);
+
+/**
+ * Whether `target` is in the window's drag region, by the rule of Tauri's own drag script (tauri
+ * 2.12, `src/window/scripts/drag.js`), so that a right-click opens the system menu exactly where a
+ * press would drag the window. From the target up: a clickable element (a button, a link, a form
+ * field, an interactive role, a tab stop, contenteditable) not itself marked blocks; `"false"`
+ * blocks; `"deep"` covers its whole subtree; a bare mark covers only itself.
+ */
+export function isDragRegion(target: EventTarget | null): boolean {
+  for (let el = target instanceof HTMLElement ? target : null; el; el = el.parentElement) {
+    const attr = el.getAttribute('data-tauri-drag-region');
+    const clickable =
+      CLICKABLE_TAGS.has(el.tagName) ||
+      (el.hasAttribute('contenteditable') && el.getAttribute('contenteditable') !== 'false') ||
+      (el.hasAttribute('tabindex') && el.getAttribute('tabindex') !== '-1') ||
+      INTERACTIVE_ROLES.has(el.getAttribute('role') ?? '');
+    if (clickable && attr === null) return false;
+    if (attr === null) continue;
+    if (attr === 'false') return false;
+    if (attr === 'deep') return true;
+    if (attr === '' || attr === 'true') return el === target;
+  }
+  return false;
+}

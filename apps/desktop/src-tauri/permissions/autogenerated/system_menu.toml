@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-system-menu"
+description = "Enables the system_menu command without any pre-configured scope."
+commands.allow = ["system_menu"]
+
+[[permission]]
+identifier = "deny-system-menu"
+description = "Denies the system_menu command without any pre-configured scope."
+commands.deny = ["system_menu"]
