@@ -3,9 +3,9 @@
    or data-theme="auto" to follow the OS. */
 
 :root {
-  --k-font-ui: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --k-font-mono: "Cascadia Mono", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
-  --k-font-features: "cv11", "ss01", "tnum";
+  --k-font-ui: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, "Inter", sans-serif;
+  --k-font-mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+  --k-font-features: normal;
   --k-fs-xs: 12px;
   --k-fs-sm: 13px;
   --k-fs-md: 14px;

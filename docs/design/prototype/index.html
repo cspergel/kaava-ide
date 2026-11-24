@@ -5,9 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kaava S01 Prototype</title>
 <meta name="description" content="Static prototype of the Kaava S01 Project Control Terminal: layout presets, Customize, Start, Peek and alerts.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<!-- Fully offline: no web fonts, no network requests. UI text uses Segoe UI Variable (native on Windows 11). -->
 <style>
 /* TOKENS:BEGIN */
 /* Kaava design tokens. GENERATED from tokens.json by tools/build_tokens.py; do not edit by hand. */
@@ -15,9 +13,9 @@
    or data-theme="auto" to follow the OS. */
 
 :root {
-  --k-font-ui: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --k-font-mono: "Cascadia Mono", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
-  --k-font-features: "cv11", "ss01", "tnum";
+  --k-font-ui: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, "Inter", sans-serif;
+  --k-font-mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+  --k-font-features: normal;
   --k-fs-xs: 12px;
   --k-fs-sm: 13px;
   --k-fs-md: 14px;
@@ -623,26 +621,12 @@ body[data-layout="dev"]   { --rail-w: calc(var(--k-size-rail-slim) + var(--k-siz
 .dest button:hover { background: var(--k-surface-hover); color: var(--k-text-primary); }
 .dest .lbl { flex: 1; text-align: left; }
 .dest .chev { opacity: .55; }
-.layouts { margin-top: auto; padding: 10px 4px 2px; }
-.layouts-head { display: flex; align-items: baseline; justify-content: space-between; padding: 0 4px 8px; font-size: var(--k-fs-sm); font-weight: 600; }
-.layouts-head span { font-weight: 400; font-size: var(--k-fs-xs); color: var(--k-text-muted); }
-.seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 4px; border-radius: var(--k-radius-lg); background: var(--k-bg-canvas); border: 1px solid var(--k-border-subtle); }
-.seg button {
-  display: grid; justify-items: center; gap: 3px; padding: 7px 0 6px; border-radius: var(--k-radius-md);
-  font-size: var(--k-fs-xs); color: var(--k-text-muted); font-weight: 500; border: 1px solid transparent;
-}
-.seg button:hover { color: var(--k-text-primary); background: var(--k-surface-hover); }
-.seg button[aria-pressed="true"] { color: var(--k-text-accent); background: var(--k-surface-selected); border-color: var(--k-border-accent); }
-
 /* collapsed sidebar (Focus) */
 body[data-layout="focus"] .sidebar { padding: 12px 8px; align-items: center; }
-body[data-layout="focus"] .sidebar :is(.name, .count, .lbl, .chev, .side-head h2, .layouts-head) { display: none; }
+body[data-layout="focus"] .sidebar :is(.name, .count, .lbl, .chev, .side-head h2) { display: none; }
 body[data-layout="focus"] .proj, body[data-layout="focus"] .dest button { width: 40px; padding: 0; justify-content: center; }
 body[data-layout="focus"] .proj .ico .st { display: block; }
 body[data-layout="focus"] .side-head { padding: 0 0 10px; }
-body[data-layout="focus"] .seg { grid-template-columns: 1fr; padding: 3px; }
-body[data-layout="focus"] .seg button { font-size: 0; gap: 0; padding: 8px 6px; }
-body[data-layout="focus"] .layouts { padding: 0; }
 body[data-layout="focus"] .brand b { display: none; }
 body[data-layout="focus"] .brand { width: 40px; min-width: 0; }
 
@@ -715,6 +699,15 @@ body[data-layout="agents"][data-grid="on"] .previews { display: grid !important;
 .term-head .title { min-width: 0; display: flex; align-items: center; gap: 10px; color: var(--k-text-accent); font-weight: 600; font-size: var(--k-fs-lg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .term-head .role { flex: none; color: var(--k-text-secondary); white-space: nowrap; padding-left: 12px; border-left: 1px solid var(--k-border-default); }
 .term-head .meta { margin-left: auto; display: flex; gap: 6px; align-items: center; flex: none; }
+.term-head .team-btn { height: 30px; padding: 0 10px; font-size: var(--k-fs-sm); font-weight: 500; }
+.term-head .team-btn kbd { margin-left: 2px; }
+@media (max-width: 1600px) { body:not([data-layout="focus"]) .term-head .team-btn kbd { display: none; } body[data-layout="dev"] .term-head .team-btn .t { display: none; } body[data-layout="dev"] .term-head .team-btn { width: 30px; padding: 0; justify-content: center; } }
+/* while the team field is summoned, the terminal is not the input owner: no gold frame, dimmed caret */
+body[data-composer="open"] .term { box-shadow: 0 0 0 1px var(--k-border-default); }
+body[data-composer="open"] .term .cursor { animation: none; opacity: .35; }
+body[data-composer="open"] .term-head .team-btn { color: var(--k-text-accent); background: var(--k-surface-selected); }
+.term-head .owner-note { display: none; font-size: var(--k-fs-xs); color: var(--k-text-muted); white-space: nowrap; }
+body[data-composer="open"] .term-head .owner-note { display: inline; }
 .screen {
   flex: 1; min-height: 0; overflow: hidden; padding: 14px 18px 12px;
   font: var(--k-fs-terminal)/var(--k-lh-terminal) var(--k-font-mono); color: var(--k-term-foreground);
@@ -761,12 +754,15 @@ body[data-layout="agents"][data-grid="on"] .previews { display: grid !important;
 .mini { flex: 1; overflow: hidden; padding: 8px 10px; font: 11.5px/1.45 var(--k-font-mono); color: var(--k-term-foreground); white-space: normal; background: var(--k-surface-terminal); }
 .mini .l { display: block; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 
-/* composer */
+/* team message field ("composer"): hidden by default, summoned with the terminal-strip button or Ctrl+Shift+Enter */
 .composer {
-  margin-top: 10px; display: flex; align-items: center; gap: 8px; height: var(--k-size-composer); padding: 0 10px;
-  background: var(--k-surface-2); border: 1px solid color-mix(in srgb, var(--k-accent-base) 55%, transparent); border-radius: var(--k-radius-xl);
-  min-width: 0;
+  margin-top: 10px; display: none; align-items: center; gap: 8px; height: var(--k-size-composer); padding: 0 10px;
+  background: var(--k-surface-2); border: 1px solid var(--k-accent-base); border-radius: var(--k-radius-xl);
+  box-shadow: var(--k-shadow-active-panel); min-width: 0;
 }
+body[data-composer="open"] .composer { display: flex; }
+.ask input { flex: 1; min-width: 0; border: 0; outline: none; background: none; height: 100%; color: var(--k-text-primary); }
+.ask input::placeholder { color: var(--k-text-muted); }
 .composer .lbl { color: var(--k-text-muted); font-size: var(--k-fs-sm); padding-left: 4px; }
 .select {
   display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 10px 0 12px;
@@ -777,10 +773,9 @@ body[data-layout="agents"][data-grid="on"] .previews { display: grid !important;
 .select .chev { color: var(--k-text-muted); }
 .ask {
   flex: 1; min-width: 60px; height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 12px;
-  border-radius: var(--k-radius-md); color: var(--k-text-muted); text-align: left; white-space: nowrap; overflow: hidden;
+  border-radius: var(--k-radius-md); color: var(--k-text-muted); white-space: nowrap; overflow: hidden;
+  background: var(--k-surface-1); border: 1px solid var(--k-border-strong);
 }
-.ask:hover { background: var(--k-surface-hover); }
-.ask span { overflow: hidden; text-overflow: ellipsis; }
 .start { height: 38px; padding: 0 14px 0 12px; font-weight: 600; }
 .send { width: 42px; height: 42px; display: grid; place-items: center; border-radius: var(--k-radius-md); background: var(--k-accent-quiet); border: 1px solid var(--k-accent-base); color: var(--k-text-accent); }
 .send:hover { background: var(--k-accent-quiet-hover); }
@@ -858,6 +853,14 @@ body[data-layout="dev"] .rail-head { padding: 0; }
 .sb .ok { color: var(--k-status-done); }
 .sb .i { width: 15px; height: 15px; }
 .statusbar .right { margin-left: auto; display: flex; align-items: center; gap: 2px; }
+/* compact layout switcher: the only always-visible preset control (no default shortcuts) */
+.sb-layout { display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; }
+.sb-layout .lbl { color: var(--k-text-muted); }
+.sb-seg { display: inline-flex; gap: 1px; padding: 0; border-radius: var(--k-radius-sm); border: 1px solid var(--k-border-default); background: var(--k-bg-canvas); }
+.sb-seg button { display: inline-flex; align-items: center; gap: 5px; height: 24px; min-width: 24px; padding: 0 8px; border-radius: 5px; color: var(--k-text-secondary); font-weight: 500; }
+.sb-seg button .i { width: 14px; height: 14px; }
+.sb-seg button:hover { background: var(--k-surface-hover); color: var(--k-text-primary); }
+.sb-seg button[aria-pressed="true"] { background: var(--k-surface-selected); color: var(--k-text-accent); box-shadow: inset 0 0 0 1px var(--k-border-accent); }
 .ring { width: 14px; height: 14px; border-radius: 50%; background: conic-gradient(var(--k-status-working) 0 75%, var(--k-border-default) 0); -webkit-mask: radial-gradient(circle, transparent 4px, #000 4.5px); mask: radial-gradient(circle, transparent 4px, #000 4.5px); }
 .sb-sep { width: 1px; height: 14px; background: var(--k-border-default); margin: 0 4px; }
 
@@ -879,7 +882,8 @@ body[data-layout="dev"] .rail-head { padding: 0; }
 .toast .acts { grid-column: 2 / -1; display: flex; align-items: center; gap: 6px; margin-top: 10px; }
 .toast .acts .btn { height: 28px; font-size: var(--k-fs-sm); padding: 0 12px; }
 .toast .acts span { margin-left: auto; margin-right: 6px; font-size: var(--k-fs-xs); color: var(--k-text-muted); }
-body:is([data-layout="focus"], [data-layout="dev"]) .toast { width: 340px; right: calc(var(--rail-w) + 28px); bottom: calc(var(--k-size-statusbar) + var(--k-size-composer) + 32px); }
+body:is([data-layout="focus"], [data-layout="dev"]) .toast { width: 340px; right: calc(var(--rail-w) + 28px); bottom: calc(var(--k-size-statusbar) + 26px); }
+body:is([data-layout="focus"], [data-layout="dev"])[data-composer="open"] .toast { bottom: calc(var(--k-size-statusbar) + var(--k-size-composer) + 32px); }
 @keyframes k-rise { from { opacity: 0; transform: translateY(8px); } }
 @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
 
@@ -1033,7 +1037,7 @@ body:is([data-layout="focus"], [data-layout="dev"]) .toast { width: 340px; right
 body.show-helper .helper { display: flex; }
 </style>
 </head>
-<body data-layout="agents" data-grid="off">
+<body data-layout="focus" data-grid="off" data-composer="closed">
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
@@ -1125,8 +1129,8 @@ body.show-helper .helper { display: flex; }
       <a href="#"><svg class="i"><use href="#i-changes"/></svg>Changes</a>
     </nav>
     <div class="top-right">
-      <button class="search" data-action="palette" aria-label="Search or run a command (Ctrl+K)">
-        <svg class="i i-sm"><use href="#i-search"/></svg><span>Search</span><kbd>Ctrl K</kbd>
+      <button class="search" data-action="palette" aria-label="Search or run a command (Ctrl+Shift+K)" title="Command palette (Ctrl+Shift+K or Ctrl+Shift+P)">
+        <svg class="i i-sm"><use href="#i-search"/></svg><span>Search</span><kbd>Ctrl Shift K</kbd>
       </button>
       <button class="icon-btn" data-action="theme" aria-label="Switch to light theme" title="Theme"><svg class="i"><use href="#i-sun"/></svg></button>
       <button class="icon-btn" data-pop="queue" data-place="below-end" aria-label="Notifications, 1 needs you" aria-haspopup="dialog" aria-expanded="false">
@@ -1169,15 +1173,6 @@ body.show-helper .helper { display: flex; }
       <li><button><svg class="i i-lg"><use href="#i-mesh"/></svg><span class="lbl">Agent Mesh</span><svg class="i i-sm chev"><use href="#i-chev-right"/></svg></button></li>
       <li><button><svg class="i i-lg"><use href="#i-gear"/></svg><span class="lbl">Settings</span><svg class="i i-sm chev"><use href="#i-chev-right"/></svg></button></li>
     </ul>
-    <div class="layouts">
-      <div class="layouts-head">Layout <span>saved per project</span></div>
-      <div class="seg" role="group" aria-label="Layout preset">
-        <button data-set-layout="focus" aria-pressed="false" title="Focus: terminal only (Ctrl+Alt+1)"><svg class="i"><use href="#i-l-focus"/></svg>Focus</button>
-        <button data-set-layout="dev" aria-pressed="false" title="Dev: terminal + code/changes (Ctrl+Alt+2)"><svg class="i"><use href="#i-l-dev"/></svg>Dev</button>
-        <button data-set-layout="agents" aria-pressed="true" title="Agents: terminal + agent rail + previews (Ctrl+Alt+3)"><svg class="i"><use href="#i-l-agents"/></svg>Agents</button>
-        <button data-pop="layoutmenu" data-place="right-end" aria-pressed="false" title="Custom layouts (Ctrl+Alt+4)"><svg class="i"><use href="#i-l-custom"/></svg>Custom</button>
-      </div>
-    </div>
   </aside>
 
   <!-- ======== work column ======== -->
@@ -1213,7 +1208,7 @@ body.show-helper .helper { display: flex; }
         <div class="term-head">
           <div class="title"><svg class="i i-lg"><use href="#i-terminal"/></svg>StreamSnag — Primary Project Controlling Terminal</div>
           <div class="role">Orchestrator · agent team</div>
-          <div class="meta"><span class="chip">worktree s-024</span><button class="icon-btn" aria-label="Terminal options"><svg class="i"><use href="#i-more"/></svg></button></div>
+          <div class="meta"><span class="owner-note">Typing goes to the team · Esc returns here</span><button class="btn btn-ghost team-btn" data-action="composer" aria-pressed="false" aria-controls="composer" title="Message the team (Ctrl+Shift+Enter)"><svg class="i i-sm"><use href="#i-team"/></svg><span class="t">Message team</span><kbd>Ctrl Shift Enter</kbd></button><span class="chip">worktree s-024</span><button class="icon-btn" aria-label="Terminal options"><svg class="i"><use href="#i-more"/></svg></button></div>
         </div>
         <div class="screen" id="screen" tabindex="0" aria-label="Terminal output">
 <span class="l"><span class="c-green">→</span> <span class="c-cyan b">StreamSnag</span> <span class="c-blue">git:(</span><span class="c-red">feature/offline-reader</span><span class="c-blue">)</span> claude</span>
@@ -1299,17 +1294,19 @@ body.show-helper .helper { display: flex; }
       </section>
     </div>
 
-    <div class="composer">
-      <button class="btn btn-quiet start" data-pop="start" data-place="above-start" aria-haspopup="dialog" aria-expanded="false"><svg class="i"><use href="#i-spark"/></svg>Start</button>
+    <!-- Team message field: hidden by default. You type into the terminal; this appears only when summoned. -->
+    <div class="composer" id="composer" role="group" aria-label="Message the team">
+      <button class="btn btn-quiet start" data-pop="start" data-place="above-start" aria-haspopup="dialog" aria-expanded="false" title="Start (Ctrl+Shift+S)"><svg class="i"><use href="#i-spark"/></svg>Start</button>
       <span class="sep"></span>
       <span class="lbl">To:</span>
       <button class="select"><svg class="i"><use href="#i-team"/></svg>Team (all agents)<svg class="i i-sm chev"><use href="#i-chev-down"/></svg></button>
       <span class="lbl">Mode:</span>
       <button class="select"><svg class="i"><use href="#i-layers"/></svg>Collaborative<svg class="i i-sm chev"><use href="#i-chev-down"/></svg></button>
-      <button class="ask" aria-label="Message the team (Ctrl+Shift+Enter)"><span>Message the team… <kbd>Ctrl Shift Enter</kbd></span></button>
+      <label class="ask"><span class="sr">Message the team</span><input id="askInput" placeholder="Message the team…" autocomplete="off"></label>
       <button class="select"><svg class="i" style="color:var(--k-identity-2)"><use href="#i-burst"/></svg>Opus 5.5<svg class="i i-sm chev"><use href="#i-chev-down"/></svg></button>
       <button class="icon-btn" aria-label="Dictate"><svg class="i"><use href="#i-mic"/></svg></button>
-      <button class="send" aria-label="Send"><svg class="i"><use href="#i-send"/></svg></button>
+      <button class="send" data-action="send" aria-label="Send"><svg class="i"><use href="#i-send"/></svg></button>
+      <button class="icon-btn" data-action="composer-close" aria-label="Close and return to the terminal (Esc)" title="Close (Esc)"><svg class="i"><use href="#i-x"/></svg></button>
     </div>
   </main>
 
@@ -1383,6 +1380,15 @@ body.show-helper .helper { display: flex; }
     <button class="sb" title="Usage for this session (reported by Claude Code)"><svg class="i"><use href="#i-gauge"/></svg>Usage</button>
     <div class="right">
       <button class="sb">UTF-8</button><button class="sb">LF</button><button class="sb">TypeScript</button><button class="sb">Node 20</button>
+      <span class="sb-sep"></span>
+      <div class="sb-layout"><span class="lbl">Layout</span>
+        <div class="sb-seg" role="group" aria-label="Layout preset, saved per project">
+          <button data-set-layout="focus" aria-pressed="true" title="Focus: terminal only"><svg class="i"><use href="#i-l-focus"/></svg>Focus</button>
+          <button data-set-layout="dev" aria-pressed="false" title="Dev: terminal + Changes / Code"><svg class="i"><use href="#i-l-dev"/></svg>Dev</button>
+          <button data-set-layout="agents" aria-pressed="false" title="Agents: terminal + agent rail"><svg class="i"><use href="#i-l-agents"/></svg>Agents</button>
+          <button data-pop="layoutmenu" data-place="above-end" aria-haspopup="menu" aria-expanded="false" aria-label="Custom layouts and layout options" title="Custom layouts and options"><svg class="i"><use href="#i-l-custom"/></svg><svg class="i i-sm"><use href="#i-chev-down"/></svg></button>
+        </div>
+      </div>
     </div>
   </footer>
 </div>
@@ -1410,6 +1416,7 @@ body.show-helper .helper { display: flex; }
     <span class="mini-seg" role="group" aria-label="Theme"><button data-theme-set="dark" aria-pressed="true">Dark</button><button data-theme-set="light" aria-pressed="false">Light</button><button data-theme-set="auto" aria-pressed="false">Auto</button></span></div>
   <button class="menu-row"><span class="swatch" style="margin:0 2px"></span><span class="lbl">Accent</span><span class="hint">Kaava gold</span><svg class="i i-sm chev"><use href="#i-chev-down"/></svg></button>
   <button class="menu-row"><svg class="i"><use href="#i-list"/></svg><span class="lbl">Density</span><span class="hint">Comfortable</span><svg class="i i-sm chev"><use href="#i-chev-down"/></svg></button>
+  <button class="menu-row" title="Read from your Windows Terminal profile. Kaava never writes to Windows Terminal's settings."><svg class="i"><use href="#i-terminal"/></svg><span class="lbl">Terminal font</span><span class="hint">Windows Terminal</span><svg class="i i-sm chev"><use href="#i-chev-down"/></svg></button>
   <button class="menu-row" role="menuitemcheckbox" aria-checked="true"><svg class="i"><use href="#i-sun"/></svg><span class="lbl">Ambient light</span><span class="switch" role="switch" aria-checked="true"></span></button>
   <div class="menu-foot">Changes apply to StreamSnag. Hold Shift to apply to every project.</div>
 </div>
@@ -1417,13 +1424,14 @@ body.show-helper .helper { display: flex; }
 <!-- Layout & panels flyout -->
 <div class="pop menu" id="layoutmenu" role="menu" aria-label="Layout and panels" style="width:310px">
   <div class="menu-title">Presets for StreamSnag</div>
-  <button class="menu-row preset-row" role="menuitemradio" aria-checked="false" data-set-layout="focus"><svg class="i"><use href="#i-l-focus"/></svg><span class="lbl">Focus<small>Terminal only. Alerts still reach you.</small></span><kbd>Ctrl Alt 1</kbd></button>
-  <button class="menu-row preset-row" role="menuitemradio" aria-checked="false" data-set-layout="dev"><svg class="i"><use href="#i-l-dev"/></svg><span class="lbl">Dev<small>Terminal + Changes / Code. Slim agent strip.</small></span><kbd>Ctrl Alt 2</kbd></button>
-  <button class="menu-row preset-row" role="menuitemradio" aria-checked="true" data-set-layout="agents"><svg class="i"><use href="#i-l-agents"/></svg><span class="lbl">Agents<small>Terminal + agent rail + live previews.</small></span><kbd>Ctrl Alt 3</kbd></button>
-  <button class="menu-row preset-row" role="menuitemradio" aria-checked="false"><svg class="i"><use href="#i-l-custom"/></svg><span class="lbl">Review day<small>Custom · Changes left, terminal right</small></span><kbd>Ctrl Alt 4</kbd></button>
+  <button class="menu-row preset-row" role="menuitemradio" aria-checked="true" data-set-layout="focus"><svg class="i"><use href="#i-l-focus"/></svg><span class="lbl">Focus<small>Terminal only. The default.</small></span><svg class="i i-sm tick"><use href="#i-check"/></svg></button>
+  <button class="menu-row preset-row" role="menuitemradio" aria-checked="false" data-set-layout="dev"><svg class="i"><use href="#i-l-dev"/></svg><span class="lbl">Dev<small>Terminal + Changes / Code.</small></span><svg class="i i-sm tick"><use href="#i-check"/></svg></button>
+  <button class="menu-row preset-row" role="menuitemradio" aria-checked="false" data-set-layout="agents"><svg class="i"><use href="#i-l-agents"/></svg><span class="lbl">Agents<small>Terminal + agent rail.</small></span><svg class="i i-sm tick"><use href="#i-check"/></svg></button>
+  <button class="menu-row preset-row" role="menuitemradio" aria-checked="false"><svg class="i"><use href="#i-l-custom"/></svg><span class="lbl">Review day<small>Custom · Changes left, terminal right.</small></span><svg class="i i-sm tick"><use href="#i-check"/></svg></button>
   <div class="menu-sep"></div>
   <button class="menu-row" data-action="insert"><svg class="i"><use href="#i-insert"/></svg><span class="lbl">Insert panel…</span><kbd>Ctrl Shift I</kbd></button>
   <button class="menu-row"><svg class="i"><use href="#i-plus"/></svg><span class="lbl">Save current as custom…</span></button>
+  <button class="menu-row" title="Presets have no default keys, so Windows Terminal's Ctrl+Alt+n keeps working. Pick your own here."><svg class="i"><use href="#i-list"/></svg><span class="lbl">Bind keys to presets…</span><span class="hint">none set</span></button>
   <button class="menu-row" role="menuitemcheckbox" aria-checked="true"><span class="check"><svg class="i"><use href="#i-check"/></svg></span><span class="lbl">Remember layout per project</span></button>
   <button class="menu-row"><svg class="i"><use href="#i-sync"/></svg><span class="lbl">Reset StreamSnag layout</span></button>
 </div>
@@ -1518,10 +1526,18 @@ body.show-helper .helper { display: flex; }
     <button class="menu-row" data-g="insert"><svg class="i"><use href="#i-eye"/></svg><span class="lbl">Live preview grid</span></button>
     <button class="menu-row" data-g="insert"><svg class="i"><use href="#i-gauge"/></svg><span class="lbl">Usage</span></button>
     <button class="menu-row" data-g="insert"><svg class="i"><use href="#i-terminal"/></svg><span class="lbl">Terminal (new)</span></button>
+    <div class="menu-title" data-g="all">Start</div>
+    <button class="menu-row" data-g="all" data-plan="feature"><svg class="i"><use href="#i-code"/></svg><span class="lbl">Start: Build a feature</span><span class="hint">plan preview first</span></button>
+    <button class="menu-row" data-g="all" data-plan="fix"><svg class="i"><use href="#i-bug"/></svg><span class="lbl">Start: Fix an issue</span></button>
+    <button class="menu-row" data-g="all" data-plan="refactor"><svg class="i"><use href="#i-wand"/></svg><span class="lbl">Start: Refactor</span></button>
+    <button class="menu-row" data-g="all" data-plan="delegate"><svg class="i"><use href="#i-flow"/></svg><span class="lbl">Start: Plan &amp; delegate</span></button>
+    <button class="menu-row" data-g="all" data-plan="review"><svg class="i"><use href="#i-review"/></svg><span class="lbl">Start: Review &amp; QA</span></button>
+    <button class="menu-row" data-g="all" data-action="start"><svg class="i"><use href="#i-spark"/></svg><span class="lbl">Start: custom, just describe it…</span><kbd>Ctrl Shift S</kbd></button>
+    <button class="menu-row" data-g="all" data-action="composer"><svg class="i"><use href="#i-team"/></svg><span class="lbl">Message the team…</span><kbd>Ctrl Shift Enter</kbd></button>
     <div class="menu-title" data-g="all">Layout</div>
-    <button class="menu-row" data-g="all" data-set-layout="focus"><svg class="i"><use href="#i-l-focus"/></svg><span class="lbl">Layout: Focus</span><kbd>Ctrl Alt 1</kbd></button>
-    <button class="menu-row" data-g="all" data-set-layout="dev"><svg class="i"><use href="#i-l-dev"/></svg><span class="lbl">Layout: Dev</span><kbd>Ctrl Alt 2</kbd></button>
-    <button class="menu-row" data-g="all" data-set-layout="agents"><svg class="i"><use href="#i-l-agents"/></svg><span class="lbl">Layout: Agents</span><kbd>Ctrl Alt 3</kbd></button>
+    <button class="menu-row" data-g="all" data-set-layout="focus"><svg class="i"><use href="#i-l-focus"/></svg><span class="lbl">Layout: Focus</span><span class="hint">no key bound</span></button>
+    <button class="menu-row" data-g="all" data-set-layout="dev"><svg class="i"><use href="#i-l-dev"/></svg><span class="lbl">Layout: Dev</span><span class="hint">no key bound</span></button>
+    <button class="menu-row" data-g="all" data-set-layout="agents"><svg class="i"><use href="#i-l-agents"/></svg><span class="lbl">Layout: Agents</span><span class="hint">no key bound</span></button>
     <div class="menu-title" data-g="all">Jump to</div>
     <button class="menu-row" data-g="all"><span class="st st-attention" style="margin:0 4px"></span><span class="lbl">DippMe · needs review</span><kbd>Ctrl Shift J</kbd></button>
     <button class="menu-row" data-g="all"><span class="st st-working" style="margin:0 4px"></span><span class="lbl">Arcminute · S01</span><kbd>Ctrl 2</kbd></button>
@@ -1542,7 +1558,7 @@ body.show-helper .helper { display: flex; }
     <label class="ai-edit"><svg class="i" style="color:var(--k-accent-base)"><use href="#i-spark"/></svg><input placeholder="Describe a change: “add a security review before merge”" aria-label="Describe a change"><button class="btn btn-quiet" style="height:30px">Propose</button></label>
     <div>
       <h4>When <span class="muted" style="font-weight:400">trigger</span></h4>
-      <div class="field"><span>Starts from</span><span class="input">Start → Build a feature, or Ctrl+K</span></div>
+      <div class="field"><span>Starts from</span><span class="input">Start → Build a feature, or the palette (Ctrl+Shift+K)</span></div>
       <div class="field"><span>Applies to</span><span class="input">StreamSnag (default playbook)</span></div>
     </div>
     <div>
@@ -1643,23 +1659,42 @@ body.show-helper .helper { display: flex; }
     o.pop.classList.remove('open'); o.trigger && o.trigger.setAttribute('aria-expanded', 'false');
     openStack = openStack.filter(x => x !== o);
   }
+  // focus contract: dismissing returns focus to the input owner (the terminal, or the team field while it is summoned)
+  function focusHome() { (composerOpen() ? $('#askInput') : $('#screen')).focus({ preventScroll: true }); }
   function closeAll(restoreFocus = true) {
     const first = openStack[0];
     [...openStack].forEach(closeOne);
     $('#scrim').classList.remove('open');
-    // focus contract: dismissing returns focus to the terminal, never steals it on open
-    if (restoreFocus && first) $('#screen').focus({ preventScroll: true });
+    if (restoreFocus && first) focusHome();
   }
 
+  /* ---------- team message field: hidden by default, one input owner at a time ---------- */
+  const composerOpen = () => body.dataset.composer === 'open';
+  function openComposer(focus = true) {
+    body.dataset.composer = 'open';
+    $('.team-btn').setAttribute('aria-pressed', 'true');
+    if (focus) $('#askInput').focus({ preventScroll: true });
+    requestAnimationFrame(scrollTerm);
+  }
+  function closeComposer() {
+    closeAll(false);
+    body.dataset.composer = 'closed';
+    $('.team-btn').setAttribute('aria-pressed', 'false');
+    $('#screen').focus({ preventScroll: true }); // Esc hands focus straight back to the terminal
+    requestAnimationFrame(scrollTerm);
+  }
+  function openStart() { closeAll(false); openComposer(false); openPop('start', $('.composer .start'), 'above-start'); }
+  function openPlan(key) { closeAll(false); openComposer(false); renderPlan(key); openPop('plan', $('.composer .start'), 'above-start'); }
+
   /* ---------- layout ---------- */
-  function setLayout(l) {
+  function setLayout(l, persist = true) {
     body.dataset.layout = l;
     $$('[data-set-layout]').forEach(b => {
       const on = b.dataset.setLayout === l;
       if (b.hasAttribute('aria-pressed')) b.setAttribute('aria-pressed', on);
       if (b.getAttribute('role') === 'menuitemradio') b.setAttribute('aria-checked', on);
     });
-    try { localStorage.setItem(`kaava.layout.${PROJECT}`, l); } catch (e) {}
+    if (persist) { try { localStorage.setItem(`kaava.layout.${PROJECT}`, l); } catch (e) {} }
     requestAnimationFrame(scrollTerm);
   }
   function scrollTerm() { const s = $('#screen'); s.scrollTop = s.scrollHeight; }
@@ -1687,8 +1722,36 @@ body.show-helper .helper { display: flex; }
     pal.classList.add('open'); $('#scrim').classList.add('open');
     openStack.push({ pop: pal, trigger: null });
     $('#palInput').value = ''; $('#palInput').placeholder = mode === 'insert' ? 'Insert a panel into StreamSnag…' : 'Search projects, sessions, panels, playbooks…';
+    pal.dataset.mode = mode;
+    filterPalette();
     $('#palInput').focus();
   }
+  const palRows = () => $$('#palBody .menu-row').filter(r => r.style.display !== 'none');
+  function setActive(row) {
+    $$('#palBody .menu-row.active').forEach(r => r.classList.remove('active'));
+    if (row) { row.classList.add('active'); row.scrollIntoView({ block: 'nearest' }); }
+  }
+  function filterPalette() {
+    const mode = $('#palette').dataset.mode, term = $('#palInput').value.trim().toLowerCase();
+    let title = null, titleHasRow = false;
+    const finishTitle = () => { if (title) title.style.display = titleHasRow ? '' : 'none'; };
+    [...$('#palBody').children].forEach(el => {
+      const inMode = !(mode === 'insert' && el.dataset.g !== 'insert');
+      if (el.classList.contains('menu-title')) { finishTitle(); title = el; titleHasRow = false; return; }
+      const show = inMode && (!term || el.textContent.toLowerCase().includes(term));
+      el.style.display = show ? '' : 'none';
+      if (show) titleHasRow = true;
+    });
+    finishTitle();
+    setActive(palRows()[0]);
+  }
+  $('#palInput').addEventListener('input', filterPalette);
+  $('#palInput').addEventListener('keydown', e => {
+    const rows = palRows(), i = rows.indexOf($('#palBody .menu-row.active'));
+    if (e.key === 'ArrowDown') { e.preventDefault(); setActive(rows[Math.min(rows.length - 1, i + 1)]); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); setActive(rows[Math.max(0, i - 1)]); }
+    if (e.key === 'Enter') { e.preventDefault(); const r = $('#palBody .menu-row.active'); if (r) r.click(); }
+  });
 
   /* ---------- events ---------- */
   document.addEventListener('click', e => {
@@ -1697,15 +1760,19 @@ body.show-helper .helper { display: flex; }
     if (t.tagName === 'A') e.preventDefault();
     if (t.dataset.setLayout) { setLayout(t.dataset.setLayout); closeAll(false); return; }
     if (t.dataset.themeSet) { setTheme(t.dataset.themeSet); return; }
-    if (t.dataset.plan) { renderPlan(t.dataset.plan); openPop('plan', $('.composer .start'), 'above-start'); return; }
+    if (t.dataset.plan) { openPlan(t.dataset.plan); return; }
     const a = t.dataset.action;
     if (a === 'theme') { setTheme(root.dataset.theme === 'light' ? 'dark' : 'light'); return; }
     if (a === 'grid') { setGrid(body.dataset.grid !== 'on'); return; }
     if (a === 'palette') { openPalette('all'); return; }
     if (a === 'insert') { openPalette('insert'); return; }
     if (a === 'close') { closeAll(); return; }
+    if (a === 'composer') { if (composerOpen()) closeComposer(); else { closeAll(false); openComposer(); } return; }
+    if (a === 'composer-close') { closeComposer(); return; }
+    if (a === 'send') { $('#askInput').value = ''; closeComposer(); return; }
+    if (a === 'start') { openStart(); return; }
     if (a === 'studio') { closeAll(false); $('#studio').classList.add('open'); return; }
-    if (a === 'close-studio') { $('#studio').classList.remove('open'); $('#screen').focus(); return; }
+    if (a === 'close-studio') { $('#studio').classList.remove('open'); focusHome(); return; }
     if (a === 'dismiss-toast') { $('#toast').hidden = true; return; } // stays in the queue and bell
     if (t.dataset.pop) {
       const pop = document.getElementById(t.dataset.pop);
@@ -1721,7 +1788,11 @@ body.show-helper .helper { display: flex; }
       openPop('peek', t, t.classList.contains('tile') ? 'above-start' : 'left-start');
       return;
     }
+    if (t.closest('#palBody')) { closeAll(); return; } // a chosen palette row runs and closes the palette
     if (!t.closest('.pop')) closeAll(false);
+  });
+  $('#askInput').addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); $('#askInput').value = ''; closeComposer(); }
   });
 
   // tab Peek: hover intent (400ms), closes on leave
@@ -1732,26 +1803,37 @@ body.show-helper .helper { display: flex; }
   });
 
   document.addEventListener('keydown', e => {
-    const inTerm = document.activeElement === $('#screen');
     const k = e.key.toLowerCase();
-    if (e.key === 'Escape') { if ($('#studio').classList.contains('open') && !openStack.length) { $('#studio').classList.remove('open'); } closeAll(); return; }
-    // Ctrl+K opens the palette from the chrome; inside the terminal it belongs to the shell (kill-line). Ctrl+Shift+P/K always open it.
-    if (e.ctrlKey && !e.altKey && ((k === 'k' && (!inTerm || e.shiftKey)) || (k === 'p' && e.shiftKey))) { e.preventDefault(); openPalette('all'); return; }
-    if (e.ctrlKey && e.shiftKey && k === 'i') { e.preventDefault(); openPalette('insert'); return; }
-    if (e.ctrlKey && e.shiftKey && k === 'y') { e.preventDefault(); $('#studio').classList.add('open'); return; }
-    if (e.ctrlKey && e.shiftKey && k === 'j') { e.preventDefault(); openPop('queue', $('.pill'), 'below-end'); return; }
-    if (e.ctrlKey && e.altKey && ['1', '2', '3'].includes(e.key)) { e.preventDefault(); setLayout(['focus', 'dev', 'agents'][+e.key - 1]); return; }
+    if (e.key === 'Escape') {
+      // one layer per press: popover/palette, then the Studio sheet, then the team field
+      if (openStack.length) { closeAll(); return; }
+      if ($('#studio').classList.contains('open')) { $('#studio').classList.remove('open'); focusHome(); return; }
+      if (composerOpen()) { closeComposer(); return; }
+      return;
+    }
+    // App shortcuts are Ctrl+Shift only. Plain Ctrl+K is never taken: it reaches the shell (kill-line), as in Windows Terminal.
+    // Layout presets have no default keys (Windows Terminal uses Ctrl+Alt+n for tabs); users bind their own in Customize.
+    if (!e.ctrlKey || !e.shiftKey || e.altKey) return;
+    if (k === 'k' || k === 'p') { e.preventDefault(); openPalette('all'); return; }
+    if (k === 'i') { e.preventDefault(); openPalette('insert'); return; }
+    if (k === 's') { e.preventDefault(); openStart(); return; }
+    if (k === 'y') { e.preventDefault(); closeAll(false); $('#studio').classList.add('open'); return; }
+    if (k === 'j') { e.preventDefault(); openPop('queue', $('.pill'), 'below-end'); return; }
+    if (e.key === 'Enter') { e.preventDefault(); if (composerOpen()) closeComposer(); else { closeAll(false); openComposer(); } return; }
   });
   addEventListener('resize', () => closeAll(false));
 
   /* ---------- initial state: remembered layout, then URL params (for screenshots) ---------- */
-  try { const saved = localStorage.getItem(`kaava.layout.${PROJECT}`); if (saved) setLayout(saved); } catch (e) {}
+  // New projects open in Focus; the preset switcher in the status bar is one click from Dev and Agents.
+  setLayout(body.dataset.layout, false);
+  try { const saved = localStorage.getItem(`kaava.layout.${PROJECT}`); if (saved) setLayout(saved, false); } catch (e) {}
   const q = new URLSearchParams(location.search);
   if (q.get('helper') === '1') body.classList.add('show-helper');
   if (q.get('theme')) setTheme(q.get('theme'));
-  if (q.get('layout')) setLayout(q.get('layout'));
+  if (q.get('layout')) setLayout(q.get('layout'), false);
   if (q.get('grid') === '1') setGrid(true);
   if (q.get('toast') === '0') $('#toast').hidden = true;
+  if (q.get('composer') === '1') openComposer(false);
   renderPlan('feature');
   scrollTerm();
   const open = q.get('open');
@@ -1760,8 +1842,8 @@ body.show-helper .helper { display: flex; }
     if (!open) return;
     if (open === 'customize') openPop('customize', $('.customize'), 'below-end');
     if (open === 'layout') { const c = $('.customize'); openPop('customize', c, 'below-end'); openPop('layoutmenu', $('#customize [data-pop="layoutmenu"]'), 'left-start', true); }
-    if (open === 'start') openPop('start', $('.composer .start'), 'above-start');
-    if (open === 'plan') { renderPlan(q.get('plan') || 'feature'); openPop('plan', $('.composer .start'), 'above-start'); }
+    if (open === 'start') openStart();
+    if (open === 'plan') openPlan(q.get('plan') || 'feature');
     if (open === 'queue') openPop('queue', $('.pill'), 'below-end');
     if (open === 'palette') openPalette('all');
     if (open === 'insert') openPalette('insert');
