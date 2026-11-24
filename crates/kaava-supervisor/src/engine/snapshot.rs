@@ -1127,9 +1127,10 @@ fn charsets(out: &mut Vec<u8>, sets: &Charsets, active: CharsetIndex) -> bool {
 /// column, or a wide char's second half there. It prints that cell again, with its pen, so the
 /// next print wraps (xterm.js's `x == cols`). A cell that holds nothing is printed as a space:
 /// its column and background are returned, for the caller to erase it again once the position
-/// has been used.
-fn reach_pending_wrap(out: &mut Vec<u8>, rows: &mut Rows, row: &Row<Cell>, line: usize, column: Column) -> Option<(usize, Color)> {
-    let at = if row[column].flags.contains(Flags::WIDE_CHAR_SPACER) && column.0 > 0 { column - 1 } else { column };
+/// has been used. A column past the screen's last (a hidden alternate buffer keeps its saved one
+/// across a resize) is the last: DECRC clamps it there (xterm.js's `_restrictCursor`).
+fn reach_pending_wrap(out: &mut Vec<u8>, rows: &mut Rows, row: &Row<Cell>, line: usize, column: Column, cols: usize) -> Option<(usize, Color)> {
+    let at = pending_wrap_cell(row, column, cols);
     cup(out, line, at.0);
     let cell = &row[at];
     if printed(cell) {
@@ -1247,9 +1248,15 @@ fn saved_over_pen_null(grid: &Grid<Cell>, keeps_pen: impl Fn(&Cell) -> bool) -> 
         return false;
     }
     let row = &grid[Line(saved.point.line.0.clamp(0, grid.screen_lines() as i32 - 1))];
-    let column = saved.point.column;
-    let at = if row[column].flags.contains(Flags::WIDE_CHAR_SPACER) && column.0 > 0 { column - 1 } else { column };
+    let at = pending_wrap_cell(row, saved.point.column, grid.columns());
     !printed(&row[at]) && keeps_pen(&row[at])
+}
+
+/// The cell a wrap pending after `column` of `row` was entered on: the column (at most the
+/// screen's last, `cols - 1`), or the first half of a wide char whose second half it is.
+fn pending_wrap_cell(row: &Row<Cell>, column: Column, cols: usize) -> Column {
+    let column = column.min(Column(cols - 1));
+    if row[column].flags.contains(Flags::WIDE_CHAR_SPACER) && column.0 > 0 { column - 1 } else { column }
 }
 
 /// The saved cursor, written first, in a terminal just reset, where [`saved_ahead`] says; returns
@@ -1332,7 +1339,7 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     if !saved_below && (moved || Pen::of(&saved.template) != Pen::default() || saved.charsets != Charsets::default()) {
         // A wrap pending when it was saved is saved with it (xterm.js's `savedX == cols`).
         let unprinted = if saved.input_needs_wrap {
-            reach_pending_wrap(out, &mut rows, &grid[Line(line as i32)], line, saved.point.column)
+            reach_pending_wrap(out, &mut rows, &grid[Line(line as i32)], line, saved.point.column, cols)
         } else {
             cup(out, line, saved.point.column.0);
             None
@@ -1399,7 +1406,7 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     let (line, column) = (cursor.point.line, cursor.point.column);
     if cursor.input_needs_wrap {
         // Before the character sets are designated: the cell holds the character as mapped.
-        let _ = reach_pending_wrap(out, &mut rows, &grid[line], (line.0 - top) as usize, column);
+        let _ = reach_pending_wrap(out, &mut rows, &grid[line], (line.0 - top) as usize, column, cols);
     } else {
         cup(out, (line.0 - top) as usize, column.0);
     }
@@ -1484,8 +1491,7 @@ pub fn unwritable(term: &Term<Silent>, cold: &Cold) -> Vec<Unwritable> {
     }
     if cursor.input_needs_wrap {
         let row = &grid[cursor.point.line];
-        let column = cursor.point.column;
-        let at = if row[column].flags.contains(Flags::WIDE_CHAR_SPACER) && column.0 > 0 { column - 1 } else { column };
+        let at = pending_wrap_cell(row, cursor.point.column, cols);
         if !printed(&row[at]) {
             found.push(Unwritable::PendingWrapOverErased);
         }
@@ -1974,6 +1980,31 @@ mod tests {
         let e = engine(4, 3, b"\x1b]8;;http://e/1\x1b\\abcde\x1b]8;;\x1b\\\x1b[S");
         assert_unwritable(&e, DeadLink);
         assert!(!String::from_utf8_lossy(&snap(&e)).contains("\x1b]8;;http"), "written without the link");
+    }
+
+    #[test]
+    fn a_saved_cursor_past_the_right_edge_is_saved_at_it() {
+        // The review's C1: the hidden alternate buffer keeps its saved column unclamped across a
+        // resize, a wrap pending there; shown again, its snapshot indexed the row past its end.
+        let mut e = resized(20, 3, b"\x1b[?1049h\x1b[1;20Hx\x1b7\x1b[?1049l", &[(10, 3)]);
+        e.feed(b"\x1b[?1049h");
+        let saved = &e.term().grid().saved_cursor;
+        assert!(saved.point.column.0 >= 10 && saved.input_needs_wrap, "{:?}", saved.point);
+        let s = snap(&e);
+        assert_eq!(super::audit(&s), Ok(()));
+        assert_eq!(super::unwritable(e.term(), e.cold()), vec![super::Unwritable::SavedOffScreen]);
+        // Saved at the edge, where DECRC puts it either way (xterm.js's `_restrictCursor`).
+        assert!(String::from_utf8_lossy(&s).contains("\x1b[1;10H \x1b7"), "{:?}", String::from_utf8_lossy(&s));
+        let b = Engine::restore(10, 3, &s);
+        assert!(snap(&b) == s, "the round trip differs");
+        let (mut e, mut b) = (e, b);
+        e.feed(b"\x1b8Y");
+        b.feed(b"\x1b8Y");
+        assert_eq!(canonical::dump(&b).lines().filter(|l| l.starts_with("line ") || l.starts_with("cursor")).collect::<Vec<_>>(), canonical::dump(&e).lines().filter(|l| l.starts_with("line ") || l.starts_with("cursor")).collect::<Vec<_>>());
+        // Not a wrap pending: the same, without the print.
+        let mut e = resized(20, 3, b"\x1b[?1049h\x1b[1;18H\x1b7\x1b[?1049l", &[(10, 3)]);
+        e.feed(b"\x1b[?1049h");
+        assert_eq!(super::audit(&snap(&e)), Ok(()));
     }
 
     #[test]

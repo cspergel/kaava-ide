@@ -509,3 +509,151 @@ fn triage_found_streams() {
         println!("{stem}\t{size}\t{hi}\t{}\t{}\t{:?}\t{:?}", family(op), t.join(","), String::from_utf8_lossy(op), String::from_utf8_lossy(before));
     }
 }
+
+/// One token of the panic fuzz: anything a PTY may carry, malformed sequences and huge
+/// parameters included (after the adversarial review's harness).
+fn wild_token(r: &mut differential::Rng, out: &mut Vec<u8>) {
+    let num = |r: &mut differential::Rng| -> String {
+        match r.below(6) {
+            0 => String::new(),
+            1 => "0".into(),
+            2 => format!("{}", r.below(10)),
+            3 => format!("{}", r.below(400)),
+            4 => format!("{}", r.below(70_000)),
+            _ => format!("{}", r.below(4_000_000_000)),
+        }
+    };
+    match r.below(20) {
+        0..=3 => out.push(r.below(256) as u8),
+        4 => out.extend_from_slice(char::from_u32(r.below(0x11_0000) as u32).unwrap_or('x').encode_utf8(&mut [0; 4]).as_bytes()),
+        5 => {
+            const TEXT: &[&str] = &["日", "🚀", "\u{301}", "\u{200d}", "\u{fe0f}", "\u{9c}", "\u{9b}", "\u{9d}", "\u{90}", "\u{85}", "\u{84}", "\u{88}", "\u{feff}", "─", "é", "\t", "\r", "\n", "\x08", "\x0e", "\x0f"];
+            out.extend_from_slice(TEXT[r.below(TEXT.len() as u64) as usize].as_bytes());
+        }
+        6..=9 => {
+            let prefix = ["", "?", ">", "<", "=", "!"][r.below(6) as usize];
+            let params: Vec<String> = (0..r.below(4)).map(|_| num(r)).collect();
+            let sep = if r.below(5) == 0 { ":" } else { ";" };
+            let inter = ["", "", "", " ", "$", "\"", "'", "!", "#"][r.below(9) as usize];
+            let fin = b"@ABCDEFGHIJKLMPSTXZ`abcdefghlmnpqrstuxz{|}~"[r.below(43) as usize] as char;
+            out.extend_from_slice(format!("\x1b[{prefix}{}{inter}{fin}", params.join(sep)).as_bytes());
+        }
+        10 => {
+            const MODES: &[u32] = &[1, 3, 5, 6, 7, 9, 12, 25, 45, 47, 66, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1015, 1016, 1042, 1047, 1048, 1049, 2004, 2026, 9001];
+            out.extend_from_slice(format!("\x1b[?{}{}", MODES[r.below(MODES.len() as u64) as usize], if r.below(2) == 0 { "h" } else { "l" }).as_bytes());
+        }
+        11 => {
+            let kind = ["0", "1", "2", "4", "8", "10", "52", "133", "7", "9", "1337", ""][r.below(12) as usize];
+            let body: String = (0..r.below(40)).map(|_| char::from_u32(r.below(0x3000) as u32).unwrap_or('?')).collect();
+            let body = if kind == "8" { format!("{};http://e/{body}", if r.below(2) == 0 { format!("id={}", r.below(3)) } else { String::new() }) } else { body };
+            let end = ["\x07", "\x1b\\", "\u{9c}", "", "\x18"][r.below(5) as usize];
+            out.extend_from_slice(format!("\x1b]{kind};{body}{end}").as_bytes());
+        }
+        12 => {
+            const ESC: &[&str] = &["\x1b7", "\x1b8", "\x1bc", "\x1bD", "\x1bE", "\x1bM", "\x1bH", "\x1b=", "\x1b>", "\x1b(0", "\x1b(B", "\x1b)0", "\x1b*0", "\x1b+0", "\x1bn", "\x1bo", "\x1bN", "\x1bO", "\x1b#8", "\x1b(A", "\x1bP1$qm\x1b\\", "\x1b_apc\x1b\\", "\x1b^pm\x1b\\", "\x1bX", "\x1b"];
+            out.extend_from_slice(ESC[r.below(ESC.len() as u64) as usize].as_bytes());
+        }
+        13 => out.extend_from_slice(b"line of text\r\n"),
+        14 => out.extend(std::iter::repeat_n(b'x', r.below(300) as usize)),
+        15 => {
+            const SGR: &[&str] = &["0", "1", "4", "4:3", "5", "7", "21", "53", "38;5;200", "48;2;1;2;3", "58;2;9;9;9", "59", "38:2::1:2:3", "48;5", "38;2", "99999"];
+            out.extend_from_slice(format!("\x1b[{}m", SGR[r.below(SGR.len() as u64) as usize]).as_bytes());
+        }
+        16 => out.extend_from_slice(["\x1b[3J", "\x1b[03J", "\x1b[3;1J", "\u{9b}3J"][r.below(4) as usize].as_bytes()),
+        _ => out.extend_from_slice(format!("\x1b[{};{}H", r.below(80), r.below(300)).as_bytes()),
+    }
+}
+
+/// What one case of the panic fuzz did: bytes fed, snapshots taken, the first audit failure, and
+/// whether the round trip held where `snapshot::unwritable` names nothing.
+fn wild_case(seed: u64) -> (u64, u64, Option<String>, bool) {
+    use alacritty_terminal::grid::Dimensions;
+    let mut r = differential::Rng::new(seed);
+    let mut e = Engine::new(r.below(260) as u16, r.below(70) as u16);
+    let (mut fed, mut snaps, mut bad) = (0, 0, None);
+    let check = |e: &Engine, snaps: &mut u64, bad: &mut Option<String>| {
+        let s = snapshot(e);
+        *snaps += 1;
+        if let Err(why) = audit(&s) {
+            bad.get_or_insert(why);
+        }
+        let _ = unwritable(e.term(), e.cold());
+        s
+    };
+    for _ in 0..r.below(12) + 1 {
+        let mut buf = Vec::new();
+        for _ in 0..r.below(600) + 1 {
+            wild_token(&mut r, &mut buf);
+        }
+        for chunk in buf.chunks(r.below(700) as usize + 1) {
+            e.feed(chunk);
+        }
+        fed += buf.len() as u64;
+        if r.below(3) == 0 {
+            e.resize(r.below(260) as u16, r.below(70) as u16);
+        }
+        if r.below(3) == 0 {
+            check(&e, &mut snaps, &mut bad);
+        }
+    }
+    let s = check(&e, &mut snaps, &mut bad);
+    let back = Engine::restore(e.term().columns() as u16, e.term().screen_lines() as u16, &s);
+    let round_trip = snapshot(&back) == s || !unwritable(e.term(), e.cold()).is_empty();
+    (fed, snaps, bad, round_trip)
+}
+
+/// The panic fuzz (C1 of the adversarial review): random bytes, resizes and snapshots for
+/// `KAAVA_FUZZ_SECS` (default 60) on every core. No snapshot may panic or fail `snapshot::audit`.
+/// `KAAVA_FUZZ_CASE=<hex seed>` runs one case, its panic shown.
+#[test]
+#[ignore = "fuzz: run in release with --ignored --nocapture; KAAVA_FUZZ_SECS"]
+fn snapshots_of_random_streams_and_resizes_never_panic() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    if let Some(seed) = std::env::var("KAAVA_FUZZ_CASE").ok().and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok()) {
+        println!("{:?}", wild_case(seed));
+        return;
+    }
+    let secs: u64 = std::env::var("KAAVA_FUZZ_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let (cases, bytes, snaps, round_trips) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+    let failures = std::sync::Mutex::new(Vec::new());
+    std::panic::set_hook(Box::new(|_| {}));
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
+    std::thread::scope(|s| {
+        for t in 0..threads {
+            let (cases, bytes, snaps, round_trips, failures) = (&cases, &bytes, &snaps, &round_trips, &failures);
+            s.spawn(move || {
+                let mut seed = t << 48;
+                while std::time::Instant::now() < end {
+                    seed += 1;
+                    match std::panic::catch_unwind(|| wild_case(seed)) {
+                        Ok((fed, n, bad, round_trip)) => {
+                            cases.fetch_add(1, Relaxed);
+                            bytes.fetch_add(fed, Relaxed);
+                            snaps.fetch_add(n, Relaxed);
+                            round_trips.fetch_add(u64::from(!round_trip), Relaxed);
+                            if let Some(why) = bad {
+                                failures.lock().unwrap().push(format!("AUDIT case {seed:#x}: {why}"));
+                            }
+                        }
+                        Err(p) => {
+                            let msg = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                            failures.lock().unwrap().push(format!("PANIC case {seed:#x}: {msg}"));
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let _ = std::panic::take_hook();
+    let failures = failures.into_inner().unwrap();
+    println!(
+        "{} cases, {:.1} MiB fed, {} snapshots in {secs} s on {threads} threads: {} panics or audit failures; round trips differing where nothing is named: {}",
+        cases.load(Relaxed),
+        bytes.load(Relaxed) as f64 / 1048576.0,
+        snaps.load(Relaxed),
+        failures.len(),
+        round_trips.load(Relaxed)
+    );
+    assert!(failures.is_empty(), "{}", failures.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
+}
