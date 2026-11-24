@@ -21,7 +21,7 @@ import './design/tokens.css';
 import './styles.css';
 import { TERMINAL_THEME } from './design/tokens';
 import { storedTheme } from './design/theme';
-import { FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo } from './protocol';
+import { FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SIGNALS, FEATURE_SNAPSHOT, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type SignalsMsg } from './protocol';
 import { pasteText, rightClickAction } from './clipboard';
 import { decideKey } from './keyhandler';
 import { linkToOpen } from './links';
@@ -35,6 +35,7 @@ import { visibilityStep } from './visibility';
 import { loseContexts, releaseHidden, type WebglOps } from './webgl';
 import { LAYOUT_KEY, counters, createStore, storedLayout, type Actions, type Layout, type SessionFacts } from './state/store';
 import { loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/projects';
+import type { SessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
 import { bindTabState, tabParts } from './ui/tabState';
 
@@ -134,6 +135,8 @@ let socket: WebSocket | null = null;
 let socketToken: string | null = null;
 /** `features` from this connection's `welcome` (none until then, and from older supervisors). */
 let features: readonly string[] = [];
+/** This connection sent `watch_signals` (once per connection). */
+let watching = false;
 /** Whether this supervisor tracks kitty keyboard flags: only then are they answered and used. */
 const kittySupported = (): boolean => features.includes(FEATURE_KITTY);
 /**
@@ -687,6 +690,11 @@ function restore(sessions: SessionInfo[]): void {
     }
   }
   sendFocus(); // a new connection knows no focus yet
+  // Once the tabs exist: the supervisor starts with what it last said about each session.
+  if (features.includes(FEATURE_SIGNALS) && !watching) {
+    watching = true;
+    send(msg.watchSignals());
+  }
   for (const program of plan.spawn) spawn(program);
   schedulePrefetch();
 }
@@ -875,7 +883,18 @@ function onServer(m: ServerMsg): void {
     case 'error':
       apply(policy.error(m.message));
       break;
+    case 'signals':
+      if (tabs.has(m.session_id)) store.feed({ type: 'signals', at: Date.now(), session: m.session_id, signals: sessionSignals(m) });
+      break;
   }
+}
+
+/** A `signals` message as the status model takes it: what is known, and a bell only if one rang. */
+function sessionSignals(m: SignalsMsg): SessionSignals {
+  const s: SessionSignals = { cursorHidden: m.cursor_hidden ?? false, bell: m.bell ?? false };
+  if (m.title !== undefined) s.title = m.title;
+  if (m.progress !== undefined) s.progress = m.progress;
+  return s;
 }
 
 async function connect(via: Via): Promise<void> {
@@ -902,6 +921,7 @@ async function connect(via: Via): Promise<void> {
   socket = ws;
   socketToken = token;
   features = []; // until this supervisor's welcome says otherwise
+  watching = false;
   ws.addEventListener('open', () => send(msg.hello(token)));
   ws.addEventListener('message', (ev) => {
     if (socket !== ws) return;

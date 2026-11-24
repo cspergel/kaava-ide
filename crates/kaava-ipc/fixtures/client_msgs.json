@@ -11,5 +11,6 @@
   { "name": "shutdown",     "json": { "type": "shutdown" } },
   { "name": "focus",        "json": { "type": "focus", "session_id": 3 } },
   { "name": "pause",        "json": { "type": "pause", "session_id": 3 } },
-  { "name": "resume",       "json": { "type": "resume", "session_id": 3 } }
+  { "name": "resume",       "json": { "type": "resume", "session_id": 3 } },
+  { "name": "watch_signals", "json": { "type": "watch_signals" } }
 ]

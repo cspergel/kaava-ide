@@ -25,6 +25,7 @@ fn expected(name: &str) -> ClientMsg {
         "focus" => ClientMsg::Focus { session_id: 3 },
         "pause" => ClientMsg::Pause { session_id: 3 },
         "resume" => ClientMsg::Resume { session_id: 3 },
+        "watch_signals" => ClientMsg::WatchSignals,
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
@@ -32,7 +33,7 @@ fn expected(name: &str) -> ClientMsg {
 #[test]
 fn client_messages_match_shared_fixture_in_both_directions() {
     let fx = fixture();
-    assert_eq!(fx.len(), 13, "every ClientMsg variant needs a fixture entry");
+    assert_eq!(fx.len(), 14, "every ClientMsg variant needs a fixture entry");
     for (name, json) in fx {
         let want = expected(&name);
         let parsed: ClientMsg =

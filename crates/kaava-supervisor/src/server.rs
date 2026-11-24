@@ -52,7 +52,7 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use futures_util::{Sink, SinkExt, StreamExt};
-use kaava_ipc::{ClientMsg, FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, ServerMsg, SessionId};
+use kaava_ipc::{ClientMsg, FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SIGNALS, FEATURE_SNAPSHOT, ServerMsg, SessionId};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc::unbounded_channel},
@@ -161,7 +161,7 @@ pub fn new_token() -> String {
 /// or swallows it itself, so a client told "kitty" there would wait for flags that never come.
 pub fn features(host: Option<&ConsoleHost>) -> Vec<String> {
     let kitty = matches!(host, Some(ConsoleHost::Bundled(_)));
-    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT].into_iter().filter(|f| kitty || *f != FEATURE_KITTY).map(String::from).collect()
+    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS].into_iter().filter(|f| kitty || *f != FEATURE_KITTY).map(String::from).collect()
 }
 
 /// Compares without an early exit, so the time taken says nothing about how much of a guess was
@@ -356,7 +356,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     sink.send(text(&welcome)).await?;
     // Single writer task: it alone sends, what the backlog holds, in the backlog's order.
     let writer = tokio::spawn(write_loop(Arc::clone(&backlog), sink));
-    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new() };
+    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false };
     let mut check = tokio::time::interval(conn.shared.config.resync_check_every);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -410,6 +410,8 @@ struct Conn {
     attached: HashMap<SessionId, Slot>,
     /// Overrun sessions, in the order they are resynced.
     resync: VecDeque<Overrun>,
+    /// It sent `watch_signals`.
+    watching: bool,
 }
 
 /// A session waiting to be resynced.
@@ -495,6 +497,12 @@ impl Conn {
             ClientMsg::Focus { session_id } => self.backlog.set_focus(Some(session_id)),
             ClientMsg::Pause { session_id } => self.pause(session_id)?,
             ClientMsg::Resume { session_id } => self.resume(session_id)?,
+            // Once per connection: a second one would double every message.
+            ClientMsg::WatchSignals if !self.watching => {
+                self.watching = true;
+                manager.watch_signals(&self.backlog);
+            }
+            ClientMsg::WatchSignals => {}
         }
         Ok(())
     }
@@ -715,13 +723,13 @@ mod tests {
     }
 
     /// `kitty` only under the bundled OpenConsole (the inbox conhost answers or swallows the
-    /// protocol itself); `focus`, `pause` and `snapshot` always.
+    /// protocol itself); `focus`, `pause`, `snapshot` and `signals` always.
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled)), ["focus", "kitty", "pause", "snapshot"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into()))), ["focus", "pause", "snapshot"]);
-        assert_eq!(features(None), ["focus", "pause", "snapshot"]);
+        assert_eq!(features(Some(&bundled)), ["focus", "kitty", "pause", "snapshot", "signals"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into()))), ["focus", "pause", "snapshot", "signals"]);
+        assert_eq!(features(None), ["focus", "pause", "snapshot", "signals"]);
     }
 
     #[test]

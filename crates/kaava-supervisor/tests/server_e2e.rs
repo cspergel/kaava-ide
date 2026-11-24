@@ -152,7 +152,7 @@ async fn server_understands_every_message_of_the_shared_fixture() {
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { supervisor_version, features }) => {
             assert_eq!(supervisor_version, env!("CARGO_PKG_VERSION"));
-            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE, kaava_ipc::FEATURE_SNAPSHOT]);
+            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE, kaava_ipc::FEATURE_SNAPSHOT, kaava_ipc::FEATURE_SIGNALS]);
         }
         other => panic!("expected welcome, got {other:?}"),
     }
@@ -192,6 +192,14 @@ async fn server_understands_every_message_of_the_shared_fixture() {
         other => panic!("focus was answered: {other:?}"),
     }
 
+    // `watch_signals` gets no reply either (there are no signals yet).
+    send(&mut c, &mut sent, "watch_signals", get("watch_signals")).await;
+    c.send(&ClientMsg::List).await;
+    match c.next().await {
+        Frame::Msg(ServerMsg::Sessions { .. }) => {}
+        other => panic!("watch_signals was answered: {other:?}"),
+    }
+
     send(&mut c, &mut sent, "shutdown", get("shutdown")).await;
     let served = tokio::time::timeout(T, srv.task.take().unwrap()).await.expect("serve did not return after shutdown");
     served.unwrap().unwrap();
@@ -203,6 +211,60 @@ async fn server_understands_every_message_of_the_shared_fixture() {
 
     let all: BTreeSet<String> = entries.iter().map(|(n, _)| n.clone()).collect();
     assert_eq!(sent, all, "every fixture message must be exercised");
+}
+
+/// Signals (plan Task 13): a client that sent `watch_signals` is told a session's title and bell,
+/// settled, whether or not it is attached to the session; a client that did not ask gets none, and
+/// no error; a client that starts watching later is told the latest at once.
+#[tokio::test]
+async fn only_a_client_that_watches_gets_signals_and_a_late_watcher_is_told_the_latest() {
+    let srv = start().await;
+    let mut watcher = Client::connect(srv.port, TOKEN).await;
+    let mut other = Client::connect(srv.port, TOKEN).await;
+    watcher.send(&ClientMsg::WatchSignals).await;
+    let id = other.spawn_shell().await;
+    other.attach(id).await;
+    other.run_marker(id, "ready", "-signals").await;
+    // A title and a bell, built at run time so the command's own echo holds neither.
+    other.input(id, "Write-Host -NoNewline ([char]27 + ']0;kaava ' + 'signals test' + [char]7 + 'x' + [char]7)\r").await;
+    let deadline = Instant::now() + T;
+    let (mut titled, mut rang) = (false, false);
+    while !(titled && rang) {
+        assert!(Instant::now() < deadline, "no signals with the title and a bell");
+        if let ServerMsg::Signals { session_id, title, bell, .. } = watcher.expect(|m| matches!(m, ServerMsg::Signals { .. })).await {
+            assert_eq!(session_id, id);
+            titled |= title.as_deref() == Some("kaava signals test");
+            rang |= bell;
+        }
+    }
+    // The other connection got the output, but no signals and no error.
+    other.run_marker(id, "after", "-signals").await;
+    other.send(&ClientMsg::List).await;
+    loop {
+        match other.next().await {
+            Frame::Msg(ServerMsg::Sessions { .. }) => break,
+            Frame::Msg(m @ (ServerMsg::Signals { .. } | ServerMsg::Error { .. })) => panic!("not watching, yet got {m:?}"),
+            Frame::Output(sid, data) => other.record(sid, &data),
+            _ => {}
+        }
+    }
+    // A late watcher (a client that reconnected) is told the latest before anything else.
+    let mut late = Client::connect(srv.port, TOKEN).await;
+    late.send(&ClientMsg::WatchSignals).await;
+    match late.next().await {
+        Frame::Msg(ServerMsg::Signals { session_id, title, bell, .. }) => {
+            assert_eq!((session_id, title.as_deref(), bell), (id, Some("kaava signals test"), false));
+        }
+        other => panic!("expected the latest signals, got {other:?}"),
+    }
+    // Watching twice on one connection is watching once: no second copy of anything.
+    late.send(&ClientMsg::WatchSignals).await;
+    late.send(&ClientMsg::List).await;
+    match late.next().await {
+        Frame::Msg(ServerMsg::Sessions { .. }) => {}
+        other => panic!("a second watch_signals was answered: {other:?}"),
+    }
+    srv.manager.kill_all();
 }
 
 #[tokio::test]

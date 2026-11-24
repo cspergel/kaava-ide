@@ -582,6 +582,15 @@ Today `SessionInfo` has no folder, so a UI that reconnects cannot tell which pro
 - **By eye** (CDP, off screen): Agents at 1280x820 and 1920x1080, Focus at 1280x820: the strip, a Failed tab with its word, Done and Failed rows, the toast over the rail (bottom right over the stage in Focus), the switcher.
 - **Not built here:** the strip's "Message team" (no team routing yet) and the worktree chip (§7c).
 
+**As built (follow-ups to Task 8, decided under the user's delegation):**
+- **Hidden tabs are refitted in idle time after a Focus / Agents switch.** The shown terminal is fitted at once, as before. Each hidden tab is then resized to the shown one's size in idle time, one tab per idle callback, as the prefetch draws snapshots after a reconnect. A show after that reflows nothing. An attached hidden tab hears of it as any resize (its PTY follows, debounced); a paused one is told when shown. Each refit counts in `kaava:fit`.
+  - Test (`shell.test.ts`, seen failing first): after a switch, exactly one resize at once (the shown tab), then one per idle callback for the 3 hidden tabs (one in the same project, two in the other), then none; showing a hidden tab, or another project's row, resizes nothing; the same back to Agents.
+  - Mutants killed, 4 of 4 real ones: no refit; every hidden tab in one idle callback; the refit done at once instead of in idle time; only the first hidden tab refitted. One more was equivalent: the shown tab included (it always has the size it is compared with).
+- **The dark tokens are emitted once.** `build_tokens.py` wrote the dark theme three times: `:root`, the light island and the auto island under a media query. It is now one block for `:root, :root[data-theme="light"] .k-dark, :root[data-theme="auto"] .k-dark`. An island in auto is dark whichever theme the OS picks, so it needs no media query. `tokens.css` went from 16.8 KB to 11.2 KB; the prototype's inlined copy follows. **Deviation:** the light block itself stays twice (forced light, and auto in a light OS). A media query cannot be one item of a selector list, so emitting it once would need JavaScript to resolve auto.
+  - `tokens.test.ts`'s block reader now takes selector lists, and its existing assertions pass on both the old and the new file. A new test checks the auto island, and the count of every `name: value` pair: the dark ones once, the light ones twice, and the terminal palette, which is the same in both themes, three times. It was seen failing on the old file.
+  - Mutants killed, 7 of 7: either island left out of the list; the islands emitted again in a block of their own; the auto light block dropped; the dark values left out of the list block; and `--check` and the test both catch a stale copy.
+- **An exited tab is no longer struck through or dimmed.** DESIGN §8 lists no such state for a session tab; its glyph and word say Done or Failed. `styles.lint.test.ts` checks that no rule for `.exited` sets text decoration, opacity or a filter (seen failing on the old rule).
+
 ---
 
 ### Task 9: The agent rail (sessions of this project)
@@ -692,6 +701,45 @@ Built after Task 3, to its decision rule. The shape below assumes standard seque
 **Verification:** Rust; TS; K8.
 
 **Commit:** `feat(supervisor): signals (title, progress, bell) for clients that watch them`.
+
+**As built (Task 13):**
+- **What is read.** `vt.rs`'s scanner keeps what the output says about the session (`OutputSignals`, read with `Scanner::signals()` after each chunk). It holds:
+  - the title (OSC 0 and OSC 2);
+  - the cursor (DECTCEM `?25`; RIS and DECSTR show it again, as in xterm.js);
+  - OSC 9;4 progress;
+  - a count of bells (BEL outside a string) and notifications: OSC 9 with text, OSC 777 `notify`, and OSC 99. ConEmu's numbered OSC 9 commands, such as `9;9;<dir>`, which many Windows prompts send, do not count.
+
+  An OSC ends as in xterm.js: at BEL, ST or ESC, while CAN and SUB abort it. The C1 forms count too. Only OSCs whose number can set a signal are kept, at most 1 KiB of text, and a title is cut at a whole character.
+  - **Deviation:** the signals are scanner state, not new `VtEvent`s. Existing tests compare complete event lists (one has `?25` among other modes and expects no event for it), so new events would have changed their assertions. The session's no-escape fast path now looks for BEL too.
+- **Settled and coalesced** (`src/signals.rs`, `Settler`, pure). The facts are sent once all of them have held 300 ms unchanged, at most one message per 250 ms per session, the last state winning. A bell goes at the next chance, with the settled facts. A watcher is told only what has settled. With nothing pending, no timer is armed.
+  - The hold is over all the facts together, so at the end of a turn that asks a permission (the title turns idle about 15 ms before the prompt hides the cursor) the client is told "waiting" once and never "idle" in between, so there is no false Done.
+  - The timer is a thread of its own (`SignalTimers`, a condvar with a timeout), so the coalescer's high-resolution sleeps are never held up by a 300 ms deadline.
+- **Protocol** (`FEATURE_SIGNALS = "signals"`):
+  - `ClientMsg::WatchSignals`; once per connection, and a second one is ignored.
+  - `ServerMsg::Signals { session_id, title?, cursor_hidden, progress?, bell }`. Each message carries all that is known, not only what changed.
+  - A connection that watches gets every session's signals, whether or not it is attached. It starts with what the other watchers were last told about each live session.
+  - **Deviation:** `SessionInfo.signals` was not added. That message at watch time makes it unneeded, so `SessionInfo`, and the v1 shape kaava-native has, are unchanged.
+  - The marker field was dropped: Task 3 needs no screen marker.
+- **The desktop** sends `watch_signals` once per connection, after the `sessions` list is restored (so the tabs exist), and only to a supervisor that lists the feature. It feeds each `signals` message for a session it has a tab for into the status model, whose Claude adapter (Task 4) classifies it. Live Needs you and Working therefore now appear in the app.
+- **The recordings, replayed** (`session.rs` tests, through the session's real `deliver` path: scanner, engine and settler, on a virtual clock at the recorded times):
+  - at every chunk of all three recordings, the scanner's title and cursor equal the engine's (`Term::title`, `SHOW_CURSOR`);
+  - the settled stream agrees with every hand-labelled 100 ms sample (the research's scoring), with no two messages within 250 ms;
+  - the streams are committed as `tests/fixtures/claude-signals/*.signals.json` (38, 34 and 5 messages). A test checks the code still produces them byte for byte (`KAAVA_BLESS=1` rewrites them).
+  - `apps/desktop/src/state/signals.replay.test.ts` feeds those streams, parsed by `protocol.ts`, through the real status model and Claude adapter, with the session off screen:
+    - **5 of 5 Needs you** (two trust dialogs, two permissions, one question), each shown about 0.3 s after its labelled start (297-300 ms), and no other;
+    - **5 of 5 Done** (P1, P2, P3, the accidental prompt, P5);
+    - **8 of 8 working spells** shown as Working, and Working only then;
+    - the labelled state held through every spell, so there is no false Needs you;
+    - nothing at all for the focus recording.
+  - With the hold set to 0 and the streams re-blessed, this test fails (extra Needs you, false Done).
+- **Tests,** each seen failing first: `vt.rs` 9 new (titles in every form, at every split, bells in and out of strings, the cursor, progress and notifications, the cap, no new events); `signals.rs` 7 (failing on a stub); `session.rs` 7 (100 titles in 100 ms make one message with the last, 300 ms after it, and then no timer; changes that settle are sent at most 4 a second; a bell in plain text; an ended session sends nothing; a late watcher, dropped watchers; and the two replays); `server_e2e.rs` 1 (a watcher gets the title and the bell from a real shell; a connection that did not ask gets no signals and no error; a late watcher is told the latest at once; watching twice is watching once); `kaava-loadgen` 1; TS: `protocol.test.ts` 1, `shell.test.ts` 4, `signals.replay.test.ts` 5.
+- **Existing tests changed** (lists of every message or feature, which the new ones must join; no other assertion changed): the client fixture count (13 to 14) in `contract.rs`, the welcome's feature list in `server_e2e.rs` and `server.rs`'s `kitty_is_offered_only_under_the_bundled_console_host`, and the list of tags in `protocol.test.ts`; `server_understands_every_message_of_the_shared_fixture` sends the new `watch_signals`; `kaava-echo-bench` matches the new message.
+- **Mutants killed:** Rust 21 of 22 and TS 12 of 12.
+  - Rust: the plan's (the OSC-ending BEL counted, no coalescing, signals to a connection that did not watch), plus no hold; a contrary change not restarting the hold; a bell waiting for a change; ESC not ending an OSC; CAN not aborting one; C1 ST not ending one; the scanner's and the session's fast paths skipping a BEL; ConEmu commands ringing; DECSTR or RIS leaving the cursor hidden; every OSC kept; no timer armed; a new watcher told nothing; an ended session still sending; a dropped watcher kept; `watch_signals` ignored, or counted twice.
+  - The survivor is equivalent: "OSC 1 sets the title", since OSC 1 never reaches the dispatch.
+  - TS: `watch_signals` sent to an old supervisor, sent on every list, not sent again on a new connection, or sent before the tabs exist; the cursor or the title not passed on; signals not fed; a mistyped title, any progress, or an unbounded progress state accepted; the adapter ignoring the cursor; Done also on screen (killed by `status.test.ts`).
+  - "The marker evaluated on a timer" does not apply: there is no marker.
+- **For K8** the load generator has a new mode, `claude-signals`: claude-like, plus Claude Code's signals (each frame drawn with the cursor hidden, a spinner title every 12 frames). `kaava-echo-bench` gained `--claude-mode`, and `ui-perf.ps1` gained `-ClaudeMode` and `-ToolBin`, so the baseline bin gets exactly the same load from the new tools.
 
 ---
 

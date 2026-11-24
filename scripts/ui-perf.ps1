@@ -74,7 +74,14 @@ param(
   # -Retries times, then skipped. Skipped and retried runs are recorded, never counted.
   [int]$UserIdleSeconds = 10,
   [int]$UserWaitSeconds = 300,
-  [int]$Retries = 2
+  [int]$Retries = 2,
+  # The load generator and echo bench of this bin for every bin (default: each bin's own), so that
+  # every bin gets exactly the same load, a mode an older bin's tools lack included.
+  [string]$ToolBin = '',
+  # The Claude-like sessions of every load: claude-like (spinner redraws), or claude-signals (the
+  # same plus Claude Code's signals: a spinner title about once a second, the cursor hidden around
+  # each frame; kaava-loadgen of Task 13 on). The echo bench's loads follow it.
+  [ValidateSet('claude-like', 'claude-signals')][string]$ClaudeMode = 'claude-like'
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -304,6 +311,8 @@ function Watch-Guard($g, [string]$phase, [int]$ms, [scriptblock]$until) {
   }
 }
 
+function Get-ToolDir([string]$binDir) { if ($ToolBin) { $ToolBin } else { $binDir } }
+
 $loads = @{
   g7      = @{ Spec = 'claude-like:8,flood,fill10000,quiet4m'; Sessions = 11; Wait = 8 }
   idle    = @{ Spec = 'idle:9'; Sessions = 9; Wait = 3 }
@@ -347,9 +356,10 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
   $outFile = Join-Path $run 'driver.out'
   try {
     $sup = Start-ScratchSupervisor $binDir $state
-    $ids = node $driver load $state $binDir $L.Spec '160x45' $run
+    $spec = $L.Spec -replace 'claude-like', $ClaudeMode
+    $ids = node $driver load $state (Get-ToolDir $binDir) $spec '160x45' $run
     if ($LASTEXITCODE -ne 0) { throw "the load failed" }
-    "  load $($L.Spec): $ids"
+    "  load $($spec): $ids"
     Start-Sleep -Seconds $L.Wait
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $run 'wv2'
     # Chromium hides a page whose window other windows cover (native window occlusion), and Kaava
@@ -420,7 +430,9 @@ function Invoke-EchoRun([string]$binDir, [string]$label, [int]$round) {
   try {
     $sup = Start-ScratchSupervisor $binDir $state
     # The flood scenario measures the idle case first, then under the load.
-    & (Join-Path $binDir 'kaava-echo-bench.exe') --scenario flood --state-dir $state *> $text
+    $tools = Get-ToolDir $binDir
+    $modeArgs = if ($ClaudeMode -ne 'claude-like') { @('--claude-mode', $ClaudeMode) } else { @() }
+    & (Join-Path $tools 'kaava-echo-bench.exe') --scenario flood --state-dir $state --loadgen (Join-Path $tools 'kaava-loadgen.exe') @modeArgs *> $text
     $m = node $driver echo $text --out (Join-Path $Out "$name.json") --bin $label --round $round
     "  $m"
   } finally {

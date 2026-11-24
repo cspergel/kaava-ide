@@ -63,6 +63,10 @@ pub enum ClientMsg {
     /// scrollback). Attaches a session that is not attached here; does nothing for one that
     /// streams. No reply but those.
     Resume { session_id: SessionId },
+    /// Optional ([`FEATURE_SIGNALS`]): send this connection [`ServerMsg::Signals`] for every
+    /// session from now on, starting with one for each session that has any signals already. No
+    /// reply but those. A client that never sends it gets none.
+    WatchSignals,
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -80,6 +84,17 @@ pub const FEATURE_PAUSE: &str = "pause";
 /// that rebuilds them in a terminal just reset), drawn at `Attached::cols` x `rows`. A plain
 /// `Attached` without them is followed by the raw scrollback, as from an older supervisor.
 pub const FEATURE_SNAPSHOT: &str = "snapshot";
+/// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::WatchSignals`]
+/// and sends [`ServerMsg::Signals`].
+pub const FEATURE_SIGNALS: &str = "signals";
+
+/// OSC 9;4 progress (ConEmu's, which Windows Terminal shows on the taskbar): `state` 0 none, 1
+/// normal, 2 error, 3 indeterminate, 4 paused; `value` 0-100.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Progress {
+    pub state: u8,
+    pub value: u8,
+}
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -131,4 +146,24 @@ pub enum ServerMsg {
     Activity { session_id: SessionId },
     Exited { session_id: SessionId, exit_code: Option<u32> },
     Error { message: String },
+    /// What the session's output tells about it, as of now (only to a connection that sent
+    /// [`ClientMsg::WatchSignals`]), each value settled: it held for 300 ms with nothing contrary
+    /// after it. At most 4 a second per session, and none while nothing changes. Every message
+    /// carries all that is known, not only what changed.
+    /// `title`: the terminal title (OSC 0 / OSC 2), absent while the program has set none.
+    /// `cursor_hidden`: the cursor is hidden (DECTCEM reset), absent means shown.
+    /// `progress`: the last OSC 9;4, absent if there has been none.
+    /// `bell`: a bell (BEL outside a string) or a notification (OSC 9, OSC 777 notify, OSC 99)
+    /// came since the previous message; sent only when true.
+    Signals {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default)]
+        cursor_hidden: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        progress: Option<Progress>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        bell: bool,
+    },
 }

@@ -31,7 +31,17 @@
 //! The scanner is a small VT parser for exactly these sequences: it follows CSI sequences, skips
 //! OSC, DCS, SOS, PM and APC strings (so an `ESC [` inside a title is not read as a sequence), and
 //! keeps its state across chunks, so a sequence split between two reads is still seen once, at
-//! the byte that completes it. The kitty sequences keep WT's reading (no sub-parameters, values
+//! the byte that completes it.
+//!
+//! # Signals
+//!
+//! It also keeps what the output says about the session ([`OutputSignals`], read with
+//! [`Scanner::signals`]; the `signals` stream of docs/plans/2026-11-24-kaava-look.md, Task 13):
+//! the title (OSC 0 and OSC 2), the cursor's visibility (DECTCEM `?25`, shown again by RIS and
+//! DECSTR, as in xterm.js), OSC 9;4 progress, and a count of bells (BEL outside a string) and
+//! notifications (OSC 9 with text, OSC 777 `notify`, OSC 99). An OSC ends as in xterm.js: at BEL,
+//! ST or ESC (CAN and SUB abort it). These are state, not [`VtEvent`]s: the session reads them
+//! after each chunk, and settles them over time (`crate::session`). The kitty sequences keep WT's reading (no sub-parameters, values
 //! clamped to WT's maximum), since their flags follow WT's semantics.
 use alacritty_terminal::term::TermMode;
 
@@ -49,6 +59,36 @@ const MAX_PARAM: u32 = 32767;
 const XTERM_MAX_PARAM: u32 = 0x7fff_ffff;
 /// Parameters past this many are ignored (WT keeps 32; nothing here needs more than two).
 const MAX_PARAMS: usize = 16;
+/// Bytes of an OSC's text kept (after its number): a title is cut there, at a whole character.
+pub const OSC_MAX: usize = 1024;
+
+/// What the output has said about the session so far (see the module docs).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OutputSignals {
+    /// The last title set (OSC 0 or OSC 2); `None` until the program sets one.
+    pub title: Option<String>,
+    /// DECTCEM: the cursor is hidden.
+    pub cursor_hidden: bool,
+    /// The last OSC 9;4: state (0-4) and value (0-100).
+    pub progress: Option<(u8, u8)>,
+    /// Bells and notifications so far.
+    pub bells: u64,
+}
+
+/// An OSC being read: its number, then (once the number says it may set a signal) its text.
+#[derive(Debug, Default)]
+struct Osc {
+    num: u32,
+    digits: bool,
+    /// The number has been read (a `;` came).
+    id: Option<u32>,
+    data: Vec<u8>,
+}
+
+/// The OSC numbers that set a signal.
+fn sets_signal(id: u32) -> bool {
+    matches!(id, 0 | 2 | 9 | 99 | 777)
+}
 
 /// A terminal query the supervisor may have to answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,6 +253,9 @@ pub struct Scanner {
     c1: bool,
     /// With `c1`: the last byte was 0xC2, the lead byte of U+0080–U+00BF.
     lead: bool,
+    /// The OSC being read, while it may set a signal.
+    osc: Option<Osc>,
+    signals: OutputSignals,
 }
 
 /// UTF-8's lead byte of U+0080–U+00BF: the C1 controls are `C2 80` to `C2 9F`.
@@ -238,7 +281,7 @@ impl Scanner {
         while i < bytes.len() {
             if self.state == State::Ground && !self.lead {
                 // Text is most of any output: skip straight to the next escape.
-                let next = if self.c1 { memchr::memchr2(ESC, C1_LEAD, &bytes[i..]) } else { memchr::memchr(ESC, &bytes[i..]) };
+                let next = if self.c1 { memchr::memchr3(ESC, C1_LEAD, BEL, &bytes[i..]) } else { memchr::memchr2(ESC, BEL, &bytes[i..]) };
                 match next {
                     Some(at) => i += at,
                     None => return,
@@ -250,9 +293,86 @@ impl Scanner {
         }
     }
 
-    /// True when no sequence is half read: a chunk with no ESC in it then holds no event at all.
+    /// True when no sequence is half read: a chunk with no ESC in it then holds no event at all
+    /// (nor, with no BEL either, any signal).
     pub fn is_idle(&self) -> bool {
         self.state == State::Ground && !self.lead
+    }
+
+    /// What the output scanned so far says about the session (see the module docs).
+    pub fn signals(&self) -> &OutputSignals {
+        &self.signals
+    }
+
+    /// Bytes of the OSC being read that are kept (a test of the cap).
+    #[cfg(test)]
+    fn osc_buffered(&self) -> usize {
+        self.osc.as_ref().map_or(0, |o| o.data.len())
+    }
+
+    /// One byte of an OSC's text: its number first; past it, the text, if the number may set a
+    /// signal (xterm.js leaves out the C0 controls it ignores there).
+    fn osc_put(&mut self, b: u8) {
+        let Some(osc) = &mut self.osc else { return };
+        match (osc.id, b) {
+            (None, b'0'..=b'9') => {
+                osc.num = osc.num.saturating_mul(10).saturating_add(u32::from(b - b'0'));
+                osc.digits = true;
+            }
+            (None, b';') if osc.digits && sets_signal(osc.num) => osc.id = Some(osc.num),
+            // Another number, or no number (xterm.js aborts an OSC whose number is not one).
+            (None, _) => self.osc = None,
+            (Some(_), 0x00..=0x1f) => {}
+            (Some(_), _) if osc.data.len() < OSC_MAX => osc.data.push(b),
+            (Some(_), _) => {}
+        }
+    }
+
+    /// The OSC ended (BEL, ST or ESC): what it says.
+    fn end_osc(&mut self) {
+        let Some(osc) = self.osc.take() else { return };
+        let id = match osc.id {
+            Some(id) => id,
+            // `OSC 2` with no `;`: an empty text.
+            None if osc.digits && sets_signal(osc.num) => osc.num,
+            None => return,
+        };
+        let data = &osc.data[..];
+        match id {
+            0 | 2 => {
+                // Whole characters only (a cut at the cap can fall inside one).
+                let end = match std::str::from_utf8(data) {
+                    Err(e) if e.error_len().is_none() => e.valid_up_to(),
+                    _ => data.len(),
+                };
+                self.signals.title = Some(String::from_utf8_lossy(&data[..end]).into_owned());
+            }
+            9 => {
+                if let Some(rest) = data.strip_prefix(b"4;") {
+                    let mut parts = rest.split(|&c| c == b';');
+                    let num = |p: Option<&[u8]>| -> Option<u32> {
+                        match p {
+                            None | Some(b"") => Some(0),
+                            Some(p) => std::str::from_utf8(p).ok()?.parse::<u32>().ok(),
+                        }
+                    };
+                    if let (Some(state @ 0..=4), Some(value)) = (num(parts.next()), num(parts.next())) {
+                        self.signals.progress = Some((state as u8, value.min(100) as u8));
+                    }
+                } else {
+                    // ConEmu's numbered commands (`9;9;<dir>`, the working directory many Windows
+                    // prompts send) are no notification; text is (iTerm2's).
+                    let digits = data.iter().take_while(|c| c.is_ascii_digit()).count();
+                    let command = digits > 0 && matches!(data.get(digits), None | Some(b';'));
+                    if !command {
+                        self.signals.bells += 1;
+                    }
+                }
+            }
+            99 => self.signals.bells += 1,
+            777 if data.starts_with(b"notify;") => self.signals.bells += 1,
+            _ => {}
+        }
     }
 
     fn byte(&mut self, b: u8, mut on: impl FnMut(VtEvent)) {
@@ -275,9 +395,20 @@ impl Scanner {
 
     /// xterm.js's "anywhere" transitions for the C1 controls (`EscapeSequenceParser.ts`).
     fn c1_control(&mut self, c: u8) {
+        if self.state == State::String {
+            // ST ends an OSC; any other C1 control aborts it.
+            if c == 0x9c {
+                self.end_osc();
+            }
+            self.osc = None;
+        }
         match c {
             0x9b => self.enter_csi(),
-            0x9d | 0x90 | 0x98 | 0x9e | 0x9f => self.state = State::String,
+            0x9d => {
+                self.state = State::String;
+                self.osc = Some(Osc::default());
+            }
+            0x90 | 0x98 | 0x9e | 0x9f => self.state = State::String,
             // ST, and the C1 controls xterm.js executes: back to text.
             _ => self.state = State::Ground,
         }
@@ -299,16 +430,34 @@ impl Scanner {
         // Strings end at BEL or ST; anywhere else ESC starts a new escape, CAN and SUB abort, and
         // other C0 controls are executed without ending the sequence (VT500 parser).
         match (self.state, b) {
-            (State::String, ESC) => self.state = State::StringEscape,
-            (State::String, BEL | CAN | SUB) => self.state = State::Ground,
-            (State::String, _) => {}
+            // xterm.js ends an OSC at ESC (then reads the escape), BEL or ST; CAN and SUB abort it.
+            (State::String, ESC) => {
+                self.end_osc();
+                self.state = State::StringEscape;
+            }
+            (State::String, BEL) => {
+                self.end_osc();
+                self.state = State::Ground;
+            }
+            (State::String, CAN | SUB) => {
+                self.osc = None;
+                self.state = State::Ground;
+            }
+            (State::String, _) => self.osc_put(b),
             (State::StringEscape, b'\\') => self.state = State::Ground,
+            // The escape after the string: a C0 control there is executed, as in any escape.
+            (State::StringEscape, BEL) => {
+                self.state = State::Escape;
+                self.signals.bells += 1;
+            }
             (State::StringEscape, _) => {
                 self.state = State::Escape;
                 self.escape_byte(b, on);
             }
             (_, ESC) => self.state = State::Escape,
             (_, CAN | SUB) => self.state = State::Ground,
+            // Outside a string, BEL is executed wherever it is (in a sequence too): a bell.
+            (_, BEL) => self.signals.bells += 1,
             (_, 0x00..=0x1f) => {}
             (State::Escape, _) => self.escape_byte(b, on),
             (State::EscapeIntermediate, 0x20..=0x2f) => {}
@@ -323,9 +472,17 @@ impl Scanner {
         match b {
             ESC => {}
             b'[' => self.enter_csi(),
-            b']' | b'P' | b'X' | b'^' | b'_' => self.state = State::String,
+            b']' => {
+                self.state = State::String;
+                self.osc = Some(Osc::default());
+            }
+            b'P' | b'X' | b'^' | b'_' => {
+                self.state = State::String;
+                self.osc = None;
+            }
             b'c' => {
                 self.state = State::Ground;
+                self.signals.cursor_hidden = false;
                 on(VtEvent::HardReset);
             }
             0x20..=0x2f => self.state = State::EscapeIntermediate,
@@ -355,11 +512,26 @@ impl Scanner {
             0x20..=0x2f if self.intermediate.is_none() => self.intermediate = Some(b),
             0x40..=0x7e => {
                 self.state = State::Ground;
+                self.track_cursor(b);
                 self.dispatch(b, on);
             }
             // A misplaced prefix or parameter, a second intermediate, DEL or a byte above ASCII:
             // none of the sequences looked for.
             _ => self.state = State::CsiIgnore,
+        }
+    }
+
+    /// DECTCEM (`CSI ? 25 h` / `l`, among other modes too), and DECSTR, which shows the cursor.
+    fn track_cursor(&mut self, fin: u8) {
+        match (self.prefix, self.intermediate, fin) {
+            (Some(b'?'), None, b'h' | b'l') => {
+                let n = (self.param + 1).min(MAX_PARAMS);
+                if (0..n).any(|i| self.present[i] && self.params[i] == 25) {
+                    self.signals.cursor_hidden = fin == b'l';
+                }
+            }
+            (None, Some(b'!'), b'p') => self.signals.cursor_hidden = false,
+            _ => {}
         }
     }
 
@@ -956,6 +1128,135 @@ mod tests {
                 VtEvent::PrivateMode(12, false),
             ]
         );
+    }
+
+    /// The signals after scanning `chunks` in order, with a C1-reading scanner (the session's).
+    fn signals(chunks: &[&[u8]]) -> OutputSignals {
+        let mut s = Scanner::with_c1();
+        for c in chunks {
+            s.scan(c, |_, _| {});
+        }
+        s.signals().clone()
+    }
+
+    fn title(bytes: &[u8]) -> Option<String> {
+        signals(&[bytes]).title
+    }
+
+    #[test]
+    fn osc_0_and_2_set_the_title_ended_by_bel_or_st_in_7_and_8_bit_forms() {
+        assert_eq!(title(b"\x1b]0;one\x07"), Some("one".into()));
+        assert_eq!(title(b"\x1b]2;two\x1b\\"), Some("two".into()));
+        assert_eq!(title("\u{9d}0;c1 osc\u{9c}".as_bytes()), Some("c1 osc".into()));
+        assert_eq!(title("\u{9d}2;c1 osc, bel\x07".as_bytes()), Some("c1 osc, bel".into()));
+        assert_eq!(title("\x1b]0;◐ Basic arithmetic question\x07".as_bytes()), Some("◐ Basic arithmetic question".into()));
+        // ESC ends the string (xterm.js: OSC_END, then ESCAPE), whatever follows it.
+        assert_eq!(title(b"\x1b]0;cut\x1b[0m"), Some("cut".into()));
+        // `OSC 0 ;` (Claude Code at exit) and a bare `OSC 2`: an empty title, not none.
+        assert_eq!(title(b"\x1b]0;\x07"), Some(String::new()));
+        assert_eq!(title(b"\x1b]2\x07"), Some(String::new()));
+        assert_eq!(title(b"\x1b]0;a\x07\x1b]2;b\x07"), Some("b".into()), "the last one counts");
+    }
+
+    #[test]
+    fn other_strings_set_no_title() {
+        assert_eq!(title(b"\x1b]1;icon name\x07"), None, "OSC 1 is the icon name");
+        assert_eq!(title(b"\x1b]8;;https://example.com\x07link\x1b]8;;\x07"), None);
+        assert_eq!(title(b"\x1bP0;title\x1b\\\x1b_0;title\x1b\\\x1b^0;x\x07\x1bX0;x\x07"), None, "DCS, APC, PM, SOS");
+        assert_eq!(title(b"\x1b]0;aborted\x18"), None, "CAN aborts the string");
+        assert_eq!(title(b"\x1b]0;aborted\x1a"), None, "SUB aborts the string");
+        assert_eq!(title(b"\x1b]10;?\x07"), None);
+        assert_eq!(title(b"text \x1b[0m 0;not osc\x07"), None);
+    }
+
+    #[test]
+    fn a_title_split_across_chunks_at_every_byte_is_the_same() {
+        let whole = "x\x1b]0;◐ Ping 127.0.0.1\x07y\u{9d}2;✳ done\u{9c}\x07".as_bytes();
+        let want = signals(&[whole]);
+        assert_eq!(want, OutputSignals { title: Some("✳ done".into()), bells: 1, ..OutputSignals::default() });
+        for cut in 0..=whole.len() {
+            assert_eq!(signals(&[&whole[..cut], &whole[cut..]]), want, "cut at {cut}");
+        }
+        // And one byte at a time.
+        let bytes: Vec<&[u8]> = whole.chunks(1).collect();
+        assert_eq!(signals(&bytes), want);
+    }
+
+    #[test]
+    fn a_bel_in_text_or_a_sequence_rings_one_inside_or_ending_a_string_does_not() {
+        assert_eq!(signals(&[b"done\x07"]).bells, 1);
+        assert_eq!(signals(&[b"\x07\x07\x07"]).bells, 3);
+        assert_eq!(signals(&[b"\x1b[3\x07m"]).bells, 1, "a C0 control inside a CSI is executed");
+        assert_eq!(signals(&[b"\x1b\x07"]).bells, 1, "and after ESC");
+        assert_eq!(signals(&[b"\x1b]0;t\x07"]).bells, 0, "ends an OSC");
+        assert_eq!(signals(&[b"\x1b]0;t\x1b\x07"]).bells, 1, "after the ESC that ended the OSC");
+        assert_eq!(signals(&[b"\x1bPq\x07"]).bells, 0, "ends a DCS");
+        assert_eq!(signals(&["\u{9d}0;t\x07".as_bytes()]).bells, 0, "ends a C1 OSC");
+        assert_eq!(signals(&[b"\x1b]0;t", b"\x07"]).bells, 0, "split from its OSC");
+    }
+
+    #[test]
+    fn the_cursor_follows_dectcem_and_both_resets() {
+        assert!(!signals(&[b""]).cursor_hidden);
+        assert!(signals(&[b"\x1b[?25l"]).cursor_hidden);
+        assert!(!signals(&[b"\x1b[?25l\x1b[?25h"]).cursor_hidden);
+        assert!(signals(&[b"\x1b[?1049;25l"]).cursor_hidden, "among other modes");
+        assert!(!signals(&[b"\x1b[25l"]).cursor_hidden, "ANSI mode 25 is not DECTCEM");
+        assert!(!signals(&[b"\x1b[?25l\x1bc"]).cursor_hidden, "RIS shows it");
+        assert!(!signals(&[b"\x1b[?25l\x1b[!p"]).cursor_hidden, "DECSTR shows it");
+        assert!(signals(&[b"\x1b[?25l", b"\x1b[?2", b"5"]).cursor_hidden, "a half-read sequence changes nothing yet");
+        assert!(!signals(&[b"\x1b[?25l", b"\x1b[?2", b"5h"]).cursor_hidden);
+        assert!(signals(&["\u{9b}?25l".as_bytes()]).cursor_hidden, "C1 CSI");
+        assert!(!signals(&[b"\x1b]0;[?25l\x07"]).cursor_hidden, "inside a title it is text");
+        let s = signals(&[b"\x1b]0;x\x1b[?25l\x07"]);
+        assert!(s.cursor_hidden && s.title.as_deref() == Some("x"), "an ESC ends the title, and what follows is a sequence: {s:?}");
+    }
+
+    #[test]
+    fn progress_and_notifications() {
+        assert_eq!(signals(&[b"\x1b]9;4;1;50\x07"]).progress, Some((1, 50)));
+        assert_eq!(signals(&[b"\x1b]9;4;3\x1b\\"]).progress, Some((3, 0)), "indeterminate, no value");
+        assert_eq!(signals(&[b"\x1b]9;4;1;250\x07"]).progress, Some((1, 100)), "the value is clamped");
+        assert_eq!(signals(&[b"\x1b]9;4;1;50\x07\x1b]9;4;0\x07"]).progress, Some((0, 0)), "cleared");
+        assert_eq!(signals(&[b"\x1b]9;4;7;50\x07"]).progress, None, "no such state");
+        // Notifications ring as a bell does: OSC 9 text (iTerm2), OSC 777 notify, OSC 99 (kitty).
+        assert_eq!(signals(&[b"\x1b]9;Claude is waiting\x07"]).bells, 1);
+        assert_eq!(signals(&[b"\x1b]777;notify;Claude;done\x07"]).bells, 1);
+        assert_eq!(signals(&[b"\x1b]99;i=1:d=0;Hello\x1b\\"]).bells, 1);
+        // ConEmu's numbered OSC 9 commands are not notifications: 9;9 is the working directory
+        // many Windows prompts send at every prompt.
+        assert_eq!(signals(&[b"\x1b]9;9;C:\\work\x07\x1b]9;1;100\x07\x1b]9;12\x07"]).bells, 0);
+        assert_eq!(signals(&[b"\x1b]777;other;x\x07"]).bells, 0);
+        assert_eq!(signals(&[b"\x1b]9;4;1;50\x07"]).bells, 0, "progress is no notification");
+    }
+
+    #[test]
+    fn a_long_string_is_never_buffered_past_its_cap() {
+        let mut s = Scanner::with_c1();
+        let mut clip = b"\x1b]52;c;".to_vec();
+        clip.extend(std::iter::repeat_n(b'A', 100_000));
+        s.scan(&clip, |_, _| {});
+        assert_eq!(s.osc_buffered(), 0, "an OSC that sets nothing is not kept once its number is known");
+        let mut long = b"\x1b]0;".to_vec();
+        long.extend(std::iter::repeat_n(b'x', 100_000));
+        s.scan(&long, |_, _| {});
+        assert!(s.osc_buffered() <= OSC_MAX, "{}", s.osc_buffered());
+        s.scan(b"\x07", |_, _| {});
+        assert_eq!(s.signals().title.as_ref().map(String::len), Some(OSC_MAX), "the title is cut at the cap");
+        // A cut that falls inside a character keeps only whole characters.
+        let mut s = Scanner::with_c1();
+        let mut wide = b"\x1b]0;".to_vec();
+        wide.extend("é".repeat(OSC_MAX).as_bytes());
+        wide.push(0x07);
+        s.scan(&wide, |_, _| {});
+        let t = s.signals().title.clone().unwrap();
+        assert!(t.chars().all(|c| c == 'é') && !t.is_empty() && t.len() <= OSC_MAX, "{}", t.len());
+    }
+
+    #[test]
+    fn signals_add_no_events() {
+        // The kitty, query and mode events are what they were, signals or not.
+        assert_eq!(evs(b"\x1b]0;[c\x07\x07\x1b[?25l\x1b]9;4;1;5\x07\x1b[c"), vec![VtEvent::Query(Query::PrimaryDeviceAttributes)]);
     }
 
     #[test]

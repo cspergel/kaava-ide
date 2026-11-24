@@ -52,6 +52,13 @@
 //   terminal and send `resize` if the size differs. A plain `attached` without them is followed by
 //   the raw scrollback (an older supervisor, or a session whose snapshot failed): as before. A
 //   snapshot holds no queries; a frame after `attached` is still never the client's to answer.
+// - `watch_signals` (only if `welcome.features` lists FEATURE_SIGNALS; once per connection, a
+//   second is ignored): the supervisor then sends `signals` for every session, attached or not,
+//   starting with what it last said about each. Each `signals` carries everything known about the
+//   session's output as of now, each value settled (held 300 ms): `title` (OSC 0 / 2; absent while
+//   none was set), `cursor_hidden` (absent: shown), `progress` (OSC 9;4; absent: none yet) and
+//   `bell` (a bell or notification since the previous one; sent only when true). At most 4 a
+//   second per session, none while nothing changes. Never sent to a client that did not ask.
 // - `SessionInfo.cwd` (optional): the folder the session runs in, as resolved when it started (the
 //   spawn's `cwd`, or the user's profile folder for null). Absent from older supervisors; never null.
 // - Sizes (`spawn`, `resize`): a session's terminal is at most 1000 columns by 500 rows. A larger
@@ -87,7 +94,8 @@ export type ClientMsg =
   | { type: 'shutdown' }
   | { type: 'focus'; session_id: SessionId }
   | { type: 'pause'; session_id: SessionId }
-  | { type: 'resume'; session_id: SessionId };
+  | { type: 'resume'; session_id: SessionId }
+  | { type: 'watch_signals' };
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
@@ -97,7 +105,19 @@ export type ServerMsg =
   | { type: 'kitty'; session_id: SessionId; flags: number }
   | { type: 'activity'; session_id: SessionId }
   | { type: 'exited'; session_id: SessionId; exit_code: number | null }
-  | { type: 'error'; message: string };
+  | { type: 'error'; message: string }
+  | SignalsMsg;
+
+/** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
+export interface SignalsMsg {
+  type: 'signals';
+  session_id: SessionId;
+  title?: string;
+  cursor_hidden?: boolean;
+  /** OSC 9;4: state 0 none, 1 normal, 2 error, 3 indeterminate, 4 paused; value 0-100. */
+  progress?: { state: number; value: number };
+  bell?: boolean;
+}
 
 /** The `error` message the server sends to a client whose `hello` is wrong, just before closing. */
 export const UNAUTHORIZED = 'unauthorized';
@@ -126,6 +146,9 @@ export const FEATURE_PAUSE = 'pause';
  */
 export const FEATURE_SNAPSHOT = 'snapshot';
 
+/** In `welcome.features`: the supervisor understands `watch_signals` and sends `signals`. */
+export const FEATURE_SIGNALS = 'signals';
+
 export const msg = {
   hello: (token: string): ClientMsg => ({ type: 'hello', token }),
   spawn: (program: Program, cwd: string | null, cols: number, rows: number): ClientMsg => ({ type: 'spawn', program, cwd, cols, rows }),
@@ -139,6 +162,7 @@ export const msg = {
   focus: (session_id: SessionId): ClientMsg => ({ type: 'focus', session_id }),
   pause: (session_id: SessionId): ClientMsg => ({ type: 'pause', session_id }),
   resume: (session_id: SessionId): ClientMsg => ({ type: 'resume', session_id }),
+  watchSignals: (): ClientMsg => ({ type: 'watch_signals' }),
 };
 
 /**
@@ -158,6 +182,8 @@ const isU16 = (v: unknown): v is number => Number.isInteger(v) && (v as number) 
 /** `attached`'s snapshot size: both or neither, u16s, and never with `catch_up`. */
 const isSnapshotSize = (m: Obj): boolean =>
   (m.cols === undefined && m.rows === undefined) || (isU16(m.cols) && isU16(m.rows) && m.catch_up !== true);
+const isProgress = (v: unknown): boolean =>
+  isObj(v) && Number.isInteger(v.state) && (v.state as number) >= 0 && (v.state as number) <= 4 && Number.isInteger(v.value) && (v.value as number) >= 0 && (v.value as number) <= 100;
 const isSession = (v: unknown): v is SessionInfo =>
   isObj(v) && isId(v.session_id) && typeof v.title === 'string' && (v.program === 'claude' || v.program === 'shell') &&
   typeof v.alive === 'boolean' && isExitCode(v.exit_code) && (v.cwd === undefined || typeof v.cwd === 'string');
@@ -200,6 +226,14 @@ export function parseServerMsg(text: string): ServerMsg | null {
       return isId(m.session_id) && isExitCode(m.exit_code) ? (m as ServerMsg) : null;
     case 'error':
       return typeof m.message === 'string' ? (m as ServerMsg) : null;
+    case 'signals':
+      return isId(m.session_id) &&
+        (m.title === undefined || typeof m.title === 'string') &&
+        (m.cursor_hidden === undefined || typeof m.cursor_hidden === 'boolean') &&
+        (m.progress === undefined || isProgress(m.progress)) &&
+        (m.bell === undefined || typeof m.bell === 'boolean')
+        ? (m as ServerMsg)
+        : null;
     default:
       return null;
   }

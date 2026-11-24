@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import clientFixtures from '../../../crates/kaava-ipc/fixtures/client_msgs.json';
 import serverFixtures from '../../../crates/kaava-ipc/fixtures/server_msgs.json';
 import frameFixtures from '../../../crates/kaava-ipc/fixtures/output_frames.json';
-import { FEATURE_FOCUS, FEATURE_SNAPSHOT, UNAUTHORIZED, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg } from './protocol';
+import { FEATURE_FOCUS, FEATURE_SIGNALS, FEATURE_SNAPSHOT, UNAUTHORIZED, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg } from './protocol';
 
 // The fixtures are shared with crates/kaava-ipc/tests/{contract,server_contract}.rs, which check that
 // the Rust side parses and produces exactly the same JSON and frames.
@@ -21,6 +21,7 @@ const built: Record<string, ClientMsg> = {
   focus: msg.focus(3),
   pause: msg.pause(3),
   resume: msg.resume(3),
+  watch_signals: msg.watchSignals(),
 };
 
 describe('client messages', () => {
@@ -59,7 +60,7 @@ describe('parseServerMsg', () => {
       expect(parsed, f.name).toEqual(f.json);
       tags.add(parsed!.type);
     }
-    expect([...tags].sort()).toEqual(['activity', 'attached', 'error', 'exited', 'kitty', 'sessions', 'spawned', 'welcome']);
+    expect([...tags].sort()).toEqual(['activity', 'attached', 'error', 'exited', 'kitty', 'sessions', 'signals', 'spawned', 'welcome']);
   });
   it('keeps exit codes above 2^31 (NTSTATUS values such as 0xC000013A) exact', () => {
     const f = serverFixtures.find((x) => x.name === 'sessions')!;
@@ -137,6 +138,22 @@ describe('parseServerMsg', () => {
     expect(attached(',"catch_up":false,"cols":120,"rows":30')).not.toBeNull();
     const welcome = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'welcome')!.json));
     expect(welcome?.type === 'welcome' && welcome.features).toContain(FEATURE_SNAPSHOT);
+  });
+  it('takes signals with what is known, and rejects mistyped ones', () => {
+    const working = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'signals_working')!.json));
+    expect(working).toEqual({ type: 'signals', session_id: 1, title: '◐ Basic arithmetic question', cursor_hidden: false });
+    const rang = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'signals_no_title')!.json));
+    expect(rang?.type === 'signals' && [rang.title, rang.progress, rang.bell]).toEqual([undefined, { state: 1, value: 50 }, true]);
+    expect(parseServerMsg('{"type":"signals","session_id":2}')).toEqual({ type: 'signals', session_id: 2 });
+    const signals = (extra: string) => parseServerMsg(`{"type":"signals","session_id":2${extra}}`);
+    for (const bad of [',"title":5', ',"title":null', ',"cursor_hidden":"yes"', ',"cursor_hidden":1', ',"bell":1', ',"progress":5', ',"progress":{"state":1}', ',"progress":{"state":1,"value":101}', ',"progress":{"state":5,"value":1}', ',"progress":{"state":-1,"value":1}']) {
+      expect(signals(bad), bad).toBeNull();
+    }
+    expect(signals(',"progress":{"state":4,"value":100}')).not.toBeNull();
+    expect(parseServerMsg('{"type":"signals"}')).toBeNull();
+    expect(parseServerMsg('{"type":"signals","session_id":-1}')).toBeNull();
+    const welcome = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'welcome_signals')!.json));
+    expect(welcome?.type === 'welcome' && welcome.features).toContain(FEATURE_SIGNALS);
   });
   it('rejects a known type with missing or mistyped fields', () => {
     expect(parseServerMsg('{"type":"exited","exit_code":0}')).toBeNull();

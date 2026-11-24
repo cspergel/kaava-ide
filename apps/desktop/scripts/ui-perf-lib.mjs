@@ -71,11 +71,13 @@ export function countNodes(root, excludeId) {
   return n;
 }
 
-const SIMPLE_KINDS = new Set(['claude-like', 'light', 'flood', 'idle', 'quiet4m']);
+const SIMPLE_KINDS = new Set(['claude-like', 'claude-signals', 'light', 'flood', 'idle', 'quiet4m', 'claude-session']);
 
 /**
  * The load: comma-separated `kind[:count]`, one shell session each, in order, seeds from 1.
- * Kinds: claude-like, light, flood (kaava-loadgen), idle (a shell at its prompt), fill<N>
+ * Kinds: claude-like, claude-signals (claude-like with Claude Code's title and cursor signals),
+ * light, flood (kaava-loadgen), idle (a shell at its prompt), claude-session (a Claude session: whatever
+ * the supervisor runs as Claude, a replayer under KAAVA_CLAUDE_PATH for screenshots), fill<N>
  * (kaava-loadgen flood --frames N, then the prompt), burst<secs> (a flood for that long, then the
  * prompt), quiet4m (a 4 MiB Claude-like capture written once, then the prompt).
  */

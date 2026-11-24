@@ -3,6 +3,11 @@
 //! ```text
 //! kaava-loadgen claude-like [secs] [--seed N]  spinner/status redraw at 12 Hz plus a line every ~0.5 s
 //!                                              (roughly an active Claude Code session)
+//! kaava-loadgen claude-signals [secs] [--seed N]  claude-like, plus what Claude Code 2.1.330 tells
+//!                                              the terminal while it works (the research of
+//!                                              docs/plans/2026-11-24-kaava-look.md Task 3): each
+//!                                              frame drawn with the cursor hidden, and a spinner
+//!                                              title (OSC 0, `◐`/`◑`) about once a second
 //! kaava-loadgen light [secs] [--seed N]        status redraw once a second plus a line every 10 s
 //!                                              (an agent that is waiting or thinking)
 //! kaava-loadgen flood [secs] [--seed N]        coloured log lines as fast as the console accepts
@@ -36,6 +41,7 @@ impl SplitMix64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     ClaudeLike,
+    ClaudeSignals,
     Light,
     Flood,
 }
@@ -44,6 +50,7 @@ impl Mode {
     fn parse(s: &str) -> Option<Self> {
         match s {
             "claude-like" => Some(Self::ClaudeLike),
+            "claude-signals" => Some(Self::ClaudeSignals),
             "light" => Some(Self::Light),
             "flood" => Some(Self::Flood),
             _ => None,
@@ -53,7 +60,7 @@ impl Mode {
     /// Time between frames; `None`: as fast as the console accepts.
     fn period(self) -> Option<Duration> {
         match self {
-            Self::ClaudeLike => Some(Duration::from_millis(83)),
+            Self::ClaudeLike | Self::ClaudeSignals => Some(Duration::from_millis(83)),
             Self::Light => Some(Duration::from_millis(1000)),
             Self::Flood => None,
         }
@@ -62,7 +69,7 @@ impl Mode {
     /// A status-mode session prints a finished line every this many frames.
     fn line_every(self) -> u64 {
         match self {
-            Self::ClaudeLike => 6,
+            Self::ClaudeLike | Self::ClaudeSignals => 6,
             Self::Light | Self::Flood => 10,
         }
     }
@@ -100,7 +107,16 @@ impl Gen {
                     (r >> 32) % 1000
                 );
             }
-            Mode::ClaudeLike | Mode::Light => {
+            Mode::ClaudeLike | Mode::ClaudeSignals | Mode::Light => {
+                let signals = self.mode == Mode::ClaudeSignals;
+                if signals {
+                    // The title flips every 12 frames (Claude Code: about every 0.96 s), and every
+                    // frame is drawn with the cursor hidden.
+                    if i.is_multiple_of(12) {
+                        let _ = write!(buf, "\x1b]0;{} Working on the load\x07", if (i / 12).is_multiple_of(2) { '◐' } else { '◑' });
+                    }
+                    buf.extend_from_slice(b"\x1b[?25l");
+                }
                 self.tokens += 20 + self.rng.next() % 40;
                 // Virtual elapsed time, so the text does not depend on the clock.
                 let period_ms = self.mode.period().map_or(0, |p| p.as_millis() as u64);
@@ -120,6 +136,9 @@ impl Gen {
                         DIRS[((r >> 8) % 6) as usize],
                         (r >> 16) % 1000
                     );
+                }
+                if signals {
+                    buf.extend_from_slice(b"\x1b[?25h");
                 }
             }
         }
@@ -273,6 +292,21 @@ mod tests {
              \r\x1b[2K\x1b[38;2;152;195;121m●\x1b[0m Reading src/utils/file_225.tsx and updating imports\r\n"
         );
         assert_eq!(f[1], "\r\x1b[2K\x1b[38;2;214;178;94m⠙\x1b[0m Working… \x1b[2m(0s · 94 tokens)\x1b[0m");
+    }
+
+    #[test]
+    fn claude_signals_frames_are_claude_like_frames_with_the_cursor_hidden_and_a_title_each_second() {
+        let (plain, signals) = (frames(Mode::ClaudeLike, 0, 25), frames(Mode::ClaudeSignals, 0, 25));
+        for (i, (p, s)) in plain.iter().zip(&signals).enumerate() {
+            let title = match i {
+                0 | 24 => "\x1b]0;◐ Working on the load\x07",
+                12 => "\x1b]0;◑ Working on the load\x07",
+                _ => "",
+            };
+            assert_eq!(*s, format!("{title}\x1b[?25l{p}\x1b[?25h"), "frame {i}");
+        }
+        assert_eq!(Mode::parse("claude-signals"), Some(Mode::ClaudeSignals));
+        assert_eq!(Mode::ClaudeSignals.period(), Mode::ClaudeLike.period());
     }
 
     #[test]

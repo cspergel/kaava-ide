@@ -124,6 +124,9 @@ describe('parseLoadSpec', () => {
       { kind: 'idle', seed: 4 },
     ]);
   });
+  it('takes claude-signals and claude-session', () => {
+    expect(parseLoadSpec('claude-signals:2,claude-session').map((j) => j.kind)).toEqual(['claude-signals', 'claude-signals', 'claude-session']);
+  });
   it('takes fill<N>, burst<secs> and quiet4m', () => {
     expect(parseLoadSpec('fill10000,burst2,quiet4m').map((j) => j.kind)).toEqual(['fill10000', 'burst2', 'quiet4m']);
   });

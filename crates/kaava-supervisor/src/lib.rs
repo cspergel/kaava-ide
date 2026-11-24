@@ -10,4 +10,5 @@ pub mod pty;
 pub mod scrollback;
 pub mod server;
 pub mod session;
+pub mod signals;
 pub mod vt;

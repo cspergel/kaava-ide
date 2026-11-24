@@ -79,6 +79,17 @@
 //! then). Both transitions run under the `sessions` lock with the delivery: every byte goes to the
 //! lane before the hold, to the catch-up, or live after it, exactly once.
 //!
+//! # Signals
+//!
+//! The scanner also keeps what the output says about the session (`vt::OutputSignals`: title,
+//! cursor, progress, bells), read after each delivered chunk that may change it, and settled and
+//! coalesced by the session's [`Settler`] (`crate::signals`: held 300 ms, at most 4 a second).
+//! Each message goes to every connection that watches signals ([`SessionManager::watch_signals`],
+//! the client's `watch_signals`), whether or not it is attached to the session. A change that
+//! must still settle arms the manager's signals timer ([`SignalTimers`]), a thread of its own, so
+//! that the coalescing timer's high-resolution sleeps are never delayed by it; with nothing
+//! changing, nothing is armed.
+//!
 //! # The session's terminal: a headless VT
 //!
 //! Every session keeps its terminal state in an [`Engine`] (`crate::engine`): screen, history,
@@ -134,6 +145,7 @@ use crate::{
     engine::Engine,
     pty::{self, PtyHandles, SpawnSpec},
     scrollback::Scrollback,
+    signals::{Facts, Settler},
     vt::{self, KittyFlags, Query, Scanner, VtEvent, XtermModes},
 };
 
@@ -492,6 +504,128 @@ fn fire_due(sessions: &Sessions, timers: &Timers, now: Instant) {
     }
 }
 
+/// When each session's signals must be looked at again (see the module docs): one thread for every
+/// session of a manager, started on first use. It waits on a condvar with a timeout, so a deadline
+/// armed while it waits for a later one wakes it (signals are settled to within the system tick,
+/// about 15.6 ms, which is plenty for a 300 ms hold).
+struct SignalTimers {
+    sessions: Weak<Mutex<HashMap<SessionId, Session>>>,
+    state: Mutex<TimerState>,
+    wake: Condvar,
+    /// Tests: no thread; they fire due checks themselves ([`fire_signals`]).
+    manual: bool,
+}
+
+impl SignalTimers {
+    fn new(sessions: &Sessions, manual: bool) -> Self {
+        Self { sessions: Arc::downgrade(sessions), state: Mutex::default(), wake: Condvar::new(), manual }
+    }
+
+    /// Called with `sessions` locked. False if no timer thread could be started.
+    fn arm(self: &Arc<Self>, at: Instant, id: SessionId) -> bool {
+        let mut st = self.state.lock().unwrap();
+        if st.stop {
+            return false;
+        }
+        if !st.started && !self.manual {
+            let timers = Arc::clone(self);
+            if std::thread::Builder::new().name("signals".into()).spawn(move || timers.run()).is_err() {
+                return false;
+            }
+            st.started = true;
+        }
+        st.due.push(Reverse((at, id)));
+        drop(st);
+        self.wake.notify_one();
+        true
+    }
+
+    fn run(&self) {
+        loop {
+            let ids: Vec<SessionId> = {
+                let mut st = self.state.lock().unwrap();
+                loop {
+                    if st.stop {
+                        return;
+                    }
+                    let now = Instant::now();
+                    match st.due.peek() {
+                        Some(Reverse((at, _))) if *at <= now => break,
+                        Some(Reverse((at, _))) => {
+                            let wait = *at - now;
+                            st = self.wake.wait_timeout(st, wait).unwrap().0;
+                        }
+                        None => st = self.wake.wait(st).unwrap(),
+                    }
+                }
+                let now = Instant::now();
+                std::iter::from_fn(|| match st.due.peek() {
+                    Some(Reverse((at, _))) if *at <= now => st.due.pop().map(|Reverse((_, id))| id),
+                    _ => None,
+                })
+                .collect()
+            };
+            let Some(sessions) = self.sessions.upgrade() else { return };
+            fire_signals(&sessions, &ids, Instant::now());
+        }
+    }
+
+    fn stop(&self) {
+        self.state.lock().unwrap().stop = true;
+        self.wake.notify_one();
+    }
+}
+
+/// Looks at the signals of the sessions `ids` at `now` (their timer fired).
+fn fire_signals(sessions: &Sessions, ids: &[SessionId], now: Instant) {
+    let mut map = sessions.lock().unwrap();
+    for id in ids {
+        if let Some(s) = map.get_mut(id) {
+            if s.signals_armed.is_some_and(|at| at <= now) {
+                s.signals_armed = None;
+            }
+            s.pump_signals(now);
+        }
+    }
+}
+
+/// The connections that watch signals ([`SessionManager::watch_signals`]): each is sent every
+/// session's signals. One that has finished is dropped at the next message.
+#[derive(Default)]
+pub struct Watchers {
+    list: Mutex<Vec<Watcher>>,
+}
+
+enum Watcher {
+    Backlog(Arc<Backlog>),
+    /// Tests.
+    Channel(UnboundedSender<kaava_ipc::ServerMsg>),
+}
+
+impl Watchers {
+    fn send(&self, msg: &kaava_ipc::ServerMsg) {
+        self.list.lock().unwrap().retain(|w| match w {
+            Watcher::Backlog(b) => b.send(msg.clone()),
+            Watcher::Channel(tx) => tx.send(msg.clone()).is_ok(),
+        });
+    }
+
+    fn add(&self, w: Watcher) {
+        self.list.lock().unwrap().push(w);
+    }
+}
+
+/// A `signals` message for session `id`.
+fn signals_msg(id: SessionId, facts: &Facts, bell: bool) -> kaava_ipc::ServerMsg {
+    kaava_ipc::ServerMsg::Signals {
+        session_id: id,
+        title: facts.title.clone(),
+        cursor_hidden: facts.cursor_hidden,
+        progress: facts.progress.map(|(state, value)| kaava_ipc::Progress { state, value }),
+        bell,
+    }
+}
+
 /// Bytes of an output frame before its payload: the session id.
 pub const FRAME_HEADER: usize = size_of::<SessionId>();
 
@@ -673,6 +807,14 @@ struct Session {
     /// The engine panics at its next call: `KAAVA_ENGINE_FAIL=1` in a debug build (hands-on check
     /// 37 of docs/plans/2026-11-23-headless-vt.md), and tests.
     engine_fails: bool,
+    /// What the output says about the session, settled (see the module docs).
+    settler: Settler,
+    /// Where its signals go, and the timer that settles them (`None`: nowhere, no timer; a session
+    /// made by tests).
+    watchers: Option<Arc<Watchers>>,
+    signal_timers: Option<Arc<SignalTimers>>,
+    /// The earliest signals check armed.
+    signals_armed: Option<Instant>,
 }
 
 /// Debug builds: `KAAVA_ENGINE_FAIL=1` makes every session's engine fail at its first use, to see
@@ -705,6 +847,34 @@ impl Session {
             started: Instant::now(),
             engine: Some(Engine::new(cols, rows)),
             engine_fails: engine_fail_requested(),
+            settler: Settler::default(),
+            watchers: None,
+            signal_timers: None,
+            signals_armed: None,
+        }
+    }
+
+    /// The scanner's signals after a delivered chunk: settled, sent when due.
+    fn observe_signals(&mut self, now: Instant) {
+        self.settler.observe(self.vt.signals(), now);
+        self.pump_signals(now);
+    }
+
+    /// Sends the session's signals if a message is due at `now`, and arms the timer for the next
+    /// check, if any (none while nothing is pending).
+    fn pump_signals(&mut self, now: Instant) {
+        if !self.info.alive {
+            return;
+        }
+        let (msg, next) = self.settler.poll(now);
+        if let (Some(m), Some(w)) = (msg, &self.watchers) {
+            w.send(&signals_msg(self.info.session_id, &m.facts, m.bell));
+        }
+        if let (Some(next), Some(timers)) = (next, &self.signal_timers)
+            && self.signals_armed.is_none_or(|at| next < at)
+            && timers.arm(next, self.info.session_id)
+        {
+            self.signals_armed = Some(next);
         }
     }
 
@@ -858,8 +1028,8 @@ impl Session {
     /// flags and answering the queries no subscriber receives (see the module docs).
     fn deliver(&mut self, chunk: Chunk, now: Instant) {
         // Most output: no sequence in it, nor half of one (an ESC, or a C1 control's lead byte),
-        // so nothing to look at.
-        if self.vt.is_idle() && memchr::memchr2(0x1b, 0xc2, &chunk).is_none() {
+        // and no bell, so nothing to look at.
+        if self.vt.is_idle() && memchr::memchr3(0x1b, 0xc2, 0x07, &chunk).is_none() {
             self.send(chunk, Vec::new(), now);
             return;
         }
@@ -880,6 +1050,7 @@ impl Session {
                 }
             }
         });
+        self.observe_signals(now);
         if !marks.iter().any(|(_, m)| matches!(m, Mark::Kitty(_))) {
             self.send(chunk, marks, now);
             return;
@@ -1122,6 +1293,9 @@ pub struct SessionManager {
     sessions: Sessions,
     /// Sends held output when it is due.
     timers: Arc<Timers>,
+    /// Settles signals (see the module docs), and the connections they go to.
+    signal_timers: Arc<SignalTimers>,
+    watchers: Arc<Watchers>,
     /// Signalled (with `sessions`) whenever a session stops starting: it runs, or is removed.
     started: Condvar,
     /// Set by `kill_all` under the `sessions` lock; no session is added after that.
@@ -1134,6 +1308,7 @@ pub struct SessionManager {
 impl Drop for SessionManager {
     fn drop(&mut self) {
         self.timers.stop();
+        self.signal_timers.stop();
     }
 }
 
@@ -1144,8 +1319,11 @@ impl SessionManager {
 
     /// With hidden attachments streamed and held by `policy` instead of the default.
     pub fn with_policy(scrollback_cap: usize, policy: HiddenPolicy) -> Self {
+        let sessions: Sessions = Arc::default();
         Self {
-            sessions: Arc::default(),
+            signal_timers: Arc::new(SignalTimers::new(&sessions, false)),
+            watchers: Arc::default(),
+            sessions,
             timers: Arc::new(Timers::new(false)),
             started: Condvar::new(),
             stopping: AtomicBool::new(false),
@@ -1177,6 +1355,8 @@ impl SessionManager {
             // Registered before the PTY starts so the very first output byte has somewhere to go.
             let mut session = Session::new(info.clone(), spec.cols, spec.rows, self.scrollback_cap);
             session.policy = self.policy;
+            session.watchers = Some(Arc::clone(&self.watchers));
+            session.signal_timers = Some(Arc::clone(&self.signal_timers));
             map.insert(id, session);
         }
 
@@ -1526,6 +1706,34 @@ impl SessionManager {
     }
 
     /// Every session except those still starting (see [`Self::attach`]).
+    /// Sends `backlog`'s connection every session's signals from now on (`watch_signals`): first,
+    /// for each session that has told watchers any, what they were told; then each new message.
+    /// Under the `sessions` lock, so none is missed or sent twice.
+    pub fn watch_signals(&self, backlog: &Arc<Backlog>) {
+        self.watch_with(|msg| backlog.send(msg), Watcher::Backlog(Arc::clone(backlog)));
+    }
+
+    /// As [`Self::watch_signals`], into a channel (tests).
+    pub fn watch_signals_channel(&self) -> UnboundedReceiver<kaava_ipc::ServerMsg> {
+        let (tx, rx) = unbounded_channel();
+        let first = tx.clone();
+        self.watch_with(move |msg| first.send(msg).is_ok(), Watcher::Channel(tx));
+        rx
+    }
+
+    fn watch_with(&self, mut send: impl FnMut(kaava_ipc::ServerMsg) -> bool, watcher: Watcher) {
+        let map = self.sessions.lock().unwrap();
+        let mut ids: Vec<&SessionId> = map.keys().collect();
+        ids.sort();
+        for id in ids {
+            let s = &map[id];
+            if let Some(facts) = s.settler.sent().filter(|_| s.info.alive) {
+                send(signals_msg(*id, facts, false));
+            }
+        }
+        self.watchers.add(watcher);
+    }
+
     pub fn list(&self) -> Vec<SessionInfo> {
         let mut v: Vec<_> = self.sessions.lock().unwrap().values().filter(|s| !s.is_starting()).map(|s| s.info.clone()).collect();
         v.sort_by_key(|s| s.session_id);
@@ -3097,5 +3305,312 @@ mod tests {
         term.take(frames);
         assert!(term.replays == 2, "the attach and the comeback: {} snapshots", term.replays);
         assert_eq!(snap(term.bytes.as_bytes()), snap(format!("{text}tail …").as_bytes()));
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Signals (plan Task 13).
+
+    /// A live session `id` (no process) whose signals go to a channel, settled by manual timers.
+    fn signalling(id: SessionId, cols: u16, rows: u16) -> (Sessions, Arc<SignalTimers>, UnboundedReceiver<kaava_ipc::ServerMsg>) {
+        let sessions: Sessions = Arc::default();
+        let timers = Arc::new(SignalTimers::new(&sessions, true));
+        let watchers = Arc::new(Watchers::default());
+        let (tx, rx) = unbounded_channel();
+        watchers.add(Watcher::Channel(tx));
+        let mut s = Session::new(info(id), cols, rows, 1 << 20);
+        s.pty = Pty::Released;
+        s.watchers = Some(watchers);
+        s.signal_timers = Some(Arc::clone(&timers));
+        sessions.lock().unwrap().insert(id, s);
+        (sessions, timers, rx)
+    }
+
+    /// The earliest signals check armed, if any.
+    fn next_check(timers: &SignalTimers) -> Option<Instant> {
+        timers.state.lock().unwrap().due.peek().map(|Reverse((at, _))| *at)
+    }
+
+    /// Fires every signals check due by `until`, each at its own time, as the timer thread would;
+    /// `on` gets the messages each one sent.
+    fn fire_signals_until(sessions: &Sessions, timers: &SignalTimers, until: Instant, mut on: impl FnMut(Instant)) {
+        while let Some(at) = next_check(timers).filter(|&at| at <= until) {
+            let ids: Vec<SessionId> = {
+                let mut st = timers.state.lock().unwrap();
+                std::iter::from_fn(|| match st.due.peek() {
+                    Some(Reverse((t, _))) if *t <= at => st.due.pop().map(|Reverse((_, id))| id),
+                    _ => None,
+                })
+                .collect()
+            };
+            fire_signals(sessions, &ids, at);
+            on(at);
+        }
+    }
+
+    fn deliver_at(sessions: &Sessions, id: SessionId, bytes: &[u8], now: Instant) {
+        let mut map = sessions.lock().unwrap();
+        map.get_mut(&id).unwrap().deliver(Chunk::new(id, bytes), now);
+    }
+
+    fn signal_msgs(rx: &mut UnboundedReceiver<kaava_ipc::ServerMsg>) -> Vec<kaava_ipc::ServerMsg> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    fn title_of(m: &kaava_ipc::ServerMsg) -> Option<&str> {
+        match m {
+            kaava_ipc::ServerMsg::Signals { title, .. } => title.as_deref(),
+            other => panic!("not signals: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_hundred_titles_in_100_ms_make_one_message_with_the_last_and_a_quiet_session_sends_nothing_more() {
+        let (sessions, timers, mut rx) = signalling(1, 80, 24);
+        let t0 = Instant::now();
+        let mut sent: Vec<(Instant, kaava_ipc::ServerMsg)> = Vec::new();
+        for i in 0..100u32 {
+            let at = t0 + i * MS;
+            fire_signals_until(&sessions, &timers, at, |_| {});
+            sent.extend(signal_msgs(&mut rx).into_iter().map(|m| (at, m)));
+            deliver_at(&sessions, 1, format!("\x1b]0;title {i}\x07").as_bytes(), at);
+            sent.extend(signal_msgs(&mut rx).into_iter().map(|m| (at, m)));
+        }
+        fire_signals_until(&sessions, &timers, t0 + Duration::from_secs(10), |at| sent.extend(signal_msgs(&mut rx).into_iter().map(|m| (at, m))));
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].0, t0 + 99 * MS + crate::signals::HOLD, "300 ms after the last change");
+        assert_eq!(
+            sent[0].1,
+            kaava_ipc::ServerMsg::Signals { session_id: 1, title: Some("title 99".into()), cursor_hidden: false, progress: None, bell: false }
+        );
+        assert_eq!(next_check(&timers), None, "quiet: no timer armed");
+        deliver_at(&sessions, 1, b"plain output, no sequence\r\n", t0 + Duration::from_secs(11));
+        assert_eq!(next_check(&timers), None);
+        assert!(signal_msgs(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn changes_that_each_settle_are_sent_at_most_four_a_second() {
+        let (sessions, timers, mut rx) = signalling(1, 80, 24);
+        let t0 = Instant::now();
+        let mut times = Vec::new();
+        let mut titles = Vec::new();
+        for i in 0..20u32 {
+            let at = t0 + i * 310 * MS;
+            fire_signals_until(&sessions, &timers, at, |at| {
+                for m in signal_msgs(&mut rx) {
+                    times.push(at);
+                    titles.push(title_of(&m).unwrap().to_owned());
+                }
+            });
+            deliver_at(&sessions, 1, format!("\x1b]2;{i}\x07").as_bytes(), at);
+        }
+        fire_signals_until(&sessions, &timers, t0 + Duration::from_secs(60), |at| {
+            for m in signal_msgs(&mut rx) {
+                times.push(at);
+                titles.push(title_of(&m).unwrap().to_owned());
+            }
+        });
+        assert_eq!(titles, (0..20).map(|i| i.to_string()).collect::<Vec<_>>());
+        assert!(times.windows(2).all(|w| w[1] - w[0] >= crate::signals::MIN_GAP), "{times:?}");
+    }
+
+    #[test]
+    fn a_bell_in_plain_text_is_seen_and_the_cursor_settles_over_chunks() {
+        let (sessions, timers, mut rx) = signalling(1, 80, 24);
+        let t0 = Instant::now();
+        // No ESC at all: the fast path that skips scanning must still see the BEL.
+        deliver_at(&sessions, 1, b"done\x07\r\n", t0);
+        assert_eq!(
+            signal_msgs(&mut rx),
+            vec![kaava_ipc::ServerMsg::Signals { session_id: 1, title: None, cursor_hidden: false, progress: None, bell: true }],
+            "a bell goes at once"
+        );
+        // A sequence split over two chunks counts once it is whole.
+        deliver_at(&sessions, 1, b"\x1b[?2", t0 + 1000 * MS);
+        deliver_at(&sessions, 1, b"5l", t0 + 1001 * MS);
+        fire_signals_until(&sessions, &timers, t0 + 1300 * MS, |_| {});
+        assert!(signal_msgs(&mut rx).is_empty(), "not yet held 300 ms");
+        fire_signals_until(&sessions, &timers, t0 + 1301 * MS, |_| {});
+        assert_eq!(
+            signal_msgs(&mut rx),
+            vec![kaava_ipc::ServerMsg::Signals { session_id: 1, title: None, cursor_hidden: true, progress: None, bell: false }]
+        );
+    }
+
+    #[test]
+    fn an_ended_session_sends_no_more_signals() {
+        let (sessions, timers, mut rx) = signalling(1, 80, 24);
+        let t0 = Instant::now();
+        deliver_at(&sessions, 1, b"\x1b]0;last\x07", t0);
+        sessions.lock().unwrap().get_mut(&1).unwrap().info.alive = false;
+        fire_signals_until(&sessions, &timers, t0 + Duration::from_secs(5), |_| {});
+        assert!(signal_msgs(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn a_new_watcher_is_told_what_the_others_were_then_every_message() {
+        let manager = SessionManager::new(1 << 20);
+        let t0 = Instant::now();
+        {
+            let mut map = manager.sessions.lock().unwrap();
+            for id in [2, 1, 3] {
+                let mut s = Session::new(info(id), 80, 24, 1 << 20);
+                s.pty = Pty::Released;
+                s.watchers = Some(Arc::clone(&manager.watchers));
+                map.insert(id, s);
+            }
+            // Session 1 told its watchers a title (none were watching), 2 only changed it (not
+            // settled yet), 3 said nothing.
+            let s = map.get_mut(&1).unwrap();
+            s.deliver(Chunk::new(1, b"\x1b]0;one\x07\x1b[?25l"), t0);
+            s.pump_signals(t0 + 300 * MS);
+            map.get_mut(&2).unwrap().deliver(Chunk::new(2, b"\x1b]0;two\x07"), t0 + 200 * MS);
+        }
+        let mut first = manager.watch_signals_channel();
+        assert_eq!(
+            signal_msgs(&mut first),
+            vec![kaava_ipc::ServerMsg::Signals { session_id: 1, title: Some("one".into()), cursor_hidden: true, progress: None, bell: false }]
+        );
+        let mut second = manager.watch_signals_channel();
+        assert_eq!(signal_msgs(&mut second).len(), 1);
+        manager.sessions.lock().unwrap().get_mut(&2).unwrap().pump_signals(t0 + 500 * MS);
+        let two = kaava_ipc::ServerMsg::Signals { session_id: 2, title: Some("two".into()), cursor_hidden: false, progress: None, bell: false };
+        assert_eq!(signal_msgs(&mut first), vec![two.clone()]);
+        assert_eq!(signal_msgs(&mut second), vec![two]);
+        // A watcher that has gone is dropped; the others still get theirs.
+        drop(first);
+        let mut map = manager.sessions.lock().unwrap();
+        map.get_mut(&3).unwrap().deliver(Chunk::new(3, b"\x07"), t0 + 600 * MS);
+        drop(map);
+        assert_eq!(signal_msgs(&mut second).len(), 1);
+        assert_eq!(manager.watchers.list.lock().unwrap().len(), 1);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // The recordings of Task 3 (tests/fixtures/claude-signals), replayed through the session's
+    // delivery path (the scanner, the engine, the settler) at the times they were recorded.
+
+    /// The signals messages a recording makes, each with the time it was sent (ms from launch).
+    struct Replay {
+        messages: Vec<(u64, kaava_ipc::ServerMsg)>,
+    }
+
+    fn fixture_dir() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-signals")
+    }
+
+    fn replay(name: &str) -> Replay {
+        use alacritty_terminal::term::TermMode;
+        let dir = fixture_dir();
+        let bytes = std::fs::read(dir.join(format!("{name}.bin"))).unwrap();
+        let times = std::fs::read_to_string(dir.join(format!("{name}.times.tsv"))).unwrap();
+        // The recordings were made at 120 x 30 (their README).
+        let (sessions, timers, mut rx) = signalling(1, 120, 30);
+        let t0 = Instant::now();
+        let ms = |at: Instant| (at - t0).as_millis() as u64;
+        let mut messages = Vec::new();
+        let mut last = t0;
+        for line in times.lines().filter(|l| !l.trim().is_empty()) {
+            let f: Vec<u64> = line.split('\t').map(|x| x.trim().parse().unwrap()).collect();
+            let (at, offset, len) = (t0 + Duration::from_millis(f[0]), f[1] as usize, f[2] as usize);
+            fire_signals_until(&sessions, &timers, at, |at| messages.extend(signal_msgs(&mut rx).into_iter().map(|m| (ms(at), m))));
+            deliver_at(&sessions, 1, &bytes[offset..offset + len], at);
+            messages.extend(signal_msgs(&mut rx).into_iter().map(|m| (ms(at), m)));
+            last = at;
+            // The scanner reads the title and the cursor as the session's engine (xterm.js's
+            // semantics) holds them, at every chunk's end.
+            let mut map = sessions.lock().unwrap();
+            let s = map.get_mut(&1).unwrap();
+            let engine = s.engine.as_mut().unwrap();
+            engine.settle();
+            let (title, shown) = (engine.term().title().map(str::to_owned), engine.mode().contains(TermMode::SHOW_CURSOR));
+            let sig = s.vt.signals();
+            assert_eq!((sig.title.clone(), !sig.cursor_hidden), (title, shown), "{name} at {} ms", f[0]);
+        }
+        fire_signals_until(&sessions, &timers, last + Duration::from_secs(10), |at| messages.extend(signal_msgs(&mut rx).into_iter().map(|m| (ms(at), m))));
+        Replay { messages }
+    }
+
+    /// The stream as committed for the frontend's replay test (`apps/desktop/src/state/signals.replay.test.ts`):
+    /// one message a line.
+    fn stream_json(r: &Replay) -> String {
+        let lines: Vec<String> = r
+            .messages
+            .iter()
+            .map(|(ms, m)| {
+                let mut v = serde_json::to_value(m).unwrap();
+                v.as_object_mut().unwrap().insert("ms".into(), (*ms).into());
+                format!("  {}", serde_json::to_string(&v).unwrap())
+            })
+            .collect();
+        format!("[\n{}\n]\n", lines.join(",\n"))
+    }
+
+    /// The hand labels: `from-s to-s state`.
+    fn labels(name: &str) -> Vec<(f64, f64, String)> {
+        std::fs::read_to_string(fixture_dir().join(format!("{name}.labels.tsv")))
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| {
+                let f: Vec<&str> = l.split_whitespace().collect();
+                (f[0].parse().unwrap(), f[1].parse().unwrap(), f[2].to_owned())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_recordings_replay_to_the_committed_signals_streams() {
+        for name in ["kaava-env-turns", "wt-env-long-turn", "kaava-env-focus"] {
+            let got = stream_json(&replay(name));
+            let path = fixture_dir().join(format!("{name}.signals.json"));
+            if std::env::var_os("KAAVA_BLESS").is_some() {
+                std::fs::write(&path, &got).unwrap();
+            }
+            let want = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
+            assert!(got == want, "{name}: the stream differs from {} (KAAVA_BLESS=1 rewrites it):\n{got}", path.display());
+        }
+    }
+
+    #[test]
+    fn the_settled_signals_agree_with_the_hand_labels_and_say_nothing_false() {
+        // The research's rule on what the supervisor sends: working while the title starts with a
+        // spinner glyph (anything but ✳), else waiting while the cursor is hidden, else idle;
+        // sampled every 100 ms, 0.5 s left out around each labelled change (as the research
+        // scored it, plus the 300 ms hold and the 250 ms gap).
+        let phase = |m: &kaava_ipc::ServerMsg| match m {
+            kaava_ipc::ServerMsg::Signals { title, cursor_hidden, .. } => {
+                let spinner = title.as_deref().is_some_and(|t| t.chars().next().is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace() && c != '✳') && t.chars().nth(1) == Some(' '));
+                if spinner {
+                    "working"
+                } else if *cursor_hidden {
+                    "waiting"
+                } else {
+                    "idle"
+                }
+            }
+            _ => unreachable!(),
+        };
+        for name in ["kaava-env-turns", "wt-env-long-turn"] {
+            let r = replay(name);
+            let (mut scored, mut wrong) = (0, Vec::new());
+            for (from, to, want) in labels(name) {
+                let mut t = ((from + 0.5) * 1000.0) as u64;
+                while t + 500 <= (to * 1000.0) as u64 {
+                    let state = r.messages.iter().rev().find(|(ms, _)| *ms <= t).map_or("idle", |(_, m)| phase(m));
+                    scored += 1;
+                    if state != want {
+                        wrong.push(format!("{t} ms: {state}, labelled {want}"));
+                    }
+                    t += 100;
+                }
+            }
+            assert!(scored > 1000, "{name}: {scored} samples");
+            assert_eq!(wrong, Vec::<String>::new(), "{name}");
+            assert!(r.messages.windows(2).all(|w| w[1].0 - w[0].0 >= 250), "{name}: two messages within 250 ms");
+        }
+        // Focus out and in at the prompt: one idle message, and nothing else.
+        let r = replay("kaava-env-focus");
+        assert!(r.messages.iter().all(|(_, m)| phase(m) == "idle"), "{:?}", r.messages);
     }
 }

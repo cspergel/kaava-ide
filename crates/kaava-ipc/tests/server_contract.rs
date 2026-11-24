@@ -1,6 +1,6 @@
 //! Server → client contract, shared with the frontend (`apps/desktop/src/protocol.test.ts`): the
 //! frontend parses exactly these messages and decodes exactly these output frames.
-use kaava_ipc::{Program, ServerMsg, SessionInfo, decode_output, encode_output};
+use kaava_ipc::{Program, Progress, ServerMsg, SessionInfo, decode_output, encode_output};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -37,6 +37,15 @@ fn expected(name: &str) -> ServerMsg {
         "attached_snapshot_max" => ServerMsg::Attached { session: claude(), kitty_flags: 0, catch_up: false, cols: Some(u16::MAX), rows: Some(u16::MAX) },
         "attached_no_size" => ServerMsg::Attached { session: claude(), kitty_flags: 0, catch_up: false, cols: None, rows: None },
         "activity" => ServerMsg::Activity { session_id: u32::MAX },
+        "welcome_signals" => ServerMsg::Welcome {
+            supervisor_version: "0.0.1".into(),
+            features: vec!["focus".into(), "kitty".into(), "pause".into(), "snapshot".into(), kaava_ipc::FEATURE_SIGNALS.into()],
+        },
+        "signals_working" => ServerMsg::Signals { session_id: 1, title: Some("◐ Basic arithmetic question".into()), cursor_hidden: false, progress: None, bell: false },
+        "signals_waiting" => ServerMsg::Signals { session_id: 1, title: Some("✳ Claude Code".into()), cursor_hidden: true, progress: None, bell: false },
+        "signals_no_title" => {
+            ServerMsg::Signals { session_id: u32::MAX, title: None, cursor_hidden: false, progress: Some(Progress { state: 1, value: 50 }), bell: true }
+        }
         "kitty" => ServerMsg::Kitty { session_id: 1, flags: 31 },
         "kitty_off" => ServerMsg::Kitty { session_id: u32::MAX, flags: 0 },
         "exited" => ServerMsg::Exited { session_id: 2, exit_code: Some(0) },
@@ -124,4 +133,17 @@ fn output_frames_match_shared_fixture() {
         assert_eq!(encode_output(id, &payload), frame, "{name}: encode");
         assert_eq!(decode_output(&frame), Some((id, &payload[..])), "{name}: decode");
     }
+}
+
+#[test]
+fn signals_leave_out_what_is_unknown_and_a_bell_that_did_not_ring() {
+    // A session that set no title and rang no bell: only what is known is sent.
+    let quiet = ServerMsg::Signals { session_id: 2, title: None, cursor_hidden: true, progress: None, bell: false };
+    assert_eq!(serde_json::to_value(&quiet).unwrap(), serde_json::json!({"type":"signals","session_id":2,"cursor_hidden":true}));
+    // A client may be sent the bare minimum; whatever is absent is unknown (no title, no progress) or false.
+    assert_eq!(
+        serde_json::from_value::<ServerMsg>(serde_json::json!({"type":"signals","session_id":2})).unwrap(),
+        ServerMsg::Signals { session_id: 2, title: None, cursor_hidden: false, progress: None, bell: false }
+    );
+    assert_eq!(kaava_ipc::FEATURE_SIGNALS, "signals");
 }

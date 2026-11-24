@@ -252,6 +252,9 @@ struct Args {
     hold: Duration,
     seed: u64,
     loadgen: Option<PathBuf>,
+    /// The loadgen mode of the Claude-like sessions (`--claude-mode`): `claude-signals` adds
+    /// Claude Code's title and cursor signals.
+    claude_mode: &'static str,
     keep: bool,
     trace: bool,
     /// Do not send `focus` for the visible session (a client that predates it).
@@ -282,6 +285,7 @@ impl Default for Args {
             hold: Duration::ZERO,
             seed: 1,
             loadgen: None,
+            claude_mode: "claude-like",
             keep: false,
             trace: false,
             no_focus: false,
@@ -297,7 +301,7 @@ const USAGE: &str = "usage: kaava-echo-bench [--scenario idle|flood|agents|all|s
   [--gap-ms N] [--consume-mibps X] [--frame-cost-us N] [--claude-like N] [--floods N] [--agents N]
   [--agents-claude-like N] [--agents-light N] [--settle-secs N] [--hold-secs N] [--seed N]
   [--switch-burst-kib N] [--switch-kibps N] [--switch-secs N] [--fill-lines N]
-  [--loadgen PATH] [--keep] [--trace] [--no-focus]";
+  [--loadgen PATH] [--claude-mode claude-like|claude-signals] [--keep] [--trace] [--no-focus]";
 
 fn parse_args(argv: &[String]) -> Result<Args> {
     fn num<T: std::str::FromStr>(flag: &str, v: Option<&String>) -> Result<T> {
@@ -320,6 +324,13 @@ fn parse_args(argv: &[String]) -> Result<Args> {
             }
             "--state-dir" => a.state_dir = Some(PathBuf::from(it.next().ok_or_else(|| anyhow!("--state-dir needs a value"))?)),
             "--loadgen" => a.loadgen = Some(PathBuf::from(it.next().ok_or_else(|| anyhow!("--loadgen needs a value"))?)),
+            "--claude-mode" => {
+                a.claude_mode = match it.next().map(String::as_str) {
+                    Some("claude-like") => "claude-like",
+                    Some("claude-signals") => "claude-signals",
+                    other => bail!("bad --claude-mode {other:?}"),
+                }
+            }
             "--samples" => a.samples = num(flag, it.next())?,
             "--gap-ms" => a.gap = Duration::from_millis(num(flag, it.next())?),
             "--consume-mibps" => {
@@ -540,7 +551,7 @@ impl Bench {
                         }
                     }
                     ServerMsg::Error { message } => self.errors.push(message),
-                    ServerMsg::Welcome { .. } | ServerMsg::Sessions { .. } | ServerMsg::Kitty { .. } | ServerMsg::Activity { .. } => {}
+                    ServerMsg::Welcome { .. } | ServerMsg::Sessions { .. } | ServerMsg::Kitty { .. } | ServerMsg::Activity { .. } | ServerMsg::Signals { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}
@@ -898,13 +909,13 @@ fn run(a: &Args) -> Result<bool> {
         }
         let (name, detail, gate) = match sc {
             Scenario::Flood => {
-                load(&mut b, "claude-like", a.claude_like)?;
+                load(&mut b, a.claude_mode, a.claude_like)?;
                 load(&mut b, "flood", a.floods)?;
                 ("flood", format!("1 visible + {} claude-like + {} flood hidden, all on this connection", a.claude_like, a.floods), Gate::Budget)
             }
             Scenario::Agents => {
                 let idle = a.agents - 1 - a.agents_claude_like - a.agents_light;
-                load(&mut b, "claude-like", a.agents_claude_like)?;
+                load(&mut b, a.claude_mode, a.agents_claude_like)?;
                 load(&mut b, "light", a.agents_light)?;
                 for i in 0..idle {
                     if a.fill_lines > 0 {

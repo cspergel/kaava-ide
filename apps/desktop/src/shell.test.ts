@@ -243,6 +243,62 @@ describe('the alerts never take focus; the queue gives it back (the focus contra
   });
 });
 
+describe('signals from the supervisor (plan Task 13)', () => {
+  const SIGNALS = ['focus', 'kitty', 'pause', 'snapshot', 'signals'];
+  const watches = (ws: FakeSocket): number => ws.sent.filter((m) => m.type === 'watch_signals').length;
+
+  it('watch_signals goes once per connection, after the sessions list, only to a supervisor that lists signals', async () => {
+    const ws = await startApp(SIGNALS);
+    expect(watches(ws), 'not before the list is restored').toBe(0);
+    ws.receive({ type: 'sessions', sessions: [session(1, A, 'claude')] });
+    expect(watches(ws)).toBe(1);
+    expect(ws.sent.findIndex((m) => m.type === 'watch_signals')).toBeGreaterThan(ws.sent.findIndex((m) => m.type === 'pause' || m.type === 'attach'));
+    ws.receive({ type: 'sessions', sessions: [session(1, A, 'claude')] }); // another list on the same connection
+    expect(watches(ws), 'once per connection').toBe(1);
+    // A new connection watches again.
+    ws.drop();
+    await vi.waitFor(() => expect(FakeSocket.all.length).toBe(2), { timeout: 5000 });
+    const again = FakeSocket.all[1];
+    again.open();
+    again.receive({ type: 'welcome', supervisor_version: '0.0.1', features: SIGNALS });
+    again.receive({ type: 'sessions', sessions: [session(1, A, 'claude')] });
+    expect(watches(again)).toBe(1);
+  });
+
+  it('a supervisor without the feature is never sent watch_signals', async () => {
+    const ws = await startApp(); // focus, kitty, pause, snapshot
+    ws.receive({ type: 'sessions', sessions: [session(1, A, 'claude')] });
+    expect(watches(ws)).toBe(0);
+  });
+
+  it("a Claude session's signals make it Working, then Needs you, on its tab and its project row", async () => {
+    const ws = await startApp(SIGNALS);
+    ws.receive({ type: 'sessions', sessions: [session(1, A, 'claude'), session(2, B, 'claude')] });
+    ws.receive({ type: 'attached', session: session(1, A, 'claude'), kitty_flags: 0, cols: 80, rows: 24 });
+    const two = tabButtons()[1];
+    ws.receive({ type: 'signals', session_id: 2, title: '◐ Fix the build', cursor_hidden: false });
+    await vi.waitFor(() => expect(two.dataset.state).toBe('working'));
+    expect(row('Beta').textContent).toContain('1 working');
+    // Its permission prompt: the title stops spinning and the cursor is hidden.
+    ws.receive({ type: 'signals', session_id: 2, title: '✳ Fix the build', cursor_hidden: true });
+    await vi.waitFor(() => expect(two.querySelector('.tword')!.textContent).toBe('Needs you'));
+    expect(row('Beta').querySelector('.sbadge')!.textContent).toBe('Needs you');
+    expect(document.querySelector('#topbar .bell')!.textContent).toContain('1');
+    // A shell's signals say nothing about it: it is never Working.
+    ws.receive({ type: 'spawned', session: session(3, A) });
+    ws.receive({ type: 'signals', session_id: 3, title: '◐ looks like a spinner', cursor_hidden: true });
+    await vi.waitFor(() => expect(tabButtons()[2].dataset.state).toBe('idle'));
+  });
+
+  it('signals for a session the client has no tab for are dropped', async () => {
+    const ws = await startApp(SIGNALS);
+    ws.receive({ type: 'sessions', sessions: [session(1, A, 'claude')] });
+    ws.receive({ type: 'signals', session_id: 9, title: '◐ x', cursor_hidden: true });
+    expect(document.querySelector('#topbar .bell')!.textContent).not.toContain('1');
+    expect(tabButtons()).toHaveLength(1);
+  });
+});
+
 describe('the terminal panel, the tab states and the layout switcher (plan Task 8)', () => {
   it("a tab's glyph and word follow its session's state, on the same button", async () => {
     const ws = await twoProjects();

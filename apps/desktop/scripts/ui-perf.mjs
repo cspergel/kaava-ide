@@ -71,7 +71,7 @@ async function load(state, bindir, spec, size, rundir) {
   const jobs = parseLoadSpec(spec);
   const command = (job) => {
     const { kind, seed } = job;
-    if (kind === 'idle') return null;
+    if (kind === 'idle' || kind === 'claude-session') return null;
     if (kind === 'quiet4m') {
       const file = path.join(rundir, `quiet4m-${seed}.txt`);
       writeFileSync(file, claudeLikeText(4 * 1024 * 1024, seed));
@@ -83,8 +83,12 @@ async function load(state, bindir, spec, size, rundir) {
   };
   const { ep, ws, send, waitMsg } = await supervisorSocket(state);
   const ids = [];
-  for (const job of jobs) {
-    send({ type: 'spawn', program: 'shell', cwd: null, cols, rows });
+  // UI_PERF_CWDS (`;`-separated): the folders sessions run in, one per session in turn (projects);
+  // none: the profile folder.
+  const cwds = (process.env.UI_PERF_CWDS ?? '').split(';').filter(Boolean);
+  for (const [n, job] of jobs.entries()) {
+    const cwd = cwds.length > 0 ? cwds[n % cwds.length] : null;
+    send({ type: 'spawn', program: job.kind === 'claude-session' ? 'claude' : 'shell', cwd, cols, rows });
     const s = await waitMsg((m) => m.type === 'spawned' || m.type === 'error');
     if (s.type === 'error') throw new Error(s.message);
     ids.push(s.session.session_id);
