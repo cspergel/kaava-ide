@@ -307,31 +307,32 @@ async fn ctrl_c_and_ctrl_break_on_the_supervisors_console_do_not_stop_it() {
 /// way) shuts it down as `stop` does: sessions are closed, the endpoint file is removed.
 #[tokio::test(flavor = "multi_thread")]
 async fn closing_the_supervisors_console_shuts_it_down_gracefully() {
-    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use kaava_supervisor::conpty::{self, PseudoConsole};
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
 
     let state = tempfile::tempdir().unwrap();
     let _guard = StopOnDrop(state.path().to_path_buf());
-    // Run it in a pseudoconsole this test owns, so the test can close that console. The inbox
-    // ConPTY, as in production: not a conpty.dll from PATH.
-    kaava_supervisor::dll_search::harden_dll_search().unwrap();
-    let pair = native_pty_system().openpty(PtySize { rows: 30, cols: 100, pixel_width: 0, pixel_height: 0 }).unwrap();
-    let mut cmd = CommandBuilder::new(EXE);
+    // Run it in a pseudoconsole this test owns, so the test can close that console: whatever
+    // console host this test binary gets (the inbox one: there is no bundle beside it), never a
+    // conpty.dll from PATH.
+    let host = kaava_supervisor::dll_search::load_conpty().unwrap();
+    let (console, mut reader, mut writer) = PseudoConsole::open(100, 30, conpty::session_flags(host, false)).unwrap();
+    let mut cmd = conpty::Command::new(EXE);
     cmd.arg("run");
     cmd.env("KAAVA_STATE_DIR", state.path());
     cmd.cwd(state.path());
-    let mut child = pair.slave.spawn_command(cmd).unwrap();
-    drop(pair.slave);
-    let mut reader = pair.master.try_clone_reader().unwrap();
-    let mut writer = pair.master.take_writer().unwrap();
+    let child = console.spawn(&cmd).unwrap();
+    let exited = |ms: u32| unsafe { WaitForSingleObject(child.as_raw_handle(), ms) == WAIT_OBJECT_0 };
     // Drain the console's output (it blocks otherwise), answering its startup cursor query as a
-    // terminal does: the program does not run until it is answered.
+    // terminal does: the program does not run until it is answered (when the host asks it).
     let drain = std::thread::spawn(move || {
         let (mut buf, mut seen, mut answered) = ([0u8; 4096], Vec::new(), false);
         while let Ok(n @ 1..) = reader.read(&mut buf) {
             if !answered {
                 seen.extend_from_slice(&buf[..n]);
-                if seen.windows(4).any(|w| w == b"\x1b[6n") {
-                    answered = std::io::Write::write_all(&mut writer, b"\x1b[1;1R").is_ok();
+                if seen.windows(4).any(|w| w == b"[6n") {
+                    answered = writer.write_all(b"[1;1R").is_ok();
                 }
             }
         }
@@ -342,7 +343,7 @@ async fn closing_the_supervisors_console_shuts_it_down_gracefully() {
         if let Some(ep) = endpoint::read_live(state.path()) {
             break ep;
         }
-        assert!(child.try_wait().unwrap().is_none(), "supervisor exited during startup");
+        assert!(!exited(0), "supervisor exited during startup");
         assert!(Instant::now() < deadline, "supervisor never published an endpoint");
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
@@ -353,14 +354,13 @@ async fn closing_the_supervisors_console_shuts_it_down_gracefully() {
     let supervisor = Proc::open(ep.pid, "kaava-supervisor.exe").unwrap();
 
     // ClosePseudoConsole: CTRL_CLOSE_EVENT to the supervisor.
-    let master = pair.master;
-    let closer = std::thread::spawn(move || drop(master));
+    let closer = std::thread::spawn(move || drop(console));
     assert!(supervisor.exited_within(Duration::from_secs(15)), "supervisor did not exit after its console closed");
     assert!(!endpoint::endpoint_path(state.path()).exists(), "a graceful shutdown removes the endpoint file");
     assert_all_exited(&tree, "after the console closed");
     closer.join().unwrap();
     let _ = drain.join();
-    let _ = child.wait();
+    assert!(exited(10_000), "the supervisor process is still running");
 }
 
 /// The endpoint file vanishing (or being overwritten) under a running supervisor must not leave it

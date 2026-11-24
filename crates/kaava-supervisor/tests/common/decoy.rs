@@ -1,6 +1,6 @@
 //! A decoy `conpty.dll` and module queries, for the DLL search tests (`dll_search.rs`,
-//! `conpty_bundled.rs`): each must be a test binary of its own, since portable-pty loads ConPTY once
-//! per process.
+//! `conpty_bundled.rs`): each must be a test binary of its own, since the supervisor chooses its
+//! ConPTY once per process.
 #![allow(dead_code)]
 use std::{
     ffi::OsString,
@@ -217,6 +217,7 @@ pub fn marker_session() -> (kaava_supervisor::session::SessionManager, u32) {
         cols: 80,
         rows: 24,
         env: None,
+        restored: false,
     };
     let info = manager.spawn(kaava_ipc::Program::Shell, spec).expect("spawn");
     let mut att = manager.attach(info.session_id).expect("attach");

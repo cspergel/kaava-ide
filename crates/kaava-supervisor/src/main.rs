@@ -3,9 +3,7 @@
 //!
 //! The desktop app starts `run` through `kaava_ipc::launcher::ensure_supervisor`, which detaches
 //! it and sends its stderr to `supervisor.log` in the state directory. Nothing here logs the token
-//! or any session's environment. (There is no `log` logger. If one is ever added, keep the
-//! `portable_pty` target below `trace`: `CommandBuilder::new` traces every registry environment
-//! value, secrets included.)
+//! or any session's environment.
 use std::{
     convert::Infallible,
     path::Path,

@@ -35,6 +35,7 @@ async fn capture(program: &str, args: &[&str], limit: Duration) -> Vec<u8> {
         cols: COLS,
         rows: ROWS,
         env: None,
+        restored: false,
     };
     let info = m.spawn(Program::Shell, spec).expect("spawn");
     let mut att = m.attach(info.session_id).expect("attach");

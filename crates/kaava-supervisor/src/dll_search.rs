@@ -8,25 +8,23 @@ use std::{
 /// Restricts this process's default DLL search to System32, so a DLL loaded by bare name can never
 /// come from PATH, the current directory, or the supervisor's own directory.
 ///
-/// Why: portable-pty 0.9 checks that kernel32 has ConPTY and then still calls
-/// `LoadLibrary("conpty.dll")`, preferring whatever that finds — and the standard search order
-/// includes every PATH directory. With WezTerm on PATH, every session silently ran under WezTerm's
+/// Why: a ConPTY loaded by bare name (`LoadLibrary("conpty.dll")`, as portable-pty 0.9 did before
+/// Kaava created its own pseudoconsoles) goes through the standard search order, which includes
+/// every PATH directory. With WezTerm on PATH, every session silently ran under WezTerm's
 /// conpty.dll and OpenConsole.exe; any writable PATH directory could hijack every session (DLL
 /// planting), and behavior depended on what else happened to be installed.
 ///
 /// Kaava ships its own `conpty.dll` and `OpenConsole.exe` next to `kaava-supervisor.exe`, as
-/// Windows Terminal does (vendor/conpty, see [`load_conpty`]), and loads that by full path before
-/// portable-pty asks for it by name. Without them, sessions use the inbox ConPTY in kernel32
-/// (hosted by System32's conhost.exe), never anything on PATH. The application directory is not
-/// searched either: a `conpty.dll` there without its `OpenConsole.exe` is no bundle
-/// ([`load_conpty`] reports the inbox conhost), and portable-pty must not load it by name anyway
-/// (it would start the inbox conhost itself, through a module nobody chose). Libraries the
-/// supervisor links against are resolved at process start and unaffected; anything it loads at
-/// run time by bare name must live in System32 (userenv.dll, used by
-/// `environment::user_environment`, does).
+/// Windows Terminal does (vendor/conpty, see [`load_conpty`]), loads that by full path, and takes
+/// its functions from that module (`conpty.rs`). Without them, sessions use the inbox ConPTY in
+/// kernel32 (hosted by System32's conhost.exe), never anything on PATH. The application directory
+/// is not searched either: a `conpty.dll` there without its `OpenConsole.exe` is no bundle
+/// ([`load_conpty`] reports the inbox conhost), and nothing may load it by name (it would start the
+/// inbox conhost itself, through a module nobody chose). Libraries the supervisor links against
+/// are resolved at process start and unaffected; anything it loads at run time by bare name must
+/// live in System32 (userenv.dll, used by `environment::user_environment`, does).
 ///
-/// Must run before portable-pty first loads ConPTY: it keeps the first module it got for the life
-/// of the process. [`load_conpty`] calls this first; `main` calls it before anything else.
+/// [`load_conpty`] calls this first; `main` calls it before anything else.
 /// Idempotent: only the first call does anything, and every call returns its outcome.
 pub fn harden_dll_search() -> std::io::Result<()> {
     static OUTCOME: OnceLock<Option<i32>> = OnceLock::new();
@@ -74,11 +72,10 @@ fn default_conpty_dir() -> PathBuf {
 }
 
 /// Hardens DLL search ([`harden_dll_search`]), then loads the bundled `conpty.dll` by its full
-/// path, so that portable-pty's later `LoadLibrary("conpty.dll")` gets this module (a DLL whose
-/// name is already loaded is used whatever directory it came from) and nothing is searched for.
-/// Only if `OpenConsole.exe` sits beside it: conpty.dll would otherwise fall back to the inbox
-/// conhost without a word (microsoft/terminal `winconpty.cpp`), and the outcome reported here
-/// would be wrong. Runs once per process; every call returns the same outcome.
+/// path ([`bundled_conpty_module`]), so nothing is searched for. Only if `OpenConsole.exe` sits
+/// beside it: conpty.dll would otherwise fall back to the inbox conhost without a word
+/// (microsoft/terminal `winconpty.cpp`), and the outcome reported here would be wrong. Runs once
+/// per process; every call returns the same outcome.
 pub fn load_conpty() -> std::io::Result<&'static ConsoleHost> {
     harden_dll_search()?;
     static HOST: OnceLock<ConsoleHost> = OnceLock::new();
@@ -105,15 +102,27 @@ fn bundle_in(dir: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// The module [`load_conpty`] loaded, if it chose the bundle.
+static MODULE: OnceLock<usize> = OnceLock::new();
+
+/// The bundled `conpty.dll`, once [`load_conpty`] has loaded it; it stays loaded for good.
+pub fn bundled_conpty_module() -> Option<windows_sys::Win32::Foundation::HMODULE> {
+    MODULE.get().map(|&m| m as windows_sys::Win32::Foundation::HMODULE)
+}
+
 /// Loads `path` (a full path, so no search happens) and keeps it loaded for good.
 fn load_library(path: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::LibraryLoader::LoadLibraryExW;
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    // SAFETY: a NUL-terminated path; the module is never freed (portable-pty uses it for the life
-    // of the process).
+    // SAFETY: a NUL-terminated path; the module is never freed (sessions use it for the life of
+    // the process).
     let module = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), 0) };
-    if module.is_null() { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+    if module.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    let _ = MODULE.set(module as usize);
+    Ok(())
 }
 
 #[cfg(test)]

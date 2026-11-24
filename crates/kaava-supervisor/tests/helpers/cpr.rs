@@ -3,6 +3,7 @@
 //! every `--every-ms` (default 2 000), and prints how long each reply took and what it was:
 //! `cpr 3 ms 5;12` (or `cpr timeout` after 5 s). Its console input is in VT mode, so the reply
 //! arrives as the terminal sent it. `--count N` stops after N queries (default: until killed).
+//! `--prefix TEXT` prints TEXT before the first query, so the reply has a column to tell.
 use std::{
     io::{Read, Write},
     sync::mpsc,
@@ -16,8 +17,12 @@ use windows_sys::Win32::System::Console::{
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let (mut every, mut count) = (2_000u64, u64::MAX);
+    let (mut every, mut count, mut prefix) = (2_000u64, u64::MAX, String::new());
     while let Some(a) = args.next() {
+        if a == "--prefix" {
+            prefix = args.next().expect("text after --prefix");
+            continue;
+        }
         let v = args.next().and_then(|v| v.parse().ok()).expect("a number after each flag");
         match a.as_str() {
             "--every-ms" => every = v,
@@ -45,6 +50,7 @@ fn main() {
         }
     });
     let mut out = std::io::stdout();
+    let _ = write!(out, "{prefix}");
     for _ in 0..count {
         let asked = Instant::now();
         let _ = write!(out, "\x1b[6n");

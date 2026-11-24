@@ -1,8 +1,9 @@
 //! Sessions must never pick up a `conpty.dll` from PATH (DLL planting; native parity).
 //!
-//! portable-pty loads `conpty.dll` by bare name the first time a pseudoconsole is created, and
-//! keeps whatever it got for the life of the process. So this is a test binary of its own: it must
-//! start as a fresh process in which ConPTY has not been loaded yet. Keep it to this one test.
+//! The supervisor chooses its ConPTY the first time a pseudoconsole is created
+//! (`dll_search::load_conpty`), and keeps that choice for the life of the process. So this is a
+//! test binary of its own: it must start as a fresh process in which ConPTY has not been chosen
+//! yet. Keep it to this one test.
 //!
 //! This binary has no bundled ConPTY beside it (cargo builds test binaries into directories of
 //! their own, and this one does not opt into the vendored copy): it does what a supervisor whose

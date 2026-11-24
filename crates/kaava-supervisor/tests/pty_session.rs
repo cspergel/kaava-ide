@@ -1,3 +1,5 @@
+mod common;
+
 use std::{
     ffi::OsString,
     path::Path,
@@ -25,6 +27,7 @@ fn spec(program: &str, args: &[&str]) -> SpawnSpec {
         cols: 80,
         rows: 24,
         env: None,
+        restored: false,
     }
 }
 
@@ -278,8 +281,8 @@ async fn resize_changes_the_width_the_child_sees() {
     m.write(id, b"'W=' + [Console]::WindowWidth\r").unwrap();
     c.until_contains("W=80").await;
     m.resize(id, 132, 40).unwrap();
-    m.write(id, b"'W=' + [Console]::WindowWidth\r").unwrap();
-    c.until_contains("W=132").await;
+    m.write(id, b"'W=' + [Console]::WindowWidth + ';H=' + [Console]::WindowHeight\r").unwrap();
+    c.until_contains("W=132;H=40").await;
     m.kill(id).unwrap();
 }
 
@@ -487,4 +490,205 @@ async fn send_input_returns_at_once_keeps_order_and_reports_ended_sessions() {
     let err = m.send_input(id, b"x".to_vec()).unwrap_err().to_string();
     assert!(err.contains("exited"), "{err}");
     assert!(m.send_input(999, b"x".to_vec()).unwrap_err().to_string().contains("no session"));
+}
+
+// ---- Kaava's own pseudoconsole (docs/research/2026-11-24-platform-optimization.md §2, §5) ----
+
+/// The bundled OpenConsole started for a console of exactly `cols` x `rows`: its command line,
+/// which carries the flags it was created with (`--inheritcursor`, `--textMeasurement ...`).
+fn open_console_command_line(cols: u16, rows: u16) -> String {
+    let size = format!("--width {cols} --height {rows} ");
+    let found: Vec<String> = common::live_children()
+        .into_iter()
+        .filter(|(_, name)| name.eq_ignore_ascii_case("OpenConsole.exe"))
+        .filter_map(|(pid, _)| common::command_line(pid))
+        .filter(|line| line.contains(&size))
+        .collect();
+    assert_eq!(found.len(), 1, "OpenConsoles at {cols}x{rows}: {found:?}");
+    found.into_iter().next().unwrap()
+}
+
+/// What a session's console is created with, as Windows Terminal 1.25 creates a tab's: a new
+/// session does not inherit the cursor (portable-pty passed 0x7, inherit-cursor and two bits 1.25
+/// ignores, to every session), a restored one does, and neither gets a glyph-width flag yet.
+#[tokio::test]
+async fn new_and_restored_sessions_get_their_own_conpty_flags() {
+    let m = Mgr::new(1 << 20);
+    let mut new = spec("cmd.exe", &["/k", "echo kaava-new-session"]);
+    (new.cols, new.rows) = (97, 31);
+    let mut restored = spec("cmd.exe", &["/k", "echo kaava-restored-session"]);
+    (restored.cols, restored.rows, restored.restored) = (98, 32, true);
+    let (a, mut ca) = start(&m, new);
+    let (b, mut cb) = start(&m, restored);
+    ca.until_contains("kaava-new-session").await;
+    cb.until_contains("kaava-restored-session").await;
+    let (new_line, restored_line) = (open_console_command_line(97, 31), open_console_command_line(98, 32));
+    m.kill(a).unwrap();
+    m.kill(b).unwrap();
+    assert!(!new_line.contains("--inheritcursor"), "a new session inherits the cursor: {new_line}");
+    assert!(restored_line.contains("--inheritcursor "), "a restored session does not inherit the cursor: {restored_line}");
+    for line in [&new_line, &restored_line] {
+        assert!(!line.contains("--textMeasurement"), "{line}");
+        assert!(!line.contains("--ambiguousIsWide"), "{line}");
+    }
+}
+
+/// Without inherit-cursor the console asks nothing at startup, so a new session's first cursor
+/// query is its program's, and must reach the terminal (the engine answers it with the real
+/// position). Had the startup filter still looked for the console's `ESC[6n`, it would have taken
+/// the program's and answered `1;1` itself.
+#[test]
+fn a_new_sessions_first_cursor_query_is_its_programs_and_goes_to_the_terminal() {
+    kaava_supervisor::dll_search::use_conpty_from(env!("KAAVA_CONPTY_VENDOR_DIR"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let s = spec(env!("CARGO_BIN_EXE_kaava-test-cpr"), &["--prefix", "abc", "--count", "1", "--every-ms", "0"]);
+    let h = pty::spawn(&s, move |b| drop(tx.send(b.to_vec())), |_| {}).expect("spawn");
+    let mut out = Vec::new();
+    while !out.windows(4).any(|w| w == b"\x1b[6n") {
+        out.extend(rx.recv_timeout(T).unwrap_or_else(|_| panic!("the program's query never came: {:?}", String::from_utf8_lossy(&out))));
+    }
+    // As the session's terminal: the cursor is after "abc".
+    h.write(b"\x1b[1;4R").unwrap();
+    while !String::from_utf8_lossy(&out).contains(" ms ") || !String::from_utf8_lossy(&out).ends_with("\r\n") {
+        out.extend(rx.recv_timeout(T).unwrap_or_else(|_| panic!("no report from the program: {:?}", String::from_utf8_lossy(&out))));
+    }
+    pty::kill_all(&[&h]);
+    let text = String::from_utf8_lossy(&out);
+    assert!(text.contains(" ms 1;4"), "the program got another reply than the terminal's: {text:?}");
+}
+
+/// The reads a flood comes back in. The console writes once per line the program writes; read as
+/// they came, that was a read per line (61 000 a second under the loadgen flood), and never more
+/// than the old 4 KiB pipe held. Paced, the lines collect in the 128 KiB pipe between reads.
+#[test]
+fn a_flood_comes_back_in_large_reads() {
+    kaava_supervisor::dll_search::use_conpty_from(env!("KAAVA_CONPTY_VENDOR_DIR"));
+    let (tx, rx) = std::sync::mpsc::channel::<usize>();
+    let (exit_tx, exit_rx) = std::sync::mpsc::channel();
+    let on_output = move |b: &[u8]| {
+        let _ = tx.send(b.len());
+    };
+    let on_exit = move |c| {
+        let _ = exit_tx.send(c);
+    };
+    let h = pty::spawn(&spec(env!("CARGO_BIN_EXE_kaava-test-flood"), &["200000"]), on_output, on_exit).expect("spawn");
+    assert_eq!(exit_rx.recv_timeout(Duration::from_secs(120)).expect("the flood did not end"), Some(0));
+    drop(h);
+    let reads: Vec<usize> = rx.iter().collect();
+    let total: usize = reads.iter().sum();
+    // Every line is at least 66 bytes ("kaava-flood 0000000001 ...\r\n"), so this was all of it.
+    assert!(total >= 200_000 * 66, "only {total} bytes");
+    let average = total / reads.len();
+    println!("{} reads, {total} bytes, {average} bytes a read", reads.len());
+    // Above anything the old 4 KiB pipe could give (one line more than its quota at most).
+    assert!(average >= 6 * 1024, "{} reads of {average} bytes on average for {total} bytes", reads.len());
+}
+
+/// Nothing of the supervisor's reaches a session's program but its console: an inheritable handle
+/// the supervisor holds (any library may create one) is not inherited. Here the write end of a
+/// pipe: once the test closes its own copy, the read end sees the end of the pipe at once, unless
+/// the program holds a copy too.
+#[tokio::test]
+async fn no_handle_of_the_supervisor_leaks_into_a_sessions_program() {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_BROKEN_PIPE, HANDLE},
+        Security::SECURITY_ATTRIBUTES,
+        Storage::FileSystem::ReadFile,
+        System::Pipes::CreatePipe,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let m = Mgr::new(1 << 20);
+    let (mut r, mut w): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
+    let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: std::ptr::null_mut(), bInheritHandle: 1 };
+    // SAFETY: out pointers to locals; both ends inheritable.
+    assert_ne!(unsafe { CreatePipe(&mut r, &mut w, &sa, 0) }, 0);
+    // SAFETY: just created, owned by nothing else.
+    let (r, w) = unsafe { (OwnedHandle::from_raw_handle(r), OwnedHandle::from_raw_handle(w)) };
+    let (id, mut c) = start(&m, ctrl_close_helper("graceful", &dir.path().join("closed")));
+    c.until_contains("ready").await;
+    drop(w);
+    let reader = std::thread::spawn(move || {
+        let mut b = [0u8; 1];
+        let mut n = 0u32;
+        // SAFETY: a valid handle and buffer for a synchronous read.
+        let ok = unsafe { ReadFile(r.as_raw_handle(), b.as_mut_ptr(), 1, &mut n, std::ptr::null_mut()) } != 0;
+        (ok, std::io::Error::last_os_error().raw_os_error())
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !reader.is_finished() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let leaked = !reader.is_finished();
+    m.kill(id).unwrap();
+    c.until_exit(T).await;
+    assert!(!leaked, "the program holds the supervisor's inheritable pipe handle");
+    assert_eq!(reader.join().unwrap(), (false, Some(ERROR_BROKEN_PIPE as i32)));
+}
+
+/// A program's exit code reaches `Exited` whole: all 32 bits.
+#[tokio::test]
+async fn an_exit_code_with_every_bit_set_is_reported_whole() {
+    let m = Mgr::new(1 << 20);
+    let (_, mut c) = start(&m, spec("cmd.exe", &["/c", "exit -1"]));
+    assert_eq!(c.until_exit(T).await.1, Some(u32::MAX));
+}
+
+/// Closing a console whose program is still running ends the session at the pty layer: `on_exit`
+/// comes once the program has gone (through its CTRL_CLOSE_EVENT handler), and the reader drains
+/// and stops (its sender is dropped), with no output after the exit.
+#[test]
+fn closing_a_running_program_ends_its_reader_and_reports_the_exit() {
+    kaava_supervisor::dll_search::use_conpty_from(env!("KAAVA_CONPTY_VENDOR_DIR"));
+    enum Msg {
+        Out(Vec<u8>),
+        Exit(Option<u32>),
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("closed");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let exit_tx = tx.clone();
+    let h = pty::spawn(&ctrl_close_helper("graceful", &marker), move |b| drop(tx.send(Msg::Out(b.to_vec()))), move |c| {
+        drop(exit_tx.send(Msg::Exit(c)))
+    })
+    .expect("spawn");
+    let mut out = String::new();
+    while !out.contains("ready") {
+        match rx.recv_timeout(T).expect("no ready") {
+            Msg::Out(b) => out.push_str(&String::from_utf8_lossy(&b)),
+            Msg::Exit(c) => panic!("exited ({c:?}) before it was closed"),
+        }
+    }
+    let t0 = Instant::now();
+    h.kill().unwrap();
+    let code = loop {
+        match rx.recv_timeout(T).expect("no exit after the close") {
+            Msg::Out(_) => {}
+            Msg::Exit(c) => break c,
+        }
+    };
+    assert_eq!(code, Some(42), "not ended by its own close handler");
+    assert!(marker.exists());
+    assert!(t0.elapsed() < CLOSE_GRACE, "the close took {:?}", t0.elapsed());
+    drop(h);
+    match rx.recv_timeout(T) {
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {}
+        Ok(Msg::Out(b)) => panic!("output after exit: {:?}", String::from_utf8_lossy(&b)),
+        Ok(Msg::Exit(_)) => panic!("exit reported twice"),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("the reader thread did not finish"),
+    }
+}
+
+/// The program starts in the session's directory (not the supervisor's, nor the profile's).
+#[tokio::test]
+async fn the_program_starts_in_the_sessions_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = Mgr::new(1 << 20);
+    let mut s = spec("cmd.exe", &["/c", "echo cwd=%CD%=end"]);
+    s.cwd = dir.path().to_path_buf();
+    let (_, mut c) = start(&m, s);
+    let (out, _) = c.until_exit(T).await;
+    let flat: String = out.chars().filter(|ch| !ch.is_control()).collect::<String>().replace("\x1b", "");
+    let want = format!("cwd={}=end", dir.path().display());
+    assert!(out.contains(&want) || flat.contains(&want), "not started in {}: {out:?}", dir.path().display());
 }

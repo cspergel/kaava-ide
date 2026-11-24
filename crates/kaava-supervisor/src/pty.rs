@@ -1,7 +1,6 @@
 use std::{
     fmt,
-    io::{Read, Write},
-    os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle, RawHandle},
+    os::windows::io::{AsRawHandle, OwnedHandle, RawHandle},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -12,9 +11,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use crate::environment::EnvVars;
+use crate::{
+    conpty::{self, Command, PseudoConsole},
+    environment::EnvVars,
+};
 
 #[derive(Clone)]
 pub struct SpawnSpec {
@@ -24,9 +25,12 @@ pub struct SpawnSpec {
     pub cols: u16,
     pub rows: u16,
     /// `Some`: the exact environment (normal sessions — built by `spawn_spec`).
-    /// `None` (tests only): portable-pty's default, which on Windows is the supervisor's process
-    /// environment overlaid with the HKLM/HKCU registry environment values — not a plain inherit.
+    /// `None` (tests only): the supervisor's own process environment.
     pub env: Option<EnvVars>,
+    /// A session reopened into a terminal that already shows its text (none yet: every session is
+    /// new). Its console then starts at the terminal's cursor, as a restored Windows Terminal tab
+    /// does ([`conpty::session_flags`]).
+    pub restored: bool,
 }
 
 /// Prints variable names only: session environments carry user secrets (API keys, tokens), and a
@@ -41,6 +45,7 @@ impl fmt::Debug for SpawnSpec {
             .field("cols", &self.cols)
             .field("rows", &self.rows)
             .field("env", &env_names)
+            .field("restored", &self.restored)
             .finish()
     }
 }
@@ -51,35 +56,31 @@ pub const CLOSE_GRACE: Duration = Duration::from_secs(3);
 /// How long to wait for a terminated process to be gone (TerminateProcess only starts it).
 const TERMINATE_WAIT: Duration = Duration::from_secs(1);
 
-type Master = Box<dyn MasterPty + Send>;
-
 /// A running session's pseudoconsole and process.
 ///
-/// Dropping the last reference while the master is still here calls ClosePseudoConsole, which can
-/// block until the reader thread has drained conhost's final output — and the session manager's
-/// reader callback takes its `sessions` lock. So the last reference must never be dropped with
-/// that lock held. (In practice the master is always gone by then: the waiter takes it before
-/// `on_exit` runs and `kill` takes it first thing — but the session manager still releases its
-/// reference outside the lock.)
+/// Dropping the last reference while the console is still here calls ClosePseudoConsole, which
+/// (under the inbox conhost) can block until the reader thread has drained the host's final
+/// output — and the session manager's reader callback takes its `sessions` lock. So the last
+/// reference must never be dropped with that lock held. (In practice the console is always gone by
+/// then: the waiter takes it before `on_exit` runs and `kill` takes it first thing — but the
+/// session manager still releases its reference outside the lock.)
 pub struct PtyHandles {
-    master: Arc<Mutex<Option<Master>>>,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    console: Arc<Mutex<Option<PseudoConsole>>>,
+    writer: Arc<Mutex<conpty::Writer>>,
     process: Arc<Process>,
     kill_started: AtomicBool,
 }
 
 impl PtyHandles {
     pub fn write(&self, data: &[u8]) -> Result<()> {
-        let mut w = self.writer.lock().unwrap();
-        w.write_all(data)?;
-        w.flush()?;
+        self.writer.lock().unwrap().write_all(data)?;
         Ok(())
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
-        let guard = self.master.lock().unwrap();
-        let master = guard.as_ref().ok_or_else(|| anyhow!("session is closing or has exited"))?;
-        master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+        let guard = self.console.lock().unwrap();
+        let console = guard.as_ref().ok_or_else(|| anyhow!("session is closing or has exited"))?;
+        Ok(console.resize(cols, rows)?)
     }
 
     /// Ends the session the way closing a Windows Terminal tab does, without blocking the caller:
@@ -107,11 +108,11 @@ impl PtyHandles {
     /// ClosePseudoConsole can block until conhost has finished (it may wait for its last output to
     /// be read), so the close runs on a thread of its own while the reader keeps draining.
     fn close_console(&self) {
-        let master = self.master.lock().unwrap().take();
-        if let Some(master) = master {
-            // If no thread can be started, the closure (and so the master) is dropped right here:
+        let console = self.console.lock().unwrap().take();
+        if let Some(console) = console {
+            // If no thread can be started, the closure (and so the console) is dropped right here:
             // still a close, just a blocking one.
-            let _ = std::thread::Builder::new().name("pty-close".into()).spawn(move || drop(master));
+            let _ = std::thread::Builder::new().name("pty-close".into()).spawn(move || drop(console));
         }
     }
 }
@@ -130,13 +131,21 @@ pub fn kill_all(sessions: &[&PtyHandles]) {
     }
 }
 
-/// The child process, through our own duplicate of its handle.
-///
-/// Not portable-pty's `clone_killer()`: in 0.9.0 `WinChildKiller::kill` inverts the
-/// `TerminateProcess` result (returns `Err` on success, `Ok` on failure).
+/// The child process.
 struct Process(OwnedHandle);
 
 impl Process {
+    /// Waits for the process to end; its exit code, if Windows can tell it.
+    fn wait_for_exit(&self) -> Option<u32> {
+        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+        let mut code = 0u32;
+        // SAFETY: the handle is a valid process handle owned by `self`.
+        unsafe {
+            WaitForSingleObject(self.0.as_raw_handle(), INFINITE);
+            (GetExitCodeProcess(self.0.as_raw_handle(), &mut code) != 0).then_some(code)
+        }
+    }
+
     /// True once the process has exited; waits up to `timeout`.
     fn wait(&self, timeout: Duration) -> bool {
         use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
@@ -178,16 +187,20 @@ fn terminate_process(h: RawHandle) -> std::io::Result<()> {
 
 /// The console host's startup requests, each with the reply the supervisor sends for it.
 ///
-/// - CPR `ESC[6n`: portable-pty creates every pseudoconsole with `PSEUDOCONSOLE_INHERIT_CURSOR`,
-///   so the host asks where the cursor is, and the child cannot run until a report arrives. A new
-///   session's cursor is at the origin: `ESC[1;1R`.
-/// - DA1 `ESC[c`: OpenConsole (the bundled host) also asks for the terminal's device attributes
-///   and waits for them (up to about a second) before it starts the child. The reply is the one
-///   xterm.js gives, `ESC[?1;2c`, with no attribute 28: with 28, OpenConsole would use rectangular
-///   area operations (DECCRA), which xterm.js lacks (microsoft/terminal `getset.cpp`).
+/// - CPR `ESC[6n`: only from a console created with [`conpty::INHERIT_CURSOR`] (a restored
+///   session, and every session under the inbox conhost): the host asks where the cursor is, and
+///   the child cannot run until a report arrives. A session's cursor is at the origin when it
+///   starts: `ESC[1;1R`. Without the flag the host sends none, so the first CPR is the program's
+///   own, which the session's terminal must answer: it is not looked for.
+/// - DA1 `ESC[c`: OpenConsole (the bundled host) always asks for the terminal's device attributes
+///   (and with `INHERIT_CURSOR` waits for them, up to about a second, before it starts the child).
+///   The reply is the one xterm.js gives, `ESC[?1;2c`, with no attribute 28: with 28, OpenConsole
+///   would use rectangular area operations (DECCRA), which xterm.js lacks (microsoft/terminal
+///   `getset.cpp`).
 ///
 /// The inbox conhost sends only the CPR; OpenConsole sends `ESC[1t ESC[6n ESC[c ESC[?1004h
-/// ESC[?9001h`. (`ESC[1t`, de-iconify, asks nothing, and xterm.js ignores it.)
+/// ESC[?9001h`, without the `ESC[6n` for a new session. (`ESC[1t`, de-iconify, asks nothing, and
+/// xterm.js ignores it.)
 const STARTUP_REQUESTS: [(&[u8], &[u8]); 2] = [(b"\x1b[6n", b"\x1b[1;1R"), (b"\x1b[c", b"\x1b[?1;2c")];
 /// The requests are the host's very first output; stop looking (and holding bytes back) after this.
 const STARTUP_WINDOW: usize = 4096;
@@ -199,7 +212,6 @@ const STARTUP_WINDOW: usize = 4096;
 /// (a second CPR is an F3 keypress, a second DA1 typed text at the app's prompt), and replaying
 /// scrollback on every reattach would send another one. Each is answered once; a request split
 /// across reads is still found.
-#[derive(Default)]
 struct StartupRequests {
     /// A possible request at the end of the previous chunk, not yet forwarded.
     held: Vec<u8>,
@@ -209,6 +221,12 @@ struct StartupRequests {
 }
 
 impl StartupRequests {
+    /// For a console created with `flags`: the CPR is looked for only if it inherits the cursor.
+    fn new(flags: u32) -> Self {
+        let cpr = flags & conpty::INHERIT_CURSOR != 0;
+        Self { held: Vec::new(), seen: 0, answered: [!cpr, false], done: false }
+    }
+
     /// Appends the bytes of `chunk` to forward to `out`, and the replies to the requests it
     /// completed to `replies`, in the order they were asked.
     fn filter(&mut self, chunk: &[u8], out: &mut Vec<u8>, replies: &mut Vec<u8>) {
@@ -267,20 +285,73 @@ fn enable_ctrl_c_for_children() {
     unsafe { SetConsoleCtrlHandler(None, 0) };
 }
 
+/// How a reader that keeps finding output waiting paces its reads.
+///
+/// OpenConsole writes once per console write of the program (a line, for a test runner or the
+/// loadgen flood), and a read waiting on the pipe returns with each write: 61 000 reads a second
+/// under the loadgen flood, each a wakeup and a pass through the session. So once reads keep
+/// coming back at once ([`FLOOD_AFTER`] in a row, each within [`BUSY_WITHIN`] of being issued),
+/// the next read is issued no sooner than [`READ_INTERVAL`] after the last one: the lines collect
+/// in the pipe meanwhile (a 128 KiB quota, so the program does not block on it) and come back as
+/// one read. A read that had to wait for its output (the first after a quiet moment: a
+/// keystroke's echo) resets this, and one after a read of [`LARGE_READ`] or more is issued at once.
+#[derive(Debug, Default)]
+struct Pacer {
+    /// Reads in a row that came back within `BUSY_WITHIN`.
+    busy: u32,
+    last_issued: Option<Instant>,
+    last_len: usize,
+}
+
+/// See [`Pacer`].
+const BUSY_WITHIN: Duration = Duration::from_millis(1);
+/// See [`Pacer`].
+const FLOOD_AFTER: u32 = 8;
+/// See [`Pacer`].
+const READ_INTERVAL: Duration = Duration::from_millis(2);
+/// See [`Pacer`].
+const LARGE_READ: usize = READ_BUFFER / 2;
+/// The reader's buffer: as much as the pipe holds.
+const READ_BUFFER: usize = conpty::PIPE_QUOTA as usize;
+
+impl Pacer {
+    /// When the next read may be issued: `None` for at once.
+    fn next_read_at(&self) -> Option<Instant> {
+        let flooding = self.busy >= FLOOD_AFTER && self.last_len < LARGE_READ;
+        self.last_issued.filter(|_| flooding).map(|t| t + READ_INTERVAL)
+    }
+
+    /// A read issued at `issued` came back at `returned` with `len` bytes.
+    fn record(&mut self, issued: Instant, returned: Instant, len: usize) {
+        let waited = returned.saturating_duration_since(issued);
+        self.busy = if waited < BUSY_WITHIN { self.busy.saturating_add(1) } else { 0 };
+        self.last_issued = Some(issued);
+        self.last_len = len;
+    }
+}
+
 /// Starts `spec` in a new pseudoconsole. `on_output` runs on a reader thread for every chunk;
 /// `on_exit` runs exactly once, only after the reader has drained all output.
-pub fn spawn<O, E>(spec: &SpawnSpec, mut on_output: O, on_exit: E) -> Result<PtyHandles>
+pub fn spawn<O, E>(spec: &SpawnSpec, on_output: O, on_exit: E) -> Result<PtyHandles>
 where
     O: FnMut(&[u8]) + Send + 'static,
     E: FnOnce(Option<u32>) + Send + 'static,
 {
-    // Before portable-pty's first use: it loads conpty.dll on the first pseudoconsole.
+    let host = crate::dll_search::load_conpty().context("restrict DLL search path")?;
+    spawn_with_flags(spec, conpty::session_flags(host, spec.restored), on_output, on_exit)
+}
+
+/// [`spawn`] with the pseudoconsole's flags given, for probes and tests of the flags themselves.
+#[doc(hidden)]
+pub fn spawn_with_flags<O, E>(spec: &SpawnSpec, flags: u32, mut on_output: O, on_exit: E) -> Result<PtyHandles>
+where
+    O: FnMut(&[u8]) + Send + 'static,
+    E: FnOnce(Option<u32>) + Send + 'static,
+{
+    // Before the first pseudoconsole: the bundle is loaded by full path, never searched for.
     crate::dll_search::load_conpty().context("restrict DLL search path")?;
     enable_ctrl_c_for_children();
-    let pair = native_pty_system()
-        .openpty(PtySize { rows: spec.rows, cols: spec.cols, pixel_width: 0, pixel_height: 0 })
-        .context("openpty")?;
-    let mut cmd = CommandBuilder::new(&spec.program);
+    let mut cmd = Command::new(&spec.program);
     for a in &spec.args {
         cmd.arg(a);
     }
@@ -297,60 +368,45 @@ where
     cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
     // Everything fallible that does not need the child comes first, so fewer failures leave a
     // started child behind.
-    let mut reader = pair.master.try_clone_reader().context("pty reader")?;
-    let writer = Arc::new(Mutex::new(pair.master.take_writer().context("pty writer")?));
-    let mut child = pair
-        .slave
-        .spawn_command(cmd)
-        .with_context(|| format!("failed to start {}", spec.program.display()))?;
-    drop(pair.slave);
+    let (console, mut reader, writer) = PseudoConsole::open(spec.cols, spec.rows, flags).context("create pseudoconsole")?;
+    let cancel_reads = reader.canceller();
+    let writer = Arc::new(Mutex::new(writer));
+    let process = console.spawn(&cmd).with_context(|| format!("failed to start {}", spec.program.display()))?;
 
     // The child is running. Until the waiter thread owns it, every failure must terminate it, or it
     // would run on with nobody waiting for it.
-    let raw = child.as_raw_handle();
-    // SAFETY: `child` owns this handle and is alive here; we only borrow it long enough to duplicate it.
-    let duplicated = raw.map(|raw| unsafe { BorrowedHandle::borrow_raw(raw) }.try_clone_to_owned());
-    let process = match duplicated {
-        Some(Ok(handle)) => Arc::new(Process(handle)),
-        failed => {
-            match raw {
-                // Not `child.kill()`: portable-pty's kill would itself duplicate the handle, unwrapping.
-                Some(raw) => {
-                    let _ = terminate_process(raw);
-                }
-                None => {
-                    let _ = child.kill();
-                }
-            }
-            return Err(match failed {
-                Some(Err(e)) => anyhow::Error::from(e).context("duplicate process handle"),
-                _ => anyhow!("child has no process handle"),
-            });
-        }
-    };
-    let master = Arc::new(Mutex::new(Some(pair.master)));
+    let process = Arc::new(Process(process));
+    let console = Arc::new(Mutex::new(Some(console)));
 
     let (drained_tx, drained_rx) = mpsc::channel::<()>();
     // Only for answering the startup requests; released as soon as those are settled.
     let mut answer = Some(Arc::clone(&writer));
     let reader_thread = std::thread::Builder::new().name("pty-reader".into()).spawn(move || {
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut startup = StartupRequests::default();
+        let mut buf = vec![0u8; READ_BUFFER];
+        let mut startup = StartupRequests::new(flags);
         let (mut filtered, mut replies) = (Vec::new(), Vec::new());
+        let mut pacer = Pacer::default();
         loop {
+            if let Some(wait) = pacer.next_read_at().and_then(|at| at.checked_duration_since(Instant::now())) {
+                std::thread::sleep(wait);
+            }
+            let issued = Instant::now();
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 // Hot path once the startup requests are handled: the read buffer goes straight out.
-                Ok(n) if startup.done => on_output(&buf[..n]),
+                Ok(n) if startup.done => {
+                    pacer.record(issued, Instant::now(), n);
+                    on_output(&buf[..n]);
+                }
                 Ok(n) => {
+                    pacer.record(issued, Instant::now(), n);
                     filtered.clear();
                     replies.clear();
                     startup.filter(&buf[..n], &mut filtered, &mut replies);
                     if !replies.is_empty()
                         && let Some(answer) = &answer
                     {
-                        let mut w = answer.lock().unwrap();
-                        let _ = w.write_all(&replies).and_then(|()| w.flush());
+                        let _ = answer.lock().unwrap().write_all(&replies);
                     }
                     if startup.done {
                         answer = None;
@@ -375,15 +431,19 @@ where
         return Err(anyhow::Error::from(e).context("start pty reader thread"));
     }
 
-    let master_for_waiter = Arc::clone(&master);
+    let console_for_waiter = Arc::clone(&console);
+    let process_for_waiter = Arc::clone(&process);
     let waiter_thread = std::thread::Builder::new().name("pty-waiter".into()).spawn(move || {
-        let code = child.wait().ok().map(|s| s.exit_code());
+        let code = process_for_waiter.wait_for_exit();
         // Closing the pseudoconsole makes ConPTY flush and the reader hit EOF. Taken out of the mutex
         // before the drop, and no other lock is held here: the close may wait on the reader.
-        let closed = master_for_waiter.lock().unwrap().take();
+        let closed = console_for_waiter.lock().unwrap().take();
         drop(closed);
-        // Bounded so a misbehaving pipe can never swallow the exit event.
-        let _ = drained_rx.recv_timeout(Duration::from_secs(3));
+        // Bounded so a misbehaving pipe can never swallow the exit event; a read still blocked
+        // then is cancelled, so the reader thread ends too.
+        if drained_rx.recv_timeout(Duration::from_secs(3)).is_err() {
+            cancel_reads.cancel();
+        }
         on_exit(code);
     });
     if let Err(e) = waiter_thread {
@@ -391,7 +451,7 @@ where
         return Err(anyhow::Error::from(e).context("start pty waiter thread"));
     }
 
-    Ok(PtyHandles { master, writer, process, kill_started: AtomicBool::new(false) })
+    Ok(PtyHandles { console, writer, process, kill_started: AtomicBool::new(false) })
 }
 
 #[cfg(test)]
@@ -408,6 +468,7 @@ mod tests {
             cols: 80,
             rows: 24,
             env: Some(vec![(OsString::from("SECRET_TOKEN"), OsString::from("hunter2"))]),
+            restored: false,
         };
         let shown = format!("{spec:?}");
         assert!(shown.contains("SECRET_TOKEN") && shown.contains("pwsh.exe"), "{shown}");
@@ -420,7 +481,11 @@ mod tests {
     /// Feeds `chunks` through one filter; returns what it made of each chunk, and whether the
     /// filter is done after each.
     fn run(chunks: &[&[u8]]) -> (Vec<Filtered>, Vec<bool>) {
-        let mut f = StartupRequests::default();
+        run_with(conpty::INHERIT_CURSOR, chunks)
+    }
+
+    fn run_with(flags: u32, chunks: &[&[u8]]) -> (Vec<Filtered>, Vec<bool>) {
+        let mut f = StartupRequests::new(flags);
         let mut done = Vec::new();
         let out = chunks
             .iter()
@@ -491,27 +556,98 @@ mod tests {
         assert_eq!(done, vec![true, true]);
     }
 
-    /// The reader holds a writer reference only to answer the startup cursor request; holding it
-    /// until EOF would keep the input pipe open after every other handle is gone.
+    /// A new session's console (no inherit-cursor) asks only for the device attributes: a cursor
+    /// query after that is the program's, and passes through for the terminal to answer.
     #[test]
-    fn reader_releases_the_writer_once_the_cursor_request_is_answered() {
-        let spec = SpawnSpec {
-            program: PathBuf::from("cmd.exe"),
-            args: vec!["/k".into(), "echo kaava-%OS%-started".into()],
-            cwd: std::env::temp_dir(),
-            cols: 80,
-            rows: 24,
-            env: None,
-        };
-        let (tx, rx) = mpsc::channel();
-        let h = spawn(&spec, move |b| drop(tx.send(b.to_vec())), |_| {}).expect("spawn");
-        // The child runs only once the request is answered, so its output proves the answer was sent.
-        let mut seen = Vec::new();
-        while !String::from_utf8_lossy(&seen).contains("kaava-Windows_NT-started") {
-            seen.extend(rx.recv_timeout(Duration::from_secs(30)).expect("no output from cmd.exe"));
+    fn a_new_sessions_console_is_answered_only_its_device_attributes_request() {
+        let flags = conpty::GLYPH_WIDTH;
+        let (out, done) = run_with(flags, &[b"\x1b[1t\x1b[c\x1b[?1004h\x1b[?9001h", b"abc\x1b[6n"]);
+        assert_eq!(out, vec![pair(b"\x1b[1t\x1b[?1004h\x1b[?9001h", b"\x1b[?1;2c"), pair(b"abc\x1b[6n", b"")]);
+        assert_eq!(done, vec![true, true]);
+        // A cursor query before the device attributes one is the program's too.
+        let (out, _) = run_with(flags, &[b"\x1b[6n\x1b[c"]);
+        assert_eq!(out, vec![pair(b"\x1b[6n", b"\x1b[?1;2c")]);
+    }
+
+    /// The reader holds a writer reference only to answer the startup requests; holding it until
+    /// EOF would keep the input pipe open after every other handle is gone.
+    #[test]
+    fn reader_releases_the_writer_once_the_startup_requests_are_answered() {
+        // A new session, and a restored one (whose console asks for the cursor too).
+        for restored in [false, true] {
+            let spec = SpawnSpec {
+                program: PathBuf::from("cmd.exe"),
+                args: vec!["/k".into(), "echo kaava-%OS%-started".into()],
+                cwd: std::env::temp_dir(),
+                cols: 80,
+                rows: 24,
+                env: None,
+                restored,
+            };
+            let (tx, rx) = mpsc::channel();
+            let h = spawn(&spec, move |b| drop(tx.send(b.to_vec())), |_| {}).expect("spawn");
+            // A restored session's child runs only once its cursor request is answered, so its
+            // output proves the answer was sent; a new session's console asks only for DA1.
+            let mut seen = Vec::new();
+            while !String::from_utf8_lossy(&seen).contains("kaava-Windows_NT-started") {
+                seen.extend(rx.recv_timeout(Duration::from_secs(30)).expect("no output from cmd.exe"));
+            }
+            let refs = Arc::strong_count(&h.writer);
+            kill_all(&[&h]);
+            assert_eq!(refs, 1, "restored {restored}: the reader thread still holds the writer");
         }
-        let refs = Arc::strong_count(&h.writer);
-        kill_all(&[&h]);
-        assert_eq!(refs, 1, "the reader thread still holds the writer");
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// Feeds `pacer` reads of `len` bytes, each issued when the pacer allows (or at `at` for the
+    /// first) and back after `waited`; returns the time the last was issued.
+    fn reads(pacer: &mut Pacer, mut at: Instant, n: u32, waited: Duration, len: usize) -> Instant {
+        for _ in 0..n {
+            at = pacer.next_read_at().map_or(at, |t| t.max(at));
+            pacer.record(at, at + waited, len);
+            at += waited;
+        }
+        at
+    }
+
+    #[test]
+    fn a_session_that_waits_for_its_output_is_read_at_once() {
+        let mut p = Pacer::default();
+        assert_eq!(p.next_read_at(), None);
+        // Keystroke echoes: each read waited for its byte.
+        reads(&mut p, Instant::now(), 100, ms(5), 1);
+        assert_eq!(p.next_read_at(), None);
+        // A short burst (a prompt redrawn in a few writes) is not a flood.
+        reads(&mut p, Instant::now(), FLOOD_AFTER - 1, Duration::ZERO, 200);
+        assert_eq!(p.next_read_at(), None);
+    }
+
+    #[test]
+    fn a_flood_is_read_once_per_interval_until_a_read_has_to_wait() {
+        let mut p = Pacer::default();
+        let t0 = Instant::now();
+        let last = reads(&mut p, t0, FLOOD_AFTER, Duration::ZERO, 80);
+        let next = p.next_read_at().expect("not paced in a flood");
+        assert!(next >= last && next.duration_since(last) <= READ_INTERVAL, "{:?}", next.duration_since(last));
+        // Paced reads that still find output waiting stay paced, one interval apart.
+        p.record(next, next, 4000);
+        assert_eq!(p.next_read_at(), Some(next + READ_INTERVAL));
+        // The flood ends: a read waits for its output, and the next one is issued at once.
+        let after = next + READ_INTERVAL;
+        p.record(after, after + BUSY_WITHIN, 10);
+        assert_eq!(p.next_read_at(), None);
+    }
+
+    #[test]
+    fn a_read_that_fills_half_the_buffer_is_followed_at_once() {
+        let mut p = Pacer::default();
+        let last = reads(&mut p, Instant::now(), FLOOD_AFTER + 3, Duration::ZERO, 100);
+        p.record(last, last, LARGE_READ);
+        assert_eq!(p.next_read_at(), None, "the pipe is filling: no wait");
+        p.record(last, last, LARGE_READ - 1);
+        assert!(p.next_read_at().is_some());
     }
 }

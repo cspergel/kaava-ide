@@ -1,4 +1,5 @@
 pub mod backlog;
+pub mod conpty;
 pub mod dir_watch;
 pub mod dll_search;
 pub mod engine;

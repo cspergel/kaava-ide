@@ -61,6 +61,7 @@ fn flood(m: &SessionManager, lines: u64) -> (u32, u64, isize) {
         cols: 120,
         rows: 30,
         env: None,
+        restored: false,
     };
     let before = LIVE.load(Ordering::SeqCst);
     let id = m.spawn(Program::Shell, spec).expect("spawn").session_id;

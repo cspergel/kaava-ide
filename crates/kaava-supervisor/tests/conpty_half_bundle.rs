@@ -1,7 +1,7 @@
 //! A `conpty.dll` beside the supervisor without its `OpenConsole.exe` (a half-copied install) is
 //! not the bundle: `load_conpty` says the sessions get the inbox conhost, and they must, from
 //! kernel32's own ConPTY, not from that `conpty.dll` (which would quietly start the inbox conhost
-//! itself, while the process reports a module it never meant to load). portable-pty asks for
+//! itself, while the process reports a module it never meant to load). Nothing may load
 //! `conpty.dll` by bare name, so the application directory must not be searched. A test binary of
 //! its own (a fresh process in which ConPTY has not been loaded), for the reason in `dll_search.rs`.
 

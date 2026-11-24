@@ -60,6 +60,7 @@ fn ignoring_close(marker: &Path) -> SpawnSpec {
         cols: 80,
         rows: 24,
         env: None,
+        restored: false,
     }
 }
 

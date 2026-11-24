@@ -175,6 +175,37 @@ pub fn image_path(pid: u32) -> Option<std::path::PathBuf> {
     }
 }
 
+/// The command line `pid` was started with, if it can be read.
+pub fn command_line(pid: u32) -> Option<String> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, HANDLE},
+        System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(process: HANDLE, class: u32, info: *mut core::ffi::c_void, len: u32, ret: *mut u32) -> i32;
+    }
+    /// `ProcessCommandLineInformation`: a UNICODE_STRING, its text in the same buffer.
+    const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
+    // SAFETY: a handle opened and closed here; the buffer is 8-aligned and its size is passed.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u64; 8 * 1024];
+        let mut ret = 0u32;
+        let status = NtQueryInformationProcess(h, PROCESS_COMMAND_LINE_INFORMATION, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, &mut ret);
+        CloseHandle(h);
+        if status < 0 {
+            return None;
+        }
+        let len = (buf[0] & 0xFFFF) as usize / 2;
+        let text = buf[1] as *const u16;
+        Some(String::from_utf16_lossy(std::slice::from_raw_parts(text, len)))
+    }
+}
+
 /// `root` and all of its running descendants, each held open. A descendant whose parent has
 /// already exited is not found (Windows does not reparent), so take this while the tree is whole.
 pub fn process_tree(root: u32) -> Vec<Proc> {
