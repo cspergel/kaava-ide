@@ -4,9 +4,13 @@ import {
   claudeLikeText,
   countNodes,
   g7Cases,
+  guardNext,
+  guardRun,
+  idleGate,
   median,
   metricDeltas,
   parseEcho,
+  parseGuardLog,
   parseLoadSpec,
   summarize,
   verdict,
@@ -189,5 +193,138 @@ describe('summarize', () => {
     expect(s.a['K1.overhead']).toEqual({ median: 6.5, min: 6, max: 7, n: 2 });
     expect(s.a['K3.flood-later']).toEqual({ median: 30, min: 20, max: 40, n: 3 });
     expect(s.b['K1.overhead']).toEqual({ median: 7.5, min: 7.5, max: 7.5, n: 1 });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// The foreground guard: ui-perf.ps1 polls the foreground window and the last input while a run is
+// live and logs `t_ms phase front lastInputTick`; these turn the log into the run's verdict.
+
+/** A guard log line per sample: [t, phase, front (bool), lastInputTick]. */
+const glog = (rows) => rows.map(([t, ph, front, tick]) => `${t}\t${ph}\t${front ? 1 : 0}\t${tick}`).join('\r\n');
+
+describe('parseGuardLog', () => {
+  it('reads each sample, CRLF or LF, blank lines ignored', () => {
+    expect(parseGuardLog('0.5\tlaunch\t0\t100\r\n\n51.0\tdrive\t1\t4294967295\n')).toEqual([
+      { t: 0.5, phase: 'launch', front: false, tick: 100 },
+      { t: 51, phase: 'drive', front: true, tick: 4294967295 },
+    ]);
+  });
+  it('rejects a malformed line instead of skipping it', () => {
+    expect(() => parseGuardLog('0\tdrive\t2\t5')).toThrow(/line 1/);
+    expect(() => parseGuardLog('x\tdrive\t0\t5')).toThrow(/line 1/);
+    expect(() => parseGuardLog('0\tdrive\t0\t5\t6')).toThrow(/line 1/);
+    expect(() => parseGuardLog('0\tdrive\t0')).toThrow(/line 1/);
+  });
+});
+
+describe('guardRun', () => {
+  const quiet = (from, to, step, phase = 'drive', tick = 7) => {
+    const rows = [];
+    for (let t = from; t <= to; t += step) rows.push([t, phase, false, tick]);
+    return rows;
+  };
+
+  it('a run where the window never held the foreground and nobody typed is ok, 0 ms', () => {
+    const g = guardRun(parseGuardLog(glog([...quiet(0, 1000, 50, 'settle'), ...quiet(1050, 3000, 50)])));
+    expect(g).toMatchObject({ frontMs: 0, incidents: [], inputs: 0, verdict: 'ok' });
+  });
+
+  it('holds from the last sample before it took the foreground to the first sample after it gave it back (an upper bound)', () => {
+    // in front at 100 and 102 (the re-check right after a hand-back that failed), back at 103
+    const rows = [[0, 'launch', false, 7], [50, 'launch', false, 7], [100, 'launch', true, 7], [102, 'launch', true, 7], [103, 'launch', false, 7], [150, 'settle', false, 7]];
+    const g = guardRun(parseGuardLog(glog(rows)));
+    expect(g.frontMs).toBe(53);
+    expect(g.incidents).toEqual([{ at: 100, ms: 53, phase: 'launch' }]);
+    expect(g.verdict).toBe('ok');
+  });
+
+  it('sums every incident of the run, and fails at more than 200 ms in total, not at exactly 200', () => {
+    const at = (t0, ms) => [[t0, 'drive', false, 7], [t0 + 1, 'drive', true, 7], [t0 + ms, 'drive', false, 7]];
+    const exactly = guardRun(parseGuardLog(glog([...at(0, 100), ...at(1000, 100)])));
+    expect(exactly.frontMs).toBe(200);
+    expect(exactly.incidents).toHaveLength(2);
+    expect(exactly.verdict).toBe('ok');
+    const over = guardRun(parseGuardLog(glog([...at(0, 100), ...at(1000, 101)])));
+    expect(over.frontMs).toBe(201);
+    expect(over.verdict).toBe('fail-foreground');
+    expect(guardRun(parseGuardLog(glog([...at(0, 100), ...at(1000, 101)])), { maxFrontMs: 250 }).verdict).toBe('ok');
+  });
+
+  it('a window still in front at the last sample counts up to that sample; in front at the first, from it', () => {
+    const g = guardRun(parseGuardLog(glog([[10, 'launch', true, 7], [60, 'launch', false, 7], [900, 'stop', false, 7], [950, 'stop', true, 7], [1000, 'stop', true, 7]])));
+    expect(g.incidents).toEqual([{ at: 10, ms: 50, phase: 'launch' }, { at: 950, ms: 100, phase: 'stop' }]);
+    expect(g.frontMs).toBe(150);
+  });
+
+  it('input while the driver measures means the user was active: the run is retried, not counted', () => {
+    const rows = [...quiet(0, 500, 50, 'settle'), ...quiet(550, 1000, 50, 'drive'), [1050, 'drive', false, 9], ...quiet(1100, 2000, 50, 'drive', 9)];
+    const g = guardRun(parseGuardLog(glog(rows)));
+    expect(g.inputs).toBe(1);
+    expect(g.verdict).toBe('retry-user-active');
+  });
+
+  it('input before the driver starts (launch, settle, wait) or after it (stop) does not count', () => {
+    const rows = [[0, 'launch', false, 1], [50, 'settle', false, 2], [100, 'wait', false, 3], [150, 'drive', false, 3], [200, 'drive', false, 3], [250, 'stop', false, 4]];
+    const g = guardRun(parseGuardLog(glog(rows)));
+    expect(g.inputs).toBe(0);
+    expect(g.verdict).toBe('ok');
+  });
+
+  it('the first drive sample is compared with the sample before it, so input between the two counts', () => {
+    const g = guardRun(parseGuardLog(glog([[0, 'wait', false, 3], [50, 'drive', false, 4], [100, 'drive', false, 4]])));
+    expect(g.inputs).toBe(1);
+  });
+
+  it('a run that waited for the user and never reached the driver is skipped', () => {
+    const g = guardRun(parseGuardLog(glog([...quiet(0, 500, 50, 'settle'), ...quiet(550, 5000, 50, 'wait'), [5050, 'stop', false, 7]])));
+    expect(g.verdict).toBe('skip-user-active');
+  });
+
+  it('the foreground failure wins over the user being active', () => {
+    const rows = [[0, 'drive', false, 1], [1, 'drive', true, 2], [500, 'drive', false, 2]];
+    expect(guardRun(parseGuardLog(glog(rows))).verdict).toBe('fail-foreground');
+  });
+
+  it('an empty log is an error, not an ok run', () => {
+    expect(() => guardRun([])).toThrow();
+  });
+});
+
+describe('guardNext', () => {
+  it('counts an ok run; retries a user-active run until the retries are spent, then skips it', () => {
+    expect(guardNext('ok', 1, 2)).toBe('count');
+    expect(guardNext('retry-user-active', 1, 2)).toBe('retry');
+    expect(guardNext('retry-user-active', 2, 2)).toBe('retry');
+    expect(guardNext('retry-user-active', 3, 2)).toBe('skip');
+    expect(guardNext('skip-user-active', 1, 2)).toBe('retry');
+    expect(guardNext('skip-user-active', 3, 2)).toBe('skip');
+  });
+  it('never retries a run that held the foreground too long: it failed', () => {
+    expect(guardNext('fail-foreground', 1, 5)).toBe('fail');
+  });
+  it('an unknown verdict is an error', () => {
+    expect(() => guardNext('maybe', 1, 2)).toThrow();
+  });
+});
+
+describe('idleGate', () => {
+  it('goes once the user has been idle for at least the time asked, waits before, skips once the wait is spent', () => {
+    expect(idleGate(10_000, 0, { needMs: 10_000, maxWaitMs: 60_000 })).toBe('go');
+    expect(idleGate(9_999, 0, { needMs: 10_000, maxWaitMs: 60_000 })).toBe('wait');
+    expect(idleGate(9_999, 59_999, { needMs: 10_000, maxWaitMs: 60_000 })).toBe('wait');
+    expect(idleGate(9_999, 60_000, { needMs: 10_000, maxWaitMs: 60_000 })).toBe('skip');
+  });
+});
+
+describe('summarize and the guard', () => {
+  it('leaves out runs whose guard did not pass; runs without a guard (older results) still count', () => {
+    const runs = [
+      { bin: 'a', round: 1, measures: { x: 1 }, guard: { verdict: 'ok', frontMs: 0 } },
+      { bin: 'a', round: 1, measures: { x: 100 }, guard: { verdict: 'retry-user-active', frontMs: 0 } },
+      { bin: 'a', round: 2, measures: { x: 100 }, guard: { verdict: 'fail-foreground', frontMs: 300 } },
+      { bin: 'a', round: 3, measures: { x: 3 } },
+    ];
+    expect(summarize(runs).a.x).toEqual({ median: 2, min: 1, max: 3, n: 2 });
   });
 });

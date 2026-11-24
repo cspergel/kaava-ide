@@ -180,6 +180,16 @@ Every gate in this plan is a UI measure, and the G7 / whole-app harness of the l
   - A run whose page is hidden at its start or end fails instead of counting. The first full attempt was discarded for that reason: the user had minimized the window, so the page was hidden and the tab shown paused.
 - K3 is measured in Focus only, as planned. K4 and K5 are skipped until Tasks 5 and 13.
 
+**As built (the foreground guard, added after Task 8).** In Task 8's runs the measured window was still the foreground window at the 25 s check in 11 of 16 runs, so the user's keys could have gone into it. `ui-perf.ps1` now watches every UI run from the launch to the stop:
+- **Every 50 ms** (`-GuardMs`; about 63 ms with PowerShell's overhead), if any window of the desktop process is the foreground window, the foreground goes back to the window the user had last. That window is kept across runs. The hand-back tries, in order: `SetForegroundWindow`; the same with this thread attached to the foreground thread's input; `SwitchToThisWindow`; and as a last resort, minimize then restore without activation. It never sends input.
+  - The first smoke test showed why the layers are needed. The second launch in a row could not be handed back with a plain `SetForegroundWindow` (no valid target, then refused), and held the foreground for 6.2 s. With the layers, the attached-input step took it back.
+- **Each poll is logged** to `<run>.guard.tsv`: time, phase, in front or not, and the last-input tick (`GetLastInputInfo`). `ui-perf.mjs guard` turns the log into the run's verdict with `ui-perf-lib` `guardRun`, written to `<run>.guard.json` and into the run's JSON.
+  - The time in front is counted as an upper bound: each incident runs from the last poll before it to the first poll after it.
+  - **More than 200 ms in all fails the run** (`-MaxFrontMs`). Two failed runs stop the harness.
+- **The user's activity.** The driver starts only once the user has been idle for 10 s (`-UserIdleSeconds`, `idleGate`), waiting at most 300 s. Any input while the driver measures makes the run `retry-user-active`. Retries go up to 2 (`-Retries`, `guardNext`), and then the run is skipped. Retried, skipped and failed runs keep their files, and `summarize` leaves them out of the medians. The summary prints every run's foreground time, incidents, inputs and verdict.
+- **Tests:** 16 new in `ui-perf-lib.test.mjs`, seen failing first (no functions).
+  - **Mutants killed, 18 of 18:** the incident counted from its own poll, or to its last poll; failing at exactly 200 ms; the budget option ignored; input counted in every phase; the first drive poll not compared with the one before; a run that never drove not skipped; user activity winning over a foreground failure; an empty log passing; a foreground failure retried; the retries off by one; an unknown verdict counted; the idle gate strict; the idle gate never skipping; the summary counting rejected runs; the summary dropping runs that have no guard (older results); the parser accepting a bad flag; the parser accepting an extra field (it lived at first, so a test was added).
+
 ---
 
 ### Task 1: The design tokens in the app

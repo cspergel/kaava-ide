@@ -26,10 +26,16 @@
   default 1280x820, tab 1 shown.
 
   The measured window stays out of the user's way: it is moved right of every monitor as soon as
-  it exists (restored, never activated), the foreground is handed back if the launch took it (the
-  total is printed at the end), and Chromium's occlusion tracking is off so the page stays
-  visible and draws. "Focused" is CDP focus emulation. A run whose page is hidden at its start or
-  end fails instead of counting.
+  it exists (restored, never activated), and Chromium's occlusion tracking is off so the page
+  stays visible and draws. "Focused" is CDP focus emulation. A run whose page is hidden at its
+  start or end fails instead of counting.
+
+  The foreground guard watches every UI run from the launch to the stop: every -GuardMs it hands
+  the foreground back if the measured window has it, and logs the time it held it
+  (<run>.guard.tsv, .guard.json; the summary prints every run's). A run that held it for more than
+  -MaxFrontMs in all fails, and two such runs stop the harness. The driver starts only once the
+  user has been idle -UserIdleSeconds; input while it measures makes the run a retry. Neither kind
+  is counted in the medians.
 
 .EXAMPLE
   .\scripts\ui-perf.ps1 -BuildOnly -Label baseline-12cd364
@@ -58,11 +64,22 @@ param(
   [ValidateSet('', 'focus', 'agents')][string]$Layout = '',
   # With -Layout: reload the page once the preset is set, so the run starts in it (as with the
   # preset stored), instead of measuring the first shows right after a switch.
-  [switch]$LayoutAtStart
+  [switch]$LayoutAtStart,
+  # The foreground guard (see New-Guard): how often it polls while a run is live, in ms; the most
+  # the measured window may hold the foreground in one run before the run fails.
+  [ValidateRange(10, 1000)][int]$GuardMs = 50,
+  [int]$MaxFrontMs = 200,
+  # Measure only while the user is away: the driver starts once there has been no input for this
+  # long, waiting at most -UserWaitSeconds; a run with input while it measured is retried up to
+  # -Retries times, then skipped. Skipped and retried runs are recorded, never counted.
+  [int]$UserIdleSeconds = 10,
+  [int]$UserWaitSeconds = 300,
+  [int]$Retries = 2
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $driver = Join-Path $repo 'apps\desktop\scripts\ui-perf.mjs'
+$node = (Get-Command node -CommandType Application | Select-Object -First 1).Source
 if (-not $Source) { $Source = $repo }
 $desktopDir = Join-Path $Source 'apps\desktop'
 $scratch = Join-Path $env:TEMP 'kaava-look'
@@ -125,57 +142,165 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 
 Add-Type -Namespace UiPerf -Name User32 -ErrorAction SilentlyContinue -MemberDefinition @'
 [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+[StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
 [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
 [DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);
+[DllImport("user32.dll")] public static extern bool IsWindow(System.IntPtr h);
 [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n);
 [DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr h, System.IntPtr after, int x, int y, int cx, int cy, uint flags);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, out RECT r);
 [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
 [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(System.IntPtr c);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
+[DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+[DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO i);
+[DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+
+/// The process that owns the foreground window (0 when there is none), and that window.
+public static uint ForegroundPid(out System.IntPtr h) {
+  h = GetForegroundWindow();
+  uint pid = 0;
+  if (h != System.IntPtr.Zero) GetWindowThreadProcessId(h, out pid);
+  return pid;
+}
+
+/// The tick (GetTickCount, ms) of the user's last input anywhere in the session.
+public static uint LastInputTick() {
+  LASTINPUTINFO i = new LASTINPUTINFO();
+  i.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+  GetLastInputInfo(ref i);
+  return i.dwTime;
+}
+
+/// How long ago that was, in ms.
+public static uint IdleMs() { return unchecked((uint)System.Environment.TickCount - LastInputTick()); }
+
+[DllImport("user32.dll")] public static extern bool BringWindowToTop(System.IntPtr h);
+[DllImport("user32.dll")] public static extern void SwitchToThisWindow(System.IntPtr h, bool altTab);
+
+static bool Away(uint ourPid) { System.IntPtr h; return ForegroundPid(out h) != ourPid; }
+
+/// Takes the foreground away from the measured window (`ours`, of process `ourPid`) and gives it
+/// to `to`, the window the user had. Never sends input. Windows may refuse a background process's
+/// SetForegroundWindow, so each step is tried only while the measured window still has it:
+///   1 SetForegroundWindow(to); 2 the same with this thread attached to the foreground thread's
+///   input; 3 SwitchToThisWindow(to); 4 last resort: minimize the measured window (Windows then
+///   activates the next window) and restore it at once without activating it (its page is hidden
+///   for that moment, so that run is spoiled; it fails on its foreground time anyway).
+/// Returns the step after which the measured window no longer had the foreground, or -1.
+public static int HandBack(System.IntPtr to, System.IntPtr ours, uint ourPid) {
+  bool target = to != System.IntPtr.Zero && IsWindow(to);
+  if (target) {
+    SetForegroundWindow(to);
+    if (Away(ourPid)) return 1;
+    uint ignored;
+    uint fgThread = GetWindowThreadProcessId(GetForegroundWindow(), out ignored);
+    uint me = GetCurrentThreadId();
+    bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+    try { SetForegroundWindow(to); BringWindowToTop(to); } finally { if (attached) AttachThreadInput(me, fgThread, false); }
+    if (Away(ourPid)) return 2;
+    SwitchToThisWindow(to, true);
+    System.Threading.Thread.Sleep(5);
+    if (Away(ourPid)) return 3;
+  }
+  if (ours != System.IntPtr.Zero && IsWindow(ours)) {
+    ShowWindow(ours, 6); // SW_MINIMIZE: deactivates it, the next window is activated
+    ShowWindow(ours, 4); // SW_SHOWNOACTIVATE: restored where it was (off screen), not activated
+    if (Away(ourPid)) return 4;
+  }
+  return -1;
+}
 '@
 # Physical pixels, as the window itself uses (per-monitor aware v2).
 [void][UiPerf.User32]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))
 
 <#
-  The measured window is never where the user can see or type into it: the user works in other
-  windows on this PC. As soon as it exists it is moved right of every monitor (same size, not
-  activated, never minimized: a minimized page is hidden, and Kaava pauses the tab shown). If the
-  launch made it the foreground window (Windows allows that when the user has been idle a while),
-  the foreground goes back to the window that had it. Chromium's occlusion tracking is off
-  (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS below), so the page stays visible and draws there.
-  Returns how long the window was the foreground window, in ms (0 when it never was).
+  The foreground guard. The measured window is never where the user can see or type into it: the
+  user works in other windows on this PC.
+  - As soon as the window exists it is moved right of every monitor (same size, not activated,
+    never minimized: a minimized page is hidden, and Kaava pauses the tab shown); once a second it
+    is put back there if tao or WebView2 moved it, restored without activation if minimized.
+  - Every -GuardMs (50 ms) while the run is live (launch, settle, the wait for the user, the
+    driver, the stop), if the measured window (any window of the desktop process) is the
+    foreground window, the foreground goes straight back to the window the user had last (the one
+    in front before the launch, or since), and the result is checked at once.
+  - Each poll is logged (t, phase, in front, the last-input tick) to <run>.guard.tsv; ui-perf-lib
+    guardRun turns the log into the time the window held the foreground (an upper bound) and the
+    run's verdict: more than -MaxFrontMs in all fails the run.
+  Chromium's occlusion tracking is off (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS below), so the page
+  stays visible and draws off screen.
 #>
-function Move-WindowAway($p, [IntPtr]$previous) {
-  $t = [Diagnostics.Stopwatch]::StartNew()
-  do { Start-Sleep -Milliseconds 20; $p.Refresh() } while ($p.MainWindowHandle -eq [IntPtr]::Zero -and $t.Elapsed.TotalSeconds -lt 20)
-  $h = $p.MainWindowHandle
-  if ($h -eq [IntPtr]::Zero) { throw 'the desktop window never appeared' }
-  $x = [UiPerf.User32]::GetSystemMetrics(76) + [UiPerf.User32]::GetSystemMetrics(78) + 400 # right of the virtual screen
-  # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
-  [void][UiPerf.User32]::SetWindowPos($h, [IntPtr]::Zero, $x, 0, 0, 0, 0x0001 -bor 0x0004 -bor 0x0010)
-  $frontMs = 0
-  if ([UiPerf.User32]::GetForegroundWindow() -eq $h) {
-    $frontMs = [int]$t.Elapsed.TotalMilliseconds
-    if ($previous -ne [IntPtr]::Zero) { [void][UiPerf.User32]::SetForegroundWindow($previous) }
+function New-Guard($p) {
+  [pscustomobject]@{
+    P = $p; Pid = [uint32]$p.Id; Handle = [IntPtr]::Zero
+    Clock = [Diagnostics.Stopwatch]::StartNew(); AwayAt = -1e9
+    Samples = [Collections.Generic.List[string]]::new()
+    # How many hand-backs worked at each step of HandBack (1-4), and how many did not (-1).
+    Steps = @{ 1 = 0; 2 = 0; 3 = 0; 4 = 0; -1 = 0 }
   }
-  return $frontMs
 }
 
-# Keeps the window off screen and restored for $seconds (tao or WebView2 may move or show it again
-# while it starts); never activates it.
-function Wait-Away($p, [int]$seconds) {
-  for ($i = 0; $i -lt $seconds; $i++) {
-    Start-Sleep -Seconds 1
-    $h = $p.MainWindowHandle
-    $r = New-Object UiPerf.User32+RECT
-    [void][UiPerf.User32]::GetWindowRect($h, [ref]$r)
-    $x = [UiPerf.User32]::GetSystemMetrics(76) + [UiPerf.User32]::GetSystemMetrics(78) + 400
-    if ([UiPerf.User32]::IsIconic($h) -or $r.L -lt $x) {
-      if ([UiPerf.User32]::IsIconic($h)) { [void][UiPerf.User32]::ShowWindow($h, 4) } # SW_SHOWNOACTIVATE: restored where it was (off screen), not activated
-      [void][UiPerf.User32]::SetWindowPos($h, [IntPtr]::Zero, $x, 0, 0, 0, 0x0001 -bor 0x0004 -bor 0x0010)
-      "  the window came back on screen or minimized after $i s: moved away again"
+# The window the user had last: any foreground window that is not one of the harness's desktop
+# processes, kept across runs (so a run that starts while the previous run's window was briefly in
+# front still knows where to give the foreground back).
+$script:UserWindow = [IntPtr]::Zero
+$script:OurPids = [Collections.Generic.HashSet[uint32]]::new()
+function Update-UserWindow {
+  $fg = [IntPtr]::Zero
+  $fpid = [UiPerf.User32]::ForegroundPid([ref]$fg)
+  if ($fg -ne [IntPtr]::Zero -and $fpid -ne 0 -and -not $script:OurPids.Contains($fpid)) { $script:UserWindow = $fg }
+}
+
+function Get-AwayX { [UiPerf.User32]::GetSystemMetrics(76) + [UiPerf.User32]::GetSystemMetrics(78) + 400 } # right of the virtual screen
+
+function Add-GuardSample($g, [string]$phase, [bool]$front) {
+  $g.Samples.Add(('{0:F1}' -f $g.Clock.Elapsed.TotalMilliseconds) + "`t$phase`t$([int]$front)`t$([UiPerf.User32]::LastInputTick())")
+}
+
+# One poll: hand the foreground back if the measured window has it, log, keep the window away.
+function Step-Guard($g, [string]$phase) {
+  $fg = [IntPtr]::Zero
+  $front = [UiPerf.User32]::ForegroundPid([ref]$fg) -eq $g.Pid
+  Add-GuardSample $g $phase $front
+  if ($front) {
+    $step = [UiPerf.User32]::HandBack($script:UserWindow, $fg, $g.Pid)
+    $g.Steps[$step]++
+    $fg2 = [IntPtr]::Zero
+    Add-GuardSample $g $phase ([UiPerf.User32]::ForegroundPid([ref]$fg2) -eq $g.Pid)
+  } else {
+    Update-UserWindow
+  }
+  if ($g.Handle -eq [IntPtr]::Zero) {
+    $g.P.Refresh()
+    if ($g.P.MainWindowHandle -ne [IntPtr]::Zero) {
+      $g.Handle = $g.P.MainWindowHandle
+      # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+      [void][UiPerf.User32]::SetWindowPos($g.Handle, [IntPtr]::Zero, (Get-AwayX), 0, 0, 0, 0x0001 -bor 0x0004 -bor 0x0010)
+      $g.AwayAt = $g.Clock.Elapsed.TotalMilliseconds
     }
+  } elseif ($g.Clock.Elapsed.TotalMilliseconds - $g.AwayAt -ge 1000) {
+    $g.AwayAt = $g.Clock.Elapsed.TotalMilliseconds
+    $r = New-Object UiPerf.User32+RECT
+    [void][UiPerf.User32]::GetWindowRect($g.Handle, [ref]$r)
+    $x = Get-AwayX
+    $iconic = [UiPerf.User32]::IsIconic($g.Handle)
+    if ($iconic -or $r.L -lt $x) {
+      if ($iconic) { [void][UiPerf.User32]::ShowWindow($g.Handle, 4) } # SW_SHOWNOACTIVATE: restored where it was (off screen), not activated
+      [void][UiPerf.User32]::SetWindowPos($g.Handle, [IntPtr]::Zero, $x, 0, 0, 0, 0x0001 -bor 0x0004 -bor 0x0010)
+      "  the window came back on screen or minimized at $([int]($g.AwayAt / 1000)) s: moved away again"
+    }
+  }
+}
+
+# Polls until $until returns true or $ms have passed (when $ms > 0).
+function Watch-Guard($g, [string]$phase, [int]$ms, [scriptblock]$until) {
+  $t = [Diagnostics.Stopwatch]::StartNew()
+  while ($true) {
+    Step-Guard $g $phase
+    if ($until -and (& $until)) { return }
+    if ($ms -gt 0 -and $t.Elapsed.TotalMilliseconds -ge $ms) { return }
+    Start-Sleep -Milliseconds $GuardMs
   }
 }
 
@@ -204,16 +329,22 @@ function Stop-ScratchSupervisor([string]$binDir, [string]$state, $sup) {
   Remove-Item Env:KAAVA_STATE_DIR -ErrorAction SilentlyContinue
 }
 
-function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$round) {
-  $name = "run-$kase-$label-r$round"
+# A native command line for CreateProcess: each argument quoted (Windows PowerShell's Start-Process
+# joins an argument array with spaces and no quotes).
+function Join-Args([string[]]$a) { ($a | ForEach-Object { '"' + ($_ -replace '"', '\"') + '"' }) -join ' ' }
+
+# One UI run, watched by the guard throughout. Returns the guard's verdict line (ui-perf.mjs guard).
+function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$round, [int]$attempt) {
+  $name = "run-$kase-$label-r$round" + $(if ($attempt -gt 1) { "-a$attempt" } else { '' })
   $run = Join-Path $Out $name
   New-Item -ItemType Directory -Force (Join-Path $run 'state'), (Join-Path $run 'wv2') | Out-Null
   $state = Join-Path $run 'state'
   $L = $loads[$kase]
-  $sup = $null; $p = $null
+  $sup = $null; $p = $null; $g = $null
   # Native programs' stderr is not an error here: exit codes are checked.
   $ErrorActionPreference = 'Continue'
   $errFile = Join-Path $run 'driver.err'
+  $outFile = Join-Path $run 'driver.out'
   try {
     $sup = Start-ScratchSupervisor $binDir $state
     $ids = node $driver load $state $binDir $L.Spec '160x45' $run
@@ -222,29 +353,61 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
     Start-Sleep -Seconds $L.Wait
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $run 'wv2'
     # Chromium hides a page whose window other windows cover (native window occlusion), and Kaava
-    # then pauses the tab shown, as when minimized. The window is kept off screen (Move-WindowAway),
-    # so occlusion is turned off: the page stays visible.
+    # then pauses the tab shown, as when minimized. The window is kept off screen, so occlusion is
+    # turned off: the page stays visible.
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port --disable-features=CalculateNativeWinOcclusion"
-    $previous = [UiPerf.User32]::GetForegroundWindow()
+    Update-UserWindow
     $p = Start-Process -FilePath (Join-Path $binDir 'kaava-desktop.exe') -PassThru
+    [void]$script:OurPids.Add([uint32]$p.Id)
+    $g = New-Guard $p
     Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER, Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
-    $frontMs = Move-WindowAway $p $previous
-    $script:FrontMs += $frontMs
-    if ($frontMs -gt 0) { "  the launch took the foreground for $frontMs ms; handed back" }
-    Wait-Away $p $Settle
-    $fg = [UiPerf.User32]::GetForegroundWindow() -eq $p.MainWindowHandle
-    "  desktop pid $($p.Id) (window in front: $fg, off screen), supervisor pid $($sup.Id)"
-    $order = if ($round % 2 -eq 1) { 'A' } else { 'B' }
-    $secs = if ($kase -eq 'idle') { $IdleSeconds } else { $Seconds }
-    $layoutArgs = if ($Layout) { @('--layout', $Layout) + $(if ($LayoutAtStart) { @('--layout-reload', '1') } else { @() }) } else { @() }
-    $measures = node $driver drive $kase (Join-Path $Out "$name.json") --port $Port --state $state --desktop $p.Id --sessions $L.Sessions --order $order --seconds $secs --bin $label --round $round --repo $repo --front $fg @layoutArgs 2>$errFile
-    if ($LASTEXITCODE -ne 0) { throw "the driver failed: $(Get-Content $errFile -Raw)" }
-    "  $measures"
+    Watch-Guard $g 'launch' 20000 { $g.Handle -ne [IntPtr]::Zero }
+    if ($g.Handle -eq [IntPtr]::Zero) { throw 'the desktop window never appeared' }
+    Watch-Guard $g 'settle' ($Settle * 1000) $null
+    # Measure only while the user is away: wait until there has been no input for -UserIdleSeconds
+    # (ui-perf-lib idleGate), at most -UserWaitSeconds, else the run is skipped (and retried).
+    $waited = [Diagnostics.Stopwatch]::StartNew()
+    $gate = 'wait'
+    while ($true) {
+      $idle = [UiPerf.User32]::IdleMs()
+      $gate = if ($idle -ge $UserIdleSeconds * 1000) { 'go' } elseif ($waited.Elapsed.TotalMilliseconds -ge $UserWaitSeconds * 1000) { 'skip' } else { 'wait' }
+      if ($gate -ne 'wait') { break }
+      Watch-Guard $g 'wait' 1000 $null
+    }
+    if ($waited.Elapsed.TotalSeconds -ge 1) { "  waited $([int]$waited.Elapsed.TotalSeconds) s for the user to be idle $UserIdleSeconds s: $gate" }
+    if ($gate -eq 'go') {
+      $fg = [IntPtr]::Zero
+      $inFront = [UiPerf.User32]::ForegroundPid([ref]$fg) -eq $g.Pid
+      "  desktop pid $($p.Id) (window in front: $inFront, off screen), supervisor pid $($sup.Id)"
+      $order = if ($round % 2 -eq 1) { 'A' } else { 'B' }
+      $secs = if ($kase -eq 'idle') { $IdleSeconds } else { $Seconds }
+      $layoutArgs = if ($Layout) { @('--layout', $Layout) + $(if ($LayoutAtStart) { @('--layout-reload', '1') } else { @() }) } else { @() }
+      $argv = @($driver, 'drive', $kase, (Join-Path $Out "$name.json"), '--port', "$Port", '--state', $state, '--desktop', "$($p.Id)", '--sessions', "$($L.Sessions)", '--order', $order, '--seconds', "$secs", '--bin', $label, '--round', "$round", '--repo', $repo, '--front', "$inFront") + $layoutArgs
+      # The driver runs beside the guard, which keeps polling until it exits.
+      $dp = Start-Process -FilePath $node -ArgumentList (Join-Args $argv) -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+      $null = $dp.Handle # without this, Windows PowerShell loses the exit code
+      Watch-Guard $g 'drive' 0 { $dp.HasExited }
+      $dp.WaitForExit()
+      if ($dp.ExitCode -ne 0) { "  the driver failed: $(Get-Content $errFile -Raw)" }
+      else { "  $(Get-Content $outFile -Raw)".TrimEnd() }
+    }
   } finally {
-    if ($p) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; $p.WaitForExit(10000) | Out-Null }
+    if ($p) {
+      if ($g) { Step-Guard $g 'stop' }
+      Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; $p.WaitForExit(10000) | Out-Null
+      if ($g) { Step-Guard $g 'stop' }
+    }
     Start-Sleep -Seconds 2
     Stop-ScratchSupervisor $binDir $state $sup
   }
+  if (-not $g) { return $null }
+  $tsv = Join-Path $Out "$name.guard.tsv"
+  [IO.File]::WriteAllLines($tsv, $g.Samples)
+  $taken = ($g.Steps.Values | Measure-Object -Sum).Sum
+  if ($taken -gt 0) { "  the window was found in front $taken time(s); taken back by SetForegroundWindow $($g.Steps[1]), with attached input $($g.Steps[2]), SwitchToThisWindow $($g.Steps[3]), minimize and restore $($g.Steps[4]); not at all $($g.Steps[-1])" }
+  $verdictLine = node $driver guard $tsv --out (Join-Path $Out "$name.guard.json") --run (Join-Path $Out "$name.json") --max-front-ms $MaxFrontMs --attempt $attempt --retries $Retries
+  "  guard: $verdictLine"
+  return $verdictLine
 }
 
 function Invoke-EchoRun([string]$binDir, [string]$label, [int]$round) {
@@ -265,7 +428,6 @@ function Invoke-EchoRun([string]$binDir, [string]$label, [int]$round) {
   }
 }
 
-$script:FrontMs = 0
 $labels = @{}
 foreach ($b in $Bin) { $labels[$b] = ((Split-Path -Leaf $b) -replace '^bin-', '') + $(if ($Layout) { "@$Layout" + $(if ($LayoutAtStart) { '-start' } else { '' }) } else { '' }) }
 if ($Case -contains 'bundle') {
@@ -275,19 +437,34 @@ if ($Case -contains 'bundle') {
     else { "bundle $($labels[$b]): no bundle.json in $b" }
   }
 }
+$failedForeground = 0
 for ($r = 1; $r -le $Rounds; $r++) {
   $bins = if ($r % 2 -eq 1) { $Bin } else { @($Bin[($Bin.Count - 1)..0]) }
   foreach ($kase in $Case) {
     if ($kase -eq 'bundle') { continue }
     foreach ($b in $bins) {
-      "round $r, $kase, $($labels[$b])"
-      try {
-        if ($kase -eq 'echo') { Invoke-EchoRun $b $labels[$b] $r } else { Invoke-UiRun $b $labels[$b] $kase $r }
-      } catch {
-        "  FAILED: $($_.Exception.Message)"
+      # A run the user interrupted (input while it measured) is retried, up to -Retries times, then
+      # skipped (ui-perf-lib guardNext); every attempt keeps its files, and only an ok one counts.
+      for ($attempt = 1; ; $attempt++) {
+        "round $r, $kase, $($labels[$b])" + $(if ($attempt -gt 1) { ", attempt $attempt" } else { '' })
+        $next = 'count'
+        try {
+          if ($kase -eq 'echo') { Invoke-EchoRun $b $labels[$b] $r }
+          else {
+            $verdictLine = $null
+            Invoke-UiRun $b $labels[$b] $kase $r $attempt | ForEach-Object { if ("$_".StartsWith('{"verdict"')) { $verdictLine = "$_" } else { $_ } }
+            if ($verdictLine) { $next = ($verdictLine | ConvertFrom-Json).next }
+          }
+        } catch {
+          "  FAILED: $($_.Exception.Message)"
+        }
+        if ($next -eq 'fail') { $failedForeground++; "  FAILED: the measured window held the foreground for more than $MaxFrontMs ms; not counted" }
+        if ($next -eq 'skip') { "  SKIPPED: the user was active through $attempt attempt(s); not counted" }
+        if ($next -ne 'retry') { break }
+        "  the user was active: not counted, retrying"
       }
+      if ($failedForeground -ge 2) { throw "two runs held the foreground for more than $MaxFrontMs ms: stopping, so no window of the harness keeps taking the user's place" }
     }
   }
 }
-"the measured window was the foreground window for $script:FrontMs ms in all (launches that took it, before it was handed back)"
 node $driver summary $Out

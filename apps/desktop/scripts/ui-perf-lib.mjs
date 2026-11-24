@@ -187,6 +187,9 @@ export function parseEcho(text) {
 export function summarize(runs) {
   const vals = {};
   for (const run of runs) {
+    // A run the foreground guard did not pass (the user was active, or the window held the
+    // foreground too long) is recorded, never counted. Older runs have no guard.
+    if (run.guard && run.guard.verdict !== 'ok') continue;
     const byBin = (vals[run.bin] ??= {});
     for (const [name, v] of Object.entries(run.measures)) {
       const xs = (byBin[name] ??= []);
@@ -202,4 +205,82 @@ export function summarize(runs) {
     }
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The foreground guard. While a run is live, ui-perf.ps1 polls (every -GuardMs, 50 ms by default)
+// which window is the foreground window and when the user last gave input (GetLastInputInfo), hands
+// the foreground straight back whenever the measured window has it, and logs one line per poll:
+// `t_ms <TAB> phase <TAB> front (0|1) <TAB> lastInputTick`. Phases: launch (until the window is
+// off screen), settle, wait (for the user to be idle), drive (the driver measuring), stop.
+
+const PHASES = new Set(['launch', 'settle', 'wait', 'drive', 'stop']);
+
+/** The guard log's samples, `{ t, phase, front, tick }`; a malformed line is an error. */
+export function parseGuardLog(text) {
+  const out = [];
+  text.split(/\r?\n/).forEach((line, i) => {
+    if (line.trim() === '') return;
+    const f = line.split('\t');
+    const t = Number(f[0]);
+    const tick = Number(f[3]);
+    if (f.length !== 4 || f[0] === '' || !Number.isFinite(t) || !PHASES.has(f[1]) || (f[2] !== '0' && f[2] !== '1') || f[3] === '' || !Number.isInteger(tick))
+      throw new Error(`guard log line ${i + 1} is malformed: ${JSON.stringify(line)}`);
+    out.push({ t, phase: f[1], front: f[2] === '1', tick });
+  });
+  return out;
+}
+
+/**
+ * One run's guard: how long the measured window held the foreground, whether the user gave input
+ * while the driver measured, and the verdict.
+ * - Each incident (consecutive samples with the window in front) is counted from the last sample
+ *   before it to the first sample after it: the window may have taken the foreground just after
+ *   the earlier poll and given it back just before the later one, so this is an upper bound.
+ * - An input is a change of the last-input tick from one sample to the next, counted when the
+ *   later sample is in the drive phase.
+ * - Verdicts: `fail-foreground` (held it for more than `maxFrontMs` in total), else
+ *   `skip-user-active` (it waited for the user and never reached the driver), else
+ *   `retry-user-active` (input while the driver measured), else `ok`.
+ */
+export function guardRun(samples, { maxFrontMs = 200 } = {}) {
+  if (samples.length === 0) throw new Error('an empty guard log: the run was not watched');
+  const incidents = [];
+  for (let i = 0; i < samples.length; i++) {
+    if (!samples[i].front) continue;
+    let j = i;
+    while (j + 1 < samples.length && samples[j + 1].front) j++;
+    const from = i > 0 ? samples[i - 1].t : samples[i].t;
+    const to = j + 1 < samples.length ? samples[j + 1].t : samples[j].t;
+    incidents.push({ at: samples[i].t, ms: +(to - from).toFixed(1), phase: samples[i].phase });
+    i = j;
+  }
+  const frontMs = +incidents.reduce((a, x) => a + x.ms, 0).toFixed(1);
+  let inputs = 0;
+  for (let i = 1; i < samples.length; i++) if (samples[i].phase === 'drive' && samples[i].tick !== samples[i - 1].tick) inputs++;
+  const drove = samples.some((s) => s.phase === 'drive');
+  const waited = samples.some((s) => s.phase === 'wait');
+  const verdict = frontMs > maxFrontMs ? 'fail-foreground' : !drove && waited ? 'skip-user-active' : inputs > 0 ? 'retry-user-active' : 'ok';
+  return { frontMs, incidents, inputs, verdict, maxFrontMs };
+}
+
+/**
+ * What the harness does with a run after its guard: `count` it, `retry` it (the user was active;
+ * `attempt` is 1 for the first try, so a run gets `retries` more tries), `skip` it once the
+ * retries are spent, or `fail` it (it held the foreground too long: never retried).
+ */
+export function guardNext(verdict, attempt, retries) {
+  if (verdict === 'ok') return 'count';
+  if (verdict === 'fail-foreground') return 'fail';
+  if (verdict === 'retry-user-active' || verdict === 'skip-user-active') return attempt <= retries ? 'retry' : 'skip';
+  throw new Error(`unknown guard verdict ${verdict}`);
+}
+
+/**
+ * Before the driver starts: `go` once the user has been idle for `needMs`, `wait` before that, and
+ * `skip` once `maxWaitMs` has been spent waiting. ui-perf.ps1 applies the same rule each poll.
+ */
+export function idleGate(idleMs, waitedMs, { needMs, maxWaitMs }) {
+  if (idleMs >= needMs) return 'go';
+  return waitedMs >= maxWaitMs ? 'skip' : 'wait';
 }

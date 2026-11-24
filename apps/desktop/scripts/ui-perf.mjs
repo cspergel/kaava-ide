@@ -13,12 +13,16 @@
 //       typical (K9). Every case also counts the DOM (K6) and reads the window's size.
 //   node ui-perf.mjs bundle <distdir> [--out F --bin L --round N]   K7: the assets' sizes (raw, gzip)
 //   node ui-perf.mjs echo <bench output> [--out F --bin L --round N] K8: the echo bench's percentiles
-//   node ui-perf.mjs summary <outdir>          medians and ranges of every run in <outdir>
+//   node ui-perf.mjs guard <guard.tsv> --out F [--run run.json] [--max-front-ms 200] [--attempt N --retries N]
+//       the foreground guard's verdict on one run (ui-perf-lib guardRun), written to F and into
+//       run.json (when the driver wrote one) as `guard`; prints it with what to do next
+//   node ui-perf.mjs summary <outdir>          medians and ranges of every counted run in <outdir>,
+//                                              and every run's foreground time and guard verdict
 import { spawn } from 'node:child_process';
-import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { G7_ORDERS, claudeLikeText, countNodes, metricDeltas, parseEcho, parseLoadSpec, summarize } from './ui-perf-lib.mjs';
+import { G7_ORDERS, claudeLikeText, countNodes, guardNext, guardRun, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, summarize } from './ui-perf-lib.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const [cmd, ...rest] = process.argv.slice(2);
@@ -342,8 +346,18 @@ function summary(dir) {
     const r = JSON.parse(readFileSync(path.join(dir, name), 'utf8').replace(/^﻿/, ''));
     if (r.bin && r.measures) runs.push(r);
   }
+  // Every guard, counted or not, from its own file (a run the driver never finished has no run JSON).
+  const guards = [];
+  for (const name of readdirSync(dir)) if (name.endsWith('.guard.json')) guards.push({ name: name.replace(/\.guard\.json$/, ''), ...JSON.parse(readFileSync(path.join(dir, name), 'utf8')) });
+  if (guards.length > 0) {
+    guards.sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
+    console.log('== foreground guard (ms the measured window was the foreground window, upper bound; inputs while measuring)');
+    for (const g of guards) console.log(`  ${g.name.padEnd(48)} ${String(g.frontMs).padStart(7)} ms  ${String(g.incidents.length).padStart(2)} incident(s)  inputs ${String(g.inputs).padStart(3)}  ${g.verdict} -> ${g.next}`);
+    const total = guards.reduce((a, g) => a + g.frontMs, 0);
+    console.log(`  total ${+total.toFixed(1)} ms over ${guards.length} runs; counted ${guards.filter((g) => g.verdict === 'ok').length}, retried or skipped ${guards.filter((g) => g.verdict.endsWith('user-active')).length}, failed ${guards.filter((g) => g.verdict === 'fail-foreground').length}`);
+  }
   const s = summarize(runs);
-  writeFileSync(path.join(dir, 'summary.json'), JSON.stringify({ runs: runs.length, summary: s }, null, 2));
+  writeFileSync(path.join(dir, 'summary.json'), JSON.stringify({ runs: runs.length, counted: runs.filter((r) => !r.guard || r.guard.verdict === 'ok').length, guards, summary: s }, null, 2));
   for (const [bin, measures] of Object.entries(s)) {
     console.log(`== ${bin}`);
     for (const [name, v] of Object.entries(measures).sort(([a], [b]) => a.localeCompare(b, 'en', { numeric: true })))
@@ -367,6 +381,18 @@ else if (cmd === 'bundle' || cmd === 'echo') {
   if (f.out) writeFileSync(f.out, JSON.stringify(run, null, 2));
   console.log(JSON.stringify(run.measures));
 } else if (cmd === 'summary') summary(f._[0]);
+else if (cmd === 'guard') {
+  const g = guardRun(parseGuardLog(readFileSync(f._[0], 'utf8')), { maxFrontMs: Number(f['max-front-ms'] ?? 200) });
+  g.attempt = Number(f.attempt ?? 1);
+  g.next = guardNext(g.verdict, g.attempt, Number(f.retries ?? 0));
+  writeFileSync(f.out, JSON.stringify(g, null, 2));
+  if (f.run && existsSync(f.run)) {
+    const run = JSON.parse(readFileSync(f.run, 'utf8'));
+    run.guard = g;
+    writeFileSync(f.run, JSON.stringify(run, null, 2));
+  }
+  console.log(JSON.stringify({ verdict: g.verdict, next: g.next, frontMs: g.frontMs, incidents: g.incidents.length, inputs: g.inputs }));
+}
 else {
   console.error('usage: node ui-perf.mjs load|drive|bundle|echo|summary …');
   process.exit(2);
