@@ -10,6 +10,12 @@
 //! The history is split in two (the plan's memory strategy): the `Term` keeps the screen and the
 //! newest [`hot_lines`] history rows (the part that reflows), and whole logical lines older than
 //! that move to the [`cold::Cold`] history, serialized as VT text.
+//!
+//! A session feeds it with [`Engine::feed_deferred`]: plain lines (printed text, SGRs and CR LF,
+//! nothing that wraps) are held back and only parsed once something reads the engine
+//! ([`Engine::settle`]), and those that enough plain lines after them would scroll out of
+//! everything the engine keeps are dropped without being parsed (`plain`). A flood of short
+//! lines then costs a scan of its bytes, not a row and a cold line each (G1 of the plan).
 use alacritty_terminal::{
     event::{Event, EventListener},
     grid::Dimensions,
@@ -19,10 +25,9 @@ use alacritty_terminal::{
 
 pub mod canonical;
 pub mod cold;
+mod plain;
 pub mod snapshot;
 pub mod width;
-
-
 
 /// Bytes of cells the hot history may hold (the plan's memory strategy).
 pub const HOT_BUDGET: usize = 3 * 512 * 1024;
@@ -48,6 +53,19 @@ const FEED_STEP: usize = 1024;
 /// byte) can exceed it within one step; their oldest rows are then dropped, as any history cap
 /// drops them. Rows are allocated as they are used (P1), so the cap costs no memory by itself.
 const HISTORY_HEADROOM: usize = DRAIN_SLACK + 4 * FEED_STEP;
+/// Plain lines held beyond [`Engine::keep_lines`] are dropped once there are this many more.
+const DROP_BATCH: usize = 512;
+/// At most this many bytes of plain lines are held (wide rows of long lines: each a hot row's
+/// worth); past it, the oldest are parsed.
+const HELD_MAX: usize = 1024 * 1024;
+/// Lines more than the screen, the hot history and the cold history's lines that are held
+/// before any is dropped (the cursor's row, and a margin).
+const KEEP_MARGIN: usize = 64;
+/// Plain lines are looked for again after output that is not one (from the next line's start)
+/// this many times a feed, while this much of it is left: a flood's first piece holds its tail,
+/// and other output costs a few scans of it at most.
+const HOLD_TRIES: usize = 4;
+const HOLD_MIN: usize = 4096;
 
 /// Synchronized updates are never held (see the module docs).
 #[derive(Default)]
@@ -77,6 +95,10 @@ pub struct Engine {
     clears: u64,
     /// ConPTY's win32-input-mode (`?9001`): ignored by the engine, carried by a snapshot.
     win32: bool,
+    /// Plain lines held back, not parsed yet (see the module docs).
+    held: plain::Pending,
+    /// Plain lines dropped unparsed so far.
+    dropped: u64,
 }
 
 /// History rows the hot part keeps at `cols` × `rows`.
@@ -104,11 +126,140 @@ impl Engine {
         let term = Term::new(config(c, r), &TermSize::new(c, r), Silent);
         let mut cold = cold::Cold::default();
         cold.set_max_lines(cold::max_lines(hot_lines(c, r)));
-        Self { term, parser: Processor::new(), cold, clears: 0, win32: false }
+        Self { term, parser: Processor::new(), cold, clears: 0, win32: false, held: plain::Pending::default(), dropped: 0 }
     }
 
     /// Applies delivered output; whole lines leaving the hot history go to the cold history.
     pub fn feed(&mut self, bytes: &[u8]) {
+        self.settle();
+        self.parse(bytes);
+    }
+
+    /// Applies delivered output as [`Engine::feed`] does, but plain lines may be held back (see
+    /// the module docs) until [`Engine::settle`]: the engine must be settled before it is read.
+    pub fn feed_deferred(&mut self, mut bytes: &[u8]) {
+        // Lines can be held from a line's start on: up to there (from `from`), the bytes are
+        // parsed, a few times a feed. A feed's end after a line feed ends nothing (no print run
+        // is open), so the terminal is as if it had parsed all of it at once.
+        let mut tries = 0;
+        // Where the last try found a byte that is no plain line's.
+        let mut failed: Option<usize> = None;
+        loop {
+            if self.held.is_empty() && (failed.is_some() || !self.can_hold()) {
+                tries += 1;
+                let from = failed.take().unwrap_or(0);
+                let line_end = memchr::memmem::find(&bytes[from..], b"\r\n").map(|p| from + p + 2);
+                let Some(end) = line_end.filter(|&end| tries <= HOLD_TRIES && bytes.len() - end >= HOLD_MIN) else {
+                    return self.parse(bytes);
+                };
+                self.parse(&bytes[..end]);
+                bytes = &bytes[end..];
+                if !self.can_hold() {
+                    continue;
+                }
+            }
+            if self.held.is_empty() {
+                self.held.start();
+            }
+            match self.held.push(bytes, self.term.columns()) {
+                Ok(()) => break,
+                Err(at) => {
+                    // Not a plain line: what is held, then this, are parsed (the plain lines
+                    // after it may be held again).
+                    self.settle();
+                    failed = Some(at);
+                }
+            }
+        }
+        let (rows, hot) = (self.term.screen_lines(), hot_lines(self.term.columns(), self.term.screen_lines()));
+        if self.held.old_rows {
+            // The oldest cold lines are among the rows the held lines push out of the cold
+            // history's 10 000 (each held line reaches it but the screen's and the hot rows):
+            // they go now, as they would then, so that the held bytes take their room.
+            let gone = (self.cold.line_count() + self.held.lines()).saturating_sub(cold::SCROLLBACK_LINES + rows + hot + 2);
+            if gone > 0 {
+                self.cold.forget_lines(gone);
+            }
+        }
+        let keep = self.keep_lines();
+        if self.held.lines() > keep + DROP_BATCH {
+            self.drop_held(keep);
+        } else if self.held.len() > HELD_MAX
+            && let Some((lines, end)) = self.held.mark_within(HELD_MAX / 2)
+        {
+            self.parse_held(lines, end);
+        }
+    }
+
+    /// Parses whatever plain lines are held (see [`Engine::feed_deferred`]).
+    pub fn settle(&mut self) {
+        if !self.held.is_empty() {
+            let end = self.held.end();
+            self.parse_held(self.held.lines(), end);
+        }
+        self.held.clear();
+    }
+
+    /// Bytes of plain lines held, not parsed yet.
+    pub fn held_bytes(&self) -> usize {
+        self.held.len()
+    }
+
+    /// Plain lines dropped unparsed so far (a test tool).
+    pub fn lines_dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    /// Plain lines can be held from here on: the parser is at rest and the terminal is where
+    /// `Term::skip_plain_lines` can stand in for them (P27).
+    fn can_hold(&self) -> bool {
+        self.parser.is_ground() && self.term.can_skip_plain_lines()
+    }
+
+    /// Plain lines held at least: as many lines after any line scroll its row out of the screen,
+    /// the hot history and the cold history's lines (each plain line is one row).
+    fn keep_lines(&self) -> usize {
+        let (cols, rows) = (self.term.columns(), self.term.screen_lines());
+        rows + hot_lines(cols, rows) + DRAIN_SLACK + cold::SCROLLBACK_LINES + KEEP_MARGIN
+    }
+
+    /// Drops the oldest plain lines held but at least `keep` (to a mark), unparsed: the lines
+    /// after them scroll out every row they would have printed, and the rows the engine had
+    /// when they started to be held. Their pen is parsed, and their line feeds counted (P27).
+    fn drop_held(&mut self, keep: usize) {
+        let Some((lines, end)) = self.held.mark_keeping(keep) else { return };
+        let mut sgrs = Vec::new();
+        self.held.pen_sgrs(end, &mut sgrs);
+        if !sgrs.is_empty() {
+            self.parser.advance(&mut self.term, &sgrs);
+        }
+        if std::mem::take(&mut self.held.old_rows) {
+            // Every row the engine had goes before the held lines' last `keep`: through the cold
+            // history now, as it would then, and their memory with them (each parse ends with a
+            // drain, so P24 keeps no more rows cached than its minimum).
+            self.drain(0);
+            self.cold.forget_lines(self.cold.line_count());
+        }
+        self.term.skip_plain_lines(lines);
+        self.held.pop_front(lines, end);
+        self.dropped += lines as u64;
+    }
+
+    /// Parses the `lines` oldest plain lines held, up to offset `end`, in the pieces they came in.
+    fn parse_held(&mut self, lines: usize, end: u64) {
+        let mut held = std::mem::take(&mut self.held);
+        let (bytes, cuts) = held.pieces(end);
+        let mut start = 0;
+        for cut in cuts {
+            self.parse(&bytes[start..cut]);
+            start = cut;
+        }
+        held.pop_front(lines, end);
+        self.held = held;
+    }
+
+    /// Parses `bytes`; whole lines leaving the hot history go to the cold history.
+    fn parse(&mut self, bytes: &[u8]) {
         for step in bytes.chunks(FEED_STEP) {
             // xterm.js's rows above the `Term`'s own history: ED 3 moves the saved cursor by them.
             self.term.set_rows_above(self.cold.rows_at(self.term.columns()));
@@ -151,6 +302,7 @@ impl Engine {
     /// nothing, but one that only clamps to it still runs (it clears a pending wrap and the scroll
     /// region).
     pub fn resize(&mut self, cols: u16, rows: u16) {
+        self.settle();
         if (cols as usize, rows as usize) == (self.term.columns(), self.term.screen_lines()) {
             return;
         }
@@ -171,25 +323,30 @@ impl Engine {
     /// (row, column). Origin mode is ignored, and the column is `cols + 1` while a wrap is pending
     /// (xterm.js's `x == cols`), `cols + 2` after a zero-width char there (P23: `x == cols + 1`).
     pub fn cursor_report(&self) -> (usize, usize) {
+        assert!(self.held.is_empty(), "the engine is read before it is settled");
         (self.term.grid().cursor.point.line.0 as usize + 1, self.term.xterm_cursor_x() + 1)
     }
 
     pub fn mode(&self) -> TermMode {
+        debug_assert!(self.held.is_empty(), "the engine is read before it is settled");
         *self.term.mode()
     }
 
     /// The terminal, for reading its state (the snapshot serializer, test tools).
     pub fn term(&self) -> &Term<Silent> {
+        debug_assert!(self.held.is_empty(), "the engine is read before it is settled");
         &self.term
     }
 
     /// The cold history: whole logical lines older than the hot history, as VT text.
     pub fn cold(&self) -> &cold::Cold {
+        debug_assert!(self.held.is_empty(), "the engine is read before it is settled");
         &self.cold
     }
 
     /// Appends the snapshot: a VT stream that rebuilds this state in a terminal just reset.
     pub fn snapshot(&self, out: &mut Vec<u8>) {
+        assert!(self.held.is_empty(), "the engine is read before it is settled");
         snapshot::write(&self.term, &self.cold, self.win32, out)
     }
 
@@ -492,5 +649,378 @@ mod tests {
         // Lines after it go cold again.
         e.feed(lines.as_bytes());
         assert!(e.cold().line_count() > 100);
+    }
+
+    // Plain lines held back (`feed_deferred`, `plain`): an engine fed that way and settled is the
+    // engine fed every byte (`feed`, in the same chunks), whatever it dropped unparsed.
+
+    /// The two engines are the same: their snapshots (the cold history too), their canonical
+    /// dumps (hot rows, screen, cursor, saved cursor, pens, modes) and their CPR.
+    fn same(a: &Engine, b: &Engine, what: &str) {
+        let (mut sa, mut sb) = (Vec::new(), Vec::new());
+        a.snapshot(&mut sa);
+        b.snapshot(&mut sb);
+        if sa != sb {
+            let at = sa.iter().zip(&sb).position(|(x, y)| x != y).unwrap_or(sa.len().min(sb.len()));
+            let from = at.saturating_sub(80);
+            panic!(
+                "{what}: the snapshots differ at byte {at} ({} vs {} bytes):\n  fed:     {:?}\n  dropped: {:?}",
+                sa.len(),
+                sb.len(),
+                String::from_utf8_lossy(&sa[from..(at + 80).min(sa.len())]),
+                String::from_utf8_lossy(&sb[from..(at + 80).min(sb.len())])
+            );
+        }
+        assert_eq!(canonical::dump(a), canonical::dump(b), "{what}");
+        assert_eq!(a.cursor_report(), b.cursor_report(), "{what}");
+    }
+
+    /// What reveals the state a snapshot cannot hold: the saved cursor (DECRC, after ED 3 moved
+    /// it by the history), and a print, a CPR's position and a reverse index there.
+    const REVEAL: &[u8] = b"\x1b8R\x1b[3J\x1b8S\x1bMT\x1b[999;1HU\r\n";
+
+    pub(super) struct Rng(pub(super) u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            // xorshift64*
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+        pub(super) fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+        pub(super) fn pick<'a, T>(&mut self, v: &'a [T]) -> &'a T {
+            &v[self.below(v.len())]
+        }
+    }
+
+    /// A plain line for `cols` columns, or one just past what is plain (it wraps, or holds
+    /// something else), now and then.
+    fn line(r: &mut Rng, cols: usize, out: &mut Vec<u8>) {
+        const SGRS: &[&str] = &["\x1b[0m", "\x1b[m", "\x1b[31m", "\x1b[1;32m", "\x1b[0;33;44m", "\x1b[;7m", "\x1b[4:3m", "\x1b[58:2::1:2:3m", "\x1b[38;5;200m", "\x1b[00m", "\x1b[0:4m", "\x1b[22;24m", "\x1b[2m", "\x1b[49m"];
+        const WORDS: &[&str] = &["y", "ok", "case", "src/a.ts", "\u{2713}", "日本", "é", "~!@#$%^&*()", " ", "(3ms)", "\u{1f680}"];
+        let mut cells = 0;
+        let budget = match r.below(10) {
+            0 => cols,
+            1 => 0,
+            _ => r.below(cols.min(40) + 1),
+        };
+        // (A CR starts the run again: a wide row's line would never end without the bound.)
+        for _ in 0..400 {
+            if cells >= budget {
+                break;
+            }
+            match r.below(8) {
+                0 => out.extend_from_slice(r.pick(SGRS).as_bytes()),
+                1 if r.below(4) == 0 => {
+                    out.push(b'\r');
+                    cells = 0;
+                }
+                _ => {
+                    let w = *r.pick(WORDS);
+                    let wide = w.chars().filter(|c| !c.is_ascii()).count() * 2 + w.chars().filter(char::is_ascii).count();
+                    if cells + wide > budget {
+                        break;
+                    }
+                    out.extend_from_slice(w.as_bytes());
+                    cells += wide;
+                }
+            }
+        }
+        if budget == cols && r.below(3) == 0 {
+            // Exactly the row, in ASCII: a wrap pending, which the CR ends.
+            out.extend(std::iter::repeat_n(b'x', cols - cells.min(cols)));
+        }
+        out.extend_from_slice(b"\r\n");
+    }
+
+    /// Output that is not a plain line (it interrupts the held ones).
+    fn other(r: &mut Rng, cols: usize, out: &mut Vec<u8>) {
+        let long = "w".repeat(cols + 5);
+        // A link registered stops lines being held until its markers go (P13), so it is rarer.
+        let s: String = match r.below(16) {
+            11 if r.below(4) != 0 => "\x1b[1mbold\r\n".into(),
+            0 => format!("{long}\r\n"),
+            1 => "\x1b[3;5H\x1b7\x1b[30;1H".into(),
+            2 => "\x1b8".into(),
+            3 => "\x1b[3J".into(),
+            4 => "\x1b[?1049hin the alternate screen\r\n\x1b[?1049l".into(),
+            5 => "a\tb\r\n".into(),
+            6 => "\x1b[2;5r\x1b[5;1Hregion\r\n\x1b[r".into(),
+            7 => "\x1b[K\x1b[1A".into(),
+            8 => "half".into(),
+            9 => "\x1b[?25l\x1b[H\x1b[2J".into(),
+            10 => "x\n".into(),
+            11 => "\x1b]8;;https://a.example/\x1b\\link\x1b]8;;\x1b\\\r\n".into(),
+            12 => "\x1b[5S".into(),
+            13 => "\x1bc".into(),
+            14 => "\u{301}\r\n".into(),
+            _ => "\x1b[?7lno wrap for this one at all, however long it is\x1b[?7h\r\n".into(),
+        };
+        out.extend_from_slice(s.as_bytes());
+    }
+
+    /// A stream: some setup, then runs of plain lines, long and short, between other output.
+    pub(super) fn stream(r: &mut Rng, cols: usize, lines: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for _ in 0..r.below(4) {
+            other(r, cols, &mut out);
+        }
+        let mut left = lines;
+        while left > 0 {
+            let run = match r.below(4) {
+                0 => r.below(50),
+                1 => r.below(3_000),
+                _ => 12_000 + r.below(18_000),
+            }
+            .min(left);
+            for _ in 0..run {
+                line(r, cols, &mut out);
+            }
+            left -= run;
+            if r.below(2) != 0 {
+                other(r, cols, &mut out);
+            }
+        }
+        out
+    }
+
+    /// Feeds `stream` in random chunks to an engine that parses every byte and to one that holds
+    /// plain lines, reading the second (settled) now and then, resizing both now and then.
+    fn compare_held(seed: u64, cols: u16, rows: u16, lines: usize) -> u64 {
+        let mut r = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let data = stream(&mut r, cols as usize, lines);
+        let (mut a, mut b) = (Engine::new(cols, rows), Engine::new(cols, rows));
+        let mut at = 0;
+        while at < data.len() {
+            let n = match r.below(8) {
+                0 => 1 + r.below(16),
+                1 => 1 + r.below(4_096),
+                _ => 1 + r.below(70_000),
+            };
+            let end = (at + n).min(data.len());
+            a.feed(&data[at..end]);
+            b.feed_deferred(&data[at..end]);
+            at = end;
+            match r.below(150) {
+                0 => {
+                    b.settle();
+                    same(&a, &b, &format!("seed {seed}, read at byte {at}"));
+                }
+                1 => {
+                    // Narrower than the lines, none is plain: back to the width at the next one.
+                    let wide = a.term.columns() >= cols as usize;
+                    let c = if !wide || r.below(4) != 0 { *r.pick(&[cols, cols + 7]) } else { cols / 2 + 1 };
+                    let h = *r.pick(&[rows, rows + 3]);
+                    a.resize(c, h);
+                    b.resize(c, h);
+                }
+                _ => {}
+            }
+        }
+        b.settle();
+        same(&a, &b, &format!("seed {seed}, at the end"));
+        a.feed(REVEAL);
+        b.feed_deferred(REVEAL);
+        b.settle();
+        same(&a, &b, &format!("seed {seed}, revealed"));
+        b.lines_dropped()
+    }
+
+    #[test]
+    fn held_plain_lines_leave_the_engine_as_parsing_every_byte_does() {
+        let mut dropped = 0;
+        for seed in 0..12 {
+            let (cols, rows) = [(120, 30), (80, 24), (30, 8), (200, 5)][seed as usize % 4];
+            dropped += compare_held(seed, cols, rows, 50_000);
+        }
+        assert!(dropped > 100_000, "only {dropped} lines were dropped: the comparison did not test the dropping");
+    }
+
+    /// The same over many seeds: `cargo test -p kaava-supervisor --release --lib
+    /// held_plain_lines_fuzz -- --ignored` (`KAAVA_FUZZ_CASES`, default 400).
+    #[test]
+    #[ignore = "fuzz: run in release with --ignored"]
+    fn held_plain_lines_fuzz() {
+        let cases: u64 = std::env::var("KAAVA_FUZZ_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(400);
+        let mut dropped = 0;
+        for seed in 1_000..1_000 + cases {
+            let (cols, rows) = [(120, 30), (80, 24), (30, 8), (200, 5), (2, 1), (1000, 3)][seed as usize % 6];
+            let t = std::time::Instant::now();
+            let d = compare_held(seed, cols, rows, 50_000);
+            if std::env::var_os("KAAVA_FUZZ_VERBOSE").is_some() {
+                eprintln!("seed {seed} at {cols}x{rows}: {d} dropped, {:.1} s", t.elapsed().as_secs_f64());
+            }
+            dropped += d;
+        }
+        println!("{cases} cases, {dropped} lines dropped");
+    }
+
+    /// `n` lines of `y`, in `chunk`-byte pieces, to an engine that parses all and one that holds.
+    fn yes(e: &mut Engine, n: usize, chunk: usize, deferred: bool) {
+        let data = b"y\r\n".repeat(n);
+        for c in data.chunks(chunk) {
+            if deferred { e.feed_deferred(c) } else { e.feed(c) }
+        }
+    }
+
+    #[test]
+    fn a_short_line_flood_is_dropped_but_the_lines_a_snapshot_shows() {
+        let mut a = Engine::new(120, 30);
+        let mut b = Engine::new(120, 30);
+        // A full engine first (hot and cold history), and a pen the dropped lines change.
+        let full: String = (0..20_000).map(|n| format!("old line {n}\r\n")).collect();
+        for e in [&mut a, &mut b] {
+            e.feed(full.as_bytes());
+            e.feed(b"$ \x1b[31mprompt\x1b[0m\r\n");
+        }
+        assert!(b.cold.line_count() == cold::SCROLLBACK_LINES && b.term.main_grid().history_size() == hot_lines(120, 30));
+        // Held but none dropped yet: the cold lines the held ones push out go as they come.
+        yes(&mut a, 5_000, 16_384, false);
+        yes(&mut b, 5_000, 16_384, true);
+        assert_eq!(b.lines_dropped(), 0);
+        assert_eq!(b.cold.line_count(), cold::SCROLLBACK_LINES + 30 + hot_lines(120, 30) + 2 - 5_000);
+        for e in [&mut a, &mut b] {
+            e.feed_deferred(b"\x1b[1;4:3;44mbold\r\n");
+        }
+        yes(&mut a, 200_000, 16_384, false);
+        yes(&mut b, 200_000, 16_384, true);
+        let keep = b.keep_lines();
+        assert!(b.lines_dropped() as usize >= 200_000 - keep - DROP_BATCH, "{} dropped", b.lines_dropped());
+        assert!(b.held_bytes() <= 3 * (keep + DROP_BATCH + 64) + 16_384, "{} bytes held", b.held_bytes());
+        // The engine kept nothing but the screen while it held them.
+        assert_eq!(b.cold.line_count(), 0);
+        assert_eq!(b.term.main_grid().history_size(), 0);
+        b.settle();
+        same(&a, &b, "settled");
+        assert_eq!(b.cold().line_count(), cold::SCROLLBACK_LINES);
+        // The pen the dropped lines set is the one a print gets.
+        for e in [&mut a, &mut b] {
+            e.feed(b"x");
+        }
+        same(&a, &b, "printed");
+        assert!(b.term().grid().cursor.template.flags.contains(alacritty_terminal::term::cell::Flags::BOLD));
+    }
+
+    #[test]
+    fn a_link_after_dropped_lines_goes_where_xterm_js_drops_it() {
+        // P13: xterm.js's `ybase` counts the dropped lines' line feeds too, so its buffer is full
+        // and a link printed after them dies once its line is trimmed (the cold history still
+        // holds the line: the snapshot writes it dead).
+        for before in [0, 300, 30_000] {
+            let mut a = Engine::new(80, 24);
+            let mut b = Engine::new(80, 24);
+            yes(&mut a, before, 16_384, false);
+            yes(&mut b, before, 16_384, true);
+            let link = b"\x1b]8;;https://a.example/\x1b\\link\x1b]8;;\x1b\\\r\n";
+            a.feed(link);
+            b.feed_deferred(link);
+            for n in [5_000, 5_000, 200, 300] {
+                yes(&mut a, n, 4_096, false);
+                yes(&mut b, n, 4_096, true);
+                b.settle();
+                same(&a, &b, &format!("{before} lines before the link"));
+            }
+        }
+    }
+
+    #[test]
+    fn held_lines_are_settled_by_a_snapshot_a_resize_and_any_other_output() {
+        // A snapshot taken while lines are held (before any is dropped, and after), the
+        // boundaries of the drop, a resize while they are held, ED 3 and the alternate screen.
+        let keep = Engine::new(120, 30).keep_lines();
+        for n in [10, keep + DROP_BATCH, keep + DROP_BATCH + 1, 3 * keep] {
+            for after in [&b""[..], b"\x1b[3J", b"\x1b[?1049hx\x1b[?1049l", b"\x1b[?1049h", b"tail with no end"] {
+                let mut a = Engine::new(120, 30);
+                let mut b = Engine::new(120, 30);
+                let setup = b"\x1b[5;1H\x1b7\x1b[1;1H\x1b[44m";
+                a.feed(setup);
+                b.feed_deferred(setup);
+                let mut data = Vec::new();
+                for i in 0..n {
+                    data.extend_from_slice(format!("line {i}\x1b[{}m\r\n", 31 + i % 7).as_bytes());
+                }
+                for c in data.chunks(4_000) {
+                    a.feed(c);
+                    b.feed_deferred(c);
+                }
+                a.feed(after);
+                b.feed_deferred(after);
+                let what = format!("{n} lines, then {:?}", String::from_utf8_lossy(after));
+                if after.is_empty() || after.starts_with(b"tail") {
+                    assert!(b.held_bytes() > 0, "{what}: nothing held");
+                }
+                assert_eq!(b.lines_dropped() > 0, n > keep + DROP_BATCH, "{what}: {} dropped", b.lines_dropped());
+                b.settle();
+                same(&a, &b, &what);
+                // Held again, then a resize (which settles them first).
+                a.feed(b"held\r\nheld\r\n");
+                b.feed_deferred(b"held\r\nheld\r\n");
+                a.resize(80, 20);
+                b.resize(80, 20);
+                same(&a, &b, &format!("{what}, resized"));
+                a.feed(REVEAL);
+                b.feed_deferred(REVEAL);
+                b.settle();
+                same(&a, &b, &format!("{what}, revealed"));
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_held_where_lines_could_not_be_dropped() {
+        // The alternate screen, a scroll region, a pending wrap, a link open or registered: each
+        // plain line is parsed as it comes.
+        for setup in [&b"\x1b[?1049h"[..], b"\x1b[2;10r", b"\x1b[1;10r", b"\x1b]8;;https://a.example/\x1b\\x", b"\x1b]8;;https://a.example/\x1b\\x\x1b]8;;\x1b\\\r\n"] {
+            let mut e = Engine::new(120, 30);
+            e.feed(setup);
+            e.feed_deferred(b"line\r\nline\r\n");
+            assert_eq!(e.held_bytes(), 0, "{:?}", String::from_utf8_lossy(setup));
+        }
+        // From a pending wrap: the line is parsed (only the next could be held).
+        let mut e = Engine::new(120, 30);
+        e.feed(b"\x1b[1;120Hx");
+        e.feed_deferred(b"line\r\n");
+        assert_eq!((e.held_bytes(), e.cursor_report()), (0, (3, 1)));
+        // A sequence's middle: not held until the parser is at rest.
+        let lines = b"line\r\n".repeat(1_000);
+        let mut e = Engine::new(120, 30);
+        e.feed(b"\x1b[3");
+        e.feed_deferred(&[&b"1m\r\n"[..], &lines].concat());
+        assert_eq!(e.held_bytes(), lines.len());
+        // After output that is not a plain line, from the next line's start; not for a short rest.
+        for (rest, held) in [(lines.as_slice(), lines.len()), (&lines[..600], 0)] {
+            let mut e = Engine::new(120, 30);
+            e.feed_deferred(&[&b"line\r\nx\x1b[K\x1b[2Ay\r\n"[..], rest].concat());
+            assert_eq!(e.held_bytes(), held);
+        }
+    }
+
+    #[test]
+    fn held_lines_take_the_room_of_the_history_they_push_out() {
+        // G4: a busy session's engine holds its hot and cold history (about 2.7 MiB at 120x30).
+        // Held lines take their place as they come, not on top of them: the cold lines they will
+        // push out go first, and once some are dropped every row the engine had goes.
+        let line = |n: usize| format!("\x1b[32m\u{2713}\x1b[0m case {n:8} \x1b[2m({}ms)\x1b[0m src/module_{}/file_{}.test.ts\r\n", n % 997, n % 13, n % 1000);
+        let full: String = (0..20_000).map(line).collect();
+        let more: String = (20_000..80_000).map(line).collect();
+        let mut e = Engine::new(120, 30);
+        e.feed(full.as_bytes());
+        let base = alloc::live();
+        let mut peak = 0;
+        for c in more.as_bytes().chunks(16_384) {
+            e.feed_deferred(c);
+            peak = peak.max(alloc::live() - base);
+        }
+        assert!(e.lines_dropped() > 40_000);
+        let held = alloc::live() - base;
+        e.settle();
+        let settled = alloc::live() - base;
+        println!("held lines: at most {peak} bytes more than the full engine, {held} at the end; {settled} once settled");
+        assert!(peak < 128 * 1024, "holding lines grew the engine by {peak} bytes at most");
+        assert!(held < 0, "a flood held takes less than the history it pushed out: {held}");
+        assert!(settled < 64 * 1024, "settled: {settled} bytes more than before");
     }
 }

@@ -134,12 +134,14 @@ pub fn seeded(seed: u64, alphabet: Alphabet) -> Case {
     Case { name: format!("seed-{seed}"), cols, rows, stream }
 }
 
-/// The engine fed a case, in 4 KiB chunks.
+/// The engine fed a case in 4 KiB chunks, as a session feeds it (`Engine::feed_deferred`: plain
+/// lines held, the oldest of a long run dropped), then settled.
 pub fn engine(case: &Case) -> Engine {
     let mut e = Engine::new(case.cols, case.rows);
     for chunk in case.stream.chunks(4096) {
-        e.feed(chunk);
+        e.feed_deferred(chunk);
     }
+    e.settle();
     e
 }
 

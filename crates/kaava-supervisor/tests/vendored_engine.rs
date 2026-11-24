@@ -796,3 +796,45 @@ fn p27_skipped_plain_lines_move_the_cursor_and_the_saved_cursor_as_parsed_ones()
         }
     }
 }
+
+#[test]
+#[ignore = "release: cargo test --release --test vendored_engine -- --ignored short_line_floods"]
+fn p27_short_line_floods_held_back_cost_a_scan() {
+    // G1 (c) of the plan: `yes` through ConPTY cost the supervisor a third of a core (about
+    // 40 MiB/s through `Engine::feed`), G1 (b) the loadgen flood (`flood-tail.bin`) about 3 % of
+    // one (about 150 MiB/s). As a session feeds them (`Engine::feed_deferred`, in the coalescer's
+    // 16 and 64 KiB pieces, settled at the end as a snapshot would), plain lines are held and the
+    // oldest dropped unparsed. The floor fails on the engine that parses every line.
+    use kaava_supervisor::engine::Engine;
+    let flood = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/vt/flood-tail.bin")).unwrap();
+    // The flood's lines from its first line feed on (its start sets modes); 16 MiB of them.
+    let start = flood.windows(2).position(|w| w == b"\r\n").unwrap() + 2;
+    let flood = flood[start..].repeat((16 << 20) / (flood.len() - start) + 1);
+    let cases: [(&str, Vec<u8>, f64); 3] =
+        [("yes", b"y\r\n".repeat((16 << 20) / 3), 400.0), ("hello world", b"hello world\r\n".repeat((16 << 20) / 13), 400.0), ("loadgen flood", flood, 400.0)];
+    let mut slow = Vec::new();
+    for (name, data, floor) in &cases {
+        for chunk in [65_536, 16_384] {
+            let (mut best, mut settle) = (f64::MAX, f64::MAX);
+            let mut dropped = 0;
+            for _ in 0..3 {
+                let mut e = Engine::new(120, 30);
+                e.feed(b"$ yes\r\n");
+                let start = std::time::Instant::now();
+                data.chunks(chunk).for_each(|c| e.feed_deferred(c));
+                let settling = std::time::Instant::now();
+                e.settle();
+                settle = settle.min(settling.elapsed().as_secs_f64());
+                best = best.min(start.elapsed().as_secs_f64());
+                dropped = e.lines_dropped();
+            }
+            let rate = data.len() as f64 / best / 1048576.0;
+            // The settle is what a snapshot of such a tab adds under the lock.
+            println!("{name}, {} KiB chunks, held: {rate:.1} MiB/s ({dropped} lines dropped; the settle at the end {:.2} ms)", chunk / 1024, settle * 1e3);
+            if rate <= *floor {
+                slow.push(format!("{name} in {chunk}: {rate:.1} MiB/s, floor {floor}"));
+            }
+        }
+    }
+    assert!(slow.is_empty(), "{slow:?}");
+}

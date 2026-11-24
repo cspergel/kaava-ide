@@ -87,7 +87,10 @@
 //! same pieces subscribers are sent: each delivered chunk (a coalesced batch, split only where a
 //! kitty change splits it), nothing added, nothing fed twice, so its state is exactly the stream up
 //! to `delivered` and anything read from it under the lock (a snapshot, a cursor position) is
-//! atomic with the subscriptions. The engine ends xterm.js's "print run" at the end of each feed,
+//! atomic with the subscriptions. Plain lines (printed text and CR LF, nothing that wraps) may be
+//! held back unparsed and the oldest of a long run dropped (`Engine::feed_deferred`), until
+//! something reads the engine: a snapshot settles it first, a query's reply is read after a
+//! `feed` up to the query, a resize settles it. The engine ends xterm.js's "print run" at the end of each feed,
 //! as xterm.js does at the end of each write; a client's writes are WebSocket frames, which the
 //! backlog may merge from several chunks, so this boundary can differ from a client's (in what a
 //! wide char cut in two at a feed's end leaves behind, see `Engine::feed`). A resize reaches the
@@ -808,6 +811,7 @@ impl Session {
         self.with_engine("snapshot", |e| {
             let mut frame = Vec::with_capacity(FRAME_HEADER + 64 * 1024);
             frame.extend_from_slice(&id.to_le_bytes());
+            e.settle();
             e.snapshot(&mut frame);
             let term = e.term();
             (frame, term.columns() as u16, term.screen_lines() as u16)
@@ -928,7 +932,9 @@ impl Session {
                 Mark::Kitty(_) => unreachable!("a chunk is split at kitty changes"),
             }
         }
-        self.with_engine("feed", |e| e.feed(&chunk[fed..]));
+        // The rest may hold plain lines back (`Engine::feed_deferred`): whatever reads the engine
+        // settles it first (a snapshot, a query's reply after `feed`, a resize).
+        self.with_engine("feed", |e| e.feed_deferred(&chunk[fed..]));
         self.scrollback.push(&chunk);
         self.delivered += chunk.len() as u64;
         chunk.end = self.delivered;
@@ -2020,7 +2026,7 @@ mod tests {
     fn snap(stream: &[u8]) -> String {
         let mut e = Engine::new(80, 24);
         e.feed(stream);
-        String::from_utf8(snapshot_of(&e)).unwrap()
+        String::from_utf8(snapshot_of(&mut e)).unwrap()
     }
     const CAUGHT_UP_1: &str = r#"{"type":"attached","session":{"session_id":1,"title":"S01","program":"shell","alive":true,"exit_code":null},"kitty_flags":0,"catch_up":true}"#;
     const ACTIVITY_1: &str = r#"{"type":"activity","session_id":1}"#;
@@ -2667,15 +2673,16 @@ mod tests {
         }
     }
 
-    fn snapshot_of(e: &Engine) -> Vec<u8> {
+    fn snapshot_of(e: &mut Engine) -> Vec<u8> {
         let mut out = Vec::new();
+        e.settle();
         e.snapshot(&mut out);
         out
     }
 
     /// The session's own engine's snapshot (it must have one).
     fn session_snapshot(sessions: &Sessions, id: SessionId) -> Vec<u8> {
-        snapshot_of(sessions.lock().unwrap()[&id].engine.as_ref().expect("the session has no engine"))
+        snapshot_of(sessions.lock().unwrap().get_mut(&id).unwrap().engine.as_mut().expect("the session has no engine"))
     }
 
     /// Output with what the engine keeps and the session splits at: text, colours, cursor moves,
@@ -2731,7 +2738,7 @@ mod tests {
             let mut whole = Engine::new(80, 24);
             whole.feed(&stream);
             assert!(whole.cold().line_count() > 0, "nothing went to the cold history: {} bytes, {} hot", whole.cold().len(), whole.term().grid().history_size());
-            let (got, want) = (session_snapshot(&sessions, 1), snapshot_of(&whole));
+            let (got, want) = (session_snapshot(&sessions, 1), snapshot_of(&mut whole));
             assert!(got == want, "seed {seed}: the session's engine differs ({} bytes, against {})", got.len(), want.len());
         }
     }

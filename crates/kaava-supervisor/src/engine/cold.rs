@@ -23,6 +23,8 @@ pub const COLD_CAP: usize = 1024 * 1024;
 /// Lines of history a snapshot carries in all, hot and cold: xterm.js's scrollback in Kaava
 /// (`TERMINAL_OPTIONS.scrollback` in apps/desktop/src/main.ts).
 pub const SCROLLBACK_LINES: usize = 10_000;
+/// [`Cold::forget_lines`] gives back the memory of a text buffer past this size.
+const FORGET_KEEPS: usize = 64 * 1024;
 
 /// Complete lines the cold part keeps, whatever the hot part keeps: xterm.js's scrollback. With
 /// the hot rows on top, a snapshot can carry more than xterm.js keeps (it drops the oldest itself),
@@ -162,16 +164,7 @@ impl Cold {
             // A line older than the newest 10 000 rows is past xterm.js's scrollback too.
             let past = self.lines.len() > self.max_lines || self.lines.len() + self.open.len() > SCROLLBACK_LINES;
             if !self.lines.is_empty() && (over || past) {
-                let len = self.lines.pop_front().expect("a line");
-                let shape = self.shapes.pop_front().expect("a line's shape");
-                if self.rows_width != 0 {
-                    let bytes = &self.bytes;
-                    self.row_count -= rows_of(shape, || bytes.range(..len).copied().collect(), self.rows_width);
-                }
-                self.bytes.drain(..len);
-                // Only the oldest line can have been cut. Lines start with the default pen.
-                self.cut = false;
-                self.head = (Some(Pen::default()), None);
+                self.pop_line();
             } else if !self.open.is_empty() && (over || self.open.len() > SCROLLBACK_LINES) {
                 let (len, ..) = self.open.pop_front().expect("a row");
                 self.bytes.drain(..len);
@@ -182,6 +175,34 @@ impl Cold {
             } else {
                 return;
             }
+        }
+    }
+
+    /// Drops the oldest complete line.
+    fn pop_line(&mut self) {
+        let len = self.lines.pop_front().expect("a line");
+        let shape = self.shapes.pop_front().expect("a line's shape");
+        if self.rows_width != 0 {
+            let bytes = &self.bytes;
+            self.row_count -= rows_of(shape, || bytes.range(..len).copied().collect(), self.rows_width);
+        }
+        self.bytes.drain(..len);
+        // Only the oldest line can have been cut. Lines start with the default pen.
+        self.cut = false;
+        self.head = (Some(Pen::default()), None);
+    }
+
+    /// Drops the `n` oldest complete lines (at most all of them), as the caps would drop them:
+    /// the engine knows lines to come push them out (`Engine::feed_deferred`).
+    /// The memory they took is given back (the lines to come take its place).
+    pub fn forget_lines(&mut self, n: usize) {
+        for _ in 0..n.min(self.lines.len()) {
+            self.pop_line();
+        }
+        if self.bytes.capacity() > FORGET_KEEPS && self.bytes.len() < self.bytes.capacity() / 4 * 3 {
+            self.bytes.shrink_to(self.bytes.len());
+            self.lines.shrink_to(self.lines.len());
+            self.shapes.shrink_to(self.shapes.len());
         }
     }
 
@@ -684,8 +705,9 @@ mod tests {
     /// Release throughput of the engine in 4 KiB chunks (G2), with and without the cold writer:
     /// `cargo test -p kaava-supervisor --release --lib cold::tests::cold_writer_throughput --
     /// --ignored --nocapture`. "drain": the hot history drained as the engine drains it, the rows
-    /// discarded (the parse alone); "engine": `Engine::feed`, the rows going to the cold history.
-    /// The modes alternate, best of `KAAVA_PERF_ROUNDS` (default 9) each, for a busy machine.
+    /// discarded (the parse alone); "engine": `Engine::feed`, the rows going to the cold history;
+    /// "held": `Engine::feed_deferred`, as a session feeds it (plain lines held, the oldest of a
+    /// long run dropped), settled at the end. The modes alternate, best of `KAAVA_PERF_ROUNDS` (default 9) each, for a busy machine.
     #[test]
     #[ignore = "perf: run in release with --ignored --nocapture"]
     fn cold_writer_throughput() {
@@ -694,11 +716,11 @@ mod tests {
         use super::super::{DRAIN_SLACK, Engine, FEED_STEP, hot_lines};
         let rounds: usize = std::env::var("KAAVA_PERF_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(9);
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/vt");
-        let modes = ["drain", "serialize", "engine"];
+        let modes = ["drain", "serialize", "engine", "held"];
         for (name, file, reps) in [("flood", "flood-tail.bin", 8), ("claude-like", "claude-like.bin", 256), ("torture", "torture.bin", 100)] {
             let data = std::fs::read(fixtures.join(file)).unwrap().repeat(reps);
             let mib = data.len() as f64 / (1024.0 * 1024.0);
-            let mut best = [f64::MAX; 3];
+            let mut best = [f64::MAX; 4];
             let mut cold = (0, 0);
             for _ in 0..rounds {
                 for (m, mode) in modes.iter().enumerate() {
@@ -709,6 +731,10 @@ mod tests {
                     for chunk in data.chunks(4096) {
                         if *mode == "engine" {
                             e.feed(chunk);
+                            continue;
+                        }
+                        if *mode == "held" {
+                            e.feed_deferred(chunk);
                             continue;
                         }
                         for step in chunk.chunks(FEED_STEP) {
@@ -728,6 +754,7 @@ mod tests {
                         }
                         e.term.end_print_run();
                     }
+                    e.settle();
                     best[m] = best[m].min(t.elapsed().as_secs_f64());
                     if *mode == "engine" {
                         cold = (e.cold().len(), e.cold().line_count());
@@ -736,11 +763,12 @@ mod tests {
             }
             let rate = |m: usize| mib / best[m];
             println!(
-                "{name:12} {mib:5.1} MiB: drain {:6.1} MiB/s, serialize {:6.1}, engine {:6.1} MiB/s ({:4.1} % below drain); cold {} KiB, {} lines",
+                "{name:12} {mib:5.1} MiB: drain {:6.1} MiB/s, serialize {:6.1}, engine {:6.1} MiB/s ({:4.1} % below drain), held {:6.1}; cold {} KiB, {} lines",
                 rate(0),
                 rate(1),
                 rate(2),
                 100.0 * (1.0 - rate(2) / rate(0)),
+                rate(3),
                 cold.0 / 1024,
                 cold.1
             );
