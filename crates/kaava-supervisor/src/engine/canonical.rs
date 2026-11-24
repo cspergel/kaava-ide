@@ -169,6 +169,9 @@ pub fn dump(e: &Engine) -> String {
     let set = |g: CharsetIndex| match cursor.charsets[g] {
         StandardCharset::Ascii => 'B',
         StandardCharset::SpecialCharacterAndLineDrawing => '0',
+        // Sets the engine may model later (the NRCS).
+        #[allow(unreachable_patterns)]
+        _ => 'B',
     };
     let _ = writeln!(out, "charsets g{} {}{}", term.active_charset() as usize, set(CharsetIndex::G0), set(CharsetIndex::G1));
     match term.cursor_style_set() {

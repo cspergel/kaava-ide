@@ -1163,6 +1163,9 @@ fn charsets(out: &mut Vec<u8>, sets: &Charsets, active: CharsetIndex) -> bool {
     let code = |c: StandardCharset| match c {
         StandardCharset::Ascii => b'B',
         StandardCharset::SpecialCharacterAndLineDrawing => b'0',
+        // Sets the engine may model later (the NRCS): not written until the snapshot designates them.
+        #[allow(unreachable_patterns)]
+        _ => b'B',
     };
     let (g0, g1) = (sets[CharsetIndex::G0], sets[CharsetIndex::G1]);
     let ascii = StandardCharset::Ascii;
