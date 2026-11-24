@@ -3,10 +3,13 @@
 //! and to set up the webview itself.
 use std::sync::Mutex;
 
+pub mod desktop_log;
+
+use desktop_log::Exit;
 use kaava_ipc::{Endpoint, endpoint, launcher, paths};
 use serde::Serialize;
 use tauri::{
-    AppHandle, Config, Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Config, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
     utils::config::{FrontendDist, WindowConfig},
 };
 
@@ -129,7 +132,8 @@ pub fn redirect_stdio_to_log() {
         for which in missing {
             stdio::set(which, handle);
         }
-        eprintln!("--- kaava-desktop {} (pid {}) started ---", env!("CARGO_PKG_VERSION"), std::process::id());
+        let started = format!("--- kaava-desktop {} started ---", env!("CARGO_PKG_VERSION"));
+        eprint!("{}", desktop_log::line(std::time::SystemTime::now(), std::process::id(), &started));
     }
 }
 
@@ -179,14 +183,39 @@ mod stdio {
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         // First: a second Kaava focuses this window and exits before it builds anything.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| focus_main_window(app)))
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![ensure_supervisor, find_supervisor, caret_blink])
         .setup(|app| Ok(open_main_window(app.handle())?))
-        .run(tauri::generate_context!())
-        .expect("error while running Kaava");
+        .build(tauri::generate_context!());
+    let app = match app {
+        Ok(app) => app,
+        Err(e) => {
+            desktop_log::append(&desktop_log::exit_text(&Exit::Error(e.to_string())));
+            panic!("error while running Kaava: {e}");
+        }
+    };
+    app.run(|_app, event| {
+        if let Some(exit) = exit_of(&event) {
+            desktop_log::append(&desktop_log::exit_text(&exit));
+        }
+    });
+}
+
+/// The events that end the window or the app, for `desktop.log`.
+fn exit_of(event: &RunEvent) -> Option<Exit> {
+    match event {
+        RunEvent::WindowEvent { label, event, .. } if label == MAIN_WINDOW => match event {
+            WindowEvent::CloseRequested { .. } => Some(Exit::CloseRequested),
+            WindowEvent::Destroyed => Some(Exit::WindowDestroyed),
+            _ => None,
+        },
+        RunEvent::ExitRequested { code, .. } => Some(Exit::ExitRequested(*code)),
+        RunEvent::Exit => Some(Exit::Exit),
+        _ => None,
+    }
 }
 
 /// Builds the main window (`create: false` in tauri.conf.json) on about:blank, turns off WebView2's
@@ -212,6 +241,7 @@ fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
     window.with_webview(|webview| {
         webview2::disable_browser_shortcuts(&webview);
         webview2::disable_tracking_prevention(&webview);
+        webview2::log_process_failures(&webview);
     })?;
     window.navigate(app_url)?;
     let minimized = Mutex::new(Minimized::default());
@@ -338,6 +368,38 @@ mod webview2 {
         }
     }
 
+    /// Every `ProcessFailed` event (the browser process exited or crashed, a renderer is
+    /// unresponsive or gone, the GPU process exited…) goes to `desktop.log` with its kind, reason
+    /// and exit code. Only logged: WebView2 recovers renderers itself, and the page reconnects.
+    pub fn log_process_failures(webview: &PlatformWebview) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2ProcessFailedEventArgs2;
+        let handler = webview2_com::ProcessFailedEventHandler::create(Box::new(|_, args| {
+            let Some(args) = args else { return Ok(()) };
+            // SAFETY: COM calls on the event's own arguments, on the window's thread.
+            unsafe {
+                let mut kind = Default::default();
+                args.ProcessFailedKind(&mut kind)?;
+                let (mut reason, mut exit_code, mut description) = (None, None, None);
+                if let Ok(args2) = args.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
+                    let mut r = Default::default();
+                    reason = args2.Reason(&mut r).ok().map(|()| r.0);
+                    let mut code = 0;
+                    exit_code = args2.ExitCode(&mut code).ok().map(|()| code);
+                    let mut text = windows_core::PWSTR::null();
+                    description = args2.ProcessDescription(&mut text).ok().map(|()| webview2_com::take_pwstr(text));
+                }
+                crate::desktop_log::append(&crate::desktop_log::process_failed_text(kind.0, reason, exit_code, description.as_deref()));
+            }
+            Ok(())
+        }));
+        let mut token = 0;
+        // SAFETY: as above.
+        let result = unsafe { webview.controller().CoreWebView2().and_then(|core| core.add_ProcessFailed(&handler, &mut token)) };
+        if let Err(e) = result {
+            eprintln!("could not watch WebView2 process failures: {e}");
+        }
+    }
+
     /// The window was minimized (`true`) or restored (`false`): see `Minimized` in lib.rs.
     pub fn set_minimized(webview: &PlatformWebview, minimized: bool) {
         let level = if minimized { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
@@ -360,6 +422,7 @@ mod webview2 {
 
     pub fn disable_browser_shortcuts(_webview: &PlatformWebview) {}
     pub fn disable_tracking_prevention(_webview: &PlatformWebview) {}
+    pub fn log_process_failures(_webview: &PlatformWebview) {}
     pub fn set_minimized(_webview: &PlatformWebview, _minimized: bool) {}
 }
 
@@ -469,6 +532,14 @@ mod tests {
         assert_eq!(m.update(false), Some(false), "restored");
         assert_eq!(m.update(false), None, "a resize after the restore");
         assert_eq!(m.update(true), Some(true), "minimized again");
+    }
+
+    #[test]
+    fn only_the_main_window_closing_and_the_app_exiting_are_exits() {
+        assert_eq!(exit_of(&RunEvent::Exit), Some(Exit::Exit));
+        assert_eq!(exit_of(&RunEvent::Ready), None);
+        assert_eq!(exit_of(&RunEvent::Resumed), None);
+        assert_eq!(exit_of(&RunEvent::MainEventsCleared), None);
     }
 
     #[test]

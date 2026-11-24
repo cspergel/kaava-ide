@@ -3,6 +3,8 @@
 #![windows_subsystem = "windows"]
 
 fn main() {
+    // First: a panic anywhere after this is written to desktop.log, with its place.
+    kaava_desktop_lib::desktop_log::install_panic_hook();
     kaava_desktop_lib::redirect_stdio_to_log();
     kaava_desktop_lib::run()
 }
