@@ -24,6 +24,10 @@
              KAAVA_CLAUDE_PATH in the scratch supervisor's environment): Claude-like output with
              Claude Code's title and cursor signals, so the UI shows them Working and retitles
              each about once a second. K1 counts both cases
+    splitc   the split gate (Task 15): whole's load with two claude-like sessions side by side
+    splitf   the same with a claude-like session and the flood side by side; each records the UI's
+             CPU (to compare with whole's, the same sessions with one tab shown) and the show of
+             the tab put into the second pane (kaava:switch)
     typical  K9: 8 claude-like, the UI's memory
     echo     K8's echo latency: kaava-echo-bench --scenario flood (its idle case, then under the load; no UI)
     bundle   K7: the bin's built asset sizes (once per bin, not per round)
@@ -108,7 +112,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $env:PATH = (Join-
 # `-File` hands a comma list over as one string.
 $Case = @($Case | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Bin = @($Bin | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'typical', 'echo', 'bundle', 'shots') -notcontains $c) { throw "unknown case $c" } }
+foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'splitc', 'splitf', 'typical', 'echo', 'bundle', 'shots') -notcontains $c) { throw "unknown case $c" } }
 
 function Build-Bin {
   if (-not $Label) {
@@ -333,6 +337,9 @@ $loads = @{
   # The 8 as Claude sessions (the stand-in below), then the flood.
   signals = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 3 }
   typical = @{ Spec = 'claude-like:8'; Sessions = 8; Wait = 3 }
+  # The split gate (plan Task 15): whole's load, two panes on screen (two claude-like; one and the flood).
+  splitc  = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
+  splitf  = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
   # A shell, then two Claude sessions (the replayer under -ClaudePath), in the folders of -Cwds.
   shots   = @{ Spec = 'idle,claude-session:2'; Sessions = 3; Wait = 3 }
 }
@@ -423,7 +430,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       $order = if ($round % 2 -eq 1) { 'A' } else { 'B' }
       $secs = if ($kase -eq 'idle') { $IdleSeconds } else { $Seconds }
       $layoutArgs = if ($Layout) { @('--layout', $Layout) + $(if ($LayoutAtStart) { @('--layout-reload', '1') } else { @() }) } else { @() }
-      if ($Profile -and @('whole', 'signals', 'typical') -contains $kase) { $layoutArgs += @('--profile', (Join-Path $Out "$name.cpuprofile")) }
+      if ($Profile -and @('whole', 'signals', 'splitc', 'splitf', 'typical') -contains $kase) { $layoutArgs += @('--profile', (Join-Path $Out "$name.cpuprofile")) }
       if ($kase -eq 'shots') { $layoutArgs += @('--shots', $(if ($Shots) { $Shots } else { Join-Path $run 'shots' }), '--shots-queue', '1', '--shots-look', '1') }
       $argv = @($driver, 'drive', $kase, (Join-Path $Out "$name.json"), '--port', "$Port", '--state', $state, '--desktop', "$($p.Id)", '--sessions', "$($L.Sessions)", '--order', $order, '--seconds', "$secs", '--bin', $label, '--round', "$round", '--repo', $repo, '--front', "$inFront") + $layoutArgs
       # The driver runs beside the guard, which keeps polling until it exits.

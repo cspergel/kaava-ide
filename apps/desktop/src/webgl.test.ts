@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loseContexts, releaseHidden, switchWebgl, type WebglOps } from './webgl';
+import { loseContexts, releaseAllBut, releaseHidden, switchWebgl, type WebglOps } from './webgl';
 
 /** Tabs by name; `log` records the calls in order. */
 function fakeOps(holding: string[], loads = true) {
@@ -66,6 +66,13 @@ describe('releaseHidden: a little after a switch, every tab but the one shown by
     const { ops, log } = fakeOps(['a']);
     releaseHidden(null, ['a', 'b'], ops);
     expect(log).toEqual(['release a']);
+  });
+
+  it('releaseAllBut: in a split both panes keep theirs, and the rest let go', () => {
+    const { ops, log, held } = fakeOps(['a', 'b', 'c', 'd']);
+    releaseAllBut(['b', 'd'], ['a', 'b', 'c', 'd'], ops);
+    expect(log).toEqual(['release a', 'release c']);
+    expect([...held]).toEqual(['b', 'd']);
   });
 });
 

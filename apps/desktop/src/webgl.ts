@@ -1,5 +1,5 @@
 // Which terminal holds a WebGL renderer. Browsers cap WebGL contexts (Chromium: about 16 per
-// page, after which it drops the oldest), so only the visible terminal holds one. Hidden terminals
+// page, after which it drops the oldest), so only the visible terminals (one, or a split's two) hold one. Hidden terminals
 // are paused by xterm.js (no rendering) and keep parsing their output.
 
 /** What main.ts does to one tab's renderer. */
@@ -29,8 +29,13 @@ export function switchWebgl<T>(target: T, tabs: Iterable<T>, ops: WebglOps<T>): 
  * replaces a released WebGL one draws every row of its `display: none` pane, measuring each glyph.
  */
 export function releaseHidden<T>(shown: T | null, tabs: Iterable<T>, ops: WebglOps<T>): void {
+  releaseAllBut(shown === null ? [] : [shown], tabs, ops);
+}
+
+/** As `releaseHidden`, for the tabs on screen: a split's two panes each keep their renderer (Task 15). */
+export function releaseAllBut<T>(shown: readonly T[], tabs: Iterable<T>, ops: WebglOps<T>): void {
   for (const tab of tabs) {
-    if (tab !== shown && ops.holds(tab)) ops.release(tab);
+    if (!shown.includes(tab) && ops.holds(tab)) ops.release(tab);
   }
 }
 

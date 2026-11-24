@@ -33,6 +33,9 @@ function listed(code: string, m: (typeof MODS)[number], split: boolean): AppActi
   if (code === 'Tab' && exactly(true, false, false)) return 'nextTab';
   if (code === 'Tab' && exactly(true, true, false)) return 'prevTab';
   if (code === 'KeyJ' && exactly(true, true, false)) return 'attention';
+  // Task 15: WT's splitPane keys, split or not ("plus" and "minus" are the main keyboard's).
+  if (code === 'Equal' && exactly(false, true, true)) return 'splitSide';
+  if (code === 'Minus' && exactly(false, true, true)) return 'splitStacked';
   const pane: Record<string, AppAction> = { ArrowLeft: 'paneLeft', ArrowRight: 'paneRight', ArrowUp: 'paneUp', ArrowDown: 'paneDown' };
   if (split && code in pane && exactly(false, false, true)) return pane[code];
   return null;
@@ -68,8 +71,9 @@ describe('the app keys, against every other key', () => {
       }
     }
     expect(checked).toBeGreaterThan(40_000);
-    // Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Shift+J; and the four Alt+Arrows while split.
-    expect(taken.size).toBe(3 + 3 + 4);
+    // Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Shift+J (each split or not); the four Alt+Arrows while split;
+    // Alt+Shift+Plus and Alt+Shift+Minus, split or not.
+    expect(taken.size).toBe(3 + 3 + 4 + 4);
   });
 
   it('Alt+Left is the PTY\'s until a split is open', () => {

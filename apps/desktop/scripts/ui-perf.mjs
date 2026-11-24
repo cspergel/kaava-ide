@@ -369,7 +369,28 @@ async function drive(kase, out, f) {
       await shot('look-light-customize');
     }
     result.rows = rows;
-  } else if (kase === 'whole' || kase === 'typical' || kase === 'signals') {
+  } else if (kase === 'whole' || kase === 'typical' || kase === 'signals' || kase === 'splitc' || kase === 'splitf') {
+    if (kase === 'splitc' || kase === 'splitf') {
+      // The split gate (plan Task 15): the tab shown first (splitf: the last claude-like, whose
+      // next tab is the flood), then Side by side from Split ▾: the next tab goes into the second
+      // pane, resumed, its show timed as kaava:switch. Then a settle, and the sample as whole's.
+      const first = kase === 'splitc' ? 0 : 7;
+      await page.evaluate(`document.querySelectorAll('#tabs button.tab')[${first}].click(); 1`);
+      await sleep(3000);
+      await page.evaluate(`performance.clearMeasures('kaava:switch'); 1`);
+      result.split = await page.evaluate(`(() => {
+        document.querySelector('#tab-actions .split-btn')?.click();
+        const row = [...document.querySelectorAll('#overlays [role="menuitemradio"]')].find((b) => b.textContent.startsWith('Side by side'));
+        row?.click();
+        return { on: document.querySelector('#panes')?.dataset.split ?? null, panes: [...document.querySelectorAll('#paneheads .cell')].map((c) => c.getAttribute('aria-label')) };
+      })()`);
+      if (result.split.on !== 'side') throw new Error('the split did not open');
+      await sleep(3000);
+      const shows = await page.evaluate(`performance.getEntriesByName('kaava:switch').map((e) => ({ ms: +e.duration.toFixed(1), ...e.detail }))`);
+      result.splitShows = shows;
+      M[`K3.${kase}`] = shows.length > 0 ? shows[0].ms : Number.NaN;
+      await sleep(Number(f['split-settle'] ?? 10) * 1000);
+    }
     const marks0 = kase === 'signals' ? await page.evaluate(MARK_COUNTS) : null;
     // --profile FILE: the page's JavaScript CPU profile over the sample (a .cpuprofile, for DevTools).
     if (f.profile) {
@@ -391,6 +412,7 @@ async function drive(kase, out, f) {
       const sum = +Object.values(result.processCpuPct).reduce((a, x) => a + x, 0).toFixed(2);
       if (kase === 'signals') M['K1s.uiCdp'] = sum;
       else if (kase === 'whole') M['K1.uiCdp'] = sum;
+      else if (kase === 'splitc' || kase === 'splitf') M[`${kase}.uiCdp`] = sum;
       else M['K9.uiCdp'] = sum;
     }
     if (f.profile) writeFileSync(f.profile, JSON.stringify((await page.call('Profiler.stop')).profile));
@@ -407,6 +429,9 @@ async function drive(kase, out, f) {
       M['K1s.rendersPerSecond'] = +(((marks1['kaava:render'] ?? 0) - (marks0['kaava:render'] ?? 0)) / seconds).toFixed(2);
       result.working = await page.evaluate(`document.querySelectorAll('#tabs button.tab[data-state="working"]').length`);
       result.claudeTabs = await page.evaluate(`[...document.querySelectorAll('#tabs button.tab .label')].filter((l) => /Claude/.test(l.textContent)).length`);
+    } else if (kase === 'splitc' || kase === 'splitf') {
+      M[`${kase}.ui`] = ui?.cpuPct;
+      M[`${kase}.supervisor`] = sup?.cpuPct;
     } else if (kase === 'whole') {
       M['K1.ui'] = ui?.cpuPct;
       M['K1.supervisor'] = sup?.cpuPct;

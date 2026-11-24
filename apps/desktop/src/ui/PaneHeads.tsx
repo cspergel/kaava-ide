@@ -1,0 +1,94 @@
+// The split panes' headers (DESIGN §7b, plan Task 15), in #paneheads over #panes: main.ts owns the
+// panes and their terminals; this draws, for each pane, its 58 px header and its frame. Line 1: the
+// session, its project, its state badge, and "Typing here" or the dashed "Watch only". Line 2: the
+// lock toggle and ⋯ (Watch only, Remove from split). The typing pane has the gold frame. A
+// Watch-only pane pressed says so for 2.5 s. Not built: the checkout chip (DESIGN §7c, Phase 1).
+import type { JSX } from 'preact';
+import type { PaneIndex } from '../split';
+import { titleWords } from '../state/status';
+import type { Actions, SplitView, Store } from '../state/store';
+import { Icon } from './icons';
+import { projectName, sessionName } from './names';
+import { rectOf } from './Popover';
+import { StateBadge } from './StateBadge';
+
+interface Props {
+  store: Store;
+  actions: Actions;
+}
+
+function PaneHead({ store, actions, split, pane }: Props & { split: SplitView; pane: PaneIndex }): JSX.Element {
+  const { session, locked } = split.panes[pane];
+  const typing = split.typing === pane;
+  const view = store.status.value.sessions.get(session);
+  const facts = store.sessions.value.find((s) => s.id === session);
+  // The title in words (no spinner glyph): it is not sent again as the glyph turns (signals.rs).
+  const name = titleWords(view?.title) ?? sessionName(store, session);
+  const project = facts ? projectName(store, facts.project) : '';
+  const menu = store.overlay.value;
+  const open = menu?.kind === 'pane' && menu.pane === pane;
+  const label = `${name}, ${project}${typing ? ', typing here' : ''}${locked ? ', watch only' : ''}`;
+  return (
+    <section class={`cell cell-${pane === 0 ? 'a' : 'b'}${typing ? ' typing' : ''}${locked ? ' watch' : ''}`} aria-label={label}>
+      <div class="pane-head" onMouseDown={(e) => !typing && !(e.target as Element).closest('button') && actions.typeIn(pane)}>
+        <div class="ph1">
+          <b>{name}</b>
+          <span class="proj-l">{project}</span>
+          {view && view.state !== 'idle' && view.state !== 'starting' && <StateBadge state={view.state} />}
+          <span class="grow" />
+          {typing ? (
+            <span class="typing-here">
+              <Icon name="kbd" />
+              Typing here
+            </span>
+          ) : locked ? (
+            <span class="watchb">
+              <Icon name="lock" />
+              Watch only
+            </span>
+          ) : null}
+        </div>
+        <div class="ph2">
+          <span class="grow" />
+          <button
+            type="button"
+            class="icon-btn"
+            aria-pressed={locked}
+            aria-label={locked ? 'Watch only is on. Allow typing in this pane' : 'Watch only: refuse typing in this pane'}
+            title={locked ? 'Unlock: allow typing' : 'Watch only'}
+            onClick={() => actions.lockPane(pane, !locked)}
+          >
+            <Icon name={locked ? 'lock' : 'unlock'} />
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            data-opens={`pane-${pane}`}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            aria-label="Pane options"
+            onClick={(e) => (store.overlay.value = open ? null : { kind: 'pane', anchor: rectOf(e.currentTarget), pane })}
+          >
+            <Icon name="more" />
+          </button>
+        </div>
+      </div>
+      {split.notice === pane && (
+        <div class="watch-note" role="status">
+          Watch only: typing is off here. Unlock to type.
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function PaneHeads(props: Props): JSX.Element | null {
+  const split = props.store.split.value;
+  if (!split) return null;
+  return (
+    <div class="cells" data-arrangement={split.arrangement}>
+      <PaneHead {...props} split={split} pane={0} />
+      <PaneHead {...props} split={split} pane={1} />
+    </div>
+  );
+}

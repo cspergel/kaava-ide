@@ -34,12 +34,13 @@ import { planRestore } from './restore';
 import { FULL_RESET, SessionView } from './session';
 import { SLICE_BYTES, sliceAtLineEnds } from './slices';
 import { visibilityStep } from './visibility';
-import { loseContexts, releaseHidden, type WebglOps } from './webgl';
-import { LAYOUT_KEY, counters, createStore, storedLayout, type Actions, type Layout, type SessionFacts } from './state/store';
+import { loseContexts, releaseAllBut, type WebglOps } from './webgl';
+import { LAYOUT_KEY, WATCH_NOTICE_MS, counters, createStore, storedLayout, type Actions, type Layout, type SessionFacts, type SplitPaneView } from './state/store';
 import { loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/projects';
 import type { SessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
 import { bindTabState, tabParts } from './ui/tabState';
+import { nearestPane, openSplit, paneOf, replacePane, setLocked, typeIn, watchOnly, type Arrangement, type Direction, type PaneIndex, type Split } from './split';
 import { isDragRegion } from './ui/Caption';
 import { FALLBACK_FONT, fontOptions, isTerminalFont, sameFont, type TerminalFont } from './terminalFont';
 
@@ -69,6 +70,11 @@ interface Tab {
   drewOutput: boolean;
   /** The terminal font it was last given (a hidden tab is given a new one when next shown). */
   font: TerminalFont;
+}
+
+/** What main.ts reads of xterm.js's internals: its core's user-input event (Watch only). */
+interface XtermInternals {
+  _core?: { coreService?: { onUserInput?: (listener: () => void) => unknown } };
 }
 
 /**
@@ -111,6 +117,7 @@ const TERMINAL_OPTIONS: ITerminalOptions = {
 
 const tabsEl = document.querySelector<HTMLDivElement>('#tabs')!;
 const panesEl = document.querySelector<HTMLDivElement>('#panes')!;
+const terminalEl = document.querySelector<HTMLElement>('#terminal');
 const statusEl = document.querySelector<HTMLSpanElement>('#status')!;
 const appEl = document.querySelector<HTMLElement>('#app');
 
@@ -164,7 +171,13 @@ const applyCaretBlink = (ms: number | null): void => {
   for (const t of order) t.term.options.cursorBlink = blink;
 };
 invoke<number | null>('caret_blink').then(applyCaretBlink, (err: unknown) => console.warn('could not read the caret blink setting', err));
+/** The tab shown, or in a split the one in the typing pane (the last one that typed, while none does). */
 let active: Tab | null = null;
+/** The two-pane split (split.ts), or null: one tab shown. It lasts for this run only (Phase 1 saves it). */
+let split: Split<Tab> | null = null;
+/** The tabs on screen: the split's two, or the one shown. Both stream; neither is paused. */
+const shownTabs = (): Tab[] => (split ? [split.panes[0], split.panes[1]] : active ? [active] : []);
+const isShown = (tab: Tab): boolean => (split ? paneOf(split, tab) !== null : tab === active);
 let socket: WebSocket | null = null;
 /** The token of the endpoint the current socket was opened with. */
 let socketToken: string | null = null;
@@ -257,9 +270,9 @@ function applyTerminalFont(reply: unknown): void {
   terminalFont = reply;
   Object.assign(TERMINAL_OPTIONS, fontOptions(reply));
   measurer.term.options = fontOptions(reply);
-  if (active) {
-    giveFont(active);
-    fitTab(active);
+  for (const t of shownTabs()) {
+    giveFont(t);
+    fitTab(t);
   }
   scheduleHiddenRefit();
 }
@@ -347,7 +360,19 @@ function createTab(info: SessionInfo): Tab {
   // Queries in a replay are swallowed in the parser (replyguard.ts), so every onData is input
   // (typed, composed, pasted, clicked) or a reply to live output: all of it goes to the session.
   guardReplies(term.parser, () => view.isReplaying);
-  term.onData((data) => view.onData(data));
+  // Watch only (split.ts): what the user types, pastes, drops or clicks into a Watch-only pane is
+  // not sent; the terminal's replies to the program's queries still are. xterm.js tells user input
+  // apart (its core's `onUserInput` fires just before such an `onData`, and never for a reply).
+  let userInput = false;
+  (term as unknown as XtermInternals)._core?.coreService?.onUserInput?.(() => {
+    userInput = true;
+  });
+  term.onData((data) => {
+    const typed = userInput;
+    userInput = false;
+    if (typed && watchOnly(split, tab)) return;
+    view.onData(data);
+  });
   // xterm.js refits live during a drag; the PTY follows once the size settles (resize.ts). An
   // exited session has no console to resize (the server would answer "session N has exited").
   term.onResize(({ cols, rows }) => {
@@ -377,8 +402,8 @@ function createTab(info: SessionInfo): Tab {
 
   term.attachCustomKeyEventHandler((ev) => {
     const kitty = kittySupported() ? { flags: view.kittyFlags, cursorKeys: term.modes.applicationCursorKeysMode, layoutMap } : null;
-    const decision = decideKey(ev, term.hasSelection(), view.win32, kitty, { split: false });
-    if ((decision.do === 'send' || decision.do === 'xterm') && ev.type === 'keydown') answered(tab);
+    const decision = decideKey(ev, term.hasSelection(), view.win32, kitty, { split: split !== null });
+    if ((decision.do === 'send' || decision.do === 'xterm') && ev.type === 'keydown' && !watchOnly(split, tab)) answered(tab);
     switch (decision.do) {
       case 'os': // no preventDefault: Windows acts on Alt+F4 / Alt+Space
         return false;
@@ -414,8 +439,38 @@ function createTab(info: SessionInfo): Tab {
     (ev) => {
       ev.preventDefault();
       ev.stopImmediatePropagation();
+      if (watchOnly(split, tab)) return; // Watch only: nothing pasted is sent
       answered(tab);
       paste(ev.clipboardData?.getData('text/plain'));
+    },
+    { capture: true },
+  );
+  // Watch only: nothing dropped on the pane reaches the terminal.
+  for (const type of ['dragover', 'drop'] as const) {
+    pane.addEventListener(
+      type,
+      (ev) => {
+        if (!watchOnly(split, tab)) return;
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+      },
+      { capture: true },
+    );
+  }
+  // In a split, a press on the pane that does not type moves the keyboard there; on a Watch-only
+  // pane it is refused (it says so for 2.5 s), and the press never reaches the terminal.
+  pane.addEventListener(
+    'mousedown',
+    (ev) => {
+      const at = paneOf(split, tab);
+      if (!split || at === null || at === split.typing) return;
+      if (split.locked[at]) {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        refuseWatchOnly(at);
+        return;
+      }
+      typeInPane(at);
     },
     { capture: true },
   );
@@ -428,6 +483,7 @@ function createTab(info: SessionInfo): Tab {
       if (action === 'app') return; // xterm.js reports the click to the app
       ev.stopImmediatePropagation();
       if (action === 'copy') copySelection();
+      else if (watchOnly(split, tab)) refuseWatchOnly(paneOf(split, tab)!); // nothing pasted is sent
       else {
         answered(tab);
         navigator.clipboard.readText().then(paste, (err: unknown) => console.warn('could not read the clipboard', err));
@@ -460,7 +516,7 @@ function createTab(info: SessionInfo): Tab {
   // and the PTY is told at once if that changed the size. A hidden tab is fitted when shown.
   view.onSnapshotDrawn = (size) => {
     if (prefetching === tab) endPrefetch(tab);
-    if (active !== tab) return;
+    if (!isShown(tab)) return;
     fitTab(tab);
     if (view.info.alive && view.isAttached && (term.cols !== size.cols || term.rows !== size.rows)) resize.sendNow(term.cols, term.rows);
   };
@@ -522,7 +578,7 @@ let fitted = { w: -1, h: -1 };
 function fitTab(tab: Tab): void {
   counters.fit++;
   tab.fit.fit();
-  if (tab === active) fitted = { w: panesEl.clientWidth, h: panesEl.clientHeight };
+  if (isShown(tab)) fitted = { w: panesEl.clientWidth, h: panesEl.clientHeight };
 }
 
 function removeTab(tab: Tab): void {
@@ -536,6 +592,14 @@ function removeTab(tab: Tab): void {
   order.splice(order.indexOf(tab), 1);
   store.feed({ type: 'removed', at: Date.now(), session: tab.view.info.session_id });
   syncSessions();
+  const pane = paneOf(split, tab);
+  if (split && pane !== null) {
+    // The other pane's session stays, alone.
+    const keep = split.panes[pane === 0 ? 1 : 0];
+    split = null;
+    show(keep, [keep], performance.now(), 'kaava:switch');
+    return;
+  }
   if (active === tab) {
     active = null;
     // The next tab of the same project; with none left, the project stays current with none shown.
@@ -560,27 +624,48 @@ const current = (tab: Tab | null): tab is Tab => tab !== null && !tab.orphan && 
 
 /**
  * Shows `tab` (and makes its project current), timed as `measure` from now: `kaava:switch` for a
- * tab click, `kaava:project` for a project row.
+ * tab click, `kaava:project` for a project row. In a split (DESIGN §7b): a tab already in a pane
+ * takes the keyboard there; one of the same project that is not on screen goes into the typing
+ * pane; one of another project ends the split.
  */
 function activate(tab: Tab, measure = 'kaava:switch'): void {
   const clicked = performance.now();
-  const left = active;
-  active = tab;
-  for (const t of order) {
-    const shown = t === tab;
-    t.pane.classList.toggle('active', shown);
-    t.button.classList.toggle('active', shown);
-    t.button.setAttribute('aria-selected', String(shown));
+  const before = shownTabs();
+  if (split) {
+    const pane = paneOf(split, tab);
+    if (pane !== null) {
+      typeInPane(pane);
+      return;
+    }
+    split = tab.project === split.panes[0].project ? replacePane(split, split.typing ?? 0, tab) : null;
   }
-  setActivity(tab, false);
+  show(tab, before, clicked, measure);
+}
+
+/**
+ * Puts `tab` on screen with the keyboard (with the split's other pane, if split), after `before`
+ * was: what left the screen is paused, what came on is resumed (timed from `clicked` as
+ * `measure`), and every tab on screen is fitted and keeps a WebGL renderer.
+ */
+function show(tab: Tab, before: readonly Tab[], clicked: number, measure: string): void {
+  active = tab;
+  const shown = shownTabs();
+  for (const t of order) {
+    const on = shown.includes(t);
+    t.pane.classList.toggle('active', on);
+    t.button.classList.toggle('active', on);
+    t.button.setAttribute('aria-selected', String(t === tab));
+  }
+  layoutPanes();
+  for (const t of shown) setActivity(t, false);
   store.model.setShown(tab.project, tab.view.info.session_id);
   if (store.current.peek() !== tab.project) {
     store.current.value = tab.project;
     filterTabs();
   }
   store.shown.value = tab.view.info.session_id;
-  store.feed({ type: 'shown', at: Date.now(), session: tab.view.info.session_id });
-  if (prefetching === tab) {
+  feedShown();
+  if (prefetching && shown.includes(prefetching)) {
     // Shown while its snapshot is drawn in the background: it streams on, as any tab shown.
     prefetching = null;
     clearTimeout(prefetchTimer);
@@ -588,23 +673,27 @@ function activate(tab: Tab, measure = 'kaava:switch'): void {
   }
   // A switch still waiting for its catch-up is over (the catch-up may never come: a pause dropped it).
   for (const t of order) t.view.onCaughtUp = undefined;
-  // A font that changed while it was hidden: given now that it is laid out (a hidden pane cannot
-  // measure its cells), before the fit.
-  if (!sameFont(tab.font, terminalFont)) giveFont(tab);
-  // WebGL before the fit: its cells are whole device pixels and the DOM renderer's are not, so the
-  // two fit a pane to different sizes.
-  if (!webglOps.holds(tab)) webglOps.load(tab);
+  for (const t of shown) {
+    // A font that changed while it was hidden: given now that it is laid out (a hidden pane cannot
+    // measure its cells), before the fit.
+    if (!sameFont(t.font, terminalFont)) giveFont(t);
+    // WebGL before the fit: its cells are whole device pixels and the DOM renderer's are not, so
+    // the two fit a pane to different sizes.
+    if (!webglOps.holds(t)) webglOps.load(t);
+  }
   releaseHiddenWebgl();
-  fitTab(tab);
+  for (const t of shown) fitTab(t);
   let resumed = false;
   if (pausing() && link === 'open') {
-    // The tab left is hidden: the supervisor streams it while its output is light and holds it
-    // (to be caught up) while it is heavy; the tab shown streams. An ended
+    // A tab that left the screen is hidden: the supervisor streams it while its output is light
+    // and holds it (to be caught up) while it is heavy; the tabs on screen stream. An ended
     // session writes nothing more: pausing it would save nothing, and cost a replay when shown.
-    if (left !== tab) pauseLeft(left);
-    if (current(tab) && tab.view.isPaused) {
-      resume(tab, clicked, measure);
-      resumed = true;
+    for (const t of before) if (!shown.includes(t)) pauseLeft(t);
+    for (const t of shown) {
+      if (current(t) && t.view.isPaused) {
+        resume(t, clicked, measure);
+        resumed ||= t === tab;
+      }
     }
   }
   // A project switch to a tab that streams already (or has ended) is drawn by the next frame.
@@ -612,8 +701,133 @@ function activate(tab: Tab, measure = 'kaava:switch'): void {
     const id = tab.view.info.session_id;
     afterFrames(1, () => performance.measure(measure, { start: clicked, end: performance.now(), detail: { session: id, bytes: 0 } }));
   }
-  tab.term.focus();
+  focusTyping();
   sendFocus();
+}
+
+/** The status model is told what is on screen: the tab shown, and the split's other pane beside it. */
+function feedShown(): void {
+  if (!active) return;
+  const beside = split ? split.panes[split.panes[0] === active ? 1 : 0] : null;
+  store.feed({ type: 'shown', at: Date.now(), session: active.view.info.session_id, ...(beside ? { beside: beside.view.info.session_id } : {}) });
+}
+
+/** The keyboard to the typing pane's terminal; nowhere while every pane is Watch only. */
+function focusTyping(): void {
+  if (split && split.typing === null) {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && panesEl.contains(focused)) focused.blur();
+    return;
+  }
+  active?.term.focus();
+}
+
+/** The split's panes on the page (#panes and the pane headers' `store.split`). */
+function layoutPanes(): void {
+  if (split) {
+    panesEl.dataset.split = split.arrangement;
+    if (terminalEl) terminalEl.dataset.split = split.arrangement;
+  } else {
+    delete panesEl.dataset.split;
+    if (terminalEl) delete terminalEl.dataset.split;
+  }
+  for (const t of order) {
+    const pane = paneOf(split, t);
+    t.pane.classList.toggle('split-a', pane === 0);
+    t.pane.classList.toggle('split-b', pane === 1);
+    // The pane that does not type: its screen dimmed (fx.paneDim, a static opacity).
+    t.pane.classList.toggle('dim', pane !== null && pane !== split!.typing);
+    t.pane.classList.toggle('watch-only', watchOnly(split, t));
+  }
+  const notice = store.split.peek()?.notice ?? null;
+  store.split.value = split
+    ? {
+        arrangement: split.arrangement,
+        panes: [0, 1].map((i) => ({ session: split!.panes[i].view.info.session_id, locked: split!.locked[i] })) as [SplitPaneView, SplitPaneView],
+        typing: split.typing,
+        notice,
+      }
+    : null;
+}
+
+/** The keyboard to pane `pane` (a click, Alt+Arrow): refused, with the notice, on a Watch-only pane. */
+function typeInPane(pane: PaneIndex): void {
+  if (!split) return;
+  const next = typeIn(split, pane);
+  if (!next) {
+    refuseWatchOnly(pane);
+    return;
+  }
+  split = next;
+  const tab = split.panes[pane];
+  active = tab;
+  for (const t of order) t.button.setAttribute('aria-selected', String(t === tab));
+  layoutPanes();
+  store.model.setShown(tab.project, tab.view.info.session_id);
+  store.shown.value = tab.view.info.session_id;
+  feedShown();
+  focusTyping();
+  sendFocus();
+}
+
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+/** A press, a paste or Alt+Arrow on Watch-only pane `pane`: it says so for 2.5 s, and the keyboard stays. */
+function refuseWatchOnly(pane: PaneIndex): void {
+  const view = store.split.peek();
+  if (view) store.split.value = { ...view, notice: pane };
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => {
+    const v = store.split.peek();
+    if (v) store.split.value = { ...v, notice: null };
+  }, WATCH_NOTICE_MS);
+  focusTyping();
+}
+
+/** Split ▾ and Alt+Shift+Plus / Minus: two panes, side by side or stacked; null: one session. */
+function setSplit(arrangement: Arrangement | null): void {
+  if (arrangement === null) {
+    if (!split || !active) return;
+    const before = shownTabs();
+    split = null;
+    show(active, before, performance.now(), 'kaava:switch');
+    return;
+  }
+  if (split) {
+    if (split.arrangement === arrangement) return;
+    split = { ...split, arrangement };
+    layoutPanes();
+    for (const t of shownTabs()) fitTab(t);
+    return;
+  }
+  if (!active || active.orphan) return;
+  const project = active.project;
+  // The next tab of the project goes into the second pane; with none, there is no split.
+  const second = stepTab(order.filter((t) => t.project === project && !t.orphan), active, 1);
+  if (!second || second === active) return;
+  const before = shownTabs();
+  split = openSplit(arrangement, active, second);
+  show(active, before, performance.now(), 'kaava:switch');
+}
+
+/** Pane `pane` Watch only, or not (its lock button, its ⋯ menu). */
+function lockPane(pane: PaneIndex, locked: boolean): void {
+  if (!split) return;
+  split = setLocked(split, pane, locked);
+  if (split.typing !== null && split.panes[split.typing] !== active) {
+    typeInPane(split.typing);
+    return;
+  }
+  layoutPanes();
+  focusTyping();
+}
+
+/** Remove from split: the other pane's session stays on screen alone; this one keeps running. */
+function removePane(pane: PaneIndex): void {
+  if (!split) return;
+  const before = shownTabs();
+  const keep = split.panes[pane === 0 ? 1 : 0];
+  split = null;
+  show(keep, before, performance.now(), 'kaava:switch');
 }
 
 /** The tab left is hidden: paused, unless it has ended or does not stream. */
@@ -626,7 +840,9 @@ function pauseLeft(left: Tab | null): void {
 
 /** `project` becomes current with no tab shown (it has none yet, or its last one closed). */
 function showNothing(project: ProjectKey): void {
-  const left = active;
+  const left = shownTabs();
+  split = null;
+  layoutPanes();
   active = null;
   for (const t of order) {
     t.pane.classList.remove('active');
@@ -634,7 +850,7 @@ function showNothing(project: ProjectKey): void {
     t.button.setAttribute('aria-selected', 'false');
     t.view.onCaughtUp = undefined;
   }
-  if (pausing() && link === 'open') pauseLeft(left);
+  if (pausing() && link === 'open') for (const t of left) pauseLeft(t);
   releaseHiddenWebgl();
   store.current.value = project;
   store.shown.value = null;
@@ -670,15 +886,16 @@ function resume(tab: Tab, start: number, name: string): void {
  * (visibility.ts), timed as `kaava:restore`: from the page shown to its catch-up drawn.
  */
 document.addEventListener('visibilitychange', () => {
-  const tab = active;
-  if (!current(tab)) return;
-  const shown = { streaming: tab.view.isStreaming, paused: tab.view.isPaused, alive: tab.view.info.alive };
-  const step = visibilityStep(pageHidden(), shown, pausing() && link === 'open');
-  if (step === 'pause') {
-    send(msg.pause(tab.view.info.session_id));
-    tab.view.pause();
-  } else if (step === 'resume') {
-    resume(tab, performance.now(), 'kaava:restore');
+  for (const tab of shownTabs()) {
+    if (!current(tab)) continue;
+    const shown = { streaming: tab.view.isStreaming, paused: tab.view.isPaused, alive: tab.view.info.alive };
+    const step = visibilityStep(pageHidden(), shown, pausing() && link === 'open');
+    if (step === 'pause') {
+      send(msg.pause(tab.view.info.session_id));
+      tab.view.pause();
+    } else if (step === 'resume') {
+      resume(tab, performance.now(), 'kaava:restore');
+    }
   }
 });
 
@@ -693,7 +910,7 @@ function releaseHiddenWebgl(): void {
   releaseQueued = true;
   afterFrames(2, () => {
     releaseQueued = false;
-    releaseHidden(active, order, webglOps);
+    releaseAllBut(shownTabs(), order, webglOps);
   });
 }
 
@@ -718,7 +935,10 @@ function timeSwitch(tab: Tab, start: number, name: string): void {
   };
 }
 
-/** Tells the supervisor which session is shown: its output goes first (protocol.ts, `focus`). */
+/**
+ * Tells the supervisor which session is shown: its output goes first (protocol.ts, `focus`). In a
+ * split, the typing pane's (the supervisor tells a spinner title's turn only for this one).
+ */
 function sendFocus(): void {
   const m = focusMsg(features, active && !active.orphan ? active.view.info.session_id : null);
   if (m) send(m);
@@ -751,6 +971,17 @@ function appAction(action: AppAction): void {
     if (next && next !== active) activate(next);
     return;
   }
+  if (action === 'splitSide' || action === 'splitStacked') {
+    setSplit(action === 'splitSide' ? 'side' : 'stacked');
+    return;
+  }
+  if (action === 'paneLeft' || action === 'paneRight' || action === 'paneUp' || action === 'paneDown') {
+    if (!split) return;
+    const dir = action.slice(4).toLowerCase() as Direction;
+    const to = nearestPane(split, split.typing, dir);
+    if (to !== null) typeInPane(to);
+    return;
+  }
   if (action === 'attention') {
     const bell = document.querySelector('#topbar .bell');
     const r = bell?.getBoundingClientRect();
@@ -779,7 +1010,8 @@ function restore(sessions: SessionInfo[]): void {
   const shown = current(active) && !pageHidden() ? active.view.info.session_id : null;
   for (const id of plan.attach) {
     const view = tabs.get(id)?.view;
-    if (pausing() && id !== shown) {
+    const tab = tabs.get(id);
+    if (pausing() && id !== shown && !(tab && split && isShown(tab) && !pageHidden())) {
       // A hidden tab: told of new output and of its end, caught up only when shown.
       send(msg.pause(id));
       view?.pause();
@@ -845,7 +1077,7 @@ function scheduleHiddenRefit(): void {
 
 function prefetchNext(): void {
   if (prefetching || link !== 'open' || !pausing() || !features.includes(FEATURE_SNAPSHOT)) return;
-  const tab = order.find((t) => t !== active && current(t) && !prefetched.has(t) && t.view.isPaused && !t.view.isAttached && t.view.info.alive && !t.activity);
+  const tab = order.find((t) => !isShown(t) && current(t) && !prefetched.has(t) && t.view.isPaused && !t.view.isAttached && t.view.info.alive && !t.activity);
   if (!tab) return;
   prefetching = tab;
   prefetched.add(tab);
@@ -862,7 +1094,7 @@ function endPrefetch(tab: Tab): void {
   if (prefetching !== tab) return;
   prefetching = null;
   clearTimeout(prefetchTimer);
-  if (tab !== active && current(tab) && tab.view.isStreaming && link === 'open') {
+  if (!isShown(tab) && current(tab) && tab.view.isStreaming && link === 'open') {
     send(msg.pause(tab.view.info.session_id));
     tab.view.pause();
   }
@@ -963,7 +1195,7 @@ function onServer(m: ServerMsg): void {
     case 'activity': {
       // A hidden (paused) tab has new output: shown on its button until it is shown.
       const tab = tabs.get(m.session_id);
-      if (tab && tab !== active) {
+      if (tab && !isShown(tab)) {
         setActivity(tab, true);
         store.feed({ type: 'activity', at: Date.now(), session: m.session_id });
       }
@@ -1039,7 +1271,7 @@ async function connect(via: Via): Promise<void> {
     tab.view.onOutput(frame.data);
     // Its first output while shown: no longer Starting (status.ts `output`). Once per tab, so
     // output frames do not otherwise touch the store.
-    if (!tab.drewOutput && tab === active) {
+    if (!tab.drewOutput && isShown(tab)) {
       tab.drewOutput = true;
       store.feed({ type: 'output', at: Date.now(), session: frame.sessionId });
     }
@@ -1081,7 +1313,7 @@ const actions: Actions = {
     store.recent.value = pushRecent(storage, f);
     openProject(project);
   },
-  focusTerminal: () => active?.term.focus(),
+  focusTerminal: () => focusTyping(),
   setLayout: (layout) => {
     if (store.layout.peek() === layout) return;
     store.layout.value = layout;
@@ -1092,9 +1324,13 @@ const actions: Actions = {
     }
     // Instant (DESIGN §4): the grid changes now, and the shown terminal is fitted once.
     applyLayout(layout);
-    if (active) fitTab(active);
+    for (const t of shownTabs()) fitTab(t);
     scheduleHiddenRefit();
   },
+  setSplit,
+  typeIn: (pane) => typeInPane(pane),
+  lockPane,
+  removePane,
   // The theme and the ambient light are CSS only (tokens.css by `data-theme`, shell.css by
   // `data-ambient`): nothing is refitted, and the terminal stays dark (`k-dark`) in every theme.
   setTheme: (theme: Theme) => {
@@ -1149,6 +1385,6 @@ mountChrome(store, actions);
 // The window or the chrome's grid changed the panes' size: the shown terminal is fitted, once per
 // size (a layout switch has fitted it already).
 new ResizeObserver(() => {
-  if (active && (panesEl.clientWidth !== fitted.w || panesEl.clientHeight !== fitted.h)) fitTab(active);
+  if (active && (panesEl.clientWidth !== fitted.w || panesEl.clientHeight !== fitted.h)) for (const t of shownTabs()) fitTab(t);
 }).observe(panesEl);
 void connect('launch');

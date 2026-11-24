@@ -12,6 +12,8 @@ import { PathBox, Sidebar } from './Sidebar';
 import { Rail } from './Rail';
 import { StatusBar } from './StatusBar';
 import { NewSessionButton, NewSessionMenu, SessionMenu, TerminalStrip } from './TerminalStrip';
+import { PaneHeads } from './PaneHeads';
+import { PaneMenu, SplitButton, SplitMenu } from './SplitMenu';
 import './shell.css';
 
 interface Props {
@@ -54,6 +56,8 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       {o?.kind === 'projects' && <ProjectMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="projects" />}
       {o?.kind === 'new' && <NewSessionMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="new" />}
       {o?.kind === 'customize' && <CustomizeMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="customize" />}
+      {o?.kind === 'split' && <SplitMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="split" />}
+      {o?.kind === 'pane' && <PaneMenu store={store} actions={actions} anchor={o.anchor} pane={o.pane} onClose={close} key={`pane-${o.pane}`} />}
       {o?.kind === 'session' && <SessionMenu store={store} actions={actions} anchor={o.anchor} session={o.session} onClose={close} key="session" />}
       {o?.kind === 'pathbox' && (
         <Popover anchor={o.anchor} role="dialog" label="Open a folder" class="pathpop" trigger="pathbox" onClose={close} key="pathbox">
@@ -79,7 +83,14 @@ export function mountChrome(store: Store, actions: Actions, doc: Document = docu
   at('#topbar', <TopBar {...props} />);
   at('#sidebar', <Sidebar {...props} />);
   at('#header', <Header {...props} />);
-  at('#tab-actions', <NewSessionButton {...props} />);
+  at(
+    '#tab-actions',
+    <>
+      <SplitButton {...props} />
+      <NewSessionButton {...props} />
+    </>,
+  );
+  at('#paneheads', <PaneHeads {...props} />);
   at('#strip', <TerminalStrip {...props} />);
   at('#statusbar', <StatusBar {...props} />);
   at('#term-empty', <Empty {...props} />);

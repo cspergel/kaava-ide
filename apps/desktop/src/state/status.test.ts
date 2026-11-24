@@ -696,3 +696,25 @@ describe('a session\'s accessible name (the tab\'s)', () => {
     expect(m.publish(name).sessions.get(1)?.label, 'a letter is no glyph').toBe('a Fix: Idle');
   });
 });
+
+describe('a split (plan Task 15): the session beside the one shown is on screen too', () => {
+  it('its output and its end raise nothing out of sight; once it leaves the screen they do again', () => {
+    // b's sessions 2 and 3 side by side, 2 typing.
+    const r = twoProjects().do({ type: 'shown', session: 2, beside: 3 });
+    r.do({ type: 'activity', session: 3 }, { type: 'exited', session: 3, code: 0 });
+    expect(r.view().toast, 'seen as it happened').toBeNull();
+    expect(r.view().sessions.get(3)?.activity).toBe(false);
+    // Without the split, the same end out of sight raises a toast.
+    const alone = twoProjects().do({ type: 'shown', session: 2 });
+    alone.do({ type: 'exited', session: 3, code: 0 });
+    expect(alone.view().toast?.item).toMatchObject({ session: 3, kind: 'done' });
+  });
+
+  it('coming beside the shown one clears its Done and its toast, as showing it does', () => {
+    const r = twoProjects().do({ type: 'exited', session: 3, code: 0 });
+    expect(r.view().toast?.item.session).toBe(3);
+    r.do({ type: 'shown', session: 2, beside: 3 });
+    expect(r.view().toast).toBeNull();
+    expect(r.row('b').state).not.toBe('done');
+  });
+});

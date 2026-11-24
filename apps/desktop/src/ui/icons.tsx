@@ -44,6 +44,36 @@ const PATHS = {
     </>
   ),
   moon: () => <path d="M19.5 14.5A7.8 7.8 0 1 1 9.5 4.5a6.3 6.3 0 0 0 10 10z" />,
+  split: () => (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+      <path d="M12 4.5v15" />
+    </>
+  ),
+  stacked: () => (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+      <path d="M3.5 12h17" />
+    </>
+  ),
+  kbd: () => (
+    <>
+      <rect x="2.5" y="6" width="19" height="12" rx="2.5" />
+      <path d="M6 10h.01M9.3 10h.01M12.6 10h.01M15.9 10h.01M18 10h.01M7.5 14h9" stroke-width="2" />
+    </>
+  ),
+  lock: () => (
+    <>
+      <rect x="5" y="10.5" width="14" height="10" rx="2" />
+      <path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" />
+    </>
+  ),
+  unlock: () => (
+    <>
+      <rect x="5" y="10.5" width="14" height="10" rx="2" />
+      <path d="M8 10.5V8a4 4 0 0 1 7.6-1.7" />
+    </>
+  ),
   sliders: () => (
     <>
       <path d="M4 7h9M17 7h3M4 17h3M11 17h9" />

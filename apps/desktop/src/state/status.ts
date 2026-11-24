@@ -41,7 +41,8 @@ export type StatusEvent = { at: number } & (
   /** The user typed into it (or pasted). */
   | { type: 'inputSent'; session: SessionId }
   /** Its tab is shown; its project becomes the current one. */
-  | { type: 'shown'; session: SessionId }
+  /** `beside`: the split's other pane, on screen too (plan Task 15). */
+  | { type: 'shown'; session: SessionId; beside?: SessionId }
   /** The project is made current. */
   | { type: 'visited'; project: ProjectKey }
   | { type: 'markAllSeen' }
@@ -210,6 +211,8 @@ export class StatusModel {
   private projects: ProjectKey[] = [];
   private current: ProjectKey | null = null;
   private shown: SessionId | null = null;
+  /** The split's other pane (plan Task 15): on screen beside the one shown. */
+  private beside: SessionId | null = null;
   private focused = true;
   private toasts: Toast[] = [];
   private arrivals = new Map<ProjectKey, 'pulse' | 'highlight'>();
@@ -219,7 +222,7 @@ export class StatusModel {
 
   /** The session is on screen: shown, in the current project, with the window focused. */
   private onScreen(s: Session): boolean {
-    return this.focused && this.shown === s.id && s.project === this.current;
+    return this.focused && (this.shown === s.id || this.beside === s.id) && s.project === this.current;
   }
 
   /** You are in its project (current, window focused): its alerts are seen as they come. */
@@ -356,6 +359,7 @@ export class StatusModel {
         this.sessions.delete(s.id);
         this.dropToast(s.id);
         if (this.shown === s.id) this.shown = null;
+        if (this.beside === s.id) this.beside = null;
         return;
       case 'activity':
         if (!this.onScreen(s)) s.activity = true;
@@ -381,14 +385,20 @@ export class StatusModel {
           if (s.state === 'needsYou') s.state = 'idle';
         }
         return;
-      case 'shown':
+      case 'shown': {
         if (s.project !== this.current) this.visit(s.project);
         this.shown = s.id;
-        s.activity = false;
-        s.alert = null;
-        if (s.needs) s.needs.lit = false;
-        this.dropToast(s.id, ['done', 'failed']);
+        this.beside = e.beside ?? null;
+        // Each session on screen is seen: the one shown, and in a split the one beside it.
+        for (const seen of [s, e.beside === undefined ? undefined : this.sessions.get(e.beside)]) {
+          if (!seen) continue;
+          seen.activity = false;
+          seen.alert = null;
+          if (seen.needs) seen.needs.lit = false;
+          this.dropToast(seen.id, ['done', 'failed']);
+        }
         return;
+      }
       case 'toastLater':
         this.dropToast(s.id);
         return;

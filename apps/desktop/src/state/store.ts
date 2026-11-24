@@ -12,6 +12,7 @@ import { computed, signal, type ReadonlySignal, type Signal } from '@preact/sign
 import type { Program } from '../protocol';
 import type { Theme } from '../design/theme';
 import type { TerminalFont } from '../terminalFont';
+import type { Arrangement, PaneIndex } from '../split';
 import { Projects, type ProjectInfo, type ProjectKey } from './projects';
 import { StatusModel, publishThrottled, type SessionId, type StatusEvent, type StatusView } from './status';
 
@@ -22,6 +23,26 @@ export const LAYOUT_KEY = 'kaava.layout';
 export const PUBLISH_MS = 250;
 
 /** What the chrome knows of a session (one per tab, in tab order). */
+/** How long a Watch-only pane says it refuses input, after a press or a paste on it (DESIGN §7b). */
+export const WATCH_NOTICE_MS = 2500;
+
+/** One pane of the split, as the pane headers show it. */
+export interface SplitPaneView {
+  session: SessionId;
+  /** Watch only. */
+  locked: boolean;
+}
+
+/** The two-pane split (main.ts's, split.ts), as the chrome shows it. */
+export interface SplitView {
+  arrangement: Arrangement;
+  panes: readonly [SplitPaneView, SplitPaneView];
+  /** The pane with the keyboard; null while both are Watch only. */
+  typing: PaneIndex | null;
+  /** The Watch-only pane saying it refuses input (for 2.5 s), if any. */
+  notice: PaneIndex | null;
+}
+
 export interface SessionFacts {
   id: SessionId;
   /** The supervisor's "S01 · Claude". */
@@ -60,6 +81,14 @@ export interface Actions {
   minimize(): void;
   toggleMaximize(): void;
   closeWindow(): void;
+  /** Split ▾ and its keys: two panes side by side or stacked; null: one session (Task 15). */
+  setSplit(arrangement: Arrangement | null): void;
+  /** The keyboard to a pane (refused on a Watch-only one). */
+  typeIn(pane: PaneIndex): void;
+  /** A pane Watch only, or not. */
+  lockPane(pane: PaneIndex, locked: boolean): void;
+  /** Remove from split: the other pane's session stays on screen; this one keeps running. */
+  removePane(pane: PaneIndex): void;
   /** For the status model's events the chrome causes (Mark all seen, Later, the toast's timer). */
   feed(event: StatusEvent): void;
 }
@@ -88,7 +117,11 @@ export type Overlay =
   /** The terminal strip's ⋯: Kill session, Close tab. */
   | { kind: 'session'; anchor: Rect; session: SessionId }
   /** The header's Customize: appearance and layout, only rows that work. */
-  | { kind: 'customize'; anchor: Rect };
+  | { kind: 'customize'; anchor: Rect }
+  /** The tab row's Split ▾: side by side, stacked, one session. */
+  | { kind: 'split'; anchor: Rect }
+  /** A split pane's ⋯: Watch only, Remove from split. */
+  | { kind: 'pane'; anchor: Rect; pane: PaneIndex };
 
 export const EMPTY_VIEW: StatusView = {
   current: null, sessions: new Map(), rows: [], pill: '', bell: 0,
@@ -123,6 +156,8 @@ export interface Store {
   status: Signal<StatusView>;
   /** The open popover, if any (the chrome's own state: which surface is open). */
   overlay: Signal<Overlay | null>;
+  /** The two-pane split, or null (main.ts writes it). */
+  split: Signal<SplitView | null>;
   /** The folders seen so far (main.ts adds each session's). */
   model: Projects;
   /**
@@ -180,6 +215,7 @@ export function createStore(opts: { layout?: Layout; theme?: Theme; ambient?: bo
     projects,
     status,
     overlay: signal<Overlay | null>(null),
+    split: signal<SplitView | null>(null),
     model,
     titleOf,
     feed(event) {

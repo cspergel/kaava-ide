@@ -1,7 +1,7 @@
 // The keys Kaava takes from the terminal (DESIGN §9, plan Task 12). Windows Terminal takes the same
 // ones, so the shell never saw them there either. Every other key reaches the PTY exactly as
 // before: Ctrl+K, plain Ctrl+letter, every Ctrl+Alt chord (AltGr included), and Alt+Arrow while
-// there is no split. appkeys.test.ts checks that exhaustively against keyhandler.ts.
+// there is no split. Alt+Shift+Plus and Alt+Shift+Minus split (Task 15), as in Windows Terminal. appkeys.test.ts checks that exhaustively against keyhandler.ts.
 //
 // Keys are matched by their Windows virtual-key code, as Windows Terminal binds them, and by
 // exact modifiers: Ctrl+Shift+Alt+Tab is not Ctrl+Shift+Tab.
@@ -13,6 +13,9 @@ export type AppAction =
   | 'prevTab'
   /** Ctrl+Shift+J: the attention queue (inside it, the next item). */
   | 'attention'
+  /** Alt+Shift+Plus / Alt+Shift+Minus: a split side by side / stacked (WT's splitPane, Task 15). */
+  | 'splitSide'
+  | 'splitStacked'
   /** Alt+Arrow, only while split (Task 15): the keyboard to the nearest pane that way (WT's moveFocus). */
   | 'paneLeft'
   | 'paneRight'
@@ -26,6 +29,9 @@ export interface AppKeyContext {
 
 const VK_TAB = 0x09;
 const VK_J = 0x4a;
+/** The `=`/`+` and `-`/`_` keys (VK_OEM_PLUS, VK_OEM_MINUS): WT's "plus" and "minus". */
+const VK_OEM_PLUS = 0xbb;
+const VK_OEM_MINUS = 0xbd;
 const ARROWS: Record<number, AppAction> = { 0x25: 'paneLeft', 0x26: 'paneUp', 0x27: 'paneRight', 0x28: 'paneDown' };
 
 /** The modifiers held, as a set: `C`trl, `S`hift, `A`lt, `M`eta (the Windows key). */
@@ -41,6 +47,8 @@ export function appKey(ev: KeyLike, ctx: AppKeyContext): AppAction | null {
   if (ev.keyCode === VK_TAB && m === 'C') return 'nextTab';
   if (ev.keyCode === VK_TAB && m === 'CS') return 'prevTab';
   if (ev.keyCode === VK_J && m === 'CS') return 'attention';
+  if (ev.keyCode === VK_OEM_PLUS && m === 'SA') return 'splitSide';
+  if (ev.keyCode === VK_OEM_MINUS && m === 'SA') return 'splitStacked';
   if (ctx.split && m === 'A') return ARROWS[ev.keyCode] ?? null;
   return null;
 }

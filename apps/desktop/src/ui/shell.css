@@ -352,3 +352,52 @@
 .sb-seg button .i { width: 14px; height: 14px; }
 .sb-seg button:hover { background: var(--k-surface-hover); color: var(--k-text-primary); }
 .sb-seg button[aria-pressed="true"] { background: var(--k-surface-selected); color: var(--k-text-accent); box-shadow: inset 0 0 0 1px var(--k-border-accent); }
+
+/* ============ the two-pane split (plan Task 15; DESIGN §7b) ============ */
+/* Split: no strip, and no frame around the whole panel: each pane is a card of its own. */
+.term[data-split] { background: transparent; box-shadow: none; overflow: visible; }
+.term[data-split] .strip { display: none; }
+.paneheads { display: none; }
+.term[data-split] .paneheads { display: block; position: absolute; inset: 0; pointer-events: none; }
+.cells .cell {
+  position: absolute; border-radius: var(--k-radius-xl); box-shadow: 0 0 0 1px var(--k-border-default);
+}
+.cells[data-arrangement="side"] .cell-a { inset: 0 calc(50% + var(--k-size-gutter) / 2) 0 0; }
+.cells[data-arrangement="side"] .cell-b { inset: 0 0 0 calc(50% + var(--k-size-gutter) / 2); }
+.cells[data-arrangement="stacked"] .cell-a { inset: 0 0 calc(50% + var(--k-size-gutter) / 2) 0; }
+.cells[data-arrangement="stacked"] .cell-b { inset: calc(50% + var(--k-size-gutter) / 2) 0 0 0; }
+/* The typing pane: the static gold frame (and its words, never colour alone). */
+.cells .cell.typing { box-shadow: var(--k-shadow-active-panel); }
+.cell .pane-head {
+  pointer-events: auto; height: var(--k-size-pane-head); padding: var(--k-space-2) var(--k-space-4) 0 var(--k-space-7);
+  display: grid; grid-template-rows: 30px 22px; box-sizing: border-box; border-bottom: 1px solid var(--k-border-subtle);
+  background: var(--k-surface-terminal); border-radius: var(--k-radius-xl) var(--k-radius-xl) 0 0; color: var(--k-text-primary);
+}
+.cell.typing .pane-head { background: linear-gradient(180deg, var(--k-accent-tint), transparent 90%), var(--k-surface-terminal); }
+.cell .ph1, .cell .ph2 { display: flex; align-items: center; gap: var(--k-space-4); min-width: 0; }
+.cell .ph1 b { font-weight: var(--k-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cell.typing .ph1 b { color: var(--k-text-accent); }
+.cell .proj-l { color: var(--k-text-secondary); font-size: var(--k-fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cell .grow { flex: 1; min-width: 4px; }
+.typing-here, .watchb {
+  display: inline-flex; align-items: center; gap: var(--k-space-3); height: 22px; padding: 0 var(--k-space-4); border-radius: var(--k-radius-pill);
+  font-size: var(--k-fs-xs); font-weight: var(--k-fw-semibold); white-space: nowrap; flex: none;
+}
+.typing-here { color: var(--k-text-accent); background: var(--k-accent-quiet); border: 1px solid var(--k-border-accent); }
+.watchb { color: var(--k-text-primary); border: 1px dashed var(--k-border-strong); }
+.typing-here .i, .watchb .i { width: 14px; height: 14px; }
+.cell .ph2 .icon-btn { width: 26px; height: 22px; border-radius: var(--k-radius-sm); }
+.cell .ph2 .icon-btn .i { width: 15px; height: 15px; }
+.cell .ph2 .icon-btn[aria-pressed="true"] { color: var(--k-text-primary); background: var(--k-surface-hover); box-shadow: inset 0 0 0 1px var(--k-border-strong); }
+.watch-note {
+  position: absolute; left: 50%; bottom: var(--k-space-7); transform: translateX(-50%); padding: var(--k-space-3) var(--k-space-6);
+  border-radius: var(--k-radius-md); background: var(--k-surface-3); border: 1px solid var(--k-border-strong); color: var(--k-text-primary);
+  font-size: var(--k-fs-sm); white-space: nowrap; box-shadow: var(--k-shadow-2);
+}
+.split-btn { gap: var(--k-space-3); }
+.split-btn[aria-pressed="true"] { color: var(--k-text-accent); border-color: var(--k-border-accent); }
+.split-menu .menu-row { height: 46px; }
+.split-menu .lbl small { display: block; color: var(--k-text-muted); font-size: var(--k-fs-xs); font-weight: var(--k-fw-regular); }
+.split-menu .menu-row:disabled { opacity: 0.5; cursor: default; }
+.split-menu kbd, .menu-foot kbd { font-family: var(--k-font-mono); font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
+.menu-foot { font-size: var(--k-fs-xs); color: var(--k-text-muted); padding: var(--k-space-3) var(--k-space-5); white-space: normal; }
