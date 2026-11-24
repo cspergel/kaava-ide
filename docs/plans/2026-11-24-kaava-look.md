@@ -622,6 +622,9 @@ Today `SessionInfo` has no folder, so a UI that reconnects cannot tell which pro
   - `status.test.ts` 4 (the cap and order, changes only, a closed session and a supervisor gone, an empty project), failing on the model without a log;
   - `Rail.test.tsx` 6 (cards of the current project only, with title, program, word and name; the same elements across changes, and the shown one marked; identity by session; Open and ⋯; activity capped at 8, newest first, with a clock time, no other project; the empty project);
   - `shell.test.ts` 1, K6 with the real `main.ts`: 20 Claude sessions in 10 projects, nodes outside `#panes` (see the gates).
+- **Found by the screenshots, fixed:** a shown shell stayed **Starting** for ever in the model, and the rail's card said so while its tab and row said Idle. A shown tab gets no `activity` (only hidden tabs do), and a plain shell sends no signals. Two fixes, each with a test seen failing first:
+  - a session no adapter knows leaves Starting at its first signals;
+  - `main.ts` tells the model a tab's first output frame while shown, with a new `output` event, once per tab (frames otherwise never touch the store). It makes a Starting session Idle, with no activity dot.
 - **Mutants killed, 10 of 10:** the plan's three (unkeyed cards, the cap off by one, Open activating the wrong session), plus the rail as before this task, cards from every project, activity oldest first, an unchanged state noted, the shown card not marked, the identity shifted by one, and the identity not wrapping at 8. A first identity mutant changed nothing (malformed), and was replaced by the last two.
 - **Gates:**
   - **K6:** **424** nodes outside `#panes` (budget 1 500). That is jsdom's count with the real `main.ts` and `index.html`: 20 Claude sessions in 10 projects, two cards and their activity in the rail, the queue closed. CDP's count of the live app (Task 8: 190 with 11 tabs) also counts xterm.js's helpers outside the panes; Task 17 measures it again with the harness.
@@ -715,6 +718,12 @@ Nothing else changes: **Ctrl+K, Ctrl+Alt+anything, plain Ctrl+letter, Alt+Arrow 
   - loose modifiers (Ctrl+Shift+Alt+Tab taken), the key-up left to the PTY, Ctrl+J taken without Shift;
   - Ctrl+Shift+Tab stepping forward (it lived at first: with two tabs, forward and back are the same; a third tab was added to the test), Ctrl+Tab stepping across projects, `stepTab` not wrapping;
   - the queue's next not wrapping, and Ctrl+Shift+J opening the queue at no item.
+- **Parity after Tasks 9, 12 and 13** (bins `baseline-12cd364` and `look-0c49fd1`, alternated round by round, 4 rounds, `-Layout agents`, the standard loads; 24 runs, none failed, retried or skipped; the user's own Kaava was running):
+  - **K3 (Agents):** history first **18.2 ms** (baseline 22.1), quiet 4 MiB first **24.7** (24.0), flood first **42.3** (48.3), flood later **36.7** (39.1), catch-up **18.8** (18.1). The slowest single show was 45.8 ms, where the baseline's was 61.7. Every show within 50 ms: **PASS**.
+  - **K2:** UI focused **0.65 %** (1.51), unfocused **0.10** (0.05, +0.05, budget +0.2). Over 10 s unfocused: **0 animation frames, 0 style recalcs, 0 layouts, 0 fits, 0 chrome renders**; focused, 34 frames (the caret), as the baseline: **PASS**.
+  - **K1:** overhead **7.72** (7.37, **+0.35**, budget +0.5) = UI **4.82** (4.72, +0.10) + supervisor **2.94** (2.67): **PASS**. The supervisor's +0.27 under the standard load is within K8's +0.3, but close. Under the signals load the difference was +0.05 (Task 13), so this is likely noise; Task 17 measures it again.
+  - **K6** (CDP, the live app, 9-11 tabs): **388** nodes outside `#panes` (331-434; baseline 80): **PASS** (1 500).
+  - **The foreground guard:** 24 runs, 1 incident each (the launch), 39-94 ms, **1.81 s in all**. None was over 200 ms, and the user gave no input while any run measured.
 - **Not taken here:** the keys while focus is outside a terminal (in the sidebar, say: DESIGN's "always"), F6, Ctrl+1…9, the palette keys (no palette yet), and the split keys (Task 15).
 
 ---
