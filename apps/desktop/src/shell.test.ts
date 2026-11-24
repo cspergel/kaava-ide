@@ -243,6 +243,16 @@ describe('the alerts never take focus; the queue gives it back (the focus contra
   });
 });
 
+describe('a shown shell is Idle once it has drawn output', () => {
+  it('its rail card leaves Starting at its first output frame', async () => {
+    const ws = await twoProjects();
+    const card = () => document.querySelector<HTMLElement>('#rail [data-session-card="1"]')!;
+    expect(card().textContent).toContain('Starting');
+    ws.receiveOutput(1, 'PS C:\> ');
+    await vi.waitFor(() => expect(card().textContent).toContain('Idle'));
+  });
+});
+
 describe('the chrome stays small (K6)', () => {
   it('20 sessions in 10 projects, queue closed: at most 1 500 nodes outside #panes, rail cards and activity included', async () => {
     const ws = await startApp(['focus', 'kitty', 'pause', 'snapshot', 'signals']);

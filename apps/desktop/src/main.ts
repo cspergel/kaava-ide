@@ -62,6 +62,8 @@ interface Tab {
   activity: boolean;
   /** Stops the button following its session's state (ui/tabState.ts). */
   unbind: () => void;
+  /** Its first output while shown was told to the status model (`output`). */
+  drewOutput: boolean;
 }
 
 /**
@@ -384,7 +386,7 @@ function createTab(info: SessionInfo): Tab {
   // The state glyph and word, kept by one signals effect on this same button.
   const unbind = bindTabState(tabParts(button), store, id);
 
-  const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false, project, activity: false, unbind };
+  const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false, project, activity: false, unbind, drewOutput: false };
   // A snapshot is drawn at the size it was taken at; once it is, the tab shown is fitted to its
   // pane (xterm.js reflows it; the supervisor's engine does the same when the resize reaches it),
   // and the PTY is told at once if that changed the size. A hidden tab is fitted when shown.
@@ -960,7 +962,16 @@ async function connect(via: Via): Promise<void> {
     // The payload is a view into the frame: no copy, no per-byte work. Frames for a session with
     // no tab, or one not attached, are dropped.
     const frame = decodeOutput(ev.data as ArrayBuffer);
-    if (frame) tabs.get(frame.sessionId)?.view.onOutput(frame.data);
+    if (!frame) return;
+    const tab = tabs.get(frame.sessionId);
+    if (!tab) return;
+    tab.view.onOutput(frame.data);
+    // Its first output while shown: no longer Starting (status.ts `output`). Once per tab, so
+    // output frames do not otherwise touch the store.
+    if (!tab.drewOutput && tab === active) {
+      tab.drewOutput = true;
+      store.feed({ type: 'output', at: Date.now(), session: frame.sessionId });
+    }
   });
   ws.addEventListener('close', () => {
     if (socket !== ws) return; // superseded, or already acted on

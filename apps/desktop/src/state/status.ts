@@ -35,6 +35,8 @@ export type StatusEvent = { at: number } & (
   | { type: 'supervisorGone' }
   /** New output in a session the client holds (the supervisor's `activity`). */
   | { type: 'activity'; session: SessionId }
+  /** The client drew its first output of a session it shows: it is running (no dot: it was seen). */
+  | { type: 'output'; session: SessionId }
   | { type: 'signals'; session: SessionId; signals: SessionSignals }
   /** The user typed into it (or pasted). */
   | { type: 'inputSent'; session: SessionId }
@@ -322,6 +324,9 @@ export class StatusModel {
         return;
       case 'activity':
         if (!this.onScreen(s)) s.activity = true;
+        if (s.state === 'starting') s.state = 'idle';
+        return;
+      case 'output':
         if (s.state === 'starting') s.state = 'idle';
         return;
       case 'signals': {

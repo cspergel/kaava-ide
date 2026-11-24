@@ -589,6 +589,16 @@ describe('recent activity (the rail, plan Task 9)', () => {
 });
 
 describe('a session no adapter knows, shown (the rail of Task 9 showed it Starting for ever)', () => {
+  it('leaves Starting at its first output drawn, with no activity dot (it was on screen)', () => {
+    const r = new Run().spawn(1, 'a', 'shell').do({ type: 'shown', session: 1 });
+    r.do({ type: 'output', session: 1 });
+    const v = r.view().sessions.get(1)!;
+    expect([v.state, v.activity]).toEqual(['idle', false]);
+    // Only Starting is left: output says nothing about any other state.
+    r.do({ type: 'exited', session: 1, code: 0 }).do({ type: 'output', session: 1 });
+    expect(r.view().sessions.get(1)!.state).not.toBe('idle');
+  });
+
   it('leaves Starting at its first signals (its console set a title), as at its first activity, and is never more than Idle', () => {
     const r = new Run().spawn(1, 'a', 'shell').do({ type: 'shown', session: 1 });
     expect(r.view().sessions.get(1)!.state).toBe('starting');
