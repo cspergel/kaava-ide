@@ -51,9 +51,17 @@ pub const GLYPH_WIDTH_GRAPHEMES: u32 = 0x08;
 pub const GLYPH_WIDTH_WCSWIDTH: u32 = 0x10;
 /// `--textMeasurement console`.
 pub const GLYPH_WIDTH_CONSOLE: u32 = 0x18;
-/// The glyph-width mode every bundled session gets: none, as before, which is OpenConsole's own
-/// default (graphemes).
-pub const GLYPH_WIDTH: u32 = 0;
+/// The glyph-width mode every bundled session gets: wcswidth, the mode whose cursor matches the
+/// session's terminal (Kaava's engine, xterm.js 6 + unicode11: neither clusters graphemes).
+///
+/// The console host keeps a cursor of its own and uses it for whatever it works out itself (a
+/// program's cursor queries and moves through the console API become VT at its columns), so it
+/// must measure text as the terminal draws it. `tests/glyph_width.rs` prints 22 cases (emoji, VS15
+/// and VS16, ZWJ sequences, flags, keycaps, CJK, combining marks, Indic, jamo, zero-width) in each
+/// mode: wcswidth puts the cursor where the terminal does in 21, graphemes (OpenConsole's own
+/// default, and what a new Windows Terminal tab passes) in 14, console in 10. The one wcswidth
+/// miss is a Hangul jamo vowel and final, which unicode11 counts as 0 and wcswidth as 1.
+pub const GLYPH_WIDTH: u32 = GLYPH_WIDTH_WCSWIDTH;
 
 /// The pipe quota each way, WT 1.25's (`CreateOverlappedPipe(PIPE_ACCESS_DUPLEX, 128 * 1024)`).
 pub const PIPE_QUOTA: u32 = 128 * 1024;
@@ -61,7 +69,8 @@ pub const PIPE_QUOTA: u32 = 128 * 1024;
 /// The flags a session's pseudoconsole is created with, as Windows Terminal 1.25 passes them
 /// (`ConptyConnection::Initialize`): [`INHERIT_CURSOR`] only for a restored session (WT: one with
 /// a session id, reopened into an existing buffer; without it the console would clear the screen
-/// the restored text is on), plus a glyph width ([`GLYPH_WIDTH`]). 1.25 tests no other bit:
+/// the restored text is on), plus a glyph width ([`GLYPH_WIDTH`]: Kaava's renderer's, where WT
+/// passes its own, graphemes). 1.25 tests no other bit:
 /// portable-pty's `RESIZE_QUIRK | WIN32_INPUT_MODE` are gone, and its leftover `PASSTHROUGH_MODE`
 /// constant (0x8) would now switch on grapheme clustering.
 ///
@@ -870,13 +879,13 @@ mod tests {
         assert_eq!(cmd.current_directory(), None);
     }
 
-    /// WT 1.25's flags: inherit-cursor only for a restored session, and never the
+    /// WT 1.25's flags with Kaava's glyph width: inherit-cursor only for a restored session, never the
     /// two bits 1.25 dropped; the inbox host keeps the flags it was made for, and never 0x8.
     #[test]
     fn sessions_get_windows_terminals_flags() {
         let bundled = ConsoleHost::Bundled("x".into());
-        assert_eq!(session_flags(&bundled, false), 0, "a new session: no flag");
-        assert_eq!(session_flags(&bundled, true), INHERIT_CURSOR, "a restored session: inherit the cursor");
+        assert_eq!(session_flags(&bundled, false), 0x10, "a new session: wcswidth only");
+        assert_eq!(session_flags(&bundled, true), 0x11, "a restored session: inherit the cursor, wcswidth");
         assert_eq!(session_flags(&bundled, false) & (RESIZE_QUIRK | WIN32_INPUT_MODE), 0);
         let inbox = ConsoleHost::Inbox("x".into());
         assert_eq!(session_flags(&inbox, false), 0x7);

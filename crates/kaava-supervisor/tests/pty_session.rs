@@ -510,7 +510,7 @@ fn open_console_command_line(cols: u16, rows: u16) -> String {
 
 /// What a session's console is created with, as Windows Terminal 1.25 creates a tab's: a new
 /// session does not inherit the cursor (portable-pty passed 0x7, inherit-cursor and two bits 1.25
-/// ignores, to every session), a restored one does, and neither gets a glyph-width flag yet.
+/// ignores, to every session), a restored one does, and both measure text in wcswidth.
 #[tokio::test]
 async fn new_and_restored_sessions_get_their_own_conpty_flags() {
     let m = Mgr::new(1 << 20);
@@ -528,7 +528,7 @@ async fn new_and_restored_sessions_get_their_own_conpty_flags() {
     assert!(!new_line.contains("--inheritcursor"), "a new session inherits the cursor: {new_line}");
     assert!(restored_line.contains("--inheritcursor "), "a restored session does not inherit the cursor: {restored_line}");
     for line in [&new_line, &restored_line] {
-        assert!(!line.contains("--textMeasurement"), "{line}");
+        assert!(line.contains("--textMeasurement wcswidth "), "not wcswidth: {line}");
         assert!(!line.contains("--ambiguousIsWide"), "{line}");
     }
 }

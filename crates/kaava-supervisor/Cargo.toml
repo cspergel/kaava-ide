@@ -41,6 +41,14 @@ path = "tests/helpers/cpr.rs"
 test = false
 doc = false
 
+# Prints text the way a console program does and reports the console host's cursor column after
+# each (tests/glyph_width.rs).
+[[bin]]
+name = "kaava-test-width"
+path = "tests/helpers/width.rs"
+test = false
+doc = false
+
 # The fidelity fixture `torture` (tests/capture_fixtures.rs).
 [[bin]]
 name = "kaava-test-torture"
