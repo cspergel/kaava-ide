@@ -39,20 +39,28 @@ const MOTION: Record<string, string> = { duration: 'dur', easing: 'ease', delay:
 /** Leaves that are numbers for code, not styles: not in the CSS (and so named here, not silently skipped). */
 const NOT_CSS = ['motion.budget'];
 
-/** The declarations of the block whose selector is exactly `selector` (outside any @media). */
+/**
+ * The declarations that apply to `selector` from the top-level blocks (outside any @media) whose
+ * selector list names it exactly (`a, b {` names `a` and `b`), in file order.
+ */
 function declarations(css: string, selector: string): Map<string, string> {
   const body = css.replace(/\/\*[\s\S]*?\*\//g, '');
-  const start = body.indexOf(`\n${selector} {\n`);
-  if (start < 0) throw new Error(`no block ${selector}`);
-  const open = body.indexOf('{', start + 1);
-  const close = body.indexOf('\n}', open);
   const out = new Map<string, string>();
-  for (const line of body.slice(open + 1, close).split('\n')) {
-    const m = /^\s*(--[\w-]+|color-scheme):\s*(.*);\s*$/.exec(line);
-    if (m) out.set(m[1], m[2]);
+  let found = false;
+  for (const m of body.matchAll(/\n([^\s@}][^{\n]*) \{\n([\s\S]*?)\n\}/g)) {
+    if (!m[1].split(',').map((s) => s.trim()).includes(selector)) continue;
+    found = true;
+    for (const line of m[2].split('\n')) {
+      const d = /^\s*(--[\w-]+|color-scheme):\s*(.*);\s*$/.exec(line);
+      if (d) out.set(d[1], d[2]);
+    }
   }
+  if (!found) throw new Error(`no block ${selector}`);
   return out;
 }
+
+/** How many times `name: value;` is declared in the whole file (in or out of @media). */
+const declared = (css: string, name: string, value: string): number => css.split(`${name}: ${value};`).length - 1;
 
 const themes = (json.themes ?? {}) as Record<string, unknown>;
 
@@ -74,6 +82,30 @@ describe('tokens.css', () => {
     const island = declarations(appCss, ':root[data-theme="light"] .k-dark');
     for (const [p, v] of leaves(themes.dark)) expect([themeVar(p), island.get(themeVar(p))]).toEqual([themeVar(p), v]);
     expect(appCss).toContain('@media (prefers-color-scheme: light) {\n  :root[data-theme="auto"] {');
+  });
+
+  it('declares the dark values once, for :root and both kinds of island (a selector list), and the light ones twice (light, and auto in a light OS)', () => {
+    // An island in auto: its dark values hold whichever theme the OS picks, so it needs no @media.
+    const autoIsland = declarations(appCss, ':root[data-theme="auto"] .k-dark');
+    expect(autoIsland.get('color-scheme')).toBe('dark');
+    // A leaf with the same value in both themes (the terminal palette: a dark island in both) is
+    // declared by the light blocks too.
+    const lightValue = new Map(leaves(themes.light).map(([p, v]) => [themeVar(p), v]));
+    const dark = new Map(leaves(themes.dark).map(([p, v]) => [themeVar(p), v]));
+    let distinct = 0;
+    for (const [name, v] of dark) {
+      expect([name, autoIsland.get(name)]).toEqual([name, v]);
+      const same = lightValue.get(name) === v;
+      if (!same) distinct++;
+      expect([name, declared(appCss, name, v)]).toEqual([name, same ? 3 : 1]);
+    }
+    expect(distinct, 'most dark values differ from the light ones').toBeGreaterThan(40);
+    const auto = /@media \(prefers-color-scheme: light\) \{\n {2}:root\[data-theme="auto"\] \{\n([\s\S]*?)\n {2}\}\n\}/.exec(appCss);
+    expect(auto, 'the auto block').not.toBeNull();
+    for (const [name, v] of lightValue) {
+      expect([name, auto![1].includes(`    ${name}: ${v};`)]).toEqual([name, true]);
+      expect([name, declared(appCss, name, v)]).toEqual([name, dark.get(name) === v ? 3 : 2]);
+    }
   });
 
   it('has every shared leaf (type, space, radius, layout, effect, motion) in :root', () => {

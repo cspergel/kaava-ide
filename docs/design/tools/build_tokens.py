@@ -81,17 +81,16 @@ def build_css() -> str:
         "/* Kaava design tokens. GENERATED from tokens.json by tools/build_tokens.py; do not edit by hand. */\n",
         "/* Dark (Navy Gold) is the default. Set data-theme=\"light\" on <html> for Ivory / Navy / Gold,\n"
         "   or data-theme=\"auto\" to follow the OS. */\n\n",
-        block(":root", shared_vars() + [("color-scheme", "dark")] + dark),
+        block(":root", shared_vars()),
+        "\n/* The dark theme, once: on :root, and on the dark islands. Terminal surfaces (terminal panel,\n"
+        "   preview tiles, diff, Peek screen) stay dark in the light theme, so their chrome uses the dark\n"
+        "   text and border tokens. Mark them class=\"k-dark\". In auto the islands need no @media: they\n"
+        "   are dark whichever theme the OS picks. */\n",
+        block(':root, :root[data-theme="light"] .k-dark, :root[data-theme="auto"] .k-dark', [("color-scheme", "dark")] + dark),
         "\n",
         block(':root[data-theme="light"]', [("color-scheme", "light")] + light),
         "\n@media (prefers-color-scheme: light) {\n",
         "  " + block(':root[data-theme="auto"]', [("color-scheme", "light")] + light, indent="    ").replace("\n}", "\n  }"),
-        "}\n",
-        "\n/* Dark islands: terminal surfaces (terminal panel, preview tiles, diff, Peek screen) stay dark in the\n"
-        "   light theme, so their chrome uses the dark text and border tokens. Mark them class=\"k-dark\". */\n",
-        block(':root[data-theme="light"] .k-dark', [("color-scheme", "dark")] + dark),
-        "@media (prefers-color-scheme: light) {\n",
-        "  " + block(':root[data-theme="auto"] .k-dark', [("color-scheme", "dark")] + dark, indent="    ").replace("\n}", "\n  }"),
         "}\n",
         "\n/* Reduced motion: every duration collapses to zero. One-shot attention pulses are removed in components. */\n",
         "@media (prefers-reduced-motion: reduce) {\n  :root { --k-dur-fast: 0ms; --k-dur-base: 0ms; --k-dur-slow: 0ms; }\n}\n",
