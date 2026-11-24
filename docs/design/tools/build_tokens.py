@@ -48,7 +48,7 @@ def theme_vars(theme: dict) -> list[tuple[str, str]]:
 
 SHARED_PREFIX = {
     "font": "font", "fontSize": "fs", "lineHeight": "lh", "fontWeight": "fw",
-    "space": "space", "radius": "radius", "layout": "size",
+    "space": "space", "radius": "radius", "layout": "size", "effect": "fx",
 }
 
 
@@ -124,7 +124,7 @@ TEXT_PAIRS = [  # (foreground, minimum) checked against every UI surface
     ("color.text.primary", 4.5), ("color.text.secondary", 4.5), ("color.text.muted", 4.5),
     ("color.text.accent", 4.5),
     ("color.status.working", 4.5), ("color.status.done", 4.5), ("color.status.attention", 4.5),
-    ("color.status.error", 4.5),
+    ("color.status.error", 4.5), ("color.status.review", 4.5),
 ]
 NONTEXT_PAIRS = [  # 3:1 for focus rings, icons, control boundaries (WCAG 1.4.11)
     ("color.focus", 3.0), ("color.accent.base", 3.0), ("color.border.strong", 3.0),
@@ -132,6 +132,40 @@ NONTEXT_PAIRS = [  # 3:1 for focus rings, icons, control boundaries (WCAG 1.4.11
 TERMINAL_FG = ["foreground", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
                "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue",
                "brightMagenta", "brightCyan", "brightWhite"]
+
+
+def mix(fg: str, bg: str, a: float) -> str:
+    f, b = hex_rgb(fg), hex_rgb(bg)
+    return "#" + "".join(f"{round((a * x + (1 - a) * y) * 255):02x}" for x, y in zip(f, b))
+
+
+# Alert states (DESIGN.md 7a): text on the opaque lit rows, the solid badges, and the edge / folder colour (3:1).
+ROW_PAIRS = [  # (row background, status colour)
+    ("color.status.attentionRow", "color.status.attention"),
+    ("color.status.errorRow", "color.status.error"),
+    ("color.status.doneRow", "color.status.done"),
+]
+BADGES = [  # (label, text, fill)
+    ("Needs you badge", "color.status.onAttention", "color.status.attention"),
+    ("Failed badge", "color.status.onError", "color.status.error"),
+    ("Done badge", "color.status.done", "color.status.doneRow"),
+]
+
+
+def state_report(t: dict) -> tuple[list[str], int]:
+    lines, fails = ["", "| row | status text (4.5) | primary (4.5) | secondary (4.5) | status as edge / folder vs surface.1 and row (3) |", "|---|---|---|---|---|"], 0
+    for row, st in ROW_PAIRS:
+        bg = t[row]
+        rs = [ratio(t[st], bg), ratio(t["color.text.primary"], bg), ratio(t["color.text.secondary"], bg)]
+        edge = min(ratio(t[st], bg), ratio(t[st], t["color.surface.1"]))
+        ok = all(r >= 4.5 for r in rs) and edge >= 3.0
+        fails += 0 if ok else 1
+        lines.append(f"| {row.split('.')[-1]} `{bg}` | {rs[0]:.2f} | {rs[1]:.2f} | {rs[2]:.2f} | {edge:.2f} {'pass' if ok else 'FAIL'} |")
+    for label, fg, bg in BADGES:
+        r = ratio(t[fg], t[bg])
+        fails += 0 if r >= 4.5 else 1
+        lines.append(f"{label}: {fg.replace('color.', '')} on {bg.replace('color.', '')} = **{r:.2f}** {'pass' if r >= 4.5 else 'FAIL'} (4.5)")
+    return lines, fails
 
 
 def report() -> tuple[str, int]:
@@ -165,6 +199,15 @@ def report() -> tuple[str, int]:
             fails += 0 if rr >= need else 1
             row.append(f"{k} {rr:.2f}{'' if rr >= need else ' FAIL'}")
         lines.append(f"\nTerminal on `{bg}` (4.5 each): " + ", ".join(row))
+        # unfocused split pane: the screen is drawn at effect.paneDim opacity
+        dim = float(TOKENS["effect"]["paneDim"]["$value"])
+        worst = min((ratio(mix(t[f"terminal.{k}"], bg, dim), bg), k) for k in TERMINAL_FG)
+        ok = worst[0] >= 4.5
+        fails += 0 if ok else 1
+        lines.append(f"Unfocused split pane, screen at {dim} opacity: worst is {worst[1]} **{worst[0]:.2f}** {'pass' if ok else 'FAIL'} (4.5)")
+        more, f2 = state_report(t)
+        lines += more
+        fails += f2
     return "\n".join(lines), fails
 
 

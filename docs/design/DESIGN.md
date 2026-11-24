@@ -1,10 +1,10 @@
 # Kaava design spec: S01 and the workspace around it
 
-Status: **decisions recorded** (2026-11-23). The user's choices are in §14. This is the Phase 0 "Kaava look" step in `docs/ROADMAP.md`. Nothing here changes application code.
+Status: **decisions recorded** (2026-11-23), **round 2 applied** (the user's feedback on the prototype): Agents is the default, project alert states (§7a), split view (§7b), isolation and collisions (§7c) and the Build Map (§7d). The user's choices are in §14. This is the Phase 0 "Kaava look" step in `docs/ROADMAP.md`. Nothing here changes application code.
 
 - Base design: `planning docs/mockups/ChatGPT Image Nov 22, 2026, 11_53_13 AM.png` (gold/amber Kaava).
 - Tokens: `tokens.json` (source) and `tokens.css` (generated).
-- Prototype: `prototype/index.html`. It is fully offline, with no web fonts and no network requests. Screenshots (8 shots at 1440×900, lossless WebP) are in `prototype/screenshots/`.
+- Prototype: `prototype/index.html`. It is fully offline, with no web fonts and no network requests. Screenshots (13 shots at 1440×900, lossless WebP, about 1.6 MB) are in `prototype/screenshots/`.
 - Sources: the blueprint (sections 1, 2, 3, 6, 7 and 9 especially), the mockups, and the user's decisions recorded in this brief.
 
 > The user's vision: *"work on multiple things at the same time from a shared workspace and be able to flip into projects and be alerted when agents are done and easily customize HOW you work in a visually pleasing place — and not run out of CPU when running a lot."*
@@ -19,9 +19,9 @@ Each principle answers one part of the vision. When two conflict, the earlier on
 
 1. **Idle costs nothing** (*"not run out of CPU"*). With nothing changing, the chrome draws zero frames. Effects are painted once, never animated in a loop. Off-screen previews stop. See §11. This is a gate, not a preference.
 2. **The terminal is the work** (*"work on multiple things"*). S01 is a real PTY and always takes most of the screen. You type into it. Every other surface opens on demand and gives the space back afterwards (blueprint 1.2, 2.1).
-3. **Calm by default, power one click away** (*"not overwhelming… but has everything I wanted"*). The default screen shows only what you need right now: the terminal, the status pill and a one-line status bar. Everything else (the team message field, the agent rail, the inspector, the preview grid, Start, Strategy Studio) stays **one click or one shortcut away**. It is never removed, and it is not on screen until you ask for it. New projects open in Focus. A feature has to earn a permanent pixel. Otherwise it lives behind Customize, the palette, or a small affordance where you would look for it. This is progressive disclosure, not hiding: every hidden surface has a visible way in, and the palette lists them all.
+3. **Calm by default, power one click away** (*"not overwhelming… but has everything I wanted"*). The default screen shows only what you need right now: the terminal, your agents, the status pill and a one-line status bar. Everything else (the team message field, the inspector, the preview grid, the split view, the Build Map, Start, Strategy Studio) stays **one click or one shortcut away**. It is never removed, and it is not on screen until you ask for it. New projects open in **Agents**: the terminal plus the agent rail, with the preview grid off. A feature has to earn a permanent pixel. Otherwise it lives behind Customize, the palette, or a small affordance where you would look for it. This is progressive disclosure, not hiding: every hidden surface has a visible way in, and the palette lists them all.
 4. **Flip without losing your place** (*"flip into projects"*). Switching projects is one click or one key. It keeps each project's layout, tabs and scroll position, and restarts nothing. Agents in other projects keep running and stay visible as status.
-5. **Calm, but you can't miss it** (*"be alerted when agents are done"*). Every "needs you" event shows in four places at once (§7). None of them takes focus, pulses forever or plays sound by default. Each alert waits until you deal with it.
+5. **Calm, but you can't miss it** (*"be alerted when agents are done"*). Every "needs you" event shows in four places at once (§7), and the project's folder itself changes colour and says why (§7a). None of them takes focus, pulses forever or plays sound by default. Each alert waits until you deal with it.
 6. **You decide how the work runs** (*"customize HOW you work"*). Layouts, playbooks, team and permissions sit behind one **Customize** button and the command palette (Ctrl+Shift+K). You see a plan before anything runs. Customising never changes Claude Code's native behaviour unless you choose a playbook (blueprint 1.2, "Native by default").
 7. **Native where it counts.** Kaava never takes a key the shell expects (§9). The terminal's font and size follow your Windows Terminal profile. The UI uses Windows 11's own font (§12a).
 8. **Pleasing through restraint** (*"a visually pleasing place"*). Navy and graphite surfaces with one gold accent, used for focus, the current selection and the primary action. The richness comes from type, spacing, one static gold frame and one static warm corner light, not from glow or motion.
@@ -35,14 +35,15 @@ Each principle answers one part of the vision. When two conflict, the earlier on
 Kaava window
 ├─ Top bar ─ brand · session views (Terminal, Conversation, Code, Preview, Files, Changes) · Search Ctrl+Shift+K · theme · bell · account · caption buttons
 ├─ Workspaces sidebar (collapsed to icons in Focus)
-│   ├─ Projects (binders): status dot + count or word ("3", "Review", "Done")
-│   └─ Destinations: Mission Control · Agent Room · Strategy Studio · Agent Mesh · Settings
+│   ├─ Projects (folders): state colour, glyph, badge word and counts, e.g. "Needs you · 2 need you · 1 done" (§7a)
+│   └─ Destinations: Mission Control (→ Build Map, §7d) · Agent Room · Strategy Studio · Agent Mesh · Settings
 ├─ Work column (the current project)
-│   ├─ Header: breadcrumb (project ▾ / task id / task) · status pill · Customize
-│   ├─ Session tabs: S01 Project Control Terminal · S02… · Shell · + · (Previews, Agents only) · Split · New Terminal
-│   ├─ Stage: terminal (title strip has the "Message team" affordance), plus whatever the preset adds
+│   ├─ Header: breadcrumb (project ▾ / task id / task) · Build Map chip ("Phase 2/4 · 6/10") · status pill · Customize
+│   ├─ Session tabs, each with its state and any "own copy" chip: S01 Project Control Terminal · S02… · Shell · + (shared or isolated) · (Previews, Agents only) · Split ▾ · New Terminal
+│   ├─ Stage: the terminal (title strip has the "Message team" affordance) or 2–4 split panes (§7b), plus whatever the preset adds
 │   └─ Team message field, ONLY WHEN SUMMONED: Start · To: · Mode: · Message the team… · model · mic · send · close
 ├─ Agent rail (Agents; slim in Dev; hidden in Focus): Lead, subagents, teammates · Team Controls · Recent Activity
+├─ Build Map (Mission Control): takes the place of the work column and rail while open (§7d)
 ├─ Status bar: branch · sync · build · tests · usage · encoding · line endings · language · runtime · Layout [Focus | Dev | Agents | ▾]
 └─ Overlays, all non-modal except the palette
     ├─ Customize menu, with Layout & panels and Saved playbooks flyouts
@@ -54,7 +55,7 @@ Kaava window
     └─ Toast (bottom right)
 ```
 
-**What the default screen shows** (principle 3). A new project opens in **Focus**: the terminal, the header with the status pill and Customize, the session tabs, a collapsed sidebar with status dots, and the status bar with the layout switcher. There is no composer, no rail and no preview grid. Each of those is one click away: **Message team** in the terminal strip, **Agents** or **Dev** in the status bar, and **Previews** in the Agents tab row.
+**What the default screen shows** (principle 3). A new project opens in **Agents**: the full sidebar with every project's state, the header with the status pill and Customize, the session tabs, the terminal, the agent rail, and the status bar with the layout switcher. There is no composer, no preview grid and no split. Each is one click away: **Message team** in the terminal strip, **Previews** in the tab row, **Split ▾** beside it, and **Focus** or **Dev** in the status bar.
 
 **What changed from the mockups:**
 
@@ -79,6 +80,7 @@ Reference sizes at 1920×1080. All values are tokens (`--k-size-*`).
 | Tab row | 40px | session tabs and actions | Under 1600px wide, Previews, Split and New Terminal become icon-only. |
 | Stage | fills the rest | terminal panel, optional inspector or preview grid | 8px gutters. |
 | Terminal panel | ≥ 60% of the window in every preset | 46px title strip + PTY | The static gold frame (`shadow.activePanel`) marks the input owner: the terminal, unless the team field is summoned. |
+| Split panes | the terminal's area, in 2–4 panes | 58px header + PTY each | Only while split (§7b). The typing pane takes the gold frame and "Typing here"; the others dim to 0.86. |
 | Team message field | **hidden by default.** 60px tall, 10px above, only while summoned | Start · To · Mode · message · model · mic · send · close | Takes the gold frame while open. |
 | Agent rail | 300px (260–420). 284px under 1600px. 52px slim | cards, Team Controls, Recent Activity | Rounded panel inset 8px, as in the mockup. Scrolls independently. |
 | Status bar | 30px | build and session facts · layout switcher (right) | 12px text, the smallest UI size. |
@@ -98,9 +100,9 @@ Reference sizes at 1920×1080. All values are tokens (`--k-size-*`).
 
 | Preset | Default key | What shows | Rail | Sidebar |
 |---|---|---|---|---|
-| **Focus** (default for new projects) | none | Terminal only | hidden; the pill and toast still report | collapsed to 56px icons, with status dots on the project icons |
+| **Focus** | none | Terminal only | hidden; the pill and toast still report | collapsed to 56px icons, with status dots on the project icons |
 | **Dev** | none | Terminal + inspector (Changes / Code / Preview tabs), about 52/48 | slim 52px avatar strip; clicking an avatar opens Peek | full |
-| **Agents** | none | Terminal + agent rail. The preview grid is **off by default**; the **Previews** button in the tab row adds it under the terminal | full | full |
+| **Agents** (default for new projects) | none | Terminal + agent rail. The preview grid is **off by default**; the **Previews** button in the tab row adds it under the terminal | full | full |
 | **Custom** | none | any saved arrangement (the prototype shows "Review day") | per layout | per layout |
 
 **How customisation works:**
@@ -112,7 +114,7 @@ Reference sizes at 1920×1080. All values are tokens (`--k-size-*`).
 
   Switching is **instant, with no animation**. Animating panel widths would re-measure and reflow the terminal every frame. One resize at the end is cheaper and clearer.
 - **No default shortcuts.** Windows Terminal uses Ctrl+Alt+1…9 to switch tabs, and that habit must keep working. So presets ship with no keys. **Customize → Layout & panels → Bind keys to presets…** lets you assign your own, and conflicts with the PTY and Windows Terminal habits are flagged (§9). The palette rows show "no key bound" until you bind one.
-- **Remembered per project.** Each project keeps its last preset, panel sizes and inserted panels (`kaava.layout.<project>` in the prototype; SQLite in the app, roadmap Phase 1). New projects start in Focus. "Remember layout per project" can be turned off to use one global layout. "Reset *project* layout" returns to Focus.
+- **Remembered per project.** Each project keeps its last preset, panel sizes and inserted panels (`kaava.layout.<project>` in the prototype; SQLite in the app, roadmap Phase 1). New projects start in Agents. "Remember layout per project" can be turned off to use one global layout. "Reset *project* layout" returns to Agents. The split arrangement is remembered per project too (§7b).
 - **Insert panel** (Customize → Layout & panels → Insert panel…, Ctrl+Shift+I, or the palette). The palette filters to panels: Changes, Code editor, Preview, Files, Agent Room, Task board, Live preview grid, Usage, Terminal (new). Then choose a placement: **Tab · Split beside · Float**. Pop out and pin come later (blueprint 2.2).
 - **Save current as custom…** names the current arrangement and adds it under Custom.
 - **Customize changes the current project.** Hold Shift to apply to every project (shown in the menu footer).
@@ -189,7 +191,8 @@ The mini screen is a *picture* of the screen, there to show its shape. Reading h
 | Done (unseen) | solid dot / check | `#34e39c` | `#0b6b41` | "Done" |
 | **Needs you** (review, permission, question, blocked) | dot inside a ring | `#ff9e5e` | `#9c4210` | "Review", "Needs you" |
 | Failed | diamond | `#ff6b6b` | `#ab2833` | "Failed" |
-| Idle / queued / paused | hollow ring | `#8590a6` | `#525c78` | "Queued", "Paused" |
+| Idle / queued / paused / not started | hollow ring | `#8590a6` | `#525c78` | "Queued", "Paused", "Not started" |
+| In review (Build Map tasks only) | square ring | `#b9a3ff` | `#5a3fb5` | "In review" |
 
 "Needs you" is **coral-orange** (decided), not the brand gold, so an alert never looks like a selection. The bell badge, the pill's attention glyph, the "Review" chip and plan gates all use it.
 
@@ -201,11 +204,11 @@ The mini screen is a *picture* of the screen, there to show its shape. Reading h
    - "Done" toasts fold into the bell after 8s.
    - "Needs you" toasts **stay** until handled.
    - Actions: **View** (opens the queue at that item) and **Later** (keeps it in the queue). Nothing gets lost.
-2. **Sidebar status dot and word** on the project row ("Review", "Done", "3"). In Focus the dot sits on the project icon. It clears once the work is seen.
-3. **Status pill** in the header: "4 working · 1 needs review". It counts across projects. Clicking it opens the queue. When a new "needs you" arrives, the ring on the attention glyph **plays twice (700ms each) and then stops**; with reduced motion it doesn't play.
+2. **The project's folder in the sidebar** changes colour and shows a badge word and counts ("Needs you · 2 need you · 1 done"). A Needs-you row also lights up and pulses twice on arrival. The states, precedence and acknowledgement rule are in §7a.
+3. **Status pill** in the header: "3 need you · 1 failed · 2 done · 11 working", non-zero counts only, in precedence order. It counts across projects. Clicking it opens the queue. When a new "needs you" arrives, the ring on the attention glyph **plays twice (700ms each) and then stops**; with reduced motion it doesn't play.
 4. **Attention queue** (pill, bell, toast View, or Ctrl+Shift+J). A 420px popover:
    - tabs **Needs you · Finished · Working**;
-   - items grouped "Needs you", then "Finished while you were away";
+   - items grouped "Needs you" (newest first), "Failed", then "Finished while you were away";
    - each item has project · session, a one-line summary, the time, and inline actions (**Review PR**, **Open session**, **Later**);
    - footer: Ctrl+Shift+J jumps to the next item; **Mark all seen**.
 
@@ -221,6 +224,162 @@ The bell badge counts only "needs you".
 
 ---
 
+## 7a. Project states in the sidebar
+
+The project folders carry the alerts. A glance at the sidebar shows which projects need you, which failed, which finished and which are busy, without opening any of them.
+
+**States.** Each state has a colour, a glyph shape and a word. In the expanded sidebar the word is always on screen; in the collapsed sidebar it is in the tooltip and the accessible name.
+
+| State | When | Row, steady | On arrival | Clears |
+|---|---|---|---|---|
+| **Needs you** (coral) | an agent waits on input or a permission; a collision (§7c) | coral folder icon and a solid coral **"Needs you"** badge. While unseen, also a coral row tint (`status.attentionRow`) and a 3px coral left edge | a coral ring pulses on the row **twice** (2 × 700ms), then stops. The row stays lit | tint and edge: when you visit the project or open that session. Badge: when the agent is answered |
+| **Failed** (red) | a run, build or test fails | red folder, solid red **"Failed"** badge, red tint (`status.errorRow`) and red edge | one highlight (900ms) | when you visit the project |
+| **Done** (green) | a task finished | green folder and a **"✓ Done"** badge (green on `status.doneRow`) | one highlight (900ms) | when you visit the project, like unread mail |
+| **Working** (blue) | agents are running | a half-filled blue glyph and "3 working" in the status line. No badge, no tint, no motion | nothing | — |
+| **Idle** | nothing running | no decoration. The status line reads "Idle" | — | — |
+
+**Precedence.** A row has one colour, chosen in this order: **needs you > failed > done > working > idle**. The status line under the name lists every non-zero count in the same order: "2 need you · 1 done", "1 failed · 1 working". Rows have a fixed height (48px, `size.projRow`), so a change of state never moves the list under the pointer.
+
+**State and alert.** A session's *state* (working, done, failed, needs you, paused) always shows where the session is: its tab, its pane header, its rail card and its Build Map task. A project's *alerts* are the unseen part. They are what the sidebar, the pill, the bell and the queue add up.
+
+**The acknowledgement rule.**
+
+1. **Visiting a project** (making it current) acknowledges all of its **Done** and **Failed** alerts. The sidebar badge clears, the items leave the queue's Finished tab, and the pill stops counting them. The sessions keep their state: a finished tab still shows ✓ and a failed card still shows its diamond. Only the alert goes.
+2. Visiting the project, or opening the session from the queue or a toast, turns off a **Needs you** row's tint and edge. The **"Needs you" badge stays until the agent is answered**, because the agent is still waiting. After you leave, the row shows the badge without the tint: seen, not yet answered. A new request lights the row and pulses again.
+3. An event in the project you are in doesn't light its row, because you are already there. It pulses that session's tab instead. The toast appears only if the session isn't on screen.
+4. **Mark all seen** in the queue acknowledges every Done and Failed and turns off every lit row. It never clears a Needs-you badge.
+
+**The same states everywhere.** One model feeds every surface, so they always agree.
+
+| Surface | Needs you | Failed | Done | Working |
+|---|---|---|---|---|
+| Sidebar row | coral folder and badge; tint and edge while unseen; pulse on arrival | red folder, badge, tint and edge until visited | green folder, "Done" badge until visited | glyph and "n working" |
+| Session tab | coral tint, ring glyph and the word "Needs you" (or "Collision"); pulses on arrival in the current project | diamond and "Failed" | ✓ glyph | half glyph |
+| Pane header (§7b) | "Needs you" or "Collision" badge | "Failed" badge | "✓ Done" badge | "◐ Working · 2/5" |
+| Agent rail card | attention tint and "Needs you" badge | "Failed" badge | "Done" badge, or 3/3 | progress bar |
+| Status pill | "3 need you"; the ring plays twice on arrival | "1 failed" | "2 done" | "11 working" |
+| Attention queue | Needs you group, newest first, with actions | Failed group | Finished while you were away | Working tab |
+| Bell badge | counts Needs you only | — | — | — |
+| Toast | stays until handled | stays until handled | folds into the bell after 8s | none |
+
+**Collapsed sidebar (Focus).** The 40px icon tile carries the folder colour, the tint and edge, and the status glyph on the folder's corner. The glyphs (ring-dot, diamond, solid dot, half circle) differ in shape, so colour is never the only cue. The words are in the tooltip and the accessible name: "DippMe: 2 need you, 1 done, new".
+
+**Motion.** Only arrivals move: the Needs-you pulse (opacity only, two cycles) and the Done or Failed highlight (opacity only, once). Nothing loops. With `prefers-reduced-motion` neither plays; the steady state simply appears.
+
+**Contrast.** The tints are opaque tokens so they can be checked. On its row tint, in both themes, every status colour and the primary and secondary text pass 4.5:1. The solid badges pass 4.5:1, and the edge and folder colours pass 3:1 (§10). Muted text is never used on a lit row.
+
+---
+
+## 7b. Split view: several sessions at once
+
+Two to four sessions can be on screen at once. Only one of them takes your typing.
+
+**Arrangements.** The **Split ▾** button in the tab row, the palette, or the keys in §9 offer: **Side by side** (2), **Stacked** (2), **One + two** (3), **Grid** (4) and **One session**. An arrangement that needs more sessions than the project has is disabled. A pane can also hold a session from another project, which is why every pane header names its project.
+
+**One pane types.** Exactly one pane receives the keyboard.
+
+- It has the static gold frame (`shadow.activePanel`), its session name in gold, and a **"⌨ Typing here"** label in its header.
+- The other panes stay live but are slightly dimmed. Their screen is drawn at `effect.paneDim` opacity (0.86), the lowest value at which every ANSI colour still passes 4.5:1. Their headers stay at full strength. Only the typing pane shows a solid caret; the others show a hollow one.
+- **Click a pane**, or press **Alt+Arrow**, to move the keyboard. Alt+Arrow picks the nearest pane in that direction and skips Watch-only panes.
+- Clicking a tab that is already in a pane moves the keyboard there. Clicking a tab that isn't on screen puts that session into the typing pane.
+- While the team field is summoned it owns input (§3). No pane has the frame, and the label reads "Typing goes to the team".
+
+**Watch only.** Any pane can be locked with the lock button in its header, the pane menu or the palette.
+
+- A Watch-only pane keeps streaming but refuses all input: keys, paste and drop are never sent.
+- Clicking it shows "Watch only: typing is off here. Unlock to type" for 2.5s, and the keyboard stays where it was.
+- Its header shows a dashed **"🔒 Watch only"** badge.
+- Locking the typing pane moves the keyboard to the next unlocked pane. If every pane is locked, no pane takes input.
+
+**Pane header** (58px, `size.paneHead`), on two lines:
+
+1. identity glyph · **session** ("S01 · Lead") · project · state badge · *Typing here* or *Watch only*;
+2. the checkout chip (**shared copy · branch** or **own copy · branch**, §7c) · the lock toggle · a ⋯ menu with Isolate this session, Watch only, Resume and Remove from split. Removing a pane keeps the session running.
+
+**Saved per project.** The arrangement, which session is in which pane, the typing pane and the locks are remembered per project (`kaava.split.<project>` in the prototype; SQLite in the app). Flipping between projects swaps arrangements and restarts nothing.
+
+**Cost.** Panes show sessions the supervisor already holds, so they add no process. The dim is a static compositor opacity, and nothing animates. Panes scrolled away or hidden follow the hidden-tab rules (§6, spike Task 8).
+
+---
+
+## 7c. Isolation and collisions
+
+Two agents working in the same folder can overwrite each other's files. Kaava makes the risk visible and offers a way out, without changing how Claude Code runs.
+
+**Shared copy and own copy.** Every session shows where it works:
+
+- **shared copy · feature/offline-reader**: the project's folder, shared with the other non-isolated sessions. This is the default, and what plain Claude Code does.
+- **own copy · kaava/s02-lint**: an **Isolated** session, running in its own git worktree of the project on its own branch.
+
+The chip appears in the pane header, on the tab (just "own copy" under 1600px), on rail cards and in Peek. A session starts Isolated from **+ → New isolated session** or from a playbook step marked "worktree". A running session switches with **Isolate this session**, in the collision banner or the pane menu. Its edits come back as a branch for review; merging it is the Review Packet's job (out of scope here).
+
+**The collision warning** (the blueprint's collision radar). When two non-isolated sessions in the same project edit the same file, both panes (or the terminal, when unsplit) show a calm inline banner:
+
+> ◎ **Possible collision.** S03 · Claude is also editing `src/reader/progress.ts` in the shared copy.
+> *Seen in both transcripts in the last 2 minutes. Kaava can't tell yet whether the edits conflict.*
+> **Isolate this session** · **Pause one ▾** · Not now
+
+- It uses the attention tint with a coral edge and no motion. It names the file, the other session, the evidence and its limits (the blueprint: "warnings explain evidence and limits").
+- **Isolate this session** moves *this* session into its own copy. The banner clears in both panes, and a toast names the new branch.
+- **Pause one** lists both sessions. The paused one shows "Paused" until it is resumed from its pane menu.
+- **Not now** dismisses this warning. A new overlap warns again.
+- A collision is a Needs-you item. The pill counts it, the queue lists it first (with "Show both"), and both tabs say "Collision".
+
+**Where the data will come from.** This round designs the visuals and the interaction only.
+
+- **Detecting** a collision will come from **read-only tailing of Claude Code's transcripts**, the planned **Spy** feature. Kaava reads each session's Edit and Write tool calls for file paths. It never injects anything and never changes Claude's config. Where transcripts live, and how to link a tab to its transcript read-only, is the roadmap's "R: Claude Code sessions" research (Phase 1).
+- **Creating** the worktree, and moving a running session into one, belong to the **Phase 0 repo-safety research** ("R: repo safety on Windows": worktrees, file locks, long paths, CRLF). The hard case: a running Claude session can't change folder, so isolating it probably means resuming it inside the worktree, or a recovery brief, and carrying its uncommitted edits across safely.
+
+---
+
+## 7d. The Build Map
+
+*Where does this project's build stand?* The Build Map is a board and a timeline of the project's plan. It moves along as agents finish real work.
+
+**Where it lives.**
+
+- **Mission Control → Build Map** (the sidebar destination) and the palette ("Build Map").
+- The **progress chip** in the project header, "◫ Phase 2/4 · 6/10": the current phase, then its tasks done out of its tasks. The chip appears only for projects that have a plan, and opens the map.
+- The map takes the place of the work column and the rail until **Back to terminal** or Esc.
+- As a panel: Insert panel → **Build Map (compact)** puts the current phase under the terminal as a strip. It is listed, and designed later.
+
+**Structure.**
+
+- **Header:** a switcher for projects that have a plan; "Phase 2 of 4 · Headless VT engine · Task 6 of 10 done"; the plan-file chip ("docs/BUILD-PLAN.md · read-only").
+- **Facts line,** milestones only: tasks done out of the total, commits, the last test run, and when the lead last updated the plan.
+- **Phases as columns.** Each shows "Phase 2 of 4", its name, its goal, "6 of 10 done" and a row of pips, one per task, coloured by state. The pips are decoration; the count carries the information. Finished phases collapse to a compact list of ✓ rows. The current phase is the widest, with a gold outline and "Now"; later phases say "Next" and "Later".
+- **Task cards:** the id and name (*what it is*), a line on *what it does*, the state badge with the agent on it now, and "after 2.3 · *where it fits*". States use the sidebar's vocabulary: **Not started** (hollow ring), **Working** (half circle), **Needs you** (ring-dot, coral tint and edge), **In review** (square ring, violet `status.review`), **Done** (✓) and **Failed** (diamond, red edge). In review counts as working in the project counts.
+- **Dependencies:** "after 2.1, 2.2" on the card. Selecting a task outlines what it needs and what it unblocks with a dashed border, and the detail panel lists both as links. There are no connector lines; across 30 tasks they become a tangle.
+
+**Honest progress.** Only real milestones count: tasks completed, tests passing, commits. There is never a percentage (principle 9, blueprint 1.2). Everything is a count: "Task 6 of 10 · Phase 2 of 4".
+
+**Task detail.** Clicking a task opens a 380px panel over the right of the board (non-modal; Esc closes it): what it does, where it fits, Needs and Unblocks, files changed, test results, commits, start and finish times, and the agent and session. **Jump to session** is the one solid button. **Peek** opens the same live 4 fps Peek as §6.
+
+**Timeline strip** (112px) along the bottom. It places task completions (green dots), test runs (blue rings), commits (ticks) and **plan revisions** (diamonds) on real time.
+
+- Drag the scrubber to see the board as it stood then. Tasks added later disappear, done tasks go back to working or not started, and the label reads "Viewing the build as of Nov 23, 3:10 pm". **Live** returns to now.
+- The scrubber is a native range input, so the arrow keys work. Revision diamonds are focusable.
+
+**Plan revisions.** The lead agent owns the plan and keeps it current. When it changes mid-build (a task added, split, dropped or reordered):
+
+- the board updates in place. Changed cards carry a small **Added** or **Split** tag and get the one-time highlight;
+- a calm **revision banner** appears above the board: "**Plan updated 10:02 pm** by Lead: 2.8 split in two, 2.11 added. *Reason: …*". It has **Show changes**, a diff marked + added, − dropped and ~ changed, and a dismiss button;
+- the timeline gains a diamond, ringed until the banner is dismissed. Clicking any diamond shows that revision;
+- the header chip shows a small diamond until you have seen it.
+
+**Data source.** Kaava reads, **read-only**:
+
+- a **plan file the lead agent maintains** in the project: structured Markdown with a fenced JSON block, or plain JSON, at `docs/BUILD-PLAN.md` by default (set per project). It holds the phases and their goals; the tasks with id, name, purpose, where each fits, state, owner and dependencies; and a revision log with reasons;
+- **git** (commits, and the files each task changed) and the **test results** the sessions report.
+
+Kaava never writes the plan and never writes Claude's config. Keeping the plan current is a step in the lead agent's playbook ("Keep the Build Map plan", in Strategy Studio). A project without a plan file shows an empty state that says how to add that step.
+
+**Cost.** A static render, redrawn only on events: a change to the plan file (a file watcher, never polling), a task event, a click or a scrub. Nothing animates at idle; the only motion is the one-time highlight on changed cards.
+
+**The prototype's sample is Kaava's own build.** Phase 1, the terminal spike (15 tasks, done). Phase 2, the headless VT engine (now): vendoring, widths, the engine, the serializer, fidelity, the reflow port, wiring, measurements, hands-on checks, results. Phase 3, the Kaava look (next). Phase 4, the everyday tool: persistence, Claude sessions, recovery, binders. Names come from `docs/ROADMAP.md` and the two plans, and times and commit ids from git. States and test counts are illustrative. The map numbers the plan's own phases 1–4, which don't match the roadmap's "Phase 0 / Phase 1" labels. **Simulate → Plan change** splits 2.8 in two and adds 2.11.
+
+---
+
 ## 8. Component inventory
 
 Every interactive component has **default, hover, focus-visible, active/pressed, disabled**. The extra states for each are listed below.
@@ -230,18 +389,28 @@ Every interactive component has **default, hover, focus-visible, active/pressed,
 | Button | default, quiet (gold tint), solid (gold), ghost | loading (label stays, spinner replaces icon) | **One solid gold button per view at most.** |
 | Icon button | 34×34 | with badge | Always has an `aria-label`. |
 | Nav item (top) | — | current (gold outline and text) | |
-| Project row | — | current; working, done, needs you, failed, idle; collapsed | Status shows as a word plus a dot, never colour alone. |
+| Project row | — | current; needs you (lit: tint + edge; seen: badge only), failed, done, working, idle; pulse, highlight; collapsed | 48px, two lines: name + badge, then the counts. Word and glyph, never colour alone (§7a). |
+| State badge | needs you, failed (solid); done (tinted); working, in review, idle, paused, not started (glyph + word) | — | One component for rows, tabs, panes, cards and tasks. |
 | Destination row | — | collapsed (icon only, with tooltip) | |
 | Layout switcher (status bar) | Focus, Dev, Agents, ▾ (Custom + options) | pressed (gold text + accent outline) | 24px buttons in the 30px status bar. The only always-visible preset control. |
 | Status pill | — | has-attention (ring plays twice on arrival) | |
-| Session tab | — | selected (gold outline + tint), unseen-done dot, needs-you dot, dragging | Identity colour only on the tab glyph. |
+| Session tab | — | selected (gold outline + tint), in a pane (strong border), needs you / collision (tint + word), failed, done, paused, own copy chip; pulse; dragging | Identity colour only on the tab glyph. |
+| Split pane | 2–4 per arrangement | typing (gold frame, "Typing here"), not typing (screen at 0.86), Watch only (dashed lock badge, refuses input) | §7b. |
+| Checkout chip | shared copy · branch, own copy · branch | — | Pane header, tab, rail card, Peek (§7c). |
+| Collision banner | — | — | Attention tint, coral edge, no motion; Isolate this session · Pause one ▾ · Not now (§7c). |
+| Build Map phase | done (compact list), now (wide, gold outline), next, later | — | A count and pips (§7d). |
+| Task card | — | not started, working, needs you, in review, done, failed; selected; related (dashed); Added / Split tag | §7d. |
+| Task detail | — | — | 380px panel; Jump to session, Peek. |
+| Revision banner | — | collapsed, changes shown | §7d. |
+| Timeline strip | — | live, scrubbed ("Viewing … as of") | Native range input. |
+| Progress chip | — | plan updated (diamond) | Header; only for projects with a plan. |
 | Terminal panel | — | input owner (gold frame), not owner (default border), disconnected / resumable (banner) | Disconnected state follows roadmap Phase 1 recovery. |
 | Inspector | Changes, Code, Preview | empty ("No changes in s-024 yet"), loading (skeleton rows) | |
 | Diff | — | hunk header, added, removed | Tints are status tints at 14%. |
 | Team message field | — | hidden (default), summoned (gold frame, focused), sending | Summoned from the terminal strip button, Ctrl+Shift+Enter, Start or the palette. Esc dismisses. |
 | "Message team" button (terminal strip) | label + key hint, icon-only | pressed while the field is open | Quiet ghost button; never solid. |
 | Team field chip (select) | To, Mode, model | open | |
-| Agent card | lead, teammate, subagent line | working, done, needs you (attention tint + "Needs review" chip), failed, queued; peeked (gold border); slim | Progress = tasks done / total, coloured by identity. |
+| Agent card | lead, teammate, subagent line | working, done, needs you (attention tint + "Needs you" badge), failed, queued; peeked (gold border); slim | Progress = tasks done / total, coloured by identity. |
 | Team Controls | Pause, Resume, Stop | requested → accepted → applied / failed (blueprint 5.3) | The label changes to "Pausing…" until the runtime acknowledges. |
 | Activity row | — | by status | Time in tabular numerals. |
 | Status bar item | — | ok, running (static ring showing 6/8), failed | |
@@ -258,7 +427,7 @@ Every interactive component has **default, hover, focus-visible, active/pressed,
 
 ## 9. Keyboard model
 
-Kaava must never steal keys that the shell or Claude Code expects (terminal parity is a gate). App shortcuts therefore use **Ctrl+Shift**, as Windows Terminal does. Plain Ctrl+letter always goes to the PTY. Kaava ships no default **Ctrl+Alt** shortcuts, because Windows Terminal uses Ctrl+Alt+1…9 for tabs.
+Kaava must never steal keys that the shell or Claude Code expects (terminal parity is a gate). App shortcuts therefore use **Ctrl+Shift**, as Windows Terminal does. Plain Ctrl+letter always goes to the PTY. Kaava ships no default **Ctrl+Alt** shortcuts, because Windows Terminal uses Ctrl+Alt+1…9 for tabs. **Split panes are the one exception to Ctrl+Shift:** they use Windows Terminal's own pane keys (Alt+Arrow, Alt+Shift+…), so the habit carries over, and the arrows are taken only while a split is open.
 
 | Keys | Action | In terminal? |
 |---|---|---|
@@ -273,18 +442,24 @@ Kaava must never steal keys that the shell or Claude Code expects (terminal pari
 | (none) | Layout presets Focus / Dev / Agents / Custom | no default keys. Bind your own in Customize → Layout & panels → Bind keys to presets… |
 | Ctrl+1…9 | Switch to project 1…9 | chrome only |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous session tab | always (Windows Terminal parity) |
-| Esc | Close the top layer: overlay, then Studio, then the team field. Focus returns to the input owner. | Esc is only taken when a Kaava layer is open; otherwise it reaches the PTY |
+| **Alt+←↑→↓** | Move the keyboard to the nearest split pane in that direction, skipping Watch-only panes | **only while split**; otherwise it reaches the PTY. Windows Terminal's own move-focus key |
+| Alt+Shift+Plus / Alt+Shift+Minus | Split side by side / stacked; when already split, add a pane | always (Windows Terminal's split-pane keys) |
+| Alt+Shift+←↑→↓ | Resize the typing pane (not in the prototype) | only while split (Windows Terminal's resize-pane keys) |
+| (none) | Watch only, Build Map | palette rows; no default keys |
+| Esc | Close the top layer: overlay, then the task detail, then the Build Map, then Studio, then the team field. Focus returns to the input owner. | Esc is only taken when a Kaava layer is open; otherwise it reaches the PTY |
 | F6 | Cycle sidebar → work → rail → status bar | always |
+
+**Why not Ctrl+Alt+Arrow for panes.** Windows Terminal 1.25's own `defaults.json` binds `ctrl+alt+left` to *move focus to the previous pane* (`Terminal.MoveFocusPrevious`); Kaava ships no Ctrl+Alt keys (above); and some Intel graphics drivers use Ctrl+Alt+Arrow to rotate the screen. **Alt+Arrow** is exactly Windows Terminal's pane-focus key (`Terminal.MoveFocusLeft` and so on), so it does what WT users expect.
 
 **The palette** groups results as **Insert panel · Start · Layout · Jump to · Playbooks · Commands**. Use ↑↓ to move, Enter to choose, Esc to close. Each row shows its shortcut, or "no key bound", so the palette also teaches the keys. "Start" holds the five Start shapes, "Start: custom…", and "Message the team…". "Jump to" lists "needs you" items first. Typing filters across all groups. A prefix narrows the mode: `>` commands, `@` sessions, `#` projects. Every surface hidden by default (principle 3) has a palette row. All shortcuts can be rebound in Customize. Conflicts with the PTY and with Windows Terminal's defaults are flagged when you bind (blueprint 2.3).
 
-**Focus contract:** opening a toast, an alert or Peek **never** moves focus. Closing any overlay moves focus back to the input owner: the team field while it is summoned, otherwise the terminal.
+**Focus contract:** opening a toast, an alert or Peek **never** moves focus. Closing any overlay moves focus back to the input owner: the team field while it is summoned, otherwise the typing pane (when split) or the terminal.
 
 ---
 
 ## 10. Accessibility
 
-**Contrast targets:** WCAG AA. Text and status text ≥ 4.5:1. Focus rings, icons and control boundaries ≥ 3:1 (1.4.11). The ratios come from `tools/build_tokens.py`, which checks each colour against every UI surface (canvas, chrome, surface 1–3, hover, selected) and reports the worst case. **Re-checked 2026-11-23** after these decisions (tokens v0.2.0): the colours are unchanged, the new pieces use existing pairs (the status-bar switcher's pressed state is `text.accent` on `surface.selected`, and the "Typing goes to the team" note is `text.muted` on the terminal), and **0 pairs fail**.
+**Contrast targets:** WCAG AA. Text and status text ≥ 4.5:1. Focus rings, icons and control boundaries ≥ 3:1 (1.4.11). The ratios come from `tools/build_tokens.py`, which checks each colour against every UI surface (canvas, chrome, surface 1–3, hover, selected) and reports the worst case. **Re-checked 2026-11-23 for round 2** (tokens v0.3.0). The script now also checks the lit-row tints (the status colour, primary and secondary text on each), the solid badges, the edge and folder colours at 3:1, the new `status.review`, and every ANSI colour at the unfocused-pane opacity. **0 pairs fail.**
 
 | Pair (worst surface) | Dark | Light |
 |---|---|---|
@@ -293,6 +468,13 @@ Kaava must never steal keys that the shell or Claude Code expects (terminal pari
 | Muted text (timestamps, hints) | 4.83 | 5.05 |
 | Gold text (`text.accent`) | 10.71 | 5.09 |
 | Status: working / done / needs you / failed | 7.13 / 9.32 / 7.61 / 5.59 | 4.72 / 5.00 / 4.99 / 5.18 |
+| Status: in review (`status.review`) | 7.20 | 5.67 |
+| Needs-you row (`attentionRow`): coral / primary / secondary text | 6.72 / 11.01 / 6.12 | 5.04 / 12.29 / 6.11 |
+| Failed row (`errorRow`): red / primary / secondary | 5.48 / 12.23 / 6.80 | 5.18 / 12.18 / 6.05 |
+| Done badge (green on `doneRow`) | 8.32 | 5.15 |
+| Solid badges: "Needs you" / "Failed" text on fill | 9.09 / 6.68 | 6.56 / 6.81 |
+| Row edge and folder colour, worst of surface.1 and its row (3:1) | 5.48 | 5.04 |
+| Unfocused split pane: every ANSI colour at 0.86 opacity | min 4.57 (brightBlack) | min 4.55 (brightBlack) |
 | Focus ring (3:1) | 10.71 | 4.28 |
 | Gold accent as icon or border (3:1) | 7.67 | 3.36 |
 | Input boundary `border.strong` (3:1) | 3.69 | 3.44 |
@@ -309,12 +491,13 @@ All pass. `brightBlack` (dim text) is kept at AA on purpose; most terminal theme
 
 **Other requirements:**
 
-- **Status never relies on colour.** Each one has a glyph shape and a word (§7).
+- **Status never relies on colour.** Each one has a glyph shape and a word (§7). The sidebar shows the word; the collapsed sidebar keeps the glyph shape and puts the word in the tooltip and accessible name (§7a). Muted text is never placed on a lit row.
+- **The input owner never relies on colour either:** the typing pane has the gold frame *and* a "Typing here" label, and a Watch-only pane has a dashed "Watch only" badge (§7b).
 - Live regions: the toast is `role="status"` (polite); the queue is a dialog.
 - Menus use the menu / menuitem / menuitemradio / menuitemcheckbox roles; tabs use tablist / tab.
 - Every icon-only button has an `aria-label` and a tooltip that includes its shortcut.
 - **Smallest UI text is 12px.** Mini screens (Peek and tiles) render at 11.5px; they are pictures, not UI text.
-- **Reduced motion:** every duration becomes 0, and the arrival ring and caret blink are off.
+- **Reduced motion:** every duration becomes 0, and the arrival ring, the project-row pulse, the Done / Failed highlight and the caret blink are off. The steady state appears at once.
 - **Forced colors / high contrast:** borders become `CanvasText`, the gold frame becomes `Highlight`, and status glyphs keep their shapes. To build.
 - Hit targets are ≥ 24×24 (WCAG 2.5.8). The main controls are 32–42px.
 
@@ -329,13 +512,15 @@ All pass. `brightBlack` (dim text) is kept at AA on purpose; most terminal theme
 | Durations | fast 120ms (hover, press, exits) · base 180ms (menus, popovers, Peek, toast) · slow 240ms (Studio sheet). Entrances use exponential ease-out; exits are faster than entrances. |
 | Layout changes | **Instant.** Preset switches, panel resizes, the rail collapsing and the team field appearing are never animated, because animating them would reflow the terminal every frame. |
 | Infinite animations | **None.** No spinners that rotate forever (the tests ring is a static fraction), no shimmer, no pulsing dots, no animated gradients or backgrounds. |
-| Event-driven emphasis | The "needs you" arrival ring plays **twice (2 × 700ms), then stops**. The toast rises once. |
+| Event-driven emphasis | Needs you: a ring on the project row, the session tab and the pill glyph plays **twice (2 × 700ms, `dur.pulse`, opacity only), then stops**; the row stays lit without motion. Done / Failed: **one** 900ms highlight (`dur.highlight`). Build Map: one highlight on changed cards. The toast rises once. |
+| Split view | Unfocused panes use a static opacity (`effect.paneDim`). Moving the keyboard between panes is instant. |
+| Build Map | Static. Redrawn only on events: a plan-file change (file watcher), a task event, a click, a scrub. Scrubbing redraws once per input event, with no tweening. |
 | Blur | **None.** No `backdrop-filter` anywhere. The palette scrim is a flat 45% tint. |
 | Glow and gradient | **Static only.** One gold frame on the panel that owns input (`shadow.activePanel`, with a vertical offset). A gold wash at 12% on the active tab and the terminal title strip. The warm corner light in the sidebar is painted once and can be turned off. |
 | Shadows | Three neutral elevation levels (cards, popovers, toast/sheet), all with vertical offset. |
 | Live previews | Peek ≤ 4 fps while open. Preview grid ≤ 2 fps per tile. Both are 0 when hidden, minimised or scrolled away. |
 | Status updates | Batched to at most 4 UI updates/s per project. Counters update in place, with no count-up animation. |
-| Reduced motion | All durations become 0; the arrival ring and caret blink are off. |
+| Reduced motion | All durations become 0; the arrival ring, row pulse, highlights and caret blink are off. |
 
 **How to check:** a soak test with 20 sessions and 5 teammates working, where the Performance panel should show no recurring animation frames from the chrome. This becomes a test in the performance work (roadmap gates G1 and G7).
 
@@ -400,6 +585,11 @@ Diffs, file names and the Peek screens use `font.mono` at their own fixed sizes 
 - Custom theme editor UI (Accent, Density and Ambient appear only as menu rows).
 - The "Bind keys to presets…" dialog and the terminal-font override dialog. They appear only as menu rows.
 - A light terminal palette.
+- **Collision detection and worktree creation.** §7c designs only the visuals and the interaction. Detection waits for the Spy transcript tailing, and worktrees for the repo-safety research.
+- Merging an isolated session's branch back (the Review Packet).
+- Drag handles for resizing panes, and moving panes between projects.
+- Editing the plan from the Build Map. The map is read-only; the plan is the lead agent's.
+- The compact Build Map panel (listed in Insert panel only).
 - Building any of this in `apps/desktop`. This is the spec; the build follows the Phase 0 decision.
 
 ---
@@ -415,12 +605,28 @@ The user's decisions (2026-11-23). They are final and are applied throughout thi
 | 3 | UI font | **Segoe UI Variable** (native; nothing to ship). Fallbacks: Segoe UI, system-ui, then Inter. The Google Fonts dependency is removed, so the prototype is fully offline. | §12a, `font.ui` |
 | 4 | Terminal font and size | **Follow the user's Windows Terminal profile**, read read-only from WT's `settings.json` at runtime; Kaava never writes there. Fallback: Cascadia Mono, 15px / 1.4 (what the prototype shows). | §12a, `font.mono`, `fontSize.terminal`, `lineHeight.terminal` |
 | 5 | "Needs you" colour | **Coral-orange** (`status.attention`), distinct from the gold accent. | §7 |
-| 6 | Default preset | **New projects open in Focus.** Agents and Dev are one click away in the status-bar switcher. The prototype opens in Focus. | §2, §4 |
+| 6 | Default preset | **New projects open in Agents** (terminal + agent rail); round 2 changed this from Focus. Focus and Dev are one click away in the status-bar switcher. The prototype opens in Agents. | §1, §2, §4 |
 | 7 | Preview grid | **Off by default** in Agents. The Previews button turns it on. | §4, §6 |
 | 8 | Ambient light | **Keep the static warm corner light.** Painted once, can be turned off in Customize → Appearance. | §3, §11 |
 | 9 | Layout shortcuts | **No default global shortcuts for presets**, so Windows Terminal's Ctrl+Alt+n keeps working. Presets switch from the compact status-bar switcher, Customize → Layout & panels, and the palette. Users bind their own keys in **Customize → Layout & panels → Bind keys to presets…** | §4, §9 |
 
-No open questions remain from this round.
+**Round 2** (the user's feedback on the prototype, 2026-11-23):
+
+| # | Topic | Decision | Where it shows |
+|---|---|---|---|
+| 10 | Project alerts | Project folders change colour and carry a word: **Needs you** (coral; pulses twice, then stays lit with a tint, a coral edge and a badge), **Failed** (red), **Done** (green, until visited), **Working** (blue, steady), **Idle** (nothing). | §7a |
+| 11 | Status precedence | **needs you > failed > done > working > idle** sets a row's colour. The status line lists every count in that order ("2 need you · 1 done"). | §7a |
+| 12 | Acknowledgement | Visiting a project acknowledges its Done and Failed alerts and turns off its Needs-you tint. The Needs-you badge stays until the agent is answered. A session's state stays visible where the session is. | §7a |
+| 13 | Split view | 2–4 panes. One types (gold frame and "Typing here"); the others stay live, dimmed to 0.86. Any pane can be Watch only. Saved per project. | §7b |
+| 14 | Pane focus key | **Alt+Arrow**, Windows Terminal's own pane key, only while split. Ctrl+Alt+Arrow was suggested, but Windows Terminal binds Ctrl+Alt+Left and Kaava takes no Ctrl+Alt keys, so, as the brief asked, a safe binding was picked. | §9 |
+| 15 | Isolation and collisions | Isolated sessions run in their own worktree ("own copy · branch"). Two shared sessions editing one file get a calm banner in both panes with **Isolate this session** and **Pause one**. Design only: detection comes from read-only transcript tailing (Spy), worktrees from the Phase 0 repo-safety research. | §7c |
+| 16 | Build Map | Mission Control → Build Map, with a header chip ("Phase 2/4 · 6/10"): phases, tasks, dependencies, a scrubbable timeline and plan revisions. Counts only, never percentages. Read-only from the lead's plan file, git and test results. | §7d |
+
+**Open questions from round 2:**
+
+1. **Isolating a running session.** A Claude session can't change folder. Should Kaava resume it inside the new worktree, or start fresh with a recovery brief? This depends on the Claude Code sessions research.
+2. **Failed toasts** stay until handled, like Needs you. Should they fold into the bell after 8s, like Done?
+3. **The plan file.** Is `docs/BUILD-PLAN.md` with a fenced JSON block the right default, and should a playbook step seed one for existing projects?
 
 ---
 
@@ -445,7 +651,7 @@ Sampled from the base mockup (1672×941) with Pillow: the median of a flat regio
 
 ## Appendix: full contrast report
 
-Output of `python docs/design/tools/build_tokens.py` (2026-11-23, tokens v0.2.0). Each row is the ratio of the colour against each UI surface; the last column is the worst case and the verdict.
+Output of `python docs/design/tools/build_tokens.py` (2026-11-23, tokens v0.3.0). Each row is the ratio of the colour against each UI surface; the last column is the worst case and the verdict. Under each theme: the terminal colours, the unfocused-pane check, and the alert-state rows and badges (§7a).
 #### Dark (Navy Gold)
 
 | foreground | min | canvas | chrome | 1 | 2 | 3 | hover | selected | worst |
@@ -458,6 +664,7 @@ Output of `python docs/design/tools/build_tokens.py` (2026-11-23, tokens v0.2.0)
 | status.done `#34e39c` | 4.5 | 11.99 | 11.25 | 11.06 | 10.54 | 10.00 | 9.32 | 9.33 | **9.32** pass |
 | status.attention `#ff9e5e` | 4.5 | 9.80 | 9.19 | 9.03 | 8.61 | 8.17 | 7.61 | 7.62 | **7.61** pass |
 | status.error `#ff6b6b` | 4.5 | 7.19 | 6.75 | 6.63 | 6.32 | 6.00 | 5.59 | 5.60 | **5.59** pass |
+| status.review `#b9a3ff` | 4.5 | 9.27 | 8.69 | 8.54 | 8.14 | 7.73 | 7.20 | 7.21 | **7.20** pass |
 | focus `#f0d48c` | 3.0 | 13.79 | 12.94 | 12.71 | 12.11 | 11.50 | 10.71 | 10.73 | **10.71** pass |
 | accent.base `#d6b25e` | 3.0 | 9.88 | 9.27 | 9.11 | 8.68 | 8.24 | 7.67 | 7.68 | **7.67** pass |
 | border.strong `#6b7c9e` | 3.0 | 4.76 | 4.46 | 4.38 | 4.18 | 3.97 | 3.69 | 3.70 | **3.69** pass |
@@ -467,6 +674,16 @@ Quiet gold button: text.accent on accent.quiet = **9.24** pass (4.5)
 Quiet gold button: text.primary on accent.quiet = **10.76**
 
 Terminal on `#071227` (4.5 each): foreground 14.06, red 6.73, green 11.21, yellow 10.94, blue 7.83, magenta 7.09, cyan 11.81, white 12.36, brightBlack 5.81, brightRed 8.57, brightGreen 13.46, brightYellow 13.80, brightBlue 10.51, brightMagenta 9.90, brightCyan 14.20, brightWhite 18.67
+Unfocused split pane, screen at 0.86 opacity: worst is brightBlack **4.57** pass (4.5)
+
+| row | status text (4.5) | primary (4.5) | secondary (4.5) | status as edge / folder vs surface.1 and row (3) |
+|---|---|---|---|---|
+| attentionRow `#342b30` | 6.72 | 11.01 | 6.12 | 6.72 pass |
+| errorRow `#2f2130` | 5.48 | 12.23 | 6.80 | 5.48 pass |
+| doneRow `#103137` | 8.32 | 11.14 | 6.19 | 8.32 pass |
+Needs you badge: status.onAttention on status.attention = **9.09** pass (4.5)
+Failed badge: status.onError on status.error = **6.68** pass (4.5)
+Done badge: status.done on status.doneRow = **8.32** pass (4.5)
 
 #### Light (Ivory / Navy / Gold)
 
@@ -480,6 +697,7 @@ Terminal on `#071227` (4.5 each): foreground 14.06, red 6.73, green 11.21, yello
 | status.done `#0b6b41` | 4.5 | 5.00 | 5.63 | 5.94 | 6.36 | 6.58 | 5.24 | 5.11 | **5.00** pass |
 | status.attention `#9c4210` | 4.5 | 4.99 | 5.62 | 5.93 | 6.34 | 6.56 | 5.23 | 5.10 | **4.99** pass |
 | status.error `#ab2833` | 4.5 | 5.18 | 5.83 | 6.15 | 6.59 | 6.81 | 5.43 | 5.29 | **5.18** pass |
+| status.review `#5a3fb5` | 4.5 | 5.67 | 6.39 | 6.74 | 7.22 | 7.47 | 5.95 | 5.80 | **5.67** pass |
 | focus `#8a5f10` | 3.0 | 4.28 | 4.83 | 5.09 | 5.45 | 5.64 | 4.49 | 4.38 | **4.28** pass |
 | accent.base `#9c7020` | 3.0 | 3.36 | 3.79 | 3.99 | 4.27 | 4.42 | 3.52 | 3.43 | **3.36** pass |
 | border.strong `#82755b` | 3.0 | 3.44 | 3.87 | 4.08 | 4.37 | 4.52 | 3.60 | 3.51 | **3.44** pass |
@@ -489,5 +707,15 @@ Quiet gold button: text.accent on accent.quiet = **5.30** pass (4.5)
 Quiet gold button: text.primary on accent.quiet = **12.67**
 
 Terminal on `#0b1428` (4.5 each): foreground 13.82, red 6.61, green 11.02, yellow 10.75, blue 7.69, magenta 6.96, cyan 11.60, white 12.14, brightBlack 5.71, brightRed 8.42, brightGreen 13.22, brightYellow 13.56, brightBlue 10.32, brightMagenta 9.72, brightCyan 13.95, brightWhite 18.34
+Unfocused split pane, screen at 0.86 opacity: worst is brightBlack **4.55** pass (4.5)
+
+| row | status text (4.5) | primary (4.5) | secondary (4.5) | status as edge / folder vs surface.1 and row (3) |
+|---|---|---|---|---|
+| attentionRow `#f3decc` | 5.04 | 12.29 | 6.11 | 5.04 pass |
+| errorRow `#f2dcd6` | 5.18 | 12.18 | 6.05 | 5.18 pass |
+| doneRow `#dbe7d8` | 5.15 | 12.52 | 6.22 | 5.15 pass |
+Needs you badge: status.onAttention on status.attention = **6.56** pass (4.5)
+Failed badge: status.onError on status.error = **6.81** pass (4.5)
+Done badge: status.done on status.doneRow = **5.15** pass (4.5)
 
 0 failing pair(s)

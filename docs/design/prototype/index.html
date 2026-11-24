@@ -62,10 +62,17 @@
   --k-size-peek-w: 420px;
   --k-size-peek-h: 264px;
   --k-size-toast-w: 380px;
+  --k-size-proj-row: 48px;
+  --k-size-pane-head: 58px;
+  --k-size-map-detail: 380px;
+  --k-size-timeline: 112px;
+  --k-fx-pane-dim: 0.86;
   --k-dur-instant: 0ms;
   --k-dur-fast: 120ms;
   --k-dur-base: 180ms;
   --k-dur-slow: 240ms;
+  --k-dur-pulse: 700ms;
+  --k-dur-highlight: 900ms;
   --k-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --k-ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --k-ease-in: cubic-bezier(0.4, 0, 1, 1);
@@ -108,6 +115,13 @@
   --k-status-done-tint: rgba(52, 227, 156, 0.14);
   --k-status-attention-tint: rgba(255, 158, 94, 0.14);
   --k-status-error-tint: rgba(255, 107, 107, 0.14);
+  --k-status-review: #b9a3ff;
+  --k-status-review-tint: rgba(185, 163, 255, 0.14);
+  --k-status-attention-row: #342b30;
+  --k-status-error-row: #2f2130;
+  --k-status-done-row: #103137;
+  --k-status-on-attention: #1a1206;
+  --k-status-on-error: #1a1206;
   --k-identity-1: #a98bf5;
   --k-identity-2: #f6ae48;
   --k-identity-3: #4fb6f7;
@@ -182,6 +196,13 @@
   --k-status-done-tint: rgba(15, 122, 75, 0.10);
   --k-status-attention-tint: rgba(176, 76, 22, 0.10);
   --k-status-error-tint: rgba(191, 47, 58, 0.10);
+  --k-status-review: #5a3fb5;
+  --k-status-review-tint: rgba(90, 63, 181, 0.10);
+  --k-status-attention-row: #f3decc;
+  --k-status-error-row: #f2dcd6;
+  --k-status-done-row: #dbe7d8;
+  --k-status-on-attention: #ffffff;
+  --k-status-on-error: #ffffff;
   --k-identity-1: #6f4fd0;
   --k-identity-2: #a05e0c;
   --k-identity-3: #1a6fb0;
@@ -257,6 +278,13 @@
     --k-status-done-tint: rgba(15, 122, 75, 0.10);
     --k-status-attention-tint: rgba(176, 76, 22, 0.10);
     --k-status-error-tint: rgba(191, 47, 58, 0.10);
+    --k-status-review: #5a3fb5;
+    --k-status-review-tint: rgba(90, 63, 181, 0.10);
+    --k-status-attention-row: #f3decc;
+    --k-status-error-row: #f2dcd6;
+    --k-status-done-row: #dbe7d8;
+    --k-status-on-attention: #ffffff;
+    --k-status-on-error: #ffffff;
     --k-identity-1: #6f4fd0;
     --k-identity-2: #a05e0c;
     --k-identity-3: #1a6fb0;
@@ -334,6 +362,13 @@
   --k-status-done-tint: rgba(52, 227, 156, 0.14);
   --k-status-attention-tint: rgba(255, 158, 94, 0.14);
   --k-status-error-tint: rgba(255, 107, 107, 0.14);
+  --k-status-review: #b9a3ff;
+  --k-status-review-tint: rgba(185, 163, 255, 0.14);
+  --k-status-attention-row: #342b30;
+  --k-status-error-row: #2f2130;
+  --k-status-done-row: #103137;
+  --k-status-on-attention: #1a1206;
+  --k-status-on-error: #1a1206;
   --k-identity-1: #a98bf5;
   --k-identity-2: #f6ae48;
   --k-identity-3: #4fb6f7;
@@ -408,6 +443,13 @@
     --k-status-done-tint: rgba(52, 227, 156, 0.14);
     --k-status-attention-tint: rgba(255, 158, 94, 0.14);
     --k-status-error-tint: rgba(255, 107, 107, 0.14);
+    --k-status-review: #b9a3ff;
+    --k-status-review-tint: rgba(185, 163, 255, 0.14);
+    --k-status-attention-row: #342b30;
+    --k-status-error-row: #2f2130;
+    --k-status-done-row: #103137;
+    --k-status-on-attention: #1a1206;
+    --k-status-on-error: #1a1206;
     --k-identity-1: #a98bf5;
     --k-identity-2: #f6ae48;
     --k-identity-3: #4fb6f7;
@@ -526,6 +568,7 @@ kbd {
 .chip-attention { color: var(--k-status-attention); background: var(--k-status-attention-tint); border-color: transparent; }
 .chip-working { color: var(--k-status-working); background: var(--k-status-working-tint); border-color: transparent; }
 .chip-done { color: var(--k-status-done); background: var(--k-status-done-tint); border-color: transparent; }
+.chip-error { color: var(--k-status-error); background: var(--k-status-error-tint); border-color: transparent; }
 
 /* ============ app grid ============ */
 body { --sb-w: var(--k-size-sidebar); --rail-w: calc(var(--k-size-rail) + var(--k-size-gutter)); }
@@ -843,6 +886,11 @@ body[data-layout="dev"] .rail .teammates { padding: 0; gap: 8px; }
 body[data-layout="dev"] .rail .teammates::before { display: none; }
 body[data-layout="dev"] .rail-head { padding: 0; }
 
+.rail-body { display: flex; flex-direction: column; gap: 8px; }
+.rail-body[hidden] { display: none; }
+body[data-layout="dev"] .rail .rail-body { align-items: center; }
+.card .row1 .sbadge { margin-left: auto; }
+
 /* ============ status bar ============ */
 .statusbar {
   grid-area: status; display: flex; align-items: center; gap: 2px; padding: 0 8px;
@@ -1032,12 +1080,265 @@ body:is([data-layout="focus"], [data-layout="dev"])[data-composer="open"] .toast
 .ai-edit input { flex: 1; min-width: 0; border: 0; outline: none; background: none; font-size: var(--k-fs-sm); }
 .ai-edit input::placeholder { color: var(--k-text-muted); }
 
+/* ============ project alert states (DESIGN.md 7a) ============ */
+.st-review { border-radius: 3px; box-shadow: inset 0 0 0 1.6px var(--k-status-review); background: linear-gradient(var(--k-status-review), var(--k-status-review)) center / 4px 4px no-repeat; }
+.st-paused { box-shadow: inset 0 0 0 1.6px var(--k-status-idle); background: linear-gradient(90deg, transparent 3px, var(--k-status-idle) 3px 4.4px, transparent 4.4px 5.6px, var(--k-status-idle) 5.6px 7px, transparent 7px); }
+.projects { gap: 3px; }
+.proj { position: relative; height: var(--k-size-proj-row); padding: 0 8px 0 10px; }
+.proj .txt { flex: 1; min-width: 0; display: grid; gap: 2px; text-align: left; line-height: 1.25; }
+.proj .l1 { display: flex; align-items: center; gap: 6px; min-width: 0; height: 20px; }
+.proj .l1 .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proj .name { font-weight: 500; color: var(--k-text-primary); }
+.proj[aria-current="true"] .name { font-weight: 600; }
+.proj .line { display: flex; align-items: center; gap: 6px; font-size: var(--k-fs-xs); color: var(--k-text-secondary); font-weight: 400; white-space: nowrap; overflow: hidden; }
+.proj .line .st { width: 8px; height: 8px; }
+.proj .line span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.proj .ico .st { display: none; }
+.proj .fold { transition: color var(--k-dur-fast) linear; }
+.proj[data-state="attention"] .fold { color: var(--k-status-attention); fill: var(--k-status-attention-tint); }
+.proj[data-state="error"] .fold { color: var(--k-status-error); fill: var(--k-status-error-tint); }
+.proj[data-state="done"] .fold { color: var(--k-status-done); fill: var(--k-status-done-tint); }
+/* lit = unseen. Needs you: tint + coral edge + badge. Failed (unseen): red tint + edge. Seen-but-unanswered keeps only the badge. */
+.proj[data-lit="attention"] { background: var(--k-status-attention-row); box-shadow: inset 3px 0 0 var(--k-status-attention); }
+.proj[data-lit="error"] { background: var(--k-status-error-row); box-shadow: inset 3px 0 0 var(--k-status-error); }
+.proj[data-lit]:hover { border-color: var(--k-border-strong); }
+.proj[aria-current="true"][data-lit] { background: var(--k-surface-selected); }
+.sbadge {
+  display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; flex: none;
+  border-radius: var(--k-radius-pill); font: 600 var(--k-fs-xs)/1 var(--k-font-ui); white-space: nowrap; letter-spacing: .01em;
+}
+.sbadge .i { width: 12px; height: 12px; stroke-width: 2.6; }
+.sbadge .st { width: 8px; height: 8px; }
+.sbadge.attention { background: var(--k-status-attention); color: var(--k-status-on-attention); }
+.sbadge.error { background: var(--k-status-error); color: var(--k-status-on-error); }
+.sbadge.done { background: var(--k-status-done-row); color: var(--k-status-done); }
+.sbadge.working { color: var(--k-status-working); padding: 0 2px; }
+.sbadge.review { color: var(--k-status-review); padding: 0 2px; }
+.sbadge.idle, .sbadge.paused { color: var(--k-text-secondary); padding: 0 2px; }
+/* one-shot emphasis, event driven: pulse plays twice then the steady state remains; highlight plays once */
+.pulse-host { position: relative; }
+.pulse-host.pulse::after, .pulse-host.flash::after {
+  content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none; opacity: 0;
+}
+.pulse-host.pulse::after { box-shadow: 0 0 0 2px var(--k-status-attention), 0 0 16px 1px color-mix(in srgb, var(--k-status-attention) 45%, transparent); animation: k-pulse var(--k-dur-pulse) ease-in-out 2; }
+.pulse-host.flash::after { background: color-mix(in srgb, var(--flash, var(--k-status-done)) 26%, transparent); box-shadow: 0 0 0 1px var(--flash, var(--k-status-done)); animation: k-flash var(--k-dur-highlight) var(--k-ease-out) 1; }
+.pulse-host.flash.err { --flash: var(--k-status-error); }
+@keyframes k-pulse { 50% { opacity: 1; } }
+@keyframes k-flash { from { opacity: 1; } to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .pulse-host.pulse::after, .pulse-host.flash::after { animation: none; } }
+/* collapsed sidebar (Focus): the icon tile carries tint, edge and the glyph shape; the words are in the tooltip and aria-label */
+body[data-layout="focus"] .sidebar :is(.txt, .proj .sbadge) { display: none; }
+body[data-layout="focus"] .proj { height: 40px; }
+body[data-layout="focus"] .proj .ico .st { display: block; }
+.tabs { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.tab .short { display: none; }
+@media (max-width: 1600px) { .tab .long { display: none; } .tab .short { display: inline; } }
+.tab { position: relative; }
+.tab .tword { font-size: var(--k-fs-xs); font-weight: 600; }
+.tab[data-state="attention"]:not([aria-selected="true"]) { background: var(--k-status-attention-row); border-color: color-mix(in srgb, var(--k-status-attention) 55%, transparent); }
+.tab[data-state="attention"] .tword { color: var(--k-status-attention); }
+.tab[data-state="error"] .tword { color: var(--k-status-error); }
+.tab[data-state="paused"] .tword { color: var(--k-text-secondary); }
+.tab[data-inpane="true"]:not([aria-selected="true"]) { border-color: var(--k-border-strong); }
+.iso { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: var(--k-radius-pill); border: 1px solid var(--k-border-default); font-size: var(--k-fs-xs); color: var(--k-text-secondary); font-weight: 500; white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.iso .i { width: 12px; height: 12px; flex: none; }
+.iso.own { color: var(--k-text-primary); border-color: var(--k-border-strong); }
+.iso b { font-weight: 600; }
+@media (max-width: 1600px) { .tab .iso .br { display: none; } }
+.mapchip { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border-radius: var(--k-radius-pill); border: 1px solid var(--k-border-default); background: var(--k-surface-2); font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mapchip:hover { border-color: var(--k-border-strong); }
+.mapchip .i { color: var(--k-text-secondary); }
+.mapchip .rev-dot { width: 7px; height: 7px; border-radius: 2px; transform: rotate(45deg); box-shadow: inset 0 0 0 1.5px var(--k-text-primary); }
+.mapchip[hidden] { display: none; }
+.toast .ok.attention { background: var(--k-status-attention); color: var(--k-status-on-attention); }
+.toast .ok.error { background: var(--k-status-error); color: var(--k-status-on-error); }
+.toast .ok.info { background: var(--k-surface-hover); color: var(--k-text-primary); }
+.q-item .acts .btn-solid { order: -1; }
+.q-empty { padding: 18px 12px; color: var(--k-text-muted); font-size: var(--k-fs-sm); }
+
+/* ============ split view (DESIGN.md 7b) ============ */
+.split { display: none; gap: var(--k-size-gutter); min-height: 0; min-width: 0; }
+body[data-split="on"] .split { display: grid; }
+body[data-split="on"] .term.single { display: none; }
+.split[data-arr="h2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); }
+.split[data-arr="v2"] { grid-template-rows: repeat(2, minmax(0, 1fr)); grid-template-columns: minmax(0, 1fr); }
+.split[data-arr="h3"] { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+.split[data-arr="h3"] .pane:first-child { grid-row: 1 / 3; }
+.split[data-arr="g4"] { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+.pane {
+  display: flex; flex-direction: column; min-height: 0; min-width: 0; position: relative;
+  background: var(--k-surface-terminal); border-radius: var(--k-radius-xl); overflow: hidden;
+  box-shadow: 0 0 0 1px var(--k-border-default); color: var(--k-text-primary);
+}
+.pane.focused { box-shadow: var(--k-shadow-active-panel); }
+body[data-composer="open"] .pane.focused { box-shadow: 0 0 0 1px var(--k-border-default); }
+.pane.watch { box-shadow: 0 0 0 1px var(--k-border-default), inset 0 0 0 1px transparent; }
+.pane-head { flex: none; height: var(--k-size-pane-head); padding: 4px 8px 0 14px; border-bottom: 1px solid var(--k-border-subtle); display: grid; grid-template-rows: 30px 22px; }
+.pane.focused .pane-head { background: linear-gradient(180deg, var(--k-accent-tint), transparent 90%); }
+.ph1, .ph2 { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ph1 b { font-weight: 600; white-space: nowrap; }
+.pane.focused .ph1 b { color: var(--k-text-accent); }
+.ph1 .proj-l { color: var(--k-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; font-size: var(--k-fs-sm); }
+.ph1 .grow, .ph2 .grow { flex: 1; min-width: 4px; }
+.typing { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px; border-radius: var(--k-radius-pill); font-size: var(--k-fs-xs); font-weight: 600; color: var(--k-text-accent); background: var(--k-accent-quiet); border: 1px solid var(--k-border-accent); white-space: nowrap; flex: none; }
+.typing .i { width: 14px; height: 14px; }
+.typing.away { color: var(--k-text-muted); background: none; border-color: var(--k-border-default); font-weight: 500; }
+.watchb { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px; border-radius: var(--k-radius-pill); font-size: var(--k-fs-xs); font-weight: 600; color: var(--k-text-primary); border: 1px dashed var(--k-border-strong); white-space: nowrap; flex: none; }
+.watchb .i { width: 13px; height: 13px; }
+.ph2 .icon-btn { width: 26px; height: 22px; border-radius: var(--k-radius-sm); }
+.ph2 .icon-btn .i { width: 15px; height: 15px; }
+.ph2 .icon-btn[aria-pressed="true"] { color: var(--k-text-primary); background: var(--k-surface-hover); box-shadow: inset 0 0 0 1px var(--k-border-strong); }
+.ph2 .btn { height: 22px; padding: 0 8px; font-size: var(--k-fs-xs); }
+.pane .screen { font-size: 13.5px; padding: 10px 14px; transition: opacity var(--k-dur-fast) linear; }
+.pane:not(.focused) .screen { opacity: var(--k-fx-pane-dim); }
+.pane .cursor { animation: none; }
+.pane:not(.focused) .cursor, .pane.watch .cursor { background: none; box-shadow: inset 0 0 0 1px var(--k-term-bright-black); }
+.watch-note { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); padding: 6px 12px; border-radius: var(--k-radius-md); background: var(--k-surface-3); border: 1px solid var(--k-border-strong); font-size: var(--k-fs-sm); white-space: nowrap; box-shadow: var(--k-shadow-2); }
+.watch-note[hidden] { display: none; }
+/* collision banner (DESIGN.md 7c): calm, inline, in both panes; no motion */
+.collide { flex: none; display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 4px 10px; margin: 8px 8px 0; padding: 10px 10px 10px 12px; border-radius: var(--k-radius-lg); background: var(--k-status-attention-row); box-shadow: inset 3px 0 0 var(--k-status-attention); color: var(--k-text-primary); font-size: var(--k-fs-sm); }
+.collide > .i { color: var(--k-status-attention); margin-top: 1px; }
+.collide code { font: 12.5px var(--k-font-mono); color: var(--k-text-primary); }
+.collide small { display: block; color: var(--k-text-secondary); font-size: var(--k-fs-xs); margin-top: 3px; }
+.collide .ca { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.collide .ca .btn { height: 28px; font-size: var(--k-fs-sm); padding: 0 10px; }
+.term .collide { margin: 10px 12px 0; }
+
+/* ============ Build Map (DESIGN.md 7d) ============ */
+.mapview { display: none; grid-column: 2 / 4; grid-row: 2; min-width: 0; min-height: 0; position: relative;
+  grid-template-rows: auto auto minmax(0, 1fr) var(--k-size-timeline); padding: 0 16px 0; background: var(--k-bg-canvas); }
+body[data-view="map"] .mapview { display: grid; }
+body[data-view="map"] :is(.work, .rail) { display: none; }
+.map-head { display: flex; align-items: center; gap: 12px; height: var(--k-size-header); min-width: 0; }
+.map-head h2 { margin: 0; font-size: var(--k-fs-xl); font-weight: 600; display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+.map-head h2 .i { color: var(--k-accent-base); }
+.map-head .where { color: var(--k-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.map-head .right { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; }
+.map-facts { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 0 2px 10px; font-size: var(--k-fs-sm); color: var(--k-text-secondary); font-variant-numeric: tabular-nums; }
+.map-facts b { color: var(--k-text-primary); font-weight: 600; }
+.map-facts .sample { margin-left: auto; color: var(--k-text-muted); font-size: var(--k-fs-xs); }
+.rev { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 2px 12px; align-items: start; margin: 0 0 10px; padding: 10px 10px 10px 14px; border-radius: var(--k-radius-lg); background: var(--k-surface-2); border: 1px solid var(--k-border-strong); font-size: var(--k-fs-sm); }
+.rev[hidden] { display: none; }
+.rev > .i { margin-top: 1px; color: var(--k-text-primary); }
+.rev small { display: block; color: var(--k-text-secondary); font-size: var(--k-fs-xs); margin-top: 3px; }
+.rev .acts { display: flex; gap: 6px; align-items: center; }
+.rev .acts .btn { height: 28px; font-size: var(--k-fs-sm); padding: 0 10px; }
+.rev .diff-l { grid-column: 2 / -1; list-style: none; margin: 8px 0 2px; padding: 8px 10px; border-radius: var(--k-radius-md); background: var(--k-surface-1); border: 1px solid var(--k-border-subtle); display: grid; gap: 4px; font-size: var(--k-fs-sm); }
+.rev .diff-l[hidden] { display: none; }
+.rev .diff-l li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; }
+.rev .diff-l .op { font: 600 13px var(--k-font-mono); text-align: center; }
+.op.add { color: var(--k-status-done); } .op.drop { color: var(--k-status-error); } .op.chg { color: var(--k-status-working); }
+.board-wrap { position: relative; min-height: 0; }
+.board { height: 100%; display: grid; grid-template-columns: 216px minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: var(--k-size-gutter); min-height: 0; }
+.phase { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--k-surface-1); border: 1px solid var(--k-border-subtle); border-radius: var(--k-radius-xl); }
+.phase.now { border-color: var(--k-border-accent); }
+.ph-head { padding: 12px 14px 10px; border-bottom: 1px solid var(--k-border-subtle); flex: none; }
+.ph-kicker { display: flex; align-items: center; gap: 8px; font-size: var(--k-fs-xs); color: var(--k-text-muted); font-weight: 500; }
+.ph-kicker .when { margin-left: auto; font-weight: 600; color: var(--k-text-secondary); }
+.phase.now .ph-kicker .when { color: var(--k-text-accent); }
+.ph-head h3 { margin: 3px 0 2px; font-size: var(--k-fs-lg); font-weight: 600; }
+.ph-goal { margin: 0; color: var(--k-text-secondary); font-size: var(--k-fs-sm); line-height: 1.35; }
+.ph-count { margin-top: 8px; display: flex; align-items: center; gap: 10px; font-size: var(--k-fs-xs); color: var(--k-text-secondary); font-variant-numeric: tabular-nums; }
+.ph-count b { color: var(--k-text-primary); }
+.pips { display: flex; gap: 2px; flex: 1; min-width: 0; }
+.pips i { flex: 1; height: 4px; border-radius: 2px; background: var(--k-border-default); max-width: 18px; }
+.pips i.done { background: var(--k-status-done); } .pips i.working { background: var(--k-status-working); } .pips i.review { background: var(--k-status-review); }
+.pips i.attention { background: var(--k-status-attention); } .pips i.error { background: var(--k-status-error); }
+.ph-body { flex: 1; min-height: 0; overflow: auto; padding: 8px; display: grid; gap: 6px; align-content: start; }
+.phase.now .ph-body { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.tcard { position: relative; display: grid; gap: 3px; padding: 9px 10px 9px 11px; border-radius: var(--k-radius-lg); background: var(--k-surface-2); border: 1px solid var(--k-border-default); text-align: left; min-width: 0; transition: border-color var(--k-dur-fast) linear; }
+.tcard:hover { border-color: var(--k-border-strong); }
+.tcard[aria-pressed="true"] { border-color: var(--k-accent-base); box-shadow: 0 0 0 1px var(--k-accent-base); }
+.tcard.rel { border-color: var(--k-border-strong); border-style: dashed; }
+.tcard[data-state="attention"] { background: var(--k-status-attention-row); box-shadow: inset 3px 0 0 var(--k-status-attention); border-color: transparent; }
+.tcard[data-state="error"] { box-shadow: inset 3px 0 0 var(--k-status-error); }
+.tcard .r1 { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+.tcard .tid { font: 600 var(--k-fs-xs) var(--k-font-mono); color: var(--k-text-muted); flex: none; }
+.tcard[data-state="attention"] .tid { color: var(--k-text-secondary); }
+.tcard .r1 b { font-weight: 600; font-size: var(--k-fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tcard .r2 { color: var(--k-text-secondary); font-size: var(--k-fs-xs); line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.tcard .r3 { display: flex; align-items: center; gap: 8px; margin-top: 3px; min-width: 0; }
+.tcard .ag { display: inline-flex; align-items: center; gap: 6px; font-size: var(--k-fs-xs); color: var(--k-text-secondary); white-space: nowrap; overflow: hidden; min-width: 0; margin-left: auto; }
+.tcard .ag .ava { width: 20px; height: 20px; flex: none; } .tcard .ag .ava .i { width: 12px; height: 12px; }
+.tcard .deps { font-size: var(--k-fs-xs); color: var(--k-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tcard .tag { position: absolute; top: 7px; right: 8px; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: var(--k-radius-xs); border: 1px solid var(--k-border-strong); color: var(--k-text-primary); background: var(--k-surface-3); }
+.trow { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 6px; border-radius: var(--k-radius-sm); font-size: var(--k-fs-xs); color: var(--k-text-secondary); text-align: left; min-width: 0; }
+.trow:hover { background: var(--k-surface-hover); color: var(--k-text-primary); }
+.trow[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--k-accent-base); }
+.trow .i { width: 13px; height: 13px; color: var(--k-status-done); stroke-width: 2.4; flex: none; }
+.trow .tid { font-family: var(--k-font-mono); color: var(--k-text-muted); flex: none; }
+.trow span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.map-empty { display: grid; place-content: center; text-align: center; gap: 8px; color: var(--k-text-secondary); height: 100%; border: 1px dashed var(--k-border-default); border-radius: var(--k-radius-xl); }
+.map-empty b { color: var(--k-text-primary); font-size: var(--k-fs-lg); }
+/* task detail: non-modal panel over the right of the board */
+.tdetail { position: absolute; top: 0; right: 0; bottom: 0; width: var(--k-size-map-detail); z-index: 5; display: flex; flex-direction: column; background: var(--k-surface-1); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-xl); box-shadow: var(--k-shadow-3); overflow: hidden; }
+.tdetail[hidden] { display: none; }
+.td-head { padding: 12px 10px 10px 16px; border-bottom: 1px solid var(--k-border-subtle); display: grid; gap: 6px; }
+.td-head .t { display: flex; align-items: center; gap: 8px; }
+.td-head .t b { font-size: var(--k-fs-lg); font-weight: 600; min-width: 0; }
+.td-head .t .tid { font: 600 var(--k-fs-sm) var(--k-font-mono); color: var(--k-text-muted); }
+.td-head .t .icon-btn { margin-left: auto; flex: none; }
+.td-head .who { display: flex; align-items: center; gap: 8px; font-size: var(--k-fs-sm); color: var(--k-text-secondary); }
+.td-body { flex: 1; overflow: auto; padding: 12px 16px; display: grid; gap: 14px; align-content: start; font-size: var(--k-fs-sm); }
+.td-body > * { min-width: 0; }
+.td-files li span:first-child { min-width: 0; }
+.td-body h4 { margin: 0 0 5px; font-size: var(--k-fs-xs); font-weight: 600; color: var(--k-text-muted); }
+.td-body p { margin: 0; color: var(--k-text-primary); line-height: 1.45; }
+.td-deps { display: flex; flex-wrap: wrap; gap: 6px; }
+.td-deps button { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border-radius: var(--k-radius-pill); border: 1px solid var(--k-border-default); font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
+.td-deps button:hover { border-color: var(--k-border-strong); color: var(--k-text-primary); }
+.td-files, .td-commits { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
+.td-files li { display: flex; gap: 8px; font: 12.5px var(--k-font-mono); color: var(--k-text-secondary); }
+.td-files li span:first-child { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.td-files .add { color: var(--k-status-done); } .td-files .del { color: var(--k-status-error); }
+.td-commits li { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 8px; font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
+.td-commits code { font: 12px var(--k-font-mono); color: var(--k-text-muted); }
+.td-tests { display: flex; align-items: center; gap: 8px; }
+.td-foot { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--k-border-subtle); }
+.td-foot .note { margin-left: auto; font-size: var(--k-fs-xs); color: var(--k-text-muted); }
+/* timeline strip: marks are drawn once per event; the scrubber is a native range input */
+.timeline { display: grid; grid-template-rows: 26px minmax(0, 1fr) 18px; padding: 8px 4px 8px; border-top: 1px solid var(--k-border-subtle); margin-top: 10px; min-width: 0; }
+.tl-head { display: flex; align-items: center; gap: 14px; font-size: var(--k-fs-xs); color: var(--k-text-secondary); white-space: nowrap; }
+.tl-head b { color: var(--k-text-primary); font-size: var(--k-fs-sm); font-weight: 600; }
+.tl-head .lg { display: inline-flex; align-items: center; gap: 6px; }
+.tl-head .asof { margin-left: auto; font-variant-numeric: tabular-nums; }
+.tl-head .btn { height: 24px; font-size: var(--k-fs-xs); padding: 0 9px; }
+.tl-track { position: relative; margin: 0 8px; }
+.tl-track::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--k-border-default); }
+.tl-past { position: absolute; left: 0; top: 50%; height: 2px; margin-top: -0.5px; background: var(--k-border-strong); }
+.mk { position: absolute; top: 50%; transform: translate(-50%, -50%); pointer-events: none; }
+.mk.done { width: 7px; height: 7px; border-radius: 50%; background: var(--k-status-done); margin-top: -7px; }
+.mk.commit { width: 1.5px; height: 9px; background: var(--k-text-muted); margin-top: 7px; }
+.mk.test { width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--k-status-working); margin-top: 7px; }
+.mk.rv { z-index: 2; width: 10px; height: 10px; border-radius: 2px; transform: translate(-50%, -50%) rotate(45deg); background: var(--k-surface-1); box-shadow: inset 0 0 0 1.8px var(--k-text-primary); margin-top: -15px; pointer-events: auto; cursor: pointer; }
+.mk.rv.new { box-shadow: inset 0 0 0 1.8px var(--k-text-primary), 0 0 0 3px var(--k-accent-tint-strong); }
+.lg .mk { position: static; transform: none; margin: 0; display: inline-block; }
+.lg .mk.rv { transform: rotate(45deg); }
+.tl-range { position: absolute; inset: 0; width: 100%; margin: 0; opacity: 0; cursor: ew-resize; }
+.tl-thumb { position: absolute; top: 4px; bottom: 4px; width: 2px; margin-left: -1px; background: var(--k-accent-base); pointer-events: none; }
+.tl-thumb::before { content: ""; position: absolute; top: -3px; left: -4px; width: 10px; height: 10px; border-radius: 50%; background: var(--k-accent-base); }
+.tl-range:focus-visible ~ .tl-thumb { outline: 2px solid var(--k-focus); outline-offset: 3px; }
+.tl-axis { position: relative; margin: 0 8px; font-size: var(--k-fs-xs); color: var(--k-text-muted); font-variant-numeric: tabular-nums; }
+.tl-axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.tl-axis span:first-child { transform: none; }
+.tl-axis span:last-child { transform: translateX(-100%); }
+.phase.past-view .ph-body { opacity: 1; }
+
+/* ============ prototype-only demo dock (hidden with ?demo=0) ============ */
+.demo { position: fixed; left: 10px; bottom: calc(var(--k-size-statusbar) + 10px); width: calc(var(--sb-w) - 20px); z-index: 28; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px; border-radius: var(--k-radius-lg); border: 1px dashed var(--k-border-strong); background: var(--k-surface-3); box-shadow: var(--k-shadow-2); font-size: var(--k-fs-xs); color: var(--k-text-muted); }
+.demo[hidden] { display: none; }
+.demo .btn { flex: 1 1 40%; justify-content: center; height: 26px; font-size: var(--k-fs-xs); padding: 0 6px; }
+.demo .lbl { width: 100%; padding: 0 2px 2px; font-weight: 600; }
+body[data-layout="focus"] .demo { left: calc(var(--k-size-sidebar-collapsed) + 16px); width: 560px; flex-wrap: nowrap; }
+body[data-layout="focus"] .demo .lbl { width: auto; white-space: nowrap; }
+body[data-layout="focus"] .demo .btn { flex: none; }
+
 /* prototype-only helper: hidden in screenshots unless ?helper=1 */
 .helper { position: fixed; left: 50%; top: 6px; transform: translateX(-50%); z-index: 60; display: none; gap: 6px; align-items: center; font-size: var(--k-fs-xs); color: var(--k-text-muted); }
 body.show-helper .helper { display: flex; }
 </style>
 </head>
-<body data-layout="focus" data-grid="off" data-composer="closed">
+<body data-layout="agents" data-grid="off" data-composer="closed" data-split="off" data-view="work">
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
@@ -1104,6 +1405,12 @@ body.show-helper .helper { display: flex; }
   <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 16a8 8 0 1 1 16 0"/><path d="M12 16l3.5-5"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
   <symbol id="i-popout" viewBox="0 0 24 24"><path d="M13.5 4.5h6v6M19.5 4.5l-8 8M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></symbol>
+  <symbol id="i-map" viewBox="0 0 24 24"><path d="M3.5 6.5 9 4.5l6 2 5.5-2v13l-5.5 2-6-2-5.5 2z"/><path d="M9 4.5v13M15 6.5v13"/></symbol>
+  <symbol id="i-rev" viewBox="0 0 24 24"><path d="M6.5 3.5h7l4 4v4"/><path d="M13.5 3.5v4h4M6.5 3.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h4"/><path d="M14 17.5a3.5 3.5 0 1 0 1-2.5M14.6 13.6v1.9h1.9" /></symbol>
+  <symbol id="i-overlap" viewBox="0 0 24 24"><circle cx="9" cy="12" r="5.5"/><circle cx="15" cy="12" r="5.5"/></symbol>
+  <symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h.01M9.3 10h.01M12.6 10h.01M15.9 10h.01M18 10h.01M7.5 14h9" stroke-width="2"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7.5a2 2 0 0 0 2 2h2.5"/></symbol>
+  <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 7.6-1.7"/></symbol>
   <symbol id="i-win-min" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
   <symbol id="i-win-max" viewBox="0 0 24 24"><rect x="5.5" y="5.5" width="13" height="13" rx="1.5"/></symbol>
 </svg>
@@ -1148,26 +1455,10 @@ body.show-helper .helper { display: flex; }
   <!-- ======== sidebar ======== -->
   <aside class="sidebar" aria-label="Workspaces">
     <div class="side-head"><h2>Workspaces</h2><button class="icon-btn" aria-label="Add project"><svg class="i"><use href="#i-plus"/></svg></button></div>
-    <ul class="projects">
-      <li><button class="proj" aria-current="true" title="StreamSnag: 3 working">
-        <span class="ico"><svg class="i i-lg"><use href="#i-folder"/></svg><span class="st st-working"></span></span>
-        <span class="name">StreamSnag</span><span class="count"><span class="st st-working"></span>3</span></button></li>
-      <li><button class="proj" title="DippMe: needs review">
-        <span class="ico"><svg class="i i-lg"><use href="#i-folder"/></svg><span class="st st-attention"></span></span>
-        <span class="name">DippMe</span><span class="count"><span class="chip chip-attention">Review</span></span></button></li>
-      <li><button class="proj" title="Arcminute: 1 working">
-        <span class="ico"><svg class="i i-lg"><use href="#i-folder"/></svg><span class="st st-working"></span></span>
-        <span class="name">Arcminute</span><span class="count"><span class="st st-working"></span>1</span></button></li>
-      <li><button class="proj" title="DotFlow: finished, unseen">
-        <span class="ico"><svg class="i i-lg"><use href="#i-folder"/></svg><span class="st st-done"></span></span>
-        <span class="name">DotFlow</span><span class="count"><span class="st st-done"></span>Done</span></button></li>
-      <li><button class="proj" title="CertaCase: idle">
-        <span class="ico"><svg class="i i-lg"><use href="#i-folder"/></svg><span class="st st-idle"></span></span>
-        <span class="name">CertaCase</span><span class="count"></span></button></li>
-    </ul>
+    <ul class="projects" id="projects" aria-label="Projects"></ul>
     <div class="side-div"></div>
     <ul class="dest">
-      <li><button><svg class="i i-lg"><use href="#i-chart"/></svg><span class="lbl">Mission Control</span><svg class="i i-sm chev"><use href="#i-chev-right"/></svg></button></li>
+      <li><button data-action="map" title="Mission Control: Build Map"><svg class="i i-lg"><use href="#i-chart"/></svg><span class="lbl">Mission Control</span><svg class="i i-sm chev"><use href="#i-chev-right"/></svg></button></li>
       <li><button><svg class="i i-lg"><use href="#i-room"/></svg><span class="lbl">Agent Room</span><svg class="i i-sm chev"><use href="#i-chev-right"/></svg></button></li>
       <li><button data-action="studio"><svg class="i i-lg"><use href="#i-layers"/></svg><span class="lbl">Strategy Studio</span><svg class="i i-sm chev"><use href="#i-chev-right"/></svg></button></li>
       <li><button><svg class="i i-lg"><use href="#i-mesh"/></svg><span class="lbl">Agent Mesh</span><svg class="i i-sm chev"><use href="#i-chev-right"/></svg></button></li>
@@ -1179,37 +1470,33 @@ body.show-helper .helper { display: flex; }
   <main class="work">
     <div class="header">
       <div class="crumbs">
-        <button class="proj-name"><svg class="i i-lg"><use href="#i-folder"/></svg>StreamSnag<svg class="i i-sm muted"><use href="#i-chev-down"/></svg></button>
-        <div class="path"><span class="slash">/</span><span>S-024</span><svg class="i i-sm muted"><use href="#i-zap"/></svg><span>Multi-agent build</span></div>
+        <button class="proj-name"><svg class="i i-lg"><use href="#i-folder"/></svg><span id="projName">StreamSnag</span><svg class="i i-sm muted"><use href="#i-chev-down"/></svg></button>
+        <div class="path" id="projPath"><span class="slash">/</span><span>S-024</span><svg class="i i-sm muted"><use href="#i-zap"/></svg><span>Multi-agent build</span></div>
       </div>
       <div class="header-right">
-        <button class="pill" data-pop="queue" data-place="below-end" aria-haspopup="dialog" aria-expanded="false" aria-label="Agent status across projects: 4 working, 1 needs review">
-          <span class="grp"><span class="st st-working"></span>4 working</span><span class="dot-sep">·</span>
-          <span class="grp"><span class="st st-attention arrive"></span>1 needs review</span>
-          <svg class="i i-sm muted"><use href="#i-chev-down"/></svg>
-        </button>
+        <button class="mapchip" id="mapChip" data-action="map" title="Build Map: where this project's build stands"><svg class="i i-sm"><use href="#i-map"/></svg><span id="mapChipText">Phase 2/3 · 2/5</span></button>
+        <button class="pill" id="pill" data-pop="queue" data-place="below-end" aria-haspopup="dialog" aria-expanded="false" aria-label="Agent status across projects"></button>
         <button class="btn btn-quiet customize" data-pop="customize" data-place="below-end" aria-haspopup="menu" aria-expanded="false"><svg class="i"><use href="#i-sliders"/></svg>Customize</button>
       </div>
     </div>
 
-    <div class="tabrow" role="tablist" aria-label="Sessions">
-      <button class="tab" role="tab" aria-selected="true" data-peek="lead"><svg class="i" style="color:var(--k-identity-2)"><use href="#i-burst"/></svg>S01 · Project Control Terminal<span class="x" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></span></button>
-      <button class="tab" role="tab" aria-selected="false" data-peek="s02"><svg class="i" style="color:var(--k-identity-7)"><use href="#i-burst"/></svg>S02 · Claude<span class="st st-done" title="Finished"></span><span class="x" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></span></button>
-      <button class="tab" role="tab" aria-selected="false" data-peek="shell"><svg class="i"><use href="#i-terminal"/></svg>Shell<span class="x" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></span></button>
-      <button class="icon-btn" aria-label="New session"><svg class="i"><use href="#i-plus"/></svg></button>
+    <div class="tabrow">
+      <div class="tabs" id="tabs" role="tablist" aria-label="Sessions"></div>
+      <button class="icon-btn" data-pop="newsess" data-place="below-start" aria-haspopup="menu" aria-expanded="false" aria-label="New session"><svg class="i"><use href="#i-plus"/></svg></button>
       <span class="spacer"></span>
       <button class="btn grid-toggle" data-action="grid" aria-pressed="false"><svg class="i"><use href="#i-eye"/></svg><span class="t">Previews</span></button>
-      <button class="btn" title="Split"><svg class="i"><use href="#i-split"/></svg><span class="t">Split</span></button>
+      <button class="btn" id="splitBtn" data-pop="splitmenu" data-place="below-end" aria-haspopup="menu" aria-expanded="false" aria-pressed="false" title="Split: see several sessions at once (Alt+Shift+Plus, Alt+Shift+Minus)"><svg class="i"><use href="#i-split"/></svg><span class="t">Split</span></button>
       <button class="btn" title="New Terminal"><svg class="i"><use href="#i-plus"/></svg><span class="t">New Terminal</span></button>
     </div>
 
     <div class="stage">
-      <section class="term k-dark" aria-label="S01 Project Control Terminal">
+      <section class="term single k-dark" id="term" aria-label="Terminal">
         <div class="term-head">
-          <div class="title"><svg class="i i-lg"><use href="#i-terminal"/></svg>StreamSnag — Primary Project Controlling Terminal</div>
-          <div class="role">Orchestrator · agent team</div>
-          <div class="meta"><span class="owner-note">Typing goes to the team · Esc returns here</span><button class="btn btn-ghost team-btn" data-action="composer" aria-pressed="false" aria-controls="composer" title="Message the team (Ctrl+Shift+Enter)"><svg class="i i-sm"><use href="#i-team"/></svg><span class="t">Message team</span><kbd>Ctrl Shift Enter</kbd></button><span class="chip">worktree s-024</span><button class="icon-btn" aria-label="Terminal options"><svg class="i"><use href="#i-more"/></svg></button></div>
+          <div class="title"><svg class="i i-lg"><use href="#i-terminal"/></svg><span id="termTitle">StreamSnag — Primary Project Controlling Terminal</span></div>
+          <div class="role" id="termRole">Orchestrator · agent team</div>
+          <div class="meta"><span class="owner-note">Typing goes to the team · Esc returns here</span><button class="btn btn-ghost team-btn" data-action="composer" aria-pressed="false" aria-controls="composer" title="Message the team (Ctrl+Shift+Enter)"><svg class="i i-sm"><use href="#i-team"/></svg><span class="t">Message team</span><kbd>Ctrl Shift Enter</kbd></button><span id="termChip"></span><button class="icon-btn" aria-label="Terminal options"><svg class="i"><use href="#i-more"/></svg></button></div>
         </div>
+        <div id="termCollide"></div>
         <div class="screen" id="screen" tabindex="0" aria-label="Terminal output">
 <span class="l"><span class="c-green">→</span> <span class="c-cyan b">StreamSnag</span> <span class="c-blue">git:(</span><span class="c-red">feature/offline-reader</span><span class="c-blue">)</span> claude</span>
 <span class="l"><span class="c-dim">╭</span> <span class="c-bmag">Claude Code</span> (Opus 5.5) – Project: StreamSnag – Worktree: s-024/offline-reader</span>
@@ -1238,6 +1525,9 @@ body.show-helper .helper { display: flex; }
 <span class="l"><span class="b">›</span> <span class="cursor"></span></span>
         </div>
       </section>
+
+      <!-- Split view: 2-4 panes, one input owner (DESIGN.md 7b). Rendered from the project's saved arrangement. -->
+      <div class="split" id="split" role="group" aria-label="Split view"></div>
 
       <!-- Dev: inspector -->
       <section class="inspector" aria-label="Changes">
@@ -1312,7 +1602,8 @@ body.show-helper .helper { display: flex; }
 
   <!-- ======== agent rail ======== -->
   <aside class="rail" aria-label="Agent team">
-    <div class="rail-head"><h2>Agent Team <span>(5)</span></h2><button class="icon-btn" aria-label="Agent team options"><svg class="i"><use href="#i-more"/></svg></button></div>
+    <div class="rail-head"><h2 id="railTitle">Agent Team <span>(5)</span></h2><button class="icon-btn" aria-label="Agent team options"><svg class="i"><use href="#i-more"/></svg></button></div>
+    <div class="rail-body" id="railStatic">
 
     <button class="card" data-peek="lead" aria-expanded="false">
       <span class="ava" style="--id:var(--k-identity-2)"><svg class="i"><use href="#i-burst"/></svg><span class="st st-working"></span></span>
@@ -1367,11 +1658,51 @@ body.show-helper .helper { display: flex; }
         <li><span class="st st-idle"></span><span>reviewer queued behind tests</span><time>6m</time></li>
       </ul>
     </div>
+    </div>
+    <div class="rail-body" id="railGen" hidden></div>
   </aside>
+
+  <!-- ======== Build Map (Mission Control): a static render, redrawn on events only (DESIGN.md 7d) ======== -->
+  <section class="mapview" id="mapview" aria-label="Build Map">
+    <div class="map-head">
+      <h2><svg class="i i-lg"><use href="#i-map"/></svg>Build Map</h2>
+      <span class="mini-seg" role="group" aria-label="Project" id="mapProjects"></span>
+      <span class="where" id="mapWhere"></span>
+      <div class="right">
+        <span class="chip" id="mapFile" title="Kaava reads this file; the lead agent keeps it current. Kaava never writes it."><svg class="i" style="width:13px;height:13px"><use href="#i-lock"/></svg><span></span></span>
+        <button class="btn" data-action="map-close" title="Back to the terminal (Esc)"><svg class="i i-sm"><use href="#i-terminal"/></svg>Back to terminal</button>
+      </div>
+    </div>
+    <div>
+      <div class="map-facts" id="mapFacts"></div>
+      <div class="rev" id="rev" role="status" hidden></div>
+    </div>
+    <div class="board-wrap">
+      <div class="board" id="board"></div>
+      <aside class="tdetail" id="tdetail" aria-label="Task detail" hidden></aside>
+    </div>
+    <div class="timeline" id="timeline" aria-label="Build timeline">
+      <div class="tl-head"><b>Timeline</b>
+        <span class="lg"><span class="mk done"></span>task done</span>
+        <span class="lg"><span class="mk test"></span>test run</span>
+        <span class="lg"><span class="mk commit"></span>commit</span>
+        <span class="lg"><span class="mk rv"></span>plan revision</span>
+        <span class="asof" id="tlAsof">Live</span>
+        <button class="btn" data-action="tl-live" id="tlLive" disabled>Live</button>
+      </div>
+      <div class="tl-track" id="tlTrack">
+        <div class="tl-past" id="tlPast"></div>
+        <div id="tlMarks"></div>
+        <input class="tl-range" id="tlRange" type="range" min="0" max="1000" value="1000" aria-label="Scrub the build timeline">
+        <div class="tl-thumb" id="tlThumb"></div>
+      </div>
+      <div class="tl-axis" id="tlAxis"></div>
+    </div>
+  </section>
 
   <!-- ======== status bar ======== -->
   <footer class="statusbar">
-    <button class="sb"><svg class="i"><use href="#i-branch"/></svg>feature/offline-reader<svg class="i i-sm"><use href="#i-chev-down"/></svg></button>
+    <button class="sb"><svg class="i"><use href="#i-branch"/></svg><span id="sbBranch">feature/offline-reader</span><svg class="i i-sm"><use href="#i-chev-down"/></svg></button>
     <span class="sb-sep"></span>
     <button class="sb"><svg class="i"><use href="#i-sync"/></svg>Sync<svg class="i i-sm ok"><use href="#i-check"/></svg></button>
     <button class="sb"><svg class="i"><use href="#i-hammer"/></svg>Build<svg class="i i-sm ok"><use href="#i-check"/></svg></button>
@@ -1395,9 +1726,20 @@ body.show-helper .helper { display: flex; }
 
 <!-- ======== toast (non-modal, never takes focus) ======== -->
 <div class="toast" id="toast" role="status" aria-live="polite">
-  <span class="ok"><svg class="i"><use href="#i-check"/></svg></span>
-  <div class="tx"><b>DippMe — Build complete</b><small>PR #128 ready for review</small></div>
-  <div class="acts"><button class="btn btn-quiet" data-pop="queue" data-place="above-end">View</button><button class="btn btn-ghost" data-action="dismiss-toast" title="Moves it to the attention queue">Later</button><span>Ctrl Shift J</span></div>
+  <span class="ok attention" id="toastGlyph"><svg class="i"><use href="#i-bell"/></svg></span>
+  <div class="tx"><b id="toastTitle">DippMe · S01 needs you</b><small id="toastSub">PR #128 is ready for your review</small></div>
+  <div class="acts"><button class="btn btn-quiet" data-pop="queue" data-place="above-end">View</button><button class="btn btn-ghost" data-action="dismiss-toast" title="Keeps it in the attention queue">Later</button><span>Ctrl Shift J</span></div>
+</div>
+
+<!-- ======== prototype-only: simulate events (hidden with ?demo=0) ======== -->
+<div class="demo" id="demo" role="toolbar" aria-label="Prototype: simulate events">
+  <span class="lbl">Prototype · simulate</span>
+  <button class="btn" data-sim="need" title="An agent in Arcminute asks for permission">Agent needs you</button>
+  <button class="btn" data-sim="done" title="A task in CertaCase finishes">Task finished</button>
+  <button class="btn" data-sim="fail" title="A run in DotFlow fails">Task failed</button>
+  <button class="btn" data-sim="collision" title="Two StreamSnag sessions edit the same file">Collision</button>
+  <button class="btn" data-sim="plan" title="The Kaava lead revises its plan">Plan change</button>
+  <button class="btn btn-ghost" data-sim="reset" title="Reload with the starting state">Reset</button>
 </div>
 
 <!-- ======== Customize menu ======== -->
@@ -1424,9 +1766,9 @@ body.show-helper .helper { display: flex; }
 <!-- Layout & panels flyout -->
 <div class="pop menu" id="layoutmenu" role="menu" aria-label="Layout and panels" style="width:310px">
   <div class="menu-title">Presets for StreamSnag</div>
-  <button class="menu-row preset-row" role="menuitemradio" aria-checked="true" data-set-layout="focus"><svg class="i"><use href="#i-l-focus"/></svg><span class="lbl">Focus<small>Terminal only. The default.</small></span><svg class="i i-sm tick"><use href="#i-check"/></svg></button>
+  <button class="menu-row preset-row" role="menuitemradio" aria-checked="true" data-set-layout="focus"><svg class="i"><use href="#i-l-focus"/></svg><span class="lbl">Focus<small>Terminal only.</small></span><svg class="i i-sm tick"><use href="#i-check"/></svg></button>
   <button class="menu-row preset-row" role="menuitemradio" aria-checked="false" data-set-layout="dev"><svg class="i"><use href="#i-l-dev"/></svg><span class="lbl">Dev<small>Terminal + Changes / Code.</small></span><svg class="i i-sm tick"><use href="#i-check"/></svg></button>
-  <button class="menu-row preset-row" role="menuitemradio" aria-checked="false" data-set-layout="agents"><svg class="i"><use href="#i-l-agents"/></svg><span class="lbl">Agents<small>Terminal + agent rail.</small></span><svg class="i i-sm tick"><use href="#i-check"/></svg></button>
+  <button class="menu-row preset-row" role="menuitemradio" aria-checked="false" data-set-layout="agents"><svg class="i"><use href="#i-l-agents"/></svg><span class="lbl">Agents<small>Terminal + agent rail. The default.</small></span><svg class="i i-sm tick"><use href="#i-check"/></svg></button>
   <button class="menu-row preset-row" role="menuitemradio" aria-checked="false"><svg class="i"><use href="#i-l-custom"/></svg><span class="lbl">Review day<small>Custom · Changes left, terminal right.</small></span><svg class="i i-sm tick"><use href="#i-check"/></svg></button>
   <div class="menu-sep"></div>
   <button class="menu-row" data-action="insert"><svg class="i"><use href="#i-insert"/></svg><span class="lbl">Insert panel…</span><kbd>Ctrl Shift I</kbd></button>
@@ -1435,6 +1777,37 @@ body.show-helper .helper { display: flex; }
   <button class="menu-row" role="menuitemcheckbox" aria-checked="true"><span class="check"><svg class="i"><use href="#i-check"/></svg></span><span class="lbl">Remember layout per project</span></button>
   <button class="menu-row"><svg class="i"><use href="#i-sync"/></svg><span class="lbl">Reset StreamSnag layout</span></button>
 </div>
+
+<!-- Split menu (DESIGN.md 7b) -->
+<div class="pop menu" id="splitmenu" role="menu" aria-label="Split" style="width:300px">
+  <div class="menu-title">Split this project's view</div>
+  <button class="menu-row preset-row" role="menuitemradio" aria-checked="false" data-arr="h2"><svg class="i"><use href="#i-split"/></svg><span class="lbl">Side by side<small>Two sessions</small></span><kbd>Alt Shift +</kbd></button>
+  <button class="menu-row preset-row" role="menuitemradio" aria-checked="false" data-arr="v2"><svg class="i" style="transform:rotate(90deg)"><use href="#i-split"/></svg><span class="lbl">Stacked<small>Two sessions</small></span><kbd>Alt Shift −</kbd></button>
+  <button class="menu-row preset-row" role="menuitemradio" aria-checked="false" data-arr="h3"><svg class="i"><use href="#i-l-custom"/></svg><span class="lbl">One + two<small>Three sessions</small></span></button>
+  <button class="menu-row preset-row" role="menuitemradio" aria-checked="false" data-arr="g4"><svg class="i"><use href="#i-grid"/></svg><span class="lbl">Grid<small>Four sessions</small></span></button>
+  <div class="menu-sep"></div>
+  <button class="menu-row" data-arr="off"><svg class="i"><use href="#i-terminal"/></svg><span class="lbl">One session (no split)</span></button>
+  <div class="menu-foot">One pane takes your typing; <kbd>Alt</kbd> + arrows moves it, as in Windows Terminal. Saved for this project.</div>
+</div>
+
+<!-- New session menu -->
+<div class="pop menu" id="newsess" role="menu" aria-label="New session" style="width:320px">
+  <button class="menu-row preset-row" role="menuitem" data-action="close"><svg class="i"><use href="#i-burst"/></svg><span class="lbl">New Claude session<small>Shares the project's copy of the files</small></span></button>
+  <button class="menu-row preset-row" role="menuitem" data-action="close"><svg class="i"><use href="#i-copy"/></svg><span class="lbl">New isolated session<small>Its own copy: a git worktree on a new branch</small></span></button>
+  <button class="menu-row" role="menuitem" data-action="close"><svg class="i"><use href="#i-terminal"/></svg><span class="lbl">New shell</span></button>
+</div>
+
+<!-- Pane menu -->
+<div class="pop menu" id="panemenu" role="menu" aria-label="Pane" style="width:280px">
+  <button class="menu-row" role="menuitem" data-action="pane-isolate"><svg class="i"><use href="#i-copy"/></svg><span class="lbl" id="pmIso">Isolate this session</span></button>
+  <button class="menu-row" role="menuitemcheckbox" aria-checked="false" data-action="pane-watch" id="pmWatch"><svg class="i"><use href="#i-lock"/></svg><span class="lbl">Watch only</span></button>
+  <button class="menu-row" role="menuitem" data-action="pane-resume" id="pmResume"><svg class="i"><use href="#i-play"/></svg><span class="lbl">Resume session</span></button>
+  <div class="menu-sep"></div>
+  <button class="menu-row" role="menuitem" data-action="pane-remove"><svg class="i"><use href="#i-x"/></svg><span class="lbl">Remove from split</span><span class="hint">keeps running</span></button>
+</div>
+
+<!-- Collision: pause one -->
+<div class="pop menu" id="pausemenu" role="menu" aria-label="Pause one session" style="width:280px"></div>
 
 <!-- Saved playbooks flyout -->
 <div class="pop menu" id="playbooks" role="menu" aria-label="Saved playbooks" style="width:300px">
@@ -1497,18 +1870,9 @@ body.show-helper .helper { display: flex; }
 
 <!-- Attention queue -->
 <div class="pop queue" id="queue" role="dialog" aria-label="Attention queue">
-  <div class="q-head"><h4>Attention</h4>
-    <button class="q-tab" aria-selected="true">Needs you 1</button><button class="q-tab" aria-selected="false">Finished 2</button><button class="q-tab" aria-selected="false">Working 4</button></div>
-  <ul class="q-list">
-    <li class="q-group">Needs you</li>
-    <li class="q-item"><span class="st st-attention"></span><span class="t">DippMe <span>· S01</span></span><time>2m</time>
-      <span class="d">Build complete. PR #128 is ready for your review.</span>
-      <span class="acts"><button class="btn btn-solid">Review PR</button><button class="btn">Open session</button><button class="btn btn-ghost">Later</button></span></li>
-    <li class="q-group">Finished while you were away</li>
-    <li class="q-item"><span class="st st-done"></span><span class="t">DotFlow <span>· S02</span></span><time>9m</time><span class="d">Migration done; 38 of 38 tests pass.</span></li>
-    <li class="q-item"><span class="st st-done"></span><span class="t">StreamSnag <span>· architect</span></span><time>2m</time><span class="d">Architecture finalized: docs/architecture-offline.md</span></li>
-  </ul>
-  <div class="q-foot"><kbd>Ctrl Shift J</kbd> jump to next <button>Mark all seen</button></div>
+  <div class="q-head"><h4>Attention</h4><span id="qTabs" style="display:contents"></span></div>
+  <ul class="q-list" id="qList"></ul>
+  <div class="q-foot"><kbd>Ctrl Shift J</kbd> jump to next <button data-action="mark-seen">Mark all seen</button></div>
 </div>
 
 <!-- Command palette / Insert panel -->
@@ -1525,6 +1889,7 @@ body.show-helper .helper { display: flex; }
     <button class="menu-row" data-g="insert"><svg class="i"><use href="#i-list"/></svg><span class="lbl">Task board</span></button>
     <button class="menu-row" data-g="insert"><svg class="i"><use href="#i-eye"/></svg><span class="lbl">Live preview grid</span></button>
     <button class="menu-row" data-g="insert"><svg class="i"><use href="#i-gauge"/></svg><span class="lbl">Usage</span></button>
+    <button class="menu-row" data-g="insert"><svg class="i"><use href="#i-map"/></svg><span class="lbl">Build Map (compact)</span><span class="hint">current phase as a strip</span></button>
     <button class="menu-row" data-g="insert"><svg class="i"><use href="#i-terminal"/></svg><span class="lbl">Terminal (new)</span></button>
     <div class="menu-title" data-g="all">Start</div>
     <button class="menu-row" data-g="all" data-plan="feature"><svg class="i"><use href="#i-code"/></svg><span class="lbl">Start: Build a feature</span><span class="hint">plan preview first</span></button>
@@ -1538,8 +1903,13 @@ body.show-helper .helper { display: flex; }
     <button class="menu-row" data-g="all" data-set-layout="focus"><svg class="i"><use href="#i-l-focus"/></svg><span class="lbl">Layout: Focus</span><span class="hint">no key bound</span></button>
     <button class="menu-row" data-g="all" data-set-layout="dev"><svg class="i"><use href="#i-l-dev"/></svg><span class="lbl">Layout: Dev</span><span class="hint">no key bound</span></button>
     <button class="menu-row" data-g="all" data-set-layout="agents"><svg class="i"><use href="#i-l-agents"/></svg><span class="lbl">Layout: Agents</span><span class="hint">no key bound</span></button>
+    <div class="menu-title" data-g="all">Split and panes</div>
+    <button class="menu-row" data-g="all" data-arr="h2"><svg class="i"><use href="#i-split"/></svg><span class="lbl">Split: side by side</span><kbd>Alt Shift +</kbd></button>
+    <button class="menu-row" data-g="all" data-arr="v2"><svg class="i"><use href="#i-split"/></svg><span class="lbl">Split: stacked</span><kbd>Alt Shift −</kbd></button>
+    <button class="menu-row" data-g="all" data-action="pal-watch"><svg class="i"><use href="#i-lock"/></svg><span class="lbl">Pane: watch only (toggle)</span><span class="hint">no key bound</span></button>
+    <button class="menu-row" data-g="all" data-action="map"><svg class="i"><use href="#i-map"/></svg><span class="lbl">Build Map</span><span class="hint">Mission Control</span></button>
     <div class="menu-title" data-g="all">Jump to</div>
-    <button class="menu-row" data-g="all"><span class="st st-attention" style="margin:0 4px"></span><span class="lbl">DippMe · needs review</span><kbd>Ctrl Shift J</kbd></button>
+    <button class="menu-row" data-g="all"><span class="st st-attention" style="margin:0 4px"></span><span class="lbl">DippMe · needs you</span><kbd>Ctrl Shift J</kbd></button>
     <button class="menu-row" data-g="all"><span class="st st-working" style="margin:0 4px"></span><span class="lbl">Arcminute · S01</span><kbd>Ctrl 2</kbd></button>
     <div class="menu-title" data-g="all">Playbooks</div>
     <button class="menu-row" data-g="all"><svg class="i"><use href="#i-book"/></svg><span class="lbl">Run playbook: Offline-first feature</span></button>
@@ -1587,7 +1957,123 @@ body.show-helper .helper { display: flex; }
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const body = document.body, root = document.documentElement;
-  const PROJECT = 'StreamSnag';
+  const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+    del(k) { try { localStorage.removeItem(k); } catch (e) {} },
+  };
+
+  /* ---------- workspace model: projects, sessions, alert state (DESIGN.md 7a) ----------
+     A session's STATE is always shown where the session is (tab, pane, rail card).
+     A project's ALERTS (unseen Done / Failed, unseen Needs you) are what the sidebar, pill and queue add up.
+     Visiting a project acknowledges its Done and Failed and turns off its lit Needs-you; Needs-you badges stay until answered. */
+  const ORIG_SCREEN = $('#screen').innerHTML;
+  const PROJ = {
+    streamsnag: { name: 'StreamSnag', path: ['S-024', 'Multi-agent build'], sessions: ['ss1', 'ss2', 'ss3', 'ssh'], plan: 'streamsnag' },
+    kaava:      { name: 'Kaava', path: ['Phase 0', 'Headless VT engine'], sessions: ['ka1', 'ka2', 'ka3', 'ka4'], plan: 'kaava' },
+    dippme:     { name: 'DippMe', path: ['S-131', 'Checkout redesign'], sessions: ['dp1', 'dp2', 'dp3'] },
+    arcminute:  { name: 'Arcminute', path: ['S-017', 'Scheduler in Rust'], sessions: ['ar1', 'ar2'] },
+    dotflow:    { name: 'DotFlow', path: ['S-088', 'Events migration'], sessions: ['df1', 'df2'] },
+    tessera:    { name: 'Tessera', path: ['S-052', 'Auth refresh'], sessions: ['te1', 'te2'] },
+    certacase:  { name: 'CertaCase', path: ['S-009', 'Contract parser'], sessions: ['cc1'] },
+  };
+  const ORDER = ['streamsnag', 'kaava', 'dippme', 'arcminute', 'dotflow', 'tessera', 'certacase'];
+  const SESS = {
+    ss1: { p: 'streamsnag', label: 'S01', name: 'Lead', title: 'Project Control Terminal', id: 2, model: 'Opus 5.5', role: 'Orchestrator · agent team', state: 'working', w: 3, frac: '2/5', text: 'Coordinating 3 teammates', branch: 'feature/offline-reader', peek: 'lead', screen: ORIG_SCREEN },
+    ss2: { p: 'streamsnag', label: 'S02', name: 'Claude', title: 'Lint clean-up', id: 7, role: 'Lint clean-up', state: 'done', text: 'Lint clean-up done · 212 tests pass', branch: 'kaava/s02-lint', iso: true, peek: 's02',
+      extra: ['<span class="c-dim">Bash(pnpm lint --fix)</span>', '  <span class="c-green">✔</span> 14 files fixed', '<span class="c-dim">Bash(pnpm test)</span>', '  <span class="c-green">✔</span> 212 passed'] },
+    ss3: { p: 'streamsnag', label: 'S03', name: 'Claude', title: 'Flaky resume test', id: 6, role: 'Fixing a flaky test', state: 'working', text: 'Fixing the flaky resume test', branch: 'feature/offline-reader',
+      extra: ['<span class="c-dim">Bash(pnpm vitest run tests/offline/resume.test.ts --repeat 20)</span>', '  <span class="c-green">✔ 17</span>  <span class="c-red">✖ 3</span>  <span class="c-dim">"resumes at the saved page" flakes</span>', '<span class="c-dim">Read(src/reader/progress.ts)</span>', '<span class="c-dim">Edit(src/reader/progress.ts)</span>', '<span class="c-green">+</span>    await this.store.ready();'] },
+    ssh: { p: 'streamsnag', label: 'Shell', name: 'PowerShell 7', shell: true, glyph: 'i-terminal', id: 8, state: 'idle', text: 'PowerShell 7 · C:\\dev\\streamsnag', branch: 'feature/offline-reader', peek: 'shell' },
+    ka1: { p: 'kaava', label: 'S01', name: 'Lead', title: 'Project Control Terminal', id: 2, model: 'Opus 5.5', role: 'Orchestrator · keeps the Build Map plan', state: 'attention', lit: false, t: '6m', text: 'Ready for hands-on checks ★29–★37. Rebuilding ends your live tabs: go ahead?', branch: 'main', action: 'Open checks' },
+    ka2: { p: 'kaava', label: 'S02', name: 'bench', glyph: 'i-gauge', id: 3, state: 'working', frac: '3/6', text: 'Measuring G1 CPU and memory with 20 tabs vs Windows Terminal', branch: 'main' },
+    ka3: { p: 'kaava', label: 'S03', name: 'reviewer', glyph: 'i-review', id: 5, model: 'Opus 5.5', state: 'working', text: 'Reviewing every snapshot::unwritable reason', branch: 'kaava/s03-review', iso: true },
+    ka4: { p: 'kaava', label: 'S04', name: 'designer', glyph: 'i-spark', id: 1, model: 'Opus 5.5', state: 'working', text: 'Design spec: alerts, split view, Build Map', branch: 'main' },
+    dp1: { p: 'dippme', label: 'S01', name: 'Lead', title: 'Project Control Terminal', id: 2, model: 'Opus 5.5', state: 'attention', lit: true, t: '2m', text: 'PR #128 is ready for your review', branch: 'feat/checkout', action: 'Review PR' },
+    dp2: { p: 'dippme', label: 'S02', name: 'Claude', id: 3, state: 'attention', lit: true, t: '4m', text: 'Permission: run pnpm add sharp', branch: 'feat/checkout' },
+    dp3: { p: 'dippme', label: 'S03', name: 'Claude', id: 4, state: 'done', unseen: true, t: '7m', text: 'Image pipeline finished; 41 of 41 tests pass', branch: 'kaava/s03-images', iso: true },
+    ar1: { p: 'arcminute', label: 'S01', name: 'Lead', title: 'Project Control Terminal', id: 2, model: 'Opus 5.5', state: 'working', text: 'Porting the scheduler to Rust', branch: 'rust-scheduler' },
+    ar2: { p: 'arcminute', label: 'S02', name: 'Claude', id: 4, state: 'working', text: 'Writing scheduler property tests', branch: 'rust-scheduler' },
+    df1: { p: 'dotflow', label: 'S01', name: 'Lead', title: 'Project Control Terminal', id: 2, model: 'Opus 5.5', state: 'done', unseen: true, t: '9m', text: 'Migration done; 38 of 38 tests pass', branch: 'events-v2' },
+    df2: { p: 'dotflow', label: 'S02', name: 'Claude', id: 6, state: 'working', text: 'Backfilling the events table', branch: 'events-v2' },
+    te1: { p: 'tessera', label: 'S01', name: 'Lead', title: 'Project Control Terminal', id: 2, model: 'Opus 5.5', state: 'error', unseen: true, t: '12m', text: 'Tests failed: 3 of 41 (auth refresh)', branch: 'auth-refresh' },
+    te2: { p: 'tessera', label: 'S02', name: 'Claude', id: 5, state: 'working', text: 'Updating the token refresh flow', branch: 'auth-refresh' },
+    cc1: { p: 'certacase', label: 'S01', name: 'Lead', title: 'Project Control Terminal', id: 2, model: 'Opus 5.5', state: 'idle', text: 'Idle since 10:42', branch: 'main' },
+  };
+  Object.values(SESS).forEach(s => { s.glyph = s.glyph || 'i-burst'; s.model = s.model || 'Sonnet 5.5'; s.role = s.role || s.text; s.title = s.title || s.name; });
+  let current = 'streamsnag';
+  let collision = null; // { p, a, b, file, lit }
+  const WORD = { attention: 'Needs you', error: 'Failed', done: 'Done', working: 'Working', review: 'In review', idle: 'Idle', paused: 'Paused', todo: 'Not started' };
+  const GLYPH = st => `<span class="st st-${st === 'todo' ? 'idle' : st}" aria-hidden="true"></span>`;
+  function badge(st, extra = '') {
+    if (st === 'done') return `<span class="sbadge done"><svg class="i"><use href="#i-check"/></svg>Done${extra}</span>`;
+    if (st === 'attention' || st === 'error') return `<span class="sbadge ${st}">${WORD[st]}${extra}</span>`;
+    return `<span class="sbadge ${st === 'todo' ? 'idle' : st}">${GLYPH(st)}${WORD[st]}${extra}</span>`;
+  }
+  const sessName = s => s.shell ? 'Shell' : `${s.label} · ${s.name}`;
+  function genLines(s) {
+    const P = PROJ[s.p];
+    const head = [`<span class="c-green">→</span> <span class="c-cyan b">${P.name}</span> <span class="c-blue">git:(</span><span class="c-red">${esc(s.branch)}</span><span class="c-blue">)</span> ${s.shell ? 'git status -sb' : 'claude'}`,
+      s.shell ? '<span class="c-dim">## ' + esc(s.branch) + '</span>' : `<span class="c-dim">╭</span> <span class="c-bmag">Claude Code</span> (${s.model}) – Project: ${P.name}${s.iso ? ' – Worktree: ' + esc(s.branch) : ''}`, ' '];
+    const tail = {
+      attention: [`<span class="c-byellow">?</span> ${esc(s.text)}`, '  <span class="c-dim">1.</span> Yes   <span class="c-dim">2.</span> Yes, and don\'t ask again   <span class="c-dim">3.</span> No, tell Claude what to do'],
+      done: [`<span class="c-green">✔</span> ${esc(s.text)}`, 'Ready for you to look.'],
+      error: [`<span class="c-red">✖</span> ${esc(s.text)}`, '<span class="c-dim">  The failing output is above. Fix it, or ask me to.</span>'],
+      working: [`<span class="c-mag">●</span> ${esc(s.text)}…`],
+      idle: [s.shell ? '' : '<span class="c-dim">Ready.</span>'],
+      paused: [`<span class="c-dim">⏸ Paused by you. Resume from the pane menu.</span>`],
+    }[s.state] || [];
+    return [...head, ...(s.extra || []), ...tail, ' ', s.shell ? 'PS> <span class="cursor"></span>' : '<span class="b">›</span> <span class="cursor"></span>'];
+  }
+  const screenHTML = s => s.screen && s.state === 'working' ? s.screen : genLines(s).map(l => `<span class="l">${l || ' '}</span>`).join('');
+
+  const workCount = s => s.state === 'working' ? (s.w || 1) : 0;
+  function counts(pk) {
+    const c = { need: 0, failed: 0, done: 0, working: 0, lit: false };
+    PROJ[pk].sessions.forEach(k => {
+      const s = SESS[k];
+      if (s.state === 'attention') { c.need++; if (s.lit) c.lit = true; }
+      if (s.state === 'error' && s.unseen) c.failed++;
+      if (s.state === 'done' && s.unseen) c.done++;
+      c.working += workCount(s);
+    });
+    if (collision && collision.p === pk) { c.need++; if (collision.lit) c.lit = true; }
+    // row colour precedence: needs you > failed > done > working > idle
+    c.state = c.need ? 'attention' : c.failed ? 'error' : c.done ? 'done' : c.working ? 'working' : 'idle';
+    return c;
+  }
+  function countText(c) {
+    const parts = [];
+    if (c.need) parts.push(`${c.need} need${c.need === 1 ? 's' : ''} you`);
+    if (c.failed) parts.push(`${c.failed} failed`);
+    if (c.done) parts.push(`${c.done} done`);
+    if (c.working) parts.push(`${c.working} working`);
+    return parts.join(' · ') || 'Idle';
+  }
+
+  /* ---------- per-project UI state: selected session and the split arrangement ---------- */
+  const NEED = { h2: 2, v2: 2, h3: 3, g4: 4 };
+  const UI = {};
+  function ui(pk = current) {
+    if (!UI[pk]) {
+      let split = null; try { split = JSON.parse(store.get(`kaava.split.${pk}`)); } catch (e) {}
+      const all = PROJ[pk].sessions;
+      if (!split || !Array.isArray(split.panes)) split = { arr: 'off', panes: all.slice(), focus: 0, watch: [] };
+      split.panes = [...split.panes.filter(k => all.includes(k)), ...all.filter(k => !split.panes.includes(k))];
+      UI[pk] = { sel: all[0], split };
+    }
+    return UI[pk];
+  }
+  const splitOn = () => ui().split.arr !== 'off';
+  function saveSplit() { store.set(`kaava.split.${current}`, JSON.stringify(ui().split)); }
+  function visibleSessions() { const sp = ui().split; return splitOn() ? sp.panes.slice(0, NEED[sp.arr]) : [ui().sel]; }
+  function selectedSession() { const sp = ui().split; return splitOn() ? (sp.focus >= 0 ? sp.panes[sp.focus] : null) : ui().sel; }
+  function firstTypable(from) {
+    const sp = ui().split, n = NEED[sp.arr] || 1, start = from == null ? (sp.focus < 0 ? n - 1 : sp.focus) : from;
+    for (let d = 1; d <= n; d++) { const j = (start + d) % n; if (!sp.watch.includes(sp.panes[j])) return j; }
+    return -1;
+  }
 
   /* ---------- plans for the Start chips ---------- */
   const W = (id, glyph, who, model, what, gate) => ({ id, glyph, who, model, what, gate });
@@ -1617,13 +2103,396 @@ body.show-helper .helper { display: flex; }
     tests:    { n: 'test-writer', s: 'Sonnet 5.5 · S01 teammate · s-024', id: 4, g: 'i-flask', chip: ['working', 'Working · 1/4'], lines: ['<span class="c-dim">Write(tests/offline/resume.test.ts)</span>', "  it('resumes at the saved page')", "  it('prefers the newer remote position')", "  it('survives a dropped connection')", '<span class="c-dim">Bash(pnpm vitest run offline)</span>', '  <span class="c-green">✔ 6</span>  <span class="c-red">✖ 2</span>  <span class="c-dim">waiting on reader-impl</span>'] },
     reviewer: { n: 'reviewer', s: 'Opus 5.5 · S01 teammate · read-only', id: 5, g: 'i-review', chip: ['idle', 'Queued'], lines: ['<span class="c-dim">Waiting for test-writer to finish.</span>', '', 'Will review: the diff, test results,', 'and docs/architecture-offline.md.'] },
   };
+  /* ---------- Build Map data (DESIGN.md 7d) ----------
+     Sample data from Kaava's own build: phase and task names come from docs/ROADMAP.md and the two plans,
+     times from the git history. States and test counts are illustrative. In the app this is read, read-only,
+     from the plan file the lead agent keeps, plus git and test results. */
+  const at = v => { const [d, hm] = v.split(' '); const [h, m] = hm.split(':'); return new Date(2026, 10, +d, +h, +m).getTime(); };
+  const AGENT = {
+    lead: { n: 'Lead', id: 2, g: 'i-burst', s: 'ka1' }, bench: { n: 'bench', id: 3, g: 'i-gauge', s: 'ka2' },
+    reviewer: { n: 'reviewer', id: 5, g: 'i-review', s: 'ka3' }, designer: { n: 'designer', id: 1, g: 'i-spark', s: 'ka4' },
+    you: { n: 'You', id: 8, g: 'i-check', s: 'ka1' },
+    ss_lead: { n: 'Lead', id: 2, g: 'i-burst', s: 'ss1' }, architect: { n: 'architect', id: 1, g: 'i-ruler', s: 'ss1' },
+    impl: { n: 'reader-impl', id: 3, g: 'i-burst', s: 'ss1' }, tests: { n: 'test-writer', id: 4, g: 'i-flask', s: 'ss1' },
+    ss3: { n: 'S03 · Claude', id: 6, g: 'i-burst', s: 'ss3' }, ss_rev: { n: 'reviewer', id: 5, g: 'i-review', s: 'ss1' }, ss_you: { n: 'You', id: 8, g: 'i-check', s: 'ss1' },
+  };
+  const T = (id, t, what, fits, state, o = {}) => ({ id, t, what, fits, state, deps: [], ...o });
+  const KC = ['22 13:47','22 13:48','22 13:48','22 13:49','22 13:49','22 14:01','22 14:03','22 14:05','22 14:06','22 14:16','22 14:32','22 17:20','22 17:50','22 18:00','22 18:32','22 18:48','22 19:02','22 19:28','22 19:30','22 19:36','22 19:57','22 20:01','22 20:44','22 21:10','22 21:20','22 21:30','22 22:39','22 23:40','22 23:43','23 08:36','23 09:12','23 09:29','23 09:43','23 10:09','23 11:19','23 11:27','23 12:10','23 12:27','23 12:38','23 12:41','23 12:52','23 13:02','23 13:13','23 13:33','23 14:01','23 14:11','23 14:33','23 14:41','23 15:00','23 15:07','23 15:21','23 15:38','23 16:00','23 16:33','23 16:46','23 17:01','23 17:17','23 17:27','23 17:36','23 17:42','23 17:55','23 18:01','23 18:14','23 18:32','23 18:51','23 19:06','23 19:19','23 19:32','23 19:46','23 20:14','23 20:18','23 20:32','23 20:41','23 21:00','23 21:10','23 21:29','23 21:35','23 21:48','23 21:56'];
+  const PLAN = {
+    kaava: {
+      file: 'docs/BUILD-PLAN.md', start: at('22 13:00'), now: at('23 22:00'), commits: 135, tests: '139 unit tests pass in the last run',
+      phases: [
+        { name: 'Terminal spike', goal: 'A real PTY in a Kaava tab at Windows Terminal parity, surviving the window closing, light on CPU.', tasks: [
+          T('1.1', 'Repository skeleton', 'Cargo workspace, Tauri app, CI', 'Everything else builds on it', 'done', { done: at('22 13:47') }),
+          T('1.2', 'Wire messages and contract fixture', 'kaava-ipc messages, checked by one shared fixture', 'The supervisor ↔ client contract', 'done', { done: at('22 13:48') }),
+          T('1.3', 'Output frame codec', 'Frames PTY output for the socket', 'Streams every tab', 'done', { done: at('22 13:48') }),
+          T('1.4', 'State dir and endpoint file', 'Where the supervisor lives and how clients find it', 'Reconnects after the UI closes', 'done', { done: at('22 13:49') }),
+          T('1.5', 'Supervisor launcher', 'Starts the supervisor once, detached', 'Sessions outlive the window', 'done', { done: at('22 13:49') }),
+          T('1.6', 'Supervisor and scrollback ring', 'Holds each session and its recent output', 'Replay on reconnect', 'done', { done: at('22 14:03') }),
+          T('1.7', 'Fresh per-session environment', 'Each tab gets the environment a new Windows Terminal tab gets', 'Native parity', 'done', { done: at('22 14:05'), added: at('22 14:04') }),
+          T('1.8', 'Program resolution', 'Finds Claude Code, the shell and the working folder', 'What a session runs', 'done', { done: at('22 14:16') }),
+          T('1.9', 'PTY sessions and manager', 'ConPTY sessions: attach, resize, ordered exit', 'The sessions themselves', 'done', { done: at('22 17:20') }),
+          T('1.10', 'WebSocket server', 'Token-authenticated, bounded for slow clients', 'How the UI talks to sessions', 'done', { done: at('22 18:48') }),
+          T('1.11', 'Supervisor binary', 'run / stop, tested as a real detached process', 'Ships the supervisor', 'done', { done: at('22 19:07') }),
+          T('1.12', 'Frontend protocol and keys', 'Keys encoded exactly as Windows Terminal sends them', 'Native keyboard parity', 'done', { done: at('22 19:57') }),
+          T('1.13', 'Tauri shell and terminal UI', 'xterm.js tabs attached to the supervisor', 'The first Kaava window', 'done', { done: at('22 21:30') }),
+          T('1.14', 'Performance harness', 'Load generator, echo latency, CPU and memory sampler', 'Measures every speed gate', 'done', { done: at('22 21:20') }),
+          T('1.15', 'Parity, survival and speed check', 'The experiment, run by hand with you', 'Phase 0 · Experiment 1', 'done', { done: at('23 11:19') }),
+        ] },
+        { name: 'Headless VT engine', goal: 'Every session keeps its own screen in the supervisor, so a tab restores instantly and Peek costs no extra process.', tasks: [
+          T('2.1', 'Vendor vte and alacritty_terminal', 'Pinned copies with Kaava’s patches P1–P6', 'The parser and grid the engine runs on', 'done', { agent: 'lead', start: at('23 12:27'), done: at('23 12:38'), files: [['vendor/vte/0.15.0/', 'added'], ['vendor/alacritty_terminal/0.26.0/', 'added']], commits: [['9ab20d1', 'build(supervisor): vendor alacritty_terminal 0.26 and vte 0.15 with Kaava’s patches']] }),
+          T('2.2', 'Widths from xterm.js unicode11', 'Characters take the same cells as in xterm.js', 'No drift after emoji and CJK', 'done', { agent: 'lead', start: at('23 12:38'), done: at('23 12:41'), deps: [], commits: [['df09540', 'feat(supervisor): xterm.js unicode11 widths for the engine, checked against the addon']] }),
+          T('2.3', 'The engine', 'Parses each session’s output into a screen', 'The heart of this phase; 2.4–2.7 build on it', 'done', { agent: 'lead', start: at('23 12:41'), done: at('23 12:52'), deps: ['2.1', '2.2'], commits: [['96ff522', 'feat(supervisor): the session engine (alacritty_terminal, synchronized output applied at once)']] }),
+          T('2.4', 'Snapshot serializer', 'Writes a screen as bytes xterm.js redraws exactly', 'What every restore and Peek draws', 'review', { agent: 'reviewer', start: at('23 12:52'), deps: ['2.3'],
+            files: [['crates/kaava-supervisor/src/engine/snapshot.rs', 'modified'], ['crates/kaava-supervisor/tests/vendored_engine.rs', 'modified'], ['vendor/alacritty_terminal/0.26.0/src/term/mod.rs', 'modified'], ['crates/kaava-supervisor/fixtures/vt/differential-found/', '2 added']],
+            tests: ['done', 'Snapshot fuzzers pass; each accepted difference has a named reason'],
+            commits: [['310050a', 'fix(snapshot): dead links are made dead again, in the rows and in the pen'], ['3c4dc4e', 'fix(snapshot): tab stops, the alternate buffer’s saved cursor, DECSCA, X10 mouse and every character set'], ['27c9b06', 'test(snapshot): the fuzzers accept each difference only where a named reason predicts it']] }),
+          T('2.5', 'Fidelity harness', 'Engine vs @xterm/headless, cell for cell', 'Gate G8: 0 differing cells', 'done', { agent: 'lead', start: at('23 13:02'), done: at('23 13:26'), deps: ['2.4'], tests: ['done', 'claude-like, flood-tail and torture: 0 differing cells'], commits: [['b3ccb64', 'test: engine snapshots match a reference xterm.js cell for cell']] }),
+          T('2.6', 'Reflow port (P7)', 'xterm.js 6.0.0’s resize and reflow, ported', 'Resizing a restored tab matches xterm.js', 'done', { agent: 'lead', start: at('23 14:01'), done: at('23 15:00'), deps: ['2.3'], added: at('23 12:19'), commits: [['5ae145e', 'feat(engine): xterm.js 6.0.0’s resize and reflow, so the engine and xterm.js reflow alike (P7)']] }),
+          T('2.7', 'Wiring', 'Engine in each session, CPR / DSR, the snapshot protocol, full replays, the client', 'Turns the engine on for real tabs (plan Tasks 7–11)', 'done', { agent: 'lead', start: at('23 17:27'), done: at('23 18:14'), deps: ['2.4', '2.6'], commits: [['0f66c70', 'feat(supervisor): every session keeps a headless terminal'], ['ecc02d3', 'feat(supervisor): answer CPR, DSR and DECRQM from the engine'], ['9fe997b', 'feat(desktop): draw snapshots at the size they were taken, then fit']] }),
+          T('2.8', 'Measure every gate', 'G1 CPU, memory with 20 tabs and G7 tab-show time, vs Windows Terminal and VS Code', 'Evidence for the Phase 0 decision', 'working', { agent: 'bench', start: at('23 19:46'), deps: ['2.7'], tests: ['working', '3 of 6 gates measured · G7: every tab shows in 50 ms or less'], commits: [['9627cdf', 'perf(desktop): every tab shows in 50 ms or less (G7)']] }),
+          T('2.9', 'Hands-on checks', 'You rebuild Kaava and run checks ★29–★37', 'Your sign-off for Phase 0', 'attention', { agent: 'lead', start: at('23 21:56'), deps: ['2.8'], note: 'Rebuilding ends your live tabs, so the lead asks first.' }),
+          T('2.10', 'Results and the pass / fail call', 'The results doc and the Experiment 1 decision', 'Closes the phase; unblocks the kaava-native M1', 'todo', { agent: 'lead', deps: ['2.8', '2.9'] }),
+        ] },
+        { name: 'Kaava look', goal: 'Lock the design: tokens, the S01 layout and a screenshot-vs-mockup view; research repo safety.', tasks: [
+          T('3.1', 'Design direction', 'Survey the mockups; you pick the locked direction', 'Navy Gold, chosen', 'done', { agent: 'designer', start: at('23 18:48'), done: at('23 19:56') }),
+          T('3.2', 'Design system and S01', 'Tokens, layout, alerts, split view, Build Map', 'What Phase 1 builds', 'working', { agent: 'designer', start: at('23 19:16'), files: [['docs/design/DESIGN.md', 'modified'], ['docs/design/tokens.json', 'modified'], ['docs/design/prototype/index.html', 'modified']], commits: [['7835d99', 'docs(design): apply the user’s decisions: calm defaults, summoned team field…']] }),
+          T('3.3', 'Mockup comparison view', 'Screenshot next to its mockup, for review', 'Your mockup-tracking idea', 'todo', { agent: 'designer', deps: ['3.2'] }),
+          T('3.4', 'Repo safety on Windows', 'Worktrees, file locks, long paths, CRLF', 'Isolated sessions need it (7c)', 'todo', { agent: 'lead' }),
+          T('3.5', 'Project switching benchmark', 'Switch time and repo-safety checks', 'Proves “flip into projects”', 'todo', { agent: 'bench', deps: ['3.4'] }),
+        ] },
+        { name: 'Everyday tool', goal: 'Sessions, layouts and Claude conversations survive restarts and reboots.', tasks: [
+          T('4.1', 'Persistence and privacy research', 'SQLite, snapshot format, what is kept on disk', 'Terminal output can hold secrets', 'todo', { agent: 'lead' }),
+          T('4.2', 'Claude Code sessions research', 'Transcripts, --resume, compaction, read-only links', 'Recovery and the collision radar', 'todo', { agent: 'lead' }),
+          T('4.3', 'Persistence', 'Sessions, snapshots and layout survive a restart', 'The everyday promise', 'todo', { agent: 'lead', deps: ['4.1'] }),
+          T('4.4', 'Session recovery', 'One-click resume, or a recovery brief', 'Your top priority for Phase 1', 'todo', { agent: 'lead', deps: ['4.2', '4.3'] }),
+          T('4.5', 'Project model research', 'How others model projects and worktrees', 'Shapes the binders', 'todo', { agent: 'lead' }),
+          T('4.6', 'Binders, tabs and splits', 'Project binders and layout restore', 'This prototype, built', 'todo', { agent: 'lead', deps: ['4.5', '4.3'] }),
+        ] },
+      ],
+      events: [
+        ...['22 14:01', '22 19:07', '23 11:27', '23 13:26', '23 15:55', '23 16:34', '23 18:16', '23 20:22', '23 21:22', '23 21:44'].map(v => ({ k: 'test', t: at(v) })),
+      ],
+      revisions: [
+        { t: at('22 14:04'), by: 'Lead', summary: '1.7 added', reason: 'Native parity: each tab needs the environment a new Windows Terminal tab gets.', diff: [['add', '1.7 Fresh per-session environment']] },
+        { t: at('23 12:19'), by: 'Lead', summary: '2.6 added', reason: 'alacritty’s reflow differs from xterm.js, so the plan ports xterm.js 6.0.0’s resize and reflow.', diff: [['add', '2.6 Reflow port (P7)'], ['chg', '2.7 Wiring now follows 2.6']] },
+        { t: at('23 20:24'), by: 'Lead', summary: 'Tasks 7–11 merged into 2.7', reason: 'Recorded as built: the five wiring tasks landed as one change.', diff: [['chg', '2.7 Wiring = plan Tasks 7–11']] },
+      ],
+    },
+    streamsnag: {
+      file: 'PLAN.md', start: at('23 08:00'), now: at('23 22:00'), commits: 14, tests: '6 of 8 test files pass',
+      phases: [
+        { name: 'Design', goal: 'Agree storage, sync and the API before code.', tasks: [
+          T('1.1', 'Architecture', 'Storage, sync and API design', 'Everything in phase 2 follows it', 'done', { agent: 'architect', start: at('23 09:00'), done: at('23 13:40') }) ] },
+        { name: 'Offline reading', goal: 'Read offline and resume where you left off.', tasks: [
+          T('2.1', 'Storage layer', 'IndexedDB, one store per book', 'Where progress lives', 'done', { agent: 'impl', start: at('23 14:00'), done: at('23 16:10'), deps: ['1.1'] }),
+          T('2.2', 'Progress sync service', 'Queues and flushes progress when online', 'Resume on another device', 'done', { agent: 'impl', start: at('23 16:10'), done: at('23 18:30'), deps: ['2.1'] }),
+          T('2.3', 'Reader UI', 'ReaderView resumes at the saved page', 'What you see', 'working', { agent: 'impl', start: at('23 18:30'), deps: ['2.1', '2.2'] }),
+          T('2.4', 'Offline tests', 'Resume, newer remote, dropped connection', 'Gate before review', 'working', { agent: 'tests', start: at('23 19:00'), deps: ['2.3'] }),
+          T('2.5', 'Fix the flaky resume test', '“resumes at the saved page” fails 3 in 20', 'Unblocks 2.4', 'working', { agent: 'ss3', start: at('23 20:40'), added: at('23 20:35') }) ] },
+        { name: 'Review and ship', goal: 'One review packet, then you decide.', tasks: [
+          T('3.1', 'Review', 'Diff, test results and the architecture doc', 'The review packet', 'todo', { agent: 'ss_rev', deps: ['2.4'] }),
+          T('3.2', 'Merge', 'You approve the merge', 'A gate: it waits for you', 'todo', { agent: 'ss_you', deps: ['3.1'] }) ] },
+      ],
+      events: [{ k: 'test', t: at('23 19:20') }, { k: 'test', t: at('23 20:30') }],
+      revisions: [{ t: at('23 20:35'), by: 'Lead', summary: '2.5 added', reason: 'The resume test flakes; a separate session fixes it so 2.4 is not blocked.', diff: [['add', '2.5 Fix the flaky resume test']] }],
+      commitsAt: ['23 09:20', '23 11:05', '23 13:40', '23 14:30', '23 15:10', '23 16:10', '23 17:05', '23 18:30', '23 19:10', '23 19:40', '23 20:10', '23 20:50', '23 21:20', '23 21:40'],
+    },
+  };
+  PLAN.kaava.commitsAt = KC;
+  const MAP = { project: 'kaava', sel: null, asof: null, rev: null, revOpen: false, revDismissed: true, changed: {} };
+  function planTasks(pl) { return pl.phases.flatMap(ph => ph.tasks); }
+  function taskStateAt(t, pl, T0) {
+    if (T0 == null || T0 >= pl.now) return t.state;
+    if (t.done && t.done <= T0) return 'done';
+    if (t.start && t.start <= T0) return 'working';
+    return 'todo';
+  }
+  function phaseIndex(pl, T0) { const i = pl.phases.findIndex(ph => ph.tasks.some(t => (t.added == null || T0 == null || t.added <= T0) && taskStateAt(t, pl, T0) !== 'done')); return i < 0 ? pl.phases.length - 1 : i; }
+  function chipText(pk) {
+    const pl = PLAN[PROJ[pk].plan]; if (!pl) return null;
+    const i = phaseIndex(pl), ts = pl.phases[i].tasks;
+    return `Phase ${i + 1}/${pl.phases.length} · ${ts.filter(t => t.state === 'done').length}/${ts.length}`;
+  }
+
   function fillPeek(key) {
-    const p = PEEK[key]; if (!p) return false;
+    const s = SESS[key];
+    let p = s ? null : PEEK[key];
+    if (s && s.peek && PEEK[s.peek] && ['working', 'done', 'idle'].includes(s.state)) p = PEEK[s.peek];
+    else if (s) p = { n: sessName(s), s: `${s.shell ? '' : s.model + ' · '}${PROJ[s.p].name}${s.iso ? ' · own copy ' + s.branch : ' · shared copy'}`, id: s.id, g: s.glyph, chip: [s.state, WORD[s.state]], lines: genLines(s).slice(3, -1) };
+    if (!p) return false;
     $('#peekName').textContent = p.n; $('#peekSub').textContent = p.s;
     const ava = $('#peekAva'); ava.style.setProperty('--id', `var(--k-identity-${p.id})`); ava.innerHTML = `<svg class="i"><use href="#${p.g}"/></svg>`;
-    const chip = $('#peekChip'); chip.className = 'chip' + (p.chip[0] === 'idle' ? '' : ' chip-' + p.chip[0]); chip.textContent = p.chip[1];
+    const chip = $('#peekChip'), st = p.chip[0];
+    chip.className = 'chip' + (['attention', 'working', 'done', 'error'].includes(st) ? ' chip-' + st : ''); chip.textContent = p.chip[1];
     $('#peekScreen').innerHTML = p.lines.map(l => `<span class="l">${l || ' '}</span>`).join('');
     return true;
+  }
+
+  /* ---------- rendering: every surface reads the same model, so the states always agree ---------- */
+  function renderProjects() {
+    $('#projects').innerHTML = ORDER.map(pk => {
+      const c = counts(pk), P = PROJ[pk];
+      const lit = c.state === 'attention' && c.lit ? 'attention' : c.state === 'error' ? 'error' : '';
+      const label = `${P.name}: ${countText(c)}${lit ? ', new' : ''}`;
+      return `<li><button class="proj pulse-host" data-p="${pk}" data-state="${c.state}"${lit ? ` data-lit="${lit}"` : ''}${pk === current ? ' aria-current="true"' : ''} title="${label}" aria-label="${label}">
+        <span class="ico"><svg class="i i-lg fold"><use href="#i-folder"/></svg>${GLYPH(c.state)}</span>
+        <span class="txt"><span class="l1"><span class="name">${P.name}</span>${['attention', 'error', 'done'].includes(c.state) ? badge(c.state) : ''}</span><span class="line">${c.state === 'idle' ? '' : GLYPH(c.state)}<span>${countText(c)}</span></span></span></button></li>`;
+    }).join('');
+  }
+  function totals() {
+    const t = { need: 0, failed: 0, done: 0, working: 0 };
+    ORDER.forEach(pk => { const c = counts(pk); t.need += c.need; t.failed += c.failed; t.done += c.done; t.working += c.working; });
+    return t;
+  }
+  function renderPill() {
+    const t = totals(), g = [], words = [];
+    if (t.need) { g.push(`<span class="grp"><span class="st st-attention" id="pillAttn"></span>${t.need} need${t.need === 1 ? 's' : ''} you</span>`); words.push(`${t.need} need you`); }
+    if (t.failed) { g.push(`<span class="grp"><span class="st st-error"></span>${t.failed} failed</span>`); words.push(`${t.failed} failed`); }
+    if (t.done) { g.push(`<span class="grp"><span class="st st-done"></span>${t.done} done</span>`); words.push(`${t.done} done`); }
+    if (t.working) { g.push(`<span class="grp"><span class="st st-working"></span>${t.working} working</span>`); words.push(`${t.working} working`); }
+    const pill = $('#pill');
+    pill.innerHTML = (g.join('<span class="dot-sep">·</span>') || '<span class="grp"><span class="st st-idle"></span>All quiet</span>') + '<svg class="i i-sm muted"><use href="#i-chev-down"/></svg>';
+    pill.setAttribute('aria-label', 'Across projects: ' + (words.join(', ') || 'all quiet'));
+    const b = $('#bellBadge'); b.textContent = t.need; b.hidden = !t.need;
+    b.parentElement.setAttribute('aria-label', `Notifications, ${t.need} need you`);
+  }
+  function renderHeader() {
+    const P = PROJ[current], s0 = SESS[P.sessions[0]];
+    $('#projName').textContent = P.name;
+    $('#projPath').innerHTML = `<span class="slash">/</span><span>${P.path[0]}</span><svg class="i i-sm muted"><use href="#i-zap"/></svg><span>${P.path[1]}</span>`;
+    $('#sbBranch').textContent = s0.branch;
+    const ct = chipText(current), chip = $('#mapChip');
+    chip.hidden = !ct;
+    if (ct) { $('#mapChipText').textContent = ct; chip.setAttribute('aria-label', `Build Map: ${ct.replace('/', ' of ').replace('·', ',')} tasks done${MAP.rev && !MAP.revDismissed ? ', plan updated' : ''}`); }
+    const dot = chip.querySelector('.rev-dot');
+    if (MAP.rev && !MAP.revDismissed && PROJ[current].plan === MAP.rev.plan) { if (!dot) chip.insertAdjacentHTML('beforeend', '<span class="rev-dot" title="Plan updated"></span>'); } else if (dot) dot.remove();
+    $$('#customize .menu-foot, #layoutmenu .menu-title').forEach(el => { el.textContent = el.textContent.replace(/StreamSnag|Kaava|DippMe|Arcminute|DotFlow|Tessera|CertaCase/, P.name); });
+  }
+  function renderTabs() {
+    const P = PROJ[current], vis = visibleSessions(), sel = selectedSession();
+    $('#tabs').innerHTML = P.sessions.map((k, i) => {
+      const s = SESS[k], coll = collision && collision.p === current && (collision.a === k || collision.b === k);
+      const st = coll ? 'attention' : s.state;
+      const word = coll ? 'Collision' : { attention: 'Needs you', error: 'Failed', paused: 'Paused' }[st] || '';
+      const g = st === 'idle' ? '' : GLYPH(st);
+      const iso = s.iso ? `<span class="iso own" title="Own copy: a git worktree on ${esc(s.branch)}"><svg class="i"><use href="#i-copy"/></svg>own copy<span class="br"> · ${esc(s.branch.replace(/^kaava\//, ''))}</span></span>` : '';
+      const label = i === 0 && s.label === 'S01' ? `S01 · ${s.title}` : sessName(s);
+      const shown = i === 0 && s.label === 'S01' ? `S01 · <span class="long">${esc(s.title)}</span><span class="short">${esc(s.name)}</span>` : esc(label);
+      return `<button class="tab pulse-host" role="tab" data-s="${k}" data-peek="${k}" data-state="${st}" aria-selected="${k === sel}" data-inpane="${splitOn() && vis.includes(k)}" title="${esc(label)}: ${WORD[st]}${s.iso ? ', own copy' : ''}">
+        <svg class="i" style="color:var(--k-identity-${s.id})"><use href="#${s.glyph}"/></svg>${shown}${g}${word ? `<span class="tword">${word}</span>` : ''}${iso}<span class="x" aria-hidden="true"><svg class="i"><use href="#i-x"/></svg></span></button>`;
+    }).join('');
+  }
+  function checkout(s, compact) {
+    return s.iso
+      ? `<span class="iso own" title="Its own copy: a git worktree of the project on ${esc(s.branch)}"><svg class="i"><use href="#i-copy"/></svg><b>own copy</b>&nbsp;· ${esc(s.branch)}</span>`
+      : `<span class="iso" title="Works in the project's shared folder, on ${esc(s.branch)}"><svg class="i"><use href="#i-branch"/></svg>shared copy${compact ? '' : ' · ' + esc(s.branch)}</span>`;
+  }
+  function collideHTML(k) {
+    const other = SESS[collision.a === k ? collision.b : collision.a];
+    return `<div class="collide" role="status"><svg class="i"><use href="#i-overlap"/></svg>
+      <div><b>Possible collision.</b> ${sessName(other)} is also editing <code>${esc(collision.file)}</code> in the shared copy.<small>Seen in both transcripts in the last 2 minutes. Kaava can’t tell yet whether the edits conflict.</small></div>
+      <div class="ca"><button class="btn btn-quiet" data-action="isolate" data-s="${k}"><svg class="i i-sm"><use href="#i-copy"/></svg>Isolate this session</button><button class="btn" data-pop="pausemenu" data-place="below-start" aria-haspopup="menu" aria-expanded="false"><svg class="i i-sm"><use href="#i-pause"/></svg>Pause one</button><button class="btn btn-ghost" data-action="collide-dismiss" title="Keep both in the shared copy. Kaava warns again on a new overlap.">Not now</button></div></div>`;
+  }
+  function renderSingle() {
+    const k = ui().sel, s = SESS[k], P = PROJ[current];
+    $('#termTitle').textContent = s.label === 'S01' ? `${P.name} — Primary Project Controlling Terminal` : s.shell ? `Shell — ${s.text}` : `${sessName(s)} — ${s.title}`;
+    $('#termRole').textContent = s.label === 'S01' ? s.role : WORD[s.state];
+    $('#termChip').innerHTML = checkout(s, true);
+    $('#termCollide').innerHTML = collision && collision.p === current && (collision.a === k || collision.b === k) ? collideHTML(k) : '';
+    $('#screen').innerHTML = screenHTML(s);
+    $('#term').setAttribute('aria-label', `${sessName(s)}, ${P.name}`);
+  }
+  function paneHTML(k, i) {
+    const s = SESS[k], P = PROJ[s.p], sp = ui().split, foc = i === sp.focus, watch = sp.watch.includes(k);
+    const right = foc ? (composerOpen() ? '<span class="typing away">Typing goes to the team</span>' : '<span class="typing"><svg class="i"><use href="#i-kbd"/></svg>Typing here</span>')
+      : watch ? '<span class="watchb"><svg class="i"><use href="#i-lock"/></svg>Watch only</span>' : '';
+    const coll = collision && collision.p === current && (collision.a === k || collision.b === k);
+    const st = coll ? 'attention' : s.state;
+    return `<section class="pane k-dark${foc ? ' focused' : ''}${watch ? ' watch' : ''}" data-i="${i}" data-s="${k}" aria-label="${esc(sessName(s))}, ${P.name}${foc ? ', typing here' : ''}${watch ? ', watch only' : ''}">
+      <div class="pane-head">
+        <div class="ph1"><svg class="i" style="color:var(--k-identity-${s.id})"><use href="#${s.glyph}"/></svg><b>${esc(sessName(s))}</b><span class="proj-l">${P.name}</span>${st === 'idle' ? '' : coll ? '<span class="sbadge attention">Collision</span>' : badge(st, st === 'working' && s.frac ? ' · ' + s.frac : '')}<span class="grow"></span>${right}</div>
+        <div class="ph2">${checkout(s)}<span class="grow"></span>
+          <button class="icon-btn" data-action="pane-lock" data-i="${i}" aria-pressed="${watch}" aria-label="${watch ? 'Watch only is on. Allow typing in this pane' : 'Watch only: refuse typing in this pane'}" title="${watch ? 'Unlock: allow typing' : 'Watch only'}"><svg class="i"><use href="#${watch ? 'i-lock' : 'i-unlock'}"/></svg></button>
+          <button class="icon-btn" data-pop="panemenu" data-place="below-end" data-i="${i}" aria-haspopup="menu" aria-expanded="false" aria-label="Pane options"><svg class="i"><use href="#i-more"/></svg></button></div>
+      </div>${coll ? collideHTML(k) : ''}
+      <div class="screen" tabindex="${foc ? 0 : -1}" aria-label="${esc(sessName(s))} output">${screenHTML(s)}</div>
+      <div class="watch-note" role="status" hidden>Watch only: typing is off here. Unlock to type.</div>
+    </section>`;
+  }
+  function renderStage() {
+    const sp = ui().split, on = splitOn();
+    body.dataset.split = on ? 'on' : 'off';
+    $('#splitBtn').setAttribute('aria-pressed', on);
+    $$('#splitmenu [data-arr]').forEach(r => { if (r.hasAttribute('aria-checked')) r.setAttribute('aria-checked', r.dataset.arr === sp.arr); r.disabled = r.dataset.arr !== 'off' && PROJ[current].sessions.length < NEED[r.dataset.arr]; });
+    if (!on) { renderSingle(); requestAnimationFrame(scrollTerm); return; }
+    const n = NEED[sp.arr], el = $('#split');
+    if (sp.focus >= n || (sp.focus >= 0 && sp.watch.includes(sp.panes[sp.focus]))) sp.focus = firstTypable();
+    el.dataset.arr = sp.arr;
+    el.innerHTML = sp.panes.slice(0, n).map(paneHTML).join('');
+    requestAnimationFrame(() => $$('#split .screen').forEach(x => { x.scrollTop = x.scrollHeight; }));
+  }
+  function renderRail() {
+    const P = PROJ[current], isStatic = current === 'streamsnag';
+    $('#railStatic').hidden = !isStatic; $('#railGen').hidden = isStatic;
+    $('#railTitle').innerHTML = isStatic ? 'Agent Team <span>(5)</span>' : `Sessions <span>(${P.sessions.length})</span>`;
+    if (isStatic) return;
+    $('#railGen').innerHTML = P.sessions.map(k => {
+      const s = SESS[k], st = s.state;
+      return `<button class="card${st === 'attention' ? ' needs' : ''}" data-peek="${k}" aria-expanded="false">
+        <span class="ava" style="--id:var(--k-identity-${s.id})"><svg class="i"><use href="#${s.glyph}"/></svg>${GLYPH(st === 'paused' ? 'idle' : st)}</span>
+        <div><div class="row1"><b>${esc(sessName(s))}</b>${['attention', 'error', 'done'].includes(st) ? badge(st) : ''}</div>
+        <div class="row2"><span>${esc(s.text)}</span></div></div>
+        ${s.iso ? `<div class="subs">${checkout(s)}</div>` : ''}</button>`;
+    }).join('');
+  }
+  function queueItems() {
+    const need = [], failed = [], done = [];
+    ORDER.forEach(pk => PROJ[pk].sessions.forEach(k => {
+      const s = SESS[k];
+      if (s.state === 'attention') need.push({ pk, k, s });
+      else if (s.state === 'error' && s.unseen) failed.push({ pk, k, s });
+      else if (s.state === 'done' && s.unseen) done.push({ pk, k, s });
+    }));
+    const age = it => { const v = it.s.t || 'now'; return v === 'now' ? 0 : parseInt(v, 10); };
+    [need, failed, done].forEach(list => list.sort((x, y) => age(x) - age(y))); // newest first
+    if (collision) need.unshift({ pk: collision.p, k: collision.a, coll: true });
+    return { need, failed, done };
+  }
+  function renderQueue() {
+    const q = queueItems(), t = totals();
+    $('#qTabs').innerHTML = `<button class="q-tab" aria-selected="true">Needs you ${q.need.length}</button><button class="q-tab" aria-selected="false">Finished ${q.failed.length + q.done.length}</button><button class="q-tab" aria-selected="false">Working ${t.working}</button>`;
+    let solid = false;
+    const item = (it, st) => {
+      const P = PROJ[it.pk];
+      if (it.coll) return `<li class="q-item"><span class="st st-attention"></span><span class="t">${P.name} <span>· collision</span></span><time>now</time><span class="d">${sessName(SESS[collision.a])} and ${sessName(SESS[collision.b])} are both editing ${esc(collision.file)}.</span><span class="acts"><button class="btn" data-action="open-session" data-p="${it.pk}" data-s="${collision.b}">Show both</button><button class="btn btn-ghost" data-action="close">Later</button></span></li>`;
+      const s = it.s;
+      let acts = '';
+      if (st === 'attention') {
+        const primary = s.action ? `<button class="btn ${solid ? '' : 'btn-solid'}" data-action="open-session" data-p="${it.pk}" data-s="${it.k}">${s.action}</button>` : '';
+        if (s.action) solid = true;
+        acts = `<span class="acts">${primary}<button class="btn" data-action="open-session" data-p="${it.pk}" data-s="${it.k}">Open session</button><button class="btn btn-ghost" data-action="close">Later</button></span>`;
+      } else if (st === 'error') acts = `<span class="acts"><button class="btn" data-action="open-session" data-p="${it.pk}" data-s="${it.k}">Open session</button></span>`;
+      return `<li class="q-item"><span class="st st-${st}"></span><span class="t">${P.name} <span>· ${esc(sessName(s))}</span></span><time>${s.t || 'now'}</time><span class="d">${esc(s.text)}</span>${acts}</li>`;
+    };
+    const parts = [];
+    if (q.need.length) parts.push('<li class="q-group">Needs you</li>', ...q.need.map(i => item(i, 'attention')));
+    if (q.failed.length) parts.push('<li class="q-group">Failed</li>', ...q.failed.map(i => item(i, 'error')));
+    if (q.done.length) parts.push('<li class="q-group">Finished while you were away</li>', ...q.done.map(i => item(i, 'done')));
+    $('#qList').innerHTML = parts.join('') || '<li class="q-empty">Nothing needs you. Finished work you have seen is in each project’s Recent Activity.</li>';
+  }
+  function renderAll() {
+    renderProjects(); renderPill(); renderHeader(); renderTabs(); renderStage(); renderRail(); renderQueue();
+    if (body.dataset.view === 'map') renderMap();
+  }
+
+  /* ---------- one-shot emphasis: event driven, finite, off with reduced motion ---------- */
+  function pulseEl(el, cls) {
+    if (!el) return;
+    const c = cls.split(' ');
+    el.classList.remove('pulse', 'flash', 'err'); void el.offsetWidth; el.classList.add(...c);
+    el.addEventListener('animationend', () => el.classList.remove(...c), { once: true });
+  }
+  function arrive(pk, kind, k) {
+    if (pk === current) pulseEl($(`.tab[data-s="${k}"]`), kind === 'attention' ? 'pulse' : kind === 'error' ? 'flash err' : 'flash');
+    else pulseEl($(`.proj[data-p="${pk}"]`), kind === 'attention' ? 'pulse' : kind === 'error' ? 'flash err' : 'flash');
+    if (kind === 'attention') { const a = $('#pillAttn'); if (a) a.classList.add('arrive'); }
+  }
+
+  /* ---------- toast: one at a time, never takes focus ---------- */
+  let toastTimer = null;
+  function toastShow({ kind, title, sub }) {
+    const t = $('#toast'), g = $('#toastGlyph');
+    g.className = 'ok' + (kind === 'done' ? '' : ' ' + kind);
+    g.innerHTML = `<svg class="i"><use href="#${{ done: 'i-check', attention: 'i-bell', error: 'i-x', info: 'i-copy' }[kind]}"/></svg>`;
+    $('#toastTitle').textContent = title; $('#toastSub').textContent = sub;
+    t.hidden = false; t.style.animation = 'none'; void t.offsetWidth; t.style.animation = '';
+    clearTimeout(toastTimer);
+    if (kind === 'done' || kind === 'info') toastTimer = setTimeout(() => { t.hidden = true; }, 8000); // folds into the bell; Needs-you toasts stay
+  }
+
+  /* ---------- visiting: acknowledges Done and Failed, turns off the lit Needs-you ---------- */
+  function visit(pk, sessKey) {
+    closeAll(false);
+    current = pk;
+    PROJ[pk].sessions.forEach(k => { const s = SESS[k]; s.lit = false; if (s.state === 'done' || s.state === 'error') s.unseen = false; });
+    if (collision && collision.p === pk) collision.lit = false;
+    ui(pk);
+    setLayout(store.get(`kaava.layout.${pk}`) || 'agents', false);
+    body.dataset.view = 'work';
+    if (sessKey) showSession(sessKey, false);
+    renderAll();
+    focusHome();
+  }
+  function showSession(k, render = true) {
+    const sp = ui().split;
+    if (splitOn()) {
+      const n = NEED[sp.arr], idx = sp.panes.indexOf(k);
+      if (idx > -1 && idx < n) { if (sp.watch.includes(k)) showWatchNote(idx); else sp.focus = idx; }
+      else { const tgt = sp.focus >= 0 ? sp.focus : 0; [sp.panes[tgt], sp.panes[idx]] = [sp.panes[idx], sp.panes[tgt]]; sp.focus = sp.watch.includes(k) ? firstTypable(tgt) : tgt; }
+      saveSplit();
+    } else ui().sel = k;
+    if (render) { renderTabs(); renderStage(); focusHome(); }
+  }
+  let noteTimer = null;
+  function showWatchNote(i) {
+    const n = $(`#split .pane[data-i="${i}"] .watch-note`); if (!n) return;
+    n.hidden = false; clearTimeout(noteTimer); noteTimer = setTimeout(() => { n.hidden = true; }, 2500);
+  }
+
+  /* ---------- split view (DESIGN.md 7b) ---------- */
+  function setSplit(arr) {
+    const sp = ui().split, P = PROJ[current];
+    if (arr !== 'off' && P.sessions.length < NEED[arr]) { toastShow({ kind: 'info', title: 'Not enough sessions to split', sub: `${P.name} has ${P.sessions.length}. Start another with + first.` }); return; }
+    if (arr !== 'off' && sp.arr === 'off') { const sel = ui().sel; sp.panes = [sel, ...sp.panes.filter(k => k !== sel)]; sp.focus = 0; }
+    if (arr === 'off' && sp.focus >= 0) ui().sel = sp.panes[sp.focus];
+    sp.arr = arr; saveSplit();
+    renderTabs(); renderStage(); focusHome();
+  }
+  function growSplit(dir) { const sp = ui().split; setSplit(sp.arr === 'off' ? dir : sp.arr === 'h3' ? 'g4' : sp.arr === 'g4' ? 'g4' : 'h3'); }
+  function moveFocus(dir) {
+    const sp = ui().split, panes = $$('#split .pane'), cur = panes[sp.focus];
+    if (!cur) { sp.focus = firstTypable(); renderStage(); focusHome(); return; }
+    const a = cur.getBoundingClientRect(), ax = a.left + a.width / 2, ay = a.top + a.height / 2;
+    let best = -1, bd = Infinity;
+    panes.forEach((p, j) => {
+      if (j === sp.focus || sp.watch.includes(sp.panes[j])) return; // Watch-only panes refuse input, so focus skips them
+      const r = p.getBoundingClientRect();
+      const ok = dir === 'left' ? r.right <= a.left + 2 : dir === 'right' ? r.left >= a.right - 2 : dir === 'up' ? r.bottom <= a.top + 2 : r.top >= a.bottom - 2;
+      const d = Math.abs(r.left + r.width / 2 - ax) + Math.abs(r.top + r.height / 2 - ay);
+      if (ok && d < bd) { bd = d; best = j; }
+    });
+    if (best < 0) return;
+    sp.focus = best; saveSplit(); renderTabs(); renderStage(); focusHome();
+  }
+  function toggleWatch(i) {
+    const sp = ui().split, k = sp.panes[i], on = !sp.watch.includes(k);
+    sp.watch = on ? [...sp.watch, k] : sp.watch.filter(x => x !== k);
+    if (on && sp.focus === i) sp.focus = firstTypable(i);
+    if (!on && sp.focus < 0) sp.focus = i;
+    saveSplit(); renderTabs(); renderStage(); focusHome();
+  }
+  let paneCtx = 0;
+  function preparePaneMenu(i) {
+    paneCtx = i; const sp = ui().split, s = SESS[sp.panes[i]];
+    $('#pmIso').textContent = s.iso ? `Own copy · ${s.branch}` : 'Isolate this session';
+    $('#panemenu [data-action="pane-isolate"]').disabled = !!s.iso;
+    $('#pmWatch').setAttribute('aria-checked', sp.watch.includes(sp.panes[i]));
+    $('#pmResume').hidden = s.state !== 'paused';
+  }
+  function slug(t) { return t.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').split('-').slice(0, 2).join('-'); }
+  function isolate(k) {
+    const s = SESS[k];
+    s.iso = true; s.branch = `kaava/${s.label.toLowerCase()}-${slug(s.title)}`;
+    if (collision && (collision.a === k || collision.b === k)) collision = null;
+    renderAll(); focusHome();
+    toastShow({ kind: 'info', title: `${sessName(s)} now works in its own copy`, sub: `A git worktree on ${s.branch}. Its edits come back as a branch for review.` });
+  }
+  function pauseSession(k) {
+    const s = SESS[k]; s.state = 'paused';
+    if (collision && (collision.a === k || collision.b === k)) collision = null;
+    renderAll(); focusHome();
+    toastShow({ kind: 'info', title: `${sessName(s)} paused`, sub: 'Resume it from its pane menu when the other session is done with the file.' });
   }
 
   /* ---------- popovers ---------- */
@@ -1659,8 +2528,145 @@ body.show-helper .helper { display: flex; }
     o.pop.classList.remove('open'); o.trigger && o.trigger.setAttribute('aria-expanded', 'false');
     openStack = openStack.filter(x => x !== o);
   }
-  // focus contract: dismissing returns focus to the input owner (the terminal, or the team field while it is summoned)
-  function focusHome() { (composerOpen() ? $('#askInput') : $('#screen')).focus({ preventScroll: true }); }
+  /* ---------- Build Map rendering: static, redrawn only on events (open, select, scrub, plan change) ---------- */
+  const fmtTime = t => { const d = new Date(t); let h = d.getHours(); const m = String(d.getMinutes()).padStart(2, '0'); const ap = h >= 12 ? 'pm' : 'am'; h = h % 12 || 12; return `${h}:${m} ${ap}`; };
+  const fmtDay = t => `Nov ${new Date(t).getDate()}, ${fmtTime(t)}`;
+  function mapPlan() { return PLAN[MAP.project]; }
+  function visibleTasks(ph, T0) { return ph.tasks.filter(t => t.added == null || T0 == null || t.added <= T0); }
+  function agentHTML(a) { const A = AGENT[a]; if (!A) return ''; return `<span class="ag"><span class="ava ava-sm" style="--id:var(--k-identity-${A.id})"><svg class="i"><use href="#${A.g}"/></svg></span>${A.n}</span>`; }
+  function renderMap() {
+    const plans = ORDER.filter(pk => PROJ[pk].plan);
+    $('#mapProjects').innerHTML = plans.map(pk => `<button data-map-project="${PROJ[pk].plan}" aria-pressed="${PROJ[pk].plan === MAP.project}">${PROJ[pk].name}</button>`).join('');
+    const pl = mapPlan(), T0 = MAP.asof;
+    if (!pl) {
+      $('#mapWhere').textContent = PROJ[current].name;
+      $('#board').innerHTML = `<div class="map-empty" style="grid-column:1/-1"><b>No plan file for ${PROJ[current].name} yet</b><span>The Build Map reads a plan the lead agent keeps in the project.<br>Add the “keep the Build Map plan” step to this project’s playbook in Strategy Studio.</span></div>`;
+      $('#mapFacts').innerHTML = ''; $('#rev').hidden = true; $('#timeline').hidden = true; $('#mapFile').hidden = true; return;
+    }
+    $('#timeline').hidden = false; $('#mapFile').hidden = false;
+    $('#mapFile span').textContent = `${pl.file} · read-only`;
+    const pi = phaseIndex(pl, T0), ph = pl.phases[pi], vt = visibleTasks(ph, T0);
+    const doneIn = vt.filter(t => taskStateAt(t, pl, T0) === 'done').length;
+    const all = pl.phases.flatMap(p => visibleTasks(p, T0)), allDone = all.filter(t => taskStateAt(t, pl, T0) === 'done').length;
+    const projName = PROJ[ORDER.find(pk => PROJ[pk].plan === MAP.project)].name;
+    $('#mapWhere').innerHTML = `${projName} · <b style="color:var(--k-text-primary);font-weight:600">Phase ${pi + 1} of ${pl.phases.length}</b> · ${ph.name} · Task ${doneIn} of ${vt.length} done`;
+    const revs = pl.revisions.filter(r => T0 == null || r.t <= T0), last = revs[revs.length - 1];
+    const commits = pl.commitsAt.filter(v => T0 == null || at(v) <= T0).length;
+    $('#mapFacts').innerHTML = `<span><b>${allDone}</b> of ${all.length} tasks done</span><span><b>${T0 == null ? pl.commits : commits}</b> commits</span><span>${T0 == null ? pl.tests : 'tests as of then'}</span>${last ? `<span>plan updated ${fmtDay(last.t)} by ${last.by}</span>` : ''}<span class="sample">Sample: Kaava’s own plan and git history; states illustrative</span>`;
+    // phases: done ones compact, the current one wide, later ones narrow
+    const cols = pl.phases.map((p, i) => i < pi ? '216px' : i === pi ? 'minmax(0, 2fr)' : 'minmax(0, 1fr)').join(' ');
+    $('#board').style.gridTemplateColumns = cols;
+    const sel = MAP.sel && all.find(t => t.id === MAP.sel);
+    const rel = new Set(sel ? [...sel.deps, ...all.filter(t => t.deps.includes(sel.id)).map(t => t.id)] : []);
+    $('#board').innerHTML = pl.phases.map((p, i) => {
+      const ts = visibleTasks(p, T0), d = ts.filter(t => taskStateAt(t, pl, T0) === 'done').length;
+      const when = i < pi ? 'Done' : i === pi ? 'Now' : i === pi + 1 ? 'Next' : 'Later';
+      const pips = ts.map(t => `<i class="${taskStateAt(t, pl, T0)}"></i>`).join('');
+      const head = `<div class="ph-head"><div class="ph-kicker">Phase ${i + 1} of ${pl.phases.length}<span class="when">${when}</span></div><h3>${p.name}</h3><p class="ph-goal">${p.goal}</p><div class="ph-count"><span><b>${d}</b> of ${ts.length} done</span><span class="pips" aria-hidden="true">${pips}</span></div></div>`;
+      const items = ts.map(t => {
+        const st = taskStateAt(t, pl, T0), on = MAP.sel === t.id;
+        if (i < pi) return `<button class="trow" data-task="${t.id}" aria-pressed="${on}" title="${esc(t.what)}"><svg class="i"><use href="#i-check"/></svg><span class="tid">${t.id}</span><span>${esc(t.t)}</span></button>`;
+        const ch = MAP.changed[t.id];
+        return `<button class="tcard pulse-host${rel.has(t.id) ? ' rel' : ''}" data-task="${t.id}" data-state="${st}" aria-pressed="${on}" aria-label="${t.id} ${esc(t.t)}: ${WORD[st]}. ${esc(t.what)}. ${esc(t.fits)}">
+          ${ch ? `<span class="tag">${ch}</span>` : ''}
+          <span class="r1"><span class="tid">${t.id}</span><b>${esc(t.t)}</b></span>
+          <span class="r2">${esc(t.what)}</span>
+          <span class="r3">${badge(st)}${st === 'done' || st === 'todo' ? '' : agentHTML(t.agent)}</span>
+          <span class="deps">${t.deps.length ? 'after ' + t.deps.join(', ') + ' · ' : ''}${esc(t.fits)}</span></button>`;
+      }).join('');
+      return `<section class="phase${i === pi ? ' now' : ''}" aria-label="Phase ${i + 1} of ${pl.phases.length}: ${p.name}, ${d} of ${ts.length} done">${head}<div class="ph-body">${items}</div></section>`;
+    }).join('');
+    renderRev(); renderDetail(); renderTimeline();
+  }
+  function renderRev() {
+    const r = MAP.rev && MAP.rev.plan === MAP.project && !MAP.revDismissed ? MAP.rev : null, el = $('#rev');
+    if (!r) { el.hidden = true; return; }
+    el.hidden = false;
+    el.innerHTML = `<svg class="i"><use href="#i-rev"/></svg><div><b>Plan updated ${fmtTime(r.t)}</b> by ${r.by}: ${esc(r.summary)}<small>Reason: ${esc(r.reason)}</small></div>
+      <div class="acts"><button class="btn btn-ghost" data-action="rev-toggle" aria-expanded="${MAP.revOpen}">${MAP.revOpen ? 'Hide changes' : 'Show changes'}</button><button class="icon-btn" data-action="rev-dismiss" aria-label="Dismiss. The revision stays on the timeline."><svg class="i"><use href="#i-x"/></svg></button></div>
+      <ul class="diff-l"${MAP.revOpen ? '' : ' hidden'}>${r.diff.map(([op, txt]) => `<li><span class="op ${op}" aria-label="${{ add: 'added', drop: 'dropped', chg: 'changed' }[op]}">${{ add: '+', drop: '−', chg: '~' }[op]}</span><span>${esc(txt)}</span></li>`).join('')}</ul>`;
+  }
+  function renderDetail() {
+    const pl = mapPlan(), el = $('#tdetail'), t = MAP.sel && planTasks(pl).find(x => x.id === MAP.sel);
+    if (!t) { el.hidden = true; return; }
+    const st = taskStateAt(t, pl, MAP.asof), all = planTasks(pl), A = AGENT[t.agent] || AGENT.lead;
+    const depBtn = id => { const d = all.find(x => x.id === id); return d ? `<button data-task="${id}">${GLYPH(taskStateAt(d, pl, MAP.asof))}${id} ${esc(d.t)}</button>` : ''; };
+    const unblocks = all.filter(x => x.deps.includes(t.id));
+    el.hidden = false;
+    el.innerHTML = `<div class="td-head"><div class="t"><span class="tid">${t.id}</span><b>${esc(t.t)}</b><button class="icon-btn" data-action="detail-close" aria-label="Close task detail (Esc)"><svg class="i"><use href="#i-x"/></svg></button></div>
+      <div class="who">${badge(st)}<span class="ava ava-sm" style="--id:var(--k-identity-${A.id})"><svg class="i"><use href="#${A.g}"/></svg></span>${A.n}${SESS[A.s] ? ' · ' + SESS[A.s].label : ''}</div></div>
+      <div class="td-body">
+        <div><h4>What it does</h4><p>${esc(t.what)}.${t.note ? ' ' + esc(t.note) : ''}</p></div>
+        <div><h4>Where it fits</h4><p>${esc(t.fits)}.</p></div>
+        ${t.deps.length ? `<div><h4>Needs</h4><div class="td-deps">${t.deps.map(depBtn).join('')}</div></div>` : ''}
+        ${unblocks.length ? `<div><h4>Unblocks</h4><div class="td-deps">${unblocks.map(u => depBtn(u.id)).join('')}</div></div>` : ''}
+        <div><h4>Files changed</h4>${t.files ? `<ul class="td-files">${t.files.map(([f, how]) => `<li><span>${esc(f)}</span><span class="muted">${how}</span></li>`).join('')}</ul>` : '<p class="muted">None reported yet.</p>'}</div>
+        <div><h4>Tests</h4>${t.tests ? `<p class="td-tests">${GLYPH(t.tests[0])}${esc(t.tests[1])}</p>` : '<p class="muted">No test results tied to this task.</p>'}</div>
+        ${t.commits ? `<div><h4>Commits</h4><ul class="td-commits">${t.commits.map(([h, m]) => `<li><code>${h}</code><span>${esc(m)}</span></li>`).join('')}</ul></div>` : ''}
+        ${t.start ? `<div><h4>Timeline</h4><p class="muted">Started ${fmtDay(t.start)}${t.done ? ' · done ' + fmtDay(t.done) : ''}</p></div>` : ''}
+      </div>
+      <div class="td-foot"><button class="btn btn-solid" data-action="jump" data-s="${A.s}"><svg class="i i-sm"><use href="#i-terminal"/></svg>Jump to session</button><button class="btn" data-action="map-peek" data-s="${A.s}"><svg class="i i-sm"><use href="#i-eye"/></svg>Peek</button><span class="note">Live, 4 fps max</span></div>`;
+  }
+  function renderTimeline() {
+    const pl = mapPlan(), span = pl.now - pl.start, pos = t => ((t - pl.start) / span) * 100;
+    const T0 = MAP.asof == null ? pl.now : MAP.asof;
+    const marks = [];
+    planTasks(pl).forEach(t => { if (t.done) marks.push(`<span class="mk done" style="left:${pos(t.done)}%" title="${t.id} ${esc(t.t)} done, ${fmtDay(t.done)}"></span>`); });
+    pl.commitsAt.forEach(v => marks.push(`<span class="mk commit" style="left:${pos(at(v))}%"></span>`));
+    pl.events.forEach(e => marks.push(`<span class="mk test" style="left:${pos(e.t)}%"></span>`));
+    pl.revisions.forEach((r, i) => marks.push(`<span class="mk rv${MAP.rev && MAP.rev.t === r.t && !MAP.revDismissed ? ' new' : ''}" data-rev="${i}" style="left:${pos(r.t)}%" title="Plan updated ${fmtDay(r.t)}: ${esc(r.summary)}" role="button" tabindex="0" aria-label="Plan revision ${fmtDay(r.t)}: ${esc(r.summary)}"></span>`));
+    $('#tlMarks').innerHTML = marks.join('');
+    $$('#tlMarks .mk').forEach(m => { m.style.opacity = parseFloat(m.style.left) <= pos(T0) + 0.01 ? '' : '0.35'; });
+    $('#tlPast').style.width = pos(T0) + '%';
+    $('#tlThumb').style.left = pos(T0) + '%';
+    $('#tlRange').value = Math.round(pos(T0) * 10);
+    $('#tlRange').setAttribute('aria-valuetext', MAP.asof == null ? `Live, ${fmtDay(pl.now)}` : fmtDay(T0));
+    $('#tlAsof').textContent = MAP.asof == null ? `Live · ${fmtDay(pl.now)}` : `Viewing the build as of ${fmtDay(T0)}`;
+    $('#tlLive').disabled = MAP.asof == null;
+    const ticks = [], step = 6 * 3600e3; let t = Math.ceil(pl.start / step) * step;
+    ticks.push(`<span style="left:0">${fmtDay(pl.start)}</span>`);
+    for (; t < pl.now - step / 2; t += step) if (t - pl.start > step / 2) ticks.push(`<span style="left:${pos(t)}%">${new Date(t).getHours() === 0 ? 'Nov ' + new Date(t).getDate() : fmtTime(t)}</span>`);
+    ticks.push(`<span style="left:100%">now</span>`);
+    $('#tlAxis').innerHTML = ticks.join('');
+  }
+  function openMap(planKey) {
+    closeAll(false);
+    MAP.project = planKey || PROJ[current].plan || null;
+    MAP.asof = null;
+    body.dataset.view = 'map';
+    renderMap();
+    $('#mapview').querySelector('[data-action="map-close"]').focus({ preventScroll: true });
+  }
+  function closeMap() { body.dataset.view = 'work'; MAP.sel = null; renderAll(); focusHome(); }
+  function planRevision() {
+    const pl = PLAN.kaava, ph = pl.phases[1];
+    if (ph.tasks.some(t => t.id === '2.11')) return;
+    const now = pl.now + 2 * 60e3; pl.now = now;
+    const i = ph.tasks.findIndex(t => t.id === '2.8'), old = ph.tasks[i];
+    const a = { ...old, id: '2.8a', t: 'Measure against Windows Terminal', what: 'G1 CPU, memory with 20 tabs and G7 tab-show time vs Windows Terminal', deps: ['2.7'] };
+    const b = T('2.8b', 'Measure against VS Code', 'The same gates against VS Code, once your VS Code sessions are free', 'Completes the speed evidence', 'todo', { agent: 'bench', deps: ['2.8a'], added: now });
+    a.added = now;
+    ph.tasks.splice(i, 1, a, b);
+    ph.tasks.push(T('2.11', 'Upstream reports', 'Three bugs found on the way (xterm.js ×2, vte ×1), each posted only with your OK', 'Gives back to the projects Kaava builds on', 'todo', { agent: 'lead', deps: ['2.5'], added: now }));
+    ph.tasks.forEach(t => { t.deps = t.deps.map(d => d === '2.8' ? '2.8a' : d); });
+    const r = { t: now, by: 'Lead', plan: 'kaava', summary: '2.8 split in two, 2.11 added', reason: 'VS Code measurements wait until your VS Code sessions are free, so the Windows Terminal results land first. The upstream reports found during the engine work are now tracked.',
+      diff: [['chg', '2.8 Measure every gate → 2.8a Measure against Windows Terminal, 2.8b Measure against VS Code'], ['add', '2.11 Upstream reports, each posted only with your OK'], ['chg', '2.9 and 2.10 now follow 2.8a']] };
+    pl.revisions.push(r);
+    MAP.rev = r; MAP.revDismissed = false; MAP.revOpen = false;
+    MAP.changed = { '2.8a': 'Split', '2.8b': 'Split', '2.11': 'Added' };
+    if (body.dataset.view !== 'map' || MAP.project !== 'kaava') openMap('kaava'); else renderMap();
+    renderHeader();
+    ['2.8a', '2.8b', '2.11'].forEach(id => { const c = $(`.tcard[data-task="${id}"]`); if (c) { c.style.setProperty('--flash', 'var(--k-status-working)'); pulseEl(c, 'flash'); } });
+    const first = $('.tcard[data-task="2.8a"]'); if (first) first.scrollIntoView({ block: 'nearest' });
+  }
+
+  // focus contract: dismissing returns focus to the input owner (the team field while summoned, else the focused pane or the terminal)
+  function focusHome() {
+    if (composerOpen()) { $('#askInput').focus({ preventScroll: true }); return; }
+    if (body.dataset.view === 'map') return;
+    if (splitOn()) { const scr = $(`#split .pane[data-i="${ui().split.focus}"] .screen`); if (scr) scr.focus({ preventScroll: true }); return; }
+    $('#screen').focus({ preventScroll: true });
+  }
   function closeAll(restoreFocus = true) {
     const first = openStack[0];
     [...openStack].forEach(closeOne);
@@ -1673,6 +2679,7 @@ body.show-helper .helper { display: flex; }
   function openComposer(focus = true) {
     body.dataset.composer = 'open';
     $('.team-btn').setAttribute('aria-pressed', 'true');
+    if (splitOn()) renderStage();
     if (focus) $('#askInput').focus({ preventScroll: true });
     requestAnimationFrame(scrollTerm);
   }
@@ -1680,7 +2687,8 @@ body.show-helper .helper { display: flex; }
     closeAll(false);
     body.dataset.composer = 'closed';
     $('.team-btn').setAttribute('aria-pressed', 'false');
-    $('#screen').focus({ preventScroll: true }); // Esc hands focus straight back to the terminal
+    if (splitOn()) renderStage();
+    focusHome(); // Esc hands focus straight back to the terminal (or the pane that types)
     requestAnimationFrame(scrollTerm);
   }
   function openStart() { closeAll(false); openComposer(false); openPop('start', $('.composer .start'), 'above-start'); }
@@ -1694,7 +2702,7 @@ body.show-helper .helper { display: flex; }
       if (b.hasAttribute('aria-pressed')) b.setAttribute('aria-pressed', on);
       if (b.getAttribute('role') === 'menuitemradio') b.setAttribute('aria-checked', on);
     });
-    if (persist) { try { localStorage.setItem(`kaava.layout.${PROJECT}`, l); } catch (e) {} }
+    if (persist) store.set(`kaava.layout.${current}`, l);
     requestAnimationFrame(scrollTerm);
   }
   function scrollTerm() { const s = $('#screen'); s.scrollTop = s.scrollHeight; }
@@ -1710,6 +2718,44 @@ body.show-helper .helper { display: flex; }
     const btn = $('.top-right [data-action="theme"]');
     btn.innerHTML = `<svg class="i"><use href="#${light ? 'i-moon' : 'i-sun'}"/></svg>`;
     btn.setAttribute('aria-label', light ? 'Switch to dark theme' : 'Switch to light theme');
+  }
+
+  /* ---------- simulated events (prototype only) ---------- */
+  function sim(kind) {
+    if (kind === 'reset') { ORDER.forEach(pk => { store.del(`kaava.layout.${pk}`); store.del(`kaava.split.${pk}`); }); location.href = location.pathname; return; }
+    if (kind === 'need') {
+      const pk = current === 'arcminute' ? 'certacase' : 'arcminute', k = PROJ[pk].sessions[PROJ[pk].sessions.length - 1], s = SESS[k];
+      s.state = 'attention'; s.t = 'now'; s.lit = pk !== current;
+      s.text = pk === 'arcminute' ? 'Permission: run cargo add tokio --features full' : 'Question: keep the old parser behind a flag?';
+      renderAll(); arrive(pk, 'attention', k);
+      toastShow({ kind: 'attention', title: `${PROJ[pk].name} · ${sessName(s)} needs you`, sub: s.text });
+    }
+    if (kind === 'done') {
+      const pk = current === 'certacase' ? 'arcminute' : 'certacase', k = PROJ[pk].sessions[0], s = SESS[k];
+      s.state = 'done'; s.t = 'now'; s.unseen = pk !== current;
+      s.text = pk === 'certacase' ? 'Contract parser refactor done; 64 of 64 tests pass' : 'Scheduler port done; 120 of 120 tests pass';
+      renderAll(); arrive(pk, 'done', k);
+      toastShow({ kind: 'done', title: `${PROJ[pk].name} · ${sessName(s)} finished`, sub: s.text });
+    }
+    if (kind === 'fail') {
+      const pk = current === 'dotflow' ? 'tessera' : 'dotflow', k = PROJ[pk].sessions[PROJ[pk].sessions.length - 1], s = SESS[k];
+      s.state = 'error'; s.t = 'now'; s.unseen = pk !== current;
+      s.text = pk === 'dotflow' ? 'Backfill failed on 2 of 9 batches (events_user_fk)' : 'Build failed: 1 type error in auth/refresh.ts';
+      renderAll(); arrive(pk, 'error', k);
+      toastShow({ kind: 'error', title: `${PROJ[pk].name} · ${sessName(s)} failed`, sub: s.text });
+    }
+    if (kind === 'collision') {
+      if (current !== 'streamsnag' || body.dataset.view !== 'work') visit('streamsnag');
+      const sp = ui().split;
+      SESS.ss3.iso = false; SESS.ss3.branch = 'feature/offline-reader'; SESS.ss3.state = 'working'; SESS.ss1.state = 'working';
+      if (sp.arr === 'off') sp.arr = 'h2';
+      sp.panes = ['ss1', 'ss3', ...sp.panes.filter(k => k !== 'ss1' && k !== 'ss3')];
+      sp.watch = sp.watch.filter(k => k !== 'ss1' && k !== 'ss3'); sp.focus = 0; saveSplit();
+      collision = { p: 'streamsnag', a: 'ss1', b: 'ss3', file: 'src/reader/progress.ts', lit: false };
+      renderAll(); focusHome();
+      toastShow({ kind: 'attention', title: 'StreamSnag · possible collision', sub: 'S01 and S03 are both editing src/reader/progress.ts' });
+    }
+    if (kind === 'plan') planRevision();
   }
 
   /* ---------- palette ---------- */
@@ -1755,9 +2801,26 @@ body.show-helper .helper { display: flex; }
 
   /* ---------- events ---------- */
   document.addEventListener('click', e => {
-    const t = e.target.closest('button, a, [data-action]');
-    if (!t) { if (!e.target.closest('.pop, .studio')) closeAll(false); return; }
+    const t = e.target.closest('button, a, [data-action], [data-rev]');
+    const pane = e.target.closest('#split .pane');
+    if (!t) {
+      // clicking a pane gives it the keyboard, unless it is Watch only
+      if (pane) {
+        const i = +pane.dataset.i, sp = ui().split;
+        if (sp.watch.includes(sp.panes[i])) showWatchNote(i);
+        else if (sp.focus !== i) { sp.focus = i; saveSplit(); renderTabs(); renderStage(); focusHome(); }
+      }
+      if (!e.target.closest('.pop, .studio')) closeAll(false);
+      return;
+    }
     if (t.tagName === 'A') e.preventDefault();
+    if (t.dataset.sim) { sim(t.dataset.sim); return; }
+    if (t.dataset.rev != null) { const pl = mapPlan(); MAP.rev = { ...pl.revisions[+t.dataset.rev], plan: MAP.project }; MAP.revDismissed = false; MAP.revOpen = true; renderRev(); renderTimeline(); return; }
+    if (t.dataset.mapProject) { MAP.project = t.dataset.mapProject; MAP.sel = null; MAP.asof = null; renderMap(); return; }
+    if (t.dataset.task) { MAP.sel = MAP.sel === t.dataset.task && t.closest('#board') ? null : t.dataset.task; renderMap(); const b = $(`#board [data-task="${MAP.sel}"]`); if (b) b.focus({ preventScroll: true }); return; }
+    if (t.matches('.proj[data-p]')) { visit(t.dataset.p); return; }
+    if (t.matches('.tab[data-s]')) { closeAll(false); showSession(t.dataset.s); return; }
+    if (t.dataset.arr) { closeAll(false); setSplit(t.dataset.arr); return; }
     if (t.dataset.setLayout) { setLayout(t.dataset.setLayout); closeAll(false); return; }
     if (t.dataset.themeSet) { setTheme(t.dataset.themeSet); return; }
     if (t.dataset.plan) { openPlan(t.dataset.plan); return; }
@@ -1767,16 +2830,37 @@ body.show-helper .helper { display: flex; }
     if (a === 'palette') { openPalette('all'); return; }
     if (a === 'insert') { openPalette('insert'); return; }
     if (a === 'close') { closeAll(); return; }
-    if (a === 'composer') { if (composerOpen()) closeComposer(); else { closeAll(false); openComposer(); } return; }
+    if (a === 'composer') { closeAll(false); if (composerOpen()) closeComposer(); else openComposer(); return; }
     if (a === 'composer-close') { closeComposer(); return; }
     if (a === 'send') { $('#askInput').value = ''; closeComposer(); return; }
     if (a === 'start') { openStart(); return; }
     if (a === 'studio') { closeAll(false); $('#studio').classList.add('open'); return; }
     if (a === 'close-studio') { $('#studio').classList.remove('open'); focusHome(); return; }
     if (a === 'dismiss-toast') { $('#toast').hidden = true; return; } // stays in the queue and bell
+    if (a === 'mark-seen') { ORDER.forEach(pk => PROJ[pk].sessions.forEach(k => { SESS[k].unseen = false; SESS[k].lit = false; })); renderAll(); return; }
+    if (a === 'open-session') { visit(t.dataset.p, t.dataset.s); return; }
+    if (a === 'pane-lock') { toggleWatch(+t.dataset.i); return; }
+    if (a === 'pane-watch') { closeAll(false); toggleWatch(paneCtx); return; }
+    if (a === 'pal-watch') { closeAll(false); if (splitOn()) toggleWatch(Math.max(0, ui().split.focus)); else toastShow({ kind: 'info', title: 'Watch only is for split panes', sub: 'Split first (Alt+Shift+Plus), then lock a pane.' }); return; }
+    if (a === 'pane-isolate') { closeAll(false); isolate(ui().split.panes[paneCtx]); return; }
+    if (a === 'pane-resume') { closeAll(false); const s = SESS[ui().split.panes[paneCtx]]; s.state = 'working'; renderAll(); focusHome(); return; }
+    if (a === 'pane-remove') { closeAll(false); const sp = ui().split, k = sp.panes.splice(paneCtx, 1)[0]; sp.panes.push(k); setSplit({ g4: 'h3', h3: 'h2', h2: 'off', v2: 'off' }[sp.arr]); return; }
+    if (a === 'isolate') { isolate(t.dataset.s); return; }
+    if (a === 'pause-s') { closeAll(false); pauseSession(t.dataset.s); return; }
+    if (a === 'collide-dismiss') { collision = null; renderAll(); focusHome(); return; }
+    if (a === 'map') { openMap(); return; }
+    if (a === 'map-close') { closeMap(); return; }
+    if (a === 'detail-close') { MAP.sel = null; renderMap(); return; }
+    if (a === 'rev-toggle') { MAP.revOpen = !MAP.revOpen; renderRev(); return; }
+    if (a === 'rev-dismiss') { MAP.revDismissed = true; MAP.changed = {}; renderMap(); renderHeader(); return; }
+    if (a === 'tl-live') { MAP.asof = null; renderMap(); return; }
+    if (a === 'jump') { MAP.sel = null; const s = SESS[t.dataset.s]; visit(s.p, t.dataset.s); return; }
+    if (a === 'map-peek') { if (fillPeek(t.dataset.s)) openPop('peek', t, 'above-start'); return; }
     if (t.dataset.pop) {
       const pop = document.getElementById(t.dataset.pop);
       if (pop.classList.contains('open')) { closeAll(); return; }
+      if (t.dataset.pop === 'panemenu') preparePaneMenu(+t.dataset.i);
+      if (t.dataset.pop === 'pausemenu' && collision) pop.innerHTML = '<div class="menu-title">Pause one, keep the other working</div>' + [collision.a, collision.b].map(k => `<button class="menu-row" role="menuitem" data-action="pause-s" data-s="${k}"><svg class="i"><use href="#i-pause"/></svg><span class="lbl">Pause ${esc(sessName(SESS[k]))}</span><span class="hint">${esc(SESS[k].title)}</span></button>`).join('');
       openPop(t.dataset.pop, t, t.dataset.place, t.hasAttribute('data-sub'));
       return;
     }
@@ -1784,8 +2868,7 @@ body.show-helper .helper { display: flex; }
       const wasOpen = t.getAttribute('aria-expanded') === 'true';
       closeAll(false); $$('.card[aria-expanded="true"]').forEach(c => c.setAttribute('aria-expanded', 'false'));
       if (wasOpen) return;
-      fillPeek(t.dataset.peek);
-      openPop('peek', t, t.classList.contains('tile') ? 'above-start' : 'left-start');
+      if (fillPeek(t.dataset.peek)) openPop('peek', t, t.classList.contains('tile') ? 'above-start' : 'left-start');
       return;
     }
     if (t.closest('#palBody')) { closeAll(); return; } // a chosen palette row runs and closes the palette
@@ -1794,44 +2877,65 @@ body.show-helper .helper { display: flex; }
   $('#askInput').addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); $('#askInput').value = ''; closeComposer(); }
   });
+  $('#tlRange').addEventListener('input', e => {
+    const pl = mapPlan(), v = +e.target.value;
+    MAP.asof = v >= 1000 ? null : pl.start + (pl.now - pl.start) * v / 1000;
+    renderMap();
+  });
 
-  // tab Peek: hover intent (400ms), closes on leave
-  let peekTimer = null;
-  $$('.tab[data-peek]').forEach(tab => {
-    tab.addEventListener('mouseenter', () => { peekTimer = setTimeout(() => { if (fillPeek(tab.dataset.peek)) openPop('peek', tab, 'below-start'); }, 400); });
-    tab.addEventListener('mouseleave', () => { clearTimeout(peekTimer); const p = openStack.find(o => o.pop.id === 'peek'); if (p) closeOne(p); });
+  // tab Peek: hover intent (400ms), closes on leave. Delegated, because tabs re-render with their project.
+  let peekTimer = null, hoverTab = null;
+  $('#tabs').addEventListener('mouseover', e => {
+    const tab = e.target.closest('.tab'); if (!tab || tab === hoverTab) return;
+    hoverTab = tab; clearTimeout(peekTimer);
+    peekTimer = setTimeout(() => { if (hoverTab === tab && tab.isConnected && fillPeek(tab.dataset.peek)) openPop('peek', tab, 'below-start'); }, 400);
+  });
+  $('#tabs').addEventListener('mouseout', e => {
+    const tab = e.target.closest('.tab'); if (!tab || tab.contains(e.relatedTarget)) return;
+    hoverTab = null; clearTimeout(peekTimer); const p = openStack.find(o => o.pop.id === 'peek'); if (p) closeOne(p);
   });
 
   document.addEventListener('keydown', e => {
     const k = e.key.toLowerCase();
     if (e.key === 'Escape') {
-      // one layer per press: popover/palette, then the Studio sheet, then the team field
+      // one layer per press: popover/palette, then task detail, then the Build Map, then the Studio sheet, then the team field
       if (openStack.length) { closeAll(); return; }
+      if (body.dataset.view === 'map') { if (MAP.sel) { MAP.sel = null; renderMap(); } else closeMap(); return; }
       if ($('#studio').classList.contains('open')) { $('#studio').classList.remove('open'); focusHome(); return; }
       if (composerOpen()) { closeComposer(); return; }
       return;
     }
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('.mk.rv')) { e.preventDefault(); e.target.click(); return; }
+    // Split panes use Windows Terminal's own pane keys: Alt+Arrow moves focus, Alt+Shift+Plus / Minus splits.
+    // Arrows are taken only while a split is open; otherwise Alt+Arrow reaches the shell. Kaava ships no Ctrl+Alt keys.
+    if (e.altKey && !e.ctrlKey && !e.metaKey && body.dataset.view === 'work' && !composerOpen()) {
+      const dir = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }[e.key];
+      if (dir && splitOn()) { e.preventDefault(); if (!e.shiftKey) moveFocus(dir); return; } // Alt+Shift+Arrow resizes in the app
+      if (e.shiftKey && (e.code === 'Equal' || e.code === 'NumpadAdd')) { e.preventDefault(); growSplit('h2'); return; }
+      if (e.shiftKey && (e.code === 'Minus' || e.code === 'NumpadSubtract')) { e.preventDefault(); growSplit('v2'); return; }
+    }
     // App shortcuts are Ctrl+Shift only. Plain Ctrl+K is never taken: it reaches the shell (kill-line), as in Windows Terminal.
-    // Layout presets have no default keys (Windows Terminal uses Ctrl+Alt+n for tabs); users bind their own in Customize.
     if (!e.ctrlKey || !e.shiftKey || e.altKey) return;
     if (k === 'k' || k === 'p') { e.preventDefault(); openPalette('all'); return; }
     if (k === 'i') { e.preventDefault(); openPalette('insert'); return; }
     if (k === 's') { e.preventDefault(); openStart(); return; }
     if (k === 'y') { e.preventDefault(); closeAll(false); $('#studio').classList.add('open'); return; }
     if (k === 'j') { e.preventDefault(); openPop('queue', $('.pill'), 'below-end'); return; }
-    if (e.key === 'Enter') { e.preventDefault(); if (composerOpen()) closeComposer(); else { closeAll(false); openComposer(); } return; }
+    if (e.key === 'Enter') { e.preventDefault(); closeAll(false); if (composerOpen()) closeComposer(); else openComposer(); return; }
   });
   addEventListener('resize', () => closeAll(false));
 
   /* ---------- initial state: remembered layout, then URL params (for screenshots) ---------- */
-  // New projects open in Focus; the preset switcher in the status bar is one click from Dev and Agents.
-  setLayout(body.dataset.layout, false);
-  try { const saved = localStorage.getItem(`kaava.layout.${PROJECT}`); if (saved) setLayout(saved, false); } catch (e) {}
+  // New projects open in Agents (terminal + agent rail); the preview grid stays off until Previews is pressed.
   const q = new URLSearchParams(location.search);
+  setLayout(store.get(`kaava.layout.${current}`) || 'agents', false);
   if (q.get('helper') === '1') body.classList.add('show-helper');
+  if (q.get('demo') === '0') $('#demo').hidden = true;
   if (q.get('theme')) setTheme(q.get('theme'));
   if (q.get('layout')) setLayout(q.get('layout'), false);
   if (q.get('grid') === '1') setGrid(true);
+  if (q.get('split')) { const sp = ui().split; sp.arr = q.get('split'); if (q.get('panes')) sp.panes = [...q.get('panes').split(','), ...sp.panes.filter(k => !q.get('panes').split(',').includes(k))]; sp.focus = +(q.get('focus') || 0); sp.watch = (q.get('watch') || '').split(',').filter(Boolean); }
+  renderAll();
   if (q.get('toast') === '0') $('#toast').hidden = true;
   if (q.get('composer') === '1') openComposer(false);
   renderPlan('feature');
@@ -1839,6 +2943,9 @@ body.show-helper .helper { display: flex; }
   const open = q.get('open');
   document.fonts.ready.then(() => {
     scrollTerm();
+    (q.get('sim') || '').split(',').filter(Boolean).forEach(sim);
+    if (q.get('toast') === '0') $('#toast').hidden = true;
+    if (q.get('view') === 'map') { openMap(q.get('map') || undefined); if (q.get('task')) { MAP.sel = q.get('task'); renderMap(); } if (q.get('asof')) { MAP.asof = at(q.get('asof')); renderMap(); } }
     if (!open) return;
     if (open === 'customize') openPop('customize', $('.customize'), 'below-end');
     if (open === 'layout') { const c = $('.customize'); openPop('customize', c, 'below-end'); openPop('layoutmenu', $('#customize [data-pop="layoutmenu"]'), 'left-start', true); }
@@ -1848,8 +2955,9 @@ body.show-helper .helper { display: flex; }
     if (open === 'palette') openPalette('all');
     if (open === 'insert') openPalette('insert');
     if (open === 'studio') $('#studio').classList.add('open');
+    if (open === 'split') openPop('splitmenu', $('#splitBtn'), 'below-end');
     if (open === 'peek') { const key = q.get('peek') || 'impl'; const el = $(`.card[data-peek="${key}"]`) || $(`.tab[data-peek="${key}"]`); fillPeek(key); openPop('peek', el, el.classList.contains('tab') ? 'below-start' : 'left-start'); }
-    if (open === 'tabpeek') { const el = $('.tab[data-peek="s02"]'); fillPeek('s02'); openPop('peek', el, 'below-start'); }
+    if (open === 'tabpeek') { const el = $('.tab[data-peek="ss2"]'); fillPeek('ss2'); openPop('peek', el, 'below-start'); }
   });
 })();
 </script>

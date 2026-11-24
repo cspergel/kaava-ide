@@ -6,7 +6,7 @@ Usage (from the repo root):
 Needs: Python Playwright (`pip install playwright`) and Microsoft Edge (uses channel="msedge",
 so no browser download). Pillow with WebP support for the lossless encode.
 
-The set is deliberately small (8 shots at 1440x900). Any other image in the folder is removed,
+The set is deliberately small (13 shots at 1440x900, under about 1.8 MB). Any other image in the folder is removed,
 so the folder always matches SHOTS.
 """
 import io
@@ -21,15 +21,20 @@ OUT = DESIGN / "prototype" / "screenshots"
 W, H = 1440, 900
 
 SHOTS = [
-    # name, query
-    ("s01-focus", ""),                                   # the default: Focus, with a "done" toast
-    ("s01-agents", "layout=agents&toast=0"),
+    # name, query (every shot also gets demo=0, which hides the prototype-only "simulate" dock)
+    ("s01-agents", ""),                                  # the default: Agents, with a "needs you" toast
+    ("s01-focus", "layout=focus&toast=0"),
     ("s01-dev", "layout=dev&toast=0"),
     ("customize-layout", "open=layout&toast=0"),         # Customize + Layout & panels flyout
     ("plan-preview", "open=plan&plan=feature&toast=0"),  # team field summoned, Start -> plan preview
-    ("peek-agent", "layout=agents&open=peek&peek=impl&toast=0"),
-    ("attention-queue", "open=queue"),
-    ("s01-light-agents", "theme=light&layout=agents&toast=0"),
+    ("peek-agent", "open=peek&peek=impl&toast=0"),
+    ("attention-queue", "sim=need&open=queue"),          # the same states in the queue, pill, bell and sidebar
+    ("s01-light-agents", "theme=light&toast=0"),
+    ("sidebar-alerts", "sim=done,need"),                 # every project state: needs you (lit and seen), failed, done, working, idle
+    ("split-focus-watch", "split=h2&watch=ss2&toast=0"), # one pane types (gold frame), the isolated one is Watch only
+    ("split-collision", "sim=collision&toast=0"),        # the collision banner in both panes
+    ("build-map", "view=map&map=kaava&task=2.4&toast=0"),  # Kaava's own build, task detail open
+    ("build-map-revision", "sim=plan&toast=0"),          # a plan revision: banner, tagged cards, timeline mark
 ]
 
 
@@ -41,7 +46,7 @@ def main() -> None:
         for name, query in SHOTS:
             page = browser.new_page(viewport={"width": W, "height": H}, device_scale_factor=1)
             page.emulate_media(reduced_motion="reduce")  # screenshots without mid-transition frames
-            page.goto(PAGE + ("?" + query if query else ""))
+            page.goto(PAGE + "?" + "&".join(x for x in (query, "demo=0") if x))
             page.wait_for_load_state("networkidle")
             page.evaluate("document.fonts.ready")
             page.wait_for_timeout(350)
