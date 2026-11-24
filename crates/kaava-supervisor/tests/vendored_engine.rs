@@ -456,3 +456,17 @@ fn p20_ed_3_moves_the_saved_cursor_by_the_rows_above_too() {
     p.advance(&mut t, b"\x1b7\x1b[3J");
     assert_eq!(t.grid().saved_cursor.point.line.0, 2 + alt_history, "saved on the last row");
 }
+
+#[test]
+fn p21_decsed_3_clears_the_scrollback_and_protection_is_saved_with_the_cursor() {
+    // xterm.js's DECSED is `eraseInDisplay` with `respectProtect`: its mode 3 trims the scrollback
+    // as ED 3 does. DECSC saves `bg`, `BgFlags.PROTECTED` with it (differential streams pin the
+    // erasing itself: `differential-found/decs*`).
+    let (mut t, mut p) = xterm_term(10, 3, 100);
+    p.advance(&mut t, b"a\r\nb\r\nc\r\nd\r\n\x1b[?3J");
+    assert_eq!((t.scrollback_clears(), t.grid().history_size()), (1, 0));
+    p.advance(&mut t, b"\x1b[1;1H\x1b[1\"q\x1b7\x1b[0\"qx\x1b8\x1b[Cy\x1b[?2K");
+    let row = &t.grid()[Line(0)];
+    assert_eq!((row[Column(0)].c, row[Column(1)].c), (' ', 'y'), "x was not protected, y was (DECRC)");
+    assert!(row[Column(1)].flags.contains(Flags::PROTECTED));
+}

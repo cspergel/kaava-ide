@@ -528,6 +528,25 @@ pub trait Handler {
         self.move_down(rows);
     }
 
+    /// Kaava P21: `CSI Ps SP @` (SL, scroll left) and `CSI Ps SP A` (SR, scroll right): every
+    /// row of the scroll region shifted by `columns`. Upstream ignored them (the default).
+    fn scroll_left(&mut self, _columns: usize) {}
+    fn scroll_right(&mut self, _columns: usize) {}
+
+    /// Kaava P21: `CSI Ps ' }` (DECIC) and `CSI Ps ' ~` (DECDC): `columns` blank columns inserted
+    /// or deleted at the cursor, in every row of the scroll region. Upstream ignored them.
+    fn insert_columns(&mut self, _columns: usize) {}
+    fn delete_columns(&mut self, _columns: usize) {}
+
+    /// Kaava P21: `CSI Ps " q` (DECSCA): with 1, what is printed next is protected from
+    /// DECSED / DECSEL; with 0 or 2, not. Upstream ignored it.
+    fn set_character_protection(&mut self, _ps: u16) {}
+
+    /// Kaava P21: `CSI ? Ps J` (DECSED) and `CSI ? Ps K` (DECSEL): ED and EL that leave protected
+    /// cells as they are. Upstream ignored them.
+    fn selective_clear_screen(&mut self, _mode: ClearMode) {}
+    fn selective_clear_line(&mut self, _mode: LineClearMode) {}
+
     /// Kaava P12: a run of printable ASCII, each char as [`Handler::input`] prints it (the
     /// default does just that); a handler may print the run faster.
     fn input_ascii(&mut self, s: &str) {
@@ -1617,6 +1636,13 @@ where
 
         match (action, intermediates) {
             ('@', []) => handler.insert_blank(next_param_or(1) as usize),
+            // Kaava P21: SL, SR, DECIC, DECDC, DECSCA (xterm.js 6.0.0's `scrollLeft`,
+            // `scrollRight`, `insertColumns`, `deleteColumns`, `selectProtected`).
+            ('@', [b' ']) => handler.scroll_left(next_param_or(1) as usize),
+            ('A', [b' ']) => handler.scroll_right(next_param_or(1) as usize),
+            ('}', [b'\'']) => handler.insert_columns(next_param_or(1) as usize),
+            ('~', [b'\'']) => handler.delete_columns(next_param_or(1) as usize),
+            ('q', [b'"']) => handler.set_character_protection(next_param_or(0)),
             ('A', []) => handler.move_up(next_param_or(1) as usize),
             ('B', []) => handler.move_down(next_param_or(1) as usize),
             // Kaava P16: VPR on its own (upstream: as CUD).
@@ -1692,6 +1718,35 @@ where
                 };
 
                 handler.clear_screen(mode);
+            },
+            // Kaava P21: DECSED, with ED's modes (3 clears the scrollback there too).
+            ('J', [b'?']) => {
+                let mode = match next_param_or(0) {
+                    0 => ClearMode::Below,
+                    1 => ClearMode::Above,
+                    2 => ClearMode::All,
+                    3 => ClearMode::Saved,
+                    _ => {
+                        unhandled!();
+                        return;
+                    },
+                };
+
+                handler.selective_clear_screen(mode);
+            },
+            // Kaava P21: DECSEL.
+            ('K', [b'?']) => {
+                let mode = match next_param_or(0) {
+                    0 => LineClearMode::Right,
+                    1 => LineClearMode::Left,
+                    2 => LineClearMode::All,
+                    _ => {
+                        unhandled!();
+                        return;
+                    },
+                };
+
+                handler.selective_clear_line(mode);
             },
             ('K', []) => {
                 let mode = match next_param_or(0) {

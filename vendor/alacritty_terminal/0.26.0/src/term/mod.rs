@@ -384,6 +384,9 @@ pub struct Term<T> {
     /// rows at the current width), set by the embedder: ED 3 moves the saved cursor by them too.
     rows_above: usize,
 
+    /// Kaava P21: an erase in progress is DECSED / DECSEL (`respectProtect`): protected cells stay.
+    selective: bool,
+
     /// Kaava P7: xterm.js's alternate buffer `lines.maxLength`. It is the rows when the buffer
     /// was last cleared (on leaving it, and on reset), and grows with every resize while it is
     /// empty (its shrink is skipped then): until it is next resized, the alternate screen keeps
@@ -546,6 +549,7 @@ impl<T> Term<T> {
             xterm_scrollback: 10_000,
             scrollback_clears: 0,
             rows_above: 0,
+            selective: false,
             printing: false,
             reverse_wrap: false,
             alt_max_length: num_lines,
@@ -1538,9 +1542,39 @@ impl<T> Term<T> {
         self.grid.cursor.input_needs_wrap = false;
         let fill: Cell = self.grid.cursor.template.bg.into();
         let point = self.grid.cursor.point;
-        let row = &mut self.grid[point.line];
+        xterm_shift_row(&mut self.grid[point.line], point.column.0, count, insert, fill);
+        let line = point.line.0 as usize;
+        self.damage.damage_line(line, 0, self.columns() - 1);
+    }
+
+    /// Kaava P21: xterm.js's SL / SR (`scrollLeft` / `scrollRight`: `deleteCells` / `insertCells`
+    /// at column 0) and DECIC / DECDC (`insertColumns` / `deleteColumns`: at the cursor's `x`,
+    /// which is past the last column while a wrap is pending, and which the row's length then
+    /// wraps), on every row of the scroll region, each row's `isWrapped` ended. Nothing outside
+    /// the region; the cursor stays (a pending wrap too).
+    fn xterm_shift_columns(&mut self, count: usize, insert: bool, at_cursor: bool) {
+        let cursor = &self.grid.cursor;
+        let line = cursor.point.line;
+        if line < self.scroll_region.start || line >= self.scroll_region.end {
+            return;
+        }
+        let x = if at_cursor { cursor.point.column.0 + usize::from(cursor.input_needs_wrap) } else { 0 };
+        let fill: Cell = cursor.template.bg.into();
+        for y in self.scroll_region.start.0..self.scroll_region.end.0 {
+            let row = &mut self.grid[Line(y)];
+            xterm_shift_row(row, x, count, insert, fill.clone());
+            row.set_wrapped(false);
+        }
+        self.mark_fully_damaged();
+    }
+}
+
+/// Kaava P16 / P21: xterm.js's `BufferLine.insertCells` / `deleteCells` of `count` (at least 1)
+/// cells at `x` (taken modulo the row's length), over the whole row.
+fn xterm_shift_row(row: &mut Row<Cell>, x: usize, count: usize, insert: bool, fill: Cell) {
+    {
         let len = row.len();
-        let pos = point.column.0 % len;
+        let pos = x % len;
         let n = count.max(1);
         let wide = |row: &Row<Cell>, x: usize| row[Column(x)].flags.contains(Flags::WIDE_CHAR);
         let set = |row: &mut Row<Cell>, to: usize, from: usize| {
@@ -1591,9 +1625,10 @@ impl<T> Term<T> {
                 row[Column(pos)] = fill;
             }
         }
-        let line = point.line.0 as usize;
-        self.damage.damage_line(line, 0, self.columns() - 1);
     }
+}
+
+impl<T> Term<T> {
 
     /// Kaava P16: the check xterm.js's `print` makes before its loop, once a print run: with a wide
     /// char left of the cursor (`x - 1`, xterm.js's `x` being past the last column while a wrap is
@@ -1716,6 +1751,29 @@ impl<T> Term<T> {
         }
     }
 
+    /// Kaava P21: ED's whole rows `[start, end)` of the screen (`_resetBufferLine`): reset, or with
+    /// DECSED (`respectProtect`) every cell but the protected ones erased, the row's combined
+    /// strings kept (`fill` with `respectProtect` leaves them) and its `isWrapped` ended.
+    fn xterm_reset_rows(&mut self, start: i32, end: i32) {
+        if start >= end {
+            return;
+        }
+        if !self.selective {
+            self.grid.reset_region(Line(start)..Line(end));
+            return;
+        }
+        let bg = self.grid.cursor.template.bg;
+        for y in start..end {
+            let row = &mut self.grid[Line(y)];
+            for x in 0..row.len() {
+                if !row[Column(x)].flags.contains(Flags::PROTECTED) {
+                    row[Column(x)] = bg.into();
+                }
+            }
+            row.set_wrapped(false);
+        }
+    }
+
     /// Kaava P7: xterm.js's `BufferLine.replaceCells` erases `[start, end)` of a row and also the
     /// other half of a wide char cut at either end: the first half left of `start` becomes a null
     /// cell, and so does the cell at `end` after a first half at `end - 1` (a spacer then has
@@ -1725,6 +1783,24 @@ impl<T> Term<T> {
         let cols = self.grid.columns();
         let xterm = self.config.xterm_js;
         let row = &mut self.grid[line];
+        // Kaava P21: `replaceCells` with `respectProtect` (DECSED / DECSEL): protected cells stay,
+        // and a cut wide char is nulled only where its cell is not protected.
+        if self.selective {
+            let protected = |row: &Row<Cell>, x: usize| row[Column(x)].flags.contains(Flags::PROTECTED);
+            let wide = |row: &Row<Cell>, x: usize| row[Column(x)].flags.contains(Flags::WIDE_CHAR);
+            if start > 0 && start <= row.len() && wide(row, start - 1) && !protected(row, start - 1) {
+                row[Column(start - 1)] = bg.into();
+            }
+            if end > 0 && end < row.len() && wide(row, end - 1) && !protected(row, end) {
+                row[Column(end)] = bg.into();
+            }
+            for x in start..cmp::min(end, row.len()) {
+                if !protected(row, x) {
+                    row[Column(x)] = bg.into();
+                }
+            }
+            return;
+        }
         let cut_left = xterm && start > 0 && start <= cols && row[Column(start - 1)].flags.contains(Flags::WIDE_CHAR);
         // (`end < this.length`: on the alternate screen a row may be longer than the screen.)
         let cut_right = xterm && end > 0 && end < row.len() && row[Column(end - 1)].flags.contains(Flags::WIDE_CHAR);
@@ -2128,6 +2204,67 @@ impl<T: EventListener> Handler for Term<T> {
     fn goto_col(&mut self, col: usize) {
         trace!("Going to column: {col}");
         self.goto(self.grid.cursor.point.line.0, col)
+    }
+
+    #[inline]
+    fn scroll_left(&mut self, columns: usize) {
+        if self.config.xterm_js {
+            self.xterm_shift_columns(columns, false, false);
+        }
+    }
+
+    #[inline]
+    fn scroll_right(&mut self, columns: usize) {
+        if self.config.xterm_js {
+            self.xterm_shift_columns(columns, true, false);
+        }
+    }
+
+    #[inline]
+    fn insert_columns(&mut self, columns: usize) {
+        if self.config.xterm_js {
+            self.xterm_shift_columns(columns, true, true);
+        }
+    }
+
+    #[inline]
+    fn delete_columns(&mut self, columns: usize) {
+        if self.config.xterm_js {
+            self.xterm_shift_columns(columns, false, true);
+        }
+    }
+
+    /// Kaava P21: xterm.js's `selectProtected`: 1 sets `BgFlags.PROTECTED` in the pen, 0 and 2
+    /// clear it (SGR 0, DECSTR and RIS clear it too: a new `bg`; DECSC / DECRC keep it with `bg`).
+    #[inline]
+    fn set_character_protection(&mut self, ps: u16) {
+        if self.config.xterm_js {
+            match ps {
+                1 => self.grid.cursor.template.flags.insert(Flags::PROTECTED),
+                0 | 2 => self.grid.cursor.template.flags.remove(Flags::PROTECTED),
+                _ => (),
+            }
+        }
+    }
+
+    /// Kaava P21: DECSED, xterm.js's `eraseInDisplay` with `respectProtect`.
+    #[inline]
+    fn selective_clear_screen(&mut self, mode: ansi::ClearMode) {
+        if self.config.xterm_js {
+            self.selective = true;
+            self.clear_screen(mode);
+            self.selective = false;
+        }
+    }
+
+    /// Kaava P21: DECSEL, xterm.js's `eraseInLine` with `respectProtect`.
+    #[inline]
+    fn selective_clear_line(&mut self, mode: ansi::LineClearMode) {
+        if self.config.xterm_js {
+            self.selective = true;
+            self.clear_line(mode);
+            self.selective = false;
+        }
     }
 
     #[inline]
@@ -2917,7 +3054,7 @@ impl<T: EventListener> Handler for Term<T> {
                 // Kaava P7: xterm.js clears the first line from the second one too.
                 if cursor.line > 1 || (self.config.xterm_js && cursor.line == 1) {
                     // Fully clear all lines before the current line.
-                    self.grid.reset_region(..cursor.line);
+                    self.xterm_reset_rows(0, cursor.line.0);
                 }
 
                 // Clear up to the current column in the current line.
@@ -2954,7 +3091,7 @@ impl<T: EventListener> Handler for Term<T> {
                 }
 
                 if (cursor.line.0 as usize) < screen_lines - 1 {
-                    self.grid.reset_region((cursor.line + 1)..);
+                    self.xterm_reset_rows(cursor.line.0 + 1, screen_lines as i32);
                 }
 
                 let range = cursor.line..Line(screen_lines as i32);
@@ -2964,7 +3101,7 @@ impl<T: EventListener> Handler for Term<T> {
                 // Kaava P7: xterm.js clears the main screen in place too: nothing goes to the
                 // history (`scrollOnEraseInDisplay` is off).
                 if self.mode.contains(TermMode::ALT_SCREEN) || self.config.xterm_js {
-                    self.grid.reset_region(..);
+                    self.xterm_reset_rows(0, screen_lines as i32);
                 } else {
                     let old_offset = self.grid.display_offset();
 

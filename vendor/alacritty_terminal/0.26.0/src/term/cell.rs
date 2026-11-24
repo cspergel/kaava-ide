@@ -41,6 +41,8 @@ bitflags! {
         /// Kaava P7: a zero-width character printed on its own (it joined nothing): xterm.js gives
         /// it a cell of width 0, with content (`WRITTEN`), and moves the cursor on by one.
         const ZERO_WIDTH                = 1 << 19;
+        /// Kaava P21: xterm.js's `BgFlags.PROTECTED` (DECSCA 1): DECSED / DECSEL leave the cell.
+        const PROTECTED                 = 1 << 20;
         const ALL_UNDERLINES            = Self::UNDERLINE.bits() | Self::DOUBLE_UNDERLINE.bits()
                                         | Self::UNDERCURL.bits() | Self::DOTTED_UNDERLINE.bits()
                                         | Self::DASHED_UNDERLINE.bits();
