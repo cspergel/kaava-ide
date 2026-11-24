@@ -81,7 +81,13 @@ param(
   # The Claude-like sessions of every load: claude-like (spinner redraws), or claude-signals (the
   # same plus Claude Code's signals: a spinner title about once a second, the cursor hidden around
   # each frame; kaava-loadgen of Task 13 on). The echo bench's loads follow it.
-  [ValidateSet('claude-like', 'claude-signals')][string]$ClaudeMode = 'claude-like'
+  [ValidateSet('claude-like', 'claude-signals')][string]$ClaudeMode = 'claude-like',
+  # shots: what the supervisor runs as Claude (KAAVA_CLAUDE_PATH in the scratch supervisor's own
+  # environment; a replayer of the Task 3 recordings), the folders the sessions run in, in turn
+  # (`;`-separated: projects), and where the screenshots go.
+  [string]$ClaudePath = '',
+  [string]$Cwds = '',
+  [string]$Shots = ''
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -95,7 +101,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $env:PATH = (Join-
 # `-File` hands a comma list over as one string.
 $Case = @($Case | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Bin = @($Bin | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'typical', 'echo', 'bundle') -notcontains $c) { throw "unknown case $c" } }
+foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'typical', 'echo', 'bundle', 'shots') -notcontains $c) { throw "unknown case $c" } }
 
 function Build-Bin {
   if (-not $Label) {
@@ -318,10 +324,13 @@ $loads = @{
   idle    = @{ Spec = 'idle:9'; Sessions = 9; Wait = 3 }
   whole   = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
   typical = @{ Spec = 'claude-like:8'; Sessions = 8; Wait = 3 }
+  # A shell, then two Claude sessions (the replayer under -ClaudePath), in the folders of -Cwds.
+  shots   = @{ Spec = 'idle,claude-session:2'; Sessions = 3; Wait = 3 }
 }
 
 function Start-ScratchSupervisor([string]$binDir, [string]$state) {
   $env:KAAVA_STATE_DIR = $state
+  if ($ClaudePath) { $env:KAAVA_CLAUDE_PATH = $ClaudePath }
   $sup = Start-Process -FilePath (Join-Path $binDir 'kaava-supervisor.exe') -ArgumentList 'run' -PassThru -WindowStyle Hidden
   $t = [Diagnostics.Stopwatch]::StartNew()
   while (-not (Test-Path (Join-Path $state 'supervisor.json')) -and $t.Elapsed.TotalSeconds -lt 20) { Start-Sleep -Milliseconds 100 }
@@ -357,7 +366,9 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
   try {
     $sup = Start-ScratchSupervisor $binDir $state
     $spec = $L.Spec -replace 'claude-like', $ClaudeMode
+    if ($Cwds) { $env:UI_PERF_CWDS = $Cwds }
     $ids = node $driver load $state (Get-ToolDir $binDir) $spec '160x45' $run
+    Remove-Item Env:UI_PERF_CWDS, Env:KAAVA_CLAUDE_PATH -ErrorAction SilentlyContinue
     if ($LASTEXITCODE -ne 0) { throw "the load failed" }
     "  load $($spec): $ids"
     Start-Sleep -Seconds $L.Wait
@@ -392,6 +403,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       $order = if ($round % 2 -eq 1) { 'A' } else { 'B' }
       $secs = if ($kase -eq 'idle') { $IdleSeconds } else { $Seconds }
       $layoutArgs = if ($Layout) { @('--layout', $Layout) + $(if ($LayoutAtStart) { @('--layout-reload', '1') } else { @() }) } else { @() }
+      if ($kase -eq 'shots') { $layoutArgs += @('--shots', $(if ($Shots) { $Shots } else { Join-Path $run 'shots' }), '--shots-queue', '1') }
       $argv = @($driver, 'drive', $kase, (Join-Path $Out "$name.json"), '--port', "$Port", '--state', $state, '--desktop', "$($p.Id)", '--sessions', "$($L.Sessions)", '--order', $order, '--seconds', "$secs", '--bin', $label, '--round', "$round", '--repo', $repo, '--front', "$inFront") + $layoutArgs
       # The driver runs beside the guard, which keeps polling until it exits.
       $dp = Start-Process -FilePath $node -ArgumentList (Join-Args $argv) -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile

@@ -10,7 +10,9 @@
 //                          [--layout focus|agents]   the preset to measure in, through the status
 //                          bar's switcher (a build without one is measured as it is)
 //       cases: g7 (K3, and K4 once projects exist), idle (K2), whole (K1, K8's supervisor),
-//       typical (K9). Every case also counts the DOM (K6) and reads the window's size.
+//       typical (K9), shots (CDP screenshots of the page as it is, then after clicking each
+//       project row in turn, into --shots DIR). Every case also counts the DOM (K6) and reads the
+//       window's size.
 //   node ui-perf.mjs bundle <distdir> [--out F --bin L --round N]   K7: the assets' sizes (raw, gzip)
 //   node ui-perf.mjs echo <bench output> [--out F --bin L --round N] K8: the echo bench's percentiles
 //   node ui-perf.mjs guard <guard.tsv> --out F [--run run.json] [--max-front-ms 200] [--attempt N --retries N]
@@ -19,7 +21,7 @@
 //   node ui-perf.mjs summary <outdir>          medians and ranges of every counted run in <outdir>,
 //                                              and every run's foreground time and guard verdict
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { G7_ORDERS, claudeLikeText, countNodes, guardNext, guardRun, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, summarize } from './ui-perf-lib.mjs';
@@ -301,6 +303,31 @@ async function drive(kase, out, f) {
     for (const [k, v] of Object.entries(uw)) if (typeof v === 'number') M[`K2.unfocused.${k}`] = v;
     M['K2.unfocused.fits'] = uw.marks['kaava:fit'] ?? 0;
     M['K2.unfocused.renders'] = uw.marks['kaava:render'] ?? 0;
+  } else if (kase === 'shots') {
+    // The page as it starts (its first project current), then each project row clicked in turn
+    // (from the last), each after the status view has settled.
+    const dir = f.shots;
+    if (!dir) throw new Error('shots needs --shots DIR');
+    mkdirSync(dir, { recursive: true });
+    await sleep(seconds * 1000);
+    const shot = async (name) => {
+      const { data } = await page.call('Page.captureScreenshot', { format: 'png' });
+      writeFileSync(path.join(dir, `${name}.png`), Buffer.from(data, 'base64'));
+      (result.shots ??= []).push(name);
+    };
+    await shot('1-start');
+    const rows = await page.evaluate(`[...document.querySelectorAll('#sidebar [data-project]')].map((r) => r.querySelector('.name')?.textContent ?? '')`);
+    for (let i = rows.length - 1; i >= 0; i--) {
+      await page.evaluate(`document.querySelectorAll('#sidebar [data-project]')[${i}].click(); 1`);
+      await sleep(1500);
+      await shot(`${rows.length - i + 1}-project-${rows[i].replace(/[^\w-]+/g, '_')}`);
+    }
+    if (f['shots-queue']) {
+      await page.evaluate(`document.querySelector('#topbar .bell')?.click(); 1`);
+      await sleep(800);
+      await shot(`${rows.length + 2}-queue`);
+    }
+    result.rows = rows;
   } else if (kase === 'whole' || kase === 'typical') {
     const s = await sample(kase, seconds);
     const ui = group(s, 'UI');
