@@ -2,7 +2,9 @@
 // is agent-agnostic: it asks the adapter that detects a session what that session's terminal
 // signals mean, and a session no adapter detects (a shell, another CLI) gets only the neutral
 // states (idle, and Done or Failed from its exit). Kaava supports Claude Code only for now; other
-// CLIs (Codex, Gemini) would each be one more adapter here.
+// CLIs (Codex, Gemini) would each be one more adapter here. The chrome's words for an agent
+// ("Claude Code", "New Claude session") come from its adapter too, so no surface names one.
+import type { Program } from '../protocol';
 
 /** What a session's terminal tells (the supervisor's `signals`, plan Task 13): raw facts, unclassified. */
 export interface SessionSignals {
@@ -24,6 +26,10 @@ export type Phase = 'working' | 'waiting' | 'idle';
 export interface AgentAdapter {
   /** A short stable name ("claude"). */
   readonly id: string;
+  /** How the chrome names it ("Claude Code"). */
+  readonly label?: string;
+  /** The supervisor program that starts it, and the new-session menu's words for that. */
+  readonly launch?: { program: Program; label: string };
   /** Whether this adapter knows the session (by its program, and its title once known). */
   detect(session: { program: string; title?: string }): boolean;
   /** What the signals say, or 'unknown': never a guess (a false "needs you" teaches people to ignore alerts). */
@@ -43,6 +49,8 @@ const SPINNER_TITLE = /^[^\p{L}\p{N}\s✳] /u;
  */
 export const CLAUDE: AgentAdapter = {
   id: 'claude',
+  label: 'Claude Code',
+  launch: { program: 'claude', label: 'New Claude session' },
   detect: (session) => session.program === 'claude',
   classify: (s) => {
     if (s.title === undefined && s.cursorHidden === undefined) return 'unknown';
@@ -53,3 +61,13 @@ export const CLAUDE: AgentAdapter = {
 
 /** The adapters the app uses, in the order they are asked. */
 export const AGENTS: readonly AgentAdapter[] = [CLAUDE];
+
+/** What a session's program is called: its agent's name, or "Shell" for a program no adapter knows. */
+export function programLabel(program: string, agents: readonly AgentAdapter[] = AGENTS): string {
+  return agents.find((a) => a.detect({ program }))?.label ?? (program === 'shell' ? 'Shell' : program);
+}
+
+/** The new-session menu: each agent that can be started, then a shell. */
+export function launchers(agents: readonly AgentAdapter[] = AGENTS): Array<{ program: Program; label: string }> {
+  return [...agents.flatMap((a) => (a.launch ? [a.launch] : [])), { program: 'shell', label: 'New shell' }];
+}

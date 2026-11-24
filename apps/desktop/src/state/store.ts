@@ -8,6 +8,7 @@
 // The status model's view is published at most 4 times a second (publishThrottled, leading and
 // trailing; one timer, armed only while something changes). Output frames never touch the store.
 import { computed, signal, type ReadonlySignal, type Signal } from '@preact/signals';
+import type { Program } from '../protocol';
 import { Projects, type ProjectInfo, type ProjectKey } from './projects';
 import { StatusModel, publishThrottled, type SessionId, type StatusEvent, type StatusView } from './status';
 
@@ -36,7 +37,7 @@ export interface Actions {
   /** Shows the session's tab (and makes its project current). */
   activate(session: SessionId): void;
   /** A new session in the current project. */
-  spawn(program: 'claude' | 'shell'): void;
+  spawn(program: Program): void;
   /** Kills a live session (the user's own act: it raises no alert). */
   kill(session: SessionId): void;
   /** Closes a tab (killing its session first if it is live). */
@@ -70,7 +71,11 @@ export type QueueTab = 'needsYou' | 'finished' | 'working';
 export type Overlay =
   | { kind: 'queue'; anchor: Rect | null; tab: QueueTab; at?: SessionId }
   | { kind: 'projects'; anchor: Rect }
-  | { kind: 'pathbox'; anchor: Rect };
+  | { kind: 'pathbox'; anchor: Rect }
+  /** The tab row's +: a new session in the current project. */
+  | { kind: 'new'; anchor: Rect }
+  /** The terminal strip's ⋯: Kill session, Close tab. */
+  | { kind: 'session'; anchor: Rect; session: SessionId };
 
 export const EMPTY_VIEW: StatusView = {
   current: null, sessions: new Map(), rows: [], pill: '', bell: 0,

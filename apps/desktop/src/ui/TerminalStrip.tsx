@@ -1,0 +1,112 @@
+// The terminal panel's title strip (DESIGN §3): gold "Project — session title" (the title the
+// session's program set, else the supervisor's "S01 · Claude"), the program's name, and ⋯ (Kill
+// session, Close tab). Also the tab row's + menu (a new session in the current project). The
+// panel's gold frame is CSS (`:focus-within`): a repaint on a focus change, nothing at idle.
+import type { JSX } from 'preact';
+import { launchers, programLabel } from '../state/agents';
+import type { Actions, Rect, Store } from '../state/store';
+import { Icon } from './icons';
+import { projectName } from './names';
+import { Popover, rectOf, type CloseReason } from './Popover';
+
+interface Props {
+  store: Store;
+  actions: Actions;
+}
+
+export function TerminalStrip({ store }: Props): JSX.Element {
+  const project = store.current.value;
+  const id = store.shown.value;
+  const facts = store.sessions.value.find((s) => s.id === id);
+  const title = id === null ? null : (store.status.value.sessions.get(id)?.title ?? facts?.title ?? null);
+  const name = project === null ? 'Kaava' : projectName(store, project);
+  const open = store.overlay.value?.kind === 'session';
+  return (
+    <>
+      <span class="title">
+        <Icon name="terminal" />
+        <span class="tt">{title ? `${name} — ${title}` : name}</span>
+      </span>
+      {facts && <span class="role">{programLabel(facts.program)}</span>}
+      {facts && (
+        <button
+          type="button"
+          class="icon-btn more"
+          data-opens="session"
+          aria-label={`${facts.title}: session actions`}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={(e) => (store.overlay.value = open ? null : { kind: 'session', anchor: rectOf(e.currentTarget), session: facts.id })}
+        >
+          <Icon name="more" />
+        </button>
+      )}
+    </>
+  );
+}
+
+/** ⋯ on the strip: Kill session (a live one; the user's own act raises no alert) and Close tab. */
+export function SessionMenu({ store, actions, anchor, session, onClose }: Props & { anchor: Rect; session: number; onClose: (r: CloseReason) => void }): JSX.Element {
+  const facts = store.sessions.value.find((s) => s.id === session);
+  const pick = (act: () => void): void => {
+    onClose('escape');
+    act();
+  };
+  return (
+    <Popover anchor={anchor} align="end" role="menu" label="Session actions" class="menu" trigger="session" onClose={onClose}>
+      {facts?.alive && (
+        <button type="button" role="menuitem" class="menu-row" onClick={() => pick(() => actions.kill(session))}>
+          <span class="lbl">Kill session</span>
+        </button>
+      )}
+      <button type="button" role="menuitem" class="menu-row" onClick={() => pick(() => actions.close(session))}>
+        <span class="lbl">Close tab</span>
+        {facts?.alive && <span class="hint">kills it</span>}
+      </button>
+    </Popover>
+  );
+}
+
+/** The tab row's +: a new session in the current project's folder. */
+export function NewSessionButton({ store }: Props): JSX.Element {
+  const open = store.overlay.value?.kind === 'new';
+  return (
+    <button
+      type="button"
+      class="icon-btn"
+      id="new-session"
+      data-opens="new"
+      aria-label="New session"
+      title="New session"
+      aria-haspopup="menu"
+      aria-expanded={open}
+      onClick={(e) => (store.overlay.value = open ? null : { kind: 'new', anchor: rectOf(e.currentTarget) })}
+    >
+      <Icon name="plus" />
+    </button>
+  );
+}
+
+export function NewSessionMenu({ store, actions, anchor, onClose }: Props & { anchor: Rect; onClose: (r: CloseReason) => void }): JSX.Element {
+  const project = store.current.value;
+  return (
+    <Popover anchor={anchor} align="end" role="menu" label="New session" class="menu" trigger="new" onClose={onClose}>
+      {launchers().map((l) => (
+        <button
+          type="button"
+          role="menuitem"
+          class="menu-row"
+          key={l.program}
+          onClick={() => {
+            onClose('done');
+            actions.spawn(l.program);
+          }}
+        >
+          <Icon name={l.program === 'shell' ? 'terminal' : 'plus'} />
+          <span class="lbl">{l.label}</span>
+          {project !== null && <span class="hint">in {projectName(store, project)}</span>}
+        </button>
+      ))}
+    </Popover>
+  );
+}

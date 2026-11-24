@@ -16,10 +16,19 @@ const tabButtons = (): HTMLButtonElement[] => [...document.querySelectorAll<HTML
 const shownTabs = (): string[] => tabButtons().filter((b) => !b.hidden).map((b) => b.querySelector('.label')!.textContent!);
 const projectRows = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('#sidebar [data-project]')];
 const row = (name: string): HTMLElement => {
-  const r = projectRows().find((el) => el.querySelector('.name')?.textContent === name);
+  // Expanded, by the name on screen; collapsed, by the accessible name ("Alpha: idle").
+  const r = projectRows().find((el) => el.querySelector('.name')?.textContent === name || el.getAttribute('aria-label')?.startsWith(`${name}:`));
   if (!r) throw new Error(`no project row ${name}: ${projectRows().map((el) => el.textContent).join(' | ')}`);
   return r;
 };
+
+/** The tab row's +, then a row of its menu. */
+function newSession(label: string): void {
+  document.querySelector<HTMLButtonElement>('#new-session')!.click();
+  const item = [...document.querySelectorAll<HTMLButtonElement>('#overlays [role="menuitem"]')].find((b) => b.querySelector('.lbl')?.textContent === label);
+  if (!item) throw new Error(`no menu row ${label}`);
+  item.click();
+}
 
 let testStart = 0;
 const measures = (name: string): PerformanceMeasure[] => (performance.getEntriesByName(name) as PerformanceMeasure[]).filter((m) => m.startTime >= testStart);
@@ -112,10 +121,10 @@ describe('a project row shows that project', () => {
   it('a new session starts in the current project’s folder', async () => {
     const ws = await twoProjects();
     row('Beta').click();
-    document.querySelector<HTMLButtonElement>('#new-claude')!.click();
+    newSession('New Claude session');
     expect(ws.sent.at(-1)).toMatchObject({ type: 'spawn', program: 'claude', cwd: B });
     row('Alpha').click();
-    document.querySelector<HTMLButtonElement>('#new-shell')!.click();
+    newSession('New shell');
     expect(ws.sent.at(-1)).toMatchObject({ type: 'spawn', program: 'shell', cwd: A });
   });
 
@@ -132,7 +141,7 @@ describe('a project row shows that project', () => {
     expect(row('Gamma').getAttribute('aria-current')).toBe('true');
     expect(shownTabs()).toEqual([]);
     expect(document.querySelector('#term-empty')!.textContent).toContain('No session in Gamma yet');
-    document.querySelector<HTMLButtonElement>('#new-claude')!.click();
+    newSession('New Claude session');
     expect(ws.sent.at(-1)).toMatchObject({ type: 'spawn', program: 'claude', cwd: 'D:\\New\\Gamma' });
     expect(JSON.parse(localStorage.getItem('kaava.projects.recent')!)).toEqual(['D:\\New\\Gamma']);
   });
@@ -231,5 +240,77 @@ describe('the alerts never take focus; the queue gives it back (the focus contra
     expect(row('Beta').getAttribute('aria-current')).toBe('true');
     expect(queue()).toBeNull();
     expect(document.activeElement).toBe(textarea());
+  });
+});
+
+describe('the terminal panel, the tab states and the layout switcher (plan Task 8)', () => {
+  it("a tab's glyph and word follow its session's state, on the same button", async () => {
+    const ws = await twoProjects();
+    const button = tabButtons()[1];
+    const glyph = button.querySelector('.st');
+    expect(glyph!.className).toBe('st st-idle');
+    ws.receive({ type: 'exited', session_id: 2, exit_code: 7 });
+    await vi.waitFor(() => expect(button.querySelector('.tword')!.textContent).toBe('Failed'));
+    expect(tabButtons()[1]).toBe(button);
+    expect(button.querySelector('.st')).toBe(glyph);
+    expect(glyph!.className).toBe('st st-error');
+    expect(button.classList.contains('exited'), "main.ts's own class kept").toBe(true);
+    // Closed: the button goes, and stops following (its session is forgotten by the model).
+    button.querySelector<HTMLElement>('.close')!.click();
+    expect(button.isConnected).toBe(false);
+    ws.receive({ type: 'exited', session_id: 4, exit_code: 0 }); // more publishing
+    await vi.waitFor(() => expect(document.querySelector('#overlays .toast')?.textContent).toContain('S04'));
+    expect(button.dataset.state, 'a removed tab still followed its session').toBe('error');
+  });
+
+  it('Kill in the strip’s ⋯ sends kill, and the exit that follows raises no alert', async () => {
+    const ws = await twoProjects();
+    document.querySelector<HTMLButtonElement>('#strip .more')!.click();
+    const kill = [...document.querySelectorAll<HTMLButtonElement>('#overlays [role="menuitem"]')].find((b) => b.textContent === 'Kill session')!;
+    const from = ws.sent.length;
+    kill.click();
+    expect(ws.since(from)).toEqual(['kill 1']);
+    tabButtons()[1].click(); // the user moves on before the exit arrives: it is off screen then
+    ws.receive({ type: 'exited', session_id: 1, exit_code: 1 });
+    ws.receive({ type: 'exited', session_id: 3, exit_code: 0 }); // a real alert after it, to see that publishing went on
+    await vi.waitFor(() => expect(document.querySelector('#overlays .toast')).not.toBeNull());
+    expect(document.querySelector('#overlays .toast')!.textContent).toContain('Beta · S03 · Shell finished');
+    expect(document.querySelector('#overlays .toast .more'), 'the killed session is not waiting behind it').toBeNull();
+    expect(row('Alpha').querySelector('.sbadge'), 'no Failed for a kill').toBeNull();
+  });
+
+  it('Focus collapses the sidebar and hides the rail, fitting the shown terminal exactly once; the preset survives a reload', async () => {
+    await twoProjects();
+    const { FitAddon } = await import('@xterm/addon-fit'); // the instance main.ts uses
+    const fit = vi.spyOn(FitAddon.prototype, 'fit');
+    const app = document.querySelector<HTMLElement>('#app')!;
+    expect([app.dataset.layout, app.dataset.sidebar]).toEqual(['agents', 'full']);
+    document.querySelector<HTMLButtonElement>('[data-layout-option="focus"]')!.click();
+    expect([app.dataset.layout, app.dataset.sidebar]).toEqual(['focus', 'collapsed']);
+    expect(fit).toHaveBeenCalledTimes(1);
+    expect(row('Alpha').querySelector('.txt'), 'collapsed rows show no words').toBeNull();
+    expect(document.querySelector('[data-layout-option="focus"]')!.getAttribute('aria-pressed')).toBe('true');
+    document.querySelector<HTMLButtonElement>('[data-layout-option="focus"]')!.click();
+    expect(fit, 'the same preset again: no refit').toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('kaava.layout')).toBe('focus');
+    // A reload: the preset comes back from storage.
+    await twoProjects();
+    const again = document.querySelector<HTMLElement>('#app')!;
+    expect([again.dataset.layout, again.dataset.sidebar]).toEqual(['focus', 'collapsed']);
+    expect(document.querySelector('[data-layout-option="focus"]')!.getAttribute('aria-pressed')).toBe('true');
+    document.querySelector<HTMLButtonElement>('[data-layout-option="agents"]')!.click();
+    expect([again.dataset.layout, again.dataset.sidebar]).toEqual(['agents', 'full']);
+    expect(localStorage.getItem('kaava.layout')).toBe('agents');
+  });
+
+  it("the + menu starts a Claude session or a shell in the current project, from the agent adapters' words", async () => {
+    const ws = await twoProjects();
+    document.querySelector<HTMLButtonElement>('#new-session')!.click();
+    const rows = [...document.querySelectorAll('#overlays [role="menuitem"]')].map((b) => b.textContent);
+    expect(rows).toEqual(['New Claude sessionin Alpha', 'New shellin Alpha']);
+    document.querySelector<HTMLElement>('#overlays [role="menu"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(document.querySelector('#overlays [role="menu"]')).toBeNull();
+    newSession('New shell');
+    expect(ws.sent.at(-1)).toMatchObject({ type: 'spawn', program: 'shell', cwd: A });
   });
 });

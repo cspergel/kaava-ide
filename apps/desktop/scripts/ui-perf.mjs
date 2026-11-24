@@ -7,6 +7,8 @@
 //       <statedir> and types its command; no client stays attached. Prints {pid, ids}.
 //   node ui-perf.mjs drive <case> <out.json> --port N --state DIR --desktop PID --sessions N
 //                          [--order A|B] [--seconds S] [--repo DIR] [--bin LABEL --round N]
+//                          [--layout focus|agents]   the preset to measure in, through the status
+//                          bar's switcher (a build without one is measured as it is)
 //       cases: g7 (K3, and K4 once projects exist), idle (K2), whole (K1, K8's supervisor),
 //       typical (K9). Every case also counts the DOM (K6) and reads the window's size.
 //   node ui-perf.mjs bundle <distdir> [--out F --bin L --round N]   K7: the assets' sizes (raw, gzip)
@@ -188,10 +190,15 @@ const RAF_COUNTER = `(() => {
   return 0;
 })()`;
 
-/** Marks and measures by name since the page started (kaava:fit, kaava:render: none before Task 5). */
+/**
+ * Marks and measures by name since the page started, and the app's own counters (Task 5 on:
+ * `window.kaavaCounters`, as kaava:fit and kaava:render; counters, not marks, which would pile up).
+ */
 const MARK_COUNTS = `(() => {
   const c = {};
   for (const e of performance.getEntries()) if (e.name.startsWith('kaava:')) c[e.name] = (c[e.name] ?? 0) + 1;
+  const k = window.kaavaCounters;
+  if (k) { c['kaava:fit'] = (c['kaava:fit'] ?? 0) + k.fit; c['kaava:render'] = (c['kaava:render'] ?? 0) + k.render; }
   return c;
 })()`;
 
@@ -218,6 +225,23 @@ async function drive(kase, out, f) {
   const sample = (name, secs) => perfSample({ repo, state: f.state, desktop: f.desktop, seconds: secs, out: out.replace(/\.json$/, `.${name}.perf.json`) });
   await page.call('Performance.enable', { timeDomain: 'threadTicks' });
   if (sessions > 0) await waitTabs(page, sessions);
+  // The preset (Task 8's switcher): clicked once, then a moment for the refit.
+  if (f.layout) {
+    base.layout = f.layout;
+    base.layoutApplied = await page.evaluate(`(() => { const b = document.querySelector('[data-layout-option="${f.layout}"]'); if (!b) return false; b.click(); return document.querySelector('#app')?.dataset.layout === '${f.layout}'; })()`);
+    await sleep(1000);
+    // --layout-reload: the preset as the app starts with it (kaava.layout stored): the page is
+    // reloaded, so the hidden tabs are drawn in the background at that preset's size, not reflowed
+    // by the switch when first shown.
+    if (base.layoutApplied && f['layout-reload']) {
+      base.layoutReloaded = true;
+      await page.evaluate('location.reload(); 1');
+      await sleep(3000);
+      await page.call('Performance.enable', { timeDomain: 'threadTicks' });
+      if (sessions > 0) await waitTabs(page, sessions);
+      await sleep(Number(f['layout-settle'] ?? 15) * 1000);
+    }
+  }
   const result = { ...base, page: await page.evaluate(PAGE_FACTS), measures: {} };
   // A hidden page (the window minimized, or covered with occlusion on) pauses the tab shown: nothing
   // measured then is what the gates mean.

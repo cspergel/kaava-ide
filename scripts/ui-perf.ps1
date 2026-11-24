@@ -52,7 +52,13 @@ param(
   [int]$Settle = 25,
   # perf-sample's window for whole and typical, and for each half of idle.
   [int]$Seconds = 60,
-  [int]$IdleSeconds = 30
+  [int]$IdleSeconds = 30,
+  # The layout preset to measure in (Task 8's switcher: focus or agents); results are labelled
+  # <bin>@<layout>. A build without the switcher is measured as it is (the full-width app).
+  [ValidateSet('', 'focus', 'agents')][string]$Layout = '',
+  # With -Layout: reload the page once the preset is set, so the run starts in it (as with the
+  # preset stored), instead of measuring the first shows right after a switch.
+  [switch]$LayoutAtStart
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -230,7 +236,8 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
     "  desktop pid $($p.Id) (window in front: $fg, off screen), supervisor pid $($sup.Id)"
     $order = if ($round % 2 -eq 1) { 'A' } else { 'B' }
     $secs = if ($kase -eq 'idle') { $IdleSeconds } else { $Seconds }
-    $measures = node $driver drive $kase (Join-Path $Out "$name.json") --port $Port --state $state --desktop $p.Id --sessions $L.Sessions --order $order --seconds $secs --bin $label --round $round --repo $repo --front $fg 2>$errFile
+    $layoutArgs = if ($Layout) { @('--layout', $Layout) + $(if ($LayoutAtStart) { @('--layout-reload', '1') } else { @() }) } else { @() }
+    $measures = node $driver drive $kase (Join-Path $Out "$name.json") --port $Port --state $state --desktop $p.Id --sessions $L.Sessions --order $order --seconds $secs --bin $label --round $round --repo $repo --front $fg @layoutArgs 2>$errFile
     if ($LASTEXITCODE -ne 0) { throw "the driver failed: $(Get-Content $errFile -Raw)" }
     "  $measures"
   } finally {
@@ -260,7 +267,7 @@ function Invoke-EchoRun([string]$binDir, [string]$label, [int]$round) {
 
 $script:FrontMs = 0
 $labels = @{}
-foreach ($b in $Bin) { $labels[$b] = (Split-Path -Leaf $b) -replace '^bin-', '' }
+foreach ($b in $Bin) { $labels[$b] = ((Split-Path -Leaf $b) -replace '^bin-', '') + $(if ($Layout) { "@$Layout" + $(if ($LayoutAtStart) { '-start' } else { '' }) } else { '' }) }
 if ($Case -contains 'bundle') {
   foreach ($b in $Bin) {
     $src = Join-Path $b 'bundle.json'

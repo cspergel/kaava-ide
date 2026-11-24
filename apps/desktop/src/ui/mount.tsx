@@ -3,30 +3,18 @@
 // xterm.js host, take focus from a terminal's textarea, or reflow a terminal.
 import { render, type JSX } from 'preact';
 import type { Actions, Store } from '../state/store';
-import { Icon } from './icons';
+import { launchers } from '../state/agents';
 import { AttentionQueue, Toast } from './Alerts';
 import { Header, ProjectMenu, TopBar } from './Header';
 import { Popover, type CloseReason } from './Popover';
 import { PathBox, Sidebar } from './Sidebar';
+import { StatusBar } from './StatusBar';
+import { NewSessionButton, NewSessionMenu, SessionMenu, TerminalStrip } from './TerminalStrip';
 import './shell.css';
 
 interface Props {
   store: Store;
   actions: Actions;
-}
-
-/** New sessions, in the current project's folder. */
-function TabActions({ actions }: Props): JSX.Element {
-  return (
-    <>
-      <button type="button" id="new-claude" class="btn btn-ghost" onClick={() => actions.spawn('claude')}>
-        <Icon name="plus" /> Claude
-      </button>
-      <button type="button" id="new-shell" class="btn btn-ghost" onClick={() => actions.spawn('shell')}>
-        <Icon name="plus" /> Shell
-      </button>
-    </>
-  );
 }
 
 /** The current project has no session yet (or its last one was closed). */
@@ -37,12 +25,11 @@ function Empty({ store, actions }: Props): JSX.Element | null {
     <div class="empty">
       <span>No session in {project?.name ?? 'this project'} yet.</span>
       <span class="row">
-        <button type="button" class="btn btn-quiet" onClick={() => actions.spawn('claude')}>
-          New Claude session
-        </button>
-        <button type="button" class="btn" onClick={() => actions.spawn('shell')}>
-          New shell
-        </button>
+        {launchers().map((l, i) => (
+          <button type="button" class={i === 0 ? 'btn btn-quiet' : 'btn'} key={l.program} onClick={() => actions.spawn(l.program)}>
+            {l.label}
+          </button>
+        ))}
       </span>
     </div>
   );
@@ -73,6 +60,8 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       <Toast store={store} actions={actions} />
       {o?.kind === 'queue' && <AttentionQueue store={store} actions={actions} overlay={o} onClose={close} key="queue" />}
       {o?.kind === 'projects' && <ProjectMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="projects" />}
+      {o?.kind === 'new' && <NewSessionMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="new" />}
+      {o?.kind === 'session' && <SessionMenu store={store} actions={actions} anchor={o.anchor} session={o.session} onClose={close} key="session" />}
       {o?.kind === 'pathbox' && (
         <Popover anchor={o.anchor} role="dialog" label="Open a folder" class="pathpop" trigger="pathbox" onClose={close} key="pathbox">
           <PathBox
@@ -97,7 +86,9 @@ export function mountChrome(store: Store, actions: Actions, doc: Document = docu
   at('#topbar', <TopBar {...props} />);
   at('#sidebar', <Sidebar {...props} />);
   at('#header', <Header {...props} />);
-  at('#tab-actions', <TabActions {...props} />);
+  at('#tab-actions', <NewSessionButton {...props} />);
+  at('#strip', <TerminalStrip {...props} />);
+  at('#statusbar', <StatusBar {...props} />);
   at('#term-empty', <Empty {...props} />);
   at('#rail', <Rail {...props} />);
   at('#overlays', <Overlays {...props} />);

@@ -36,6 +36,7 @@ import { loseContexts, releaseHidden, type WebglOps } from './webgl';
 import { LAYOUT_KEY, counters, createStore, storedLayout, type Actions, type Layout, type SessionFacts } from './state/store';
 import { loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/projects';
 import { mountChrome } from './ui/mount';
+import { bindTabState, tabParts } from './ui/tabState';
 
 /** What ensure_supervisor and find_supervisor return: the endpoint's port and token, nothing else. */
 interface Connection {
@@ -57,6 +58,8 @@ interface Tab {
   project: ProjectKey;
   /** Hidden, with output it has not shown yet (the supervisor's `activity`); mirrored to the button's class. */
   activity: boolean;
+  /** Stops the button following its session's state (ui/tabState.ts). */
+  unbind: () => void;
 }
 
 /**
@@ -367,8 +370,10 @@ function createTab(info: SessionInfo): Tab {
   button.append(label, close);
   button.hidden = store.current.peek() !== null && project !== store.current.peek();
   tabsEl.appendChild(button);
+  // The state glyph and word, kept by one signals effect on this same button.
+  const unbind = bindTabState(tabParts(button), store, id);
 
-  const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false, project, activity: false };
+  const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false, project, activity: false, unbind };
   // A snapshot is drawn at the size it was taken at; once it is, the tab shown is fitted to its
   // pane (xterm.js reflows it; the supervisor's engine does the same when the resize reaches it),
   // and the PTY is told at once if that changed the size. A hidden tab is fitted when shown.
@@ -440,6 +445,7 @@ function fitTab(tab: Tab): void {
 }
 
 function removeTab(tab: Tab): void {
+  tab.unbind();
   webglOps.release(tab);
   tab.resize.cancel();
   tab.term.dispose();

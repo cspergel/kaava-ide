@@ -281,3 +281,33 @@
 .toast .more { margin-left: auto; margin-right: var(--k-space-3); font-size: var(--k-fs-xs); color: var(--k-text-muted); }
 @keyframes k-rise { from { opacity: 0; transform: translateY(8px); } }
 @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+
+/* ============ the terminal strip (46 px, dark in both themes) ============ */
+.strip {
+  display: flex; align-items: center; gap: var(--k-space-6); height: 46px; padding: 0 var(--k-space-5) 0 var(--k-space-7); flex: none;
+  border-bottom: 1px solid var(--k-border-subtle); background: linear-gradient(180deg, var(--k-accent-tint), transparent 90%); color: var(--k-text-primary);
+}
+.strip .title { min-width: 0; display: flex; align-items: center; gap: var(--k-space-5); color: var(--k-text-accent); font-weight: var(--k-fw-semibold); font-size: var(--k-fs-lg); white-space: nowrap; }
+.strip .tt { overflow: hidden; text-overflow: ellipsis; }
+.strip .role { flex: none; color: var(--k-text-secondary); white-space: nowrap; padding-left: var(--k-space-6); border-left: 1px solid var(--k-border-default); }
+.strip .more { margin-left: auto; width: 30px; height: 30px; }
+.term .empty { top: 46px; }
+
+/* ============ tab states (main.ts's buttons; ui/tabState.ts) ============ */
+.tab .tword { font-size: var(--k-fs-xs); font-weight: var(--k-fw-semibold); }
+.tab .tword:empty { display: none; }
+.tab[data-state="attention"]:not(.active) { background: var(--k-status-attention-row); border-color: var(--k-status-attention); }
+.tab[data-state="attention"] .tword { color: var(--k-status-attention); }
+.tab[data-state="error"] .tword { color: var(--k-status-error); }
+.tab.pulse::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none; opacity: 0; box-shadow: 0 0 0 2px var(--k-accent-base); animation: k-pulse var(--k-dur-pulse) ease-in-out 2; }
+@media (prefers-reduced-motion: reduce) { .tab.pulse::after { animation: none; } }
+
+/* ============ status bar: counts and the layout switcher ============ */
+.sb-right { margin-left: auto; display: flex; align-items: center; }
+.sb-layout { display: inline-flex; align-items: center; gap: var(--k-space-3); }
+.sb-layout .lbl { color: var(--k-text-muted); }
+.sb-seg { display: inline-flex; gap: 1px; border-radius: var(--k-radius-sm); border: 1px solid var(--k-border-default); background: var(--k-bg-canvas); }
+.sb-seg button { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 var(--k-space-4); border: 0; border-radius: 5px; background: transparent; color: var(--k-text-secondary); font-size: var(--k-fs-xs); font-weight: var(--k-fw-medium); cursor: pointer; }
+.sb-seg button .i { width: 14px; height: 14px; }
+.sb-seg button:hover { background: var(--k-surface-hover); color: var(--k-text-primary); }
+.sb-seg button[aria-pressed="true"] { background: var(--k-surface-selected); color: var(--k-text-accent); box-shadow: inset 0 0 0 1px var(--k-border-accent); }
