@@ -587,3 +587,14 @@ describe('recent activity (the rail, plan Task 9)', () => {
     expect(new Run().spawn(1, 'a').view().recent.get('a')).toEqual([]);
   });
 });
+
+describe('a session no adapter knows, shown (the rail of Task 9 showed it Starting for ever)', () => {
+  it('leaves Starting at its first signals (its console set a title), as at its first activity, and is never more than Idle', () => {
+    const r = new Run().spawn(1, 'a', 'shell').do({ type: 'shown', session: 1 });
+    expect(r.view().sessions.get(1)!.state).toBe('starting');
+    r.do({ type: 'signals', session: 1, signals: { title: 'C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe', cursorHidden: false } });
+    expect(r.view().sessions.get(1)!.state).toBe('idle');
+    r.do({ type: 'signals', session: 1, signals: { title: '◐ spinner-like', cursorHidden: true } });
+    expect(r.view().sessions.get(1)!.state).toBe('idle');
+  });
+});

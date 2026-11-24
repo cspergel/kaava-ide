@@ -331,7 +331,12 @@ export class StatusModel {
         if (!s.agent && e.signals.title !== undefined) s.agent = this.agents.find((a) => a.detect({ program: s.program, title: s.title })) ?? null;
         if (s.killed || s.state === 'ended' || s.exitCode !== undefined || s.reason) return;
         const phase: Phase | 'unknown' = s.agent ? s.agent.classify(s.signals) : 'unknown';
-        if (phase === 'unknown') return;
+        if (phase === 'unknown') {
+          // Its program has written (a console sets its title): it is running, as its first
+          // activity would say, but the model does not guess more than Idle.
+          if (s.state === 'starting') s.state = 'idle';
+          return;
+        }
         const before = s.state;
         if (phase === 'waiting') this.needsYou(s, e.at);
         else if (phase === 'working') {
