@@ -22,10 +22,13 @@ pub enum Buffer {
     Gone,
 }
 
+/// A marker's line is `key - offset[buffer]`: a trim, the commonest event (every line feed of a
+/// full buffer), moves every marker of the buffer at once by moving the offset. A marker whose
+/// line went below 0 is gone (xterm.js disposes it then); such markers are dropped lazily.
 #[derive(Clone, Copy, Debug)]
 struct Marker {
     buffer: Buffer,
-    line: i64,
+    key: i64,
 }
 
 #[derive(Debug)]
@@ -50,22 +53,48 @@ pub enum Event {
     ClearAll,
 }
 
+/// Trimmed lines between two sweeps of the markers that went below line 0.
+const PURGE_EVERY: i64 = 512;
+
 #[derive(Debug, Default)]
 pub struct Links {
     /// `_nextId - 1`.
     last_id: u32,
     entries: HashMap<u32, Entry>,
     with_id: HashMap<(String, String), u32>,
+    /// Per buffer (`Buffer as usize`): the trims so far; the greatest marker key; the trims since
+    /// the last sweep.
+    offset: [i64; 3],
+    max_key: [i64; 3],
+    unswept: [i64; 3],
 }
 
 impl Links {
+    fn line(&self, m: &Marker) -> i64 {
+        m.key - self.offset[m.buffer as usize]
+    }
+
+    fn live(&self, m: &Marker) -> bool {
+        self.line(m) >= 0
+    }
+
+    fn marker(&mut self, buffer: Buffer, line: i64) -> Marker {
+        let key = line + self.offset[buffer as usize];
+        self.max_key[buffer as usize] = self.max_key[buffer as usize].max(key);
+        Marker { buffer, key }
+    }
+
     /// `registerLink`: the `urlId` of a link opened at line `line` of `buffer`.
     pub fn register(&mut self, id: Option<&str>, uri: &str, buffer: Buffer, line: i64) -> u32 {
         if let Some(id) = id {
             let key = (id.to_owned(), uri.to_owned());
             if let Some(&url_id) = self.with_id.get(&key) {
-                self.add_line(url_id, buffer, line);
-                return url_id;
+                if self.alive(url_id) {
+                    self.add_line(url_id, buffer, line);
+                    return url_id;
+                }
+                // Its last marker was trimmed (and not swept yet): xterm.js removed it then.
+                self.entries.remove(&url_id);
             }
             let url_id = self.new_entry(Some(key.clone()), buffer, line);
             self.with_id.insert(key, url_id);
@@ -76,7 +105,8 @@ impl Links {
 
     fn new_entry(&mut self, key: Option<(String, String)>, buffer: Buffer, line: i64) -> u32 {
         self.last_id += 1;
-        self.entries.insert(self.last_id, Entry { key, markers: vec![Marker { buffer, line }] });
+        let marker = self.marker(buffer, line);
+        self.entries.insert(self.last_id, Entry { key, markers: vec![marker] });
         self.last_id
     }
 
@@ -84,16 +114,21 @@ impl Links {
     /// buffer: xterm.js compares the numbers only). Nothing for a link whose data went.
     #[inline]
     pub fn add_line(&mut self, url_id: u32, buffer: Buffer, line: i64) {
-        if let Some(entry) = self.entries.get_mut(&url_id) {
-            if entry.markers.iter().all(|m| m.line != line) {
-                entry.markers.push(Marker { buffer, line });
-            }
+        let Some(entry) = self.entries.get(&url_id) else { return };
+        // Most prints are on the line added last.
+        if entry.markers.last().is_some_and(|m| self.live(m) && self.line(m) == line) {
+            return;
         }
+        if !entry.markers.iter().any(|m| self.live(m)) || entry.markers.iter().any(|m| self.live(m) && self.line(m) == line) {
+            return;
+        }
+        let marker = self.marker(buffer, line);
+        self.entries.get_mut(&url_id).unwrap().markers.push(marker);
     }
 
     /// `getLinkData(urlId) !== undefined`.
     pub fn alive(&self, url_id: u32) -> bool {
-        self.entries.contains_key(&url_id)
+        self.entries.get(&url_id).is_some_and(|e| e.markers.iter().any(|m| self.live(m)))
     }
 
     /// Whether any link has data (so events have markers to move).
@@ -107,36 +142,64 @@ impl Links {
         if self.entries.is_empty() {
             return;
         }
+        let b = buffer as usize;
+        let max_line = self.max_key[b].saturating_sub(self.offset[b]);
+        match event {
+            Event::Trim(n) => {
+                self.offset[b] += n;
+                self.unswept[b] += n;
+                if self.unswept[b] >= PURGE_EVERY {
+                    self.unswept[b] = 0;
+                    self.sweep(|_| true);
+                }
+                return;
+            },
+            // No marker at or past the index: nothing moves or goes.
+            Event::Insert { index, .. } | Event::Delete { index, .. } | Event::Clear(index) if index > max_line => return,
+            _ => {},
+        }
+        let offset = self.offset;
+        let mut max_key = i64::MIN;
+        self.sweep(|m| {
+            if m.buffer != buffer {
+                return true;
+            }
+            let line = m.key - offset[b];
+            let keep = match event {
+                Event::Insert { index, amount } => {
+                    if line >= index {
+                        m.key += amount;
+                    }
+                    true
+                },
+                Event::Delete { index, amount } => {
+                    if line >= index && line < index + amount {
+                        false
+                    } else {
+                        if line > index {
+                            m.key -= amount;
+                        }
+                        true
+                    }
+                },
+                Event::Clear(y) => line != y,
+                Event::ClearAll => false,
+                Event::Trim(_) => unreachable!(),
+            };
+            if keep {
+                max_key = max_key.max(m.key);
+            }
+            keep
+        });
+        self.max_key[b] = max_key;
+    }
+
+    /// Keeps the live markers `f` keeps (it may move them); a link left with none goes.
+    fn sweep(&mut self, mut f: impl FnMut(&mut Marker) -> bool) {
+        let offset = self.offset;
         let with_id = &mut self.with_id;
         self.entries.retain(|_, entry| {
-            entry.markers.retain_mut(|m| {
-                if m.buffer != buffer {
-                    return true;
-                }
-                match event {
-                    Event::Trim(n) => {
-                        m.line -= n;
-                        m.line >= 0
-                    },
-                    Event::Insert { index, amount } => {
-                        if m.line >= index {
-                            m.line += amount;
-                        }
-                        true
-                    },
-                    Event::Delete { index, amount } => {
-                        if m.line >= index && m.line < index + amount {
-                            return false;
-                        }
-                        if m.line > index {
-                            m.line -= amount;
-                        }
-                        true
-                    },
-                    Event::Clear(y) => m.line != y,
-                    Event::ClearAll => false,
-                }
-            });
+            entry.markers.retain_mut(|m| m.key - offset[m.buffer as usize] >= 0 && f(m));
             let alive = !entry.markers.is_empty();
             if let (false, Some(key)) = (alive, &entry.key) {
                 with_id.remove(key);
@@ -147,11 +210,17 @@ impl Links {
 
     /// A reset makes new buffers: the old ones' markers stay as they are, for good.
     pub fn orphan(&mut self) {
+        let offset = self.offset;
+        self.sweep(|_| true);
         for entry in self.entries.values_mut() {
             for m in &mut entry.markers {
+                m.key -= offset[m.buffer as usize];
                 m.buffer = Buffer::Gone;
             }
         }
+        self.offset = [0; 3];
+        self.max_key = [i64::MIN; 3];
+        self.unswept = [0; 3];
     }
 }
 
@@ -172,6 +241,44 @@ mod tests {
         assert!(!l.alive(a));
         l.add_line(a, Buffer::Main, 5);
         assert!(!l.alive(a), "a link whose data went stays gone");
+    }
+
+    #[test]
+    fn trims_move_every_marker_at_once_and_sweeps_drop_what_went() {
+        let mut l = Links::default();
+        let a = l.register(Some("x"), "http://a", Buffer::Main, 10);
+        let b = l.register(None, "http://b", Buffer::Main, 2_000);
+        for _ in 0..10 {
+            l.event(Buffer::Main, Event::Trim(1));
+        }
+        assert!(l.alive(a), "line 0");
+        l.event(Buffer::Main, Event::Trim(1));
+        assert!(!l.alive(a), "trimmed");
+        assert_ne!(l.register(Some("x"), "http://a", Buffer::Main, 0), a, "a new link once it went");
+        l.add_line(b, Buffer::Main, 1_989);
+        l.event(Buffer::Main, Event::Clear(1_989));
+        assert!(!l.alive(b), "its one marker was on that line, 11 trims later");
+        // Sweeps run every so many trimmed lines, and keep what lives.
+        let c = l.register(None, "http://c", Buffer::Main, 5_000);
+        for _ in 0..PURGE_EVERY * 3 {
+            l.event(Buffer::Main, Event::Trim(1));
+        }
+        assert!(l.alive(c));
+        assert_eq!(l.entries.len(), 1, "the dead ones were swept: only c is left");
+    }
+
+    #[test]
+    fn events_past_the_newest_marker_move_nothing() {
+        let mut l = Links::default();
+        let a = l.register(None, "http://a", Buffer::Main, 3);
+        l.event(Buffer::Main, Event::Delete { index: 4, amount: 1 });
+        l.event(Buffer::Main, Event::Clear(4));
+        assert!(l.alive(a));
+        l.event(Buffer::Main, Event::Insert { index: 3, amount: 2 });
+        l.event(Buffer::Main, Event::Clear(3));
+        assert!(l.alive(a), "moved to 5");
+        l.event(Buffer::Main, Event::Delete { index: 5, amount: 1 });
+        assert!(!l.alive(a));
     }
 
     #[test]
