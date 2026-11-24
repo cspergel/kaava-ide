@@ -8,6 +8,8 @@
 //! kaava-loadgen flood [secs] [--seed N]        coloured log lines as fast as the console accepts
 //!   [--kibps N [--burst-kib N]]                (a test runner); with --kibps, paced at N KiB/s
 //!                                              after the first --burst-kib KiB (a busy tab)
+//! any mode: --frames N                         stop after N frames (a flood: N lines; to fill a
+//!                                              session's history before a benchmark)
 //! ```
 //!
 //! The bytes are a pure function of the mode, the seed and the frame number: two runs with the
@@ -133,12 +135,14 @@ struct Args {
     kibps: Option<u64>,
     /// Flood only: written as fast as the console accepts before the pacing starts.
     burst_kib: u64,
+    /// Stop after this many frames.
+    frames: Option<u64>,
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut mode = None;
     let mut limit = None;
-    let (mut seed, mut kibps, mut burst_kib) = (0, None, 0);
+    let (mut seed, mut kibps, mut burst_kib, mut frames) = (0, None, 0, None);
     let mut it = args.iter();
     let num = |flag: &str, v: Option<&String>| -> Result<u64, String> {
         let v = v.ok_or(format!("{flag} needs a value"))?;
@@ -149,6 +153,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--seed" => seed = num("--seed", it.next())?,
             "--kibps" => kibps = Some(num("--kibps", it.next())?),
             "--burst-kib" => burst_kib = num("--burst-kib", it.next())?,
+            "--frames" => frames = Some(num("--frames", it.next())?),
             _ if mode.is_none() => mode = Some(Mode::parse(a).ok_or_else(|| format!("unknown mode {a:?}"))?),
             _ if limit.is_none() => limit = Some(Duration::from_secs(a.parse().map_err(|_| format!("bad secs {a:?}"))?)),
             _ => return Err(format!("unexpected argument {a:?}")),
@@ -164,7 +169,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     if burst_kib > 0 && kibps.is_none() {
         return Err("--burst-kib needs --kibps (an unpaced flood is all burst)".into());
     }
-    Ok(Args { mode, limit, seed, kibps, burst_kib })
+    Ok(Args { mode, limit, seed, kibps, burst_kib, frames })
 }
 
 /// When a paced flood that has written `written` bytes may write more: `None` while still in its
@@ -179,7 +184,7 @@ fn main() {
     let args = match parse_args(&argv) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("kaava-loadgen: {e}\nusage: kaava-loadgen <claude-like|light|flood> [secs] [--seed N] [--kibps N [--burst-kib N]]");
+            eprintln!("kaava-loadgen: {e}\nusage: kaava-loadgen <claude-like|light|flood> [secs] [--seed N] [--kibps N [--burst-kib N]] [--frames N]");
             std::process::exit(2);
         }
     };
@@ -190,7 +195,7 @@ fn main() {
     let mut next = start;
     let (mut written, mut burst_end) = (0u64, None);
     loop {
-        if args.limit.is_some_and(|l| start.elapsed() >= l) {
+        if args.limit.is_some_and(|l| start.elapsed() >= l) || args.frames.is_some_and(|n| generator.frame >= n) {
             break;
         }
         buf.clear();
@@ -294,14 +299,16 @@ mod tests {
         let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
             parse_args(&s(&["flood", "5", "--seed", "3"])),
-            Ok(Args { mode: Mode::Flood, limit: Some(Duration::from_secs(5)), seed: 3, kibps: None, burst_kib: 0 })
+            Ok(Args { mode: Mode::Flood, limit: Some(Duration::from_secs(5)), seed: 3, kibps: None, burst_kib: 0, frames: None })
         );
-        assert_eq!(parse_args(&s(&["--seed", "4", "light"])), Ok(Args { mode: Mode::Light, limit: None, seed: 4, kibps: None, burst_kib: 0 }));
-        assert_eq!(parse_args(&s(&[])), Ok(Args { mode: Mode::ClaudeLike, limit: None, seed: 0, kibps: None, burst_kib: 0 }));
+        assert_eq!(parse_args(&s(&["--seed", "4", "light"])), Ok(Args { mode: Mode::Light, limit: None, seed: 4, kibps: None, burst_kib: 0, frames: None }));
+        assert_eq!(parse_args(&s(&[])), Ok(Args { mode: Mode::ClaudeLike, limit: None, seed: 0, kibps: None, burst_kib: 0, frames: None }));
         assert_eq!(
             parse_args(&s(&["flood", "--kibps", "384", "--burst-kib", "8192"])),
-            Ok(Args { mode: Mode::Flood, limit: None, seed: 0, kibps: Some(384), burst_kib: 8192 })
+            Ok(Args { mode: Mode::Flood, limit: None, seed: 0, kibps: Some(384), burst_kib: 8192, frames: None })
         );
+        assert_eq!(parse_args(&s(&["flood", "--frames", "10000"])).map(|a| a.frames), Ok(Some(10_000)));
+        assert!(parse_args(&s(&["flood", "--frames"])).is_err());
         assert!(parse_args(&s(&["light", "--kibps", "10"])).is_err());
         assert!(parse_args(&s(&["flood", "--kibps", "0"])).is_err());
         assert!(parse_args(&s(&["flood", "--burst-kib", "10"])).is_err());

@@ -21,6 +21,10 @@
 //!           counts its resyncs: the gate is exactly one (its replay), then live output at about
 //!           its rate. Run it with `--consume-mibps 2`.
 //!
+//! `--fill-lines N` (flood and agents): every hidden session first writes N flood lines
+//! (`kaava-loadgen flood --frames N`), so that each holds a full history (gate G5 of
+//! docs/plans/2026-11-23-headless-vt.md: 20 sessions with 10 000 lines).
+//!
 //! `--consume-mibps X` and `--frame-cost-us N` model a UI that parses at most X MiB/s and spends
 //! N µs on each WebSocket message (xterm.js and the message event on the webview's main thread):
 //! after each output frame the client spins for `N µs + len / X`, so the socket is not read
@@ -256,6 +260,8 @@ struct Args {
     switch_burst_kib: u64,
     switch_kibps: u64,
     switch_secs: Duration,
+    /// Lines each hidden session writes before its load (`--fill-lines`).
+    fill_lines: u64,
 }
 
 impl Default for Args {
@@ -282,6 +288,7 @@ impl Default for Args {
             switch_burst_kib: 8192,
             switch_kibps: 384,
             switch_secs: Duration::from_secs(10),
+            fill_lines: 0,
         }
     }
 }
@@ -289,7 +296,7 @@ impl Default for Args {
 const USAGE: &str = "usage: kaava-echo-bench [--scenario idle|flood|agents|all|switch] [--state-dir DIR] [--samples N]
   [--gap-ms N] [--consume-mibps X] [--frame-cost-us N] [--claude-like N] [--floods N] [--agents N]
   [--agents-claude-like N] [--agents-light N] [--settle-secs N] [--hold-secs N] [--seed N]
-  [--switch-burst-kib N] [--switch-kibps N] [--switch-secs N]
+  [--switch-burst-kib N] [--switch-kibps N] [--switch-secs N] [--fill-lines N]
   [--loadgen PATH] [--keep] [--trace] [--no-focus]";
 
 fn parse_args(argv: &[String]) -> Result<Args> {
@@ -337,6 +344,7 @@ fn parse_args(argv: &[String]) -> Result<Args> {
             "--switch-burst-kib" => a.switch_burst_kib = num(flag, it.next())?,
             "--switch-kibps" => a.switch_kibps = num(flag, it.next())?,
             "--switch-secs" => a.switch_secs = Duration::from_secs(num(flag, it.next())?),
+            "--fill-lines" => a.fill_lines = num(flag, it.next())?,
             other => bail!("unknown argument {other:?}"),
         }
     }
@@ -864,10 +872,12 @@ fn run(a: &Args) -> Result<bool> {
     ok &= report(&results[0]);
 
     let mut seed = a.seed;
+    // `--fill-lines`: each hidden session's history is filled first.
+    let fill = |seed: u64| if a.fill_lines > 0 { format!("{} --frames {}; ", loadgen_command(&loadgen, "flood", seed + 1000), a.fill_lines) } else { String::new() };
     let mut load = |b: &mut Bench, mode: &'static str, n: usize| -> Result<()> {
         for _ in 0..n {
             let watch: &'static [u8] = if mode == "flood" { b"case" } else { b"Working" };
-            b.spawn(Role::Load(mode), Some(loadgen_command(&loadgen, mode, seed)), watch)?;
+            b.spawn(Role::Load(mode), Some(format!("{}{}", fill(seed), loadgen_command(&loadgen, mode, seed))), watch)?;
             seed += 1;
         }
         Ok(())
@@ -896,8 +906,12 @@ fn run(a: &Args) -> Result<bool> {
                 let idle = a.agents - 1 - a.agents_claude_like - a.agents_light;
                 load(&mut b, "claude-like", a.agents_claude_like)?;
                 load(&mut b, "light", a.agents_light)?;
-                for _ in 0..idle {
-                    b.spawn(Role::Idle, None, b"PS ")?;
+                for i in 0..idle {
+                    if a.fill_lines > 0 {
+                        b.spawn(Role::Idle, Some(format!("{}'kaava-' + 'filled'", fill(2000 + i as u64))), b"kaava-filled")?;
+                    } else {
+                        b.spawn(Role::Idle, None, b"PS ")?;
+                    }
                 }
                 (
                     "agents",
@@ -1065,6 +1079,7 @@ mod tests {
         assert!(parse_args(&s(&["--agents", "6", "--agents-claude-like", "2", "--agents-light", "3"])).is_ok());
         assert!(parse_args(&s(&["--bogus"])).is_err());
         assert!(parse_args(&s(&["--no-focus"])).unwrap().no_focus);
+        assert_eq!(parse_args(&s(&["--scenario", "agents", "--fill-lines", "10000"])).unwrap().fill_lines, 10_000);
         let a = parse_args(&s(&["--scenario", "switch", "--switch-kibps", "200", "--switch-burst-kib", "4096", "--switch-secs", "5"])).unwrap();
         assert_eq!((a.scenario, a.switch_kibps, a.switch_burst_kib, a.switch_secs), (Scenario::Switch, 200, 4096, Duration::from_secs(5)));
     }
