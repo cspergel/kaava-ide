@@ -17,6 +17,9 @@
 //!                                              session's history before a benchmark)
 //! ```
 //!
+//! A copy named after a mode (`claude-signals.exe`) started with no arguments runs that mode until
+//! killed: a stand-in for a program the supervisor starts bare (`KAAVA_CLAUDE_PATH`).
+//!
 //! The bytes are a pure function of the mode, the seed and the frame number: two runs with the
 //! same seed write the same stream (only the pacing depends on the clock), so runs are comparable.
 //! Without `secs` it runs until killed.
@@ -198,8 +201,21 @@ fn paced_due(written: u64, burst_kib: u64, kibps: u64, burst_end: Instant) -> Op
     Some(burst_end + Duration::from_secs_f64(paced as f64 / (kibps * 1024) as f64))
 }
 
+/// The arguments to run with. A copy named after a mode (`claude-signals.exe`) started with none
+/// runs that mode until killed, seeded by `pid`: so it can stand in for a program the supervisor
+/// starts with no arguments (`KAAVA_CLAUDE_PATH`; the UI perf harness's `signals` case).
+fn stand_in_args(exe: &std::path::Path, args: &[String], pid: u32) -> Vec<String> {
+    let stem = exe.file_stem().and_then(|s| s.to_str()).map(str::to_ascii_lowercase);
+    match stem {
+        Some(mode) if args.is_empty() && Mode::parse(&mode).is_some() => vec![mode, "--seed".into(), pid.to_string()],
+        _ => args.to_vec(),
+    }
+}
+
 fn main() {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let given: Vec<String> = std::env::args().skip(1).collect();
+    let exe = std::env::current_exe().unwrap_or_default();
+    let argv = stand_in_args(&exe, &given, std::process::id());
     let args = match parse_args(&argv) {
         Ok(a) => a,
         Err(e) => {
@@ -326,6 +342,20 @@ mod tests {
             assert_eq!(frames(mode, 7, 500), frames(mode, 7, 500), "{mode:?}");
             assert_ne!(frames(mode, 7, 500), frames(mode, 8, 500), "{mode:?}");
         }
+    }
+
+    /// Copied under a mode's name and started with no arguments (as the supervisor starts
+    /// `KAAVA_CLAUDE_PATH`), it runs that mode until killed, seeded by its process id.
+    #[test]
+    fn a_copy_named_after_a_mode_runs_that_mode_when_given_no_arguments() {
+        let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let exe = std::path::Path::new(r"C:\run\standin\claude-signals.exe");
+        assert_eq!(stand_in_args(exe, &[], 4242), s(&["claude-signals", "--seed", "4242"]));
+        assert_eq!(stand_in_args(std::path::Path::new(r"C:\x\Flood.EXE"), &[], 7), s(&["flood", "--seed", "7"]), "Windows names ignore case");
+        assert_eq!(stand_in_args(exe, &s(&["light", "5"]), 4242), s(&["light", "5"]), "arguments win");
+        assert_eq!(stand_in_args(std::path::Path::new(r"C:\x\kaava-loadgen.exe"), &[], 1), s(&[]), "its own name: the default mode");
+        let parsed = parse_args(&stand_in_args(exe, &[], 9)).unwrap();
+        assert_eq!((parsed.mode, parsed.seed, parsed.limit), (Mode::ClaudeSignals, 9, None));
     }
 
     #[test]

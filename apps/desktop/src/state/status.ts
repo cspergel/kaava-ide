@@ -150,6 +150,24 @@ export function countsLine(c: Counts, sep = ' · '): string {
   return parts.join(sep);
 }
 
+/**
+ * The two titles differ only in a spinner glyph: each is one glyph (not a letter, a digit or a
+ * space), a space and the same text, and the glyphs differ ("◐ Fix the build" and "◑ Fix the
+ * build"). Agent-agnostic: whether a glyph means working is the adapter's to say.
+ */
+export function spinnerOnly(before: string, after: string): boolean {
+  const a = SPINNER_PREFIX.exec(before);
+  const b = SPINNER_PREFIX.exec(after);
+  return a !== null && b !== null && a[1] !== b[1] && a[2] === b[2];
+}
+const SPINNER_PREFIX = /^([^\p{L}\p{N}\s]) (.*)$/su;
+
+/** The facts other than the title (the cursor, progress, a marker) are the same in `next` (or not in it: kept). */
+function sameFacts(kept: SessionSignals, next: SessionSignals): boolean {
+  const progress = next.progress === undefined || (kept.progress !== undefined && kept.progress.state === next.progress.state && kept.progress.value === next.progress.value);
+  return (next.cursorHidden === undefined || next.cursorHidden === kept.cursorHidden) && progress && (next.marker === undefined || next.marker === kept.marker);
+}
+
 interface Session {
   id: SessionId;
   project: ProjectKey;
@@ -244,9 +262,18 @@ export class StatusModel {
     }
   }
 
-  /** Applies one event, and notes each session state it changed (Recent Activity). */
-  apply(e: StatusEvent): void {
+  /** The event being applied changed only a title's spinner glyph (see `apply`). */
+  private quiet = false;
+
+  /**
+   * Applies one event, and notes each session state it changed (Recent Activity). Returns false
+   * when the event changed nothing any surface shows from the published view but the spinner
+   * glyph of a session's title (`spinnerOnly`): the view then need not be published again (the
+   * strip shows the title from the store's title signal, store.ts `titleOf`). True otherwise.
+   */
+  apply(e: StatusEvent): boolean {
     const before = new Map([...this.sessions.values()].map((s) => [s.id, s.state]));
+    this.quiet = false;
     this.applyEvent(e);
     for (const s of this.sessions.values()) {
       const was = before.get(s.id);
@@ -256,6 +283,7 @@ export class StatusModel {
       if (list.length > RECENT_MAX) list.length = RECENT_MAX;
       this.recent.set(s.project, list);
     }
+    return !this.quiet;
   }
 
   private applyEvent(e: StatusEvent): void {
@@ -330,31 +358,14 @@ export class StatusModel {
         if (s.state === 'starting') s.state = 'idle';
         return;
       case 'signals': {
-        // Values are kept until they change; a bell belongs to its own event only.
-        s.signals = { ...s.signals, ...e.signals, bell: e.signals.bell };
-        if (e.signals.title !== undefined) s.title = e.signals.title;
-        if (!s.agent && e.signals.title !== undefined) s.agent = this.agents.find((a) => a.detect({ program: s.program, title: s.title })) ?? null;
-        if (s.killed || s.state === 'ended' || s.exitCode !== undefined || s.reason) return;
-        const phase: Phase | 'unknown' = s.agent ? s.agent.classify(s.signals) : 'unknown';
-        if (phase === 'unknown') {
-          // Its program has written (a console sets its title): it is running, as its first
-          // activity would say, but the model does not guess more than Idle.
-          if (s.state === 'starting') s.state = 'idle';
-          return;
-        }
-        const before = s.state;
-        if (phase === 'waiting') this.needsYou(s, e.at);
-        else if (phase === 'working') {
-          this.answered(s);
-          s.state = 'working';
-        } else if (before === 'working' && !this.onScreen(s)) {
-          // A turn ended while the session was not on screen: Done, unseen.
-          this.finished(s, 'done', e.at);
-        } else {
-          if (before === 'working') s.pulse = s.project === this.current;
-          this.answered(s);
-          s.state = 'idle';
-        }
+        // Only the title's spinner glyph changed, and nothing else the signals carry: if the
+        // session's agent and state stay as they were too, the event is quiet. (On this path every
+        // alert, toast, arrival and pulse comes with a change of state: needsYou, finished, and
+        // the end of a turn on screen each set one.)
+        const spinner = e.signals.title !== undefined && s.title !== undefined && spinnerOnly(s.title, e.signals.title) && !e.signals.bell && sameFacts(s.signals, e.signals);
+        const was = { state: s.state, agent: s.agent };
+        this.applySignals(s, e);
+        this.quiet = spinner && was.state === s.state && was.agent === s.agent;
         return;
       }
       case 'inputSent':
@@ -374,6 +385,35 @@ export class StatusModel {
       case 'toastLater':
         this.dropToast(s.id);
         return;
+    }
+  }
+
+  /** A `signals` event: the latest facts kept, and the session's state by its agent's reading of them. */
+  private applySignals(s: Session, e: StatusEvent & { type: 'signals' }): void {
+    // Values are kept until they change; a bell belongs to its own event only.
+    s.signals = { ...s.signals, ...e.signals, bell: e.signals.bell };
+    if (e.signals.title !== undefined) s.title = e.signals.title;
+    if (!s.agent && e.signals.title !== undefined) s.agent = this.agents.find((a) => a.detect({ program: s.program, title: s.title })) ?? null;
+    if (s.killed || s.state === 'ended' || s.exitCode !== undefined || s.reason) return;
+    const phase: Phase | 'unknown' = s.agent ? s.agent.classify(s.signals) : 'unknown';
+    if (phase === 'unknown') {
+      // Its program has written (a console sets its title): it is running, as its first
+      // activity would say, but the model does not guess more than Idle.
+      if (s.state === 'starting') s.state = 'idle';
+      return;
+    }
+    const before = s.state;
+    if (phase === 'waiting') this.needsYou(s, e.at);
+    else if (phase === 'working') {
+      this.answered(s);
+      s.state = 'working';
+    } else if (before === 'working' && !this.onScreen(s)) {
+      // A turn ended while the session was not on screen: Done, unseen.
+      this.finished(s, 'done', e.at);
+    } else {
+      if (before === 'working') s.pulse = s.project === this.current;
+      this.answered(s);
+      s.state = 'idle';
     }
   }
 

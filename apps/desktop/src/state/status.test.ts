@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DELAY_TOAST_COLLAPSE } from '../design/tokens';
 import { CLAUDE, type AgentAdapter } from './agents';
-import { StatusModel, countsLine, publishThrottled, type Phase, type ProjectRowView, type StatusEvent } from './status';
+import { StatusModel, countsLine, publishThrottled, spinnerOnly, type Phase, type ProjectRowView, type StatusEvent } from './status';
 
 /**
  * A stand-in agent for the tests: Claude sessions, whose signals carry the phase as their marker.
@@ -606,5 +606,73 @@ describe('a session no adapter knows, shown (the rail of Task 9 showed it Starti
     expect(r.view().sessions.get(1)!.state).toBe('idle');
     r.do({ type: 'signals', session: 1, signals: { title: '◐ spinner-like', cursorHidden: true } });
     expect(r.view().sessions.get(1)!.state).toBe('idle');
+  });
+});
+
+describe('a title whose spinner glyph turns (the UI cost under live signals)', () => {
+  /** A Claude session (the real adapter) in `b`, working, with `a` current: the model and what `apply` says. */
+  function workingClaude(): { m: StatusModel; at: () => number; sig: (title: string, extra?: Record<string, unknown>) => boolean } {
+    const m = new StatusModel([CLAUDE]);
+    let now = 1_000;
+    const at = (): number => (now += 1_000);
+    m.apply({ type: 'spawned', at: at(), session: 1, project: 'a', program: 'claude' });
+    m.apply({ type: 'spawned', at: at(), session: 2, project: 'b', program: 'claude' });
+    m.apply({ type: 'shown', at: at(), session: 1 });
+    const sig = (title: string, extra: Record<string, unknown> = {}): boolean => m.apply({ type: 'signals', at: at(), session: 2, signals: { title, cursorHidden: false, ...extra } });
+    expect(sig('◐ Fix the build'), 'Working is a change').toBe(true);
+    return { m, at, sig };
+  }
+
+  it('spinnerOnly: one glyph, a space and the same text, the glyphs different', () => {
+    expect(spinnerOnly('◐ Fix the build', '◑ Fix the build')).toBe(true);
+    expect(spinnerOnly('⠋ x', '⠙ x')).toBe(true);
+    expect(spinnerOnly('◐ Fix the build', '◐ Fix the build'), 'the same title').toBe(false);
+    expect(spinnerOnly('◐ Fix the build', '◑ Fix the tests'), 'the text changed').toBe(false);
+    expect(spinnerOnly('Fix the build', 'Gix the build'), 'a letter is not a glyph').toBe(false);
+    expect(spinnerOnly('1 x', '2 x'), 'a digit is not a glyph').toBe(false);
+    expect(spinnerOnly('◐Fix', '◑Fix'), 'no space after the glyph').toBe(false);
+    expect(spinnerOnly('◐ x', 'x'), 'no glyph').toBe(false);
+  });
+
+  it('is quiet (nothing to publish) while the state stays Working, and keeps the latest title for the next publish', () => {
+    const { m, sig } = workingClaude();
+    for (let i = 0; i < 9; i++) expect(sig(i % 2 ? '◐ Fix the build' : '◑ Fix the build')).toBe(false);
+    const v = m.publish(name).sessions.get(2)!;
+    expect(v.state).toBe('working');
+    expect(v.title).toBe('◑ Fix the build');
+  });
+
+  it('is not quiet when the state changes, the text changes, a bell rings, or the cursor or progress changes', () => {
+    expect(workingClaude().sig('✳ Fix the build'), 'Working to Done: the glyph means idle').toBe(true);
+    expect(workingClaude().sig('◑ Fix the tests'), 'a new topic').toBe(true);
+    expect(workingClaude().sig('◑ Fix the build', { bell: true }), 'a bell').toBe(true);
+    expect(workingClaude().sig('◑ Fix the build', { cursorHidden: true }), 'the cursor hidden').toBe(true);
+    expect(workingClaude().sig('◑ Fix the build', { progress: { state: 1, value: 40 } }), 'progress').toBe(true);
+  });
+
+  it('a session no adapter knows is quiet on a spinner too, once it has left Starting', () => {
+    const m = new StatusModel([CLAUDE]);
+    m.apply({ type: 'spawned', at: 1, session: 1, project: 'a', program: 'shell' });
+    expect(m.apply({ type: 'signals', at: 2, session: 1, signals: { title: '◐ build' } }), 'Starting to Idle').toBe(true);
+    expect(m.apply({ type: 'signals', at: 3, session: 1, signals: { title: '◑ build' } })).toBe(false);
+  });
+
+  it('is not quiet when the turn of a spinner starts a session (Starting to Working), or brings it an agent', () => {
+    const m = new StatusModel([CLAUDE]);
+    m.apply({ type: 'spawned', at: 1, session: 1, project: 'a', program: 'claude', title: '◑ Fix the build' });
+    expect(m.apply({ type: 'signals', at: 2, session: 1, signals: { title: '◐ Fix the build' } }), 'Starting to Working').toBe(true);
+    // An adapter that knows its sessions by their title: the turn that first matches is a change.
+    const byTitle: AgentAdapter = { id: 'by-title', detect: (s) => s.title?.startsWith('◑') ?? false, classify: () => 'unknown' };
+    const n = new StatusModel([byTitle]);
+    n.apply({ type: 'spawned', at: 1, session: 1, project: 'a', program: 'other' });
+    expect(n.apply({ type: 'signals', at: 2, session: 1, signals: { title: '◐ x' } })).toBe(true);
+    expect(n.apply({ type: 'signals', at: 3, session: 1, signals: { title: '◑ x' } }), 'the agent is found').toBe(true);
+    expect(n.apply({ type: 'signals', at: 4, session: 1, signals: { title: '◐ x' } }), 'then quiet').toBe(false);
+  });
+
+  it('every other event is a change', () => {
+    const { m, at } = workingClaude();
+    expect(m.apply({ type: 'inputSent', at: at(), session: 2 })).toBe(true);
+    expect(m.apply({ type: 'windowFocus', at: at(), focused: false })).toBe(true);
   });
 });

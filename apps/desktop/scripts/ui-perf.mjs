@@ -10,7 +10,7 @@
 //                          [--layout focus|agents]   the preset to measure in, through the status
 //                          bar's switcher (a build without one is measured as it is)
 //       cases: g7 (K3, and K4 once projects exist), idle (K2), whole (K1, K8's supervisor),
-//       typical (K9), shots (CDP screenshots of the page as it is, then after clicking each
+//       signals (K1 under live signals: Claude sessions run by a stand-in), typical (K9), shots (CDP screenshots of the page as it is, then after clicking each
 //       project row in turn, into --shots DIR). Every case also counts the DOM (K6) and reads the
 //       window's size.
 //   node ui-perf.mjs bundle <distdir> [--out F --bin L --round N]   K7: the assets' sizes (raw, gzip)
@@ -328,12 +328,23 @@ async function drive(kase, out, f) {
       await shot(`${rows.length + 2}-queue`);
     }
     result.rows = rows;
-  } else if (kase === 'whole' || kase === 'typical') {
+  } else if (kase === 'whole' || kase === 'typical' || kase === 'signals') {
+    const marks0 = kase === 'signals' ? await page.evaluate(MARK_COUNTS) : null;
     const s = await sample(kase, seconds);
     const ui = group(s, 'UI');
     const sup = group(s, 'Supervisor');
     result.sample = s;
-    if (kase === 'whole') {
+    if (kase === 'signals') {
+      // K1 under live signals: 8 Claude sessions (the stand-in, kaava-loadgen claude-signals)
+      // and the flood. The chrome's publishes over the sample, and the tabs it shows Working.
+      const marks1 = await page.evaluate(MARK_COUNTS);
+      M['K1s.ui'] = ui?.cpuPct;
+      M['K1s.supervisor'] = sup?.cpuPct;
+      M['K1s.overhead'] = (ui?.cpuPct ?? Number.NaN) + (sup?.cpuPct ?? Number.NaN);
+      M['K1s.rendersPerSecond'] = +(((marks1['kaava:render'] ?? 0) - (marks0['kaava:render'] ?? 0)) / seconds).toFixed(2);
+      result.working = await page.evaluate(`document.querySelectorAll('#tabs button.tab[data-state="working"]').length`);
+      result.claudeTabs = await page.evaluate(`[...document.querySelectorAll('#tabs button.tab .label')].filter((l) => /Claude/.test(l.textContent)).length`);
+    } else if (kase === 'whole') {
       M['K1.ui'] = ui?.cpuPct;
       M['K1.supervisor'] = sup?.cpuPct;
       M['K1.overhead'] = (ui?.cpuPct ?? Number.NaN) + (sup?.cpuPct ?? Number.NaN);

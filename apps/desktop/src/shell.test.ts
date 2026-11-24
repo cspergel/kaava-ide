@@ -396,6 +396,61 @@ describe('signals from the supervisor (plan Task 13)', () => {
   });
 });
 
+describe('the UI cost under live signals: a spinner-only retitle', () => {
+  it('N spinner-only retitles publish nothing and render nothing but the strip title text; a state change publishes once', async () => {
+    const ws = await startApp(['focus', 'kitty', 'pause', 'snapshot', 'signals']);
+    ws.receive({ type: 'sessions', sessions: [session(1, A, 'claude'), session(2, A, 'claude'), session(3, B, 'claude')] });
+    ws.receive({ type: 'attached', session: session(1, A, 'claude'), kitty_flags: 0, cols: 80, rows: 24 });
+    for (const id of [1, 2, 3]) ws.receive({ type: 'signals', session_id: id, title: '◐ Fix the build', cursor_hidden: false });
+    const tt = document.querySelector('#strip .tt')!;
+    await vi.waitFor(() => expect(tabButtons()[0].dataset.state).toBe('working'));
+    expect(tt.textContent).toBe('Alpha — ◐ Fix the build');
+    const quiet = (): Promise<void> => new Promise((r) => setTimeout(r, 300)); // the throttle's window, and then some
+    await quiet();
+
+    const counters = (globalThis as { kaavaCounters?: { render: number } }).kaavaCounters!;
+    const { options } = await import('preact');
+    let renders = 0;
+    const diffed = options.diffed;
+    options.diffed = (vnode) => {
+      if (typeof vnode.type === 'function') renders++;
+      diffed?.(vnode);
+    };
+    const seen: MutationRecord[] = [];
+    const changes = new MutationObserver((records) => seen.push(...records));
+    changes.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+    const published = counters.render;
+    try {
+      const N = 20;
+      for (let i = 1; i <= N; i++) {
+        const glyph = i % 2 ? '◑' : '◐';
+        // The shown session, one hidden in the same project, and one in the other project.
+        for (const id of [1, 2, 3]) ws.receive({ type: 'signals', session_id: id, title: `${glyph} Fix the build`, cursor_hidden: false });
+        await new Promise((r) => setTimeout(r, 0)); // each in a task of its own, as the socket's messages come
+      }
+      await quiet();
+      const records = [...seen, ...changes.takeRecords()];
+      expect(counters.render - published, 'no publish').toBe(0);
+      expect(renders, 'no component rendered').toBe(0);
+      expect(tt.textContent, 'the strip shows the latest title').toBe('Alpha — ◐ Fix the build');
+      expect(records.length, 'the strip title changed').toBeGreaterThan(0);
+      const outside = records.filter((r) => !(r.type === 'characterData' && tt.contains(r.target)));
+      expect(outside.map((r) => `${r.type} ${(r.target as Element).id ?? ''} ${r.target.nodeName}`), 'nothing but the strip title text').toEqual([]);
+
+      // A state change (Working to Idle: the turn ended, on screen) still publishes, once.
+      ws.receive({ type: 'signals', session_id: 1, title: '✳ Fix the build', cursor_hidden: false });
+      await quiet();
+      expect(counters.render - published).toBe(1);
+      expect(tabButtons()[0].dataset.state).toBe('idle');
+      expect(tt.textContent).toBe('Alpha — ✳ Fix the build');
+      expect(renders).toBeGreaterThan(0);
+    } finally {
+      changes.disconnect();
+      options.diffed = diffed;
+    }
+  });
+});
+
 describe('the terminal panel, the tab states and the layout switcher (plan Task 8)', () => {
   it("a tab's glyph and word follow its session's state, on the same button", async () => {
     const ws = await twoProjects();

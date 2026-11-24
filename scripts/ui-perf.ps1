@@ -19,6 +19,11 @@
              unfocused, and over 10 s of each: animation frames asked for, style recalcs, layouts,
              task time, kaava:fit and kaava:render marks
     whole    K1, K8's supervisor share: the agents-all-day load (8 claude-like + 1 flood)
+    signals  K1 under live signals: the same load with the 8 sessions started as Claude
+             sessions, run by a stand-in (kaava-loadgen copied as claude-signals.exe, under
+             KAAVA_CLAUDE_PATH in the scratch supervisor's environment): Claude-like output with
+             Claude Code's title and cursor signals, so the UI shows them Working and retitles
+             each about once a second. K1 counts both cases
     typical  K9: 8 claude-like, the UI's memory
     echo     K8's echo latency: kaava-echo-bench --scenario flood (its idle case, then under the load; no UI)
     bundle   K7: the bin's built asset sizes (once per bin, not per round)
@@ -101,7 +106,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $env:PATH = (Join-
 # `-File` hands a comma list over as one string.
 $Case = @($Case | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Bin = @($Bin | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'typical', 'echo', 'bundle', 'shots') -notcontains $c) { throw "unknown case $c" } }
+foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'typical', 'echo', 'bundle', 'shots') -notcontains $c) { throw "unknown case $c" } }
 
 function Build-Bin {
   if (-not $Label) {
@@ -323,14 +328,26 @@ $loads = @{
   g7      = @{ Spec = 'claude-like:8,flood,fill10000,quiet4m'; Sessions = 11; Wait = 8 }
   idle    = @{ Spec = 'idle:9'; Sessions = 9; Wait = 3 }
   whole   = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
+  # The 8 as Claude sessions (the stand-in below), then the flood.
+  signals = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 3 }
   typical = @{ Spec = 'claude-like:8'; Sessions = 8; Wait = 3 }
   # A shell, then two Claude sessions (the replayer under -ClaudePath), in the folders of -Cwds.
   shots   = @{ Spec = 'idle,claude-session:2'; Sessions = 3; Wait = 3 }
 }
 
-function Start-ScratchSupervisor([string]$binDir, [string]$state) {
+# The signals case's Claude: kaava-loadgen of the tool bin copied as claude-signals.exe, which
+# then runs that mode when the supervisor starts it with no arguments (kaava-loadgen `stand_in_args`).
+function Get-SignalsStandIn([string]$binDir) {
+  $dir = Join-Path $Out 'standin'
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  $exe = Join-Path $dir 'claude-signals.exe'
+  Copy-Item -LiteralPath (Join-Path (Get-ToolDir $binDir) 'kaava-loadgen.exe') -Destination $exe -Force
+  return $exe
+}
+
+function Start-ScratchSupervisor([string]$binDir, [string]$state, [string]$claude = $ClaudePath) {
   $env:KAAVA_STATE_DIR = $state
-  if ($ClaudePath) { $env:KAAVA_CLAUDE_PATH = $ClaudePath }
+  if ($claude) { $env:KAAVA_CLAUDE_PATH = $claude }
   $sup = Start-Process -FilePath (Join-Path $binDir 'kaava-supervisor.exe') -ArgumentList 'run' -PassThru -WindowStyle Hidden
   $t = [Diagnostics.Stopwatch]::StartNew()
   while (-not (Test-Path (Join-Path $state 'supervisor.json')) -and $t.Elapsed.TotalSeconds -lt 20) { Start-Sleep -Milliseconds 100 }
@@ -364,7 +381,8 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
   $errFile = Join-Path $run 'driver.err'
   $outFile = Join-Path $run 'driver.out'
   try {
-    $sup = Start-ScratchSupervisor $binDir $state
+    $claude = if ($kase -eq 'signals') { Get-SignalsStandIn $binDir } else { $ClaudePath }
+    $sup = Start-ScratchSupervisor $binDir $state $claude
     $spec = $L.Spec -replace 'claude-like', $ClaudeMode
     if ($Cwds) { $env:UI_PERF_CWDS = $Cwds }
     $ids = node $driver load $state (Get-ToolDir $binDir) $spec '160x45' $run

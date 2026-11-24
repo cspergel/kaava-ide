@@ -1,9 +1,13 @@
 // Renders the chrome's components into jsdom for tests, synchronously: a state change is on the
-// page as soon as it is made (Preact's `debounceRendering` runs the render at once). No testing
+// page as soon as it is made (Preact's `debounceRendering` runs the render at once, and a signal
+// bound to a text node is written at once). No testing
 // library: tests query the DOM by role, name, words and meaningful classes.
 import { options, render, type ComponentChild } from 'preact';
 
 options.debounceRendering = (cb) => cb();
+// A signal bound to a text node (the strip's title) is written by @preact/signals after two
+// microtasks, or through this hook when set: at once in tests, as the renders above.
+(options as { requestAnimationFrame?: (cb: () => void) => void }).requestAnimationFrame = (cb) => cb();
 
 /** Renders `node` into a fresh container in the document; `unmount` removes both. */
 export function mount(node: ComponentChild): { root: HTMLElement; unmount: () => void } {

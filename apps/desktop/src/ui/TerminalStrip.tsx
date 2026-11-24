@@ -3,6 +3,7 @@
 // session, Close tab). Also the tab row's + menu (a new session in the current project). The
 // panel's gold frame is CSS (`:focus-within`): a repaint on a focus change, nothing at idle.
 import type { JSX } from 'preact';
+import { useComputed } from '@preact/signals';
 import { launchers, programLabel } from '../state/agents';
 import type { Actions, Rect, Store } from '../state/store';
 import { Icon } from './icons';
@@ -14,18 +15,29 @@ interface Props {
   actions: Actions;
 }
 
-export function TerminalStrip({ store }: Props): JSX.Element {
+/**
+ * "Project — title": the title the program set (the store's title signal for the session), else
+ * the published one, else the supervisor's. Bound to the strip's one text node, so a title whose
+ * spinner glyph turns changes that text node only: the strip itself does not render again.
+ */
+function stripTitle(store: Store): string {
   const project = store.current.value;
   const id = store.shown.value;
-  const facts = store.sessions.value.find((s) => s.id === id);
-  const title = id === null ? null : (store.status.value.sessions.get(id)?.title ?? facts?.title ?? null);
   const name = project === null ? 'Kaava' : projectName(store, project);
+  const title = id === null ? null : (store.titleOf(id).value ?? store.status.value.sessions.get(id)?.title ?? store.sessions.value.find((s) => s.id === id)?.title ?? null);
+  return title ? `${name} — ${title}` : name;
+}
+
+export function TerminalStrip({ store }: Props): JSX.Element {
+  const id = store.shown.value;
+  const facts = store.sessions.value.find((s) => s.id === id);
+  const text = useComputed(() => stripTitle(store));
   const open = store.overlay.value?.kind === 'session';
   return (
     <>
       <span class="title">
         <Icon name="terminal" />
-        <span class="tt">{title ? `${name} — ${title}` : name}</span>
+        <span class="tt">{text}</span>
       </span>
       {facts && <span class="role">{programLabel(facts.program)}</span>}
       {facts && (

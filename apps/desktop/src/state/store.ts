@@ -6,7 +6,8 @@
 // - The chrome only reads, and calls actions. It holds no session state of its own.
 //
 // The status model's view is published at most 4 times a second (publishThrottled, leading and
-// trailing; one timer, armed only while something changes). Output frames never touch the store.
+// trailing; one timer, armed only while something changes), and not at all for an event that only
+// turned a title's spinner glyph (`titleOf`). Output frames never touch the store.
 import { computed, signal, type ReadonlySignal, type Signal } from '@preact/signals';
 import type { Program } from '../protocol';
 import { Projects, type ProjectInfo, type ProjectKey } from './projects';
@@ -104,7 +105,14 @@ export interface Store {
   overlay: Signal<Overlay | null>;
   /** The folders seen so far (main.ts adds each session's). */
   model: Projects;
-  /** Applies a status event and publishes (throttled). */
+  /**
+   * The title the session's program set (its signals), one signal per session, undefined until
+   * one comes. The strip binds the shown session's to its one text node, so a title whose spinner
+   * glyph turns (once a second per working agent) changes that text node and nothing else: such an
+   * event is not published (StatusModel.apply).
+   */
+  titleOf(session: SessionId): ReadonlySignal<string | undefined>;
+  /** Applies a status event and publishes (throttled), unless it changed only a title's spinner glyph. */
   feed(event: StatusEvent): void;
   /** Publishes now (tests, and a layout switch that should show the latest at once). */
   publishNow(): void;
@@ -127,6 +135,12 @@ export function createStore(opts: { layout?: Layout; recent?: readonly string[];
     status.value = tracker.publish(nameOf);
   };
   const publish = publishThrottled(publishNow, opts.publishMs ?? PUBLISH_MS);
+  const titles = new Map<SessionId, Signal<string | undefined>>();
+  const titleOf = (session: SessionId): Signal<string | undefined> => {
+    let t = titles.get(session);
+    if (!t) titles.set(session, (t = signal<string | undefined>(undefined)));
+    return t;
+  };
   const layout = signal<Layout>(opts.layout ?? 'agents');
   const narrow = signal(false);
   return {
@@ -142,9 +156,11 @@ export function createStore(opts: { layout?: Layout; recent?: readonly string[];
     status,
     overlay: signal<Overlay | null>(null),
     model,
+    titleOf,
     feed(event) {
-      tracker.apply(event);
-      publish();
+      if (event.type === 'signals' && event.signals.title !== undefined) titleOf(event.session).value = event.signals.title;
+      if (event.type === 'removed') titles.delete(event.session);
+      if (tracker.apply(event)) publish();
     },
     publishNow,
   };
