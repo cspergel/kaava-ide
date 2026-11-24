@@ -40,6 +40,7 @@ import { loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/
 import type { SessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
 import { bindTabState, tabParts } from './ui/tabState';
+import { FALLBACK_FONT, fontOptions, isTerminalFont, sameFont, type TerminalFont } from './terminalFont';
 
 /** What ensure_supervisor and find_supervisor return: the endpoint's port and token, nothing else. */
 interface Connection {
@@ -65,6 +66,8 @@ interface Tab {
   unbind: () => void;
   /** Its first output while shown was told to the status model (`output`). */
   drewOutput: boolean;
+  /** The terminal font it was last given (a hidden tab is given a new one when next shown). */
+  font: TerminalFont;
 }
 
 /**
@@ -97,8 +100,10 @@ function openLink(ev: MouseEvent, uri: string): void {
 }
 
 const TERMINAL_OPTIONS: ITerminalOptions = {
-  allowProposedApi: true, cursorBlink: true, fontSize: 14, scrollback: 10_000, theme: TERMINAL_THEME,
-  fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, monospace', // canvas renderers can't read CSS vars
+  allowProposedApi: true, cursorBlink: true, scrollback: 10_000, theme: TERMINAL_THEME,
+  // The user's Windows Terminal font (lib.rs `terminal_font`, read-only), Cascadia Mono 12pt until
+  // it is read or when WT sets none. Canvas renderers can't read CSS vars, so it is set here.
+  ...fontOptions(FALLBACK_FONT),
   // OSC 8 hyperlinks: xterm.js's default asks with confirm() and opens a popup window.
   linkHandler: { activate: openLink, allowNonHttpProtocols: false },
 };
@@ -217,7 +222,7 @@ const setOffline = (offline: boolean): void => {
  * A terminal that is never shown (`visibility: hidden`) but laid out like a visible pane: its fit
  * says what size a new tab will be, before the tab exists (spawnSize).
  */
-const measure = (() => {
+const measurer = (() => {
   const pane = document.createElement('div');
   pane.className = 'pane measure';
   pane.setAttribute('aria-hidden', 'true');
@@ -226,8 +231,44 @@ const measure = (() => {
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(pane);
-  return () => spawnSize(fit.proposeDimensions());
+  return { term, size: () => spawnSize(fit.proposeDimensions()) };
 })();
+const measure = measurer.size;
+
+/** The font every terminal has (or is given when next shown): Windows Terminal's, once read. */
+let terminalFont: TerminalFont = FALLBACK_FONT;
+
+function giveFont(tab: Tab): void {
+  tab.font = terminalFont;
+  tab.term.options = fontOptions(terminalFont);
+}
+
+/**
+ * The font `terminal_font` replied with. A new one goes to new tabs and the measure terminal (so
+ * spawns are sized for it), and to the shown terminal, which is fitted once (its new size goes to
+ * the PTY as any resize); hidden tabs are resized to the shown one in idle time, as after a layout
+ * switch, and given the font itself when shown. The same font again does nothing.
+ */
+function applyTerminalFont(reply: unknown): void {
+  if (!isTerminalFont(reply)) return;
+  store.terminalFont.value = reply;
+  if (sameFont(reply, terminalFont)) return;
+  terminalFont = reply;
+  Object.assign(TERMINAL_OPTIONS, fontOptions(reply));
+  measurer.term.options = fontOptions(reply);
+  if (active) {
+    giveFont(active);
+    fitTab(active);
+  }
+  scheduleHiddenRefit();
+}
+const readTerminalFont = (): void => {
+  invoke<unknown>('terminal_font').then(applyTerminalFont, (err: unknown) => console.warn('could not read the terminal font', err));
+};
+readTerminalFont();
+// Re-read when the window gets focus (not on a timer, no watcher): a font changed in Windows
+// Terminal applies when the user comes back to Kaava.
+window.addEventListener('focus', readTerminalFont);
 
 const webglOps: WebglOps<Tab> = {
   holds: (tab) => tab.webgl !== null,
@@ -412,7 +453,7 @@ function createTab(info: SessionInfo): Tab {
   // The state glyph and word, kept by one signals effect on this same button.
   const unbind = bindTabState(tabParts(button), store, id);
 
-  const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false, project, activity: false, unbind, drewOutput: false };
+  const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false, project, activity: false, unbind, drewOutput: false, font: terminalFont };
   // A snapshot is drawn at the size it was taken at; once it is, the tab shown is fitted to its
   // pane (xterm.js reflows it; the supervisor's engine does the same when the resize reaches it),
   // and the PTY is told at once if that changed the size. A hidden tab is fitted when shown.
@@ -546,6 +587,9 @@ function activate(tab: Tab, measure = 'kaava:switch'): void {
   }
   // A switch still waiting for its catch-up is over (the catch-up may never come: a pause dropped it).
   for (const t of order) t.view.onCaughtUp = undefined;
+  // A font that changed while it was hidden: given now that it is laid out (a hidden pane cannot
+  // measure its cells), before the fit.
+  if (!sameFont(tab.font, terminalFont)) giveFont(tab);
   // WebGL before the fit: its cells are whole device pixels and the DOM renderer's are not, so the
   // two fit a pane to different sizes.
   if (!webglOps.holds(tab)) webglOps.load(tab);

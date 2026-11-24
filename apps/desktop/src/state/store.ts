@@ -11,6 +11,7 @@
 import { computed, signal, type ReadonlySignal, type Signal } from '@preact/signals';
 import type { Program } from '../protocol';
 import type { Theme } from '../design/theme';
+import type { TerminalFont } from '../terminalFont';
 import { Projects, type ProjectInfo, type ProjectKey } from './projects';
 import { StatusModel, publishThrottled, type SessionId, type StatusEvent, type StatusView } from './status';
 
@@ -110,6 +111,8 @@ export interface Store {
   ambient: Signal<boolean>;
   /** The window is maximized (the caption's middle button shows Restore). main.ts follows the window. */
   maximized: Signal<boolean>;
+  /** The terminal font read from Windows Terminal (Customize says which), null until read. */
+  terminalFont: Signal<TerminalFont | null>;
   /** The window is narrower than 960 px: the sidebar collapses (DESIGN §3). main.ts follows matchMedia. */
   narrow: Signal<boolean>;
   /** The sidebar shows icons only: in Focus, or in a narrow window. */
@@ -170,6 +173,7 @@ export function createStore(opts: { layout?: Layout; theme?: Theme; ambient?: bo
     osDark: signal(true),
     ambient: signal(opts.ambient ?? true),
     maximized: signal(false),
+    terminalFont: signal<TerminalFont | null>(null),
     narrow,
     collapsed: computed(() => layout.value === 'focus' || narrow.value),
     recent: signal<readonly string[]>(opts.recent ?? []),

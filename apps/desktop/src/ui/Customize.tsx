@@ -1,8 +1,10 @@
 // The top bar's theme button and the header's Customize menu (DESIGN §2, §4, §12; plan Task 10).
-// Customize has only rows that work today: Appearance (Theme: Dark · Light · Auto; Ambient light)
-// and Layout & panels (Focus · Agents). Its other rows wait for what they control.
+// Customize has only rows that work today: Appearance (Theme: Dark · Light · Auto; Ambient light;
+// the terminal font read from Windows Terminal, said, not chosen) and Layout & panels (Focus ·
+// Agents). Its other rows wait for what they control.
 import type { JSX } from 'preact';
 import { flippedTheme, shownTheme, type Theme } from '../design/theme';
+import { fontLabel } from '../terminalFont';
 import type { Actions, Layout, Rect, Store } from '../state/store';
 import { Icon } from './icons';
 import { Popover, rectOf, type CloseReason } from './Popover';
@@ -55,6 +57,7 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
   const theme = store.theme.value;
   const layout = store.layout.value;
   const ambient = store.ambient.value;
+  const font = store.terminalFont.value;
   return (
     <Popover anchor={anchor} align="end" role="menu" label="Customize" class="menu customize-menu" trigger="customize" onClose={onClose}>
       <div class="menu-title" id="cz-theme">
@@ -72,6 +75,11 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
         <span class="lbl">Ambient light</span>
         <span class="hint">{ambient ? 'On' : 'Off'}</span>
       </button>
+      {font && (
+        <div class="menu-note" title="Read from your Windows Terminal profile. Kaava never writes to Windows Terminal's settings.">
+          Terminal font: {fontLabel(font)}
+        </div>
+      )}
       <div class="menu-sep" />
       <div class="menu-title" id="cz-layout">
         Layout &amp; panels

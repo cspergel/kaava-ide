@@ -265,6 +265,7 @@
 .menu-row .hint { color: var(--k-text-muted); font-size: var(--k-fs-xs); white-space: nowrap; }
 .menu-title { font-size: var(--k-fs-xs); font-weight: var(--k-fw-semibold); color: var(--k-text-muted); padding: var(--k-space-4) var(--k-space-5) var(--k-space-2); }
 .customize { height: 36px; gap: var(--k-space-4); }
+.menu-note { font-size: var(--k-fs-xs); color: var(--k-text-secondary); padding: var(--k-space-3) var(--k-space-5); }
 .menu-sep { height: 1px; background: var(--k-border-subtle); margin: var(--k-space-3) var(--k-space-2); }
 .pathpop { width: 340px; padding: 0; }
 .pathpop .pathbox { margin: 0; border: 0; background: transparent; }

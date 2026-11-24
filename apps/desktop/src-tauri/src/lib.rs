@@ -4,6 +4,7 @@
 use std::sync::Mutex;
 
 pub mod desktop_log;
+pub mod wt_font;
 
 use desktop_log::Exit;
 use kaava_ipc::{Endpoint, endpoint, launcher, paths};
@@ -99,6 +100,19 @@ mod caret {
     pub fn settings() -> (bool, u32) {
         (true, 600)
     }
+}
+
+/// The terminal's font and size from the user's Windows Terminal profile, read-only (wt_font.rs):
+/// asked at start and whenever the window gets focus. Never fails: the fallback is Cascadia Mono 12pt.
+#[tauri::command]
+async fn terminal_font() -> wt_font::TerminalFont {
+    tauri::async_runtime::spawn_blocking(|| {
+        let Some(local) = std::env::var_os("LOCALAPPDATA") else { return wt_font::TerminalFont::fallback() };
+        let shell = wt_font::shell_on(&std::env::var_os("PATH").unwrap_or_default());
+        wt_font::resolve(wt_font::read_first(&wt_font::settings_paths(std::path::Path::new(&local))).as_deref(), shell)
+    })
+    .await
+    .unwrap_or_else(|_| wt_font::TerminalFont::fallback())
 }
 
 /// WebView2's `COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN`: a key pressed with Alt (WM_SYSKEYDOWN).
@@ -199,7 +213,7 @@ pub fn run() {
         // First: a second Kaava focuses this window and exits before it builds anything.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| focus_main_window(app)))
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![ensure_supervisor, find_supervisor, caret_blink])
+        .invoke_handler(tauri::generate_handler![ensure_supervisor, find_supervisor, caret_blink, terminal_font])
         .setup(|app| Ok(open_main_window(app.handle())?))
         .build(tauri::generate_context!());
     let app = match app {

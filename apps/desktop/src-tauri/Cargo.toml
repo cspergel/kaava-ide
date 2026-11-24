@@ -13,6 +13,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 kaava-ipc = { path = "../../../crates/kaava-ipc" }
 serde.workspace = true
+# Windows Terminal's settings (wt_font.rs): already in the build, through tauri.
+serde_json.workspace = true
 tauri = { version = "2", features = [] }
 # A second launch focuses the running window and exits.
 tauri-plugin-single-instance = "2"
