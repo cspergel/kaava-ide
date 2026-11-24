@@ -209,6 +209,7 @@ BADGES = [  # (label, text, fill)
     ("Needs you badge", "color.status.onAttention", "color.status.attention"),
     ("Failed badge", "color.status.onError", "color.status.error"),
     ("Done badge", "color.status.done", "color.status.doneRow"),
+    ("Close button, hovered", "color.caption.onClose", "color.caption.closeHover"),
 ]
 
 

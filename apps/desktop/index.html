@@ -10,7 +10,9 @@
          "Architecture"). The chrome (src/ui, Preact) renders into its own containers only; #tabs
          and #panes belong to main.ts. -->
     <div id="app" class="app" data-layout="agents">
-      <header id="topbar" class="topbar"></header>
+      <!-- Kaava's own title bar (the window has no native frame): every part of it that is not a
+           control drags the window, and a double-click there maximizes it (Tauri's drag region). -->
+      <header id="topbar" class="topbar" data-tauri-drag-region="deep"></header>
       <nav id="sidebar" class="sidebar" aria-label="Workspaces"></nav>
       <section class="work">
         <div id="header" class="header"></div>

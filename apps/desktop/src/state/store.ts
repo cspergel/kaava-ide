@@ -55,6 +55,10 @@ export interface Actions {
   setTheme(theme: Theme): void;
   /** The sidebar's ambient light on or off (`kaava.ambient`, `<html data-ambient>`). */
   setAmbient(on: boolean): void;
+  /** The caption buttons of Kaava's own title bar (plan Task 11). */
+  minimize(): void;
+  toggleMaximize(): void;
+  closeWindow(): void;
   /** For the status model's events the chrome causes (Mark all seen, Later, the toast's timer). */
   feed(event: StatusEvent): void;
 }
@@ -104,6 +108,8 @@ export interface Store {
   /** Windows asks for dark (`prefers-color-scheme: dark`): what auto shows. main.ts follows matchMedia. */
   osDark: Signal<boolean>;
   ambient: Signal<boolean>;
+  /** The window is maximized (the caption's middle button shows Restore). main.ts follows the window. */
+  maximized: Signal<boolean>;
   /** The window is narrower than 960 px: the sidebar collapses (DESIGN §3). main.ts follows matchMedia. */
   narrow: Signal<boolean>;
   /** The sidebar shows icons only: in Focus, or in a narrow window. */
@@ -163,6 +169,7 @@ export function createStore(opts: { layout?: Layout; theme?: Theme; ambient?: bo
     theme: signal<Theme>(opts.theme ?? 'dark'),
     osDark: signal(true),
     ambient: signal(opts.ambient ?? true),
+    maximized: signal(false),
     narrow,
     collapsed: computed(() => layout.value === 'focus' || narrow.value),
     recent: signal<readonly string[]>(opts.recent ?? []),

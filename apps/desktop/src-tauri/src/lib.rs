@@ -101,6 +101,18 @@ mod caret {
     }
 }
 
+/// WebView2's `COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN`: a key pressed with Alt (WM_SYSKEYDOWN).
+const SYSTEM_KEY_DOWN: i32 = 2;
+const VK_SPACE: u32 = 0x20;
+
+/// Whether a key WebView2 reports (`kind`, `virtual_key`, Ctrl held) is Alt+Space: Kaava's window
+/// then shows its system menu, as Windows Terminal does (its default `openSystemMenu` binding), and
+/// the page never sees the key. AltGr chords arrive as plain key downs; Ctrl+Alt+Space is left to
+/// the PTY, as are Alt with any other key and every key up.
+fn opens_system_menu(kind: i32, virtual_key: u32, ctrl: bool) -> bool {
+    kind == SYSTEM_KEY_DOWN && virtual_key == VK_SPACE && !ctrl
+}
+
 /// The file in the state directory that the window's own stdout and stderr go to.
 pub const DESKTOP_LOG: &str = "desktop.log";
 /// A log bigger than this is started afresh when Kaava starts.
@@ -238,10 +250,16 @@ fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
     // general autofill (on by default in WebView2): it would offer suggestions on xterm.js's textarea.
     let window = WebviewWindowBuilder::from_config(app, &config)?.enable_clipboard_access().general_autofill_enabled(false).build()?;
     // Both run on the window's thread, in this order.
-    window.with_webview(|webview| {
+    // Kaava draws its own title bar (`decorations: false`): Alt+Space still opens the system menu.
+    #[cfg(windows)]
+    let hwnd = window.hwnd()?.0 as isize;
+    #[cfg(not(windows))]
+    let hwnd = 0isize;
+    window.with_webview(move |webview| {
         webview2::disable_browser_shortcuts(&webview);
         webview2::disable_tracking_prevention(&webview);
         webview2::log_process_failures(&webview);
+        webview2::system_menu_on_alt_space(&webview, hwnd);
     })?;
     window.navigate(app_url)?;
     let minimized = Mutex::new(Minimized::default());
@@ -400,6 +418,44 @@ mod webview2 {
         }
     }
 
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+        fn GetKeyState(virtual_key: i32) -> i16;
+    }
+    const WM_SYSCOMMAND: u32 = 0x0112;
+    const SC_KEYMENU: usize = 0xF100;
+    const VK_CONTROL: i32 = 0x11;
+
+    /// Alt+Space (`crate::opens_system_menu`) opens the window's system menu: the key is marked
+    /// handled, so the page never sees it, and the window is sent the command Windows itself sends
+    /// for Alt+Space (WM_SYSCOMMAND SC_KEYMENU with a space), which shows the menu at its corner.
+    pub fn system_menu_on_alt_space(webview: &PlatformWebview, hwnd: isize) {
+        let handler = webview2_com::AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            // SAFETY: COM calls on the event's own arguments, on the window's thread; GetKeyState
+            // and PostMessageW only read the keyboard state and queue a message to our window.
+            unsafe {
+                let mut kind = Default::default();
+                args.KeyEventKind(&mut kind)?;
+                let mut key = 0u32;
+                args.VirtualKey(&mut key)?;
+                let ctrl = GetKeyState(VK_CONTROL) < 0;
+                if crate::opens_system_menu(kind.0, key, ctrl) {
+                    args.SetHandled(true)?;
+                    PostMessageW(hwnd, WM_SYSCOMMAND, SC_KEYMENU, crate::VK_SPACE as isize);
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0;
+        // SAFETY: as above.
+        let result = unsafe { webview.controller().add_AcceleratorKeyPressed(&handler, &mut token) };
+        if let Err(e) = result {
+            eprintln!("could not watch for Alt+Space (the system menu): {e}");
+        }
+    }
+
     /// The window was minimized (`true`) or restored (`false`): see `Minimized` in lib.rs.
     pub fn set_minimized(webview: &PlatformWebview, minimized: bool) {
         let level = if minimized { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
@@ -424,6 +480,7 @@ mod webview2 {
     pub fn disable_tracking_prevention(_webview: &PlatformWebview) {}
     pub fn log_process_failures(_webview: &PlatformWebview) {}
     pub fn set_minimized(_webview: &PlatformWebview, _minimized: bool) {}
+    pub fn system_menu_on_alt_space(_webview: &PlatformWebview, _hwnd: isize) {}
 }
 
 #[cfg(test)]
@@ -540,6 +597,46 @@ mod tests {
         assert_eq!(exit_of(&RunEvent::Ready), None);
         assert_eq!(exit_of(&RunEvent::Resumed), None);
         assert_eq!(exit_of(&RunEvent::MainEventsCleared), None);
+    }
+
+    /// Kaava draws its own title bar (DESIGN §2, plan Task 11): the main window has no native frame,
+    /// and its page may move, minimize, maximize and close the window and know whether it is
+    /// maximized, and nothing else of the window or its events.
+    #[test]
+    fn the_main_window_is_frameless_and_its_page_holds_only_the_caption_permissions() {
+        let (_, window) = config();
+        assert!(!window.decorations, "the main window is undecorated");
+        assert!(window.resizable && window.maximizable && window.minimizable, "Snap, Win+Z and the resize borders need all three");
+        let capability: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        let mut core: Vec<&str> = capability["permissions"].as_array().unwrap().iter().filter_map(|p| p.as_str()).filter(|p| p.starts_with("core:")).collect();
+        core.sort_unstable();
+        assert_eq!(
+            core,
+            [
+                "core:event:allow-listen",
+                "core:event:allow-unlisten",
+                "core:window:allow-close",
+                "core:window:allow-internal-toggle-maximize",
+                "core:window:allow-is-maximized",
+                "core:window:allow-minimize",
+                "core:window:allow-start-dragging",
+                "core:window:allow-toggle-maximize",
+            ]
+        );
+    }
+
+    /// Alt+Space opens the window's system menu, as in Windows Terminal (its `openSystemMenu`):
+    /// WebView2 reports it as a system key down, so the page (and the PTY) never sees it. AltGr
+    /// chords are not system keys, and Ctrl+Alt+Space, Alt with another key, or a key-up are not it.
+    #[test]
+    fn only_alt_space_down_opens_the_system_menu() {
+        const SYSTEM_KEY_DOWN: i32 = 2;
+        assert!(opens_system_menu(SYSTEM_KEY_DOWN, 0x20, false));
+        assert!(!opens_system_menu(SYSTEM_KEY_DOWN, 0x20, true), "Ctrl+Alt+Space reaches the PTY");
+        assert!(!opens_system_menu(SYSTEM_KEY_DOWN, 0x41, false), "Alt+A reaches the PTY");
+        assert!(!opens_system_menu(0, 0x20, false), "a plain Space");
+        assert!(!opens_system_menu(1, 0x20, false), "a key up");
+        assert!(!opens_system_menu(3, 0x20, false), "a system key up");
     }
 
     #[test]

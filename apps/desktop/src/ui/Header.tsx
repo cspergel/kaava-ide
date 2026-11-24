@@ -1,9 +1,10 @@
 // The header row (breadcrumb: project ▾ / session, and at the right the status pill and Customize),
-// the top bar (brand, the Terminal view, the theme button and the bell), and the project menu the
-// breadcrumb opens.
+// the top bar (brand, the Terminal view, the theme button, the bell and the caption buttons: the
+// window's own title bar), and the project menu the breadcrumb opens.
 import type { JSX } from 'preact';
 import type { Actions, Rect, Store } from '../state/store';
 import { Bell, StatusPill } from './Alerts';
+import { CaptionButtons } from './Caption';
 import { CustomizeButton, ThemeButton } from './Customize';
 import { Icon } from './icons';
 import { Popover, rectOf, type CloseReason } from './Popover';
@@ -26,10 +27,11 @@ export function TopBar(props: Props): JSX.Element {
         <Icon name="terminal" />
         Terminal
       </span>
-      {/* The right of the bar: the theme and the bell; Task 11 adds the Windows caption buttons after them. */}
+      {/* The right of the bar: the theme, the bell, and the Windows caption buttons. */}
       <div class="top-right">
         <ThemeButton {...props} />
         <Bell {...props} />
+        <CaptionButtons {...props} />
       </div>
     </>
   );

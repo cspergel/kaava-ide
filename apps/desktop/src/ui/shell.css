@@ -57,7 +57,15 @@
   background: var(--k-surface-selected); color: var(--k-text-accent); border: 1px solid var(--k-border-accent); font-weight: var(--k-fw-medium);
 }
 /* The right of the bar: the theme, the bell, and the Windows caption buttons (plan Task 11). */
-.top-right { margin-left: auto; display: flex; align-items: center; gap: var(--k-space-3); height: 100%; padding-right: var(--k-space-4); }
+.top-right { margin-left: auto; display: flex; align-items: center; gap: var(--k-space-3); height: 100%; }
+/* Windows' caption buttons, flush right, full height; close red on hover as Windows does. */
+.caption { display: flex; height: 100%; margin-left: var(--k-space-3); }
+.caption button {
+  width: 46px; height: 100%; display: grid; place-items: center; border: 0; background: transparent; color: var(--k-text-secondary);
+  font: 10px "Segoe Fluent Icons", "Segoe MDL2 Assets";
+}
+.caption button:hover { background: var(--k-surface-hover); color: var(--k-text-primary); }
+.caption .close:hover, .caption .close:active { background: var(--k-caption-close-hover); color: var(--k-caption-on-close); }
 
 /* ============ sidebar ============ */
 .sidebar {

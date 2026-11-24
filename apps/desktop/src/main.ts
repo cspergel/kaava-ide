@@ -11,6 +11,7 @@
 // changes the DOM; the chrome never renders into #panes or the tab buttons, which stay this file's.
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
+import { getCurrentWindow, type Window as AppWindow } from '@tauri-apps/api/window';
 import { Terminal, type ITerminalOptions } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
@@ -122,6 +123,16 @@ function recentFolders(): string[] {
   return legacy.trim() ? pushRecent(storage, legacy.trim()) : [];
 }
 const store = createStore({ layout: storedLayout(() => localStorage.getItem(LAYOUT_KEY)), theme: startTheme, ambient: startAmbient, recent: recentFolders() });
+
+/** This window (Tauri's), or null where there is none (tests in jsdom). */
+const appWindow: AppWindow | null = (() => {
+  try {
+    return getCurrentWindow();
+  } catch {
+    return null;
+  }
+})();
+const warnWindow = (err: unknown): void => console.warn('a window call failed', err);
 
 /** Stores a preference; storage that throws leaves it for this run. */
 function remember(key: string, value: string): void {
@@ -1046,6 +1057,9 @@ const actions: Actions = {
     document.documentElement.dataset.theme = theme;
     remember(THEME_KEY, theme);
   },
+  minimize: () => void appWindow?.minimize().catch(warnWindow),
+  toggleMaximize: () => void appWindow?.toggleMaximize().catch(warnWindow),
+  closeWindow: () => void appWindow?.close().catch(warnWindow),
   setAmbient: (on) => {
     store.ambient.value = on;
     document.documentElement.dataset.ambient = on ? 'on' : 'off';
@@ -1062,6 +1076,15 @@ narrowQuery?.addEventListener?.('change', (e) => {
   applyLayout(store.layout.peek());
 });
 applyLayout(store.layout.peek());
+// The window has no native frame (plan Task 11): the caption's middle button follows whether it is
+// maximized, asked once and again after each resize (a maximize and a restore each resize it).
+const followMaximized = (): void => {
+  appWindow?.isMaximized().then((m) => {
+    store.maximized.value = m;
+  }, warnWindow);
+};
+followMaximized();
+appWindow?.onResized(followMaximized).catch(warnWindow);
 // What auto shows (the theme button's icon and words follow it; the colours are CSS's).
 const darkQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 store.osDark.value = darkQuery?.matches ?? true;

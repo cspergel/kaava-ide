@@ -1,12 +1,20 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: it may find or start the supervisor, read Windows' caret blink setting, and open http(s) links in the default browser.",
+  "description": "Main window: it may find or start the supervisor, read Windows' caret blink setting, open http(s) links in the default browser, and, from its own title bar, move, minimize, maximize and close the window and follow whether it is maximized.",
   "windows": ["main"],
   "permissions": [
     "allow-ensure-supervisor",
     "allow-find-supervisor",
     "allow-caret-blink",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-is-maximized",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     {
       "identifier": "opener:allow-open-url",
       "allow": [{ "url": "http://*" }, { "url": "https://*" }]
