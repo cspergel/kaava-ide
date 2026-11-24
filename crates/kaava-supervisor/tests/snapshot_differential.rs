@@ -170,7 +170,6 @@ const SNAPSHOT_PINNED: &[(bool, u64, &str)] = &[
     (false, 1_001_368, COLD_DEAD_LINK),
     (false, 1_001_516, COLD_DEAD_LINK),
     (false, 1_001_634, COLD_DEAD_LINK),
-    (false, 1_001_453, "pending: a null cell in a cold line drawn with the background of the pen before it, where xterm.js has the default one (P15 era, not yet traced)"),
     (true, 1_000_049, COLD_DEAD_LINK),
     (true, 1_000_068, COLD_DEAD_LINK),
     (true, 1_000_140, COLD_DEAD_LINK),
@@ -182,7 +181,6 @@ const SNAPSHOT_PINNED: &[(bool, u64, &str)] = &[
     (true, 1_001_323, COLD_DEAD_LINK),
     (true, 1_001_565, COLD_DEAD_LINK),
     (true, 1_001_634, COLD_DEAD_LINK),
-    (true, 1_001_694, "pending: a null cell that keeps a pen at the end of a wrapped row of the screen is drawn with its background only (P15 era; the row writer can make it, as for a row that breaks)"),
 ];
 
 const COLD_DEAD_LINK: &str = "cold: a link xterm.js has dropped (P13), in a cold line: the cold text keeps links as they were written (snapshot::unwritable reads the grid, not the cold text)";

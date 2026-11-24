@@ -371,6 +371,10 @@ mod tests {
                 for (x, c) in text.chars().enumerate() {
                     match c {
                         '#' => r[Column(x)].fg = alacritty_terminal::vte::ansi::Color::Named(NamedColor::Red),
+                        '%' => {
+                            r[Column(x)].fg = alacritty_terminal::vte::ansi::Color::Named(NamedColor::Red);
+                            r[Column(x)].bg = alacritty_terminal::vte::ansi::Color::Named(NamedColor::Blue);
+                        }
                         '_' => {}
                         'W' => {
                             r[Column(x)].c = '日';
@@ -403,6 +407,7 @@ mod tests {
                             _ if c.flags.contains(Flags::WIDE_CHAR) => 'W',
                             _ if c.flags.contains(Flags::WIDE_CHAR_SPACER) => 'w',
                             _ if c.flags.contains(Flags::WRITTEN) => c.c,
+                            _ if c.fg == red && c.bg == alacritty_terminal::vte::ansi::Color::Named(NamedColor::Blue) => '%',
                             _ if c.fg == red => '#',
                             _ => '_',
                         }
@@ -416,6 +421,39 @@ mod tests {
             rows.pop();
         }
         rows
+    }
+
+    #[test]
+    fn a_row_a_wrap_fills_with_a_background_keeps_the_line_s_default_cells() {
+        // A line printed on a blue background that wraps where it is drawn: at the screen's
+        // bottom, the row the wrap scrolls in is filled with blue, where the line has the default
+        // after its last cell (and in a run of erased cells).
+        use alacritty_terminal::{grid::Dimensions, index::Line, vte::ansi::NamedColor};
+        let blue = alacritty_terminal::vte::ansi::Color::Named(NamedColor::Blue);
+        let line = |text: &str| {
+            let mut r = row(text, 12, false);
+            for x in 0..text.len() {
+                r[Column(x)].bg = blue;
+            }
+            r
+        };
+        let mut gapped = line("abcdefgh");
+        gapped[Column(10)].c = 'z';
+        gapped[Column(10)].flags = Flags::WRITTEN;
+        for r in [line("abcdefgh"), gapped] {
+            let mut cold = Cold::default();
+            cold.set_max_lines(10);
+            cold.push_row(&r, false);
+            let mut out = Vec::new();
+            cold.write_to(&mut out, 6, 1);
+            let mut e = super::super::Engine::new(6, 1);
+            e.feed(&out);
+            let g = e.term().grid();
+            let bgs: Vec<String> = (-(g.history_size() as i32)..1)
+                .map(|y| (0..6).map(|x| if g[Line(y)][Column(x)].bg == blue { 'b' } else { '.' }).collect())
+                .collect();
+            assert_eq!(bgs[..2], ["bbbbbb", "bb...."], "{:?}", String::from_utf8_lossy(&out));
+        }
     }
 
     #[test]
@@ -444,6 +482,11 @@ mod tests {
         assert_eq!(drawn(&[&["a#b"], &["ab#"]], 5, 5), rows(&[("a#b__", false), ("ab#__", false)]));
         assert_eq!(drawn(&[&["abcd#", "ef"]], 5, 5), rows(&[("abcd#", false), ("ef___", true)]));
         assert_eq!(drawn(&[&["abcd#"], &["x"]], 5, 5), rows(&[("abcd#", false), ("x____", false)]));
+        // Ending a line in the last column with a background: the row its wide char wrapped into
+        // is left, and so is that row's fill.
+        assert_eq!(drawn(&[&["abc%"], &["x"]], 4, 4), rows(&[("abc%", false), ("x___", false)]));
+        // A run of ten erased cells: its count is an LF byte, which does not end the line.
+        assert_eq!(drawn(&[&["__________x"], &["y"]], 12, 12), rows(&[("__________x_", false), ("y___________", false)]));
         // Laid out at another width, as xterm.js's reflow lays them out.
         assert_eq!(drawn(&[&["abcd#", "ef"]], 5, 3), rows(&[("abc", false), ("d#e", true), ("f__", true)]));
         // The one ending a row before a wide char is the placeholder of one that did not fit: it
