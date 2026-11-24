@@ -676,3 +676,23 @@ describe('a title whose spinner glyph turns (the UI cost under live signals)', (
     expect(m.apply({ type: 'windowFocus', at: at(), focused: false })).toBe(true);
   });
 });
+
+describe('a session\'s accessible name (the tab\'s)', () => {
+  it('is its title without the spinner glyph, then the state word; the turn of the glyph leaves it as it was', () => {
+    const m = new StatusModel([CLAUDE]);
+    let now = 1_000;
+    const at = (): number => (now += 1_000);
+    m.apply({ type: 'spawned', at: at(), session: 1, project: 'a', program: 'claude', title: 'S01 · Claude Code' });
+    expect(m.publish(name).sessions.get(1)?.label, 'the supervisor\'s title, kept as it is').toBe('S01 · Claude Code: Starting');
+    m.apply({ type: 'signals', at: at(), session: 1, signals: { title: '◐ Fix the build', cursorHidden: false } });
+    expect(m.publish(name).sessions.get(1)?.label).toBe('Fix the build: Working');
+    m.apply({ type: 'signals', at: at(), session: 1, signals: { title: '◑ Fix the build', cursorHidden: false } });
+    expect(m.publish(name).sessions.get(1)?.label, 'the next turn').toBe('Fix the build: Working');
+    m.apply({ type: 'signals', at: at(), session: 1, signals: { title: '✳ Fix the build', cursorHidden: true } });
+    expect(m.publish(name).sessions.get(1)?.label, 'the idle mark is no word either').toBe('Fix the build: Needs you');
+    m.apply({ type: 'signals', at: at(), session: 1, signals: { title: '✳ ', cursorHidden: false } });
+    expect(m.publish(name).sessions.get(1)?.label, 'nothing but a glyph: the session\'s number').toBe('S01: Idle');
+    m.apply({ type: 'signals', at: at(), session: 1, signals: { title: 'a Fix', cursorHidden: false } });
+    expect(m.publish(name).sessions.get(1)?.label, 'a letter is no glyph').toBe('a Fix: Idle');
+  });
+});

@@ -100,7 +100,7 @@ describe('a tab shows its session state (glyph, and the word for Needs you and F
     expect(seen()).toEqual(['st st-working', '', 'working']);
     w.feed(waiting(2));
     expect(seen()).toEqual(['st st-attention', 'Needs you', 'attention']);
-    expect(t.button.getAttribute('aria-label')).toBe('✳ Fixing the build: Needs you');
+    expect(t.button.getAttribute('aria-label')).toBe('Fixing the build: Needs you');
     w.feed({ type: 'inputSent', session: 2 }, working(2), { type: 'signals', session: 2, signals: { title: '✳ Fixed', cursorHidden: false } });
     expect(seen(), 'a turn ended out of sight').toEqual(['st st-done', '', 'done']);
     w.feed({ type: 'exited', session: 2, code: 4 });

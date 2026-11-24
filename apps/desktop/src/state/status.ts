@@ -162,6 +162,13 @@ export function spinnerOnly(before: string, after: string): boolean {
 }
 const SPINNER_PREFIX = /^([^\p{L}\p{N}\s]) (.*)$/su;
 
+/** A title in words: without its leading glyph and space (a spinner, Claude Code's `✳`); null if no words are left. */
+export function titleWords(title: string | undefined): string | null {
+  if (title === undefined) return null;
+  const words = (SPINNER_PREFIX.exec(title)?.[2] ?? title).trim();
+  return words === '' ? null : words;
+}
+
 /** The facts other than the title (the cursor, progress, a marker) are the same in `next` (or not in it: kept). */
 function sameFacts(kept: SessionSignals, next: SessionSignals): boolean {
   const progress = next.progress === undefined || (kept.progress !== undefined && kept.progress.state === next.progress.state && kept.progress.value === next.progress.value);
@@ -425,7 +432,8 @@ export class StatusModel {
     const per = new Map<ProjectKey, Counts & { lit: boolean }>(this.projects.map((p) => [p, { needsYou: 0, failed: 0, done: 0, working: 0, lit: false }]));
     for (const s of this.sessions.values()) {
       const word = WORDS[s.state];
-      const name = s.title ?? `S${String(s.id).padStart(2, '0')}`;
+      // The title in words: an accessible name reads no spinner glyph, and stays the same as it turns.
+      const name = titleWords(s.title) ?? `S${String(s.id).padStart(2, '0')}`;
       sessions.set(s.id, {
         session: s.id, project: s.project, state: s.state, word, glyph: GLYPHS[s.state], label: `${name}: ${word}`,
         title: s.title, exitCode: s.exitCode, reason: s.reason, activity: s.activity, pulse: s.pulse,
