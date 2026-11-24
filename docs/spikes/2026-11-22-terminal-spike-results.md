@@ -157,9 +157,19 @@ Measured on this PC with release builds, each in its own scratch state and WebVi
 | 8 claude-like + 1 flood, no client attached | +3.7 (17.2 vs 13.5) | **FAIL**, by 0.7 |
 | `yes` in a shell, through ConPTY (16.1 MiB/s without the engine, 13.4 with) | +35 (38.7 vs 3.7) | **FAIL** |
 
-The engine parses a terminal's output at 250–260 MiB/s, but short lines cost per line: each one scrolls a row out of the screen, and the supervisor writes it to the tab's stored history. For `y\r\n` that comes to about 40 MiB/s. Batching or deferring that history write is the way out; it is not built.
+The engine parses a terminal's output at 250–260 MiB/s, but short lines cost per line: each one scrolls a row out of the screen, and the supervisor writes it to the tab's stored history. For `y\r\n` that comes to about 40 MiB/s. Batching or deferring that history write looked like the way out; the fix built the same day skips the lines instead (the update below).
 
 **Tab show, click to drawn** (G7, budget 50 ms), ms: the 10 000-line tab 14.8 / 12.8; the quiet 4 MiB Claude tab 9.9 / 17.2; the flood tab 35.3 / 36.8 first, 26.6–47.8 later; a tab hidden for 10 s 10.0–13.1.
+
+**Update, the same day: G1 passes.** A hidden tab no longer parses a flood of plain lines (printed text and CR LF) as it comes. It holds the newest of them back, about 10 600 at 120x30, and drops the older ones unparsed, because that many lines after them push them out of everything a snapshot shows; it applies only their line feeds and colours. A long run of such lines now costs a scan of its bytes, about 1 GiB/s. Snapshots stay exactly what they were (the fuzzers find the same, and 2 000 random streams give the same engine either way). Supervisor CPU added, against the same build not fed (4 rounds each, medians):
+
+| Load | Added before | Added now | Result |
+|---|---|---|---|
+| the echo bench's flood | +1.8 | +0.7 (17.3 vs 16.6) | PASS |
+| 8 claude-like + 1 flood, no client attached | +3.7 | +0.4 (13.6 vs 13.1) | PASS |
+| `yes` in a shell, through ConPTY | +35 | +2.0 (5.5 vs 3.5) | PASS |
+
+`yes` now writes 16.1 MiB/s, as fast as with no engine (it was 17 % slower). Under the Windows Terminal comparison's load, Kaava's overhead is 16.6–17.5 % of a core (supervisor 13.3–13.9), against Windows Terminal's 25.9 %. The cost moved to the moment a flooding tab is read: showing it parses the held lines first, up to about 6 ms more, so the flood tab now shows in 31–43 ms (it was 26–38 in the same session). Details: the plan's Task 12, "G1 fix: as built".
 
 **Echo latency** (p95 / p99, ms): idle 0.28–0.30 / 0.32–0.44; under a hidden flood 0.13–0.14 / 0.21–0.31; with 20 sessions 0.29 / 0.35–0.41.
 

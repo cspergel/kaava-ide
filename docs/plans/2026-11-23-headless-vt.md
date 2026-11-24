@@ -192,23 +192,23 @@ In WebView2 a 4 MiB replay measured 91–118 ms click-to-drawn, about 2.3× this
 
 Each is measured in Task 12. A FAIL blocks the merge, or gets a recorded deferral with the user's agreement.
 
-Final results: Task 12, "As built" (release builds on this PC, 2026-11-24, at `5aa438d`).
+Final results: Task 12, "As built" (release builds on this PC, 2026-11-24, at `5aa438d`), and its "G1 fix: as built" (after `fd433ba`), which closed G1.
 
 | # | Gate | Budget | Research | Final | Result |
 |---|---|---|---|---|---|
-| G1 | Supervisor CPU, `--scenario flood` (fast client), engine on vs off, median of ≥ 4 rounds each | ≤ +3 points of one core | within noise; ≈ 2.2 % expected | (a) bench flood **+1.8** (19.1 vs 17.3); (b) the same 8 claude-like + 1 flood with no client attached **+3.7** (17.2 vs 13.5); (c) `yes` through ConPTY **+35** (38.7 vs 3.7) | (a) PASS; (b) **FAIL** by 0.7; (c) **FAIL** |
-| G2 | Engine parse throughput, flood and claude-like, 4 KiB chunks | ≥ 150 MiB/s | 196 / 202–208 | parse 259 / 250 (torture 171); `Engine::feed` with the cold writer 142 / 228 (torture 142) | PASS (the parse); `Engine::feed` on flood 8 short |
-| G3 | Echo latency (unchanged gates) | idle p95 ≤ 1 ms, p99 ≤ 5 ms; flood p95 ≤ 15 ms, p99 ≤ 50 ms | idle 0.20 / 0.27 / 0.31 | idle p95 0.28–0.30, p99 0.32–0.44; flood p95 0.11–0.14, p99 0.15–0.31; 20 sessions p95 0.29, p99 0.35–0.41 ms | PASS |
-| G4 | One busy session at 120×30 (engine + cold + raw ring; counting allocator) | ≤ 4 MiB; empty session ≤ 0.5 MiB | design ≈ 3.0 MiB | 3.47 MiB (0.50 raw ring, 2.72 engine); 0.24 MiB with 10 lines | PASS |
-| G5 | Supervisor private bytes, 20 sessions (`--scenario agents --fill-lines 10000`) | ≤ 130 MiB | design ≈ 80 MiB | 78.0 / 78.4 MiB | PASS |
-| G6 | Snapshot build under the `sessions` lock | ≤ 2 ms; frame ≤ 1.1 MB for 10 000 lines | 0.65 ms / 1 000 lines; 782 KB / 10 030 | 0.42 ms, 939 KB for 10 031 lines | PASS |
-| G7 | Tab show, click to drawn (WebView2, `kaava:switch`): a 10 000-line tab restored hidden; a quiet 4 MiB tab; the tab flooding at 3.7 MiB/s | ≤ 50 ms each | today 94–118 ms | 14.8 / 12.8; 9.9 / 17.2; 35.3 / 36.8 first, 26.6–47.8 later; catch-ups 10.0–13.1 ms | PASS |
+| G1 | Supervisor CPU, `--scenario flood` (fast client), engine on vs off, median of ≥ 4 rounds each | ≤ +3 points of one core | within noise; ≈ 2.2 % expected | After the G1 fix (Task 12, "G1 fix: as built"): (a) bench flood **+0.7** (17.3 vs 16.6); (b) the same 8 claude-like + 1 flood with no client attached **+0.4** (13.6 vs 13.1); (c) `yes` through ConPTY **+2.0** (5.5 vs 3.5), the program writing 16.1 MiB/s as without the engine. At `5aa438d`: +1.8, +3.7, +35 | PASS (each) |
+| G2 | Engine parse throughput, flood and claude-like, 4 KiB chunks | ≥ 150 MiB/s | 196 / 202–208 | parse 278 / 256 (torture 175); `Engine::feed` with the cold writer 159 / 237 (torture 145; `fd433ba` in the same session 149 / 226 / 142: the same code); as a session feeds it (`Engine::feed_deferred`) 279 / 235 on these fixtures, 1 087–1 104 on a steady flood | PASS (the parse, and a session's feed); `Engine::feed` itself is unchanged, 149–159 between runs |
+| G3 | Echo latency (unchanged gates) | idle p95 ≤ 1 ms, p99 ≤ 5 ms; flood p95 ≤ 15 ms, p99 ≤ 50 ms | idle 0.20 / 0.27 / 0.31 | idle p95 0.28–0.30, p99 0.32–0.41; flood p95 0.11–0.12, p99 0.16–0.22; 20 sessions p95 0.27–0.30, p99 0.35 ms (after the G1 fix) | PASS |
+| G4 | One busy session at 120×30 (engine + cold + raw ring; counting allocator) | ≤ 4 MiB; empty session ≤ 0.5 MiB | design ≈ 3.0 MiB | 3.47 MiB (0.50 raw ring, 2.72 engine); 0.25 MiB with 10 lines; a flood held back (G1 fix) takes at most 41 KB more than a full engine, 1.3 MiB less while it is held | PASS |
+| G5 | Supervisor private bytes, 20 sessions (`--scenario agents --fill-lines 10000`) | ≤ 130 MiB | design ≈ 80 MiB | 78.0 / 78.4 MiB; 78.9 / 79.1 after the G1 fix | PASS |
+| G6 | Snapshot build under the `sessions` lock | ≤ 2 ms; frame ≤ 1.1 MB for 10 000 lines | 0.65 ms / 1 000 lines; 782 KB / 10 030 | 0.42 ms, 939 KB for 10 031 lines (0.46 ms after the G1 fix). A tab holding a flood's lines back parses them first: 1.3 ms more for `yes`, 5.4–5.8 ms for the loadgen flood | PASS for what it measures; **over 2 ms** for a snapshot of a tab holding a flood (G1 fix) |
+| G7 | Tab show, click to drawn (WebView2, `kaava:switch`): a 10 000-line tab restored hidden; a quiet 4 MiB tab; the tab flooding at 3.7 MiB/s | ≤ 50 ms each | today 94–118 ms | 14.8 / 12.8; 9.9 / 17.2; 35.3 / 36.8 first, 26.6–47.8 later; catch-ups 10.0–13.1 ms. After the G1 fix, against `fd433ba` in the same session: the flood tab 42.5 / 40.6 first (37.9 / 35.1), 31.2–37.5 later (25.7–33.3) | PASS |
 | G8 | Fidelity at fixed size (claude-like, flood-tail, torture) vs reference xterm.js, erased vs written cells told apart | 0 differing cells; cursor, modes and title equal | 0 / 0 / 720 (attributes P6 adds) | 0 / 0 / 0 (`snapshot.fidelity.test.ts`); differential 2 000 + 2 000 live: 0 unexplained | PASS |
 | G9 | **Reflow:** the engine grid vs reference xterm.js after every resize: the recorded scenarios (Task 6) and ≥ 2 000 random seeds | 0 differing cells, `isWrapped`, cursor and saved cursor equal, after every step | today: 0 with the cursor on the last row, up to 70 % otherwise | 22 scenarios + 96 + 24 found; 2 000 seeds with resizes and 2 000 at a fixed size: 0 grid differences | PASS |
 | G10 | Widths, every codepoint | 0 mismatches | 1 146 before P3 | 0 | PASS |
 | G11 | Round trip: engine → snapshot → fresh engine → snapshot | byte for byte equal | (new) | every committed case | PASS |
 | G12 | Queries: CPR, DSR 5, DECRQM, DA1 and kitty answered exactly once, and identical to xterm.js's replies (fixture) | exact | (new) | 71 fixture cases, `REPLIES_KNOWN` empty | PASS |
-| G13 | Engine resize (P7) at 120 ↔ 80 columns with a full hot history (≈ 2 500 rows), under the lock | ≤ 3 ms | (new) | 0.92 ms (120 ↔ 80), 1.02 ms (60 ↔ 40) | PASS |
+| G13 | Engine resize (P7) at 120 ↔ 80 columns with a full hot history (≈ 2 500 rows), under the lock | ≤ 3 ms | (new) | 0.92 ms (120 ↔ 80), 1.02 ms (60 ↔ 40); 0.63 / 0.93 ms after the G1 fix | PASS |
 
 ---
 
@@ -1384,12 +1384,75 @@ Against the same load in Windows Terminal 1.25 (results doc: 25.9 % of a core, 1
 
 **Ten runs under load.** Each of 10 consecutive `cargo test --workspace` runs had every workspace test binary running a second time beside it (`par.sh`). Results: all 10 passed with 0 failures, and so did every binary of the 10 loads (32 test binaries a run). Before d715f83, run 2 of 3 had failed in `pausing_and_resuming_a_streaming_tab_loses_and_repeats_nothing`.
 
-**What fails, and why:**
+**What failed, and why** (both closed by the G1 fix below, which also says what the lines here got wrong: the cold writer was not most of the cost):
 - **G1 (b), +3.7 against +3, and G1 (c), +35.** Both are the engine's per-row cost on short lines, mostly the cold writer. A real `yes` flood in a hidden tab costs about a third of a core and slows the program by 17 %. Ways out, none built:
   - write cold lines lazily, from the rows at drain time in batches, or keep drained rows raw until a snapshot needs them;
   - let a held session skip the cold writer for a line the cold cap will evict before any snapshot could read it;
   - feed the engine outside the `sessions` lock, on the session's own thread (Risk 7).
 - **G2's `Engine::feed` on flood, 142 MiB/s.** The gate is the parse (259, a PASS), but with the cold writer a flood is 8 MiB/s under the 150. This is the same cost as above.
+
+---
+
+### G1 fix: as built (2026-11-24, after `fd433ba`)
+
+**Commits:** `feat(vendor): P27, plain lines skippable and the parser at rest`; `perf(engine): hold plain lines back, drop what a long run of them scrolls out (G1)`; this section.
+
+**Where the time went.** Release, 120x30, the stages of `Engine::feed` timed apart (a scratch test, not kept), ns per line:
+
+| Stream | vte, no-op handler | + `Term` (print, scroll) and drain, rows discarded | + cold serializer (`Rows::cold_row`) | + `Cold::push_row` | `Engine::feed` |
+|---|---|---|---|---|---|
+| `y\r\n`, 64 KiB chunks | 3.3 | 39.1 | 54.1 | 67.4 | 70.1 (110 in 4 KiB) |
+| loadgen flood (`flood-tail.bin`, 74 B lines) | 106 | 264 | 378 | 441 | 446 |
+
+- `yes` through ConPTY is pure `y\r\n` after a 26-byte prelude (3 s captured through `SessionManager`, 44 MB). At 16 MiB/s that is 5.6 M lines a second, so the +3 budget leaves about 5 ns a line.
+- Even with no cold writer at all, the `Term` costs 39 ns a line: 22 % of a core. Candidates 1 and 2 of the diagnosis (batching or skipping the cold writer) remove at most the 31 ns above that, and candidate 3 (feeding outside the lock) moves the cost to another thread, not off the CPU. No per-line work fits the budget: lines have to be skipped unparsed.
+- The 4 KiB figure's extra 40 ns are P24's row cache: each feed that ends between drains gives back the rows cached since, and the next feed allocates them again. Not fixed (the held path below does not go there).
+
+**What was built.** A session feeds its engine with `Engine::feed_deferred` (`Session::send`), which holds plain lines back (`engine/plain.rs`):
+- **A plain line** prints on the cursor's row and ends with CR LF: printable ASCII, UTF-8 characters from U+00A0 on but U+FEFF (which the parser drops; C1 controls are controls, vte P9), SGRs (`ESC [` digits, `;` and `:`, `m`; at most 48 bytes and 15 separators, so vte never ignores one), and lone CRs. Every CR-separated run fits on the row, counting one cell for ASCII and two for anything else, so nothing wraps. Anything else (TAB, BS, a bare LF, any other sequence) is not plain.
+- **Lines are held** from a line's start where `Term::can_skip_plain_lines` holds (P27: `xterm_js`, the main screen, the whole screen as the scroll region, the cursor in the first column with no wrap pending, the viewport at the bottom, no link registered) and the parser is at rest (vte P27, `Processor::is_ground`). After output that is not plain, holding starts again from the next line's start, up to 4 times a feed while 4 KiB are left. Held lines are bytes in a `VecDeque`, with a mark every 64 lines, the offsets of the SGRs that start with a reset, and where each feed ended inside a line.
+- **Dropping.** Once more than `keep_lines` + 512 are held (`keep_lines` = rows + `hot_lines` + `DRAIN_SLACK` + 10 000 + 64: 10 636 at 120x30), the oldest down to `keep_lines` (to a mark) are dropped unparsed. That many plain lines after a line scroll its row out of the screen, the hot history and the cold history's 10 000 lines, so nothing a snapshot shows, and nothing parsed later, depends on those rows. What else they do is applied without them: their SGRs from the last one that starts with a reset are parsed (the pen after them), and `Term::skip_plain_lines(n)` (P27) moves the cursor down to the bottom and counts the rest as scrolls (xterm.js's `ybase`, the saved cursor that follows the lines up, the vi cursor, the wrap flags of the rows the cursor goes onto). At the first drop, the rows the engine had are drained to the cold history and forgotten, as the lines held would push them out.
+- **Memory.** While lines are held, the oldest cold lines that the held ones will push out go as they come (`Cold::forget_lines`, which gives back their memory), and the held buffer grows by a quarter at a time. Past 1 MiB held (wide rows of long lines), the oldest are parsed instead. A flood held at 120x30 takes at most 41 KB more than the full engine before it, and 1.3 MiB less once lines are dropped.
+- **Settling.** Anything that reads the engine parses what is held first, in the pieces it came in (a feed's end inside a line ends xterm.js's print run, as it did): `Engine::settle` before a snapshot (`Session::screen_frame`), `Engine::feed` before a query's reply, `Engine::resize`. `snapshot` and `cursor_report` assert a settled engine, `term`, `cold` and `mode` in debug builds.
+
+**Why it is exact.** The state after the dropped lines differs from the full parse only in rows that the `keep_lines` lines after them push out of the cold history's line cap (the line cap alone decides which lines stay once more than 10 000 newer complete lines follow; the byte cap can only drop more of the same old ones). The pen, cursor, saved cursor, `ybase`, wrap flags and print-run state are set as the full parse sets them, and the vte state after CR LF or an SGR is the same. Links are excluded (a line feed moves their markers, and a print registers its line). Without a drop, held lines are parsed exactly as they came, cut where the feeds were cut.
+
+**Tests** (each red first or mutation-checked):
+- `engine::tests::held_plain_lines_leave_the_engine_as_parsing_every_byte_does`: 12 random streams of 50 000 lines (plain lines with every kind of SGR, wide and non-ASCII text, CRs, exact-width lines; between them long lines, cursor moves, DECSC/DECRC, ED 3, the alternate screen, scroll regions, links, SU, RIS, a combining mark at a line's start, autowrap off), in random chunks, with random reads and resizes: the snapshot, the canonical dump and the CPR equal those of an engine fed every byte, also after `REVEAL` (DECRC, ED 3, DECRC, RI, a print at the bottom). At least 100 000 lines must be dropped (about 160 000 are). `held_plain_lines_fuzz` (ignored) runs 2 000 such cases: equal, 25.2 M lines dropped, on the final tree.
+- `a_short_line_flood_is_dropped_but_the_lines_a_snapshot_shows`: a full engine, 5 000 held lines (the cold lines they push out go), a bold underlined pen set in a dropped line, 200 000 `yes` lines: all but the last `keep_lines` dropped, nothing left of the old rows while held, the same engine once settled, the pen on the next print.
+- `held_lines_are_settled_by_a_snapshot_a_resize_and_any_other_output`: 10, `keep` + 512 (no drop), `keep` + 513 and 3 `keep` lines, then nothing, ED 3, the alternate screen there and back, left on, and an unfinished line; a resize while held.
+- `a_link_after_dropped_lines_goes_where_xterm_js_drops_it` (`ybase` counts the dropped line feeds), `nothing_is_held_where_lines_could_not_be_dropped`, `held_lines_take_the_room_of_the_history_they_push_out` (memory, counting allocator), the classifier's own tests in `plain.rs`, and `vendored_engine::p27_*` (the parser at rest; where lines may be skipped; each line count from each row against the same lines parsed, then DECRC).
+- `vendored_engine::p27_short_line_floods_held_back_cost_a_scan` (ignored, release): `yes`, `hello world` and the loadgen flood through `feed_deferred` in 64 and 16 KiB pieces, settled at the end, at least 400 MiB/s each (measured 954–1 023, 2 056–2 066 and 1 087–1 104; the old path does 41 and about 150). It prints the final settle: 1.29–1.32 ms (`yes`), 5.36–5.79 ms (loadgen flood).
+- `snapshot_differential`'s engine is now fed as a session feeds it (`feed_deferred`, settled): the committed cases and the live fuzz go through the held path, the reflow fuzz through `feed`.
+- **Mutants killed** (25 tried on the final tree, 22 killed; a script in the session scratchpad, `g1fix/mutate.py`): the saved cursor or the cursor not moved, the wrap flags kept, `ybase` unbounded, the link, alternate-screen, scroll-region and parser-at-rest checks dropped, the pen's SGRs not parsed or every SGR taken for a reset, `keep_lines` without the cold lines or short by the screen, the old rows kept, too many or no cold lines forgotten, the cold buffer not shrunk, the held buffer doubling, the cuts not replayed, wide characters counted one cell, a bare LF, a C1 control or an over-wide run taken for plain. **Equivalent, survived:** `ybase` not counted at all (the `keep_lines` lines parsed afterwards always fill xterm.js's scrollback), the parser-at-rest check without vte's upstream UTF-8 count (with `xterm_utf8` the held bytes are counted apart), and a first parameter with subparameters taken for a reset (`0:x` resets in vte and xterm.js alike). A redundant pen-link check was removed (a pen's link with no data registers nothing).
+
+**The four live fuzzers on the final tree** (2 000 each, the commands of Task 5): the same as before, in every count: reflow with resizes 0 grid, 0 unexplained, 187 named (AltHistory 99, ReflowOnlyCell 53, SavedOffScreen 42, PendingWrapOverErased 9, PenNullInTheLastCell 3), after the continuation AltMaxLength 19, AltSavedOffScreen 8, SavedAbove 35 (4 known), 40 threw; fixed size 0 / 0, 1 named, SavedAbove 14; differential All 0 / 0, 182 named (DeadLink 174, ReflowOnlyCell 5, PendingWrapOverErased 3), 9 threw; settled 0 / 0, 147 named (DeadLink 138, ReflowOnlyCell 8, PendingWrapOverErased 4), HiddenPen 2, 8 threw.
+
+**The gates again** (the method of "As built": release builds, scratch state dirs, `mload.ps1` / `measure.ps1` / `perf-sample.ps1`, 4 rounds alternating; "fd433ba" is `fin/bin-on`, "off" `fin/bin-off`, the build of the first G1 rounds). % of one core:
+
+| G1 load | This change | `fd433ba` | Off | Added now (then) |
+|---|---|---|---|---|
+| (a) bench flood | 17.20, 17.59, 15.72, 17.43 (17.32) | 18.98, 18.60, 18.76, 19.92 (18.87) | 15.25, 16.97, 16.19, 20.31 (16.58) | **+0.7** (+2.3) |
+| (b) 8 claude-like + 1 flood, no client | 14.24, 12.84, 13.16, 13.93 (13.55) | 16.35, 17.90, 16.35, 18.14 (17.13) | 11.43, 13.16, 13.07, 14.17 (13.12) | **+0.4** (+2.8 against that day's off, 14.32) |
+| (c) `yes` through ConPTY | 6.07, 6.15, 4.36, 4.83 (5.45) | 36.21, 37.04, 38.94, 37.82 (37.43) | 3.42, 3.27, 3.58, 3.74 (3.50) | **+2.0** (+33.8) |
+
+- The rows "this change" for (b) and (c) are the final build; a first build without the memory changes measured (b) 13.00, 12.99, 13.85, 13.32 against off 14.56, 14.24, 14.40, 13.23 and (c) 4.20, 5.06, 4.59, 5.68 against 4.36, 3.27, 3.50, 3.74 (+1.2), and is the build of (a), G7 and the whole app below.
+- `yes` writes 16.06–16.27 MiB/s (off 16.11–16.25; `fd433ba` 13.35–13.39). The supervisor's private bytes: (c) 3.6–3.8 MiB (off 3.6, `fd433ba` 6.3–6.9); (b) 10.1–10.4 (off 7.5–7.7, `fd433ba` 11.9–12.2).
+- What (c) still costs is the scan: about 3 ns a `y\r\n` (`p27_short_line_floods_held_back_cost_a_scan`).
+- **Typical** (8 claude-like): 0.16 / 0.23 %, off 0.23 / 0.23, 220 context switches a second. **Idle** (9 shells): 0.00 / 0.16 %, off 0.08 / 0.00, 6.8–7.2.
+- **G2** (`cold_writer_throughput`, now with a "held" mode): drain 277.7 / 256.1 / 175.3, serialize 184.6 / 245.4 / 157.3, `Engine::feed` 159.1 / 236.8 / 144.8, held 278.5 / 234.9 / 145.4 MiB/s (flood / claude-like / torture). The fixtures repeat their prelude every 2 MiB, which ends each run of held lines; a steady flood is the 1 087–1 104 above. `fd433ba` in the same session: drain 259.3 / 244.8 / 169.9, `Engine::feed` 149.1 / 226.2 / 142.3. `Engine::feed` itself did not change; G2's "8 short" was noise around 150.
+- **G3:** idle p95 0.28–0.30, p99 0.32–0.41; under the bench flood p95 0.11–0.12, p99 0.16–0.22; 20 sessions p95 0.27–0.30, p99 0.35 ms.
+- **G4** (`session_memory`): 3.47 MiB with 20 000 lines, 0.25 MiB with 10, as before.
+- **G5:** 78.9 / 79.1 MiB private.
+- **G6:** 0.46 ms, 938 921 bytes for 10 031 lines. **A tab holding a flood's lines settles them first:** 1.3 ms (`yes`), 5.4–5.8 ms (the loadgen flood) more under the lock, once. For such a tab the snapshot is over G6's 2 ms; nothing else is.
+- **G7** (`g7/h/matrix.ps1`, this change against `fd433ba`'s supervisor, the same desktop, orders A / B), ms: the flood tab first 42.5 / 40.6 (35.1 / 37.9), later 37.0, 34.2, 35.4 / 37.5, 31.2, 36.4 (33.3, 26.2, 30.4 / 30.1, 25.7, 31.3); the other shows 8.1–24.4 (7.3–17.3). PASS; the flood tab's show is 5–7 ms slower, the settle.
+- **G13:** 0.63 ms (120 ↔ 80), 0.93 ms (60 ↔ 40).
+- **The whole app** (the Windows Terminal comparison's load): 8 claude-like + 1 flood **17.45 / 16.57 %** (UI 3.51 / 3.30, supervisor 13.94 / 13.26; it was 20.65 / 20.52); 8 claude-like **4.71 / 4.34**; idle **0.62 / 0.78**. Working set 428–435 MiB, private 247–258 MiB, as before.
+
+**Left as it is:**
+- G6 for a tab holding a flood (above): a per-session lock (Risk 7) would take the settle off the other tabs.
+- Plain lines are not held while a link is registered (until its markers are trimmed), on the alternate screen or in a scroll region, nor past 1 MiB of held bytes (about 10 000 lines of 100 bytes: wide rows of long lines).
+- The settled `Engine::feed` (queries, restores, tests) parses every line, at the speeds above.
 
 ---
 
@@ -1508,7 +1571,7 @@ The port is the largest single piece, and the one most likely to grow: each disa
      - **Pending, writable:** none left. Settled 1 001 694 was a saved cursor over a null cell that keeps a pen. All 1 001 453 was a row a wrap filled. `seed-18` was a lone second half. All three are fixed above.
      - An earlier class, cells changed after their line went cold through the extended attributes they share with the pen, was the engine's: P15 (4db5afa) models xterm.js's AttributeData, and those seeds now draw as the reference.
 6. **OpenConsole's reflow still differs from xterm.js's,** as it does today. An app's cursor-relative output right after a resize relies on ConPTY's CPR resync, and the engine now answers that CPR exactly as xterm.js would.
-7. **Lock hold time.** Parsing runs under the `sessions` lock (≈ 0.3 ms per 64 KiB at 200 MiB/s), as do snapshots (≤ 2 ms, G6) and resizes (≤ 3 ms, G13). If G3 regresses, move the engine behind a per-session lock: delivery is already serialized per session.
+7. **Lock hold time.** Parsing runs under the `sessions` lock (≈ 0.3 ms per 64 KiB at 200 MiB/s), as do snapshots (≤ 2 ms, G6) and resizes (≤ 3 ms, G13). If G3 regresses, move the engine behind a per-session lock: delivery is already serialized per session. Since the G1 fix, a tab that holds a flood's plain lines back parses its last ≈ 10 600 of them when it is read: its snapshot, a query's reply or a resize then holds the lock for 1.3 ms (`yes`) to 5.4–5.8 ms (the loadgen flood) more, once. That is the price of a hidden flood costing next to nothing; a per-session lock would take it off the other tabs.
 8. **A panic in the engine** under the lock would end every session. It is contained by `catch_unwind`; the session falls back to its raw ring, losing modes past 512 KiB, for that session only (decision 4; check 37).
 9. **Palette sets (OSC 4/10/11/12) and the title stack are not in snapshots.** No Claude Code use was found.
 10. **An old UI with a new supervisor** draws snapshots at its own size. This only happens on a downgrade.
