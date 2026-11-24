@@ -763,11 +763,11 @@ How it runs:
   - **P16 and P17 (5a6836c, cde5499): 4 / 0.**
   - Snapshot-only differences at the end: 0 unexplained on both alphabets. `snapshot::unwritable` names 298 (All) and 295 (settled), mostly DeadLink; 9 and 12 are pinned in the cold history; 8 throws each.
   - P7's reflow fuzz, 2 000 seeds: 0 grid differences, with resizes and at a fixed size.
-- **Pinned, not matched.** The All alphabet's last 4 seeds are one class: a zero-width char that joins nothing, printed at a pending wrap.
+- **Pinned, not matched** (modelled since, by P23 below). The All alphabet's last 4 seeds are one class: a zero-width char that joins nothing, printed at a pending wrap.
   - xterm.js writes it past its own row, and its `x` becomes cols + 1, which a grid cannot hold (`input_needs_wrap` is `x == cols`).
   - Only CPR (one column more) and a second such char (which wraps in xterm.js and not here) show it.
   - The settled alphabet never makes it.
-- **Not ported (no fuzz alphabet reaches them; noted for completeness):**
+- **Not ported (no fuzz alphabet reaches them; noted for completeness; invalid UTF-8, LS2 / LS3, the NRCS sets and X10 are ported since, by P18 and P22 below):**
   - invalid UTF-8, which vte prints as U+FFFD and xterm.js's decoder drops;
   - LS2 / LS3 (`ESC n` / `ESC o`) and the NRCS charsets other than DEC graphics (`ESC ( A`…);
   - X10 mouse (`?9`);
@@ -788,6 +788,34 @@ How it runs:
   - Upstream alacritty_terminal 0.26.0 in the same loop: 188–213.
   - Profiled with an in-process sampler (a thread suspends the parser every 0.5 ms and records its RIP; ETW needs admin).
 - **G11 after P16:** a state only printing within one run makes (a wide char's first half kept with autowrap off) does not round-trip through a snapshot. It is pinned in `vendored_engine::p16_*` with xterm.js's rows, not as a differential case.
+
+**As built: the engine side of the adversarial review, P18–P24 (0136491 … 3d10116).** Each is in the vendored READMEs and patch diffs; each was red first (a differential stream in `fixtures/vt/differential-found/` that differs from `@xterm/headless` before it and matches after, or a `vendored_engine::p<n>_*` test), with its core mutation-checked.
+- **I8, memory and time bounds (P19, 0136491).**
+  - vte drops an OSC whose payload passes xterm.js's `PAYLOAD_LIMIT` (10 000 000 UTF-16 code units; 10 000 000 'a' kept, 10 000 001 dropped, as `@xterm/headless` does) and frees its bytes. A 64 MiB unterminated OSC leaves under 1 MiB held (upstream: 128 MiB). That also bounds a title and a URI as xterm.js bounds them.
+  - The 16th OSC parameter takes the rest of the string with its `;`s: a title or URI with many semicolons was cut short.
+  - No title stack with `xterm_js`: `CSI 22 t` / `CSI 23 t` do nothing, as in xterm.js with no `windowOptions` (vim and neovim send them). `set_title` no longer keeps a long title's buffer.
+  - A combining mark appends to its cell's combined string in place (`Row::push_combined`): 400 000 marks on one cell take about a second in a debug build, where the rebuild per mark was quadratic (it ran past 5 minutes).
+- **I1, I2, I7 (P20, da9cb2b; the engine switched in 1cac981).** `Term::scrollback_clears()` counts every ED 3 that reaches `clear_screen(Saved)` on the main screen (`CSI 3 J`, `03 J`, `3;1 J`, `3:1 J`, the UTF-8 C1 CSI, DECSED `? 3 J`), also with no history left in the `Term`, and every RIS. `Term::set_rows_above(rows)`: ED 3 moves the saved cursor by the cold rows too, at most xterm.js's scrollback.
+- **I5 (P21, 34eda03; P18, 88be8ed).** SL / SR and DECIC / DECDC (`insertCells` / `deleteCells` on every row of the region, at column 0 or at the cursor's `x`); DECSCA with DECSED / DECSEL (`Flags::PROTECTED`, `respectProtect`); `CSI 22/23 t` (P19); U+FEFF dropped (P18). Focused fuzzing against xterm.js after each, 300–600 streams per group (`scratchpad` tool, the base alphabet plus the group): 0 grid differences for SL/SR/DECIC/DECDC, DECSCA/DECSED/DECSEL, titles, alternate-screen modes, charsets, invalid UTF-8 and BOM.
+- **Invalid UTF-8 (P18, 88be8ed).** `Processor::new` decodes as xterm.js's `Utf8ToUtf32` in every parser state: every byte not part of a valid character is dropped (upstream printed U+FFFD, or executed a lone 0x80..=0x9F as a C1 control), and U+FEFF too; a sequence cut at a feed's end is held. xterm.js's interim 0x80 split bug is not ported. **Reach, measured:** a file of all 256 bytes and the review's invalid sequences typed through a scratch session under the bundled OpenConsole comes out valid UTF-8 every time: with the OEM code page (`cmd /c type`) as its CP437 characters, with UTF-8 output (`[Console]::OutputEncoding`, a raw stdout write) with each invalid sequence as U+FFFD. So invalid UTF-8 does not reach the engine through ConPTY; U+FEFF does (EF BB BF passes through), so the BOM drop matters.
+- **Modes and charsets (P22, 3b23fcb).** `?47` / `?1047` / `?1048` were already xterm.js's (P7; 0 differences in 300 focused streams). New: X10 mouse (`?9`, `TermMode::MOUSE_X10`); xterm.js's national replacement sets (its `CHARSETS` tables, `StandardCharset::xterm_map`); `ESC ( ) * + - .` designations and `ESC /` ignored; LS2 / LS3 / LS1R / LS2R / LS3R; `ESC % @` / `% G`; DECANM `?2h`. Accessors for the snapshot side: `StandardCharset::designation()`, `Term::alt_grid()`, `Term::tab_stops()`, and (P23) `Term::main_scroll_region()`.
+- **x = cols + 1 (P23, cc79b15).** A zero-width char that joins nothing at a pending wrap is kept as an overflow at the cursor's point: the next one wraps, any print wraps from it, LF's `x--` leaves a wrap pending, ED / EL / resize / RIS / DECSTR end it, DECSC saves it. `Term::xterm_cursor_x()` (CPR is it plus 1) and `Term::xterm_saved_overflow()`. With the canonical dump and `cursor_report` reading them (the snapshot side's switch, 0c8497e), the 4 pinned All seeds (1 000 993, 1 001 055, 1 001 118, 1 001 683) match in the grid and the snapshot, and `ENGINE_PINNED` is empty.
+- **I9, short-line floods (P24, 41703f4 and 3d10116).** Per scrolled row, `Engine::feed` allocated, filled and freed a 120-cell row (P4's drain freed the rows the next lines allocated again), and `line ESC[K` raised every row's `occ` to its width. Drained rows are now cached for the next ones (as many as the history grew by since the last drain; a drain with nothing new gives them back, so a session at rest holds what it did: `session_memory` 3.47 MiB busy), and an erase to the end writes only the used cells. `Engine::feed` at 120×30, MiB/s, before → after, 64 KiB chunks (the coalescer's flood size) / 4 KiB:
+
+  | Input | 64 KiB chunks | 4 KiB chunks |
+  |---|---|---|
+  | LF only | 2.6 → 20 | 3.8 → 7.8 |
+  | CRLF | 8.3 → 44 | 8.4 → 24 |
+  | `y\r\n` | 11 → 41 | 11 → 27 |
+  | `hello world\r\n` | | 32 → 72 |
+  | `line\x1b[K\r\n` | 19 → 79 | 19 → 65 |
+  | 120-column lines | | 222 → 225 |
+
+  A `yes` flood at 3.7 MiB/s goes from about a third of a core to under a tenth. In 4 KiB feeds the cache is given back at the end of each one, so a quarter of the rows are still new; what is left per row is mostly the cold writer's (`Rows::cold_row`, `Cold::push_row` / `evict`), which is the snapshot side's. `vendored_engine::p24_short_line_floods_feed_fast_enough` (ignored, release) holds 64 KiB floors.
+- **G2, the parse alone** (Term + Processor, 4 KiB chunks, best of 5), flood-tail / claude-like / torture, MiB/s: 245 / 230 / 170 at da9cb2b, 274 / 259 / 151–156 after P18 and P24. P18 validates the input once more (torture is mostly non-ASCII) and lets the ground state skip its own validation; `Engine::feed`: 158 / 211 / 142.
+- **Licence:** `vendor/alacritty_terminal/LICENSE-xterm.js` and `vendor/vte/LICENSE-xterm.js` hold the `@xterm/xterm` 6.0.0 package's MIT notice, referenced from both READMEs for the ported files and data (fbc9e4e).
+- **Live counts at 3d10116** (release, 2 000 seeds each), all four runs pass: reflow fuzz with resizes 0 grid differences (187 named, 4 known, 40 where xterm.js became inconsistent), at a fixed size 0 (1 named); differential, All 0 engine-grid and 0 pinned (182 named, 9 throws), settled 0 engine-grid (147 named, 8 throws).
+- **Left:** DECALN still fills with the default pen where xterm.js's `screenAlignmentPattern` uses the current `fg` / `bg` (found while porting DECSCA; no fuzz alphabet sends DECALN; not fixed here).
 
 ---
 
@@ -897,7 +925,7 @@ Each must fail a named scenario.
   - 8fcd8d5: vte P9.
   - a6b654b: modes, and the review's cases.
   - a3af7b9 and 4a8f7ab: P8, a hyperlink flag the snapshot writer asked for.
-- **Where it lives.** `Term::xterm_resize(size, scrollback, history_above)` sits beside alacritty's `Term::resize`, which stays as upstream. xterm.js's parser semantics are behind `Config::xterm_js`. This keeps the crate's own tests valid (135 unit, 45 ref, 1 doc).
+- **Where it lives.** `Term::xterm_resize(size, scrollback, history_above)` sits beside alacritty's `Term::resize`, which stays as upstream. xterm.js's parser semantics are behind `Config::xterm_js`. This keeps the crate's own tests valid (139 unit, 45 ref, 1 doc; the 135 first written here was a miscount).
 - **The model.** `isWrapped` became a flag on the row (`Row::wrapped`), kept by the parser as xterm.js keeps it. `WRAPLINE` marks the row above, so it loses the flag when a scroll region moves rows apart; Kaava no longer reads it. A row also keeps xterm.js's `_combined` map (`Row::combined`).
 - **Fork size.** alacritty_terminal: +1 431 / −36 lines, of which `xterm_reflow.rs` is 681 (P1–P6 were +103). vte: +161 / −7.
 - **Step 2** (on alacritty's own resize): 20 of the 21 scenarios failed. The one that passed was `scroll_region_reset_by_resize`; torture failed at step 0, on `isWrapped`.
