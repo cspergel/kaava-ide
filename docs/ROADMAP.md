@@ -14,6 +14,21 @@ Order agreed with the user. **R** marks a research step that must finish before 
   - xterm.js overwrites its own newest rows when a full buffer is narrowed;
   - vte drops a character after a UTF-8 sequence split between calls.
 - Tag a stable protocol version. This unblocks kaava-native M1.
+- **R: platform optimization.** This was added on 2026-11-23 at the user's request. Measure each item on the user's PC, ship the clear wins, and check WT parity for anything that changes behaviour.
+  1. OpenConsole's experimental **passthrough mode**: about 50 % of a core went to OpenConsole re-rendering under a flood. Research WT's default and the parity implications. It may ship as an option.
+  2. **Kaava-created ConPTY pipes with large buffers**, which also means creating the pseudoconsole ourselves. That cuts the ~60k small reads/s, the main supervisor flood cost.
+  3. **WebView2 memory:**
+     - `MemoryUsageTargetLevel` set to low when minimized or idle;
+     - autofill, password autosave, extensions and background services disabled;
+     - measure the baseline.
+  4. **Supervisor build optimizations:** LTO, codegen-units, PGO on the parse hot path. Keep `panic=unwind` for engine containment.
+  5. **Zero idle wakeups**, measured with Windows tooling. Includes the endpoint keeper's 2 s check.
+  6. Optional and opt-in only: Windows 11 **efficiency mode** for background tabs.
+  7. **Upstream reports**, each only with the user's OK:
+     - xterm.js: hidden-pane render, the scrollbar timer per line, the UTF-8 decoder split, and the narrowing overwrite;
+     - vte: the split UTF-8 character.
+
+     Drop our patches once these are fixed upstream.
 
 ## 2. Phase 0, remaining experiments
 - **R: design direction.** The mockups in `planning docs/mockups/` differ: Kaava Dark, Kaava Studio, StreamSnag Control Terminal, and two RelayDeck variants.
