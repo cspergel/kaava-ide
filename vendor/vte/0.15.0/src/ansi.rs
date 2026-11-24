@@ -285,9 +285,13 @@ pub struct Processor<T: Timeout> {
 }
 
 impl<T: Timeout> Processor<T> {
+    /// Kaava P18: a processor whose parser decodes its input as xterm.js 6.0.0 does
+    /// (`Parser::set_xterm_utf8`); `Processor::default()` keeps upstream's decoding.
     #[inline]
     pub fn new() -> Self {
-        Self::default()
+        let mut processor = Self::default();
+        processor.parser.set_xterm_utf8(true);
+        processor
     }
 
     /// Synchronized update timeout.

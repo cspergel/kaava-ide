@@ -513,3 +513,76 @@ fn p22_every_charset_has_its_designation() {
     let finals: Vec<u8> = (0x20u8..0x7f).filter(|&b| StandardCharset::from_designation(b).is_some()).collect();
     assert_eq!(finals, b"04567=ABCEHKQRYZ".to_vec(), "xterm.js 6.0.0's CHARSETS keys");
 }
+
+/// Kaava P18's cases (the review's table, from xterm.js 6.0.0's `Utf8ToUtf32`): each stream and
+/// the text `@xterm/headless` shows for it on the first row (the differential stream
+/// `differential-found/invalid-utf8-is-dropped-24x8.bin` holds them all against the reference).
+const P18_CASES: &[(&[u8], &str)] = &[
+    // Stray continuation bytes and F8-FF: dropped.
+    (b"a\x80b\xbfc\xf8d\xffe", "abcde"),
+    // A C0 / C1 lead and its continuation: both dropped.
+    (b"a\xc0\x80b\xc1\xbfc", "abc"),
+    // Truncated: the lead and the continuations so far dropped, the next byte read normally.
+    (b"a\xe2\x82b\xe2c\xf0\x9f\x98d\xc3e", "abcde"),
+    // A 3-byte overlong, a surrogate, U+FEFF: all 3 bytes dropped.
+    (b"a\xe0\x80\x80b\xed\xa0\x80c\xef\xbb\xbfd", "abcd"),
+    // A 4-byte sequence below U+10000 or above U+10FFFF (F5-F7 leads too): all 4 dropped.
+    (b"a\xf0\x80\x80\x80b\xf4\x90\x80\x80c\xf5\x80\x80\x80d\xf7\xbf\xbf\xbfe", "abcde"),
+    // A lone 0x85 is not NEL, nor 0x9B a CSI (upstream executed them as C1 controls).
+    (b"a\x85b\x9b31mc", "ab31mc"),
+    // Valid text around them is untouched: a 2-, 3- and 4-byte character, a UTF-8 C1 control.
+    (b"\xc3\xa9\xff\xe2\x80\x94\x80\xf0\x9f\x9a\x80", "é—🚀"),
+];
+
+fn first_row(e: &kaava_supervisor::engine::Engine) -> String {
+    let row = &e.term().grid()[Line(0)];
+    let mut s = String::new();
+    for x in 0..row.len() {
+        let cell = &row[Column(x)];
+        if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+            s.push(cell.c);
+        }
+    }
+    s.trim_end().to_string()
+}
+
+#[test]
+fn p18_invalid_utf8_and_bom_are_dropped_as_xterm_js_drops_them() {
+    use kaava_supervisor::engine::Engine;
+    for &(stream, want) in P18_CASES {
+        let whole = {
+            let mut e = Engine::new(24, 3);
+            e.feed(stream);
+            assert_eq!(first_row(&e), want, "{stream:?}");
+            state(&e)
+        };
+        // Wherever the stream is cut (xterm.js's own decoder loses a character cut after a 0x80
+        // continuation byte, `E2 80 | 94`; the engine does not reproduce that).
+        for at in 1..stream.len() {
+            let mut e = Engine::new(24, 3);
+            e.feed(&stream[..at]);
+            e.feed(&stream[at..]);
+            assert!(state(&e) == whole, "{stream:?} cut at {at}");
+        }
+        for at in 1..stream.len() {
+            for at2 in at + 1..stream.len() {
+                let mut e = Engine::new(24, 3);
+                e.feed(&stream[..at]);
+                e.feed(&stream[at..at2]);
+                e.feed(&stream[at2..]);
+                assert!(state(&e) == whole, "{stream:?} cut at {at} and {at2}");
+            }
+        }
+    }
+    // U+FEFF is dropped (the cursor stays at 5), also cut between feeds and inside an OSC.
+    let mut e = Engine::new(10, 2);
+    e.feed(b"\xef\xbb\xbfhello\x1b]2;t\xef\xbb");
+    e.feed(b"\xbfi\xfftle\x07");
+    assert_eq!((first_row(&e).as_str(), e.cursor_report(), e.term().title()), ("hello", (1, 6), Some("title")));
+    // A sequence cut by the end of a feed and then by ESC: dropped, the ESC read.
+    let mut e = Engine::new(10, 2);
+    e.feed(b"a\xe2\x82");
+    e.feed(b"\x1b[31mb");
+    assert_eq!(first_row(&e), "ab");
+    assert_ne!(e.term().grid()[Line(0)][Column(1)].fg, e.term().grid()[Line(0)][Column(0)].fg, "the SGR after it applies");
+}

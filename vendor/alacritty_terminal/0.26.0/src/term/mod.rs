@@ -1463,7 +1463,7 @@ impl<T> Term<T> {
         let c = if self.config.xterm_js {
             // Kaava P11: the mapping in use; xterm.js's DEC graphics set leaves `_` as it is.
             // Kaava P22: its tables (`StandardCharset::xterm_map`), the national sets too.
-            self.charset.xterm_map(c)
+            if self.charset == StandardCharset::Ascii { c } else { self.charset.xterm_map(c) }
         } else {
             self.grid.cursor.charsets[self.active_charset].map(c)
         };

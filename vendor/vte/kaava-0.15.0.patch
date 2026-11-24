@@ -12,7 +12,22 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      }
  }
  
-@@ -505,6 +507,61 @@
+@@ -283,9 +285,13 @@
+ }
+ 
+ impl<T: Timeout> Processor<T> {
++    /// Kaava P18: a processor whose parser decodes its input as xterm.js 6.0.0 does
++    /// (`Parser::set_xterm_utf8`); `Processor::default()` keeps upstream's decoding.
+     #[inline]
+     pub fn new() -> Self {
+-        Self::default()
++        let mut processor = Self::default();
++        processor.parser.set_xterm_utf8(true);
++        processor
+     }
+ 
+     /// Synchronized update timeout.
+@@ -505,6 +511,61 @@
      /// A character to be displayed.
      fn input(&mut self, _c: char) {}
  
@@ -74,7 +89,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      /// Set cursor to position.
      fn goto(&mut self, _line: i32, _col: usize) {}
  
-@@ -1162,6 +1219,8 @@
+@@ -1162,6 +1223,8 @@
      Hidden,
      /// Strikeout text.
      Strike,
@@ -83,7 +98,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      /// Cancel bold.
      CancelBold,
      /// Cancel bold and dim.
-@@ -1178,6 +1237,8 @@
+@@ -1178,6 +1241,8 @@
      CancelHidden,
      /// Cancel strikeout.
      CancelStrike,
@@ -92,7 +107,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      /// Set indexed foreground color.
      Foreground(Color),
      /// Set indexed background color.
-@@ -1203,9 +1264,182 @@
+@@ -1203,9 +1268,182 @@
      #[default]
      Ascii,
      SpecialCharacterAndLineDrawing,
@@ -275,7 +290,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      /// Switch/Map character to the active charset. Ascii is the common case and
      /// for that we want to do as little as possible.
      #[inline]
-@@ -1247,6 +1481,8 @@
+@@ -1247,6 +1485,8 @@
                  '~' => '·',
                  _ => c,
              },
@@ -284,7 +299,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
          }
      }
  }
-@@ -1293,7 +1529,15 @@
+@@ -1293,7 +1533,15 @@
      }
  
      #[inline]
@@ -300,7 +315,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
          match byte {
              C0::HT => self.handler.put_tab(1),
              C0::BS => self.handler.backspace(),
-@@ -1303,6 +1547,13 @@
+@@ -1303,6 +1551,13 @@
              C0::SUB => self.handler.substitute(),
              C0::SI => self.handler.set_active_charset(CharsetIndex::G0),
              C0::SO => self.handler.set_active_charset(CharsetIndex::G1),
@@ -314,7 +329,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
              _ => debug!("[unhandled] execute byte={:02x}", byte),
          }
      }
-@@ -1322,11 +1573,13 @@
+@@ -1322,11 +1577,13 @@
  
      #[inline]
      fn unhook(&mut self) {
@@ -328,7 +343,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
          let terminator = if bell_terminated { "\x07" } else { "\x1b\\" };
  
          fn unhandled(params: &[&[u8]]) {
-@@ -1354,7 +1607,7 @@
+@@ -1354,7 +1611,7 @@
                          .flat_map(|x| str::from_utf8(x))
                          .collect::<Vec<&str>>()
                          .join(";")
@@ -337,7 +352,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
                          .to_owned();
                      self.handler.set_title(Some(title));
                      return;
-@@ -1533,6 +1786,7 @@
+@@ -1533,6 +1790,7 @@
          has_ignored_intermediates: bool,
          action: char,
      ) {
@@ -345,7 +360,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
          macro_rules! unhandled {
              () => {{
                  debug!(
-@@ -1557,15 +1811,29 @@
+@@ -1557,15 +1815,29 @@
  
          match (action, intermediates) {
              ('@', []) => handler.insert_blank(next_param_or(1) as usize),
@@ -382,7 +397,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
                  }
              },
              ('C', []) | ('a', []) => handler.move_forward(next_param_or(1) as usize),
-@@ -1626,6 +1894,35 @@
+@@ -1626,6 +1898,35 @@
  
                  handler.clear_screen(mode);
              },
@@ -418,7 +433,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
              ('K', []) => {
                  let mode = match next_param_or(0) {
                      0 => LineClearMode::Right,
-@@ -1700,6 +1997,8 @@
+@@ -1700,6 +2001,8 @@
              },
              ('n', []) => handler.device_status(next_param_or(0) as usize),
              ('P', []) => handler.delete_chars(next_param_or(1) as usize),
@@ -427,7 +442,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
              ('p', [b'$']) => {
                  let mode = next_param_or(0);
                  handler.report_mode(Mode::new(mode));
-@@ -1771,6 +2070,7 @@
+@@ -1771,6 +2074,7 @@
  
      #[inline]
      fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
@@ -435,7 +450,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
          macro_rules! unhandled {
              () => {{
                  debug!(
-@@ -1796,11 +2096,36 @@
+@@ -1796,11 +2100,36 @@
              }};
          }
  
@@ -474,7 +489,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
                  self.handler.carriage_return();
              },
              (b'H', []) => self.handler.set_horizontal_tabstop(),
-@@ -1846,7 +2171,8 @@
+@@ -1846,7 +2175,8 @@
              [7] => Some(Attr::Reverse),
              [8] => Some(Attr::Hidden),
              [9] => Some(Attr::Strike),
@@ -484,7 +499,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
              [22] => Some(Attr::CancelBoldDim),
              [23] => Some(Attr::CancelItalic),
              [24] => Some(Attr::CancelUnderline),
-@@ -1854,6 +2180,8 @@
+@@ -1854,6 +2184,8 @@
              [27] => Some(Attr::CancelReverse),
              [28] => Some(Attr::CancelHidden),
              [29] => Some(Attr::CancelStrike),
@@ -508,7 +523,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
  
  /// Parser for raw _VTE_ protocol which delegates actions to a [`Perform`]
  ///
-@@ -67,6 +72,17 @@
+@@ -67,6 +72,22 @@
      ignoring: bool,
      partial_utf8: [u8; 4],
      partial_utf8_len: usize,
@@ -516,6 +531,11 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
 +    partial_c1: bool,
 +    /// Kaava P16: continuation bytes still to skip of a character that ended a sequence.
 +    utf8_skip: u8,
++    /// Kaava P18: the start of a UTF-8 sequence the last call ended in (`utf8_held_len` bytes).
++    utf8_held: [u8; 4],
++    utf8_held_len: usize,
++    /// Kaava P18: decode the input as xterm.js does ([`Parser::set_xterm_utf8`]).
++    xterm_utf8: bool,
 +    /// Kaava P19: the OSC's payload so far, in UTF-16 code units (xterm.js's `_data.length`),
 +    /// once its identifier's `;` was seen.
 +    osc_payload: usize,
@@ -526,16 +546,173 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
  }
  
  impl Parser {
-@@ -114,15 +130,24 @@
+@@ -77,6 +98,16 @@
+ }
+ 
+ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
++    /// Kaava P18: decode the input as xterm.js 6.0.0 does (see [`Parser::advance`]) instead of
++    /// upstream's way (U+FFFD for invalid UTF-8, a lone 0x80..=0x9F byte executed as a C1
++    /// control). Off by default, so upstream's tests of the raw parser hold;
++    /// [`ansi::Processor::new`] turns it on.
++    pub fn set_xterm_utf8(&mut self, on: bool) {
++        self.xterm_utf8 = on;
++    }
++}
++
++impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
+     /// Create a new Parser with a custom size for the Operating System Command
+     /// buffer.
+     ///
+@@ -104,27 +135,18 @@
+     ///
+     /// Requires a [`Perform`] implementation to handle the triggered actions.
+     ///
++    /// Kaava P18, with [`Parser::set_xterm_utf8`]: the bytes are decoded first as xterm.js 6.0.0's
++    /// `Utf8ToUtf32` decodes them:
++    /// every byte that is not part of a valid UTF-8 character is dropped (upstream printed U+FFFD,
++    /// or executed a lone 0x80..=0x9F as a C1 control), and so is U+FEFF; a sequence cut off at
++    /// the end of a call is held for the next one, so where the stream is cut changes nothing
++    /// (xterm.js's own decoder loses a character split after a 0x80 continuation byte; that bug
++    /// is not reproduced).
++    ///
+     /// [`Perform`]: trait.Perform.html
+     #[inline]
+     pub fn advance<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) {
+-        let mut i = 0;
+-
+-        // Handle partial codepoints from previous calls to `advance`.
+-        if self.partial_utf8_len != 0 {
+-            i += self.advance_partial_utf8(performer, bytes);
+-        }
+-
+-        while i != bytes.len() {
+-            match self.state {
+-                State::Ground => i += self.advance_ground(performer, &bytes[i..]),
+-                _ => {
+-                    // Inlining it results in worse codegen.
+-                    let byte = bytes[i];
+-                    self.change_state(performer, byte);
+-                    i += 1;
+-                },
+-            }
+-        }
++        self.advance_decoded(performer, bytes, false);
+     }
+ 
+     /// Partially advance the parser state.
+@@ -142,6 +164,101 @@
+         performer: &mut P,
+         bytes: &[u8],
+     ) -> usize {
++        self.advance_decoded(performer, bytes, true)
++    }
++
++    /// Kaava P18: the decoding step of [`Self::advance`] (see there), handing the valid
++    /// characters to [`Self::advance_valid`] in runs. Returns the bytes used: all of them, unless
++    /// `until_terminated` and the performer terminated.
++    fn advance_decoded<P: Perform>(&mut self, performer: &mut P, bytes: &[u8], until_terminated: bool) -> usize {
++        if !self.xterm_utf8 {
++            return self.advance_valid(performer, bytes, until_terminated);
++        }
++        let mut i = 0;
++        // The rest of a sequence the last call ended in.
++        if self.utf8_held_len != 0 {
++            let need = match self.utf8_held[0] {
++                0xC0..=0xDF => 2,
++                0xE0..=0xEF => 3,
++                _ => 4,
++            };
++            while self.utf8_held_len < need && i < bytes.len() && (bytes[i] & 0xC0) == 0x80 {
++                self.utf8_held[self.utf8_held_len] = bytes[i];
++                self.utf8_held_len += 1;
++                i += 1;
++            }
++            if self.utf8_held_len < need && i == bytes.len() {
++                return i;
++            }
++            let held = self.utf8_held;
++            let len = core::mem::take(&mut self.utf8_held_len);
++            // Complete: one character, if a valid one (else, as when a byte that continues
++            // nothing came first, the bytes so far are dropped and that byte is read anew).
++            if len == need {
++                if let Ok(c) = str::from_utf8(&held[..len]) {
++                    if c != "\u{feff}" {
++                        let used = self.advance_valid(performer, &held[..len], until_terminated);
++                        if used < len {
++                            return i;
++                        }
++                    }
++                }
++            }
++        }
++        while i < bytes.len() {
++            if until_terminated && performer.terminated() {
++                return i;
++            }
++            let rest = &bytes[i..];
++            let (valid, err) = match str::from_utf8(rest) {
++                Ok(_) => (rest.len(), None),
++                Err(e) => (e.valid_up_to(), Some(e.error_len())),
++            };
++            let used = self.advance_without_bom(performer, &rest[..valid], until_terminated);
++            if used < valid {
++                return i + used;
++            }
++            i += valid;
++            match err {
++                None => {},
++                // Not UTF-8: dropped. Every byte of an invalid sequence is dropped by both
++                // `Utf8ToUtf32` and the standard decoding (which resumes at the first byte that
++                // could start a character, as `Utf8ToUtf32` does with its `i--`).
++                Some(Some(n)) => i += n,
++                // A sequence cut off by the end of the call: held for the next one.
++                Some(None) => {
++                    let n = bytes.len() - i;
++                    self.utf8_held[..n].copy_from_slice(&bytes[i..]);
++                    self.utf8_held_len = n;
++                    return bytes.len();
++                },
++            }
++        }
++        i
++    }
++
++    /// Kaava P18: valid UTF-8 to [`Self::advance_valid`], without its U+FEFF characters, which
++    /// xterm.js's decoder drops. Returns the bytes used.
++    fn advance_without_bom<P: Perform>(&mut self, performer: &mut P, bytes: &[u8], until_terminated: bool) -> usize {
++        let mut from = 0;
++        let mut search = 0;
++        while let Some(at) = memchr::memchr(0xEF, &bytes[search..]).map(|k| search + k) {
++            if bytes[at..].starts_with(&[0xEF, 0xBB, 0xBF]) {
++                let used = self.advance_valid(performer, &bytes[from..at], until_terminated);
++                if used < at - from {
++                    return from + used;
++                }
++                from = at + 3;
++            }
++            search = at + 1;
++        }
++        from + self.advance_valid(performer, &bytes[from..], until_terminated)
++    }
++
++    /// The parser proper (upstream's `advance` and `advance_until_terminated`), on valid UTF-8
++    /// with [`Parser::set_xterm_utf8`] (Kaava P18), on any bytes without. Returns the bytes used.
++    #[inline]
++    fn advance_valid<P: Perform>(&mut self, performer: &mut P, bytes: &[u8], until_terminated: bool) -> usize {
+         let mut i = 0;
+ 
+         // Handle partial codepoints from previous calls to `advance`.
+@@ -149,15 +266,24 @@
              i += self.advance_partial_utf8(performer, bytes);
          }
  
+-        while i != bytes.len() && !performer.terminated() {
 +        // Kaava P9: a C1 control split from its first byte by the previous call.
 +        if self.partial_c1 && i < bytes.len() {
 +            i += self.finish_partial_c1(performer, bytes[i]);
 +        }
 +
-         while i != bytes.len() {
++        while i != bytes.len() && !(until_terminated && performer.terminated()) {
 +            // Kaava P16: the rest of a character that ended a sequence (`advance_non_ground`).
 +            if self.utf8_skip != 0 {
 +                if (0x80..=0xBF).contains(&bytes[i]) {
@@ -556,38 +733,8 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
 +                _ => i += self.advance_non_ground(performer, &bytes[i..]),
              }
          }
-     }
-@@ -149,15 +174,23 @@
-             i += self.advance_partial_utf8(performer, bytes);
-         }
  
-+        if self.partial_c1 && i < bytes.len() {
-+            i += self.finish_partial_c1(performer, bytes[i]);
-+        }
-+
-         while i != bytes.len() && !performer.terminated() {
-+            // Kaava P16: as in `advance`.
-+            if self.utf8_skip != 0 {
-+                if (0x80..=0xBF).contains(&bytes[i]) {
-+                    self.utf8_skip -= 1;
-+                    i += 1;
-+                    continue;
-+                }
-+                self.utf8_skip = 0;
-+            }
-             match self.state {
-                 State::Ground => i += self.advance_ground(performer, &bytes[i..]),
--                _ => {
--                    // Inlining it results in worse codegen.
--                    let byte = bytes[i];
--                    self.change_state(performer, byte);
--                    i += 1;
--                },
-+                _ => i += self.advance_non_ground(performer, &bytes[i..]),
-             }
-         }
- 
-@@ -370,8 +403,7 @@
+@@ -370,8 +496,7 @@
                  self.state = State::Ground
              },
              0x5D => {
@@ -597,7 +744,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
                  self.state = State::OscString
              },
              0x5E..=0x5F => self.state = State::SosPmApcString,
-@@ -411,8 +443,9 @@
+@@ -411,8 +536,9 @@
                  self.osc_end(performer, byte);
                  self.state = State::Ground
              },
@@ -608,7 +755,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
                  performer.execute(byte);
                  self.state = State::Ground
              },
-@@ -428,7 +461,20 @@
+@@ -428,7 +554,20 @@
                          return;
                      }
                  }
@@ -630,7 +777,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
              },
              _ => self.action_osc_put(byte),
          }
-@@ -548,14 +594,50 @@
+@@ -548,14 +687,50 @@
                  return;
              }
          }
@@ -685,7 +832,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
      }
  
      /// Reset escape sequence parameters and intermediates.
-@@ -588,6 +670,116 @@
+@@ -588,6 +763,116 @@
          }
      }
  
@@ -802,7 +949,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
      /// Advance the parser state from ground.
      ///
      /// The ground state is handled separately since it can only be left using
-@@ -597,7 +789,22 @@
+@@ -597,7 +882,22 @@
      fn advance_ground<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) -> usize {
          // Find the next escape character.
          let num_bytes = bytes.len();
@@ -826,7 +973,24 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
  
          // If the next character is ESC, just process it and short-circuit.
          if plain_chars == 0 {
-@@ -611,6 +818,11 @@
+@@ -606,11 +906,27 @@
+             return 1;
+         }
+ 
+-        match str::from_utf8(&bytes[..plain_chars]) {
++        // Kaava P18: with `xterm_utf8`, `advance_decoded` hands over only valid UTF-8 and this
++        // state starts at a character's first byte (every transition to it is on an ASCII byte or
++        // after a whole character), so the text is not validated a second time.
++        let text = &bytes[..plain_chars];
++        let parsed = if self.xterm_utf8 {
++            debug_assert!(str::from_utf8(text).is_ok(), "{text:?}");
++            // SAFETY: valid UTF-8, as above.
++            Ok(unsafe { str::from_utf8_unchecked(text) })
++        } else {
++            str::from_utf8(text)
++        };
++        match parsed {
+             Ok(parsed) => {
                  Self::ground_dispatch(performer, parsed);
                  let mut processed = plain_chars;
  
@@ -838,7 +1002,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
                  // If there's another character, it must be escape so process it directly.
                  if processed < num_bytes {
                      self.state = State::Escape;
-@@ -644,7 +856,11 @@
+@@ -644,7 +960,11 @@
                          valid_bytes + len
                      },
                      None => {
@@ -851,7 +1015,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
                              // Process bytes cut off by escape.
                              performer.print('�');
                              self.state = State::Escape;
-@@ -665,6 +881,17 @@
+@@ -665,6 +985,17 @@
          }
      }
  
@@ -869,7 +1033,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
      /// Advance the parser while processing a partial utf8 codepoint.
      #[inline]
      fn advance_partial_utf8<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) -> usize {
-@@ -679,7 +906,7 @@
+@@ -679,7 +1010,7 @@
              // If the entire buffer is valid, use the first character and continue parsing.
              Ok(parsed) => {
                  let c = unsafe { parsed.chars().next().unwrap_unchecked() };
@@ -878,7 +1042,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
  
                  self.partial_utf8_len = 0;
                  c.len_utf8() - old_bytes
-@@ -695,10 +922,12 @@
+@@ -695,10 +1026,12 @@
                          parsed.chars().next().unwrap_unchecked()
                      };
  
@@ -893,7 +1057,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
                  }
  
                  match err.error_len() {
-@@ -720,8 +949,22 @@
+@@ -720,8 +1053,22 @@
      /// Handle ground dispatch of print/execute for all characters in a string.
      #[inline]
      fn ground_dispatch<P: Perform>(performer: &mut P, text: &str) {
@@ -917,7 +1081,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
                  '\x00'..='\x1f' | '\u{80}'..='\u{9f}' => performer.execute(c as u8),
                  _ => performer.print(c),
              }
-@@ -762,6 +1005,14 @@
+@@ -762,6 +1109,14 @@
      /// Draw a character to the screen and update states.
      fn print(&mut self, _c: char) {}
  
@@ -932,7 +1096,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
      /// Execute a C0 or C1 control function.
      fn execute(&mut self, _byte: u8) {}
  
-@@ -944,7 +1195,11 @@
+@@ -944,7 +1299,11 @@
          match &dispatcher.dispatched[0] {
              Sequence::Osc(params, _) => {
                  assert_eq!(params.len(), MAX_OSC_PARAMS);

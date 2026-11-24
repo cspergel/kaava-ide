@@ -76,6 +76,11 @@ pub struct Parser<const OSC_RAW_BUF_SIZE: usize = MAX_OSC_RAW> {
     partial_c1: bool,
     /// Kaava P16: continuation bytes still to skip of a character that ended a sequence.
     utf8_skip: u8,
+    /// Kaava P18: the start of a UTF-8 sequence the last call ended in (`utf8_held_len` bytes).
+    utf8_held: [u8; 4],
+    utf8_held_len: usize,
+    /// Kaava P18: decode the input as xterm.js does ([`Parser::set_xterm_utf8`]).
+    xterm_utf8: bool,
     /// Kaava P19: the OSC's payload so far, in UTF-16 code units (xterm.js's `_data.length`),
     /// once its identifier's `;` was seen.
     osc_payload: usize,
@@ -89,6 +94,16 @@ impl Parser {
     /// Create a new Parser
     pub fn new() -> Parser {
         Default::default()
+    }
+}
+
+impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
+    /// Kaava P18: decode the input as xterm.js 6.0.0 does (see [`Parser::advance`]) instead of
+    /// upstream's way (U+FFFD for invalid UTF-8, a lone 0x80..=0x9F byte executed as a C1
+    /// control). Off by default, so upstream's tests of the raw parser hold;
+    /// [`ansi::Processor::new`] turns it on.
+    pub fn set_xterm_utf8(&mut self, on: bool) {
+        self.xterm_utf8 = on;
     }
 }
 
@@ -120,36 +135,18 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     ///
     /// Requires a [`Perform`] implementation to handle the triggered actions.
     ///
+    /// Kaava P18, with [`Parser::set_xterm_utf8`]: the bytes are decoded first as xterm.js 6.0.0's
+    /// `Utf8ToUtf32` decodes them:
+    /// every byte that is not part of a valid UTF-8 character is dropped (upstream printed U+FFFD,
+    /// or executed a lone 0x80..=0x9F as a C1 control), and so is U+FEFF; a sequence cut off at
+    /// the end of a call is held for the next one, so where the stream is cut changes nothing
+    /// (xterm.js's own decoder loses a character split after a 0x80 continuation byte; that bug
+    /// is not reproduced).
+    ///
     /// [`Perform`]: trait.Perform.html
     #[inline]
     pub fn advance<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) {
-        let mut i = 0;
-
-        // Handle partial codepoints from previous calls to `advance`.
-        if self.partial_utf8_len != 0 {
-            i += self.advance_partial_utf8(performer, bytes);
-        }
-
-        // Kaava P9: a C1 control split from its first byte by the previous call.
-        if self.partial_c1 && i < bytes.len() {
-            i += self.finish_partial_c1(performer, bytes[i]);
-        }
-
-        while i != bytes.len() {
-            // Kaava P16: the rest of a character that ended a sequence (`advance_non_ground`).
-            if self.utf8_skip != 0 {
-                if (0x80..=0xBF).contains(&bytes[i]) {
-                    self.utf8_skip -= 1;
-                    i += 1;
-                    continue;
-                }
-                self.utf8_skip = 0;
-            }
-            match self.state {
-                State::Ground => i += self.advance_ground(performer, &bytes[i..]),
-                _ => i += self.advance_non_ground(performer, &bytes[i..]),
-            }
-        }
+        self.advance_decoded(performer, bytes, false);
     }
 
     /// Partially advance the parser state.
@@ -167,6 +164,101 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
         performer: &mut P,
         bytes: &[u8],
     ) -> usize {
+        self.advance_decoded(performer, bytes, true)
+    }
+
+    /// Kaava P18: the decoding step of [`Self::advance`] (see there), handing the valid
+    /// characters to [`Self::advance_valid`] in runs. Returns the bytes used: all of them, unless
+    /// `until_terminated` and the performer terminated.
+    fn advance_decoded<P: Perform>(&mut self, performer: &mut P, bytes: &[u8], until_terminated: bool) -> usize {
+        if !self.xterm_utf8 {
+            return self.advance_valid(performer, bytes, until_terminated);
+        }
+        let mut i = 0;
+        // The rest of a sequence the last call ended in.
+        if self.utf8_held_len != 0 {
+            let need = match self.utf8_held[0] {
+                0xC0..=0xDF => 2,
+                0xE0..=0xEF => 3,
+                _ => 4,
+            };
+            while self.utf8_held_len < need && i < bytes.len() && (bytes[i] & 0xC0) == 0x80 {
+                self.utf8_held[self.utf8_held_len] = bytes[i];
+                self.utf8_held_len += 1;
+                i += 1;
+            }
+            if self.utf8_held_len < need && i == bytes.len() {
+                return i;
+            }
+            let held = self.utf8_held;
+            let len = core::mem::take(&mut self.utf8_held_len);
+            // Complete: one character, if a valid one (else, as when a byte that continues
+            // nothing came first, the bytes so far are dropped and that byte is read anew).
+            if len == need {
+                if let Ok(c) = str::from_utf8(&held[..len]) {
+                    if c != "\u{feff}" {
+                        let used = self.advance_valid(performer, &held[..len], until_terminated);
+                        if used < len {
+                            return i;
+                        }
+                    }
+                }
+            }
+        }
+        while i < bytes.len() {
+            if until_terminated && performer.terminated() {
+                return i;
+            }
+            let rest = &bytes[i..];
+            let (valid, err) = match str::from_utf8(rest) {
+                Ok(_) => (rest.len(), None),
+                Err(e) => (e.valid_up_to(), Some(e.error_len())),
+            };
+            let used = self.advance_without_bom(performer, &rest[..valid], until_terminated);
+            if used < valid {
+                return i + used;
+            }
+            i += valid;
+            match err {
+                None => {},
+                // Not UTF-8: dropped. Every byte of an invalid sequence is dropped by both
+                // `Utf8ToUtf32` and the standard decoding (which resumes at the first byte that
+                // could start a character, as `Utf8ToUtf32` does with its `i--`).
+                Some(Some(n)) => i += n,
+                // A sequence cut off by the end of the call: held for the next one.
+                Some(None) => {
+                    let n = bytes.len() - i;
+                    self.utf8_held[..n].copy_from_slice(&bytes[i..]);
+                    self.utf8_held_len = n;
+                    return bytes.len();
+                },
+            }
+        }
+        i
+    }
+
+    /// Kaava P18: valid UTF-8 to [`Self::advance_valid`], without its U+FEFF characters, which
+    /// xterm.js's decoder drops. Returns the bytes used.
+    fn advance_without_bom<P: Perform>(&mut self, performer: &mut P, bytes: &[u8], until_terminated: bool) -> usize {
+        let mut from = 0;
+        let mut search = 0;
+        while let Some(at) = memchr::memchr(0xEF, &bytes[search..]).map(|k| search + k) {
+            if bytes[at..].starts_with(&[0xEF, 0xBB, 0xBF]) {
+                let used = self.advance_valid(performer, &bytes[from..at], until_terminated);
+                if used < at - from {
+                    return from + used;
+                }
+                from = at + 3;
+            }
+            search = at + 1;
+        }
+        from + self.advance_valid(performer, &bytes[from..], until_terminated)
+    }
+
+    /// The parser proper (upstream's `advance` and `advance_until_terminated`), on valid UTF-8
+    /// with [`Parser::set_xterm_utf8`] (Kaava P18), on any bytes without. Returns the bytes used.
+    #[inline]
+    fn advance_valid<P: Perform>(&mut self, performer: &mut P, bytes: &[u8], until_terminated: bool) -> usize {
         let mut i = 0;
 
         // Handle partial codepoints from previous calls to `advance`.
@@ -174,12 +266,13 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             i += self.advance_partial_utf8(performer, bytes);
         }
 
+        // Kaava P9: a C1 control split from its first byte by the previous call.
         if self.partial_c1 && i < bytes.len() {
             i += self.finish_partial_c1(performer, bytes[i]);
         }
 
-        while i != bytes.len() && !performer.terminated() {
-            // Kaava P16: as in `advance`.
+        while i != bytes.len() && !(until_terminated && performer.terminated()) {
+            // Kaava P16: the rest of a character that ended a sequence (`advance_non_ground`).
             if self.utf8_skip != 0 {
                 if (0x80..=0xBF).contains(&bytes[i]) {
                     self.utf8_skip -= 1;
@@ -813,7 +906,18 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             return 1;
         }
 
-        match str::from_utf8(&bytes[..plain_chars]) {
+        // Kaava P18: with `xterm_utf8`, `advance_decoded` hands over only valid UTF-8 and this
+        // state starts at a character's first byte (every transition to it is on an ASCII byte or
+        // after a whole character), so the text is not validated a second time.
+        let text = &bytes[..plain_chars];
+        let parsed = if self.xterm_utf8 {
+            debug_assert!(str::from_utf8(text).is_ok(), "{text:?}");
+            // SAFETY: valid UTF-8, as above.
+            Ok(unsafe { str::from_utf8_unchecked(text) })
+        } else {
+            str::from_utf8(text)
+        };
+        match parsed {
             Ok(parsed) => {
                 Self::ground_dispatch(performer, parsed);
                 let mut processed = plain_chars;
