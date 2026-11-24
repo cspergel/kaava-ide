@@ -47,9 +47,10 @@ pub struct Verdict {
 
 /// What the continuation check feeds neither terminal, with why: each shows state the engine holds
 /// and the snapshot cannot write yet. `(sequence, why)`.
-pub const CONTINUATION_GAPS: &[(&[u8], &str)] = &[
-    (b"\x1b[?1049l", "the main buffer's own scroll region under the alternate screen, which leaving it shows: the engine does not expose it (vendor accessor)"),
-];
+pub const CONTINUATION_GAPS: &[(&[u8], &str)] = &[(
+    b"\x1b[?1049l",
+    "the main buffer's saved cursor under an alternate screen entered by ?47h / ?1047h (which save nothing), which ?1049l restores: the snapshot enters by ?1049h, saving the main cursor there",
+)];
 
 /// `then` without the sequences of [`CONTINUATION_GAPS`].
 pub fn without_gaps(then: &[u8]) -> Vec<u8> {

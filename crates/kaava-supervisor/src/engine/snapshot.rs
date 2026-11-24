@@ -1518,8 +1518,13 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     let mode = *term.mode();
     if mode.contains(TermMode::ALT_SCREEN) {
         grid_rows(&mut rows, main, out);
-        // The main buffer's own tab stops, set while it is the active one.
+        // The main buffer's own tab stops and scroll region, set while it is the active one (the
+        // cursor goes where it is below: DECSTBM homes it).
         tab_stops(out, term.tab_stops().0, cols);
+        let region = term.main_scroll_region();
+        if region != (Line(0)..Line(screen as i32)) {
+            let _ = write!(out, "\x1b[{};{}r", region.start.0 + 1, region.end.0);
+        }
         // `?1049h` saves the main cursor with its pen, as when the application entered it.
         cup(out, main.cursor.point.line.0 as usize, main.cursor.point.column.0);
         rows.dead_ok = false;
@@ -1552,9 +1557,15 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     let cursor = &grid.cursor;
     let dead_pen = !saved_below && !mode.contains(TermMode::ALT_SCREEN) && !cursor.input_needs_wrap && cursor.template.hyperlink().is_some_and(|l| !term.link_alive(&l));
     if !saved_below && (moved || Pen::of(&saved.template) != Pen::default() || saved.charsets != Charsets::default() || saved_extended(term) || saved_mapping(term) != StandardCharset::Ascii || rows.clobbered || dead_pen) {
-        // A wrap pending when it was saved is saved with it (xterm.js's `savedX == cols`).
+        // A wrap pending when it was saved is saved with it (xterm.js's `savedX == cols`), and one
+        // a zero-width char went past (P23: `savedX == cols + 1`): printed there after an SGR (so
+        // that it joins nothing), it takes xterm.js's `x` one further.
         let unprinted = if saved.input_needs_wrap {
-            reach_pending_wrap(out, &mut rows, &grid[Line(line as i32)], line, saved.point.column, cols)
+            let unprinted = reach_pending_wrap(out, &mut rows, &grid[Line(line as i32)], line, saved.point.column, cols);
+            if term.xterm_saved_overflow()[usize::from(mode.contains(TermMode::ALT_SCREEN))] {
+                overflow(out, &mut rows, &saved.template);
+            }
+            unprinted
         } else {
             cup(out, line, saved.point.column.0);
             None
@@ -1630,6 +1641,9 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     if cursor.input_needs_wrap {
         // Before the character sets are designated: the cell holds the character as mapped.
         let _ = reach_pending_wrap(out, &mut rows, &grid[line], (line.0 - top) as usize, column, cols);
+        if term.xterm_cursor_x() > cols {
+            overflow(out, &mut rows, &cursor.template);
+        }
     } else {
         cup(out, (line.0 - top) as usize, column.0);
     }
@@ -1675,6 +1689,16 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     }
 }
 
+/// From a pending wrap, xterm.js's `x == cols + 1` (P23): the pen `pen`'s SGR (a sequence, so the
+/// zero-width char after it joins nothing), then a zero-width char, which xterm.js writes past
+/// the row.
+fn overflow(out: &mut Vec<u8>, rows: &mut Rows, pen: &Cell) {
+    rows.set_link(out, None);
+    rows.pen = None;
+    rows.set_pen(out, Pen::of(pen));
+    out.extend_from_slice("\u{301}".as_bytes());
+}
+
 /// The tab stops `stops` (by column) where they are not xterm.js's default ones (every 8 columns
 /// from the first): TBC 3, then HTS at each, from the first row. The cursor goes where it is
 /// afterwards. (A stop past the width, kept from before a narrowing, cannot be set.)
@@ -1712,6 +1736,9 @@ fn alt_saved_cursor(term: &Term<Silent>, out: &mut Vec<u8>) {
         // xterm.js's `savedX == cols`: the last cell printed (the buffer is cleared below).
         cup(out, line, cols - 1);
         out.push(b' ');
+        if term.xterm_saved_overflow()[1] {
+            overflow(out, &mut rows, &saved.template);
+        }
     } else {
         cup(out, line, saved.point.column.0);
     }
@@ -1821,6 +1848,7 @@ pub fn unwritable_where(term: &Term<Silent>, cold: &Cold) -> Vec<(Unwritable, Ve
         found.push((Unwritable::AltHistory, vec![Spot::History]));
     }
     let saved = &grid.saved_cursor;
+    // (`savedX == cols + 1`, P23, is written: past it only a resize of a hidden alternate buffer.)
     let past_edge = saved.point.column.0 + usize::from(saved.input_needs_wrap) > cols;
     if past_edge || (saved.point.line.0 >= screen as i32 && saved_ahead(term, cold, pen_null).is_none()) {
         found.push((Unwritable::SavedOffScreen, vec![Spot::SavedAt]));
@@ -2412,6 +2440,20 @@ mod tests {
         b.feed(then);
         assert_eq!(canonical::dump(&b), canonical::dump(&a), "after {:?}: {:?}", String::from_utf8_lossy(then), String::from_utf8_lossy(&s));
         assert_eq!(super::audit(&s), Ok(()));
+    }
+
+    #[test]
+    fn x_past_a_pending_wrap_is_carried() {
+        // P23: a zero-width char that joins nothing, at a pending wrap, takes xterm.js's x to
+        // cols + 1; saved there (the writable part of SavedOffScreen), in the cursor, and saved
+        // in the alternate buffer.
+        assert_continues(10, 3, "0123456789\x1b[m\u{301}\x1b7\x1b[2;1H".as_bytes(), "\x1b8\u{301}Z".as_bytes());
+        assert_continues(10, 3, "0123456789\x1b[m\u{301}".as_bytes(), "\u{301}Z".as_bytes());
+        assert_continues(10, 3, "\x1b[?1049h0123456789\x1b[m\u{301}\x1b7\x1b[?1049l".as_bytes(), "\x1b[?1049h\x1b8\u{301}Z".as_bytes());
+        let e = engine(10, 3, "0123456789\x1b[m\u{301}\x1b7\x1b[2;1H".as_bytes());
+        assert_eq!(super::unwritable(e.term(), e.cold()), vec![]);
+        // The main buffer's scroll region under the alternate screen, which leaving it shows.
+        assert_continues(10, 5, b"\x1b[2;4r\x1b[?1049h", b"\x1b[?1049l\x1b[4;1H\n\nX");
     }
 
     #[test]

@@ -171,14 +171,8 @@ const SNAPSHOT_PINNED: &[(bool, u64, &str)] = &[];
 /// Seeds of the live run where the engine's own grid differs from the reference: the vendored
 /// model's to fix. `(alphabet settled, seed, why)`. Each must still differ there; one that
 /// matches fails, and so does an engine difference on a seed not listed.
-const ENGINE_PINNED: &[(bool, u64, &str)] = &[
-    (false, 1_000_993, ZERO_WIDTH_OVERFLOW),
-    (false, 1_001_055, ZERO_WIDTH_OVERFLOW),
-    (false, 1_001_118, ZERO_WIDTH_OVERFLOW),
-    (false, 1_001_683, ZERO_WIDTH_OVERFLOW),
-];
+const ENGINE_PINNED: &[(bool, u64, &str)] = &[];
 
-const ZERO_WIDTH_OVERFLOW: &str = "a zero-width char that joins nothing, at a pending wrap: xterm.js's x becomes cols + 1, which the grid cannot hold";
 
 /// What both terminals are fed after the snapshot is drawn (the continuation check): DECRC, SO
 /// and SI with a line-drawing char (the saved cursor, the character sets and mapping), SGR 4 (the

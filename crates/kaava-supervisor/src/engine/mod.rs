@@ -169,10 +169,9 @@ impl Engine {
 
     /// The cursor as xterm.js reports it (`InputHandler.deviceStatus`): `buffer.y + 1`, `buffer.x + 1`
     /// (row, column). Origin mode is ignored, and the column is `cols + 1` while a wrap is pending
-    /// (xterm.js's `x == cols`).
+    /// (xterm.js's `x == cols`), `cols + 2` after a zero-width char there (P23: `x == cols + 1`).
     pub fn cursor_report(&self) -> (usize, usize) {
-        let cursor = &self.term.grid().cursor;
-        (cursor.point.line.0 as usize + 1, cursor.point.column.0 + 1 + usize::from(cursor.input_needs_wrap))
+        (self.term.grid().cursor.point.line.0 as usize + 1, self.term.xterm_cursor_x() + 1)
     }
 
     pub fn mode(&self) -> TermMode {

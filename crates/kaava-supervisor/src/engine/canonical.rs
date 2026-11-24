@@ -135,11 +135,13 @@ pub fn dump(e: &Engine) -> String {
     }
     let cursor = &grid.cursor;
     // With the pen each one writes with.
-    let _ = writeln!(out, "cursor {} {} {}", cursor.point.column.0 + usize::from(cursor.input_needs_wrap), cursor.point.line.0, attrs(term, &cursor.template));
+    // xterm.js's `x` (P23: `cols + 1` after a zero-width char at a pending wrap).
+    let _ = writeln!(out, "cursor {} {} {}", term.xterm_cursor_x(), cursor.point.line.0, attrs(term, &cursor.template));
     let saved = &grid.saved_cursor;
     // xterm.js's `savedY` is absolute; relative to the screen it may be above it (then DECRC goes
     // to the first row, and the reference dump prints 0) or below it.
-    let _ = writeln!(out, "saved {} {} {}", saved.point.column.0 + usize::from(saved.input_needs_wrap), saved.point.line.0.max(0), attrs(term, &saved.template));
+    let overflow = usize::from(term.xterm_saved_overflow()[usize::from(alt)]);
+    let _ = writeln!(out, "saved {} {} {}", saved.point.column.0 + usize::from(saved.input_needs_wrap) + overflow, saved.point.line.0.max(0), attrs(term, &saved.template));
     let region = term.scroll_region();
     let _ = writeln!(out, "region {} {}", region.start.0, region.end.0 - 1);
     let on = |m: TermMode| u8::from(mode.contains(m));
