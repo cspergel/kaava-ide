@@ -470,3 +470,46 @@ fn p21_decsed_3_clears_the_scrollback_and_protection_is_saved_with_the_cursor() 
     assert_eq!((row[Column(0)].c, row[Column(1)].c), (' ', 'y'), "x was not protected, y was (DECRC)");
     assert!(row[Column(1)].flags.contains(Flags::PROTECTED));
 }
+
+#[test]
+fn p22_x10_mouse_is_one_of_xterms_protocols() {
+    use alacritty_terminal::term::TermMode;
+    let (mut t, mut p) = xterm_term(10, 3, 0);
+    p.advance(&mut t, b"\x1b[?1000h\x1b[?9h");
+    assert!(t.mode().contains(TermMode::MOUSE_X10) && !t.mode().contains(TermMode::MOUSE_REPORT_CLICK), "?9 replaces ?1000");
+    p.advance(&mut t, b"\x1b[?1002h");
+    assert!(!t.mode().contains(TermMode::MOUSE_X10) && t.mode().contains(TermMode::MOUSE_DRAG));
+    for reset in [&b"\x1b[?9l"[..], b"\x1b[?1000l", b"\x1b[?1003l"] {
+        p.advance(&mut t, b"\x1b[?9h");
+        p.advance(&mut t, reset);
+        assert!(!t.mode().intersects(TermMode::MOUSE_MODE), "{reset:?} ends X10 tracking");
+    }
+}
+
+#[test]
+fn p22_the_alternate_grid_and_each_buffers_tab_stops_are_readable() {
+    let (mut t, mut p) = xterm_term(20, 3, 0);
+    // xterm.js keeps the alternate buffer's savedX / savedY across `?1049l`.
+    p.advance(&mut t, b"\x1b[?1049h\x1b[2;3H\x1b7\x1b[?1049l");
+    assert_eq!((t.alt_grid().saved_cursor.point.line.0, t.alt_grid().saved_cursor.point.column.0), (1, 2));
+    assert!(std::ptr::eq(t.main_grid(), t.grid()));
+    // Tab stops per buffer: the main one's set by TBC + HTS, the alternate one's the defaults.
+    p.advance(&mut t, b"\x1b[3g\x1b[5G\x1bH");
+    let stops = |s: &[bool]| s.iter().enumerate().filter(|e| *e.1).map(|e| e.0).collect::<Vec<_>>();
+    assert_eq!((stops(t.tab_stops().0), stops(t.tab_stops().1)), (vec![4], vec![0, 8, 16]));
+    p.advance(&mut t, b"\x1b[?1049h\x1b[3G\x1bH");
+    assert!(std::ptr::eq(t.alt_grid(), t.grid()));
+    assert_eq!((stops(t.tab_stops().0), stops(t.tab_stops().1)), (vec![4], vec![0, 2, 8, 16]), "(main, alternate) on the alternate screen too");
+}
+
+#[test]
+fn p22_every_charset_has_its_designation() {
+    use alacritty_terminal::vte::ansi::StandardCharset;
+    for byte in 0x20u8..0x7f {
+        if let Some(set) = StandardCharset::from_designation(byte) {
+            assert_eq!(StandardCharset::from_designation(set.designation()), Some(set), "{}", byte as char);
+        }
+    }
+    let finals: Vec<u8> = (0x20u8..0x7f).filter(|&b| StandardCharset::from_designation(b).is_some()).collect();
+    assert_eq!(finals, b"04567=ABCEHKQRYZ".to_vec(), "xterm.js 6.0.0's CHARSETS keys");
+}

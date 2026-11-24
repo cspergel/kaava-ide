@@ -78,7 +78,9 @@ bitflags! {
         const REPORT_ALTERNATE_KEYS   = 1 << 20;
         const REPORT_ALL_KEYS_AS_ESC  = 1 << 21;
         const REPORT_ASSOCIATED_TEXT  = 1 << 22;
-        const MOUSE_MODE              = Self::MOUSE_REPORT_CLICK.bits() | Self::MOUSE_MOTION.bits() | Self::MOUSE_DRAG.bits();
+        /// Kaava P22: X10 mouse reporting (`?9`), xterm.js's `X10` protocol.
+        const MOUSE_X10               = 1 << 23;
+        const MOUSE_MODE              = Self::MOUSE_REPORT_CLICK.bits() | Self::MOUSE_MOTION.bits() | Self::MOUSE_DRAG.bits() | Self::MOUSE_X10.bits();
         const KITTY_KEYBOARD_PROTOCOL = Self::DISAMBIGUATE_ESC_CODES.bits()
                                       | Self::REPORT_EVENT_TYPES.bits()
                                       | Self::REPORT_ALTERNATE_KEYS.bits()
@@ -785,6 +787,23 @@ impl<T> Term<T> {
         if self.mode.contains(TermMode::ALT_SCREEN) { &self.inactive_grid } else { &self.grid }
     }
 
+    /// Kaava P22: the alternate screen's grid, also while the main screen is up (then it is the
+    /// inactive one). Its `saved_cursor` is xterm.js's alternate buffer `savedX` / `savedY`, kept
+    /// across `?1049l`; the pen bits and the mapping that DECSC saved there are
+    /// `xterm_pen().1[1]` and `xterm_charsets().1[1]`.
+    pub fn alt_grid(&self) -> &Grid<Cell> {
+        if self.mode.contains(TermMode::ALT_SCREEN) { &self.grid } else { &self.inactive_grid }
+    }
+
+    /// Kaava P22: each buffer's tab stops by column, `true` where one is set: `(main, alternate)`,
+    /// whichever is active. xterm.js keeps them per buffer (P16; the alternate one's are the
+    /// defaults again whenever it is left), and keeps stops past a narrowing, so a slice can be
+    /// longer than the screen.
+    pub fn tab_stops(&self) -> (&[bool], &[bool]) {
+        let (active, inactive) = (self.tabs.tabs.as_slice(), self.inactive_tabs.tabs.as_slice());
+        if self.mode.contains(TermMode::ALT_SCREEN) { (inactive, active) } else { (active, inactive) }
+    }
+
     /// Kaava P7: xterm.js's reverse wraparound mode (`?45`).
     pub fn reverse_wraparound(&self) -> bool {
         self.reverse_wrap
@@ -1443,7 +1462,8 @@ impl<T> Term<T> {
     fn write_at_cursor(&mut self, c: char, written: Flags) {
         let c = if self.config.xterm_js {
             // Kaava P11: the mapping in use; xterm.js's DEC graphics set leaves `_` as it is.
-            if c == '_' { c } else { self.charset.map(c) }
+            // Kaava P22: its tables (`StandardCharset::xterm_map`), the national sets too.
+            self.charset.xterm_map(c)
         } else {
             self.grid.cursor.charsets[self.active_charset].map(c)
         };
@@ -1680,6 +1700,24 @@ impl<T> Term<T> {
             },
             (PrivateMode::Unknown(45), on) => {
                 self.reverse_wrap = on;
+                true
+            },
+            // Kaava P22: X10 mouse (`?9`), one protocol of xterm.js's, which any reset ends.
+            (PrivateMode::Unknown(9), on) => {
+                self.mode.remove(TermMode::MOUSE_MODE);
+                if on {
+                    self.mode.insert(TermMode::MOUSE_X10);
+                }
+                true
+            },
+            // Kaava P22: DECANM set (`?2h`) designates the default set as G0-G3 (xterm.js's
+            // `setModePrivate` case 2); reset does nothing.
+            (PrivateMode::Unknown(2), on) => {
+                if on {
+                    for index in [CharsetIndex::G0, CharsetIndex::G1, CharsetIndex::G2, CharsetIndex::G3] {
+                        self.configure_charset(index, StandardCharset::Ascii);
+                    }
+                }
                 true
             },
             // Kaava P14: DECNKM is the application keypad (`applicationKeypad`), as DECKPAM.
@@ -2056,7 +2094,7 @@ impl<T: EventListener> Handler for Term<T> {
                     break;
                 }
                 let c = bytes[i] as char;
-                cell.c = if charset == StandardCharset::Ascii || c == '_' { c } else { charset.map(c) };
+                cell.c = if charset == StandardCharset::Ascii { c } else { charset.xterm_map(c) };
                 cell.fg = fg;
                 cell.bg = bg;
                 cell.flags = flags;

@@ -1264,9 +1264,182 @@ pub enum StandardCharset {
     #[default]
     Ascii,
     SpecialCharacterAndLineDrawing,
+    /// Kaava P22: xterm.js 6.0.0's national replacement character sets (`common/data/Charsets.ts`),
+    /// by the final byte that designates them: `A`.
+    British,
+    /// `4`.
+    Dutch,
+    /// `C` or `5`.
+    Finnish,
+    /// `R`.
+    French,
+    /// `Q`.
+    FrenchCanadian,
+    /// `K`.
+    German,
+    /// `Y`.
+    Italian,
+    /// `E` or `6`.
+    NorwegianDanish,
+    /// `Z`.
+    Spanish,
+    /// `H` or `7`.
+    Swedish,
+    /// `=`.
+    Swiss,
 }
 
 impl StandardCharset {
+    /// Kaava P22: the set an `ESC ( F` (or `)`, `*`, `+`, `-`, `.`) designates, by its final byte:
+    /// the keys of xterm.js 6.0.0's `CHARSETS` (any other final designates nothing there).
+    pub fn from_designation(byte: u8) -> Option<Self> {
+        Some(match byte {
+            b'B' => Self::Ascii,
+            b'0' => Self::SpecialCharacterAndLineDrawing,
+            b'A' => Self::British,
+            b'4' => Self::Dutch,
+            b'C' | b'5' => Self::Finnish,
+            b'R' => Self::French,
+            b'Q' => Self::FrenchCanadian,
+            b'K' => Self::German,
+            b'Y' => Self::Italian,
+            b'E' | b'6' => Self::NorwegianDanish,
+            b'Z' => Self::Spanish,
+            b'H' | b'7' => Self::Swedish,
+            b'=' => Self::Swiss,
+            _ => return None,
+        })
+    }
+
+    /// Kaava P22: the final byte that designates this set (`ESC ( <byte>` for G0).
+    pub fn designation(self) -> u8 {
+        match self {
+            Self::Ascii => b'B',
+            Self::SpecialCharacterAndLineDrawing => b'0',
+            Self::British => b'A',
+            Self::Dutch => b'4',
+            Self::Finnish => b'C',
+            Self::French => b'R',
+            Self::FrenchCanadian => b'Q',
+            Self::German => b'K',
+            Self::Italian => b'Y',
+            Self::NorwegianDanish => b'E',
+            Self::Spanish => b'Z',
+            Self::Swedish => b'H',
+            Self::Swiss => b'=',
+        }
+    }
+
+    /// Kaava P22: `c` as xterm.js 6.0.0 prints it in this set (`InputHandler.print`: the table's
+    /// string for a char below 127, its first UTF-16 code unit). Its DEC graphics set leaves `_`
+    /// as it is; upstream's [`StandardCharset::map`] makes it a space.
+    #[inline]
+    pub fn xterm_map(self, c: char) -> char {
+        use StandardCharset::*;
+        match (self, c) {
+            (Ascii, _) | (SpecialCharacterAndLineDrawing, '_') => c,
+            (SpecialCharacterAndLineDrawing, _) => self.map(c),
+            (British, '#') => '£',
+            (Dutch, '#') => '£',
+            (Dutch, '@') => '¾',
+            // `'ij'`: xterm.js takes `charCodeAt(0)`.
+            (Dutch, '[') => 'i',
+            (Dutch, '\\') => '½',
+            (Dutch, ']') => '|',
+            (Dutch, '{') => '¨',
+            (Dutch, '|') => 'f',
+            (Dutch, '}') => '¼',
+            (Dutch, '~') => '´',
+            (Finnish, '[') => 'Ä',
+            (Finnish, '\\') => 'Ö',
+            (Finnish, ']') => 'Å',
+            (Finnish, '^') => 'Ü',
+            (Finnish, '`') => 'é',
+            (Finnish, '{') => 'ä',
+            (Finnish, '|') => 'ö',
+            (Finnish, '}') => 'å',
+            (Finnish, '~') => 'ü',
+            (French, '#') => '£',
+            (French, '@') => 'à',
+            (French, '[') => '°',
+            (French, '\\') => 'ç',
+            (French, ']') => '§',
+            (French, '{') => 'é',
+            (French, '|') => 'ù',
+            (French, '}') => 'è',
+            (French, '~') => '¨',
+            (FrenchCanadian, '@') => 'à',
+            (FrenchCanadian, '[') => 'â',
+            (FrenchCanadian, '\\') => 'ç',
+            (FrenchCanadian, ']') => 'ê',
+            (FrenchCanadian, '^') => 'î',
+            (FrenchCanadian, '`') => 'ô',
+            (FrenchCanadian, '{') => 'é',
+            (FrenchCanadian, '|') => 'ù',
+            (FrenchCanadian, '}') => 'è',
+            (FrenchCanadian, '~') => 'û',
+            (German, '@') => '§',
+            (German, '[') => 'Ä',
+            (German, '\\') => 'Ö',
+            (German, ']') => 'Ü',
+            (German, '{') => 'ä',
+            (German, '|') => 'ö',
+            (German, '}') => 'ü',
+            (German, '~') => 'ß',
+            (Italian, '#') => '£',
+            (Italian, '@') => '§',
+            (Italian, '[') => '°',
+            (Italian, '\\') => 'ç',
+            (Italian, ']') => 'é',
+            (Italian, '`') => 'ù',
+            (Italian, '{') => 'à',
+            (Italian, '|') => 'ò',
+            (Italian, '}') => 'è',
+            (Italian, '~') => 'ì',
+            (NorwegianDanish, '@') => 'Ä',
+            (NorwegianDanish, '[') => 'Æ',
+            (NorwegianDanish, '\\') => 'Ø',
+            (NorwegianDanish, ']') => 'Å',
+            (NorwegianDanish, '^') => 'Ü',
+            (NorwegianDanish, '`') => 'ä',
+            (NorwegianDanish, '{') => 'æ',
+            (NorwegianDanish, '|') => 'ø',
+            (NorwegianDanish, '}') => 'å',
+            (NorwegianDanish, '~') => 'ü',
+            (Spanish, '#') => '£',
+            (Spanish, '@') => '§',
+            (Spanish, '[') => '¡',
+            (Spanish, '\\') => 'Ñ',
+            (Spanish, ']') => '¿',
+            (Spanish, '{') => '°',
+            (Spanish, '|') => 'ñ',
+            (Spanish, '}') => 'ç',
+            (Swedish, '@') => 'É',
+            (Swedish, '[') => 'Ä',
+            (Swedish, '\\') => 'Ö',
+            (Swedish, ']') => 'Å',
+            (Swedish, '^') => 'Ü',
+            (Swedish, '`') => 'é',
+            (Swedish, '{') => 'ä',
+            (Swedish, '|') => 'ö',
+            (Swedish, '}') => 'å',
+            (Swedish, '~') => 'ü',
+            (Swiss, '#') => 'ù',
+            (Swiss, '@') => 'à',
+            (Swiss, '[') => 'é',
+            (Swiss, '\\') => 'ç',
+            (Swiss, ']') => 'ê',
+            (Swiss, '^') => 'î',
+            (Swiss, '_') => 'è',
+            (Swiss, '`') => 'ô',
+            (Swiss, '{') => 'ä',
+            (Swiss, '|') => 'ö',
+            (Swiss, '}') => 'ü',
+            (Swiss, '~') => 'û',
+            _ => c,
+        }
+    }
+
     /// Switch/Map character to the active charset. Ascii is the common case and
     /// for that we want to do as little as possible.
     #[inline]
@@ -1308,6 +1481,8 @@ impl StandardCharset {
                 '~' => '·',
                 _ => c,
             },
+            // Kaava P22: the national sets, as xterm.js has them.
+            _ => self.xterm_map(c),
         }
     }
 }
@@ -1921,7 +2096,32 @@ where
             }};
         }
 
+        // Kaava P22: xterm.js 6.0.0's `selectCharset`: `(`, `)`, `*`, `+` designate G0-G3, and `-`
+        // and `.` G1 and G2 (its `GLEVEL`), with any of its `CHARSETS`; `/` designates nothing.
+        if let [i @ (b'(' | b')' | b'*' | b'+' | b'-' | b'.' | b'/')] = intermediates {
+            if let Some(charset) = StandardCharset::from_designation(byte) {
+                let index = match i {
+                    b'(' => CharsetIndex::G0,
+                    b')' | b'-' => CharsetIndex::G1,
+                    b'*' | b'.' => CharsetIndex::G2,
+                    b'+' => CharsetIndex::G3,
+                    _ => return,
+                };
+                self.handler.configure_charset(index, charset);
+                return;
+            }
+        }
+
         match (byte, intermediates) {
+            // Kaava P22: the locking shifts (`setgLevel`): LS2, LS3, LS3R, LS2R, LS1R.
+            (b'n', []) | (b'}', []) => self.handler.set_active_charset(CharsetIndex::G2),
+            (b'o', []) | (b'|', []) => self.handler.set_active_charset(CharsetIndex::G3),
+            (b'~', []) => self.handler.set_active_charset(CharsetIndex::G1),
+            // Kaava P22: `ESC % @` / `ESC % G` (`selectDefaultCharset`): level 0, G0 the default.
+            (b'@', [b'%']) | (b'G', [b'%']) => {
+                self.handler.set_active_charset(CharsetIndex::G0);
+                self.handler.configure_charset(CharsetIndex::G0, StandardCharset::Ascii);
+            },
             (b'B', intermediates) => configure_charset!(StandardCharset::Ascii, intermediates),
             (b'D', []) => self.handler.index(),
             (b'E', []) => {
