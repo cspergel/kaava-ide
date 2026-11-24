@@ -118,6 +118,14 @@ describe('the app CSS', () => {
     expect(files.map((f) => path.relative(src, f))).toContain('styles.css');
     expect(files.some((f) => f.endsWith(path.join('design', 'tokens.css')))).toBe(false);
   });
+  it('does not strike through or dim an exited tab: its state glyph and word say it (DESIGN §8 lists no such state)', () => {
+    const found = files.flatMap((f) =>
+      parseCss(readFileSync(f, 'utf8'))
+        .filter((r) => /\.exited\b/.test(r.selector))
+        .flatMap((r) => r.decls.filter((d) => d.prop.startsWith('text-decoration') || d.prop === 'opacity' || d.prop === 'filter').map((d) => `${path.relative(src, f)} ${r.selector}: ${d.prop}`)),
+    );
+    expect(found).toEqual([]);
+  });
   for (const f of files) {
     it(`${path.relative(src, f)} passes the lint`, () => {
       expect(lintCss(readFileSync(f, 'utf8'))).toEqual([]);
