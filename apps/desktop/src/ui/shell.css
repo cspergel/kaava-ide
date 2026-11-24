@@ -40,7 +40,6 @@
 .btn-quiet:hover { background: var(--k-accent-quiet-hover); border-color: var(--k-accent-base); }
 .btn-ghost { background: transparent; border-color: transparent; color: var(--k-text-secondary); }
 .btn-ghost:hover { background: var(--k-surface-hover); color: var(--k-text-primary); border-color: transparent; }
-.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* ============ top bar ============ */
 .topbar {
@@ -48,8 +47,8 @@
   background: var(--k-bg-chrome); border-bottom: 1px solid var(--k-border-subtle); user-select: none;
 }
 .brand { display: flex; align-items: center; gap: var(--k-space-5); width: calc(var(--sb-w) - var(--k-space-7)); min-width: 0; color: var(--k-text-primary); }
-.brand .mark { width: 26px; height: 26px; color: var(--k-accent-base); stroke-width: 2; }
-.brand b { font-size: var(--k-fs-xl); font-weight: var(--k-fw-semibold); letter-spacing: -0.015em; }
+.brand .mark { width: 30px; height: 30px; }
+.brand b { font-size: 19px; font-weight: var(--k-fw-semibold); letter-spacing: -0.015em; }
 .app[data-sidebar="collapsed"] .brand b { display: none; }
 /* The one session view built (Terminal): the active view's gold outline and text (DESIGN §3). */
 .view {
@@ -174,20 +173,20 @@
 .tab-actions { display: flex; align-items: center; gap: var(--k-space-3); flex: none; }
 
 .stage { display: grid; min-width: 0; min-height: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-/* The terminal panel: a dark island in both themes (DESIGN §12). The gold frame marks the input
-   owner, while the terminal holds focus: a repaint on a focus change, nothing at idle. */
+/* The terminal panel: a dark island in both themes (DESIGN §12), with the prototype's static gold
+   frame and soft glow (repainted only on a theme change). */
 .term {
   position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden;
-  background: var(--k-surface-terminal); border-radius: var(--k-radius-xl); box-shadow: 0 0 0 1px var(--k-border-default);
+  background: var(--k-surface-terminal); border-radius: var(--k-radius-xl); box-shadow: var(--k-shadow-active-panel);
 }
-.term:focus-within { box-shadow: var(--k-shadow-active-panel); }
 .term .empty { position: absolute; inset: 0; display: grid; place-content: center; gap: var(--k-space-4); text-align: center; color: var(--k-text-secondary); font-size: var(--k-fs-md); }
 .term .empty .row { display: flex; justify-content: center; gap: var(--k-space-4); }
 
 /* ============ rail ============ */
 .rail {
   grid-area: rail; display: flex; flex-direction: column; min-height: 0; margin: var(--k-size-gutter) var(--k-size-gutter) var(--k-size-gutter) 0;
-  background: var(--k-surface-1); border: 1px solid var(--k-border-subtle); border-radius: var(--k-radius-xl); padding: var(--k-space-7);
+  background: linear-gradient(180deg, var(--k-surface-2), var(--k-surface-1) 120px); border: 1px solid var(--k-border-subtle); border-radius: var(--k-radius-xl); padding: var(--k-space-7);
+  box-shadow: var(--k-shadow-1);
 }
 .app[data-layout="focus"] .rail { display: none; }
 .rail h2 { margin: 0 0 var(--k-space-4); font-size: var(--k-fs-lg); font-weight: var(--k-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -197,20 +196,46 @@
 .rail h3 { margin: var(--k-space-4) 0 0; font-size: var(--k-fs-sm); font-weight: var(--k-fw-semibold); color: var(--k-text-secondary); }
 .rail .cards, .rail .activity { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .rail .cards { gap: var(--k-space-3); }
-.rail .card {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--k-space-2) var(--k-space-4);
-  padding: var(--k-space-4) var(--k-space-5); background: var(--k-surface-2); border: 1px solid var(--k-border-subtle); border-radius: var(--k-radius-lg);
-}
-.rail .card[aria-current="true"] { border-color: var(--k-border-accent); }
-.rail .ident { width: 10px; height: 10px; border-radius: var(--k-radius-pill); background: var(--ident); }
 .ident-1 { --ident: var(--k-identity-1); } .ident-2 { --ident: var(--k-identity-2); } .ident-3 { --ident: var(--k-identity-3); } .ident-4 { --ident: var(--k-identity-4); }
 .ident-5 { --ident: var(--k-identity-5); } .ident-6 { --ident: var(--k-identity-6); } .ident-7 { --ident: var(--k-identity-7); } .ident-8 { --ident: var(--k-identity-8); }
-.rail .who { display: flex; flex-direction: column; min-width: 0; }
-.rail .who .title { font-weight: var(--k-fw-medium); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.rail .who .program { font-size: var(--k-fs-xs); color: var(--k-text-muted); }
-.rail .card .acts { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: var(--k-space-2); }
-.rail .card .acts .btn { height: 26px; font-size: var(--k-fs-sm); padding: 0 var(--k-space-5); }
-.rail .activity { gap: var(--k-space-2); font-size: var(--k-fs-sm); }
+/* The rail's session cards: an avatar (the agent's icon in its identity colour, the state's glyph
+   on its corner), name and kind, then the state and topic. The whole card opens the session; ⋯
+   shows on hover or keyboard focus. */
+.rail .card { position: relative; display: block; padding: 0; border: 1px solid var(--k-border-default); border-radius: var(--k-radius-lg); background: linear-gradient(180deg, var(--k-surface-2), var(--k-surface-1)); box-shadow: var(--k-shadow-1); }
+.rail .card:hover { border-color: var(--k-border-strong); }
+.rail .card[aria-current="true"] { border-color: var(--k-accent-base); }
+.rail .card.needs { border-color: var(--k-status-attention); background: linear-gradient(var(--k-status-attention-tint), var(--k-status-attention-tint)), var(--k-surface-2); }
+.rail .card-open {
+  width: 100%; display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: var(--k-space-1) var(--k-space-6); align-items: center;
+  padding: var(--k-space-6) var(--k-space-11) var(--k-space-6) var(--k-space-6); border: 0; border-radius: inherit; background: transparent; color: var(--k-text-primary); text-align: left; cursor: pointer;
+}
+.rail .ava {
+  grid-row: 1 / 3; width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; position: relative;
+  color: var(--ident); background: var(--k-surface-1); box-shadow: inset 0 0 0 1px var(--ident);
+}
+.rail .ava .i { width: 21px; height: 21px; }
+.rail .ava .ava-st { position: absolute; right: -1px; bottom: -1px; width: 11px; height: 11px; background-color: var(--k-surface-2); }
+.rail .ava .st-working.ava-st { background: conic-gradient(var(--k-status-working) 0 50%, var(--k-surface-2) 0); box-shadow: 0 0 0 2px var(--k-surface-2), inset 0 0 0 1.6px var(--k-status-working); }
+.rail .ava .st-idle.ava-st { box-shadow: 0 0 0 2px var(--k-surface-2), inset 0 0 0 1.6px var(--k-status-idle); }
+.rail .ava .st-done.ava-st { background: var(--k-status-done); box-shadow: 0 0 0 2px var(--k-surface-2); }
+.rail .ava .st-error.ava-st { background: var(--k-status-error); }
+.rail .card .row1 { display: flex; align-items: baseline; gap: var(--k-space-4); min-width: 0; }
+.rail .card .row1 .title { font-weight: var(--k-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rail .card .row1 .program { color: var(--k-text-muted); font-size: var(--k-fs-sm); white-space: nowrap; }
+.rail .card .row2 { display: flex; align-items: center; gap: var(--k-space-3); min-width: 0; font-size: var(--k-fs-sm); color: var(--k-text-secondary); }
+.rail .card .row2 .word { flex: none; white-space: nowrap; }
+.rail .card.needs .row2 .word { color: var(--k-status-attention); font-weight: var(--k-fw-semibold); }
+.rail .card .row2 .topic { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rail .card .row2 .topic::before { content: "· "; color: var(--k-text-muted); }
+.rail .card .more { position: absolute; top: var(--k-space-4); right: var(--k-space-4); width: 28px; height: 28px; opacity: 0; }
+.rail .card:hover .more, .rail .card:focus-within .more, .rail .card .more[aria-expanded="true"] { opacity: 1; }
+/* Recent activity: an aligned timeline, the time, the glyph and the words; a word never wraps alone. */
+.rail .activity { display: grid; gap: var(--k-space-4); }
+.rail .activity li { display: grid; grid-template-columns: auto 10px minmax(0, 1fr); gap: var(--k-space-4); align-items: center; }
+.rail .activity .what { display: flex; gap: var(--k-space-2); min-width: 0; }
+.rail .activity .what .name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rail .activity .what .word { flex: none; white-space: nowrap; color: var(--k-text-primary); }
+
 .rail .activity time { color: var(--k-text-muted); font-variant-numeric: tabular-nums; }
 .rail .activity .name { color: var(--k-text-secondary); }
 
@@ -401,3 +426,30 @@
 .split-menu .menu-row:disabled { opacity: 0.5; cursor: default; }
 .split-menu kbd, .menu-foot kbd { font-family: var(--k-font-mono); font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
 .menu-foot { font-size: var(--k-fs-xs); color: var(--k-text-muted); padding: var(--k-space-3) var(--k-space-5); white-space: normal; }
+
+/* ============ polish (C2): the prototype's depth, frames and cards; all static ============ */
+.tab .tab-ico { width: 16px; height: 16px; }
+.tab .tab-ico-claude { color: var(--k-accent-base); }
+.tab .tab-ico-shell { color: var(--k-text-secondary); }
+/* Lifted surfaces: the pill (the rail and its cards: above). */
+.pill { box-shadow: var(--k-shadow-1); }
+
+/* Customize: an icon per row, and the chosen row's gold word and check (the same mark everywhere). */
+.customize-menu .menu-row .i { color: var(--k-text-secondary); }
+.customize-menu .menu-row[aria-checked="true"] .i { color: var(--k-text-accent); }
+.customize-menu .menu-row[aria-checked="true"] { box-shadow: inset 2px 0 0 var(--k-accent-base); }
+.menu-row .mark { width: 16px; display: grid; place-items: center; flex: none; color: var(--k-text-accent); }
+.menu-row .mark .i { width: 15px; height: 15px; stroke-width: 2.2; }
+
+/* The status bar: the connection's dot and word (its full words on hover). */
+.statusbar #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.sb.conn { gap: var(--k-space-3); }
+.sb.conn .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--k-status-done); }
+.sb.conn.conn-busy .dot { background: var(--k-status-attention); }
+.sb.conn.conn-down .dot { background: var(--k-status-error); }
+
+/* The toast's title wraps to two lines instead of cutting the session's name. */
+.toast b, .toast .t1 { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* Under 1600 px the tab row's Split shows its icon only, as the prototype's tab-row buttons do. */
+@media (max-width: 1599.98px) { .split-btn .t, .split-btn .i-sm { display: none; } .split-btn { width: 34px; padding: 0; justify-content: center; } }

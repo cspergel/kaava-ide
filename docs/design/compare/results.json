@@ -63,6 +63,84 @@
      "app": 718,
      "prototype": 718,
      "ok": true
+    },
+    {
+     "check": "project row height",
+     "app": 48,
+     "prototype": 48,
+     "ok": true
+    },
+    {
+     "check": "project name size",
+     "app": 13,
+     "prototype": 14,
+     "ok": true
+    },
+    {
+     "check": "sidebar heading size",
+     "app": 15,
+     "prototype": 15,
+     "ok": true
+    },
+    {
+     "check": "tab height",
+     "app": 34,
+     "prototype": 34,
+     "ok": true
+    },
+    {
+     "check": "tab text size",
+     "app": 13,
+     "prototype": 14,
+     "ok": true
+    },
+    {
+     "check": "terminal strip height",
+     "app": 46,
+     "prototype": 46,
+     "ok": true
+    },
+    {
+     "check": "rail heading size",
+     "app": 15,
+     "prototype": 15,
+     "ok": true
+    },
+    {
+     "check": "rail card height",
+     "app": 68,
+     "prototype": 115.59375,
+     "ok": false
+    },
+    {
+     "check": "status bar text size",
+     "app": 12,
+     "prototype": 12,
+     "ok": true
+    },
+    {
+     "check": "brand mark width",
+     "app": 30,
+     "prototype": 30,
+     "ok": true
+    },
+    {
+     "check": "brand word size",
+     "app": 19,
+     "prototype": 19,
+     "ok": true
+    },
+    {
+     "check": "Customize height",
+     "app": 36,
+     "prototype": 36,
+     "ok": true
+    },
+    {
+     "check": "pill height",
+     "app": 34,
+     "prototype": 34,
+     "ok": true
     }
    ],
    "colour": [
@@ -174,6 +252,54 @@
      "check": "terminal panel height",
      "app": 718,
      "prototype": 718,
+     "ok": true
+    },
+    {
+     "check": "project row height",
+     "app": 40,
+     "prototype": 40,
+     "ok": true
+    },
+    {
+     "check": "tab height",
+     "app": 34,
+     "prototype": 34,
+     "ok": true
+    },
+    {
+     "check": "tab text size",
+     "app": 13,
+     "prototype": 14,
+     "ok": true
+    },
+    {
+     "check": "terminal strip height",
+     "app": 46,
+     "prototype": 46,
+     "ok": true
+    },
+    {
+     "check": "status bar text size",
+     "app": 12,
+     "prototype": 12,
+     "ok": true
+    },
+    {
+     "check": "brand mark width",
+     "app": 30,
+     "prototype": 30,
+     "ok": true
+    },
+    {
+     "check": "Customize height",
+     "app": 36,
+     "prototype": 36,
+     "ok": true
+    },
+    {
+     "check": "pill height",
+     "app": 34,
+     "prototype": 34,
      "ok": true
     }
    ],
@@ -296,6 +422,84 @@
      "app": 718,
      "prototype": 718,
      "ok": true
+    },
+    {
+     "check": "project row height",
+     "app": 48,
+     "prototype": 48,
+     "ok": true
+    },
+    {
+     "check": "project name size",
+     "app": 13,
+     "prototype": 14,
+     "ok": true
+    },
+    {
+     "check": "sidebar heading size",
+     "app": 15,
+     "prototype": 15,
+     "ok": true
+    },
+    {
+     "check": "tab height",
+     "app": 34,
+     "prototype": 34,
+     "ok": true
+    },
+    {
+     "check": "tab text size",
+     "app": 13,
+     "prototype": 14,
+     "ok": true
+    },
+    {
+     "check": "terminal strip height",
+     "app": 46,
+     "prototype": 46,
+     "ok": true
+    },
+    {
+     "check": "rail heading size",
+     "app": 15,
+     "prototype": 15,
+     "ok": true
+    },
+    {
+     "check": "rail card height",
+     "app": 68,
+     "prototype": 115.59375,
+     "ok": false
+    },
+    {
+     "check": "status bar text size",
+     "app": 12,
+     "prototype": 12,
+     "ok": true
+    },
+    {
+     "check": "brand mark width",
+     "app": 30,
+     "prototype": 30,
+     "ok": true
+    },
+    {
+     "check": "brand word size",
+     "app": 19,
+     "prototype": 19,
+     "ok": true
+    },
+    {
+     "check": "Customize height",
+     "app": 36,
+     "prototype": 36,
+     "ok": true
+    },
+    {
+     "check": "pill height",
+     "app": 34,
+     "prototype": 34,
+     "ok": true
     }
    ],
    "colour": [
@@ -408,6 +612,84 @@
      "app": 718,
      "prototype": 718,
      "ok": true
+    },
+    {
+     "check": "project row height",
+     "app": 48,
+     "prototype": 48,
+     "ok": true
+    },
+    {
+     "check": "project name size",
+     "app": 13,
+     "prototype": 14,
+     "ok": true
+    },
+    {
+     "check": "sidebar heading size",
+     "app": 15,
+     "prototype": 15,
+     "ok": true
+    },
+    {
+     "check": "tab height",
+     "app": 34,
+     "prototype": 34,
+     "ok": true
+    },
+    {
+     "check": "tab text size",
+     "app": 13,
+     "prototype": 14,
+     "ok": true
+    },
+    {
+     "check": "terminal strip height",
+     "app": 46,
+     "prototype": 46,
+     "ok": true
+    },
+    {
+     "check": "rail heading size",
+     "app": 15,
+     "prototype": 15,
+     "ok": true
+    },
+    {
+     "check": "rail card height",
+     "app": 68,
+     "prototype": 115.59375,
+     "ok": false
+    },
+    {
+     "check": "status bar text size",
+     "app": 12,
+     "prototype": 12,
+     "ok": true
+    },
+    {
+     "check": "brand mark width",
+     "app": 30,
+     "prototype": 30,
+     "ok": true
+    },
+    {
+     "check": "brand word size",
+     "app": 19,
+     "prototype": 19,
+     "ok": true
+    },
+    {
+     "check": "Customize height",
+     "app": 36,
+     "prototype": 36,
+     "ok": true
+    },
+    {
+     "check": "pill height",
+     "app": 34,
+     "prototype": 34,
+     "ok": true
     }
    ],
    "colour": [
@@ -519,6 +801,84 @@
      "check": "terminal panel height",
      "app": 718,
      "prototype": 718,
+     "ok": true
+    },
+    {
+     "check": "project row height",
+     "app": 48,
+     "prototype": 48,
+     "ok": true
+    },
+    {
+     "check": "project name size",
+     "app": 13,
+     "prototype": 14,
+     "ok": true
+    },
+    {
+     "check": "sidebar heading size",
+     "app": 15,
+     "prototype": 15,
+     "ok": true
+    },
+    {
+     "check": "tab height",
+     "app": 34,
+     "prototype": 34,
+     "ok": true
+    },
+    {
+     "check": "tab text size",
+     "app": 13,
+     "prototype": 14,
+     "ok": true
+    },
+    {
+     "check": "terminal strip height",
+     "app": 46,
+     "prototype": 46,
+     "ok": true
+    },
+    {
+     "check": "rail heading size",
+     "app": 15,
+     "prototype": 15,
+     "ok": true
+    },
+    {
+     "check": "rail card height",
+     "app": 68,
+     "prototype": 115.59375,
+     "ok": false
+    },
+    {
+     "check": "status bar text size",
+     "app": 12,
+     "prototype": 12,
+     "ok": true
+    },
+    {
+     "check": "brand mark width",
+     "app": 30,
+     "prototype": 30,
+     "ok": true
+    },
+    {
+     "check": "brand word size",
+     "app": 19,
+     "prototype": 19,
+     "ok": true
+    },
+    {
+     "check": "Customize height",
+     "app": 36,
+     "prototype": 36,
+     "ok": true
+    },
+    {
+     "check": "pill height",
+     "app": 34,
+     "prototype": 34,
      "ok": true
     }
    ],
@@ -637,6 +997,78 @@
      "check": "pane header height",
      "app": 58,
      "prototype": 58,
+     "ok": true
+    },
+    {
+     "check": "project row height",
+     "app": 48,
+     "prototype": 48,
+     "ok": true
+    },
+    {
+     "check": "project name size",
+     "app": 13,
+     "prototype": 14,
+     "ok": true
+    },
+    {
+     "check": "sidebar heading size",
+     "app": 15,
+     "prototype": 15,
+     "ok": true
+    },
+    {
+     "check": "tab height",
+     "app": 34,
+     "prototype": 34,
+     "ok": true
+    },
+    {
+     "check": "tab text size",
+     "app": 13,
+     "prototype": 14,
+     "ok": true
+    },
+    {
+     "check": "rail heading size",
+     "app": 15,
+     "prototype": 15,
+     "ok": true
+    },
+    {
+     "check": "rail card height",
+     "app": 68,
+     "prototype": 115.59375,
+     "ok": false
+    },
+    {
+     "check": "status bar text size",
+     "app": 12,
+     "prototype": 12,
+     "ok": true
+    },
+    {
+     "check": "brand mark width",
+     "app": 30,
+     "prototype": 30,
+     "ok": true
+    },
+    {
+     "check": "brand word size",
+     "app": 19,
+     "prototype": 19,
+     "ok": true
+    },
+    {
+     "check": "Customize height",
+     "app": 36,
+     "prototype": 36,
+     "ok": true
+    },
+    {
+     "check": "pill height",
+     "app": 34,
+     "prototype": 34,
      "ok": true
     }
    ],

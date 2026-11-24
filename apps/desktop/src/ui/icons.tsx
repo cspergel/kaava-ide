@@ -44,6 +44,27 @@ const PATHS = {
     </>
   ),
   moon: () => <path d="M19.5 14.5A7.8 7.8 0 1 1 9.5 4.5a6.3 6.3 0 0 0 10 10z" />,
+  /** Claude Code's spark (the prototype's `i-spark`). */
+  spark: () => (
+    <>
+      <path d="M11 3.5l1.9 5.1 5.1 1.9-5.1 1.9L11 17.5l-1.9-5.1L4 10.5l5.1-1.9z" />
+      <path d="M18.5 15v5M16 17.5h5" />
+    </>
+  ),
+  /** Auto theme: half light, half dark. */
+  auto: () => (
+    <>
+      <circle cx="12" cy="12" r="8" />
+      <path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" />
+    </>
+  ),
+  /** Ambient light: a soft glow from a corner. */
+  ambient: () => (
+    <>
+      <circle cx="8" cy="8" r="3" />
+      <path d="M8 2.5v1.5M2.5 8H4M13 13a8 8 0 0 0-5-5M19 19a14 14 0 0 0-11-11" />
+    </>
+  ),
   split: () => (
     <>
       <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />

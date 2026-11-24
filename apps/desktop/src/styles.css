@@ -19,7 +19,7 @@ button { font: inherit; color: inherit; }
 }
 .tab[hidden] { display: none; }
 .tab:hover { color: var(--k-text-primary); border-color: var(--k-border-strong); }
-.tab.active { color: var(--k-text-primary); border-color: var(--k-accent-base); background: var(--k-surface-selected); }
+.tab.active { color: var(--k-text-primary); border-color: var(--k-accent-base); background: linear-gradient(180deg, var(--k-accent-tint), transparent), var(--k-surface-2); }
 /* A hidden tab with output it has not shown yet. */
 .tab.activity .label::after { content: " \2022"; color: var(--k-accent-base); }
 .tab .close { display: grid; place-items: center; width: 22px; height: 22px; border-radius: var(--k-radius-sm); color: var(--k-text-muted); }

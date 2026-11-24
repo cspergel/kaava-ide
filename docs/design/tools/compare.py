@@ -47,6 +47,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 DESIGN = REPO / "docs" / "design"
 DESKTOP = REPO / "apps" / "desktop"
+# The app measured: this repo's, or another tree's (`--source <repo>`, a worktree of an earlier
+# commit, for a "before").
+SOURCE = DESKTOP
 OUT = DESIGN / "compare"
 PROTOTYPE = DESIGN / "prototype" / "index.html"
 MOCKUP = REPO / "planning docs" / "mockups" / "ChatGPT Image Nov 22, 2026, 11_53_13 AM.png"
@@ -92,6 +95,25 @@ ZONES = [
     ("terminal panel height", ".stage", "height"),
 ]
 SPLIT_ZONES = [("pane header height", ".pane-head", "height")]
+
+# Elements inside the zones, where density and type show (added with the polish pass, C2): (check,
+# the app's selector, the prototype's, the box's side or size, or "font": the computed font size).
+# The first match of each selector; one absent in either page is not compared.
+ELEMENTS = [
+    ("project row height", ".projects .proj", ".projects .proj", "height"),
+    ("project name size", ".projects .proj .name", ".projects .proj .name", "font"),
+    ("sidebar heading size", ".side-head h2", ".side-head h2", "font"),
+    ("tab height", "#tabs .tab", ".tabs .tab", "height"),
+    ("tab text size", "#tabs .tab", ".tabs .tab", "font"),
+    ("terminal strip height", ".strip", ".term-head", "height"),
+    ("rail heading size", ".rail h2", ".rail-head h2", "font"),
+    ("rail card height", ".rail .card", ".rail .card", "height"),
+    ("status bar text size", ".statusbar .sb", ".statusbar .sb", "font"),
+    ("brand mark width", ".brand svg", ".brand svg", "width"),
+    ("brand word size", ".brand b", ".brand b", "font"),
+    ("Customize height", ".header .customize", ".header .customize", "height"),
+    ("pill height", ".header .pill", ".header .pill", "height"),
+]
 
 # The zones whose flat colour is compared (selector of the zone, in both).
 COLOUR_ZONES = [
@@ -181,7 +203,7 @@ def serve_dir(root: Path):
 def fake_supervisor():
     """Starts the fake supervisor (no console window) and stops it, by its own handle, at the end."""
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    proc = subprocess.Popen(["node", str(DESKTOP / "scripts" / "fake-supervisor.mjs")], stdout=subprocess.PIPE, text=True, creationflags=flags)
+    proc = subprocess.Popen(["node", str(SOURCE / "scripts" / "fake-supervisor.mjs")], stdout=subprocess.PIPE, text=True, creationflags=flags)
     try:
         line = proc.stdout.readline().strip()
         if not line.startswith("port "):
@@ -194,7 +216,7 @@ def fake_supervisor():
 
 def build_bundle(out: Path) -> None:
     pnpm = "pnpm.cmd" if os.name == "nt" else "pnpm"
-    subprocess.run([pnpm, "exec", "vite", "build", "--mode", "compare", "--outDir", str(out), "--emptyOutDir"], cwd=DESKTOP, check=True,
+    subprocess.run([pnpm, "exec", "vite", "build", "--mode", "compare", "--outDir", str(out), "--emptyOutDir"], cwd=SOURCE, check=True,
                    stdout=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
@@ -203,7 +225,7 @@ BOXES_JS = """(sels) => Object.fromEntries(sels.map((s) => {
   if (!el) return [s, null];
   const r = el.getBoundingClientRect();
   if (r.width === 0 && r.height === 0) return [s, null];
-  return [s, { left: r.left, top: r.top, width: r.width, height: r.height }];
+  return [s, { left: r.left, top: r.top, width: r.width, height: r.height, font: parseFloat(getComputedStyle(el).fontSize) }];
 }))"""
 
 
@@ -264,6 +286,13 @@ def measure(app_page, proto_page, app_img, proto_img, split: bool) -> dict:
         av = a[sel][key] if a.get(sel) else None
         pv = p[sel][key] if p.get(sel) else None
         layout.append({"check": name, "app": av, "prototype": pv, "ok": zone_ok(av, pv)})
+    ae = boxes(app_page, sorted({e[1] for e in ELEMENTS}))
+    pe = boxes(proto_page, sorted({e[2] for e in ELEMENTS}))
+    for name, asel, psel, key in ELEMENTS:
+        if not ae.get(asel) or not pe.get(psel):
+            continue
+        av, pv = ae[asel][key], pe[psel][key]
+        layout.append({"check": name, "app": av, "prototype": pv, "ok": zone_ok(av, pv)})
     colour = []
     for name, sel in COLOUR_ZONES:
         ab, pb = a.get(sel), p.get(sel)
@@ -275,9 +304,12 @@ def measure(app_page, proto_page, app_img, proto_img, split: bool) -> dict:
     return {"layout": layout, "colour": colour}
 
 
-def commit() -> str:
+def commit(where: Path = REPO) -> str:
+    """The tree's commit, `+changes` if the app's sources differ from it."""
     try:
-        return subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
+        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=where, capture_output=True, text=True, check=True).stdout.strip()
+        dirty = subprocess.run(["git", "status", "--porcelain", "--", "."], cwd=where, capture_output=True, text=True, check=True).stdout.strip()
+        return sha + ("+changes" if dirty else "")
     except (OSError, subprocess.CalledProcessError):
         return "unknown"
 
@@ -368,6 +400,9 @@ def render_page(results: list[dict], totals: dict, history: list[dict], mockup: 
 
 
 def main() -> int:
+    global SOURCE
+    if "--source" in sys.argv:
+        SOURCE = Path(sys.argv[sys.argv.index("--source") + 1]).resolve() / "apps" / "desktop"
     from PIL import Image
     from playwright.sync_api import sync_playwright
 
@@ -410,10 +445,10 @@ def main() -> int:
     }
     hist_path = OUT / "history.json"
     history = json.loads(hist_path.read_text(encoding="utf-8")) if hist_path.exists() else []
-    history = append_history(history, {"commit": commit(), "date": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "counts": totals})
-    hist_path.write_text(json.dumps(history, indent=1) + "\n", encoding="utf-8")
-    (OUT / "results.json").write_text(json.dumps(results, indent=1) + "\n", encoding="utf-8")
-    (OUT / "index.html").write_text(render_page(results, totals, history, mockup), encoding="utf-8")
+    history = append_history(history, {"commit": commit(SOURCE), "date": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "counts": totals})
+    hist_path.write_text(json.dumps(history, indent=1) + "\n", encoding="utf-8", newline="\n")
+    (OUT / "results.json").write_text(json.dumps(results, indent=1) + "\n", encoding="utf-8", newline="\n")
+    (OUT / "index.html").write_text(render_page(results, totals, history, mockup), encoding="utf-8", newline="\n")
     keep = {f"{r['name']}-app.webp" for r in results if r["status"] == "built"} | ({mockup} if mockup else set())
     for f in shots.iterdir():
         if f.name not in keep:

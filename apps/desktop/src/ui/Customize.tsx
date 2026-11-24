@@ -6,7 +6,7 @@ import type { JSX } from 'preact';
 import { flippedTheme, shownTheme, type Theme } from '../design/theme';
 import { fontLabel } from '../terminalFont';
 import type { Actions, Layout, Rect, Store } from '../state/store';
-import { Icon } from './icons';
+import { Icon, type IconName } from './icons';
 import { Popover, rectOf, type CloseReason } from './Popover';
 
 interface Props {
@@ -42,15 +42,18 @@ export function CustomizeButton({ store }: Props): JSX.Element {
   );
 }
 
-const THEMES: Array<{ theme: Theme; label: string }> = [
-  { theme: 'dark', label: 'Dark' },
-  { theme: 'light', label: 'Light' },
-  { theme: 'auto', label: 'Auto' },
+const THEMES: Array<{ theme: Theme; label: string; icon: IconName }> = [
+  { theme: 'dark', label: 'Dark', icon: 'moon' },
+  { theme: 'light', label: 'Light', icon: 'sun' },
+  { theme: 'auto', label: 'Auto', icon: 'auto' },
 ];
-const LAYOUTS: Array<{ layout: Layout; label: string; hint: string }> = [
-  { layout: 'focus', label: 'Focus', hint: 'Terminal only' },
-  { layout: 'agents', label: 'Agents', hint: 'Terminal and agent rail' },
+const LAYOUTS: Array<{ layout: Layout; label: string; hint: string; icon: IconName }> = [
+  { layout: 'focus', label: 'Focus', hint: 'Terminal only', icon: 'layoutFocus' },
+  { layout: 'agents', label: 'Agents', hint: 'Terminal and agent rail', icon: 'layoutAgents' },
 ];
+
+/** The check of a chosen row: the same mark for every radio and checkbox row (and the gold word). */
+const Check = ({ on }: { on: boolean }): JSX.Element => <span class="mark">{on && <Icon name="check" />}</span>;
 
 /** A choice applies at once and the menu stays open (Esc, or a click outside, closes it). */
 export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anchor: Rect; onClose: (r: CloseReason) => void }): JSX.Element {
@@ -66,14 +69,18 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
       <div role="group" aria-labelledby="cz-theme">
         {THEMES.map((t) => (
           <button type="button" role="menuitemradio" class="menu-row" key={t.theme} aria-checked={theme === t.theme} data-autofocus={theme === t.theme ? '' : undefined} onClick={() => actions.setTheme(t.theme)}>
+            <Icon name={t.icon} />
             <span class="lbl">{t.label}</span>
             {t.theme === 'auto' && <span class="hint">follows Windows</span>}
+            <Check on={theme === t.theme} />
           </button>
         ))}
       </div>
       <button type="button" role="menuitemcheckbox" class="menu-row" aria-checked={ambient} onClick={() => actions.setAmbient(!store.ambient.peek())}>
+        <Icon name="ambient" />
         <span class="lbl">Ambient light</span>
         <span class="hint">{ambient ? 'On' : 'Off'}</span>
+        <Check on={ambient} />
       </button>
       {font && (
         <div class="menu-note" title="Read from your Windows Terminal profile. Kaava never writes to Windows Terminal's settings.">
@@ -87,8 +94,10 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
       <div role="group" aria-labelledby="cz-layout">
         {LAYOUTS.map((l) => (
           <button type="button" role="menuitemradio" class="menu-row" key={l.layout} aria-checked={layout === l.layout} onClick={() => actions.setLayout(l.layout)}>
+            <Icon name={l.icon} />
             <span class="lbl">{l.label}</span>
             <span class="hint">{l.hint}</span>
+            <Check on={layout === l.layout} />
           </button>
         ))}
       </div>

@@ -34,12 +34,32 @@ export function LayoutSwitcher({ store, actions }: Props): JSX.Element {
   );
 }
 
+/** The connection in a word, for the status bar's dot: the supervisor's full words are its title. */
+export function connectionWord(text: string): { kind: 'ok' | 'busy' | 'down'; word: string } {
+  if (/^(Re)?connected\b/i.test(text)) return { kind: 'ok', word: 'Connected' };
+  if (/^Starting|connecting…|reconnecting…/i.test(text)) return { kind: 'busy', word: /reconnecting/i.test(text) ? 'Reconnecting…' : 'Connecting…' };
+  return { kind: 'down', word: /^Error/.test(text) ? 'Error' : 'Disconnected' };
+}
+
+/** A dot and a word ("Connected"); the full words (main.ts's #status, read by screen readers) on hover. */
+export function ConnectionStatus({ store }: Props): JSX.Element {
+  const text = store.connection.value;
+  const c = connectionWord(text);
+  return (
+    <span class={`sb conn conn-${c.kind}`} title={text} aria-hidden="true">
+      <span class="dot" />
+      {c.word}
+    </span>
+  );
+}
+
 /** "9 sessions · 2 working": the current supervisor's live sessions, and how many are at work. */
 export function StatusBar(props: Props): JSX.Element {
   const live = props.store.sessions.value.filter((s) => s.alive).length;
   const working = props.store.status.value.queue.working.length;
   return (
     <>
+      <ConnectionStatus {...props} />
       <span class="sb counts">
         {live === 1 ? '1 session' : `${live} sessions`}
         {working > 0 && ` · ${working} working`}

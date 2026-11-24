@@ -19,7 +19,16 @@ export function TopBar(props: Props): JSX.Element {
   return (
     <>
       <div class="brand">
-        <Icon name="brand" class="mark" />
+        {/* The prototype's mark: one gold stroke, deep to strong (the accent tokens). */}
+        <svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+          <defs>
+            <linearGradient id="kgold" x1="0" y1="1" x2="1" y2="0">
+              <stop offset="0" style={{ stopColor: 'var(--k-accent-deep)' }} />
+              <stop offset="1" style={{ stopColor: 'var(--k-accent-strong)' }} />
+            </linearGradient>
+          </defs>
+          <path d="M3.5 23.5c4.2-1.4 7.6-6 10.4-13.2 1.6 4.9 3.5 7.6 6.2 7.6 2.8 0 4.7-3.3 6.6-8.6" fill="none" stroke="url(#kgold)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
         <b>Kaava</b>
       </div>
       {/* The session views: Terminal is the only one built (the others need data: Decision 5). */}

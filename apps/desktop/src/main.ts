@@ -508,7 +508,7 @@ function createTab(info: SessionInfo): Tab {
   button.hidden = store.current.peek() !== null && project !== store.current.peek();
   tabsEl.appendChild(button);
   // The state glyph and word, kept by one signals effect on this same button.
-  const unbind = bindTabState(tabParts(button), store, id);
+  const unbind = bindTabState(tabParts(button, info.program), store, id);
 
   const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false, project, activity: false, unbind, drewOutput: false, font: terminalFont };
   // A snapshot is drawn at the size it was taken at; once it is, the tab shown is fitted to its

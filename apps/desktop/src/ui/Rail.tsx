@@ -1,17 +1,19 @@
 // The agent rail (plan Task 9, DESIGN §2): the current project's sessions as cards, and its
 // Recent Activity, with today's data. A card per session (keyed, so a state change re-renders it
-// in place): its identity glyph, title, program and state, Open (shows it) and ⋯ (its actions).
-// Recent Activity is the status model's last 8 state changes of this project, with clock times.
+// in place): an avatar with its agent's icon in its identity colour and its state's glyph, its name
+// and kind, its state and topic; the whole card opens it, and ⋯ (on hover or focus) its actions.
+// Recent Activity is the status model's last 8 state changes of this project: a timeline of clock
+// times, glyphs and words.
 // Lead / subagent / teammate roles, progress and Team Controls need Claude's transcripts (Phase 1),
 // and are named once, in muted text: nothing is guessed (principle 9).
 import type { JSX } from 'preact';
 import { programLabel } from '../state/agents';
-import type { SessionView } from '../state/status';
+import { titleWords, type SessionView } from '../state/status';
 import type { Actions, SessionFacts, Store } from '../state/store';
 import { Icon } from './icons';
 import { clockTime, projectName } from './names';
 import { rectOf } from './Popover';
-import { StateBadge } from './StateBadge';
+import { Glyph } from './StateBadge';
 
 interface Props {
   store: Store;
@@ -22,33 +24,47 @@ interface Props {
 const IDENTITIES = 8;
 const identity = (id: number): number => ((id - 1) % IDENTITIES + IDENTITIES) % IDENTITIES + 1;
 
+/** The agent's icon on a card's avatar: Claude Code's spark, a shell's terminal. */
+export function agentIcon(program: string): 'spark' | 'terminal' {
+  return program === 'claude' ? 'spark' : 'terminal';
+}
+
 function SessionCard({ store, actions, facts, view, shown }: Props & { facts: SessionFacts; view: SessionView | undefined; shown: boolean }): JSX.Element {
   const state = view?.state ?? 'starting';
+  const word = view?.word ?? 'Starting';
   const menuOpen = store.overlay.value?.kind === 'session' && store.overlay.value.session === facts.id;
+  const kind = programLabel(facts.program);
+  // The topic the agent set (its title in words), if it is not the supervisor's own title.
+  const topic = titleWords(view?.title);
+  const line = topic && topic !== facts.title && topic !== kind ? topic : null;
   return (
-    <li class="card" data-session-card={facts.id} aria-current={shown ? 'true' : undefined} aria-label={`${facts.title}: ${view?.word ?? 'Starting'}`}>
-      <span class={`ident ident-${identity(facts.id)}`} aria-hidden="true" />
-      <span class="who">
-        <span class="title">{facts.title}</span>
-        <span class="program">{programLabel(facts.program)}</span>
-      </span>
-      <StateBadge state={state} />
-      <span class="acts">
-        <button type="button" class="btn" aria-label={`Open ${facts.title}`} onClick={() => actions.activate(facts.id)}>
-          Open
-        </button>
-        <button
-          type="button"
-          class="icon-btn"
-          data-opens="session"
-          aria-label={`${facts.title}: session actions`}
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          onClick={(e) => (store.overlay.value = menuOpen ? null : { kind: 'session', anchor: rectOf(e.currentTarget), session: facts.id })}
-        >
-          <Icon name="more" />
-        </button>
-      </span>
+    <li class={`card${state === 'needsYou' ? ' needs' : ''}`} data-session-card={facts.id} aria-current={shown ? 'true' : undefined} aria-label={`${facts.title}: ${word}`}>
+      {/* The whole card opens the session (click, Enter or Space); ⋯ shows on hover or focus. */}
+      <button type="button" class="card-open" aria-label={`Open ${facts.title}`} onClick={() => actions.activate(facts.id)}>
+        <span class={`ava ident ident-${identity(facts.id)}`} aria-hidden="true">
+          <Icon name={agentIcon(facts.program)} />
+          <Glyph state={state} class="ava-st" />
+        </span>
+        <span class="row1">
+          <b class="title">{facts.title}</b>
+          {!facts.title.endsWith(kind) && <span class="program">{kind}</span>}
+        </span>
+        <span class="row2">
+          <span class="word">{word}</span>
+          {line && <span class="topic">{line}</span>}
+        </span>
+      </button>
+      <button
+        type="button"
+        class="icon-btn more"
+        data-opens="session"
+        aria-label={`${facts.title}: session actions`}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        onClick={(e) => (store.overlay.value = menuOpen ? null : { kind: 'session', anchor: rectOf(e.currentTarget), session: facts.id })}
+      >
+        <Icon name="more" />
+      </button>
     </li>
   );
 }
@@ -79,7 +95,11 @@ export function Rail({ store, actions }: Props): JSX.Element {
           <ol class="activity">
             {recent.map((r) => (
               <li key={`${r.session}-${r.at}-${r.state}`}>
-                <time>{clockTime(r.at)}</time> <span class="name">{r.name}</span> <span class="word">{r.word}</span>
+                <time>{clockTime(r.at)}</time>
+                <Glyph state={r.state} />
+                <span class="what">
+                  <span class="name">{titleWords(r.name) ?? r.name}</span> <span class="word">{r.word}</span>
+                </span>
               </li>
             ))}
           </ol>

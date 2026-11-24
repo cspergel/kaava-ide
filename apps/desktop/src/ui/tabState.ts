@@ -16,14 +16,29 @@ export interface TabParts {
   word: HTMLElement;
 }
 
-/** Creates the glyph and word spans for a tab button (glyph first, then the word, before the label). */
-export function tabParts(button: HTMLElement): TabParts {
+/** The agent's icon on a tab (the prototype's): Claude Code's spark, a shell's terminal. */
+const TAB_ICONS: Record<string, string> = {
+  claude: '<path d="M11 3.5l1.9 5.1 5.1 1.9-5.1 1.9L11 17.5l-1.9-5.1L4 10.5l5.1-1.9z"/><path d="M18.5 15v5M16 17.5h5"/>',
+  shell: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7 9l3 3-3 3M12.5 15H17"/>',
+};
+
+/**
+ * Creates the glyph, icon and word spans for a tab button (the state's glyph, the program's icon,
+ * then the word, before the label).
+ */
+export function tabParts(button: HTMLElement, program = 'shell'): TabParts {
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  icon.setAttribute('class', `i tab-ico tab-ico-${program === 'claude' ? 'claude' : 'shell'}`);
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.setAttribute('aria-hidden', 'true');
+  icon.setAttribute('focusable', 'false');
+  icon.innerHTML = TAB_ICONS[program] ?? TAB_ICONS.shell;
   const glyph = document.createElement('span');
   glyph.className = 'st st-idle';
   glyph.setAttribute('aria-hidden', 'true');
   const word = document.createElement('span');
   word.className = 'tword';
-  button.prepend(glyph, word);
+  button.prepend(glyph, icon, word);
   return { button, glyph, word };
 }
 
