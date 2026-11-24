@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-caret-blink"
+description = "Enables the caret_blink command without any pre-configured scope."
+commands.allow = ["caret_blink"]
+
+[[permission]]
+identifier = "deny-caret-blink"
+description = "Denies the caret_blink command without any pre-configured scope."
+commands.deny = ["caret_blink"]

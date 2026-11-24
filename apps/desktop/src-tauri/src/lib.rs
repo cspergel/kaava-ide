@@ -56,6 +56,48 @@ async fn find_supervisor() -> Result<Option<Connection>, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// The cursor's blink interval in ms, from Windows' caret settings, or `None` for no blinking:
+/// [`blink_interval`].
+#[tauri::command]
+fn caret_blink() -> Option<u32> {
+    let (enabled, time) = caret::settings();
+    blink_interval(enabled, time)
+}
+
+/// Windows Terminal 1.25's rule (`Terminal::GetBlinkInterval`): the cursor blinks only if
+/// `SM_CARETBLINKINGENABLED` is set and `GetCaretBlinkTime` is a time of at most 10 s. That returns
+/// INFINITE (0xFFFFFFFF) when Windows has caret blinking turned off (the blink rate set to none),
+/// and 0 when it fails; neither blinks.
+fn blink_interval(enabled: bool, caret_blink_time: u32) -> Option<u32> {
+    (enabled && (1..=10_000).contains(&caret_blink_time)).then_some(caret_blink_time)
+}
+
+/// user32's caret settings (linked anyway; no binding crate needed for two functions).
+#[cfg(windows)]
+mod caret {
+    const SM_CARETBLINKINGENABLED: i32 = 0x2002;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetCaretBlinkTime() -> u32;
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+
+    /// `(SM_CARETBLINKINGENABLED != 0, GetCaretBlinkTime())`.
+    pub fn settings() -> (bool, u32) {
+        // SAFETY: both only read system settings.
+        unsafe { (GetSystemMetrics(SM_CARETBLINKINGENABLED) != 0, GetCaretBlinkTime()) }
+    }
+}
+
+#[cfg(not(windows))]
+mod caret {
+    /// xterm.js's own interval.
+    pub fn settings() -> (bool, u32) {
+        (true, 600)
+    }
+}
+
 /// The file in the state directory that the window's own stdout and stderr go to.
 pub const DESKTOP_LOG: &str = "desktop.log";
 /// A log bigger than this is started afresh when Kaava starts.
@@ -141,7 +183,7 @@ pub fn run() {
         // First: a second Kaava focuses this window and exits before it builds anything.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| focus_main_window(app)))
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![ensure_supervisor, find_supervisor])
+        .invoke_handler(tauri::generate_handler![ensure_supervisor, find_supervisor, caret_blink])
         .setup(|app| Ok(open_main_window(app.handle())?))
         .run(tauri::generate_context!())
         .expect("error while running Kaava");
@@ -402,6 +444,18 @@ mod tests {
             assert!(path.is_file(), "{} is not there", path.display());
             assert_eq!(path.file_name().unwrap().to_str(), target.as_str(), "{src}");
         }
+    }
+
+    /// Windows Terminal's rule (`GetBlinkInterval`): no blinking when Windows turns it off.
+    #[test]
+    fn the_cursor_blinks_only_at_a_real_caret_blink_time() {
+        assert_eq!(blink_interval(true, 530), Some(530), "the default rate");
+        assert_eq!(blink_interval(true, 1), Some(1));
+        assert_eq!(blink_interval(true, 10_000), Some(10_000));
+        assert_eq!(blink_interval(true, u32::MAX), None, "INFINITE: caret blinking is turned off");
+        assert_eq!(blink_interval(true, 10_001), None, "over 10 s counts as off");
+        assert_eq!(blink_interval(true, 0), None, "0: GetCaretBlinkTime failed");
+        assert_eq!(blink_interval(false, 530), None, "SM_CARETBLINKINGENABLED is 0");
     }
 
     /// The webview is told once per minimize and once per restore, however many resizes and focus

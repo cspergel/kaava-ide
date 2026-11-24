@@ -85,6 +85,17 @@ const cwdInput = document.querySelector<HTMLInputElement>('#cwd')!;
 const tabs = new Map<SessionId, Tab>();
 /** Every tab, orphans included, in the order shown. */
 const order: Tab[] = [];
+/**
+ * Windows' caret blink setting (lib.rs `caret_blink`): `null` when Windows has caret blinking
+ * turned off, and then no terminal's cursor blinks, as in Windows Terminal. (The rate stays
+ * xterm.js's 600 ms: 6.0.0 has no option for it.) Until it is read, cursors blink as before.
+ */
+const applyCaretBlink = (ms: number | null): void => {
+  const blink = ms !== null;
+  TERMINAL_OPTIONS.cursorBlink = blink;
+  for (const t of order) t.term.options.cursorBlink = blink;
+};
+invoke<number | null>('caret_blink').then(applyCaretBlink, (err: unknown) => console.warn('could not read the caret blink setting', err));
 let active: Tab | null = null;
 let socket: WebSocket | null = null;
 /** The token of the endpoint the current socket was opened with. */

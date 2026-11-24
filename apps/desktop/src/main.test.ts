@@ -8,7 +8,9 @@ import { REFIND_DELAY_MS } from './reconnect';
 import type { SessionInfo } from './protocol';
 import { stubBrowser } from './testing/dom-terminal';
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => ({ port: 1, token: 'tok' })) }));
+/** What `caret_blink` answers (lib.rs): Windows' caret blink time, or null for no blinking. */
+const caret = vi.hoisted(() => ({ reply: (): Promise<number | null> => Promise.resolve(530) }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async (cmd: string) => (cmd === 'caret_blink' ? caret.reply() : { port: 1, token: 'tok' })) }));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
 
 type Listener = (ev: { data?: unknown }) => void;
@@ -489,6 +491,50 @@ describe("main.ts's terminal wiring answers kitty's query live, never in a repla
     await vi.waitFor(() => expect(inputs(ws).length).toBeGreaterThan(0));
     await new Promise((r) => setTimeout(r, 50));
     expect(inputs(ws)).toEqual(['\x1b[?1;2c']); // xterm.js's own DA1 reply only
+  });
+});
+
+describe("main.ts follows Windows' caret blink setting (lib.rs `caret_blink`), as Windows Terminal does", () => {
+  /** The terminals main.ts opens from now on. */
+  async function opened(): Promise<Array<{ options: { cursorBlink?: boolean } }>> {
+    const { Terminal } = await import('@xterm/xterm'); // the instance main.ts uses
+    const terms: Array<{ options: { cursorBlink?: boolean } }> = [];
+    const open = Terminal.prototype.open;
+    vi.spyOn(Terminal.prototype, 'open').mockImplementation(function (this: InstanceType<typeof Terminal>, el: HTMLElement) {
+      terms.push(this);
+      open.call(this, el);
+    });
+    return terms;
+  }
+
+  afterEach(() => {
+    caret.reply = () => Promise.resolve(530);
+  });
+
+  it('blinks at a caret blink time', async () => {
+    const ws = await start(['focus']);
+    const terms = await opened();
+    ws.receive({ type: 'sessions', sessions: [session(1)] });
+    expect(terms.map((t) => t.options.cursorBlink)).toEqual([true]);
+  });
+
+  it('does not blink when Windows has caret blinking turned off', async () => {
+    caret.reply = () => Promise.resolve(null);
+    const ws = await start(['focus']);
+    const terms = await opened();
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    expect(terms.map((t) => t.options.cursorBlink)).toEqual([false, false]);
+  });
+
+  it('a tab made before the setting was read stops blinking once it is', async () => {
+    let answer: (ms: number | null) => void = () => {};
+    caret.reply = () => new Promise((resolve) => (answer = resolve));
+    const ws = await start(['focus']);
+    const terms = await opened();
+    ws.receive({ type: 'sessions', sessions: [session(1)] });
+    expect(terms.map((t) => t.options.cursorBlink)).toEqual([true]);
+    answer(null);
+    await vi.waitFor(() => expect(terms.map((t) => t.options.cursorBlink)).toEqual([false]));
   });
 });
 
