@@ -520,6 +520,11 @@ impl Backlog {
         self.state.lock().unwrap().primary()
     }
 
+    /// The session the client says it shows, if it has said.
+    pub fn focus(&self) -> Option<SessionId> {
+        self.state.lock().unwrap().focus
+    }
+
     /// Whether the client says which session it shows (so any other is hidden).
     pub fn focus_known(&self) -> bool {
         self.state.lock().unwrap().focus.is_some()

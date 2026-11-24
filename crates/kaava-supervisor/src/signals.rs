@@ -11,9 +11,21 @@
 //!   winning. A bell is sent at the next chance, with the settled facts as they are.
 //! - **Quiet costs nothing.** [`Settler::poll`] says when it must look again only while something
 //!   is pending; with nothing changing, no timer is armed and nothing is sent.
+//! - **A spinner's turn is told only where it is seen** ([`Teller`], one per watching client). A
+//!   message whose only change from what that client was told is the turn of the spinner glyph in
+//!   the title ([`spinner_only`]) is sent at most once per [`SPINNER_GAP`] (1 s), and only for the
+//!   session the client shows (its `focus`). For every other session it is not sent at all, until
+//!   that session is shown. Claude Code turns its title's glyph about once a second per working
+//!   session, which tells nothing new to a client that does not draw that title. Every other
+//!   change (a new text, the idle mark, the cursor, progress, a bell) goes out as it settles.
 //!
 //! Pure: every call is given the time it is made at, so tests drive it with a clock of their own.
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
+use kaava_ipc::SessionId;
 
 use crate::vt::OutputSignals;
 
@@ -21,6 +33,33 @@ use crate::vt::OutputSignals;
 pub const HOLD: Duration = Duration::from_millis(300);
 /// The least time between two messages of one session: at most 4 a second.
 pub const MIN_GAP: Duration = Duration::from_millis(250);
+
+/// The least time between two spinner turns told to a client, for the session it shows.
+pub const SPINNER_GAP: Duration = Duration::from_secs(1);
+
+/// The mark Claude Code puts before its title when it is not working (`✳ topic`). It is not a
+/// spinner glyph: a change to or from it is a change of state, never a turn. The desktop's Claude
+/// adapter reads it the same way (`apps/desktop/src/state/agents.ts`).
+const IDLE_MARK: char = '\u{2733}';
+
+/// A title's spinner glyph and the text after it: one glyph that is not a letter, a digit, a space
+/// or [`IDLE_MARK`], then a space.
+fn spinner(title: &str) -> Option<(char, &str)> {
+    let mut chars = title.chars();
+    let glyph = chars.next()?;
+    let text = chars.as_str().strip_prefix(' ')?;
+    (!glyph.is_alphanumeric() && !glyph.is_whitespace() && glyph != IDLE_MARK).then_some((glyph, text))
+}
+
+/// `next` differs from `told` only by the turn of the title's spinner glyph: the same text after
+/// another spinner glyph, the same cursor and the same progress.
+pub fn spinner_only(told: &Facts, next: &Facts) -> bool {
+    let turned = match (told.title.as_deref().and_then(spinner), next.title.as_deref().and_then(spinner)) {
+        (Some((a, text_a)), Some((b, text_b))) => a != b && text_a == text_b,
+        _ => false,
+    };
+    turned && told.cursor_hidden == next.cursor_hidden && told.progress == next.progress
+}
 
 /// The facts a message carries (see [`kaava_ipc::ServerMsg::Signals`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -96,6 +135,60 @@ impl Settler {
     /// any message.
     pub fn sent(&self) -> Option<&Facts> {
         self.sent_at.map(|_| &self.sent)
+    }
+}
+
+/// What one client has been told of one session.
+#[derive(Debug)]
+struct Told {
+    facts: Facts,
+    at: Instant,
+    /// The latest spinner turn not told yet.
+    held: Option<Facts>,
+}
+
+/// What one watching client is told of each session's settled messages (see the module docs).
+#[derive(Debug, Default)]
+pub struct Teller {
+    told: HashMap<SessionId, Told>,
+}
+
+impl Teller {
+    /// The client was told `facts` of session `id` at `now` (what a new watcher is sent first).
+    pub fn prime(&mut self, id: SessionId, facts: &Facts, now: Instant) {
+        self.told.insert(id, Told { facts: facts.clone(), at: now, held: None });
+    }
+
+    /// Session `id` settled `msg` at `now`, or nothing (a check came due, or the client may show
+    /// it now); `shown`: the client shows it. Gives the message to send this client now, if any,
+    /// and when a spinner turn held back for it comes due (`None`: none is).
+    pub fn step(&mut self, id: SessionId, msg: Option<&Message>, shown: bool, now: Instant) -> (Option<Message>, Option<Instant>) {
+        if let Some(m) = msg {
+            match self.told.get_mut(&id) {
+                Some(t) if !m.bell && spinner_only(&t.facts, &m.facts) => t.held = Some(m.facts.clone()),
+                Some(t) if !m.bell && t.facts == m.facts => t.held = None,
+                _ => {
+                    self.prime(id, &m.facts, now);
+                    return (Some(m.clone()), None);
+                }
+            }
+        }
+        let Some(t) = self.told.get_mut(&id).filter(|t| shown && t.held.is_some()) else {
+            return (None, None);
+        };
+        let due = t.at + SPINNER_GAP;
+        if now < due {
+            return (None, Some(due));
+        }
+        let facts = t.held.take().unwrap_or_default();
+        t.facts = facts.clone();
+        t.at = now;
+        (Some(Message { facts, bell: false }), None)
+    }
+
+    /// Session `id` is gone: nothing more is kept of it.
+    pub fn forget(&mut self, id: SessionId) {
+        self.told.remove(&id);
     }
 }
 
@@ -258,5 +351,107 @@ mod tests {
         run(&mut s, t0, Some(t0), t0 + 400 * MS);
         s.observe(&out(Some("b"), true), t0 + 500 * MS);
         assert_eq!(s.sent(), Some(&facts(Some("a"), true)), "the change not yet settled is not told");
+    }
+
+    // A spinner's turn, told only where it is seen (Teller).
+
+    fn msg(title: &str, hidden: bool) -> Message {
+        Message { facts: facts(Some(title), hidden), bell: false }
+    }
+
+    #[test]
+    fn only_the_turn_of_a_spinner_glyph_is_spinner_only() {
+        let f = |t: &str| facts(Some(t), false);
+        assert!(spinner_only(&f("◐ Working on it"), &f("◑ Working on it")));
+        assert!(spinner_only(&f("⠂ x"), &f("⠐ x")), "any glyph that is not a letter, a digit or a space");
+        assert!(!spinner_only(&f("◐ Working on it"), &f("◐ Working on it")), "the same title is no turn");
+        assert!(!spinner_only(&f("◐ Working on it"), &f("◑ Working on that")), "a new text");
+        assert!(!spinner_only(&f("◐ topic"), &f("✳ topic")), "to the idle mark: a change of state");
+        assert!(!spinner_only(&f("✳ topic"), &f("◐ topic")), "from the idle mark: a change of state");
+        assert!(!spinner_only(&f("a topic"), &f("b topic")), "a letter is no glyph");
+        assert!(!spinner_only(&f("1 topic"), &f("2 topic")), "nor a digit");
+        assert!(!spinner_only(&f("◐topic"), &f("◑topic")), "a glyph and a space");
+        assert!(!spinner_only(&facts(None, false), &f("◑ topic")));
+        assert!(!spinner_only(&f("◐ topic"), &facts(Some("◑ topic"), true)), "the cursor changed");
+        let p = Facts { progress: Some((1, 40)), ..f("◑ topic") };
+        assert!(!spinner_only(&f("◐ topic"), &p), "progress changed");
+    }
+
+    #[test]
+    fn a_session_not_shown_is_never_told_a_spinner_turn_until_it_is_shown() {
+        let t0 = Instant::now();
+        let mut t = Teller::default();
+        assert_eq!(t.step(1, Some(&msg("◐ topic", false)), false, t0), (Some(msg("◐ topic", false)), None), "the first message goes");
+        for i in 1..=20u32 {
+            let title = if i % 2 == 1 { "◑ topic" } else { "◐ topic" };
+            assert_eq!(t.step(1, Some(&msg(title, false)), false, t0 + i * 960 * MS), (None, None), "turn {i}: nothing, and no timer");
+        }
+        assert_eq!(t.step(1, None, false, t0 + 30_000 * MS), (None, None));
+        t.step(1, Some(&msg("◑ topic", false)), false, t0 + 31_000 * MS);
+        // Shown: the latest turn at once (it has waited well over a second).
+        assert_eq!(t.step(1, None, true, t0 + 31_500 * MS), (Some(msg("◑ topic", false)), None));
+        assert_eq!(t.step(1, None, true, t0 + 31_600 * MS), (None, None), "told: nothing more");
+    }
+
+    #[test]
+    fn the_shown_session_is_told_a_spinner_turn_at_most_once_a_second_and_within_it() {
+        let t0 = Instant::now();
+        let mut t = Teller::default();
+        t.step(1, Some(&msg("◐ topic", false)), true, t0);
+        // A turn 1 ms short of a second after: held, due at exactly one second.
+        assert_eq!(t.step(1, Some(&msg("◑ topic", false)), true, t0 + 999 * MS), (None, Some(t0 + SPINNER_GAP)));
+        assert_eq!(t.step(1, None, true, t0 + SPINNER_GAP - MS), (None, Some(t0 + SPINNER_GAP)), "not before");
+        assert_eq!(t.step(1, None, true, t0 + SPINNER_GAP), (Some(msg("◑ topic", false)), None), "at exactly one second");
+        // A turn exactly a second after the last one told goes at once.
+        let t1 = t0 + SPINNER_GAP;
+        assert_eq!(t.step(1, Some(&msg("◐ topic", false)), true, t1 + SPINNER_GAP), (Some(msg("◐ topic", false)), None));
+        // Two turns within the second: only the latest is told, once.
+        let t2 = t1 + SPINNER_GAP;
+        t.step(1, Some(&msg("◑ topic", false)), true, t2 + 300 * MS);
+        assert_eq!(t.step(1, Some(&msg("⠂ topic", false)), true, t2 + 600 * MS), (None, Some(t2 + SPINNER_GAP)));
+        assert_eq!(t.step(1, None, true, t2 + SPINNER_GAP), (Some(msg("⠂ topic", false)), None));
+        // Back to what was told before the next is due: nothing to tell, nothing held.
+        let t3 = t2 + SPINNER_GAP;
+        t.step(1, Some(&msg("◑ topic", false)), true, t3 + 100 * MS);
+        assert_eq!(t.step(1, Some(&msg("⠂ topic", false)), true, t3 + 200 * MS), (None, None));
+        assert_eq!(t.step(1, None, true, t3 + 5000 * MS), (None, None));
+    }
+
+    #[test]
+    fn a_change_of_state_right_after_a_held_turn_goes_at_once() {
+        let t0 = Instant::now();
+        for shown in [false, true] {
+            let mut t = Teller::default();
+            t.step(1, Some(&msg("◐ topic", false)), shown, t0);
+            assert_eq!(t.step(1, Some(&msg("◑ topic", false)), shown, t0 + 300 * MS).0, None, "held");
+            // The turn ends (the idle mark) 10 ms later, then a permission (the cursor hidden),
+            // a new text, progress and a bell: each goes at once, though under a second apart.
+            let done = msg("✳ topic", false);
+            assert_eq!(t.step(1, Some(&done), shown, t0 + 310 * MS), (Some(done), None), "shown {shown}");
+            let waiting = msg("✳ topic", true);
+            assert_eq!(t.step(1, Some(&waiting), shown, t0 + 320 * MS), (Some(waiting), None));
+            let working = msg("◐ topic", true);
+            assert_eq!(t.step(1, Some(&working), shown, t0 + 330 * MS), (Some(working), None), "from the idle mark");
+            let text = msg("◐ new topic", true);
+            assert_eq!(t.step(1, Some(&text), shown, t0 + 340 * MS), (Some(text), None));
+            let progress = Message { facts: Facts { progress: Some((1, 5)), ..facts(Some("◐ new topic"), true) }, bell: false };
+            assert_eq!(t.step(1, Some(&progress), shown, t0 + 350 * MS), (Some(progress.clone()), None));
+            // A bell that comes with a turn goes at once, with the turn.
+            let rang = Message { facts: Facts { title: Some("◑ new topic".into()), ..progress.facts }, bell: true };
+            assert_eq!(t.step(1, Some(&rang), shown, t0 + 360 * MS), (Some(rang), None));
+        }
+    }
+
+    #[test]
+    fn each_session_is_told_on_its_own_and_a_primed_one_counts_as_told() {
+        let t0 = Instant::now();
+        let mut t = Teller::default();
+        t.prime(2, &facts(Some("◐ two"), false), t0);
+        assert_eq!(t.step(2, Some(&msg("◑ two", false)), false, t0 + 2000 * MS).0, None, "primed: a turn of it");
+        assert_eq!(t.step(1, Some(&msg("◑ one", false)), false, t0).0, Some(msg("◑ one", false)), "session 1: first");
+        assert_eq!(t.step(2, None, true, t0 + 2000 * MS).0, Some(msg("◑ two", false)), "2 shown");
+        assert_eq!(t.step(1, None, true, t0 + 2000 * MS).0, None, "1 has nothing held");
+        t.forget(2);
+        assert_eq!(t.step(2, Some(&msg("◐ two", false)), false, t0 + 3000 * MS).0, Some(msg("◐ two", false)), "forgotten: first again");
     }
 }

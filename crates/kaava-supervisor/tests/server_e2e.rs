@@ -267,6 +267,43 @@ async fn only_a_client_that_watches_gets_signals_and_a_late_watcher_is_told_the_
     srv.manager.kill_all();
 }
 
+/// A spinner turn of the title (Claude Code's `◐`/`◑`) is told only for the session a watching
+/// client shows: held back while it shows another, and told at once when its `focus` moves there.
+#[tokio::test]
+async fn a_spinner_turn_is_told_only_for_the_session_a_watcher_shows() {
+    let srv = start().await;
+    let mut watcher = Client::connect(srv.port, TOKEN).await;
+    let mut other = Client::connect(srv.port, TOKEN).await;
+    watcher.send(&ClientMsg::WatchSignals).await;
+    let id = other.spawn_shell().await;
+    // The watcher shows some other session.
+    watcher.send(&ClientMsg::Focus { session_id: id + 100 }).await;
+    other.attach(id).await;
+    other.run_marker(id, "ready", "-turn").await;
+    // Built at run time, so the command's own echo holds no title.
+    let title = |glyph: &str| format!("Write-Host -NoNewline ([char]27 + ']0;' + [char]0x{glyph} + ' kaava ' + 'turn' + [char]7)\r");
+    other.input(id, &title("25D0")).await;
+    let first = watcher.expect(|m| matches!(m, ServerMsg::Signals { title: Some(t), .. } if t == "◐ kaava turn")).await;
+    assert!(matches!(first, ServerMsg::Signals { session_id, .. } if session_id == id));
+    other.input(id, &title("25D1")).await;
+    other.run_marker(id, "turned", "-turn").await;
+    // Settled 300 ms later, and held back: nothing for 1.5 s.
+    let quiet = tokio::time::Instant::now() + Duration::from_millis(1500);
+    while let Ok(frame) = tokio::time::timeout_at(quiet, watcher.next()).await {
+        if let Frame::Msg(m @ (ServerMsg::Signals { .. } | ServerMsg::Error { .. })) = frame {
+            panic!("told while not shown: {m:?}");
+        }
+    }
+    // Shown: told at once (it has waited over a second).
+    watcher.send(&ClientMsg::Focus { session_id: id }).await;
+    let shown = tokio::time::Instant::now() + Duration::from_millis(1000);
+    match tokio::time::timeout_at(shown, watcher.expect(|m| matches!(m, ServerMsg::Signals { .. }))).await {
+        Ok(ServerMsg::Signals { session_id, title, .. }) => assert_eq!((session_id, title.as_deref()), (id, Some("◑ kaava turn"))),
+        other => panic!("the held turn was not told once shown: {other:?}"),
+    }
+    srv.manager.kill_all();
+}
+
 #[tokio::test]
 async fn spawn_in_missing_directory_reports_an_error() {
     let srv = start().await;

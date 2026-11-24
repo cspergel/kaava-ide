@@ -494,7 +494,13 @@ impl Conn {
             ClientMsg::Resize { session_id, cols, rows } => manager.resize(session_id, cols, rows)?,
             ClientMsg::Kill { session_id } => manager.kill(session_id)?,
             ClientMsg::Shutdown => self.shared.shutdown.notify_one(),
-            ClientMsg::Focus { session_id } => self.backlog.set_focus(Some(session_id)),
+            ClientMsg::Focus { session_id } => {
+                self.backlog.set_focus(Some(session_id));
+                // A spinner turn held back while it was not shown is due now (signals.rs).
+                if self.watching {
+                    manager.signals_shown(session_id);
+                }
+            }
             ClientMsg::Pause { session_id } => self.pause(session_id)?,
             ClientMsg::Resume { session_id } => self.resume(session_id)?,
             // Once per connection: a second one would double every message.

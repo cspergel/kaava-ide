@@ -149,7 +149,10 @@ pub enum ServerMsg {
     /// What the session's output tells about it, as of now (only to a connection that sent
     /// [`ClientMsg::WatchSignals`]), each value settled: it held for 300 ms with nothing contrary
     /// after it. At most 4 a second per session, and none while nothing changes. Every message
-    /// carries all that is known, not only what changed.
+    /// carries all that is known, not only what changed. A change of the title's spinner glyph
+    /// alone (the same text after another glyph, nothing else changed, no bell) is sent at most
+    /// once a second, and only for the session the connection names with [`ClientMsg::Focus`];
+    /// for any other session it is not sent, until that session is named.
     /// `title`: the terminal title (OSC 0 / OSC 2), absent while the program has set none.
     /// `cursor_hidden`: the cursor is hidden (DECTCEM reset), absent means shown.
     /// `progress`: the last OSC 9;4, absent if there has been none.

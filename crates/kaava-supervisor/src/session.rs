@@ -145,7 +145,7 @@ use crate::{
     engine::Engine,
     pty::{self, PtyHandles, SpawnSpec},
     scrollback::Scrollback,
-    signals::{Facts, Settler},
+    signals::{Facts, Message, Settler, Teller},
     vt::{self, KittyFlags, Query, Scanner, VtEvent, XtermModes},
 };
 
@@ -590,28 +590,58 @@ fn fire_signals(sessions: &Sessions, ids: &[SessionId], now: Instant) {
 }
 
 /// The connections that watch signals ([`SessionManager::watch_signals`]): each is sent every
-/// session's signals. One that has finished is dropped at the next message.
+/// session's signals, a spinner's turn only for the session it shows ([`Teller`]). One that has
+/// finished is dropped at the next message.
 #[derive(Default)]
 pub struct Watchers {
     list: Mutex<Vec<Watcher>>,
 }
 
 enum Watcher {
-    Backlog(Arc<Backlog>),
-    /// Tests.
+    /// A connection: it shows the session its `focus` names.
+    Backlog(Arc<Backlog>, Teller),
+    /// Tests: every settled message, as the session's settler makes them (no [`Teller`]).
     Channel(UnboundedSender<kaava_ipc::ServerMsg>),
+    /// Tests: as a connection that shows the session in the cell.
+    Client(UnboundedSender<kaava_ipc::ServerMsg>, Arc<Mutex<Option<SessionId>>>, Teller),
 }
 
 impl Watchers {
-    fn send(&self, msg: &kaava_ipc::ServerMsg) {
-        self.list.lock().unwrap().retain(|w| match w {
-            Watcher::Backlog(b) => b.send(msg.clone()),
-            Watcher::Channel(tx) => tx.send(msg.clone()).is_ok(),
+    /// Session `id` settled `msg` at `now` (or nothing: a check came due, or a client may show it
+    /// now). Sends each watcher what it is to be told of it now, and gives when a spinner turn
+    /// held back for one that shows it comes due.
+    fn send(&self, id: SessionId, msg: Option<&Message>, now: Instant) -> Option<Instant> {
+        let mut next: Option<Instant> = None;
+        let mut tell = |teller: &mut Teller, shown: bool, sink: &mut dyn FnMut(kaava_ipc::ServerMsg) -> bool| {
+            let (m, due) = teller.step(id, msg, shown, now);
+            next = match (next, due) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            m.is_none_or(|m| sink(signals_msg(id, &m.facts, m.bell)))
+        };
+        self.list.lock().unwrap().retain_mut(|w| match w {
+            Watcher::Backlog(b, teller) => tell(teller, b.focus() == Some(id), &mut |m| b.send(m)),
+            Watcher::Channel(tx) => msg.is_none_or(|m| tx.send(signals_msg(id, &m.facts, m.bell)).is_ok()),
+            Watcher::Client(tx, focus, teller) => {
+                let shown = *focus.lock().unwrap() == Some(id);
+                tell(teller, shown, &mut |m| tx.send(m).is_ok())
+            }
         });
+        next
     }
 
     fn add(&self, w: Watcher) {
         self.list.lock().unwrap().push(w);
+    }
+
+    /// Session `id` is gone: nothing more is kept of it.
+    fn forget(&self, id: SessionId) {
+        for w in self.list.lock().unwrap().iter_mut() {
+            if let Watcher::Backlog(_, teller) | Watcher::Client(_, _, teller) = w {
+                teller.forget(id);
+            }
+        }
     }
 }
 
@@ -815,6 +845,8 @@ struct Session {
     signal_timers: Option<Arc<SignalTimers>>,
     /// The earliest signals check armed.
     signals_armed: Option<Instant>,
+    /// When a spinner turn held back for a watcher that shows this session comes due.
+    signals_held: Option<Instant>,
 }
 
 /// Debug builds: `KAAVA_ENGINE_FAIL=1` makes every session's engine fail at its first use, to see
@@ -851,6 +883,7 @@ impl Session {
             watchers: None,
             signal_timers: None,
             signals_armed: None,
+            signals_held: None,
         }
     }
 
@@ -863,13 +896,25 @@ impl Session {
     /// Sends the session's signals if a message is due at `now`, and arms the timer for the next
     /// check, if any (none while nothing is pending).
     fn pump_signals(&mut self, now: Instant) {
+        self.pump_signals_for(now, false);
+    }
+
+    /// As [`Self::pump_signals`]; `shown`: a watcher may show this session now, so a spinner turn
+    /// held back for it is due if it has waited [`crate::signals::SPINNER_GAP`].
+    fn pump_signals_for(&mut self, now: Instant, shown: bool) {
         if !self.info.alive {
             return;
         }
         let (msg, next) = self.settler.poll(now);
-        if let (Some(m), Some(w)) = (msg, &self.watchers) {
-            w.send(&signals_msg(self.info.session_id, &m.facts, m.bell));
+        if let Some(w) = &self.watchers
+            && (msg.is_some() || shown || self.signals_held.is_some_and(|at| at <= now))
+        {
+            self.signals_held = w.send(self.info.session_id, msg.as_ref(), now);
         }
+        let next = match (next, self.signals_held) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         if let (Some(next), Some(timers)) = (next, &self.signal_timers)
             && self.signals_armed.is_none_or(|at| next < at)
             && timers.arm(next, self.info.session_id)
@@ -1667,6 +1712,7 @@ impl SessionManager {
                 Pty::Running(h) => Arc::clone(h),
                 Pty::Released => {
                     map.remove(&id);
+                    self.watchers.forget(id);
                     return Ok(());
                 }
             }
@@ -1710,28 +1756,49 @@ impl SessionManager {
     /// for each session that has told watchers any, what they were told; then each new message.
     /// Under the `sessions` lock, so none is missed or sent twice.
     pub fn watch_signals(&self, backlog: &Arc<Backlog>) {
-        self.watch_with(|msg| backlog.send(msg), Watcher::Backlog(Arc::clone(backlog)));
+        let b = Arc::clone(backlog);
+        self.watch_with(|msg| backlog.send(msg), |teller| Watcher::Backlog(b, teller));
     }
 
-    /// As [`Self::watch_signals`], into a channel (tests).
+    /// As [`Self::watch_signals`], into a channel, every settled message (tests).
     pub fn watch_signals_channel(&self) -> UnboundedReceiver<kaava_ipc::ServerMsg> {
         let (tx, rx) = unbounded_channel();
         let first = tx.clone();
-        self.watch_with(move |msg| first.send(msg).is_ok(), Watcher::Channel(tx));
+        self.watch_with(move |msg| first.send(msg).is_ok(), |_| Watcher::Channel(tx));
         rx
     }
 
-    fn watch_with(&self, mut send: impl FnMut(kaava_ipc::ServerMsg) -> bool, watcher: Watcher) {
+    /// As [`Self::watch_signals`], into a channel, for a client that shows the session in the
+    /// cell it returns (tests; call [`Self::signals_shown`] after changing it, as the server does).
+    pub fn watch_signals_client(&self) -> (UnboundedReceiver<kaava_ipc::ServerMsg>, Arc<Mutex<Option<SessionId>>>) {
+        let (tx, rx) = unbounded_channel();
+        let (first, focus) = (tx.clone(), Arc::new(Mutex::new(None)));
+        let cell = Arc::clone(&focus);
+        self.watch_with(move |msg| first.send(msg).is_ok(), |teller| Watcher::Client(tx, cell, teller));
+        (rx, focus)
+    }
+
+    /// A watching client now shows session `id` (its `focus`): a spinner turn held back for it is
+    /// sent now if it has waited [`crate::signals::SPINNER_GAP`], and when it has otherwise.
+    pub fn signals_shown(&self, id: SessionId) {
+        if let Some(s) = self.sessions.lock().unwrap().get_mut(&id) {
+            s.pump_signals_for(Instant::now(), true);
+        }
+    }
+
+    fn watch_with(&self, mut send: impl FnMut(kaava_ipc::ServerMsg) -> bool, watcher: impl FnOnce(Teller) -> Watcher) {
         let map = self.sessions.lock().unwrap();
         let mut ids: Vec<&SessionId> = map.keys().collect();
         ids.sort();
+        let (mut teller, now) = (Teller::default(), Instant::now());
         for id in ids {
             let s = &map[id];
             if let Some(facts) = s.settler.sent().filter(|_| s.info.alive) {
                 send(signals_msg(*id, facts, false));
+                teller.prime(*id, facts, now);
             }
         }
-        self.watchers.add(watcher);
+        self.watchers.add(watcher(teller));
     }
 
     pub fn list(&self) -> Vec<SessionInfo> {
@@ -1749,6 +1816,8 @@ mod tests {
         index::{Column, Line},
     };
     use tokio::sync::mpsc::error::TryRecvError;
+
+    use crate::signals::spinner_only;
 
     fn info(id: SessionId) -> SessionInfo {
         SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None }
@@ -3332,8 +3401,13 @@ mod tests {
 
     /// Fires every signals check due by `until`, each at its own time, as the timer thread would;
     /// `on` gets the messages each one sent.
+    /// A check that arms itself again at the time it fired would spin the timer thread: that fails
+    /// here at once rather than hanging the test.
     fn fire_signals_until(sessions: &Sessions, timers: &SignalTimers, until: Instant, mut on: impl FnMut(Instant)) {
+        let mut last = (None, 0);
         while let Some(at) = next_check(timers).filter(|&at| at <= until) {
+            last = if last.0 == Some(at) { (Some(at), last.1 + 1) } else { (Some(at), 0) };
+            assert!(last.1 < 100, "a signals check armed again for the time it fired at: the timer would spin");
             let ids: Vec<SessionId> = {
                 let mut st = timers.state.lock().unwrap();
                 std::iter::from_fn(|| match st.due.peek() {
@@ -3490,9 +3564,13 @@ mod tests {
     // The recordings of Task 3 (tests/fixtures/claude-signals), replayed through the session's
     // delivery path (the scanner, the engine, the settler) at the times they were recorded.
 
-    /// The signals messages a recording makes, each with the time it was sent (ms from launch).
+    /// The signals messages a recording makes, each with the time it was sent (ms from launch):
+    /// the settled stream, and what a client that shows the session and one that does not are
+    /// told of it.
     struct Replay {
         messages: Vec<(u64, kaava_ipc::ServerMsg)>,
+        shown: Vec<(u64, kaava_ipc::ServerMsg)>,
+        hidden: Vec<(u64, kaava_ipc::ServerMsg)>,
     }
 
     fn fixture_dir() -> std::path::PathBuf {
@@ -3506,16 +3584,23 @@ mod tests {
         let times = std::fs::read_to_string(dir.join(format!("{name}.times.tsv"))).unwrap();
         // The recordings were made at 120 x 30 (their README).
         let (sessions, timers, mut rx) = signalling(1, 120, 30);
+        let (mut shown_rx, _) = client(&sessions, 1, Some(1));
+        let (mut hidden_rx, _) = client(&sessions, 1, Some(2));
         let t0 = Instant::now();
         let ms = |at: Instant| (at - t0).as_millis() as u64;
-        let mut messages = Vec::new();
+        let (mut messages, mut shown, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
+        let mut take = |at: Instant| {
+            messages.extend(signal_msgs(&mut rx).into_iter().map(|m| (ms(at), m)));
+            shown.extend(signal_msgs(&mut shown_rx).into_iter().map(|m| (ms(at), m)));
+            hidden.extend(signal_msgs(&mut hidden_rx).into_iter().map(|m| (ms(at), m)));
+        };
         let mut last = t0;
         for line in times.lines().filter(|l| !l.trim().is_empty()) {
             let f: Vec<u64> = line.split('\t').map(|x| x.trim().parse().unwrap()).collect();
             let (at, offset, len) = (t0 + Duration::from_millis(f[0]), f[1] as usize, f[2] as usize);
-            fire_signals_until(&sessions, &timers, at, |at| messages.extend(signal_msgs(&mut rx).into_iter().map(|m| (ms(at), m))));
+            fire_signals_until(&sessions, &timers, at, &mut take);
             deliver_at(&sessions, 1, &bytes[offset..offset + len], at);
-            messages.extend(signal_msgs(&mut rx).into_iter().map(|m| (ms(at), m)));
+            take(at);
             last = at;
             // The scanner reads the title and the cursor as the session's engine (xterm.js's
             // semantics) holds them, at every chunk's end.
@@ -3527,8 +3612,162 @@ mod tests {
             let sig = s.vt.signals();
             assert_eq!((sig.title.clone(), !sig.cursor_hidden), (title, shown), "{name} at {} ms", f[0]);
         }
-        fire_signals_until(&sessions, &timers, last + Duration::from_secs(10), |at| messages.extend(signal_msgs(&mut rx).into_iter().map(|m| (ms(at), m))));
-        Replay { messages }
+        fire_signals_until(&sessions, &timers, last + Duration::from_secs(10), &mut take);
+        Replay { messages, shown, hidden }
+    }
+
+    /// A client watching the signals of `sessions` (the watchers of session `id`), showing
+    /// `shows`; it is told what a connection is told ([`Watcher::Client`]).
+    fn client(sessions: &Sessions, id: SessionId, shows: Option<SessionId>) -> (UnboundedReceiver<kaava_ipc::ServerMsg>, Arc<Mutex<Option<SessionId>>>) {
+        let watchers = Arc::clone(sessions.lock().unwrap()[&id].watchers.as_ref().unwrap());
+        let (tx, rx) = unbounded_channel();
+        let focus = Arc::new(Mutex::new(shows));
+        watchers.add(Watcher::Client(tx, Arc::clone(&focus), Teller::default()));
+        (rx, focus)
+    }
+
+    fn facts_of(m: &kaava_ipc::ServerMsg) -> Facts {
+        match m {
+            kaava_ipc::ServerMsg::Signals { title, cursor_hidden, progress, .. } => {
+                Facts { title: title.clone(), cursor_hidden: *cursor_hidden, progress: progress.map(|p| (p.state, p.value)) }
+            }
+            other => panic!("not signals: {other:?}"),
+        }
+    }
+
+    fn rang(m: &kaava_ipc::ServerMsg) -> bool {
+        matches!(m, kaava_ipc::ServerMsg::Signals { bell: true, .. })
+    }
+
+    /// The facts of the latest message of `stream` at `t` ms, if any.
+    fn facts_at(stream: &[(u64, kaava_ipc::ServerMsg)], t: u64) -> Option<Facts> {
+        stream.iter().rev().find(|(ms, _)| *ms <= t).map(|(_, m)| facts_of(m))
+    }
+
+    #[test]
+    fn a_spinner_turn_goes_only_to_the_client_that_shows_the_session_at_most_once_a_second() {
+        let (sessions, timers, tap) = signalling(1, 80, 24);
+        let (shows, _) = client(&sessions, 1, Some(1));
+        let (other, _) = client(&sessions, 1, Some(2));
+        let t0 = Instant::now();
+        let ms = |at: Instant| (at - t0).as_millis() as u64;
+        // What the settler sent, and what each client was told.
+        let mut rx = [tap, shows, other];
+        let mut got: [Vec<(u64, kaava_ipc::ServerMsg)>; 3] = Default::default();
+        let mut take = |at: Instant| {
+            for (rx, got) in rx.iter_mut().zip(got.iter_mut()) {
+                got.extend(signal_msgs(rx).into_iter().map(|m| (ms(at), m)));
+            }
+        };
+        // Claude Code's spinner: the glyph turns every 960 ms, 10 times.
+        for i in 0..11u32 {
+            let at = t0 + i * 960 * MS;
+            fire_signals_until(&sessions, &timers, at, &mut take);
+            let glyph = if i % 2 == 0 { '◐' } else { '◑' };
+            deliver_at(&sessions, 1, format!("\x1b]0;{glyph} Working on it\x07").as_bytes(), at);
+            take(at);
+        }
+        let end = t0 + 10 * 960 * MS + 2000 * MS;
+        fire_signals_until(&sessions, &timers, end, &mut take);
+        // The turn ends right after a turn held back: both clients are told as it settles.
+        let at = end + 100 * MS;
+        deliver_at(&sessions, 1, "\x1b]0;◑ Working on it\x07".as_bytes(), at);
+        take(at);
+        fire_signals_until(&sessions, &timers, at + 400 * MS, &mut take);
+        deliver_at(&sessions, 1, "\x1b]0;✳ Working on it\x07".as_bytes(), at + 400 * MS);
+        take(at + 400 * MS);
+        fire_signals_until(&sessions, &timers, at + 5000 * MS, &mut take);
+        let [settled, got_shows, got_other] = got;
+        let before = |s: &[(u64, kaava_ipc::ServerMsg)]| s.iter().filter(|(t, _)| *t <= ms(end)).cloned().collect::<Vec<_>>();
+        let (settled_turns, shows_turns) = (before(&settled), before(&got_shows));
+        assert_eq!(settled_turns.len(), 11, "the settler sends every turn: {settled:?}");
+        // The client that does not show it: the first title, no turn, then the end of the turn.
+        let titles = |s: &[(u64, kaava_ipc::ServerMsg)]| s.iter().map(|(t, m)| (*t, title_of(m).unwrap().to_owned())).collect::<Vec<_>>();
+        let done_at = ms(at + 700 * MS);
+        assert_eq!(titles(&got_other), vec![(300, "◐ Working on it".to_owned()), (done_at, "✳ Working on it".to_owned())]);
+        // The one that shows it: never two within a second, and the title on screen is never more
+        // than a second behind the settled one.
+        assert!(shows_turns.windows(2).all(|w| w[1].0 - w[0].0 >= 1000), "{shows_turns:?}");
+        assert!(shows_turns.len() >= 9, "{} of 11 turns", shows_turns.len());
+        for t in (300..=ms(end)).step_by(10) {
+            let behind = (t.saturating_sub(1000)..=t).step_by(10).any(|u| facts_at(&settled, u) == facts_at(&got_shows, t));
+            assert!(behind, "at {t} ms the shown title is {:?}, more than 1 s behind {:?}", facts_at(&got_shows, t), facts_at(&settled, t));
+        }
+        assert_eq!(facts_at(&got_shows, ms(end)), facts_at(&settled, ms(end)), "the last turn is told");
+        // The end of the turn: as the settler sends it, to both.
+        let done = |s: &[(u64, kaava_ipc::ServerMsg)]| s.iter().find(|(_, m)| title_of(m) == Some("✳ Working on it")).map(|(ms, _)| *ms);
+        assert_eq!(done(&settled), Some(done_at), "the settler: 300 ms after it");
+        assert_eq!(done(&got_shows), Some(done_at), "at once");
+    }
+
+    #[test]
+    fn a_client_that_comes_to_show_a_session_is_told_its_held_turn_at_once() {
+        let manager = SessionManager::new(1 << 20);
+        let timers = Arc::new(SignalTimers::new(&manager.sessions, true));
+        {
+            let mut map = manager.sessions.lock().unwrap();
+            for id in [1, 2] {
+                let mut s = Session::new(info(id), 80, 24, 1 << 20);
+                s.pty = Pty::Released;
+                s.watchers = Some(Arc::clone(&manager.watchers));
+                s.signal_timers = Some(Arc::clone(&timers));
+                map.insert(id, s);
+            }
+        }
+        let (mut rx, focus) = manager.watch_signals_client();
+        *focus.lock().unwrap() = Some(2);
+        // Session 1 turned its glyph 3 s ago, while the client showed session 2.
+        let t0 = Instant::now() - Duration::from_secs(5);
+        deliver_at(&manager.sessions, 1, "\x1b]0;◐ one\x07".as_bytes(), t0);
+        fire_signals_until(&manager.sessions, &timers, t0 + 1000 * MS, |_| {});
+        deliver_at(&manager.sessions, 1, "\x1b]0;◑ one\x07".as_bytes(), t0 + 2000 * MS);
+        fire_signals_until(&manager.sessions, &timers, t0 + 3000 * MS, |_| {});
+        assert_eq!(signal_msgs(&mut rx).iter().map(|m| title_of(m).unwrap()).collect::<Vec<_>>(), ["◐ one"], "held back");
+        assert_eq!(next_check(&timers), None, "nothing is armed for a session not shown");
+        manager.signals_shown(2);
+        assert!(signal_msgs(&mut rx).is_empty(), "session 2 has nothing held");
+        *focus.lock().unwrap() = Some(1);
+        manager.signals_shown(1);
+        assert_eq!(signal_msgs(&mut rx).iter().map(|m| title_of(m).unwrap()).collect::<Vec<_>>(), ["◑ one"], "told at once");
+        // A new watcher is told the latest as it starts, and a turn of that counts as a turn.
+        let (mut late, late_focus) = manager.watch_signals_client();
+        assert_eq!(signal_msgs(&mut late).iter().map(|m| title_of(m).unwrap()).collect::<Vec<_>>(), ["◑ one"]);
+        *late_focus.lock().unwrap() = Some(2);
+        let now = Instant::now();
+        deliver_at(&manager.sessions, 1, "\x1b]0;◐ one\x07".as_bytes(), now);
+        fire_signals_until(&manager.sessions, &timers, now + 1000 * MS, |_| {});
+        assert!(signal_msgs(&mut late).is_empty(), "a turn, not shown");
+    }
+
+    #[test]
+    fn the_recordings_tell_a_client_every_change_of_state_and_spinner_turns_only_where_shown() {
+        for name in ["kaava-env-turns", "wt-env-long-turn", "kaava-env-focus"] {
+            let r = replay(name);
+            let turn_at = |i: usize| i > 0 && !rang(&r.messages[i].1) && spinner_only(&facts_of(&r.messages[i - 1].1), &facts_of(&r.messages[i].1));
+            let turns = (0..r.messages.len()).filter(|&i| turn_at(i)).count();
+            // The client that does not show the session: every settled message but the turns, at
+            // the time it settled; no turn at all.
+            for (i, (ms, m)) in r.messages.iter().enumerate() {
+                let told = r.hidden.iter().any(|(t, h)| t == ms && h == m);
+                assert!(turn_at(i) || told, "{name}: the change at {ms} ms ({m:?}) was not told at once");
+            }
+            assert!(r.hidden.iter().all(|h| r.messages.contains(h)), "{name}: told something not settled");
+            assert!(r.hidden.windows(2).all(|w| rang(&w[1].1) || !spinner_only(&facts_of(&w[0].1), &facts_of(&w[1].1))), "{name}: a turn told");
+            assert_eq!(r.hidden.len(), r.messages.len() - turns, "{name}");
+            // The client that shows it: turns at most once a second, never more than a second
+            // behind, and the same last word.
+            let mut gaps = r.shown.windows(2).filter(|w| spinner_only(&facts_of(&w[0].1), &facts_of(&w[1].1)) && !rang(&w[1].1));
+            assert!(gaps.all(|w| w[1].0 - w[0].0 >= 1000), "{name}: two turns within a second");
+            let end = r.messages.last().map_or(0, |(ms, _)| *ms) + 2000;
+            for t in (0..=end).step_by(50) {
+                let ok = (t.saturating_sub(1000)..=t).step_by(10).any(|u| facts_at(&r.messages, u) == facts_at(&r.shown, t));
+                assert!(ok, "{name}: at {t} ms the shown client is more than 1 s behind");
+            }
+            assert_eq!(facts_at(&r.shown, end), facts_at(&r.messages, end), "{name}");
+        }
+        // The long turn is mostly turns: a client that does not show it is told under half.
+        let r = replay("wt-env-long-turn");
+        assert!(r.hidden.len() * 2 < r.messages.len(), "{} of {} told", r.hidden.len(), r.messages.len());
     }
 
     /// The stream as committed for the frontend's replay test (`apps/desktop/src/state/signals.replay.test.ts`):
@@ -3608,6 +3847,20 @@ mod tests {
             assert!(scored > 1000, "{name}: {scored} samples");
             assert_eq!(wrong, Vec::<String>::new(), "{name}");
             assert!(r.messages.windows(2).all(|w| w[1].0 - w[0].0 >= 250), "{name}: two messages within 250 ms");
+            // What a client is told of a session it does not show (no spinner turns) agrees with
+            // the labels at every sample too: no state is lost with the turns.
+            let mut wrong = Vec::new();
+            for (from, to, want) in labels(name) {
+                let mut t = ((from + 0.5) * 1000.0) as u64;
+                while t + 500 <= (to * 1000.0) as u64 {
+                    let state = r.hidden.iter().rev().find(|(ms, _)| *ms <= t).map_or("idle", |(_, m)| phase(m));
+                    if state != want {
+                        wrong.push(format!("{t} ms: {state}, labelled {want}"));
+                    }
+                    t += 100;
+                }
+            }
+            assert_eq!(wrong, Vec::<String>::new(), "{name}, not shown");
         }
         // Focus out and in at the prompt: one idle message, and nothing else.
         let r = replay("kaava-env-focus");
