@@ -51,6 +51,17 @@ const KEYBOARD_MODE_STACK_MAX_DEPTH: usize = TITLE_STACK_MAX_DEPTH;
 /// Default tab interval, corresponding to terminfo `it` value.
 const INITIAL_TABSTOPS: usize = 8;
 
+/// Kaava P28: the saved cursor follows the lines scrolled into the history (P7) up to this line,
+/// far above anything a scrollback holds (DECRC clamps any line above the screen to its first
+/// row), so that it never overflows: 2^31 line feeds (a few seconds of `yes` when plain lines
+/// are skipped, P27) used to wrap it below the screen in release builds and panic in debug ones.
+const SAVED_LINE_FLOOR: i32 = i32::MIN / 2;
+
+/// Kaava P28: `line` moved up by `rows`, no further than [`SAVED_LINE_FLOOR`].
+fn saved_line_up(line: Line, rows: usize) -> Line {
+    Line(cmp::max(line.0 as i64 - rows as i64, SAVED_LINE_FLOOR as i64) as i32)
+}
+
 bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct TermMode: u32 {
@@ -1071,10 +1082,6 @@ impl<T> Term<T> {
     /// the first column with no wrap pending (nor P23's `x = cols + 1`), the viewport at the
     /// bottom, and no link registered (P13: a line feed moves their markers, and a print adds its
     /// line to the pen's link; a link in the pen whose data went adds nothing).
-    pub fn zz_why(&self) -> [bool; 9] {
-        [self.config.xterm_js, !self.mode.contains(TermMode::ALT_SCREEN), self.scroll_region.start == Line(0), self.scroll_region.end == Line(self.screen_lines() as i32), self.grid.cursor.point.column == Column(0), !self.grid.cursor.input_needs_wrap, self.xoverflow.is_none(), self.xpen.link.is_none(), self.links.is_empty()]
-    }
-
     pub fn can_skip_plain_lines(&self) -> bool {
         self.config.xterm_js
             && !self.mode.contains(TermMode::ALT_SCREEN)
@@ -1115,12 +1122,15 @@ impl<T> Term<T> {
         if self.xbase_main < scrollback {
             self.xbase_main = cmp::min(self.xbase_main + scrolls as i64, scrollback);
         }
-        self.grid.saved_cursor.point.line -= scrolls as i32;
+        // Kaava P28: no further than the floor, and no count wrapped into an `i32`.
+        self.grid.saved_cursor.point.line = saved_line_up(self.grid.saved_cursor.point.line, scrolls);
         let region = self.scroll_region.clone();
-        self.selection = self.selection.take().and_then(|s| s.rotate(self, &region, scrolls as i32));
+        // A rotation by the region's height or more leaves nothing of the selection.
+        let delta = cmp::min(scrolls, region.end.0 as usize + 1) as i32;
+        self.selection = self.selection.take().and_then(|s| s.rotate(self, &region, delta));
         let vi = &mut self.vi_mode_cursor.point.line;
         if Line(0) <= *vi && region.end > *vi {
-            *vi = cmp::max(*vi - scrolls, Line(0));
+            *vi = cmp::max(*vi - delta, Line(0));
         }
         self.mark_fully_damaged();
     }
@@ -1363,7 +1373,8 @@ impl<T> Term<T> {
         // `ybase` stays and so does the saved line.
         if self.config.xterm_js {
             let added = self.grid.history_size().saturating_sub(history);
-            self.grid.saved_cursor.point.line -= added as i32;
+            // Kaava P28: no further than the floor.
+            self.grid.saved_cursor.point.line = saved_line_up(self.grid.saved_cursor.point.line, added);
         }
 
         // Scroll vi mode cursor.

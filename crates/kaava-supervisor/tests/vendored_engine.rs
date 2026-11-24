@@ -838,3 +838,26 @@ fn p27_short_line_floods_held_back_cost_a_scan() {
     }
     assert!(slow.is_empty(), "{slow:?}");
 }
+
+#[test]
+fn p28_the_saved_cursor_line_stops_far_above_the_screen() {
+    // The saved cursor follows the lines into the history (P7) one row a scroll, as an `i32`:
+    // after 2^31 scrolls it overflowed (a panic in debug builds; in release DECRC then went to
+    // the bottom row, not the top). Skipped plain lines (P27) and parsed ones both stop at a
+    // floor far above anything a scrollback holds, and DECRC still clamps to the first row.
+    let (mut t, mut p) = xterm_term(80, 24, 1_000);
+    p.advance(&mut t, b"\x1b[H\x1b7");
+    t.skip_plain_lines((1 << 31) - 100);
+    t.skip_plain_lines(1 << 31);
+    p.advance(&mut t, &b"y\r\n".repeat(200));
+    let floor = t.grid().saved_cursor.point.line.0;
+    assert!((i32::MIN / 2..-(1 << 29)).contains(&floor), "saved line {floor}");
+    p.advance(&mut t, b"\x1b8");
+    assert_eq!(t.grid().cursor.point.line, Line(0), "DECRC from far above the screen");
+    // Parsed lines alone, from just above the floor.
+    let (mut t, mut p) = xterm_term(80, 24, 1_000);
+    p.advance(&mut t, b"\x1b[H\x1b7");
+    t.skip_plain_lines((i32::MAX / 2) as usize + 10);
+    p.advance(&mut t, &b"y\r\n".repeat(100));
+    assert_eq!(t.grid().saved_cursor.point.line.0, i32::MIN / 2);
+}
