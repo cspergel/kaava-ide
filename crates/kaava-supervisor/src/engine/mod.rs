@@ -29,6 +29,14 @@ pub const HOT_BUDGET: usize = 3 * 512 * 1024;
 /// xterm.js's own minimum (`BufferService` `MINIMUM_COLS` / `MINIMUM_ROWS`).
 pub const MIN_COLS: u16 = 2;
 pub const MIN_ROWS: u16 = 1;
+/// The largest size the engine takes (the review's C2): any `u16` comes from a client, and a
+/// grid of 65535 x 65535 cells aborts the process on allocation, which `catch_unwind` cannot
+/// contain. A 4K screen at a tiny font is about 500 x 150; at this size the screen and the
+/// alternate screen hold 2 x 500 000 cells of 24 bytes (about 23 MiB) and the hot history its
+/// 200 rows (about 4.6 MiB). xterm.js has no maximum: a larger client draws the snapshot at its
+/// own size.
+pub const MAX_COLS: u16 = 1000;
+pub const MAX_ROWS: u16 = 500;
 /// History rows beyond [`hot_lines`] that may pile up before they are moved to the cold history:
 /// moving them in batches keeps the per-feed cost low.
 const DRAIN_SLACK: usize = 32;
@@ -88,7 +96,7 @@ fn config(cols: usize, rows: usize) -> Config {
 }
 
 fn clamp(cols: u16, rows: u16) -> (usize, usize) {
-    (cols.max(MIN_COLS) as usize, rows.max(MIN_ROWS) as usize)
+    (cols.clamp(MIN_COLS, MAX_COLS) as usize, rows.clamp(MIN_ROWS, MAX_ROWS) as usize)
 }
 
 impl Engine {
@@ -369,6 +377,22 @@ mod tests {
         assert_eq!((e.term().columns(), e.term().screen_lines()), (2, 1));
         e.resize(100, 40);
         assert_eq!((e.term().columns(), e.term().screen_lines()), (100, 40));
+    }
+
+    #[test]
+    fn sizes_are_clamped_to_a_maximum() {
+        // The review's C2: a client's size is any u16.
+        let e = Engine::new(u16::MAX, u16::MAX);
+        assert_eq!((e.term().columns(), e.term().screen_lines()), (MAX_COLS as usize, MAX_ROWS as usize));
+        let mut e = Engine::new(80, 24);
+        e.resize(u16::MAX, u16::MAX);
+        assert_eq!((e.term().columns(), e.term().screen_lines()), (MAX_COLS as usize, MAX_ROWS as usize));
+        e.resize(MAX_COLS + 1, 7);
+        assert_eq!((e.term().columns(), e.term().screen_lines()), (MAX_COLS as usize, 7));
+        e.feed(b"x");
+        let mut s = Vec::new();
+        e.snapshot(&mut s);
+        assert!(s.len() < 64 * 1024);
     }
 
     #[test]
