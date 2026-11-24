@@ -52,6 +52,8 @@
 //   terminal and send `resize` if the size differs. A plain `attached` without them is followed by
 //   the raw scrollback (an older supervisor, or a session whose snapshot failed): as before. A
 //   snapshot holds no queries; a frame after `attached` is still never the client's to answer.
+// - `SessionInfo.cwd` (optional): the folder the session runs in, as resolved when it started (the
+//   spawn's `cwd`, or the user's profile folder for null). Absent from older supervisors; never null.
 // - Sizes (`spawn`, `resize`): a session's terminal is at most 1000 columns by 500 rows. A larger
 //   size is clamped to that (the console and the supervisor's terminal state both get the clamped
 //   one; nothing tells the client), and one with 0 columns or rows is refused with an `error`
@@ -69,6 +71,8 @@ export interface SessionInfo {
   program: Program;
   alive: boolean;
   exit_code: number | null;
+  /** The folder it runs in (its project). Absent from an older supervisor; a string when present. */
+  cwd?: string;
 }
 
 export type ClientMsg =
@@ -156,7 +160,7 @@ const isSnapshotSize = (m: Obj): boolean =>
   (m.cols === undefined && m.rows === undefined) || (isU16(m.cols) && isU16(m.rows) && m.catch_up !== true);
 const isSession = (v: unknown): v is SessionInfo =>
   isObj(v) && isId(v.session_id) && typeof v.title === 'string' && (v.program === 'claude' || v.program === 'shell') &&
-  typeof v.alive === 'boolean' && isExitCode(v.exit_code);
+  typeof v.alive === 'boolean' && isExitCode(v.exit_code) && (v.cwd === undefined || typeof v.cwd === 'string');
 
 /**
  * Parses a control (text) frame from the supervisor. Returns null for anything that is not a

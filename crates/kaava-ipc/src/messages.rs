@@ -16,6 +16,12 @@ pub struct SessionInfo {
     pub program: Program,
     pub alive: bool,
     pub exit_code: Option<u32>,
+    /// The folder the session runs in, as its console was started: the spawn's `cwd`, or the
+    /// user's profile folder when that was null. Optional and additive: an older supervisor
+    /// leaves it out (and so does this one when it is `None`), and a protocol-v1 client, whose
+    /// `SessionInfo` has no such field, ignores it (no `deny_unknown_fields` here).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 /// Client → supervisor, sent as WebSocket text frames.

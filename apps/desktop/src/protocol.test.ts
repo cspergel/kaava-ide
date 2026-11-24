@@ -71,6 +71,20 @@ describe('parseServerMsg', () => {
     const m = parseServerMsg(JSON.stringify(f.json));
     expect(m?.type === 'error' && m.message === UNAUTHORIZED).toBe(true);
   });
+  it("takes a session's folder (cwd) when it is a string, and a session without one (an older supervisor)", () => {
+    const withCwd = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'sessions_cwd')!.json));
+    expect(withCwd?.type === 'sessions' && withCwd.sessions.map((s) => s.cwd)).toEqual(['C:\\Users\\me\\work\\App', '\\\\server\\share\\x']);
+    const without = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'spawned')!.json));
+    expect(without?.type === 'spawned' && 'cwd' in without.session).toBe(false);
+  });
+  it('rejects a session whose cwd is not a string', () => {
+    const session = { session_id: 1, title: 'S01', program: 'shell', alive: true, exit_code: null };
+    for (const cwd of [5, null, true, ['C:\\x'], { path: 'C:\\x' }]) {
+      expect(parseServerMsg(JSON.stringify({ type: 'spawned', session: { ...session, cwd } })), String(cwd)).toBeNull();
+      expect(parseServerMsg(JSON.stringify({ type: 'sessions', sessions: [{ ...session, cwd }] })), String(cwd)).toBeNull();
+    }
+    expect(parseServerMsg(JSON.stringify({ type: 'spawned', session: { ...session, cwd: '' } }))).not.toBeNull();
+  });
   it('rejects text that is not a server message', () => {
     expect(parseServerMsg('not json')).toBeNull();
     expect(parseServerMsg('null')).toBeNull();

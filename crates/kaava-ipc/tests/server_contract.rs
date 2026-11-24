@@ -9,18 +9,26 @@ fn entries(raw: &str) -> Vec<Value> {
 }
 
 fn info(session_id: u32, title: &str, program: Program, alive: bool, exit_code: Option<u32>) -> SessionInfo {
-    SessionInfo { session_id, title: title.into(), program, alive, exit_code }
+    SessionInfo { session_id, title: title.into(), program, alive, exit_code, cwd: None }
 }
 
 fn expected(name: &str) -> ServerMsg {
     let claude = || info(1, "S01 · Claude Code", Program::Claude, true, None);
+    let in_dir = |s: SessionInfo, dir: &str| SessionInfo { cwd: Some(dir.into()), ..s };
     match name {
         "welcome" => ServerMsg::Welcome { supervisor_version: "0.0.1".into(), features: vec!["focus".into(), "kitty".into(), "pause".into(), "snapshot".into()] },
         "welcome_no_features" => ServerMsg::Welcome { supervisor_version: "0.0.1".into(), features: vec![] },
         "spawned" => ServerMsg::Spawned { session: claude() },
+        "spawned_cwd" => ServerMsg::Spawned { session: in_dir(claude(), r"C:\Users\me\work\App") },
         "sessions_empty" => ServerMsg::Sessions { sessions: vec![] },
         "sessions" => ServerMsg::Sessions {
             sessions: vec![claude(), info(u32::MAX, "S02 · Shell", Program::Shell, false, Some(0xC000_013A))],
+        },
+        "sessions_cwd" => ServerMsg::Sessions {
+            sessions: vec![
+                in_dir(claude(), r"C:\Users\me\work\App"),
+                in_dir(info(2, "S02 · Shell", Program::Shell, false, Some(1)), r"\\server\share\x"),
+            ],
         },
         "attached" => ServerMsg::Attached { session: info(2, "S02 · Shell", Program::Shell, false, Some(0)), kitty_flags: 0, catch_up: false, cols: None, rows: None },
         "attached_kitty" => ServerMsg::Attached { session: claude(), kitty_flags: 5, catch_up: false, cols: None, rows: None },
@@ -70,6 +78,38 @@ fn server_messages_match_shared_fixture_in_both_directions() {
         covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
     }
     assert_eq!(covered, all_server_tags(), "every ServerMsg variant needs an entry in fixtures/server_msgs.json");
+}
+
+fn fixture_json(name: &str) -> Value {
+    let all = entries(include_str!("../fixtures/server_msgs.json"));
+    all.into_iter().find(|e| e["name"] == name).unwrap_or_else(|| panic!("no fixture entry {name}"))["json"].clone()
+}
+
+/// `SessionInfo` as protocol-v1 has it (kaava-native's copy): no `cwd`.
+#[derive(Debug, PartialEq, serde::Deserialize)]
+struct V1SessionInfo {
+    session_id: u32,
+    title: String,
+    program: Program,
+    alive: bool,
+    exit_code: Option<u32>,
+}
+
+#[test]
+fn a_protocol_v1_client_reads_a_session_that_has_a_cwd() {
+    // SessionInfo has no `deny_unknown_fields`, so an added optional field breaks no older client.
+    let session: V1SessionInfo = serde_json::from_value(fixture_json("spawned_cwd")["session"].clone()).unwrap();
+    assert_eq!(session, V1SessionInfo { session_id: 1, title: "S01 · Claude Code".into(), program: Program::Claude, alive: true, exit_code: None });
+    let ServerMsg::Sessions { sessions } = serde_json::from_value(fixture_json("sessions_cwd")).unwrap() else { panic!("not sessions") };
+    assert_eq!(sessions[1].cwd.as_deref(), Some(r"\\server\share\x"));
+}
+
+#[test]
+fn a_session_from_an_older_supervisor_has_no_cwd_and_is_sent_without_one() {
+    let ServerMsg::Spawned { session } = serde_json::from_value(fixture_json("spawned")).unwrap() else { panic!("not spawned") };
+    assert_eq!(session.cwd, None);
+    let back = serde_json::to_value(&session).unwrap();
+    assert!(back.get("cwd").is_none(), "an absent cwd is left out, not sent as null: {back}");
 }
 
 #[test]

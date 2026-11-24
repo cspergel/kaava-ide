@@ -264,6 +264,34 @@ Today `SessionInfo` has no folder, so a UI that reconnects cannot tell which pro
 
 **Commit:** `feat(protocol): sessions report their working directory (optional, additive)`.
 
+**As built (Task 2):**
+- **The field.** `SessionInfo.cwd: Option<String>` has `#[serde(default, skip_serializing_if = "Option::is_none")]`.
+  - `SessionManager::spawn` sets it from the spec's resolved `cwd`. `programs::spawn_spec` resolves it to the folder asked for, or to the profile environment's `USERPROFILE` when that was null or blank.
+  - A spawn into a missing folder is refused as before, so the console never falls back silently.
+- **Fixtures.** `spawned_cwd` and `sessions_cwd` are new; the second has a UNC path. The existing entries are unchanged and still serialize without the field.
+- **`protocol.ts`.** `cwd?: string`. `isSession` rejects any other type, `null` included: the supervisor never sends one. The protocol rules gained one line.
+- **Tests:**
+  - `server_contract.rs` checks the fixture in both directions, new entries included.
+  - `a_protocol_v1_client_reads_a_session_that_has_a_cwd` deserializes into a local copy of v1's `SessionInfo`.
+  - `a_session_from_an_older_supervisor_has_no_cwd_and_is_sent_without_one`.
+  - `server_e2e.rs` `sessions_report_the_folder_they_run_in`:
+    - a temp dir in, the same path out in `spawned` and `sessions`;
+    - `Get-Location` in the shell prints it;
+    - null gives `USERPROFILE`.
+  - TS: the folder parsed when it is a string, absent when the session has none, and `5`, `null`, `true`, an array or an object rejected.
+- **Changes to existing tests: construction only.** The `SessionInfo` literals in `contract.rs`, `server_contract.rs`'s `info()`, and the unit tests in `backlog.rs`, `server.rs` and `session.rs` gained `cwd: None`. No assertion changed.
+- **Seen failing first:**
+  - the contract tests did not compile without the field (E0560, E0609);
+  - the TS rejection test failed against the old `isSession`;
+  - the e2e test failed with the field always `None` (left `None`, right the profile folder).
+- **Mutants killed, 6 of 6:**
+  - `cwd` always null;
+  - the request's null passed through unresolved;
+  - `skip_serializing_if` dropped;
+  - `isSession` accepting a number;
+  - `isSession` accepting null;
+  - `isSession` ignoring `cwd`.
+
 ---
 
 ### Task 3: R: what Claude Code tells the terminal

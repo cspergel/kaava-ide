@@ -216,6 +216,37 @@ async fn spawn_in_missing_directory_reports_an_error() {
     }
 }
 
+/// Each session reports the folder it runs in (`SessionInfo.cwd`): the one asked for, or, when the
+/// spawn named none, the profile folder its console was started in. A UI that reconnects groups
+/// sessions by it.
+#[tokio::test]
+async fn sessions_report_the_folder_they_run_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start().await;
+    let mut c = Client::connect(srv.port, TOKEN).await;
+    let asked = dir.path().to_string_lossy().into_owned();
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(asked.clone()), cols: 80, rows: 24 }).await;
+    let ServerMsg::Spawned { session: a } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    assert_eq!(a.cwd.as_deref(), Some(asked.as_str()));
+
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24 }).await;
+    let ServerMsg::Spawned { session: b } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    let home = std::env::var("USERPROFILE").unwrap();
+    assert_eq!(b.cwd.as_deref(), Some(home.as_str()), "no folder asked for: the profile folder");
+
+    // The shell really runs there.
+    c.attach(a.session_id).await;
+    c.input(a.session_id, "Write-Output ('pwd=' + (Get-Location).Path + '=end')\r").await;
+    c.output_until(a.session_id, &format!("pwd={asked}=end")).await;
+
+    c.send(&ClientMsg::List).await;
+    let ServerMsg::Sessions { sessions } = c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await else { unreachable!() };
+    let cwd_of = |id: SessionId| sessions.iter().find(|s| s.session_id == id).and_then(|s| s.cwd.clone());
+    assert_eq!(cwd_of(a.session_id), Some(asked.clone()));
+    assert_eq!(cwd_of(b.session_id), Some(home));
+    srv.manager.kill_all();
+}
+
 #[tokio::test]
 async fn session_outlives_its_client_and_replays_history_on_reattach() {
     let srv = start().await;

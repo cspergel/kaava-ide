@@ -1164,7 +1164,9 @@ impl SessionManager {
             Program::Claude => "Claude Code",
             Program::Shell => "Shell",
         };
-        let info = SessionInfo { session_id: id, title: format!("S{id:02} · {label}"), program, alive: true, exit_code: None };
+        // The folder as resolved (`programs::spawn_spec`: the one asked for, or the profile folder).
+        let cwd = Some(spec.cwd.to_string_lossy().into_owned());
+        let info = SessionInfo { session_id: id, title: format!("S{id:02} · {label}"), program, alive: true, exit_code: None, cwd };
         {
             let mut map = self.sessions.lock().unwrap();
             // Checked under the lock `kill_all` sets it with, so `kill_all` sees every session
@@ -1541,7 +1543,7 @@ mod tests {
     use tokio::sync::mpsc::error::TryRecvError;
 
     fn info(id: SessionId) -> SessionInfo {
-        SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None }
+        SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None }
     }
 
     /// Sessions with no process (only `alive` matters to these tests), each with `subscribers`.
