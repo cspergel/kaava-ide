@@ -1,0 +1,665 @@
+# Phase 0 · The Kaava look: implementation plan
+
+> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task by task.
+
+**Goal:** the live app gets the look and the shape decided in `docs/design/DESIGN.md`, around the terminal that Phase 0 Experiment 1 already proved. In practice:
+- **The design system in the app.** Colour, type, spacing, radius and motion tokens, dark and light, generated from `docs/design/tokens.json` (v0.3.0) by the same tool that checks their contrast. No hand-typed colour anywhere else.
+- **The S01 / Agents shell around the live terminal.** The prototype's layout (top bar, Workspaces sidebar, header row, session tabs, the terminal panel, the agent rail, the status bar) with the Agents preset as the default and Focus one click away.
+- **Projects with status.** Sessions grouped by the folder they run in. Each project row shows **Needs you / Failed / Done / Working / Idle** with a glyph, a word and a colour, under DESIGN §7a's precedence and acknowledgement rules.
+- **Alerts when an agent is done or needs you.** The four surfaces of DESIGN §7 (toast, project row, status pill, attention queue), plus the bell. None takes focus, none loops.
+- **The terminal area keeps every behaviour it has today:** keys, paste, right-click, focus reports, Shift+Enter, IME, hidden-tab pausing, snapshots, the 50 ms tab show.
+- **A screenshot-vs-mockup comparison page.** The user's mockup-tracking idea: the real app's screens next to the prototype's and the base mockup, with honest counts of what matches.
+
+Only what today's data supports is built. Everything that needs Phase 1 (persistence, transcripts, binders, the Build Map's plan file, recovery) is listed in "Deferred", with the reason.
+
+**Decisions made here (coordinator, under the user's delegation of design decisions):**
+1. **Framework: Preact + `@preact/signals` for the chrome; the terminal area stays imperative.** Reasons and the alternatives weighed are under "Framework choice".
+2. **"Needs you" is detected from the session's output stream, in the supervisor, read-only.** No Claude Code hooks, no config writes, no flags (blueprint 1.2, "native by default"). What exactly Claude Code emits is a research task (Task 3) before the detector is built (Task 13).
+3. **A project is a working directory**, taken from the session's resolved `cwd`. The supervisor reports it (Task 2, an additive optional field). Grouping, worktrees and binders are Phase 1's project model.
+4. **Presets built: Agents (default) and Focus.** Dev needs the inspector (Changes / Code / Preview), which has no data source yet; it is not shown until it does.
+5. **Destinations (Mission Control, Agent Room, Strategy Studio, Agent Mesh, Settings), the top bar's other session views, the command palette, Peek, the preview grid and the team message field are not rendered in this step.** Each would be a pixel that does nothing yet (principle 3: "a feature has to earn a permanent pixel"). Every surface built here has a visible way in (bell, pill, switcher, Customize), so nothing needs the palette yet.
+6. **The terminal's line height follows Windows Terminal, not the prototype.** DESIGN §12a's fallback "15px / 1.4" was the HTML prototype's. Parity is a gate, and xterm.js's `lineHeight: 1.4` would show about 30 % fewer rows than WT in the same window. The app uses WT's font face and size when found, Cascadia Mono 12pt (WT's own default) when not, and line height 1.0 (the font's own height, as WT) unless the WT profile sets `font.cellHeight`. DESIGN §12a is corrected in Task 17.
+7. **Stopgap storage is `localStorage`, as `kaava.cwd` is today:** the theme, the layout preset, ambient light on or off, and up to 10 recent project folders. Nothing about sessions or alerts is stored. Phase 1 moves these keys into SQLite.
+
+**Questions for the user** (the only ones; everything else is decided above):
+- **Q1. Frameless window?** DESIGN §2 puts Windows caption buttons (minimise, maximise, close) in Kaava's own top bar, as Windows Terminal does. Doing that in Tauri 2 (`decorations: false`) loses one thing: the Snap Layouts flyout when hovering the maximise button. Win+Z, drag-to-edge snapping, double-click to maximise and the resize borders still work. *Recommended: yes, frameless as designed* (Task 11). Until answered, the shell is built under the native title bar (Task 10), so nothing waits on it.
+- **Q2. Two-pane split view now?** The roadmap lists "tabs and splits" under Phase 1; the round-2 feedback asked for split view. Split view needs no Phase 1 data. *Recommended: build two panes (side by side, stacked) with one typing pane and Watch only in this step* (Task 15); three and four panes, and saving the arrangement, stay in Phase 1. If the answer is no, Task 15 and its gate are dropped, and Task 12 leaves the split keys to the PTY.
+- **Q3. May the research spend a few real Claude prompts?** To learn what Claude Code writes to the terminal when it is working, finished, or waiting on a permission or a question, Task 3 must record real turns: about 5 short prompts in a scratch folder, on the user's account. *Recommended: yes.*
+
+**Architecture:**
+
+```
+index.html: one CSS grid, static containers (never re-created)
+┌ #topbar ───────────────────────────────────────────────────────────────┐  Preact root
+├ #sidebar ┬ #header (breadcrumb · pill · Customize) ──────────┬ #rail ──┤  Preact roots
+│ projects │ #tabrow: #tabs (imperative buttons) · + · Split  │ session │
+│ + states │ #stage: terminal panel = strip (Preact) + #panes │ cards,  │
+│          │          (#panes: xterm.js, owned by main.ts)    │ activity│
+├ #statusbar (connection · counts · layout switcher) ──────────┴─────────┤  Preact root
+└ #overlays (toast, attention queue, menus: position: fixed) ────────────┘  Preact root
+```
+
+- **One store, two writers' rules.** `src/state/store.ts` holds signals: sessions (with `cwd`, signals, alive, exit code), the current project, the session shown, the layout, the theme. `main.ts` (the terminal glue) writes session facts into it at the points where it already changes the DOM today. The chrome only reads it, and calls `actions` that main.ts implements (`activate`, `spawn`, `kill`, `openProject`, `focusTerminal`).
+- **Two pure models.** `src/state/status.ts` turns events (`exited`, `activity`, signals, input sent, visits) into each session's state and each project's alerts, by DESIGN §7a. `src/state/projects.ts` turns `cwd`s into projects. Both have no DOM and no timers, and are tested table by table.
+- **Render on events only.** The status model's output is published to the chrome at most 4 times a second per project (leading and trailing edge, one `setTimeout` armed only while something changed). Output frames never touch the store. With nothing changing, no timer, no `requestAnimationFrame` and no CSS animation is running.
+- **The terminal area is not the framework's.** `#panes` and the tab buttons stay created and owned by `main.ts`, as today. Preact renders into sibling containers and never into `#panes`, so it can never re-create an xterm.js host, steal focus from the textarea, or reflow a terminal.
+- **The supervisor adds two things, both additive and behind `welcome.features`:** each session's resolved `cwd` (Task 2), and a `signals` stream (Task 13): the terminal title, OSC 9;4 progress, bells and, if Task 3 shows it is needed, a screen marker. It is sent only to a client that asks for it (`watch_signals`), as `focus` is. kaava-native, built against `protocol-v1`, never asks and sees no change.
+
+**Tech stack additions:**
+- Runtime: `preact` and `@preact/signals` (about 6 KB min+gzip together), pinned to exact versions at least two weeks old, installed in Task 5 with the user's OK.
+- JSX through Vite's own transform (automatic runtime, `importSource: 'preact'`). No Babel, no `@preact/preset-vite`.
+- Nothing else. No component library, no CSS framework, no icon font: icons are the prototype's inline SVG symbols, and colours come only from tokens.
+
+**Scope:** Windows only, Claude Code and PowerShell, as in Phase 0. The supervisor gains `cwd` and `signals`. The desktop gains the shell, the tokens, the status and project models, the alerts, the keys of DESIGN §9 that this step needs, WT's terminal font, two-pane split (Q2) and the comparison page.
+
+**Out of scope:** see "Deferred to Phase 1 and later" at the end.
+
+---
+
+## Framework choice
+
+The chrome has about 15 components with the states of DESIGN §8 (project row, state badge, tab glyph, pill, toast, queue item, rail card, menus, layout switcher). Lists are keyed and change a row at a time. Updates are rare (status changes, at most 4 a second per project) and must never touch the terminal.
+
+| | Vanilla TS (today) | **Preact + signals** | Solid | Lit (lit-html, light DOM) |
+|---|---|---|---|---|
+| Shipped size (min+gz) | 0 | ~4.5 KB + ~1.6 KB | ~7 KB | ~3–5 KB |
+| Build | none | Vite's JSX transform (oxc), nothing added | needs `vite-plugin-solid` and Babel | none (tagged templates) |
+| Update cost | whatever is hand-written | a signal bound in JSX updates its text node directly, without re-rendering the component; otherwise a small VDOM diff of one component | finest-grained, no VDOM | diff of a template's dynamic parts |
+| Keyed lists | hand-written reconciliation, the usual source of bugs | built in | built in | `repeat` directive |
+| Types | full | full (TSX checked by `tsc`) | full | templates unchecked without an analyzer |
+| Tests | DOM by hand | `render()` into jsdom (already a dev dependency), no testing library | needs `@solidjs/testing-library` or similar | `render()` into jsdom |
+| Risk to the terminal | none | none if it never renders into `#panes` | same | shadow DOM breaks xterm.css; light DOM required |
+
+**Recommendation: Preact with `@preact/signals`.** It costs about 6 KB on a 505 KB bundle (xterm.js and its WebGL addon). It adds no build plugin. The TSX is type-checked by the existing `tsc --noEmit`. Signals give Solid-like updates (one text node, one attribute) where it matters, the pill and the row counts, and the same signals are usable from the imperative tab row with `effect()`. Components render into jsdom with no extra test dependency. Vanilla would need hand-written keyed lists and popover focus handling, which is where bugs would hide. Solid's runtime is the best, but it needs a Babel-based compiler. Lit's templates are untyped, and its default shadow DOM conflicts with xterm.css.
+
+**Kept small by rule:** no router, no global CSS-in-JS, no component library, no animation library. One `render()` per static container. Components read signals and call actions; they hold no session state of their own.
+
+---
+
+## Performance and parity gates
+
+Each is measured in Task 0 (baseline, at `12cd364`) and again in Task 17, with the same harness and load. A FAIL blocks the merge, or gets a recorded deferral with the user's agreement. "Points" are % of one core. Medians of 4 rounds where CPU is measured, alternating baseline and new builds round by round, as the platform-optimization work did.
+
+| # | Gate | Budget | Baseline (today) | How |
+|---|---|---|---|---|
+| K1 | **Whole app, agents-all-day** (8 claude-like + 1 flood, tab 1 shown, 160x45 sessions, window 1280x820) | overhead ≤ baseline + 0.5 points; UI ≤ baseline + 0.5 | overhead 6.6 % (UI 3.6–4.2, supervisor 2.3–2.9) | `perf-sample.ps1 -App kaava -DesktopPid …`, 60 s after 25 s to settle |
+| K2 | **Idle UI** (9 shells at their prompt; window shown and focused, then unfocused) | ≤ baseline + 0.2 points each; **0 animation frames and 0 style recalcs from the chrome** over 10 s unfocused | 0.86–1.53 % (focused, caret blink) | `perf-sample.ps1`; CDP `Performance.getMetrics` deltas (`RecalcStyleCount`, `LayoutCount`, `TaskDuration`) and an rAF counter |
+| K3 | **Tab show (G7)**, the four cases of the headless VT plan's Task 12 (10 000-line tab first show, quiet 4 MiB tab, the flood tab first and later shows, a 10 s catch-up), in **Agents** and in **Focus** | ≤ 50 ms each | 9.9–47.8 ms | the `kaava:switch` measure over CDP (Task 0's harness) |
+| K4 | **Project switch** (click a project row → its shown tab drawn), from and to a project whose shown tab floods | ≤ 50 ms | (new) | a `kaava:project` measure, same harness |
+| K5 | **Status storm:** 20 sessions in 10 projects, each changing state 10 times a second for 20 s | ≤ 4 chrome renders a second per project; **0 terminal fits**; UI ≤ the same load without signals + 0.5 points | (new) | render counter and `kaava:fit` marks over CDP; `perf-sample.ps1` |
+| K6 | **Chrome DOM size**, 20 sessions in 10 projects, queue closed | ≤ 1 500 nodes outside `#panes` | ~40 | CDP `DOM.getDocument` count minus `#panes`'s subtree |
+| K7 | **Bundle** | JS +≤ 30 KB min+gzip; CSS ≤ 40 KB unminified | JS 505 KB min (`index-*.js`), CSS 6 KB | `vite build`, sizes printed by the harness |
+| K8 | **Supervisor signals cost**, agents-all-day with `watch_signals` on vs off | supervisor ≤ +0.3 points; echo latency within G3's budgets (idle p95 ≤ 1 ms, p99 ≤ 5 ms; flood p95 ≤ 15 ms, p99 ≤ 50 ms) | supervisor 2.3–2.9 % | `perf-sample.ps1`; `kaava-echo-bench --scenario flood` / `idle` |
+| K9 | **UI memory**, typical load (8 claude-like) | private bytes ≤ baseline + 15 MiB | 254–255 MiB | `perf-sample.ps1` |
+| K10 | **Parity:** every existing test passes with its assertions unchanged; the keyboard table (Task 12) shows only DESIGN §9's keys taken; the hands-on ★ checks pass again | exact | all pass | `pnpm test`; Task 17's hands-on round with the user |
+| K11 | **Contrast and token use:** `build_tokens.py --check` 0 failing pairs; the app's CSS has no colour literal outside the generated tokens, no `backdrop-filter`, no infinite animation, and keyframes animate only `opacity` and `transform` | exact | 0 failing pairs | `python docs/design/tools/build_tokens.py --check`; `styles.lint.test.ts` (Task 1) |
+
+Notes:
+- **K3 in Agents is not the same pane as before.** The sidebar and rail take 512 px of a 1280 px window, so the pane is about 90 columns instead of 156. Snapshots are smaller and shows should be faster; **Focus** keeps the full width and is the like-for-like comparison with the headless VT plan's Task 12.
+- **K2's chrome frames** are counted with xterm.js's caret blink off (Windows' setting, or the `caret_blink` mock), so the only thing that could draw is the chrome.
+
+---
+
+## Conventions for every task
+
+As in the previous plans:
+- Paths are relative to the repo root. The shell is PowerShell 5.1: chain with `;` and `if ($?) { … }`, not `&&`.
+- **Tests must earn their pass:** real output, a boundary and a failing case, never a value the test made itself. Each new test is seen failing first, and each task's core is mutation-checked: break the code on purpose and watch a test fail. Each task lists the mutants to kill. **No snapshot tests** of rendered markup: tests assert roles, accessible names, words, classes that carry meaning, focus, and the messages sent to the supervisor.
+- **Existing tests keep their assertions.** `main.test.ts`'s fixture changes once, in Task 5, to load the real `index.html` body; the assertions do not change. Any other edit to an existing test is called out in its task and reviewed.
+- **Never build into the user's `target\` while their Kaava runs from `target\debug`.** Use `$env:CARGO_TARGET_DIR = "$env:TEMP\kaava-look-target"` for every Rust build and test, and a scratch `KAAVA_STATE_DIR` for anything that starts a supervisor. Never touch `%LOCALAPPDATA%\Kaava`.
+- **Desktop runs for measuring or hands-on use the scratch identifier `ai.kaava.desktop.g7test`** (its own WebView2 profile, so its `localStorage` is not the user's), built with `pnpm tauri build --no-bundle` into the scratch target.
+- Commit per task.
+
+Verification commands used below:
+- **TS:** `cd apps\desktop; pnpm test; if ($?) { pnpm typecheck }`
+- **Tokens:** `python docs/design/tools/build_tokens.py --check`
+- **Rust:** `$env:CARGO_TARGET_DIR = "$env:TEMP\kaava-look-target"; cargo test -p kaava-ipc; if ($?) { cargo test -p kaava-supervisor }`
+
+---
+
+### Task 0: The UI perf harness, committed, and the baseline
+
+Every gate in this plan is a UI measure, and the G7 / whole-app harness of the last two plans lived in session scratchpads (`fin/m`, `op/m`, `plat/min`). It is rebuilt here and committed, so Task 17 measures with exactly what Task 0 measured.
+
+**Files:**
+- Create: `apps/desktop/scripts/ui-perf.mjs` (the driver), `apps/desktop/scripts/ui-perf-lib.mjs` (pure parts), `apps/desktop/scripts/ui-perf-lib.test.mjs`
+- Create: `scripts/ui-perf.ps1` (builds the scratch-identifier desktop, launches it with a scratch state dir and WebView2 profile, runs the load, runs the driver, runs `perf-sample.ps1`)
+- Modify: this plan, "Baseline" below
+
+**What the driver does** (Node 22's built-in `WebSocket`, no dependency; CDP on WebView2 via `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333`):
+- **G7 / K3:** clicks tab buttons in two orders and reads the `kaava:switch` measures, as the headless VT plan's Task 12 did.
+- **K4:** clicks project rows and reads `kaava:project` (once Task 5 exists; skipped before).
+- **K2 / K5:** `Performance.enable`, then `Performance.getMetrics` before and after a window of N seconds; injects a counter on `requestAnimationFrame` and reads the `kaava:fit` and `kaava:render` marks.
+- **K6:** counts DOM nodes outside `#panes`.
+- **K7:** reads the sizes of `dist/assets/*`.
+- Writes one JSON per run; `ui-perf-lib.mjs` turns runs into medians and the gate verdicts.
+
+**Steps:**
+1. Failing tests in `ui-perf-lib.test.mjs`: metric deltas (a counter that went backwards is an error, not a negative), the median of an even count, the verdict at exactly the budget (pass) and one unit over (fail), and the node count excluding a subtree.
+2. Write `ui-perf-lib.mjs`, `ui-perf.mjs`, `scripts/ui-perf.ps1`.
+3. Run the baseline at `12cd364`: K1, K2, K3 (Focus only: there is no Agents yet), K6, K7, K9, and K8's supervisor and echo numbers. Write the numbers into "Baseline" below.
+
+**Verification:** `cd apps\desktop; pnpm test -- ui-perf-lib`, then `.\scripts\ui-perf.ps1 -Case g7,idle,whole -Rounds 4` produces a JSON with every number, and the user's own Kaava keeps running.
+
+**Commit:** `perf(harness): the UI perf harness (G7, idle frames, whole app), committed; the Kaava look baseline`.
+
+**Baseline:** *(filled in by Task 0)*
+
+---
+
+### Task 1: The design tokens in the app
+
+**Files:**
+- Modify: `docs/design/tools/build_tokens.py` (also writes the app's copies; `--check` also fails if they are stale)
+- Create (generated, never edited by hand): `apps/desktop/src/design/tokens.css`, `apps/desktop/src/design/tokens.ts`
+- Create: `apps/desktop/src/design/tokens.test.ts`, `apps/desktop/src/styles.lint.test.ts`
+- Modify: `apps/desktop/src/styles.css` (every colour, size and font from `--k-*`), `apps/desktop/src/main.ts` (`NAVY_GOLD` replaced by the generated terminal theme)
+
+**What is generated:**
+- `tokens.css`: exactly `docs/design/tokens.css` (dark on `:root`, light on `[data-theme="light"]`, auto by media query, the `.k-dark` islands, reduced motion).
+- `tokens.ts`:
+  - `TERMINAL_THEME: ITheme` from `themes.dark.terminal` (xterm.js's canvas and WebGL renderers cannot read CSS variables; the terminal is a dark island in both themes, DESIGN §12);
+  - the durations JS needs as numbers: `DUR_PULSE`, `DUR_HIGHLIGHT`, `DELAY_TOAST_COLLAPSE`, `DELAY_PEEK`;
+  - the layout sizes JS needs: none today (CSS does the layout); the module exports only what a caller uses.
+
+**Theme switching:** `<html data-theme="dark|light|auto">`, set before first paint from `localStorage['kaava.theme']` (default `dark`) by a few lines at the top of `main.ts`. The terminal panel and its strip carry `k-dark`.
+
+**The terminal palette changes** from the hand-picked `NAVY_GOLD` to `terminal.*`, which `build_tokens.py` checks: all 16 ANSI colours and the foreground ≥ 4.5:1 on the terminal background, `brightBlack` included (5.81), which `NAVY_GOLD`'s `#5c6370` does not reach. The background becomes `#071227` (`surface.terminal`).
+
+**Steps:**
+1. Failing tests:
+   - `tokens.test.ts`: for **every** `$value` leaf of `tokens.json`, the variable named by the generator's rule (`--k-…`, kebab-cased, with the group prefixes) appears in `src/design/tokens.css` with that value, in the right block (dark leaves in `:root`, light leaves in `[data-theme="light"]`); `TERMINAL_THEME` equals `themes.dark.terminal` key by key; `DUR_PULSE` equals `motion.duration.pulse`. Fails today (no files), and fails whenever `tokens.json` changes without regenerating.
+   - `styles.lint.test.ts`: every `.css` under `src/` except `design/tokens.css`: no `#rgb`/`#rrggbb`, `rgb(`, `hsl(` literal; no `backdrop-filter`; no `infinite`; every `@keyframes` block sets only `opacity` and `transform`; every `animation` declaration sits under a selector that a `prefers-reduced-motion: reduce` block turns off. Seen failing on today's `styles.css` (it has hex colours).
+2. Extend `build_tokens.py` (`APP = repo/apps/desktop/src/design`), regenerate, rewrite `styles.css` on tokens, swap the theme in `main.ts`.
+3. Mutants: a stale `tokens.css` (one value edited), a missing light block, a terminal colour off by one, a keyframe animating `width`, an `animation` with no reduced-motion override.
+
+**Verification:** Tokens; TS. By eye (`pnpm tauri dev` with the scratch identifier): the app looks as before, in the new colours.
+
+**Commit:** `feat(desktop): design tokens generated from tokens.json; the terminal uses the checked ANSI palette`.
+
+---
+
+### Task 2: Protocol: each session's working directory (`SessionInfo.cwd`)
+
+Today `SessionInfo` has no folder, so a UI that reconnects cannot tell which project a session belongs to; the folder is only in the `#cwd` box at spawn time.
+
+**Files:**
+- Modify: `crates/kaava-ipc/src/messages.rs` (`SessionInfo.cwd: Option<String>`, `#[serde(default, skip_serializing_if = "Option::is_none")]`)
+- Modify: `crates/kaava-supervisor/src/session.rs` (keep the **resolved** cwd: the spawn's `cwd`, or the user's profile folder when it was null, as the console was started)
+- Modify: `crates/kaava-ipc/fixtures/server_msgs.json` (one `sessions` and one `spawned` case with `cwd`; the existing cases without it stay)
+- Modify: `apps/desktop/src/protocol.ts` (`cwd?: string`; `isSession` accepts it absent or a string, rejects any other type), `protocol.test.ts`
+- Modify: `crates/kaava-ipc/tests/contract.rs`, `server_contract.rs`
+
+**Compatibility:** additive and optional. An older supervisor omits it; the UI then groups such sessions under one project named "Sessions". A `protocol-v1` client ignores the field: `SessionInfo` has no `deny_unknown_fields` (a test pins that, below). `protocol.ts`'s rules gain one line.
+
+**Steps:**
+1. Failing tests:
+   - Rust: a `SessionInfo` JSON with `cwd` deserializes into a struct **without** the field (a local copy of v1's `SessionInfo`, the shape kaava-native has), and one without `cwd` deserializes into the new struct as `None`;
+   - Rust e2e (`server_e2e.rs`): spawn with `cwd = <tempdir>` → `spawned` and `sessions` carry that path; spawn with `null` → the profile folder (`USERPROFILE` of the session's environment);
+   - TS: the fixtures parse; `cwd: 5` is rejected; an absent `cwd` is accepted.
+2. Implement.
+3. Mutants: `cwd` always null, the request's null passed through unresolved, `skip_serializing_if` dropped (older fixtures then differ), `isSession` accepting a number.
+
+**Verification:** Rust; TS.
+
+**Commit:** `feat(protocol): sessions report their working directory (optional, additive)`.
+
+---
+
+### Task 3: R: what Claude Code tells the terminal
+
+"Done" and "needs you" for a session that does not exit must come from what Claude Code writes to its terminal. Kaava will not install hooks, change Claude's settings or pass flags (blueprint 1.2). This research finds which signals exist in Kaava's sessions and how reliable each is. **Needs the user's OK for real prompts (Q3).**
+
+**Files:**
+- Create: `docs/research/2026-11-2x-claude-terminal-signals.md`
+- Create: `crates/kaava-supervisor/tests/fixtures/claude-signals/*.bin` (recorded raw output, from a scratch folder with nothing private in it; each file checked by eye before commit) and a `README.md` listing each recording's Claude Code version, scenario and environment
+- No product code. Recording uses a scratch supervisor and `SessionManager::raw_scrollback` (the headless VT plan's Task 12 added it), or `kaava-engine-dump`.
+
+**Scenarios** (each recorded in Kaava's environment, and again with `WT_SESSION` / `WT_PROFILE_ID` set as Windows Terminal sets them, to see whether Claude Code changes what it emits; and once in Windows Terminal itself, watched by eye (its tab title and taskbar progress), since WT records no raw output, to know what parity looks like):
+1. start and sit at the prompt;
+2. a short turn that finishes (working → idle);
+3. a turn that asks for a permission (an edit or a shell command in the default permission mode), then answered;
+4. a turn that asks the user a question;
+5. a long turn left running while the tab is hidden;
+6. `/exit` and Ctrl+C twice.
+
+**What to catalogue, per scenario, with timestamps:**
+- OSC 0 / OSC 2 titles (Claude Code sets a title; does it change between working and idle, and is a spinner glyph animated in it?);
+- OSC 9;4 progress (ConEmu / Windows Terminal taskbar progress): set while working, cleared when done?
+- BEL (0x07 outside a string) and OSC 9 / OSC 777 / OSC 99 notifications, which Claude Code's notification channel may use when it waits;
+- mode changes that track the prompt (focus reports `?1004`, bracketed paste `?2004`, cursor visibility `?25`);
+- **screen markers** on the engine's screen, as a last resort: the working line's "esc to interrupt", the permission prompt's options, the empty prompt box.
+
+**Decision rule written into the doc,** in order of preference, each with its measured precision on the recordings:
+1. standard sequences (OSC 9;4, BEL, OSC 9/777/99, OSC 2) over screen text;
+2. a signal must separate *working*, *idle after work* and *waiting on the user* in every recording, with **no false "needs you" in any working recording**;
+3. a screen marker is used only if no sequence separates *waiting* from *idle*, and then only on the bottom rows of the engine's screen, matched as whole phrases;
+4. what Kaava would have to change to receive a better signal (for example setting `WT_SESSION`) is written up as a parity question for the user, not done.
+
+**Verification:** the doc's table has every scenario × signal; each fixture replays through `kaava-engine-dump` to the screen the doc describes.
+
+**Commit:** `docs: R what Claude Code tells the terminal (working, done, needs you), with recordings`.
+
+---
+
+### Task 4: The status model (pure)
+
+**Files:**
+- Create: `apps/desktop/src/state/status.ts`, `status.test.ts`
+
+**Model:**
+- **Session state** (what the session is, shown where the session is: tab, pane header, rail card): `starting`, `working`, `idle`, `needsYou`, `done` (exited 0, or idle after a turn while unseen), `failed` (exited non-zero, or ended with its supervisor), `ended` (closed by the user: no alert). Words and glyphs from DESIGN §7.
+- **Events in:** `spawned`, `exited(code)`, `killedByUser`, `supervisorGone`, `activity`, `signals(title, progress, bell, marker)` (Task 13's facts, mapped by Task 3's rule), `inputSent` (the user typed into that session), `shown(session)` / `visited(project)`, `markAllSeen`, `windowFocus(boolean)`.
+- **Project alerts** (the unseen part: sidebar, pill, bell, queue): per project, the sets of unseen Done, unseen Failed, Needs-you (with a "lit" flag while unseen), and the working count.
+- **Rules,** each a test, from DESIGN §7 and §7a:
+  - precedence **needs you > failed > done > working > idle** for a row's colour; the counts line lists every non-zero count in that order ("2 need you · 1 done");
+  - **visiting a project** acknowledges its Done and Failed and unlights its Needs-you rows; **the Needs-you badge stays until the agent is answered** (its signals leave "waiting", or the user sends it input);
+  - an event in the current project for a session **on screen** (shown, window focused) lights nothing and raises no toast; it pulses that session's tab;
+  - **Mark all seen** acknowledges every Done and Failed and unlights every row, and never clears a Needs-you badge;
+  - repeated events merge (a second bell while already Needs-you is one item);
+  - a session the user closed raises nothing; a supervisor that went away marks its sessions failed with the reason "the supervisor stopped";
+  - toasts: one at a time with a count; Done and Failed fold into the bell after `DELAY_TOAST_COLLAPSE`; Needs-you stays until handled (decided rows 10, 18). The model says *what* to show and *until when*; the component owns the one timer;
+  - **without signals** (an older supervisor, or a session whose program emits none, such as a shell): `exited` gives Done or Failed, `activity` keeps today's dot, and nothing is called Working or Needs you. The model never guesses.
+- **Outputs:** per-project row view (colour state, badge word, counts line, lit, arrival kind for the one-time pulse or highlight, accessible name such as "DippMe: 2 need you, 1 done, new"), the pill's counts, the bell's count (Needs you only), the queue's groups, the toast.
+- **Throttle helper:** `publishThrottled(fn, 250)` (leading and trailing, one `setTimeout` armed only while there are changes), used by the store in Task 5.
+
+**Steps:**
+1. Failing tests, table-driven, one per rule above plus: the accessible name of each state; the arrival kind set only on the event that caused it and cleared by the next publish; "1 need you" vs "2 need you" wording; a project with only shells is never Working; the throttle publishes at once, then at most once per 250 ms, and leaves **no timer pending** once quiet (`vi.getTimerCount() === 0`).
+2. Implement.
+3. Mutants: precedence order swapped (failed over needs you), visiting clears the Needs-you badge, Mark all seen clears Needs-you, an on-screen event raises a toast, the closed session alerts, the throttle leaves its timer armed, the fallback calls a session Working on `activity`.
+
+**Verification:** TS.
+
+**Commit:** `feat(desktop): the status model (session states, project alerts, acknowledgement), pure`.
+
+---
+
+### Task 5: The shell, the framework and the store
+
+**Files:**
+- Modify: `apps/desktop/package.json` (exact `preact`, `@preact/signals`), `pnpm-lock.yaml`, `tsconfig.json` (`"jsx": "react-jsx"`, `"jsxImportSource": "preact"`), `vite.config.ts` (the JSX transform's automatic runtime and import source)
+- Modify: `apps/desktop/index.html` (the grid of static containers in "Architecture"; `#tabs` and `#panes` keep their ids)
+- Create: `apps/desktop/src/state/store.ts` (signals and the `actions` interface), `apps/desktop/src/state/projects.ts`, `projects.test.ts`
+- Create: `apps/desktop/src/ui/mount.tsx` (one `render()` per container), `apps/desktop/src/ui/shell.css`, `apps/desktop/src/ui/icons.tsx` (the prototype's SVG symbols that are used, inline)
+- Create: `apps/desktop/src/testing/render.ts` (renders synchronously in tests: `options.debounceRendering = (cb) => cb()`)
+- Modify: `apps/desktop/src/main.ts` (writes session facts into the store; implements `actions`; `Tab.activity` becomes a field, mirrored to the button's class; spawn takes the current project's folder instead of `#cwd`), `main.test.ts` (fixture only, below)
+- Create: `apps/desktop/src/shell.test.ts`
+
+**Projects model (`projects.ts`, pure):**
+- key: the `cwd` normalized for Windows (drive letter case, `/` → `\`, no trailing separator, compared case-insensitively; UNC kept); name: the folder's last segment, with the parent added only when two projects share a name;
+- order: first seen, stable; the current project; each project's last shown session;
+- recent folders: up to 10 in `localStorage['kaava.projects.recent']`, so a project with no live session can still be opened from the sidebar's **+** (a path box with the recent list; no folder dialog, which would need a plugin install).
+
+**Layout (Agents, DESIGN §3):** top bar 48 px, sidebar 248 px (228 under 1600 px wide), header 52, tab row 40, stage with 8 px gutters, rail 300 (284 under 1600), status bar 30. **Every track has a fixed size**, and the chrome regions get `contain: strict` (or `layout paint` where content height varies), so a changing count or word can never change the stage's size and refit a terminal. Under 1200 px the rail goes slim (52 px); under 960 px the sidebar collapses to 56 px, so the terminal keeps ≥ 60 % of the window (DESIGN §3).
+
+**`main.test.ts`'s fixture:** `start()` loads the body of the real `apps/desktop/index.html` instead of its hand-written six elements. Every assertion stays. (This makes the tests cover the real markup; the hand-written fixture would have let the shell drift from what the tests check.)
+
+**Steps:**
+1. Failing tests:
+   - `projects.test.ts`: `C:\Work\App\` and `c:/work/app` are one project; `\\server\share\x` stays UNC; two `app` folders get their parents in the name; order is stable when a project's sessions all close and one reopens; the recent list is capped at 10, most recent first, and survives a throwing `localStorage`.
+   - `shell.test.ts` (the real `main.ts`, jsdom, the fake WebSocket of `main.test.ts` moved into `testing/fake-socket.ts`):
+     - sessions with two `cwd`s make two project rows; the tab row shows only the current project's tabs (`hidden` on the others);
+     - clicking the other project's row shows its last shown tab: the socket gets `pause` for the tab left and `resume` (or `attach`) for the tab shown, and a `kaava:project` measure is recorded when its catch-up is drawn;
+     - **a store update never fits a terminal:** with `FitAddon.prototype.fit` spied, 100 status changes cause 0 calls; a layout preset switch causes exactly 1 for the shown tab;
+     - Preact never renders inside `#panes` (a MutationObserver on `#panes` sees only xterm.js's own nodes while the chrome re-renders).
+   - `main.test.ts` passes unchanged in its assertions.
+2. Install the two packages (with the user's OK), set up JSX, write the shell, the store and the mount.
+3. Mutants: a project key that is case-sensitive, `spawn` ignoring the current project, a status publish that calls `fit`, the tab filter showing every project's tabs, the chrome rendering into `#panes`.
+
+**Verification:** TS; `pnpm build` and K7's sizes; by eye in the scratch-identifier app at 1280x820 and 1920x1080.
+
+**Commit:** `feat(desktop): the Agents shell around the terminal, with projects from each session's folder`.
+
+---
+
+### Task 6: Sidebar: project rows with their states
+
+**Files:**
+- Create: `apps/desktop/src/ui/Sidebar.tsx`, `ProjectRow.tsx`, `StateBadge.tsx` (one component for rows, tabs, panes and cards, DESIGN §8), `Sidebar.test.tsx`
+- Modify: `apps/desktop/src/ui/shell.css`
+
+**Built:** "Workspaces" with **+** (Task 5's path box); one 48 px row per project (`size.projRow`, fixed height so a state change never moves the list): folder icon in the state colour, name, solid badge ("Needs you", "Failed") or tinted ("✓ Done"), the counts line, the lit tint (`status.attentionRow`, `errorRow`, `doneRow`) and 3 px edge while unseen; the current project's selected style; the collapsed 56 px variant for Focus, with the glyph on the folder's corner and the words in `title` and the accessible name.
+
+**Motion:** on arrival only, from the model's arrival kind: the Needs-you ring (opacity, 2 × `dur.pulse`), the Done / Failed highlight (opacity, once, `dur.highlight`). Rows are keyed by project, so a re-render never restarts an animation (the element is kept). None under reduced motion (the lint of Task 1 enforces the override).
+
+**Not rendered:** the destinations (Decision 5).
+
+**Steps:**
+1. Failing tests (`render()` into jsdom from a store state):
+   - every state of DESIGN §7a has its word visible in the expanded row and in the accessible name of the collapsed one; colour is never the only difference (each state's row differs from the others in its text or glyph shape, checked pairwise);
+   - clicking a row calls `actions.openProject` and, through the model, clears Done and Failed and unlights Needs-you, while the "Needs you" badge stays;
+   - a state change re-renders one row: the other rows' elements are the same objects before and after (`===`);
+   - the arrival class is present after the event's publish and gone after the next, on the same element.
+2. Implement.
+3. Mutants: the word dropped from the collapsed accessible name, unkeyed rows (elements replaced), the arrival class left on, the badge cleared by a visit.
+
+**Verification:** TS; by eye against `docs/design/prototype/screenshots/sidebar-alerts.webp`.
+
+**Commit:** `feat(desktop): project rows show needs you, failed, done, working and idle`.
+
+---
+
+### Task 7: Header, status pill, bell, toast and attention queue
+
+**Files:**
+- Create: `apps/desktop/src/ui/Header.tsx` (breadcrumb: project ▾ / session; the pill; Customize), `StatusPill.tsx`, `Toast.tsx`, `AttentionQueue.tsx`, `Popover.tsx` (position: fixed, focus management, Esc), and their tests
+- Modify: `apps/desktop/src/ui/shell.css`
+
+**Built (DESIGN §7):**
+- **Pill:** "3 need you · 1 failed · 2 done · 11 working", non-zero counts in precedence order, across projects; its ring plays twice on a new Needs-you, then stops. Clicking opens the queue.
+- **Bell** (top bar): badge counts Needs-you only; opens the queue.
+- **Toast:** bottom right, as wide as the rail; `role="status"`; rises once (`dur.base`); one at a time with "+n more"; **View** opens the queue at the item, **Later** keeps it in the queue. Done and Failed fold into the bell after 8 s (one `setTimeout`, armed only while such a toast is up). Needs-you stays.
+- **Attention queue:** 420 px dialog; tabs Needs you · Finished · Working; groups Needs you (newest first), Failed, Finished while you were away; each item: project · session, one line (the session's title from signals, or its exit), the time as a clock time (no ticking "2 min ago", so nothing re-renders while it is open), **Open session**, **Later**; footer **Mark all seen**. Opening it moves focus into it; Esc or closing returns focus to the input owner (`actions.focusTerminal()`).
+
+**Steps:**
+1. Failing tests:
+   - **the focus contract:** with the shown terminal's textarea focused, a toast arriving leaves `document.activeElement` unchanged; opening the queue moves focus into it; Esc returns it to the same textarea;
+   - Done toast: present, then gone after 8 s of fake time, and **no timer pending afterwards**; Needs-you toast still present after 60 s;
+   - Mark all seen empties Finished and keeps the Needs-you group;
+   - Open session calls `actions.activate` for that session (and switches project), and the socket gets the `resume`;
+   - the pill's text for each combination of counts, and its absence at all-zero.
+2. Implement.
+3. Mutants: a toast that calls `focus()`, a fold timer that is never cleared, Esc not restoring focus, Mark all seen clearing Needs-you, the bell counting Done.
+
+**Verification:** TS; by eye against `attention-queue.webp`.
+
+**Commit:** `feat(desktop): alerts: the status pill, bell, toast and attention queue`.
+
+---
+
+### Task 8: The terminal panel, the tab row and the status bar
+
+**Files:**
+- Create: `apps/desktop/src/ui/TerminalStrip.tsx`, `StatusBar.tsx`, `LayoutSwitcher.tsx`, tests
+- Modify: `apps/desktop/src/main.ts` (tab buttons get the state glyph and word through a signals `effect()` per tab; the **+** menu: New Claude session, New shell, in the current project), `apps/desktop/src/ui/shell.css`
+
+**Built:**
+- **Terminal panel:** a 46 px title strip, `k-dark`: gold title "*Project* — *session title*" (the OSC title from signals, else the supervisor's "S01 · Claude"), the program's role, a ⋯ menu (Kill session, Close tab). The static gold frame (`shadow.activePanel`) while the terminal holds focus (`:focus-within`): a repaint on focus change, nothing at idle. The PTY area keeps today's padding rules (`content-box`, which the FitAddon needs).
+- **Tabs:** the state glyph (half circle, ring-dot, diamond, ✓, hollow ring) and, for Needs you and Failed, the word; the arrival pulse for an event in the current project (§7a rule 3); close as today. Classes `tab`, `active`, `activity`, `exited` kept, so `main.test.ts` keeps working.
+- **Status bar:** the connection status (today's `#status`), "n sessions · m working", and at the right the layout switcher **Focus · Agents** (24 px buttons, pressed = gold text and outline). Switching is instant, with no transition (DESIGN §4), and refits once.
+- **Focus preset:** sidebar collapsed (Task 6's variant), rail hidden; the pill and toast still report.
+
+**Steps:**
+1. Failing tests:
+   - a tab's glyph and word follow its session's state, and its button element is the same object across state changes;
+   - Kill in the ⋯ menu sends `kill` and the model then raises **no** alert for it (`killedByUser`);
+   - the switcher: Focus hides the rail and collapses the sidebar, the shown terminal is fitted exactly once, and the preset survives a reload through `localStorage['kaava.layout']`;
+   - the strip's title follows a signals title change.
+2. Implement.
+3. Mutants: the glyph written into a new button each update, a kill that raises Failed, two fits per switch, the preset not persisted.
+
+**Verification:** TS; K3 in both presets with the harness; by eye against `s01-agents.webp` and `s01-focus.webp`.
+
+**Commit:** `feat(desktop): the terminal panel strip, tab states and the Focus / Agents switcher`.
+
+---
+
+### Task 9: The agent rail (sessions of this project)
+
+**Files:**
+- Create: `apps/desktop/src/ui/Rail.tsx`, `SessionCard.tsx`, `RecentActivity.tsx`, tests
+
+**Built with today's data:** one card per session of the current project: identity glyph (colour by session, `identity.*` tokens), title, program, the state badge, **Open** (shows it) and ⋯ (Kill). Under them, **Recent Activity**: the last 8 state changes of this project's sessions, from the status model, with clock times. The rail scrolls on its own.
+
+**Not built, and said once in the rail in muted text:** "Subagents and teammates appear here once Kaava can read Claude's session transcripts." Lead / subagent / teammate roles, progress "2/5" and Team Controls need the transcript reader (Phase 1, "R: Claude Code sessions"); a session's progress is never guessed (principle 9).
+
+**Steps:**
+1. Failing tests: cards keyed by session (same element after a state change); Open activates that session; the activity list caps at 8, newest first; a project with no sessions shows the empty line, not a blank rail.
+2. Implement.
+3. Mutants: unkeyed cards, the cap off by one, Open activating the wrong session.
+
+**Verification:** TS; K6 with 20 sessions.
+
+**Commit:** `feat(desktop): the agent rail lists the project's sessions and their recent activity`.
+
+---
+
+### Task 10: Top bar, theme and Customize (under the native title bar)
+
+**Files:**
+- Create: `apps/desktop/src/ui/TopBar.tsx`, `CustomizeMenu.tsx`, tests
+
+**Built:** brand; the **Terminal** view as the only session view (the others are not shown: Decision 5); theme button (dark ↔ light; Auto in Customize); bell (Task 7). **Customize** has only rows that work: **Appearance** (Theme: Dark · Light · Auto; Ambient light on / off) and **Layout & panels** (Focus · Agents). Ambient light is a static radial gradient on a non-scrolling pseudo-element of the sidebar, painted once (`contain: paint`), off with `data-ambient="off"`.
+
+**Steps:**
+1. Failing tests: the theme button flips `data-theme` and persists it; Auto follows `prefers-color-scheme` (matchMedia stub) and the terminal stays dark in light (`k-dark` on the panel); Customize is a `menu` with `menuitemradio`s, arrow keys move, Esc closes and returns focus to the terminal.
+2. Implement.
+3. Mutants: the theme not persisted, `k-dark` missing in light, Esc leaving focus in the menu.
+
+**Verification:** TS; by eye against `s01-light-agents.webp`.
+
+**Commit:** `feat(desktop): top bar, theme (dark, light, auto) and a Customize menu of what works`.
+
+### Task 11: Frameless window with Windows caption buttons (if Q1 is yes)
+
+**Files:**
+- Modify: `apps/desktop/src-tauri/tauri.conf.json` (`"decorations": false` on `main`), `capabilities/default.json` (window minimize, toggle maximize, close, start dragging), `src-tauri/src/lib.rs` tests
+- Create: `apps/desktop/src/ui/CaptionButtons.tsx`, test
+
+**Built:** the top bar is the drag region (`data-tauri-drag-region`, double-click maximizes); minimise, maximise/restore and close at the right, 46 x 48 px each, Windows' own glyphs (Segoe Fluent Icons, which Windows 11 ships), close turning red on hover as Windows does.
+
+**Steps:**
+1. Failing tests: Rust: the main window config is undecorated and the capability lists exactly the four window permissions; TS: each button calls its window API (the Tauri window module mocked), the maximise glyph follows the window's maximized state.
+2. Implement.
+3. **Hands-on with the user:** Win+Z snap layouts, drag to an edge, double-click the bar, resize from every edge and corner, Alt+Space menu, the window at 125 % and 150 % scale, minimize and restore (the WebView2 minimize work of the platform optimization must still apply).
+
+**Verification:** Rust (`cargo test -p kaava-desktop`); TS; the hands-on list.
+
+**Commit:** `feat(desktop): Kaava draws its own title bar, with Windows caption buttons`.
+
+---
+
+### Task 12: The keys of DESIGN §9 that this step needs
+
+**Files:**
+- Modify: `apps/desktop/src/keyhandler.ts` (a new decision `{ do: 'app'; action }`, checked after the OS keys and the clipboard, before kitty and win32), `keyhandler.test.ts`
+- Create: `apps/desktop/src/appkeys.ts` (the table), `appkeys.test.ts`
+- Modify: `apps/desktop/src/main.ts` (carries out `app` decisions: preventDefault, stopPropagation, nothing to the PTY)
+
+**Taken by Kaava (Windows Terminal takes the same ones, so the shell never saw them there either):**
+- **Ctrl+Tab / Ctrl+Shift+Tab:** next / previous tab of the current project (WT's `nextTab` / `prevTab`);
+- **Ctrl+Shift+J:** open the attention queue, or jump to the next Needs-you item;
+- with Task 15: **Alt+Shift+Plus / Alt+Shift+Minus** (split side by side / stacked; WT's `splitPane`), and **Alt+Arrow only while split** (WT's `moveFocus`);
+- **Esc** only when a Kaava layer is open, which then has focus, so the terminal's handler never sees it.
+
+Nothing else changes: **Ctrl+K, Ctrl+Alt+anything, plain Ctrl+letter, Alt+Arrow when not split** still reach the PTY.
+
+**Steps:**
+1. Failing tests:
+   - `appkeys.test.ts` **exhaustive table:** every key the existing `keys.test.ts` / `kitty.test.ts` cases use, crossed with every modifier combination, with kitty flags 0 and 31 and win32 on and off: `decideKey` gives exactly today's decision for every case except the listed keys, which give `app`. Fails if a listed key leaks to the PTY or if anything else is taken;
+   - Alt+Left gives `app` only when the split flag is set, and today's `send` otherwise;
+   - in the real `main.ts`: Ctrl+Tab switches to the next tab of the project (the socket sees `pause` / `resume`) and sends no `input`.
+2. Implement.
+3. Mutants: Ctrl+Tab still sent to the PTY as well, Alt+Arrow taken when not split, Ctrl+Shift+J checked after the kitty branch (taken by the encoder with flags on).
+
+**Verification:** TS.
+
+**Commit:** `feat(desktop): app keys (Ctrl+Tab, Ctrl+Shift+J), the rest unchanged and checked exhaustively`.
+
+---
+
+### Task 13: Supervisor: the `signals` stream (`FEATURE_SIGNALS`)
+
+Built after Task 3, to its decision rule. The shape below assumes standard sequences carry most of it; Task 3 may drop a field or add the screen marker.
+
+**Files:**
+- Modify: `crates/kaava-supervisor/src/vt.rs` (the scanner already walks OSC/DCS/SOS/PM/APC strings to skip them: it now also yields `Title`, `Progress(state, value)`, `Notify` and `Bell` events; a BEL that ends an OSC is not a bell)
+- Modify: `crates/kaava-supervisor/src/session.rs` (per-session `Signals` state, updated in `Session::send` beside the kitty scanner; changes coalesced to at most 4 a second per session; a screen marker, if Task 3 needs one, evaluated on the engine's bottom rows only after new output, at most every 250 ms, never on a timer when quiet)
+- Modify: `crates/kaava-ipc/src/messages.rs` (`ClientMsg::WatchSignals`, `ServerMsg::Signals { session_id, title?, progress?, bell, marker? }`, `SessionInfo.signals?`, `FEATURE_SIGNALS = "signals"`), fixtures, contract tests
+- Modify: `crates/kaava-supervisor/src/server.rs` (send `signals` only to connections that sent `watch_signals`)
+- Modify: `apps/desktop/src/protocol.ts`, `protocol.test.ts`, `main.ts` (sends `watch_signals` after `welcome` when listed, as `focus`), `state/store.ts` (feeds the status model)
+
+**Steps:**
+1. Failing tests:
+   - `vt.rs`: each Task 3 recording yields the events the research doc lists, at the same offsets; an OSC split across two chunks (at every byte boundary) yields the same events; BEL inside or ending an OSC is not a bell; C1 `\x9d` OSC is handled as the scanner handles it today;
+   - `session.rs`: 100 title changes in 100 ms make at most one `signals` per 250 ms, and the last one carries the final title; a quiet session sends nothing more;
+   - `server_e2e.rs`: a helper that prints `ESC]0;t\x07` and a bell: a watching client gets `signals`, a client that did not ask gets nothing and no `error`; `sessions` carries the latest signals after a reconnect;
+   - TS: the fixtures parse; a supervisor without the feature is never sent `watch_signals` (as the `focus` test does).
+2. Implement.
+3. Mutants: the OSC-terminating BEL counted, no coalescing, `signals` sent to a non-watching client, `watch_signals` sent to an old supervisor, the marker evaluated on a timer.
+4. **K8:** agents-all-day and echo benches, watching on vs off, 4 rounds each.
+
+**Verification:** Rust; TS; K8.
+
+**Commit:** `feat(supervisor): signals (title, progress, bell) for clients that watch them`.
+
+---
+
+### Task 14: Windows Terminal's font and size in the terminal
+
+DESIGN §12a, decided row 4, with Decision 6's line height.
+
+**Files:**
+- Create: `apps/desktop/src-tauri/src/wt_font.rs` (+ tests), a `terminal_font` command in `lib.rs`, its permission file
+- Modify: `apps/desktop/src/main.ts` (asks once at start and on window focus; applies `fontFamily`, `fontSize`, `lineHeight` to every terminal and refits the shown ones once; the measure terminal too, so new tabs spawn at the right size)
+
+**Reading, read-only (`File::open`, never an open for writing):**
+- the first that exists of the Store, Preview and unpackaged `settings.json` (DESIGN §12a lists the paths);
+- JSONC: comments and trailing commas removed by a small tested function (no new crate);
+- the profile matching the session's shell (by `commandline` or `source`), else `defaultProfile`; `profiles.defaults` then the profile, as WT layers them; `font.face` / `fontFace`, `font.size` / `fontSize` (points → px at 96 dpi), `font.weight`, `font.cellHeight`;
+- **re-read when the window gets focus**, not on a timer and not with a watcher thread: a changed font applies the next time the user comes back to Kaava;
+- fallback: Cascadia Mono, 12pt (16 px), line height 1.0.
+
+**Steps:**
+1. Failing tests (Rust): comments and trailing commas, a `//` inside a string kept; legacy keys; defaults overridden by the profile; 12pt → 16 px; a missing or broken file → the fallback; a profile chosen by `source` ("Windows.Terminal.PowershellCore"). TS (`main.test.ts` style): a changed font refits the shown terminal once and changes the size sent to the PTY.
+2. Implement.
+3. Mutants: points not converted, defaults applied after the profile, a broken file throwing instead of falling back.
+4. **Hands-on:** same columns and rows as WT side by side at the same window size, with the user's real profile.
+
+**Verification:** Rust; TS; the side-by-side.
+
+**Commit:** `feat(desktop): the terminal uses your Windows Terminal font and size (read-only)`.
+
+---
+
+### Task 15: Two-pane split view (if Q2 is yes)
+
+DESIGN §7b, two panes only.
+
+**Files:**
+- Modify: `apps/desktop/src/main.ts` (**"shown" becomes a set of up to two tabs**: both stream, neither is paused; the typing pane is the `focus` session; `releaseHidden` keeps WebGL for both; prefetch skips both), `apps/desktop/src/webgl.ts` if needed
+- Create: `apps/desktop/src/split.ts` (pure: arrangement, the typing pane, Watch only, Alt+Arrow's nearest pane), `split.test.ts`, `apps/desktop/src/ui/PaneHeader.tsx`, `SplitMenu.tsx`
+- Modify: `apps/desktop/src/session.ts` only if Watch only cannot be enforced in `main.ts` (preferred: refuse in `main.ts` before `view.onData`, for typed keys, paste, drop and right-click paste)
+
+**Built:** **Split ▾** in the tab row (Side by side, Stacked, One session); a 58 px pane header (session · project · state badge · "⌨ Typing here" or the dashed "🔒 Watch only"; the lock toggle; ⋯ with Watch only and Remove from split); the typing pane has the gold frame; the other pane's screen at `fx.paneDim` (0.86, a static compositor opacity); click or Alt+Arrow moves the keyboard; clicking a Watch-only pane shows "Watch only: typing is off here. Unlock to type" for 2.5 s and the keyboard stays. The arrangement lasts for the session of the UI only (Phase 1 saves it).
+
+**Not built:** the checkout chip ("shared copy · branch"), Isolate this session, the collision banner: they need the repo-safety research and the Spy (DESIGN §7c, §13).
+
+**Steps:**
+1. Failing tests:
+   - `split.test.ts`: Alt+Right from the left pane picks the right one, and skips a Watch-only pane; locking the typing pane moves the keyboard to the other, and with both locked no pane takes input;
+   - real `main.ts`: entering a split sends `resume` for the second session and no `pause` for either; `focus` names the typing pane and changes on Alt+Arrow; **a Watch-only pane sends no `input` for typed text, a paste, a dropped file or a right-click paste**; leaving the split pauses the session that left the screen.
+2. Implement.
+3. Mutants: the non-typing pane paused, Watch only checked for keys but not paste, `focus` naming the wrong pane, WebGL released for the second pane.
+4. **Gate:** whole app with a split of two claude-like sessions, and with one claude-like + the flood: UI ≤ the one-tab case for the same sessions + 1 point; K3 for a tab shown into a pane.
+
+**Verification:** TS; the split gate; hands-on: paste into the typing pane while the other floods.
+
+**Commit:** `feat(desktop): two-pane split, one pane types, Watch only refuses input`.
+
+---
+
+### Task 16: The comparison page (the app against the prototype and the mockup)
+
+The user's mockup-tracking idea for Kaava itself. Importing mockups into any project is Phase 1 (binder import); this is the Phase 0 version, for Kaava's own build.
+
+**Files:**
+- Create: `apps/desktop/scripts/fake-supervisor.mjs` (a Node WebSocket server speaking the protocol, replaying the committed recordings and scripted `signals`, so screens are deterministic; uses Node's built-in modules only), `apps/desktop/src/testing/tauri-shim.ts` (answers `ensure_supervisor` with the fake's port; aliased in **only** under `vite build --mode compare`)
+- Create: `docs/design/tools/compare.py`, `docs/design/tools/test_compare.py` (stdlib `unittest`)
+- Create (generated): `docs/design/compare/index.html`, `docs/design/compare/shots/*.webp`, `docs/design/compare/history.json`
+
+**What `compare.py` does** (Playwright with the Edge channel and Pillow, which `screenshots.py` already uses; no new install):
+1. builds the compare bundle, starts the fake supervisor, opens the app in headless Edge (Chromium, WebView2's engine) at 1440x900 with reduced motion;
+2. drives it into the states the prototype's screenshots show **where the app has them**: `s01-agents`, `s01-focus`, `s01-light-agents`, `sidebar-alerts`, `attention-queue`, and `split-focus-watch` with Task 15;
+3. measures, for each state:
+   - **layout checks:** each zone of DESIGN §3 from `getBoundingClientRect` against its size (top bar 48, sidebar 228 at this width, header 52, tab row 40, rail 284, status bar 30, …), pass within ±1 px;
+   - **colour checks:** the app's screenshot sampled at each zone's flat region against its token (ΔE ≤ 2);
+   - **state checks:** which of the prototype's states exist in the app;
+4. writes the page: per state, the app and the prototype **side by side**, an **onion-skin slider** and a **difference** view (static CSS blend), the base mockup beside them as reference only (it is not pixel-comparable: different size and content), and the counts: "Layout 11 of 12 · Colour 9 of 10 · States 6 of 13 built". Never a percentage (principle 9);
+5. appends `{commit, date, counts}` to `history.json`; the page lists the runs as counts over time.
+
+The page is offline (no network, no fonts to fetch), like the prototype. Shots are lossless WebP, about 1 MB in total; only the latest set is kept (git history has the older ones).
+
+**Steps:**
+1. Failing tests (`test_compare.py`): the zone check passes at exactly ±1 px and fails at 2; the colour sampler on a synthetic image returns the flat colour and ignores a text stroke inside the region; the history appends and never rewrites an earlier run; the state list marks a missing app state as "not built", not as a failure.
+2. Implement.
+3. Mutants: the tolerance widened, the sampler taking the mean (text pulls it off), the history rewritten.
+
+**Verification:** `python -m unittest docs/design/tools/test_compare.py`; `python docs/design/tools/compare.py` writes the page; open `docs/design/compare/index.html`.
+
+**Commit:** `feat(design): the comparison page: the app against the prototype and the mockup, as counts over time`.
+
+---
+
+### Task 17: Measure every gate, the hands-on round, and the docs
+
+**Files:**
+- Modify: this plan ("As built" per task, every gate's number before and after)
+- Modify: `docs/design/DESIGN.md` (status line; §12a's line height per Decision 6; an "As built in the app" note in §13 listing what is rendered and what is deferred), `docs/design/README.md`, `docs/ROADMAP.md`
+
+**Steps:**
+1. K1–K11 with Task 0's harness, 4 rounds where CPU is measured, alternating baseline and new builds.
+2. **Hands-on with the user** (release build, scratch identifier first, then their own build if they choose):
+   - the parity checks ★29–★36 of the spike plan again: keys, multi-line paste as one paste, Shift+Enter, Ctrl+C, focus in and out, right-click copy and paste, IME, tab switching across 8 tabs;
+   - the new ones: a Claude session finishing in another project lights its row and shows a toast without taking focus; a permission prompt shows Needs you in the row, pill, bell and tab; visiting clears Done but not Needs you; answering clears it; Focus ↔ Agents; light theme; WT's font; split and Watch only (Task 15); the title bar (Task 11).
+3. Fix what fails, or record a deferral with the user's agreement.
+
+**Commit:** `docs: the Kaava look as built, gates measured, hands-on round`.
+
+---
+
+## Size
+
+| Tasks | What | Estimate (focused days) |
+|---|---|---|
+| 0 | harness and baseline | ≈ 1 |
+| 1, 2 | tokens; `cwd` | ≈ 1 |
+| 3 | research (with the user's prompts) | ≈ 1 |
+| 4, 5 | status and project models; shell and store | ≈ 2–3 |
+| 6–10, 12 | the chrome and the keys | ≈ 3–4 |
+| 11, 14 | title bar; WT font | ≈ 1–2 |
+| 13 | signals in the supervisor | ≈ 1–2 |
+| 15 | split | ≈ 2 |
+| 16 | comparison page | ≈ 1–2 |
+| 17 | gates, hands-on, docs | ≈ 1 |
+
+The chrome (Tasks 5–12) can start before Task 3 ends: the status model's fallback path works with today's `exited` and `activity`, and Task 13 only adds facts.
+
+---
+
+## Risks
+
+1. **The chrome resizes the terminal.** A count or word that changes width, a scrollbar appearing, or a font loading late would change the stage and refit (and, for the shown tab, send a resize to the PTY and reflow it). *Mitigation:* fixed grid tracks, `contain` on every chrome region, Segoe UI Variable (installed, no late font), and the `fit` spy and `kaava:fit` marks in Tasks 5, 8 and K5.
+2. **Hidden panes are hidden the one way that pauses xterm.js.** Phase 0 measured `visibility: hidden`, off-screen and `content-visibility` as worse than `display: none` with the patch. *Mitigation:* the shell never hides a pane any other way; split panes are shown, not hidden.
+3. **False "needs you" teaches the user to ignore alerts.** *Mitigation:* Task 3's rule (no false positive in any working recording), standard sequences before screen text, and the model never guessing without signals.
+4. **Claude Code changes what it prints.** Titles and screen text change between versions. *Mitigation:* prefer OSC 9;4 and bells; the recordings name their Claude Code version; a rule that stops matching degrades to the no-signals fallback (Done and Failed from exits only), never to a wrong Needs-you. Re-record when Claude Code updates and a test fails.
+5. **Protocol drift with kaava-native.** *Mitigation:* additive only, behind `welcome.features`, opt-in per connection (`watch_signals`), and a test that a v1-shaped `SessionInfo` still deserializes.
+6. **WebView2 paint costs.** Large box-shadows, gradients and opacity over a WebGL canvas. *Mitigation:* shadows and the ambient light are static and repaint only on focus or theme change; no `backdrop-filter`, no infinite animation (lint, Task 1); K2's 0-frames check.
+7. **Weakened tests.** The fixture change in `main.test.ts` and the move to a Preact tab row could quietly weaken parity tests. *Mitigation:* the tab row stays imperative with the same classes; the fixture becomes the real `index.html`; assertions unchanged; reviewed in Task 5.
+8. **Frameless window side effects** (Task 11): snap, resize borders, DPI, the minimize handling. *Mitigation:* the user's answer to Q1, the hands-on list, and Task 10 works without it.
+9. **Split view breaks the one-shown-tab assumptions** in pause, prefetch, WebGL release and `focus`. *Mitigation:* "shown" becomes an explicit set with its own tests, Watch only enforced before input reaches the session, and the split gate.
+10. **Stopgap `localStorage` diverges from Phase 1's SQLite.** *Mitigation:* few keys, all `kaava.`-prefixed and listed in Decision 7, migrated once in Phase 1.
+
+---
+
+## Deferred to Phase 1 and later
+
+| Surface (DESIGN) | Why not now | Where it goes |
+|---|---|---|
+| Layout, split arrangement and Previews remembered **per project** (§4, §7b) | needs persisted layout state; one global preset is kept in `localStorage` meanwhile | Phase 1: persistence, "layout restore" |
+| Projects with no live session beyond the 10 recent folders; project grouping, worktrees, binders | needs the project model research | Phase 1: "R: project model", binders |
+| Done / Failed alerts surviving a UI reload or reboot | alerts live in the UI's memory; nothing about sessions is stored | Phase 1: persistence |
+| Window size and position restored | found in the hands-on test; part of layout restore | Phase 1 |
+| Lead / subagents / teammates, progress "2/5", Team Controls in the rail (§2, §8) | needs Claude's transcripts, read-only | Phase 1: "R: Claude Code sessions" (Spy) |
+| Disconnected / resumable banner and Resume (§8, terminal panel) | needs session recovery | Phase 1: session recovery |
+| **Build Map** and its header chip (§7d) | needs the plan file watcher (`docs/BUILD-PLAN.md`, decided row 19), git and test results per project | Phase 1, with binders |
+| Collision banner, Isolate this session, the checkout chip (§7c) | detection needs the Spy; worktrees need the repo-safety research | Phase 0 "R: repo safety", then Phase 1 |
+| Three- and four-pane splits, pane resize | Q2 scopes split to two panes | Phase 1: tabs and splits |
+| Peek and the preview grid (§6) | need a screen subscription at ≤ 4 fps (a new protocol message, the supervisor already holds every screen) | the step after this one |
+| Command palette, Insert panel (§9) | nothing built here is reachable only through them | with Customize's next rows |
+| Team message field, Start, plan preview, Strategy Studio (§3, §5) | need agent-team routing and playbooks | later, after transcripts |
+| Dev preset and the inspector; the top bar's Conversation / Code / Preview / Files / Changes (§2, §4) | no data source yet | later |
+| Status bar branch, sync, build, tests, usage | need git and test reporting | Phase 1 binders |
+| Sound and OS notifications (§7) | off by default anyway | later, Customize → Notifications |
+| Forced colours / high contrast (§10, "to build") | not needed for the gates; checked once the chrome settles | the step after this one |
+| Mockup import into any project (the user's idea, in full) | needs binder import | Phase 1 binders |
