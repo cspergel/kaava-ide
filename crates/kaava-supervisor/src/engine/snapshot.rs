@@ -206,12 +206,20 @@ pub(crate) struct Rows {
     /// The cold writer: each link opened is marked with its url id ([`GAP_LINK`]), for
     /// [`render_cold`] to write it only while xterm.js still has it.
     ids: bool,
+    /// A dead link may be made (`dead_link`): the main screen is the active one, and its saved
+    /// cursor is written after the rows.
+    dead_ok: bool,
+    /// The cursor is at a pending wrap (a row entered by a wrap, before its first cell is printed),
+    /// which `?1049l`'s DECRC would end.
+    at_wrap: bool,
+    /// `dead_link` took the saved cursor's slot: the saved cursor is written however it is.
+    clobbered: bool,
 }
 
 /// A terminal just reset: the default pen, no link.
 impl Default for Rows {
     fn default() -> Self {
-        Self { pen: Some(Pen::default()), link: None, open: false, wrap_fill: None, gap: None, placeholder: false, pen_null_tail: None, sgr: Vec::new(), dead: Vec::new(), ids: false }
+        Self { pen: Some(Pen::default()), link: None, open: false, wrap_fill: None, gap: None, placeholder: false, pen_null_tail: None, sgr: Vec::new(), dead: Vec::new(), ids: false, dead_ok: false, at_wrap: false, clobbered: false }
     }
 }
 
@@ -374,11 +382,27 @@ impl Rows {
         }
     }
 
-    /// The link `cell` is written with: none for a link xterm.js has dropped (its cells keep the
-    /// url id, drawn underlined, and nothing opens; a snapshot cannot make that, Risk 5, and a
-    /// link the application let die is not made live again).
+    /// The link `cell` is written with: a link xterm.js has dropped (its cells keep the url id,
+    /// drawn underlined, and nothing opens) is made dead again where it can be (`dead_link`), and
+    /// written as none elsewhere: a link the application let die is not made live again.
     fn link(&self, cell: &Cell) -> Option<Hyperlink> {
-        cell.hyperlink().filter(|l| self.dead.is_empty() || !self.dead.contains(&l.url_id()))
+        cell.hyperlink().filter(|l| self.dead.is_empty() || !self.is_dead(l) || (self.dead_ok && !self.at_wrap))
+    }
+
+    fn is_dead(&self, link: &Hyperlink) -> bool {
+        self.dead.contains(&link.url_id())
+    }
+
+    /// Makes the pen's link a dead one (the review's construction): a link opened in the
+    /// alternate buffer, which leaving it drops (P13), keeps its url id in the pen; the pen's SGR
+    /// written again sets `HAS_EXTENDED` (DECRC of `?1049l` restored the bit saved without it).
+    /// `?1049h` saves the cursor and `?1049l` puts it back where it was.
+    fn dead_link(&mut self, out: &mut Vec<u8>) {
+        out.extend_from_slice(b"\x1b[?1049h\x1b]8;;about:blank\x1b\\ \x1b[?1049l");
+        self.clobbered = true;
+        if let Some(pen) = self.pen {
+            pen.write_sgr(out);
+        }
     }
 
     /// Whether the second half without its first at `x` can be made (`Rows::row`): from the third
@@ -393,6 +417,14 @@ impl Rows {
     }
 
     pub(crate) fn set_link(&mut self, out: &mut Vec<u8>, link: Option<Hyperlink>) {
+        // Every dead link draws alike (no data): one made dead serves the cells of any.
+        if let Some(l) = link.as_ref().filter(|l| !self.ids && self.is_dead(l)) {
+            if !self.link.as_ref().is_some_and(|k| self.is_dead(k)) {
+                self.dead_link(out);
+            }
+            self.link = Some(l.clone());
+            return;
+        }
         // Links that came without an id are told apart by their URI only: each OSC 8 an engine
         // reads makes a new id, so one rebuilt from a snapshot would differ there (G11).
         let same = match (&link, &self.link) {
@@ -478,7 +510,11 @@ impl Rows {
         let mut broke = false;
         // The cell at `x` holds a space written there to make the one before it (see below).
         let mut dirty = false;
+        self.at_wrap = entered && printed(&cells[0]) && !cells[0].flags.contains(Flags::ZERO_WIDTH);
         while x < used {
+            if x > 0 {
+                self.at_wrap = false;
+            }
             let cell = &cells[x];
             if lone_second_half(cells, x) && self.ich_makes(cells, x) {
                 // A wide char's second half without its first (ICH at it nulled the first and
@@ -613,6 +649,7 @@ impl Rows {
             }
             x = end;
         }
+        self.at_wrap = false;
         self.set_link(out, None);
         self.open = continues;
         if end_of_row == End::Breaks && !broke {
@@ -1337,7 +1374,13 @@ fn dead_links(term: &Term<Silent>) -> Vec<u32> {
 /// `extended` (`saved_extended`: xterm.js's `BgFlags.HAS_EXTENDED` in the saved pen, which DECRC
 /// restores, so that the `extended` in use then shows or not). `mapping`: the character mapping
 /// xterm.js's DECSC saved (`savedCharset`), which DECRC restores.
+/// `dead_pen`: saved by `?1049h` instead, which saves as DECSC does, and in the alternate buffer a
+/// link is opened that leaving it drops: the pen keeps its url id, dead (as `Rows::dead_link`).
 fn save_cursor(out: &mut Vec<u8>, rows: &mut Rows, saved: &alacritty_terminal::grid::Cursor<Cell>, active: CharsetIndex, saved_extended: bool, mapping: StandardCharset) {
+    save_cursor_with(out, rows, saved, active, saved_extended, mapping, false);
+}
+
+fn save_cursor_with(out: &mut Vec<u8>, rows: &mut Rows, saved: &alacritty_terminal::grid::Cursor<Cell>, active: CharsetIndex, saved_extended: bool, mapping: StandardCharset, dead_pen: bool) {
     // xterm.js saves the mapping in use only: the active set is designated as it, for DECSC.
     let mut sets = saved.charsets;
     sets[active] = mapping;
@@ -1350,9 +1393,13 @@ fn save_cursor(out: &mut Vec<u8>, rows: &mut Rows, saved: &alacritty_terminal::g
     if link {
         out.extend_from_slice(SAVED_EXTENDED_LINK);
     }
-    out.extend_from_slice(b"\x1b7");
-    if link {
-        out.extend_from_slice(CLOSE_LINK);
+    if dead_pen {
+        out.extend_from_slice(b"\x1b[?1049h\x1b]8;;about:blank\x1b\\ \x1b[?1049l");
+    } else {
+        out.extend_from_slice(b"\x1b7");
+        if link {
+            out.extend_from_slice(CLOSE_LINK);
+        }
     }
     if designated {
         reset_charsets(out, &sets);
@@ -1459,6 +1506,9 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     };
     let mut rows = cold.write_to(out, cols, screen, &|id| term.link_alive(&Hyperlink::with_url_id(None::<&str>, String::new(), id)));
     rows.dead = dead;
+    // Dead links are made dead again in the main screen's rows (`?1049h` takes the saved cursor's
+    // slot: not when it is written ahead).
+    rows.dead_ok = !saved_below;
     let main = term.main_grid();
     // The oldest row continues one no longer there (`CSI S` or DL removed it).
     if cold.is_empty() && main[Line(-(main.history_size() as i32))].wrapped() {
@@ -1472,6 +1522,7 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
         tab_stops(out, term.tab_stops().0, cols);
         // `?1049h` saves the main cursor with its pen, as when the application entered it.
         cup(out, main.cursor.point.line.0 as usize, main.cursor.point.column.0);
+        rows.dead_ok = false;
         rows.set_pen(out, Pen::of(&main.cursor.template));
         out.extend_from_slice(b"\x1b[?1049h");
         // xterm.js fills the alternate screen with the pen's background: clear it with the
@@ -1486,6 +1537,7 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     }
     let grid = term.grid();
     grid_rows(&mut rows, grid, out);
+    rows.dead_ok = false;
 
     // The saved cursor (DECSC), unless it is the reset one.
     let saved = &grid.saved_cursor;
@@ -1495,7 +1547,11 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     // snapshot saves it there, unless it was saved below the screen already (above).
     let line = saved.point.line.0.clamp(0, grid.screen_lines() as i32 - 1) as usize;
     let moved = line != 0 || saved.point.column.0 != 0 || saved.input_needs_wrap;
-    if !saved_below && (moved || Pen::of(&saved.template) != Pen::default() || saved.charsets != Charsets::default() || saved_extended(term) || saved_mapping(term) != StandardCharset::Ascii) {
+    // The pen holds a link xterm.js dropped: made dead as the saved cursor is saved (`?1049h`
+    // saves as DECSC does), where nothing ends it after (a pending wrap is reached by printing).
+    let cursor = &grid.cursor;
+    let dead_pen = !saved_below && !mode.contains(TermMode::ALT_SCREEN) && !cursor.input_needs_wrap && cursor.template.hyperlink().is_some_and(|l| !term.link_alive(&l));
+    if !saved_below && (moved || Pen::of(&saved.template) != Pen::default() || saved.charsets != Charsets::default() || saved_extended(term) || saved_mapping(term) != StandardCharset::Ascii || rows.clobbered || dead_pen) {
         // A wrap pending when it was saved is saved with it (xterm.js's `savedX == cols`).
         let unprinted = if saved.input_needs_wrap {
             reach_pending_wrap(out, &mut rows, &grid[Line(line as i32)], line, saved.point.column, cols)
@@ -1503,7 +1559,12 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
             cup(out, line, saved.point.column.0);
             None
         };
-        save_cursor(out, &mut rows, saved, active, saved_extended(term), saved_mapping(term));
+        save_cursor_with(out, &mut rows, saved, active, saved_extended(term), saved_mapping(term), dead_pen);
+        if dead_pen {
+            // The pen's SGR is written again below, and sets `HAS_EXTENDED` for the dead link.
+            rows.pen = None;
+            rows.link = cursor.template.hyperlink();
+        }
         if let Some((x, bg)) = unprinted {
             cup(out, line, x);
             let pen = rows.erase_pen(bg);
@@ -1559,7 +1620,6 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     let (main_tabs, alt_tabs) = term.tab_stops();
     tab_stops(out, if mode.contains(TermMode::ALT_SCREEN) { alt_tabs } else { main_tabs }, cols);
     // The cursor, relative to the region in origin mode.
-    let cursor = &grid.cursor;
     let top = if mode.contains(TermMode::ORIGIN) {
         out.extend_from_slice(b"\x1b[?6h");
         region.start.0
@@ -1574,7 +1634,9 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
         cup(out, (line.0 - top) as usize, column.0);
     }
     rows.set_pen(out, Pen::of(&cursor.template));
-    rows.set_link(out, cursor.template.hyperlink().filter(|l| term.link_alive(l)));
+    if !dead_pen {
+        rows.set_link(out, cursor.template.hyperlink().filter(|l| term.link_alive(l)));
+    }
     hidden_underline_color(out, term, cursor);
     charsets(out, &cursor.charsets, active);
     // What only DECRC makes, from the saved cursor (P11, P15): a character mapping in use that is
@@ -1796,9 +1858,16 @@ pub fn unwritable_where(term: &Term<Silent>, cold: &Cold) -> Vec<(Unwritable, Ve
         }
     }
     let dead = |cell: &Cell| cell.url_id() != 0 && cell.hyperlink().is_some_and(|l| !term.link_alive(&l));
-    let dead_cell = lines.clone().any(|y| grid[Line(y)][..].iter().take(cols).any(dead));
+    // Made dead again in the main screen's rows, but not where `?1049l` would end a pending wrap
+    // (a row's first cell, entered by a wrap), nor with the saved cursor written ahead (its slot).
+    let ahead = saved_ahead(term, cold, pen_null).is_some();
+    let dead_cell = lines.clone().any(|y| {
+        let row = &grid[Line(y)];
+        row[..].iter().take(cols).enumerate().any(|(x, c)| dead(c) && (alt || ahead || (x == 0 && row.wrapped() && printed(c))))
+    });
     let dead_cold = !alt && cold.url_ids().into_iter().any(|id| !term.link_alive(&Hyperlink::with_url_id(None::<&str>, String::new(), id)));
-    if dead_cell || dead_cold || dead(&cursor.template) {
+    let dead_pen = dead(&cursor.template) && (alt || ahead || cursor.input_needs_wrap);
+    if dead_cell || dead_cold || dead_pen {
         found.push((Unwritable::DeadLink, vec![Spot::DeadLinks]));
     }
     let rows_writer = Rows::default();
@@ -2343,6 +2412,29 @@ mod tests {
         b.feed(then);
         assert_eq!(canonical::dump(&b), canonical::dump(&a), "after {:?}: {:?}", String::from_utf8_lossy(then), String::from_utf8_lossy(&s));
         assert_eq!(super::audit(&s), Ok(()));
+    }
+
+    #[test]
+    fn dead_links_are_made_dead_again() {
+        // The review's construction: a link opened in the alternate buffer dies on `?1049l`, and
+        // the pen keeps its url id. ED 2 drops the link's only line; b and c keep it, dead.
+        let stream = b"\x1b]8;;http://e/1\x1b\\a\x1b[2J\x1b[Hbc\x1b]8;;\x1b\\d\r\nxy\x1b]8;;http://e/1\x1b\\z\x1b]8;;\x1b\\";
+        let s = assert_redraws(10, 3, stream);
+        assert!(String::from_utf8_lossy(&s).contains("\x1b[?1049h\x1b]8;;about:blank"), "{:?}", String::from_utf8_lossy(&s));
+        let e = engine(10, 3, stream);
+        assert_eq!(super::unwritable(e.term(), e.cold()), vec![]);
+        assert!(canonical::dump(&e).contains("62|1|1|d|d|||?"), "b is dead");
+        // Also in the history, and with the saved cursor written after the rows.
+        let mut long = b"\x1b]8;;http://e/2\x1b\\q\x1b[2J\x1b[Hr\x1b]8;;\x1b\\\r\n".to_vec();
+        long.extend((0..20).flat_map(|n| format!("{n}\r\n").into_bytes()));
+        long.extend_from_slice(b"\x1b[2;3H\x1b7\x1b[H");
+        assert_redraws(10, 3, &long);
+        // In the pen: made dead as the saved cursor is saved, and the cells printed next keep it.
+        for stream in [&b"\x1b]8;;http://e/1\x1b\\a\x1b[2J\x1b[Hb"[..], b"\x1b[31m\x1b]8;;http://e/1\x1b\\a\x1b[2J\x1b[2;4H\x1b7\x1b[H\x1b[4mb\x1b[24m"] {
+            let e = engine(10, 3, stream);
+            assert_eq!(super::unwritable(e.term(), e.cold()), vec![]);
+            assert_continues(10, 3, stream, b"cd\x1b8e");
+        }
     }
 
     #[test]
