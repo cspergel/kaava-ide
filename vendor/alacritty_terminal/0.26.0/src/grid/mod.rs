@@ -137,6 +137,12 @@ pub struct Grid<T> {
 
     /// Maximum number of lines in history.
     max_scroll_limit: usize,
+
+    /// Kaava P24: the rows the history grew by since the last [`Grid::drop_oldest_history`]
+    /// (the rows its drain keeps cached for the next ones). Counting only the rows the cache
+    /// gave would shrink it for good once it ran short.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    history_grown: usize,
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
@@ -144,6 +150,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         Grid {
             raw: Storage::with_capacity(lines, columns),
             max_scroll_limit,
+            history_grown: 0,
             display_offset: 0,
             saved_cursor: Cursor::default(),
             cursor: Cursor::default(),
@@ -178,6 +185,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let count = min(count, self.max_scroll_limit - self.history_size());
         if count != 0 {
             self.raw.initialize(count, self.columns);
+            self.history_grown += count;
         }
     }
 
@@ -185,7 +193,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     /// stay cached for the rows the history grows by next (`Storage::shrink_lines_cached`).
     pub fn drop_oldest_history(&mut self, count: usize) {
         let count = min(count, self.history_size());
-        self.raw.shrink_lines_cached(count);
+        self.raw.shrink_lines_cached(count, std::mem::take(&mut self.history_grown));
         self.display_offset = min(self.display_offset, self.history_size());
     }
 

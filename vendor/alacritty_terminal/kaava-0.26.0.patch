@@ -10,7 +10,32 @@ diff -ruN -x grid.json a/src/grid/mod.rs b/src/grid/mod.rs
  
  pub use self::row::Row;
  use self::storage::Storage;
-@@ -179,6 +181,14 @@
+@@ -135,6 +137,12 @@
+ 
+     /// Maximum number of lines in history.
+     max_scroll_limit: usize,
++
++    /// Kaava P24: the rows the history grew by since the last [`Grid::drop_oldest_history`]
++    /// (the rows its drain keeps cached for the next ones). Counting only the rows the cache
++    /// gave would shrink it for good once it ran short.
++    #[cfg_attr(feature = "serde", serde(skip))]
++    history_grown: usize,
+ }
+ 
+ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -142,6 +150,7 @@
+         Grid {
+             raw: Storage::with_capacity(lines, columns),
+             max_scroll_limit,
++            history_grown: 0,
+             display_offset: 0,
+             saved_cursor: Cursor::default(),
+             cursor: Cursor::default(),
+@@ -176,9 +185,18 @@
+         let count = min(count, self.max_scroll_limit - self.history_size());
+         if count != 0 {
+             self.raw.initialize(count, self.columns);
++            self.history_grown += count;
          }
      }
  
@@ -18,14 +43,14 @@ diff -ruN -x grid.json a/src/grid/mod.rs b/src/grid/mod.rs
 +    /// stay cached for the rows the history grows by next (`Storage::shrink_lines_cached`).
 +    pub fn drop_oldest_history(&mut self, count: usize) {
 +        let count = min(count, self.history_size());
-+        self.raw.shrink_lines_cached(count);
++        self.raw.shrink_lines_cached(count, std::mem::take(&mut self.history_grown));
 +        self.display_offset = min(self.display_offset, self.history_size());
 +    }
 +
      fn decrease_scroll_limit(&mut self, count: usize) {
          let count = min(count, self.history_size());
          if count != 0 {
-@@ -197,6 +207,9 @@
+@@ -197,6 +215,9 @@
          if region.end - region.start <= positions {
              for i in (region.start.0..region.end.0).map(Line::from) {
                  self.raw[i].reset(&self.cursor.template);
@@ -35,7 +60,7 @@ diff -ruN -x grid.json a/src/grid/mod.rs b/src/grid/mod.rs
              }
  
              return;
-@@ -226,6 +239,9 @@
+@@ -226,6 +247,9 @@
              // Ensure all new lines are fully cleared.
              for i in (0..positions).map(Line::from) {
                  self.raw[i].reset(&self.cursor.template);
@@ -45,7 +70,7 @@ diff -ruN -x grid.json a/src/grid/mod.rs b/src/grid/mod.rs
              }
  
              // Swap the fixed lines at the top back into position.
-@@ -242,6 +258,9 @@
+@@ -242,6 +266,9 @@
              let range = region.start.0..(region.start + positions).0;
              for line in range.rev().map(Line::from) {
                  self.raw[line].reset(&self.cursor.template);
@@ -55,7 +80,7 @@ diff -ruN -x grid.json a/src/grid/mod.rs b/src/grid/mod.rs
              }
          }
      }
-@@ -258,6 +277,9 @@
+@@ -258,6 +285,9 @@
          if region.end - region.start <= positions && region.start != 0 {
              for i in (region.start.0..region.end.0).map(Line::from) {
                  self.raw[i].reset(&self.cursor.template);
@@ -65,7 +90,7 @@ diff -ruN -x grid.json a/src/grid/mod.rs b/src/grid/mod.rs
              }
  
              return;
-@@ -303,6 +325,29 @@
+@@ -303,6 +333,29 @@
          // Ensure all new lines are fully cleared.
          for i in (region.end.0 - positions as i32..region.end.0).map(Line::from) {
              self.raw[i].reset(&self.cursor.template);
@@ -95,7 +120,7 @@ diff -ruN -x grid.json a/src/grid/mod.rs b/src/grid/mod.rs
          }
      }
  
-@@ -348,6 +393,9 @@
+@@ -348,6 +401,9 @@
          let range = self.topmost_line().0..(self.screen_lines() as i32);
          for line in range.map(Line::from) {
              self.raw[line].reset(&self.cursor.template);
@@ -259,40 +284,20 @@ diff -ruN -x grid.json a/src/grid/storage.rs b/src/grid/storage.rs
  
  /// A ring buffer for optimizing indexing and rotation.
  ///
-@@ -50,6 +53,11 @@
-     /// As long as `len` is bigger than `inner`, it is also possible to grow the scrollback buffer
-     /// without any additional insertions.
-     len: usize,
-+
-+    /// Kaava P24: rows `initialize` took from the cache (`inner` past `len`) since the last
-+    /// [`Storage::shrink_lines_cached`]: what the history grew by between two drains.
-+    #[cfg_attr(feature = "serde", serde(skip))]
-+    cache_consumed: usize,
- }
- 
- impl<T: PartialEq> PartialEq for Storage<T> {
-@@ -72,7 +80,7 @@
-         let mut inner = Vec::with_capacity(visible_lines);
-         inner.resize_with(visible_lines, || Row::new(columns));
- 
--        Storage { inner, zero: 0, visible_lines, len: visible_lines }
-+        Storage { inner, zero: 0, visible_lines, len: visible_lines, cache_consumed: 0 }
-     }
- 
-     /// Increase the number of lines in the buffer.
-@@ -121,12 +129,29 @@
+@@ -121,6 +124,22 @@
          self.inner.truncate(self.len);
      }
  
 +    /// Kaava P24: [`Storage::shrink_lines`] for rows that will be needed again soon (P4's drain
 +    /// of the oldest history rows, which the next output's scrolling replaces): they stay as
-+    /// cache, as many as the history grew by since the last drain (at least `MAX_CACHE_SIZE`),
-+    /// so a steady flood reuses its rows instead of allocating, filling and freeing one per line;
-+    /// at rest (nothing grew since) the cache falls back to `MAX_CACHE_SIZE` rows.
++    /// cache, `grown` of them (what the history grew by since the last drain; at least
++    /// `MAX_CACHE_SIZE`), so a steady flood reuses its rows instead of allocating, filling and
++    /// freeing one per line; at rest (nothing grew since) the cache falls back to
++    /// `MAX_CACHE_SIZE` rows.
 +    #[inline]
-+    pub fn shrink_lines_cached(&mut self, shrinkage: usize) {
++    pub fn shrink_lines_cached(&mut self, shrinkage: usize, grown: usize) {
 +        self.len -= shrinkage;
-+        let keep = max(MAX_CACHE_SIZE, mem::take(&mut self.cache_consumed));
++        let keep = max(MAX_CACHE_SIZE, grown);
 +        if self.inner.len() > self.len + keep {
 +            self.rezero();
 +            self.inner.truncate(self.len + keep);
@@ -302,15 +307,7 @@ diff -ruN -x grid.json a/src/grid/storage.rs b/src/grid/storage.rs
      /// Dynamically grow the storage buffer at runtime.
      #[inline]
      pub fn initialize(&mut self, additional_rows: usize, columns: usize)
-     where
-         T: Default,
-     {
-+        // Kaava P24: the rows taken from the cache (`shrink_lines_cached`).
-+        self.cache_consumed += additional_rows.min(self.inner.len() - self.len);
-         if self.len + additional_rows > self.inner.len() {
-             self.rezero();
- 
-@@ -151,7 +176,9 @@
+@@ -151,7 +170,9 @@
      /// instructions. This implementation achieves the swap in only 8 movups
      /// instructions.
      pub fn swap(&mut self, a: Line, b: Line) {
@@ -321,7 +318,7 @@ diff -ruN -x grid.json a/src/grid/storage.rs b/src/grid/storage.rs
  
          let a = self.compute_index(a);
          let b = self.compute_index(b);
-@@ -167,7 +194,7 @@
+@@ -167,7 +188,7 @@
              //
              // The optimizer unrolls this loop and vectorizes it.
              let mut tmp: MaybeUninit<usize>;
@@ -330,13 +327,10 @@ diff -ruN -x grid.json a/src/grid/storage.rs b/src/grid/storage.rs
                  tmp = *a_ptr.offset(i);
                  *a_ptr.offset(i) = *b_ptr.offset(i);
                  *b_ptr.offset(i) = tmp;
-@@ -200,6 +227,16 @@
-         self.len = vec.len();
-         self.inner = vec;
+@@ -202,6 +223,15 @@
          self.zero = 0;
-+        self.cache_consumed = 0;
-+    }
-+
+     }
+ 
 +    /// Kaava P7: replaces every row (`rows`, bottommost first, as [`Storage::take_all`] hands
 +    /// them out), `visible_lines` of them on the screen.
 +    #[inline]
@@ -344,9 +338,11 @@ diff -ruN -x grid.json a/src/grid/storage.rs b/src/grid/storage.rs
 +        debug_assert!(rows.len() >= visible_lines);
 +        self.replace_inner(rows);
 +        self.visible_lines = visible_lines;
-     }
- 
++    }
++
      /// Remove all rows from storage.
+     #[inline]
+     pub fn take_all(&mut self) -> Vec<Row<T>> {
 diff -ruN -x grid.json a/src/grid/xterm_reflow.rs b/src/grid/xterm_reflow.rs
 --- a/src/grid/xterm_reflow.rs
 +++ b/src/grid/xterm_reflow.rs

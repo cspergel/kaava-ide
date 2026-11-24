@@ -53,11 +53,6 @@ pub struct Storage<T> {
     /// As long as `len` is bigger than `inner`, it is also possible to grow the scrollback buffer
     /// without any additional insertions.
     len: usize,
-
-    /// Kaava P24: rows `initialize` took from the cache (`inner` past `len`) since the last
-    /// [`Storage::shrink_lines_cached`]: what the history grew by between two drains.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    cache_consumed: usize,
 }
 
 impl<T: PartialEq> PartialEq for Storage<T> {
@@ -80,7 +75,7 @@ impl<T> Storage<T> {
         let mut inner = Vec::with_capacity(visible_lines);
         inner.resize_with(visible_lines, || Row::new(columns));
 
-        Storage { inner, zero: 0, visible_lines, len: visible_lines, cache_consumed: 0 }
+        Storage { inner, zero: 0, visible_lines, len: visible_lines }
     }
 
     /// Increase the number of lines in the buffer.
@@ -131,13 +126,14 @@ impl<T> Storage<T> {
 
     /// Kaava P24: [`Storage::shrink_lines`] for rows that will be needed again soon (P4's drain
     /// of the oldest history rows, which the next output's scrolling replaces): they stay as
-    /// cache, as many as the history grew by since the last drain (at least `MAX_CACHE_SIZE`),
-    /// so a steady flood reuses its rows instead of allocating, filling and freeing one per line;
-    /// at rest (nothing grew since) the cache falls back to `MAX_CACHE_SIZE` rows.
+    /// cache, `grown` of them (what the history grew by since the last drain; at least
+    /// `MAX_CACHE_SIZE`), so a steady flood reuses its rows instead of allocating, filling and
+    /// freeing one per line; at rest (nothing grew since) the cache falls back to
+    /// `MAX_CACHE_SIZE` rows.
     #[inline]
-    pub fn shrink_lines_cached(&mut self, shrinkage: usize) {
+    pub fn shrink_lines_cached(&mut self, shrinkage: usize, grown: usize) {
         self.len -= shrinkage;
-        let keep = max(MAX_CACHE_SIZE, mem::take(&mut self.cache_consumed));
+        let keep = max(MAX_CACHE_SIZE, grown);
         if self.inner.len() > self.len + keep {
             self.rezero();
             self.inner.truncate(self.len + keep);
@@ -150,8 +146,6 @@ impl<T> Storage<T> {
     where
         T: Default,
     {
-        // Kaava P24: the rows taken from the cache (`shrink_lines_cached`).
-        self.cache_consumed += additional_rows.min(self.inner.len() - self.len);
         if self.len + additional_rows > self.inner.len() {
             self.rezero();
 
@@ -227,7 +221,6 @@ impl<T> Storage<T> {
         self.len = vec.len();
         self.inner = vec;
         self.zero = 0;
-        self.cache_consumed = 0;
     }
 
     /// Kaava P7: replaces every row (`rows`, bottommost first, as [`Storage::take_all`] hands

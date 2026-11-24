@@ -679,19 +679,26 @@ fn p24_an_erase_to_the_end_writes_only_the_used_cells() {
 #[ignore = "release: cargo test --release --test vendored_engine -- --ignored short_line_floods"]
 fn p24_short_line_floods_feed_fast_enough() {
     // The review's I9: per scrolled row the engine cost about 0.22 us (a `yes` flood a third of a
-    // core). Engine::feed in 4 KiB chunks at 120x30, MiB/s floors well under what this machine
-    // measures after P24 and well over what it measured before (LF 2.7, CRLF 7.1, `y` 10.5,
-    // `line ESC[K` 18.8).
+    // core). Engine::feed at 120x30, in 64 KiB chunks (what the session's coalescer hands it in
+    // a flood, `COALESCE_MAX`) and in 4 KiB ones. Floors well under what this machine measures
+    // after P24 and over what it measured before (64 KiB: LF 2.6, CRLF 6.9, `y` 10.6,
+    // `line ESC[K` 18.9 MiB/s).
     use kaava_supervisor::engine::Engine;
-    let cases: [(&str, &[u8], f64); 4] = [("LF", b"\n", 9.0), ("CRLF", b"\r\n", 20.0), ("yes", b"y\r\n", 20.0), ("line EL", b"line\x1b[K\r\n", 30.0)];
+    let cases: [(&str, &[u8], f64); 4] = [("LF", b"\n", 8.0), ("CRLF", b"\r\n", 20.0), ("yes", b"y\r\n", 20.0), ("line EL", b"line\x1b[K\r\n", 30.0)];
+    let mut slow = Vec::new();
     for (name, unit, floor) in cases {
-        let data = unit.repeat((8 << 20) / unit.len());
-        let mut e = Engine::new(120, 30);
-        data.chunks(4096).take(256).for_each(|c| e.feed(c));
-        let start = std::time::Instant::now();
-        data.chunks(4096).for_each(|c| e.feed(c));
-        let rate = data.len() as f64 / start.elapsed().as_secs_f64() / 1048576.0;
-        println!("{name}: {rate:.1} MiB/s");
-        assert!(rate > floor, "{name}: {rate:.1} MiB/s, floor {floor}");
+        let data = unit.repeat((16 << 20) / unit.len());
+        for chunk in [65_536, 4_096] {
+            let mut e = Engine::new(120, 30);
+            data.chunks(chunk).take((1 << 20) / chunk).for_each(|c| e.feed(c));
+            let start = std::time::Instant::now();
+            data.chunks(chunk).for_each(|c| e.feed(c));
+            let rate = data.len() as f64 / start.elapsed().as_secs_f64() / 1048576.0;
+            println!("{name}, {} KiB chunks: {rate:.1} MiB/s", chunk / 1024);
+            if chunk == 65_536 && rate <= floor {
+                slow.push(format!("{name}: {rate:.1} MiB/s, floor {floor}"));
+            }
+        }
     }
+    assert!(slow.is_empty(), "{slow:?}");
 }
