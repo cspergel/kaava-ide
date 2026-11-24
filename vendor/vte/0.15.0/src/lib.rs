@@ -44,6 +44,11 @@ pub use params::{Params, ParamsIter};
 const MAX_INTERMEDIATES: usize = 2;
 const MAX_OSC_PARAMS: usize = 16;
 const MAX_OSC_RAW: usize = 1024;
+/// Kaava P19: xterm.js 6.0.0's `PAYLOAD_LIMIT` (`common/parser/Constants.ts`): an OSC whose
+/// payload (after the identifier's `;`) grows past this many UTF-16 code units is dropped.
+pub const OSC_PAYLOAD_LIMIT: usize = 10_000_000;
+/// Kaava P19: an OSC buffer that grew past this is freed after its sequence, not kept for the next.
+const OSC_RAW_KEEP: usize = 64 * 1024;
 
 /// Parser for raw _VTE_ protocol which delegates actions to a [`Perform`]
 ///
@@ -71,6 +76,13 @@ pub struct Parser<const OSC_RAW_BUF_SIZE: usize = MAX_OSC_RAW> {
     partial_c1: bool,
     /// Kaava P16: continuation bytes still to skip of a character that ended a sequence.
     utf8_skip: u8,
+    /// Kaava P19: the OSC's payload so far, in UTF-16 code units (xterm.js's `_data.length`),
+    /// once its identifier's `;` was seen.
+    osc_payload: usize,
+    osc_in_payload: bool,
+    /// Kaava P19: the payload went past [`OSC_PAYLOAD_LIMIT`]: the OSC is dropped, as xterm.js's
+    /// `OscHandler` drops it (`_hitLimit`), and its bytes are no longer kept.
+    osc_over: bool,
 }
 
 impl Parser {
@@ -391,8 +403,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                 self.state = State::Ground
             },
             0x5D => {
-                self.osc_raw.clear();
-                self.osc_num_params = 0;
+                self.osc_reset();
                 self.state = State::OscString
             },
             0x5E..=0x5F => self.state = State::SosPmApcString,
@@ -434,8 +445,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             },
             // Kaava P9: as xterm.js, CAN and SUB abort the OSC: it is not dispatched.
             0x18 | 0x1A => {
-                self.osc_raw.clear();
-                self.osc_num_params = 0;
+                self.osc_reset();
                 performer.execute(byte);
                 self.state = State::Ground
             },
@@ -451,7 +461,20 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                         return;
                     }
                 }
-                self.action_osc_put_param()
+                // Kaava P19: the first `;` ends the identifier; later ones are payload.
+                if self.osc_in_payload {
+                    self.osc_count(1);
+                } else {
+                    self.osc_in_payload = true;
+                }
+                if self.osc_over {
+                } else if self.osc_num_params + 1 >= MAX_OSC_PARAMS {
+                    // Kaava P19: the last parameter takes the rest, its `;`s included (upstream
+                    // dropped what came after the 16th, cutting a title or a URI short).
+                    self.osc_raw.push(byte);
+                } else {
+                    self.action_osc_put_param()
+                }
             },
             _ => self.action_osc_put(byte),
         }
@@ -571,14 +594,50 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                 return;
             }
         }
-        self.osc_raw.push(byte);
+        // Kaava P19: xterm.js counts the payload in UTF-16 code units: one per character, two
+        // for one past U+FFFF (a 4-byte UTF-8 sequence; the input is valid UTF-8, P18).
+        if self.osc_in_payload && (byte & 0xC0) != 0x80 {
+            self.osc_count(if byte >= 0xF0 { 2 } else { 1 });
+        }
+        if !self.osc_over {
+            self.osc_raw.push(byte);
+        }
+    }
+
+    /// Kaava P19: `units` more of the payload; past [`OSC_PAYLOAD_LIMIT`] the OSC is dropped and
+    /// its buffer freed.
+    #[inline(always)]
+    fn osc_count(&mut self, units: usize) {
+        self.osc_payload += units;
+        if self.osc_payload > OSC_PAYLOAD_LIMIT && !self.osc_over {
+            self.osc_over = true;
+            self.osc_raw = Default::default();
+            self.osc_num_params = 0;
+        }
+    }
+
+    /// Kaava P19: a new (or aborted) OSC: nothing kept, nothing counted. A buffer a long one grew
+    /// is freed rather than kept for the session's lifetime.
+    #[inline]
+    fn osc_reset(&mut self) {
+        #[cfg(feature = "std")]
+        if self.osc_raw.capacity() > OSC_RAW_KEEP {
+            self.osc_raw = Vec::new();
+        }
+        self.osc_raw.clear();
+        self.osc_num_params = 0;
+        self.osc_payload = 0;
+        self.osc_in_payload = false;
+        self.osc_over = false;
     }
 
     fn osc_end<P: Perform>(&mut self, performer: &mut P, byte: u8) {
-        self.action_osc_put_param();
-        self.osc_dispatch(performer, byte);
-        self.osc_raw.clear();
-        self.osc_num_params = 0;
+        // Kaava P19: an OSC past the payload limit ends without effect.
+        if !self.osc_over {
+            self.action_osc_put_param();
+            self.osc_dispatch(performer, byte);
+        }
+        self.osc_reset();
     }
 
     /// Reset escape sequence parameters and intermediates.
@@ -702,8 +761,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             },
             (_, 0x9C) => self.state = State::Ground,
             (_, 0x9D) => {
-                self.osc_raw.clear();
-                self.osc_num_params = 0;
+                self.osc_reset();
                 self.state = State::OscString;
             },
             (_, 0x9B) => {
@@ -1137,7 +1195,11 @@ mod tests {
         match &dispatcher.dispatched[0] {
             Sequence::Osc(params, _) => {
                 assert_eq!(params.len(), MAX_OSC_PARAMS);
-                assert!(params.iter().all(Vec::is_empty));
+                // Kaava P19: the last parameter takes the rest, its `;`s included (upstream
+                // expected every parameter empty: what came after the 16th was dropped).
+                assert!(params[..MAX_OSC_PARAMS - 1].iter().all(Vec::is_empty));
+                let rest = params::MAX_PARAMS + 1 - (MAX_OSC_PARAMS - 1);
+                assert_eq!(params[MAX_OSC_PARAMS - 1], b";".repeat(rest));
             },
             _ => panic!("expected osc sequence"),
         }

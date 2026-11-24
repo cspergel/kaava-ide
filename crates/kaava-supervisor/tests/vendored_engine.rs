@@ -273,3 +273,99 @@ fn p16_within_a_print_run_a_wide_char_left_of_the_cursor_stays() {
     // Through `Term::input` (not the ASCII run), after a wide char that did not fit.
     assert_eq!(row(6, "\x1b[?7lxxxx日日é"), "line 0 78|1|1|d|d|||*4 65e5|2|1|d|d||| e9|1|1|d|d|||");
 }
+
+/// Feeds `parts` in turn, each in 64 KiB pieces, returning the bytes the engine grew by and the
+/// time it took.
+fn feed_measured(e: &mut kaava_supervisor::engine::Engine, parts: &[&[u8]]) -> (usize, std::time::Duration) {
+    let start = std::time::Instant::now();
+    let grown = common::alloc::measure_growth(|| {
+        for part in parts {
+            part.chunks(64 * 1024).for_each(|c| e.feed(c));
+        }
+    });
+    (grown, start.elapsed())
+}
+
+#[test]
+fn p19_an_osc_past_xterms_payload_limit_does_nothing_and_holds_no_memory() {
+    // xterm.js 6.0.0's `OscHandler` drops a payload (after `2;`) longer than 10 000 000 UTF-16
+    // code units: `@xterm/headless` keeps a title of exactly 10 000 000 'a' or 5 000 000 U+1D400
+    // (two units each), and with one unit more keeps the title it had.
+    use kaava_supervisor::engine::Engine;
+    let title = |payload: &str| {
+        let mut e = Engine::new(10, 3);
+        e.feed(b"\x1b]2;before\x07");
+        let osc = format!("\x1b]2;{payload}\x07");
+        osc.as_bytes().chunks(64 * 1024).for_each(|c| e.feed(c));
+        e.term().title().map_or(0, |t| t.chars().map(char::len_utf16).sum::<usize>())
+    };
+    assert_eq!(title(&"a".repeat(10_000_000)), 10_000_000);
+    assert_eq!(title(&"a".repeat(10_000_001)), 6, "one unit past the limit: dropped");
+    assert_eq!(title(&"\u{1d400}".repeat(5_000_000)), 10_000_000);
+    assert_eq!(title(&format!("{}a", "\u{1d400}".repeat(5_000_000))), 6, "counted in UTF-16 units");
+    assert_eq!(title(&"x;".repeat(5_000_000)), 10_000_000, "a `;` in the payload counts");
+    assert_eq!(title(&format!("{}y", "x;".repeat(5_000_000))), 6);
+
+    // An unterminated 64 MiB OSC (upstream vte held all of it, 128 MiB with the Vec's doubling):
+    // past the limit nothing more is kept, and the sequence ends without effect.
+    let mut e = Engine::new(10, 3);
+    e.feed(b"\x1b]2;before\x07");
+    let junk = vec![b'z'; 64 << 20];
+    let (grown, took) = feed_measured(&mut e, &[b"\x1b]2;", &junk]);
+    assert!(grown < 1 << 20, "a 64 MiB OSC left {grown} bytes held");
+    assert!(took.as_secs() < 60, "64 MiB of OSC took {took:?}");
+    e.feed(b"\x07after");
+    assert_eq!(e.term().title(), Some("before"));
+    assert_eq!(e.term().grid()[Line(0)][Column(0)].c, 'a', "the parser is back in the ground state");
+
+    // A long OSC that is dispatched leaves no buffer behind for the next one either.
+    let mut e = Engine::new(10, 3);
+    let long = format!("\x1b]2;{}\x07", "t".repeat(9_000_000));
+    let (grown, _) = feed_measured(&mut e, &[long.as_bytes(), b"\x1b]2;short\x07"]);
+    assert_eq!(e.term().title(), Some("short"));
+    assert!(grown < 1 << 20, "after a 9 MB title and a short one, {grown} bytes are held");
+
+    // OSC 8: a URI past the limit opens no link (the pen keeps the one it had).
+    let mut e = Engine::new(10, 3);
+    let osc8 = format!("\x1b]8;;http://e/1\x07a\x1b]8;;http://e/{}\x07b", "u".repeat(10_000_000));
+    osc8.as_bytes().chunks(64 * 1024).for_each(|c| e.feed(c));
+    let uri = |x: usize| e.term().grid()[Line(0)][Column(x)].hyperlink().map(|l| l.uri().to_string());
+    assert_eq!(uri(0).as_deref(), Some("http://e/1"));
+    assert_eq!(uri(1).as_deref(), Some("http://e/1"), "the long URI was dropped");
+}
+
+#[test]
+fn p19_xterm_js_keeps_no_title_stack() {
+    // Kaava's xterm.js allows no `windowOptions`, so it ignores `CSI 22 t` and `CSI 23 t` (vim
+    // and neovim send them): the title is the last one set. Upstream alacritty pops it back, and
+    // keeps up to 4 096 titles on its stack.
+    use kaava_supervisor::engine::Engine;
+    let mut e = Engine::new(10, 3);
+    e.feed(b"\x1b]2;shell\x07\x1b[22;0t\x1b]2;vim\x07\x1b[23;0t");
+    assert_eq!(e.term().title(), Some("vim"));
+    e.feed(b"\x1b[22t\x1b]2;other\x07\x1b[23t");
+    assert_eq!(e.term().title(), Some("other"));
+    let title = format!("\x1b]2;{}\x07", "t".repeat(4096));
+    let pushes = format!("{title}{}", "\x1b[22t".repeat(4096));
+    let (grown, _) = feed_measured(&mut e, &[pushes.as_bytes()]);
+    assert!(grown < 64 * 1024, "4 096 pushes of a 4 KiB title held {grown} bytes");
+}
+
+#[test]
+fn p19_combining_marks_on_one_cell_cost_linear_time_and_memory() {
+    // xterm.js appends a mark to its cell's combined string (`addCodepointToCell`); the engine
+    // rebuilt the whole string for every mark, so marks on one cell were quadratic (8 M marks ran
+    // past 10 minutes, under the sessions lock).
+    use kaava_supervisor::engine::Engine;
+    const MARKS: usize = 400_000;
+    let mut e = Engine::new(10, 3);
+    let stream = format!("e{}", "\u{301}".repeat(MARKS));
+    let (grown, took) = feed_measured(&mut e, &[stream.as_bytes()]);
+    let cell = &e.term().grid()[Line(0)][Column(0)];
+    assert_eq!(cell.zerowidth().map(<[char]>::len), Some(MARKS));
+    let entry = &e.term().grid()[Line(0)].combined()[0];
+    assert_eq!((entry.0, entry.1.len(), entry.1[0]), (0, MARKS + 1, 'e'));
+    // The cell's marks and the row's combined string: 4 bytes a char each, doubling.
+    assert!(grown < MARKS * 4 * 2 * 2 + (1 << 20), "{MARKS} marks held {grown} bytes");
+    assert!(took.as_secs() < 20, "{MARKS} marks on one cell took {took:?}");
+}

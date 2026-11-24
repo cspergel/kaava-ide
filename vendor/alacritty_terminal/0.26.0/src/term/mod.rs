@@ -1519,7 +1519,7 @@ impl<T> Term<T> {
         let set = |row: &mut Row<Cell>, to: usize, from: usize| {
             let cell = row[Column(from)].clone();
             if let Some(marks) = cell.zerowidth().filter(|m| !m.is_empty()) {
-                let chars: Box<[char]> = std::iter::once(cell.c).chain(marks.iter().copied()).collect();
+                let chars: Vec<char> = std::iter::once(cell.c).chain(marks.iter().copied()).collect();
                 row.set_combined(to, chars);
             }
             row[Column(to)] = cell;
@@ -1829,9 +1829,16 @@ impl<T: EventListener> Handler for Term<T> {
                 cell.flags.set(Flags::WIDE_CHAR, self.join_width == 2);
             }
             // Kaava P7: xterm.js keeps the combined string by column (`addCodepointToCell`).
+            // Kaava P19: appended to in place when it holds the cell's string so far.
             let cell = &self.grid[line][column];
-            let chars: Box<[char]> = std::iter::once(cell.c).chain(cell.zerowidth().unwrap_or_default().iter().copied()).collect();
-            self.grid[line].set_combined(column.0, chars);
+            let marks = cell.zerowidth().unwrap_or_default();
+            let n = marks.len();
+            let (base, prev) = (cell.c, if n >= 2 { marks[n - 2] } else { cell.c });
+            if !self.grid[line].push_combined(column.0, base, n + 1, prev, c) {
+                let cell = &self.grid[line][column];
+                let chars: Vec<char> = std::iter::once(cell.c).chain(cell.zerowidth().unwrap_or_default().iter().copied()).collect();
+                self.grid[line].set_combined(column.0, chars);
+            }
             return;
         }
 
@@ -3464,7 +3471,9 @@ impl<T: EventListener> Handler for Term<T> {
     fn set_title(&mut self, title: Option<String>) {
         trace!("Setting title to '{title:?}'");
 
-        self.title.clone_from(&title);
+        // Kaava P19: a new string, not `clone_from`, which kept a long title's buffer under a
+        // short one.
+        self.title = title.clone();
 
         let title_event = match title {
             Some(title) => Event::Title(title),
@@ -3477,6 +3486,12 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn push_title(&mut self) {
         trace!("Pushing '{:?}' onto title stack", self.title);
+
+        // Kaava P19: xterm.js 6.0.0 ignores `CSI 22 t` / `CSI 23 t` unless its `windowOptions`
+        // allow them (`paramToWindowOption`), and Kaava's terminals allow none: no title stack.
+        if self.config.xterm_js {
+            return;
+        }
 
         if self.title_stack.len() >= TITLE_STACK_MAX_DEPTH {
             let removed = self.title_stack.remove(0);
@@ -3491,6 +3506,11 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn pop_title(&mut self) {
         trace!("Attempting to pop title from stack...");
+
+        // Kaava P19: see `push_title`.
+        if self.config.xterm_js {
+            return;
+        }
 
         if let Some(popped) = self.title_stack.pop() {
             trace!("Title '{popped:?}' popped from stack");

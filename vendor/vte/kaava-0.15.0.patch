@@ -214,7 +214,19 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
 diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -67,6 +67,10 @@
+@@ -44,6 +44,11 @@
+ const MAX_INTERMEDIATES: usize = 2;
+ const MAX_OSC_PARAMS: usize = 16;
+ const MAX_OSC_RAW: usize = 1024;
++/// Kaava P19: xterm.js 6.0.0's `PAYLOAD_LIMIT` (`common/parser/Constants.ts`): an OSC whose
++/// payload (after the identifier's `;`) grows past this many UTF-16 code units is dropped.
++pub const OSC_PAYLOAD_LIMIT: usize = 10_000_000;
++/// Kaava P19: an OSC buffer that grew past this is freed after its sequence, not kept for the next.
++const OSC_RAW_KEEP: usize = 64 * 1024;
+ 
+ /// Parser for raw _VTE_ protocol which delegates actions to a [`Perform`]
+ ///
+@@ -67,6 +72,17 @@
      ignoring: bool,
      partial_utf8: [u8; 4],
      partial_utf8_len: usize,
@@ -222,10 +234,17 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
 +    partial_c1: bool,
 +    /// Kaava P16: continuation bytes still to skip of a character that ended a sequence.
 +    utf8_skip: u8,
++    /// Kaava P19: the OSC's payload so far, in UTF-16 code units (xterm.js's `_data.length`),
++    /// once its identifier's `;` was seen.
++    osc_payload: usize,
++    osc_in_payload: bool,
++    /// Kaava P19: the payload went past [`OSC_PAYLOAD_LIMIT`]: the OSC is dropped, as xterm.js's
++    /// `OscHandler` drops it (`_hitLimit`), and its bytes are no longer kept.
++    osc_over: bool,
  }
  
  impl Parser {
-@@ -114,15 +118,24 @@
+@@ -114,15 +130,24 @@
              i += self.advance_partial_utf8(performer, bytes);
          }
  
@@ -256,7 +275,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
              }
          }
      }
-@@ -149,15 +162,23 @@
+@@ -149,15 +174,23 @@
              i += self.advance_partial_utf8(performer, bytes);
          }
  
@@ -286,19 +305,105 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
              }
          }
  
-@@ -411,8 +432,10 @@
+@@ -370,8 +403,7 @@
+                 self.state = State::Ground
+             },
+             0x5D => {
+-                self.osc_raw.clear();
+-                self.osc_num_params = 0;
++                self.osc_reset();
+                 self.state = State::OscString
+             },
+             0x5E..=0x5F => self.state = State::SosPmApcString,
+@@ -411,8 +443,9 @@
                  self.osc_end(performer, byte);
                  self.state = State::Ground
              },
 +            // Kaava P9: as xterm.js, CAN and SUB abort the OSC: it is not dispatched.
              0x18 | 0x1A => {
 -                self.osc_end(performer, byte);
-+                self.osc_raw.clear();
-+                self.osc_num_params = 0;
++                self.osc_reset();
                  performer.execute(byte);
                  self.state = State::Ground
              },
-@@ -588,6 +611,117 @@
+@@ -428,7 +461,20 @@
+                         return;
+                     }
+                 }
+-                self.action_osc_put_param()
++                // Kaava P19: the first `;` ends the identifier; later ones are payload.
++                if self.osc_in_payload {
++                    self.osc_count(1);
++                } else {
++                    self.osc_in_payload = true;
++                }
++                if self.osc_over {
++                } else if self.osc_num_params + 1 >= MAX_OSC_PARAMS {
++                    // Kaava P19: the last parameter takes the rest, its `;`s included (upstream
++                    // dropped what came after the 16th, cutting a title or a URI short).
++                    self.osc_raw.push(byte);
++                } else {
++                    self.action_osc_put_param()
++                }
+             },
+             _ => self.action_osc_put(byte),
+         }
+@@ -548,14 +594,50 @@
+                 return;
+             }
+         }
+-        self.osc_raw.push(byte);
++        // Kaava P19: xterm.js counts the payload in UTF-16 code units: one per character, two
++        // for one past U+FFFF (a 4-byte UTF-8 sequence; the input is valid UTF-8, P18).
++        if self.osc_in_payload && (byte & 0xC0) != 0x80 {
++            self.osc_count(if byte >= 0xF0 { 2 } else { 1 });
++        }
++        if !self.osc_over {
++            self.osc_raw.push(byte);
++        }
+     }
+ 
+-    fn osc_end<P: Perform>(&mut self, performer: &mut P, byte: u8) {
+-        self.action_osc_put_param();
+-        self.osc_dispatch(performer, byte);
++    /// Kaava P19: `units` more of the payload; past [`OSC_PAYLOAD_LIMIT`] the OSC is dropped and
++    /// its buffer freed.
++    #[inline(always)]
++    fn osc_count(&mut self, units: usize) {
++        self.osc_payload += units;
++        if self.osc_payload > OSC_PAYLOAD_LIMIT && !self.osc_over {
++            self.osc_over = true;
++            self.osc_raw = Default::default();
++            self.osc_num_params = 0;
++        }
++    }
++
++    /// Kaava P19: a new (or aborted) OSC: nothing kept, nothing counted. A buffer a long one grew
++    /// is freed rather than kept for the session's lifetime.
++    #[inline]
++    fn osc_reset(&mut self) {
++        #[cfg(feature = "std")]
++        if self.osc_raw.capacity() > OSC_RAW_KEEP {
++            self.osc_raw = Vec::new();
++        }
+         self.osc_raw.clear();
+         self.osc_num_params = 0;
++        self.osc_payload = 0;
++        self.osc_in_payload = false;
++        self.osc_over = false;
++    }
++
++    fn osc_end<P: Perform>(&mut self, performer: &mut P, byte: u8) {
++        // Kaava P19: an OSC past the payload limit ends without effect.
++        if !self.osc_over {
++            self.action_osc_put_param();
++            self.osc_dispatch(performer, byte);
++        }
++        self.osc_reset();
+     }
+ 
+     /// Reset escape sequence parameters and intermediates.
+@@ -588,6 +670,116 @@
          }
      }
  
@@ -393,8 +498,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
 +            },
 +            (_, 0x9C) => self.state = State::Ground,
 +            (_, 0x9D) => {
-+                self.osc_raw.clear();
-+                self.osc_num_params = 0;
++                self.osc_reset();
 +                self.state = State::OscString;
 +            },
 +            (_, 0x9B) => {
@@ -416,7 +520,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
      /// Advance the parser state from ground.
      ///
      /// The ground state is handled separately since it can only be left using
-@@ -597,7 +731,22 @@
+@@ -597,7 +789,22 @@
      fn advance_ground<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) -> usize {
          // Find the next escape character.
          let num_bytes = bytes.len();
@@ -440,7 +544,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
  
          // If the next character is ESC, just process it and short-circuit.
          if plain_chars == 0 {
-@@ -611,6 +760,11 @@
+@@ -611,6 +818,11 @@
                  Self::ground_dispatch(performer, parsed);
                  let mut processed = plain_chars;
  
@@ -452,7 +556,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
                  // If there's another character, it must be escape so process it directly.
                  if processed < num_bytes {
                      self.state = State::Escape;
-@@ -644,7 +798,11 @@
+@@ -644,7 +856,11 @@
                          valid_bytes + len
                      },
                      None => {
@@ -465,7 +569,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
                              // Process bytes cut off by escape.
                              performer.print('�');
                              self.state = State::Escape;
-@@ -665,6 +823,17 @@
+@@ -665,6 +881,17 @@
          }
      }
  
@@ -483,7 +587,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
      /// Advance the parser while processing a partial utf8 codepoint.
      #[inline]
      fn advance_partial_utf8<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) -> usize {
-@@ -679,7 +848,7 @@
+@@ -679,7 +906,7 @@
              // If the entire buffer is valid, use the first character and continue parsing.
              Ok(parsed) => {
                  let c = unsafe { parsed.chars().next().unwrap_unchecked() };
@@ -492,7 +596,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
  
                  self.partial_utf8_len = 0;
                  c.len_utf8() - old_bytes
-@@ -695,10 +864,12 @@
+@@ -695,10 +922,12 @@
                          parsed.chars().next().unwrap_unchecked()
                      };
  
@@ -507,7 +611,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
                  }
  
                  match err.error_len() {
-@@ -720,8 +891,22 @@
+@@ -720,8 +949,22 @@
      /// Handle ground dispatch of print/execute for all characters in a string.
      #[inline]
      fn ground_dispatch<P: Perform>(performer: &mut P, text: &str) {
@@ -531,7 +635,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
                  '\x00'..='\x1f' | '\u{80}'..='\u{9f}' => performer.execute(c as u8),
                  _ => performer.print(c),
              }
-@@ -762,6 +947,14 @@
+@@ -762,6 +1005,14 @@
      /// Draw a character to the screen and update states.
      fn print(&mut self, _c: char) {}
  
@@ -546,3 +650,16 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
      /// Execute a C0 or C1 control function.
      fn execute(&mut self, _byte: u8) {}
  
+@@ -944,7 +1195,11 @@
+         match &dispatcher.dispatched[0] {
+             Sequence::Osc(params, _) => {
+                 assert_eq!(params.len(), MAX_OSC_PARAMS);
+-                assert!(params.iter().all(Vec::is_empty));
++                // Kaava P19: the last parameter takes the rest, its `;`s included (upstream
++                // expected every parameter empty: what came after the 16th was dropped).
++                assert!(params[..MAX_OSC_PARAMS - 1].iter().all(Vec::is_empty));
++                let rest = params::MAX_PARAMS + 1 - (MAX_OSC_PARAMS - 1);
++                assert_eq!(params[MAX_OSC_PARAMS - 1], b";".repeat(rest));
+             },
+             _ => panic!("expected osc sequence"),
+         }

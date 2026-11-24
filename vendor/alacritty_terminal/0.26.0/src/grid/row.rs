@@ -34,7 +34,7 @@ pub struct Row<T> {
     /// blank row or a shorter row drops entries), and a reflow copies entries by xterm.js's rule,
     /// which can give a cell another cell's string (`grid::xterm_reflow`).
     #[cfg_attr(feature = "serde", serde(skip))]
-    combined: Option<Box<Vec<(usize, Box<[char]>)>>>,
+    combined: Option<Box<Vec<(usize, Vec<char>)>>>,
 }
 
 impl<T: PartialEq> PartialEq for Row<T> {
@@ -173,12 +173,28 @@ impl<T> Row<T> {
 
     /// Kaava P7: the combined-string entries (xterm.js's `_combined`), by column.
     #[inline]
-    pub fn combined(&self) -> &[(usize, Box<[char]>)] {
+    pub fn combined(&self) -> &[(usize, Vec<char>)] {
         self.combined.as_deref().map_or(&[], Vec::as_slice)
     }
 
+    /// Kaava P19: appends `last` to the combined string of column `x` when that string is the
+    /// cell's string less it: `len - 1` chars long, starting with `base` and ending with `prev`
+    /// (the cell's own mark before `last`, or `base`). That is xterm.js's `addCodepointToCell`
+    /// on a combined cell, in amortized O(1); rebuilding the string for every mark made a run of
+    /// marks on one cell quadratic. Returns false, changing nothing, when the string is another.
+    pub fn push_combined(&mut self, x: usize, base: char, len: usize, prev: char, last: char) -> bool {
+        let Some(entries) = self.combined.as_mut() else { return false };
+        let Ok(at) = entries.binary_search_by_key(&x, |e| e.0) else { return false };
+        let entry = &mut entries[at].1;
+        if len >= 2 && entry.len() == len - 1 && entry.first() == Some(&base) && entry.last() == Some(&prev) {
+            entry.push(last);
+            return true;
+        }
+        false
+    }
+
     /// Kaava P7: sets the combined-string entry of column `x`.
-    pub fn set_combined(&mut self, x: usize, chars: Box<[char]>) {
+    pub fn set_combined(&mut self, x: usize, chars: Vec<char>) {
         let entries = self.combined.get_or_insert_with(Default::default);
         match entries.binary_search_by_key(&x, |e| e.0) {
             Ok(at) => entries[at].1 = chars,
