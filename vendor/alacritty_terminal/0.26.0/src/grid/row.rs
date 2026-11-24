@@ -152,6 +152,25 @@ impl<T> Row<T> {
         Row { inner: vec, occ, wrapped: false, combined: None }
     }
 
+    /// Kaava P24: cells `[start, end)` set to `fill`, past the row's end none. The cells from
+    /// `occ` on equal the row's last cell (P10), so when that one is `fill` they are left as they
+    /// are and `occ` stays: an erase to the end of a short line writes only up to its last used
+    /// cell, and the row's next reset has as few to clear.
+    pub fn fill_range(&mut self, start: usize, end: usize, fill: &T)
+    where
+        T: Clone + PartialEq,
+    {
+        let len = self.inner.len();
+        let end = min(end, len);
+        let stop = if self.occ < len && self.inner[len - 1] == *fill { min(end, self.occ) } else { end };
+        if start < stop {
+            for cell in &mut self.inner[start..stop] {
+                *cell = fill.clone();
+            }
+            self.occ = max(self.occ, stop);
+        }
+    }
+
     /// Kaava P10: [`Row::occ`]'s bound, read-only: every cell at or past it equals the row's last
     /// cell (a reader may stop there, as `Row::reset` does).
     #[inline]

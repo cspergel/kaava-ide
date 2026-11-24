@@ -181,9 +181,12 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
     }
 
-    /// Kaava P4: drops the `count` oldest history rows (`Term::drain_history`).
+    /// Kaava P4: drops the `count` oldest history rows (`Term::drain_history`). Kaava P24: they
+    /// stay cached for the rows the history grows by next (`Storage::shrink_lines_cached`).
     pub fn drop_oldest_history(&mut self, count: usize) {
-        self.decrease_scroll_limit(count);
+        let count = min(count, self.history_size());
+        self.raw.shrink_lines_cached(count);
+        self.display_offset = min(self.display_offset, self.history_size());
     }
 
     fn decrease_scroll_limit(&mut self, count: usize) {

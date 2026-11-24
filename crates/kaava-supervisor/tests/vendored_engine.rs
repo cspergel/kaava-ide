@@ -636,3 +636,62 @@ fn p23_the_main_scroll_region_is_readable_under_the_alternate_screen() {
     p.advance(&mut t, b"\x1b[?1049l");
     assert_eq!((t.main_scroll_region(), t.scroll_region()), (Line(1)..Line(4), Line(1)..Line(4)));
 }
+
+#[test]
+fn p24_drained_history_rows_are_kept_for_the_next_lines_then_freed_at_rest() {
+    // A flood scrolls rows into the history and the engine drains them to the cold part, step
+    // after step: the rows a drain drops are the ones the next step's lines need. They stay
+    // cached as many as the history grew by since the last drain, and a drain with no growth
+    // since gives them back (at rest a session keeps no more than before).
+    let (mut t, mut p) = xterm_term(120, 30, 5_000);
+    let lines = "y\r\n".repeat(600);
+    p.advance(&mut t, lines.as_bytes());
+    let row = 120 * std::mem::size_of::<Cell>();
+    let freed = |t: &mut Term<VoidListener>| {
+        let before = common::alloc::live();
+        t.drain_history(0, |_, _| {});
+        (before - common::alloc::live()) as i64
+    };
+    assert!(freed(&mut t) < 100 * row as i64, "the 600 drained rows stay cached");
+    // The next 600 lines take them: nothing new is allocated for their rows.
+    let grown = common::alloc::measure_growth(|| p.advance(&mut t, lines.as_bytes()));
+    assert!(grown < 100 * row, "600 more lines allocated {grown} bytes");
+    // Drained again, then once more with nothing new: the cache goes back to 64 rows.
+    freed(&mut t);
+    let at_rest = freed(&mut t);
+    assert!(at_rest > 500 * row as i64, "an idle drain freed only {at_rest} bytes");
+}
+
+#[test]
+fn p24_an_erase_to_the_end_writes_only_the_used_cells() {
+    // `line ESC[K` at 120 columns: the erase leaves the row's `occ` at the text, so its next
+    // reset clears 4 cells, not 120 (P10's invariant holds: the cells past it are the fill).
+    let (mut t, mut p) = xterm_term(120, 3, 100);
+    p.advance(&mut t, b"line\x1b[K");
+    assert_eq!(t.grid()[Line(0)].occ(), 4);
+    p.advance(&mut t, b"\r\n\x1b[44mab\x1b[K");
+    let row = &t.grid()[Line(1)];
+    assert_eq!(row.occ(), 120, "another background: every cell written");
+    check_occ(t.grid(), "after the erases");
+}
+
+#[test]
+#[ignore = "release: cargo test --release --test vendored_engine -- --ignored short_line_floods"]
+fn p24_short_line_floods_feed_fast_enough() {
+    // The review's I9: per scrolled row the engine cost about 0.22 us (a `yes` flood a third of a
+    // core). Engine::feed in 4 KiB chunks at 120x30, MiB/s floors well under what this machine
+    // measures after P24 and well over what it measured before (LF 2.7, CRLF 7.1, `y` 10.5,
+    // `line ESC[K` 18.8).
+    use kaava_supervisor::engine::Engine;
+    let cases: [(&str, &[u8], f64); 4] = [("LF", b"\n", 9.0), ("CRLF", b"\r\n", 20.0), ("yes", b"y\r\n", 20.0), ("line EL", b"line\x1b[K\r\n", 30.0)];
+    for (name, unit, floor) in cases {
+        let data = unit.repeat((8 << 20) / unit.len());
+        let mut e = Engine::new(120, 30);
+        data.chunks(4096).take(256).for_each(|c| e.feed(c));
+        let start = std::time::Instant::now();
+        data.chunks(4096).for_each(|c| e.feed(c));
+        let rate = data.len() as f64 / start.elapsed().as_secs_f64() / 1048576.0;
+        println!("{name}: {rate:.1} MiB/s");
+        assert!(rate > floor, "{name}: {rate:.1} MiB/s, floor {floor}");
+    }
+}

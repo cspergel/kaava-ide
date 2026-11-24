@@ -1041,6 +1041,8 @@ impl<T> Term<T> {
         };
         let history = grid.history_size();
         if history <= keep {
+            // Kaava P24: nothing to drain, but rows cached since and not used are given back.
+            grid.drop_oldest_history(0);
             return;
         }
         let oldest = -(history as i32);
@@ -1889,9 +1891,8 @@ impl<T> Term<T> {
         let cut_left = xterm && start > 0 && start <= cols && row[Column(start - 1)].flags.contains(Flags::WIDE_CHAR);
         // (`end < this.length`: on the alternate screen a row may be longer than the screen.)
         let cut_right = xterm && end > 0 && end < row.len() && row[Column(end - 1)].flags.contains(Flags::WIDE_CHAR);
-        for cell in &mut row[Column(start)..Column(end)] {
-            *cell = bg.into();
-        }
+        // Kaava P24: without rewriting the cells past `occ` that are already the fill.
+        row.fill_range(start, end, &bg.into());
         if cut_left {
             row[Column(start - 1)] = bg.into();
         }
