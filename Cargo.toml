@@ -22,6 +22,20 @@ tokio-tungstenite = "0.30"
 uuid = { version = "1", features = ["v4"] }
 windows-sys = "0.61"
 
+# The supervisor's release build: `cargo build -p kaava-supervisor --bin kaava-supervisor --profile
+# release-supervisor`, which apps/desktop/scripts/prepare-supervisor.mjs runs for a release desktop
+# and installs beside it. Fat LTO and one codegen unit speed up the engine's parse by 9-17 %
+# (docs/research/2026-11-24-platform-optimization.md, section 4) for about 16 s more per build. A
+# profile of its own, because `lto` cannot be set per package: the desktop's release build and
+# every test keep `release` and `dev` as they are.
+[profile.release-supervisor]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+# Stated, not inherited by chance: a panicking session engine is contained with `catch_unwind`
+# (session.rs `with_engine`), which `panic = "abort"` would turn into the end of every session.
+panic = "unwind"
+
 [patch.crates-io]
 # Kaava's patched copies: see vendor/*/README.md. Versions must match exactly.
 vte = { path = "vendor/vte/0.15.0" }

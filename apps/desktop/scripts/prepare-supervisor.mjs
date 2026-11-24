@@ -3,29 +3,42 @@
 // `node scripts/prepare-supervisor.mjs --release`, not `pnpm dev --release`, which hands them to vite),
 // in the target directory cargo uses (CARGO_TARGET_DIR, else <repo>/target), and checks that the
 // bundled ConPTY (conpty.dll + OpenConsole.exe, which the supervisor's build script puts there)
-// sits next to it.
+// sits next to it. A release supervisor is built with its own profile, `release-supervisor` (fat
+// LTO: the workspace Cargo.toml), into target/release-supervisor/, and installed from there, with
+// its ConPTY, into target/release/ beside the desktop exe.
 //
 // A running supervisor locks its exe, and stopping it ends every live session, so it is never
 // stopped up front. The build runs first; a build with nothing to do succeeds even while the exe
-// runs. Only if cargo then fails because the exe is in use, and the supervisor of this state
-// directory (KAAVA_STATE_DIR, else %LOCALAPPDATA%\Kaava) runs that very exe, is it stopped, with
-// a loud warning and the number of sessions that end, and the build retried. The decisions are in
-// prepare-supervisor-lib.mjs.
+// runs, and so does an install with nothing new. Only if cargo (or the install) then fails because
+// the exe is in use, and the supervisor of this state directory (KAAVA_STATE_DIR, else
+// %LOCALAPPDATA%\Kaava) runs that very exe, is it stopped, with a loud warning and the number of
+// sessions that end, and the build retried. The decisions are in prepare-supervisor-lib.mjs.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterFailedBuild, missingConpty, stopWarning, supervisorExe, supervisorProfile } from './prepare-supervisor-lib.mjs';
+import {
+  afterFailedBuild,
+  afterLockedExe,
+  buildArgs,
+  builtExe,
+  installSupervisor,
+  missingConpty,
+  stopWarning,
+  supervisorExe,
+  supervisorProfile,
+} from './prepare-supervisor-lib.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 // The desktop exe's profile (see supervisorProfile: Tauri sets no TAURI_ENV_DEBUG for a release build).
 const release = supervisorProfile(process.env, process.argv.slice(2)) === 'release';
 const exe = supervisorExe(root, process.env, release);
+const built = builtExe(root, process.env, release);
 const stateDir = process.env.KAAVA_STATE_DIR || path.join(process.env.LOCALAPPDATA ?? '', 'Kaava');
 
 /** Runs cargo; its stderr is shown as it comes and also returned, to look for the lock error. */
 function build() {
-  const args = ['build', '-p', 'kaava-supervisor', ...(release ? ['--release'] : []), ...(process.stderr.isTTY ? ['--color', 'always'] : [])];
+  const args = [...buildArgs(release), ...(process.stderr.isTTY ? ['--color', 'always'] : [])];
   const r = spawnSync('cargo', args, { cwd: root, stdio: ['inherit', 'inherit', 'pipe'], encoding: 'utf8' });
   if (r.error) throw r.error;
   process.stderr.write(r.stderr);
@@ -80,6 +93,20 @@ function countSessions(ep) {
   });
 }
 
+/** A release build's install next to the desktop exe (a debug one is built there): see installSupervisor. */
+function install() {
+  if (!release) return { ok: true, copied: [] };
+  const r = installSupervisor(path.dirname(built), path.dirname(exe), {
+    readFile: (p) => readFileSync(p),
+    makeDir: (p) => mkdirSync(p, { recursive: true }),
+    removeFile: (p) => unlinkSync(p),
+    copyFile: (s, d) => copyFileSync(s, d),
+  });
+  if (r.ok && r.copied.length > 0) console.error(`prepare-supervisor: installed ${r.copied.join(', ')} in ${path.dirname(exe)}`);
+  if (!r.ok) console.error(`prepare-supervisor: could not install ${r.file}: ${r.error}`);
+  return r;
+}
+
 /** Exits: 0 if the supervisor and its bundled ConPTY are in place. */
 function finish(ok) {
   if (!ok) process.exit(1);
@@ -91,23 +118,21 @@ function finish(ok) {
   process.exit(0);
 }
 
-console.error(`prepare-supervisor: building the ${release ? 'release' : 'debug'} kaava-supervisor (${exe})`);
+console.error(`prepare-supervisor: building the ${release ? 'release' : 'debug'} kaava-supervisor (${built})`);
 const first = build();
-if (first.ok) finish(true);
+const installed = first.ok ? install() : null;
+if (installed?.ok) finish(true);
+if (installed && !installed.locked) process.exit(1);
 
 const ep = readEndpoint();
-const step = afterFailedBuild({
-  output: first.output,
-  exe,
-  stateDir,
-  endpointPid: ep?.pid ?? null,
-  endpointImage: ep ? imageOf(ep.pid) : null,
-});
+const running = { stateDir, endpointPid: ep?.pid ?? null, endpointImage: ep ? imageOf(ep.pid) : null };
+const step = installed ? afterLockedExe({ exe: installed.file, ...running, by: 'install' }) : afterFailedBuild({ output: first.output, exe: built, ...running });
 if (step.do === 'fail') {
   console.error(`\nprepare-supervisor: ${step.message}`);
   process.exit(1);
 }
 console.error(`\n${stopWarning(step.pid, await countSessions(ep))}\n`);
-const stopped = spawnSync(exe, ['stop'], { stdio: 'inherit' });
+// The exe that is locked is the one the supervisor runs (afterLockedExe checked).
+const stopped = spawnSync(installed ? installed.file : built, ['stop'], { stdio: 'inherit' });
 if (stopped.status !== 0) process.exit(stopped.status ?? 1);
-finish(build().ok);
+finish(build().ok && install().ok);

@@ -1,5 +1,20 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { afterFailedBuild, lockedExe, missingConpty, samePath, stopWarning, supervisorExe, supervisorProfile } from './prepare-supervisor-lib.mjs';
+import {
+  INSTALLED,
+  RELEASE_PROFILE,
+  afterFailedBuild,
+  afterLockedExe,
+  buildArgs,
+  builtExe,
+  installSupervisor,
+  lockedExe,
+  missingConpty,
+  samePath,
+  stopWarning,
+  supervisorExe,
+  supervisorProfile,
+} from './prepare-supervisor-lib.mjs';
 
 const EXE = 'C:\\repo\\target\\debug\\kaava-supervisor.exe';
 const STATE = 'C:\\Users\\me\\AppData\\Local\\Kaava';
@@ -89,6 +104,114 @@ describe('supervisorExe', () => {
     expect(supervisorExe(root, { CARGO_TARGET_DIR: 'D:\\scratch\\t' }, false)).toBe('D:\\scratch\\t\\debug\\kaava-supervisor.exe');
     expect(supervisorExe(root, { CARGO_TARGET_DIR: 'out' }, true)).toBe('C:\\repo\\out\\release\\kaava-supervisor.exe');
     expect(supervisorExe(root, { CARGO_TARGET_DIR: '' }, false)).toBe('C:\\repo\\target\\debug\\kaava-supervisor.exe');
+  });
+});
+
+describe('the release build (RELEASE_PROFILE)', () => {
+  const root = 'C:\\repo';
+
+  it('builds the supervisor alone with the LTO profile; debug builds as before', () => {
+    expect(buildArgs(true)).toEqual(['build', '-p', 'kaava-supervisor', '--bin', 'kaava-supervisor', '--profile', 'release-supervisor']);
+    expect(buildArgs(false)).toEqual(['build', '-p', 'kaava-supervisor']);
+  });
+
+  it("is built in the profile's own directory and installed beside the release desktop exe", () => {
+    expect(builtExe(root, {}, true)).toBe('C:\\repo\\target\\release-supervisor\\kaava-supervisor.exe');
+    expect(supervisorExe(root, {}, true)).toBe('C:\\repo\\target\\release\\kaava-supervisor.exe');
+    expect(builtExe(root, { CARGO_TARGET_DIR: 'D:\\t' }, true)).toBe('D:\\t\\release-supervisor\\kaava-supervisor.exe');
+    expect(builtExe(root, {}, false)).toBe(supervisorExe(root, {}, false));
+  });
+
+  it('is the profile the workspace defines: fat LTO, one codegen unit, panics unwinding', () => {
+    const toml = readFileSync(new URL('../../../Cargo.toml', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    const section = toml.split(`\n[profile.${RELEASE_PROFILE}]\n`)[1]?.split('\n[')[0] ?? '';
+    const settings = Object.fromEntries(
+      section
+        .split('\n')
+        .filter((l) => /^[a-z-]+ = /.test(l))
+        .map((l) => l.split(' = ')),
+    );
+    expect(settings).toEqual({ inherits: '"release"', lto: '"fat"', 'codegen-units': '1', panic: '"unwind"' });
+  });
+});
+
+describe('installSupervisor', () => {
+  const FROM = 'C:\\t\\release-supervisor';
+  const TO = 'C:\\t\\release';
+  /**
+   * A fake file system: `files` by path; `locked` paths refuse to be replaced, as a running exe
+   * does; `dirs` are the directories that exist (a copy into another fails, as copyFileSync does).
+   */
+  function fakeFs(files, locked = new Set(), dirs = new Set([FROM, TO])) {
+    const copies = [];
+    const removed = [];
+    return {
+      copies,
+      removed,
+      dirs,
+      makeDir: (p) => dirs.add(p),
+      removeFile: (p) => {
+        if (locked.has(p)) throw Object.assign(new Error(`EPERM: operation not permitted, unlink '${p}'`), { code: 'EPERM' });
+        files.delete(p);
+        removed.push(p);
+      },
+      readFile: (p) => {
+        if (!files.has(p)) throw Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' });
+        return Buffer.from(files.get(p));
+      },
+      copyFile: (src, dest) => {
+        if (!files.has(src)) throw Object.assign(new Error(`ENOENT: ${src}`), { code: 'ENOENT' });
+        if (!dirs.has(dest.slice(0, dest.lastIndexOf('\\')))) throw Object.assign(new Error(`ENOENT: no such file or directory, copyfile '${src}' -> '${dest}'`), { code: 'ENOENT' });
+        if (files.has(dest)) throw new Error(`${dest} was written into, not replaced`);
+        if (locked.has(dest)) throw Object.assign(new Error(`EBUSY: resource busy or locked, copyfile '${src}' -> '${dest}'`), { code: 'EBUSY' });
+        files.set(dest, files.get(src));
+        copies.push(dest);
+      },
+    };
+  }
+  const built = () => new Map(INSTALLED.map((n) => [`${FROM}\\${n}`, `new ${n}`]));
+
+  it('copies the supervisor and its ConPTY next to the desktop exe', () => {
+    const fs = fakeFs(built());
+    expect(installSupervisor(FROM, TO, fs)).toEqual({ ok: true, copied: ['kaava-supervisor.exe', 'conpty.dll', 'OpenConsole.exe'] });
+    expect(fs.copies).toEqual(INSTALLED.map((n) => `${TO}\\${n}`));
+  });
+
+  it('makes the directory in a target where no release desktop was built yet', () => {
+    const fs = fakeFs(built(), new Set(), new Set([FROM]));
+    expect(installSupervisor(FROM, TO, fs)).toEqual({ ok: true, copied: ['kaava-supervisor.exe', 'conpty.dll', 'OpenConsole.exe'] });
+    expect(fs.dirs.has(TO)).toBe(true);
+  });
+
+  it('skips what is already there byte for byte, so a running supervisor (locked) is no obstacle', () => {
+    const files = built();
+    for (const n of INSTALLED) files.set(`${TO}\\${n}`, `new ${n}`);
+    const fs = fakeFs(files, new Set(INSTALLED.map((n) => `${TO}\\${n}`)));
+    expect(installSupervisor(FROM, TO, fs)).toEqual({ ok: true, copied: [] });
+  });
+
+  it('replaces an older copy, and says when the one to replace is in use', () => {
+    const files = built();
+    files.set(`${TO}\\conpty.dll`, 'new conpty.dll');
+    files.set(`${TO}\\kaava-supervisor.exe`, 'old');
+    const fresh = fakeFs(new Map(files));
+    expect(installSupervisor(FROM, TO, fresh)).toEqual({ ok: true, copied: ['kaava-supervisor.exe', 'OpenConsole.exe'] });
+    expect(fresh.removed).toEqual([`${TO}\\kaava-supervisor.exe`]); // replaced (cargo's outputs are hard links), not written into
+    const r = installSupervisor(FROM, TO, fakeFs(files, new Set([`${TO}\\kaava-supervisor.exe`])));
+    expect(r).toMatchObject({ ok: false, file: `${TO}\\kaava-supervisor.exe`, locked: true });
+  });
+
+  it('a build that produced nothing to install is a failure, not a lock', () => {
+    const r = installSupervisor(FROM, TO, fakeFs(new Map()));
+    expect(r).toMatchObject({ ok: false, file: `${TO}\\kaava-supervisor.exe`, locked: false });
+  });
+
+  it('an install blocked by the running supervisor of this state directory stops it, as a locked build does', () => {
+    const exe = `${TO}\\kaava-supervisor.exe`;
+    expect(afterLockedExe({ exe, stateDir: STATE, endpointPid: 7, endpointImage: exe, by: 'install' })).toEqual({ do: 'stop-and-retry', pid: 7 });
+    const other = afterLockedExe({ exe, stateDir: STATE, endpointPid: 7, endpointImage: 'C:\\elsewhere\\kaava-supervisor.exe', by: 'install' });
+    expect(other.do).toBe('fail');
+    expect(other.message).toContain('is in use, so the install could not replace it.');
   });
 });
 

@@ -40,13 +40,76 @@ export function supervisorProfile(env, argv) {
 }
 
 /**
- * Where cargo puts kaava-supervisor.exe: `<target>/<debug|release>/`, with `<target>` taken from
- * CARGO_TARGET_DIR as cargo takes it (relative to the directory cargo runs in, the repo root)
- * and `<root>/target` without it.
+ * The cargo profile a release supervisor is built with (fat LTO, one codegen unit: the workspace
+ * Cargo.toml). Its output lands in `<target>/release-supervisor/`, and is installed from there
+ * next to the release desktop exe (`installSupervisor`).
+ */
+export const RELEASE_PROFILE = 'release-supervisor';
+
+/** The cargo arguments that build the supervisor (`release`: with RELEASE_PROFILE, its exe alone). */
+export function buildArgs(release) {
+  return ['build', '-p', 'kaava-supervisor', ...(release ? ['--bin', 'kaava-supervisor', '--profile', RELEASE_PROFILE] : [])];
+}
+
+/** The target directory cargo uses: CARGO_TARGET_DIR as cargo takes it (relative to the repo root, where cargo runs), else `<root>/target`. */
+function targetDir(root, env) {
+  return env.CARGO_TARGET_DIR ? path.win32.resolve(root, env.CARGO_TARGET_DIR) : path.win32.join(root, 'target');
+}
+
+/**
+ * Where the desktop exe looks for kaava-supervisor.exe (next to itself): `<target>/<debug|release>/`.
+ * A debug build is put there by cargo; a release one is installed there from `builtExe`.
  */
 export function supervisorExe(root, env, release) {
-  const target = env.CARGO_TARGET_DIR ? path.win32.resolve(root, env.CARGO_TARGET_DIR) : path.win32.join(root, 'target');
-  return path.win32.join(target, release ? 'release' : 'debug', 'kaava-supervisor.exe');
+  return path.win32.join(targetDir(root, env), release ? 'release' : 'debug', 'kaava-supervisor.exe');
+}
+
+/** Where cargo puts kaava-supervisor.exe: `supervisorExe`'s for debug, `<target>/release-supervisor/` for release. */
+export function builtExe(root, env, release) {
+  return path.win32.join(targetDir(root, env), release ? RELEASE_PROFILE : 'debug', 'kaava-supervisor.exe');
+}
+
+/** The files a release build installs next to the desktop exe: the supervisor and its ConPTY. */
+export const INSTALLED = ['kaava-supervisor.exe', 'conpty.dll', 'OpenConsole.exe'];
+
+/**
+ * Copies each of INSTALLED from `fromDir` to `toDir`, skipping a file already there byte for byte
+ * (a running supervisor locks its exe, and its sessions their OpenConsole.exe: an install with
+ * nothing new succeeds while they run). A file that differs is removed, then copied: replaced, not
+ * written into, because cargo hard-links its outputs and writing into a link changes every name
+ * it has. `toDir` is made if it is missing (a target directory with no release desktop built yet).
+ * `fs`: `makeDir(path)` (recursive), `readFile(path)` (a Buffer, or throws ENOENT),
+ * `removeFile(path)` and `copyFile(src, dest)`.
+ * @returns {{ ok: true, copied: string[] } | { ok: false, file: string, locked: boolean, error: string }}
+ *   `locked`: the copy failed because the destination is in use (EBUSY, EPERM, EACCES).
+ */
+export function installSupervisor(fromDir, toDir, fs) {
+  const copied = [];
+  try {
+    fs.makeDir(toDir);
+  } catch (e) {
+    return { ok: false, file: toDir, locked: false, error: String(e?.message ?? e) };
+  }
+  for (const name of INSTALLED) {
+    const src = path.win32.join(fromDir, name);
+    const dest = path.win32.join(toDir, name);
+    let have = null;
+    try {
+      have = fs.readFile(dest);
+    } catch {
+      /* not there yet */
+    }
+    try {
+      if (have !== null && have.equals(fs.readFile(src))) continue;
+      if (have !== null) fs.removeFile(dest);
+      fs.copyFile(src, dest);
+      copied.push(name);
+    } catch (e) {
+      const code = e?.code ?? '';
+      return { ok: false, file: dest, locked: ['EBUSY', 'EPERM', 'EACCES'].includes(code), error: String(e?.message ?? e) };
+    }
+  }
+  return { ok: true, copied };
 }
 
 /**
@@ -73,7 +136,15 @@ export function samePath(a, b) {
  */
 export function afterFailedBuild({ output, exe, stateDir, endpointPid, endpointImage }) {
   if (!lockedExe(output, exe)) return { do: 'fail', message: 'cargo build failed (see above).' };
-  const locked = `${exe} is in use, so cargo could not replace it.`;
+  return afterLockedExe({ exe, stateDir, endpointPid, endpointImage, by: 'cargo' });
+}
+
+/**
+ * What to do once `exe` could not be replaced because it is in use (by cargo, or by the install of
+ * a release build: `by`), as afterFailedBuild decides it.
+ */
+export function afterLockedExe({ exe, stateDir, endpointPid, endpointImage, by = 'cargo' }) {
+  const locked = `${exe} is in use, so ${by === 'cargo' ? 'cargo' : 'the install'} could not replace it.`;
   if (endpointPid === null || endpointImage === null) {
     return {
       do: 'fail',
