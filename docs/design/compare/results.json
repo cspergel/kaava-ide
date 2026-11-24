@@ -1,0 +1,701 @@
+[
+ {
+  "name": "s01-agents",
+  "status": "built",
+  "checks": {
+   "layout": [
+    {
+     "check": "top bar height",
+     "app": 48,
+     "prototype": 48,
+     "ok": true
+    },
+    {
+     "check": "sidebar width",
+     "app": 228,
+     "prototype": 228,
+     "ok": true
+    },
+    {
+     "check": "header height",
+     "app": 52,
+     "prototype": 52,
+     "ok": true
+    },
+    {
+     "check": "tab row height",
+     "app": 40,
+     "prototype": 40,
+     "ok": true
+    },
+    {
+     "check": "rail width",
+     "app": 284,
+     "prototype": 284,
+     "ok": true
+    },
+    {
+     "check": "status bar height",
+     "app": 30,
+     "prototype": 30,
+     "ok": true
+    },
+    {
+     "check": "terminal panel left",
+     "app": 244,
+     "prototype": 244,
+     "ok": true
+    },
+    {
+     "check": "terminal panel top",
+     "app": 140,
+     "prototype": 140,
+     "ok": true
+    },
+    {
+     "check": "terminal panel width",
+     "app": 888,
+     "prototype": 888,
+     "ok": true
+    },
+    {
+     "check": "terminal panel height",
+     "app": 718,
+     "prototype": 718,
+     "ok": true
+    }
+   ],
+   "colour": [
+    {
+     "check": "top bar",
+     "app": "#071224",
+     "prototype": "#071224",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "sidebar",
+     "app": "#0a1426",
+     "prototype": "#0a1426",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "header",
+     "app": "#020914",
+     "prototype": "#020914",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "rail",
+     "app": "#0a1426",
+     "prototype": "#0e192e",
+     "deltaE": 3.32,
+     "ok": false
+    },
+    {
+     "check": "status bar",
+     "app": "#071224",
+     "prototype": "#071224",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "terminal",
+     "app": "#071227",
+     "prototype": "#071227",
+     "deltaE": 0.0,
+     "ok": true
+    }
+   ]
+  }
+ },
+ {
+  "name": "s01-focus",
+  "status": "built",
+  "checks": {
+   "layout": [
+    {
+     "check": "top bar height",
+     "app": 48,
+     "prototype": 48,
+     "ok": true
+    },
+    {
+     "check": "sidebar width",
+     "app": 56,
+     "prototype": 56,
+     "ok": true
+    },
+    {
+     "check": "header height",
+     "app": 52,
+     "prototype": 52,
+     "ok": true
+    },
+    {
+     "check": "tab row height",
+     "app": 40,
+     "prototype": 40,
+     "ok": true
+    },
+    {
+     "check": "rail width",
+     "app": null,
+     "prototype": null,
+     "ok": true
+    },
+    {
+     "check": "status bar height",
+     "app": 30,
+     "prototype": 30,
+     "ok": true
+    },
+    {
+     "check": "terminal panel left",
+     "app": 72,
+     "prototype": 72,
+     "ok": true
+    },
+    {
+     "check": "terminal panel top",
+     "app": 140,
+     "prototype": 140,
+     "ok": true
+    },
+    {
+     "check": "terminal panel width",
+     "app": 1352,
+     "prototype": 1352,
+     "ok": true
+    },
+    {
+     "check": "terminal panel height",
+     "app": 718,
+     "prototype": 718,
+     "ok": true
+    }
+   ],
+   "colour": [
+    {
+     "check": "top bar",
+     "app": "#071224",
+     "prototype": "#071224",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "sidebar",
+     "app": "#0a1426",
+     "prototype": "#0a1426",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "header",
+     "app": "#020914",
+     "prototype": "#020914",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "status bar",
+     "app": "#071224",
+     "prototype": "#071224",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "terminal",
+     "app": "#071227",
+     "prototype": "#071227",
+     "deltaE": 0.0,
+     "ok": true
+    }
+   ]
+  }
+ },
+ {
+  "name": "s01-dev",
+  "status": "not built"
+ },
+ {
+  "name": "customize-layout",
+  "status": "not built"
+ },
+ {
+  "name": "plan-preview",
+  "status": "not built"
+ },
+ {
+  "name": "peek-agent",
+  "status": "not built"
+ },
+ {
+  "name": "attention-queue",
+  "status": "built",
+  "checks": {
+   "layout": [
+    {
+     "check": "top bar height",
+     "app": 48,
+     "prototype": 48,
+     "ok": true
+    },
+    {
+     "check": "sidebar width",
+     "app": 228,
+     "prototype": 228,
+     "ok": true
+    },
+    {
+     "check": "header height",
+     "app": 52,
+     "prototype": 52,
+     "ok": true
+    },
+    {
+     "check": "tab row height",
+     "app": 40,
+     "prototype": 40,
+     "ok": true
+    },
+    {
+     "check": "rail width",
+     "app": 284,
+     "prototype": 284,
+     "ok": true
+    },
+    {
+     "check": "status bar height",
+     "app": 30,
+     "prototype": 30,
+     "ok": true
+    },
+    {
+     "check": "terminal panel left",
+     "app": 244,
+     "prototype": 244,
+     "ok": true
+    },
+    {
+     "check": "terminal panel top",
+     "app": 140,
+     "prototype": 140,
+     "ok": true
+    },
+    {
+     "check": "terminal panel width",
+     "app": 888,
+     "prototype": 888,
+     "ok": true
+    },
+    {
+     "check": "terminal panel height",
+     "app": 718,
+     "prototype": 718,
+     "ok": true
+    }
+   ],
+   "colour": [
+    {
+     "check": "top bar",
+     "app": "#071224",
+     "prototype": "#071224",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "sidebar",
+     "app": "#0a1426",
+     "prototype": "#0a1426",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "header",
+     "app": "#020914",
+     "prototype": "#020914",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "rail",
+     "app": "#0a1426",
+     "prototype": "#0e192e",
+     "deltaE": 3.32,
+     "ok": false
+    },
+    {
+     "check": "status bar",
+     "app": "#071224",
+     "prototype": "#071224",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "terminal",
+     "app": "#071227",
+     "prototype": "#121e34",
+     "deltaE": 5.71,
+     "ok": false
+    }
+   ]
+  }
+ },
+ {
+  "name": "s01-light-agents",
+  "status": "built",
+  "checks": {
+   "layout": [
+    {
+     "check": "top bar height",
+     "app": 48,
+     "prototype": 48,
+     "ok": true
+    },
+    {
+     "check": "sidebar width",
+     "app": 228,
+     "prototype": 228,
+     "ok": true
+    },
+    {
+     "check": "header height",
+     "app": 52,
+     "prototype": 52,
+     "ok": true
+    },
+    {
+     "check": "tab row height",
+     "app": 40,
+     "prototype": 40,
+     "ok": true
+    },
+    {
+     "check": "rail width",
+     "app": 284,
+     "prototype": 284,
+     "ok": true
+    },
+    {
+     "check": "status bar height",
+     "app": 30,
+     "prototype": 30,
+     "ok": true
+    },
+    {
+     "check": "terminal panel left",
+     "app": 244,
+     "prototype": 244,
+     "ok": true
+    },
+    {
+     "check": "terminal panel top",
+     "app": 140,
+     "prototype": 140,
+     "ok": true
+    },
+    {
+     "check": "terminal panel width",
+     "app": 888,
+     "prototype": 888,
+     "ok": true
+    },
+    {
+     "check": "terminal panel height",
+     "app": 718,
+     "prototype": 718,
+     "ok": true
+    }
+   ],
+   "colour": [
+    {
+     "check": "top bar",
+     "app": "#f2ede2",
+     "prototype": "#f2ede2",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "sidebar",
+     "app": "#f7f3ea",
+     "prototype": "#f7f3ea",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "header",
+     "app": "#e6e0d2",
+     "prototype": "#e6e0d2",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "rail",
+     "app": "#f7f3ea",
+     "prototype": "#fdfbf6",
+     "deltaE": 3.49,
+     "ok": false
+    },
+    {
+     "check": "status bar",
+     "app": "#f2ede2",
+     "prototype": "#f2ede2",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "terminal",
+     "app": "#071227",
+     "prototype": "#071227",
+     "deltaE": 0.0,
+     "ok": true
+    }
+   ]
+  }
+ },
+ {
+  "name": "sidebar-alerts",
+  "status": "built",
+  "checks": {
+   "layout": [
+    {
+     "check": "top bar height",
+     "app": 48,
+     "prototype": 48,
+     "ok": true
+    },
+    {
+     "check": "sidebar width",
+     "app": 228,
+     "prototype": 228,
+     "ok": true
+    },
+    {
+     "check": "header height",
+     "app": 52,
+     "prototype": 52,
+     "ok": true
+    },
+    {
+     "check": "tab row height",
+     "app": 40,
+     "prototype": 40,
+     "ok": true
+    },
+    {
+     "check": "rail width",
+     "app": 284,
+     "prototype": 284,
+     "ok": true
+    },
+    {
+     "check": "status bar height",
+     "app": 30,
+     "prototype": 30,
+     "ok": true
+    },
+    {
+     "check": "terminal panel left",
+     "app": 244,
+     "prototype": 244,
+     "ok": true
+    },
+    {
+     "check": "terminal panel top",
+     "app": 140,
+     "prototype": 140,
+     "ok": true
+    },
+    {
+     "check": "terminal panel width",
+     "app": 888,
+     "prototype": 888,
+     "ok": true
+    },
+    {
+     "check": "terminal panel height",
+     "app": 718,
+     "prototype": 718,
+     "ok": true
+    }
+   ],
+   "colour": [
+    {
+     "check": "top bar",
+     "app": "#071224",
+     "prototype": "#071224",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "sidebar",
+     "app": "#0a1426",
+     "prototype": "#0a1426",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "header",
+     "app": "#020914",
+     "prototype": "#020914",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "rail",
+     "app": "#0a1426",
+     "prototype": "#0e192e",
+     "deltaE": 3.32,
+     "ok": false
+    },
+    {
+     "check": "status bar",
+     "app": "#071224",
+     "prototype": "#071224",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "terminal",
+     "app": "#071227",
+     "prototype": "#071227",
+     "deltaE": 0.0,
+     "ok": true
+    }
+   ]
+  }
+ },
+ {
+  "name": "split-focus-watch",
+  "status": "built",
+  "checks": {
+   "layout": [
+    {
+     "check": "top bar height",
+     "app": 48,
+     "prototype": 48,
+     "ok": true
+    },
+    {
+     "check": "sidebar width",
+     "app": 228,
+     "prototype": 228,
+     "ok": true
+    },
+    {
+     "check": "header height",
+     "app": 52,
+     "prototype": 52,
+     "ok": true
+    },
+    {
+     "check": "tab row height",
+     "app": 40,
+     "prototype": 40,
+     "ok": true
+    },
+    {
+     "check": "rail width",
+     "app": 284,
+     "prototype": 284,
+     "ok": true
+    },
+    {
+     "check": "status bar height",
+     "app": 30,
+     "prototype": 30,
+     "ok": true
+    },
+    {
+     "check": "terminal panel left",
+     "app": 244,
+     "prototype": 244,
+     "ok": true
+    },
+    {
+     "check": "terminal panel top",
+     "app": 140,
+     "prototype": 140,
+     "ok": true
+    },
+    {
+     "check": "terminal panel width",
+     "app": 888,
+     "prototype": 888,
+     "ok": true
+    },
+    {
+     "check": "terminal panel height",
+     "app": 718,
+     "prototype": 718,
+     "ok": true
+    },
+    {
+     "check": "pane header height",
+     "app": 58,
+     "prototype": 58,
+     "ok": true
+    }
+   ],
+   "colour": [
+    {
+     "check": "top bar",
+     "app": "#071224",
+     "prototype": "#071224",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "sidebar",
+     "app": "#0a1426",
+     "prototype": "#0a1426",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "header",
+     "app": "#020914",
+     "prototype": "#020914",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "rail",
+     "app": "#0a1426",
+     "prototype": "#0e192e",
+     "deltaE": 3.32,
+     "ok": false
+    },
+    {
+     "check": "status bar",
+     "app": "#071224",
+     "prototype": "#071224",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "terminal",
+     "app": "#071227",
+     "prototype": "#071227",
+     "deltaE": 0.0,
+     "ok": true
+    }
+   ]
+  }
+ },
+ {
+  "name": "split-collision",
+  "status": "not built"
+ },
+ {
+  "name": "build-map",
+  "status": "not built"
+ },
+ {
+  "name": "build-map-revision",
+  "status": "not built"
+ }
+]
