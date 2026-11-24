@@ -8,6 +8,7 @@ import { AttentionQueue, Toast } from './Alerts';
 import { Header, ProjectMenu, TopBar } from './Header';
 import { Popover, type CloseReason } from './Popover';
 import { PathBox, Sidebar } from './Sidebar';
+import { Rail } from './Rail';
 import { StatusBar } from './StatusBar';
 import { NewSessionButton, NewSessionMenu, SessionMenu, TerminalStrip } from './TerminalStrip';
 import './shell.css';
@@ -32,16 +33,6 @@ function Empty({ store, actions }: Props): JSX.Element | null {
         ))}
       </span>
     </div>
-  );
-}
-
-function Rail({ store }: Props): JSX.Element {
-  const project = store.projects.value.find((p) => p.key === store.current.value);
-  return (
-    <>
-      <h2>{project ? `Sessions in ${project.name}` : 'Sessions'}</h2>
-      <p class="note">Subagents and teammates appear here once Kaava can read Claude's session transcripts.</p>
-    </>
   );
 }
 

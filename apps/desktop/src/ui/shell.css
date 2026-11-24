@@ -177,6 +177,27 @@
 .app[data-layout="focus"] .rail { display: none; }
 .rail h2 { margin: 0 0 var(--k-space-4); font-size: var(--k-fs-lg); font-weight: var(--k-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rail .note { margin: 0; color: var(--k-text-muted); font-size: var(--k-fs-sm); }
+/* The rail scrolls on its own; the cards and the activity list never move the terminal. */
+.rail-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--k-space-4); }
+.rail h3 { margin: var(--k-space-4) 0 0; font-size: var(--k-fs-sm); font-weight: var(--k-fw-semibold); color: var(--k-text-secondary); }
+.rail .cards, .rail .activity { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.rail .cards { gap: var(--k-space-3); }
+.rail .card {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--k-space-2) var(--k-space-4);
+  padding: var(--k-space-4) var(--k-space-5); background: var(--k-surface-2); border: 1px solid var(--k-border-subtle); border-radius: var(--k-radius-lg);
+}
+.rail .card[aria-current="true"] { border-color: var(--k-border-accent); }
+.rail .ident { width: 10px; height: 10px; border-radius: var(--k-radius-pill); background: var(--ident); }
+.ident-1 { --ident: var(--k-identity-1); } .ident-2 { --ident: var(--k-identity-2); } .ident-3 { --ident: var(--k-identity-3); } .ident-4 { --ident: var(--k-identity-4); }
+.ident-5 { --ident: var(--k-identity-5); } .ident-6 { --ident: var(--k-identity-6); } .ident-7 { --ident: var(--k-identity-7); } .ident-8 { --ident: var(--k-identity-8); }
+.rail .who { display: flex; flex-direction: column; min-width: 0; }
+.rail .who .title { font-weight: var(--k-fw-medium); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rail .who .program { font-size: var(--k-fs-xs); color: var(--k-text-muted); }
+.rail .card .acts { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: var(--k-space-2); }
+.rail .card .acts .btn { height: 26px; font-size: var(--k-fs-sm); padding: 0 var(--k-space-5); }
+.rail .activity { gap: var(--k-space-2); font-size: var(--k-fs-sm); }
+.rail .activity time { color: var(--k-text-muted); font-variant-numeric: tabular-nums; }
+.rail .activity .name { color: var(--k-text-secondary); }
 
 /* ============ status bar ============ */
 .statusbar {

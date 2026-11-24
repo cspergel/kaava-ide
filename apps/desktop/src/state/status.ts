@@ -101,6 +101,19 @@ export interface ToastView {
   until: number | null;
 }
 
+/** A session's state changed (the rail's Recent Activity). */
+export interface ActivityItem {
+  session: SessionId;
+  /** Its title then, or "S01". */
+  name: string;
+  state: SessionState;
+  word: string;
+  at: number;
+}
+
+/** Recent Activity keeps this many changes per project. */
+export const RECENT_MAX = 8;
+
 export interface StatusView {
   current: ProjectKey | null;
   sessions: Map<SessionId, SessionView>;
@@ -111,6 +124,8 @@ export interface StatusView {
   bell: number;
   queue: { needsYou: QueueItem[]; failed: QueueItem[]; finished: QueueItem[]; working: QueueItem[] };
   toast: ToastView | null;
+  /** Each project's last state changes, newest first, at most RECENT_MAX. */
+  recent: Map<ProjectKey, ActivityItem[]>;
 }
 
 const WORDS: Record<SessionState, string> = { starting: 'Starting', working: 'Working', idle: 'Idle', needsYou: 'Needs you', done: 'Done', failed: 'Failed', ended: 'Ended' };
@@ -171,6 +186,7 @@ export class StatusModel {
   private focused = true;
   private toasts: Toast[] = [];
   private arrivals = new Map<ProjectKey, 'pulse' | 'highlight'>();
+  private recent = new Map<ProjectKey, ActivityItem[]>();
 
   constructor(private readonly agents: readonly AgentAdapter[] = AGENTS) {}
 
@@ -226,7 +242,21 @@ export class StatusModel {
     }
   }
 
+  /** Applies one event, and notes each session state it changed (Recent Activity). */
   apply(e: StatusEvent): void {
+    const before = new Map([...this.sessions.values()].map((s) => [s.id, s.state]));
+    this.applyEvent(e);
+    for (const s of this.sessions.values()) {
+      const was = before.get(s.id);
+      if (was === undefined || was === s.state) continue;
+      const list = this.recent.get(s.project) ?? [];
+      list.unshift({ session: s.id, name: s.title ?? `S${String(s.id).padStart(2, '0')}`, state: s.state, word: WORDS[s.state], at: e.at });
+      if (list.length > RECENT_MAX) list.length = RECENT_MAX;
+      this.recent.set(s.project, list);
+    }
+  }
+
+  private applyEvent(e: StatusEvent): void {
     if (e.type === 'spawned') {
       if (!this.projects.includes(e.project)) this.projects.push(e.project);
       const agent = this.agents.find((a) => a.detect({ program: e.program, title: e.title })) ?? null;
@@ -401,7 +431,8 @@ export class StatusModel {
         ? { item: { session: s.id, project: s.project, kind: first.kind, at: first.at, title: s.title, exitCode: s.exitCode, reason: s.reason }, more: live.length - 1, until: first.until }
         : null;
 
-    return { current: this.current, sessions, rows, pill: countsLine(total), bell: total.needsYou, queue, toast };
+    const recent = new Map(this.projects.map((p) => [p, [...(this.recent.get(p) ?? [])]]));
+    return { current: this.current, sessions, rows, pill: countsLine(total), bell: total.needsYou, queue, toast, recent };
   }
 }
 

@@ -545,3 +545,45 @@ describe('a session restored already ended (a reload, a reconnect)', () => {
     expect(r.row('b').badge).toBeNull();
   });
 });
+
+describe('recent activity (the rail, plan Task 9)', () => {
+  it("lists a project's state changes, newest first, at most 8, each with its session's name and time", () => {
+    const r = new Run().spawn(1, 'a').spawn(2, 'b');
+    for (let i = 0; i < 6; i++) r.phase(1, 'working').phase(1, 'idle');
+    r.phase(2, 'working');
+    const recent = r.view().recent.get('a')!;
+    expect(recent).toHaveLength(8);
+    // Off screen, a turn that ends is Done.
+    expect(recent.map((x) => x.state)).toEqual(['done', 'working', 'done', 'working', 'done', 'working', 'done', 'working']);
+    expect(recent[0].at).toBeGreaterThan(recent[1].at);
+    expect(recent.every((x) => x.session === 1 && x.name === 'S01')).toBe(true);
+    // Another project's change is not in this list.
+    expect(r.view().recent.get('b')!.map((x) => [x.session, x.state])).toEqual([[2, 'working']]);
+  });
+
+  it('records changes only, not events that leave the state as it was, and names a session by its title', () => {
+    const r = new Run().spawn(1, 'a');
+    r.do({ type: 'signals', session: 1, signals: { marker: 'idle', title: '✳ Fix the build' } });
+    r.do({ type: 'signals', session: 1, signals: { marker: 'idle', title: '✳ Fix the build' } });
+    r.phase(1, 'waiting').phase(1, 'waiting');
+    expect(r.view().recent.get('a')!.map((x) => [x.state, x.name])).toEqual([
+      ['needsYou', '✳ Fix the build'],
+      ['idle', '✳ Fix the build'],
+    ]);
+  });
+
+  it('keeps a closed session in the list, and changes from exits and a supervisor gone too', () => {
+    const r = new Run().spawn(1, 'a').spawn(2, 'a', 'shell');
+    r.do({ type: 'exited', session: 2, code: 3 });
+    r.do({ type: 'removed', session: 2 });
+    r.do({ type: 'supervisorGone' });
+    expect(r.view().recent.get('a')!.map((x) => [x.session, x.state])).toEqual([
+      [1, 'failed'],
+      [2, 'failed'],
+    ]);
+  });
+
+  it('a project with no change has an empty list', () => {
+    expect(new Run().spawn(1, 'a').view().recent.get('a')).toEqual([]);
+  });
+});

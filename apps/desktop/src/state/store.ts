@@ -79,7 +79,7 @@ export type Overlay =
 
 export const EMPTY_VIEW: StatusView = {
   current: null, sessions: new Map(), rows: [], pill: '', bell: 0,
-  queue: { needsYou: [], failed: [], finished: [], working: [] }, toast: null,
+  queue: { needsYou: [], failed: [], finished: [], working: [] }, toast: null, recent: new Map(),
 };
 
 /** Counters the UI perf harness reads (K2, K5): how often the chrome published, how often a terminal was fitted. */

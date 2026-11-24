@@ -611,6 +611,22 @@ Today `SessionInfo` has no folder, so a UI that reconnects cannot tell which pro
 
 **Commit:** `feat(desktop): the agent rail lists the project's sessions and their recent activity`.
 
+**As built (Task 9):**
+- **Files** (grouped, as in Task 7): `ui/Rail.tsx` holds `Rail` and `SessionCard`, with Recent Activity inline; `ui/Rail.test.tsx`. The rail's old placeholder in `mount.tsx` is gone.
+- **Cards:** one per session of the current project (orphans left out), keyed by session.
+  - Each has: the identity glyph, from the eight `identity.*` tokens in turn by session id (`.ident-1` to `-8`); the supervisor's title; the program's name from its agent adapter; the state badge (Task 6's `StateBadge`); **Open** (`actions.activate`); and **⋯**, which opens the strip's session menu (Kill session, Close tab).
+  - The shown session's card has `aria-current` and the accent border. The accessible name is "S02 · Claude: Needs you".
+- **Recent Activity** comes from the status model: `StatusModel.apply` notes every session state an event changed, per project, newest first, at most `RECENT_MAX` = 8, with the name the session had then. `StatusView.recent` carries it. Each line is a clock time, the name and the word.
+- **The rail scrolls on its own** (`.rail-body`, inside the contained rail), and the muted line about subagents and teammates stays. A project with no session says "No session in *Project* yet."
+- **Tests,** seen failing first:
+  - `status.test.ts` 4 (the cap and order, changes only, a closed session and a supervisor gone, an empty project), failing on the model without a log;
+  - `Rail.test.tsx` 6 (cards of the current project only, with title, program, word and name; the same elements across changes, and the shown one marked; identity by session; Open and ⋯; activity capped at 8, newest first, with a clock time, no other project; the empty project);
+  - `shell.test.ts` 1, K6 with the real `main.ts`: 20 Claude sessions in 10 projects, nodes outside `#panes` (see the gates).
+- **Mutants killed, 10 of 10:** the plan's three (unkeyed cards, the cap off by one, Open activating the wrong session), plus the rail as before this task, cards from every project, activity oldest first, an unchanged state noted, the shown card not marked, the identity shifted by one, and the identity not wrapping at 8. A first identity mutant changed nothing (malformed), and was replaced by the last two.
+- **Gates:**
+  - **K6:** **424** nodes outside `#panes` (budget 1 500). That is jsdom's count with the real `main.ts` and `index.html`: 20 Claude sessions in 10 projects, two cards and their activity in the rail, the queue closed. CDP's count of the live app (Task 8: 190 with 11 tabs) also counts xterm.js's helpers outside the panes; Task 17 measures it again with the harness.
+  - **K7** (`vite build` with Tasks 9 and 12): JS 562.5 KB min, **155.5 KB gzip** (+21.0 over the baseline, budget +30); CSS **36.3 KB** (budget 40; it was 39.0 before the tokens were deduplicated).
+
 ---
 
 ### Task 10: Top bar, theme and Customize (under the native title bar)
@@ -740,6 +756,13 @@ Built after Task 3, to its decision rule. The shape below assumes standard seque
   - TS: `watch_signals` sent to an old supervisor, sent on every list, not sent again on a new connection, or sent before the tabs exist; the cursor or the title not passed on; signals not fed; a mistyped title, any progress, or an unbounded progress state accepted; the adapter ignoring the cursor; Done also on screen (killed by `status.test.ts`).
   - "The marker evaluated on a timer" does not apply: there is no marker.
 - **For K8** the load generator has a new mode, `claude-signals`: claude-like, plus Claude Code's signals (each frame drawn with the cursor hidden, a spinner title every 12 frames). `kaava-echo-bench` gained `--claude-mode`, and `ui-perf.ps1` gained `-ClaudeMode` and `-ToolBin`, so the baseline bin gets exactly the same load from the new tools.
+- **Gate K8** (bins `baseline-12cd364` and `look-task13`, the commit above, alternated round by round, 4 rounds; the load was agents-all-day with Claude Code's signals, `claude-signals:8` plus a flood, from `look-task13`'s tools for both bins; 0 failed or retried runs; the user's own Kaava was running):
+  - **Supervisor: 3.00 % (2.89-3.20) against 2.95 (2.47-3.09), +0.05 points** (budget +0.3): **PASS**.
+  - **Echo** (`kaava-echo-bench --scenario flood --claude-mode claude-signals`): idle p95 **0.26 ms** / p99 **0.33** (baseline 0.27 / 0.32); under the flood, p95 **0.17** / p99 **0.21** (baseline 0.17 / 0.23). Within G3 (idle p95 ≤ 1, p99 ≤ 5; flood p95 ≤ 15, p99 ≤ 50): **PASS**.
+  - **The UI under this load: 5.85 % (4.89-6.71) against 5.15 (4.66-5.44), +0.70 points**, over K1's +0.5 for the UI.
+    - The baseline gets no signals. The new build's eight working sessions each retitle once a second, and every publish (at most 4 a second) re-renders the chrome.
+    - That is K1's question (Task 17), not K8's. Today's K1 load (claude-like, no titles) does not exercise it. Recorded as an open point with a fix proposed in the report.
+  - **The foreground guard:** 8 runs, 1 incident each (the launch), 44-85 ms, **573 ms in all**; none over 200 ms; no retries.
 
 ---
 

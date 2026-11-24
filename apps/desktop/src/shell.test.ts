@@ -243,6 +243,27 @@ describe('the alerts never take focus; the queue gives it back (the focus contra
   });
 });
 
+describe('the chrome stays small (K6)', () => {
+  it('20 sessions in 10 projects, queue closed: at most 1 500 nodes outside #panes, rail cards and activity included', async () => {
+    const ws = await startApp(['focus', 'kitty', 'pause', 'snapshot', 'signals']);
+    const sessions = Array.from({ length: 20 }, (_, i) => session(i + 1, `C:\\Work\\P${Math.floor(i / 2)}`, 'claude'));
+    ws.receive({ type: 'sessions', sessions });
+    ws.receive({ type: 'attached', session: sessions[0], kitty_flags: 0, cols: 80, rows: 24 });
+    for (const s of sessions) ws.receive({ type: 'signals', session_id: s.session_id, title: s.session_id % 3 ? '◐ Busy' : '✳ Waiting', cursor_hidden: s.session_id % 3 === 0 });
+    await vi.waitFor(() => expect(document.querySelectorAll('#rail [data-session-card]')).toHaveLength(2));
+    let nodes = 0;
+    const walk = (n: Node): void => {
+      if (n instanceof Element && n.id === 'panes') return;
+      nodes++;
+      n.childNodes.forEach(walk);
+    };
+    walk(document);
+    expect(document.querySelectorAll('#sidebar [data-project]')).toHaveLength(10);
+    expect(nodes).toBeLessThanOrEqual(1500);
+    expect(nodes, 'a real count, not an empty page').toBeGreaterThan(150);
+  });
+});
+
 describe('signals from the supervisor (plan Task 13)', () => {
   const SIGNALS = ['focus', 'kitty', 'pause', 'snapshot', 'signals'];
   const watches = (ws: FakeSocket): number => ws.sent.filter((m) => m.type === 'watch_signals').length;
