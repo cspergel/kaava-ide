@@ -37,9 +37,13 @@ This is the research step "R: platform optimization" from `docs/ROADMAP.md` §1.
 - **#6 Autofill and tracking prevention off** (§3).
 - **#7 No blink when Windows turns it off** (§3). The rate is not built (it would need a second xterm.js patch).
 
+**As built (2026-11-24): ranks 4 and 5** (§2 and §1 have the notes):
+- **#4 Kaava's own pseudoconsole** (§2): WT 1.25's 128 KiB overlapped duplex pipe, and a reader that paces its reads during a flood. Under the agents-all-day load the supervisor falls from 13.4 to 2.6 % of a core and its context switches from 113 000 to 930 a second; the flood writes 12 % faster. **The whole app: 18.2 → 6.6 % of a core**, against WT's 25.9 %. portable-pty is gone.
+- **#5 Flags as WT passes them** (§1): inherit-cursor only for a restored session, the two dead bits dropped, and **wcswidth** as the glyph width: the probe's 22 cases put OpenConsole's cursor where Kaava's terminal does in 21 with wcswidth, in 14 with graphemes (the old effective mode, and WT's).
+
 **Needs the user's OK or input:**
 - Downloads for PGO: `llvm-tools-preview` and `cargo-pgo`.
-- The glyph-width parity decision (#5).
+- The glyph-width parity decision (#5): built as the probe decided (wcswidth, Kaava's renderer), which differs from WT's own graphemes; see §1's "As built".
 - The upstream posts (§7).
 - Rebuilding the user's Kaava to try any of this (it ends its live tabs).
 
@@ -88,7 +92,7 @@ The Windows Performance Toolkit is **already installed**, at `C:\Program Files (
   - Kaava differs from WT in two places: `INHERIT_CURSOR` on every session, and no glyph-width flag.
   - **Glyph width is a real parity question.** WT measures with graphemes by default. Kaava draws with xterm.js 6 and unicode11, which do not cluster (plan: "Grapheme clustering (xterm.js 6 + unicode11 does not cluster, so neither may the engine)"; "Windows Terminal (grapheme mode) differs from both").
   - If OpenConsole clusters while xterm.js does not, the cursor positions they keep for ZWJ emoji, flags and combining sequences can differ. Passing `GLYPH_WIDTH_WCSWIDTH` (0x10) is probably the closest to xterm.js. Passing `GRAPHEMES` matches WT's flags but not Kaava's renderer.
-  - Which mode OpenConsole uses when no flag is passed (Kaava today) was not traced.
+  - Which mode OpenConsole uses when no flag is passed (Kaava today) was not traced. (Since measured: graphemes, see "As built" below.)
 
 ### Implementation sketch
 This is part of §2, since portable-pty hard-codes the flags:
@@ -105,6 +109,51 @@ This is part of §2, since portable-pty hard-codes the flags:
 - **Skip** passthrough.
 - **Ship** the flag cleanup with §2.
 - The width needs the measurement and **the user's choice**: match WT's flags (graphemes) or Kaava's renderer (wcswidth).
+
+### As built (2026-11-24): ConPTY flags (rank 5)
+- **What changed** (`crates/kaava-supervisor/src/conpty.rs` `session_flags`, `pty.rs`):
+  - A bundled session's flags are `GLYPH_WIDTH` (`0x10`, wcswidth), plus `INHERIT_CURSOR` for a restored one (`SpawnSpec::restored`, as WT sets it only for a connection with a session id). `RESIZE_QUIRK` and `WIN32_INPUT_MODE` are gone; nothing uses portable-pty's 0x8.
+  - **Restored sessions:** Kaava has none yet (every spawn is new; reattaching to a live session makes no console). The field is there for session recovery, and the tests create restored sessions.
+  - **The inbox conhost keeps 0x7.** It predates 1.22 (its startup output is the old `ESC[?9001h ESC[?1004h ESC[6n`), so 0x2 and 0x4 still mean something to it, and 0x8 would be its passthrough mode.
+  - `StartupRequests` looks for the console's CPR only when the console inherits the cursor. Without the flag OpenConsole sends none, so the first `ESC[6n` of a new session is its program's, and must go to the terminal; looking for it would have answered the program `1;1` from the filter. DA1 is still answered and stripped (OpenConsole always asks).
+- **Startup:** no measurable gain. Spawn to first prompt, 20 runs each, median: cmd 22.1 ms new against 21.7 restored; Windows PowerShell 170.6 against 169.8. The CPR round trip was the supervisor answering itself, a few microseconds.
+- **The glyph-width probe** (`tests/glyph_width.rs`; `cargo test --test glyph_width -- --ignored --nocapture`). The helper `kaava-test-width` writes each case at the start of a cleared line with `WriteConsoleW` (VT processing on) and reads OpenConsole's cursor with `GetConsoleScreenBufferInfo`, in a console created with each mode. The terminal's column is the engine's `cursor_report` after the same bytes; `@xterm/headless` 6.0.0 + unicode11 0.9.0 gives the same column on all 22 (scratch `xwidth.mjs`). Bold: differs from the terminal.
+
+  | Case | Terminal (engine = xterm.js unicode11) | none | graphemes (0x08) | **wcswidth (0x10)** | console (0x18) |
+  |---|---|---|---|---|---|
+  | `ab` | 2 | 2 | 2 | 2 | 2 |
+  | CJK `中文` | 4 | 4 | 4 | 4 | 4 |
+  | ambiguous U+00A7 | 1 | 1 | 1 | 1 | 1 |
+  | `e` + U+0301 | 1 | 1 | 1 | 1 | **2** |
+  | `a` + two combining marks | 1 | 1 | 1 | 1 | **3** |
+  | precomposed `é` | 1 | 1 | 1 | 1 | 1 |
+  | VS16 heart U+2764 U+FE0F | 1 | **2** | **2** | 1 | **2** |
+  | VS16 smiley U+263A U+FE0F | 1 | **2** | **2** | 1 | **2** |
+  | VS15 watch U+231A U+FE0E | 2 | 2 | 2 | 2 | **3** |
+  | wide emoji watch U+231A | 2 | 2 | 2 | 2 | 2 |
+  | emoji U+1F600 | 2 | 2 | 2 | 2 | 2 |
+  | thumbs up + skin tone | 4 | **2** | **2** | 4 | 4 |
+  | ZWJ family `👨‍👩‍👧` | 6 | **2** | **2** | 6 | **8** |
+  | ZWJ rainbow flag | 3 | **2** | **2** | 3 | **5** |
+  | flag `🇫🇮` | 2 | 2 | 2 | 2 | 2 |
+  | keycap `1️⃣` | 1 | **2** | **2** | 1 | **3** |
+  | Devanagari conjunct `क्षि` | 3 | **2** | **2** | 3 | **4** |
+  | Hangul jamo L V T | 2 | 2 | 2 | **4** | **4** |
+  | zero-width space between two letters | 2 | 2 | 2 | 2 | **3** |
+  | halfwidth katakana | 1 | 1 | 1 | 1 | 1 |
+  | fullwidth `Ａ` | 2 | 2 | 2 | 2 | 2 |
+  | text after the ZWJ family | 8 | **4** | **4** | 8 | **10** |
+  | **agree, of 22** | | 14 | 14 | **21** | 10 |
+
+  - "none" behaves exactly as graphemes: OpenConsole's default is graphemes, so that was the old effective mode, and the mode WT passes.
+  - **Chosen: wcswidth**, the most matches. Its one miss is a conjoining jamo vowel and final, 0 columns to unicode11 and 1 each to wcswidth. Under graphemes, 8 cases are off instead, all of them emoji or Indic text an agent prints.
+  - **Parity:** this is Kaava's renderer's measure, not WT's flags. WT clusters graphemes because its renderer does. A program that asks the console where its cursor is (PSReadLine, `[Console]::CursorLeft`) now gets the column Kaava draws.
+- **Tests:**
+  - `glyph_width::a_sessions_console_host_measures_text_as_its_terminal_does`: new and restored sessions agree with the engine on all but the jamo case. On the old path 8 cases differ.
+  - `pty_session::new_and_restored_sessions_get_their_own_conpty_flags` reads each OpenConsole's command line: a new session has no `--inheritcursor`, a restored one has it, both `--textMeasurement wcswidth`. On the old path the new session has `--inheritcursor` and no measurement.
+  - `pty_session::a_new_sessions_first_cursor_query_is_its_programs_and_goes_to_the_terminal` (`kaava-test-cpr --prefix abc`): the program's `ESC[6n` reaches `on_output` and the terminal's `1;4` reaches the program.
+  - `pty::tests::a_new_sessions_console_is_answered_only_its_device_attributes_request`, `conpty::tests::sessions_get_windows_terminals_flags`.
+  - **Mutants, all killed:** inherit-cursor always; `restored` ignored; the old 0x7; graphemes; no width; the CPR always looked for.
 
 ---
 
@@ -183,6 +232,68 @@ This is part of §2, since portable-pty hard-codes the flags:
 
 ### Recommendation
 **Ship after measurement.** This is the largest CPU win on the table, and it removes a structural difference from WT.
+
+### As built (2026-11-24): Kaava's own pseudoconsole (rank 4)
+- **What portable-pty 0.9 did, and what does it now** (`crates/kaava-supervisor/src/conpty.rs`, `pty.rs`; portable-pty left the workspace):
+
+  | portable-pty | Now |
+  |---|---|
+  | Two anonymous synchronous pipes, `CreatePipe(.., 0)`: 4 KiB | Bundled 1.25: one unnamed overlapped duplex pipe, 128 KiB each way, made through the pipe driver as WT's `Utils::CreateOverlappedPipe` makes it (`NtCreateNamedPipeFile` with an empty name under `\Device\NamedPipe\`, so there is no name to find). Its client end goes to ConPTY as both input and output and is then closed. The inbox conhost (no bundle) keeps two synchronous pipes, with a 128 KiB size hint: it predates 1.22 and does blocking I/O on both |
+  | `LoadLibrary("conpty.dll")` by bare name, else kernel32 | `ConptyCreatePseudoConsole`, `...Resize...`, `...Close...` from the module `dll_search::load_conpty` loaded by full path (`bundled_conpty_module`), else kernel32's. Nothing is loaded by name; the DLL search hardening stays |
+  | Flags 0x7 for every session | `session_flags` (§1, "As built") |
+  | `CommandBuilder`: argv quoting (`ArgvQuote`), PATH and PATHEXT search in the child's own environment, an environment block keyed by lowercase name (the last setting wins, sorted), the directory if it is one, else USERPROFILE, else none | `conpty::Command`, ported rule for rule, each rule unit-tested. One difference: `env: None` (tests only) is now the supervisor's environment, without portable-pty's overlay of the registry's |
+  | `STARTUPINFOEXW` with `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE`, `STARTF_USESTDHANDLES` with invalid handles, `bInheritHandles` FALSE, `EXTENDED_STARTUPINFO_PRESENT \| CREATE_UNICODE_ENVIRONMENT` | The same (`PseudoConsole::spawn`) |
+  | `ResizePseudoConsole`; `ClosePseudoConsole` when the master drops | The same |
+  | The child's handle, `wait`, `GetExitCodeProcess` | The process handle itself (no duplicate needed now), the same wait. No job object: neither portable-pty nor WT 1.25 uses one, and one would change what outlives a closed tab |
+  | A blocking `Read` on a duplicated read end; a `Write` on the input end | `conpty::Reader` and `Writer`: overlapped `ReadFile` / `WriteFile`, each thread with its own event, waited with `GetOverlappedResult`; `ERROR_BROKEN_PIPE` is the end. A read still pending after the waiter's 3 s drain bound is cancelled (`CancelIoEx`), so the reader thread ends too |
+
+  The fresh environment (`TERM_PROGRAM=kaava`, no `TERM` or `WT_SESSION`), the working directory, the exit codes, the close order (child exit, then close, then drain, then `on_exit`), Ctrl+C and Ctrl+Break, win32-input-mode, kitty and focus events are all as before, under the tests that held them.
+- **The reader** (`pty.rs` `Pacer`). A larger pipe alone does not cut the reads: a read waiting on the pipe returns with each of OpenConsole's writes, one per line. So once 8 reads in a row come back within 1 ms of being issued, the next is issued no sooner than **2 ms** after the last; the lines collect in the pipe meanwhile. A read that had to wait for its output (a keystroke's echo after a quiet moment) ends the pacing at once, and one after a read of 64 KiB or more is issued at once. The buffer is 128 KiB.
+  - 1 ms was tried as well (3 rounds of G1 (a) against 2 ms): the supervisor 6.3–6.5 % against 3.6–4.3, and no better echo. Not kept.
+- **Measured** with Task 12's method: release builds (the shipped `release-supervisor` profile) in scratch target dirs, old = `98744ab`, new = this tree (each with its desktop, built from the same desktop source); a scratch state dir per run (and a scratch WebView2 profile and identifier `ai.kaava.desktop.g7test` for the whole app and G7); `mload.ps1` / `measure.ps1` / `perf-sample.ps1` as in "G1 fix: as built"; old and new alternated round by round, medians of 4. The user's own supervisor (`target\debug`) ran throughout, and their release Kaava from 07:12, during the later whole-app rounds, G7 and the interval check. Scratch: session scratchpad `op/m`.
+
+  | % of one core (median of 4) | Old | New |
+  |---|---|---|
+  | **G1 (a)** bench flood (a fast client takes everything) | 17.28 (16.74–19.38) | **4.39** (3.89–5.14) |
+  | **G1 (b)** 8 claude-like + 1 flood, no client | 13.43 (12.30–14.32) | **2.56** (2.02–3.04) |
+  | **G1 (c)** `yes` in a shell | 4.86 (4.44–6.93) | **2.61** (2.26–3.27) |
+
+  | Wakeups and rates | Old | New |
+  |---|---|---|
+  | (b) context switches/s, all supervisor threads | 113 134 (108 738–114 868) | **931** (930–933) |
+  | (b) the busiest thread (the flood's reader) | 111 240 | **739** |
+  | (c) context switches/s | 21 904 | **776** |
+  | reads, `kaava-test-flood 200000` (13.6 MB) through `pty::spawn` | 199 519, 68 B each (largest 2 176) | **1 364, 9 970 B each** |
+  | (b) the flood's rate | 4.75 MiB/s (4.65–4.88) | **5.32** (5.16–5.45), +12 % |
+  | (a) the flood as the bench's client gets it | 4.74–4.83 MiB/s in 975 frames/s of 5.1 KB | 5.06–5.15 MiB/s in 421–424 frames/s of 12.7 KB |
+  | (c) `yes` | 16.09 MiB/s | 16.20 MiB/s |
+  | (b) OpenConsole | 49.1 % (45.0–51.1) | 44.2 % (42.7–46.7), while writing 12 % more |
+  | (b) supervisor private bytes | 10.3 MiB | 11.0 MiB (the 128 KiB read buffers) |
+
+  - **The whole app** (`app2.ps1`: the release desktop over a scratch supervisor, the WT comparison's load at 160x45, tab 1 shown, 60 s after 25 s). % of one core:
+
+  | Load | Old: UI / supervisor / **overhead** | New: UI / supervisor / **overhead** |
+  |---|---|---|
+  | agents-all-day: 8 claude-like + 1 flood (4 rounds) | 3.8–4.5 / 14.1–14.9 / **18.05–19.43 (median 18.2)** | 3.6–4.2 / 2.3–2.9 / **6.48–6.63 (median 6.6)** |
+  | typical: 8 claude-like (2 rounds) | 5.1 / 5.3, 0.60 / 0.83, **5.72 / 6.14** | 5.2 / 5.6, 0.42 / 0.73, **5.56 / 6.32** |
+  | idle: 9 shells (2 rounds) | 1.4 / 1.2, 0.0, **1.40 / 1.17** | 1.9 / 1.3, 0.0, **1.85 / 1.27** |
+
+    Working set 424–439 / 428–436 MiB and private bytes 246–256 / 245–263 MiB, old / new: unchanged. Windows Terminal 1.25 on the agents load: **25.9 %**. The typical and idle cases are the UI's and unchanged (the idle spread is the UI's, whose code is the same in both).
+  - **G3, echo latency** (300 samples, ms): idle (8 runs each) p95 0.28–0.29 / 0.28–0.30, p99 0.33–0.40 / 0.30–0.37 old / new: unchanged. **Under the bench flood** (7 runs each) p95 0.11–0.14 → **0.14–0.21**, p99 0.14–0.28 → 0.18–0.28: about 0.05 ms worse at p95, against a budget of 15 ms. The flood now reaches the session in 10 KB pieces every 2 ms rather than a line at a time, so an echo that lands behind one waits for it (each is parsed under the `sessions` lock, Risk 7); the 1 ms variant was no better (p95 0.16–0.18).
+  - **G7, tab show** (`g7.ps1`, orders A / B), ms: the flood tab first 38.7 / 44.1 old, 41.9 / 42.6 new; later 32.8–40.3 old, 32.8–39.8 new; the other shows 12.6–20.7 old, 12.5–17.6 new. Unchanged. The flood tab itself streams at 4.84–5.17 MiB/s against 4.30–4.39.
+- **Tests:**
+  - Kept, all passing: `pty_session` (17 before), `server_e2e`, `supervisor_process` (its own-console test now runs the supervisor in a `conpty::PseudoConsole` instead of portable-pty's), `environment`, `conpty_bundled`, `conpty_half_bundle`, `dll_search`, `shutdown_race`, `launch_race`, `the_real_binarys_sessions_run_under_the_openconsole_beside_it`. `reader_releases_the_writer...` now runs a new and a restored session; the resize test checks the height too.
+  - New, failing on the old path where marked (the old path was run with the same tests adapted, scratch `op-old/.../old_path.rs`):
+    - `pty_session::a_flood_comes_back_in_large_reads`: at least 6 KiB a read on average (the old 4 KiB pipe can never give that). **Old: 68 B.**
+    - `no_handle_of_the_supervisor_leaks_into_a_sessions_program`: an inheritable pipe end of the supervisor's; the read end sees the pipe's end once the test closes its copy, so the program holds none.
+    - `an_exit_code_with_every_bit_set_is_reported_whole` (`exit -1` is 4294967295).
+    - `closing_a_running_program_ends_its_reader_and_reports_the_exit`: at the pty layer, the close reaches the program's handler, `on_exit` follows, and the reader ends with nothing after it.
+    - `the_program_starts_in_the_sessions_directory`.
+    - `conpty` unit tests: quoting (every MSVC rule), the found program and the command line, the environment block (case-insensitive order, the last setting wins, double NUL), the directory fallback, the duplex pipe both ways past its quota and its end, a cancelled read. `pty::tests`: the pacer (a waiting session is read at once, a short burst is not a flood, a flood is read once per interval until a read waits, a half-full buffer is followed at once).
+  - **Mutants, all killed** (session scratchpad `op/mutate.py`, with an unchanged baseline that passes): no pacing; the busy count never reset; no large-read exception; a 4 KiB read buffer; a 4 KiB pipe quota; inherited handles; a 16-bit exit code; no `TERM_PROGRAM`; the spec's environment not cleared; the directory ignored (killed only once `the_program_starts_in_the_sessions_directory` was added); no argument quoting; a case-sensitive environment; no resize; no close after the exit; a kill that does not close the console.
+- **Left open:**
+  - The small G3 rise under a flood (above). Feeding the engine outside the `sessions` lock (Risk 7) is the way to take it back.
+  - The probe compares OpenConsole with xterm.js, not with WT's screen: WT was not launched.
 
 ---
 
@@ -657,7 +768,7 @@ The other alacritty_terminal patches (P2–P28) are xterm.js-parity ports or acc
 - **ConPTY exports** (read from `conpty.dll`'s export table): `ClearPseudoConsole`, `ClosePseudoConsole`, `ConptyClearPseudoConsole`, `ConptyClosePseudoConsole`, `ConptyCreatePseudoConsole`, `ConptyCreatePseudoConsoleAsUser`, `ConptyPackPseudoConsole`, `ConptyReleasePseudoConsole`, `ConptyReparentPseudoConsole`, `ConptyResizePseudoConsole`, `ConptyShowHidePseudoConsole`, `CreatePseudoConsole`, `ReleasePseudoConsole`, `ResizePseudoConsole`.
 - **Not verified:**
   - that NuGet 1.25.261109001 is built from tag v1.25.3131.0 (its flags, options and exports match the 1.25 branch);
-  - OpenConsole's text measurement with no flag;
+  - OpenConsole's text measurement with no flag (since measured: graphemes, §1 "As built");
   - the real default size of an anonymous pipe;
   - whether EcoQoS is inherited;
   - how much `MemoryUsageTargetLevel = Low` actually trims.

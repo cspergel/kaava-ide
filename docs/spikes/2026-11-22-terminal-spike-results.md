@@ -171,6 +171,14 @@ The engine parses a terminal's output at 250–260 MiB/s, but short lines cost p
 
 `yes` now writes 16.1 MiB/s, as fast as with no engine (it was 17 % slower). Under the Windows Terminal comparison's load, Kaava's overhead is 16.6–17.5 % of a core (supervisor 13.3–13.9), against Windows Terminal's 25.9 %. The cost moved to the moment a flooding tab is read: showing it parses the held lines first, up to about 6 ms more, so the flood tab now shows in 31–43 ms (it was 26–38 in the same session). Details: the plan's Task 12, "G1 fix: as built".
 
+**Update: Kaava creates its own pseudoconsole (2026-11-24).** Sessions no longer go through portable-pty. Kaava makes each session's pseudoconsole as Windows Terminal 1.25 does: a 128 KiB overlapped pipe where portable-pty had 4 KiB, and a reader that takes a flood in reads of about 10 KB instead of one per line (the supervisor woke 113 000 times a second under the flood, now 930). Its flags are WT's, with one deliberate difference: the console measures text the way Kaava's terminal draws it (wcswidth), not WT's grapheme clustering, so programs that ask the console where the cursor is agree with what is on screen. Under the Windows Terminal comparison's load, **Kaava now costs 6.6 % of a core (it was 18.2 % the same day), against Windows Terminal's 25.9 %**; the supervisor's share fell from 14.4 to 2.8 %. The flooding program also writes 12 % faster. Typing latency is unchanged when idle and about 0.05 ms higher under a hidden flood (budget 15 ms); tab show is unchanged. Details: the research doc's §2, "As built", and the plan's Task 12, "Final measurements, after Kaava's own pseudoconsole".
+
+| Load | Kaava UI | Supervisor | Kaava overhead | Windows Terminal 1.25 |
+|---|---|---|---|---|
+| 8 claude-like + 1 flood (~5 MiB/s) | 3.6–4.2 | 2.3–2.9 | **6.5–6.6** (was 18.1–19.4) | **25.9** |
+| 8 claude-like, no flood | 5.2 / 5.6 | 0.4 / 0.7 | **5.6 / 6.3** | not measured |
+| idle: 9 shells | 1.9 / 1.3 | 0.0 | **1.9 / 1.3** | not measured |
+
 **Echo latency** (p95 / p99, ms): idle 0.28–0.30 / 0.32–0.44; under a hidden flood 0.13–0.14 / 0.21–0.31; with 20 sessions 0.29 / 0.35–0.41.
 
 **Idle:** the supervisor uses 0.0–0.1 % of a core with 9 idle shells, and wakes about 7 times a second (its threads' context switches). With 8 claude-like tabs it wakes about 220 times a second at 0.1–0.2 %.

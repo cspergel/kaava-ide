@@ -1456,6 +1456,26 @@ Against the same load in Windows Terminal 1.25 (results doc: 25.9 % of a core, 1
 - Plain lines are not held while a link is registered (until its markers are trimmed), on the alternate screen or in a scroll region, nor past 1 MiB of held bytes (about 10 000 lines of 100 bytes: wide rows of long lines).
 - The settled `Engine::feed` (queries, restores, tests) parses every line, at the speeds above.
 
+### Final measurements, after Kaava's own pseudoconsole (2026-11-24)
+
+Platform optimization ranks 4 and 5 (`docs/research/2026-11-24-platform-optimization.md` §1, §2, "As built"): sessions now run in a pseudoconsole Kaava creates itself, with Windows Terminal 1.25's 128 KiB overlapped pipe, a reader that takes a flood in ~10 KB reads, and WT's flags (wcswidth for the glyph width). The method of "As built" above, against `98744ab` (ranks 1–3, 6, 7), 4 rounds alternating, medians; the user's own Kaava ran beside it for part of the time. % of one core:
+
+| Gate or load | Before (`98744ab`) | After |
+|---|---|---|
+| G1 (a) bench flood, supervisor | 17.28 | **4.39** |
+| G1 (b) 8 claude-like + 1 flood, no client, supervisor | 13.43 (113 000 context switches/s) | **2.56** (930/s) |
+| G1 (c) `yes`, supervisor | 4.86 (16.1 MiB/s) | **2.61** (16.2 MiB/s) |
+| The flood's rate, (b) | 4.75 MiB/s | 5.32 MiB/s |
+| G3 echo idle, p95 / p99 ms | 0.28–0.29 / 0.33–0.40 | 0.28–0.30 / 0.30–0.37 |
+| G3 echo under the bench flood, p95 / p99 ms | 0.11–0.14 / 0.14–0.28 | 0.14–0.21 / 0.18–0.28 (budget 15 / 50) |
+| G7 flood tab, first show A / B, ms | 38.7 / 44.1 | 41.9 / 42.6 |
+| G7 other shows, ms | 12.6–20.7 | 12.5–17.6 |
+| **Whole app, agents-all-day** (UI + supervisor) | **18.2** (18.05–19.43) | **6.6** (6.48–6.63) |
+| Whole app, typical | 5.72 / 6.14 | 5.56 / 6.32 |
+| Whole app, idle | 1.40 / 1.17 | 1.85 / 1.27 |
+
+Windows Terminal 1.25 on the agents-all-day load: 25.9 %. Memory is unchanged (working set 428–436 MiB, private 245–263). G3 under a flood is about 0.05 ms worse at p95 (the flood arrives in larger pieces, each parsed under the `sessions` lock), well inside its budget.
+
 ---
 
 ### Task 13: Docs, and the hands-on checks
