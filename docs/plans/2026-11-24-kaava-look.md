@@ -82,7 +82,7 @@ Each is measured in Task 0 (baseline, at `12cd364`) and again in Task 17, with t
 
 | # | Gate | Budget | Baseline (today) | How |
 |---|---|---|---|---|
-| K1 | **Whole app, agents-all-day** (8 claude-like + 1 flood, tab 1 shown, 160x45 sessions, window 1280x820) | overhead ≤ baseline + 0.5 points; UI ≤ baseline + 0.5 | overhead 6.6 % (UI 3.6–4.2, supervisor 2.3–2.9) | `perf-sample.ps1 -App kaava -DesktopPid …`, 60 s after 25 s to settle |
+| K1 | **Whole app, agents-all-day** (8 claude-like + 1 flood, tab 1 shown, 160x45 sessions, window 1280x820); and the same with the 8 as Claude sessions with live title and cursor signals (the `signals` case, added after Task 13) | overhead ≤ baseline + 0.5 points; UI ≤ baseline + 0.5, in both cases | overhead 6.6 % (UI 3.6–4.2, supervisor 2.3–2.9) | `perf-sample.ps1 -App kaava -DesktopPid …`, 60 s after 25 s to settle |
 | K2 | **Idle UI** (9 shells at their prompt; window shown and focused, then unfocused) | ≤ baseline + 0.2 points each; **0 animation frames and 0 style recalcs from the chrome** over 10 s unfocused | 0.86–1.53 % (focused, caret blink) | `perf-sample.ps1`; CDP `Performance.getMetrics` deltas (`RecalcStyleCount`, `LayoutCount`, `TaskDuration`) and an rAF counter |
 | K3 | **Tab show (G7)**, the four cases of the headless VT plan's Task 12 (10 000-line tab first show, quiet 4 MiB tab, the flood tab first and later shows, a 10 s catch-up), in **Agents** and in **Focus** | ≤ 50 ms each | 9.9–47.8 ms | the `kaava:switch` measure over CDP (Task 0's harness) |
 | K4 | **Project switch** (click a project row → its shown tab drawn), from and to a project whose shown tab floods | ≤ 50 ms | (new) | a `kaava:project` measure, same harness |
@@ -648,6 +648,38 @@ Today `SessionInfo` has no folder, so a UI that reconnects cannot tell which pro
 
 **Commit:** `feat(desktop): top bar, theme (dark, light, auto) and a Customize menu of what works`.
 
+**As built (Task 10, `c0d9c23`):**
+- **Files** (grouped, as in Tasks 7 and 9): `ui/Customize.tsx` holds `ThemeButton`, `CustomizeButton` and `CustomizeMenu`; `TopBar` stays in `ui/Header.tsx`; `design/theme.ts` gained `shownTheme`, `flippedTheme` and `storedAmbient`.
+- **The top bar:** the brand, the **Terminal** view (the only session view built; a static label with the active view's gold outline, not a link that does nothing), the theme button and the bell.
+  - **The theme button** switches to the other of the theme *on screen*. Under Auto, that is the theme Windows asks for (`prefers-color-scheme`, followed live through `matchMedia`). Its icon and accessible name ("Switch to light theme") follow the same rule. A click is an explicit choice: Auto is chosen in Customize.
+- **Customize**, beside the status pill, is a `menu` with only rows that work:
+  - **Theme** (Dark · Light · Auto, `menuitemradio`);
+  - **Ambient light** (`menuitemcheckbox`);
+  - Task 14's terminal font line, said and not chosen;
+  - **Layout & panels** (Focus · Agents, `menuitemradio`).
+
+  Opening it focuses the theme in use. The arrows, Home and End move. A choice applies at once and the menu stays open. Esc closes it and gives the keyboard back to the terminal (Task 7's popover).
+- **Stored:** `kaava.theme` and `kaava.ambient` in `localStorage` (Decision 7), applied before the first paint as `<html data-theme>` and `<html data-ambient>`. The theme and ambient light are CSS only: nothing is refitted. The terminal panel and the panes keep `k-dark` in every theme.
+- **Deviation:** ambient light stays the sidebar's existing background layer (Task 5), switched off by `:root[data-ambient="off"]`, not a new pseudo-element: it is static and the sidebar is `contain: strict` already.
+- **Tests,** all 4 new `shell.test.ts` ones seen failing on the app before this task (the real `main.ts`):
+  - the button flips dark and light, stores the theme, and a reload starts in it, with the terminal a dark island;
+  - Auto follows Windows, and a change of Windows' theme;
+  - Customize's roles, names and checked states, focus on the theme in use, the arrows around, and Esc back to the same textarea;
+  - choices apply at once with the menu open, ambient off is stored and survives a reload, Focus is applied, and reopening focuses the theme chosen.
+
+  `theme.test.ts` gained 3 (failing at first: no functions).
+- **Existing tests changed** (construction only, as in Task 2): the `Actions` literals of `testing/status-world.ts` and `Sidebar.test.tsx` gained the new actions. No assertion changed.
+- **Mutants killed, 12 of 12:**
+  - the plan's three: the theme not stored, `k-dark` missing on the terminal panel, Esc from Customize leaving the keyboard in the page;
+  - Auto not following a change, and the button flipping the stored theme instead of the one on screen;
+  - the button's words from the stored theme;
+  - the theme not applied to the page;
+  - ambient not stored, and ambient on at every start;
+  - focus not on the theme in use;
+  - a choice closing the menu;
+  - the ambient row as a radio.
+- **By eye** (CDP, off screen, the final build): `scratchpad\look-shots\look-light.png` and `look-light-customize.png`, the light theme with the terminal a dark island, as `s01-light-agents.webp`; `look-customize.png` in dark.
+
 ### Task 11: Frameless window with Windows caption buttons (if Q1 is yes)
 
 **Files:**
@@ -664,6 +696,49 @@ Today `SessionInfo` has no folder, so a UI that reconnects cannot tell which pro
 **Verification:** Rust (`cargo test -p kaava-desktop`); TS; the hands-on list.
 
 **Commit:** `feat(desktop): Kaava draws its own title bar, with Windows caption buttons`.
+
+**As built (Task 11, `574db65`; Q1 answered yes):**
+- **The window:** `"decorations": false` on `main`; resizable, maximizable and minimizable as before.
+  - tao keeps `WS_CAPTION`, `WS_SYSMENU`, `WS_SIZEBOX` and `WS_MAXIMIZEBOX` on an undecorated window and removes only the frame (`WM_NCCALCSIZE`). Windows therefore still offers Aero Snap, Win+Z, the system menu and the maximized state.
+  - tao answers `WM_NCHITTEST` for the borders, and Tauri's undecorated-resizing handler covers the edges the webview would hide, so the resize borders stay too.
+- **The top bar is the drag region:** `data-tauri-drag-region="deep"` on `#topbar`. Every part of it that is not a control drags the window (`start_dragging`, which is Windows' own caption drag, so it snaps). A double-click there maximizes and restores (`internal_toggle_maximize`). Tauri's drag script leaves buttons alone.
+- **`ui/Caption.tsx`:** minimize, maximize or restore, and close at the far right, 46 px by the bar's full 48 px.
+  - Glyphs: Segoe Fluent Icons' ChromeMinimize, ChromeMaximize, ChromeRestore and ChromeClose (Segoe MDL2 Assets on Windows 10).
+  - Close turns red on hover: two new tokens, `color.caption.closeHover` (Windows' `#c42b1c`) and `color.caption.onClose`. `build_tokens.py --check` checks the pair, at 5.66:1.
+  - Not in the tab order, as in Windows Terminal.
+  - The middle button follows the window: `isMaximized()` at start and after each resize. A maximize and a restore are both resizes.
+  - `main.ts` holds the window (`getCurrentWindow()`, null in jsdom) and carries out `actions.minimize`, `toggleMaximize` and `closeWindow`.
+- **Permissions** (`capabilities/default.json`), exactly these, and checked by a test:
+  - `core:window:allow-start-dragging` and `allow-internal-toggle-maximize` (the drag region);
+  - `allow-minimize`, `allow-toggle-maximize` and `allow-close` (the buttons);
+  - `allow-is-maximized`, and `core:event:allow-listen` / `allow-unlisten` (the resize the glyph follows).
+  - **Deviation:** the plan said "exactly the four window permissions". The drag region's double-click and the maximized glyph need these four more.
+- **Alt+Space opens the system menu** (an addition).
+  - WebView2 reports Alt+Space as a system key-down (`AcceleratorKeyPressed`). `lib.rs` marks it handled and sends the window `WM_SYSCOMMAND SC_KEYMENU` with a space, which is what Windows itself sends for Alt+Space. The menu shows at the window's corner.
+  - This matches Windows Terminal's default `openSystemMenu` binding, so the PTY never sees Alt+Space, as in WT.
+  - Ctrl+Alt+Space and every AltGr chord still reach the PTY, as does Alt with any other key.
+  - It is done in the host, not in `appkeys.ts`, so the exhaustive key table of Task 12 and its assertions are unchanged.
+- **Tests,** each seen failing first:
+  - Rust 2, failing on a stub: the window undecorated (resizable, maximizable, minimizable) with exactly the permissions above, and `opens_system_menu`, which takes only a system key-down of Space without Ctrl;
+  - `caption.test.ts` 3, with the real `main.ts` and Tauri's window module mocked, seen failing on the app without the buttons:
+    - each button calls its API once and is out of the tab order;
+    - the glyph and name follow the window through resizes;
+    - the bar is the deep drag region and no control in it is marked as one.
+- **Mutants killed, 11 of 11:**
+  - TS: minimize maximizing, the glyph not following a resize, the label always Maximize, the drag region only the bar itself, a caption button in the tab order, close not wired;
+  - Rust: the window decorated, an extra window permission, Ctrl ignored, any key kind, any key.
+- **The foreground guard holds for the frameless window.** The final build's `shots` run had one incident, the launch, 45.5 ms, taken back by the first step (`SetForegroundWindow`). The window was moved off screen as before; nothing differs for an undecorated window there (same `SetWindowPos`, never activated).
+- **By eye:** `scratchpad\look-shots\look-titlebar.png` (the bar cropped: brand, Terminal, theme, bell, the three caption buttons). The harness's `shots` case now takes it, and Customize and the light theme, after its other shots (`--shots-look`).
+- **By hand, for the user's hands-on round** (none can be driven here without the window taking the foreground):
+  1. Win+Z on the focused window shows the snap layouts. Hovering the maximize button shows **no** flyout: Q1's known loss.
+  2. Drag the bar to the left, right and top edges and to a corner: it snaps. Drag it off a maximized state: it restores under the cursor.
+  3. Double-click the bar (the brand, the empty middle): maximize, then restore. Double-click a button does nothing else.
+  4. Resize from every edge and corner, the top edge included, at 100 %, 125 % and 150 % scale.
+  5. Alt+Space, with the keyboard in a terminal: the system menu opens at the window's corner (Restore, Move, Size, Minimize, Maximize, Close). Its Move and Size work with the arrows. Ctrl+Alt+Space still reaches the shell.
+  6. Minimize and restore with the button and from the taskbar. The shown tab resumes (the WebView2 minimize work). The middle glyph is Restore while maximized, Maximize otherwise.
+  7. Close with the button: Kaava closes as with the native button, and `desktop.log` records a close request.
+  8. The window keeps a 1 px border and a shadow, with rounded corners on Windows 11, in both themes.
+  9. **Not built: right-click on the bar opening the system menu at the cursor**, which Windows Terminal does. It is a question for the user.
 
 ---
 
@@ -799,6 +874,40 @@ Built after Task 3, to its decision rule. The shape below assumes standard seque
     - That is K1's question (Task 17), not K8's. Today's K1 load (claude-like, no titles) does not exercise it. Recorded as an open point with a fix proposed in the report.
   - **The foreground guard:** 8 runs, 1 incident each (the launch), 44-85 ms, **573 ms in all**; none over 200 ms; no retries.
 
+**As built (the UI cost under live signals, `7447088`; decided under the user's delegation):**
+- **A title whose spinner glyph turns is not published.**
+  - The store keeps one title signal per session (`store.titleOf`). `StatusModel.apply` now returns false when an event changed nothing but a title's spinner glyph (`spinnerOnly`): the same text after one glyph, a space and nothing else changed (no bell, cursor, progress or marker), with the same agent and state. The store then publishes nothing.
+  - The strip binds the shown session's title signal to its one text node (`useComputed`), so the turn of a glyph rewrites that text node and nothing renders. The model still keeps the latest title for the next real publish.
+  - Every other surface shows the title only through a publish. Their glyph is the one of the last state change: the queue strips it anyway (`alertLine`), and a tab's accessible name keeps it until then.
+- **Tests,** seen failing first:
+  - `status.test.ts` 7: `spinnerOnly`; quiet while Working with the latest title kept; not quiet for a state change, a new text, a bell, the cursor or progress; a shell quiet once out of Starting; Starting to Working, and an agent found, not quiet; every other event a change.
+  - `shell.test.ts` 1, with the real `main.ts`. Three Claude sessions in two projects, working, then 20 spinner-only retitles of each, each in a task of its own, give 0 publishes, 0 component renders (Preact's `options.diffed`), and only `characterData` mutations of the strip's title text, which ends on the latest title. A state change then publishes exactly once.
+  - On the code before this change, it fails at "0 publishes" (3).
+  - `testing/render.ts` makes @preact/signals' text-node writes synchronous in component tests, as `debounceRendering` does for renders. Without it, Task 8's strip test, whose assertions are unchanged, would read the text before the write.
+- **Mutants killed, 12 of 12:**
+  - the store publishing every event;
+  - a state change counted quiet (it lived at first: every other change came with a toast or a pulse; the Starting to Working test was added);
+  - a new agent counted quiet;
+  - the strip rendering the title itself, the store's title signal not set, and the strip ignoring it;
+  - the cursor, progress or a bell ignored;
+  - the text not compared;
+  - the same title counted as spinner-only;
+  - a letter counted as a glyph.
+- **The harness's `signals` case** is part of K1 from now on, so Task 17 measures it.
+  - It runs agents-all-day with the 8 sessions started as **Claude sessions**. The supervisor runs `kaava-loadgen` copied as `claude-signals.exe` under `KAAVA_CLAUDE_PATH`; a copy named after a mode runs that mode, seeded by its pid, when started with no arguments.
+  - That gives Claude-like output with Claude Code's title and cursor signals, so the UI shows all 8 Working and each retitles about once a second. The flood is the ninth session.
+  - It records `K1s.ui`, `K1s.supervisor`, `K1s.overhead`, the chrome's publishes a second (`K1s.rendersPerSecond`), and the page's counters over 10 s.
+  - It also records **`K1s.uiCdp`**: the UI's CPU from WebView2's own per-process times (`SystemInfo.getProcessInfo`: browser, GPU, renderer, network), beside perf-sample's sampled figure. `whole` records `K1.uiCdp` the same way. `-Profile` saves the page's CPU profile.
+  - **Deviation:** the stand-in is the committed load generator, not the scratch replayer used for the screenshots, so that Task 17 can run it again. The replayer plays a recording once and then waits, which cannot hold a 60 s load.
+  - Its mutants: 4 of 4 killed (arguments ignored, the name's case kept, no seed, any name a stand-in).
+- **What the CPU turned out to be.**
+  - With the fix, the chrome publishes **0** times a second under this load; before it, 2.0 (2.0-3.1).
+  - The page's own work is the same as the baseline's. Over 10 s: 480 against 483 animation frames, 40 style recalcs in both, 50 layouts against 40 (the strip's text, once a second), and task time 0.10 s against 0.10 s. The CPU profiles show 0.27 s of 40 s of script in both.
+  - The UI figure moves about 1 point from run to run on its own. In one pair the baseline measured 5.30 and the fix 4.25, while WebView2's own times for the same pair were 5.05 and 5.11.
+  - The +0.70 of Task 13 and a first series here (UI 5.18 against 4.55) were measured while builds and mutation runs shared the machine. They are not counted.
+  - The gate's numbers are the quiet series below.
+- **Gates:** see "Parity after Tasks 10, 11 and 14" below.
+
 ---
 
 ### Task 14: Windows Terminal's font and size in the terminal
@@ -825,6 +934,103 @@ DESIGN §12a, decided row 4, with Decision 6's line height.
 **Verification:** Rust; TS; the side-by-side.
 
 **Commit:** `feat(desktop): the terminal uses your Windows Terminal font and size (read-only)`.
+
+**As built (Task 14, `f4984e6`):**
+- **`src-tauri/src/wt_font.rs`** reads the first of the Store, Preview and unpackaged `settings.json` that opens. It uses `File::open` and `read_to_string` only; nothing writes to Windows Terminal's settings, and a test checks that reading changes no file.
+  - **JSONC:** comments and trailing commas are removed by `strip_jsonc`. Strings are kept exactly, escaped quotes included.
+  - **The profile:**
+    - It is the one that runs Kaava's shell. That is PowerShell 7 when `pwsh.exe` is on PATH, as the supervisor picks it, matched by `source` `Windows.Terminal.PowershellCore` or by the program its `commandline` starts. Otherwise it is Windows PowerShell, by its `commandline`.
+    - Hidden profiles are skipped. With no match, the `defaultProfile` is used.
+    - `profiles.defaults` is layered under it, and in each layer `font.*` wins over the legacy key: face, size, weight (WT's names as CSS weights), and `font.cellHeight` as a plain multiple (a value in px or pt is not read).
+  - Points become CSS px at 96 dpi (12pt = 16 px).
+  - **Fallback:** Cascadia Mono 12pt, weight 400, line height 1.0, with `profile: null`. It applies when nothing is installed, or the file is unreadable, unparsable, not an object, or sets no font or no value of the right type.
+  - `serde_json` became a normal dependency of `kaava-desktop`. It was already its dev-dependency and in the build through Tauri, so it is not a new package.
+- **`terminal_font`** is a command with its own permission (`allow-terminal-font`), run on the blocking pool. It never fails.
+- **`terminalFont.ts`** (pure) does three things: it checks a reply (anything else is ignored), turns the face list into a CSS family (each face quoted, then Cascadia Mono, Consolas, monospace), and writes Customize's words.
+- **`main.ts`:**
+  - It asks at start and on every window focus. There is no timer and no file watcher; a changed font applies when the user comes back to Kaava.
+  - A new font goes to `TERMINAL_OPTIONS` (new tabs) and the measure terminal (spawn sizes). The shown terminal gets it and is fitted once, and its new size goes to the PTY like any resize. Hidden tabs are resized in idle time, as after a layout switch, and get the font itself when next shown: a `display: none` pane cannot measure its cells.
+  - The same font again does nothing.
+  - Line height is 1.0 unless `cellHeight` says otherwise (Decision 6). The fallback replaces today's 14 px: WT's own default is 12pt, 16 px.
+- **Customize** says it: "Terminal font: Cascadia Mono, 12 pt · Windows Terminal's default", or "… · from Windows Terminal (PowerShell)".
+  - On this PC, WT is installed and its settings set no font, so the fallback is exactly what WT shows (`look-customize.png`).
+- **Tests:**
+  - **Rust,** 11 in `wt_font.rs`. The 5 that test reading and parsing were seen failing on a stub (`resolve` giving the fallback, `strip_jsonc` doing nothing). They cover:
+    - comments and trailing commas, with `//` and `/* */` kept inside strings and escaped quotes;
+    - the profile by `source`, and by `commandline`;
+    - defaults layered under the profile, and 13.5pt → 18 px, 12pt → 16 px;
+    - legacy keys, with `font.*` winning in its layer;
+    - weight and cell height;
+    - the default profile when no profile runs the shell, and when that profile is hidden;
+    - the fallback for no file, broken JSON, empty, no font, not an object, and wrong types;
+    - the first file that exists read, with none changed;
+    - command-line program names.
+  - **TS:** `terminalFont.test.ts` 5, and `font.test.ts` 4 with the real `main.ts`:
+    - a changed font on window focus fits the shown terminal once and sends its new size, once; the same font on the next focus fits nothing and sends nothing; the hidden tab gets the font, family, size and line height, when shown, at the new size;
+    - a new tab is spawned at the size the font gives;
+    - a reply that is not a font leaves 16 px, line height 1;
+    - Customize's line.
+- **Mutants killed, 24 of 24:**
+  - Rust 12: the plan's three (points not converted, defaults applied after the profile, a broken file panicking instead of falling back), and:
+    - the legacy key winning in its layer;
+    - a hidden profile matched (it lived at first: the hidden-profile test was added);
+    - comments stripped inside strings;
+    - trailing commas kept;
+    - an escaped quote ending the string;
+    - the source ignored;
+    - the default profile not used;
+    - a cell height in px read (it lived at first: the test's "20px" became "1.2px");
+    - weights not rounded.
+  - TS 12:
+    - the font not given to the shown terminal;
+    - no fit after a change;
+    - a hidden tab not given the font when shown;
+    - the measure terminal keeping the old font;
+    - the same font applied again;
+    - focus not re-reading;
+    - any reply taken as a font;
+    - the fallback at 14 px;
+    - the line height not passed;
+    - faces not quoted;
+    - `sameFont` ignoring the size;
+    - the Customize line always naming a profile.
+- **For the hands-on round:** Kaava and Windows Terminal side by side at the same window size, with the user's real profile. They should show the same columns and rows, in Focus, where the terminal has the full width. Then change WT's font size, switch back to Kaava, and the terminal follows.
+
+**Parity after Tasks 10, 11 and 14, and the UI under live signals.**
+- **Setup:**
+  - Bins: `baseline-12cd364`, `look-0c49fd1` (the build before the signals fix, in the signals case only) and `look-f4984e6` (all of this).
+  - Alternated round by round, 4 rounds, `-Layout agents`, every bin given `look-f4984e6`'s load tools. Nothing else of mine ran on the PC during the series; the user's own Kaava was running.
+  - 36 runs: none failed, retried or skipped.
+  - `uiCdp` is the second view of the UI's CPU from WebView2's own process times. Its query adds about 0.4 points of browser-process CPU to every bin alike.
+- **K1, the `signals` case** (8 Claude sessions working, with live titles and cursor, plus the flood):
+
+  | | baseline | before the fix | final |
+  |---|---|---|---|
+  | UI (perf-sample) | 4.95 (4.71-5.10) | 5.81 (4.84-6.35), +0.86 | **5.63** (5.20-6.09), **+0.68** |
+  | UI (WebView2's times) | 5.01 (4.74-5.17) | 5.66 (5.29-5.70), +0.65 | **5.49** (5.21-5.89), **+0.48** |
+  | supervisor | 2.78 | 3.35 | 3.21, +0.43 |
+  | overhead | 7.59 | 9.04 | **8.65, +1.06** |
+  | chrome publishes a second | 0 | 2.53 | **0** |
+
+  - **The UI is +0.68 by perf-sample: FAIL** against +0.5. It is +0.48 by WebView2's own times, just inside. **The overhead is +1.06: FAIL.**
+  - The fix took 0.18 points off the UI (0.17 by WebView2's times) and every chrome publish. What is left is spread across processes: browser +0.19, renderer +0.22, GPU +0.09, network service +0.05.
+  - The page's own work is the baseline's. Over 10 s: 483 against 482 frames, 40 recalcs, 50 layouts against 40 (the strip's text once a second), and task time 0.11 s against 0.11 s.
+  - The supervisor's +0.43 is over K8's +0.3 in this case. Task 13's K8, with the same signals from shell sessions, was +0.05.
+- **K1, the `whole` case:** UI **4.50** (4.24-5.41) against 5.23 (4.84-5.36), −0.73 by perf-sample. By WebView2's times it is 4.83 against 4.81, +0.02. Overhead 7.35 against 7.88. **PASS.**
+- **K2 (9 shells at their prompt):**
+  - UI focused **1.74** (1.45-2.34) against 1.35 (0.78-1.82), +0.39.
+  - Unfocused **0.34** (0.05-0.62) against 0.05 (0.05-0.10), +0.29.
+  - **Both are over the +0.2 budget by perf-sample.** The page did nothing: over 10 s unfocused, **0 animation frames, 0 style recalcs, 0 layouts, 0 fits, 0 chrome renders, 0.0 s of task time** in both builds; focused, 34 frames (the caret) and 0 recalcs in both.
+  - A diagnostic pair with WebView2's times had the final build's unfocused UI at 0.48 and 1.21 against the baseline's 0.52 and 0.50. The 1.21 was one spike, in the browser process (0.85) and the network service (0.32).
+  - Recorded as **not shown to pass**. Task 17 measures it again.
+- **K3 (Agents):**
+  - history first **23.4 ms** (baseline 18.2), quiet 4 MiB first **23.6** (27.0), flood first **48.2** (49.5), flood later **35.4** (38.6), catch-up **21.6** (14.2).
+  - Medians within 50 ms: **PASS.** One show of 32 went over 50: a flood first show at 55.0 ms. The baseline had 3 of 32 over (50.2, 50.7, 53.2).
+  - The terminal font is now 16 px (WT's 12pt), not 14, so the pane holds fewer cells than before.
+- **K6:** 408 nodes outside `#panes` (357-460, 9-11 tabs); 419 in the signals case. Budget 1 500: **PASS.**
+- **K7:** JS 585.6 KB min, **159.6 KB gzip** (+25.1, budget +30); CSS **37.5 KB** (budget 40): **PASS.**
+- **K11:** `build_tokens.py --check`, 0 failing pairs; the style lint passes.
+- **The foreground guard:** 37 runs (the series and the `shots` run), 1 incident each (the launch), 44-97 ms, 2.75 s in all. None was over 200 ms, and the user gave no input while any run measured.
 
 ---
 

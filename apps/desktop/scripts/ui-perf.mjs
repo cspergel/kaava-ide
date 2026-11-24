@@ -7,6 +7,7 @@
 //       <statedir> and types its command; no client stays attached. Prints {pid, ids}.
 //   node ui-perf.mjs drive <case> <out.json> --port N --state DIR --desktop PID --sessions N
 //                          [--order A|B] [--seconds S] [--repo DIR] [--bin LABEL --round N]
+//                          [--profile FILE]          whole, signals, typical: the page's CPU profile over the sample
 //                          [--layout focus|agents]   the preset to measure in, through the status
 //                          bar's switcher (a build without one is measured as it is)
 //       cases: g7 (K3, and K4 once projects exist), idle (K2), whole (K1, K8's supervisor),
@@ -143,6 +144,24 @@ async function cdp(port) {
     return r.result.value;
   };
   return { call, evaluate, close: () => ws.close() };
+}
+
+/**
+ * CPU time by WebView2 process type (browser, GPU, renderer, utility), from the browser's own CDP
+ * endpoint (`SystemInfo.getProcessInfo`): a snapshot to subtract from a later one.
+ */
+async function processTimes(port) {
+  const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+  const ws = new WebSocket(webSocketDebuggerUrl);
+  await new Promise((ok) => ws.addEventListener('open', ok));
+  const reply = await new Promise((ok) => {
+    ws.addEventListener('message', (ev) => ok(JSON.parse(ev.data)));
+    ws.send(JSON.stringify({ id: 1, method: 'SystemInfo.getProcessInfo' }));
+  });
+  ws.close();
+  const byType = {};
+  for (const p of reply.result?.processInfo ?? []) byType[p.type] = (byType[p.type] ?? 0) + p.cpuTime;
+  return byType;
 }
 
 /** perf-sample.ps1 over `seconds` for exactly this desktop and supervisor; its JSON. */
@@ -327,10 +346,54 @@ async function drive(kase, out, f) {
       await sleep(800);
       await shot(`${rows.length + 2}-queue`);
     }
+    // --shots-look: Kaava's own title bar (cropped), the Customize menu, and the light theme (plan
+    // Tasks 10 and 11). Esc closes a popover; the theme button flips the theme (stored only in the
+    // run's own WebView2 profile).
+    if (f['shots-look']) {
+      const esc = `document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 1`;
+      await page.evaluate(esc);
+      await sleep(400);
+      const { data } = await page.call('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: result.page.inner[0], height: 48, scale: 1 } });
+      writeFileSync(path.join(dir, 'look-titlebar.png'), Buffer.from(data, 'base64'));
+      (result.shots ??= []).push('look-titlebar');
+      await page.evaluate(`document.querySelector('#header [data-opens="customize"]')?.click(); 1`);
+      await sleep(600);
+      await shot('look-customize');
+      await page.evaluate(esc);
+      await sleep(300);
+      await page.evaluate(`document.querySelector('#topbar [data-theme-toggle]')?.click(); 1`);
+      await sleep(800);
+      await shot('look-light');
+      await page.evaluate(`document.querySelector('#header [data-opens="customize"]')?.click(); 1`);
+      await sleep(600);
+      await shot('look-light-customize');
+    }
     result.rows = rows;
   } else if (kase === 'whole' || kase === 'typical' || kase === 'signals') {
     const marks0 = kase === 'signals' ? await page.evaluate(MARK_COUNTS) : null;
-    const s = await sample(kase, seconds);
+    // --profile FILE: the page's JavaScript CPU profile over the sample (a .cpuprofile, for DevTools).
+    if (f.profile) {
+      await page.call('Profiler.enable');
+      await page.call('Profiler.setSamplingInterval', { interval: 1000 });
+      await page.call('Profiler.start');
+    }
+    // Over 10 s in the middle of the sample: animation frames, style recalcs, layouts, task time.
+    const t0 = await processTimes(f.port).catch(() => null);
+    const at0 = performance.now();
+    const [s, mid] = await Promise.all([sample(kase, seconds), (async () => { await sleep(Math.max(0, (seconds - 10) / 2) * 1000); return window10s(page, 10); })()]);
+    const t1 = await processTimes(f.port).catch(() => null);
+    const elapsed = (performance.now() - at0) / 1000;
+    result.window = mid;
+    // % of one core by WebView2 process type, from WebView2's own CPU times over the same window (a
+    // second view of the UI's CPU, beside perf-sample's sampled one: browser, GPU, renderer, utility).
+    if (t0 && t1) {
+      result.processCpuPct = Object.fromEntries(Object.keys(t1).map((k) => [k, +((100 * (t1[k] - (t0[k] ?? 0))) / elapsed).toFixed(2)]));
+      const sum = +Object.values(result.processCpuPct).reduce((a, x) => a + x, 0).toFixed(2);
+      if (kase === 'signals') M['K1s.uiCdp'] = sum;
+      else if (kase === 'whole') M['K1.uiCdp'] = sum;
+      else M['K9.uiCdp'] = sum;
+    }
+    if (f.profile) writeFileSync(f.profile, JSON.stringify((await page.call('Profiler.stop')).profile));
     const ui = group(s, 'UI');
     const sup = group(s, 'Supervisor');
     result.sample = s;
