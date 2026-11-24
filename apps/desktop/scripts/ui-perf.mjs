@@ -1,0 +1,350 @@
+// The UI perf harness's driver (scripts\ui-perf.ps1 runs it; the pure parts are ui-perf-lib.mjs).
+// Node 22's built-in WebSocket and fetch, no dependency. It speaks to the supervisor (the load) and
+// to the desktop's WebView2 over CDP (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port).
+//
+//   node ui-perf.mjs load <statedir> <bindir> <spec> <cols>x<rows> <rundir>
+//       spawns one shell session per job of <spec> (ui-perf-lib parseLoadSpec) in the supervisor of
+//       <statedir> and types its command; no client stays attached. Prints {pid, ids}.
+//   node ui-perf.mjs drive <case> <out.json> --port N --state DIR --desktop PID --sessions N
+//                          [--order A|B] [--seconds S] [--repo DIR] [--bin LABEL --round N]
+//       cases: g7 (K3, and K4 once projects exist), idle (K2), whole (K1, K8's supervisor),
+//       typical (K9). Every case also counts the DOM (K6) and reads the window's size.
+//   node ui-perf.mjs bundle <distdir> [--out F --bin L --round N]   K7: the assets' sizes (raw, gzip)
+//   node ui-perf.mjs echo <bench output> [--out F --bin L --round N] K8: the echo bench's percentiles
+//   node ui-perf.mjs summary <outdir>          medians and ranges of every run in <outdir>
+import { spawn } from 'node:child_process';
+import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { G7_ORDERS, claudeLikeText, countNodes, metricDeltas, parseEcho, parseLoadSpec, summarize } from './ui-perf-lib.mjs';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const [cmd, ...rest] = process.argv.slice(2);
+
+function flags(args) {
+  const out = { _: [] };
+  for (let i = 0; i < args.length; i++) {
+    if (args[i].startsWith('--')) out[args[i].slice(2)] = args[++i];
+    else out._.push(args[i]);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The load, through the supervisor's own protocol.
+
+async function supervisorSocket(state) {
+  const ep = JSON.parse(readFileSync(path.join(state, 'supervisor.json'), 'utf8'));
+  const ws = new WebSocket(`ws://127.0.0.1:${ep.port}`);
+  const msgs = [];
+  ws.addEventListener('message', (ev) => {
+    if (typeof ev.data === 'string') msgs.push(JSON.parse(ev.data));
+  });
+  await new Promise((ok, fail) => {
+    ws.addEventListener('open', ok);
+    ws.addEventListener('error', fail);
+  });
+  const send = (m) => ws.send(JSON.stringify(m));
+  const waitMsg = async (pred, ms = 20_000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      const i = msgs.findIndex(pred);
+      if (i >= 0) return msgs.splice(i, 1)[0];
+      await sleep(20);
+    }
+    throw new Error('no reply from the supervisor');
+  };
+  send({ type: 'hello', token: ep.token });
+  await waitMsg((m) => m.type === 'welcome');
+  return { ep, ws, send, waitMsg };
+}
+
+async function load(state, bindir, spec, size, rundir) {
+  const [cols, rows] = size.split('x').map(Number);
+  const loadgen = path.join(bindir, 'kaava-loadgen.exe');
+  const jobs = parseLoadSpec(spec);
+  const command = (job) => {
+    const { kind, seed } = job;
+    if (kind === 'idle') return null;
+    if (kind === 'quiet4m') {
+      const file = path.join(rundir, `quiet4m-${seed}.txt`);
+      writeFileSync(file, claudeLikeText(4 * 1024 * 1024, seed));
+      return `[Console]::OutputEncoding = [Text.UTF8Encoding]::new(); [Console]::Write([IO.File]::ReadAllText('${file}')); 'quiet now'`;
+    }
+    if (kind.startsWith('fill')) return `& '${loadgen}' flood --frames ${kind.slice(4)} --seed ${seed}; 'quiet now'`;
+    if (kind.startsWith('burst')) return `& '${loadgen}' flood ${kind.slice(5)} --seed ${seed}; 'quiet now'`;
+    return `& '${loadgen}' ${kind} 3600 --seed ${seed}`;
+  };
+  const { ep, ws, send, waitMsg } = await supervisorSocket(state);
+  const ids = [];
+  for (const job of jobs) {
+    send({ type: 'spawn', program: 'shell', cwd: null, cols, rows });
+    const s = await waitMsg((m) => m.type === 'spawned' || m.type === 'error');
+    if (s.type === 'error') throw new Error(s.message);
+    ids.push(s.session.session_id);
+    const c = command(job);
+    if (c) {
+      await sleep(800); // the shell's prompt first
+      send({ type: 'input', session_id: s.session.session_id, data: c + '\r' });
+    }
+  }
+  console.log(JSON.stringify({ pid: ep.pid, ids }));
+  ws.close();
+  await sleep(200);
+}
+
+// ---------------------------------------------------------------------------------------------
+// CDP.
+
+async function cdp(port) {
+  let target;
+  for (let i = 0; i < 200 && !target; i++) {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      target = list.find((t) => t.type === 'page' && t.url.includes('tauri.localhost'));
+    } catch {
+      /* not up yet */
+    }
+    if (!target) await sleep(300);
+  }
+  if (!target) throw new Error(`no Kaava page on CDP port ${port}`);
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((ok) => ws.addEventListener('open', ok));
+  let id = 0;
+  const pending = new Map();
+  ws.addEventListener('message', (ev) => {
+    const m = JSON.parse(ev.data);
+    if (pending.has(m.id)) {
+      pending.get(m.id)(m);
+      pending.delete(m.id);
+    }
+  });
+  const call = (method, params = {}) =>
+    new Promise((ok, fail) => {
+      const n = ++id;
+      pending.set(n, (m) => (m.error ? fail(new Error(`${method}: ${m.error.message}`)) : ok(m.result)));
+      ws.send(JSON.stringify({ id: n, method, params }));
+    });
+  const evaluate = async (expression) => {
+    const r = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (r.exceptionDetails) throw new Error(`evaluate: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
+    return r.result.value;
+  };
+  return { call, evaluate, close: () => ws.close() };
+}
+
+/** perf-sample.ps1 over `seconds` for exactly this desktop and supervisor; its JSON. */
+function perfSample({ repo, state, desktop, seconds, out }) {
+  return new Promise((ok, fail) => {
+    const ps = path.join(repo, 'scripts', 'perf-sample.ps1');
+    const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps, '-App', 'kaava', '-StateDir', state, '-DesktopPid', String(desktop), '-Seconds', String(seconds), '-Interval', '5', '-Top', '8', '-OutJson', out];
+    const p = spawn('powershell.exe', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let text = '';
+    p.stdout.on('data', (d) => (text += d));
+    p.stderr.on('data', (d) => (text += d));
+    p.on('exit', (code) => {
+      writeFileSync(out.replace(/\.json$/, '.txt'), text);
+      if (code !== 0) return fail(new Error(`perf-sample.ps1 exited ${code}:\n${text}`));
+      ok(JSON.parse(readFileSync(out, 'utf8').replace(/^﻿/, '')));
+    });
+  });
+}
+
+const group = (sample, name) => sample.groups.find((g) => g.group === name);
+const MiB = (b) => +(b / 1048576).toFixed(1);
+
+/** The page's facts every case records: window size, tabs, the shown terminal's size. */
+const PAGE_FACTS = `(() => {
+  const p = document.querySelector('.pane.active');
+  const rows = p?.querySelector('.xterm-rows')?.children.length ?? null;
+  return { inner: [innerWidth, innerHeight], dpr: devicePixelRatio, tabs: document.querySelectorAll('#tabs button.tab').length,
+    focused: document.hasFocus(), visibility: document.visibilityState, pane: p ? [p.clientWidth, p.clientHeight] : null, rows };
+})()`;
+
+async function waitTabs(page, n, ms = 60_000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if ((await page.evaluate(`document.querySelectorAll('#tabs button.tab').length`)) >= n) return;
+    await sleep(250);
+  }
+  throw new Error(`the page shows fewer than ${n} tabs after ${ms} ms`);
+}
+
+async function domCount(page) {
+  const { root } = await page.call('DOM.getDocument', { depth: -1, pierce: true });
+  return { all: countNodes(root), chrome: countNodes(root, 'panes') };
+}
+
+const METRICS = ['RecalcStyleCount', 'LayoutCount', 'TaskDuration', 'ScriptDuration', 'LayoutDuration', 'RecalcStyleDuration'];
+
+/** Counts animation frames the page asks for (every requestAnimationFrame call), from now. */
+const RAF_COUNTER = `(() => {
+  if (!window.__uiPerfRaf) {
+    window.__uiPerfRaf = { n: 0 };
+    const orig = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (cb) => { window.__uiPerfRaf.n++; return orig(cb); };
+  }
+  window.__uiPerfRaf.n = 0;
+  return 0;
+})()`;
+
+/** Marks and measures by name since the page started (kaava:fit, kaava:render: none before Task 5). */
+const MARK_COUNTS = `(() => {
+  const c = {};
+  for (const e of performance.getEntries()) if (e.name.startsWith('kaava:')) c[e.name] = (c[e.name] ?? 0) + 1;
+  return c;
+})()`;
+
+async function window10s(page, seconds) {
+  await page.evaluate(RAF_COUNTER);
+  const marks0 = await page.evaluate(MARK_COUNTS);
+  const m0 = await page.call('Performance.getMetrics');
+  await sleep(seconds * 1000);
+  const m1 = await page.call('Performance.getMetrics');
+  const raf = await page.evaluate('window.__uiPerfRaf.n');
+  const marks1 = await page.evaluate(MARK_COUNTS);
+  const marks = {};
+  for (const k of new Set([...Object.keys(marks0), ...Object.keys(marks1)])) marks[k] = (marks1[k] ?? 0) - (marks0[k] ?? 0);
+  return { raf, marks, ...metricDeltas(m0, m1, METRICS) };
+}
+
+async function drive(kase, out, f) {
+  const page = await cdp(Number(f.port));
+  const sessions = Number(f.sessions ?? 0);
+  const seconds = Number(f.seconds ?? 60);
+  const repo = f.repo ?? path.resolve(import.meta.dirname, '../../..');
+  // windowInFront: whether the desktop's window was the foreground window (ui-perf.ps1 checks; it never brings it there).
+  const base = { case: kase, bin: f.bin ?? 'bin', round: Number(f.round ?? 1), at: new Date().toISOString(), windowInFront: f.front === 'True' || f.front === 'true' };
+  const sample = (name, secs) => perfSample({ repo, state: f.state, desktop: f.desktop, seconds: secs, out: out.replace(/\.json$/, `.${name}.perf.json`) });
+  await page.call('Performance.enable', { timeDomain: 'threadTicks' });
+  if (sessions > 0) await waitTabs(page, sessions);
+  const result = { ...base, page: await page.evaluate(PAGE_FACTS), measures: {} };
+  // A hidden page (the window minimized, or covered with occlusion on) pauses the tab shown: nothing
+  // measured then is what the gates mean.
+  if (result.page.visibility !== 'visible') throw new Error(`the page is ${result.page.visibility}: the window is minimized or occluded`);
+  const M = result.measures;
+
+  if (kase === 'g7') {
+    const order = G7_ORDERS[f.order ?? 'A'];
+    result.order = f.order ?? 'A';
+    result.shows = [];
+    let pendingCase = null;
+    for (const step of order) {
+      if ('click' in step) {
+        await page.evaluate(`performance.clearMeasures('kaava:switch'); document.querySelectorAll('#tabs button.tab')[${step.click}].click(); 1`);
+        pendingCase = step.case ?? null;
+        continue;
+      }
+      await sleep(step.wait);
+      if (!pendingCase) continue;
+      const shows = await page.evaluate(`performance.getEntriesByName('kaava:switch').map((e) => ({ ms: +e.duration.toFixed(1), ...e.detail }))`);
+      result.shows.push({ case: pendingCase, shows });
+      // The first measure is this click's (a later one would be a resync while shown).
+      const key = `K3.${pendingCase}`;
+      (M[key] ??= []).push(shows.length > 0 ? shows[0].ms : Number.NaN);
+      pendingCase = null;
+    }
+    // K4, once project rows exist (Task 5); none before.
+    result.projects = await page.evaluate(`document.querySelectorAll('[data-project]').length`);
+    if (result.projects < 2) result.k4 = 'skipped: fewer than two projects in the page';
+  } else if (kase === 'idle') {
+    // Focused: the window is never brought to the front (the user works in other windows on this
+    // PC, and their keys would land in it); CDP's focus emulation makes the page focused instead,
+    // and the shown terminal's textarea is focused, so its caret blinks as it would.
+    await page.call('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await page.evaluate(`document.querySelector('.pane.active textarea')?.focus(); 1`);
+    await sleep(5000);
+    result.focusedPage = await page.evaluate(PAGE_FACTS);
+    const [fs, fw] = await Promise.all([sample('focused', seconds), (async () => { await sleep(Math.max(0, (seconds - 10) / 2) * 1000); return window10s(page, 10); })()]);
+    await page.call('Emulation.setFocusEmulationEnabled', { enabled: false });
+    await page.evaluate(`document.activeElement?.blur?.(); 1`);
+    await sleep(5000);
+    result.unfocusedPage = await page.evaluate(PAGE_FACTS);
+    const [us, uw] = await Promise.all([sample('unfocused', seconds), (async () => { await sleep(Math.max(0, (seconds - 10) / 2) * 1000); return window10s(page, 10); })()]);
+    result.focused = { cpu: group(fs, 'UI')?.cpuPct, window: fw };
+    result.unfocused = { cpu: group(us, 'UI')?.cpuPct, window: uw };
+    M['K2.focused.ui'] = group(fs, 'UI')?.cpuPct;
+    M['K2.unfocused.ui'] = group(us, 'UI')?.cpuPct;
+    for (const [k, v] of Object.entries(fw)) if (typeof v === 'number') M[`K2.focused.${k}`] = v;
+    for (const [k, v] of Object.entries(uw)) if (typeof v === 'number') M[`K2.unfocused.${k}`] = v;
+    M['K2.unfocused.fits'] = uw.marks['kaava:fit'] ?? 0;
+    M['K2.unfocused.renders'] = uw.marks['kaava:render'] ?? 0;
+  } else if (kase === 'whole' || kase === 'typical') {
+    const s = await sample(kase, seconds);
+    const ui = group(s, 'UI');
+    const sup = group(s, 'Supervisor');
+    result.sample = s;
+    if (kase === 'whole') {
+      M['K1.ui'] = ui?.cpuPct;
+      M['K1.supervisor'] = sup?.cpuPct;
+      M['K1.overhead'] = (ui?.cpuPct ?? Number.NaN) + (sup?.cpuPct ?? Number.NaN);
+      M['K8.supervisor'] = sup?.cpuPct;
+    } else {
+      M['K9.uiPrivateMiB'] = ui ? MiB(ui.private) : Number.NaN;
+      M['K9.uiPrivateMaxMiB'] = ui ? MiB(ui.privateMax) : Number.NaN;
+      M['K9.ui'] = ui?.cpuPct;
+    }
+  } else {
+    throw new Error(`unknown case ${kase}`);
+  }
+
+  result.pageAfter = await page.evaluate(PAGE_FACTS);
+  if (result.pageAfter.visibility !== 'visible') throw new Error(`the page became ${result.pageAfter.visibility} during the run`);
+  const dom = await domCount(page);
+  result.dom = dom;
+  M['K6.chromeNodes'] = dom.chrome;
+  M['K6.allNodes'] = dom.all;
+  page.close();
+  writeFileSync(out, JSON.stringify(result, null, 2));
+  console.log(JSON.stringify(M));
+}
+
+// ---------------------------------------------------------------------------------------------
+
+function bundle(dist) {
+  const dir = path.join(dist, 'assets');
+  const files = readdirSync(dir).map((name) => {
+    const buf = readFileSync(path.join(dir, name));
+    return { name, bytes: statSync(path.join(dir, name)).size, gzip: gzipSync(buf, { level: 9 }).length };
+  });
+  const sum = (ext, k) => files.filter((x) => x.name.endsWith(ext)).reduce((a, x) => a + x[k], 0);
+  return { files, measures: { 'K7.jsMinKB': +(sum('.js', 'bytes') / 1000).toFixed(1), 'K7.jsGzipKB': +(sum('.js', 'gzip') / 1000).toFixed(1), 'K7.cssKB': +(sum('.css', 'bytes') / 1000).toFixed(1) } };
+}
+
+function summary(dir) {
+  const runs = [];
+  for (const name of readdirSync(dir)) {
+    if (!name.startsWith('run-') || !name.endsWith('.json') || name.includes('.perf.')) continue;
+    const r = JSON.parse(readFileSync(path.join(dir, name), 'utf8').replace(/^﻿/, ''));
+    if (r.bin && r.measures) runs.push(r);
+  }
+  const s = summarize(runs);
+  writeFileSync(path.join(dir, 'summary.json'), JSON.stringify({ runs: runs.length, summary: s }, null, 2));
+  for (const [bin, measures] of Object.entries(s)) {
+    console.log(`== ${bin}`);
+    for (const [name, v] of Object.entries(measures).sort(([a], [b]) => a.localeCompare(b, 'en', { numeric: true })))
+      console.log(`  ${name.padEnd(34)} median ${String(+v.median.toFixed(2)).padStart(8)}   range ${+v.min.toFixed(2)} - ${+v.max.toFixed(2)}   n=${v.n}`);
+  }
+}
+
+const f = flags(rest);
+if (cmd === 'load') await load(...f._);
+else if (cmd === 'drive') await drive(f._[0], f._[1], f);
+else if (cmd === 'bundle' || cmd === 'echo') {
+  let r;
+  if (cmd === 'bundle') r = bundle(f._[0]);
+  else {
+    const echo = parseEcho(readFileSync(f._[0], 'utf8'));
+    const measures = {};
+    for (const e of echo) for (const p of ['p50', 'p95', 'p99']) measures[`K8.echo.${e.name}.${p}`] = e[p];
+    r = { echo, measures };
+  }
+  const run = { case: cmd, bin: f.bin ?? 'bin', round: Number(f.round ?? 1), at: new Date().toISOString(), ...r };
+  if (f.out) writeFileSync(f.out, JSON.stringify(run, null, 2));
+  console.log(JSON.stringify(run.measures));
+} else if (cmd === 'summary') summary(f._[0]);
+else {
+  console.error('usage: node ui-perf.mjs load|drive|bundle|echo|summary …');
+  process.exit(2);
+}
+process.exit(0);

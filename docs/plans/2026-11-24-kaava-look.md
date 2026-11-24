@@ -143,7 +143,42 @@ Every gate in this plan is a UI measure, and the G7 / whole-app harness of the l
 
 **Commit:** `perf(harness): the UI perf harness (G7, idle frames, whole app), committed; the Kaava look baseline`.
 
-**Baseline:** *(filled in by Task 0)*
+**Baseline** (2026-11-24, `12cd364`, release build with the scratch identifier, built from a worktree of that commit: `%TEMP%\kaava-look\bin-baseline-12cd364`; `.\scripts\ui-perf.ps1 -Case g7,idle,whole,typical,echo,bundle -Rounds 4`, 14:30-14:58 UTC, 0 failed runs). Medians of 4 rounds, ranges in brackets, % of one core. **Noise:** the user was working in VS Code on this PC throughout, and the user's own Kaava supervisor (`target\release`, 5 sessions) was running; Task 17 alternates the baseline and new bins round by round with this harness, which cancels most of that.
+
+| # | Baseline at `12cd364` |
+|---|---|
+| K1 | agents-all-day (8 claude-like + 1 flood, tab 1 shown, 160x45, window 1280x820 at 125 %): **overhead 8.11** (7.80-8.37) = UI **4.98** (4.63-5.44) + supervisor **3.13** (2.91-3.20). Above the platform-optimization's 6.6; see the noise note |
+| K2 | 9 shells at their prompt. UI **1.12** (0.83-1.35) focused, **0.08** (0.00-0.42) unfocused. Over 10 s focused: 34 animation frames asked for (32-34, the caret blink), 0 style recalcs, 0 layouts. Over 10 s unfocused: **0 animation frames, 0 style recalcs, 0 layouts**, task time 0.0 ms. No `kaava:fit` or `kaava:render` marks exist yet |
+| K3 | Focus (the full-width app), each case's `kaava:switch`: 10 000-line tab, first show **15.1 ms** (10.0-21.0); quiet 4 MiB tab, first show **24.4** (9.6-31.9); flood, first show **44.2** (38.9-49.3); flood, later shows **39.7** (32.8-49.2, 12 shows); 10 s catch-up **13.1** (10.5-18.2, 8 shows). Every show within 50 ms |
+| K4 | none yet (no projects before Task 5) |
+| K5 | none yet (needs signals, Task 13) |
+| K6 | DOM nodes outside `#panes`, every node counted (text nodes and `<head>` included): **72** (9 tabs, idle), **74** (8), **80** (9), **90** (11). The "~40" above counted elements only |
+| K7 | JS **504.8 KB** min (134.5 KB gzip), CSS **6.1 KB** |
+| K8 | supervisor under agents-all-day **3.13** (as K1). Echo (`kaava-echo-bench --scenario flood`, no UI): idle p95 **0.27 ms**, p99 **0.34** (0.32-0.50); under the flood p95 **0.19**, p99 **0.24** (0.19-0.35) |
+| K9 | 8 claude-like: UI private bytes **246.2 MiB** at the end of the sample (236.2-250.2), the most seen **246.6** (243.4-251.8) |
+| K10 | every test passes (877 TS tests, the Rust workspace) |
+| K11 | `build_tokens.py --check`: 0 failing pairs |
+
+**As built (Task 0):**
+- `apps/desktop/scripts/ui-perf-lib.mjs` holds the pure parts: metric deltas, the median, verdicts, the DOM node count, the load spec, the G7 click orders, a synthetic Claude-like capture, the echo bench's output, and the summary. It has 22 tests in `ui-perf-lib.test.mjs`, seen failing first (no module).
+  - Mutants killed, 9 of 9 real ones: a delta allowed to go negative, the even median taking the upper value, the median sorting in place, the verdict strict at the budget, the verdict loose by one, the excluded element's subtree counted, shadow roots skipped, the capture cut short of its size, a zero count accepted. One more was equivalent: deleting the children of a skipped element.
+- `apps/desktop/scripts/ui-perf.mjs` is the driver. `load` spawns the sessions. `drive` runs `g7`, `idle`, `whole` and `typical` over CDP, calling `perf-sample.ps1` itself so that CDP focus emulation lasts through the sample. `bundle`, `echo` and `summary` read the other results.
+- `scripts/ui-perf.ps1`:
+  - `-BuildOnly`, `-Label` and `-Source` build a bin.
+  - `-Bin` takes several bins, alternated round by round.
+  - It prints the medians at the end. Results go to `%TEMP%\kaava-look\perf-*`.
+- **Deviations:**
+  - The quiet 4 MiB tab is a synthetic Claude-like capture made by `claudeLikeText`: coloured lines, boxes, and spinner lines redrawn in place. The headless VT plan used a real capture, kept in a session scratchpad, which could hold private text.
+  - The 10 000-line tab is `kaava-loadgen flood --frames 10000`, where the headless VT plan used a 2 s flood.
+  - K3's numbers are therefore not those of the headless VT plan's Task 12.
+- **The measured window never takes the user's place.** The user works in other windows on this PC.
+  - The first attempt restored the window whenever it was minimized. That popped it back up each time the user minimized it, and was dropped.
+  - The window is now moved right of every monitor as soon as it exists: restored, same size, never activated.
+  - Chromium's occlusion tracking is off (`--disable-features=CalculateNativeWinOcclusion`), so the page stays visible and draws (65-102 animation frames a second there).
+  - "Focused" is CDP focus emulation, with the shown terminal's textarea focused.
+  - When the launch itself took the foreground (Windows allows that after the user has been idle), the foreground was handed straight back: 635 ms in all over the 16 launches of the baseline, 49-60 ms each.
+  - A run whose page is hidden at its start or end fails instead of counting. The first full attempt was discarded for that reason: the user had minimized the window, so the page was hidden and the tab shown paused.
+- K3 is measured in Focus only, as planned. K4 and K5 are skipped until Tasks 5 and 13.
 
 ---
 
