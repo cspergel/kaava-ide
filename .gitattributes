@@ -1,3 +1,8 @@
+# Every text file is stored with LF and checked out with LF, whatever core.autocrlf says (so
+# tools that write LF, like tauri-build, never show phantom changes). The byte-for-byte rules
+# below override it for vendored files and fixtures.
+* text=auto eol=lf
+
 # Vendored Microsoft ConPTY binaries: stored byte for byte (their SHA-256 is checked by
 # crates/kaava-supervisor/build.rs), never diffed, merged or line-ending converted.
 vendor/conpty/** -text
