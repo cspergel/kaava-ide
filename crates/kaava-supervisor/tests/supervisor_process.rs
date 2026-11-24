@@ -389,6 +389,47 @@ fn a_running_supervisor_restores_its_endpoint_file() {
     assert!(!endpoint::endpoint_path(state.path()).exists(), "its file must not be restored after it stopped");
 }
 
+/// It is told of the change rather than polling for it: the file is back at once, every time.
+/// (A poll every 2 s fails this: each deletion after the first comes just after a check.)
+#[test]
+fn a_deleted_endpoint_file_is_back_at_once() {
+    let state = tempfile::tempdir().unwrap();
+    let _guard = StopOnDrop(state.path().to_path_buf());
+    let ep = ensure_supervisor(state.path(), Path::new(EXE), START).expect("supervisor starts");
+    for round in 1..=3 {
+        std::fs::remove_file(endpoint::endpoint_path(state.path())).unwrap();
+        let deleted = Instant::now();
+        assert!(eventually(Duration::from_secs(10), || endpoint::read(state.path()) == Some(ep.clone())), "round {round}: not restored");
+        let took = deleted.elapsed();
+        assert!(took < Duration::from_secs(1), "round {round}: restored after {took:?}");
+    }
+    let out = stop(state.path());
+    assert!(out.status.success(), "stop failed: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A rewrite that failed is tried again on a timer, not only on the next change: here the change
+/// that unblocks it (a directory removed) is not one the keeper is told of.
+#[test]
+fn a_failed_rewrite_is_retried_without_a_change_to_wait_for() {
+    let state = tempfile::tempdir().unwrap();
+    let _guard = StopOnDrop(state.path().to_path_buf());
+    let ep = ensure_supervisor(state.path(), Path::new(EXE), START).expect("supervisor starts");
+    // `endpoint::write` cannot clear its temp file while a directory has that name.
+    let blocker = state.path().join("supervisor.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    std::fs::remove_file(endpoint::endpoint_path(state.path())).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(endpoint::read(state.path()), None, "rewritten despite the blocker");
+    std::fs::remove_dir(&blocker).unwrap();
+    let retried = eventually(Duration::from_secs(6), || endpoint::read(state.path()) == Some(ep.clone()));
+    if !retried {
+        endpoint::write(state.path(), &ep).unwrap(); // so that the guard can still stop it
+    }
+    assert!(retried, "not retried");
+    let out = stop(state.path());
+    assert!(out.status.success(), "stop failed: {}", String::from_utf8_lossy(&out.stderr));
+}
+
 /// A one-connection WebSocket server standing in for a process that does not accept the endpoint
 /// file's token: after the client's first message it sends `reply`, or closes if `None`. Returns
 /// its port and, once the client is gone, every text message that client sent.

@@ -16,7 +16,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
 use kaava_ipc::{ClientMsg, Endpoint, ServerMsg, endpoint, launcher::LOCK_WAIT, paths};
-use kaava_supervisor::{dll_search::ConsoleHost, instance::InstanceLock, server, session::SessionManager};
+use kaava_supervisor::{dir_watch::DirWatch, dll_search::ConsoleHost, instance::InstanceLock, server, session::SessionManager};
 use tokio::{net::TcpListener, sync::Notify};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
@@ -28,8 +28,12 @@ const RAW_RING: usize = 512 * 1024;
 const STOP_WAIT: Duration = Duration::from_secs(15);
 /// How long `stop` waits for the supervisor to accept its token.
 const HELLO_WAIT: Duration = Duration::from_secs(10);
-/// How often `run` checks that the endpoint file is still its own (see [`keep_endpoint`]).
+/// How often `run` checks that the endpoint file is still its own (see [`keep_endpoint`]) when it
+/// cannot be told of changes, or while rewriting the file fails.
 const ENDPOINT_CHECK: Duration = Duration::from_secs(2);
+/// How often it checks with nothing changing in the state directory: for a change notification
+/// that never comes (a network or redirected path).
+const ENDPOINT_FALLBACK: Duration = Duration::from_secs(60);
 
 enum Cmd {
     Run,
@@ -111,10 +115,30 @@ async fn run(state_dir: &Path) -> Result<()> {
 /// by a cleanup tool, or overwritten). While this process holds the instance lock no other
 /// supervisor can serve this state directory, so without its file it would run on unreachable:
 /// `stop` would call it not running, and every new `run` would wait out [`LOCK_WAIT`] and fail.
+///
+/// It checks on every change to the state directory's files ([`DirWatch`]: at once, and with no
+/// timer while nothing changes, so an idle supervisor is not woken), every [`ENDPOINT_FALLBACK`]
+/// besides, and every [`ENDPOINT_CHECK`] while a rewrite keeps failing or if the directory cannot
+/// be watched. The check and the rewrite run here, not on the watch's thread, so that dropping
+/// this future (when `serve` returns) stops them: nothing can bring the file back after removal.
 async fn keep_endpoint(state_dir: &Path, ep: &Endpoint) -> Infallible {
+    let changed = Arc::new(Notify::new());
+    let wake = Arc::clone(&changed);
+    // `notify_one` stores a permit: a change that comes before the wait below is not missed.
+    let watch = match DirWatch::start(state_dir, ENDPOINT_FALLBACK, ENDPOINT_CHECK, move || wake.notify_one()) {
+        Ok(watch) => Some(watch),
+        Err(e) => {
+            eprintln!("cannot watch {} for changes ({e}); checking the endpoint file every {ENDPOINT_CHECK:?}", state_dir.display());
+            None
+        }
+    };
+    let polling = watch.is_none();
     let mut failing = false;
     loop {
-        tokio::time::sleep(ENDPOINT_CHECK).await;
+        tokio::select! {
+            () = changed.notified(), if !polling => {}
+            () = tokio::time::sleep(ENDPOINT_CHECK), if polling || failing => {}
+        }
         if endpoint::read(state_dir).as_ref() == Some(ep) {
             failing = false;
             continue;
