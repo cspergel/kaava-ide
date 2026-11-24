@@ -1102,6 +1102,15 @@ async fn pausing_and_resuming_a_streaming_tab_loses_and_repeats_nothing() {
     if rounds > ROUNDS {
         println!("{rounds} rounds for {} catch-ups: this machine reads slowly right now", view.catch_ups);
     }
+    // The tab reads slower than the session means to write (4 ms a frame), so output queues toward
+    // it and goes out merged. On a loaded machine the session can write slower than that, and then
+    // nothing queues: the tab, shown, stops reading for a moment, until frames merge (a focused
+    // tab's lane is never overrun for age, and what queues is far from its size cap).
+    let stalled = Instant::now();
+    while srv.backlog(1).merged_frames() == 0 && stalled.elapsed() < Duration::from_secs(20) {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        view.read_for(&mut tab, Duration::from_millis(50)).await;
+    }
     ctl.send(&ClientMsg::Kill { session_id: id }).await;
     view.per_frame = Duration::ZERO;
     while !view.exited {
