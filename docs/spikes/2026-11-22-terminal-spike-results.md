@@ -182,3 +182,29 @@ The engine parses a terminal's output at 250–260 MiB/s, but short lines cost p
 **Echo latency** (p95 / p99, ms): idle 0.28–0.30 / 0.32–0.44; under a hidden flood 0.13–0.14 / 0.21–0.31; with 20 sessions 0.29 / 0.35–0.41.
 
 **Idle:** the supervisor uses 0.0–0.1 % of a core with 9 idle shells, and wakes about 7 times a second (its threads' context switches). With 8 claude-like tabs it wakes about 220 times a second at 0.1–0.2 %.
+
+## Hands-on test with the user (2026-11-24)
+
+These checks were run on the user's PC with release builds from main.
+- **Round 1:** `98744ab`.
+- **Round 2:** `d786e1e`, which has Kaava's own pseudoconsole and wcswidth glyph width.
+- Each check maps to the plan's ★29–★36. All of them **passed**:
+
+| Check | Plan row | Result |
+|---|---|---|
+| Tab switching across 8 tabs: Claude streaming, a 10 000-line tab, a loadgen flood, odd characters | ★31 | Pass: "everything seems good", every switch instant |
+| Exact restore: close the window and relaunch (tabs keep running in the supervisor) | ★29, ★30 | Pass: every tab as left, Claude's screen, colours, `✓ ✗ 日本語 🚀 ─│┌┐` |
+| Scrollback after the relaunch: to the top of the 10 000-line tab | 34 | Pass |
+| Claude after the relaunch: multi-line paste is one paste, Shift+Enter is a new line, Ctrl+C, focus in and out | ★29 | Pass |
+| New console layer: Claude's welcome screen, Shift+Enter, paste, Ctrl+C; PSReadLine cursor movement over `🚀👍🏽`; a flood with tab switches | (own pseudoconsole) | Pass |
+| Resize with the cursor moved up into 100 printed lines, narrow and wide, switching away and back; again with Claude streaming | ★33 | Pass |
+| Full-screen `edit`: resize, switch, relaunch, quit (the shell's screen and history back, reflowed) | ★36 | Pass |
+| `kaava-test-cpr` in a hidden tab | ★32 | Pass: every reply 0 ms, rows counting up, nothing stray typed |
+
+- **Not run:**
+  - 35 (wide window memory). G5 measured it.
+  - 37 (engine failure fallback). It needs a dev build, and `vendored_engine` / the session tests cover it.
+  - The side-by-side with Windows Terminal from ★30. The characters and colours were checked by eye in Kaava only.
+- **Found:** the window's size isn't remembered across a relaunch, so the user resized it by hand. That belongs to Phase 1's layout restore.
+
+**Phase 0 · Experiment 1 (the terminal) passes.** Native parity checks pass, and tabs show in under 50 ms. Kaava now uses about a quarter of Windows Terminal's CPU under the same load: 6.6 % of a core against 25.9 %.
