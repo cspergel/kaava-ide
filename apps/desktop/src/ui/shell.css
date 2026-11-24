@@ -185,3 +185,99 @@
 }
 .sb { display: inline-flex; align-items: center; gap: var(--k-space-3); height: 24px; padding: 0 var(--k-space-4); border-radius: var(--k-radius-sm); white-space: nowrap; }
 .sb-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--k-space-1); height: 100%; }
+
+/* ============ header: breadcrumb and the status pill ============ */
+.crumbs .proj-name { border: 0; background: transparent; color: var(--k-text-primary); padding: var(--k-space-2) var(--k-space-3); margin-left: calc(-1 * var(--k-space-3)); border-radius: var(--k-radius-md); cursor: pointer; min-width: 0; }
+.crumbs .proj-name:hover:not(:disabled) { background: var(--k-surface-hover); }
+.crumbs .proj-name:disabled { cursor: default; }
+.crumbs .proj-name .nm { overflow: hidden; text-overflow: ellipsis; }
+.crumbs .proj-name .chev { width: 16px; height: 16px; color: var(--k-text-secondary); }
+.pill {
+  display: flex; align-items: center; gap: var(--k-space-5); height: 34px; padding: 0 var(--k-space-6) 0 var(--k-space-7);
+  border-radius: var(--k-radius-pill); border: 1px solid var(--k-border-default); background: var(--k-surface-2);
+  color: var(--k-text-primary); font-weight: var(--k-fw-medium); white-space: nowrap; cursor: pointer;
+}
+.pill:hover { border-color: var(--k-border-strong); }
+.pill .grp { display: flex; align-items: center; gap: 7px; }
+.pill .dot-sep { color: var(--k-text-muted); margin-right: var(--k-space-1); }
+.pill .st-attention { box-shadow: 0 0 0 2px var(--k-surface-2), 0 0 0 3.5px var(--k-status-attention); margin: 0 2px; }
+/* A new Needs you: the ring on its glyph plays twice (700 ms each), then stops. */
+.pill .st-attention.arrive::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; box-shadow: 0 0 0 2px var(--k-status-attention); opacity: 0; animation: k-pulse var(--k-dur-pulse) ease-in-out 2; }
+@media (prefers-reduced-motion: reduce) { .pill .st-attention.arrive::after { animation: none; } }
+
+/* ============ top bar: the bell ============ */
+.bell .badge {
+  position: absolute; top: 3px; right: 3px; min-width: 16px; height: 16px; padding: 0 var(--k-space-2);
+  border-radius: var(--k-radius-pill); background: var(--k-status-attention); color: var(--k-status-on-attention);
+  font: var(--k-fw-semibold) 10.5px/16px var(--k-font-ui); text-align: center; box-shadow: 0 0 0 2px var(--k-bg-chrome);
+}
+
+/* ============ popovers (#overlays: position fixed, never clipped by a panel) ============ */
+.pop {
+  position: fixed; z-index: 40; background: var(--k-surface-3); border: 1px solid var(--k-border-default);
+  border-radius: var(--k-radius-lg); box-shadow: var(--k-shadow-2); padding: var(--k-space-3); color: var(--k-text-primary);
+}
+.pop:focus { outline: none; }
+.menu { width: 300px; display: grid; gap: var(--k-space-1); }
+.menu-row {
+  width: 100%; display: flex; align-items: center; gap: var(--k-space-6); height: 38px; padding: 0 var(--k-space-5); border: 0; border-radius: var(--k-radius-sm);
+  background: transparent; color: var(--k-text-primary); text-align: left; cursor: pointer;
+}
+.menu-row:hover, .menu-row:focus-visible { background: var(--k-surface-hover); }
+.menu-row[aria-checked="true"] .lbl { color: var(--k-text-accent); font-weight: var(--k-fw-semibold); }
+.menu-row .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-row .hint { color: var(--k-text-muted); font-size: var(--k-fs-xs); white-space: nowrap; }
+.menu-sep { height: 1px; background: var(--k-border-subtle); margin: var(--k-space-3) var(--k-space-2); }
+.pathpop { width: 340px; padding: 0; }
+.pathpop .pathbox { margin: 0; border: 0; background: transparent; }
+
+/* ============ the attention queue ============ */
+.queue { width: var(--k-size-peek-w); padding: 0; display: flex; flex-direction: column; max-height: min(640px, calc(100vh - var(--k-size-topbar) - var(--k-size-statusbar) - 24px)); }
+.q-head { display: flex; align-items: center; gap: var(--k-space-2); padding: var(--k-space-4) var(--k-space-4) 0 var(--k-space-7); border-bottom: 1px solid var(--k-border-subtle); }
+.q-head h4 { margin: 0 var(--k-space-6) 0 0; font-size: var(--k-fs-md); font-weight: var(--k-fw-semibold); padding-bottom: var(--k-space-4); }
+.q-tabs { display: flex; flex: 1; }
+.q-tab { height: 34px; padding: 0 var(--k-space-5); border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--k-text-secondary); font-weight: var(--k-fw-medium); font-size: var(--k-fs-sm); cursor: pointer; }
+.q-tab[aria-selected="true"] { color: var(--k-text-primary); border-bottom-color: var(--k-accent-base); }
+.q-tab .n { color: var(--k-text-muted); font-variant-numeric: tabular-nums; }
+.q-close { width: 28px; height: 28px; margin-bottom: var(--k-space-3); }
+.q-body { overflow-y: auto; min-height: 0; padding: var(--k-space-3); }
+.q-group { margin: 0; font-size: var(--k-fs-xs); color: var(--k-text-muted); font-weight: var(--k-fw-semibold); padding: var(--k-space-4) var(--k-space-5) var(--k-space-1); }
+.q-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--k-space-1); }
+.q-item { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: var(--k-space-2) var(--k-space-6); align-items: center; padding: var(--k-space-5); border-radius: var(--k-radius-md); }
+.q-item:hover { background: var(--k-surface-hover); }
+.q-item .st { justify-self: center; }
+.q-item .t { font-weight: var(--k-fw-semibold); font-size: var(--k-fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.q-item .t span { color: var(--k-text-muted); font-weight: var(--k-fw-regular); }
+.q-item .d { grid-column: 2 / -1; color: var(--k-text-secondary); font-size: var(--k-fs-sm); }
+.q-item time { font-size: var(--k-fs-xs); color: var(--k-text-muted); font-variant-numeric: tabular-nums; }
+.q-item .acts { grid-column: 2 / -1; display: flex; gap: var(--k-space-3); margin-top: var(--k-space-3); }
+.q-item .acts .btn { height: 28px; font-size: var(--k-fs-sm); padding: 0 var(--k-space-5); }
+.q-empty { margin: 0; padding: var(--k-space-8) var(--k-space-6); color: var(--k-text-muted); font-size: var(--k-fs-sm); }
+.q-foot { display: flex; align-items: center; justify-content: flex-end; padding: var(--k-space-4) var(--k-space-6); border-top: 1px solid var(--k-border-subtle); }
+.q-foot .btn { height: 28px; color: var(--k-text-accent); font-size: var(--k-fs-sm); }
+
+/* ============ the toast: bottom right, as wide as the rail; rises once; never takes focus ============ */
+.toast {
+  position: fixed; z-index: 30; right: 17px; bottom: calc(var(--k-size-statusbar) + 17px);
+  width: calc(var(--k-size-rail) - 26px);
+  display: grid; grid-template-columns: 34px minmax(0, 1fr); align-items: start; gap: 0 var(--k-space-6);
+  padding: var(--k-space-6) var(--k-space-5) var(--k-space-5) var(--k-space-6); border-radius: var(--k-radius-lg);
+  background: var(--k-surface-3); border: 1px solid var(--k-border-default); box-shadow: var(--k-shadow-3); color: var(--k-text-primary);
+  animation: k-rise var(--k-dur-base) var(--k-ease-out);
+}
+@media (max-width: 1599.98px) { .toast { width: calc(284px - 26px); } }
+/* In Focus there is no rail: the toast sits bottom right over the stage (DESIGN §3). */
+.app[data-layout="focus"] ~ #overlays .toast { width: 340px; right: 28px; bottom: calc(var(--k-size-statusbar) + 26px); }
+.toast-ico { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; }
+.toast-ico .i { width: 18px; height: 18px; stroke-width: 2.2; }
+.toast-ico.needsYou { background: var(--k-status-attention); color: var(--k-status-on-attention); }
+.toast-ico.failed { background: var(--k-status-error-row); }
+.toast-ico.done { background: var(--k-status-done-row); color: var(--k-status-done); }
+.toast .tx { padding-top: 1px; min-width: 0; }
+.toast b { display: block; font-weight: var(--k-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toast small { display: block; color: var(--k-text-secondary); font-size: var(--k-fs-sm); margin-top: var(--k-space-1); }
+.toast .acts { grid-column: 2 / -1; display: flex; align-items: center; gap: var(--k-space-3); margin-top: var(--k-space-5); }
+.toast .acts .btn { height: 28px; font-size: var(--k-fs-sm); padding: 0 var(--k-space-6); }
+.toast .more { margin-left: auto; margin-right: var(--k-space-3); font-size: var(--k-fs-xs); color: var(--k-text-muted); }
+@keyframes k-rise { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }

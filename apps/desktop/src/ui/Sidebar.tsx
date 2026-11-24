@@ -1,42 +1,36 @@
 // The Workspaces sidebar: one row per project (the folders sessions run in, ProjectRow), keyed by
 // project so a row keeps its element (and a running arrival animation) whatever changes around
-// it, and the + path box that opens a folder as a project, with the recent folders.
+// it, and the + that opens the path box (in the overlay layer): a folder to open as a project,
+// with the recent folders.
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
 import type { Actions, Store } from '../state/store';
 import { Icon } from './icons';
+import { rectOf } from './Popover';
 import { ProjectRow } from './ProjectRow';
 
 export function Sidebar({ store, actions }: { store: Store; actions: Actions }): JSX.Element {
-  const [boxOpen, setBoxOpen] = useState(false);
-  const plus = useRef<HTMLButtonElement>(null);
   const current = store.current.value;
   const collapsed = store.collapsed.value;
   const rows = new Map(store.status.value.rows.map((r) => [r.project, r]));
-  const close = (): void => {
-    setBoxOpen(false);
-    plus.current?.focus();
-  };
+  const open = store.overlay.value?.kind === 'pathbox';
   return (
     <>
       <div class="side-head">
         <h2>Workspaces</h2>
-        {!collapsed && (
-          <button ref={plus} type="button" class="icon-btn" aria-label="Open a folder as a project" title="Open a folder as a project" aria-expanded={boxOpen} onClick={() => setBoxOpen(!boxOpen)}>
-            <Icon name="plus" />
-          </button>
-        )}
+        <button
+          type="button"
+          class="icon-btn"
+          data-opens="pathbox"
+          aria-label="Open a folder as a project"
+          title="Open a folder as a project"
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          onClick={(e) => (store.overlay.value = open ? null : { kind: 'pathbox', anchor: rectOf(e.currentTarget) })}
+        >
+          <Icon name="plus" />
+        </button>
       </div>
-      {boxOpen && !collapsed && (
-        <PathBox
-          recent={store.recent.value}
-          onOpen={(folder) => {
-            setBoxOpen(false);
-            actions.openFolder(folder);
-          }}
-          onCancel={close}
-        />
-      )}
       <ul class="projects">
         {store.projects.value.map((p) => (
           <li key={p.key}>
@@ -49,7 +43,7 @@ export function Sidebar({ store, actions }: { store: Store; actions: Actions }):
 }
 
 /** A folder path box (no folder dialog: that would need a plugin), and the recent folders. */
-export function PathBox({ recent, onOpen, onCancel }: { recent: readonly string[]; onOpen: (folder: string) => void; onCancel: () => void }): JSX.Element {
+export function PathBox({ recent, onOpen }: { recent: readonly string[]; onOpen: (folder: string) => void }): JSX.Element {
   const [value, setValue] = useState('');
   const input = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => input.current?.focus(), []);
@@ -59,12 +53,6 @@ export function PathBox({ recent, onOpen, onCancel }: { recent: readonly string[
       onSubmit={(e) => {
         e.preventDefault();
         if (value.trim()) onOpen(value.trim());
-      }}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          onCancel();
-        }
       }}
     >
       <input

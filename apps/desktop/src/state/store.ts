@@ -52,6 +52,26 @@ export interface Actions {
   feed(event: StatusEvent): void;
 }
 
+/** Where a popover hangs from: its trigger's box (getBoundingClientRect), or none (the toast's corner). */
+export interface Rect {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+export type QueueTab = 'needsYou' | 'finished' | 'working';
+
+/**
+ * The one open popover, rendered in #overlays (position: fixed, so no contained region clips it):
+ * the attention queue (from the pill, the bell or a toast's View, at an item), the project menu,
+ * or the folder path box.
+ */
+export type Overlay =
+  | { kind: 'queue'; anchor: Rect | null; tab: QueueTab; at?: SessionId }
+  | { kind: 'projects'; anchor: Rect }
+  | { kind: 'pathbox'; anchor: Rect };
+
 export const EMPTY_VIEW: StatusView = {
   current: null, sessions: new Map(), rows: [], pill: '', bell: 0,
   queue: { needsYou: [], failed: [], finished: [], working: [] }, toast: null,
@@ -75,6 +95,8 @@ export interface Store {
   /** The shown projects: those with a session, and the current one, in the order first seen. */
   projects: ReadonlySignal<readonly ProjectInfo[]>;
   status: Signal<StatusView>;
+  /** The open popover, if any (the chrome's own state: which surface is open). */
+  overlay: Signal<Overlay | null>;
   /** The folders seen so far (main.ts adds each session's). */
   model: Projects;
   /** Applies a status event and publishes (throttled). */
@@ -113,6 +135,7 @@ export function createStore(opts: { layout?: Layout; recent?: readonly string[];
     recent: signal<readonly string[]>(opts.recent ?? []),
     projects,
     status,
+    overlay: signal<Overlay | null>(null),
     model,
     feed(event) {
       tracker.apply(event);

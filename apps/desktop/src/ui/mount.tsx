@@ -4,41 +4,15 @@
 import { render, type JSX } from 'preact';
 import type { Actions, Store } from '../state/store';
 import { Icon } from './icons';
-import { Sidebar } from './Sidebar';
+import { AttentionQueue, Toast } from './Alerts';
+import { Header, ProjectMenu, TopBar } from './Header';
+import { Popover, type CloseReason } from './Popover';
+import { PathBox, Sidebar } from './Sidebar';
 import './shell.css';
 
 interface Props {
   store: Store;
   actions: Actions;
-}
-
-function TopBar(_: Props): JSX.Element {
-  return (
-    <div class="brand">
-      <Icon name="brand" class="mark" />
-      <b>Kaava</b>
-    </div>
-  );
-}
-
-/** The breadcrumb: project / session. */
-function Header({ store }: Props): JSX.Element {
-  const project = store.projects.value.find((p) => p.key === store.current.value);
-  const session = store.sessions.value.find((s) => s.id === store.shown.value);
-  return (
-    <div class="crumbs">
-      <span class="proj-name" title={project?.folder ?? undefined}>
-        <Icon name="folder" />
-        {project?.name ?? 'Kaava'}
-      </span>
-      {session && (
-        <span class="path">
-          <span class="slash">/</span>
-          <span>{session.title}</span>
-        </span>
-      )}
-    </div>
-  );
 }
 
 /** New sessions, in the current project's folder. */
@@ -84,6 +58,36 @@ function Rail({ store }: Props): JSX.Element {
   );
 }
 
+/**
+ * The overlay layer: the toast, and the one open popover. Closing one with Esc (or its close
+ * button) gives the keyboard back to the terminal; a click outside leaves focus where it went.
+ */
+export function Overlays({ store, actions }: Props): JSX.Element {
+  const o = store.overlay.value;
+  const close = (reason: CloseReason): void => {
+    store.overlay.value = null;
+    if (reason === 'escape') actions.focusTerminal();
+  };
+  return (
+    <>
+      <Toast store={store} actions={actions} />
+      {o?.kind === 'queue' && <AttentionQueue store={store} actions={actions} overlay={o} onClose={close} key="queue" />}
+      {o?.kind === 'projects' && <ProjectMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="projects" />}
+      {o?.kind === 'pathbox' && (
+        <Popover anchor={o.anchor} role="dialog" label="Open a folder" class="pathpop" trigger="pathbox" onClose={close} key="pathbox">
+          <PathBox
+            recent={store.recent.value}
+            onOpen={(folder) => {
+              close('done');
+              actions.openFolder(folder);
+            }}
+          />
+        </Popover>
+      )}
+    </>
+  );
+}
+
 export function mountChrome(store: Store, actions: Actions, doc: Document = document): void {
   const props = { store, actions };
   const at = (selector: string, node: JSX.Element): void => {
@@ -96,4 +100,5 @@ export function mountChrome(store: Store, actions: Actions, doc: Document = docu
   at('#tab-actions', <TabActions {...props} />);
   at('#term-empty', <Empty {...props} />);
   at('#rail', <Rail {...props} />);
+  at('#overlays', <Overlays {...props} />);
 }

@@ -122,7 +122,7 @@ describe('a project row shows that project', () => {
   it('a folder opened from the path box is a project with no session yet; a new session starts there', async () => {
     const ws = await twoProjects();
     document.querySelector<HTMLButtonElement>('#sidebar [aria-label="Open a folder as a project"]')!.click();
-    const input = document.querySelector<HTMLInputElement>('#sidebar input[aria-label="Folder to open as a project"]')!;
+    const input = document.querySelector<HTMLInputElement>('#overlays input[aria-label="Folder to open as a project"]')!;
     expect(document.activeElement).toBe(input);
     input.value = 'D:\\New\\Gamma';
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -195,5 +195,41 @@ describe("the chrome's updates never fit a terminal, nor touch #panes", () => {
     expect(records).toEqual([]);
     expect([...panes.children].every((el) => el.classList.contains('pane'))).toBe(true);
     expect(document.querySelector('#sidebar [data-project]'), 'the chrome rendered').not.toBeNull();
+  });
+});
+
+describe('the alerts never take focus; the queue gives it back (the focus contract, DESIGN §7)', () => {
+  const textarea = (): HTMLTextAreaElement => document.querySelector<HTMLTextAreaElement>('.pane.active textarea')!;
+  const toast = (): HTMLElement | null => document.querySelector('#overlays .toast');
+  const queue = (): HTMLElement | null => document.querySelector('#overlays [role="dialog"][aria-label="Attention"]');
+
+  it('a toast arriving leaves focus in the terminal; the queue takes it; Esc gives it back to the same textarea', async () => {
+    const ws = await twoProjects();
+    textarea().focus();
+    const typing = document.activeElement;
+    expect(typing).toBe(textarea());
+    ws.receive({ type: 'exited', session_id: 3, exit_code: 1 });
+    await vi.waitFor(() => expect(toast()).not.toBeNull());
+    expect(toast()!.textContent).toContain('Beta · S03 · Shell failed');
+    expect(document.activeElement, 'the toast took focus').toBe(typing);
+    document.querySelector<HTMLButtonElement>('#topbar .bell')!.click();
+    expect(queue()!.contains(document.activeElement)).toBe(true);
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(queue()).toBeNull();
+    expect(document.activeElement).toBe(typing);
+  });
+
+  it("Open session in the queue shows that session in its project: the tab left paused, its tab resumed", async () => {
+    const ws = await twoProjects();
+    ws.receive({ type: 'exited', session_id: 4, exit_code: 0 });
+    await vi.waitFor(() => expect(toast()).not.toBeNull());
+    document.querySelector<HTMLButtonElement>('#topbar .bell')!.click();
+    const item = queue()!.querySelector('[data-session="4"]')!;
+    const from = ws.sent.length;
+    [...item.querySelectorAll('button')].find((b) => b.textContent === 'Open session')!.click();
+    expect(ws.since(from), 'an ended session has no console to resize').toEqual(['pause 1', 'resume 4', 'focus 4']);
+    expect(row('Beta').getAttribute('aria-current')).toBe('true');
+    expect(queue()).toBeNull();
+    expect(document.activeElement).toBe(textarea());
   });
 });
