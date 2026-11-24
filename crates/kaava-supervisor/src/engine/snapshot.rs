@@ -1349,7 +1349,39 @@ fn grid_rows(rows: &mut Rows, grid: &Grid<Cell>, out: &mut Vec<u8>) {
     if by_ri {
         out.extend_from_slice(b"\x1b[H\x1bM");
         rows.row(out, &grid[Line(0)], cols, End::Breaks);
+    } else if pen_null_by_run_end(grid, |c| rows.keeps_pen(c)) {
+        // The review's construction: a wide char printed in the last two columns, then a narrow
+        // char over its first half with the cell's pen; xterm.js's print-run end makes the second
+        // half a null cell with the pen in use. Then the cell before it is written again.
+        let (line, last) = (bottom as usize, &grid[Line(bottom)][Column(cols - 1)]);
+        let before = &grid[Line(bottom)][Column(cols - 2)];
+        cup(out, line, cols - 2);
+        rows.set_pen(out, Pen::of(last));
+        rows.set_link(out, rows.link(last));
+        out.extend_from_slice("\u{65e5}".as_bytes());
+        cup(out, line, cols - 2);
+        out.push(b'x');
+        cup(out, line, cols - 2);
+        if printed(before) {
+            rows.set_pen(out, Pen::of(before));
+            rows.set_link(out, rows.link(before));
+            print_cell(out, before);
+        } else {
+            rows.set_link(out, None);
+            let pen = rows.erase_pen(before.bg);
+            rows.set_pen(out, pen);
+            out.extend_from_slice(b"\x1b[X");
+        }
     }
+}
+
+/// The screen's last cell is a null cell that keeps a pen [`grid_rows`] makes by xterm.js's
+/// print-run end: not after a wide char's second half (written again, the cell before would take
+/// both columns).
+fn pen_null_by_run_end(grid: &Grid<Cell>, keeps_pen: impl Fn(&Cell) -> bool) -> bool {
+    let (cols, bottom) = (grid.columns(), grid.screen_lines() as i32 - 1);
+    let (last, before) = (&grid[Line(bottom)][Column(cols - 1)], &grid[Line(bottom)][Column(cols - 2)]);
+    !last_cell_by_ri(grid, &keeps_pen) && keeps_pen(last) && !last.flags.contains(Flags::WIDE_CHAR_SPACER) && !before.flags.intersects(SPECIAL)
 }
 
 /// The url ids of the links xterm.js has dropped (P13) that cells of the main or the active grid
@@ -1640,12 +1672,12 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     let (line, column) = (cursor.point.line, cursor.point.column);
     if cursor.input_needs_wrap {
         // Before the character sets are designated: the cell holds the character as mapped.
-        let _ = reach_pending_wrap(out, &mut rows, &grid[line], (line.0 - top) as usize, column, cols);
+        let _ = reach_pending_wrap(out, &mut rows, &grid[line], (line.0 - top).max(0) as usize, column, cols);
         if term.xterm_cursor_x() > cols {
             overflow(out, &mut rows, &cursor.template);
         }
     } else {
-        cup(out, (line.0 - top) as usize, column.0);
+        cup(out, (line.0 - top).max(0) as usize, column.0);
     }
     rows.set_pen(out, Pen::of(&cursor.template));
     if !dead_pen {
@@ -1676,7 +1708,7 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
             }
         }
         out.extend_from_slice(b"\x1b8");
-        cup(out, (line.0 - top) as usize, column.0);
+        cup(out, (line.0 - top).max(0) as usize, column.0);
         if !hidden {
             // DECRC restored the saved pen: the cursor's again.
             rows.pen = None;
@@ -1790,6 +1822,10 @@ pub enum Unwritable {
     /// row itself away), a row continuing another across the screen's first two rows, or a first
     /// row ending with such a cell too.
     PenNullInTheLastCell,
+    /// The cursor above the scroll region in origin mode, where CUP (relative to the region) cannot
+    /// put it: it is written at the region's top. (The review's negative-line audit failure:
+    /// `CSI 18446744073709551615;2H`, the line cast as it was.)
+    OriginAboveRegion,
     /// A wide char's second half with no first half before it, where `Rows::row` cannot make it
     /// with ICH (a wide char two cells back, ICH 1 at its second half): in the first two columns
     /// (ICH leaves it two cells on at least; only a reflow puts it there), or after cells it would
@@ -1910,8 +1946,11 @@ pub fn unwritable_where(term: &Term<Silent>, cold: &Cold) -> Vec<(Unwritable, Ve
     if !lone.is_empty() {
         found.push((Unwritable::LoneSecondHalf, lone));
     }
+    if term.mode().contains(TermMode::ORIGIN) && cursor.point.line < term.scroll_region().start {
+        found.push((Unwritable::OriginAboveRegion, vec![Spot::CursorAt]));
+    }
     let last = &grid[Line(screen as i32 - 1)][Column(cols - 1)];
-    if pen_null(last) && !last.flags.contains(Flags::WIDE_CHAR_SPACER) && !last_cell_by_ri(grid, pen_null) {
+    if pen_null(last) && !last.flags.contains(Flags::WIDE_CHAR_SPACER) && !last_cell_by_ri(grid, pen_null) && !pen_null_by_run_end(grid, pen_null) {
         found.push((Unwritable::PenNullInTheLastCell, vec![Spot::Cells { up: 1, x: cols - 1, n: 1 }]));
     }
     found.sort_by_key(|f| f.0);
@@ -2371,7 +2410,12 @@ mod tests {
         let s = assert_redraws(4, 3, "\r\nabc\x1b[31m日\x1b[0m\x1b[H\x1bM\x1b[H".as_bytes());
         assert!(String::from_utf8_lossy(&s).contains("\x1b[H\x1bM"), "{s:?}");
         assert_redraws(4, 3, "top\r\nmid\r\nabc\x1b[31m日\x1b[0m\x1b[H\x1bM\x1b[Htop\x1b[2;1Hmid".as_bytes());
-        assert_unwritable(&engine(10, 2, "0123456789abcdefghi\x1b[31m日\x1b[0m\x1b[H\x1bM\x1b[1;1H".as_bytes()), PenNullInTheLastCell);
+        // Where the last row continues the first, xterm.js's print-run end makes it (the review's
+        // construction), also on a screen of one row.
+        assert_redraws(10, 2, "0123456789abcdefghi\x1b[31m日\x1b[0m\x1b[H\x1bM\x1b[1;1H".as_bytes());
+        assert_redraws(6, 1, "\x1b[1;5H\x1b[31m日\x1b[1;5Hx\x1b[0mab".as_bytes());
+        // Not after a wide char's second half, which written again would take the last column.
+        assert_unwritable(&engine(6, 1, "\x1b[1;5H\x1b[31m日\x1b[1;5Hx\x1b[0m\x1b[1;4H本".as_bytes()), PenNullInTheLastCell);
         // A second half without its first, ICH made, after a wide char's spacer: written again,
         // that one would be destroyed.
         assert_unwritable(&engine(10, 2, "abc日\x1b[1;5H\x1b[@\x1b[1;3H本".as_bytes()), LoneSecondHalf);

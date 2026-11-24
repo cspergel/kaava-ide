@@ -1,7 +1,6 @@
 {
   "engine": {},
   "snapshot": {
-    "found-1000181-4x7": "PenNullInTheLastCell: a null cell with a pen (a wide char that did not fit left it) in the last column of the screen's last row: only the wrap that makes it could, and there it would scroll",
     "join-after-a-skipped-wide-char-2x2": "ReflowOnlyCell: a narrow char of width 2, which printing makes too (P16: a mark joined after a wide char that autowrap-off skipped gives the cell the wide width)",
     "link-dies-alt-scroll-4x3": "DeadLink: a link xterm.js has dropped (P13): written without it (there its cells keep the url id, drawn underlined, and open nothing; no stream makes that but the lines that held the link leaving the buffer)",
     "link-dies-dl-id-reopened-4x3": "DeadLink: a link xterm.js has dropped (P13): written without it (there its cells keep the url id, drawn underlined, and open nothing; no stream makes that but the lines that held the link leaving the buffer)",
