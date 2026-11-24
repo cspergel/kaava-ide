@@ -17,12 +17,17 @@
 //   node scripts/reflow-scenarios.mjs show <file.json> <step>   prints the reference's dump there
 //   node scripts/reflow-scenarios.mjs serve               one JSON request per stdin line, one JSON
 //                                                         reply per stdout line (tests/reflow_fuzz.rs):
-//       {"scenario": {...}}                       -> {"dumps": [<canonical dump after each step>],
+//       {"scenario": {...}, "then": <base64, optional>}
+//                                                 -> {"dumps": [<canonical dump after each step>],
 //                                                     "broken": <the first step after which
-//                                                     xterm.js's buffer is inconsistent, or null>}
+//                                                     xterm.js's buffer is inconsistent, or null>,
+//                                                     "then": <the dump after `then` is written
+//                                                     at the end>}
 //       {"record": {...}}                         -> {"scenario": <it, with its expectations>}
-//       {"snapshot": <base64>, "cols": C, "rows": R} -> {"dump": <dump of a fresh terminal given
-//                                                        FULL_RESET and the snapshot at C x R>}
+//       {"snapshot": <base64>, "cols": C, "rows": R, "then": <base64, optional>}
+//                                                 -> {"dump": <dump of a fresh terminal given
+//                                                        FULL_RESET and the snapshot at C x R>,
+//                                                     "then": <its dump after `then` is written>}
 //     A request that throws, or takes over 20 s, gets {"error": ...}.
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -46,7 +51,7 @@ export const hash = (s) => createHash('sha256').update(s, 'utf8').digest('hex').
  * buffer holding history (its `maxLength` is not shrunk while it is empty) that grows past its
  * `maxLength` on a resize drops lines `ybase` still counts. The viewport then covers lines that do
  * not exist (a print into one throws), which no grid can hold. */
-export async function runChecked(scenario) {
+export async function runChecked(scenario, then) {
   const t = makeTerminal(scenario.cols, scenario.rows);
   const dumps = [];
   let broken = null;
@@ -58,8 +63,13 @@ export async function runChecked(scenario) {
     const b = t._core._bufferService.buffer;
     if (broken === null && b.lines.length !== b.ybase + t.rows) broken = dumps.length - 1;
   }
+  let after = null;
+  if (then) {
+    await write(t, then);
+    after = canonical(t);
+  }
   t.dispose();
-  return { dumps, broken };
+  return { dumps, broken, then: after };
 }
 
 /** Runs a scenario; returns the canonical dump after every step. */
@@ -82,13 +92,15 @@ export function expectation(dump) {
 }
 
 /** The dump of a fresh terminal given FULL_RESET and `snapshot` at `cols` x `rows`. */
-export async function drawSnapshot(snapshot, cols, rows) {
+export async function drawSnapshot(snapshot, cols, rows, then) {
   const t = makeTerminal(cols, rows);
   await write(t, FULL_RESET);
   await write(t, snapshot);
   const dump = canonical(t);
+  if (then) await write(t, then);
+  const after = then ? canonical(t) : null;
   t.dispose();
-  return dump;
+  return then ? { dump, then: after } : dump;
 }
 
 export async function record(scenario) {
@@ -415,11 +427,12 @@ async function serve() {
       failCurrent = fail;
     });
     try {
+      const then = req.then ? Buffer.from(req.then, 'base64') : undefined;
       const work = req.scenario
-        ? runChecked(req.scenario)
+        ? runChecked(req.scenario, then)
         : req.record
           ? record(req.record).then((scenario) => ({ scenario }))
-          : drawSnapshot(Buffer.from(req.snapshot, 'base64'), req.cols, req.rows).then((dump) => ({ dump }));
+          : drawSnapshot(Buffer.from(req.snapshot, 'base64'), req.cols, req.rows, then).then((d) => (then ? d : { dump: d }));
       reply = await Promise.race([work, timeout]);
     } catch (e) {
       reply = { error: String(e && e.stack ? e.stack : e) };

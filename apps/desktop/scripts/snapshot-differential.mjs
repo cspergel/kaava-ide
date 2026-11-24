@@ -7,8 +7,10 @@
 //
 //   node scripts/snapshot-differential.mjs serve   one JSON request per stdin line, one reply per
 //                                                  stdout line:
-//       {"stream": <base64>, "snap": <base64>, "cols": C, "rows": R}
-//         -> {"reference": <dump of the stream>, "drawn": <dump of FULL_RESET + the snapshot>}
+//       {"stream": <base64>, "snap": <base64>, "cols": C, "rows": R, "then": <base64, optional>}
+//         -> {"reference": <dump of the stream>, "drawn": <dump of FULL_RESET + the snapshot>,
+//             "referenceThen", "drawnThen": <the same after both are fed `then` (the
+//             continuation check: hidden state such as tab stops shows only in what follows)>}
 //         or {"threw": <the error>} when the reference throws on the stream (its own bug)
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
@@ -30,25 +32,30 @@ export async function reference(stream, cols, rows) {
  * The same, fed through the write buffer's synchronous path (4 KiB writes, each parsed at once, as
  * `feed` parses them), so that a stream on which xterm.js throws does so here, where it is caught.
  */
-export function referenceSync(stream, cols, rows) {
+export function referenceSync(stream, cols, rows, then) {
   const t = makeTerminal(cols, rows);
   const buffer = t._core._writeBuffer;
   try {
     for (let at = 0; at < stream.length; at += 4096) buffer.writeSync(stream.subarray(at, at + 4096));
-    return canonical(t);
+    const dump = canonical(t);
+    if (!then) return dump;
+    buffer.writeSync(then);
+    return [dump, canonical(t)];
   } finally {
     t.dispose();
   }
 }
 
 /** The canonical dump of a fresh xterm.js given FULL_RESET, then `snap`. */
-export async function drawn(snap, cols, rows) {
+export async function drawn(snap, cols, rows, then) {
   const t = makeTerminal(cols, rows);
   await write(t, FULL_RESET);
   await write(t, snap);
   const dump = canonical(t);
+  if (then) await write(t, then);
+  const after = then ? canonical(t) : null;
   t.dispose();
-  return dump;
+  return then ? [dump, after] : dump;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv[2] === 'serve') {
@@ -60,7 +67,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href &
     const snap = Buffer.from(req.snap, 'base64');
     let reply;
     try {
-      reply = { reference: referenceSync(stream, req.cols, req.rows), drawn: await drawn(snap, req.cols, req.rows) };
+      if (req.then) {
+        const then = Buffer.from(req.then, 'base64');
+        const [reference, referenceThen] = referenceSync(stream, req.cols, req.rows, then);
+        const [drawnDump, drawnThen] = await drawn(snap, req.cols, req.rows, then);
+        reply = { reference, drawn: drawnDump, referenceThen, drawnThen };
+      } else {
+        reply = { reference: referenceSync(stream, req.cols, req.rows), drawn: await drawn(snap, req.cols, req.rows) };
+      }
     } catch (e) {
       reply = { threw: String(e).slice(0, 160) };
     }

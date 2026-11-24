@@ -14,6 +14,8 @@
 //!   becomes a committed case at the next update (and a pending entry in the TypeScript test when
 //!   it is the engine's own model that differs, not the snapshot). `KAAVA_FUZZ_FOUND=<dir>` writes
 //!   them elsewhere (a survey that should not become committed cases).
+#[path = "common/accept.rs"]
+mod accept;
 #[path = "common/differential.rs"]
 mod differential;
 
@@ -25,7 +27,7 @@ use std::{
 use differential::{Alphabet, Case, digest, engine, fixtures, record, seeded, snapshot};
 use kaava_supervisor::engine::{
     Engine, canonical,
-    snapshot::{Unwritable, audit, unwritable},
+    snapshot::{Unwritable, audit, unwritable, unwritable_where},
 };
 use serde_json::{Value, json};
 
@@ -125,7 +127,9 @@ fn every_case_writes_only_allowed_sequences_and_round_trips() {
         audit(&first).unwrap_or_else(|why| panic!("{}: {why}", case.name));
         let back = Engine::restore(case.cols, case.rows, &first);
         let second = snapshot(&back);
-        assert!(first == second, "{}: the rebuilt engine's snapshot differs ({} vs {} bytes)", case.name, first.len(), second.len());
+        let at = first.iter().zip(&second).position(|(a, b)| a != b).unwrap_or(first.len().min(second.len()));
+        let show = |b: &[u8]| String::from_utf8_lossy(&b[at.saturating_sub(40)..(at + 60).min(b.len())]).into_owned();
+        assert!(first == second, "{}: the rebuilt engine's snapshot differs ({} vs {} bytes) at byte {at}:\n  {:?}\n  {:?}", case.name, first.len(), second.len(), show(&first), show(&second));
     }
 }
 
@@ -160,30 +164,41 @@ fn the_pending_snapshot_cases_are_the_unwritable_ones() {
 /// Seeds of the live run whose snapshot differs where `snapshot::unwritable` cannot name it, each
 /// with why: `cold:` in the cold history, which it cannot see (Risk 5); `pending:` a state the
 /// snapshot could write and does not yet. `(alphabet settled, seed, why)`. Each must still differ in
-/// the snapshot only; one that matches fails.
-const SNAPSHOT_PINNED: &[(bool, u64, &str)] = &[
-    (false, 1_000_068, COLD_DEAD_LINK),
-    (false, 1_000_271, COLD_DEAD_LINK),
-    (false, 1_000_289, COLD_DEAD_LINK),
-    (false, 1_000_307, COLD_DEAD_LINK),
-    (false, 1_000_931, COLD_DEAD_LINK),
-    (false, 1_001_368, COLD_DEAD_LINK),
-    (false, 1_001_516, COLD_DEAD_LINK),
-    (false, 1_001_634, COLD_DEAD_LINK),
-    (true, 1_000_049, COLD_DEAD_LINK),
-    (true, 1_000_068, COLD_DEAD_LINK),
-    (true, 1_000_140, COLD_DEAD_LINK),
-    (true, 1_000_271, COLD_DEAD_LINK),
-    (true, 1_000_931, COLD_DEAD_LINK),
-    (true, 1_001_161, COLD_DEAD_LINK),
-    (true, 1_001_211, COLD_DEAD_LINK),
-    (true, 1_001_280, COLD_DEAD_LINK),
-    (true, 1_001_323, COLD_DEAD_LINK),
-    (true, 1_001_565, COLD_DEAD_LINK),
-    (true, 1_001_634, COLD_DEAD_LINK),
+/// the snapshot only; one that matches fails. (None left: the cold history's dead links, the last
+/// ones, are not revived since the cold text keeps url ids, and `DeadLink` names them.)
+const SNAPSHOT_PINNED: &[(bool, u64, &str)] = &[];
+
+/// Seeds of the live run where the engine's own grid differs from the reference: the vendored
+/// model's to fix. `(alphabet settled, seed, why)`. Each must still differ there; one that
+/// matches fails, and so does an engine difference on a seed not listed.
+const ENGINE_PINNED: &[(bool, u64, &str)] = &[
+    (false, 1_000_993, ZERO_WIDTH_OVERFLOW),
+    (false, 1_001_055, ZERO_WIDTH_OVERFLOW),
+    (false, 1_001_118, ZERO_WIDTH_OVERFLOW),
+    (false, 1_001_683, ZERO_WIDTH_OVERFLOW),
 ];
 
-const COLD_DEAD_LINK: &str = "cold: a link xterm.js has dropped (P13), in a cold line: the cold text keeps links as they were written (snapshot::unwritable reads the grid, not the cold text)";
+const ZERO_WIDTH_OVERFLOW: &str = "a zero-width char that joins nothing, at a pending wrap: xterm.js's x becomes cols + 1, which the grid cannot hold";
+
+/// What both terminals are fed after the snapshot is drawn (the continuation check): DECRC, SO
+/// and SI with a line-drawing char (the saved cursor, the character sets and mapping), SGR 4 (the
+/// pen's hidden `extended`), then a stream of the same alphabet. State a dump does not show, but
+/// what follows does, makes them differ. Left out until the snapshot can carry what they show
+/// (`accept::CONTINUATION_GAPS`).
+fn continuation(case: &Case, alphabet: Alphabet) -> Vec<u8> {
+    // `KAAVA_FUZZ_THEN`: this instead (hex), for triage.
+    if let Ok(then) = std::env::var("KAAVA_FUZZ_THEN") {
+        return (0..then.len() / 2).map(|i| u8::from_str_radix(&then[2 * i..2 * i + 2], 16).unwrap()).collect();
+    }
+    let mut r = differential::Rng::new(case.stream.len() as u64 ^ 0x5eed_c0de);
+    let mut then = b"\x1b8qX\x0eq\x0fq\x1b[4mX\x1b[24m\r\n".to_vec();
+    then.extend(differential::stream(&mut r, case.cols, case.rows, 160, alphabet));
+    accept::without_gaps(&then)
+}
+
+/// The reference's dump of a stream, the one of the snapshot drawn, and both again after the
+/// continuation (when asked).
+type Dumps = (String, String, Option<(String, String)>);
 
 /// A reference xterm.js, through `snapshot-differential.mjs serve`.
 struct Reference {
@@ -210,7 +225,15 @@ impl Reference {
     /// The reference's dump of the stream, and of a fresh terminal given the snapshot; `Err` with
     /// the error when xterm.js throws on the stream (its own bug: nothing to compare).
     fn dumps(&mut self, case: &Case, snap: &[u8]) -> Result<(String, String), String> {
-        let req = json!({ "stream": differential::encode64(&case.stream), "snap": differential::encode64(snap), "cols": case.cols, "rows": case.rows });
+        self.dumps_then(case, snap, None).map(|d| (d.0, d.1))
+    }
+
+    /// [`Reference::dumps`], and with `then` both dumps again once both terminals are fed it.
+    fn dumps_then(&mut self, case: &Case, snap: &[u8], then: Option<&[u8]>) -> Result<Dumps, String> {
+        let mut req = json!({ "stream": differential::encode64(&case.stream), "snap": differential::encode64(snap), "cols": case.cols, "rows": case.rows });
+        if let Some(then) = then {
+            req["then"] = json!(differential::encode64(then));
+        }
         let stdin = self.child.stdin.as_mut().unwrap();
         writeln!(stdin, "{req}").unwrap();
         stdin.flush().unwrap();
@@ -220,7 +243,8 @@ impl Reference {
         if let Some(threw) = v["threw"].as_str() {
             return Err(threw.to_string());
         }
-        Ok((v["reference"].as_str().unwrap().to_string(), v["drawn"].as_str().unwrap().to_string()))
+        let after = v["referenceThen"].as_str().map(|r| (r.to_string(), v["drawnThen"].as_str().unwrap().to_string()));
+        Ok((v["reference"].as_str().unwrap().to_string(), v["drawn"].as_str().unwrap().to_string(), after))
     }
 }
 
@@ -254,18 +278,23 @@ fn differential_fuzz_against_xterm_js() {
     // `KAAVA_FUZZ_FOUND`: somewhere else than the committed `differential-found/` (a survey).
     let found_dir = std::env::var_os("KAAVA_FUZZ_FOUND").map_or_else(|| fixtures().join("differential-found"), std::path::PathBuf::from);
     let mut reference = Reference::start();
-    let (mut engine_model, mut snapshot_only, mut threw) = (0, 0, Vec::new());
-    // Snapshot-only differences where `snapshot::unwritable` names why (Risk 5), per reason.
+    let (mut engine_model, mut snapshot_only, mut continued, mut threw) = (0, 0, 0, Vec::new());
+    // Snapshot-only differences that the reasons `snapshot::unwritable` names explain, cell for
+    // cell (`common/accept.rs`; Risk 5): cases per reason.
     let mut tally = std::collections::BTreeMap::<Unwritable, usize>::new();
     let mut unwritable_seeds = 0;
+    // Differences after the continuation only, where `accept::hidden_state` names why: per reason.
+    let mut hidden = std::collections::BTreeMap::<&str, usize>::new();
     let settled = alphabet == Alphabet::Settled;
-    let (mut pinned, mut pinned_but_matching) = (Vec::new(), Vec::new());
+    let (mut pinned, mut engine_pinned, mut stale) = (Vec::new(), Vec::new(), Vec::new());
     for seed in from..from + count {
         let pin = SNAPSHOT_PINNED.iter().find(|p| p.0 == settled && p.1 == seed);
+        let engine_pin = ENGINE_PINNED.iter().find(|p| p.0 == settled && p.1 == seed);
         let case = seeded(seed, alphabet);
         let e = engine(&case);
         let snap = snapshot(&e);
-        let (want, drawn) = match reference.dumps(&case, &snap) {
+        let then = continuation(&case, alphabet);
+        let (want, drawn, after) = match reference.dumps_then(&case, &snap, Some(&then)) {
             Ok(dumps) => dumps,
             Err(e) => {
                 threw.push(seed);
@@ -273,49 +302,86 @@ fn differential_fuzz_against_xterm_js() {
                 continue;
             }
         };
+        let (want_then, drawn_then) = after.expect("the dumps after the continuation");
         let grid = differences(&want, &canonical::dump(&e), false);
-        let via = differences(&want, &drawn, true);
         let bad_audit = audit(&snap).err();
-        // A state the snapshot cannot write must make it differ, and nothing else may.
-        let why = if grid.is_empty() { unwritable(e.term(), e.cold()) } else { Vec::new() };
-        if grid.is_empty() && !via.is_empty() && !why.is_empty() && bad_audit.is_none() {
-            unwritable_seeds += 1;
-            why.iter().for_each(|w| *tally.entry(*w).or_default() += 1);
-            continue;
-        }
-        if let Some((_, _, reason)) = pin {
-            if grid.is_empty() && !via.is_empty() && why.is_empty() && bad_audit.is_none() {
-                pinned.push(seed);
+        if let Some((_, _, why)) = engine_pin {
+            if grid.is_empty() {
+                stale.push(format!("seed {seed}: pinned in ENGINE_PINNED ({why}), the engine's grid no longer differs"));
             } else {
-                pinned_but_matching.push(format!("seed {seed}: pinned ({reason}), it no longer differs in the snapshot only"));
+                engine_pinned.push(seed);
             }
             continue;
         }
-        let via = if via.is_empty() && !why.is_empty() { vec![format!("snapshot::unwritable names {why:?}, yet the snapshot draws as the reference")] } else { via };
-        if grid.is_empty() && via.is_empty() && bad_audit.is_none() {
+        let mut found = Vec::new();
+        let mut kind = "SNAPSHOT";
+        if !grid.is_empty() {
+            kind = "ENGINE";
+            found = grid;
+        } else {
+            let reasons = unwritable_where(e.term(), e.cold());
+            let verdict = accept::explain(&want, &drawn, &reasons, true);
+            if let Some((_, _, why)) = pin {
+                if verdict.unexplained.is_empty() {
+                    stale.push(format!("seed {seed}: pinned ({why}), it no longer differs where nothing is named"));
+                } else {
+                    pinned.push(seed);
+                }
+                continue;
+            }
+            found.extend(verdict.unexplained);
+            if !verdict.idle.is_empty() {
+                found.push(format!("snapshot::unwritable names {:?}, yet nothing differs where they predict", verdict.idle));
+            }
+            if found.is_empty() && !reasons.is_empty() {
+                unwritable_seeds += 1;
+                let mut named: Vec<Unwritable> = reasons.iter().map(|r| r.0).collect();
+                named.dedup();
+                named.iter().for_each(|w| *tally.entry(*w).or_default() += 1);
+            } else if found.is_empty() {
+                // The continuation: what the snapshot did not carry shows in what follows.
+                let mut e_then = engine(&case);
+                e_then.feed(&then);
+                let engine_then = differences(&want_then, &canonical::dump(&e_then), false);
+                if !engine_then.is_empty() {
+                    kind = "ENGINE-THEN";
+                    found = engine_then;
+                } else {
+                    found = accept::explain(&want_then, &drawn_then, &accept::continuation_spots(&e), true).unexplained;
+                    if let Some(why) = accept::hidden_state(&e, false).filter(|_| !found.is_empty()) {
+                        *hidden.entry(why).or_default() += 1;
+                        found.clear();
+                    }
+                    if !found.is_empty() {
+                        kind = "CONTINUATION";
+                    }
+                }
+            }
+        }
+        found.extend(bad_audit);
+        if found.is_empty() {
             continue;
         }
-        // The engine's own grid differs: its model (the vendored crates); else the snapshot.
-        let kind = if grid.is_empty() { "SNAPSHOT" } else { "ENGINE" };
-        if grid.is_empty() {
-            snapshot_only += 1;
-        } else {
-            engine_model += 1;
+        match kind {
+            "ENGINE" | "ENGINE-THEN" => engine_model += 1,
+            "CONTINUATION" => continued += 1,
+            _ => snapshot_only += 1,
         }
         std::fs::create_dir_all(&found_dir).unwrap();
         std::fs::write(found_dir.join(format!("found-{seed}-{}x{}.bin", case.cols, case.rows)), &case.stream).unwrap();
         println!("{kind} seed {seed} at {}x{}:", case.cols, case.rows);
-        for d in grid.iter().chain(&via).take(4).chain(bad_audit.iter()) {
+        for d in found.iter().take(4) {
             println!("  {d}");
         }
     }
     println!(
-        "{count} cases: {snapshot_only} differ in the snapshot only, {unwritable_seeds} in the snapshot where it cannot be written (Risk 5; cases per reason: {tally:?}), {} pinned in the cold history (SNAPSHOT_PINNED): {pinned:?}, {engine_model} in the engine's own grid; xterm.js threw on {}: {threw:?}",
+        "{count} cases: {snapshot_only} differ in the snapshot only where nothing is named, {continued} after the continuation only where nothing is named (and where `accept::hidden_state` names why: {hidden:?}), {unwritable_seeds} in the snapshot where it cannot be written, each difference where a reason predicts it (Risk 5; cases per reason: {tally:?}), {} pinned in the snapshot (SNAPSHOT_PINNED): {pinned:?}, {} pinned in the engine's grid (ENGINE_PINNED): {engine_pinned:?}, {engine_model} more in the engine's own grid (after the continuation too); xterm.js threw on {}: {threw:?}",
         pinned.len(),
+        engine_pinned.len(),
         threw.len()
     );
-    assert!(pinned_but_matching.is_empty(), "{}", pinned_but_matching.join("\n"));
-    assert_eq!(snapshot_only, 0, "snapshot differences (written to {found_dir:?})");
+    assert!(stale.is_empty(), "{}", stale.join("\n"));
+    assert_eq!((snapshot_only, continued, engine_model), (0, 0, 0), "differences (written to {found_dir:?}): snapshot only, after the continuation, engine");
 }
 
 /// A stream cut into operations: an escape sequence, a control, or one character.
@@ -565,8 +631,10 @@ fn wild_token(r: &mut differential::Rng, out: &mut Vec<u8>) {
 }
 
 /// What one case of the panic fuzz did: bytes fed, snapshots taken, the first audit failure, and
-/// whether the round trip held where `snapshot::unwritable` names nothing.
-fn wild_case(seed: u64) -> (u64, u64, Option<String>, bool) {
+/// where the round trip failed (`None`: it held, or `snapshot::unwritable` names why): the first
+/// field of the canonical dump that differs between the engine and one rebuilt from its snapshot
+/// (`bytes`: only the snapshots differ).
+fn wild_case(seed: u64) -> (u64, u64, Option<String>, Option<String>) {
     use alacritty_terminal::grid::Dimensions;
     let mut r = differential::Rng::new(seed);
     let mut e = Engine::new(r.below(260) as u16, r.below(70) as u16);
@@ -598,8 +666,51 @@ fn wild_case(seed: u64) -> (u64, u64, Option<String>, bool) {
     }
     let s = check(&e, &mut snaps, &mut bad);
     let back = Engine::restore(e.term().columns() as u16, e.term().screen_lines() as u16, &s);
-    let round_trip = snapshot(&back) == s || !unwritable(e.term(), e.cold()).is_empty();
+    let again = snapshot(&back);
+    if std::env::var_os("KAAVA_FUZZ_CASE").is_some() && again != s {
+        let at = s.iter().zip(&again).position(|(a, b)| a != b).unwrap_or(s.len().min(again.len()));
+        let show = |b: &[u8]| String::from_utf8_lossy(&b[at.saturating_sub(60)..(at + 60).min(b.len())]).into_owned();
+        println!("the round trip differs at byte {at} of {} / {}:\n  {:?}\n  {:?}", s.len(), again.len(), show(&s), show(&again));
+    }
+    let round_trip = (again != s && unwritable(e.term(), e.cold()).is_empty()).then(|| first_difference(&canonical::dump(&e), &canonical::dump(&back)));
     (fed, snaps, bad, round_trip)
+}
+
+/// The first differing field of two canonical dumps, as a bucket: `line:<field>` for a cell
+/// (`chars`, `width`, `written`, `fg`, `bg`, `flags`, `ulc`, `link`), `line:wrapped`, `lines` for
+/// their count, else the state line's name (`cursor`, `saved`, `modes`, ...); `bytes` if equal.
+fn first_difference(a: &str, b: &str) -> String {
+    const FIELDS: [&str; 8] = ["chars", "width", "written", "fg", "bg", "flags", "ulc", "link"];
+    let cells = |l: &str| -> Vec<String> {
+        l[7..]
+            .split(' ')
+            .flat_map(|tok| match tok.rsplit_once('*').and_then(|(c, n)| Some((c, n.parse::<usize>().ok()?))) {
+                Some((c, n)) => vec![c.to_string(); n],
+                None => vec![tok.to_string()],
+            })
+            .collect()
+    };
+    let (la, lb): (Vec<&str>, Vec<&str>) = (a.lines().filter(|l| l.starts_with("line ")).collect(), b.lines().filter(|l| l.starts_with("line ")).collect());
+    for k in 1..=la.len().min(lb.len()) {
+        let (x, y) = (la[la.len() - k], lb[lb.len() - k]);
+        if x == y {
+            continue;
+        }
+        if x.as_bytes()[5] != y.as_bytes()[5] {
+            return "line:wrapped".into();
+        }
+        for (p, q) in cells(x).iter().zip(&cells(y)) {
+            if let Some(i) = p.split('|').zip(q.split('|')).position(|(u, v)| u != v) {
+                return format!("line:{}", FIELDS[i]);
+            }
+        }
+        return "line:?".into();
+    }
+    if la.len() != lb.len() {
+        return "lines".into();
+    }
+    let (sa, sb): (Vec<&str>, Vec<&str>) = (a.lines().filter(|l| !l.starts_with("line ")).collect(), b.lines().filter(|l| !l.starts_with("line ")).collect());
+    sa.iter().zip(&sb).find(|(x, y)| x != y).map_or("bytes".into(), |(x, _)| x.split(' ').next().unwrap_or("?").to_string())
 }
 
 /// The panic fuzz (C1 of the adversarial review): random bytes, resizes and snapshots for
@@ -615,8 +726,10 @@ fn snapshots_of_random_streams_and_resizes_never_panic() {
     }
     let secs: u64 = std::env::var("KAAVA_FUZZ_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
-    let (cases, bytes, snaps, round_trips) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+    let (cases, bytes, snaps) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let failures = std::sync::Mutex::new(Vec::new());
+    // Round trips that fail where nothing is named, by the first field that differs: (count, a seed).
+    let round_trips = std::sync::Mutex::new(std::collections::BTreeMap::<String, (u64, u64)>::new());
     std::panic::set_hook(Box::new(|_| {}));
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
     std::thread::scope(|s| {
@@ -631,7 +744,9 @@ fn snapshots_of_random_streams_and_resizes_never_panic() {
                             cases.fetch_add(1, Relaxed);
                             bytes.fetch_add(fed, Relaxed);
                             snaps.fetch_add(n, Relaxed);
-                            round_trips.fetch_add(u64::from(!round_trip), Relaxed);
+                            if let Some(field) = round_trip {
+                                round_trips.lock().unwrap().entry(field).or_insert((0, seed)).0 += 1;
+                            }
                             if let Some(why) = bad {
                                 failures.lock().unwrap().push(format!("AUDIT case {seed:#x}: {why}"));
                             }
@@ -647,13 +762,15 @@ fn snapshots_of_random_streams_and_resizes_never_panic() {
     });
     let _ = std::panic::take_hook();
     let failures = failures.into_inner().unwrap();
+    let round_trips = round_trips.into_inner().unwrap();
     println!(
-        "{} cases, {:.1} MiB fed, {} snapshots in {secs} s on {threads} threads: {} panics or audit failures; round trips differing where nothing is named: {}",
+        "{} cases, {:.1} MiB fed, {} snapshots in {secs} s on {threads} threads: {} panics or audit failures; round trips differing where nothing is named: {} ({:?}, as field: (cases, a seed))",
         cases.load(Relaxed),
         bytes.load(Relaxed) as f64 / 1048576.0,
         snaps.load(Relaxed),
         failures.len(),
-        round_trips.load(Relaxed)
+        round_trips.values().map(|v| v.0).sum::<u64>(),
+        round_trips.iter().map(|(k, v)| format!("{k}: ({}, {:#x})", v.0, v.1)).collect::<Vec<_>>()
     );
     assert!(failures.is_empty(), "{}", failures.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
 }

@@ -14,6 +14,8 @@
 //! `KAAVA_FUZZ_SEEDS` (default 2000) and `KAAVA_FUZZ_FIRST` (default 1) choose the seeds;
 //! `KAAVA_FUZZ_RESIZES=0` runs the same streams at a fixed size (a parser differential);
 //! `KAAVA_FUZZ_NO_SNAPSHOT=1` skips the snapshot comparison.
+#[path = "common/accept.rs"]
+mod accept;
 #[path = "common/reflow.rs"]
 mod reflow;
 
@@ -30,9 +32,9 @@ use std::{
 
 use kaava_supervisor::engine::{
     Engine,
-    snapshot::{Unwritable, unwritable},
+    snapshot::{Unwritable, unwritable_where},
 };
-use reflow::{Expect, Scenario, Step, apply, compare, decode64, encode64, split};
+use reflow::{Expect, Scenario, Step, apply, compare, decode64, encode64};
 use serde_json::{Value, json};
 
 /// xorshift64*, seeded through splitmix64.
@@ -213,6 +215,9 @@ enum Outcome {
     /// The grid is equal, and the snapshot differs where `snapshot::unwritable` says it must
     /// (Risk 5).
     Unwritable(Vec<Unwritable>),
+    /// It draws as the reference, and differs after the continuation only where
+    /// `accept::hidden_state` names why.
+    Hidden(&'static str),
 }
 
 fn run_seed(reference: &mut Reference, s: &Scenario, snapshot: bool) -> Option<(usize, Vec<String>, bool)> {
@@ -226,20 +231,49 @@ fn outcome(reference: &mut Reference, s: &Scenario, snapshot: bool) -> Outcome {
     match outcome_inner(reference, s, snapshot) {
         Ok(Ok(None)) => Outcome::Equal,
         Ok(Ok(Some((step, found, snap)))) => Outcome::Differs(step, found, snap),
-        Ok(Err(why)) => Outcome::Unwritable(why),
+        Ok(Err(Explained::Unwritable(why))) => Outcome::Unwritable(why),
+        Ok(Err(Explained::Hidden(why))) => Outcome::Hidden(why),
         Err(e) => Outcome::ReferenceThrew(e),
     }
 }
 
-/// The first difference, if any (`Err`: an unwritable one, as `snapshot::unwritable` names it).
-type Found = Result<Option<(usize, Vec<String>, bool)>, Vec<Unwritable>>;
+/// The first difference, if any (`Err`: one explained).
+type Found = Result<Option<(usize, Vec<String>, bool)>, Explained>;
+
+/// A snapshot difference explained: an unwritable state, as `snapshot::unwritable` names it, or
+/// hidden state after the continuation only (`accept::hidden_state`).
+enum Explained {
+    Unwritable(Vec<Unwritable>),
+    Hidden(&'static str),
+}
+
+/// What both terminals are fed after the snapshot is drawn (the continuation check): DECRC, a
+/// line-drawing char, SGR 4, then tokens of the generator. State a dump does not show, but what
+/// follows does (character sets, the saved cursor's pen, the pen's hidden `extended`), makes them
+/// differ. Left out until the snapshot can carry what they show: `accept::CONTINUATION_GAPS`.
+fn continuation(s: &Scenario) -> Vec<u8> {
+    let mut r = Rng::new(s.name.bytes().fold(0x5eed_c0de, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b))));
+    let (mut cols, mut rows) = (u64::from(s.cols), u64::from(s.rows));
+    for step in &s.steps {
+        if let Step::Resize(c, r) = step {
+            (cols, rows) = (u64::from(*c).max(2), u64::from(*r).max(1));
+        }
+    }
+    let mut then = String::from("\x1b8\x1b(0q\x1b(BqX\x1b[4mX\x1b[24m\r\n");
+    for _ in 0..24 {
+        token(&mut r, cols, rows, &mut then);
+    }
+    accept::without_gaps(then.as_bytes())
+}
 
 fn outcome_inner(reference: &mut Reference, s: &Scenario, snapshot: bool) -> Result<Found, String> {
-    let dumps = reference.try_ask(json!({ "scenario": s.to_json() }));
+    let then = continuation(s);
+    let dumps = reference.try_ask(json!({ "scenario": s.to_json(), "then": encode64(&then) }));
     if let Some(e) = dumps.get("error") {
         return Err(e.as_str().unwrap_or("?").lines().next().unwrap_or("").to_string());
     }
     let broken = dumps["broken"].as_u64().map(|b| b as usize);
+    let want_then = dumps["then"].as_str().map(str::to_string);
     let dumps: Vec<&str> = dumps["dumps"].as_array().unwrap().iter().map(|d| d.as_str().unwrap()).collect();
     let mut e = Engine::new(s.cols, s.rows);
     for (i, step) in s.steps.iter().enumerate() {
@@ -262,37 +296,51 @@ fn outcome_inner(reference: &mut Reference, s: &Scenario, snapshot: bool) -> Res
     let mut snap = Vec::new();
     e.snapshot(&mut snap);
     let (cols, rows) = (alacritty_terminal::grid::Dimensions::columns(e.term()), alacritty_terminal::grid::Dimensions::screen_lines(e.term()));
-    let drawn = reference.try_ask(json!({ "snapshot": encode64(&snap), "cols": cols, "rows": rows }));
+    let drawn = reference.try_ask(json!({ "snapshot": encode64(&snap), "cols": cols, "rows": rows, "then": encode64(&then) }));
+    let last = s.steps.len() - 1;
     if let Some(e) = drawn.get("error") {
-        return Ok(Ok(Some((s.steps.len() - 1, vec![format!("xterm.js threw drawing the snapshot: {e}")], true))));
+        return Ok(Ok(Some((last, vec![format!("xterm.js threw drawing the snapshot: {e}")], true))));
     }
-    let drawn = drawn["dump"].as_str().unwrap();
+    let (drawn, drawn_then) = (drawn["dump"].as_str().unwrap(), drawn["then"].as_str().unwrap());
     let want = dumps[dumps.len() - 1];
-    // A state the snapshot cannot write must make it differ, and nothing else may.
-    let why = unwritable(e.term(), e.cold());
-    if drawn != want && !why.is_empty() {
-        return Ok(Err(why));
+    // Each difference must be where a reason `snapshot::unwritable` names predicts it, and each
+    // reason must predict one (`common/accept.rs`).
+    let reasons = unwritable_where(e.term(), e.cold());
+    let verdict = accept::explain(want, drawn, &reasons, true);
+    let mut found = verdict.unexplained;
+    if !verdict.idle.is_empty() {
+        found.push(format!("snapshot::unwritable names {:?}, yet nothing differs where they predict", verdict.idle));
     }
-    if drawn == want && !why.is_empty() {
-        return Ok(Ok(Some((s.steps.len() - 1, vec![format!("snapshot::unwritable names {why:?}, yet the snapshot draws as the reference")], true))));
+    if found.is_empty() && !reasons.is_empty() {
+        let mut named: Vec<Unwritable> = reasons.iter().map(|r| r.0).collect();
+        named.dedup();
+        return Ok(Err(Explained::Unwritable(named)));
     }
-    if drawn != want {
-        let (a, b) = (split(want), split(drawn));
-        let mut found = vec![format!("the snapshot drawn in xterm.js differs: {} lines, the reference {}", b.0.len(), a.0.len())];
-        for k in 1..=a.0.len().min(b.0.len()) {
-            let (x, y) = (a.0[a.0.len() - k], b.0[b.0.len() - k]);
-            if x != y {
-                found.push(format!("line -{k}:\n    reference: {} {}\n    snapshot:  {} {}", x.0 as char, x.1, y.0 as char, y.1));
-                break;
+    if found.is_empty() {
+        // The continuation: the engine fed it too must still be the reference, and the snapshot
+        // drawn and fed it as well.
+        let want_then = want_then.expect("the reference's dump after the continuation");
+        let hidden = accept::hidden_state(&e, s.steps.iter().any(|st| matches!(st, Step::Resize(..))));
+        apply(&mut e, &Step::Write(then));
+        let engine_then = compare(&e, &Expect::from_dump(&want_then));
+        if !engine_then.is_empty() {
+            found.push("after the continuation, the engine's grid differs:".into());
+            found.extend(engine_then);
+        } else {
+            let after = accept::explain(&want_then, drawn_then, &accept::continuation_spots(&e), true).unexplained;
+            if let Some(why) = hidden.filter(|_| !after.is_empty()) {
+                return Ok(Err(Explained::Hidden(why)));
+            }
+            if !after.is_empty() {
+                found.push("after the continuation, the snapshot drawn differs:".into());
+                found.extend(after);
             }
         }
-        for (x, y) in a.1.iter().zip(&b.1) {
-            if x != y {
-                found.push(format!("state:\n    reference: {x}\n    snapshot:  {y}"));
-            }
-        }
+    }
+    if !found.is_empty() {
+        found.insert(0, format!("the snapshot drawn in xterm.js differs ({} reasons named: {:?})", reasons.len(), reasons.iter().map(|r| r.0).collect::<Vec<_>>()));
         found.push(format!("snapshot: {:?}", String::from_utf8_lossy(&snap)));
-        return Ok(Ok(Some((s.steps.len() - 1, found, true))));
+        return Ok(Ok(Some((last, found, true))));
     }
     Ok(Ok(None))
 }
@@ -303,7 +351,6 @@ fn outcome_inner(reference: &mut Reference, s: &Scenario, snapshot: bool) -> Res
 /// only: one that starts to match fails, and its entry goes.
 const SNAPSHOT_PINNED: &[(u64, &str)] = &[
     (47, COLD_PLACEHOLDER),
-    (1184, "cold: xterm.js's reflow through each width drops an erased cell that ends a row before a wide char; the cold text is laid out once, at the snapshot's width"),
     (1345, COLD_PLACEHOLDER),
 ];
 
@@ -324,6 +371,7 @@ fn random_streams_and_resizes_match_xterm_js() {
     let threw = Mutex::new(Vec::new());
     let known_seeds = Mutex::new(Vec::<(u64, String)>::new());
     let unwritable_seeds = Mutex::new(Vec::<(u64, Vec<Unwritable>)>::new());
+    let hidden_seeds = Mutex::new(std::collections::BTreeMap::<&str, usize>::new());
     let started = Instant::now();
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
     std::thread::scope(|scope| {
@@ -350,6 +398,10 @@ fn random_streams_and_resizes_match_xterm_js() {
                         }
                         continue;
                     }
+                    if let Outcome::Hidden(why) = result {
+                        *hidden_seeds.lock().unwrap().entry(why).or_default() += 1;
+                        continue;
+                    }
                     if let Outcome::Unwritable(why) = result {
                         unwritable_seeds.lock().unwrap().push((seed, why));
                         continue;
@@ -372,7 +424,9 @@ fn random_streams_and_resizes_match_xterm_js() {
                             let at = reflow::fixtures().join("reflow").join(format!("found-{seed}.json"));
                             std::fs::write(&at, serde_json::to_string_pretty(&recorded["scenario"]).unwrap() + "\n").unwrap();
                         }
-                        failures.lock().unwrap().push((seed, in_snapshot, reflow::report(&s, step, &found)));
+                        let report = reflow::report(&s, step, &found);
+                        println!("{} {report}", if in_snapshot { "SNAPSHOT" } else { "GRID" });
+                        failures.lock().unwrap().push((seed, in_snapshot, report));
                     }
                 }
             });
@@ -391,9 +445,10 @@ fn random_streams_and_resizes_match_xterm_js() {
     }
     let grid = failures.iter().filter(|f| !f.1).count();
     println!(
-        "{count} seeds from {first} in {:.1} s: {grid} differ in the grid, {} in the snapshot only; {} in the snapshot where it cannot be written (Risk 5; seeds per reason, a seed may have several: {tally:?}); {} known (pinned in fixtures/reflow, or SNAPSHOT_PINNED): {:?}; xterm.js threw or became inconsistent on {}: {:?}",
+        "{count} seeds from {first} in {:.1} s: {grid} differ in the grid, {} in the snapshot only; after the continuation only where `accept::hidden_state` names why: {:?}; {} in the snapshot where it cannot be written (Risk 5; seeds per reason, a seed may have several: {tally:?}); {} known (pinned in fixtures/reflow, or SNAPSHOT_PINNED): {:?}; xterm.js threw or became inconsistent on {}: {:?}",
         started.elapsed().as_secs_f64(),
         failures.len() - grid,
+        hidden_seeds.lock().unwrap(),
         unwritable_seeds.len(),
         known_seeds.len(),
         known_seeds.iter().map(|k| k.0).collect::<Vec<_>>(),
@@ -436,6 +491,7 @@ fn snapshot_at() {
     e.snapshot(&mut snap);
     std::fs::write(dir.join(format!("{seed}.json")), serde_json::to_string(&s.to_json()).unwrap()).unwrap();
     std::fs::write(dir.join(format!("{seed}-{step}.snap")), snap).unwrap();
+    std::fs::write(dir.join(format!("{seed}.then")), continuation(&s)).unwrap();
 }
 
 /// For triage: the shortest prefix of the first failing write of seed `KAAVA_FUZZ_MINIMIZE`.
