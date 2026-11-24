@@ -1,14 +1,17 @@
-// The Workspaces sidebar: one row per project (the folders sessions run in), and the + path box
-// that opens a folder as a project, with the recent folders.
+// The Workspaces sidebar: one row per project (the folders sessions run in, ProjectRow), keyed by
+// project so a row keeps its element (and a running arrival animation) whatever changes around
+// it, and the + path box that opens a folder as a project, with the recent folders.
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
 import type { Actions, Store } from '../state/store';
 import { Icon } from './icons';
+import { ProjectRow } from './ProjectRow';
 
 export function Sidebar({ store, actions }: { store: Store; actions: Actions }): JSX.Element {
   const [boxOpen, setBoxOpen] = useState(false);
   const plus = useRef<HTMLButtonElement>(null);
   const current = store.current.value;
+  const collapsed = store.collapsed.value;
   const rows = new Map(store.status.value.rows.map((r) => [r.project, r]));
   const close = (): void => {
     setBoxOpen(false);
@@ -18,11 +21,13 @@ export function Sidebar({ store, actions }: { store: Store; actions: Actions }):
     <>
       <div class="side-head">
         <h2>Workspaces</h2>
-        <button ref={plus} type="button" class="icon-btn" aria-label="Open a folder as a project" aria-expanded={boxOpen} onClick={() => setBoxOpen(!boxOpen)}>
-          <Icon name="plus" />
-        </button>
+        {!collapsed && (
+          <button ref={plus} type="button" class="icon-btn" aria-label="Open a folder as a project" title="Open a folder as a project" aria-expanded={boxOpen} onClick={() => setBoxOpen(!boxOpen)}>
+            <Icon name="plus" />
+          </button>
+        )}
       </div>
-      {boxOpen && (
+      {boxOpen && !collapsed && (
         <PathBox
           recent={store.recent.value}
           onOpen={(folder) => {
@@ -35,19 +40,7 @@ export function Sidebar({ store, actions }: { store: Store; actions: Actions }):
       <ul class="projects">
         {store.projects.value.map((p) => (
           <li key={p.key}>
-            <button type="button" class="proj" data-project={p.key} aria-current={p.key === current ? 'true' : undefined} title={p.folder ?? p.name} onClick={() => actions.openProject(p.key)}>
-              <span class="ico">
-                <Icon name="folder" />
-              </span>
-              <span class="txt">
-                <span class="l1">
-                  <span class="name">{p.name}</span>
-                </span>
-                <span class="line">
-                  <span>{rows.get(p.key)?.counts ?? 'Idle'}</span>
-                </span>
-              </span>
-            </button>
+            <ProjectRow project={p} view={rows.get(p.key)} current={p.key === current} collapsed={collapsed} onOpen={() => actions.openProject(p.key)} />
           </li>
         ))}
       </ul>

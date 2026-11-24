@@ -13,12 +13,12 @@
 }
 /* DESIGN §3: 228 and 284 under 1600 px wide (no token holds these). */
 @media (max-width: 1599.98px) { .app { --sb-w: 228px; --rail-w: calc(284px + var(--k-size-gutter)); } }
-/* The terminal keeps at least 60 % of the window: the rail goes slim under 1200 px, the sidebar
-   collapses under 960 px. */
+/* The terminal keeps at least 60 % of the window: the rail goes slim under 1200 px, and under 960 px
+   main.ts collapses the sidebar (data-sidebar, as in Focus). */
 @media (max-width: 1199.98px) { .app { --rail-w: calc(var(--k-size-rail-slim) + var(--k-size-gutter)); } }
-@media (max-width: 959.98px) { .app { --sb-w: var(--k-size-sidebar-collapsed); } }
+.app[data-sidebar="collapsed"] { --sb-w: var(--k-size-sidebar-collapsed); }
 /* Focus: the sidebar collapsed to icons, no rail. Switching is instant (DESIGN §4): no transition. */
-.app[data-layout="focus"] { --sb-w: var(--k-size-sidebar-collapsed); --rail-w: 0px; }
+.app[data-layout="focus"] { --rail-w: 0px; }
 
 /* Every chrome region is contained: what changes inside never lays out the stage. */
 .topbar, .sidebar, .header, .tabrow, .rail, .statusbar { contain: strict; }
@@ -50,7 +50,7 @@
 .brand { display: flex; align-items: center; gap: var(--k-space-5); width: calc(var(--sb-w) - var(--k-space-7)); min-width: 0; color: var(--k-text-primary); }
 .brand .mark { width: 26px; height: 26px; color: var(--k-accent-base); stroke-width: 2; }
 .brand b { font-size: var(--k-fs-xl); font-weight: var(--k-fw-semibold); letter-spacing: -0.015em; }
-.app[data-layout="focus"] .brand b { display: none; }
+.app[data-sidebar="collapsed"] .brand b { display: none; }
 /* The right of the bar: the bell, and room for the Windows caption buttons (plan Task 11). */
 .top-right { margin-left: auto; display: flex; align-items: center; gap: var(--k-space-3); height: 100%; padding-right: var(--k-space-4); }
 
@@ -76,6 +76,56 @@
 .proj .line { display: flex; align-items: center; gap: var(--k-space-3); font-size: var(--k-fs-xs); color: var(--k-text-secondary); white-space: nowrap; overflow: hidden; }
 .proj .line span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .proj .ico { position: relative; display: grid; flex: none; }
+
+/* ============ project states (DESIGN §7a) ============ */
+/* The glyphs: each state a shape of its own, so colour is never the only cue. */
+.st { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; position: relative; }
+.st-working { background: conic-gradient(var(--k-status-working) 0 50%, transparent 0); box-shadow: inset 0 0 0 1.6px var(--k-status-working); }
+.st-done { background: var(--k-status-done); }
+.st-attention { background: var(--k-status-attention); box-shadow: 0 0 0 2px var(--k-surface-1), 0 0 0 3.5px var(--k-status-attention); }
+.st-idle { box-shadow: inset 0 0 0 1.6px var(--k-status-idle); }
+.st-error { border-radius: 2px; transform: rotate(45deg) scale(0.85); background: var(--k-status-error); }
+.proj .line .st { width: 8px; height: 8px; }
+.proj .line .st-attention { margin: 0 2px; }
+.proj[data-state="attention"] .fold { color: var(--k-status-attention); fill: var(--k-status-attention-tint); }
+.proj[data-state="error"] .fold { color: var(--k-status-error); fill: var(--k-status-error-tint); }
+.proj[data-state="done"] .fold { color: var(--k-status-done); fill: var(--k-status-done-tint); }
+.proj[data-state="working"] .fold { color: var(--k-status-working); }
+/* Lit = unseen: Needs you and Failed take a tint and a 3 px edge until the project is visited. */
+.proj[data-lit="attention"] { background: var(--k-status-attention-row); box-shadow: inset 3px 0 0 var(--k-status-attention); }
+.proj[data-lit="error"] { background: var(--k-status-error-row); box-shadow: inset 3px 0 0 var(--k-status-error); }
+.proj[data-lit]:hover { border-color: var(--k-border-strong); }
+.proj[aria-current="true"][data-lit] { background: var(--k-surface-selected); }
+/* The badge: solid Needs you and Failed, tinted Done, glyph and word for the rest. */
+.sbadge {
+  display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; flex: none;
+  border-radius: var(--k-radius-pill); font: var(--k-fw-semibold) var(--k-fs-xs)/1 var(--k-font-ui); white-space: nowrap; letter-spacing: 0.01em;
+}
+.sbadge .i { width: 12px; height: 12px; stroke-width: 2.6; }
+.sbadge .st { width: 8px; height: 8px; }
+.sbadge.attention { background: var(--k-status-attention); color: var(--k-status-on-attention); }
+.sbadge.error { background: var(--k-status-error); color: var(--k-status-on-error); }
+.sbadge.done { background: var(--k-status-done-row); color: var(--k-status-done); }
+.sbadge.working { color: var(--k-status-working); padding: 0 2px; }
+.sbadge.idle { color: var(--k-text-secondary); padding: 0 2px; }
+/* Arrival only (the model sets it on the event's publish, clears it on the next): the Needs you
+   ring twice, the Done or Failed highlight once; opacity only. Rows are keyed, so a re-render
+   never restarts it. Nothing under reduced motion. */
+.proj.pulse::after, .proj.flash::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none; opacity: 0; }
+.proj.pulse::after { box-shadow: 0 0 0 2px var(--k-status-attention), 0 0 16px 1px var(--k-status-attention-tint); animation: k-pulse var(--k-dur-pulse) ease-in-out 2; }
+.proj.flash::after { background: var(--k-status-done-tint); box-shadow: 0 0 0 1px var(--k-status-done); animation: k-flash var(--k-dur-highlight) var(--k-ease-out) 1; }
+.proj.flash.err::after { background: var(--k-status-error-tint); box-shadow: 0 0 0 1px var(--k-status-error); }
+@keyframes k-pulse { 50% { opacity: 1; } }
+@keyframes k-flash { from { opacity: 1; } to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .proj.pulse::after, .proj.flash::after { animation: none; } }
+
+/* Collapsed (Focus, or a narrow window): the 40 px icon tile keeps the folder colour, the tint and
+   edge, and the glyph on the folder's corner; the words are in the tooltip and accessible name. */
+.app[data-sidebar="collapsed"] .sidebar { padding: var(--k-space-6) var(--k-space-4); align-items: center; }
+.app[data-sidebar="collapsed"] .side-head { padding: 0 0 var(--k-space-5); }
+.app[data-sidebar="collapsed"] .side-head h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.app[data-sidebar="collapsed"] .proj { width: 40px; height: 40px; padding: 0; justify-content: center; }
+.proj .ico .corner { position: absolute; right: -3px; bottom: -2px; width: 8px; height: 8px; }
 
 /* The + path box: a folder to open as a project, and the recent ones. */
 .pathbox { display: grid; gap: var(--k-space-3); margin: 0 0 var(--k-space-5); padding: var(--k-space-4); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); background: var(--k-surface-2); }

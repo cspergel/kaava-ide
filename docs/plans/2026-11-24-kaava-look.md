@@ -476,6 +476,16 @@ Today `SessionInfo` has no folder, so a UI that reconnects cannot tell which pro
 
 **Commit:** `feat(desktop): project rows show needs you, failed, done, working and idle`.
 
+**As built (Task 6):**
+- `ui/StateBadge.tsx`: the one state vocabulary (`Glyph`, `StateBadge`, and the glyph class, kind and word of each state) for rows now and tabs, the pill and the queue next. Glyph shapes: half circle (working), dot in a ring (needs you), diamond (failed), solid dot (done), hollow ring (idle).
+- `ui/ProjectRow.tsx`: 48 px whatever the state; folder in the state colour; the badge (solid Needs you or Failed, tinted Done); the counts line with its glyph; `data-lit` (tint and 3 px edge) for unseen Needs you and Failed only (Done has its badge, DESIGN §7a); `pulse` / `flash` (`err` for Failed) from the model's arrival, on that publish only. The accessible name is the model's label ("NeedsProj: 1 needs you, new") in both forms.
+- **Collapsed** (Focus, or a window under 960 px, `store.collapsed`; main.ts puts `data-sidebar` on `#app` from it and follows `matchMedia`): the 40 px tile with the glyph on the folder's corner, the words in the tooltip and the accessible name. The + is not shown collapsed (Task 7 moves the path box to the overlay layer, where a collapsed sidebar can open it).
+- **Motion:** opacity only, `k-pulse` twice and `k-flash` once, both off under reduced motion (the lint of Task 1 passes).
+- **Deviation:** the arrival class goes on the next publish, as the plan's test says. A publish within 1.4 s (another event, at most 4 a second) cuts a running pulse short; the steady state is unchanged.
+- **Tests:** `Sidebar.test.tsx`, 7, from a real store and status model; all 7 seen failing against Task 5's sidebar.
+- **Mutants killed, 8 of 8:** the word dropped from the collapsed accessible name, unkeyed rows (caught by a row above going), the pulse left on, the highlight left on, the badge cleared by a visit, one glyph for every collapsed row, Done lit like Failed (it lived at first; the lit check per state was added), the badge word dropped.
+- **By eye** (`look-task6` bin, off screen, CDP screenshot at 1280x820): Done (tinted green badge, green folder) and Failed (solid red badge, red tint and edge) from real shell exits, as in `sidebar-alerts.webp`. Needs you and Working need signals (Task 13); they are covered by the tests only.
+
 ---
 
 ### Task 7: Header, status pill, bell, toast and attention queue

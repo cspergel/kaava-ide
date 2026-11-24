@@ -889,9 +889,11 @@ async function connect(via: Via): Promise<void> {
   });
 }
 
-/** The layout preset on #app (its grid reads it). */
+/** The layout preset, and whether the sidebar is collapsed, on #app (its grid reads both). */
 function applyLayout(layout: Layout): void {
-  if (appEl) appEl.dataset.layout = layout;
+  if (!appEl) return;
+  appEl.dataset.layout = layout;
+  appEl.dataset.sidebar = store.collapsed.peek() ? 'collapsed' : 'full';
 }
 
 const actions: Actions = {
@@ -934,6 +936,13 @@ const actions: Actions = {
   feed: (event) => store.feed(event),
 };
 
+// Under 960 px the sidebar collapses (DESIGN §3); the window's resize refits the terminal anyway.
+const narrowQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 959.98px)') : null;
+store.narrow.value = narrowQuery?.matches ?? false;
+narrowQuery?.addEventListener?.('change', (e) => {
+  store.narrow.value = e.matches;
+  applyLayout(store.layout.peek());
+});
 applyLayout(store.layout.peek());
 window.addEventListener('focus', () => store.feed({ type: 'windowFocus', at: Date.now(), focused: true }));
 window.addEventListener('blur', () => store.feed({ type: 'windowFocus', at: Date.now(), focused: false }));

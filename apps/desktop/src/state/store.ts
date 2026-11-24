@@ -67,6 +67,10 @@ export interface Store {
   current: Signal<ProjectKey | null>;
   connection: Signal<string>;
   layout: Signal<Layout>;
+  /** The window is narrower than 960 px: the sidebar collapses (DESIGN §3). main.ts follows matchMedia. */
+  narrow: Signal<boolean>;
+  /** The sidebar shows icons only: in Focus, or in a narrow window. */
+  collapsed: ReadonlySignal<boolean>;
   recent: Signal<readonly string[]>;
   /** The shown projects: those with a session, and the current one, in the order first seen. */
   projects: ReadonlySignal<readonly ProjectInfo[]>;
@@ -96,12 +100,16 @@ export function createStore(opts: { layout?: Layout; recent?: readonly string[];
     status.value = tracker.publish(nameOf);
   };
   const publish = publishThrottled(publishNow, opts.publishMs ?? PUBLISH_MS);
+  const layout = signal<Layout>(opts.layout ?? 'agents');
+  const narrow = signal(false);
   return {
     sessions,
     shown: signal<SessionId | null>(null),
     current,
     connection: signal('Starting…'),
-    layout: signal<Layout>(opts.layout ?? 'agents'),
+    layout,
+    narrow,
+    collapsed: computed(() => layout.value === 'focus' || narrow.value),
     recent: signal<readonly string[]>(opts.recent ?? []),
     projects,
     status,
