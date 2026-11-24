@@ -1157,8 +1157,10 @@ fn cup(out: &mut Vec<u8>, line: usize, column: usize) {
     let _ = write!(out, "\x1b[{};{}H", line + 1, column + 1);
 }
 
-/// `ESC ( x` / `ESC ) x` for G0 and G1 where either differs from ASCII, and SO when G1 is the
-/// active set. Returns whether it wrote anything. (G2 and G3 are not carried.)
+/// `ESC ( x` / `ESC ) x` for G0 and G1 where any set differs from ASCII, `ESC * x` / `ESC + x`
+/// for G2 and G3 where they do (the review's I6: xterm.js keeps them, and DECSC triggers on
+/// them), and SO when G1 is the active set. Returns whether it wrote anything; [`reset_charsets`]
+/// undoes it.
 fn charsets(out: &mut Vec<u8>, sets: &Charsets, active: CharsetIndex) -> bool {
     let code = |c: StandardCharset| match c {
         StandardCharset::Ascii => b'B',
@@ -1167,16 +1169,31 @@ fn charsets(out: &mut Vec<u8>, sets: &Charsets, active: CharsetIndex) -> bool {
         #[allow(unreachable_patterns)]
         _ => b'B',
     };
-    let (g0, g1) = (sets[CharsetIndex::G0], sets[CharsetIndex::G1]);
     let ascii = StandardCharset::Ascii;
-    if g0 == ascii && g1 == ascii && active == CharsetIndex::G0 {
+    if *sets == Charsets::default() && active == CharsetIndex::G0 {
         return false;
     }
-    out.extend_from_slice(&[0x1b, b'(', code(g0), 0x1b, b')', code(g1)]);
+    out.extend_from_slice(&[0x1b, b'(', code(sets[CharsetIndex::G0]), 0x1b, b')', code(sets[CharsetIndex::G1])]);
+    for (index, intermediate) in [(CharsetIndex::G2, b'*'), (CharsetIndex::G3, b'+')] {
+        if sets[index] != ascii {
+            out.extend_from_slice(&[0x1b, intermediate, code(sets[index])]);
+        }
+    }
     if active == CharsetIndex::G1 {
         out.push(0x0e); // SO
     }
     true
+}
+
+/// Back to the sets of a terminal just reset, after [`charsets`] wrote `sets`.
+fn reset_charsets(out: &mut Vec<u8>, sets: &Charsets) {
+    out.extend_from_slice(b"\x1b(B\x1b)B");
+    for (index, reset) in [(CharsetIndex::G2, b"\x1b*B"), (CharsetIndex::G3, b"\x1b+B")] {
+        if sets[index] != StandardCharset::Ascii {
+            out.extend_from_slice(reset);
+        }
+    }
+    out.push(0x0f); // SI
 }
 
 /// Puts the cursor at a pending wrap after `column` of `row` (screen line `line`): the last
@@ -1264,14 +1281,43 @@ fn dead_links(term: &Term<Silent>) -> Vec<u32> {
 }
 
 /// DECSC of `saved`, the cursor being where it goes: its character set and pen first.
-fn save_cursor(out: &mut Vec<u8>, rows: &mut Rows, saved: &alacritty_terminal::grid::Cursor<Cell>, active: CharsetIndex) {
-    // xterm.js saves the active set's mapping only: the active set is the one to designate.
-    let designated = charsets(out, &saved.charsets, active);
+/// `extended` (`saved_extended`: xterm.js's `BgFlags.HAS_EXTENDED` in the saved pen, which DECRC
+/// restores, so that the `extended` in use then shows or not). `mapping`: the character mapping
+/// xterm.js's DECSC saved (`savedCharset`), which DECRC restores.
+fn save_cursor(out: &mut Vec<u8>, rows: &mut Rows, saved: &alacritty_terminal::grid::Cursor<Cell>, active: CharsetIndex, saved_extended: bool, mapping: StandardCharset) {
+    // xterm.js saves the mapping in use only: the active set is designated as it, for DECSC.
+    let mut sets = saved.charsets;
+    sets[active] = mapping;
+    let designated = charsets(out, &sets, active);
     rows.set_pen(out, Pen::of(&saved.template));
-    out.extend_from_slice(b"\x1b7");
-    if designated {
-        out.extend_from_slice(b"\x1b(B\x1b)B\x0f");
+    // An underline sets it (its style is in `extended`); without one, only a link does.
+    // A link open (one a pending wrap was reached with) would set it: closed (OSC 8 updates it).
+    let link = saved_extended && !saved.template.flags.intersects(Flags::ALL_UNDERLINES);
+    rows.set_link(out, None);
+    if link {
+        out.extend_from_slice(SAVED_EXTENDED_LINK);
     }
+    out.extend_from_slice(b"\x1b7");
+    if link {
+        out.extend_from_slice(CLOSE_LINK);
+    }
+    if designated {
+        reset_charsets(out, &sets);
+    }
+}
+
+/// The mapping the active buffer's DECSC saved (P11).
+fn saved_mapping(term: &Term<Silent>) -> StandardCharset {
+    term.xterm_charsets().1[usize::from(term.mode().contains(TermMode::ALT_SCREEN))]
+}
+
+/// The link open while DECSC saves a pen with `HAS_EXTENDED` and no underline: no cell is printed
+/// with it.
+const SAVED_EXTENDED_LINK: &[u8] = b"\x1b]8;;about:blank\x1b\\";
+
+/// xterm.js's `HAS_EXTENDED` in the active buffer's saved pen (P15).
+fn saved_extended(term: &Term<Silent>) -> bool {
+    term.xterm_pen().1[usize::from(term.mode().contains(TermMode::ALT_SCREEN))].1
 }
 
 /// Where [`save_ahead`] saves the cursor, if it does: the line feeds of scaffolding under it and
@@ -1335,7 +1381,7 @@ fn save_ahead(term: &Term<Silent>, cold: &Cold, keeps_pen: impl Fn(&Cell) -> boo
     } else {
         cup(out, row, saved.point.column.0);
     }
-    save_cursor(out, &mut rows, saved, term.active_charset());
+    save_cursor(out, &mut rows, saved, term.active_charset(), saved_extended(term), saved_mapping(term));
     rows.set_pen(out, Pen::default());
     out.extend_from_slice(b"\x1b[3J\x1b[2J\x1b[H");
     true
@@ -1392,7 +1438,7 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     // snapshot saves it there, unless it was saved below the screen already (above).
     let line = saved.point.line.0.clamp(0, grid.screen_lines() as i32 - 1) as usize;
     let moved = line != 0 || saved.point.column.0 != 0 || saved.input_needs_wrap;
-    if !saved_below && (moved || Pen::of(&saved.template) != Pen::default() || saved.charsets != Charsets::default()) {
+    if !saved_below && (moved || Pen::of(&saved.template) != Pen::default() || saved.charsets != Charsets::default() || saved_extended(term) || saved_mapping(term) != StandardCharset::Ascii) {
         // A wrap pending when it was saved is saved with it (xterm.js's `savedX == cols`).
         let unprinted = if saved.input_needs_wrap {
             reach_pending_wrap(out, &mut rows, &grid[Line(line as i32)], line, saved.point.column, cols)
@@ -1400,7 +1446,7 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
             cup(out, line, saved.point.column.0);
             None
         };
-        save_cursor(out, &mut rows, saved, active);
+        save_cursor(out, &mut rows, saved, active, saved_extended(term), saved_mapping(term));
         if let Some((x, bg)) = unprinted {
             cup(out, line, x);
             let pen = rows.erase_pen(bg);
@@ -1468,9 +1514,54 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
     }
     rows.set_pen(out, Pen::of(&cursor.template));
     rows.set_link(out, cursor.template.hyperlink().filter(|l| term.link_alive(l)));
+    hidden_underline_color(out, term, cursor);
     charsets(out, &cursor.charsets, active);
+    // What only DECRC makes, from the saved cursor (P11, P15): a character mapping in use that is
+    // not the active set's, and a link or an underline style the pen holds without `HAS_EXTENDED`
+    // (DECRC of a pen saved without it keeps the `extended` in use). Where the state is the saved
+    // one restored (as DECRC left it), DECRC makes it again, the pen's `extended` set first, and
+    // the cursor goes back. (Not at a pending wrap: DECRC ends it.)
+    let (xpen, saved_bits) = term.xterm_pen();
+    let saved_bits = saved_bits[usize::from(mode.contains(TermMode::ALT_SCREEN))];
+    let hidden = !xpen.has_extended && (xpen.link.is_some() || xpen.style != 0);
+    let mapping = term.xterm_charsets().0;
+    let remap = mapping != cursor.charsets[active];
+    let pen_restorable = saved_bits == (xpen.underline, false) && Pen::of(&saved.template) == Pen::of(&cursor.template) && xpen.link.as_ref().is_none_or(|l| term.link_alive(l));
+    if (hidden || remap) && !cursor.input_needs_wrap && mapping == saved_mapping(term) && (!hidden || pen_restorable) {
+        if hidden {
+            if let Some(link) = &xpen.link {
+                open_link(out, link);
+            }
+            if xpen.style != 0 {
+                out.extend_from_slice(b"\x1b[4:");
+                push_num(out, xpen.style as usize);
+                out.push(b'm');
+            }
+        }
+        out.extend_from_slice(b"\x1b8");
+        cup(out, (line.0 - top) as usize, column.0);
+        if !hidden {
+            // DECRC restored the saved pen: the cursor's again.
+            rows.pen = None;
+            rows.set_pen(out, Pen::of(&cursor.template));
+            hidden_underline_color(out, term, cursor);
+        }
+    }
     if !mode.contains(TermMode::SHOW_CURSOR) {
         out.extend_from_slice(b"\x1b[?25l");
+    }
+}
+
+/// An underline colour the pen holds and does not show, without an underline: SGR 58 sets it
+/// (after the pen's SGR 0, which resets it). (With one, but no `HAS_EXTENDED`, the pen's SGR 4 set
+/// the bit: only DECRC makes that, see [`write`].)
+fn hidden_underline_color(out: &mut Vec<u8>, term: &Term<Silent>, cursor: &alacritty_terminal::grid::Cursor<Cell>) {
+    if let Some(c) = term.xterm_pen().0.underline_color.filter(|_| !cursor.template.flags.intersects(Flags::ALL_UNDERLINES)) {
+        out.extend_from_slice(b"\x1b[");
+        let at = out.len();
+        color(out, c, Layer::Underline);
+        out.remove(at); // the leading ';'
+        out.push(b'm');
     }
 }
 
@@ -1526,6 +1617,10 @@ pub enum Spot {
     Cells { up: usize, x: usize, n: usize },
     /// Every line above the screen, and how many there are.
     History,
+    /// Every line from the row `up` rows up from the screen's last, and above, and how many there
+    /// are: printing what only a reflow made lays out the rest of its line, and every row above
+    /// it, again.
+    Above { up: usize },
     /// The saved cursor's position (the `saved` line's column and row).
     SavedAt,
     /// The cursor's position.
@@ -1533,6 +1628,10 @@ pub enum Spot {
     /// The link of a cell or a pen where the state's is one xterm.js dropped (its dump: `?`) and
     /// the drawn one has none.
     DeadLinks,
+    /// The link of a cell or a pen where one side's is dead (`?`) and the other's is not: which of
+    /// an id-less link's rows share one xterm.js link (one OSC 8 printed across rows) is not
+    /// written, so they can die apart (the continuation check only).
+    LinkLiveness,
 }
 
 /// What [`write`] cannot rebuild of `term`'s state (none: it draws as the state is).
@@ -1565,7 +1664,12 @@ pub fn unwritable_where(term: &Term<Silent>, cold: &Cold) -> Vec<(Unwritable, Ve
         for (x, c) in cells.iter().enumerate() {
             let after = cells.get(x + 1).is_some_and(|n| n.flags.contains(Flags::WIDE_CHAR_SPACER));
             if c.flags.contains(Flags::WIDE_CHAR) && (!after || super::width::char_width(c.c) != Some(2)) {
-                reflow_only.push(Spot::Cells { up: up(y), x, n: 2 });
+                // The rows of its line below it too: they are laid out again from it.
+                let mut last = y;
+                while last + 1 < screen as i32 && grid[Line(last + 1)].wrapped() {
+                    last += 1;
+                }
+                reflow_only.push(Spot::Above { up: up(last) });
             }
         }
     }
@@ -1615,8 +1719,8 @@ pub fn unwritable_where(term: &Term<Silent>, cold: &Cold) -> Vec<(Unwritable, Ve
 /// cursor's visibility, origin mode).
 const AUDIT_DEC_MODES: [u32; 16] = [1, 6, 7, 25, 45, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1042, 1049, 2004, 9001];
 
-/// Checks a snapshot against the sequences [`write`] may write: text, CR, LF, SO, SI; `ESC 7`,
-/// `ESC =`, `ESC M`, `ESC ( B|0`, `ESC ) B|0`; CSI SGR, CUP, CUU, CUF, CUB, CHA, ECH, ICH, EL, ED 2 and 3, DL, DECSTBM, SM/RM 4
+/// Checks a snapshot against the sequences [`write`] may write: text, CR, LF, SO, SI; `ESC 7`, `ESC 8`,
+/// `ESC =`, `ESC M`, `ESC ( B|0`, `ESC ) B|0`, `ESC * B|0`, `ESC + B|0`; CSI SGR, CUP, CUU, CUF, CUB, CHA, ECH, ICH, EL, ED 2 and 3, DL, DECSTBM, SM/RM 4
 /// and 20, the DEC modes above, DECSCUSR; OSC 2 and OSC 8 with no control characters in them.
 /// Anything else (a query, OSC 52, DCS, a C1 control, which xterm.js acts on as it does on the
 /// 7-bit form) is reported, with its offset. Defence in depth for the tests and the fuzz: a
@@ -1629,8 +1733,8 @@ pub fn audit(snapshot: &[u8]) -> Result<(), String> {
         match c {
             '\r' | '\n' | '\x0e' | '\x0f' => {}
             '\x1b' => match chars.next().map(|(_, c)| c) {
-                Some('7' | '=' | 'M') => {}
-                Some('(' | ')') => {
+                Some('7' | '8' | '=' | 'M') => {}
+                Some('(' | ')' | '*' | '+') => {
                     if !matches!(chars.next(), Some((_, 'B' | '0'))) {
                         return bad(at, "a character set other than ASCII or DEC line drawing");
                     }
@@ -2120,6 +2224,42 @@ mod tests {
         stream.extend((0..1_200).flat_map(|n| format!("line {n}\r\n").into_bytes()));
         let e = engine(80, 5, &stream);
         assert!(String::from_utf8_lossy(&snap(&e)).starts_with("\x1b]8;;http://e/2\x1b\\a"), "{:?}", String::from_utf8_lossy(&snap(&e)[..40]));
+    }
+
+    /// The engine fed `stream`, and one rebuilt from its snapshot, are the same once both are fed
+    /// `then` too: state their dumps do not show is carried (the fuzzers' continuation check).
+    #[track_caller]
+    fn assert_continues(cols: u16, rows: u16, stream: &[u8], then: &[u8]) {
+        let mut a = engine(cols, rows, stream);
+        let s = snap(&a);
+        let mut b = Engine::restore(cols, rows, &s);
+        assert_eq!(canonical::dump(&b), canonical::dump(&a), "before: {:?}", String::from_utf8_lossy(&s));
+        a.feed(then);
+        b.feed(then);
+        assert_eq!(canonical::dump(&b), canonical::dump(&a), "after {:?}: {:?}", String::from_utf8_lossy(then), String::from_utf8_lossy(&s));
+        assert_eq!(super::audit(&s), Ok(()));
+    }
+
+    #[test]
+    fn the_pen_s_hidden_parts_are_carried() {
+        // An underline colour without an underline (SGR 58 alone): SGR 4 shows it.
+        assert_continues(10, 3, b"ab\x1b[58;2;9;9;9m", b"\x1b[4mX");
+        assert_continues(10, 3, b"ab\x1b]8;;http://e/1\x1b\\\x1b[58;5;3m", b"\x1b[4mX");
+        // The saved pen's `HAS_EXTENDED`, saved with a link open: DECRC restores it, so a link
+        // opened since shows in what is printed after.
+        assert_continues(10, 3, b"\x1b]8;;http://e/1\x1b\\\x1b7\x1b]8;;\x1b\\\x1b[2;2H", b"\x1b]8;;http://e/2\x1b\\\x1b8X");
+        // G2 and G3 (the review's I6): designated, they make DECSC save the sets.
+        let s = assert_round_trip(10, 3, b"\x1b*0\x1b+0\x1b7\x1b[2;2H");
+        assert!(String::from_utf8_lossy(&s).contains("\x1b*0\x1b+0"), "{s:?}");
+        assert_continues(10, 3, b"\x1b*0\x1b7\x1b*B\x1b[2;2H", b"\x1b8X");
+        // The mapping DECSC saved (only the one in use), and one in use DECRC made, not the
+        // active set's.
+        assert_continues(10, 3, b"\x1b(0\x1b7\x1b(B\x1b[2;2H", b"\x1b8qX");
+        assert_continues(10, 3, b"\x1b(0\x1b7\x1b(B\x1b8\x1b[2;2H", b"qX\x0eq\x0fq");
+        assert_continues(10, 3, b"\x1b)0\x0e\x1b7\x1b)B\x1b8\x1b[31m\x1b[2;2H", b"qX\x0fq\x0eq");
+        // A link the pen holds without `HAS_EXTENDED` (DECRC of a pen saved without a link): an
+        // SGR that updates the bit shows it.
+        assert_continues(10, 3, b"ab\x1b[31m\x1b7\x1b]8;;http://e/3\x1b\\\x1b8\x1b[2;4H", b"\x1b[4mX");
     }
 
     #[test]
