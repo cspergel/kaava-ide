@@ -198,18 +198,21 @@ pub(crate) struct Rows {
     sgr: Vec<(Pen, Vec<u8>)>,
     /// The url ids of links xterm.js has dropped (P13): their cells are written without them.
     dead: Vec<u32>,
+    /// The cold writer: each link opened is marked with its url id ([`GAP_LINK`]), for
+    /// [`render_cold`] to write it only while xterm.js still has it.
+    ids: bool,
 }
 
 /// A terminal just reset: the default pen, no link.
 impl Default for Rows {
     fn default() -> Self {
-        Self { pen: Some(Pen::default()), link: None, open: false, wrap_fill: None, gap: None, placeholder: false, pen_null_tail: None, sgr: Vec::new(), dead: Vec::new() }
+        Self { pen: Some(Pen::default()), link: None, open: false, wrap_fill: None, gap: None, placeholder: false, pen_null_tail: None, sgr: Vec::new(), dead: Vec::new(), ids: false }
     }
 }
 
 /// In the cold history's text, a run of erased cells (see `Rows::cold_row`): this byte (never in
 /// UTF-8), the kind, then the count (LEB128).
-const GAP: u8 = 0xff;
+pub(crate) const GAP: u8 = 0xff;
 /// Gap kinds: the default background (skipped over); the background of the pen just set
 /// (erased); the same to the row's end, ending the line (EL).
 const GAP_DEFAULT: u8 = 0;
@@ -217,7 +220,10 @@ const GAP_ERASE: u8 = 1;
 const GAP_TO_END: u8 = 2;
 /// A null cell that keeps the pen (and link) just set (no count): a print into a wide char's
 /// second half leaves one, or a wide char that did not fit (see `Layout::pen_null`).
-const GAP_PEN_NULL: u8 = 3;
+pub(crate) const GAP_PEN_NULL: u8 = 3;
+/// The url id (the count) of the link the OSC 8 after it opens or closes: a link can die after
+/// its line went cold (P13), and the cold text is written once.
+pub(crate) const GAP_LINK: u8 = 4;
 
 /// How a row written by [`Rows::row`] ends.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -389,6 +395,15 @@ impl Rows {
             (a, b) => a == b,
         };
         if !same {
+            // The cold writer marks an OSC 8 that opens or closes a link with its url id.
+            let id = match (&link, &self.link) {
+                (Some(l), _) | (None, Some(l)) if self.ids => l.url_id(),
+                _ => 0,
+            };
+            if id != 0 {
+                out.extend_from_slice(&[GAP, GAP_LINK]);
+                push_leb128(out, id as usize);
+            }
             match &link {
                 Some(l) => open_link(out, l),
                 None => out.extend_from_slice(CLOSE_LINK),
@@ -767,18 +782,27 @@ impl Rows {
             GAP_ERASE
         };
         out.extend_from_slice(&[GAP, kind]);
-        let mut n = n;
-        loop {
-            let low = (n & 0x7f) as u8;
-            n >>= 7;
-            if n == 0 {
-                out.push(low);
-                break;
-            }
-            out.push(low | 0x80);
-        }
+        push_leb128(out, n);
     }
 
+    /// Writes rows of the cold history from here on (links marked with their url ids), or not.
+    pub(crate) fn set_ids(&mut self, on: bool) {
+        self.ids = on;
+    }
+
+}
+
+/// Appends `n` as LEB128 (a [`GAP`]'s count).
+fn push_leb128(out: &mut Vec<u8>, mut n: usize) {
+    loop {
+        let low = (n & 0x7f) as u8;
+        n >>= 7;
+        if n == 0 {
+            out.push(low);
+            return;
+        }
+        out.push(low | 0x80);
+    }
 }
 
 /// What [`render_cold`] tracks through the cold text: the column xterm.js's autowrap reaches,
@@ -921,9 +945,11 @@ impl<'a> Layout<'a> {
     /// makes one): a wide char printed there, a space into its second half (CHA: the wide char
     /// may end the row), which is erased again with the default pen. In the last column the wide
     /// char does not fit and wraps, leaving the cell so; it is erased on the next row, where the
-    /// line goes on (`more`), or else that row's wrap is undone (EL from its first column) and the
-    /// cursor goes back up, for the line break that follows.
-    fn pen_null(&mut self, out: &mut Vec<u8>, more: bool) {
+    /// line goes on (`more`), or else that row's wrap is undone (EL from its first column): where
+    /// the cell ends the line (`last`), that is its line break (on a screen of one row, the row is
+    /// gone into the history once the wide char wraps); else the cursor goes back up, for the line
+    /// break that follows. Returns whether the line break is made.
+    fn pen_null(&mut self, out: &mut Vec<u8>, more: bool, last: bool) -> bool {
         out.extend_from_slice("\u{65e5}".as_bytes());
         if self.x + 1 >= self.cols {
             // The wide char wraps: the row it enters is filled with the pen's background.
@@ -931,6 +957,12 @@ impl<'a> Layout<'a> {
         }
         if self.x + 1 == self.cols {
             out.extend_from_slice(b"\r\x1b[0m");
+            if !more && last {
+                out.extend_from_slice(b"\x1b[K");
+                self.restore_pen(out);
+                (self.x, self.filled, self.joinable) = (0, false, false);
+                return true;
+            }
             out.extend_from_slice(if more { b"\x1b[2X" } else { b"\x1b[K\x1b[A" });
             self.restore_pen(out);
             if more {
@@ -949,6 +981,7 @@ impl<'a> Layout<'a> {
             self.x = at + 1;
         }
         self.joinable = false;
+        false
     }
 
     fn restore_pen(&self, out: &mut Vec<u8>) {
@@ -989,7 +1022,7 @@ fn utf8_len(lead: u8) -> usize {
 }
 
 /// Reads the count of a [`GAP`] at `text[at..]`: (count, bytes read).
-fn gap_count(text: &[u8], at: usize) -> (usize, usize) {
+pub(crate) fn gap_count(text: &[u8], at: usize) -> (usize, usize) {
     let (mut n, mut shift, mut i) = (0usize, 0, at);
     while let Some(&b) = text.get(i) {
         n |= usize::from(b & 0x7f) << shift;
@@ -1023,8 +1056,9 @@ fn prints_before_line_end(text: &[u8], open: bool) -> bool {
 /// Appends the cold history's text (`Rows::cold_row`) drawn at `cols` columns from the start of
 /// a row: lines without a [`GAP`] as they are (xterm.js's autowrap lays them out as its reflow
 /// would), the others with their runs of erased cells laid out at this width. `open`: the last
-/// line goes on in the hot history.
-pub(crate) fn render_cold(out: &mut Vec<u8>, text: &[u8], cols: usize, open: bool) {
+/// line goes on in the hot history. `alive`: whether xterm.js still has the link of a url id
+/// (`Term::link_alive`); a dead one is not opened.
+pub(crate) fn render_cold(out: &mut Vec<u8>, text: &[u8], cols: usize, open: bool, alive: &dyn Fn(u32) -> bool) {
     let mut at = 0;
     while at < text.len() {
         // The line's end: its LF, past the gaps in it (a gap's count can hold an LF byte).
@@ -1044,18 +1078,20 @@ pub(crate) fn render_cold(out: &mut Vec<u8>, text: &[u8], cols: usize, open: boo
         if !gaps && !(line.len() > cols && memchr::memmem::find_iter(line, b"\x1b[").any(|i| sets_background(&line[i..sequence_end(line, i)]))) {
             out.extend_from_slice(line);
         } else {
-            render_line(out, line, cols, open && end == text.len());
+            render_line(out, line, cols, open && end == text.len(), alive);
         }
         at = end;
     }
 }
 
 /// One line of [`render_cold`], laid out at `cols`; `open`: it goes on in the hot history.
-fn render_line(out: &mut Vec<u8>, line: &[u8], cols: usize, open: bool) {
+fn render_line(out: &mut Vec<u8>, line: &[u8], cols: usize, open: bool, alive: &dyn Fn(u32) -> bool) {
     let body = line.strip_suffix(b"\r\n").unwrap_or(line);
     let mut layout = Layout { cols, x: 0, joinable: false, pen: b"\x1b[0m", link: None, filled: false };
     let mut at = 0;
     let mut to_end = false;
+    // The line break is made already (`Layout::pen_null`).
+    let mut broke = false;
     while at < body.len() {
         let Some(next) = memchr::memchr(GAP, &body[at..]).map(|p| at + p) else {
             layout.follow(&body[at..]);
@@ -1067,10 +1103,25 @@ fn render_line(out: &mut Vec<u8>, line: &[u8], cols: usize, open: bool) {
         let kind = body[next + 1];
         let (n, len) = if kind == GAP_PEN_NULL { (1, 0) } else { gap_count(body, next + 2) };
         at = next + 2 + len;
+        if kind == GAP_LINK {
+            if !alive(n as u32) {
+                // The OSC 8 after it is not written: the link's cells go without one (closing
+                // the link open before it), and its close has nothing to close.
+                let end = sequence_end(body, at);
+                if !body[at..end].starts_with(CLOSE_LINK) && layout.link.take().is_some() {
+                    out.extend_from_slice(CLOSE_LINK);
+                }
+                at = end;
+                layout.joinable = false;
+            }
+            continue;
+        }
         let more = prints_before_line_end(&body[at..], open);
         to_end = kind == GAP_TO_END;
         if kind == GAP_PEN_NULL {
-            layout.pen_null(out, more);
+            // Nothing but sequences after it: no cell, no gap but a link's mark.
+            let last = body[at..].split(|&b| b == GAP).skip(1).all(|after| after.first() == Some(&GAP_LINK));
+            broke = layout.pen_null(out, more, last && !line[body.len()..].is_empty());
         } else {
             layout.gap(out, kind, n, more);
         }
@@ -1080,7 +1131,9 @@ fn render_line(out: &mut Vec<u8>, line: &[u8], cols: usize, open: bool) {
     if layout.filled && !to_end && !open && layout.x < cols {
         out.extend_from_slice(b"\x1b[K");
     }
-    out.extend_from_slice(&line[body.len()..]);
+    if !broke {
+        out.extend_from_slice(&line[body.len()..]);
+    }
 }
 
 /// From the first column of a terminal's first row, just reset: makes it a row xterm.js marks
@@ -1300,7 +1353,7 @@ pub fn write(term: &Term<Silent>, cold: &Cold, win32: bool, out: &mut Vec<u8>) {
         let r = Rows { dead: dead.clone(), ..Rows::default() };
         save_ahead(term, cold, |c| r.keeps_pen(c), out)
     };
-    let mut rows = cold.write_to(out, cols, screen);
+    let mut rows = cold.write_to(out, cols, screen, &|id| term.link_alive(&Hyperlink::with_url_id(None::<&str>, String::new(), id)));
     rows.dead = dead;
     let main = term.main_grid();
     // The oldest row continues one no longer there (`CSI S` or DL removed it).
@@ -1460,60 +1513,98 @@ pub enum Unwritable {
     DeadLink,
 }
 
+/// Where a reason of [`unwritable`] makes the snapshot drawn differ from the state, in the
+/// canonical dump (`canonical::dump`, `xterm-dump.mjs`) of a terminal it is drawn into: the
+/// fuzzers compare everything else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    /// `n` cells of a row from column `x`, every field: the row `up` rows up from the screen's
+    /// last (1: the last row; past the screen, the history, bottom-aligned).
+    Cells { up: usize, x: usize, n: usize },
+    /// Every line above the screen, and how many there are.
+    History,
+    /// The saved cursor's position (the `saved` line's column and row).
+    SavedAt,
+    /// The cursor's position.
+    CursorAt,
+    /// The link of a cell or a pen where the state's is one xterm.js dropped (its dump: `?`) and
+    /// the drawn one has none.
+    DeadLinks,
+}
+
 /// What [`write`] cannot rebuild of `term`'s state (none: it draws as the state is).
 pub fn unwritable(term: &Term<Silent>, cold: &Cold) -> Vec<Unwritable> {
+    let mut found: Vec<Unwritable> = unwritable_where(term, cold).into_iter().map(|(why, _)| why).collect();
+    found.dedup();
+    found
+}
+
+/// [`unwritable`], each reason with where it shows ([`Spot`]); a reason can be found more than once.
+pub fn unwritable_where(term: &Term<Silent>, cold: &Cold) -> Vec<(Unwritable, Vec<Spot>)> {
     let mut found = Vec::new();
     let alt = term.mode().contains(TermMode::ALT_SCREEN);
     let grid = term.grid();
     let (cols, screen) = (grid.columns(), grid.screen_lines());
+    let up = |y: i32| (screen as i32 - y) as usize;
+    let lines = -(grid.history_size() as i32)..screen as i32;
     if alt && grid.history_size() > 0 {
-        found.push(Unwritable::AltHistory);
+        found.push((Unwritable::AltHistory, vec![Spot::History]));
     }
     let saved = &grid.saved_cursor;
     let past_edge = saved.point.column.0 + usize::from(saved.input_needs_wrap) > cols;
     if past_edge || (saved.point.line.0 >= screen as i32 && saved_ahead(term, cold, pen_null).is_none()) {
-        found.push(Unwritable::SavedOffScreen);
+        found.push((Unwritable::SavedOffScreen, vec![Spot::SavedAt]));
     }
-    let reflow_only = (-(grid.history_size() as i32)..screen as i32).any(|y| {
+    let mut reflow_only = Vec::new();
+    for y in lines.clone() {
         let cells = &grid[Line(y)][..];
         let cells = &cells[..cells.len().min(cols)];
-        cells.iter().enumerate().any(|(x, c)| {
+        for (x, c) in cells.iter().enumerate() {
             let after = cells.get(x + 1).is_some_and(|n| n.flags.contains(Flags::WIDE_CHAR_SPACER));
-            c.flags.contains(Flags::WIDE_CHAR) && (!after || super::width::char_width(c.c) != Some(2))
-        })
-    });
-    if reflow_only {
-        found.push(Unwritable::ReflowOnlyCell);
+            if c.flags.contains(Flags::WIDE_CHAR) && (!after || super::width::char_width(c.c) != Some(2)) {
+                reflow_only.push(Spot::Cells { up: up(y), x, n: 2 });
+            }
+        }
+    }
+    if !reflow_only.is_empty() {
+        found.push((Unwritable::ReflowOnlyCell, reflow_only));
     }
     let cursor = &grid.cursor;
     if saved_over_pen_null(grid, pen_null) && saved_ahead(term, cold, pen_null).is_none() {
-        found.push(Unwritable::PendingWrapOverErased);
+        let y = saved.point.line.0.clamp(0, screen as i32 - 1);
+        let at = pending_wrap_cell(&grid[Line(y)], saved.point.column, cols);
+        found.push((Unwritable::PendingWrapOverErased, vec![Spot::SavedAt, Spot::Cells { up: up(y), x: at.0, n: cols - at.0 }]));
     }
     if cursor.input_needs_wrap {
         let row = &grid[cursor.point.line];
         let at = pending_wrap_cell(row, cursor.point.column, cols);
         if !printed(&row[at]) {
-            found.push(Unwritable::PendingWrapOverErased);
+            found.push((Unwritable::PendingWrapOverErased, vec![Spot::CursorAt, Spot::Cells { up: up(cursor.point.line.0), x: at.0, n: cols - at.0 }]));
         }
     }
     let dead = |cell: &Cell| cell.url_id() != 0 && cell.hyperlink().is_some_and(|l| !term.link_alive(&l));
-    let dead_cell = (-(grid.history_size() as i32)..screen as i32).any(|y| grid[Line(y)][..].iter().take(cols).any(dead));
-    if dead_cell || dead(&cursor.template) {
-        found.push(Unwritable::DeadLink);
+    let dead_cell = lines.clone().any(|y| grid[Line(y)][..].iter().take(cols).any(dead));
+    let dead_cold = !alt && cold.url_ids().into_iter().any(|id| !term.link_alive(&Hyperlink::with_url_id(None::<&str>, String::new(), id)));
+    if dead_cell || dead_cold || dead(&cursor.template) {
+        found.push((Unwritable::DeadLink, vec![Spot::DeadLinks]));
     }
     let rows_writer = Rows::default();
-    let lone = (-(grid.history_size() as i32)..screen as i32).any(|y| {
+    let mut lone = Vec::new();
+    for y in lines {
         let cells = &grid[Line(y)][..];
         let cells = &cells[..cells.len().min(cols)];
-        (0..cells.len()).any(|x| lone_second_half(cells, x) && !rows_writer.ich_makes(cells, x))
-    });
-    if lone {
-        found.push(Unwritable::LoneSecondHalf);
+        for x in (0..cells.len()).filter(|&x| lone_second_half(cells, x) && !rows_writer.ich_makes(cells, x)) {
+            lone.push(Spot::Cells { up: up(y), x: x.saturating_sub(2), n: 3 });
+        }
+    }
+    if !lone.is_empty() {
+        found.push((Unwritable::LoneSecondHalf, lone));
     }
     let last = &grid[Line(screen as i32 - 1)][Column(cols - 1)];
     if pen_null(last) && !last.flags.contains(Flags::WIDE_CHAR_SPACER) && !last_cell_by_ri(grid, pen_null) {
-        found.push(Unwritable::PenNullInTheLastCell);
+        found.push((Unwritable::PenNullInTheLastCell, vec![Spot::Cells { up: 1, x: cols - 1, n: 1 }]));
     }
+    found.sort_by_key(|f| f.0);
     found
 }
 
@@ -2005,6 +2096,27 @@ mod tests {
         let mut e = resized(20, 3, b"\x1b[?1049h\x1b[1;18H\x1b7\x1b[?1049l", &[(10, 3)]);
         e.feed(b"\x1b[?1049h");
         assert_eq!(super::audit(&snap(&e)), Ok(()));
+    }
+
+    #[test]
+    fn a_link_xterm_js_dropped_stays_dead_in_the_cold_history() {
+        // The review's I4: ED 2 drops the link's only line; the pen keeps its url id, and every
+        // line printed after it holds it, dead. Hot or cold, its cells are written without it.
+        let mut stream = b"\x1b]8;;http://e/1\x1b\\a\x1b[2J\x1b[Hb\r\n".to_vec();
+        stream.extend((0..1_200).flat_map(|n| format!("line {n}\r\n").into_bytes()));
+        let e = engine(80, 5, &stream);
+        assert!(e.cold().line_count() > 300);
+        let s = snap(&e);
+        assert!(!String::from_utf8_lossy(&s).contains("http://e/1"), "a dead link is revived");
+        assert_eq!(super::audit(&s), Ok(()));
+        let again = snap(&Engine::restore(80, 5, &s));
+        let at = s.iter().zip(&again).position(|(a, b)| a != b).unwrap_or(s.len().min(again.len()));
+        assert!(again == s, "the round trip differs at {at}: {:?} vs {:?}", String::from_utf8_lossy(&s[at.saturating_sub(40)..(at + 80).min(s.len())]), String::from_utf8_lossy(&again[at.saturating_sub(40)..(at + 80).min(again.len())]));
+        // A live one in the cold history is still written.
+        let mut stream = b"\x1b]8;;http://e/2\x1b\\a\x1b]8;;\x1b\\\r\n".to_vec();
+        stream.extend((0..1_200).flat_map(|n| format!("line {n}\r\n").into_bytes()));
+        let e = engine(80, 5, &stream);
+        assert!(String::from_utf8_lossy(&snap(&e)).starts_with("\x1b]8;;http://e/2\x1b\\a"), "{:?}", String::from_utf8_lossy(&snap(&e)[..40]));
     }
 
     #[test]

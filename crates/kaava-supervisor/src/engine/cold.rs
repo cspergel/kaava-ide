@@ -70,6 +70,7 @@ impl Cold {
         }
         let mut out = std::mem::take(&mut self.scratch);
         out.clear();
+        self.rows.set_ids(true);
         // The pen and link a row of a line of several rows starts with (a line of one row, most
         // of them, is never held open).
         let state = (continues || self.rows.open()).then(|| self.rows.state());
@@ -137,26 +138,44 @@ impl Cold {
     /// width (`snapshot::render_cold`), and returns the row writer's state for the rows after it.
     /// A line cut short starts with a row xterm.js marks wrapped (`snapshot::start_wrapped`),
     /// with the pen and link its first row had.
-    pub(crate) fn write_to(&self, out: &mut Vec<u8>, cols: usize, screen_rows: usize) -> Rows {
+    /// A link xterm.js no longer has (`alive`: `Term::link_alive` of its url id) is not opened.
+    pub(crate) fn write_to(&self, out: &mut Vec<u8>, cols: usize, screen_rows: usize, alive: &dyn Fn(u32) -> bool) -> Rows {
         let mut rows = Rows::default();
         if self.cut {
             super::snapshot::start_wrapped(out, cols, screen_rows, false);
             rows.set_pen(out, self.head.0.unwrap_or_default());
-            rows.set_link(out, self.head.1.clone());
+            rows.set_link(out, self.head.1.clone().filter(|l| alive(l.url_id())));
         }
         // The run of erased cells the open line ends with (the hot part goes on after it).
         let mut after = self.rows.clone();
         let mut tail = Vec::new();
         after.flush_gap(&mut tail);
         after.flush_pen_null(&mut tail);
+        after.set_ids(false);
         let (a, b) = self.bytes.as_slices();
         let open = self.rows.open();
         if b.is_empty() && tail.is_empty() {
-            render_cold(out, a, cols, open);
+            render_cold(out, a, cols, open, alive);
         } else {
-            render_cold(out, &[a, b, &tail].concat(), cols, open);
+            render_cold(out, &[a, b, &tail].concat(), cols, open, alive);
         }
         after
+    }
+
+    /// The url ids of the links the text opens (a test tool: it reads the whole text).
+    pub fn url_ids(&self) -> Vec<u32> {
+        let text = self.bytes();
+        let mut ids = Vec::new();
+        let mut i = 0;
+        while let Some(p) = memchr::memchr(super::snapshot::GAP, &text[i..]).map(|p| i + p) {
+            let kind = text.get(p + 1).copied();
+            let (n, len) = if kind == Some(super::snapshot::GAP_PEN_NULL) { (0, 0) } else { super::snapshot::gap_count(&text, p + 2) };
+            if kind == Some(super::snapshot::GAP_LINK) && !ids.contains(&(n as u32)) {
+                ids.push(n as u32);
+            }
+            i = p + 2 + len;
+        }
+        ids
     }
 
     /// Whether the last line held is still open: it continues in the hot part.
@@ -262,7 +281,7 @@ mod tests {
         // A snapshot starts it on a row xterm.js marks wrapped: `cols` spaces, one more that
         // wraps, then DL of the first row.
         let mut out = Vec::new();
-        cold.write_to(&mut out, 4, 3);
+        cold.write_to(&mut out, 4, 3, &|_| true);
         assert!(out.starts_with(b"     \x1b[H\x1b[M5566"), "{:?}", String::from_utf8_lossy(&out[..20]));
         // The line ends: it stays cut until it is evicted itself.
         cold.push_row(&row("e", 2, true), false);
@@ -315,7 +334,7 @@ mod tests {
             cold.push_row(&red("rrrr", true), true);
         }
         let mut out = Vec::new();
-        cold.write_to(&mut out, 4, 3);
+        cold.write_to(&mut out, 4, 3, &|_| true);
         assert!(out.starts_with(b"     \x1b[H\x1b[M\x1b[0;31mrrrr"), "{:?}", String::from_utf8_lossy(&out[..30]));
     }
 
@@ -331,10 +350,10 @@ mod tests {
         cold.push_row(&r, false);
         assert_eq!(cold.bytes(), b"a\xff\x00\x07b\r\n");
         let mut out = Vec::new();
-        cold.write_to(&mut out, 20, 3);
+        cold.write_to(&mut out, 20, 3, &|_| true);
         assert_eq!(String::from_utf8_lossy(&out), "a\x1b[7Cb\r\n");
         let mut out = Vec::new();
-        cold.write_to(&mut out, 5, 3);
+        cold.write_to(&mut out, 5, 3, &|_| true);
         assert_eq!(String::from_utf8_lossy(&out), "a\x1b[3C\x1b[0m\u{65e5}\r\x1b[0m\x1b[2X\x1b[3Cb\r\n");
     }
 
@@ -347,7 +366,7 @@ mod tests {
         cold.push_row(&row("g", 4, true), false);
         assert!(cold.cut());
         let mut out = Vec::new();
-        cold.write_to(&mut out, 4, 3);
+        cold.write_to(&mut out, 4, 3, &|_| true);
         assert_eq!(out, b"     \x1b[H\x1b[Mcdefg\r\n");
         // Not once something is held.
         let mut cold = Cold::default();
@@ -392,7 +411,7 @@ mod tests {
             }
         }
         let mut out = Vec::new();
-        cold.write_to(&mut out, width as usize, 40);
+        cold.write_to(&mut out, width as usize, 40, &|_| true);
         let mut e = super::super::Engine::new(width, 40);
         e.feed(&out);
         let g = e.term().grid();
@@ -445,7 +464,7 @@ mod tests {
             cold.set_max_lines(10);
             cold.push_row(&r, false);
             let mut out = Vec::new();
-            cold.write_to(&mut out, 6, 1);
+            cold.write_to(&mut out, 6, 1, &|_| true);
             let mut e = super::super::Engine::new(6, 1);
             e.feed(&out);
             let g = e.term().grid();
@@ -467,7 +486,7 @@ mod tests {
         cold.set_max_lines(10);
         cold.push_row(&r, false);
         let mut out = Vec::new();
-        cold.write_to(&mut out, 10, 3);
+        cold.write_to(&mut out, 10, 3, &|_| true);
         let mut e = super::super::Engine::new(10, 3);
         e.feed(&out);
         let bgs: Vec<bool> = (0..10).map(|x| e.term().grid()[Line(0)][Column(x)].bg == blue).collect();
@@ -492,6 +511,32 @@ mod tests {
         // The one ending a row before a wide char is the placeholder of one that did not fit: it
         // goes, and the wide char wraps again where it does not fit.
         assert_eq!(drawn(&[&["abcd#", "Ww"]], 5, 5), rows(&[("abcd_", false), ("Ww___", true)]));
+    }
+
+    #[test]
+    fn a_null_cell_with_a_pen_ending_a_line_in_the_last_column_breaks_it_on_one_row() {
+        // The wide char that makes it wraps, and its wrap is the line break: on a screen of one
+        // row the row it ends has gone into the history, where no cursor goes back up to.
+        use alacritty_terminal::{grid::Dimensions, index::Line, vte::ansi::NamedColor};
+        let red = alacritty_terminal::vte::ansi::Color::Named(NamedColor::Red);
+        let mut r = row("abcd", 5, false);
+        r[Column(4)].fg = red;
+        for rows in [1, 3] {
+            let mut cold = Cold::default();
+            cold.set_max_lines(10);
+            cold.push_row(&r, false);
+            cold.push_row(&row("x", 5, false), false);
+            let mut out = Vec::new();
+            cold.write_to(&mut out, 5, rows, &|_| true);
+            let mut e = super::super::Engine::new(5, rows as u16);
+            e.feed(&out);
+            let g = e.term().grid();
+            let texts: Vec<String> = (-(g.history_size() as i32)..g.screen_lines() as i32).map(|y| (0..5).map(|x| g[Line(y)][Column(x)].c).collect::<String>()).collect();
+            let x = texts.iter().position(|t| t.starts_with('x')).unwrap_or_else(|| panic!("{texts:?}"));
+            assert!(x >= 1 && texts[x - 1].starts_with("abcd"), "{rows} rows: {texts:?} from {:?}", String::from_utf8_lossy(&out));
+            assert_eq!(g[Line(x as i32 - g.history_size() as i32 - 1)][Column(4)].fg, red);
+            assert!(!g[Line(x as i32 - g.history_size() as i32)].wrapped());
+        }
     }
 
     /// Release throughput of the engine in 4 KiB chunks (G2), with and without the cold writer:
