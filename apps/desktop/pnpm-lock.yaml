@@ -6,7 +6,7 @@ settings:
 
 patchedDependencies:
   '@xterm/xterm@6.0.0':
-    hash: 6932729b0792c3cb7dd3093350bbf62a51b1640a9dd2c1f8117ab4fc72b6b73a
+    hash: 81f6a36a4ac6e97e899d99327141eddc7bafbceb86f77959c7743d164e647e6a
     path: patches/@xterm__xterm@6.0.0.patch
 
 importers:
@@ -33,7 +33,7 @@ importers:
         version: 0.19.0
       '@xterm/xterm':
         specifier: 6.0.0
-        version: 6.0.0(patch_hash=6932729b0792c3cb7dd3093350bbf62a51b1640a9dd2c1f8117ab4fc72b6b73a)
+        version: 6.0.0(patch_hash=81f6a36a4ac6e97e899d99327141eddc7bafbceb86f77959c7743d164e647e6a)
     devDependencies:
       '@tauri-apps/cli':
         specifier: ^2.12.6
@@ -1187,7 +1187,7 @@ snapshots:
 
   '@xterm/headless@6.0.0': {}
 
-  '@xterm/xterm@6.0.0(patch_hash=6932729b0792c3cb7dd3093350bbf62a51b1640a9dd2c1f8117ab4fc72b6b73a)': {}
+  '@xterm/xterm@6.0.0(patch_hash=81f6a36a4ac6e97e899d99327141eddc7bafbceb86f77959c7743d164e647e6a)': {}
 
   agent-base@7.1.4: {}
 
