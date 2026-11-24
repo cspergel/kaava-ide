@@ -707,6 +707,60 @@ How it runs:
   - **differential, All:** 94 engine-grid, 0 unexplained, 277 named (DeadLink 271, PenNullInTheLastCell 4, PendingWrapOverErased 2), 9 pinned (8 cold dead links, 1 pending), 8 xterm.js throws;
   - **differential, settled:** 90 engine-grid, 0 unexplained, 276 named (DeadLink 273, PendingWrapOverErased 3, PenNullInTheLastCell 2), 12 pinned (11 cold dead links, 1 pending), 8 throws.
 
+**As built: the engine's own divergences from xterm.js, P10–P17 (893ee86 … cde5499).**
+- **The first counts were short.** "342 of 2 000" (All) and "125" (settled) came from runs that ended when the node reference died on the first stream xterm.js throws on, after about 600 and 196 seeds. 7789d42 catches those (`{"threw": …}`) and lists them. Over the full 2 000 seeds at fcbae93:
+  - All: 1 165 engine-grid differences, 7 snapshot-only, 8 throws;
+  - settled: 1 227, 11 and 8.
+- **Triage:** `triage_found_streams` (ignored, `KAAVA_TRIAGE_DIR`) binary-searches each found stream, cut at operation boundaries, for an operation that turns "equal" into "differs". That operation's sequence family and the fields that differ give its class.
+- **The classes, each pinned by red-first differential streams** (`fixtures/vt/differential-found/<what>-<C>x<R>.bin`, or `targeted()` for P11), each with its mutants killed. Seeds are All / settled at fcbae93:
+
+  | Class | Seeds | Real programs | Patch |
+  |---|---|---|---|
+  | DECSC saves the whole pen; SGR and the hidden `extended` part (`HAS_EXTENDED`) | 436 / 506, plus ~100 / 100 | DECSC/DECRC in prompts, tmux, vim, less; differs only with a link, an underline colour or a styled underline in the pen | P15 (4db5afa) |
+  | REP repeats after any sequence, without the combining marks | 186 / 226 | ncurses with `rep` (htop, vim, mc); agrees there except for marks | P11 (6e5303c) |
+  | Link lifetime: xterm.js drops a link's data with its last line marker | 182 / 156 | OSC 8 from ls, gcc, rg, delta, Claude Code, in full-screen apps or with ED | P13 (de9b7b0), P17 |
+  | DECRC and charsets: global G0–G3 in xterm.js, only the mapping saved; `_` not mapped | 126 / 136 | ncurses line drawing with DECSC/DECRC | P11 |
+  | ICH / DCH: `insertCells` / `deleteCells` (upstream's DCH kept the last cell) | 37 / 51 | readline, PSReadLine, vim | P16 (5a6836c) |
+  | Mouse: resetting any protocol ends tracking | 19 / 15 | every TUI with a mouse | P11 |
+  | IND / NEL keep `isWrapped`; SD's blank line has the default attributes | 36 / 18 | rare | P11 |
+  | A non-ASCII char ends a CSI / ESC / SOS sequence (vte stayed in it) | ~45 / 0 | malformed output only | P16 |
+  | Print-run start check, a wide char skipped with autowrap off, join width, VPR, CUF/CUB in origin mode, IL/DL ending a pending wrap, tab stops per buffer, HT at a pending wrap | ~40 / ~20 | rare | P16 |
+  | A C1 control split between feeds; DECNKM `?66`; what RIS keeps (a hidden cursor, LNM, the title) | the wiring agent's replies fixture | PTY output is cut anywhere | P14 (d5e9506) |
+
+- **Live counts after each patch,** engine-grid differences (All / settled):
+  - fcbae93: 1 165 / 1 227;
+  - P11: 932 / 1 005;
+  - P13: 831 / 932;
+  - P15: 94 / 90;
+  - **P16 and P17 (5a6836c, cde5499): 4 / 0.**
+  - Snapshot-only differences at the end: 0 unexplained on both alphabets. `snapshot::unwritable` names 298 (All) and 295 (settled), mostly DeadLink; 9 and 12 are pinned in the cold history; 8 throws each.
+  - P7's reflow fuzz, 2 000 seeds: 0 grid differences, with resizes and at a fixed size.
+- **Pinned, not matched.** The All alphabet's last 4 seeds are one class: a zero-width char that joins nothing, printed at a pending wrap.
+  - xterm.js writes it past its own row, and its `x` becomes cols + 1, which a grid cannot hold (`input_needs_wrap` is `x == cols`).
+  - Only CPR (one column more) and a second such char (which wraps in xterm.js and not here) show it.
+  - The settled alphabet never makes it.
+- **Not ported (no fuzz alphabet reaches them; noted for completeness):**
+  - invalid UTF-8, which vte prints as U+FFFD and xterm.js's decoder drops;
+  - LS2 / LS3 (`ESC n` / `ESC o`) and the NRCS charsets other than DEC graphics (`ESC ( A`…);
+  - X10 mouse (`?9`);
+  - SGR 59 is ported as xterm.js has it, a white underline colour.
+  - A resize replays xterm.js's reflow events on the hot rows' markers, but cold rows are not reflowed, so a main-buffer trim during a resize is not applied to them.
+- **Feed boundaries (item 3).**
+  - xterm.js's print run ends at every `write()`, or at every 131 072 code units of one, but nothing in its state depends on that. Its join state (`precedingJoinState`) lives in the parser across writes. The run-start check (`getWidth(x - 1) === 2`) cannot fire inside a run, and the run-end check is idempotent with the run going on.
+  - Measured on 56 184 random single splits of 2 410 fuzz streams: 6 change xterm.js's state, all one xterm.js 6.0.0 bug in `Utf8ToUtf32.decode`. A multi-byte char split after a 0x80 continuation byte is dropped: its interim loop stops at the zero low bits, then overwrites them. That hits `E2 80 | xx`: … – — • ‘ ’ “ ” and the ZWJ.
+  - The engine is chunk-independent: `vendored_engine::the_same_stream_in_any_chunks_gives_the_same_state` checks 1 200 seeded streams, whole vs random 1–200-byte chunks, for the same grid and snapshot. Its per-feed `end_print_run` is the same idempotent check.
+  - Remaining: the client's xterm.js loses such a char when a frame ends inside it. Frames should end on UTF-8 boundaries (handed to the wiring side).
+- **G2, the parse alone** (Term + Processor, the engine's config, release, 4 KiB chunks, 120×30, best of 5; this machine is shared, ±10 %), flood-tail / claude-like / torture in MiB/s:
+  - fcbae93: 142 / 166 / 135;
+  - P11: 132 / 161 / 134;
+  - P12: ASCII width fast path, WRITTEN in one write, run-end reorder 167 / 188 / 152; then vte/Term ASCII runs 237 / 200 / 154; then the BMP width table 251 / 243 / 181;
+  - P13: torture fell to 43 (every line feed of a full buffer walked every link marker);
+  - P17 and HEAD: 222–256 / 204–220 / 172.
+  - `Engine::feed`, with the cold writer, at HEAD: 160–165 / 176–210 / 149.
+  - Upstream alacritty_terminal 0.26.0 in the same loop: 188–213.
+  - Profiled with an in-process sampler (a thread suspends the parser every 0.5 ms and records its RIP; ETW needs admin).
+- **G11 after P16:** a state only printing within one run makes (a wide char's first half kept with autowrap off) does not round-trip through a snapshot. It is pinned in `vendored_engine::p16_*` with xterm.js's rows, not as a differential case.
+
 ---
 
 ### Task 6: P7, xterm.js 6.0.0's resize and reflow ported to the engine, with a cross-language reflow test
