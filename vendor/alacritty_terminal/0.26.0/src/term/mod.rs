@@ -389,6 +389,15 @@ pub struct Term<T> {
     /// Kaava P21: an erase in progress is DECSED / DECSEL (`respectProtect`): protected cells stay.
     selective: bool,
 
+    /// Kaava P23: where xterm.js's `x` is `cols + 1`: a zero-width character that joined nothing
+    /// was printed at a pending wrap (`x == cols`), past the row's end. It holds while the cursor
+    /// stays at that point with the wrap pending and nothing else is printed (`Term::overflow`).
+    xoverflow: Option<Point>,
+
+    /// Kaava P23: each buffer's saved `x` is `cols + 1` (DECSC saved an overflowing cursor):
+    /// main, alternate.
+    saved_overflow: [bool; 2],
+
     /// Kaava P7: xterm.js's alternate buffer `lines.maxLength`. It is the rows when the buffer
     /// was last cleared (on leaving it, and on reset), and grows with every resize while it is
     /// empty (its shrink is skipped then): until it is next resized, the alternate screen keeps
@@ -552,6 +561,8 @@ impl<T> Term<T> {
             scrollback_clears: 0,
             rows_above: 0,
             selective: false,
+            xoverflow: None,
+            saved_overflow: [false; 2],
             printing: false,
             reverse_wrap: false,
             alt_max_length: num_lines,
@@ -787,6 +798,26 @@ impl<T> Term<T> {
         if self.mode.contains(TermMode::ALT_SCREEN) { &self.inactive_grid } else { &self.grid }
     }
 
+    /// Kaava P23: whether xterm.js's cursor is at `x = cols + 1` (one past a pending wrap; see
+    /// `xoverflow`).
+    fn overflow(&self) -> bool {
+        self.config.xterm_js && self.grid.cursor.input_needs_wrap && self.xoverflow == Some(self.grid.cursor.point)
+    }
+
+    /// Kaava P23: xterm.js's cursor `x`: the column, `cols` while a wrap is pending, and `cols + 1`
+    /// after a zero-width character that joined nothing was printed there (CPR reports `x + 1`).
+    pub fn xterm_cursor_x(&self) -> usize {
+        let cursor = &self.grid.cursor;
+        cursor.point.column.0 + usize::from(cursor.input_needs_wrap) + usize::from(self.overflow())
+    }
+
+    /// Kaava P23: whether each buffer's saved `x` (xterm.js's `savedX`) is `cols + 1`, one more
+    /// than the saved cursor's pending wrap: `(main, alternate)`. DECRC clamps it, so only a
+    /// snapshot and a dump see it.
+    pub fn xterm_saved_overflow(&self) -> [bool; 2] {
+        self.saved_overflow
+    }
+
     /// Kaava P22: the alternate screen's grid, also while the main screen is up (then it is the
     /// inactive one). Its `saved_cursor` is xterm.js's alternate buffer `savedX` / `savedY`, kept
     /// across `?1049l`; the pen bits and the mapping that DECSC saved there are
@@ -812,6 +843,13 @@ impl<T> Term<T> {
     /// Kaava P2: the scroll region (DECSTBM), top inclusive, bottom exclusive.
     pub fn scroll_region(&self) -> Range<Line> {
         self.scroll_region.clone()
+    }
+
+    /// Kaava P23: the main screen's scroll region, also while the alternate screen is up (xterm.js
+    /// keeps a region per buffer, and `?1049l` / `?47l` bring the main one back), top inclusive,
+    /// bottom exclusive.
+    pub fn main_scroll_region(&self) -> Range<Line> {
+        if self.mode.contains(TermMode::ALT_SCREEN) { self.main_scroll_region.clone() } else { self.scroll_region.clone() }
     }
 
     /// Kaava P2: the character set selected by SO / SI (G1 / G0) or a locking shift.
@@ -1109,6 +1147,13 @@ impl<T> Term<T> {
         } else if old_cols != columns {
             self.tabs.resize(columns);
         }
+        // Kaava P23: `x` and `savedX` are clamped by the buffers that resize (the main one always,
+        // the alternate one while it is shown; an alternate buffer not shown keeps its `savedX`).
+        self.xoverflow = None;
+        self.saved_overflow[0] = false;
+        if self.mode.contains(TermMode::ALT_SCREEN) {
+            self.saved_overflow[1] = false;
+        }
         // Kaava P13: `ybase` after the resize (the cold rows are not reflowed: they keep counting
         // as they did).
         self.xbase_main = (main_offset + self.main_grid().history_size() as i64).clamp(0, scrollback as i64);
@@ -1138,6 +1183,8 @@ impl<T> Term<T> {
 
             // Drop information about the primary screens saved cursor.
             self.grid.saved_cursor = self.grid.cursor.clone();
+            // Kaava P23: `savedX = x`.
+            self.saved_overflow[0] = self.overflow();
             // Kaava P11: that is xterm.js's `saveCursor` of `?1049h`: the mapping in use too.
             self.saved_charset[0] = self.charset;
             if self.config.xterm_js {
@@ -1739,10 +1786,10 @@ impl<T> Term<T> {
             (PrivateMode::Unknown(47 | 1047), true) => {
                 if !self.mode.contains(TermMode::ALT_SCREEN) {
                     let saved = self.grid.saved_cursor.clone();
-                    let (charset, pen) = (self.saved_charset[0], self.saved_pen[0]);
+                    let (charset, pen, overflow) = (self.saved_charset[0], self.saved_pen[0], self.saved_overflow[0]);
                     self.swap_alt();
                     self.inactive_grid.saved_cursor = saved;
-                    (self.saved_charset[0], self.saved_pen[0]) = (charset, pen);
+                    (self.saved_charset[0], self.saved_pen[0], self.saved_overflow[0]) = (charset, pen, overflow);
                 }
                 true
             },
@@ -1862,7 +1909,19 @@ impl<T> Term<T> {
     {
         self.join_width = 0;
         if self.grid.cursor.input_needs_wrap {
-            return;
+            // Kaava P23: at `x == cols` it is written past the row (nothing shows) and `x` becomes
+            // `cols + 1`; from there, `x + 0 > cols`: it wraps as any char would (with autowrap
+            // off, `x` goes back to the last column) and is printed there.
+            if !self.overflow() {
+                self.xoverflow = Some(self.grid.cursor.point);
+                return;
+            }
+            self.xoverflow = None;
+            if self.mode.contains(TermMode::LINE_WRAP) {
+                self.wrapline();
+            } else {
+                self.grid.cursor.input_needs_wrap = false;
+            }
         }
         self.write_at_cursor(c, Flags::WRITTEN | Flags::ZERO_WIDTH);
         if self.grid.cursor.point.column + 1 < self.columns() {
@@ -1945,6 +2004,8 @@ impl<T: EventListener> Handler for Term<T> {
         }
         if width > 0 {
             self.join_width = width;
+            // Kaava P23: it wraps from `cols + 1` as from `cols`.
+            self.xoverflow = None;
         }
 
         // Handle zero-width characters.
@@ -2057,6 +2118,8 @@ impl<T: EventListener> Handler for Term<T> {
     /// straight into its cell unless a wrap is pending or the cell is half of a wide char (those
     /// take `input`).
     fn input_ascii(&mut self, s: &str) {
+        // Kaava P23: a print wraps from `cols + 1` as from `cols`.
+        self.xoverflow = None;
         if !self.config.xterm_js || self.mode.contains(TermMode::INSERT) {
             for c in s.chars() {
                 self.input(c);
@@ -2147,6 +2210,8 @@ impl<T: EventListener> Handler for Term<T> {
         self.active_charset = Default::default();
         self.charset = StandardCharset::Ascii;
         self.saved_charset[self.buffer_index()] = StandardCharset::Ascii;
+        // Kaava P23: `savedX = 0`.
+        self.saved_overflow[self.buffer_index()] = false;
         // Kaava P15: `DEFAULT_ATTR_DATA.clone()`, saved too.
         self.xpen = XtermPen::default();
         self.saved_pen[self.buffer_index()] = (false, false);
@@ -2597,6 +2662,8 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn linefeed(&mut self) {
         trace!("Linefeed");
+        // Kaava P23: from `x = cols + 1`, `x--` leaves it at `cols`, a wrap pending.
+        let overflow = self.overflow();
         let next: Line = self.grid.cursor.point.line + 1;
         if next == self.scroll_region.end {
             // Kaava P13: xterm.js's link markers move with its lines.
@@ -2615,8 +2682,11 @@ impl<T: EventListener> Handler for Term<T> {
         // `convertEol`), it also goes to the first column.
         if self.config.xterm_js {
             self.grid.cursor.input_needs_wrap = false;
+            self.xoverflow = None;
             if self.mode.contains(TermMode::LINE_FEED_NEW_LINE) {
                 self.grid.cursor.point.column = Column(0);
+            } else if overflow {
+                self.grid.cursor.input_needs_wrap = true;
             }
         }
     }
@@ -2898,6 +2968,8 @@ impl<T: EventListener> Handler for Term<T> {
         // Kaava P11: xterm.js's `saveCursor` saves the mapping in use, not the designations.
         let buffer = self.buffer_index();
         self.saved_charset[buffer] = self.charset;
+        // Kaava P23: `savedX = x`, `cols + 1` too.
+        self.saved_overflow[buffer] = self.overflow();
         if self.config.xterm_js {
             self.save_xterm_pen();
         }
@@ -2937,6 +3009,8 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn clear_line(&mut self, mode: ansi::LineClearMode) {
         trace!("Clearing line: {mode:?}");
+        // Kaava P23: `_restrictCursor(cols)`: `x` is at most `cols`.
+        self.xoverflow = None;
 
         let cursor = &self.grid.cursor;
         let point = cursor.point;
@@ -3058,6 +3132,8 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn clear_screen(&mut self, mode: ansi::ClearMode) {
         trace!("Clearing screen: {mode:?}");
+        // Kaava P23: `_restrictCursor(cols)`: `x` is at most `cols`.
+        self.xoverflow = None;
 
         let screen_lines = self.screen_lines();
 
@@ -3210,6 +3286,9 @@ impl<T: EventListener> Handler for Term<T> {
         // Kaava P15: a new pen and new buffers.
         self.xpen = XtermPen::default();
         self.saved_pen = [(false, false); 2];
+        // Kaava P23: new buffers.
+        self.xoverflow = None;
+        self.saved_overflow = [false; 2];
         // Kaava P14: xterm.js's reset (`CoreTerminal.reset`) keeps what is not one of the services
         // it resets: a hidden cursor (`CoreService.isCursorHidden`), LNM (the `convertEol` option)
         // and the title and its stack (the client's, and `InputHandler`'s).

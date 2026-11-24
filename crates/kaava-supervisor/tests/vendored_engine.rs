@@ -586,3 +586,53 @@ fn p18_invalid_utf8_and_bom_are_dropped_as_xterm_js_drops_them() {
     assert_eq!(first_row(&e), "ab");
     assert_ne!(e.term().grid()[Line(0)][Column(1)].fg, e.term().grid()[Line(0)][Column(0)].fg, "the SGR after it applies");
 }
+
+#[test]
+fn p23_a_zero_width_char_at_a_pending_wrap_puts_xterms_x_at_cols_plus_one() {
+    // `@xterm/headless` 6.0.0 at 10x3: `abcdefghij`, SGR (the mark then joins nothing), U+0301:
+    // `x` is 11 (CPR 12); DECSC saves it; ED / EL bring it to 10; LF to 10 on the next row; a
+    // second mark wraps.
+    let (mut t, mut p) = xterm_term(10, 3, 100);
+    p.advance(&mut t, "abcdefghij\x1b[m\u{301}".as_bytes());
+    assert_eq!(t.xterm_cursor_x(), 11);
+    p.advance(&mut t, b"\x1b[31m\x1b7");
+    assert_eq!((t.xterm_cursor_x(), t.xterm_saved_overflow()), (11, [true, false]), "SGR keeps it, DECSC saves it");
+    p.advance(&mut t, b"\x1b[K");
+    assert_eq!(t.xterm_cursor_x(), 10, "EL: _restrictCursor(cols)");
+    p.advance(&mut t, "\x1b[m\u{301}\n".as_bytes());
+    assert_eq!((t.xterm_cursor_x(), t.grid().cursor.point.line.0), (10, 1), "LF: x-- from cols + 1");
+    // A second mark wraps and takes a cell on the next row.
+    let (mut t, mut p) = xterm_term(10, 3, 100);
+    p.advance(&mut t, "abcdefghij\x1b[m\u{301}\u{301}".as_bytes());
+    assert_eq!((t.grid().cursor.point.line.0, t.xterm_cursor_x()), (1, 1));
+    assert!(t.grid()[Line(1)].wrapped() && t.grid()[Line(1)][Column(0)].flags.contains(Flags::ZERO_WIDTH));
+    // Any other print wraps from cols + 1 as from cols; a resize, RIS and DECSTR clear it.
+    let (mut t, mut p) = xterm_term(10, 3, 100);
+    p.advance(&mut t, "abcdefghij\x1b[m\u{301}\x1b7x".as_bytes());
+    assert_eq!((t.grid().cursor.point.line.0, t.xterm_cursor_x()), (1, 1));
+    assert_eq!(t.xterm_saved_overflow(), [true, false]);
+    t.xterm_resize(TermSize::new(12, 3), 10_000, false);
+    assert_eq!(t.xterm_saved_overflow(), [false, false]);
+    p.advance(&mut t, "\x1b[1;12Hx\x1b[m\u{301}\x1b7\x1b[!p".as_bytes());
+    assert_eq!((t.xterm_cursor_x(), t.xterm_saved_overflow()), (13, [false, false]), "DECSTR: savedX = 0");
+    p.advance(&mut t, b"\x1bc");
+    assert_eq!(t.xterm_cursor_x(), 0);
+    // On a one-row screen the cursor comes back to the same pending wrap after a print: that
+    // print ended the overflow, so the next mark overflows again rather than wrapping.
+    let (mut t, mut p) = xterm_term(10, 1, 100);
+    p.advance(&mut t, "abcdefghij\x1b[m\u{301}0123456789\x1b[m\u{301}".as_bytes());
+    assert_eq!(t.xterm_cursor_x(), 11);
+    // And back at the point of an overflow by a cursor move: the print there ended it too.
+    let (mut t, mut p) = xterm_term(10, 3, 100);
+    p.advance(&mut t, "abcdefghij\x1b[m\u{301}é\x1b[1;10Hé\x1b[m\u{301}".as_bytes());
+    assert_eq!((t.grid().cursor.point.line.0, t.xterm_cursor_x()), (0, 11), "a print outside the ASCII runs");
+}
+
+#[test]
+fn p23_the_main_scroll_region_is_readable_under_the_alternate_screen() {
+    let (mut t, mut p) = xterm_term(10, 6, 0);
+    p.advance(&mut t, b"\x1b[2;4r\x1b[?1049h\x1b[3;5r");
+    assert_eq!((t.main_scroll_region(), t.scroll_region()), (Line(1)..Line(4), Line(2)..Line(5)));
+    p.advance(&mut t, b"\x1b[?1049l");
+    assert_eq!((t.main_scroll_region(), t.scroll_region()), (Line(1)..Line(4), Line(1)..Line(4)));
+}
