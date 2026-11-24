@@ -362,6 +362,41 @@ Today `SessionInfo` has no folder, so a UI that reconnects cannot tell which pro
 
 **Commit:** `feat(desktop): the status model (session states, project alerts, acknowledgement), pure`.
 
+**As built (Task 4):**
+- **The files.**
+  - `src/state/status.ts`: `StatusModel` (`apply(event)`, and `publish(nameOf)`, which returns every surface's view and clears the one-time arrivals), `countsLine`, and `publishThrottled`.
+  - `src/state/agents.ts`: the agent adapters.
+  - `src/state/status.test.ts`: 44 tests, seen failing first (no module, then no Claude rule).
+- **Agent-agnostic (the user's constraint, 2026-11-24).** Kaava will one day host other agent CLIs (Codex, Gemini), so the model knows nothing about Claude: states, precedence and acknowledgement are generic.
+  - Agent-specific detection sits behind `AgentAdapter { id, detect({ program, title }), classify(signals) -> working | waiting | idle | unknown }`. Signals are raw facts: title, OSC 9;4 progress, bell, marker and the settled cursor visibility. The model keeps each session's latest values (a `signals` event carries what changed; a bell counts for its own event only) and asks the adapter about them.
+  - `CLAUDE` is the only adapter. It detects `program === 'claude'`. Task 3's research landed while this task was built, so the adapter carries its rule instead of the planned stub: **working** while the title starts with a spinner glyph and a space (anything but `✳`); otherwise **waiting** (Needs you) while the cursor is hidden; otherwise **idle**. With neither a title nor the cursor known, it says `unknown`. A bell, progress or a marker alone says nothing about Claude Code. The 300 ms hold is the supervisor's (Task 13 sends settled values). Until Task 13 sends signals, no session gets any, so today every session shows only the neutral states.
+  - A session no adapter detects (a shell, another CLI) is never Working or Needs you: it shows Starting, then Idle with the activity dot, then Done or Failed from its exit.
+  - Tests cover these: an unknown program ("codex", "gemini", "shell", "") sending every kind of signal, Claude's spinner title and hidden cursor included; the Claude rule, case by case (14 cases); a Claude session through the research recording's sequence, with both orders of title and cursor at a permission prompt; and the model asking only the adapter that detects the session.
+- **Interpretations, each with a test:**
+  - *On screen* means shown, in the current project, with the window focused. *Here* means in the current project with the window focused.
+  - An event *here* lights nothing and adds no unseen Done or Failed, because it is already seen. It still raises a toast when the session is not on screen, and it pulses the tab.
+  - With the window unfocused, the current project alerts like any other.
+  - Done means the signals went working → idle while the session was off screen. On screen, the same change is Idle.
+  - An exit code of null is Failed.
+  - Input sent answers a Needs you, and the state becomes Idle until signals say more: Working is not guessed.
+  - Failed toasts fold after `DELAY_TOAST_COLLAPSE`, as Done toasts do (DESIGN decided row 18).
+  - Events added to the plan's list: `removed` (the tab was closed), `toastTimeout` (the toast component's one timer), and `toastLater`.
+- **Open point for the user.** The constraint's wording says "working/idle from activity" for a session with no adapter. This plan says nothing is called Working without signals, and one of its listed mutants is exactly that. `activity` comes only for a held hidden tab, so calling it Working would be a guess. The plan's rule is kept: such a session is Idle with the dot. Changing it is one line plus one test.
+- **Mutants killed, 25 of 25:**
+  - precedence: failed over needs you, and done over failed;
+  - acknowledgement: visiting clears the Needs you badge, Mark all seen clears Needs you, the current project lights its row;
+  - on screen: a Needs you raises a toast, a Done or Failed raises a toast (it lived at first; the on-screen exit test was added);
+  - closing and stopping: the closed session alerts on its exit, a supervisor that stops spares its live sessions;
+  - the throttle: it leaves its timer armed, it does not publish at once;
+  - agents: the fallback calls activity Working, an unknown program's bell is Needs you;
+  - the Claude rule: a bell is Needs you, the `✳` title counts as working, any non-`✳` title is working, the cursor is ignored, the cursor is checked before the title, no facts is idle;
+  - the model classifies only the event's own signals, not the session's latest (it lived at first; the cursor-then-title order was added to the test);
+  - a repeated waiting signal makes a new item;
+  - the wording "1 need you";
+  - an arrival not cleared by `publish`;
+  - Done toasts that never fold;
+  - input that does not answer.
+
 ---
 
 ### Task 5: The shell, the framework and the store
