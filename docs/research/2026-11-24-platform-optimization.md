@@ -30,6 +30,13 @@ This is the research step "R: platform optimization" from `docs/ROADMAP.md` §1.
 | 10 | OpenConsole "passthrough mode" | 1 | None: **it no longer exists**. Since WT 1.22, ConPTY passes the app's VT through by design | Flag `0x8` now means `GLYPH_WIDTH_GRAPHEMES` | **Skip** |
 | 11 | Upstream reports | 7 | Lets us drop patches | None to the code; posting needs the user's OK | See §7: two new reports are worth making, the others are already reported or fixed |
 
+**As built (2026-11-24): ranks 1, 2, 3, 6 and 7.** Each item's section ends with an "As built" note holding its measurements. In short:
+- **#1 Endpoint keeper** (§5): idle scratch supervisor 3.64 → 0.21 context switches/s, medians of 3 rounds. That leaves about one wakeup a minute, the 60 s fallback.
+- **#2 WebView2 minimized** (§3): UI working set 410 → 112 MiB, private bytes −20 MiB, UI CPU about 4 % → 0.5–0.75 % (typical load). With a flood in the tab shown, 22 % → 0.4 %. The connection stays up, and the restore shows everything (a 673 KB catch-up drawn in 35–40 ms).
+- **#3 LTO profile** (§4): the parse is +6 to +14 % (claude-like +14 %). But the `yes` held scan **really regresses, −14 to −17 %** (every round), about +0.3 points of a core for `yes`.
+- **#6 Autofill and tracking prevention off** (§3).
+- **#7 No blink when Windows turns it off** (§3). The rate is not built (it would need a second xterm.js patch).
+
 **Needs the user's OK or input:**
 - Downloads for PGO: `llvm-tools-preview` and `cargo-pgo`.
 - The glyph-width parity decision (#5).
@@ -261,6 +268,100 @@ This is part of §2, since portable-pty hard-codes the flags:
 - The blink rate needs a patch decision.
 - **Skip** extra browser flags.
 
+### As built (2026-11-24): WebView2 minimized (rank 2)
+- **What changed:**
+  - **`apps/desktop/src-tauri/src/lib.rs`.** `on_window_event` watches `Resized` (a minimize and a restore each resize) and `Focused` (a second chance), and asks `is_minimized()`.
+    - The `Minimized` tracker turns that into one change per minimize and one per restore.
+    - The change goes through `with_webview` to `webview2::set_minimized`. On minimize that is `controller.SetIsVisible(false)` plus `ICoreWebView2_19::SetMemoryUsageTargetLevel(LOW)`; on restore, `SetIsVisible(true)` plus `NORMAL`. No `TrySuspend`.
+    - Only on minimize, not on loss of focus. An unfocused but visible window keeps drawing, as WT does, and already stops the blink.
+  - **`apps/desktop/src/visibility.ts` and `main.ts`.** The page sees `IsVisible(false)` as `document.visibilityState` "hidden".
+    - Hidden, Chromium throttles timers and stops `requestAnimationFrame`. xterm.js parses its writes from timers, and it throws away writes once 50 MB are pending.
+    - So while hidden, **the tab shown is paused exactly as a hidden tab is**. The supervisor streams it on while its output is light, and holds it while it is heavy.
+    - Showing the page again resumes it as a tab switch does: the catch-up is appended, timed as the new measure `kaava:restore`.
+    - A reconnect while hidden pauses the tab shown too, and the show resumes it.
+    - Without `pause` (an older supervisor) nothing changes. An ended tab is not paused.
+- **Checked in the real app**, a release desktop built from this tree with `pnpm tauri build --no-bundle` and the scratch identifier `ai.kaava.desktop.g7test`.
+  - Each run had a scratch state dir and WebView2 profile, two shell sessions at 160x45, and tab 1 shown. The window was minimized with `ShowWindow(SW_MINIMIZE)` and restored with `SW_RESTORE`, and the page was driven over CDP (session scratchpad `plat/min/run.ps1`, `minrun.mjs`).
+  - While minimized, the tab shown's session ran a 20 s `kaava-loadgen flood`, then printed `L00001`–`L02000` and `END-MARK`.
+
+  | | old build (226fce2) | new build |
+  |---|---|---|
+  | `visibilityState` while minimized | visible (wry never hides it) | **hidden** |
+  | WebSocket while minimized (`#status`, offline dim) | connected | connected, all 28 s |
+  | after the restore | the screen ends `L01999`, `L02000`, `END-MARK`, prompt | the same: `L01957`–`L02000` contiguous, then `END-MARK` and the prompt (DOM renderer run, read from the rows) |
+  | `kaava:restore` (show to catch-up drawn) | – | 40 ms for a 673 KB catch-up (DOM renderer); 34.8 ms for 672 KB (WebGL) |
+  | WebGL after the restore | – | the 3 canvases kept, no context loss, no console errors |
+  | tab switch away and back | 2 `kaava:switch` measures, the screen unchanged | the same |
+  | CPR round trip (`kaava-test-cpr`, 8 queries) | 0 ms shown and minimized | **0 ms shown and minimized**: queries are not held up |
+
+  - A third build, the new one without the page's pause (listener disabled), also showed the whole screen after the 20 s flood. The supervisor's own backlog limits (a resync once 8 MiB or 500 ms behind) kept the throttled page from reaching xterm.js's 50 MB limit. So the pause is not what makes the restore complete in this case. What it buys is the UI's CPU while minimized under load, and freedom from that limit under a longer flood (below).
+- **Measured: working set and private bytes, minimized against restored.**
+  - Same harness, `perf-sample.ps1 -DesktopPid` (the UI group: kaava-desktop and its WebView2 processes), 8 claude-like sessions (the "typical" load), tab 1 shown.
+  - Each run sampled 60 s restored after 25 s to settle, then 60 s minimized after 25 s, then 30 s restored again after 10 s.
+  - Two rounds alternated old and new. UI, MiB and % of one core:
+
+  | UI (kaava-desktop + WebView2), typical load | restored: WS / private / CPU | minimized (after 25 s): WS / private / CPU | restored again (after 10 s): WS / private |
+  |---|---|---|---|
+  | old build, round 1 / 2 | 409 / 230 / 3.2 % · 409 / 240 / 3.5 % | 407 / 227 / 3.9 % · 405 / 233 / 3.8 % | 413 / 232 · 411 / 239 |
+  | **new build, round 1 / 2** | 413 / 234 / 4.0 % · 407 / 228 / 4.3 % | **112 / 212 / 0.52 % · 112 / 210 / 0.75 %** | 182 / 228 · 183 / 226 |
+
+  - **Minimized, the working set falls from about 410 to 112 MiB (−73 %)**, private bytes by about 20 MiB (−9 %), and UI CPU from about 4 % to 0.5–0.75 % of a core.
+  - The old build changes nothing when minimized. Its page stays visible, and it keeps drawing and parsing.
+  - On restore, the working set comes back lazily (182 MiB 10 s later), with no visible cost: the `kaava:restore` above was 35–40 ms.
+  - The supervisor is the same in both builds, at 20–27 MiB WS and 15–22 MiB private.
+- **Measured under a flood in the tab shown** (1 `kaava-loadgen flood` shown + 3 claude-like; 30 s samples after 15 s; one round each):
+
+  | UI | restored: WS / private / CPU | minimized: WS / private / CPU |
+  |---|---|---|
+  | old build | 480 / 312 / 25.4 % | 468 / 298 / **26.7 %** |
+  | new build without the page's pause | 479 / 312 / 22.8 % | 126 / 237 / **16.1 %** |
+  | **new build** | 480 / 314 / 22.3 % | **79 / 239 / 0.42 %** |
+
+  - Hidden alone still has the throttled page parse the shown flood (16 % of a core).
+  - With the tab shown paused, the supervisor holds the flood and the UI does nothing while minimized. That is the reason for the pause.
+- **Tests:**
+  - `visibility.test.ts`: the rule. Hiding pauses a streaming live tab; showing resumes a paused one; nothing without `pause`; an ended tab is not paused but is resumed; a tab that is neither streaming nor paused is left alone.
+  - `main.test.ts` "pauses the tab shown while the page is hidden":
+    - hidden sends `pause 1`; shown sends `resume 1`, the catch-up is appended with no reset, and one `kaava:restore` (and no `kaava:switch`) is measured;
+    - tab switches pause and resume as before afterwards;
+    - a reconnect while hidden pauses the tab shown as well, and showing the page resumes it;
+    - an ended tab, and a supervisor without `pause`, get nothing.
+  - `lib.rs` `the_webview_is_told_of_each_minimize_and_restore_once`: the `Minimized` tracker.
+  - **Mutants, all killed:**
+    - visibility: an ended tab paused; no resume on show; no pause on hide; `canPause` ignored;
+    - main.ts: no listener; a restore while hidden attaching the tab shown; the restore timed as a switch;
+    - lib.rs: told on every resize; never told of a restore.
+- **Left open:**
+  - No Low memory target for a window that is unfocused but visible. The research suggested one after "unfocused for a while". It would need a timer, and a page-in on every refocus, for an unknown gain. WT does nothing like it.
+  - The 10-minute-minimized show time was not measured; only a ~30 s minimize was.
+
+### As built (2026-11-24): autofill and tracking prevention off (rank 6)
+- **What changed** (`apps/desktop/src-tauri/src/lib.rs`):
+  - `.general_autofill_enabled(false)` on the window's builder. wry passes it to `ICoreWebView2Settings4::SetIsGeneralAutofillEnabled`.
+  - `webview2::disable_tracking_prevention`, called in the same `with_webview` as the shortcuts: `ICoreWebView2_13::Profile` → `ICoreWebView2Profile3::SetPreferredTrackingPreventionLevel(NONE)`.
+  - `PlatformWebview` gives no access to the environment options. wry creates the environment itself and sets only browser args, extensions, language and scroll-bar style, so `EnableTrackingPrevention = false` (the option documented as skipping the code) cannot be set without patching wry. The profile level is the documented alternative. It turns tracking prevention off for this profile, but Microsoft does not say whether it also skips the code.
+  - No browser flags were added.
+- **Checked:** both took effect without error in the 13 scratch desktop runs of rank 2 (above). wry fails the webview's creation if its autofill setter fails, and `disable_tracking_prevention` logs to `desktop.log` on failure; no scratch `desktop.log` had such a line. Neither setting can be read back from the page.
+- **Not measurable on its own**, as expected. No test: it is two COM setters with no logic, and the WebView2 runtime cannot run under `cargo test`.
+
+### As built (2026-11-24): cursor blink on/off (rank 7)
+- **What changed:**
+  - A Tauri command `caret_blink` (`lib.rs`, permission `allow-caret-blink`) reads `GetSystemMetrics(SM_CARETBLINKINGENABLED)` and `GetCaretBlinkTime()`.
+  - `blink_interval` applies WT 1.25's rule (`Terminal::GetBlinkInterval`): it blinks only if blinking is enabled and the time is 1–10 000 ms. INFINITE (0xFFFFFFFF, "turn off caret blinking"), anything over 10 s, and 0 (an error) all mean no blink.
+  - `main.ts` sets `cursorBlink` from the result, for new tabs and for tabs already open when the answer comes. Until the answer comes, cursors blink as before.
+  - Unfocused behaviour is unchanged (xterm.js stops blinking on blur, as WT does). No idle stop was added: WT has none.
+- **The rate was not built.** xterm.js 6.0.0's interval is a constant in two bundles, the WebGL addon's `CursorBlinkStateManager` and the core's DOM renderer, and it has no option. The existing pnpm patch covers `@xterm/xterm` only. Following the system rate (530 ms by default, against 600) would take a second patch on `@xterm/addon-webgl` and a side channel to hand both bundles the interval. That is more than "small and clean", so it was skipped. It is the one remaining blink difference from WT.
+- **Tests:**
+  - `lib.rs` `the_cursor_blinks_only_at_a_real_caret_blink_time` covers 530, 1, 10 000, INFINITE, 10 001, 0 and blinking disabled.
+  - `main.test.ts` "follows Windows' caret blink setting": a tab blinks at a caret blink time; no tab blinks when the setting is off; a tab made before the setting was read stops blinking once it is.
+  - **Mutants, all killed:**
+    - 0 counted as a time;
+    - INFINITE counted as a time;
+    - `SM_CARETBLINKINGENABLED` ignored;
+    - the setting ignored in `main.ts`;
+    - open tabs not updated;
+    - new tabs not updated.
+
 ---
 
 ## 4. Supervisor build optimizations
@@ -321,6 +422,54 @@ This is part of §2, since portable-pty hard-codes the flags:
 ### Recommendation
 - **Ship** fat LTO + cgu 1 for the supervisor only, as a custom profile. The cost is about 16 s more per release build.
 - **Skip PGO for now** (needs a download, ask the user). Revisit if a parse-bound case reappears.
+
+### As built (2026-11-24): the supervisor's LTO profile (rank 3)
+- **What changed:**
+  - The workspace `Cargo.toml` has `[profile.release-supervisor]`: `inherits = "release"`, `lto = "fat"`, `codegen-units = 1`, and `panic = "unwind"` stated, with a comment pointing to the engine's `catch_unwind` (`session.rs` `with_engine`).
+  - The desktop's release build, `dev`, and every test keep their profiles.
+- **The production path follows** (`apps/desktop/scripts/prepare-supervisor.mjs`, the Tauri `beforeDevCommand` / `beforeBuildCommand`):
+  - A release build runs `cargo build -p kaava-supervisor --bin kaava-supervisor --profile release-supervisor`. It builds the exe alone, because each helper bin would be another fat-LTO link.
+  - It then installs `kaava-supervisor.exe`, `conpty.dll` and `OpenConsole.exe` from `target/release-supervisor/` into `target/release/`, beside `kaava-desktop.exe`, where the desktop looks for it. `build.rs` already put the ConPTY files next to the profile's exe. It finds the profile directory from `OUT_DIR`, so a custom profile needs no change there.
+  - The install skips a file that is already there byte for byte. A running supervisor locks its exe and its sessions lock `OpenConsole.exe`, so an install with nothing new still succeeds.
+  - A file that differs is removed, then copied. Writing into it is not safe: cargo hard-links `target/release/kaava-supervisor.exe` to `deps/`, and the first version of the install wrote the LTO exe into the release profile's own artifact that way.
+  - It makes `target/release/` on a fresh target. The first scratch `tauri build` failed there with ENOENT.
+  - A destination that is in use (EBUSY, EPERM, EACCES) goes through the same decision as cargo's lock error (`afterLockedExe`): the supervisor is stopped only if it is this state directory's and runs that very exe; then the step is retried.
+  - Debug builds are unchanged.
+  - Bundling (`bundle.active` false, `tauri.bundle.json`) only adds the ConPTY resources. Nothing in the repo yet puts `kaava-supervisor.exe` into an installer. When bundling is switched on, it must take the exe from `target/release/` (the installed LTO build).
+- **Checked end to end:**
+  - `pnpm tauri build --no-bundle` with the scratch identifier on an empty target dir ran `release-supervisor` ("Finished `release-supervisor` profile ... 27.5 s"), installed the three files, then built the desktop.
+  - `target/release/kaava-supervisor.exe` is the 2 095 104-byte LTO exe; the plain release exe is 2 520 064 bytes.
+  - A second run with nothing new installed nothing.
+- **Re-measured** (226fce2 + this profile; the user's Kaava, a VS Code and a WT were running, so the machine was not idle):
+  - The research's benches, built `base` (`--release`) and `fat1` (`--profile release-supervisor`) in two scratch target dirs, ran alternately, 6 rounds each, with `KAAVA_PERF_ROUNDS=5` (each round is a best of 5). The table gives the **median of the 6 rounds**, and the spread of fat1/base per round.
+
+  | MiB/s (median of 6) | base | fat1 | fat1 vs base | per round |
+  |---|---|---|---|---|
+  | `Engine::feed`: flood / claude-like / torture | 160.3 / 241.2 / 144.4 | 170.3 / 274.0 / 156.3 | +6.2 / **+13.6** / +8.2 % | +5.6..+7.7 / +13.0..+14.8 / +5.8..+8.9 % |
+  | parse alone (drain): flood / claude-like / torture | 277.1 / 261.4 / 173.1 | 302.4 / 298.6 / 190.6 | +9.1 / +14.2 / +10.1 % | all rounds +7 to +15 % |
+  | held (`feed_deferred`): flood / claude-like / torture | 270.4 / 238.9 / 144.6 | 280.2 / 272.5 / 155.4 | +3.7 / +14.1 / +7.5 % | +1.7 to +15.8 % |
+  | short lines: `y\r\n` / `hello world` / `line\e[K` / 120 columns | 26.7 / 74.0 / 64.7 / 250.6 | 27.4 / 77.8 / 67.7 / 265.1 | +2.8 / +5.1 / +4.6 / +5.8 % | |
+  | short lines: LF-only / CRLF | 11.4 / 23.1 | 11.3 / 23.2 | −0.4 / +0.4 % | within ±3 % |
+  | **held scan (p27): `yes` 64 KiB / 16 KiB** | 1006.5 / 1005.8 | 861.5 / 837.8 | **−14.4 / −16.7 %** | **−18.4..−11.4 / −18.0..−5.9 %** |
+  | held scan (p27): `hello world` 64 / 16 KiB | 1848.8 / 1863.2 | 2010.9 / 2003.2 | +8.8 / +7.5 % | −1.6 to +16.5 % |
+  | held scan (p27): loadgen flood 64 / 16 KiB | 1077.1 / 1049.3 | 1162.0 / 1163.2 | +7.9 / +10.9 % | +5.9 to +12.7 % |
+  | p24 feed: LF / CRLF / `yes` / line EL, 64 KiB | 21.7 / 44.0 / 40.8 / 78.5 | 21.0 / 41.5 / 42.1 / 80.6 | −3.0 / **−5.7** / +3.3 / +2.7 % | CRLF −8.6..−3.9 % |
+  | p24 feed: LF / CRLF / `yes` / line EL, 4 KiB | 8.0 / 23.4 / 26.2 / 64.8 | 8.0 / 23.6 / 27.6 / 67.0 | +0.6 / +0.6 / +5.2 / +3.6 % | |
+
+  | Build cost (this run) | base | fat1 |
+  |---|---|---|
+  | `cargo build -p kaava-supervisor --bin kaava-supervisor` from clean | 13.9 s | 26.7 s |
+  | + the lib and `vendored_engine` test binaries | 12.7 s | 35.4 s |
+  | the exe again after touching `engine/cold.rs` | 4.9 s | 19.1 s |
+  | `kaava-supervisor.exe` | 2 520 064 B | 2 095 104 B |
+
+- **The `yes` held scan really regresses.**
+  - It is slower under LTO in each of the 6 paired rounds at both chunk sizes: −11 to −18 % at 64 KiB, −6 to −18 % at 16 KiB, median −14 / −17 %. The research's −12 % was not noise.
+  - p24's CRLF case at 64 KiB chunks (−4 to −9 %) and LF at 64 KiB (−1 to −6 %) also lose a little.
+  - `yes` is 3-byte lines, so the scan's per-line work dominates (`engine/mod.rs` `feed_deferred`, `plain.rs` `held.push`). The other held cases (longer lines) gain 8–11 %, so whatever one codegen unit changes in that loop, it costs only where the lines are tiny. The cause was not traced further.
+  - **What it costs:** G1 (c) runs `yes` at 16.1 MiB/s through the scan. At 1 006 MiB/s that is 1.6 % of a core, and at 862 MiB/s 1.9 %. So the cost is about +0.3 points of a core for `yes`.
+  - **What it buys:** claude-like output (the agents' load) is parsed 13–14 % faster, the flood's full parse 6–9 % faster, and the loadgen flood's held scan 8–11 % faster.
+  - Shipped as built on that balance. If `yes`-like floods matter more than the agents' output, the place to look is the per-line work in the scan loop, not the profile.
 
 ---
 
@@ -384,6 +533,40 @@ This is part of §2, since portable-pty hard-codes the flags:
 
 ### Recommendation
 **Ship** the endpoint change notification and the blink items in §3.
+
+### As built (2026-11-24): the endpoint keeper (rank 1)
+- **What changed** (`crates/kaava-supervisor/src/dir_watch.rs`, `main.rs` `keep_endpoint`):
+  - A thread of its own waits on `FindFirstChangeNotificationW(state_dir, FALSE, FILE_NAME | LAST_WRITE)` and wakes the keeper after each change. It re-arms with `FindNextChangeNotification` before the keeper checks, so a change during the check wakes it again.
+  - The keeper's guarantees are kept. The check and the rewrite still run in the task that is dropped when `serve` returns, so nothing can bring the file back after removal. The rewrite is the same atomic, private write.
+  - **A fallback poll of 60 s** covers a notification that never comes, for example on a network or redirected path.
+  - **It polls every 2 s, as before, in two cases:** while a rewrite keeps failing, and if the directory cannot be watched. Should the notification ever stop re-arming, the watch thread also falls back to a 2 s poll.
+- **Measured** with the method above: a renamed copy of the release exe, a scratch state dir, no sessions, and 60 one-second samples of `\Thread(<copy>*)\Context Switches/sec`. The runs alternated before (226fce2) and after, 3 rounds each:
+
+  | | Mean context switches/s (3 rounds) | Seconds with any wakeup (of 60) |
+  |---|---|---|
+  | before: the 2 s sleep | 3.94 / 3.64 / 3.57 (median 3.64) | 36–39 |
+  | after: change notification | 0.26 / 0.19 / 0.21 (median 0.21) | 2 |
+
+  - Before, every other second has 3–9 switches: the 2 s timer.
+  - After, there are two wakeups in 60 s. The 60 s fallback accounts for one (4–6 switches). The other is a one-off burst about 30 s after start (7–12 switches), which the "before" runs show as well, at 66–78 switches. It is not the keeper.
+  - Steady state is therefore about one wakeup a minute, against 30 before.
+- **Tests:**
+  - `supervisor_process::a_deleted_endpoint_file_is_back_at_once`: the file is deleted three times running and must be back within 1 s each time. On the old code it fails in round 1 with "restored after 2.0072203s". Each deletion after the first comes just after a check, so the 2 s poll always takes about 2 s.
+  - `a_failed_rewrite_is_retried_without_a_change_to_wait_for`: a directory named like the temp file makes the rewrite fail. Removing that directory is not a file-name change, so only the 2 s retry poll can put the file back.
+  - `dir_watch` unit tests:
+    - a file created, deleted or renamed over wakes the watch within 500 ms;
+    - a quiet directory does not keep it awake;
+    - the fallback wakes it;
+    - dropping it stops its thread;
+    - a missing directory is an error.
+  - The existing `a_running_supervisor_restores_its_endpoint_file` passes unchanged.
+- **Mutants, all killed:**
+  - no re-arm (busy loop);
+  - waiting on the stop event only;
+  - a drop that does not stop the thread;
+  - the fallback ignored;
+  - the keeper polling every 2 s instead of waiting for the notification;
+  - no retry while a rewrite fails.
 
 ---
 

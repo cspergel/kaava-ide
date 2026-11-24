@@ -18,6 +18,7 @@ Order agreed with the user. **R** marks a research step that must finish before 
   - Passthrough mode no longer exists in ConPTY 1.25.
   - The big win is Kaava creating its own pseudoconsole with large overlapped pipes, as WT 1.25 does.
   - xterm.js has already fixed the UTF-8 split on master (6.1), and vte has a fix PR open (#174), so neither needs a report from us.
+  - **Built on 2026-11-24: the low-risk ranks 1, 2, 3, 6 and 7** (the endpoint keeper's change notification, WebView2 minimized, the supervisor's LTO profile, autofill and tracking prevention off, no cursor blink when Windows turns it off). The research doc has an "As built" note with the measured numbers for each. Left: ranks 4–5 (Kaava's own pseudoconsole and WT's ConPTY flags), and the blink rate.
   - The original list follows. This step was added on 2026-11-23 at the user's request. Measure each item on the user's PC, ship the clear wins, and check WT parity for anything that changes behaviour.
   1. OpenConsole's experimental **passthrough mode**: about 50 % of a core went to OpenConsole re-rendering under a flood. Research WT's default and the parity implications. It may ship as an option.
   2. **Kaava-created ConPTY pipes with large buffers**, which also means creating the pseudoconsole ourselves. That cuts the ~60k small reads/s, the main supervisor flood cost.
