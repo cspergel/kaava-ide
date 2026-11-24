@@ -7,13 +7,16 @@
 // resize.ts. This file is the DOM and socket glue that carries them out.
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { Terminal, type ITheme, type ITerminalOptions } from '@xterm/xterm';
+import { Terminal, type ITerminalOptions } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
+import './design/tokens.css';
 import './styles.css';
+import { TERMINAL_THEME } from './design/tokens';
+import { storedTheme } from './design/theme';
 import { FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo } from './protocol';
 import { pasteText, rightClickAction } from './clipboard';
 import { decideKey } from './keyhandler';
@@ -57,11 +60,8 @@ let prefetched = new WeakSet<Tab>();
 /** A background draw whose snapshot has not come by then is given up (the tab is paused again). */
 const PREFETCH_TIMEOUT_MS = 5000;
 
-const NAVY_GOLD: ITheme = {
-  background: '#0b1120', foreground: '#e6dfcf', cursor: '#d6b25e', cursorAccent: '#0b1120', selectionBackground: '#d6b25e44',
-  black: '#1b2233', red: '#e06c75', green: '#98c379', yellow: '#d6b25e', blue: '#61afef', magenta: '#c678dd', cyan: '#56b6c2', white: '#d7d2c4',
-  brightBlack: '#5c6370', brightRed: '#ef8891', brightGreen: '#b5e08f', brightYellow: '#e8c97a', brightBlue: '#82c3ff', brightMagenta: '#dd9bf0', brightCyan: '#7fd3dc', brightWhite: '#ffffff',
-};
+// The theme before anything is drawn: dark unless `kaava.theme` says light or auto (design/theme.ts).
+document.documentElement.dataset.theme = storedTheme(() => localStorage.getItem('kaava.theme'));
 
 /** Opens a link if it was a Ctrl+click on an http(s) URL (links.ts), in the default browser. */
 function openLink(ev: MouseEvent, uri: string): void {
@@ -70,7 +70,7 @@ function openLink(ev: MouseEvent, uri: string): void {
 }
 
 const TERMINAL_OPTIONS: ITerminalOptions = {
-  allowProposedApi: true, cursorBlink: true, fontSize: 14, scrollback: 10_000, theme: NAVY_GOLD,
+  allowProposedApi: true, cursorBlink: true, fontSize: 14, scrollback: 10_000, theme: TERMINAL_THEME,
   fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, monospace', // canvas renderers can't read CSS vars
   // OSC 8 hyperlinks: xterm.js's default asks with confirm() and opens a popup window.
   linkHandler: { activate: openLink, allowNonHttpProtocols: false },

@@ -212,6 +212,31 @@ Every gate in this plan is a UI measure, and the G7 / whole-app harness of the l
 
 **Commit:** `feat(desktop): design tokens generated from tokens.json; the terminal uses the checked ANSI palette`.
 
+**As built (Task 1):**
+- **The generator.** `build_tokens.py` also writes `apps/desktop/src/design/tokens.css`, exactly `docs/design/tokens.css`, and `tokens.ts`.
+  - `tokens.ts` holds `TERMINAL_THEME` (its `selection` becomes xterm.js's `selectionBackground`), `DUR_PULSE` 700, `DUR_HIGHLIGHT` 900, `DELAY_TOAST_COLLAPSE` 8000 and `DELAY_PEEK` 400.
+  - `--check` also fails, naming the file, when either copy is stale. Line endings are ignored, since git may check them out as CRLF.
+- **`motion.budget` is not CSS.** Its leaves are numbers for code, and the generator's rule never emitted them. `tokens.test.ts` names it as the one exclusion, and fails if any other group of `tokens.json` goes unchecked.
+- **The theme.** `styles.css` now takes every colour, font, font size and spacing from `--k-*`. Sizes are unchanged (the pane padding is `space-3 space-2 0 space-5`, as before).
+  - Literal sizes are left only where no token exists: the 5 px and 3 px paddings, and `#cwd`'s 280 px, which goes in Task 5.
+  - Surfaces: canvas for `body`, chrome for the toolbar and status bar, `surface.terminal` for `#panes`. Tabs and buttons gained the `surface.hover` hover.
+- **`main.ts`** uses `TERMINAL_THEME`. It sets `<html data-theme>` from `localStorage['kaava.theme']` through `design/theme.ts` `storedTheme`, which gives dark when nothing is stored, when the value is anything else, or when storage throws. `#panes` carries `k-dark`.
+- **Tests,** each seen failing first:
+  - `tokens.test.ts`, 7 tests (failing at first: no files);
+  - `styles.lint.test.ts`, the lint's own 4 cases plus each CSS file (failing at first: 7 findings in today's `styles.css`, all hex colours);
+  - `theme.test.ts`, 2 tests (failing at first: no module).
+  - `src/testing/node-e2e.d.ts`, the tests' Node typings, gained `path.dirname`, `path.resolve` and `path.relative`, `readdirSync` with file types, and `fileURLToPath(string)`.
+- **Mutants killed, 10 of 10:**
+  - a stale `tokens.css`, caught by the test and by `--check`;
+  - a missing light block;
+  - a terminal colour off by one, caught by the test and by `--check`;
+  - a keyframe animating `width`;
+  - an `animation` with no reduced-motion override;
+  - a colour literal in `styles.css`;
+  - a wrong `DUR_PULSE`;
+  - `storedTheme` keeping an unknown value.
+- **Not done here:** the by-eye check under `pnpm tauri dev`. The window would sit on the user's screen. A CDP screenshot of the off-screen scratch build stands in for it; see the report.
+
 ---
 
 ### Task 2: Protocol: each session's working directory (`SessionInfo.cwd`)

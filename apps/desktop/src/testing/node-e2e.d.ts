@@ -1,4 +1,4 @@
-// The few Node.js APIs the tests that run in Node use (claude.e2e, replay.bench, widths, snapshot.fidelity, snapshot.differential, reflow.fixtures; under Vitest). The project has no
+// The few Node.js APIs the tests that run in Node use (claude.e2e, replay.bench, widths, snapshot.fidelity, snapshot.differential, reflow.fixtures, design/tokens, styles.lint; under Vitest). The project has no
 // @types/node; these declarations cover exactly those calls, so the tests are typechecked too.
 declare const process: { env: Record<string, string | undefined>; cwd(): string; execPath: string };
 
@@ -19,6 +19,7 @@ declare module 'node:crypto' {
 declare module 'node:fs' {
   export function existsSync(path: string): boolean;
   export function readdirSync(path: string): string[];
+  export function readdirSync(path: string, options: { withFileTypes: true }): Array<{ name: string; isDirectory(): boolean }>;
   export function readFileSync(path: string, encoding: 'utf8'): string;
   export function readFileSync(path: string): Uint8Array;
   export function rmSync(path: string, options?: { force?: boolean }): void;
@@ -26,10 +27,15 @@ declare module 'node:fs' {
 }
 
 declare module 'node:path' {
-  const path: { join(...parts: string[]): string };
+  const path: {
+    join(...parts: string[]): string;
+    dirname(p: string): string;
+    resolve(...parts: string[]): string;
+    relative(from: string, to: string): string;
+  };
   export default path;
 }
 
 declare module 'node:url' {
-  export function fileURLToPath(url: URL): string;
+  export function fileURLToPath(url: URL | string): string;
 }

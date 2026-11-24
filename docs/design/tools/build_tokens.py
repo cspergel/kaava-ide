@@ -1,8 +1,12 @@
 """Generate tokens.css from tokens.json and print the WCAG contrast report.
 
 Usage (from the repo root):
-    python docs/design/tools/build_tokens.py          # writes docs/design/tokens.css, prints the report
-    python docs/design/tools/build_tokens.py --check  # exits 1 if any required pair fails
+    python docs/design/tools/build_tokens.py          # writes docs/design/tokens.css and the app's copies, prints the report
+    python docs/design/tools/build_tokens.py --check  # exits 1 if any required pair fails, or the app's copies are stale
+
+The app's copies (apps/desktop/src/design): tokens.css, exactly docs/design/tokens.css, and
+tokens.ts, what the app's code needs as values (the terminal theme, which xterm.js's renderers
+cannot read from CSS variables, and the durations timers need).
 
 No third-party packages.
 """
@@ -13,6 +17,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DESIGN = HERE.parent
+APP = DESIGN.parent.parent / "apps" / "desktop" / "src" / "design"
 TOKENS = json.loads((DESIGN / "tokens.json").read_text(encoding="utf-8"))
 
 
@@ -92,6 +97,62 @@ def build_css() -> str:
         "@media (prefers-reduced-motion: reduce) {\n  :root { --k-dur-fast: 0ms; --k-dur-base: 0ms; --k-dur-slow: 0ms; }\n}\n",
     ]
     return "".join(parts)
+
+
+# ---------- the app's tokens.ts ----------
+
+# themes.dark.terminal key -> xterm.js ITheme key (the rest are the same).
+ITHEME_KEY = {"selection": "selectionBackground"}
+# (export, motion group, key): the durations the app's code needs as numbers (ms).
+TS_DURATIONS = [
+    ("DUR_PULSE", "duration", "pulse"),
+    ("DUR_HIGHLIGHT", "duration", "highlight"),
+    ("DELAY_TOAST_COLLAPSE", "delay", "toastCollapse"),
+    ("DELAY_PEEK", "delay", "peek"),
+]
+
+
+def ms(value: str) -> int:
+    m = re.fullmatch(r"(\d+)ms", value)
+    if not m:
+        raise ValueError(f"not a duration in ms: {value!r}")
+    return int(m.group(1))
+
+
+def build_ts() -> str:
+    term = TOKENS["themes"]["dark"]["terminal"]
+    lines = [
+        "// Kaava design tokens for code. GENERATED from docs/design/tokens.json by docs/design/tools/build_tokens.py;",
+        "// do not edit by hand.",
+        "import type { ITheme } from '@xterm/xterm';",
+        "",
+        "/** themes.dark.terminal: the terminal is a dark island in both themes (DESIGN 12), and xterm.js's",
+        "    canvas and WebGL renderers cannot read CSS variables. */",
+        "export const TERMINAL_THEME: ITheme = {",
+    ]
+    for path, value in leaves(term):
+        lines.append(f"  {ITHEME_KEY.get(path[0], path[0])}: '{value}',")
+    lines.append("};")
+    lines.append("")
+    for name, group, key in TS_DURATIONS:
+        value = TOKENS["motion"][group][key]["$value"]
+        lines.append(f"/** motion.{group}.{key} ({value}). */")
+        lines.append(f"export const {name} = {ms(value)};")
+    return "\n".join(lines) + "\n"
+
+
+def app_files() -> dict:
+    return {APP / "tokens.css": build_css(), APP / "tokens.ts": build_ts()}
+
+
+def stale_app_files() -> list:
+    """The app's copies that differ from what tokens.json gives (line endings aside: git may check them out as CRLF)."""
+    out = []
+    for path, want in app_files().items():
+        have = path.read_text(encoding="utf-8").replace("\r\n", "\n") if path.exists() else None
+        if have != want:
+            out.append(path)
+    return out
 
 
 # ---------- contrast ----------
@@ -215,6 +276,9 @@ def main():
     css = build_css()
     if "--check" not in sys.argv:
         (DESIGN / "tokens.css").write_text(css, encoding="utf-8", newline="\n")
+        APP.mkdir(parents=True, exist_ok=True)
+        for path, text in app_files().items():
+            path.write_text(text, encoding="utf-8", newline="\n")
         # The prototype must be one self-contained file, so the tokens are inlined between markers.
         proto = DESIGN / "prototype" / "index.html"
         if proto.exists():
@@ -227,7 +291,10 @@ def main():
     text, fails = report()
     print(text)
     print(f"\n{fails} failing pair(s)")
-    if "--check" in sys.argv and fails:
+    stale = stale_app_files()
+    for path in stale:
+        print(f"STALE: {path} differs from tokens.json (run python docs/design/tools/build_tokens.py)")
+    if "--check" in sys.argv and (fails or stale):
         sys.exit(1)
 
 
