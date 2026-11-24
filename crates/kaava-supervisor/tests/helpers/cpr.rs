@@ -31,19 +31,28 @@ fn main() {
         }
     }
     // SAFETY: plain console calls on this process's own standard input.
-    unsafe {
+    let (input, saved) = unsafe {
         let input = GetStdHandle(STD_INPUT_HANDLE);
         let mut mode = 0;
         GetConsoleMode(input, &mut mode);
+        let saved = mode;
         mode &= !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT);
         SetConsoleMode(input, mode | ENABLE_VIRTUAL_TERMINAL_INPUT);
-    }
+        (input as usize, saved)
+    };
     // Input is read on a thread of its own, so a missing reply times out.
     let (tx, rx) = mpsc::channel::<u8>();
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin();
         let mut b = [0u8; 1];
         while stdin.read(&mut b).is_ok_and(|n| n == 1) {
+            // Processed input is off (the reply must arrive as bytes), so Ctrl+C is a byte here,
+            // not a signal: quit on it, with the console's mode as it was.
+            if b[0] == 0x03 {
+                // SAFETY: the same handle, restored to the mode read above.
+                unsafe { SetConsoleMode(input as _, saved) };
+                std::process::exit(130);
+            }
             if tx.send(b[0]).is_err() {
                 break;
             }
