@@ -1,5 +1,6 @@
-//! The Kaava window. Its only job on the Rust side is to find or start the supervisor and tell the
-//! webview how to reach it; the webview then talks to the supervisor directly over WebSocket.
+//! The Kaava window. Its job on the Rust side is to find or start the supervisor and tell the
+//! webview how to reach it (the webview then talks to the supervisor directly over WebSocket),
+//! and to set up the webview itself.
 use kaava_ipc::{Endpoint, endpoint, launcher, paths};
 use serde::Serialize;
 use tauri::{
@@ -145,8 +146,9 @@ pub fn run() {
 }
 
 /// Builds the main window (`create: false` in tauri.conf.json) on about:blank, turns off WebView2's
-/// browser shortcuts, and only then loads the app: WebView2 applies `AreBrowserAcceleratorKeysEnabled`
-/// from the next navigation on, so the page must not load before it is set.
+/// browser shortcuts and the browser features a terminal has no use for, and only then loads the
+/// app: WebView2 applies `AreBrowserAcceleratorKeysEnabled` from the next navigation on, so the
+/// page must not load before it is set.
 fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
     let mut config = app
         .config()
@@ -158,10 +160,14 @@ fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
         .expect("tauri.conf.json defines the main window");
     let app_url = app_url(app.config(), &config, tauri::is_dev())?;
     config.url = WebviewUrl::External("about:blank".parse().expect("valid URL"));
-    // Clipboard reads (right-click paste, `navigator.clipboard.readText`) without a prompt.
-    let window = WebviewWindowBuilder::from_config(app, &config)?.enable_clipboard_access().build()?;
+    // Clipboard reads (right-click paste, `navigator.clipboard.readText`) without a prompt. No
+    // general autofill (on by default in WebView2): it would offer suggestions on xterm.js's textarea.
+    let window = WebviewWindowBuilder::from_config(app, &config)?.enable_clipboard_access().general_autofill_enabled(false).build()?;
     // Both run on the window's thread, in this order.
-    window.with_webview(webview2::disable_browser_shortcuts)?;
+    window.with_webview(|webview| {
+        webview2::disable_browser_shortcuts(&webview);
+        webview2::disable_tracking_prevention(&webview);
+    })?;
     window.navigate(app_url)?;
     #[cfg(debug_assertions)]
     if std::env::var_os("KAAVA_DEVTOOLS").is_some_and(|v| !v.is_empty()) {
@@ -215,14 +221,16 @@ fn app_url(config: &Config, window: &WindowConfig, dev: bool) -> tauri::Result<U
 #[cfg(windows)]
 mod webview2 {
     use tauri::webview::PlatformWebview;
-    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE, ICoreWebView2_13, ICoreWebView2Profile3, ICoreWebView2Settings3,
+    };
     use windows_core::Interface;
 
     /// Turns off what makes the window act like a browser rather than a terminal: browser
     /// accelerator keys (F5/Ctrl+R reload, F12/Ctrl+Shift+I devtools, Ctrl+F find, Ctrl+P print,
     /// Ctrl+± zoom, browser back/forward…; editing keys such as Ctrl+C/V stay) and the default
     /// context menu (Reload, Save as, Print, Inspect).
-    pub fn disable_browser_shortcuts(webview: PlatformWebview) {
+    pub fn disable_browser_shortcuts(webview: &PlatformWebview) {
         // SAFETY: COM calls on the live WebView2 controller, on the window's thread (with_webview).
         let result = unsafe {
             webview.controller().CoreWebView2().and_then(|core| core.Settings()).and_then(|settings| {
@@ -234,11 +242,30 @@ mod webview2 {
             eprintln!("could not turn off WebView2 browser shortcuts: {e}");
         }
     }
+
+    /// Tracking prevention guards against third-party trackers on the web; the window shows only
+    /// Kaava's own page. Turned off for the profile: the environment option that skips it
+    /// altogether (`EnableTrackingPrevention`) is set by wry, which does not expose it.
+    pub fn disable_tracking_prevention(webview: &PlatformWebview) {
+        // SAFETY: as above.
+        let result = unsafe {
+            webview.controller().CoreWebView2().and_then(|core| core.cast::<ICoreWebView2_13>()?.Profile()).and_then(|profile| {
+                profile.cast::<ICoreWebView2Profile3>()?.SetPreferredTrackingPreventionLevel(COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE)
+            })
+        };
+        if let Err(e) = result {
+            eprintln!("could not turn off WebView2 tracking prevention: {e}");
+        }
+    }
+
 }
 
 #[cfg(not(windows))]
 mod webview2 {
-    pub fn disable_browser_shortcuts(_webview: tauri::webview::PlatformWebview) {}
+    use tauri::webview::PlatformWebview;
+
+    pub fn disable_browser_shortcuts(_webview: &PlatformWebview) {}
+    pub fn disable_tracking_prevention(_webview: &PlatformWebview) {}
 }
 
 #[cfg(test)]
