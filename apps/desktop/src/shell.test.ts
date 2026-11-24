@@ -264,6 +264,72 @@ describe('the chrome stays small (K6)', () => {
   });
 });
 
+describe("Kaava's keys in the terminal (plan Task 12)", () => {
+  /** A key press on the shown terminal's textarea, as the browser delivers it. */
+  const press = (key: string, code: string, keyCode: number, mods: { ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean } = {}): KeyboardEvent => {
+    const ev = new KeyboardEvent('keydown', { key, code, keyCode, bubbles: true, cancelable: true, ...mods });
+    document.querySelector<HTMLTextAreaElement>('.pane.active textarea')!.dispatchEvent(ev);
+    return ev;
+  };
+  const inputs = (ws: FakeSocket, from: number): unknown[] => ws.sent.slice(from).filter((m) => m.type === 'input');
+
+  it("Ctrl+Tab shows the project's next tab (the tab left paused, the next resumed) and sends no input; Ctrl+Shift+Tab goes back", async () => {
+    const ws = await twoProjects();
+    const from = ws.sent.length;
+    const ev = press('Tab', 'Tab', 9, { ctrlKey: true });
+    expect(ev.defaultPrevented).toBe(true);
+    expect(ws.since(from)).toEqual(['pause 1', 'resize 2', 'resume 2', 'focus 2']);
+    expect(tabButtons()[1].classList.contains('active')).toBe(true);
+    ws.receive({ type: 'attached', session: session(2, A), kitty_flags: 0, catch_up: true });
+    // Within the project only: from its last tab, around to its first (Beta's tabs are not in the turn).
+    const again = ws.sent.length;
+    press('Tab', 'Tab', 9, { ctrlKey: true });
+    expect(ws.since(again).filter((m) => !m.startsWith('resize')), 'a resize first if its size changed, as for any show').toEqual(['pause 2', 'resume 1', 'focus 1']);
+    ws.receive({ type: 'attached', session: session(1, A), kitty_flags: 0, catch_up: true });
+    // A third tab in Alpha: backwards from the first is the last, not the next.
+    ws.receive({ type: 'spawned', session: session(5, A) });
+    tabButtons()[0].click();
+    ws.receive({ type: 'attached', session: session(1, A), kitty_flags: 0, catch_up: true });
+    const back = ws.sent.length;
+    press('Tab', 'Tab', 9, { ctrlKey: true, shiftKey: true });
+    expect(ws.since(back).filter((m) => !m.startsWith('resize'))).toEqual(['pause 1', 'resume 5', 'focus 5']);
+    expect(inputs(ws, from)).toEqual([]);
+  });
+
+  it('Ctrl+Shift+J opens the attention queue at its newest Needs you; in the queue it moves to the next item', async () => {
+    const ws = await startApp(['focus', 'kitty', 'pause', 'snapshot', 'signals']);
+    ws.receive({ type: 'sessions', sessions: [session(1, A), session(2, B, 'claude'), session(3, B, 'claude')] });
+    ws.receive({ type: 'attached', session: session(1, A), kitty_flags: 0, cols: 80, rows: 24 });
+    ws.receive({ type: 'signals', session_id: 2, title: '✳ One', cursor_hidden: true });
+    ws.receive({ type: 'signals', session_id: 3, title: '✳ Two', cursor_hidden: true });
+    await vi.waitFor(() => expect(document.querySelector('#topbar .bell')!.textContent).toContain('2'));
+    const from = ws.sent.length;
+    press('J', 'KeyJ', 0x4a, { ctrlKey: true, shiftKey: true });
+    const queue = document.querySelector('#overlays .queue');
+    expect(queue).not.toBeNull();
+    // The newest Needs you is the queue's first item (both came in the same millisecond here).
+    const items = [...queue!.querySelectorAll<HTMLButtonElement>('.q-item .acts button:first-child')];
+    expect(items.map((b) => b.closest('[data-session]')!.getAttribute('data-session')).sort()).toEqual(['2', '3']);
+    await vi.waitFor(() => expect(document.activeElement).toBe(items[0]));
+    const next = () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'J', code: 'KeyJ', keyCode: 0x4a, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    next();
+    expect(document.activeElement).toBe(items[1]);
+    next();
+    expect(document.activeElement, 'around').toBe(items[0]);
+    expect(inputs(ws, from)).toEqual([]);
+  });
+
+  it('Ctrl+K, Ctrl+letter and Alt+Left still reach the PTY', async () => {
+    const ws = await twoProjects();
+    const from = ws.sent.length;
+    press('k', 'KeyK', 0x4b, { ctrlKey: true });
+    press('r', 'KeyR', 0x52, { ctrlKey: true });
+    press('ArrowLeft', 'ArrowLeft', 0x25, { altKey: true });
+    expect(inputs(ws, from)).toHaveLength(3);
+    expect(ws.since(from).filter((m) => m !== 'input 1')).toEqual([]);
+  });
+});
+
 describe('signals from the supervisor (plan Task 13)', () => {
   const SIGNALS = ['focus', 'kitty', 'pause', 'snapshot', 'signals'];
   const watches = (ws: FakeSocket): number => ws.sent.filter((m) => m.type === 'watch_signals').length;

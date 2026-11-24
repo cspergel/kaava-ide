@@ -151,6 +151,21 @@ export function AttentionQueue({ store, actions, overlay, onClose }: Props & { o
     onClose('done');
     actions.activate(item.session);
   };
+  // Ctrl+Shift+J in the queue (DESIGN §9): the keyboard to the next item's Open session, around.
+  // Registered with the render (not after the next frame), so a key right after opening counts.
+  useLayoutEffect(() => {
+    const next = (ev: KeyboardEvent): void => {
+      if (ev.keyCode !== 0x4a || !ev.ctrlKey || !ev.shiftKey || ev.altKey || ev.metaKey) return;
+      const items = [...document.querySelectorAll<HTMLButtonElement>('.queue .q-item .acts button:first-child')];
+      if (items.length === 0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const at = items.indexOf(document.activeElement as HTMLButtonElement);
+      items[(at + 1) % items.length].focus();
+    };
+    document.addEventListener('keydown', next, true);
+    return () => document.removeEventListener('keydown', next, true);
+  }, []);
   return (
     <Popover anchor={overlay.anchor} align="end" role="dialog" label="Attention" class="queue" trigger="queue" onClose={onClose}>
       <div class="q-head">
@@ -204,6 +219,9 @@ export function AttentionQueue({ store, actions, overlay, onClose }: Props & { o
         ))}
       </div>
       <div class="q-foot">
+        <span class="q-hint">
+          <kbd>Ctrl+Shift+J</kbd> next item
+        </span>
         <button type="button" class="btn btn-ghost" onClick={() => actions.feed({ type: 'markAllSeen', at: Date.now() })}>
           Mark all seen
         </button>

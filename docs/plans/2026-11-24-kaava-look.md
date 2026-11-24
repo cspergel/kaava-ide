@@ -691,6 +691,32 @@ Nothing else changes: **Ctrl+K, Ctrl+Alt+anything, plain Ctrl+letter, Alt+Arrow 
 
 **Commit:** `feat(desktop): app keys (Ctrl+Tab, Ctrl+Shift+J), the rest unchanged and checked exhaustively`.
 
+**As built (Task 12):**
+- **`appkeys.ts`** holds the table. Keys are matched by Windows virtual-key code (as WT binds them) and by exact modifiers:
+  - Ctrl+Tab and Ctrl+Shift+Tab step through the current project's tabs (`stepTab`, wrapping);
+  - Ctrl+Shift+J opens the attention queue;
+  - Alt+←↑→↓ are taken only while split (`split` is always false until Task 15).
+
+  A taken key's key-up is taken too (nothing done), so the PTY never sees half a key. Alt+Shift+Plus / Minus wait for Task 15.
+- **`decideKey`** gained an optional last argument, the app-key context, and a decision `{ do: 'app', action }`. It is checked after the OS keys and the clipboard, and before kitty and win32. Called without it, the decision is exactly as before, so the existing tests run unchanged. The terminal's key handler in `main.ts` passes `{ split: false }`, and on `app` calls preventDefault and stopPropagation, acts on the key-down, and sends nothing.
+- **Ctrl+Shift+J:**
+  - From the terminal, it opens the queue at Needs you, anchored at the bell, with focus on the newest Needs you's Open session.
+  - In the queue (which has focus, so the terminal's handler never sees the key), it moves the keyboard to the next item's Open session, wrapping.
+  - The queue's footer now shows the hint that Task 7 left out until this key was taken.
+- **Tests,** seen failing first:
+  - `appkeys.test.ts`, **the exhaustive table:** 98 keys of a US keyboard (letters, digits, F-keys, arrows, editing keys, punctuation, the numpad, the modifiers alone, Pause, Caps Lock and Cancel). Each is crossed with all 16 combinations of Ctrl, Shift, Alt and Win, pressed and released, split or not, win32 on and off, kitty off, 0 or 31, and a selection or not: 75 264 cases. Every one gives exactly today's decision (the same call without the context), except the 10 listed (key, modifiers) pairs, which give `app`. Then Alt+Left only while split, Ctrl+Shift+J before the kitty encoder at flags 31, no keypress taken, and `stepTab`.
+  - `shell.test.ts` 3, with the real `main.ts`:
+    - Ctrl+Tab sends `pause 1`, `resize 2`, `resume 2`, `focus 2` and no `input`, wraps within the project, and Ctrl+Shift+Tab goes back;
+    - Ctrl+Shift+J opens the queue on the newest Needs you, and in the queue moves to the next and around;
+    - Ctrl+K, Ctrl+R and Alt+Left still send input.
+  - The queue's listener is registered with the render (`useLayoutEffect`). The test caught that a `useEffect`, which runs after the next frame, missed a key pressed right after opening.
+- **Mutants killed, 11 of 11:**
+  - the plan's three: Ctrl+Tab sent to the PTY as well, Alt+Arrow taken when not split, the app keys checked after the kitty branch;
+  - loose modifiers (Ctrl+Shift+Alt+Tab taken), the key-up left to the PTY, Ctrl+J taken without Shift;
+  - Ctrl+Shift+Tab stepping forward (it lived at first: with two tabs, forward and back are the same; a third tab was added to the test), Ctrl+Tab stepping across projects, `stepTab` not wrapping;
+  - the queue's next not wrapping, and Ctrl+Shift+J opening the queue at no item.
+- **Not taken here:** the keys while focus is outside a terminal (in the sidebar, say: DESIGN's "always"), F6, Ctrl+1…9, the palette keys (no palette yet), and the split keys (Task 15).
+
 ---
 
 ### Task 13: Supervisor: the `signals` stream (`FEATURE_SIGNALS`)

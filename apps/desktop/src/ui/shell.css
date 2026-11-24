@@ -276,6 +276,8 @@
 .q-empty { margin: 0; padding: var(--k-space-8) var(--k-space-6); color: var(--k-text-muted); font-size: var(--k-fs-sm); }
 .q-foot { display: flex; align-items: center; justify-content: flex-end; padding: var(--k-space-4) var(--k-space-6); border-top: 1px solid var(--k-border-subtle); }
 .q-foot .btn { height: 28px; color: var(--k-text-accent); font-size: var(--k-fs-sm); }
+.q-foot .q-hint { margin-right: auto; color: var(--k-text-muted); font-size: var(--k-fs-xs); }
+.q-foot kbd { font-family: var(--k-font-mono); font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
 
 /* ============ the toast: bottom right, as wide as the rail; rises once; never takes focus ============ */
 .toast {

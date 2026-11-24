@@ -23,6 +23,7 @@ import { TERMINAL_THEME } from './design/tokens';
 import { storedTheme } from './design/theme';
 import { FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SIGNALS, FEATURE_SNAPSHOT, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type SignalsMsg } from './protocol';
 import { pasteText, rightClickAction } from './clipboard';
+import { stepTab, type AppAction } from './appkeys';
 import { decideKey } from './keyhandler';
 import { linkToOpen } from './links';
 import { ConnectionPolicy, type Step, type Via } from './reconnect';
@@ -306,7 +307,7 @@ function createTab(info: SessionInfo): Tab {
 
   term.attachCustomKeyEventHandler((ev) => {
     const kitty = kittySupported() ? { flags: view.kittyFlags, cursorKeys: term.modes.applicationCursorKeysMode, layoutMap } : null;
-    const decision = decideKey(ev, term.hasSelection(), view.win32, kitty);
+    const decision = decideKey(ev, term.hasSelection(), view.win32, kitty, { split: false });
     if ((decision.do === 'send' || decision.do === 'xterm') && ev.type === 'keydown') answered(tab);
     switch (decision.do) {
       case 'os': // no preventDefault: Windows acts on Alt+F4 / Alt+Space
@@ -328,6 +329,11 @@ function createTab(info: SessionInfo): Tab {
         return false;
       case 'xterm':
         return true;
+      case 'app': // Kaava's own key (appkeys.ts): carried out on the press, nothing to the PTY
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (ev.type === 'keydown') appAction(decision.action);
+        return false;
     }
   });
 
@@ -658,6 +664,26 @@ function spawn(program: Program): void {
   }
   const { cols, rows } = measure();
   send(msg.spawn(program, cwd || null, cols, rows));
+}
+
+/**
+ * Kaava's own keys (DESIGN §9): Ctrl+Tab / Ctrl+Shift+Tab step through the current project's
+ * tabs; Ctrl+Shift+J opens the attention queue at its newest Needs you (in the queue, the same key
+ * moves to the next item: ui/Alerts.tsx). The pane keys wait for the split (Task 15).
+ */
+function appAction(action: AppAction): void {
+  if (action === 'nextTab' || action === 'prevTab') {
+    const project = store.current.peek();
+    const next = stepTab(order.filter((t) => t.project === project), active, action === 'nextTab' ? 1 : -1);
+    if (next && next !== active) activate(next);
+    return;
+  }
+  if (action === 'attention') {
+    const bell = document.querySelector('#topbar .bell');
+    const r = bell?.getBoundingClientRect();
+    const first = store.status.peek().queue.needsYou[0];
+    store.overlay.value = { kind: 'queue', anchor: r ? { top: r.top, bottom: r.bottom, left: r.left, right: r.right } : null, tab: 'needsYou', ...(first ? { at: first.session } : {}) };
+  }
 }
 
 /** The `sessions` reply after a welcome: the supervisor's list is the truth (restore.ts). */

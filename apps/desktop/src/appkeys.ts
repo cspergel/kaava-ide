@@ -1,0 +1,57 @@
+// The keys Kaava takes from the terminal (DESIGN §9, plan Task 12). Windows Terminal takes the same
+// ones, so the shell never saw them there either. Every other key reaches the PTY exactly as
+// before: Ctrl+K, plain Ctrl+letter, every Ctrl+Alt chord (AltGr included), and Alt+Arrow while
+// there is no split. appkeys.test.ts checks that exhaustively against keyhandler.ts.
+//
+// Keys are matched by their Windows virtual-key code, as Windows Terminal binds them, and by
+// exact modifiers: Ctrl+Shift+Alt+Tab is not Ctrl+Shift+Tab.
+import type { KeyLike } from './keys';
+
+export type AppAction =
+  /** Ctrl+Tab / Ctrl+Shift+Tab: the next / previous tab of the current project (WT's nextTab / prevTab). */
+  | 'nextTab'
+  | 'prevTab'
+  /** Ctrl+Shift+J: the attention queue (inside it, the next item). */
+  | 'attention'
+  /** Alt+Arrow, only while split (Task 15): the keyboard to the nearest pane that way (WT's moveFocus). */
+  | 'paneLeft'
+  | 'paneRight'
+  | 'paneUp'
+  | 'paneDown';
+
+export interface AppKeyContext {
+  /** A split is open (Task 15): only then are Alt+Arrow Kaava's. */
+  split: boolean;
+}
+
+const VK_TAB = 0x09;
+const VK_J = 0x4a;
+const ARROWS: Record<number, AppAction> = { 0x25: 'paneLeft', 0x26: 'paneUp', 0x27: 'paneRight', 0x28: 'paneDown' };
+
+/** The modifiers held, as a set: `C`trl, `S`hift, `A`lt, `M`eta (the Windows key). */
+const mods = (ev: KeyLike): string => `${ev.ctrlKey ? 'C' : ''}${ev.shiftKey ? 'S' : ''}${ev.altKey ? 'A' : ''}${ev.metaKey ? 'M' : ''}`;
+
+/**
+ * Kaava's action for this key event, or null: the key is the terminal's. Its key-up is Kaava's
+ * too (taken, nothing done), so the PTY never sees half a key.
+ */
+export function appKey(ev: KeyLike, ctx: AppKeyContext): AppAction | null {
+  if (ev.type !== 'keydown' && ev.type !== 'keyup') return null;
+  const m = mods(ev);
+  if (ev.keyCode === VK_TAB && m === 'C') return 'nextTab';
+  if (ev.keyCode === VK_TAB && m === 'CS') return 'prevTab';
+  if (ev.keyCode === VK_J && m === 'CS') return 'attention';
+  if (ctx.split && m === 'A') return ARROWS[ev.keyCode] ?? null;
+  return null;
+}
+
+/**
+ * The tab `step` places from `current` among `tabs` (the current project's, in order), wrapping
+ * around; null with none. A current tab not among them (none shown) starts from the first.
+ */
+export function stepTab<T>(tabs: readonly T[], current: T | null, step: 1 | -1): T | null {
+  if (tabs.length === 0) return null;
+  const at = current === null ? -1 : tabs.indexOf(current);
+  if (at < 0) return step === 1 ? tabs[0] : tabs[tabs.length - 1];
+  return tabs[(at + step + tabs.length) % tabs.length];
+}

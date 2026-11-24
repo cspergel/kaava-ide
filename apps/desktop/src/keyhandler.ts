@@ -1,3 +1,4 @@
+import { appKey, type AppAction, type AppKeyContext } from './appkeys';
 import { encodeKitty, type Layout } from './kitty';
 import { browserLayout, clipboardAction, encodeKey, kittyKey, leaveToOs, typesText, type KeyLike } from './keys';
 
@@ -14,6 +15,8 @@ import { browserLayout, clipboardAction, encodeKey, kittyKey, leaveToOs, typesTe
  * - `none`: send nothing, but preventDefault and stopPropagation as for `send` (the kitty encoder
  *   sends nothing for this key, as WT does: a modifier press without flag 8, Alt+Numpad digits).
  * - `xterm`: return true and let xterm.js handle it (text, IME, key-ups, non-win32 sessions).
+ * - `app`: one of Kaava's own keys (appkeys.ts, DESIGN §9): carry out `action` on the key-down,
+ *   preventDefault and stopPropagation; nothing reaches the PTY.
  */
 export type KeyDecision =
   | { do: 'os' }
@@ -21,7 +24,8 @@ export type KeyDecision =
   | { do: 'paste' }
   | { do: 'send'; data: string }
   | { do: 'none' }
-  | { do: 'xterm' };
+  | { do: 'xterm' }
+  | { do: 'app'; action: AppAction };
 
 /** The session's kitty keyboard state, as the key handler needs it. */
 export interface KittyInput {
@@ -41,12 +45,16 @@ const ALL_KEYS = 8;
  * The order matters: `encodeKey` returns null for the OS keys too, and null means "xterm.js".
  * WT's own key bindings (copy, paste, the OS keys) come first whatever the app asked for; then, as
  * in WT's `TerminalInput::HandleKey`, kitty flags other than 0 mean the kitty encoder for every
- * key (Ctrl+letter, Esc and the keypad included), and only otherwise win32-input-mode.
+ * key (Ctrl+letter, Esc and the keypad included), and only otherwise win32-input-mode. Kaava's own
+ * keys (`app`, only when given: the terminal of the app passes them) come after the clipboard and
+ * before both encoders, as WT's key bindings do.
  */
-export function decideKey(ev: KeyLike & { repeat?: boolean }, hasSelection: boolean, win32: boolean, kitty: KittyInput | null = null): KeyDecision {
+export function decideKey(ev: KeyLike & { repeat?: boolean }, hasSelection: boolean, win32: boolean, kitty: KittyInput | null = null, app?: AppKeyContext): KeyDecision {
   if (leaveToOs(ev)) return { do: 'os' };
   const clip = clipboardAction(ev, hasSelection);
   if (clip !== 'passthrough') return { do: clip };
+  const action = app ? appKey(ev, app) : null;
+  if (action) return { do: 'app', action };
   if (kitty && kitty.flags !== 0) return decideKitty(ev, kitty);
   const data = encodeKey(ev, win32);
   return data === null ? { do: 'xterm' } : { do: 'send', data };
