@@ -20,6 +20,12 @@ features off. Its parser, `vte` 0.15.0, is patched too: `vendor/vte/`.
 Every file of the `.crate` is kept, byte for byte, except the hunks below (`.gitattributes` keeps
 them out of line-ending conversion).
 
+**Code translated from xterm.js (MIT):** `src/grid/xterm_reflow.rs` (P7) and
+`src/term/xterm_links.rs` (P13) are ports of xterm.js 6.0.0's TypeScript, and the `InputHandler`
+behaviour ported into `src/term/mod.rs` (P7, P11, P13-P16, P19-P23) follows its source; the
+xterm.js copyright and permission notice is [`LICENSE-xterm.js`](LICENSE-xterm.js) (from the
+`@xterm/xterm` 6.0.0 package, `apps/desktop/node_modules/@xterm/xterm/LICENSE`).
+
 **Modified files (Apache-2.0 §4(b)):** Kaava modified `src/grid/mod.rs`, `src/grid/row.rs`,
 `src/grid/storage.rs`, `src/term/cell.rs`, `src/term/mod.rs`, `tests/ref.rs` and
 `tests/ref/underline/grid.json`, and added `src/grid/xterm_reflow.rs` and `src/term/xterm_links.rs` (2026-11-23). Each changed place in the sources carries a `Kaava P<n>` comment. The full diff
@@ -63,7 +69,7 @@ against the published crate is [`kaava-0.26.0.patch`](kaava-0.26.0.patch), excep
 | P23 | `src/term/mod.rs` | With `Config::xterm_js`, xterm.js's `x = cols + 1`, which a grid cannot hold: a zero-width char that joins nothing, printed at a pending wrap (`x == cols`), is written past the row and moves `x` on (`xoverflow`, the point where it holds while the wrap stays pending and nothing else is printed). From there the next such char wraps (`x + 0 > cols`; with autowrap off, `x` goes back to the last column) and is printed; any other print wraps as from `cols`; LF's `x--` leaves `x` at `cols` (a wrap pending on the next row); ED / EL (`_restrictCursor(cols)`), a resize, RIS and DECSTR end it; DECSC saves it (`savedX`, `saved_overflow`, per buffer; a resize clears it for the buffers it clamps). Read accessors: `Term::xterm_cursor_x()` (xterm.js's `x`: CPR reports it plus 1), `Term::xterm_saved_overflow() -> [bool; 2]` (main, alternate) and `Term::main_scroll_region()` (the main screen's DECSTBM also under the alternate screen, which xterm.js keeps per buffer) | The All alphabet's last 4 engine-grid seeds were this state (CPR one column short, and a second mark not wrapped); a snapshot also needs `savedX = cols + 1` and the main screen's region. |
 | P18 | `src/term/mod.rs` `write_at_cursor` | (With vte P18.) The mapping of P22 is skipped for ASCII, the common case, instead of calling `xterm_map` for every printed char | Throughput: P22 had put a call on every char printed outside the ASCII runs. |
 
-With the patches, the crate's own tests pass (135 unit tests, 45 ref tests and 1 doc test):
+With the patches, the crate's own tests pass (139 unit tests, 45 ref tests and 1 doc test):
 
     cargo test --manifest-path vendor/alacritty_terminal/0.26.0/Cargo.toml --config 'patch.crates-io.vte.path="vendor/vte/0.15.0"'
 

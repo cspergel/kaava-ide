@@ -18,6 +18,12 @@ Every file of the `.crate` is kept, byte for byte, except the hunks below (`.git
 them out of line-ending conversion). Its own `.gitignore` hides `0.15.0/Cargo.lock` from git; the
 lock file is still the published one.
 
+**Code and data from xterm.js (MIT):** the national replacement character sets of P22
+(`StandardCharset::xterm_map`, xterm.js 6.0.0's `common/data/Charsets.ts`) and the parser
+behaviour P9, P16, P18 and P19 port (its `EscapeSequenceParser`, `OscParser`, `Utf8ToUtf32`)
+come from xterm.js; its copyright and permission notice is
+[`LICENSE-xterm.js`](LICENSE-xterm.js) (from the `@xterm/xterm` 6.0.0 package).
+
 **Modified files (Apache-2.0 §4(b)):** Kaava modified `src/ansi.rs` and `src/lib.rs` (2026-11-23). Each changed
 place carries a `Kaava P<n>` comment. The full diff against the published crate is
 [`kaava-0.15.0.patch`](kaava-0.15.0.patch).
