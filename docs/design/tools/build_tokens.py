@@ -82,6 +82,12 @@ def build_css() -> str:
         "\n@media (prefers-color-scheme: light) {\n",
         "  " + block(':root[data-theme="auto"]', [("color-scheme", "light")] + light, indent="    ").replace("\n}", "\n  }"),
         "}\n",
+        "\n/* Dark islands: terminal surfaces (terminal panel, preview tiles, diff, Peek screen) stay dark in the\n"
+        "   light theme, so their chrome uses the dark text and border tokens. Mark them class=\"k-dark\". */\n",
+        block(':root[data-theme="light"] .k-dark', [("color-scheme", "dark")] + dark),
+        "@media (prefers-color-scheme: light) {\n",
+        "  " + block(':root[data-theme="auto"] .k-dark', [("color-scheme", "dark")] + dark, indent="    ").replace("\n}", "\n  }"),
+        "}\n",
         "\n/* Reduced motion: every duration collapses to zero. One-shot attention pulses are removed in components. */\n",
         "@media (prefers-reduced-motion: reduce) {\n  :root { --k-dur-fast: 0ms; --k-dur-base: 0ms; --k-dur-slow: 0ms; }\n}\n",
     ]
@@ -166,6 +172,15 @@ def main():
     css = build_css()
     if "--check" not in sys.argv:
         (DESIGN / "tokens.css").write_text(css, encoding="utf-8", newline="\n")
+        # The prototype must be one self-contained file, so the tokens are inlined between markers.
+        proto = DESIGN / "prototype" / "index.html"
+        if proto.exists():
+            html = proto.read_text(encoding="utf-8")
+            begin, end = "/* TOKENS:BEGIN */", "/* TOKENS:END */"
+            if begin in html and end in html:
+                head, rest = html.split(begin, 1)
+                _, tail = rest.split(end, 1)
+                proto.write_text(head + begin + "\n" + css + end + tail, encoding="utf-8", newline="\n")
     text, fails = report()
     print(text)
     print(f"\n{fails} failing pair(s)")
