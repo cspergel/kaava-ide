@@ -712,9 +712,6 @@ impl Rows {
                 }
                 continue;
             }
-            if continues && x == cols - 1 && cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
-                break;
-            }
             if pen_null(cell) {
                 // A null cell that keeps a pen (a print into a wide char's second half left it, or
                 // a wide char that did not fit): written as such, not as erased cells.
@@ -818,6 +815,8 @@ struct Layout<'a> {
     /// xterm.js fills the row it scrolls in with it (its erase attribute), where the line's own
     /// cells may be the default.
     filled: bool,
+    /// The rows the line wrapped into so far (for [`line_rows`]).
+    wraps: usize,
 }
 
 /// Whether the SGR `sgr` (`CSI 0;... m`, as `Pen::write_sgr` writes it) sets a background.
@@ -832,6 +831,7 @@ impl<'a> Layout<'a> {
         if self.x + cells > self.cols {
             self.filled = sets_background(self.pen);
             self.x = cells;
+            self.wraps += 1;
         } else {
             self.x += cells;
         }
@@ -905,6 +905,7 @@ impl<'a> Layout<'a> {
                     self.restore_pen(out);
                 }
                 self.x = 0;
+                self.wraps += 1;
                 self.filled = !default && sets_background(self.pen);
             }
             let k = n.min(self.cols - self.x);
@@ -932,6 +933,7 @@ impl<'a> Layout<'a> {
                     out.extend_from_slice(link);
                 }
                 self.x = 0;
+                self.wraps += 1;
                 self.filled = !default && sets_background(self.pen);
             } else if n > 0 || more {
                 csi_n(out, k, b'C');
@@ -967,12 +969,14 @@ impl<'a> Layout<'a> {
             self.restore_pen(out);
             if more {
                 self.x = 0;
+                self.wraps += 1;
             } else {
                 // Back on the row the cell ends, which the line ends with.
                 (self.x, self.filled) = (self.cols, false);
             }
         } else {
             let at = if self.x >= self.cols { 0 } else { self.x };
+            self.wraps += usize::from(self.x >= self.cols);
             csi_n(out, at + 2, b'G');
             out.push(b' ');
             csi_n(out, at + 2, b'G');
@@ -1085,9 +1089,10 @@ pub(crate) fn render_cold(out: &mut Vec<u8>, text: &[u8], cols: usize, open: boo
 }
 
 /// One line of [`render_cold`], laid out at `cols`; `open`: it goes on in the hot history.
-fn render_line(out: &mut Vec<u8>, line: &[u8], cols: usize, open: bool, alive: &dyn Fn(u32) -> bool) {
+/// Returns the rows the line takes.
+fn render_line(out: &mut Vec<u8>, line: &[u8], cols: usize, open: bool, alive: &dyn Fn(u32) -> bool) -> usize {
     let body = line.strip_suffix(b"\r\n").unwrap_or(line);
-    let mut layout = Layout { cols, x: 0, joinable: false, pen: b"\x1b[0m", link: None, filled: false };
+    let mut layout = Layout { cols, x: 0, joinable: false, pen: b"\x1b[0m", link: None, filled: false, wraps: 0 };
     let mut at = 0;
     let mut to_end = false;
     // The line break is made already (`Layout::pen_null`).
@@ -1134,6 +1139,55 @@ fn render_line(out: &mut Vec<u8>, line: &[u8], cols: usize, open: bool, alive: &
     if !broke {
         out.extend_from_slice(&line[body.len()..]);
     }
+    layout.wraps + 1
+}
+
+/// The rows a line of the cold text (one `Rows::cold_row` wrote, to its line break) takes drawn at
+/// `cols` columns: the line laid out as [`render_cold`] lays it out (xterm.js's autowrap). A line
+/// of narrow chars, runs of erased cells and sequences only (most) is counted without that.
+pub(crate) fn line_rows(line: &[u8], cols: usize) -> usize {
+    match line_cells(line) {
+        Some(cells) => cells.div_ceil(cols).max(1),
+        None => render_line(&mut Vec::new(), line, cols, false, &|_| true),
+    }
+}
+
+/// The cells a line of the cold text spans unwrapped, if it holds nothing but narrow chars, runs
+/// of erased cells and sequences (`None`: a wide or zero-width char, or a null cell that keeps a
+/// pen, which wrap by their own rules).
+pub(crate) fn line_cells(line: &[u8]) -> Option<usize> {
+    let (mut i, mut cells) = (0, 0);
+    while i < line.len() {
+        match line[i] {
+            0x1b => i = sequence_end(line, i),
+            GAP => {
+                let kind = *line.get(i + 1)?;
+                if kind == GAP_PEN_NULL {
+                    return None;
+                }
+                let (n, len) = gap_count(line, i + 2);
+                if kind == GAP_DEFAULT || kind == GAP_ERASE {
+                    cells += n;
+                }
+                i += 2 + len;
+            }
+            b'\r' | b'\n' => i += 1,
+            0x20..0x7f => {
+                cells += 1;
+                i += 1;
+            }
+            lead => {
+                let len = utf8_len(lead);
+                let c = std::str::from_utf8(line.get(i..i + len)?).ok()?.chars().next()?;
+                if super::width::char_width(c) != Some(1) {
+                    return None;
+                }
+                cells += 1;
+                i += len;
+            }
+        }
+    }
+    Some(cells)
 }
 
 /// From the first column of a terminal's first row, just reset: makes it a row xterm.js marks
@@ -1324,22 +1378,23 @@ fn saved_extended(term: &Term<Silent>) -> bool {
 /// the row it is saved on. It does for a saved cursor below the main screen (the rows shrank after
 /// DECSC, or ED 3 moved it: xterm.js's `savedY` is absolute, and only DECRC clamps it), and for
 /// one at a pending wrap over a null cell that keeps a pen (`keeps_pen`), which saving it in place
-/// would print over (also above the screen, at its line in the history). Not with the alternate screen up (its saved line cannot be below its screen
-/// without its own history, which no stream makes, and its slot is not the main one's), nor with a
-/// cold history (how many rows its lines take at this width is not known here), nor past the rows
-/// a restored engine holds hot while it reads them (its ED 3 moves the saved line by those only).
+/// would print over (also above the screen, at its line in the history). Not with the alternate
+/// screen up (its saved line cannot be below its screen without its own history, which no stream
+/// makes, and its slot is not the main one's), nor past xterm.js's scrollback (its ED 3 moves the
+/// saved line by that at most). A cold history counts as the rows its lines take at this width
+/// (P20: a restored engine's ED 3 moves the saved line by its cold rows too).
 fn saved_ahead(term: &Term<Silent>, cold: &Cold, keeps_pen: impl Fn(&Cell) -> bool) -> Option<(usize, usize)> {
     let grid = term.grid();
     let saved = &grid.saved_cursor;
     let line = saved.point.line.0;
     let (cols, screen) = (grid.columns(), grid.screen_lines());
-    if term.mode().contains(TermMode::ALT_SCREEN) || !cold.is_empty() || (line < screen as i32 && !saved_over_pen_null(grid, keeps_pen)) {
+    if term.mode().contains(TermMode::ALT_SCREEN) || (line < screen as i32 && !saved_over_pen_null(grid, keeps_pen)) {
         return None;
     }
     // Its line counted from the oldest row of the history (xterm.js's absolute `savedY`).
-    let at = usize::try_from(grid.history_size() as i32 + line).ok()?;
+    let at = usize::try_from((cold.rows_now(cols) + grid.history_size()) as i32 + line).ok()?;
     let scaffold = at.saturating_sub(screen - 1);
-    (scaffold <= super::hot_lines(cols, screen) + super::DRAIN_SLACK).then_some((scaffold, at.min(screen - 1)))
+    (scaffold + screen <= super::cold::SCROLLBACK_LINES).then_some((scaffold, at.min(screen - 1)))
 }
 
 /// The saved cursor is at a pending wrap, and where DECRC puts it (its line clamped to the screen)
@@ -1628,9 +1683,9 @@ pub enum Spot {
     /// The link of a cell or a pen where the state's is one xterm.js dropped (its dump: `?`) and
     /// the drawn one has none.
     DeadLinks,
-    /// The link of a cell or a pen where one side's is dead (`?`) and the other's is not: which of
-    /// an id-less link's rows share one xterm.js link (one OSC 8 printed across rows) is not
-    /// written, so they can die apart (the continuation check only).
+    /// The link of a cell or a pen: which cells share one xterm.js link (one OSC 8 printed across
+    /// rows and lines) is not written, each run of a link being opened anew, so they can die apart
+    /// (the continuation check only).
     LinkLiveness,
 }
 
@@ -2058,10 +2113,10 @@ mod tests {
         // row, under the 3 rows of history.
         assert_eq!(saved.point.line.0, 7);
         assert!(String::from_utf8_lossy(&s).starts_with("\x1b[3;1H\n\n\n\n\n\n\n\n\x1b[3;10H \x1b7\x1b[3J\x1b[2J\x1b[H"), "{:?}", String::from_utf8_lossy(&s));
-        // Not past the rows a restored engine keeps hot while it reads them (its ED 3 moves the
-        // saved line by those only): up to `hot_lines` + `DRAIN_SLACK`.
+        // Also past the rows a restored engine keeps hot while it reads them (P20: its ED 3 moves
+        // the saved line by its cold rows too), but not past xterm.js's scrollback.
         let hot = super::super::hot_lines(10, 3) + super::super::DRAIN_SLACK;
-        for (lfs, written) in [(hot - 2, true), (3_000, false)] {
+        for (lfs, written) in [(hot - 2, true), (3_000, true), (12_000, false)] {
             let far = format!("{}\x1b[3;1H\x1b7\x1b[3J", "\n".repeat(lfs));
             let e = engine(10, 3, far.as_bytes());
             let s = snap(&e);
@@ -2070,13 +2125,13 @@ mod tests {
                 assert_redraws(10, 3, far.as_bytes());
             }
         }
-        // Nor under a cold history (how many rows its lines take is not counted).
-        let mut long: Vec<u8> = (0..3_000).flat_map(|n| format!("{n}\r\n").into_bytes()).collect();
+        // And under a cold history: its rows at the width count (the review's I7).
+        let mut long: Vec<u8> = (0..3_000).flat_map(|n| format!("{n} {}\r\n", "w".repeat(n % 23)).into_bytes()).collect();
         long.extend_from_slice(b"\x1b[2J\x1b[6;1H\x1b7\x1b[1;1H");
-        let mut e = engine(10, 8, &long);
-        e.resize(10, 3);
+        let (e, s) = assert_redraws_resized(10, 8, &long, (10, 3));
         assert!(e.term().grid().saved_cursor.point.line.0 >= 3 && !e.cold().is_empty());
-        assert!(!snap(&e).starts_with(b"\x1b[3;1H\n"));
+        assert!(s.starts_with(b"\x1b[3;1H\n"));
+        assert_eq!(super::unwritable(e.term(), e.cold()), vec![]);
     }
 
     #[test]
@@ -2149,11 +2204,10 @@ mod tests {
         let mut e = resized(10, 6, b"x", &[(10, 3)]);
         e.feed(b"\x1b[?1049h1\r\n2\r\n3\r\n4\r\n5\r\n6");
         assert_unwritable(&e, AltHistory);
-        // A saved cursor below the alternate screen, under a cold history, or past the right edge.
+        // A saved cursor below the alternate screen, below xterm.js's scrollback, or past the
+        // right edge.
         assert_unwritable(&resized(10, 6, b"\x1b[?1049h\x1b[5;3H\x1b7\x1b[H", &[(10, 2)]), SavedOffScreen);
-        let mut long: Vec<u8> = (0..3_000).flat_map(|n| format!("{n}\r\n").into_bytes()).collect();
-        long.extend_from_slice(b"\x1b[2J\x1b[6;1H\x1b7\x1b[1;1H");
-        assert_unwritable(&resized(10, 8, &long, &[(10, 3)]), SavedOffScreen);
+        assert_unwritable(&engine(10, 3, format!("{}\x1b[3;1H\x1b7\x1b[3J", "\n".repeat(12_000)).as_bytes()), SavedOffScreen);
         // (The alternate buffer's saved column is not clamped while it is not shown.)
         let mut e = resized(10, 3, b"\x1b[?1049h\x1b[1;9H\x1b7\x1b[?1049l", &[(5, 3)]);
         e.feed(b"\x1b[?1049h");

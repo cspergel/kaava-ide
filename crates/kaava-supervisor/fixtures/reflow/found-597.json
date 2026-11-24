@@ -283,9 +283,5 @@
   {
    "write": "eCAgICAbWzE7MUgbWzFKDQobWzNKIyDil48gSGVsbG8sIBtbMEogICAgICAg6riA44OI5a2X44OI44Gq6KqeLS1mbGFnIBtbMkR4IA0gICANCi0tZmxhZyDwn5GNG1syOzVIG1syQRs4CgokIOq4gOWtlw=="
   }
- ],
- "known": {
-  "step": 12,
-  "why": "the saved cursor over a history partly in the engine's cold history: xterm.js's savedY is an absolute line, moved by ED 3 (by the whole ybase) and by reflows of every line (cold ones included); the engine counts only the rows it holds"
- }
+ ]
 }

@@ -73,9 +73,8 @@ pub struct Engine {
     term: Term<Silent>,
     parser: Processor<NoSync>,
     cold: cold::Cold,
-    /// Where ED 3 ends in the step being parsed (`find_ed3`), and the last bytes before it.
-    ed3_tail: ([u8; 3], usize),
-    ed3: Vec<usize>,
+    /// The `Term`'s count of scrollback clears (P20) the cold history was last cleared at.
+    clears: u64,
     /// ConPTY's win32-input-mode (`?9001`): ignored by the engine, carried by a snapshot.
     win32: bool,
 }
@@ -105,24 +104,22 @@ impl Engine {
         let term = Term::new(config(c, r), &TermSize::new(c, r), Silent);
         let mut cold = cold::Cold::default();
         cold.set_max_lines(cold::max_lines(hot_lines(c, r)));
-        Self { term, parser: Processor::new(), cold, ed3_tail: ([0; 3], 0), ed3: Vec::new(), win32: false }
+        Self { term, parser: Processor::new(), cold, clears: 0, win32: false }
     }
 
     /// Applies delivered output; whole lines leaving the hot history go to the cold history.
     pub fn feed(&mut self, bytes: &[u8]) {
         for step in bytes.chunks(FEED_STEP) {
-            // ED 3 clears xterm.js's scrollback: the engine's cold part is its oldest lines.
-            self.find_ed3(step);
-            let mut from = 0;
-            for &at in &self.ed3 {
-                self.parser.advance(&mut self.term, &step[from..at]);
-                from = at;
-                // Only the active buffer's (xterm.js's `eraseInDisplay`).
-                if !self.term.mode().contains(TermMode::ALT_SCREEN) {
-                    self.cold.clear();
-                }
+            // xterm.js's rows above the `Term`'s own history: ED 3 moves the saved cursor by them.
+            self.term.set_rows_above(self.cold.rows_at(self.term.columns()));
+            self.parser.advance(&mut self.term, step);
+            // ED 3 (every form, on the main screen) and RIS clear xterm.js's scrollback: the
+            // engine's cold part is its oldest lines. Rows reach the cold part only between steps,
+            // so clearing it after the step clears what was there before the clear.
+            if self.term.scrollback_clears() != self.clears {
+                self.clears = self.term.scrollback_clears();
+                self.cold.clear();
             }
-            self.parser.advance(&mut self.term, &step[from..]);
             let keep = hot_lines(self.term.columns(), self.term.screen_lines());
             if self.term.main_grid().history_size() > keep + DRAIN_SLACK {
                 self.drain(keep);
@@ -141,34 +138,6 @@ impl Engine {
         if self.cold.open_line() && history > 0 {
             self.drain(history - 1);
         }
-    }
-
-    /// Where ED 3 (`CSI 3 J`, as applications write it) ends in `step`, into `self.ed3`, also one
-    /// that began in the bytes before. A search for the literal: a scanner of every sequence
-    /// would cost the parse a sixth (claude-like), and an ESC inside any string ends it, so the
-    /// literal is always the sequence.
-    fn find_ed3(&mut self, step: &[u8]) {
-        const ED3: &[u8] = b"\x1b[3J";
-        self.ed3.clear();
-        let n = self.ed3_tail.1;
-        if n > 0 {
-            let mut joined = [0u8; 6];
-            let k = step.len().min(3);
-            joined[..n].copy_from_slice(&self.ed3_tail.0[..n]);
-            joined[n..n + k].copy_from_slice(&step[..k]);
-            if let Some(i) = memchr::memmem::find(&joined[..n + k], ED3) {
-                self.ed3.push(i + ED3.len() - n);
-            }
-        }
-        self.ed3.extend(memchr::memmem::find_iter(step, ED3).map(|i| i + ED3.len()));
-        // The last bytes, for a sequence split at the step's end.
-        let mut tail = [0u8; 3];
-        let keep = (n + step.len()).min(3);
-        let from_step = keep.min(step.len());
-        let from_tail = keep - from_step;
-        tail[..from_tail].copy_from_slice(&self.ed3_tail.0[n - from_tail..n]);
-        tail[from_tail..keep].copy_from_slice(&step[step.len() - from_step..]);
-        self.ed3_tail = (tail, keep);
     }
 
     /// Moves the main screen's history rows older than the newest `keep` to the cold history.
@@ -464,6 +433,44 @@ mod tests {
             f.feed(b"ab");
         }
         assert_eq!(f.cold().bytes(), e.cold().bytes());
+    }
+
+    #[test]
+    fn ris_and_every_form_of_ed_3_clear_the_cold_history() {
+        // The review's I1 and I2: `reset` (RIS) clears xterm.js's scrollback, and so does ED 3
+        // however it is written; a byte scan for `CSI 3 J` saw neither.
+        let lines: String = (0..2_000).map(|n| format!("line {n}\r\n")).collect();
+        for clear in [&b"\x1bc"[..], b"\x1b[03J", b"\x1b[3;1J", b"\x1b[3:1J", "\u{9b}3J".as_bytes()] {
+            let mut e = Engine::new(80, 5);
+            e.feed(lines.as_bytes());
+            assert!(e.cold().line_count() > 1_000);
+            e.feed(clear);
+            assert!(e.cold().is_empty(), "{clear:?}: {} cold lines", e.cold().line_count());
+            let mut s = Vec::new();
+            e.snapshot(&mut s);
+            assert!(!String::from_utf8_lossy(&s).contains("line 5\r"), "{clear:?}");
+        }
+    }
+
+    #[test]
+    fn ed_3_moves_the_saved_cursor_by_the_cold_rows_too() {
+        // The review's I7: xterm.js's `savedY` is absolute, and ED 3 takes its whole scrollback
+        // from it, the cold rows included. Here they are 1 200 rows of 80 columns.
+        let mut stream = b"\x1b[3;5H\x1b7\x1b[H".to_vec();
+        stream.extend((0..1_200).flat_map(|n| format!("line {n}\r\n").into_bytes()));
+        stream.extend_from_slice(b"\x1b[3J\x1b8X");
+        let mut e = Engine::new(80, 3);
+        e.feed(&stream);
+        // xterm.js 6.0.0 puts X on the third row: ED 3 moved its saved line back onto the screen.
+        assert_eq!(e.cursor_report(), (3, 6));
+        // Wider lines: the rows the cold lines take at the width are counted.
+        let mut e = Engine::new(10, 3);
+        let mut stream = b"\x1b[3;5H\x1b7\x1b[H".to_vec();
+        stream.extend((0..3_000).flat_map(|n| format!("{n:04} {}\r\n", "w".repeat(n % 25)).into_bytes()));
+        e.feed(&stream);
+        assert!(!e.cold().is_empty());
+        e.feed(b"\x1b[3J\x1b8X");
+        assert_eq!(e.cursor_report(), (3, 6));
     }
 
     #[test]

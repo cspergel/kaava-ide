@@ -16,7 +16,7 @@ use alacritty_terminal::{
     term::cell::{Cell, Hyperlink},
 };
 
-use super::snapshot::{Pen, Rows, render_cold};
+use super::snapshot::{Pen, Rows, line_rows, render_cold};
 
 /// Bytes of history text kept (the plan's memory strategy).
 pub const COLD_CAP: usize = 1024 * 1024;
@@ -53,6 +53,21 @@ pub struct Cold {
     max_lines: usize,
     /// One row's text, before it is appended (kept to save an allocation per row).
     scratch: Vec<u8>,
+    /// Each complete line's cells unwrapped (`snapshot::line_cells`), or [`COMPLEX`]: its rows at
+    /// a width are counted from it, or laid out from its text.
+    shapes: VecDeque<u32>,
+    /// The width [`Cold::rows_at`] last counted at (0: none), and the rows the complete lines take
+    /// there, kept as lines come and go.
+    rows_width: usize,
+    row_count: usize,
+}
+
+/// A line whose rows at a width are laid out from its text (`snapshot::line_rows`).
+const COMPLEX: u32 = u32::MAX;
+
+/// The rows a line of `shape` (and `text`) takes at `cols`.
+fn rows_of(shape: u32, text: impl FnOnce() -> Vec<u8>, cols: usize) -> usize {
+    if shape == COMPLEX { line_rows(&text(), cols) } else { (shape as usize).div_ceil(cols).max(1) }
 }
 
 impl Cold {
@@ -62,6 +77,7 @@ impl Cold {
 
     /// Appends one row leaving the hot history; `continues`: the logical line goes on in the next.
     pub fn push_row(&mut self, row: &Row<Cell>, continues: bool) {
+        let ended = !continues;
         if !self.rows.open() && row.wrapped() && self.is_empty() {
             // The row continues one this engine never had (a snapshot of a line cut short, see
             // the module docs): the line is held cut, as the one it came from.
@@ -84,7 +100,6 @@ impl Cold {
         }
         self.bytes.extend(&out);
         let len = out.len();
-        self.scratch = out;
         match state {
             Some((pen, link)) => {
                 self.open.push_back((len, pen, link));
@@ -94,7 +109,49 @@ impl Cold {
             }
             None => self.lines.push_back(len),
         }
+        if ended {
+            // The line's text: this row's, or all of its rows'.
+            let total = *self.lines.back().expect("a line");
+            let text = || if total == len { out.clone() } else { self.bytes.range(self.bytes.len() - total..).copied().collect() };
+            let shape = if total == len { super::snapshot::line_cells(&out) } else { super::snapshot::line_cells(&text()) }.map_or(COMPLEX, |c| c.min(COMPLEX as usize - 1) as u32);
+            if self.rows_width != 0 {
+                self.row_count += rows_of(shape, text, self.rows_width);
+            }
+            self.shapes.push_back(shape);
+        }
+        self.scratch = out;
         self.evict(0);
+    }
+
+    /// [`Cold::rows_at`], without keeping the count (counted again unless it is at `cols`).
+    pub fn rows_now(&self, cols: usize) -> usize {
+        if cols == self.rows_width {
+            return self.row_count + self.open.len();
+        }
+        let mut fresh = Cold { rows_width: 0, ..Default::default() };
+        fresh.lines = self.lines.clone();
+        fresh.shapes = self.shapes.clone();
+        fresh.bytes = self.bytes.clone();
+        fresh.open = self.open.clone();
+        fresh.rows_at(cols)
+    }
+
+    /// The rows the history takes drawn at `cols` columns (xterm.js's rows above the engine's own
+    /// history, P20). Counted again when the width changes, and kept as lines come and go. The
+    /// line still open counts the rows it was pushed as (a resize reflows only the hot part).
+    pub fn rows_at(&mut self, cols: usize) -> usize {
+        if cols != self.rows_width {
+            let (a, b) = self.bytes.as_slices();
+            let text = [a, b].concat();
+            let mut at = 0;
+            self.row_count = 0;
+            for (len, shape) in self.lines.iter().zip(&self.shapes) {
+                self.row_count += rows_of(*shape, || text[at..at + len].to_vec(), cols);
+                at += len;
+            }
+            self.rows_width = cols;
+        }
+        self.row_count + self.open.len()
     }
 
     /// Drops the oldest complete lines past the caps, then the oldest rows of the open line, so
@@ -106,6 +163,11 @@ impl Cold {
             let past = self.lines.len() > self.max_lines || self.lines.len() + self.open.len() > SCROLLBACK_LINES;
             if !self.lines.is_empty() && (over || past) {
                 let len = self.lines.pop_front().expect("a line");
+                let shape = self.shapes.pop_front().expect("a line's shape");
+                if self.rows_width != 0 {
+                    let bytes = &self.bytes;
+                    self.row_count -= rows_of(shape, || bytes.range(..len).copied().collect(), self.rows_width);
+                }
                 self.bytes.drain(..len);
                 // Only the oldest line can have been cut. Lines start with the default pen.
                 self.cut = false;
@@ -125,7 +187,7 @@ impl Cold {
 
     /// Drops everything held (ED 3, as xterm.js clears its scrollback).
     pub fn clear(&mut self) {
-        *self = Self { max_lines: self.max_lines, ..Self::default() };
+        *self = Self { max_lines: self.max_lines, rows_width: self.rows_width, ..Self::default() };
     }
 
     /// The text held, as one copy (without what [`Cold::write_to`] adds for a cut line).
@@ -536,6 +598,86 @@ mod tests {
             assert!(x >= 1 && texts[x - 1].starts_with("abcd"), "{rows} rows: {texts:?} from {:?}", String::from_utf8_lossy(&out));
             assert_eq!(g[Line(x as i32 - g.history_size() as i32 - 1)][Column(4)].fg, red);
             assert!(!g[Line(x as i32 - g.history_size() as i32)].wrapped());
+        }
+    }
+
+    #[test]
+    fn the_rows_counted_at_a_width_are_the_rows_drawn() {
+        // P20: ED 3 moves xterm.js's saved cursor by the cold rows at the width it is drawn at.
+        use alacritty_terminal::grid::Dimensions;
+        let mut e = super::super::Engine::new(12, 3);
+        let mut stream = Vec::new();
+        for n in 0..2_600 {
+            let text = match n % 7 {
+                0 => format!("plain {n}"),
+                1 => "日本語テキスト漢字かな".to_string(),
+                2 => format!("\x1b[31m{}\x1b[0m", "x".repeat(n % 40)),
+                3 => format!("a\tb{n}"),
+                4 => format!("e\u{301}{}", "🚀".repeat(n % 9)),
+                5 => "abcdefghijk\x1b[44m日\x1b[0m".to_string(),
+                _ => String::new(),
+            };
+            stream.extend_from_slice(format!("{text}\r\n").as_bytes());
+        }
+        e.feed(&stream);
+        let mut cold = std::mem::take(&mut e.cold);
+        assert!(cold.line_count() > 500);
+        for width in [2, 3, 5, 7, 12, 40, 200] {
+            let mut out = Vec::new();
+            cold.write_to(&mut out, width, 3, &|_| true);
+            let mut drawn = super::super::Engine::new(width as u16, 3);
+            drawn.feed(&out);
+            let g = drawn.term.grid();
+            let rows = g.history_size() + g.cursor.point.line.0 as usize + drawn.cold.rows_at(width);
+            assert_eq!(cold.rows_at(width), rows, "at {width} columns");
+        }
+        // Each line alone, drawn into a screen tall enough to hold it: the rows the cursor went down.
+        let text = cold.bytes();
+        for width in [2, 3, 5, 12] {
+            let (mut counted, mut drawn_rows) = (0, 0);
+            for line in text.split_inclusive(|&b| b == b'\n').step_by(5) {
+                let mut out = Vec::new();
+                super::super::snapshot::render_cold(&mut out, line, width, false, &|_| true);
+                let mut alone = super::super::Engine::new(width as u16, 200);
+                alone.feed(&out);
+                drawn_rows += alone.term.grid().cursor.point.line.0 as usize;
+                counted += super::super::snapshot::line_rows(line, width);
+            }
+            assert_eq!(counted, drawn_rows, "at {width} columns, line by line");
+        }
+        // Kept as lines come and go.
+        let at = cold.rows_at(7);
+        cold.push_row(&row("abcdefghij", 10, false), false);
+        let kept = cold.rows_at(7);
+        assert_eq!(kept, at + 2);
+        cold.rows_width = 0;
+        assert_eq!(cold.rows_at(7), kept);
+        cold.clear();
+        assert_eq!(cold.rows_at(7), 0);
+    }
+
+    /// Release throughput of `Engine::feed` on short-line floods (the review's I9: each scrolled row
+    /// costs a cold push and, at the caps, an eviction), in 4 KiB chunks at 120x30, best of
+    /// `KAAVA_PERF_ROUNDS` (default 7): `cargo test -p kaava-supervisor --release --lib
+    /// cold::tests::short_line_flood_throughput -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "perf: run in release with --ignored --nocapture"]
+    fn short_line_flood_throughput() {
+        let rounds: usize = std::env::var("KAAVA_PERF_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(7);
+        let long = format!("{}\r\n", "x".repeat(118));
+        for (name, unit) in [("LF-only", "\n"), ("CRLF", "\r\n"), ("y\\r\\n", "y\r\n"), ("hello world\\r\\n", "hello world\r\n"), ("line\\e[K\\r\\n", "line\x1b[K\r\n"), ("120-column lines", long.as_str())] {
+            let data = unit.repeat((16 << 20) / unit.len());
+            let mib = data.len() as f64 / (1024.0 * 1024.0);
+            let mut best = f64::MAX;
+            for _ in 0..rounds {
+                let mut e = super::super::Engine::new(120, 30);
+                let t = std::time::Instant::now();
+                for chunk in data.as_bytes().chunks(4096) {
+                    e.feed(chunk);
+                }
+                best = best.min(t.elapsed().as_secs_f64());
+            }
+            println!("{name:18} {:7.1} MiB/s", mib / best);
         }
     }
 
