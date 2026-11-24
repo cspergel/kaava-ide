@@ -299,6 +299,11 @@ impl<T: Timeout> Processor<T> {
         &self.state.sync_state.timeout
     }
 
+    /// Kaava P27: the parser is at rest (`Parser::is_ground`) and no synchronized update is held.
+    pub fn is_ground(&self) -> bool {
+        self.parser.is_ground() && self.state.sync_state.buffer.is_empty()
+    }
+
     /// Process a new byte from the PTY.
     #[inline]
     pub fn advance<H>(&mut self, handler: &mut H, bytes: &[u8])

@@ -1066,6 +1066,65 @@ impl<T> Term<T> {
         self.selection = None;
     }
 
+    /// Kaava P27: whether [`Term::skip_plain_lines`] may stand in for plain lines now: with
+    /// `Config::xterm_js`, the main screen, the scroll region the whole screen, the cursor in
+    /// the first column with no wrap pending (nor P23's `x = cols + 1`), the viewport at the
+    /// bottom, and no link registered (P13: a line feed moves their markers, and a print adds its
+    /// line to the pen's link; a link in the pen whose data went adds nothing).
+    pub fn zz_why(&self) -> [bool; 9] {
+        [self.config.xterm_js, !self.mode.contains(TermMode::ALT_SCREEN), self.scroll_region.start == Line(0), self.scroll_region.end == Line(self.screen_lines() as i32), self.grid.cursor.point.column == Column(0), !self.grid.cursor.input_needs_wrap, self.xoverflow.is_none(), self.xpen.link.is_none(), self.links.is_empty()]
+    }
+
+    pub fn can_skip_plain_lines(&self) -> bool {
+        self.config.xterm_js
+            && !self.mode.contains(TermMode::ALT_SCREEN)
+            && self.scroll_region.start == Line(0)
+            && self.scroll_region.end == Line(self.screen_lines() as i32)
+            && self.grid.cursor.point.column == Column(0)
+            && !self.grid.cursor.input_needs_wrap
+            && self.xoverflow.is_none()
+            && self.grid.display_offset() == 0
+            && self.links.is_empty()
+    }
+
+    /// Kaava P27: what `n` plain lines do to everything but the cells, where
+    /// [`Term::can_skip_plain_lines`] holds. A plain line is printed text that fits on its row
+    /// (no wrap) and then CR LF, its SGRs given to the parser apart. Each line feed takes the
+    /// cursor down to the bottom row, ending the wrap of the row it goes onto, and then
+    /// scrolls, as `linefeed` does: xterm.js's `ybase` grows until its scrollback is full (P13;
+    /// with no link registered, a trim moves nothing), the saved cursor goes up with the lines
+    /// (P7) and the vi cursor too. The rows the lines would have printed, scrolled and added to
+    /// the history are left as they are: this is for an embedder that drops lines it knows
+    /// enough lines after them will scroll out of everything it keeps, with what is there now.
+    pub fn skip_plain_lines(&mut self, n: usize) {
+        debug_assert!(self.can_skip_plain_lines());
+        let bottom = self.screen_lines() as i32 - 1;
+        let line = self.grid.cursor.point.line.0;
+        let moves = cmp::min(n, (bottom - line).max(0) as usize);
+        for y in line + 1..=line + moves as i32 {
+            self.grid[Line(y)].set_wrapped(false);
+        }
+        self.grid.cursor.point.line += moves as i32;
+        self.grid.cursor.input_needs_wrap = false;
+        self.xoverflow = None;
+        let scrolls = n - moves;
+        if scrolls == 0 {
+            return;
+        }
+        let scrollback = self.xterm_scrollback as i64;
+        if self.xbase_main < scrollback {
+            self.xbase_main = cmp::min(self.xbase_main + scrolls as i64, scrollback);
+        }
+        self.grid.saved_cursor.point.line -= scrolls as i32;
+        let region = self.scroll_region.clone();
+        self.selection = self.selection.take().and_then(|s| s.rotate(self, &region, scrolls as i32));
+        let vi = &mut self.vi_mode_cursor.point.line;
+        if Line(0) <= *vi && region.end > *vi {
+            *vi = cmp::max(*vi - scrolls, Line(0));
+        }
+        self.mark_fully_damaged();
+    }
+
     /// Resize terminal to new dimensions.
     pub fn resize<S: Dimensions>(&mut self, size: S) {
         let old_cols = self.columns();

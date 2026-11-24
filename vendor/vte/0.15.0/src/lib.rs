@@ -105,6 +105,17 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     pub fn set_xterm_utf8(&mut self, on: bool) {
         self.xterm_utf8 = on;
     }
+
+    /// Kaava P27: the parser is at rest: in the ground state, holding no part of a character, of
+    /// a C1 control or of a sequence from the last call. What it is given next is parsed as the
+    /// start of a stream would be.
+    pub fn is_ground(&self) -> bool {
+        self.state == State::Ground
+            && self.partial_utf8_len == 0
+            && !self.partial_c1
+            && self.utf8_skip == 0
+            && self.utf8_held_len == 0
+    }
 }
 
 impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {

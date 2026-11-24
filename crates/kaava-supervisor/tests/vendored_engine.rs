@@ -716,3 +716,83 @@ fn p25_decaln_drops_the_rows_combined_strings() {
     assert!(t.grid()[Line(0)].combined().is_empty(), "{:?}", t.grid()[Line(0)].combined());
     assert_eq!(t.grid()[Line(0)][Column(0)].c, 'E');
 }
+
+#[test]
+fn p27_a_parser_is_at_rest_only_between_characters_and_sequences() {
+    let (mut t, mut p) = xterm_term(20, 5, 100);
+    assert!(p.is_ground());
+    for (bytes, rest) in [
+        (&b"\x1b"[..], false),
+        (b"[3", false),
+        (b"1mx", true),
+        (b"\xe2\x9c", false),
+        (b"\x93", true),
+        (b"\x1b]0;title", false),
+        (b"\x07", true),
+        (b"\xc2", false),
+        (b"\x9b", false),
+        (b"2Jz", true),
+        (b"\x1bP1$r", false),
+        (b"\x1b\\", true),
+    ] {
+        p.advance(&mut t, bytes);
+        assert_eq!(p.is_ground(), rest, "after {:?}", String::from_utf8_lossy(bytes));
+    }
+}
+
+#[test]
+fn p27_plain_lines_can_be_skipped_only_where_their_effect_is_known() {
+    for (setup, can) in [
+        (&b""[..], true),
+        (b"x\r\n", true),
+        (b"x", false),
+        (b"\x1b[1;20Hx\r", true),
+        (b"\x1b[1;20Hx", false),
+        (b"\x1b[?1049h", false),
+        (b"\x1b[2;4r", false),
+        (b"\x1b[2;4r\x1b[r", true),
+        (b"\x1b[1;4r", false),
+        (b"\x1b]8;;https://a.example/\x1b\\", false),
+        (b"\x1b]8;;https://a.example/\x1b\\x\x1b]8;;\x1b\\\r\n", false),
+        (b"\x1b[31;1;4:3m\r\n", true),
+    ] {
+        let (mut t, mut p) = xterm_term(20, 5, 100);
+        p.advance(&mut t, setup);
+        assert_eq!(t.can_skip_plain_lines(), can, "{:?}", String::from_utf8_lossy(setup));
+    }
+    // Upstream's semantics: never.
+    let (t, _) = term(100);
+    assert!(!t.can_skip_plain_lines());
+}
+
+#[test]
+fn p27_skipped_plain_lines_move_the_cursor_and_the_saved_cursor_as_parsed_ones() {
+    // From the top, the middle and the bottom row, fewer lines than the rows below, as many, and
+    // more: the cursor, the saved cursor (it follows the lines into the history, P7), the wrap
+    // flags of the rows the cursor goes onto, and what a DECRC and a CPR-like read give after.
+    for start in [1, 3, 5] {
+        for n in [0, 1, 2, 4, 5, 9, 40] {
+            let setup = format!("\x1b[2;3H\x1b7{}\x1b[{start};1H", "w".repeat(45));
+            let (mut a, mut pa) = xterm_term(10, 5, 1_000);
+            let (mut b, mut pb) = xterm_term(10, 5, 1_000);
+            pa.advance(&mut a, setup.as_bytes());
+            pb.advance(&mut b, setup.as_bytes());
+            assert!(a.can_skip_plain_lines());
+            pa.advance(&mut a, &b"line\r\n".repeat(n));
+            b.skip_plain_lines(n);
+            let what = format!("from row {start}, {n} lines");
+            assert_eq!(a.grid().cursor.point, b.grid().cursor.point, "{what}");
+            assert_eq!(a.grid().saved_cursor.point, b.grid().saved_cursor.point, "{what}");
+            assert_eq!(a.xterm_cursor_x(), b.xterm_cursor_x(), "{what}");
+            let rows_moved_onto = (start..5).take(n);
+            for y in rows_moved_onto {
+                assert!(!b.grid()[Line(y)].wrapped(), "{what}: row {y} still wrapped");
+            }
+            assert!(b.can_skip_plain_lines(), "{what}");
+            for t in [(&mut a, &mut pa), (&mut b, &mut pb)] {
+                t.1.advance(t.0, b"\x1b8X");
+            }
+            assert_eq!(a.grid().cursor.point, b.grid().cursor.point, "{what}: after DECRC");
+        }
+    }
+}

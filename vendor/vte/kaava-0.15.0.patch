@@ -27,7 +27,19 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      }
  
      /// Synchronized update timeout.
-@@ -505,6 +511,61 @@
+@@ -293,6 +299,11 @@
+         &self.state.sync_state.timeout
+     }
+ 
++    /// Kaava P27: the parser is at rest (`Parser::is_ground`) and no synchronized update is held.
++    pub fn is_ground(&self) -> bool {
++        self.parser.is_ground() && self.state.sync_state.buffer.is_empty()
++    }
++
+     /// Process a new byte from the PTY.
+     #[inline]
+     pub fn advance<H>(&mut self, handler: &mut H, bytes: &[u8])
+@@ -505,6 +516,61 @@
      /// A character to be displayed.
      fn input(&mut self, _c: char) {}
  
@@ -89,7 +101,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      /// Set cursor to position.
      fn goto(&mut self, _line: i32, _col: usize) {}
  
-@@ -1162,6 +1223,8 @@
+@@ -1162,6 +1228,8 @@
      Hidden,
      /// Strikeout text.
      Strike,
@@ -98,7 +110,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      /// Cancel bold.
      CancelBold,
      /// Cancel bold and dim.
-@@ -1178,6 +1241,8 @@
+@@ -1178,6 +1246,8 @@
      CancelHidden,
      /// Cancel strikeout.
      CancelStrike,
@@ -107,7 +119,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      /// Set indexed foreground color.
      Foreground(Color),
      /// Set indexed background color.
-@@ -1203,9 +1268,182 @@
+@@ -1203,9 +1273,182 @@
      #[default]
      Ascii,
      SpecialCharacterAndLineDrawing,
@@ -290,7 +302,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
      /// Switch/Map character to the active charset. Ascii is the common case and
      /// for that we want to do as little as possible.
      #[inline]
-@@ -1247,6 +1485,8 @@
+@@ -1247,6 +1490,8 @@
                  '~' => '·',
                  _ => c,
              },
@@ -299,7 +311,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
          }
      }
  }
-@@ -1293,7 +1533,15 @@
+@@ -1293,7 +1538,15 @@
      }
  
      #[inline]
@@ -315,7 +327,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
          match byte {
              C0::HT => self.handler.put_tab(1),
              C0::BS => self.handler.backspace(),
-@@ -1303,6 +1551,13 @@
+@@ -1303,6 +1556,13 @@
              C0::SUB => self.handler.substitute(),
              C0::SI => self.handler.set_active_charset(CharsetIndex::G0),
              C0::SO => self.handler.set_active_charset(CharsetIndex::G1),
@@ -329,7 +341,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
              _ => debug!("[unhandled] execute byte={:02x}", byte),
          }
      }
-@@ -1322,11 +1577,13 @@
+@@ -1322,11 +1582,13 @@
  
      #[inline]
      fn unhook(&mut self) {
@@ -343,7 +355,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
          let terminator = if bell_terminated { "\x07" } else { "\x1b\\" };
  
          fn unhandled(params: &[&[u8]]) {
-@@ -1354,7 +1611,7 @@
+@@ -1354,7 +1616,7 @@
                          .flat_map(|x| str::from_utf8(x))
                          .collect::<Vec<&str>>()
                          .join(";")
@@ -352,7 +364,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
                          .to_owned();
                      self.handler.set_title(Some(title));
                      return;
-@@ -1533,6 +1790,7 @@
+@@ -1533,6 +1795,7 @@
          has_ignored_intermediates: bool,
          action: char,
      ) {
@@ -360,7 +372,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
          macro_rules! unhandled {
              () => {{
                  debug!(
-@@ -1557,15 +1815,29 @@
+@@ -1557,15 +1820,29 @@
  
          match (action, intermediates) {
              ('@', []) => handler.insert_blank(next_param_or(1) as usize),
@@ -397,7 +409,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
                  }
              },
              ('C', []) | ('a', []) => handler.move_forward(next_param_or(1) as usize),
-@@ -1626,6 +1898,35 @@
+@@ -1626,6 +1903,35 @@
  
                  handler.clear_screen(mode);
              },
@@ -433,7 +445,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
              ('K', []) => {
                  let mode = match next_param_or(0) {
                      0 => LineClearMode::Right,
-@@ -1700,6 +2001,8 @@
+@@ -1700,6 +2006,8 @@
              },
              ('n', []) => handler.device_status(next_param_or(0) as usize),
              ('P', []) => handler.delete_chars(next_param_or(1) as usize),
@@ -442,7 +454,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
              ('p', [b'$']) => {
                  let mode = next_param_or(0);
                  handler.report_mode(Mode::new(mode));
-@@ -1771,6 +2074,7 @@
+@@ -1771,6 +2079,7 @@
  
      #[inline]
      fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
@@ -450,7 +462,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
          macro_rules! unhandled {
              () => {{
                  debug!(
-@@ -1796,11 +2100,36 @@
+@@ -1796,11 +2105,36 @@
              }};
          }
  
@@ -489,7 +501,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
                  self.handler.carriage_return();
              },
              (b'H', []) => self.handler.set_horizontal_tabstop(),
-@@ -1846,7 +2175,8 @@
+@@ -1846,7 +2180,8 @@
              [7] => Some(Attr::Reverse),
              [8] => Some(Attr::Hidden),
              [9] => Some(Attr::Strike),
@@ -499,7 +511,7 @@ diff -ruN -x grid.json a/src/ansi.rs b/src/ansi.rs
              [22] => Some(Attr::CancelBoldDim),
              [23] => Some(Attr::CancelItalic),
              [24] => Some(Attr::CancelUnderline),
-@@ -1854,6 +2184,8 @@
+@@ -1854,6 +2189,8 @@
              [27] => Some(Attr::CancelReverse),
              [28] => Some(Attr::CancelHidden),
              [29] => Some(Attr::CancelStrike),
@@ -546,7 +558,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
  }
  
  impl Parser {
-@@ -77,6 +98,16 @@
+@@ -77,6 +98,27 @@
  }
  
  impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
@@ -557,13 +569,24 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
 +    pub fn set_xterm_utf8(&mut self, on: bool) {
 +        self.xterm_utf8 = on;
 +    }
++
++    /// Kaava P27: the parser is at rest: in the ground state, holding no part of a character, of
++    /// a C1 control or of a sequence from the last call. What it is given next is parsed as the
++    /// start of a stream would be.
++    pub fn is_ground(&self) -> bool {
++        self.state == State::Ground
++            && self.partial_utf8_len == 0
++            && !self.partial_c1
++            && self.utf8_skip == 0
++            && self.utf8_held_len == 0
++    }
 +}
 +
 +impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
      /// Create a new Parser with a custom size for the Operating System Command
      /// buffer.
      ///
-@@ -104,27 +135,18 @@
+@@ -104,27 +146,18 @@
      ///
      /// Requires a [`Perform`] implementation to handle the triggered actions.
      ///
@@ -600,7 +623,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
      }
  
      /// Partially advance the parser state.
-@@ -142,6 +164,101 @@
+@@ -142,6 +175,101 @@
          performer: &mut P,
          bytes: &[u8],
      ) -> usize {
@@ -702,7 +725,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
          let mut i = 0;
  
          // Handle partial codepoints from previous calls to `advance`.
-@@ -149,15 +266,24 @@
+@@ -149,15 +277,24 @@
              i += self.advance_partial_utf8(performer, bytes);
          }
  
@@ -734,7 +757,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
              }
          }
  
-@@ -370,8 +496,7 @@
+@@ -370,8 +507,7 @@
                  self.state = State::Ground
              },
              0x5D => {
@@ -744,7 +767,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
                  self.state = State::OscString
              },
              0x5E..=0x5F => self.state = State::SosPmApcString,
-@@ -411,8 +536,9 @@
+@@ -411,8 +547,9 @@
                  self.osc_end(performer, byte);
                  self.state = State::Ground
              },
@@ -755,7 +778,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
                  performer.execute(byte);
                  self.state = State::Ground
              },
-@@ -428,7 +554,20 @@
+@@ -428,7 +565,20 @@
                          return;
                      }
                  }
@@ -777,7 +800,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
              },
              _ => self.action_osc_put(byte),
          }
-@@ -548,14 +687,50 @@
+@@ -548,14 +698,50 @@
                  return;
              }
          }
@@ -832,7 +855,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
      }
  
      /// Reset escape sequence parameters and intermediates.
-@@ -588,6 +763,116 @@
+@@ -588,6 +774,116 @@
          }
      }
  
@@ -949,7 +972,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
      /// Advance the parser state from ground.
      ///
      /// The ground state is handled separately since it can only be left using
-@@ -597,7 +882,22 @@
+@@ -597,7 +893,22 @@
      fn advance_ground<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) -> usize {
          // Find the next escape character.
          let num_bytes = bytes.len();
@@ -973,7 +996,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
  
          // If the next character is ESC, just process it and short-circuit.
          if plain_chars == 0 {
-@@ -606,11 +906,27 @@
+@@ -606,11 +917,27 @@
              return 1;
          }
  
@@ -1002,7 +1025,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
                  // If there's another character, it must be escape so process it directly.
                  if processed < num_bytes {
                      self.state = State::Escape;
-@@ -644,7 +960,11 @@
+@@ -644,7 +971,11 @@
                          valid_bytes + len
                      },
                      None => {
@@ -1015,7 +1038,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
                              // Process bytes cut off by escape.
                              performer.print('�');
                              self.state = State::Escape;
-@@ -665,6 +985,17 @@
+@@ -665,6 +996,17 @@
          }
      }
  
@@ -1033,7 +1056,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
      /// Advance the parser while processing a partial utf8 codepoint.
      #[inline]
      fn advance_partial_utf8<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) -> usize {
-@@ -679,7 +1010,7 @@
+@@ -679,7 +1021,7 @@
              // If the entire buffer is valid, use the first character and continue parsing.
              Ok(parsed) => {
                  let c = unsafe { parsed.chars().next().unwrap_unchecked() };
@@ -1042,7 +1065,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
  
                  self.partial_utf8_len = 0;
                  c.len_utf8() - old_bytes
-@@ -695,10 +1026,12 @@
+@@ -695,10 +1037,12 @@
                          parsed.chars().next().unwrap_unchecked()
                      };
  
@@ -1057,7 +1080,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
                  }
  
                  match err.error_len() {
-@@ -720,8 +1053,22 @@
+@@ -720,8 +1064,22 @@
      /// Handle ground dispatch of print/execute for all characters in a string.
      #[inline]
      fn ground_dispatch<P: Perform>(performer: &mut P, text: &str) {
@@ -1081,7 +1104,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
                  '\x00'..='\x1f' | '\u{80}'..='\u{9f}' => performer.execute(c as u8),
                  _ => performer.print(c),
              }
-@@ -762,6 +1109,14 @@
+@@ -762,6 +1120,14 @@
      /// Draw a character to the screen and update states.
      fn print(&mut self, _c: char) {}
  
@@ -1096,7 +1119,7 @@ diff -ruN -x grid.json a/src/lib.rs b/src/lib.rs
      /// Execute a C0 or C1 control function.
      fn execute(&mut self, _byte: u8) {}
  
-@@ -944,7 +1299,11 @@
+@@ -944,7 +1310,11 @@
          match &dispatcher.dispatched[0] {
              Sequence::Osc(params, _) => {
                  assert_eq!(params.len(), MAX_OSC_PARAMS);
