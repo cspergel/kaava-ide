@@ -1463,17 +1463,12 @@ async fn a_hidden_tabs_cpr_is_answered_within_100_ms() {
     let mut ctl = Client::connect(srv.port, TOKEN).await;
     let answered = srv.manager.answered_bytes(id).unwrap();
     ctl.input(id, &format!("& '{CPR}' --every-ms 200 --count 5; Write-Output ('kaava-' + 'done')\r")).await;
-    wait_until("the helper to finish", || {
-        let mut out = Vec::new();
-        let a = srv.manager.attach(id).unwrap();
-        out.extend_from_slice(a.snapshot());
-        srv.manager.detach(id, a.subscriber);
-        String::from_utf8_lossy(&out).contains("kaava-done")
-    })
-    .await;
-    let a = srv.manager.attach(id).unwrap();
-    let text = String::from_utf8_lossy(a.snapshot()).into_owned();
-    srv.manager.detach(id, a.subscriber);
+    // Watched without attaching: an attachment is a live client while it lasts, and a query the
+    // helper sends then is left to it, unanswered (on a loaded machine a poll held across one made
+    // this test fail with `cpr timeout`).
+    let raw = || String::from_utf8_lossy(&srv.manager.raw_scrollback(id).unwrap()).into_owned();
+    wait_until("the helper to finish", || raw().contains("kaava-done")).await;
+    let text = raw();
     assert!(!text.contains("cpr timeout"), "a reply timed out: {text}");
     let delays: Vec<u64> = text
         .split("cpr ")

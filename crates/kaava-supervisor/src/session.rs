@@ -1386,6 +1386,18 @@ impl SessionManager {
         self.sessions.lock().unwrap().get(&id).map(|s| s.flags)
     }
 
+    /// A copy of session `id`'s raw scrollback (`None`: no such session), read without
+    /// subscribing. For tests and diagnostics that watch a session's output while who answers its
+    /// queries matters: an attachment, even one held for a moment, is a live client, and the
+    /// supervisor leaves the queries in output it receives to it.
+    pub fn raw_scrollback(&self, id: SessionId) -> Option<Vec<u8>> {
+        self.sessions.lock().unwrap().get(&id).map(|s| {
+            let mut out = Vec::with_capacity(s.scrollback.len());
+            s.scrollback.append_to(&mut out);
+            out
+        })
+    }
+
     /// Every reply byte the supervisor has answered session `id`'s queries with (`None`: no such
     /// session). For tests and diagnostics: who answered what.
     pub fn answered_bytes(&self, id: SessionId) -> Option<u64> {

@@ -226,7 +226,7 @@ async fn run_while_a_supervisor_is_alive_exits_and_leaves_it_alone() {
     let status = wait_with_timeout(&mut second, Duration::from_secs(10)).expect("a second `run` must exit, not serve");
     let mut err = String::new();
     second.stderr.take().unwrap().read_to_string(&mut err).unwrap();
-    assert!(status.success(), "{err}");
+    assert!(status.success(), "{status:?} {err}");
     assert!(err.contains("already running"), "{err}");
     assert_eq!(endpoint::read_live(state.path()), Some(ep.clone()), "the first supervisor keeps its endpoint");
 
@@ -482,31 +482,64 @@ fn stop_treats_a_reused_pid_as_not_running() {
 
 /// A supervisor that is shutting down has closed its port but is still running (closing its
 /// sessions, its exe still locked). `stop` must wait for it to exit rather than report it as not
-/// running. Stood in for by a process that exits by itself after about two seconds.
+/// running. Stood in for by a process that runs until the test ends it, once `stop` has said it is
+/// waiting and has gone on waiting for 2 s: so the stand-in is alive whenever `stop` looks, however
+/// slowly a loaded machine starts `stop` (a stand-in that left after 2 s by itself could be gone
+/// first, and `stop` then rightly said "not running").
 #[test]
 fn stop_waits_for_a_supervisor_that_is_already_shutting_down() {
-    let state = tempfile::tempdir().unwrap();
-    let mut exiting = Command::new(r"C:\Windows\System32\PING.EXE")
-        .args(["-n", "3", "127.0.0.1"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let closed_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let started = endpoint::process_started(exiting.id()).expect("the stand-in is running");
-    endpoint::write(state.path(), &Endpoint { port: closed_port, token: "t".into(), pid: exiting.id(), started }).unwrap();
-
-    let out = stop(state.path());
-    let err = String::from_utf8_lossy(&out.stderr);
-    let exited = exiting.try_wait().unwrap();
-    if exited.is_none() {
-        let _ = exiting.kill();
-        let _ = exiting.wait();
+    use std::io::{BufRead, BufReader};
+    /// Ends a process the test started, also when an assertion fails.
+    struct KillOnDrop(std::process::Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
     }
-    assert!(out.status.success(), "{err}");
-    assert!(err.contains("shutting down"), "{err}");
-    assert!(exited.is_some(), "stop returned while the supervisor was still running: {err}");
+    let state = tempfile::tempdir().unwrap();
+    let mut exiting = KillOnDrop(
+        Command::new(r"C:\Windows\System32\PING.EXE")
+            .args(["-n", "600", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let closed_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let started = endpoint::process_started(exiting.0.id()).expect("the stand-in is running");
+    endpoint::write(state.path(), &Endpoint { port: closed_port, token: "t".into(), pid: exiting.0.id(), started }).unwrap();
+
+    let mut stopping = KillOnDrop(
+        Command::new(EXE).arg("stop").env("KAAVA_STATE_DIR", state.path()).stdin(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap(),
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    let stderr = stopping.0.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let mut err = String::new();
+    while !err.contains("shutting down") {
+        match rx.recv_timeout(Duration::from_secs(60)) {
+            Ok(line) => err += &(line + "\n"),
+            Err(_) => panic!("stop did not say it is waiting: {err}"),
+        }
+    }
+    let waiting = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < waiting {
+        assert!(stopping.0.try_wait().unwrap().is_none(), "stop returned while the supervisor was still running: {err}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(exiting.0.try_wait().unwrap().is_none(), "the stand-in left by itself");
+    let _ = exiting.0.kill();
+    let _ = exiting.0.wait();
+    let status = wait_with_timeout(&mut stopping.0, Duration::from_secs(60)).expect("stop did not return once the supervisor exited");
+    err.extend(rx.iter().map(|line| line + "\n"));
+    assert!(status.success(), "{status:?} {err}");
+    assert!(err.contains("stopped"), "{err}");
 }
 
 #[test]
