@@ -101,12 +101,15 @@ pub struct RestoredRow {
     pub lost: bool,
     pub exit_code: Option<u32>,
     pub last_saved_at: Option<u64>,
+    pub save_screen: bool,
+    /// Whether it has a saved screen.
+    pub has_screen: bool,
 }
 
 /// Every ended or lost session a tab names, in creation order.
 pub fn restorable(db: &mut Db) -> Result<Vec<RestoredRow>> {
     let mut stmt = db.conn().prepare(
-        "SELECT uuid, program, cwd, cols, rows, state, exit_code, last_saved_at FROM sessions
+        "SELECT uuid, program, cwd, cols, rows, state, exit_code, last_saved_at, save_screen, uuid IN (SELECT session_uuid FROM snapshots) FROM sessions
          WHERE state IN ('exited', 'killed', 'lost') AND uuid IN (SELECT session_uuid FROM tabs) ORDER BY created_at, uuid",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -119,11 +122,13 @@ pub fn restorable(db: &mut Db) -> Result<Vec<RestoredRow>> {
             r.get::<_, String>(5)?,
             r.get::<_, Option<i64>>(6)?,
             r.get::<_, Option<i64>>(7)?,
+            r.get::<_, bool>(8)?,
+            r.get::<_, bool>(9)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (uuid, program, cwd, cols, rows, state, exit_code, saved) = row?;
+        let (uuid, program, cwd, cols, rows, state, exit_code, saved, save_screen, has_screen) = row?;
         let Some(program) = program_of(&program) else { continue };
         out.push(RestoredRow {
             uuid,
@@ -134,9 +139,37 @@ pub fn restorable(db: &mut Db) -> Result<Vec<RestoredRow>> {
             lost: state == "lost",
             exit_code: exit_code.and_then(|c| u32::try_from(c).ok()),
             last_saved_at: saved.and_then(|t| u64::try_from(t).ok()),
+            save_screen,
+            has_screen,
         });
     }
     Ok(out)
+}
+
+/// Whether new sessions in the folder `cwd` save their screens: its project's default (P5), on
+/// when it has none.
+pub fn project_saves(db: &mut Db, cwd: &str) -> Result<bool> {
+    Ok(db.conn().query_row("SELECT save_screens FROM projects WHERE path = ?1", [cwd], |r| r.get::<_, bool>(0)).optional()?.unwrap_or(true))
+}
+
+/// Session `uuid`'s screen is saved (`on`) or never: off, its saved screen is deleted at once,
+/// and its old frames go from the WAL.
+pub fn set_save_screen(db: &mut Db, uuid: &str, on: bool) -> Result<()> {
+    db.conn().execute("UPDATE sessions SET save_screen = ?2 WHERE uuid = ?1", params![uuid, on])?;
+    if !on {
+        super::expiry::clear_session(db, uuid)?;
+    }
+    Ok(())
+}
+
+/// The default for new sessions in the project of folder `path` (P5).
+pub fn set_project_save_screens(db: &mut Db, path: &str, on: bool) -> Result<()> {
+    let now = db.now_ms();
+    db.conn().execute(
+        "INSERT INTO projects (path, save_screens, created_at) VALUES (?1, ?2, ?3) ON CONFLICT(path) DO UPDATE SET save_screens = excluded.save_screens",
+        params![path, on, now],
+    )?;
+    Ok(())
 }
 
 /// A client name: 1-32 of `a-z`, `0-9`, `-`, `_`.

@@ -75,6 +75,17 @@ export function SessionMenu({ store, actions, anchor, session, onClose }: Props 
         <span class="lbl">Close tab</span>
         {facts?.alive && <span class="hint">kills it</span>}
       </button>
+      {store.restoreMode.value !== null && facts && (
+        <>
+          <div class="menu-sep" />
+          <button type="button" role="menuitemcheckbox" class="menu-row" aria-checked={!facts.saveScreen} onClick={() => pick(() => actions.setSaveScreen(session, !facts.saveScreen))}>
+            <span class="lbl">Don’t save this tab’s screen</span>
+          </button>
+          <button type="button" role="menuitem" class="menu-row" onClick={() => pick(() => actions.clearSaved(session))}>
+            <span class="lbl">Clear this tab’s saved screen</span>
+          </button>
+        </>
+      )}
     </Popover>
   );
 }

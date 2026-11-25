@@ -74,6 +74,10 @@
 //   bad value, two tabs at one position, a layout over 64 KiB) is an `error` and changes nothing.
 //   A `kill` of a restored session removes it, and every row the supervisor kept of it. `flush`
 //   saves every screen that changed since its last save, now; `flushed` says they are written.
+//   `set_save_screen` turns one session's saving off (its saved screen is deleted at once) or on;
+//   `set_project_save_screens` sets a project's default for new sessions; `clear_saved` deletes one
+//   session's saved screen, or (no `session_id`) every saved screen, title, command line and brief
+//   and every key, answered by `cleared`. A session with saving off says `save_screen: false`.
 // - Sizes (`spawn`, `resize`): a session's terminal is at most 1000 columns by 500 rows. A larger
 //   size is clamped to that (the console and the supervisor's terminal state both get the clamped
 //   one; nothing tells the client), and one with 0 columns or rows is refused with an `error`
@@ -100,6 +104,8 @@ export interface SessionInfo {
   key?: string;
   /** Present only on a session restored from the state database (FEATURE_PERSIST). */
   restored?: Restored;
+  /** Sent only as false (FEATURE_PERSIST): this session's screen is never saved. */
+  save_screen?: boolean;
 }
 
 /** What there is of a restored session's last screen. */
@@ -163,7 +169,10 @@ export type ClientMsg =
   | { type: 'save_window'; client: string; placement: WindowPlacement }
   | { type: 'save_layout'; client: string; tabs: TabRecord[]; layout: unknown }
   | { type: 'set_setting'; key: string; value: string }
-  | { type: 'flush' };
+  | { type: 'flush' }
+  | { type: 'set_save_screen'; session_id: SessionId; on: boolean }
+  | { type: 'set_project_save_screens'; path: string; on: boolean }
+  | { type: 'clear_saved'; session_id?: SessionId };
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
@@ -176,7 +185,8 @@ export type ServerMsg =
   | { type: 'error'; message: string }
   | SignalsMsg
   | StateMsg
-  | { type: 'flushed' };
+  | { type: 'flushed' }
+  | { type: 'cleared'; session_id?: SessionId };
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
@@ -244,6 +254,9 @@ export const msg = {
   saveLayout: (client: string, tabs: TabRecord[], layout: unknown): ClientMsg => ({ type: 'save_layout', client, tabs, layout }),
   setSetting: (key: string, value: string): ClientMsg => ({ type: 'set_setting', key, value }),
   flush: (): ClientMsg => ({ type: 'flush' }),
+  setSaveScreen: (session_id: SessionId, on: boolean): ClientMsg => ({ type: 'set_save_screen', session_id, on }),
+  setProjectSaveScreens: (path: string, on: boolean): ClientMsg => ({ type: 'set_project_save_screens', path, on }),
+  clearSaved: (session_id?: SessionId): ClientMsg => (session_id === undefined ? { type: 'clear_saved' } : { type: 'clear_saved', session_id }),
 };
 
 /**
@@ -280,7 +293,8 @@ const isRestored = (v: unknown): boolean =>
 const isSession = (v: unknown): v is SessionInfo =>
   isObj(v) && isId(v.session_id) && typeof v.title === 'string' && (v.program === 'claude' || v.program === 'shell') &&
   typeof v.alive === 'boolean' && isExitCode(v.exit_code) && (v.cwd === undefined || typeof v.cwd === 'string') &&
-  (v.key === undefined || isUuid(v.key)) && (v.restored === undefined || isRestored(v.restored));
+  (v.key === undefined || isUuid(v.key)) && (v.restored === undefined || isRestored(v.restored)) &&
+  (v.save_screen === undefined || typeof v.save_screen === 'boolean');
 /** A placement as the supervisor sends one: whole numbers, a size of at least 1. */
 export const isPlacement = (v: unknown): v is WindowPlacement =>
   isObj(v) && (v.monitor === undefined || typeof v.monitor === 'string') && isI32(v.x) && isI32(v.y) &&
@@ -330,6 +344,8 @@ export function parseServerMsg(text: string): ServerMsg | null {
       return typeof m.message === 'string' ? (m as ServerMsg) : null;
     case 'flushed':
       return m as ServerMsg;
+    case 'cleared':
+      return m.session_id === undefined || isId(m.session_id) ? (m as ServerMsg) : null;
     case 'state':
       return typeof m.restore_mode === 'string' && RESTORE_MODES.includes(m.restore_mode) &&
         isU32(m.retention_days) && (m.retention_days as number) >= 1 &&

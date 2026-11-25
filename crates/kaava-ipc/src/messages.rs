@@ -36,6 +36,10 @@ pub struct SessionInfo {
     /// process (`alive` is false). Sent only to a connection that sent [`ClientMsg::LoadState`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restored: Option<Restored>,
+    /// Sent only as `false` ([`FEATURE_PERSIST`]): this session's screen is never saved ("Don't save
+    /// this tab's screen"). Absent: it is (or the supervisor keeps no state).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_screen: Option<bool>,
 }
 
 /// What is known of a restored session ([`SessionInfo::restored`]).
@@ -174,6 +178,19 @@ pub enum ClientMsg {
     /// save, now (Windows is ending the session, or the window closes). Answered by
     /// [`ServerMsg::Flushed`] once they are written.
     Flush,
+    /// Optional ([`FEATURE_PERSIST`]): this session's screen is saved (`on`), or never ("Don't save
+    /// this tab's screen": its saved screen is deleted at once). No reply.
+    SetSaveScreen { session_id: SessionId, on: bool },
+    /// Optional ([`FEATURE_PERSIST`]): the default for new sessions in the project of folder `path`.
+    /// Sessions that exist keep their own. No reply.
+    SetProjectSaveScreens { path: String, on: bool },
+    /// Optional ([`FEATURE_PERSIST`]): deletes one session's saved screen (`session_id`), or every
+    /// saved screen, title, command line and brief and every key (none): really deleted (the
+    /// database's pages zeroed, its WAL truncated). Answered by [`ServerMsg::Cleared`].
+    ClearSaved {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<SessionId>,
+    },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -290,6 +307,11 @@ pub enum ServerMsg {
     /// Other replies may arrive before it.
     /// The reply to [`ClientMsg::Flush`]: every screen that changed is written.
     Flushed,
+    /// The reply to [`ClientMsg::ClearSaved`]: done.
+    Cleared {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<SessionId>,
+    },
     State {
         restore_mode: RestoreMode,
         retention_days: u32,

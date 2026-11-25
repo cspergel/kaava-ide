@@ -175,6 +175,73 @@ fn reseal_under_today(db: &mut Db, old: &[i64]) -> Result<usize> {
     Ok(moved)
 }
 
+/// Clear this tab's saved screen (P4): its snapshot deleted (zeroed, `secure_delete`), then the
+/// WAL truncated, so no old frame keeps it.
+pub fn clear_session(db: &mut Db, uuid: &str) -> Result<()> {
+    db.conn().execute("DELETE FROM snapshots WHERE session_uuid = ?1", [uuid])?;
+    db.conn().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    Ok(())
+}
+
+/// Clear saved screens, all of them (P4, the persistence research §4.4): every snapshot, sealed
+/// title, command line and brief deleted; the user's tab labels sealed again under a new key; every
+/// other key deleted (so any copy left anywhere is unreadable); then the WAL truncated and the
+/// freed pages given back. A live tab is saved again at its next save.
+pub fn clear_all(db: &mut Db) -> Result<()> {
+    // The labels, opened before their keys go.
+    let labels: Vec<(String, i64, String, Vec<u8>)> = {
+        let mut stmt = db.conn().prepare("SELECT client, position, session_uuid, label_sealed FROM tabs WHERE label_sealed IS NOT NULL")?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?
+    };
+    let labels: Vec<(String, i64, String, Option<Vec<u8>>)> = labels
+        .into_iter()
+        .map(|(c, p, u, b)| {
+            let plain = Sealed::from_column(&b).ok().and_then(|s| db.open_sealed(&s, Kind::Label, COLUMN_FORMAT, &u).ok());
+            (c, p, u, plain)
+        })
+        .collect();
+    let keys: Vec<i64> = {
+        let mut stmt = db.conn().prepare("SELECT id FROM keys")?;
+        stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+    };
+    db.conn().execute_batch("BEGIN IMMEDIATE;")?;
+    let cleared = (|| -> Result<()> {
+        let c = db.conn();
+        c.execute("DELETE FROM snapshots", [])?;
+        c.execute("UPDATE sessions SET title_sealed = NULL, cmdline_sealed = NULL", [])?;
+        c.execute("UPDATE agent_links SET brief_sealed = NULL, brief_at = NULL", [])?;
+        c.execute("DELETE FROM keys", [])?;
+        if let Some(k) = db.keys_mut() {
+            k.forget(&keys);
+        }
+        // A new key for today, whatever is sealed next; the labels under it.
+        let now = db.now_ms();
+        let day = super::keys::local_day(now);
+        let (conn, keys) = db.conn_and_keys();
+        if let Some(keys) = keys {
+            keys.today(conn, &day, now)?;
+        }
+        for (client, position, uuid, plain) in &labels {
+            let again = match plain {
+                Some(p) => Some(db.seal(Kind::Label, COLUMN_FORMAT, uuid, p)?.to_column()),
+                None => None, // would not open: it goes
+            };
+            db.conn().execute("UPDATE tabs SET label_sealed = ?1 WHERE client = ?2 AND position = ?3", params![again, client, position])?;
+        }
+        Ok(())
+    })();
+    match cleared {
+        Ok(()) => db.conn().execute_batch("COMMIT;")?,
+        Err(e) => {
+            let _ = db.conn().execute_batch("ROLLBACK;");
+            return Err(e);
+        }
+    }
+    db.conn().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    db.conn().execute_batch("PRAGMA incremental_vacuum;")?;
+    Ok(())
+}
+
 fn ids(v: &[i64]) -> String {
     v.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
 }

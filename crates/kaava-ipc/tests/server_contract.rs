@@ -9,7 +9,7 @@ fn entries(raw: &str) -> Vec<Value> {
 }
 
 fn info(session_id: u32, title: &str, program: Program, alive: bool, exit_code: Option<u32>) -> SessionInfo {
-    SessionInfo { session_id, title: title.into(), program, alive, exit_code, cwd: None, key: None, restored: None }
+    SessionInfo { session_id, title: title.into(), program, alive, exit_code, cwd: None, key: None, restored: None, save_screen: None }
 }
 
 const KEY_1: &str = "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab";
@@ -90,6 +90,9 @@ fn expected(name: &str) -> ServerMsg {
             settings: [("ambient", "on"), ("theme", "dark")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
         },
         "flushed" => ServerMsg::Flushed,
+        "cleared" => ServerMsg::Cleared { session_id: Some(3) },
+        "cleared_all" => ServerMsg::Cleared { session_id: None },
+        "spawned_save_off" => ServerMsg::Spawned { session: SessionInfo { save_screen: Some(false), ..with_key(claude(), KEY_1) } },
         "state_empty" => ServerMsg::State { restore_mode: RestoreMode::Nothing, retention_days: 30, window: None, tabs: vec![], layout: None, settings: Default::default() },
         "error_unauthorized" => ServerMsg::Error { message: "unauthorized".into() },
         "error" => ServerMsg::Error { message: "already attached to session 3".into() },

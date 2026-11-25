@@ -46,6 +46,9 @@
       "layout": { "preset": "focus", "split": { "mode": "side", "ratio": 0.5 } },
       "settings": { "ambient": "on", "theme": "dark" } } },
   { "name": "flushed",          "json": { "type": "flushed" } },
+  { "name": "cleared",          "json": { "type": "cleared", "session_id": 3 } },
+  { "name": "cleared_all",      "json": { "type": "cleared" } },
+  { "name": "spawned_save_off", "json": { "type": "spawned", "session": { "session_id": 1, "title": "S01 · Claude Code", "program": "claude", "alive": true, "exit_code": null, "key": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab", "save_screen": false } } },
   { "name": "state_empty",      "json": { "type": "state", "restore_mode": "nothing", "retention_days": 30, "tabs": [], "settings": {} } },
   { "name": "error_unauthorized", "json": { "type": "error", "message": "unauthorized" } },
   { "name": "error",            "json": { "type": "error", "message": "already attached to session 3" } }

@@ -644,6 +644,7 @@ function syncSessions(): void {
     (t): SessionFacts => ({
       id: t.view.info.session_id, title: t.view.info.title, program: t.view.info.program, folder: t.view.info.cwd ?? null, project: t.project,
       alive: t.view.info.alive && !t.orphan, exitCode: t.view.info.exit_code, orphan: t.orphan,
+      saveScreen: t.view.info.save_screen !== false,
     }),
   );
 }
@@ -1109,6 +1110,7 @@ function appAction(action: AppAction): void {
 function onState(m: StateMsg): void {
   placer.placeOnce(m.window ?? null);
   store.restoreMode.value = m.restore_mode;
+  store.retentionDays.value = m.retention_days;
   const local = {
     keys: (): string[] => {
       try {
@@ -1612,7 +1614,26 @@ const actions: Actions = {
   setRestoreMode: (mode) => {
     if (store.restoreMode.peek() === null || store.restoreMode.peek() === mode) return;
     store.restoreMode.value = mode;
-    if (link === 'open') send(msg.setSetting('restore_mode', mode));
+    if (link !== 'open') return;
+    send(msg.setSetting('restore_mode', mode));
+    // A mode that restores no screens keeps none (as Windows Terminal's persistedLayout).
+    if (mode !== 'tabs_and_screens') send(msg.clearSaved());
+  },
+  setSaveScreen: (id, on) => {
+    const tab = tabs.get(id);
+    if (!tab || link !== 'open') return;
+    tab.view.info.save_screen = on ? undefined : false;
+    send(msg.setSaveScreen(id, on));
+    syncSessions();
+  },
+  clearSaved: (id) => {
+    if (link !== 'open' || !keepsState()) return;
+    if (id !== undefined) {
+      send(msg.clearSaved(id));
+      return;
+    }
+    const ok = typeof window.confirm === 'function' && window.confirm('Clear every saved screen? The tabs stay; their last screens are deleted.');
+    if (ok) send(msg.clearSaved());
   },
   feed: (event) => store.feed(event),
 };

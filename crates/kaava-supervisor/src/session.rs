@@ -598,6 +598,8 @@ struct SaveState {
     stop: bool,
     /// Whether screens are saved at all (the restore mode is Tabs and screens).
     on: bool,
+    /// Sessions whose screen is never saved ("Don't save this tab's screen").
+    off: std::collections::HashSet<SessionId>,
     /// Times the thread woke (tests, and gate E2: none while nothing is dirty).
     wakeups: u64,
     /// Screens taken (at a deadline, at an exit or at a flush).
@@ -610,15 +612,32 @@ impl SaveTimers {
         Self { sessions: Arc::downgrade(sessions), store, state: Mutex::new(state), wake: Condvar::new() }
     }
 
-    /// A new session (`sessions` locked).
-    fn added(&self, id: SessionId) {
+    /// A new session (`sessions` locked); `screen`: its screen is saved (its project's default).
+    fn added(&self, id: SessionId, screen: bool) {
         let mut st = self.state.lock().unwrap();
-        let on = st.on;
-        st.schedule.add(id, on);
+        if !screen {
+            st.off.insert(id);
+        }
+        let saves = st.on && screen;
+        st.schedule.add(id, saves);
+    }
+
+    /// Saving turned on or off for one session.
+    fn set_session(&self, id: SessionId, screen: bool) {
+        let mut st = self.state.lock().unwrap();
+        if screen {
+            st.off.remove(&id);
+        } else {
+            st.off.insert(id);
+        }
+        let saves = st.on && screen;
+        st.schedule.set_saves(id, saves);
     }
 
     fn removed(&self, id: SessionId) {
-        self.state.lock().unwrap().schedule.remove(id);
+        let mut st = self.state.lock().unwrap();
+        st.schedule.remove(id);
+        st.off.remove(&id);
     }
 
     /// Output delivered (`sessions` locked): its deadline, armed if it is earlier than the one
@@ -658,7 +677,7 @@ impl SaveTimers {
         let id = s.info.session_id;
         let due = {
             let st = self.state.lock().unwrap();
-            st.on && st.schedule.dirty().contains(&id)
+            st.on && !st.off.contains(&id) && st.schedule.dirty().contains(&id)
         };
         if due {
             self.save(s, now);
@@ -748,7 +767,8 @@ impl SaveTimers {
         let mut st = self.state.lock().unwrap();
         st.on = on;
         for id in ids {
-            st.schedule.set_saves(id, on);
+            let saves = on && !st.off.contains(&id);
+            st.schedule.set_saves(id, saves);
         }
     }
 
@@ -1673,7 +1693,20 @@ impl SessionManager {
                     exit_code: r.exit_code,
                     cwd: r.cwd,
                     key: Some(r.uuid),
-                    restored: Some(Restored { saved_at: r.last_saved_at, screen: SavedScreen::None, lost: r.lost }),
+                    restored: Some(Restored {
+                        saved_at: r.last_saved_at,
+                        screen: if r.has_screen {
+                            SavedScreen::Saved
+                        } else if !r.save_screen {
+                            SavedScreen::Off
+                        } else if r.last_saved_at.is_some() {
+                            SavedScreen::Expired
+                        } else {
+                            SavedScreen::None
+                        },
+                        lost: r.lost,
+                    }),
+                    save_screen: (!r.save_screen).then_some(false),
                 };
                 let mut s = Session::restored(info, r.cols, r.rows);
                 s.store = Some(Arc::clone(&store));
@@ -1689,6 +1722,56 @@ impl SessionManager {
         if let Some(saver) = &self.saver {
             let ids: Vec<SessionId> = self.sessions.lock().unwrap().keys().copied().collect();
             saver.set_on(mode == RestoreMode::TabsAndScreens, ids.into_iter());
+        }
+    }
+
+    /// Session `id`'s screen saved, or never ("Don't save this tab's screen": its saved screen is
+    /// deleted at once). The session says so (`SessionInfo::save_screen`).
+    pub fn set_save_screen(&self, id: SessionId, on: bool) -> Result<()> {
+        let key = {
+            let mut map = self.sessions.lock().unwrap();
+            let s = map.get_mut(&id).ok_or_else(|| anyhow!("no session {id}"))?;
+            s.info.save_screen = (!on).then_some(false);
+            if let Some(r) = s.info.restored.as_mut()
+                && !on
+            {
+                r.screen = SavedScreen::Off;
+            }
+            s.info.key.clone()
+        };
+        if let Some(saver) = &self.saver {
+            saver.set_session(id, on);
+        }
+        if let (Some(store), Some(key)) = (&self.store, key) {
+            store.submit(move |db| log_failure("a session's saving", records::set_save_screen(db, &key, on)));
+        }
+        Ok(())
+    }
+
+    /// Clears one session's saved screen (`Some(id)`), or every saved screen, title, command line
+    /// and brief, and every key (`None`). Returns once it is done.
+    pub fn clear_saved(&self, id: Option<SessionId>) -> Result<()> {
+        let store = self.store.as_ref().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))?;
+        match id {
+            Some(id) => {
+                let key = {
+                    let mut map = self.sessions.lock().unwrap();
+                    let s = map.get_mut(&id).ok_or_else(|| anyhow!("no session {id}"))?;
+                    if let Some(r) = s.info.restored.as_mut() {
+                        r.screen = SavedScreen::Expired;
+                    }
+                    s.info.key.clone().ok_or_else(|| anyhow!("session {id} has no key"))?
+                };
+                store.exec(move |db| crate::state::expiry::clear_session(db, &key))
+            }
+            None => {
+                for s in self.sessions.lock().unwrap().values_mut() {
+                    if let Some(r) = s.info.restored.as_mut() {
+                        r.screen = SavedScreen::Expired;
+                    }
+                }
+                store.exec(crate::state::expiry::clear_all)
+            }
         }
     }
 
@@ -1744,7 +1827,15 @@ impl SessionManager {
         let cwd = Some(spec.cwd.to_string_lossy().into_owned());
         // Its stable key (`SessionInfo::key`): random, so neither the counter nor the run repeats it.
         let key = Some(new_key());
-        let info = SessionInfo { session_id: id, title: format!("S{id:02} · {label}"), program, alive: true, exit_code: None, cwd, key, restored: None };
+        // Whether its screen is saved: its project's default (P5), on without a state database.
+        let screen = match &self.store {
+            Some(store) => {
+                let cwd = spec.cwd.to_string_lossy().into_owned();
+                store.exec(move |db| records::project_saves(db, &cwd)).unwrap_or(true)
+            }
+            None => true,
+        };
+        let info = SessionInfo { session_id: id, title: format!("S{id:02} · {label}"), program, alive: true, exit_code: None, cwd, key, restored: None, save_screen: None };
         {
             let mut map = self.sessions.lock().unwrap();
             // Checked under the lock `kill_all` sets it with, so `kill_all` sees every session
@@ -1760,7 +1851,10 @@ impl SessionManager {
             session.store = self.store.clone();
             session.saver = self.saver.clone();
             if let Some(saver) = &self.saver {
-                saver.added(id);
+                saver.added(id, screen);
+            }
+            if !screen {
+                session.info.save_screen = Some(false);
             }
             map.insert(id, session);
         }
@@ -2215,7 +2309,7 @@ mod tests {
     use crate::signals::spinner_only;
 
     fn info(id: SessionId) -> SessionInfo {
-        SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None }
+        SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None }
     }
 
     /// Sessions with no process (only `alive` matters to these tests), each with `subscribers`.

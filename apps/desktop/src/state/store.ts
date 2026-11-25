@@ -54,6 +54,8 @@ export interface SessionFacts {
   exitCode: number | null;
   /** Its supervisor is gone: shown ended until closed. */
   orphan: boolean;
+  /** Its screen is saved (off: "Don't save this tab's screen"). */
+  saveScreen: boolean;
 }
 
 /** What the chrome may ask for; main.ts carries each out. */
@@ -79,6 +81,10 @@ export interface Actions {
   setAmbient(on: boolean): void;
   /** What a relaunch brings back (the supervisor's `restore_mode` setting). */
   setRestoreMode(mode: RestoreMode): void;
+  /** A session's screen saved, or never (its saved screen deleted at once). */
+  setSaveScreen(session: SessionId, on: boolean): void;
+  /** Deletes a session's saved screen, or (none) every saved screen, after asking. */
+  clearSaved(session?: SessionId): void;
   /** The caption buttons of Kaava's own title bar (plan Task 11). */
   minimize(): void;
   toggleMaximize(): void;
@@ -146,6 +152,8 @@ export interface Store {
   ambient: Signal<boolean>;
   /** What a relaunch brings back; null while the supervisor keeps no state (Customize then has no such row). */
   restoreMode: Signal<RestoreMode | null>;
+  /** How many days a saved screen is kept after its tab ends (the supervisor's); null without one. */
+  retentionDays: Signal<number | null>;
   /** The window is maximized (the caption's middle button shows Restore). main.ts follows the window. */
   maximized: Signal<boolean>;
   /** The terminal font read from Windows Terminal (Customize says which), null until read. */
@@ -212,6 +220,7 @@ export function createStore(opts: { layout?: Layout; theme?: Theme; ambient?: bo
     osDark: signal(true),
     ambient: signal(opts.ambient ?? true),
     restoreMode: signal<RestoreMode | null>(null),
+    retentionDays: signal<number | null>(null),
     maximized: signal(false),
     terminalFont: signal<TerminalFont | null>(null),
     narrow,

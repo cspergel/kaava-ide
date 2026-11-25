@@ -42,6 +42,10 @@ fn expected(name: &str) -> ClientMsg {
         },
         "set_setting" => ClientMsg::SetSetting { key: "theme".into(), value: "dark".into() },
         "flush" => ClientMsg::Flush,
+        "set_save_screen" => ClientMsg::SetSaveScreen { session_id: 3, on: false },
+        "set_project_save_screens" => ClientMsg::SetProjectSaveScreens { path: r"C:\work".into(), on: false },
+        "clear_saved" => ClientMsg::ClearSaved { session_id: Some(3) },
+        "clear_saved_all" => ClientMsg::ClearSaved { session_id: None },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
@@ -49,7 +53,7 @@ fn expected(name: &str) -> ClientMsg {
 #[test]
 fn client_messages_match_shared_fixture_in_both_directions() {
     let fx = fixture();
-    assert_eq!(fx.len(), 19, "every ClientMsg variant needs a fixture entry");
+    assert_eq!(fx.len(), 23, "every ClientMsg variant needs a fixture entry");
     for (name, json) in fx {
         let want = expected(&name);
         let parsed: ClientMsg =
@@ -94,6 +98,7 @@ fn server_messages_have_the_shape_the_frontend_switches_on() {
         cwd: None,
         key: None,
         restored: None,
+        save_screen: None,
     };
     assert_eq!(
         serde_json::to_value(ServerMsg::Spawned { session: info }).unwrap(),
@@ -110,7 +115,7 @@ fn server_messages_have_the_shape_the_frontend_switches_on() {
 }
 
 fn claude_info() -> SessionInfo {
-    SessionInfo { session_id: 1, title: "S01 · Claude".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None, restored: None }
+    SessionInfo { session_id: 1, title: "S01 · Claude".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None }
 }
 
 #[test]

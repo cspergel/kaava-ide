@@ -557,6 +557,28 @@ impl Conn {
                 }
                 self.store()?.submit(move |db| log_failure("a setting", records::set_setting(db, &key, &value)));
             }
+            ClientMsg::SetSaveScreen { session_id, on } => {
+                self.store()?;
+                manager.set_save_screen(session_id, on)?;
+            }
+            ClientMsg::SetProjectSaveScreens { path, on } => {
+                if path.is_empty() || path.len() > 4096 {
+                    bail!("bad project folder");
+                }
+                self.store()?.submit(move |db| log_failure("a project's default", records::set_project_save_screens(db, &path, on)));
+            }
+            ClientMsg::ClearSaved { session_id } => {
+                self.store()?;
+                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                tokio::spawn(async move {
+                    let reply = match tokio::task::spawn_blocking(move || manager.clear_saved(session_id)).await {
+                        Ok(Ok(())) => ServerMsg::Cleared { session_id },
+                        Ok(Err(e)) => ServerMsg::Error { message: format!("clear failed: {e:#}") },
+                        Err(e) => ServerMsg::Error { message: format!("clear failed: {e}") },
+                    };
+                    backlog.send(reply);
+                });
+            }
             ClientMsg::Flush => {
                 self.store()?;
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
@@ -755,7 +777,7 @@ mod tests {
     /// A lane of live session `id` in `backlog`, starting with its `Attached` and empty replay.
     fn opened(backlog: &Backlog, id: u32) -> Arc<Lane> {
         let lane = Lane::new(u64::from(id), id);
-        let info = SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None };
+        let info = SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None };
         backlog.open(&lane, info, 0, encode_output(id, b""));
         lane
     }

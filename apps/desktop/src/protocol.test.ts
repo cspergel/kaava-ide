@@ -34,6 +34,10 @@ const built: Record<string, ClientMsg> = {
   ),
   set_setting: msg.setSetting('theme', 'dark'),
   flush: msg.flush(),
+  set_save_screen: msg.setSaveScreen(3, false),
+  set_project_save_screens: msg.setProjectSaveScreens('C:\\work', false),
+  clear_saved: msg.clearSaved(3),
+  clear_saved_all: msg.clearSaved(),
 };
 
 describe('client messages', () => {
@@ -72,7 +76,7 @@ describe('parseServerMsg', () => {
       expect(parsed, f.name).toEqual(f.json);
       tags.add(parsed!.type);
     }
-    expect([...tags].sort()).toEqual(['activity', 'attached', 'error', 'exited', 'flushed', 'kitty', 'sessions', 'signals', 'spawned', 'state', 'welcome']);
+    expect([...tags].sort()).toEqual(['activity', 'attached', 'cleared', 'error', 'exited', 'flushed', 'kitty', 'sessions', 'signals', 'spawned', 'state', 'welcome']);
   });
   it('keeps exit codes above 2^31 (NTSTATUS values such as 0xC000013A) exact', () => {
     const f = serverFixtures.find((x) => x.name === 'sessions')!;
@@ -159,6 +163,15 @@ describe('parseServerMsg', () => {
     }
     const welcome = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'welcome_persist')!.json));
     expect(welcome?.type === 'welcome' && welcome.features).toContain(FEATURE_PERSIST);
+  });
+  it("takes a session's save_screen only as a boolean, and cleared with a session id or none", () => {
+    const off = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'spawned_save_off')!.json));
+    expect(off?.type === 'spawned' && off.session.save_screen).toBe(false);
+    const session = { session_id: 1, title: 'S01', program: 'shell', alive: true, exit_code: null };
+    for (const bad of ['no', 0, null]) expect(parseServerMsg(JSON.stringify({ type: 'spawned', session: { ...session, save_screen: bad } })), String(bad)).toBeNull();
+    expect(parseServerMsg('{"type":"cleared","session_id":3}')).toEqual({ type: 'cleared', session_id: 3 });
+    expect(parseServerMsg('{"type":"cleared"}')).toEqual({ type: 'cleared' });
+    expect(parseServerMsg('{"type":"cleared","session_id":-1}')).toBeNull();
   });
   it('rejects text that is not a server message', () => {
     expect(parseServerMsg('not json')).toBeNull();

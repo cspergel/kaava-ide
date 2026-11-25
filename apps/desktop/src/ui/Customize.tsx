@@ -125,6 +125,11 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
               </button>
             ))}
           </div>
+          <div class="menu-note">Saved screens are kept for {store.retentionDays.value ?? 7} days after a tab ends.</div>
+          <button type="button" role="menuitem" class="menu-row" data-clear-saved onClick={() => actions.clearSaved()}>
+            <span class="lbl">Clear saved screens…</span>
+          </button>
+          <div class="menu-note">Kaava’s saved screens are encrypted. Claude Code keeps its own transcripts.</div>
         </>
       )}
     </Popover>

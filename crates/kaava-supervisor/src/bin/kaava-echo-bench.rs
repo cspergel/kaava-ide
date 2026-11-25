@@ -551,7 +551,7 @@ impl Bench {
                         }
                     }
                     ServerMsg::Error { message } => self.errors.push(message),
-                    ServerMsg::Welcome { .. } | ServerMsg::Sessions { .. } | ServerMsg::Kitty { .. } | ServerMsg::Activity { .. } | ServerMsg::Signals { .. } | ServerMsg::State { .. } | ServerMsg::Flushed => {}
+                    ServerMsg::Welcome { .. } | ServerMsg::Sessions { .. } | ServerMsg::Kitty { .. } | ServerMsg::Activity { .. } | ServerMsg::Signals { .. } | ServerMsg::State { .. } | ServerMsg::Flushed | ServerMsg::Cleared { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

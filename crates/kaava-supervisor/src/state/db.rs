@@ -160,6 +160,11 @@ impl Db {
         self.keys.as_mut()
     }
 
+    /// The connection and the keys at once (a key made inside a transaction).
+    pub(crate) fn conn_and_keys(&mut self) -> (&Connection, Option<&mut Keys>) {
+        (&self.conn, self.keys.as_mut())
+    }
+
     /// Seals `plain` as a record of `kind` and `format` for the session `session_uuid`, under
     /// today's key (made, wrapped and stored if this is the day's first seal).
     pub fn seal(&mut self, kind: Kind, format: u32, session_uuid: &str, plain: &[u8]) -> Result<Sealed> {

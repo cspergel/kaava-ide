@@ -217,3 +217,65 @@ describe('the screens are saved before the window goes', () => {
     expect(ws.sent.some((m) => m.type === 'flush')).toBe(false);
   });
 });
+
+describe("saved screens: Clear, and “Don't save this tab's screen” (Task 9)", () => {
+  const openMenu = (): void => document.querySelector<HTMLButtonElement>('#terminal [data-opens="session"], [data-opens="session"]')!.click();
+  const menuRow = (label: string): HTMLButtonElement | undefined =>
+    [...document.querySelectorAll<HTMLButtonElement>('#overlays [role="menu"] button')].find((b) => b.querySelector('.lbl')?.textContent === label);
+  const openCustomize = (): void => document.querySelector<HTMLButtonElement>('[data-opens="customize"]')!.click();
+
+  it("the tab's menu turns its saving off and on, and clears its saved screen", async () => {
+    const ws = await relaunch({ tabs: [tab(1, 0)] }, [kept(1, 'shell', false)]);
+    openMenu();
+    const row = menuRow('Don’t save this tab’s screen')!;
+    expect(row.getAttribute('aria-checked')).toBe('false');
+    row.click();
+    expect(ws.sent.at(-1)).toEqual({ type: 'set_save_screen', session_id: 1, on: false });
+    openMenu();
+    expect(menuRow('Don’t save this tab’s screen')!.getAttribute('aria-checked')).toBe('true');
+    menuRow('Don’t save this tab’s screen')!.click();
+    expect(ws.sent.at(-1)).toEqual({ type: 'set_save_screen', session_id: 1, on: true });
+    openMenu();
+    menuRow('Clear this tab’s saved screen')!.click();
+    expect(ws.sent.at(-1)).toEqual({ type: 'clear_saved', session_id: 1 });
+  });
+
+  it('a session kept with saving off shows it checked', async () => {
+    await relaunch({ tabs: [tab(1, 0)] }, [{ ...kept(1, 'shell', false), save_screen: false }]);
+    openMenu();
+    expect(menuRow('Don’t save this tab’s screen')!.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('Clear saved screens asks first; only a yes clears them all', async () => {
+    const ws = await relaunch({ retention_days: 30 }, []);
+    openCustomize();
+    expect(document.querySelector('#overlays')!.textContent).toContain('kept for 30 days');
+    expect(document.querySelector('#overlays')!.textContent).toContain('Kaava’s saved screens are encrypted. Claude Code keeps its own transcripts.');
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal('confirm', confirm);
+    document.querySelector<HTMLButtonElement>('[data-clear-saved]')!.click();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(ws.sent.some((m) => m.type === 'clear_saved'), 'cleared without a yes').toBe(false);
+    confirm.mockReturnValue(true);
+    document.querySelector<HTMLButtonElement>('[data-clear-saved]')!.click();
+    expect(ws.sent.at(-1)).toEqual({ type: 'clear_saved' });
+  });
+
+  it('switching to a mode that restores no screens clears them; back to Tabs and screens does not', async () => {
+    const ws = await relaunch({}, []);
+    openCustomize();
+    const modes = () => [...document.querySelectorAll<HTMLButtonElement>('[aria-labelledby="cz-restore"] [role="menuitemradio"]')];
+    modes()[1].click(); // Tabs
+    expect(ws.sent.slice(-2)).toEqual([{ type: 'set_setting', key: 'restore_mode', value: 'tabs' }, { type: 'clear_saved' }]);
+    modes()[2].click(); // Tabs and screens
+    expect(ws.sent.at(-1)).toEqual({ type: 'set_setting', key: 'restore_mode', value: 'tabs_and_screens' });
+  });
+
+  it('a supervisor that keeps no state offers none of it', async () => {
+    const ws = await startApp(['focus', 'kitty', 'pause', 'snapshot']);
+    ws.receive({ type: 'sessions', sessions: [kept(1, 'shell', false)] });
+    openMenu();
+    expect(menuRow('Don’t save this tab’s screen')).toBeUndefined();
+    expect(menuRow('Clear this tab’s saved screen')).toBeUndefined();
+  });
+});
