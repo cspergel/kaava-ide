@@ -1,6 +1,6 @@
 //! Server → client contract, shared with the frontend (`apps/desktop/src/protocol.test.ts`): the
 //! frontend parses exactly these messages and decodes exactly these output frames.
-use kaava_ipc::{Program, Progress, ServerMsg, SessionInfo, decode_output, encode_output};
+use kaava_ipc::{Program, Progress, RestoreMode, Restored, SavedScreen, ServerMsg, SessionInfo, TabRecord, WindowPlacement, decode_output, encode_output};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -9,7 +9,7 @@ fn entries(raw: &str) -> Vec<Value> {
 }
 
 fn info(session_id: u32, title: &str, program: Program, alive: bool, exit_code: Option<u32>) -> SessionInfo {
-    SessionInfo { session_id, title: title.into(), program, alive, exit_code, cwd: None, key: None }
+    SessionInfo { session_id, title: title.into(), program, alive, exit_code, cwd: None, key: None, restored: None }
 }
 
 const KEY_1: &str = "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab";
@@ -61,6 +61,35 @@ fn expected(name: &str) -> ServerMsg {
         "kitty_off" => ServerMsg::Kitty { session_id: u32::MAX, flags: 0 },
         "exited" => ServerMsg::Exited { session_id: 2, exit_code: Some(0) },
         "exited_no_code" => ServerMsg::Exited { session_id: 3, exit_code: None },
+        "welcome_persist" => ServerMsg::Welcome {
+            supervisor_version: "0.0.1".into(),
+            features: vec!["focus".into(), "kitty".into(), "pause".into(), "snapshot".into(), "signals".into(), kaava_ipc::FEATURE_PERSIST.into()],
+        },
+        "sessions_restored" => ServerMsg::Sessions {
+            sessions: vec![
+                SessionInfo {
+                    alive: false,
+                    restored: Some(Restored { saved_at: None, screen: SavedScreen::None, lost: true }),
+                    ..with_key(in_dir(claude(), r"C:\Users\me\work\App"), KEY_1)
+                },
+                SessionInfo {
+                    restored: Some(Restored { saved_at: Some(1_764_072_000_000), screen: SavedScreen::Saved, lost: false }),
+                    ..with_key(info(2, "S02 · Shell", Program::Shell, false, Some(0)), KEY_2)
+                },
+            ],
+        },
+        "state" => ServerMsg::State {
+            restore_mode: RestoreMode::TabsAndScreens,
+            retention_days: 7,
+            window: Some(WindowPlacement { monitor: Some(r"\\.\DISPLAY2".into()), x: -1928, y: -8, width: 1600, height: 900, dpi: 144, maximized: true }),
+            tabs: vec![
+                TabRecord { position: 0, session_key: KEY_1.into(), project: Some(r"C:\work\App".into()) },
+                TabRecord { position: 1, session_key: KEY_2.into(), project: None },
+            ],
+            layout: Some(serde_json::json!({"preset": "focus", "split": {"mode": "side", "ratio": 0.5}})),
+            settings: [("ambient", "on"), ("theme", "dark")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        },
+        "state_empty" => ServerMsg::State { restore_mode: RestoreMode::Nothing, retention_days: 30, window: None, tabs: vec![], layout: None, settings: Default::default() },
         "error_unauthorized" => ServerMsg::Error { message: "unauthorized".into() },
         "error" => ServerMsg::Error { message: "already attached to session 3".into() },
         other => panic!("fixture entry {other:?} has no expected value"),
@@ -144,6 +173,39 @@ fn a_session_from_an_older_supervisor_has_no_key_and_is_sent_without_one() {
     let mut wrong = fixture_json("spawned_key");
     wrong["session"]["key"] = serde_json::json!(5);
     assert!(serde_json::from_value::<ServerMsg>(wrong).is_err(), "a key that is not a string");
+}
+
+/// A restored session reads in a protocol-v1 client too (which never asks for one, but may be sent
+/// a list by a newer supervisor's mistake): the field is additive.
+#[test]
+fn a_protocol_v1_client_reads_a_restored_session() {
+    assert!(serde_json::from_value::<Vec<V1SessionInfo>>(fixture_json("sessions_restored")["sessions"].clone()).is_ok());
+    let ServerMsg::Sessions { sessions } = serde_json::from_value(fixture_json("sessions")).unwrap() else { panic!("not sessions") };
+    assert!(sessions.iter().all(|s| s.restored.is_none()), "a session from an older supervisor is not restored");
+    let back = serde_json::to_value(&sessions[0]).unwrap();
+    assert!(back.get("restored").is_none(), "an absent restored is left out, not sent as null: {back}");
+}
+
+/// Every restored screen state has its name, and an unknown one does not parse.
+#[test]
+fn restored_screens_have_the_names_the_frontend_switches_on() {
+    for (screen, name) in [
+        (SavedScreen::Saved, "saved"),
+        (SavedScreen::None, "none"),
+        (SavedScreen::Off, "off"),
+        (SavedScreen::Expired, "expired"),
+        (SavedScreen::Unreadable, "unreadable"),
+        (SavedScreen::Damaged, "damaged"),
+    ] {
+        assert_eq!(serde_json::to_value(screen).unwrap(), serde_json::json!(name));
+    }
+    assert!(serde_json::from_value::<SavedScreen>(serde_json::json!("lost")).is_err());
+    for (mode, name) in [(RestoreMode::Nothing, "nothing"), (RestoreMode::Tabs, "tabs"), (RestoreMode::TabsAndScreens, "tabs_and_screens")] {
+        assert_eq!(serde_json::to_value(mode).unwrap(), serde_json::json!(name));
+    }
+    // A restored session with no `lost` is not lost.
+    let r: Restored = serde_json::from_value(serde_json::json!({"screen": "none"})).unwrap();
+    assert_eq!(r, Restored { saved_at: None, screen: SavedScreen::None, lost: false });
 }
 
 #[test]

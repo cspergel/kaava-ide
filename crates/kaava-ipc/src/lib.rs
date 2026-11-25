@@ -8,4 +8,7 @@ pub mod paths;
 
 pub use endpoint::Endpoint;
 pub use frame::{decode_output, encode_output};
-pub use messages::{ClientMsg, FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, Program, Progress, ServerMsg, SessionId, SessionInfo};
+pub use messages::{
+    ClientMsg, FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, MAX_LAYOUT_BYTES, Program, Progress, RestoreMode, Restored, SavedScreen,
+    ServerMsg, SessionId, SessionInfo, TabRecord, WindowPlacement,
+};

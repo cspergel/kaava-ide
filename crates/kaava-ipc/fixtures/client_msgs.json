@@ -12,5 +12,12 @@
   { "name": "focus",        "json": { "type": "focus", "session_id": 3 } },
   { "name": "pause",        "json": { "type": "pause", "session_id": 3 } },
   { "name": "resume",       "json": { "type": "resume", "session_id": 3 } },
-  { "name": "watch_signals", "json": { "type": "watch_signals" } }
+  { "name": "watch_signals", "json": { "type": "watch_signals" } },
+  { "name": "load_state",   "json": { "type": "load_state", "client": "desktop" } },
+  { "name": "save_window",  "json": { "type": "save_window", "client": "desktop", "placement": { "monitor": "\\\\.\\DISPLAY2", "x": -1928, "y": -8, "width": 1600, "height": 900, "dpi": 144, "maximized": true } } },
+  { "name": "save_layout",  "json": { "type": "save_layout", "client": "desktop", "tabs": [
+      { "position": 0, "session_key": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab", "project": "C:\\work\\App" },
+      { "position": 1, "session_key": "f47ac10b-58cc-4372-a567-0e02b2c3d479" }
+  ], "layout": { "preset": "focus", "split": { "mode": "side", "ratio": 0.5 } } } },
+  { "name": "set_setting",  "json": { "type": "set_setting", "key": "theme", "value": "dark" } }
 ]

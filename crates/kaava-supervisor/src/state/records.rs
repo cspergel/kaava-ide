@@ -1,0 +1,517 @@
+//! The rows `state.db` keeps of sessions, tabs, windows, layouts, projects and settings (Phase 1
+//! plan, Task 4). Every function here runs on the state thread, given the [`Db`].
+//!
+//! - **A session's row** is written at spawn (`live`, with its program, folder, size, run id,
+//!   sealed command line, and `save_screen` from its project's default), updated at exit
+//!   (`exited`, with the code and the time), and deleted with everything under it when the user
+//!   removes the session (a `kill` of an ended one).
+//! - **Lost sessions:** at open, a row still `live` under another run id was running when that run
+//!   ended (a crash, a kill, a reboot: the same path). It becomes `lost`, ended at its last save
+//!   (its creation if it never saved). A non-live row that no tab names is deleted then too: no
+//!   client can show it again.
+//! - **Layout and placement** are small transactions of their own; a layout's tabs and its JSON
+//!   are one.
+//! - **Settings** are an allow-list ([`check_setting`]).
+
+use std::collections::BTreeMap;
+
+use anyhow::{Context, Result, bail};
+use kaava_ipc::{MAX_LAYOUT_BYTES, Program, RestoreMode, TabRecord, WindowPlacement};
+use rusqlite::{OptionalExtension, Transaction, params};
+
+use super::{Db, Kind, expiry, policy};
+
+/// A session as its row is written at spawn.
+#[derive(Debug, Clone)]
+pub struct NewSession {
+    pub uuid: String,
+    pub run_id: String,
+    pub program: Program,
+    pub cwd: String,
+    pub cols: u16,
+    pub rows: u16,
+    /// The program and its arguments, as started: sealed (P2).
+    pub cmdline: String,
+}
+
+fn program_name(p: Program) -> &'static str {
+    match p {
+        Program::Claude => "claude",
+        Program::Shell => "shell",
+    }
+}
+
+fn program_of(name: &str) -> Option<Program> {
+    match name {
+        "claude" => Some(Program::Claude),
+        "shell" => Some(Program::Shell),
+        _ => None,
+    }
+}
+
+/// The row of a session that has just started.
+pub fn session_spawned(db: &mut Db, s: &NewSession) -> Result<()> {
+    let now = db.now_ms();
+    let cmdline = db.seal(Kind::Cmdline, expiry::COLUMN_FORMAT, &s.uuid, s.cmdline.as_bytes())?.to_column();
+    db.conn()
+        .execute(
+            "INSERT INTO sessions (uuid, run_id, program, cwd, cols, rows, state, cmdline_sealed, save_screen, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'live', ?7, coalesce((SELECT save_screens FROM projects WHERE path = ?4), 1), ?8)",
+            params![s.uuid, s.run_id, program_name(s.program), s.cwd, s.cols, s.rows, cmdline, now],
+        )
+        .context("record a new session")?;
+    Ok(())
+}
+
+/// A session's program has exited (`code`: its exit code, if it had one).
+pub fn session_exited(db: &mut Db, uuid: &str, code: Option<u32>) -> Result<()> {
+    let now = db.now_ms();
+    db.conn()
+        .execute("UPDATE sessions SET state = 'exited', exit_code = ?2, ended_at = ?3 WHERE uuid = ?1", params![uuid, code, now])
+        .context("record a session's exit")?;
+    Ok(())
+}
+
+/// The user removed a session: its row and everything under it (its screen, its links, its tab)
+/// go.
+pub fn session_removed(db: &mut Db, uuid: &str) -> Result<()> {
+    db.conn().execute("DELETE FROM sessions WHERE uuid = ?1", [uuid]).context("remove a session")?;
+    Ok(())
+}
+
+/// At open: rows still `live` under another run become `lost`, ended at their last save (their
+/// creation if they never saved); then rows that have ended and that no tab names are deleted.
+/// Returns (lost, deleted).
+pub fn settle_earlier_runs(db: &mut Db, run_id: &str) -> Result<(usize, usize)> {
+    let tx = db.conn().transaction()?;
+    let lost = tx.execute("UPDATE sessions SET state = 'lost', ended_at = coalesce(last_saved_at, created_at) WHERE state = 'live' AND run_id <> ?1", [run_id])?;
+    let orphans = tx.execute("DELETE FROM sessions WHERE state <> 'live' AND uuid NOT IN (SELECT session_uuid FROM tabs)", [])?;
+    tx.commit()?;
+    Ok((lost, orphans))
+}
+
+/// A session kept for its tab, as the manager brings it back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoredRow {
+    pub uuid: String,
+    pub program: Program,
+    pub cwd: Option<String>,
+    pub cols: u16,
+    pub rows: u16,
+    pub lost: bool,
+    pub exit_code: Option<u32>,
+    pub last_saved_at: Option<u64>,
+}
+
+/// Every ended or lost session a tab names, in creation order.
+pub fn restorable(db: &mut Db) -> Result<Vec<RestoredRow>> {
+    let mut stmt = db.conn().prepare(
+        "SELECT uuid, program, cwd, cols, rows, state, exit_code, last_saved_at FROM sessions
+         WHERE state IN ('exited', 'killed', 'lost') AND uuid IN (SELECT session_uuid FROM tabs) ORDER BY created_at, uuid",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, i64>(4)?,
+            r.get::<_, String>(5)?,
+            r.get::<_, Option<i64>>(6)?,
+            r.get::<_, Option<i64>>(7)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (uuid, program, cwd, cols, rows, state, exit_code, saved) = row?;
+        let Some(program) = program_of(&program) else { continue };
+        out.push(RestoredRow {
+            uuid,
+            program,
+            cwd,
+            cols: cols.clamp(1, i64::from(u16::MAX)) as u16,
+            rows: rows.clamp(1, i64::from(u16::MAX)) as u16,
+            lost: state == "lost",
+            exit_code: exit_code.and_then(|c| u32::try_from(c).ok()),
+            last_saved_at: saved.and_then(|t| u64::try_from(t).ok()),
+        });
+    }
+    Ok(out)
+}
+
+/// A client name: 1-32 of `a-z`, `0-9`, `-`, `_`.
+pub fn check_client(client: &str) -> Result<()> {
+    if client.is_empty() || client.len() > 32 || !client.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_')) {
+        bail!("bad client name {client:?}: 1-32 of a-z, 0-9, - and _");
+    }
+    Ok(())
+}
+
+/// A placement the supervisor keeps: a real size, a DPI Windows can have.
+pub fn check_placement(p: &WindowPlacement) -> Result<()> {
+    if !(1..=100_000).contains(&p.width) || !(1..=100_000).contains(&p.height) {
+        bail!("bad window size {}x{}", p.width, p.height);
+    }
+    if !(24..=1920).contains(&p.dpi) {
+        bail!("bad window DPI {}", p.dpi);
+    }
+    if p.x.unsigned_abs() > 1_000_000 || p.y.unsigned_abs() > 1_000_000 {
+        bail!("bad window position {},{}", p.x, p.y);
+    }
+    if p.monitor.as_ref().is_some_and(|m| m.len() > 256) {
+        bail!("monitor name too long");
+    }
+    Ok(())
+}
+
+/// A layout the supervisor keeps: at most 256 tabs at distinct positions, each naming a session
+/// by its key, and the client's JSON at most [`MAX_LAYOUT_BYTES`].
+pub fn check_layout(tabs: &[TabRecord], layout: &serde_json::Value) -> Result<()> {
+    if tabs.len() > 256 {
+        bail!("too many tabs ({})", tabs.len());
+    }
+    let mut positions: Vec<u32> = tabs.iter().map(|t| t.position).collect();
+    positions.sort_unstable();
+    if positions.windows(2).any(|w| w[0] == w[1]) {
+        bail!("two tabs at one position");
+    }
+    for t in tabs {
+        if !is_uuid(&t.session_key) {
+            bail!("bad session key {:?}", t.session_key);
+        }
+        if t.project.as_ref().is_some_and(|p| p.is_empty() || p.len() > 4096) {
+            bail!("bad project folder");
+        }
+    }
+    let len = serde_json::to_string(layout)?.len();
+    if len > MAX_LAYOUT_BYTES {
+        bail!("layout too large ({len} bytes, at most {MAX_LAYOUT_BYTES})");
+    }
+    Ok(())
+}
+
+/// A canonical lowercase UUID, as session keys are.
+pub fn is_uuid(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36 && b.iter().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { *c == b'-' } else { matches!(c, b'0'..=b'9' | b'a'..=b'f') })
+}
+
+/// `client`'s window placement.
+pub fn save_window(db: &mut Db, client: &str, p: &WindowPlacement) -> Result<()> {
+    let now = db.now_ms();
+    db.conn()
+        .execute(
+            "INSERT INTO windows (client, monitor, x, y, width, height, dpi, maximized, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(client) DO UPDATE SET monitor = excluded.monitor, x = excluded.x, y = excluded.y, width = excluded.width,
+             height = excluded.height, dpi = excluded.dpi, maximized = excluded.maximized, updated_at = excluded.updated_at",
+            params![client, p.monitor, p.x, p.y, p.width, p.height, p.dpi, p.maximized, now],
+        )
+        .context("save the window placement")?;
+    Ok(())
+}
+
+/// `client`'s tabs and layout, replacing what it had, in one transaction. A tab whose session has
+/// no row is left out.
+pub fn save_layout(db: &mut Db, client: &str, tabs: &[TabRecord], layout: &serde_json::Value) -> Result<()> {
+    save_layout_with(db, client, tabs, layout, |_| Ok(()))
+}
+
+/// As [`save_layout`], with `between` run after the tabs are written and before the layout is
+/// (tests: a failure there must leave neither).
+pub(crate) fn save_layout_with(db: &mut Db, client: &str, tabs: &[TabRecord], layout: &serde_json::Value, between: impl FnOnce(&Transaction) -> Result<()>) -> Result<()> {
+    let now = db.now_ms();
+    let json = serde_json::to_string(layout)?;
+    let tx = db.conn().transaction()?;
+    tx.execute("DELETE FROM tabs WHERE client = ?1", [client])?;
+    for t in tabs {
+        if let Some(path) = &t.project {
+            tx.execute("INSERT INTO projects (path, created_at) VALUES (?1, ?2) ON CONFLICT(path) DO NOTHING", params![path, now])?;
+        }
+        tx.execute(
+            "INSERT INTO tabs (client, position, session_uuid, project_id)
+             SELECT ?1, ?2, uuid, (SELECT id FROM projects WHERE path = ?4) FROM sessions WHERE uuid = ?3",
+            params![client, t.position, t.session_key, t.project],
+        )?;
+    }
+    between(&tx)?;
+    tx.execute(
+        "INSERT INTO layouts (client, project_path, json, updated_at) VALUES (?1, '', ?2, ?3)
+         ON CONFLICT(client, project_path) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at",
+        params![client, json, now],
+    )?;
+    tx.commit().context("save the layout")?;
+    Ok(())
+}
+
+/// The settings a client may set, and what each may hold.
+const SETTINGS: &[&str] = &["restore_mode", "retention_days", "theme", "ambient", "terminal_colours", "recent_folders"];
+
+/// Refuses a setting off the allow-list, or a value it may not hold.
+pub fn check_setting(key: &str, value: &str) -> Result<()> {
+    if !SETTINGS.contains(&key) {
+        bail!("unknown setting {key:?}");
+    }
+    let ok = match key {
+        "restore_mode" => restore_mode_of(value).is_some(),
+        "retention_days" => value.parse::<u32>().is_ok_and(|d| (1..=365).contains(&d)) && !value.starts_with('+') && !value.starts_with('0'),
+        "recent_folders" => value.len() <= 64 * 1024 && serde_json::from_str::<Vec<String>>(value).is_ok(),
+        _ => !value.is_empty() && value.len() <= 64 && value.bytes().all(|b| b.is_ascii_graphic() || b == b' '),
+    };
+    if !ok {
+        bail!("bad value for setting {key:?}");
+    }
+    Ok(())
+}
+
+fn restore_mode_of(v: &str) -> Option<RestoreMode> {
+    match v {
+        "nothing" => Some(RestoreMode::Nothing),
+        "tabs" => Some(RestoreMode::Tabs),
+        "tabs_and_screens" => Some(RestoreMode::TabsAndScreens),
+        _ => None,
+    }
+}
+
+/// Sets an allowed setting ([`check_setting`]).
+pub fn set_setting(db: &mut Db, key: &str, value: &str) -> Result<()> {
+    check_setting(key, value)?;
+    db.conn()
+        .execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, value])
+        .context("save a setting")?;
+    Ok(())
+}
+
+/// What [`kaava_ipc::ServerMsg::State`] carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedState {
+    pub restore_mode: RestoreMode,
+    pub retention_days: u32,
+    pub window: Option<WindowPlacement>,
+    pub tabs: Vec<TabRecord>,
+    pub layout: Option<serde_json::Value>,
+    pub settings: BTreeMap<String, String>,
+}
+
+/// `client`'s saved state.
+pub fn load_state(db: &mut Db, client: &str) -> Result<SavedState> {
+    let retention_days = expiry::retention_days(db);
+    let c = db.conn();
+    let mode: Option<String> = c.query_row("SELECT value FROM settings WHERE key = 'restore_mode'", [], |r| r.get(0)).optional()?;
+    let restore_mode = mode.as_deref().and_then(restore_mode_of).unwrap_or(policy::DEFAULT_RESTORE_MODE);
+    let window = c
+        .query_row("SELECT monitor, x, y, width, height, dpi, maximized FROM windows WHERE client = ?1", [client], |r| {
+            Ok(WindowPlacement { monitor: r.get(0)?, x: r.get(1)?, y: r.get(2)?, width: r.get(3)?, height: r.get(4)?, dpi: r.get(5)?, maximized: r.get(6)? })
+        })
+        .optional()?;
+    let tabs = {
+        let mut stmt = c.prepare("SELECT t.position, t.session_uuid, p.path FROM tabs t LEFT JOIN projects p ON p.id = t.project_id WHERE t.client = ?1 ORDER BY t.position")?;
+        stmt.query_map([client], |r| Ok(TabRecord { position: r.get(0)?, session_key: r.get(1)?, project: r.get(2)? }))?.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let layout: Option<String> = c.query_row("SELECT json FROM layouts WHERE client = ?1 AND project_path = ''", [client], |r| r.get(0)).optional()?;
+    let layout = layout.and_then(|j| serde_json::from_str(&j).ok());
+    let settings = {
+        let mut stmt = c.prepare("SELECT key, value FROM settings WHERE key IN ('theme', 'ambient', 'terminal_colours', 'recent_folders') ORDER BY key")?;
+        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<BTreeMap<_, _>>>()?
+    };
+    Ok(SavedState { restore_mode, retention_days, window, tabs, layout, settings })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    };
+
+    use super::*;
+    use crate::state::{Clock, Sealed};
+
+    const T: i64 = 1_764_072_000_000;
+    const A: &str = "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab";
+    const B: &str = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+
+    fn open(dir: &std::path::Path) -> (Db, Arc<AtomicI64>) {
+        let at = Arc::new(AtomicI64::new(T));
+        let read = Arc::clone(&at);
+        let clock: Clock = Arc::new(move || read.load(Ordering::SeqCst));
+        (Db::open(dir, clock).unwrap().0, at)
+    }
+
+    fn spawned(db: &mut Db, uuid: &str, run: &str) {
+        let s = NewSession { uuid: uuid.into(), run_id: run.into(), program: Program::Shell, cwd: r"C:\work".into(), cols: 120, rows: 30, cmdline: "pwsh.exe -NoLogo secret-arg".into() };
+        session_spawned(db, &s).unwrap();
+    }
+
+    fn row(db: &mut Db, uuid: &str) -> Option<(String, Option<i64>, Option<i64>, i64)> {
+        db.conn().query_row("SELECT state, exit_code, ended_at, save_screen FROM sessions WHERE uuid = ?1", [uuid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional().unwrap()
+    }
+
+    fn tab(uuid: &str, position: u32) -> TabRecord {
+        TabRecord { position, session_key: uuid.into(), project: None }
+    }
+
+    #[test]
+    fn a_session_is_live_at_spawn_exited_at_exit_and_gone_when_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, at) = open(dir.path());
+        spawned(&mut db, A, "run-1");
+        assert_eq!(row(&mut db, A), Some(("live".into(), None, None, 1)));
+        let (cwd, cols, rows, run, sealed): (String, i64, i64, String, Vec<u8>) =
+            db.conn().query_row("SELECT cwd, cols, rows, run_id, cmdline_sealed FROM sessions WHERE uuid = ?1", [A], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap();
+        assert_eq!((cwd.as_str(), cols, rows, run.as_str()), (r"C:\work", 120, 30, "run-1"));
+        assert!(!sealed.windows(10).any(|w| w == b"secret-arg"), "the command line is stored in the clear");
+        let s = Sealed::from_column(&sealed).unwrap();
+        assert_eq!(db.open_sealed(&s, Kind::Cmdline, expiry::COLUMN_FORMAT, A).unwrap(), b"pwsh.exe -NoLogo secret-arg");
+        at.store(T + 5000, Ordering::SeqCst);
+        session_exited(&mut db, A, Some(0xC000_013A)).unwrap();
+        assert_eq!(row(&mut db, A), Some(("exited".into(), Some(0xC000_013A), Some(T + 5000), 1)));
+        save_layout(&mut db, "desktop", &[tab(A, 0)], &serde_json::json!({})).unwrap();
+        db.conn().execute("INSERT INTO agent_links (session_uuid, seq, adapter, conversation_id, source, detected_at) VALUES (?1, 1, 'claude-code', 'c', 'pidfile', 0)", [A]).unwrap();
+        session_removed(&mut db, A).unwrap();
+        assert_eq!(row(&mut db, A), None);
+        let left: (i64, i64) = db.conn().query_row("SELECT (SELECT count(*) FROM tabs), (SELECT count(*) FROM agent_links)", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(left, (0, 0), "a removed session's tab and links stayed");
+    }
+
+    #[test]
+    fn a_project_that_saves_no_screens_gives_its_new_sessions_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _) = open(dir.path());
+        db.conn().execute(r"INSERT INTO projects (path, save_screens, created_at) VALUES ('C:\work', 0, 0)", []).unwrap();
+        spawned(&mut db, A, "run-1");
+        assert_eq!(row(&mut db, A).unwrap().3, 0);
+    }
+
+    #[test]
+    fn a_session_live_under_another_run_is_lost_ended_at_its_last_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, at) = open(dir.path());
+        spawned(&mut db, A, "run-1");
+        spawned(&mut db, B, "run-1");
+        db.conn().execute("UPDATE sessions SET last_saved_at = ?1 WHERE uuid = ?2", params![T + 1234, A]).unwrap();
+        save_layout(&mut db, "desktop", &[tab(A, 0), tab(B, 1)], &serde_json::json!({})).unwrap();
+        let mine = "0f0e0d0c-0b0a-4908-8706-050403020100";
+        spawned(&mut db, mine, "run-2");
+        at.store(T + 99_000, Ordering::SeqCst);
+        assert_eq!(settle_earlier_runs(&mut db, "run-2").unwrap(), (2, 0));
+        assert_eq!(row(&mut db, A), Some(("lost".into(), None, Some(T + 1234), 1)), "ended at its last save, not at the open");
+        assert_eq!(row(&mut db, B), Some(("lost".into(), None, Some(T), 1)), "never saved: ended at its creation");
+        assert_eq!(row(&mut db, mine).unwrap().0, "live", "this run's own session");
+        let restored = restorable(&mut db).unwrap();
+        assert_eq!(restored.iter().map(|r| (r.uuid.as_str(), r.lost)).collect::<Vec<_>>(), [(A, true), (B, true)]);
+        assert_eq!(restored[0].last_saved_at, Some((T + 1234) as u64));
+        assert_eq!((restored[0].cols, restored[0].rows, restored[0].cwd.as_deref()), (120, 30, Some(r"C:\work")));
+    }
+
+    #[test]
+    fn an_ended_session_no_tab_names_is_deleted_at_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _) = open(dir.path());
+        spawned(&mut db, A, "run-1");
+        spawned(&mut db, B, "run-1");
+        session_exited(&mut db, A, Some(1)).unwrap();
+        save_layout(&mut db, "desktop", &[tab(B, 0)], &serde_json::json!({})).unwrap();
+        assert_eq!(settle_earlier_runs(&mut db, "run-2").unwrap(), (1, 1));
+        assert_eq!(row(&mut db, A), None, "no tab: no one can show it again");
+        assert_eq!(row(&mut db, B).unwrap().0, "lost");
+    }
+
+    #[test]
+    fn window_and_layout_come_back_as_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _) = open(dir.path());
+        assert_eq!(
+            load_state(&mut db, "desktop").unwrap(),
+            SavedState { restore_mode: RestoreMode::TabsAndScreens, retention_days: 7, window: None, tabs: vec![], layout: None, settings: BTreeMap::new() }
+        );
+        spawned(&mut db, A, "run-1");
+        spawned(&mut db, B, "run-1");
+        let w = WindowPlacement { monitor: Some(r"\\.\DISPLAY2".into()), x: -1900, y: 40, width: 1600, height: 900, dpi: 144, maximized: true };
+        save_window(&mut db, "desktop", &w).unwrap();
+        let tabs = vec![TabRecord { position: 0, session_key: B.into(), project: Some(r"C:\work\app".into()) }, tab(A, 1)];
+        let layout = serde_json::json!({"preset": "focus", "split": {"mode": "side", "ratio": 0.5}});
+        save_layout(&mut db, "desktop", &tabs, &layout).unwrap();
+        set_setting(&mut db, "theme", "dark").unwrap();
+        set_setting(&mut db, "restore_mode", "tabs").unwrap();
+        set_setting(&mut db, "retention_days", "30").unwrap();
+        let got = load_state(&mut db, "desktop").unwrap();
+        assert_eq!(got.window, Some(w.clone()));
+        assert_eq!(got.tabs, tabs);
+        assert_eq!(got.layout, Some(layout));
+        assert_eq!((got.restore_mode, got.retention_days), (RestoreMode::Tabs, 30));
+        assert_eq!(got.settings, BTreeMap::from([("theme".to_string(), "dark".to_string())]));
+        let other = load_state(&mut db, "native").unwrap();
+        assert_eq!((other.window, other.tabs.len(), other.layout), (None, 0, None), "another client's state");
+        // A second save replaces the first; a tab whose session has no row is left out.
+        let gone = "9d2c2a51-2f3e-4b8e-9d7a-2c6d1a0e5f11";
+        save_layout(&mut db, "desktop", &[tab(A, 0), tab(gone, 1)], &serde_json::json!({"preset": "grid"})).unwrap();
+        let got = load_state(&mut db, "desktop").unwrap();
+        assert_eq!(got.tabs, [tab(A, 0)]);
+        assert_eq!(got.layout, Some(serde_json::json!({"preset": "grid"})));
+    }
+
+    #[test]
+    fn a_layout_is_saved_whole_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _) = open(dir.path());
+        spawned(&mut db, A, "run-1");
+        spawned(&mut db, B, "run-1");
+        save_layout(&mut db, "desktop", &[tab(A, 0)], &serde_json::json!({"v": 1})).unwrap();
+        let failed = save_layout_with(&mut db, "desktop", &[tab(B, 0), tab(A, 1)], &serde_json::json!({"v": 2}), |_| bail!("the disk filled up"));
+        assert!(failed.is_err());
+        let got = load_state(&mut db, "desktop").unwrap();
+        assert_eq!((got.tabs, got.layout), (vec![tab(A, 0)], Some(serde_json::json!({"v": 1}))), "half a layout was kept");
+    }
+
+    #[test]
+    fn only_allowed_settings_with_allowed_values_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _) = open(dir.path());
+        for (k, v) in [("clean_shutdown", "1"), ("token", "x"), ("Theme", "dark"), ("", "x")] {
+            assert!(set_setting(&mut db, k, v).is_err(), "{k}");
+        }
+        for (k, v) in [
+            ("restore_mode", "everything"),
+            ("restore_mode", ""),
+            ("retention_days", "0"),
+            ("retention_days", "366"),
+            ("retention_days", "07"),
+            ("retention_days", "+7"),
+            ("retention_days", "7.5"),
+            ("theme", ""),
+            ("theme", &"x".repeat(65)),
+            ("theme", "dark\n"),
+            ("recent_folders", "C:\\x"),
+            ("recent_folders", "[1]"),
+        ] {
+            assert!(set_setting(&mut db, k, v).is_err(), "{k}={v:?}");
+        }
+        for (k, v) in [("restore_mode", "nothing"), ("retention_days", "1"), ("retention_days", "365"), ("theme", &"x".repeat(64)), ("recent_folders", r#"["C:\\a","D:\\b"]"#)] {
+            set_setting(&mut db, k, v).unwrap_or_else(|e| panic!("{k}={v:?}: {e}"));
+        }
+        let keys: Vec<String> = db.conn().prepare("SELECT key FROM settings ORDER BY key").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(keys, ["recent_folders", "restore_mode", "retention_days", "theme"]);
+    }
+
+    #[test]
+    fn layouts_and_placements_out_of_bounds_are_refused() {
+        let w = WindowPlacement { monitor: None, x: 0, y: 0, width: 800, height: 600, dpi: 96, maximized: false };
+        assert!(check_placement(&w).is_ok());
+        for bad in [WindowPlacement { width: 0, ..w.clone() }, WindowPlacement { height: 0, ..w.clone() }, WindowPlacement { dpi: 0, ..w.clone() }, WindowPlacement { x: i32::MIN, ..w.clone() }] {
+            assert!(check_placement(&bad).is_err(), "{bad:?}");
+        }
+        assert!(check_layout(&[tab(A, 0), tab(B, 0)], &serde_json::json!({})).is_err(), "two tabs at one position");
+        assert!(check_layout(&[tab("not-a-key", 0)], &serde_json::json!({})).is_err());
+        assert!(check_layout(&[tab(&A.to_uppercase(), 0)], &serde_json::json!({})).is_err());
+        let big = serde_json::json!({"x": "y".repeat(MAX_LAYOUT_BYTES)});
+        assert!(check_layout(&[], &big).is_err());
+        let edge = serde_json::Value::String("y".repeat(MAX_LAYOUT_BYTES - 2));
+        assert!(check_layout(&[], &edge).is_ok(), "exactly the limit");
+        for c in ["desktop", "native", "a", &"a".repeat(32)] {
+            assert!(check_client(c).is_ok(), "{c}");
+        }
+        for c in ["", "Desktop", "a b", &"a".repeat(33), "../x"] {
+            assert!(check_client(c).is_err(), "{c}");
+        }
+    }
+}

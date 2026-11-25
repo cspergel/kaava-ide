@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import clientFixtures from '../../../crates/kaava-ipc/fixtures/client_msgs.json';
 import serverFixtures from '../../../crates/kaava-ipc/fixtures/server_msgs.json';
 import frameFixtures from '../../../crates/kaava-ipc/fixtures/output_frames.json';
-import { FEATURE_FOCUS, FEATURE_SIGNALS, FEATURE_SNAPSHOT, UNAUTHORIZED, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg } from './protocol';
+import { FEATURE_FOCUS, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, UNAUTHORIZED, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg } from './protocol';
 
 // The fixtures are shared with crates/kaava-ipc/tests/{contract,server_contract}.rs, which check that
 // the Rust side parses and produces exactly the same JSON and frames.
@@ -22,6 +22,17 @@ const built: Record<string, ClientMsg> = {
   pause: msg.pause(3),
   resume: msg.resume(3),
   watch_signals: msg.watchSignals(),
+  load_state: msg.loadState('desktop'),
+  save_window: msg.saveWindow('desktop', { monitor: '\\\\.\\DISPLAY2', x: -1928, y: -8, width: 1600, height: 900, dpi: 144, maximized: true }),
+  save_layout: msg.saveLayout(
+    'desktop',
+    [
+      { position: 0, session_key: '0b6f2c1e-8d1a-4c3e-9f00-1234567890ab', project: 'C:\\work\\App' },
+      { position: 1, session_key: 'f47ac10b-58cc-4372-a567-0e02b2c3d479' },
+    ],
+    { preset: 'focus', split: { mode: 'side', ratio: 0.5 } },
+  ),
+  set_setting: msg.setSetting('theme', 'dark'),
 };
 
 describe('client messages', () => {
@@ -60,7 +71,7 @@ describe('parseServerMsg', () => {
       expect(parsed, f.name).toEqual(f.json);
       tags.add(parsed!.type);
     }
-    expect([...tags].sort()).toEqual(['activity', 'attached', 'error', 'exited', 'kitty', 'sessions', 'signals', 'spawned', 'welcome']);
+    expect([...tags].sort()).toEqual(['activity', 'attached', 'error', 'exited', 'kitty', 'sessions', 'signals', 'spawned', 'state', 'welcome']);
   });
   it('keeps exit codes above 2^31 (NTSTATUS values such as 0xC000013A) exact', () => {
     const f = serverFixtures.find((x) => x.name === 'sessions')!;
@@ -104,6 +115,49 @@ describe('parseServerMsg', () => {
       expect(parseServerMsg(JSON.stringify({ type: 'attached', session: { ...session, key } })), String(key)).toBeNull();
     }
     expect(parseServerMsg(JSON.stringify({ type: 'attached', session: { ...session, key: ok } }))).not.toBeNull();
+  });
+  it('takes restored sessions with what is known of their screen, and rejects a mistyped one', () => {
+    const m = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'sessions_restored')!.json));
+    expect(m?.type === 'sessions' && m.sessions.map((s) => s.restored)).toEqual([
+      { screen: 'none', lost: true },
+      { saved_at: 1764072000000, screen: 'saved', lost: false },
+    ]);
+    const session = { session_id: 1, title: 'S01', program: 'shell', alive: false, exit_code: null };
+    for (const screen of ['saved', 'none', 'off', 'expired', 'unreadable', 'damaged']) {
+      expect(parseServerMsg(JSON.stringify({ type: 'spawned', session: { ...session, restored: { screen, lost: false } } })), screen).not.toBeNull();
+    }
+    const bad = [null, 5, {}, { screen: 'lost', lost: false }, { screen: 'none', lost: 'yes' }, { screen: 'none', lost: false, saved_at: -1 }, { screen: 'none', lost: false, saved_at: 1.5 }, { screen: 'none', lost: false, saved_at: '1' }];
+    for (const restored of bad) {
+      expect(parseServerMsg(JSON.stringify({ type: 'sessions', sessions: [{ ...session, restored }] })), JSON.stringify(restored)).toBeNull();
+    }
+    // A restored session with no `lost` is not lost (the Rust side reads it so too).
+    expect(parseServerMsg(JSON.stringify({ type: 'sessions', sessions: [{ ...session, restored: { screen: 'none' } }] }))).not.toBeNull();
+  });
+  it('takes the saved state, and rejects a bad placement, tab, mode or setting', () => {
+    const full = serverFixtures.find((x) => x.name === 'state')!.json;
+    const st = parseServerMsg(JSON.stringify(full));
+    expect(st?.type === 'state' && [st.restore_mode, st.retention_days, st.window?.dpi, st.tabs.length, st.settings.theme]).toEqual(['tabs_and_screens', 7, 144, 2, 'dark']);
+    const empty = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'state_empty')!.json));
+    expect(empty?.type === 'state' && [empty.window, empty.layout, empty.tabs]).toEqual([undefined, undefined, []]);
+    const window = full.window as Record<string, unknown>;
+    const withWindow = (w: Record<string, unknown>) => parseServerMsg(JSON.stringify({ ...full, window: w }));
+    for (const [field, value] of [['width', -1], ['width', 0], ['height', 0], ['width', 1.5], ['width', '1600'], ['width', null], ['x', 1.5], ['x', 2 ** 31], ['y', -(2 ** 31) - 1], ['dpi', 0], ['maximized', 'yes'], ['monitor', 5]] as const) {
+      expect(withWindow({ ...window, [field]: value }), `${field}: ${String(value)}`).toBeNull();
+    }
+    // NaN and Infinity have no JSON form: they arrive as null.
+    expect(withWindow({ ...window, width: Number.NaN })).toBeNull();
+    expect(withWindow({ ...window, x: -(2 ** 31), y: 2 ** 31 - 1, width: 1, height: 1 })).not.toBeNull();
+    const { monitor: _, ...noMonitor } = window;
+    expect(withWindow(noMonitor)).not.toBeNull();
+    const tab = (full.tabs as Record<string, unknown>[])[0];
+    for (const bad of [{ ...tab, position: -1 }, { ...tab, session_key: 'abc' }, { ...tab, project: 5 }, { position: 0 }]) {
+      expect(parseServerMsg(JSON.stringify({ ...full, tabs: [bad] })), JSON.stringify(bad)).toBeNull();
+    }
+    for (const bad of [{ restore_mode: 'everything' }, { retention_days: 0 }, { retention_days: 7.5 }, { settings: { theme: 5 } }, { settings: null }, { tabs: null }]) {
+      expect(parseServerMsg(JSON.stringify({ ...full, ...bad })), JSON.stringify(bad)).toBeNull();
+    }
+    const welcome = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'welcome_persist')!.json));
+    expect(welcome?.type === 'welcome' && welcome.features).toContain(FEATURE_PERSIST);
   });
   it('rejects text that is not a server message', () => {
     expect(parseServerMsg('not json')).toBeNull();

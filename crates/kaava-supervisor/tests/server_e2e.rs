@@ -200,6 +200,13 @@ async fn server_understands_every_message_of_the_shared_fixture() {
         other => panic!("watch_signals was answered: {other:?}"),
     }
 
+    // The persistence messages reach their handlers: this server keeps no state, and says so.
+    for name in ["load_state", "save_window", "save_layout", "set_setting"] {
+        send(&mut c, &mut sent, name, get(name)).await;
+        let err = c.expect_error().await;
+        assert!(err.contains("state database is not open"), "{name}: {err}");
+    }
+
     send(&mut c, &mut sent, "shutdown", get("shutdown")).await;
     let served = tokio::time::timeout(T, srv.task.take().unwrap()).await.expect("serve did not return after shutdown");
     served.unwrap().unwrap();

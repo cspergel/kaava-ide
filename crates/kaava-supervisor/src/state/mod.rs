@@ -16,12 +16,17 @@ pub mod expiry;
 pub mod guard;
 pub mod keys;
 pub mod policy;
+pub mod records;
 pub mod seal;
 
 use std::{
     panic::AssertUnwindSafe,
     path::Path,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread::JoinHandle,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -49,6 +54,8 @@ type Op = Box<dyn FnOnce(&mut Db) + Send>;
 /// handed over, without marking the file clean: only [`Store::close`] does (a graceful stop).
 pub struct Store {
     tx: Option<mpsc::Sender<Op>>,
+    /// Set by [`Store::close`]: no work is taken after it.
+    closed: AtomicBool,
     thread: Option<JoinHandle<()>>,
     opened: Opened,
 }
@@ -101,7 +108,7 @@ impl Store {
             }
         })?;
         match ready_rx.recv() {
-            Ok(Ok(opened)) => Ok(Self { tx: Some(tx), thread: Some(thread), opened }),
+            Ok(Ok(opened)) => Ok(Self { tx: Some(tx), closed: AtomicBool::new(false), thread: Some(thread), opened }),
             Ok(Err(e)) => {
                 let _ = thread.join();
                 Err(e)
@@ -139,16 +146,20 @@ impl Store {
 
     /// Hands `f` to the state thread, and returns at once. Nothing tells the caller how it went.
     pub fn submit(&self, f: impl FnOnce(&mut Db) + Send + 'static) {
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
         if let Some(tx) = &self.tx {
             let _ = tx.send(Box::new(f));
         }
     }
 
     /// A graceful stop: the work already handed over is done, the file is marked clean (the next
-    /// open skips its integrity check) and the WAL checkpointed, then the thread ends.
-    pub fn close(mut self) -> Result<()> {
+    /// open skips its integrity check) and the WAL checkpointed. Work handed over after it is
+    /// dropped; the thread ends when the store is dropped.
+    pub fn close(&self) -> Result<()> {
         let marked = self.exec(|db| db.mark_clean());
-        self.stop();
+        self.closed.store(true, Ordering::SeqCst);
         marked
     }
 
@@ -226,7 +237,13 @@ mod tests {
     #[test]
     fn close_marks_the_file_clean_and_a_drop_does_not() {
         let dir = tempfile::tempdir().unwrap();
-        Store::open(dir.path()).unwrap().close().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.close().unwrap();
+        // Work after the close is dropped: it could not undo the mark.
+        store.submit(|db| {
+            db.conn().execute("DELETE FROM settings", []).unwrap();
+        });
+        drop(store);
         let store = Store::open(dir.path()).unwrap();
         assert!(!store.opened().quick_checked, "a graceful stop was not marked");
         drop(store);

@@ -24,6 +24,8 @@ const RAW_RING: usize = 512 * 1024;
 /// How long `stop` waits for the supervisor to exit. Stopping can take ~9 s: in-flight spawns
 /// (≤ 3 s), a session still starting (≤ 2 s), the close grace (3 s), terminating stragglers (1 s).
 const STOP_WAIT: Duration = Duration::from_secs(15);
+/// At a stop, how long the state database waits for the sessions' exits to be recorded.
+const EXITS_WAIT: Duration = Duration::from_secs(3);
 /// How long `stop` waits for the supervisor to accept its token.
 const HELLO_WAIT: Duration = Duration::from_secs(10);
 /// How often `run` checks that the endpoint file is still its own (see [`keep_endpoint`]) when it
@@ -97,7 +99,7 @@ async fn run(state_dir: &Path) -> Result<()> {
                 if o.quick_checked { ", checked after an unclean end" } else { "" },
                 if o.read_only { ", read-only" } else { "" }
             );
-            Some(store)
+            Some(Arc::new(store))
         }
         Err(e) => {
             eprintln!("state.db could not be opened ({e:#}); running with nothing saved");
@@ -120,19 +122,30 @@ async fn run(state_dir: &Path) -> Result<()> {
         ConsoleHost::Inbox(why) => eprintln!("sessions run under the inbox conhost: {why}"),
     }
 
-    let manager = Arc::new(SessionManager::new(RAW_RING));
+    // Sessions are kept in the state database, and those it kept for their tabs come back.
+    let manager = match &store {
+        Some(store) => SessionManager::new(RAW_RING).with_store(Arc::clone(store)).unwrap_or_else(|e| {
+            eprintln!("state.db: sessions could not be restored ({e:#}); running with nothing saved");
+            SessionManager::new(RAW_RING)
+        }),
+        None => SessionManager::new(RAW_RING),
+    };
+    let manager = Arc::new(manager);
     // The endpoint keeper runs alongside `serve` in this task and is dropped when `serve` returns
     // (never mid-write: its writes do not await), so it cannot bring the file back after removal.
     let result = tokio::select! {
-        result = server::serve(listener, token.into(), manager, shutdown) => result,
+        result = server::serve(listener, token.into(), Arc::clone(&manager), shutdown) => result,
         never = keep_endpoint(state_dir, &ep) => match never {},
     };
     endpoint::remove_if_owned(state_dir, pid);
-    // Last: every session has ended. Marks the file cleanly closed.
-    if let Some(store) = store
-        && let Err(e) = store.close()
-    {
-        eprintln!("state.db did not close cleanly: {e:#}");
+    // Last, once every session's exit is recorded: marks the file cleanly closed.
+    if let Some(store) = store {
+        if !manager.wait_released(EXITS_WAIT) {
+            eprintln!("state.db: some sessions had not exited after {EXITS_WAIT:?}; they will read as lost");
+        }
+        if let Err(e) = store.close() {
+            eprintln!("state.db did not close cleanly: {e:#}");
+        }
     }
     match &result {
         Ok(()) => eprintln!("kaava-supervisor stopped"),

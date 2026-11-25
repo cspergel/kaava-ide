@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 pub type SessionId = u32;
@@ -29,6 +31,85 @@ pub struct SessionInfo {
     /// older supervisor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// Present only on a session restored from the state database ([`FEATURE_PERSIST`]): one that
+    /// ended in an earlier supervisor run, or ended in this one and was kept for its tab. It has no
+    /// process (`alive` is false). Sent only to a connection that sent [`ClientMsg::LoadState`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored: Option<Restored>,
+}
+
+/// What is known of a restored session ([`SessionInfo::restored`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Restored {
+    /// When its screen was last saved (Unix ms); absent if it never was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_at: Option<u64>,
+    /// What there is of its last screen.
+    pub screen: SavedScreen,
+    /// It was still running when an earlier supervisor run ended (a crash, a kill, a reboot):
+    /// it did not exit by itself, and has no exit code.
+    #[serde(default)]
+    pub lost: bool,
+}
+
+/// What there is of a restored session's last screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SavedScreen {
+    /// Saved, and it opens.
+    Saved,
+    /// Never saved.
+    None,
+    /// Not saved: saving was off for the session ("don't save this tab's screen").
+    Off,
+    /// Removed at expiry (or cleared).
+    Expired,
+    /// Saved under a key that will not unwrap (another Windows sign-in, a reset password).
+    Unreadable,
+    /// Saved, but changed or cut short since.
+    Damaged,
+}
+
+/// What a relaunch brings back (the `restore_mode` setting).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreMode {
+    /// A fresh Claude tab, as before persistence.
+    Nothing,
+    /// The tabs and the layout, with no screens.
+    Tabs,
+    /// The tabs, the layout and each tab's last screen.
+    TabsAndScreens,
+}
+
+/// A client window's placement: its last normal (not maximized) rectangle in physical pixels, its
+/// monitor's DPI then, and whether it was maximized.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowPlacement {
+    /// The monitor's name, as the client knows it (absent if unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<String>,
+    pub x: i32,
+    pub y: i32,
+    /// At least 1.
+    pub width: u32,
+    /// At least 1.
+    pub height: u32,
+    /// The monitor's DPI (96 is 100 %), from 24 to 1920.
+    pub dpi: u32,
+    pub maximized: bool,
+}
+
+/// One tab of a client window, in [`ClientMsg::SaveLayout`] and [`ServerMsg::State`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabRecord {
+    /// Its place in the window's tab order, from 0; no two tabs share one.
+    pub position: u32,
+    /// Its session's key ([`SessionInfo::key`]).
+    pub session_key: String,
+    /// Its project's folder, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 /// Client → supervisor, sent as WebSocket text frames.
@@ -74,6 +155,21 @@ pub enum ClientMsg {
     /// session from now on, starting with one for each session that has any signals already. No
     /// reply but those. A client that never sends it gets none.
     WatchSignals,
+    /// Optional ([`FEATURE_PERSIST`]): the saved state of `client` (`desktop`, or `native` for
+    /// kaava-native: 1-32 of `a-z`, `0-9`, `-`, `_`), answered by [`ServerMsg::State`]. It also
+    /// opts this connection in to restored sessions: from now on its `sessions` lists include them
+    /// ([`SessionInfo::restored`]); other connections never see them.
+    LoadState { client: String },
+    /// Optional ([`FEATURE_PERSIST`]): `client`'s window placement. No reply.
+    SaveWindow { client: String, placement: WindowPlacement },
+    /// Optional ([`FEATURE_PERSIST`]): `client`'s tabs, in order, and its layout (its own JSON, at
+    /// most 64 KiB: the split, the preset, panel sizes), saved together in one transaction. A tab
+    /// whose session the supervisor does not know is left out. No reply.
+    SaveLayout { client: String, tabs: Vec<TabRecord>, layout: serde_json::Value },
+    /// Optional ([`FEATURE_PERSIST`]): one setting, from an allow-list (`restore_mode`,
+    /// `retention_days`, `theme`, `ambient`, `terminal_colours`, `recent_folders`). No reply; an
+    /// unknown key or a bad value is an `error`, and changes nothing.
+    SetSetting { key: String, value: String },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -95,10 +191,13 @@ pub const FEATURE_SNAPSHOT: &str = "snapshot";
 /// and sends [`ServerMsg::Signals`].
 pub const FEATURE_SIGNALS: &str = "signals";
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor keeps sessions, tabs, layout and window
-/// placement in its state database across runs, and understands the persistence messages. Not
-/// listed yet: the messages come with the state database (Phase 1 plan, Task 4). `SessionInfo::key`
-/// does not wait for it.
+/// placement in its state database across runs, and understands [`ClientMsg::LoadState`],
+/// [`ClientMsg::SaveWindow`], [`ClientMsg::SaveLayout`] and [`ClientMsg::SetSetting`]. Listed only
+/// while its state database is open. `SessionInfo::key` is sent either way.
 pub const FEATURE_PERSIST: &str = "persist";
+
+/// The longest layout [`ClientMsg::SaveLayout`] may carry, as JSON text.
+pub const MAX_LAYOUT_BYTES: usize = 64 * 1024;
 
 /// OSC 9;4 progress (ConEmu's, which Windows Terminal shows on the taskbar): `state` 0 none, 1
 /// normal, 2 error, 3 indeterminate, 4 paused; `value` 0-100.
@@ -180,5 +279,21 @@ pub enum ServerMsg {
         progress: Option<Progress>,
         #[serde(default, skip_serializing_if = "is_false")]
         bell: bool,
+    },
+    /// The reply to [`ClientMsg::LoadState`]: the client's saved window (absent if none), its tabs
+    /// in order (each names a session in the `sessions` list this connection now gets), its layout
+    /// (absent if none), the restore mode and retention period, and its other saved settings.
+    /// Other replies may arrive before it.
+    State {
+        restore_mode: RestoreMode,
+        retention_days: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<WindowPlacement>,
+        #[serde(default)]
+        tabs: Vec<TabRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layout: Option<serde_json::Value>,
+        #[serde(default)]
+        settings: BTreeMap<String, String>,
     },
 }

@@ -1,4 +1,4 @@
-use kaava_ipc::{ClientMsg, Program, ServerMsg, SessionInfo};
+use kaava_ipc::{ClientMsg, Program, ServerMsg, SessionInfo, TabRecord, WindowPlacement};
 use serde_json::{Value, json};
 
 fn fixture() -> Vec<(String, Value)> {
@@ -8,6 +8,10 @@ fn fixture() -> Vec<(String, Value)> {
         .iter()
         .map(|e| (e["name"].as_str().unwrap().to_string(), e["json"].clone()))
         .collect()
+}
+
+fn placement() -> WindowPlacement {
+    WindowPlacement { monitor: Some(r"\\.\DISPLAY2".into()), x: -1928, y: -8, width: 1600, height: 900, dpi: 144, maximized: true }
 }
 
 fn expected(name: &str) -> ClientMsg {
@@ -26,6 +30,17 @@ fn expected(name: &str) -> ClientMsg {
         "pause" => ClientMsg::Pause { session_id: 3 },
         "resume" => ClientMsg::Resume { session_id: 3 },
         "watch_signals" => ClientMsg::WatchSignals,
+        "load_state" => ClientMsg::LoadState { client: "desktop".into() },
+        "save_window" => ClientMsg::SaveWindow { client: "desktop".into(), placement: placement() },
+        "save_layout" => ClientMsg::SaveLayout {
+            client: "desktop".into(),
+            tabs: vec![
+                TabRecord { position: 0, session_key: "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab".into(), project: Some(r"C:\work\App".into()) },
+                TabRecord { position: 1, session_key: "f47ac10b-58cc-4372-a567-0e02b2c3d479".into(), project: None },
+            ],
+            layout: json!({"preset": "focus", "split": {"mode": "side", "ratio": 0.5}}),
+        },
+        "set_setting" => ClientMsg::SetSetting { key: "theme".into(), value: "dark".into() },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
@@ -33,13 +48,26 @@ fn expected(name: &str) -> ClientMsg {
 #[test]
 fn client_messages_match_shared_fixture_in_both_directions() {
     let fx = fixture();
-    assert_eq!(fx.len(), 14, "every ClientMsg variant needs a fixture entry");
+    assert_eq!(fx.len(), 18, "every ClientMsg variant needs a fixture entry");
     for (name, json) in fx {
         let want = expected(&name);
         let parsed: ClientMsg =
             serde_json::from_value(json.clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(parsed, want, "{name}: deserialize");
         assert_eq!(serde_json::to_value(&want).unwrap(), json, "{name}: serialize");
+    }
+}
+
+/// A placement is whole numbers: a negative or fractional size, or a DPI that is not a number, does
+/// not parse.
+#[test]
+fn a_bad_placement_is_rejected() {
+    let good = json!({"type": "save_window", "client": "desktop", "placement": {"x": 0, "y": 0, "width": 800, "height": 600, "dpi": 96, "maximized": false}});
+    assert!(serde_json::from_value::<ClientMsg>(good.clone()).is_ok(), "no monitor is fine");
+    for (field, bad) in [("width", json!(-1)), ("height", json!(1.5)), ("dpi", json!("96")), ("x", json!(null)), ("maximized", json!(1)), ("x", json!(2_147_483_648_i64))] {
+        let mut m = good.clone();
+        m["placement"][field] = bad.clone();
+        assert!(serde_json::from_value::<ClientMsg>(m).is_err(), "{field}: {bad}");
     }
 }
 
@@ -64,6 +92,7 @@ fn server_messages_have_the_shape_the_frontend_switches_on() {
         exit_code: Some(7),
         cwd: None,
         key: None,
+        restored: None,
     };
     assert_eq!(
         serde_json::to_value(ServerMsg::Spawned { session: info }).unwrap(),
@@ -80,7 +109,7 @@ fn server_messages_have_the_shape_the_frontend_switches_on() {
 }
 
 fn claude_info() -> SessionInfo {
-    SessionInfo { session_id: 1, title: "S01 · Claude".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None }
+    SessionInfo { session_id: 1, title: "S01 · Claude".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None, restored: None }
 }
 
 #[test]

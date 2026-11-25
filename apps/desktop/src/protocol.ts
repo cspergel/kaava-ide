@@ -64,6 +64,15 @@
 // - `SessionInfo.key` (optional): the session's stable key, a canonical lowercase UUID that stays
 //   the same across supervisor runs, where `session_id` restarts at 1. Absent from older
 //   supervisors; never null. A session whose key is anything else is not a session.
+// - `persist` (only if `welcome.features` lists FEATURE_PERSIST, which a supervisor lists only while
+//   its state database is open): `load_state` asks for the client's saved state, answered by
+//   `state` (other replies may come first), and opts the connection in to restored sessions: from
+//   then on its `sessions` lists include sessions kept from earlier runs for their tabs, each with
+//   `restored` (no process: `alive` false; `restored.lost` when it was still running as the last
+//   run ended, so it has no exit code). A connection that never sent it never sees them.
+//   `save_window`, `save_layout` and `set_setting` get no reply; a bad one (an unknown setting, a
+//   bad value, two tabs at one position, a layout over 64 KiB) is an `error` and changes nothing.
+//   A `kill` of a restored session removes it, and every row the supervisor kept of it.
 // - Sizes (`spawn`, `resize`): a session's terminal is at most 1000 columns by 500 rows. A larger
 //   size is clamped to that (the console and the supervisor's terminal state both get the clamped
 //   one; nothing tells the client), and one with 0 columns or rows is refused with an `error`
@@ -88,6 +97,51 @@ export interface SessionInfo {
    * lowercase UUID. Absent from an older supervisor.
    */
   key?: string;
+  /** Present only on a session restored from the state database (FEATURE_PERSIST). */
+  restored?: Restored;
+}
+
+/** What there is of a restored session's last screen. */
+export type SavedScreen = 'saved' | 'none' | 'off' | 'expired' | 'unreadable' | 'damaged';
+
+export interface Restored {
+  /** When its screen was last saved (Unix ms); absent if it never was. */
+  saved_at?: number;
+  screen: SavedScreen;
+  /** It was still running when an earlier supervisor run ended: no exit code. */
+  lost: boolean;
+}
+
+/** What a relaunch brings back (the `restore_mode` setting). */
+export type RestoreMode = 'nothing' | 'tabs' | 'tabs_and_screens';
+
+/** A window's last normal rectangle (physical pixels), its monitor's DPI, and whether it was maximized. */
+export interface WindowPlacement {
+  monitor?: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  dpi: number;
+  maximized: boolean;
+}
+
+/** One tab, in `save_layout` and `state`: its order, its session's key, its project's folder. */
+export interface TabRecord {
+  position: number;
+  session_key: string;
+  project?: string;
+}
+
+/** The reply to `load_state`. */
+export interface StateMsg {
+  type: 'state';
+  restore_mode: RestoreMode;
+  retention_days: number;
+  window?: WindowPlacement;
+  tabs: TabRecord[];
+  layout?: unknown;
+  settings: Record<string, string>;
 }
 
 export type ClientMsg =
@@ -103,7 +157,11 @@ export type ClientMsg =
   | { type: 'focus'; session_id: SessionId }
   | { type: 'pause'; session_id: SessionId }
   | { type: 'resume'; session_id: SessionId }
-  | { type: 'watch_signals' };
+  | { type: 'watch_signals' }
+  | { type: 'load_state'; client: string }
+  | { type: 'save_window'; client: string; placement: WindowPlacement }
+  | { type: 'save_layout'; client: string; tabs: TabRecord[]; layout: unknown }
+  | { type: 'set_setting'; key: string; value: string };
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
@@ -114,7 +172,8 @@ export type ServerMsg =
   | { type: 'activity'; session_id: SessionId }
   | { type: 'exited'; session_id: SessionId; exit_code: number | null }
   | { type: 'error'; message: string }
-  | SignalsMsg;
+  | SignalsMsg
+  | StateMsg;
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
@@ -157,6 +216,12 @@ export const FEATURE_SNAPSHOT = 'snapshot';
 /** In `welcome.features`: the supervisor understands `watch_signals` and sends `signals`. */
 export const FEATURE_SIGNALS = 'signals';
 
+/**
+ * In `welcome.features`: the supervisor keeps sessions, tabs, layout and window placement in its
+ * state database, and understands `load_state`, `save_window`, `save_layout` and `set_setting`.
+ */
+export const FEATURE_PERSIST = 'persist';
+
 export const msg = {
   hello: (token: string): ClientMsg => ({ type: 'hello', token }),
   spawn: (program: Program, cwd: string | null, cols: number, rows: number): ClientMsg => ({ type: 'spawn', program, cwd, cols, rows }),
@@ -171,6 +236,10 @@ export const msg = {
   pause: (session_id: SessionId): ClientMsg => ({ type: 'pause', session_id }),
   resume: (session_id: SessionId): ClientMsg => ({ type: 'resume', session_id }),
   watchSignals: (): ClientMsg => ({ type: 'watch_signals' }),
+  loadState: (client: string): ClientMsg => ({ type: 'load_state', client }),
+  saveWindow: (client: string, placement: WindowPlacement): ClientMsg => ({ type: 'save_window', client, placement }),
+  saveLayout: (client: string, tabs: TabRecord[], layout: unknown): ClientMsg => ({ type: 'save_layout', client, tabs, layout }),
+  setSetting: (key: string, value: string): ClientMsg => ({ type: 'set_setting', key, value }),
 };
 
 /**
@@ -195,10 +264,27 @@ const isProgress = (v: unknown): boolean =>
 /** A canonical UUID as the supervisor writes one: lowercase hex, hyphenated 8-4-4-4-12. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID.test(v);
+const SCREENS: readonly string[] = ['saved', 'none', 'off', 'expired', 'unreadable', 'damaged'];
+const RESTORE_MODES: readonly string[] = ['nothing', 'tabs', 'tabs_and_screens'];
+const isU32 = isId;
+const isI32 = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= -0x8000_0000 && (v as number) <= 0x7fff_ffff;
+/** Unix ms: a whole number from 0 up to 2^53 (the largest a double holds exactly). */
+const isTime = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
+const isRestored = (v: unknown): boolean =>
+  isObj(v) && (v.saved_at === undefined || isTime(v.saved_at)) && typeof v.screen === 'string' && SCREENS.includes(v.screen) &&
+  (v.lost === undefined || typeof v.lost === 'boolean');
 const isSession = (v: unknown): v is SessionInfo =>
   isObj(v) && isId(v.session_id) && typeof v.title === 'string' && (v.program === 'claude' || v.program === 'shell') &&
   typeof v.alive === 'boolean' && isExitCode(v.exit_code) && (v.cwd === undefined || typeof v.cwd === 'string') &&
-  (v.key === undefined || isUuid(v.key));
+  (v.key === undefined || isUuid(v.key)) && (v.restored === undefined || isRestored(v.restored));
+/** A placement as the supervisor sends one: whole numbers, a size of at least 1. */
+export const isPlacement = (v: unknown): v is WindowPlacement =>
+  isObj(v) && (v.monitor === undefined || typeof v.monitor === 'string') && isI32(v.x) && isI32(v.y) &&
+  isU32(v.width) && (v.width as number) >= 1 && isU32(v.height) && (v.height as number) >= 1 && isU32(v.dpi) && (v.dpi as number) >= 1 &&
+  typeof v.maximized === 'boolean';
+const isTab = (v: unknown): v is TabRecord =>
+  isObj(v) && isU32(v.position) && isUuid(v.session_key) && (v.project === undefined || typeof v.project === 'string');
+const isSettings = (v: unknown): boolean => isObj(v) && Object.values(v).every((x) => typeof x === 'string');
 
 /**
  * Parses a control (text) frame from the supervisor. Returns null for anything that is not a
@@ -238,6 +324,14 @@ export function parseServerMsg(text: string): ServerMsg | null {
       return isId(m.session_id) && isExitCode(m.exit_code) ? (m as ServerMsg) : null;
     case 'error':
       return typeof m.message === 'string' ? (m as ServerMsg) : null;
+    case 'state':
+      return typeof m.restore_mode === 'string' && RESTORE_MODES.includes(m.restore_mode) &&
+        isU32(m.retention_days) && (m.retention_days as number) >= 1 &&
+        (m.window === undefined || isPlacement(m.window)) &&
+        Array.isArray(m.tabs) && m.tabs.every(isTab) &&
+        isSettings(m.settings)
+        ? (m as ServerMsg)
+        : null;
     case 'signals':
       return isId(m.session_id) &&
         (m.title === undefined || typeof m.title === 'string') &&

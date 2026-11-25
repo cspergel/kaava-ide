@@ -137,7 +137,7 @@ use std::{
 use alacritty_terminal::grid::Dimensions;
 use anyhow::{Result, anyhow, bail};
 use bytes::Bytes;
-use kaava_ipc::{Program, SessionId, SessionInfo};
+use kaava_ipc::{Program, Restored, SavedScreen, SessionId, SessionInfo};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 pub use crate::backlog::{Backlog, Lane};
@@ -146,6 +146,7 @@ use crate::{
     pty::{self, PtyHandles, SpawnSpec},
     scrollback::Scrollback,
     signals::{Facts, Message, Settler, Teller},
+    state::{Store, records},
     vt::{self, KittyFlags, Query, Scanner, VtEvent, XtermModes},
 };
 
@@ -847,6 +848,8 @@ struct Session {
     signals_armed: Option<Instant>,
     /// When a spinner turn held back for a watcher that shows this session comes due.
     signals_held: Option<Instant>,
+    /// Where its state row is kept (`None`: nowhere; a manager without a state database).
+    store: Option<Arc<Store>>,
 }
 
 /// Debug builds: `KAAVA_ENGINE_FAIL=1` makes every session's engine fail at its first use, to see
@@ -884,7 +887,17 @@ impl Session {
             signal_timers: None,
             signals_armed: None,
             signals_held: None,
+            store: None,
         }
+    }
+
+    /// A session restored from the state database: it ended in an earlier run (or in this one,
+    /// and was kept for its tab). No process, no engine: nothing more comes from it.
+    fn restored(info: SessionInfo, cols: u16, rows: u16) -> Self {
+        let mut s = Self::new(info, cols.clamp(1, MAX_COLS), rows.clamp(1, MAX_ROWS), 1);
+        s.pty = Pty::Released;
+        s.engine = None;
+        s
     }
 
     /// The scanner's signals after a delivered chunk: settled, sent when due.
@@ -1285,6 +1298,10 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
             s.flush(now);
             s.info.alive = false;
             s.info.exit_code = code;
+            if let (Some(store), Some(key)) = (&s.store, &s.info.key) {
+                let key = key.clone();
+                store.submit(move |db| log_failure("a session's exit", records::session_exited(db, &key, code)));
+            }
             s.broadcast(Event::Exited(id, code));
             // Dropping the senders ends every subscriber's channel: `Exited` is the last event.
             s.subscribers.clear();
@@ -1334,6 +1351,14 @@ pub fn session_size(cols: u16, rows: u16) -> Result<(u16, u16)> {
     Ok((cols.min(MAX_COLS), rows.min(MAX_ROWS)))
 }
 
+/// Logs a state write that failed (on the state thread, where nobody waits for it): what it was
+/// and the error, never a session's content.
+fn log_failure(what: &str, r: Result<()>) {
+    if let Err(e) = r {
+        eprintln!("state.db: could not record {what}: {e:#}");
+    }
+}
+
 /// A new stable key, for a session or a run: a UUID v4 (122 random bits), canonical: lowercase,
 /// hyphenated.
 fn new_key() -> String {
@@ -1355,6 +1380,8 @@ pub struct SessionManager {
     /// This manager's run: a UUID v4 of its own, made once. Sessions' state rows name the run that
     /// owned them, so the next run can tell which were live when this one ended.
     run_id: String,
+    /// The state database, if there is one ([`Self::with_store`]).
+    store: Option<Arc<Store>>,
     scrollback_cap: usize,
     policy: HiddenPolicy,
 }
@@ -1383,6 +1410,7 @@ impl SessionManager {
             stopping: AtomicBool::new(false),
             next_id: AtomicU32::new(1),
             run_id: new_key(),
+            store: None,
             scrollback_cap,
             policy,
         }
@@ -1392,6 +1420,68 @@ impl SessionManager {
     /// manager.
     pub fn run_id(&self) -> &str {
         &self.run_id
+    }
+
+    /// Keeps sessions in `store` from now on (a row each, at spawn, exit and removal), and brings
+    /// back the sessions it kept for their tabs: rows still live under an earlier run are lost
+    /// sessions now, and each ended or lost session a tab names becomes a restored session here
+    /// ([`SessionInfo::restored`]), with a new id, no process and no engine, listed only by
+    /// [`Self::list_with_restored`]. Call it before the first spawn.
+    pub fn with_store(mut self, store: Arc<Store>) -> Result<Self> {
+        let run_id = self.run_id.clone();
+        let (rows, lost, orphans) = store.exec(move |db| {
+            let (lost, orphans) = records::settle_earlier_runs(db, &run_id)?;
+            Ok((records::restorable(db)?, lost, orphans))
+        })?;
+        if lost + orphans > 0 {
+            eprintln!("state.db: {lost} sessions were running when the last supervisor ended; {orphans} ended sessions no tab showed were removed");
+        }
+        {
+            let mut map = self.sessions.lock().unwrap();
+            for r in rows {
+                let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+                let label = match r.program {
+                    Program::Claude => "Claude Code",
+                    Program::Shell => "Shell",
+                };
+                let info = SessionInfo {
+                    session_id: id,
+                    title: format!("S{id:02} · {label}"),
+                    program: r.program,
+                    alive: false,
+                    exit_code: r.exit_code,
+                    cwd: r.cwd,
+                    key: Some(r.uuid),
+                    restored: Some(Restored { saved_at: r.last_saved_at, screen: SavedScreen::None, lost: r.lost }),
+                };
+                let mut s = Session::restored(info, r.cols, r.rows);
+                s.store = Some(Arc::clone(&store));
+                map.insert(id, s);
+            }
+        }
+        self.store = Some(store);
+        Ok(self)
+    }
+
+    /// The state database sessions are kept in, if any.
+    pub fn store(&self) -> Option<&Arc<Store>> {
+        self.store.as_ref()
+    }
+
+    /// Waits up to `limit` for every session's program to have exited and its exit to be
+    /// recorded (after [`Self::kill_all`], before the state database is closed). Whether they all
+    /// had.
+    pub fn wait_released(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        loop {
+            if self.sessions.lock().unwrap().values().all(|s| matches!(s.pty, Pty::Released)) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Refused ("supervisor is stopping") once [`Self::kill_all`] has started, and for an empty
@@ -1408,7 +1498,7 @@ impl SessionManager {
         let cwd = Some(spec.cwd.to_string_lossy().into_owned());
         // Its stable key (`SessionInfo::key`): random, so neither the counter nor the run repeats it.
         let key = Some(new_key());
-        let info = SessionInfo { session_id: id, title: format!("S{id:02} · {label}"), program, alive: true, exit_code: None, cwd, key };
+        let info = SessionInfo { session_id: id, title: format!("S{id:02} · {label}"), program, alive: true, exit_code: None, cwd, key, restored: None };
         {
             let mut map = self.sessions.lock().unwrap();
             // Checked under the lock `kill_all` sets it with, so `kill_all` sees every session
@@ -1421,7 +1511,22 @@ impl SessionManager {
             session.policy = self.policy;
             session.watchers = Some(Arc::clone(&self.watchers));
             session.signal_timers = Some(Arc::clone(&self.signal_timers));
+            session.store = self.store.clone();
             map.insert(id, session);
+        }
+        // Its row, handed over before the process starts: the state thread does work in order, so
+        // its exit can never be recorded before it.
+        if let (Some(store), Some(key)) = (&self.store, &info.key) {
+            let new = records::NewSession {
+                uuid: key.clone(),
+                run_id: self.run_id.clone(),
+                program,
+                cwd: spec.cwd.to_string_lossy().into_owned(),
+                cols: spec.cols,
+                rows: spec.rows,
+                cmdline: std::iter::once(spec.program.to_string_lossy().into_owned()).chain(spec.args.iter().cloned()).collect::<Vec<_>>().join(" "),
+            };
+            store.submit(move |db| log_failure("a new session", records::session_spawned(db, &new)));
         }
 
         let on_output = {
@@ -1468,6 +1573,9 @@ impl SessionManager {
             Err(e) => {
                 self.sessions.lock().unwrap().remove(&id);
                 self.started.notify_all();
+                if let (Some(store), Some(key)) = (&self.store, info.key) {
+                    store.submit(move |db| log_failure("a session that did not start", records::session_removed(db, &key)));
+                }
                 Err(e)
             }
         }
@@ -1730,8 +1838,11 @@ impl SessionManager {
                 }
                 Pty::Running(h) => Arc::clone(h),
                 Pty::Released => {
-                    map.remove(&id);
+                    let removed = map.remove(&id);
                     self.watchers.forget(id);
+                    if let Some(Session { store: Some(store), info: SessionInfo { key: Some(key), .. }, .. }) = removed {
+                        store.submit(move |db| log_failure("a removed session", records::session_removed(db, &key)));
+                    }
                     return Ok(());
                 }
             }
@@ -1820,8 +1931,20 @@ impl SessionManager {
         self.watchers.add(watcher(teller));
     }
 
+    /// Every session but those still starting, and but those restored from the state database (a
+    /// client that has not asked for them, a protocol-v1 one among them, never sees them).
     pub fn list(&self) -> Vec<SessionInfo> {
-        let mut v: Vec<_> = self.sessions.lock().unwrap().values().filter(|s| !s.is_starting()).map(|s| s.info.clone()).collect();
+        self.list_filtered(false)
+    }
+
+    /// As [`Self::list`], with the restored sessions (a client that sent `load_state`).
+    pub fn list_with_restored(&self) -> Vec<SessionInfo> {
+        self.list_filtered(true)
+    }
+
+    fn list_filtered(&self, restored: bool) -> Vec<SessionInfo> {
+        let mut v: Vec<_> =
+            self.sessions.lock().unwrap().values().filter(|s| !s.is_starting() && (restored || s.info.restored.is_none())).map(|s| s.info.clone()).collect();
         v.sort_by_key(|s| s.session_id);
         v
     }
@@ -1839,7 +1962,7 @@ mod tests {
     use crate::signals::spinner_only;
 
     fn info(id: SessionId) -> SessionInfo {
-        SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None }
+        SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None }
     }
 
     /// Sessions with no process (only `alive` matters to these tests), each with `subscribers`.

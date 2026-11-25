@@ -22,4 +22,4 @@ pub const CORRUPT_KEEP: Duration = Duration::from_secs(RETENTION_DAYS as u64 * 2
 pub const JOURNAL_SIZE_LIMIT: i64 = 8 << 20;
 
 /// D2: what a relaunch restores, by default.
-pub const DEFAULT_RESTORE_MODE: &str = "tabs_and_screens";
+pub const DEFAULT_RESTORE_MODE: kaava_ipc::RestoreMode = kaava_ipc::RestoreMode::TabsAndScreens;

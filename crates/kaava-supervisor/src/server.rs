@@ -52,7 +52,7 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use futures_util::{Sink, SinkExt, StreamExt};
-use kaava_ipc::{ClientMsg, FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SIGNALS, FEATURE_SNAPSHOT, ServerMsg, SessionId};
+use kaava_ipc::{ClientMsg, FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, ServerMsg, SessionId};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc::unbounded_channel},
@@ -72,6 +72,7 @@ use crate::{
     dll_search::ConsoleHost,
     programs,
     session::{Backlog, Hidden, Lane, SessionManager},
+    state::records,
 };
 
 /// A client must complete the WebSocket handshake and its `hello` within this time.
@@ -156,12 +157,17 @@ pub fn new_token() -> String {
     format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
 }
 
-/// What `welcome` lists, given the console host the sessions run under. The kitty keyboard
-/// protocol reaches the terminal only under the bundled OpenConsole: the inbox conhost answers
-/// or swallows it itself, so a client told "kitty" there would wait for flags that never come.
-pub fn features(host: Option<&ConsoleHost>) -> Vec<String> {
+/// What `welcome` lists, given the console host the sessions run under and whether the state
+/// database is open (`persist`). The kitty keyboard protocol reaches the terminal only under the
+/// bundled OpenConsole: the inbox conhost answers or swallows it itself, so a client told "kitty"
+/// there would wait for flags that never come.
+pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
     let kitty = matches!(host, Some(ConsoleHost::Bundled(_)));
-    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS].into_iter().filter(|f| kitty || *f != FEATURE_KITTY).map(String::from).collect()
+    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST]
+        .into_iter()
+        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || *f != FEATURE_PERSIST))
+        .map(String::from)
+        .collect()
 }
 
 /// Compares without an early exit, so the time taken says nothing about how much of a guess was
@@ -277,7 +283,7 @@ pub async fn serve_with(
     })?;
     let unauthenticated = Arc::new(Semaphore::new(config.max_unauthenticated));
     // The host every session of this process gets (`main` has already loaded it).
-    let features = features(crate::dll_search::load_conpty().ok());
+    let features = features(crate::dll_search::load_conpty().ok(), manager.store().is_some());
     let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features });
     loop {
         tokio::select! {
@@ -356,7 +362,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     sink.send(text(&welcome)).await?;
     // Single writer task: it alone sends, what the backlog holds, in the backlog's order.
     let writer = tokio::spawn(write_loop(Arc::clone(&backlog), sink));
-    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false };
+    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false };
     let mut check = tokio::time::interval(conn.shared.config.resync_check_every);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -412,6 +418,8 @@ struct Conn {
     resync: VecDeque<Overrun>,
     /// It sent `watch_signals`.
     watching: bool,
+    /// It sent `load_state`: its `sessions` lists include restored sessions.
+    state_client: bool,
 }
 
 /// A session waiting to be resynced.
@@ -472,7 +480,8 @@ impl Conn {
                 });
             }
             ClientMsg::List => {
-                self.backlog.send(ServerMsg::Sessions { sessions: manager.list() });
+                let sessions = if self.state_client { manager.list_with_restored() } else { manager.list() };
+                self.backlog.send(ServerMsg::Sessions { sessions });
             }
             ClientMsg::Attach { session_id } => {
                 if self.attached.contains_key(&session_id) {
@@ -509,8 +518,47 @@ impl Conn {
                 manager.watch_signals(&self.backlog);
             }
             ClientMsg::WatchSignals => {}
+            ClientMsg::LoadState { client } => {
+                records::check_client(&client)?;
+                let store = Arc::clone(manager.store().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))?);
+                self.state_client = true;
+                let backlog = Arc::clone(&self.backlog);
+                tokio::spawn(async move {
+                    let reply = match store.exec_async(move |db| records::load_state(db, &client)).await {
+                        Ok(st) => ServerMsg::State {
+                            restore_mode: st.restore_mode,
+                            retention_days: st.retention_days,
+                            window: st.window,
+                            tabs: st.tabs,
+                            layout: st.layout,
+                            settings: st.settings,
+                        },
+                        Err(e) => ServerMsg::Error { message: format!("load_state failed: {e:#}") },
+                    };
+                    backlog.send(reply);
+                });
+            }
+            ClientMsg::SaveWindow { client, placement } => {
+                records::check_client(&client)?;
+                records::check_placement(&placement)?;
+                self.store()?.submit(move |db| log_failure("the window placement", records::save_window(db, &client, &placement)));
+            }
+            ClientMsg::SaveLayout { client, tabs, layout } => {
+                records::check_client(&client)?;
+                records::check_layout(&tabs, &layout)?;
+                self.store()?.submit(move |db| log_failure("the layout", records::save_layout(db, &client, &tabs, &layout)));
+            }
+            ClientMsg::SetSetting { key, value } => {
+                records::check_setting(&key, &value)?;
+                self.store()?.submit(move |db| log_failure("a setting", records::set_setting(db, &key, &value)));
+            }
         }
         Ok(())
+    }
+
+    /// The state database, for a persistence message: an error if it is not open.
+    fn store(&self) -> Result<&Arc<crate::state::Store>> {
+        self.shared.manager.store().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))
     }
 
     /// The client no longer shows the session (attaching it, hidden, if it is not attached): see
@@ -629,6 +677,13 @@ impl Conn {
     }
 }
 
+/// Logs a state write that failed on the state thread: what it was, and the error.
+fn log_failure(what: &str, r: Result<()>) {
+    if let Err(e) = r {
+        eprintln!("state.db: could not save {what}: {e:#}");
+    }
+}
+
 /// Owns the socket: sends what the backlog holds as soon as it holds anything, and releases each
 /// batch's bytes once written. An idle connection's lone keystroke echo is never held back; output
 /// that queued up while the previous write was in progress (a slow client, a flood) goes out
@@ -683,7 +738,7 @@ mod tests {
     /// A lane of live session `id` in `backlog`, starting with its `Attached` and empty replay.
     fn opened(backlog: &Backlog, id: u32) -> Arc<Lane> {
         let lane = Lane::new(u64::from(id), id);
-        let info = SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None };
+        let info = SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None };
         backlog.open(&lane, info, 0, encode_output(id, b""));
         lane
     }
@@ -733,9 +788,18 @@ mod tests {
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled)), ["focus", "kitty", "pause", "snapshot", "signals"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into()))), ["focus", "pause", "snapshot", "signals"]);
-        assert_eq!(features(None), ["focus", "pause", "snapshot", "signals"]);
+        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals"]);
+        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals"]);
+    }
+
+    /// `persist` only while the state database is open: a client would otherwise ask for state
+    /// that is not kept.
+    #[test]
+    fn persist_is_offered_only_with_a_state_database() {
+        let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist"]);
     }
 
     #[test]

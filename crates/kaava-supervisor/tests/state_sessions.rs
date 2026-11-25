@@ -1,0 +1,206 @@
+//! Sessions kept across supervisor runs (Phase 1 plan, Task 4), on the real `kaava-supervisor`
+//! with a scratch state folder: a session that ended before a clean stop, and one that was running
+//! when the supervisor was killed, come back to a connection that sent `load_state`, and to no
+//! other.
+mod common;
+
+use std::{
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use common::{Client, Frame, Proc, process_tree};
+use kaava_ipc::{ClientMsg, Endpoint, FEATURE_PERSIST, Program, ServerMsg, SessionInfo, TabRecord, endpoint};
+use serde_json::json;
+
+const EXE: &str = env!("CARGO_BIN_EXE_kaava-supervisor");
+const START: Duration = Duration::from_secs(15);
+
+fn stop(state: &Path) -> std::process::Output {
+    Command::new(EXE).arg("stop").env("KAAVA_STATE_DIR", state).env("KAAVA_TEST", "1").stdin(Stdio::null()).output().unwrap()
+}
+
+/// Never leave a supervisor behind, even when an assertion fails.
+struct StopOnDrop(PathBuf);
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        let _ = stop(&self.0);
+    }
+}
+
+/// A supervisor of its own on `state`, as a test runs one.
+fn start(state: &Path) -> (Child, Endpoint) {
+    let mut child = Command::new(EXE)
+        .arg("run")
+        .env("KAAVA_STATE_DIR", state)
+        .env("KAAVA_TEST", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + START;
+    loop {
+        if let Some(ep) = endpoint::read_live(state)
+            && ep.pid == child.id()
+        {
+            return (child, ep);
+        }
+        assert!(child.try_wait().unwrap().is_none(), "the supervisor exited at start");
+        assert!(Instant::now() < deadline, "no endpoint within {START:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn wait_exit(child: &mut Child) {
+    let deadline = Instant::now() + START;
+    while child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the supervisor did not exit");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A connection, and the features its welcome listed.
+async fn connect(ep: &Endpoint) -> (Client, Vec<String>) {
+    let mut c = Client::connect_raw(ep.port).await;
+    c.send(&ClientMsg::Hello { token: ep.token.clone() }).await;
+    match c.next().await {
+        Frame::Msg(ServerMsg::Welcome { features, .. }) => (c, features),
+        other => panic!("expected welcome, got {other:?}"),
+    }
+}
+
+async fn load_state(c: &mut Client) -> ServerMsg {
+    c.send(&ClientMsg::LoadState { client: "desktop".into() }).await;
+    c.expect(|m| matches!(m, ServerMsg::State { .. })).await
+}
+
+fn tabs_of(state: &ServerMsg) -> Vec<TabRecord> {
+    match state {
+        ServerMsg::State { tabs, .. } => tabs.clone(),
+        _ => unreachable!(),
+    }
+}
+
+async fn list(c: &mut Client) -> Vec<SessionInfo> {
+    c.send(&ClientMsg::List).await;
+    let ServerMsg::Sessions { sessions } = c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await else { unreachable!() };
+    sessions
+}
+
+async fn spawn_shell(c: &mut Client) -> SessionInfo {
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 100, rows: 30 }).await;
+    let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    session
+}
+
+/// Its tab, saved; and read back, so it is known to be written (the state thread works in order).
+async fn save_tab(c: &mut Client, key: &str) {
+    let tab = TabRecord { position: 0, session_key: key.into(), project: None };
+    c.send(&ClientMsg::SaveLayout { client: "desktop".into(), tabs: vec![tab.clone()], layout: json!({"preset": "focus"}) }).await;
+    assert_eq!(tabs_of(&load_state(c).await), [tab]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_ended_before_a_clean_stop_comes_back_to_a_state_client_only() {
+    let state = tempfile::tempdir().unwrap();
+    let _guard = StopOnDrop(state.path().to_path_buf());
+    let (mut child, ep) = start(state.path());
+    let (mut c, features) = connect(&ep).await;
+    assert!(features.iter().any(|f| f == FEATURE_PERSIST), "{features:?}");
+    let ServerMsg::State { tabs, window, layout, .. } = load_state(&mut c).await else { unreachable!() };
+    assert_eq!((tabs.len(), window, layout), (0, None, None), "a new state folder");
+
+    let s = spawn_shell(&mut c).await;
+    let key = s.key.clone().unwrap();
+    c.attach(s.session_id).await;
+    c.input(s.session_id, "exit 7\r").await;
+    let exited = c.expect(|m| matches!(m, ServerMsg::Exited { .. })).await;
+    assert_eq!(exited, ServerMsg::Exited { session_id: s.session_id, exit_code: Some(7) });
+    save_tab(&mut c, &key).await;
+    c.close().await;
+    assert!(stop(state.path()).status.success());
+    wait_exit(&mut child);
+
+    let (mut child, ep) = start(state.path());
+    let (mut plain, _) = connect(&ep).await;
+    assert_eq!(list(&mut plain).await, [], "a connection that never sent load_state was shown a restored session");
+    let (mut c, _) = connect(&ep).await;
+    let st = load_state(&mut c).await;
+    assert_eq!(tabs_of(&st), [TabRecord { position: 0, session_key: key.clone(), project: None }]);
+    let ServerMsg::State { layout, .. } = st else { unreachable!() };
+    assert_eq!(layout, Some(json!({"preset": "focus"})));
+    let sessions = list(&mut c).await;
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    let r = &sessions[0];
+    assert_eq!((r.key.as_deref(), r.alive, r.exit_code, r.program), (Some(key.as_str()), false, Some(7), Program::Shell));
+    let restored = r.restored.clone().expect("marked restored");
+    assert!(!restored.lost, "it exited by itself, before the stop");
+    assert_eq!(list(&mut plain).await, [], "still none for the other connection");
+
+    // Removing it (a kill of an ended session) removes its rows: it does not come back again.
+    c.send(&ClientMsg::Kill { session_id: r.session_id }).await;
+    assert_eq!(list(&mut c).await, []);
+    let _ = load_state(&mut c).await; // the removal is written before this is read
+    c.close().await;
+    plain.close().await;
+    assert!(stop(state.path()).status.success());
+    wait_exit(&mut child);
+    let db = rusqlite::Connection::open(state.path().join("state.db")).unwrap();
+    let left: (i64, i64) = db.query_row("SELECT (SELECT count(*) FROM sessions), (SELECT count(*) FROM tabs)", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(left, (0, 0), "a removed session's rows were kept");
+}
+
+/// Ends what is left of the supervisor's process tree (its sessions' consoles and programs, which
+/// end with it by themselves), by pid, while its handle keeps the pid from being reused.
+fn end_leftovers(tree: &[Proc]) {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess},
+    };
+    for p in tree {
+        if !p.exited_within(Duration::from_secs(10)) {
+            // SAFETY: a handle opened and closed here, to a process this test started.
+            unsafe {
+                let h = OpenProcess(PROCESS_TERMINATE, 0, p.pid);
+                if !h.is_null() {
+                    TerminateProcess(h, 1);
+                    CloseHandle(h);
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_running_when_the_supervisor_is_killed_comes_back_lost() {
+    let state = tempfile::tempdir().unwrap();
+    let _guard = StopOnDrop(state.path().to_path_buf());
+    let (mut child, ep) = start(state.path());
+    let (mut c, _) = connect(&ep).await;
+    let _ = load_state(&mut c).await;
+    let s = spawn_shell(&mut c).await;
+    let key = s.key.clone().unwrap();
+    save_tab(&mut c, &key).await;
+    let tree = process_tree(child.id());
+    assert!(tree.len() >= 2, "the session's processes: {tree:?}");
+    child.kill().unwrap(); // TerminateProcess, on this test's own handle
+    child.wait().unwrap();
+    end_leftovers(&tree);
+
+    let (mut child, ep) = start(state.path());
+    let (mut plain, _) = connect(&ep).await;
+    assert_eq!(list(&mut plain).await, []);
+    let (mut c, _) = connect(&ep).await;
+    assert_eq!(tabs_of(&load_state(&mut c).await), [TabRecord { position: 0, session_key: key.clone(), project: None }]);
+    let sessions = list(&mut c).await;
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    let r = &sessions[0];
+    assert_eq!((r.key.as_deref(), r.alive, r.exit_code), (Some(key.as_str()), false, None));
+    assert!(r.restored.as_ref().is_some_and(|x| x.lost), "running when the supervisor was killed: lost, {r:?}");
+    c.close().await;
+    plain.close().await;
+    assert!(stop(state.path()).status.success());
+    wait_exit(&mut child);
+}
