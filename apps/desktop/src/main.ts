@@ -70,6 +70,8 @@ interface Tab {
   drewOutput: boolean;
   /** The terminal font it was last given (a hidden tab is given a new one when next shown). */
   font: TerminalFont;
+  /** Its pane's size when it was last fitted: a tab that stays on screen is fitted again only if that changed. */
+  fittedTo: { w: number; h: number };
 }
 
 /** What main.ts reads of xterm.js's internals: its core's user-input event (Watch only). */
@@ -510,7 +512,7 @@ function createTab(info: SessionInfo): Tab {
   // The state glyph and word, kept by one signals effect on this same button.
   const unbind = bindTabState(tabParts(button, info.program), store, id);
 
-  const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false, project, activity: false, unbind, drewOutput: false, font: terminalFont };
+  const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false, project, activity: false, unbind, drewOutput: false, font: terminalFont, fittedTo: { w: -1, h: -1 } };
   // A snapshot is drawn at the size it was taken at; once it is, the tab shown is fitted to its
   // pane (xterm.js reflows it; the supervisor's engine does the same when the resize reaches it),
   // and the PTY is told at once if that changed the size. A hidden tab is fitted when shown.
@@ -578,8 +580,12 @@ let fitted = { w: -1, h: -1 };
 function fitTab(tab: Tab): void {
   counters.fit++;
   tab.fit.fit();
+  tab.fittedTo = { w: tab.pane.clientWidth, h: tab.pane.clientHeight };
   if (isShown(tab)) fitted = { w: panesEl.clientWidth, h: panesEl.clientHeight };
 }
+
+/** Whether `tab`'s pane is not the size it was last fitted at. */
+const paneResized = (tab: Tab): boolean => tab.pane.clientWidth !== tab.fittedTo.w || tab.pane.clientHeight !== tab.fittedTo.h;
 
 function removeTab(tab: Tab): void {
   tab.unbind();
@@ -682,7 +688,12 @@ function show(tab: Tab, before: readonly Tab[], clicked: number, measure: string
     if (!webglOps.holds(t)) webglOps.load(t);
   }
   releaseHiddenWebgl();
-  for (const t of shown) fitTab(t);
+  // What came on screen is fitted (and resumed, below) first; what stays on screen is fitted after
+  // that, and only if its pane changed size (opening a split halves the pane already shown; a tab
+  // put into the typing pane leaves the other pane as it is).
+  const came = shown.filter((t) => !before.includes(t));
+  const stayed = shown.filter((t) => before.includes(t));
+  for (const t of came) fitTab(t);
   let resumed = false;
   if (pausing() && link === 'open') {
     // A tab that left the screen is hidden: the supervisor streams it while its output is light
@@ -696,6 +707,7 @@ function show(tab: Tab, before: readonly Tab[], clicked: number, measure: string
       }
     }
   }
+  for (const t of stayed) if (paneResized(t)) fitTab(t);
   // A project switch to a tab that streams already (or has ended) is drawn by the next frame.
   if (!resumed && measure === 'kaava:project') {
     const id = tab.view.info.session_id;
