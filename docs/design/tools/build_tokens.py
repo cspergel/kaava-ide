@@ -156,6 +156,7 @@ TS_DURATIONS = [
     ("DUR_HIGHLIGHT", "duration", "highlight"),
     ("DELAY_TOAST_COLLAPSE", "delay", "toastCollapse"),
     ("DELAY_PEEK", "delay", "peek"),
+    ("DELAY_ARRIVAL_GAP", "delay", "arrivalGap"),
 ]
 
 

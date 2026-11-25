@@ -9,8 +9,10 @@
 //   is never called Working or Needs you: it is idle (with today's activity dot), then Done or
 //   Failed from its exit. The model never guesses.
 // - `publish()` returns the view and clears the one-time arrivals (a row's pulse or highlight, a
-//   tab's pulse): each is set only by the event that caused it.
-import { DELAY_TOAST_COLLAPSE } from '../design/tokens';
+//   tab's pulse): each is set only by the event that caused it, and at most once per project per
+//   motion.delay.arrivalGap (a brief pulse when a state starts, then steady: a storm of state
+//   changes never keeps a row or a tab animating).
+import { DELAY_ARRIVAL_GAP, DELAY_TOAST_COLLAPSE } from '../design/tokens';
 import { AGENTS, type AgentAdapter, type Phase, type SessionSignals } from './agents';
 
 export type { Phase } from './agents';
@@ -216,9 +218,18 @@ export class StatusModel {
   private focused = true;
   private toasts: Toast[] = [];
   private arrivals = new Map<ProjectKey, 'pulse' | 'highlight'>();
+  /** When each project last moved: its row's pulse or highlight, its tab's pulse (`moves`). */
+  private moved = new Map<ProjectKey, number>();
   private recent = new Map<ProjectKey, ActivityItem[]>();
 
   constructor(private readonly agents: readonly AgentAdapter[] = AGENTS) {}
+
+  /** Whether `project` may move at `at` (one motion per DELAY_ARRIVAL_GAP); if so, it moves now. */
+  private moves(project: ProjectKey, at: number): boolean {
+    if (at - (this.moved.get(project) ?? -DELAY_ARRIVAL_GAP) < DELAY_ARRIVAL_GAP) return false;
+    this.moved.set(project, at);
+    return true;
+  }
 
   /** The session is on screen: shown, in the current project, with the window focused. */
   private onScreen(s: Session): boolean {
@@ -239,8 +250,11 @@ export class StatusModel {
     s.state = 'needsYou';
     if (s.needs) return; // already waiting: the same item
     s.needs = { lit: !this.here(s), at };
-    if (s.needs.lit) this.arrivals.set(s.project, 'pulse');
-    if (s.project === this.current) s.pulse = true;
+    // Its row pulses (lit), or its tab (here): one motion per project per DELAY_ARRIVAL_GAP.
+    if (this.moves(s.project, at)) {
+      if (s.needs.lit) this.arrivals.set(s.project, 'pulse');
+      if (s.project === this.current) s.pulse = true;
+    }
     if (!this.onScreen(s)) this.toasts.push({ session: s.id, kind: 'needsYou', at, until: null });
   }
 
@@ -256,8 +270,11 @@ export class StatusModel {
     this.answered(s);
     this.dropToast(s.id);
     s.alert = this.here(s) ? null : { kind, at };
-    if (s.alert) this.arrivals.set(s.project, 'highlight');
-    if (s.project === this.current) s.pulse = true;
+    // Its row's highlight (unseen), or its tab's pulse: one motion per project per DELAY_ARRIVAL_GAP.
+    if (this.moves(s.project, at)) {
+      if (s.alert) this.arrivals.set(s.project, 'highlight');
+      if (s.project === this.current) s.pulse = true;
+    }
     // A Done or Failed toast folds into the bell after motion.delay.toastCollapse.
     if (!this.onScreen(s)) this.toasts.push({ session: s.id, kind, at, until: at + DELAY_TOAST_COLLAPSE });
   }
@@ -428,7 +445,7 @@ export class StatusModel {
       // A turn ended while the session was not on screen: Done, unseen.
       this.finished(s, 'done', e.at);
     } else {
-      if (before === 'working') s.pulse = s.project === this.current;
+      if (before === 'working' && s.project === this.current && this.moves(s.project, e.at)) s.pulse = true;
       this.answered(s);
       s.state = 'idle';
     }

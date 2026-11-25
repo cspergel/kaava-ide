@@ -61,3 +61,5 @@ export const DUR_HIGHLIGHT = 900;
 export const DELAY_TOAST_COLLAPSE = 8000;
 /** motion.delay.peek (400ms). */
 export const DELAY_PEEK = 400;
+/** motion.delay.arrivalGap (3000ms). */
+export const DELAY_ARRIVAL_GAP = 3000;
