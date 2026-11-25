@@ -404,10 +404,14 @@ async function drive(kase, out, f) {
       await page.call('Profiler.start');
     }
     // Over 10 s in the middle of the sample: animation frames, style recalcs, layouts, task time.
-    const t0 = await processTimes(f.port).catch(() => null);
+    // Not in typical (K9, the UI's memory): asking WebView2 for its process times
+    // (SystemInfo.getProcessInfo) makes its GPU process take 60-80 MiB more for about 8 s, which
+    // the sample's first snapshots counted as the UI's most memory (plan, Task 17's K9 follow-up).
+    const probe = kase !== 'typical';
+    const t0 = probe ? await processTimes(f.port).catch(() => null) : null;
     const at0 = performance.now();
     const [s, mid] = await Promise.all([sample(kase, seconds), (async () => { await sleep(Math.max(0, (seconds - 10) / 2) * 1000); return window10s(page, 10); })()]);
-    const t1 = await processTimes(f.port).catch(() => null);
+    const t1 = probe ? await processTimes(f.port).catch(() => null) : null;
     const elapsed = (performance.now() - at0) / 1000;
     result.window = mid;
     // % of one core by WebView2 process type, from WebView2's own CPU times over the same window (a
