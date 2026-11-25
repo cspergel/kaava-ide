@@ -48,12 +48,14 @@ Order agreed with the user. **R** marks a research step that must finish before 
   - SQLite (WAL, crash safety) for session and layout state.
   - The persisted snapshot format and its size limits.
   - **Terminal output can contain secrets.** Decide what is kept on disk, for how long, whether it is encrypted at rest (DPAPI), and how the user clears it.
+  - **Researched on 2026-11-25** in `docs/research/2026-11-25-persistence-privacy.md`: one supervisor-owned `state.db` (WAL), the engine snapshot stored zstd-compressed and sealed with AES-256-GCM under DPAPI-wrapped day keys, saves at 2 s idle and every 30 s, and shell tabs restored under their old screen as Windows Terminal does. Its policy P1–P7 is for the user to confirm.
 - **R: Claude Code sessions.** Topics:
   - where transcripts live and their format;
   - `--resume`, `--continue`, `--session-id` and `--fork-session`;
   - how compaction shows up;
   - how to link a tab to its conversation **read-only**, with no flags and no config changes, to keep parity.
   - **Researched on 2026-11-25** in `docs/research/2026-11-25-claude-sessions.md` (13 real prompts, scratch folders only). Link a tab through Claude's own per-process file `~/.claude/sessions/<pid>.json` (session id, cwd, busy/waiting/idle), matched by PID and process start time; watching the transcript folder is unreliable here because a plugin writes its own transcripts there. Resume runs `claude --resume <id>` in a fresh tab; the in-flight tool call is not rerun. Decisions for the user are listed there.
+- **Plan for persistence and session recovery:** `docs/plans/2026-11-25-phase1-persistence-recovery.md` (Tasks 0–13, gates E1–E17). Its provisional decisions are listed under "Questions for the user" there.
 - **Persistence:** sessions, engine snapshots and layout survive a supervisor restart and a reboot.
 - **Session recovery (user priority):**
   - one-click Resume of the exact Claude conversation with its screen;
