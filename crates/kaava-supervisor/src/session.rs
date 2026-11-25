@@ -587,6 +587,8 @@ pub struct SaveTimers {
     store: Arc<Store>,
     state: Mutex<SaveState>,
     wake: Condvar,
+    /// Signalled when the thread has nothing armed and waits for work (`flush` waits for it).
+    idle: Condvar,
 }
 
 #[derive(Default)]
@@ -609,7 +611,7 @@ struct SaveState {
 impl SaveTimers {
     fn new(sessions: &Sessions, store: Arc<Store>, on: bool) -> Self {
         let state = SaveState { on, ..SaveState::default() };
-        Self { sessions: Arc::downgrade(sessions), store, state: Mutex::new(state), wake: Condvar::new() }
+        Self { sessions: Arc::downgrade(sessions), store, state: Mutex::new(state), wake: Condvar::new(), idle: Condvar::new() }
     }
 
     /// A new session (`sessions` locked); `screen`: its screen is saved (its project's default).
@@ -719,6 +721,7 @@ impl SaveTimers {
                         }
                         None => {
                             st.armed = None;
+                            self.idle.notify_all();
                             st = self.wake.wait(st).unwrap();
                         }
                     }
@@ -757,6 +760,18 @@ impl SaveTimers {
             }
         }
         drop(map);
+        // A flush that left nothing due: the thread, still waiting for the deadline it had, is
+        // told now and settles before this returns, so it does not wake for nothing later.
+        {
+            let mut st = self.state.lock().unwrap();
+            if st.armed.is_some() && st.schedule.next().is_none() {
+                self.wake.notify_one();
+                let deadline = Instant::now() + Duration::from_secs(1);
+                while st.armed.is_some() && !st.stop && Instant::now() < deadline {
+                    st = self.idle.wait_timeout(st, deadline - Instant::now()).unwrap().0;
+                }
+            }
+        }
         // Everything handed over before this is written once it returns.
         self.store.exec(|_| Ok(()))?;
         Ok(n)

@@ -343,7 +343,8 @@ mod tests {
         assert_eq!(pragma::<i64>(&mut db, "journal_size_limit"), 8 << 20);
         let tables: Vec<String> =
             db.conn().prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
-        assert_eq!(tables, ["agent_links", "keys", "layouts", "projects", "sessions", "settings", "snapshots", "tabs", "windows"]);
+        // sqlite_sequence: SQLite's own, for keys' AUTOINCREMENT (a key id is never reused).
+        assert_eq!(tables, ["agent_links", "keys", "layouts", "projects", "sessions", "settings", "snapshots", "sqlite_sequence", "tabs", "windows"]);
     }
 
     #[test]

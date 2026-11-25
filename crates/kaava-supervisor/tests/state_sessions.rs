@@ -115,6 +115,8 @@ async fn a_session_that_ended_before_a_clean_stop_comes_back_to_a_state_client_o
     let s = spawn_shell(&mut c).await;
     let key = s.key.clone().unwrap();
     c.attach(s.session_id).await;
+    // Program output, not the typed command (PSReadLine colours a command's words apart).
+    c.run_marker(s.session_id, "kaava-its-last-", "screen").await;
     c.input(s.session_id, "exit 7\r").await;
     let exited = c.expect(|m| matches!(m, ServerMsg::Exited { .. })).await;
     assert_eq!(exited, ServerMsg::Exited { session_id: s.session_id, exit_code: Some(7) });
@@ -144,7 +146,7 @@ async fn a_session_that_ended_before_a_clean_stop_comes_back_to_a_state_client_o
     c.send(&ClientMsg::Attach { session_id: r.session_id }).await;
     let ServerMsg::Attached { cols, rows, .. } = c.expect(|m| matches!(m, ServerMsg::Attached { session, .. } if session.session_id == r.session_id)).await else { unreachable!() };
     assert_eq!((cols, rows), (Some(100), Some(30)), "a saved screen is a snapshot at its saved size");
-    c.output_until(r.session_id, "exit 7").await;
+    c.output_until(r.session_id, "kaava-its-last-screen").await;
     c.output_until(r.session_id, "[Restored ").await;
 
     // Removing it (a kill of an ended session) removes its rows: it does not come back again.

@@ -7,7 +7,7 @@
 -- Day keys (keys.rs): one random 256-bit key per local day, wrapped by DPAPI. A day can have a
 -- second key when its first would not unwrap (P6), so `day` is not unique.
 CREATE TABLE keys (
-  id         INTEGER PRIMARY KEY,
+  id         INTEGER PRIMARY KEY AUTOINCREMENT, -- never reused: a deleted key's id names no other key
   day        TEXT NOT NULL,                  -- '2026-11-25', the local date
   wrapped    BLOB NOT NULL,                  -- CryptProtectData(key, entropy 'kaava-state-key-v1')
   created_at INTEGER NOT NULL                -- Unix ms
