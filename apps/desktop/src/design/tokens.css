@@ -5,21 +5,15 @@
 :root {
   --k-font-ui: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, "Inter", sans-serif;
   --k-font-mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
-  --k-font-features: normal;
   --k-fs-xs: 12px;
   --k-fs-sm: 13px;
   --k-fs-md: 14px;
   --k-fs-lg: 15px;
   --k-fs-xl: 17px;
-  --k-fs-2xl: 20px;
-  --k-fs-terminal: 15px;
-  --k-lh-tight: 1.2;
   --k-lh-ui: 1.4;
-  --k-lh-terminal: 1.4;
   --k-fw-regular: 400;
   --k-fw-medium: 500;
   --k-fw-semibold: 600;
-  --k-space-0: 0px;
   --k-space-1: 2px;
   --k-space-2: 4px;
   --k-space-3: 6px;
@@ -28,11 +22,7 @@
   --k-space-6: 12px;
   --k-space-7: 16px;
   --k-space-8: 20px;
-  --k-space-9: 24px;
-  --k-space-10: 32px;
   --k-space-11: 40px;
-  --k-space-12: 48px;
-  --k-radius-xs: 4px;
   --k-radius-sm: 6px;
   --k-radius-md: 8px;
   --k-radius-lg: 10px;
@@ -41,39 +31,26 @@
   --k-size-topbar: 48px;
   --k-size-header: 52px;
   --k-size-tabrow: 40px;
-  --k-size-composer: 60px;
   --k-size-statusbar: 30px;
   --k-size-sidebar: 248px;
   --k-size-sidebar-collapsed: 56px;
   --k-size-rail: 300px;
   --k-size-rail-slim: 52px;
   --k-size-gutter: 8px;
-  --k-size-panel-pad: 16px;
   --k-size-peek-w: 420px;
-  --k-size-peek-h: 264px;
-  --k-size-toast-w: 380px;
   --k-size-proj-row: 48px;
   --k-size-pane-head: 58px;
-  --k-size-map-detail: 380px;
-  --k-size-timeline: 112px;
   --k-fx-pane-dim: 0.86;
-  --k-dur-instant: 0ms;
-  --k-dur-fast: 120ms;
   --k-dur-base: 180ms;
-  --k-dur-slow: 240ms;
   --k-dur-pulse: 700ms;
   --k-dur-highlight: 900ms;
   --k-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --k-ease-standard: cubic-bezier(0.2, 0, 0, 1);
-  --k-ease-in: cubic-bezier(0.4, 0, 1, 1);
-  --k-delay-peek: 400ms;
-  --k-delay-toast-collapse: 8000ms;
 }
 
-/* The dark theme, once: on :root, and on the dark islands. Terminal surfaces (terminal panel,
-   preview tiles, diff, Peek screen) stay dark in the light theme, so their chrome uses the dark
-   text and border tokens. Mark them class="k-dark". In auto the islands need no @media: they
-   are dark whichever theme the OS picks. */
+/* The dark theme, once: on :root, and on the dark islands. A surface that stays dark in the light
+   theme (the terminal panel with Terminal colours: Always dark, preview tiles, diff, Peek screen)
+   uses the dark text and border tokens: mark it class="k-dark". In auto the islands need no
+   @media: they are dark whichever theme the OS picks. */
 :root, :root[data-theme="light"] .k-dark, :root[data-theme="auto"] .k-dark {
   color-scheme: dark;
   --k-bg-canvas: #020914;
@@ -91,29 +68,22 @@
   --k-text-primary: #ede6d6;
   --k-text-secondary: #a4aec0;
   --k-text-muted: #8590a6;
-  --k-text-on-accent: #1a1206;
   --k-text-accent: #f0d48c;
   --k-accent-base: #d6b25e;
   --k-accent-strong: #f0d48c;
   --k-accent-deep: #b4843c;
-  --k-accent-fill: #d6b25e;
-  --k-accent-fill-hover: #e2c172;
   --k-accent-quiet: #3a2d1a;
   --k-accent-quiet-hover: #4a3a20;
   --k-accent-tint: rgba(214, 178, 94, 0.12);
-  --k-accent-tint-strong: rgba(214, 178, 94, 0.22);
   --k-focus: #f0d48c;
   --k-status-working: #5cb8f7;
   --k-status-done: #34e39c;
   --k-status-attention: #ff9e5e;
   --k-status-error: #ff6b6b;
   --k-status-idle: #8590a6;
-  --k-status-working-tint: rgba(92, 184, 247, 0.14);
   --k-status-done-tint: rgba(52, 227, 156, 0.14);
   --k-status-attention-tint: rgba(255, 158, 94, 0.14);
   --k-status-error-tint: rgba(255, 107, 107, 0.14);
-  --k-status-review: #b9a3ff;
-  --k-status-review-tint: rgba(185, 163, 255, 0.14);
   --k-status-attention-row: #342b30;
   --k-status-error-row: #2f2130;
   --k-status-done-row: #103137;
@@ -129,27 +99,6 @@
   --k-identity-6: #b0e46c;
   --k-identity-7: #8f9cff;
   --k-identity-8: #d9c49c;
-  --k-term-background: #071227;
-  --k-term-foreground: #e6dfcf;
-  --k-term-cursor: #d6b25e;
-  --k-term-cursor-accent: #071227;
-  --k-term-selection: rgba(214, 178, 94, 0.28);
-  --k-term-black: #1b2438;
-  --k-term-red: #ff6b6b;
-  --k-term-green: #34e39c;
-  --k-term-yellow: #e8c25e;
-  --k-term-blue: #5aaef5;
-  --k-term-magenta: #b48cf2;
-  --k-term-cyan: #5ee0e6;
-  --k-term-white: #d7d2c4;
-  --k-term-bright-black: #8590a6;
-  --k-term-bright-red: #ff9090;
-  --k-term-bright-green: #b0ec7c;
-  --k-term-bright-yellow: #f6dc8a;
-  --k-term-bright-blue: #8cc8ff;
-  --k-term-bright-magenta: #e7a6f2;
-  --k-term-bright-cyan: #92f0f2;
-  --k-term-bright-white: #ffffff;
   --k-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.40);
   --k-shadow-2: 0 8px 24px -6px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.30);
   --k-shadow-3: 0 18px 44px -10px rgba(0, 0, 0, 0.65), 0 4px 12px rgba(0, 0, 0, 0.35);
@@ -157,7 +106,10 @@
   --k-ambient: radial-gradient(130% 55% at 0% 100%, rgba(180, 132, 60, 0.16), transparent 62%);
 }
 
-:root[data-theme="light"] {
+
+/* The light theme; and a light island (class="k-light": the terminal panel when its colours are
+   light in the dark theme, Customize's Terminal colours) in any theme. */
+:root[data-theme="light"], .k-light {
   color-scheme: light;
   --k-bg-canvas: #e6e0d2;
   --k-bg-chrome: #f2ede2;
@@ -166,7 +118,7 @@
   --k-surface-3: #ffffff;
   --k-surface-hover: #ece5d5;
   --k-surface-selected: #f0e2bd;
-  --k-surface-terminal: #0b1428;
+  --k-surface-terminal: #fcfaf5;
   --k-border-subtle: #e2dac8;
   --k-border-default: #d2c7b0;
   --k-border-strong: #82755b;
@@ -174,29 +126,22 @@
   --k-text-primary: #15213b;
   --k-text-secondary: #45516b;
   --k-text-muted: #525c78;
-  --k-text-on-accent: #15213b;
   --k-text-accent: #7a5512;
   --k-accent-base: #9c7020;
   --k-accent-strong: #7a5512;
   --k-accent-deep: #8d6418;
-  --k-accent-fill: #d4a84a;
-  --k-accent-fill-hover: #c99b3c;
   --k-accent-quiet: #f1e4c3;
   --k-accent-quiet-hover: #ead8ab;
   --k-accent-tint: rgba(184, 137, 46, 0.12);
-  --k-accent-tint-strong: rgba(184, 137, 46, 0.22);
   --k-focus: #8a5f10;
   --k-status-working: #1a62ab;
   --k-status-done: #0b6b41;
   --k-status-attention: #9c4210;
   --k-status-error: #ab2833;
   --k-status-idle: #525c78;
-  --k-status-working-tint: rgba(29, 111, 191, 0.10);
   --k-status-done-tint: rgba(15, 122, 75, 0.10);
   --k-status-attention-tint: rgba(176, 76, 22, 0.10);
   --k-status-error-tint: rgba(191, 47, 58, 0.10);
-  --k-status-review: #5a3fb5;
-  --k-status-review-tint: rgba(90, 63, 181, 0.10);
   --k-status-attention-row: #f3decc;
   --k-status-error-row: #f2dcd6;
   --k-status-done-row: #dbe7d8;
@@ -212,27 +157,6 @@
   --k-identity-6: #4a7a16;
   --k-identity-7: #4150c4;
   --k-identity-8: #836e48;
-  --k-term-background: #0b1428;
-  --k-term-foreground: #e6dfcf;
-  --k-term-cursor: #d6b25e;
-  --k-term-cursor-accent: #0b1428;
-  --k-term-selection: rgba(214, 178, 94, 0.28);
-  --k-term-black: #1b2438;
-  --k-term-red: #ff6b6b;
-  --k-term-green: #34e39c;
-  --k-term-yellow: #e8c25e;
-  --k-term-blue: #5aaef5;
-  --k-term-magenta: #b48cf2;
-  --k-term-cyan: #5ee0e6;
-  --k-term-white: #d7d2c4;
-  --k-term-bright-black: #8590a6;
-  --k-term-bright-red: #ff9090;
-  --k-term-bright-green: #b0ec7c;
-  --k-term-bright-yellow: #f6dc8a;
-  --k-term-bright-blue: #8cc8ff;
-  --k-term-bright-magenta: #e7a6f2;
-  --k-term-bright-cyan: #92f0f2;
-  --k-term-bright-white: #ffffff;
   --k-shadow-1: 0 1px 2px rgba(60, 45, 20, 0.10);
   --k-shadow-2: 0 8px 24px -8px rgba(60, 45, 20, 0.22), 0 2px 6px rgba(60, 45, 20, 0.08);
   --k-shadow-3: 0 18px 44px -12px rgba(60, 45, 20, 0.28), 0 4px 12px rgba(60, 45, 20, 0.10);
@@ -250,7 +174,7 @@
     --k-surface-3: #ffffff;
     --k-surface-hover: #ece5d5;
     --k-surface-selected: #f0e2bd;
-    --k-surface-terminal: #0b1428;
+    --k-surface-terminal: #fcfaf5;
     --k-border-subtle: #e2dac8;
     --k-border-default: #d2c7b0;
     --k-border-strong: #82755b;
@@ -258,29 +182,22 @@
     --k-text-primary: #15213b;
     --k-text-secondary: #45516b;
     --k-text-muted: #525c78;
-    --k-text-on-accent: #15213b;
     --k-text-accent: #7a5512;
     --k-accent-base: #9c7020;
     --k-accent-strong: #7a5512;
     --k-accent-deep: #8d6418;
-    --k-accent-fill: #d4a84a;
-    --k-accent-fill-hover: #c99b3c;
     --k-accent-quiet: #f1e4c3;
     --k-accent-quiet-hover: #ead8ab;
     --k-accent-tint: rgba(184, 137, 46, 0.12);
-    --k-accent-tint-strong: rgba(184, 137, 46, 0.22);
     --k-focus: #8a5f10;
     --k-status-working: #1a62ab;
     --k-status-done: #0b6b41;
     --k-status-attention: #9c4210;
     --k-status-error: #ab2833;
     --k-status-idle: #525c78;
-    --k-status-working-tint: rgba(29, 111, 191, 0.10);
     --k-status-done-tint: rgba(15, 122, 75, 0.10);
     --k-status-attention-tint: rgba(176, 76, 22, 0.10);
     --k-status-error-tint: rgba(191, 47, 58, 0.10);
-    --k-status-review: #5a3fb5;
-    --k-status-review-tint: rgba(90, 63, 181, 0.10);
     --k-status-attention-row: #f3decc;
     --k-status-error-row: #f2dcd6;
     --k-status-done-row: #dbe7d8;
@@ -296,27 +213,6 @@
     --k-identity-6: #4a7a16;
     --k-identity-7: #4150c4;
     --k-identity-8: #836e48;
-    --k-term-background: #0b1428;
-    --k-term-foreground: #e6dfcf;
-    --k-term-cursor: #d6b25e;
-    --k-term-cursor-accent: #0b1428;
-    --k-term-selection: rgba(214, 178, 94, 0.28);
-    --k-term-black: #1b2438;
-    --k-term-red: #ff6b6b;
-    --k-term-green: #34e39c;
-    --k-term-yellow: #e8c25e;
-    --k-term-blue: #5aaef5;
-    --k-term-magenta: #b48cf2;
-    --k-term-cyan: #5ee0e6;
-    --k-term-white: #d7d2c4;
-    --k-term-bright-black: #8590a6;
-    --k-term-bright-red: #ff9090;
-    --k-term-bright-green: #b0ec7c;
-    --k-term-bright-yellow: #f6dc8a;
-    --k-term-bright-blue: #8cc8ff;
-    --k-term-bright-magenta: #e7a6f2;
-    --k-term-bright-cyan: #92f0f2;
-    --k-term-bright-white: #ffffff;
     --k-shadow-1: 0 1px 2px rgba(60, 45, 20, 0.10);
     --k-shadow-2: 0 8px 24px -8px rgba(60, 45, 20, 0.22), 0 2px 6px rgba(60, 45, 20, 0.08);
     --k-shadow-3: 0 18px 44px -12px rgba(60, 45, 20, 0.28), 0 4px 12px rgba(60, 45, 20, 0.10);
@@ -327,5 +223,5 @@
 
 /* Reduced motion: every duration collapses to zero. One-shot attention pulses are removed in components. */
 @media (prefers-reduced-motion: reduce) {
-  :root { --k-dur-fast: 0ms; --k-dur-base: 0ms; --k-dur-slow: 0ms; }
+  :root { --k-dur-base: 0ms; }
 }

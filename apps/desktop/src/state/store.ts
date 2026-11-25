@@ -10,8 +10,9 @@
 // turned a title's spinner glyph (`titleOf`). Output frames never touch the store.
 import { computed, signal, type ReadonlySignal, type Signal } from '@preact/signals';
 import type { Program, RestoreMode } from '../protocol';
-import type { Theme } from '../design/theme';
+import { storedChoice, type Theme } from '../design/theme';
 import type { TerminalFont } from '../terminalFont';
+import type { TerminalColors, WtSchemes } from '../terminalColors';
 import type { Arrangement, PaneIndex } from '../split';
 import { Projects, type ProjectInfo, type ProjectKey } from './projects';
 import { StatusModel, publishThrottled, type SessionId, type StatusEvent, type StatusView } from './status';
@@ -87,6 +88,10 @@ export interface Actions {
   setSaveScreen(session: SessionId, on: boolean): void;
   /** Deletes a session's saved screen, or (none) every saved screen, after asking. */
   clearSaved(session?: SessionId): void;
+  /** Customize → Terminal colours: Match theme, Always dark, or Windows Terminal's scheme (`kaava.terminalColors`). */
+  setTerminalColors(choice: TerminalColors): void;
+  /** The one-time hint about Claude Code's own colours: dismissed, and never shown again. */
+  dismissClaudeHint(): void;
   /** The caption buttons of Kaava's own title bar (plan Task 11). */
   minimize(): void;
   toggleMaximize(): void;
@@ -160,6 +165,14 @@ export interface Store {
   maximized: Signal<boolean>;
   /** The terminal font read from Windows Terminal (Customize says which), null until read. */
   terminalFont: Signal<TerminalFont | null>;
+  /** Customize → Terminal colours (main.ts applies it). */
+  terminalColors: Signal<TerminalColors>;
+  /** The colour schemes read from Windows Terminal with the font (Customize says which), null until read. */
+  wtSchemes: Signal<WtSchemes | null>;
+  /** The terminal's colours are light (main.ts writes it as it applies them). */
+  terminalLight: Signal<boolean>;
+  /** The hint about Claude Code's own colours was dismissed (`kaava.claudeHint`). */
+  claudeHintDismissed: Signal<boolean>;
   /** The window is narrower than 960 px: the sidebar collapses (DESIGN §3). main.ts follows matchMedia. */
   narrow: Signal<boolean>;
   /** The sidebar shows icons only: in Focus, or in a narrow window. */
@@ -187,7 +200,9 @@ export interface Store {
   publishNow(): void;
 }
 
-export function createStore(opts: { layout?: Layout; theme?: Theme; ambient?: boolean; recent?: readonly string[]; publishMs?: number; status?: StatusModel } = {}): Store {
+export function createStore(
+  opts: { layout?: Layout; theme?: Theme; ambient?: boolean; recent?: readonly string[]; publishMs?: number; status?: StatusModel; terminalColors?: TerminalColors; claudeHintDismissed?: boolean } = {},
+): Store {
   const model = new Projects();
   const sessions = signal<readonly SessionFacts[]>([]);
   const current = signal<ProjectKey | null>(null);
@@ -225,6 +240,10 @@ export function createStore(opts: { layout?: Layout; theme?: Theme; ambient?: bo
     retentionDays: signal<number | null>(null),
     maximized: signal(false),
     terminalFont: signal<TerminalFont | null>(null),
+    terminalColors: signal<TerminalColors>(opts.terminalColors ?? 'match'),
+    wtSchemes: signal<WtSchemes | null>(null),
+    terminalLight: signal(false),
+    claudeHintDismissed: signal(opts.claudeHintDismissed ?? false),
     narrow,
     collapsed: computed(() => layout.value === 'focus' || narrow.value),
     recent: signal<readonly string[]>(opts.recent ?? []),
@@ -244,10 +263,4 @@ export function createStore(opts: { layout?: Layout; theme?: Theme; ambient?: bo
 }
 
 /** The layout stored under `kaava.layout`: Agents unless it says Focus (or storage throws). */
-export function storedLayout(read: () => string | null): Layout {
-  try {
-    return read() === 'focus' ? 'focus' : 'agents';
-  } catch {
-    return 'agents';
-  }
-}
+export const storedLayout = (read: () => string | null): Layout => storedChoice<Layout>(read, ['focus'], 'agents');

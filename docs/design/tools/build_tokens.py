@@ -4,9 +4,12 @@ Usage (from the repo root):
     python docs/design/tools/build_tokens.py          # writes docs/design/tokens.css and the app's copies, prints the report
     python docs/design/tools/build_tokens.py --check  # exits 1 if any required pair fails, or the app's copies are stale
 
-The app's copies (apps/desktop/src/design): tokens.css, exactly docs/design/tokens.css, and
-tokens.ts, what the app's code needs as values (the terminal theme, which xterm.js's renderers
-cannot read from CSS variables, and the durations timers need).
+The app's copies (apps/desktop/src/design): tokens.css, docs/design/tokens.css with only the
+variables the app's own CSS and TS reference (`referenced`: a `--k-*` name anywhere in
+apps/desktop/src outside the generated files and the tests; gate K7, the CSS budget), and
+tokens.ts, what the app's code needs as values (the terminal themes, which xterm.js's renderers
+cannot read from CSS variables, and the durations timers need). docs/design/tokens.css and the
+prototype keep every token; the contrast report checks every token, used or not.
 
 No third-party packages.
 """
@@ -74,26 +77,48 @@ def block(selector: str, pairs, indent="  ") -> str:
     return f"{selector} {{\n{body}\n}}\n"
 
 
-def build_css() -> str:
-    dark = theme_vars(TOKENS["themes"]["dark"])
-    light = theme_vars(TOKENS["themes"]["light"])
+APP_SRC = APP.parent
+# The generated files do not count as uses, nor do the tests.
+NOT_USES = {APP / "tokens.css", APP / "tokens.ts"}
+
+
+def referenced(src: Path = APP_SRC, not_uses=None) -> set:
+    """Every `--k-*` name the app's CSS, TS, TSX and HTML name (outside the generated files and tests)."""
+    skip = NOT_USES if not_uses is None else not_uses
+    names = set()
+    for path in sorted(src.rglob("*")):
+        if path.suffix not in (".css", ".ts", ".tsx", ".html") or path in skip or ".test." in path.name:
+            continue
+        names |= set(re.findall(r"--k-[a-z0-9-]+", path.read_text(encoding="utf-8")))
+    return names
+
+
+def build_css(keep=None) -> str:
+    """tokens.css; with `keep` (a set of names), only those variables: the app's copy."""
+    def used(pairs):
+        return [(k, v) for k, v in pairs if keep is None or k in keep]
+    dark = used(theme_vars(TOKENS["themes"]["dark"]))
+    light = used(theme_vars(TOKENS["themes"]["light"]))
+    durations = [k for k in ("--k-dur-fast", "--k-dur-base", "--k-dur-slow") if keep is None or k in keep]
     parts = [
         "/* Kaava design tokens. GENERATED from tokens.json by tools/build_tokens.py; do not edit by hand. */\n",
         "/* Dark (Navy Gold) is the default. Set data-theme=\"light\" on <html> for Ivory / Navy / Gold,\n"
         "   or data-theme=\"auto\" to follow the OS. */\n\n",
-        block(":root", shared_vars()),
-        "\n/* The dark theme, once: on :root, and on the dark islands. Terminal surfaces (terminal panel,\n"
-        "   preview tiles, diff, Peek screen) stay dark in the light theme, so their chrome uses the dark\n"
-        "   text and border tokens. Mark them class=\"k-dark\". In auto the islands need no @media: they\n"
-        "   are dark whichever theme the OS picks. */\n",
+        block(":root", used(shared_vars())),
+        "\n/* The dark theme, once: on :root, and on the dark islands. A surface that stays dark in the light\n"
+        "   theme (the terminal panel with Terminal colours: Always dark, preview tiles, diff, Peek screen)\n"
+        "   uses the dark text and border tokens: mark it class=\"k-dark\". In auto the islands need no\n"
+        "   @media: they are dark whichever theme the OS picks. */\n",
         block(':root, :root[data-theme="light"] .k-dark, :root[data-theme="auto"] .k-dark', [("color-scheme", "dark")] + dark),
         "\n",
-        block(':root[data-theme="light"]', [("color-scheme", "light")] + light),
+        "\n/* The light theme; and a light island (class=\"k-light\": the terminal panel when its colours are\n"
+        "   light in the dark theme, Customize's Terminal colours) in any theme. */\n",
+        block(':root[data-theme="light"], .k-light', [("color-scheme", "light")] + light),
         "\n@media (prefers-color-scheme: light) {\n",
         "  " + block(':root[data-theme="auto"]', [("color-scheme", "light")] + light, indent="    ").replace("\n}", "\n  }"),
         "}\n",
         "\n/* Reduced motion: every duration collapses to zero. One-shot attention pulses are removed in components. */\n",
-        "@media (prefers-reduced-motion: reduce) {\n  :root { --k-dur-fast: 0ms; --k-dur-base: 0ms; --k-dur-slow: 0ms; }\n}\n",
+        "@media (prefers-reduced-motion: reduce) {\n  :root { " + " ".join(f"{k}: 0ms;" for k in durations) + " }\n}\n",
     ]
     return "".join(parts)
 
@@ -119,20 +144,22 @@ def ms(value: str) -> int:
 
 
 def build_ts() -> str:
-    term = TOKENS["themes"]["dark"]["terminal"]
     lines = [
         "// Kaava design tokens for code. GENERATED from docs/design/tokens.json by docs/design/tools/build_tokens.py;",
         "// do not edit by hand.",
         "import type { ITheme } from '@xterm/xterm';",
         "",
-        "/** themes.dark.terminal: the terminal is a dark island in both themes (DESIGN 12), and xterm.js's",
-        "    canvas and WebGL renderers cannot read CSS variables. */",
-        "export const TERMINAL_THEME: ITheme = {",
     ]
-    for path, value in leaves(term):
-        lines.append(f"  {ITHEME_KEY.get(path[0], path[0])}: '{value}',")
-    lines.append("};")
-    lines.append("")
+    for name, theme, doc in (
+        ("TERMINAL_THEME", "dark", "themes.dark.terminal: the dark palette (Terminal colours: Always dark, and Match theme in the\n    dark theme). xterm.js's canvas and WebGL renderers cannot read CSS variables. */"),
+        ("TERMINAL_THEME_LIGHT", "light", "themes.light.terminal: the light palette (Terminal colours: Match theme in the light theme). */"),
+    ):
+        lines.append(f"/** {doc}")
+        lines.append(f"export const {name}: ITheme = {{")
+        for path, value in leaves(TOKENS["themes"][theme]["terminal"]):
+            lines.append(f"  {ITHEME_KEY.get(path[0], path[0])}: '{value}',")
+        lines.append("};")
+        lines.append("")
     for name, group, key in TS_DURATIONS:
         value = TOKENS["motion"][group][key]["$value"]
         lines.append(f"/** motion.{group}.{key} ({value}). */")
@@ -141,7 +168,7 @@ def build_ts() -> str:
 
 
 def app_files() -> dict:
-    return {APP / "tokens.css": build_css(), APP / "tokens.ts": build_ts()}
+    return {APP / "tokens.css": build_css(referenced()), APP / "tokens.ts": build_ts()}
 
 
 def stale_app_files() -> list:
@@ -260,6 +287,13 @@ def report() -> tuple[str, int]:
             fails += 0 if rr >= need else 1
             row.append(f"{k} {rr:.2f}{'' if rr >= need else ' FAIL'}")
         lines.append(f"\nTerminal on `{bg}` (4.5 each): " + ", ".join(row))
+        # The cursor, a non-text mark (3:1); and no seam: the terminal panel is the terminal's background.
+        r = ratio(t["terminal.cursor"], bg)
+        fails += 0 if r >= 3.0 else 1
+        lines.append(f"Terminal cursor on its background = **{r:.2f}** {'pass' if r >= 3.0 else 'FAIL'} (3)")
+        seam = t["color.surface.terminal"] == bg
+        fails += 0 if seam else 1
+        lines.append(f"Terminal panel (surface.terminal `{t['color.surface.terminal']}`) is the terminal's background: {'pass' if seam else 'FAIL'}")
         # unfocused split pane: the screen is drawn at effect.paneDim opacity
         dim = float(TOKENS["effect"]["paneDim"]["$value"])
         worst = min((ratio(mix(t[f"terminal.{k}"], bg, dim), bg), k) for k in TERMINAL_FG)

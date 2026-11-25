@@ -3,3 +3,7 @@ node_modules/
 /apps/desktop/dist/
 /apps/desktop/src-tauri/gen/
 *.log
+__pycache__/
+
+# Claude Code agent worktrees (each is its own checkout)
+.claude/worktrees/

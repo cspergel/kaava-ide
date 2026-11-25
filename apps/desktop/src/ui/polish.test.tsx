@@ -125,13 +125,14 @@ describe('Customize: an icon per row, and one mark for the chosen rows', () => {
     w.store.theme.value = 'light';
     w.store.layout.value = 'focus';
     w.store.ambient.value = false;
+    w.store.terminalColors.value = 'dark';
     const root = show(<CustomizeMenu store={w.store} actions={w.actions} anchor={{ top: 0, bottom: 0, left: 0, right: 0 }} onClose={() => {}} />);
     const rows = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitemcheckbox"]')];
     void root;
-    expect(rows).toHaveLength(6);
+    expect(rows, 'theme 3, ambient, terminal colours 3, layout 2').toHaveLength(9);
     for (const r of rows) expect(r.querySelector('svg.i'), r.textContent ?? '').not.toBeNull();
     const marked = rows.filter((r) => r.querySelector('.mark svg') !== null).map((r) => r.querySelector('.lbl')!.textContent);
-    expect(marked).toEqual(['Light', 'Focus']);
-    expect(rows.filter((r) => r.getAttribute('aria-checked') === 'true').map((r) => r.querySelector('.lbl')!.textContent)).toEqual(['Light', 'Focus']);
+    expect(marked).toEqual(['Light', 'Always dark', 'Focus']);
+    expect(rows.filter((r) => r.getAttribute('aria-checked') === 'true').map((r) => r.querySelector('.lbl')!.textContent)).toEqual(['Light', 'Always dark', 'Focus']);
   });
 });

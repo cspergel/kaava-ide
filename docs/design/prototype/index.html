@@ -80,10 +80,10 @@
   --k-delay-toast-collapse: 8000ms;
 }
 
-/* The dark theme, once: on :root, and on the dark islands. Terminal surfaces (terminal panel,
-   preview tiles, diff, Peek screen) stay dark in the light theme, so their chrome uses the dark
-   text and border tokens. Mark them class="k-dark". In auto the islands need no @media: they
-   are dark whichever theme the OS picks. */
+/* The dark theme, once: on :root, and on the dark islands. A surface that stays dark in the light
+   theme (the terminal panel with Terminal colours: Always dark, preview tiles, diff, Peek screen)
+   uses the dark text and border tokens: mark it class="k-dark". In auto the islands need no
+   @media: they are dark whichever theme the OS picks. */
 :root, :root[data-theme="light"] .k-dark, :root[data-theme="auto"] .k-dark {
   color-scheme: dark;
   --k-bg-canvas: #020914;
@@ -167,7 +167,10 @@
   --k-ambient: radial-gradient(130% 55% at 0% 100%, rgba(180, 132, 60, 0.16), transparent 62%);
 }
 
-:root[data-theme="light"] {
+
+/* The light theme; and a light island (class="k-light": the terminal panel when its colours are
+   light in the dark theme, Customize's Terminal colours) in any theme. */
+:root[data-theme="light"], .k-light {
   color-scheme: light;
   --k-bg-canvas: #e6e0d2;
   --k-bg-chrome: #f2ede2;
@@ -176,7 +179,7 @@
   --k-surface-3: #ffffff;
   --k-surface-hover: #ece5d5;
   --k-surface-selected: #f0e2bd;
-  --k-surface-terminal: #0b1428;
+  --k-surface-terminal: #fcfaf5;
   --k-border-subtle: #e2dac8;
   --k-border-default: #d2c7b0;
   --k-border-strong: #82755b;
@@ -222,27 +225,27 @@
   --k-identity-6: #4a7a16;
   --k-identity-7: #4150c4;
   --k-identity-8: #836e48;
-  --k-term-background: #0b1428;
-  --k-term-foreground: #e6dfcf;
-  --k-term-cursor: #d6b25e;
-  --k-term-cursor-accent: #0b1428;
-  --k-term-selection: rgba(214, 178, 94, 0.28);
-  --k-term-black: #1b2438;
-  --k-term-red: #ff6b6b;
-  --k-term-green: #34e39c;
-  --k-term-yellow: #e8c25e;
-  --k-term-blue: #5aaef5;
-  --k-term-magenta: #b48cf2;
-  --k-term-cyan: #5ee0e6;
-  --k-term-white: #d7d2c4;
-  --k-term-bright-black: #8590a6;
-  --k-term-bright-red: #ff9090;
-  --k-term-bright-green: #b0ec7c;
-  --k-term-bright-yellow: #f6dc8a;
-  --k-term-bright-blue: #8cc8ff;
-  --k-term-bright-magenta: #e7a6f2;
-  --k-term-bright-cyan: #92f0f2;
-  --k-term-bright-white: #ffffff;
+  --k-term-background: #fcfaf5;
+  --k-term-foreground: #15213b;
+  --k-term-cursor: #8d6418;
+  --k-term-cursor-accent: #fcfaf5;
+  --k-term-selection: rgba(184, 137, 46, 0.28);
+  --k-term-black: #e7e1d3;
+  --k-term-red: #ad2530;
+  --k-term-green: #19683a;
+  --k-term-yellow: #735300;
+  --k-term-blue: #1b5aa0;
+  --k-term-magenta: #763da0;
+  --k-term-cyan: #0b636b;
+  --k-term-white: #4a5468;
+  --k-term-bright-black: #535c74;
+  --k-term-bright-red: #a8351c;
+  --k-term-bright-green: #2a6912;
+  --k-term-bright-yellow: #7c5200;
+  --k-term-bright-blue: #2f53c2;
+  --k-term-bright-magenta: #952d8a;
+  --k-term-bright-cyan: #0d6470;
+  --k-term-bright-white: #1b2438;
   --k-shadow-1: 0 1px 2px rgba(60, 45, 20, 0.10);
   --k-shadow-2: 0 8px 24px -8px rgba(60, 45, 20, 0.22), 0 2px 6px rgba(60, 45, 20, 0.08);
   --k-shadow-3: 0 18px 44px -12px rgba(60, 45, 20, 0.28), 0 4px 12px rgba(60, 45, 20, 0.10);
@@ -260,7 +263,7 @@
     --k-surface-3: #ffffff;
     --k-surface-hover: #ece5d5;
     --k-surface-selected: #f0e2bd;
-    --k-surface-terminal: #0b1428;
+    --k-surface-terminal: #fcfaf5;
     --k-border-subtle: #e2dac8;
     --k-border-default: #d2c7b0;
     --k-border-strong: #82755b;
@@ -306,27 +309,27 @@
     --k-identity-6: #4a7a16;
     --k-identity-7: #4150c4;
     --k-identity-8: #836e48;
-    --k-term-background: #0b1428;
-    --k-term-foreground: #e6dfcf;
-    --k-term-cursor: #d6b25e;
-    --k-term-cursor-accent: #0b1428;
-    --k-term-selection: rgba(214, 178, 94, 0.28);
-    --k-term-black: #1b2438;
-    --k-term-red: #ff6b6b;
-    --k-term-green: #34e39c;
-    --k-term-yellow: #e8c25e;
-    --k-term-blue: #5aaef5;
-    --k-term-magenta: #b48cf2;
-    --k-term-cyan: #5ee0e6;
-    --k-term-white: #d7d2c4;
-    --k-term-bright-black: #8590a6;
-    --k-term-bright-red: #ff9090;
-    --k-term-bright-green: #b0ec7c;
-    --k-term-bright-yellow: #f6dc8a;
-    --k-term-bright-blue: #8cc8ff;
-    --k-term-bright-magenta: #e7a6f2;
-    --k-term-bright-cyan: #92f0f2;
-    --k-term-bright-white: #ffffff;
+    --k-term-background: #fcfaf5;
+    --k-term-foreground: #15213b;
+    --k-term-cursor: #8d6418;
+    --k-term-cursor-accent: #fcfaf5;
+    --k-term-selection: rgba(184, 137, 46, 0.28);
+    --k-term-black: #e7e1d3;
+    --k-term-red: #ad2530;
+    --k-term-green: #19683a;
+    --k-term-yellow: #735300;
+    --k-term-blue: #1b5aa0;
+    --k-term-magenta: #763da0;
+    --k-term-cyan: #0b636b;
+    --k-term-white: #4a5468;
+    --k-term-bright-black: #535c74;
+    --k-term-bright-red: #a8351c;
+    --k-term-bright-green: #2a6912;
+    --k-term-bright-yellow: #7c5200;
+    --k-term-bright-blue: #2f53c2;
+    --k-term-bright-magenta: #952d8a;
+    --k-term-bright-cyan: #0d6470;
+    --k-term-bright-white: #1b2438;
     --k-shadow-1: 0 1px 2px rgba(60, 45, 20, 0.10);
     --k-shadow-2: 0 8px 24px -8px rgba(60, 45, 20, 0.22), 0 2px 6px rgba(60, 45, 20, 0.08);
     --k-shadow-3: 0 18px 44px -12px rgba(60, 45, 20, 0.28), 0 4px 12px rgba(60, 45, 20, 0.10);

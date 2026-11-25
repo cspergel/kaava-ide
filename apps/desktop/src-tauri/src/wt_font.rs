@@ -78,22 +78,11 @@ pub fn read_first(paths: &[PathBuf]) -> Option<String> {
 /// The font for `shell` from WT's settings text, or the fallback when there is none, it does not
 /// parse, or it sets no font. Never fails.
 pub fn resolve(settings: Option<&str>, shell: Shell) -> TerminalFont {
-    let Some(root) = settings.and_then(|s| serde_json::from_str::<Value>(&strip_jsonc(s)).ok()) else {
+    let Some(root) = parse(settings) else {
         return TerminalFont::fallback();
     };
-    let (defaults, list) = match root.get("profiles") {
-        Some(Value::Object(p)) => (p.get("defaults"), p.get("list").and_then(Value::as_array)),
-        Some(Value::Array(list)) => (None, Some(list)),
-        _ => (None, None),
-    };
-    let list: &[Value] = list.map_or(&[], Vec::as_slice);
-    let visible = || list.iter().filter(|p| p.get("hidden").and_then(Value::as_bool) != Some(true));
-    let profile = visible().find(|p| runs(p, shell)).or_else(|| {
-        let default = root.get("defaultProfile")?.as_str()?;
-        list.iter().find(|p| p.get("guid").and_then(Value::as_str).is_some_and(|g| g.eq_ignore_ascii_case(default)))
-    });
+    let (profile, layers) = profile_layers(&root, shell);
     // The profile's value, else the defaults' (WT's layering); within one layer `font.x`, else the legacy key.
-    let layers: Vec<&Value> = profile.into_iter().chain(defaults).collect();
     let get = |key: &str, legacy: &str| -> Option<&Value> {
         layers.iter().find_map(|layer| layer.get("font").and_then(|f| f.get(key)).or_else(|| layer.get(legacy)))
     };
@@ -113,6 +102,28 @@ pub fn resolve(settings: Option<&str>, shell: Shell) -> TerminalFont {
         line_height: line_height.unwrap_or(1.0),
         profile: profile.and_then(|p| p.get("name")).and_then(Value::as_str).map(str::to_string).or_else(|| Some("defaults".into())),
     }
+}
+
+/// WT's settings text as JSON (JSONC stripped), or None when there is none or it does not parse.
+pub fn parse(settings: Option<&str>) -> Option<Value> {
+    settings.and_then(|s| serde_json::from_str::<Value>(&strip_jsonc(s)).ok())
+}
+
+/// The profile that runs `shell` (else the `defaultProfile`; hidden ones skipped), and the layers a
+/// value is looked up in, as WT layers them: that profile, then `profiles.defaults`.
+pub fn profile_layers(root: &Value, shell: Shell) -> (Option<&Value>, Vec<&Value>) {
+    let (defaults, list) = match root.get("profiles") {
+        Some(Value::Object(p)) => (p.get("defaults"), p.get("list").and_then(Value::as_array)),
+        Some(Value::Array(list)) => (None, Some(list)),
+        _ => (None, None),
+    };
+    let list: &[Value] = list.map_or(&[], Vec::as_slice);
+    let visible = || list.iter().filter(|p| p.get("hidden").and_then(Value::as_bool) != Some(true));
+    let profile = visible().find(|p| runs(p, shell)).or_else(|| {
+        let default = root.get("defaultProfile")?.as_str()?;
+        list.iter().find(|p| p.get("guid").and_then(Value::as_str).is_some_and(|g| g.eq_ignore_ascii_case(default)))
+    });
+    (profile, profile.into_iter().chain(defaults).collect())
 }
 
 /// Whether WT profile `p` runs `shell`: by its `source` (the dynamic PowerShell 7 profile), or by

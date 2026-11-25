@@ -2,8 +2,8 @@
 // do not edit by hand.
 import type { ITheme } from '@xterm/xterm';
 
-/** themes.dark.terminal: the terminal is a dark island in both themes (DESIGN 12), and xterm.js's
-    canvas and WebGL renderers cannot read CSS variables. */
+/** themes.dark.terminal: the dark palette (Terminal colours: Always dark, and Match theme in the
+    dark theme). xterm.js's canvas and WebGL renderers cannot read CSS variables. */
 export const TERMINAL_THEME: ITheme = {
   background: '#071227',
   foreground: '#e6dfcf',
@@ -26,6 +26,31 @@ export const TERMINAL_THEME: ITheme = {
   brightMagenta: '#e7a6f2',
   brightCyan: '#92f0f2',
   brightWhite: '#ffffff',
+};
+
+/** themes.light.terminal: the light palette (Terminal colours: Match theme in the light theme). */
+export const TERMINAL_THEME_LIGHT: ITheme = {
+  background: '#fcfaf5',
+  foreground: '#15213b',
+  cursor: '#8d6418',
+  cursorAccent: '#fcfaf5',
+  selectionBackground: 'rgba(184, 137, 46, 0.28)',
+  black: '#e7e1d3',
+  red: '#ad2530',
+  green: '#19683a',
+  yellow: '#735300',
+  blue: '#1b5aa0',
+  magenta: '#763da0',
+  cyan: '#0b636b',
+  white: '#4a5468',
+  brightBlack: '#535c74',
+  brightRed: '#a8351c',
+  brightGreen: '#2a6912',
+  brightYellow: '#7c5200',
+  brightBlue: '#2f53c2',
+  brightMagenta: '#952d8a',
+  brightCyan: '#0d6470',
+  brightWhite: '#1b2438',
 };
 
 /** motion.duration.pulse (700ms). */

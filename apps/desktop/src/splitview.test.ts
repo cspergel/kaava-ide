@@ -136,6 +136,49 @@ describe('entering and leaving a split', () => {
     expect(document.querySelector<HTMLElement>('#panes')!.dataset.split).toBeUndefined();
   });
 
+  it('opening a split fits the new pane and resumes it before the pane already shown is fitted; a pane whose size did not change is not fitted again', async () => {
+    // jsdom has no layout: each pane's size is stood in for (0 x 0 unless set).
+    const sizes = new Map<Element, { w: number; h: number }>();
+    const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+    Object.defineProperty(proto, 'clientWidth', { configurable: true, get(this: Element) { return sizes.get(this)?.w ?? 0; } });
+    Object.defineProperty(proto, 'clientHeight', { configurable: true, get(this: Element) { return sizes.get(this)?.h ?? 0; } });
+    try {
+      const ws = await alpha();
+      const { FitAddon } = await import('@xterm/addon-fit');
+      // Each fit, with the messages sent before it: `fit <pane>`, and `resume <id>` where it went.
+      const log: string[] = [];
+      let seen = ws.sent.length;
+      const catchUp = (): void => {
+        log.push(...ws.since(seen).filter((m) => m.startsWith('resume')));
+        seen = ws.sent.length;
+      };
+      vi.spyOn(FitAddon.prototype, 'fit').mockImplementation(function (this: { _terminal?: { element?: HTMLElement } }) {
+        catchUp();
+        log.push(`fit ${panes().indexOf(this._terminal!.element!.parentElement!) + 1}`);
+      });
+      // The split halves pane 1 (it was fitted at 0 x 0, the size it had).
+      sizes.set(panes()[0], { w: 490, h: 600 });
+      openSplitMenu();
+      menuRow('Side by side').click();
+      catchUp();
+      expect(log).toEqual(['fit 2', 'resume 2', 'fit 1']);
+      ws.receive({ type: 'attached', session: session(2, A), kitty_flags: 0, catch_up: true });
+      // Tab 3 into the typing pane: pane 2 (session 2) keeps its size and is not fitted again.
+      const at = log.length;
+      document.querySelectorAll<HTMLButtonElement>('#tabs button.tab')[2].click();
+      expect(log.slice(at).filter((l) => l.startsWith('fit'))).toEqual(['fit 3']);
+      // Its pane resized after all (a window resize, a layout switch fit it anyway; here, a tab put
+      // into the typing pane again): then it is.
+      sizes.set(panes()[1], { w: 480, h: 600 });
+      const again = log.length;
+      document.querySelectorAll<HTMLButtonElement>('#tabs button.tab')[0].click();
+      expect(log.slice(again).filter((l) => l.startsWith('fit'))).toEqual(['fit 1', 'fit 2']);
+    } finally {
+      delete proto.clientWidth;
+      delete proto.clientHeight;
+    }
+  });
+
   it('both panes keep their WebGL renderer; the tabs off screen let theirs go', async () => {
     await sideBySide();
     // Each tab shown so far loaded one: 1, then 2. A third tab clicked goes into the typing pane.
