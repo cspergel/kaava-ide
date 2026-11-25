@@ -369,7 +369,12 @@ async function drive(kase, out, f) {
       await shot('look-light-customize');
     }
     result.rows = rows;
-  } else if (kase === 'whole' || kase === 'typical' || kase === 'signals' || kase === 'splitc' || kase === 'splitf') {
+  } else if (kase === 'whole' || kase === 'typical' || kase === 'signals' || kase === 'splitc' || kase === 'splitf' || kase === 'floodone') {
+    if (kase === 'floodone') {
+      // The split gate's one-tab case for splitf's sessions: the flood shown alone.
+      await page.evaluate(`document.querySelectorAll('#tabs button.tab')[8].click(); 1`);
+      await sleep(Number(f['split-settle'] ?? 10) * 1000 + 6000);
+    }
     if (kase === 'splitc' || kase === 'splitf') {
       // The split gate (plan Task 15): the tab shown first (splitf: the last claude-like, whose
       // next tab is the flood), then Side by side from Split ▾: the next tab goes into the second
@@ -378,12 +383,12 @@ async function drive(kase, out, f) {
       await page.evaluate(`document.querySelectorAll('#tabs button.tab')[${first}].click(); 1`);
       await sleep(3000);
       await page.evaluate(`performance.clearMeasures('kaava:switch'); 1`);
-      result.split = await page.evaluate(`(() => {
-        document.querySelector('#tab-actions .split-btn')?.click();
-        const row = [...document.querySelectorAll('#overlays [role="menuitemradio"]')].find((b) => b.textContent.startsWith('Side by side'));
-        row?.click();
-        return { on: document.querySelector('#panes')?.dataset.split ?? null, panes: [...document.querySelectorAll('#paneheads .cell')].map((c) => c.getAttribute('aria-label')) };
-      })()`);
+      // The menu renders on the next frame: open it, then pick its row.
+      await page.evaluate(`document.querySelector('#tab-actions .split-btn')?.click(); 1`);
+      await sleep(500);
+      await page.evaluate(`[...document.querySelectorAll('#overlays [role="menuitemradio"]')].find((b) => b.textContent.startsWith('Side by side'))?.click(); 1`);
+      await sleep(500);
+      result.split = await page.evaluate(`({ on: document.querySelector('#panes')?.dataset.split ?? null, panes: [...document.querySelectorAll('#paneheads .cell')].map((c) => c.getAttribute('aria-label')) })`);
       if (result.split.on !== 'side') throw new Error('the split did not open');
       await sleep(3000);
       const shows = await page.evaluate(`performance.getEntriesByName('kaava:switch').map((e) => ({ ms: +e.duration.toFixed(1), ...e.detail }))`);
@@ -412,7 +417,7 @@ async function drive(kase, out, f) {
       const sum = +Object.values(result.processCpuPct).reduce((a, x) => a + x, 0).toFixed(2);
       if (kase === 'signals') M['K1s.uiCdp'] = sum;
       else if (kase === 'whole') M['K1.uiCdp'] = sum;
-      else if (kase === 'splitc' || kase === 'splitf') M[`${kase}.uiCdp`] = sum;
+      else if (kase === 'splitc' || kase === 'splitf' || kase === 'floodone') M[`${kase}.uiCdp`] = sum;
       else M['K9.uiCdp'] = sum;
     }
     if (f.profile) writeFileSync(f.profile, JSON.stringify((await page.call('Profiler.stop')).profile));
@@ -429,7 +434,7 @@ async function drive(kase, out, f) {
       M['K1s.rendersPerSecond'] = +(((marks1['kaava:render'] ?? 0) - (marks0['kaava:render'] ?? 0)) / seconds).toFixed(2);
       result.working = await page.evaluate(`document.querySelectorAll('#tabs button.tab[data-state="working"]').length`);
       result.claudeTabs = await page.evaluate(`[...document.querySelectorAll('#tabs button.tab .label')].filter((l) => /Claude/.test(l.textContent)).length`);
-    } else if (kase === 'splitc' || kase === 'splitf') {
+    } else if (kase === 'splitc' || kase === 'splitf' || kase === 'floodone') {
       M[`${kase}.ui`] = ui?.cpuPct;
       M[`${kase}.supervisor`] = sup?.cpuPct;
     } else if (kase === 'whole') {
