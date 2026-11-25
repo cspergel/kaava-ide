@@ -63,6 +63,17 @@ pub fn session_spawned(db: &mut Db, s: &NewSession) -> Result<()> {
     Ok(())
 }
 
+/// A restored shell continued in this run (`reopen`): live again, in `cwd`, at its size.
+pub fn session_reopened(db: &mut Db, uuid: &str, run_id: &str, cwd: &str, cols: u16, rows: u16) -> Result<()> {
+    db.conn()
+        .execute(
+            "UPDATE sessions SET state = 'live', run_id = ?2, cwd = ?3, cols = ?4, rows = ?5, exit_code = NULL, ended_at = NULL WHERE uuid = ?1",
+            params![uuid, run_id, cwd, cols, rows],
+        )
+        .context("record a continued session")?;
+    Ok(())
+}
+
 /// A session's program has exited (`code`: its exit code, if it had one).
 pub fn session_exited(db: &mut Db, uuid: &str, code: Option<u32>) -> Result<()> {
     let now = db.now_ms();

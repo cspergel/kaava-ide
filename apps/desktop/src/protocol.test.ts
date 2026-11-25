@@ -38,6 +38,7 @@ const built: Record<string, ClientMsg> = {
   set_project_save_screens: msg.setProjectSaveScreens('C:\\work', false),
   clear_saved: msg.clearSaved(3),
   clear_saved_all: msg.clearSaved(),
+  reopen: msg.reopen(3),
 };
 
 describe('client messages', () => {

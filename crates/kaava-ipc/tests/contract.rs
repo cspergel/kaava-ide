@@ -46,6 +46,7 @@ fn expected(name: &str) -> ClientMsg {
         "set_project_save_screens" => ClientMsg::SetProjectSaveScreens { path: r"C:\work".into(), on: false },
         "clear_saved" => ClientMsg::ClearSaved { session_id: Some(3) },
         "clear_saved_all" => ClientMsg::ClearSaved { session_id: None },
+        "reopen" => ClientMsg::Reopen { session_id: 3 },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
@@ -53,7 +54,7 @@ fn expected(name: &str) -> ClientMsg {
 #[test]
 fn client_messages_match_shared_fixture_in_both_directions() {
     let fx = fixture();
-    assert_eq!(fx.len(), 23, "every ClientMsg variant needs a fixture entry");
+    assert_eq!(fx.len(), 24, "every ClientMsg variant needs a fixture entry");
     for (name, json) in fx {
         let want = expected(&name);
         let parsed: ClientMsg =

@@ -215,8 +215,40 @@ async fn a_session_running_when_the_supervisor_is_killed_comes_back_lost() {
     c.attach(r.session_id).await;
     c.output_until(r.session_id, "kaava-before-the-kill").await;
     c.output_until(r.session_id, "[Restored ").await;
+
+    // Continued (Task 8, `reopen`): the same session and key, alive, a new shell under the old
+    // screen and the marker, which takes input.
+    c.send(&ClientMsg::Detach { session_id: r.session_id }).await;
+    c.send(&ClientMsg::Reopen { session_id: r.session_id }).await;
+    let ServerMsg::Spawned { session: again } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    assert_eq!((again.session_id, again.key.as_deref(), again.alive, again.restored.is_none()), (r.session_id, Some(key.as_str()), true, true));
+    let mut d = connect(&ep).await.0;
+    d.attach(r.session_id).await;
+    d.output_until(r.session_id, "kaava-before-the-kill").await;
+    d.output_until(r.session_id, "[Restored ").await;
+    d.run_marker(r.session_id, "kaava-after-", "the-restart").await;
+    let sessions = list(&mut d).await;
+    assert!(sessions.iter().any(|s| s.session_id == r.session_id && s.alive), "a continued session is an ordinary live one: {sessions:?}");
+    d.close().await;
     c.close().await;
     plain.close().await;
+    assert!(stop(state.path()).status.success());
+    wait_exit(&mut child);
+}
+
+/// A restored session that is not a shell, or not restored at all, is not continued.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_restored_shell_is_continued() {
+    let state = tempfile::tempdir().unwrap();
+    let _guard = StopOnDrop(state.path().to_path_buf());
+    let (mut child, ep) = start(state.path());
+    let (mut c, _) = connect(&ep).await;
+    let _ = load_state(&mut c).await;
+    let s = spawn_shell(&mut c).await;
+    c.send(&ClientMsg::Reopen { session_id: s.session_id }).await;
+    assert!(c.expect_error().await.contains("not a restored session"));
+    c.send(&ClientMsg::Kill { session_id: s.session_id }).await;
+    c.close().await;
     assert!(stop(state.path()).status.success());
     wait_exit(&mut child);
 }

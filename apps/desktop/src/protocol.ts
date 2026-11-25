@@ -78,6 +78,9 @@
 //   `set_project_save_screens` sets a project's default for new sessions; `clear_saved` deletes one
 //   session's saved screen, or (no `session_id`) every saved screen, title, command line and brief
 //   and every key, answered by `cleared`. A session with saving off says `save_screen: false`.
+//   `reopen` continues a restored shell under its saved screen: `spawned` answers it with the same
+//   session id and key (alive again), and its next `attached` brings the old screen, the marker and
+//   the new prompt.
 // - Sizes (`spawn`, `resize`): a session's terminal is at most 1000 columns by 500 rows. A larger
 //   size is clamped to that (the console and the supervisor's terminal state both get the clamped
 //   one; nothing tells the client), and one with 0 columns or rows is refused with an `error`
@@ -172,7 +175,8 @@ export type ClientMsg =
   | { type: 'flush' }
   | { type: 'set_save_screen'; session_id: SessionId; on: boolean }
   | { type: 'set_project_save_screens'; path: string; on: boolean }
-  | { type: 'clear_saved'; session_id?: SessionId };
+  | { type: 'clear_saved'; session_id?: SessionId }
+  | { type: 'reopen'; session_id: SessionId };
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
@@ -257,6 +261,7 @@ export const msg = {
   setSaveScreen: (session_id: SessionId, on: boolean): ClientMsg => ({ type: 'set_save_screen', session_id, on }),
   setProjectSaveScreens: (path: string, on: boolean): ClientMsg => ({ type: 'set_project_save_screens', path, on }),
   clearSaved: (session_id?: SessionId): ClientMsg => (session_id === undefined ? { type: 'clear_saved' } : { type: 'clear_saved', session_id }),
+  reopen: (session_id: SessionId): ClientMsg => ({ type: 'reopen', session_id }),
 };
 
 /**

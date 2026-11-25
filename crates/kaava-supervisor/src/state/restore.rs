@@ -52,6 +52,26 @@ pub fn view(snap: &Snapshot, saved_at_ms: i64) -> Result<Vec<u8>, &'static str> 
     Ok(out)
 }
 
+/// What a shell continued under its old screen gets between that screen and its new shell (D3,
+/// the persistence research §5.2): the alternate screen left if it was up, a soft reset (DECSTR),
+/// and off for mouse, focus, bracketed paste, application cursor and keypad, the kitty keyboard
+/// flags 0 and the title cleared, so no mode of the dead program reaches the new one. (Windows
+/// Terminal needs none of this: it never saves modes.)
+pub fn continue_reset(alt_screen: bool) -> Vec<u8> {
+    let mut v = Vec::with_capacity(96);
+    if alt_screen {
+        v.extend_from_slice(b"\x1b[?1049l");
+    }
+    v.extend_from_slice(b"\x1b[!p");
+    // Autowrap on and the cursor shown, as a fresh terminal has them (soft resets differ on both).
+    v.extend_from_slice(b"\x1b[?7h\x1b[?25h");
+    v.extend_from_slice(VIEW_RESET);
+    v.extend_from_slice(b"\x1b[?1l\x1b>");
+    v.extend_from_slice(b"\x1b[=0;1u");
+    v.extend_from_slice(b"\x1b]2;\x07");
+    v
+}
+
 /// A notice as a whole screen: on a terminal just reset, dim, on its own line.
 pub fn notice(text: &str) -> Vec<u8> {
     format!("\x1b[2m{text}\x1b[m\r\n").into_bytes()
@@ -119,6 +139,25 @@ mod tests {
         // A query has no place in a snapshot (it would be answered by the client).
         assert_eq!(view(&snap(false, b"\x1b[6n".to_vec()), 0), Err(DAMAGED));
         assert_eq!(view(&snap(false, vec![0xff, 0xfe]), 0), Err(DAMAGED), "not UTF-8");
+    }
+
+    /// E7: after the continue reset, no mode of the dead program is left on: the engine's modes
+    /// are a fresh engine's, whatever the stream had set (the alternate screen included).
+    #[test]
+    fn the_continue_reset_leaves_a_fresh_engines_modes() {
+        let fresh = Engine::new(80, 24).mode();
+        for (alt, output) in [
+            (false, &b"\x1b[?1000h\x1b[?1003h\x1b[?1006h\x1b[?2004h\x1b[?1004h\x1b[?1h\x1b=\x1b[?7lPS C:\\> "[..]),
+            (true, &b"\x1b[?1049h\x1b[?1002h\x1b[?1hthe fullscreen frame"[..]),
+            (false, &b"\x1b]2;a title\x07\x1b[?25lhidden cursor"[..]),
+        ] {
+            let stream = stream_of(output);
+            let mut e = Engine::restore(80, 24, &stream);
+            e.feed(&continue_reset(alt));
+            e.settle();
+            assert_eq!(e.mode(), fresh, "modes left on after {:?}", String::from_utf8_lossy(output));
+            assert!(e.term().title().is_none_or(str::is_empty), "the title was kept");
+        }
     }
 
     #[test]

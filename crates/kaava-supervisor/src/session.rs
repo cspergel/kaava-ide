@@ -1800,6 +1800,84 @@ impl SessionManager {
         })
     }
 
+    /// The folder a restored session ran in (`reopen` starts its new shell there).
+    pub fn restored_cwd(&self, id: SessionId) -> Option<String> {
+        let map = self.sessions.lock().unwrap();
+        map.get(&id).filter(|s| s.info.restored.is_some()).and_then(|s| s.info.cwd.clone())
+    }
+
+    /// Continues the restored shell `id` under its saved screen (Task 8; D3; the persistence
+    /// research §5.2), as Windows Terminal restores a pane: its engine rebuilt from the saved
+    /// stream (`Engine::restore`), then the continue reset (`restore::continue_reset`) and the
+    /// marker line, the raw ring seeded with the same bytes (so a client without snapshots replays
+    /// the same screen), and a new shell (`spec`, `restored`: its console starts at the engine's
+    /// cursor, `INHERIT_CURSOR`). The session keeps its id, its key and its tab; its later saves
+    /// keep the old history, as Windows Terminal's buffer does. Without a saved screen it is a new
+    /// shell in an empty terminal. Refused for a session that is not a restored shell.
+    pub fn reopen(&self, id: SessionId, mut spec: SpawnSpec) -> Result<SessionInfo> {
+        let store = self.store.as_ref().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))?;
+        let (key, saved_at, size, save_screen) = {
+            let map = self.sessions.lock().unwrap();
+            let s = map.get(&id).ok_or_else(|| anyhow!("no session {id}"))?;
+            let r = s.info.restored.as_ref().ok_or_else(|| anyhow!("session {id} is not a restored session"))?;
+            if s.info.program != Program::Shell {
+                bail!("only a shell is continued; session {id} is not one");
+            }
+            (s.info.key.clone().ok_or_else(|| anyhow!("session {id} has no key"))?, r.saved_at.unwrap_or(0) as i64, s.restored_size, s.info.save_screen)
+        };
+        let k = key.clone();
+        let snap = store.exec(move |db| Ok(snapshots::load(db, &k).ok().flatten())).ok().flatten().filter(|s| crate::engine::snapshot::audit(&s.stream).is_ok());
+        let (cols, rows) = session_size(snap.as_ref().map_or(size.0, |s| s.cols), snap.as_ref().map_or(size.1, |s| s.rows))?;
+        (spec.cols, spec.rows, spec.restored) = (cols, rows, true);
+        let mut seed = Vec::new();
+        if let Some(s) = &snap {
+            seed.extend_from_slice(&s.stream);
+        }
+        seed.extend_from_slice(&restore::continue_reset(snap.as_ref().is_some_and(|s| s.alt_screen)));
+        if snap.is_some() {
+            seed.extend_from_slice(&restore::marker(saved_at));
+        }
+        let mut engine = Engine::restore(cols, rows, &seed);
+        engine.settle();
+        let cwd = spec.cwd.to_string_lossy().into_owned();
+        let info = SessionInfo {
+            session_id: id,
+            title: format!("S{id:02} · Shell"),
+            program: Program::Shell,
+            alive: true,
+            exit_code: None,
+            cwd: Some(cwd.clone()),
+            key: Some(key.clone()),
+            restored: None,
+            save_screen,
+        };
+        {
+            let mut map = self.sessions.lock().unwrap();
+            if self.stopping.load(Ordering::SeqCst) {
+                bail!("supervisor is stopping");
+            }
+            if !map.get(&id).is_some_and(|s| s.info.restored.is_some()) {
+                bail!("session {id} is not a restored session");
+            }
+            let mut session = Session::new(info.clone(), cols, rows, self.scrollback_cap);
+            session.engine = Some(engine);
+            session.scrollback.push(&seed);
+            session.delivered = seed.len() as u64;
+            session.policy = self.policy;
+            session.watchers = Some(Arc::clone(&self.watchers));
+            session.signal_timers = Some(Arc::clone(&self.signal_timers));
+            session.store = self.store.clone();
+            session.saver = self.saver.clone();
+            if let Some(saver) = &self.saver {
+                saver.added(id, save_screen != Some(false));
+            }
+            map.insert(id, session);
+        }
+        let (run, k) = (self.run_id.clone(), key);
+        store.submit(move |db| log_failure("a continued session", records::session_reopened(db, &k, &run, &cwd, cols, rows)));
+        self.start_process(id, info, &spec, false)
+    }
+
     /// Opens a restored session's saved screen for the attach about to be made (Task 8; the
     /// persistence research §3.6): the stored stream after `snapshot::audit`, the view-only reset,
     /// and Windows Terminal's marker line on a main-screen stream; or the notice for one that will
@@ -1919,6 +1997,13 @@ impl SessionManager {
             store.submit(move |db| log_failure("a new session", records::session_spawned(db, &new)));
         }
 
+        self.start_process(id, info, &spec, true)
+    }
+
+    /// Starts session `id`'s process (registered already, `Pty::Starting`) and stores its handles.
+    /// If it cannot start, the session is removed, and its row too (`forget_row`) or left as it was
+    /// (a restored shell that could not continue keeps its saved state).
+    fn start_process(&self, id: SessionId, info: SessionInfo, spec: &SpawnSpec, forget_row: bool) -> Result<SessionInfo> {
         let on_output = {
             let (sessions, timers) = (Arc::clone(&self.sessions), Arc::clone(&self.timers));
             move |bytes: &[u8]| record_output(&sessions, &timers, id, bytes)
@@ -1928,7 +2013,7 @@ impl SessionManager {
             move |code: Option<u32>| record_exit(&sessions, id, code)
         };
 
-        match pty::spawn(&spec, on_output, on_exit) {
+        match pty::spawn(spec, on_output, on_exit) {
             Ok(handles) => {
                 let handles = Arc::new(handles);
                 let input = start_writer(id, Arc::clone(&handles));
@@ -1966,7 +2051,7 @@ impl SessionManager {
                 if let Some(saver) = &self.saver {
                     saver.removed(id);
                 }
-                if let (Some(store), Some(key)) = (&self.store, info.key) {
+                if let (Some(store), Some(key), true) = (&self.store, info.key, forget_row) {
                     store.submit(move |db| log_failure("a session that did not start", records::session_removed(db, &key)));
                 }
                 Err(e)

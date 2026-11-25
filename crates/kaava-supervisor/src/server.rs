@@ -579,6 +579,27 @@ impl Conn {
                     backlog.send(reply);
                 });
             }
+            ClientMsg::Reopen { session_id } => {
+                self.store()?;
+                let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
+                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                tokio::spawn(async move {
+                    let reopened = tokio::task::spawn_blocking(move || {
+                        // Its own folder, or the profile folder if that is gone.
+                        let cwd = manager.restored_cwd(session_id).filter(|c| std::path::Path::new(c).is_dir());
+                        let spec = programs::spawn_spec(kaava_ipc::Program::Shell, cwd, 80, 24).map_err(|e| anyhow!(e))?;
+                        manager.reopen(session_id, spec)
+                    })
+                    .await;
+                    drop(guard);
+                    let reply = match reopened {
+                        Ok(Ok(session)) => ServerMsg::Spawned { session },
+                        Ok(Err(e)) => ServerMsg::Error { message: format!("{e:#}") },
+                        Err(e) => ServerMsg::Error { message: format!("reopen failed: {e}") },
+                    };
+                    backlog.send(reply);
+                });
+            }
             ClientMsg::Flush => {
                 self.store()?;
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));

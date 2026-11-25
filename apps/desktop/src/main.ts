@@ -268,8 +268,6 @@ let kept: { tabs: SavedTabs; layout: LayoutRecord | null } | null = null;
 let awaitingState = false;
 /** The first restore of a supervisor that keeps state is done: the layout is saved from now on. */
 let layoutRestored = false;
-/** Restored shells waiting for their fresh shell (restore.ts `fresh`), by the folder it starts in. */
-let freshPending: { replaces: SessionId; cwd: string | null }[] = [];
 /** This supervisor keeps state, and has said what it kept. */
 const keepsState = (): boolean => features.includes(FEATURE_PERSIST) && (kept !== null || layoutRestored);
 const policy = new ConnectionPolicy();
@@ -1173,33 +1171,27 @@ function restoreLayout(record: LayoutRecord | null): void {
   }
 }
 
-/** A restored shell's fresh shell (`spawned`) takes its tab's place: the old one is removed. */
-function replaceWithFresh(old: SessionId, info: SessionInfo): void {
-  const was = tabs.get(old);
-  const tab = createTab(info);
-  if (!was) {
-    send(msg.attach(info.session_id));
-    tab.view.stream();
-    return;
-  }
-  // In its place in the tab order and the tab row.
-  order.splice(order.indexOf(tab), 1);
-  order.splice(order.indexOf(was), 0, tab);
-  was.button.before(tab.button);
-  const pane = paneOf(split, was);
-  if (split && pane !== null) split = replacePane(split, pane, tab);
-  const shown = was === active || pane !== null;
-  if (shown) show(split ? (split.typing !== null ? split.panes[split.typing] : tab) : tab, [was], performance.now(), 'kaava:switch');
-  if (shown || !pausing()) {
+/**
+ * A restored shell is running again (`reopen` -> `spawned`, the same id): its tab follows it (no
+ * longer ended), and it is attached (shown) or paused (hidden) as any tab; its next `attached`
+ * brings the old screen, the marker and the new prompt.
+ */
+function revive(tab: Tab, info: SessionInfo): void {
+  tab.view.info = info;
+  tab.button.classList.remove('exited');
+  store.feed({ type: 'removed', at: Date.now(), session: info.session_id });
+  store.feed({ type: 'spawned', at: Date.now(), session: info.session_id, project: tab.project, program: info.program, title: info.title });
+  syncSessions();
+  // The attachment to the ended session goes first: the connection would take a new one for the
+  // live session as a second attach.
+  send(msg.detach(info.session_id));
+  if (isShown(tab) || !pausing()) {
     send(msg.attach(info.session_id));
     tab.view.stream();
   } else {
     send(msg.pause(info.session_id));
     tab.view.pause();
   }
-  // The old session, ended, goes with its tab.
-  send(msg.kill(old));
-  removeTab(was);
 }
 
 function restore(sessions: SessionInfo[]): void {
@@ -1214,12 +1206,6 @@ function restore(sessions: SessionInfo[]): void {
   for (const s of plan.create) createTab(s);
   // Kept sessions no tab shows: removed (a `kill` of an ended session).
   for (const id of plan.drop ?? []) send(msg.kill(id));
-  // A restored shell's tab gets a fresh shell in its folder (its `spawned` takes the tab's place).
-  for (const f of plan.fresh ?? []) {
-    freshPending.push(f);
-    const { cols, rows } = measure();
-    send(msg.spawn('shell', f.cwd, cols, rows));
-  }
   if (saved) {
     kept = null;
     restoreLayout(saved.layout);
@@ -1231,6 +1217,13 @@ function restore(sessions: SessionInfo[]): void {
     const tab = project === null ? order[0] : order.find((t) => t.project === project);
     if (tab) activate(tab);
   }
+  // A restored shell is continued under its saved screen, in its own tab (`reopen`; its `spawned`
+  // has the same id): the tab shown first, the rest 100 ms apart, so they do not all start at once.
+  const fresh = [...(plan.fresh ?? [])].sort((a, b) => Number(tabs.get(b.replaces) === active) - Number(tabs.get(a.replaces) === active));
+  fresh.forEach((f, i) => {
+    if (i === 0) send(msg.reopen(f.replaces));
+    else setTimeout(() => send(msg.reopen(f.replaces)), i * 100);
+  });
   // While the page is hidden even the tab shown is paused: showing the page resumes it.
   const shown = current(active) && !pageHidden() ? active.view.info.session_id : null;
   for (const id of plan.attach) {
@@ -1397,10 +1390,10 @@ function onServer(m: ServerMsg): void {
       restore(m.sessions);
       break;
     case 'spawned': {
-      // A restored shell's fresh shell (restore.ts `fresh`): it takes that tab's place.
-      const fresh = m.session.program === 'shell' ? freshPending.findIndex((f) => f.cwd === (m.session.cwd ?? null)) : -1;
-      if (fresh >= 0) {
-        replaceWithFresh(freshPending.splice(fresh, 1)[0].replaces, m.session);
+      // A restored shell continued (`reopen`): its own tab, alive again.
+      const existing = tabs.get(m.session.session_id);
+      if (existing && !existing.view.info.alive) {
+        revive(existing, m.session);
         break;
       }
       // Replies to concurrent spawns may arrive in any order: match by id.

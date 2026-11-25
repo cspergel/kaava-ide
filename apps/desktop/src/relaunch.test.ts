@@ -77,13 +77,30 @@ describe('a relaunch brings back the kept tabs', () => {
     await vi.waitFor(() => expect(button.getAttribute('aria-label') ?? button.textContent).toContain('Ended when Kaava closed'));
   });
 
-  it("a restored shell's tab gets a fresh shell in its folder, in its place; the old session is removed", async () => {
+  it('a restored shell is continued in its own tab (reopen): the same session, alive again, attached afresh', async () => {
     const ws = await relaunch({ tabs: [tab(1, 0), tab(2, 1), tab(3, 2)] }, [kept(1, 'claude', true), kept(2, 'shell', true, 'C:\\Work\\Beta'), kept(3, 'claude', true)]);
-    const spawn = ws.sent.find((m) => m.type === 'spawn');
-    expect(spawn).toMatchObject({ type: 'spawn', program: 'shell', cwd: 'C:\\Work\\Beta' });
-    ws.receive({ type: 'spawned', session: { ...kept(7, 'shell', false, 'C:\\Work\\Beta') } });
-    expect(labels()).toEqual(['S01 · Claude', 'S07 · Shell', 'S03 · Claude']);
-    expect(ws.sent.filter((m) => m.type === 'kill').map((m) => m.session_id)).toEqual([2]);
+    expect(ws.sent.filter((m) => m.type === 'reopen').map((m) => m.session_id)).toEqual([2]);
+    expect(ws.sent.some((m) => m.type === 'spawn'), 'a new shell in a new tab').toBe(false);
+    const from = ws.sent.length;
+    ws.receive({ type: 'spawned', session: kept(2, 'shell', false, 'C:\\Work\\Beta') });
+    expect(labels()).toEqual(['S01 · Claude', 'S02 · Shell', 'S03 · Claude']);
+    expect(ws.since(from).slice(0, 2), 'the ended attachment goes before the live one').toEqual(['detach 2', 'pause 2']);
+    expect(ws.sent.some((m) => m.type === 'kill'), 'the session was removed').toBe(false);
+    expect(document.querySelectorAll('#tabs button.tab')[1].classList.contains('exited')).toBe(false);
+  });
+
+  it('restored shells are continued the shown one first, the rest 100 ms apart', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const layout = { v: 1, preset: 'agents', split: null, shown: key(3) };
+    const ws = await relaunch({ tabs: [tab(1, 0), tab(2, 1), tab(3, 2)], layout }, [kept(1, 'shell', true), kept(2, 'shell', true), kept(3, 'shell', true)]);
+    const reopens = () => ws.sent.filter((m) => m.type === 'reopen').map((m) => m.session_id);
+    expect(reopens(), 'the tab shown first, at once').toEqual([3]);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(reopens()).toEqual([3]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reopens()).toEqual([3, 1]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(reopens()).toEqual([3, 1, 2]);
   });
 
   it('with the preset, the split and the tab shown', async () => {

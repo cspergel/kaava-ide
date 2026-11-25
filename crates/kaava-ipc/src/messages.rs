@@ -191,6 +191,11 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<SessionId>,
     },
+    /// Optional ([`FEATURE_PERSIST`]): continues a restored shell under its saved screen (as
+    /// Windows Terminal restores a pane): a new shell in its folder (the profile folder if that is
+    /// gone), the same session id and key, its old screen above the new prompt, under the marker
+    /// line. Answered by `spawned`.
+    Reopen { session_id: SessionId },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
