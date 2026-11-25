@@ -1315,7 +1315,14 @@ The owner's list after step 1, one commit each, in this order.
 - The status model moves each project at most once per `motion.delay.arrivalGap` (3 s, a new token): its row's pulse or highlight and its tab's pulse share one gate. An arrival is still set only by its event and cleared by the next publish.
 - The pill's ring plays at most once per gap, and its class lasts only while it plays; the toast keeps one element while one is up (it rises when it appears, not again for a newer toast in its place).
 - **Tests,** seen failing on the code before: `status.test.ts` 2 (a storm moves a row once; not again 1 ms short of the gap, again at exactly the gap; another project not held back; the tab's pulse likewise), `Alerts.test.tsx` 2 (the ring; the toast's one element). The arrival test's Done now comes past the gap (setup only).
-- **Not measured yet:** `stormheld` and the other CPU gates wait for a quiet PC.
+- **Measured** (03:28-04:25 EST, the PC quiet but for a read-only review; bin `look-fc06c58`, built from the worktree; 4 rounds alternated; 40 runs, all counted, each with one launch incident of the foreground guard, at most 99.4 ms):
+
+  | # | Gate | Budget | Before / baseline | This round (`fc06c58`) | Verdict |
+  |---|---|---|---|---|---|
+  | K5 | `stormheld` (40 tab state changes a second) against `stormq` (no signals) | UI ≤ +0.5; ≤ 4 renders a second; 0 fits | `look-7582363` alternated with it: UI 17.63 against 6.81, **+10.8**; uiCdp 18.05 against 5.95; style recalcs 749 per 10 s; task time 0.43 s | UI **13.69** against 7.66, **+6.0**; uiCdp **13.37** against 6.04, +7.3; **3.92** renders a second; **0** fits; style recalcs **393** per 10 s; task time 0.34 s | renders and fits **PASS**; UI **FAIL**, about half the cost gone: what is left is the 40 state changes a second themselves, drawn in the rows, tabs and rail at 4 publishes a second |
+  | K1 | `whole` | UI ≤ +0.5; overhead ≤ +0.5 | baseline UI 4.93, overhead 7.84 | UI **5.03, +0.10**; overhead **7.67, −0.17** | **PASS** |
+  | K1 | `signals` | UI ≤ +0.5; overhead ≤ +0.5 | baseline UI 5.07, overhead 7.85 | UI **5.27, +0.20**; overhead **8.09, +0.24**; 0 chrome publishes a second | **PASS** |
+  | K2 | Idle UI, 9 shells | ≤ +0.2 each; 0 frames and recalcs unfocused | baseline focused 1.17, unfocused 0.44 | focused **1.14, −0.03**; unfocused **0.29, −0.15**; over 10 s unfocused 0 frames, 0 recalcs, 0 layouts, 0 fits, 0 renders | **PASS** |
 
 **K7's JS after this round: 164.544 KB gzip, +30.06, over the +30 budget by 62 bytes.** The Auto attribute costs 9 bytes, saved elsewhere (`setLayout` through `remember`); the motion gate, the ring's gap and the toast cost about 60. Smaller forms of the icons and of the token palettes were tried and saved nothing after gzip. The budget is with the user.
 
