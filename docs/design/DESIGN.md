@@ -274,7 +274,11 @@ The project folders carry the alerts. A glance at the sidebar shows which projec
 
 Two to four sessions can be on screen at once. Only one of them takes your typing.
 
-**Arrangements.** The **Split ▾** button in the tab row, the palette, or the keys in §9 offer: **Side by side** (2), **Stacked** (2), **One + two** (3), **Grid** (4) and **One session**. An arrangement that needs more sessions than the project has is disabled. A pane can also hold a session from another project, which is why every pane header names its project.
+**Arrangements.** The **Split ▾** button in the tab row, the palette, or the keys in §9 offer: **Side by side** (2), **Stacked** (2), **One + two** (3: one large pane, two stacked beside it), **Three columns** (3), **Grid** (4) and **One session**. An arrangement that needs more sessions than the project has is disabled. A pane can also hold a session from another project, which is why every pane header names its project.
+
+**Swapping.** Any number of terminals stay open; the panes choose which are on screen. Drag a tab onto a pane (its screen or its header), right-click a tab (**Show in pane 1…4**), press **Alt+1…4** while split, or use a pane header's picker (the chip and session name, ▾: the project's terminals, each with where it is). A session already in another pane swaps with the one there, each keeping its Watch only; a pane past the split's last makes the split as big.
+
+**Terminal chips.** Each terminal of a project has a number (1, 2, 3…) in a colour (`chip.1`…`chip.6`, in turn), on its tab, its pane header and its rail card. A number stays the terminal's while it lives (a new one takes the lowest free) and comes back on a relaunch. Chips are ownership, never status: each colour is checked apart from every status colour and the accent (`build_tokens.py`). The rail lists the terminals in chip order and says which pane each is in; a Claude session's subagents and teammates go under their terminal's chip once Kaava reads its transcripts.
 
 **One pane types.** Exactly one pane receives the keyboard.
 
@@ -443,7 +447,8 @@ Kaava must never steal keys that the shell or Claude Code expects (terminal pari
 | Ctrl+1…9 | Switch to project 1…9 | chrome only |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous session tab | always (Windows Terminal parity) |
 | **Alt+←↑→↓** | Move the keyboard to the nearest split pane in that direction, skipping Watch-only panes | **only while split**; otherwise it reaches the PTY. Windows Terminal's own move-focus key |
-| Alt+Shift+Plus / Alt+Shift+Minus | Split side by side / stacked; when already split, add a pane | always (Windows Terminal's split-pane keys) |
+| Alt+Shift+Plus / Alt+Shift+Minus | Split side by side / stacked; pressed again, add a pane (Plus: three columns, then the grid; Minus: One + two, then the grid); the other key switches the arrangement | always (Windows Terminal's split-pane keys) |
+| Alt+1…4 | Put the current tab in that pane (swapping with the session there) | **only while split**; otherwise it reaches the PTY (readline's and PSReadLine's digit-argument). Windows Terminal binds no Alt+digit |
 | Alt+Shift+←↑→↓ | Resize the typing pane (not in the prototype) | only while split (Windows Terminal's resize-pane keys) |
 | (none) | Watch only, Build Map | palette rows; no default keys |
 | Esc | Close the top layer: overlay, then the task detail, then the Build Map, then Studio, then the team field. Focus returns to the input owner. | Esc is only taken when a Kaava layer is open; otherwise it reaches the PTY |
@@ -607,11 +612,11 @@ Rendered, with today's data (`docs/plans/2026-11-24-kaava-look.md` has each task
 - **Focus** and **Agents** (Dev waits for the inspector's data);
 - the four alert surfaces of §7 and the bell; "Needs you" read from Claude Code's terminal signals, read-only;
 - the keys of §9 this step needs (Ctrl+Tab, Ctrl+Shift+J, Alt+Shift+Plus / Minus, Alt+Arrow while split);
-- **two-pane split** (§7b: side by side and stacked, one typing pane, Watch only);
+- **the split** (§7b: two to four panes, side by side, stacked, One + two, three columns and the grid; one typing pane, Watch only; swapping by drag, Show in pane N, Alt+1…4 and the pane's picker; terminal chips, kept with the layout);
 - the terminal in the user's Windows Terminal font and size (§12a), and its colours: Match theme, Always dark, or Windows Terminal's scheme (§12);
 - the comparison page, `docs/design/compare/index.html`: the app against the prototype, as counts over time.
 
-Not rendered yet: the destinations (Mission Control, Agent Room, Strategy Studio, Agent Mesh, Settings), the other session views, the command palette, Peek and the preview grid, the team message field, three- and four-pane splits and the per-project arrangement, the checkout chip, Isolate and the collision banner (§7c), the Build Map (§7d), Dev, the Snap Layouts flyout on the maximize button. Each waits for the data or the research the plan's "Deferred" table names.
+Not rendered yet: the destinations (Mission Control, Agent Room, Strategy Studio, Agent Mesh, Settings), the other session views, the command palette, Peek and the preview grid, the team message field, the per-project arrangement, the checkout chip, Isolate and the collision banner (§7c), the Build Map (§7d), Dev, the Snap Layouts flyout on the maximize button. Each waits for the data or the research the plan's "Deferred" table names.
 
 ---
 
