@@ -259,24 +259,27 @@ public static bool OwnedBy(System.IntPtr h, uint pid) {
 static bool Away(uint ourPid) { System.IntPtr h; return ForegroundPid(out h) != ourPid; }
 
 /// Takes the foreground away from the measured window `ours` (of process `ourPid`, the desktop
-/// this run started) by deactivating that window itself, and nothing else: it is minimized
-/// (Windows then activates whichever window it chooses) and at once restored without being
-/// activated. Its page is hidden for that moment, so that run is spoiled (it fails on its
-/// foreground time anyway). It never activates, raises or focuses any other window, never attaches
-/// to another thread's input, and does nothing to a window that is not the run's own.
-/// Returns 1 when the measured window no longer has the foreground, or -1.
+/// this run started) by deactivating that window itself, and nothing else: it is hidden (a hidden
+/// window cannot stay the active one; a minimized one can, when no other window takes over) and at
+/// once shown again without being activated. Its page is hidden for that moment, so that run is
+/// spoiled (it fails on its foreground time anyway). It never activates, raises or focuses any
+/// other window, never attaches to another thread's input, and does nothing to a window that is
+/// not the run's own. Returns 1 when the measured window no longer has the foreground, or -1 (the
+/// guard then stops the run's desktop).
 public static int Deactivate(System.IntPtr ours, uint ourPid) {
   if (!OwnedBy(ours, ourPid)) return -1;
-  ShowWindow(ours, 6); // SW_MINIMIZE: deactivates it
-  ShowWindow(ours, 4); // SW_SHOWNOACTIVATE: restored where it was (off screen), not activated
+  ShowWindow(ours, 0); // SW_HIDE: no longer active
+  ShowWindow(ours, 4); // SW_SHOWNOACTIVATE: shown where it was (off screen), not activated
   return Away(ourPid) ? 1 : -1;
 }
 
 const int GWL_EXSTYLE = -20;
-const long WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000;
+const long WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000, WS_EX_NOACTIVATE = 0x08000000;
 
-/// Makes the run's own window `ours` a tool window: no taskbar button and no Alt+Tab entry, so the
-/// user cannot click or switch to it. A window not shown yet (Kaava builds its window hidden and
+/// Makes the run's own window `ours` a tool window that is not activated: no taskbar button, no
+/// Alt+Tab entry (WS_EX_TOOLWINDOW, not WS_EX_APPWINDOW), and not made the foreground window when
+/// shown or clicked (WS_EX_NOACTIVATE), so the user cannot click or switch to it and Kaava's own
+/// first show does not take the foreground. A window not shown yet (Kaava builds its window hidden and
 /// shows it once placed) takes it at once; a visible one keeps its taskbar button until it is
 /// shown again, so it is hidden and shown without activation (its page is hidden for that moment,
 /// in the launch phase, long before anything is measured). A hidden window is never shown.
@@ -284,7 +287,7 @@ const long WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000;
 public static bool MakeToolWindow(System.IntPtr ours, uint ourPid) {
   if (!OwnedBy(ours, ourPid)) return false;
   long ex = GetWindowLongPtr(ours, GWL_EXSTYLE).ToInt64();
-  long want = (ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
+  long want = (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & ~WS_EX_APPWINDOW;
   if (want == ex) return false;
   SetWindowLongPtr(ours, GWL_EXSTYLE, new System.IntPtr(want));
   if (IsWindowVisible(ours)) {
@@ -321,7 +324,7 @@ public static int TameNew(uint ourPid, int x, int y) {
 public static bool IsToolWindow(System.IntPtr ours, uint ourPid) {
   if (!OwnedBy(ours, ourPid)) return false;
   long ex = GetWindowLongPtr(ours, GWL_EXSTYLE).ToInt64();
-  return (ex & WS_EX_TOOLWINDOW) != 0 && (ex & WS_EX_APPWINDOW) == 0;
+  return (ex & WS_EX_TOOLWINDOW) != 0 && (ex & WS_EX_NOACTIVATE) != 0 && (ex & WS_EX_APPWINDOW) == 0;
 }
 
 /// Moves the run's own window `ours` to (x, y) without sizing, raising or activating it; a
@@ -381,6 +384,8 @@ function New-Guard($p) {
     Samples = [Collections.Generic.List[string]]::new()
     # How many times the measured window was deactivated (1), and how many times that did not take it out of the front (-1).
     Steps = @{ 1 = 0; -1 = 0 }
+    # The guard stopped the desktop: it could not be taken out of the front.
+    Killed = $false
   }
 }
 
@@ -409,7 +414,16 @@ function Step-Guard($g, [string]$phase) {
     $step = [UiPerf.User32]::Deactivate($fg, $g.Pid)
     $g.Steps[$step]++
     $fg2 = [IntPtr]::Zero
-    Add-GuardSample $g $phase ([UiPerf.User32]::ForegroundPid([ref]$fg2) -eq $g.Pid)
+    $still = [UiPerf.User32]::ForegroundPid([ref]$fg2) -eq $g.Pid
+    Add-GuardSample $g $phase $still
+    if ($still) {
+      # It could not be deactivated: the run's own desktop is stopped at once (by its PID), so it
+      # can never keep the foreground; the run fails on its foreground time.
+      "  the window could not be deactivated at $([int]($g.Clock.Elapsed.TotalMilliseconds)) ms: stopping the run's desktop (pid $($g.Pid))"
+      Stop-Process -Id $g.Pid -Force -ErrorAction SilentlyContinue
+      $g.Killed = $true
+      Add-GuardSample $g $phase ([UiPerf.User32]::ForegroundPid([ref]$fg2) -eq $g.Pid)
+    }
   }
   if ($g.Handle -eq [IntPtr]::Zero) {
     $g.P.Refresh()
@@ -621,7 +635,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
   $tsv = Join-Path $Out "$name.guard.tsv"
   [IO.File]::WriteAllLines($tsv, $g.Samples)
   $taken = ($g.Steps.Values | Measure-Object -Sum).Sum
-  if ($taken -gt 0) { "  the window was found in front $taken time(s); deactivated (minimize, restore without activating) $($g.Steps[1]); still in front after $($g.Steps[-1])" }
+  if ($taken -gt 0) { "  the window was found in front $taken time(s); deactivated (hidden, shown without activating) $($g.Steps[1]); still in front after $($g.Steps[-1])" + $(if ($g.Killed) { '; the desktop was stopped' } else { '' }) }
   $verdictLine = node $driver guard $tsv --out (Join-Path $Out "$name.guard.json") --run (Join-Path $Out "$name.json") --max-front-ms $MaxFrontMs --attempt $attempt --retries $Retries
   "  guard: $verdictLine"
   return $verdictLine
