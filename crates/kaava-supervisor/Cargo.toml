@@ -63,6 +63,12 @@ path = "tests/helpers/state_writer.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "kaava-test-fake-claude"
+path = "tests/helpers/fake_claude.rs"
+test = false
+doc = false
+
 [dependencies]
 kaava-ipc = { path = "../kaava-ipc" }
 # The session engine's terminal (src/engine): Kaava's patched copy, vendor/alacritty_terminal/0.26.0.

@@ -121,6 +121,44 @@ pub fn session_reopen_undone(db: &mut Db, uuid: &str, before: &RowBefore) -> Res
     Ok(())
 }
 
+/// A Claude tab's process: its id and creation time (FILETIME ticks), as its pid file names them.
+pub fn session_child(db: &mut Db, uuid: &str, pid: u32, proc_start: u64) -> Result<()> {
+    db.conn().execute("UPDATE sessions SET pid = ?2, proc_start = ?3 WHERE uuid = ?1", params![uuid, pid, proc_start as i64]).context("record a Claude tab's process")?;
+    Ok(())
+}
+
+/// A Claude tab's link (Task 10): a new conversation is a new `agent_links` row (the history keeps
+/// every id the tab had, L5); the same one with a moved folder updates its latest row.
+pub fn link_seen(db: &mut Db, uuid: &str, conversation_id: &str, cwd: Option<&str>, new_conversation: bool) -> Result<()> {
+    let now = db.now_ms();
+    let c = db.conn();
+    if new_conversation {
+        c.execute(
+            "INSERT INTO agent_links (session_uuid, seq, adapter, conversation_id, cwd, source, detected_at)
+             VALUES (?1, (SELECT coalesce(max(seq), 0) + 1 FROM agent_links WHERE session_uuid = ?1), 'claude-code', ?2, ?3, 'pidfile', ?4)",
+            params![uuid, conversation_id, cwd, now],
+        )
+        .context("record a Claude tab's conversation")?;
+    } else {
+        c.execute(
+            "UPDATE agent_links SET cwd = ?3 WHERE session_uuid = ?1 AND conversation_id = ?2 AND seq = (SELECT max(seq) FROM agent_links WHERE session_uuid = ?1)",
+            params![uuid, conversation_id, cwd],
+        )
+        .context("record a Claude tab's folder")?;
+    }
+    Ok(())
+}
+
+/// Every session's latest link: its conversation id and folder, by session uuid.
+pub fn latest_links(db: &mut Db) -> Result<std::collections::HashMap<String, (String, Option<String>)>> {
+    let mut stmt = db.conn().prepare(
+        "SELECT l.session_uuid, l.conversation_id, l.cwd FROM agent_links l
+         WHERE l.seq = (SELECT max(seq) FROM agent_links WHERE session_uuid = l.session_uuid)",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// A session's program has exited (`code`: its exit code, if it had one).
 pub fn session_exited(db: &mut Db, uuid: &str, code: Option<u32>) -> Result<()> {
     let now = db.now_ms();

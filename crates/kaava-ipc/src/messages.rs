@@ -56,6 +56,30 @@ pub struct Restored {
     pub lost: bool,
 }
 
+/// A Claude tab's link to its conversation (Phase 1 plan, Task 10), as Claude's own pid file says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkState {
+    /// Started; its pid file not read yet (or the trust dialog shows).
+    Pending,
+    /// Linked to `conversation_id`.
+    Linked,
+    /// No pid file of its own 10 s after it reached its prompt: Resume can't name its conversation.
+    NotLinked,
+}
+
+/// A tab's link, as [`ServerMsg::Link`] sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentLink {
+    pub state: LinkState,
+    /// The conversation (Claude's `sessionId`), when linked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    /// The folder Claude last recorded for it, spelled as recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
 /// What there is of a restored session's last screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -196,6 +220,9 @@ pub enum ClientMsg {
     /// gone), the same session id and key, its old screen above the new prompt, under the marker
     /// line. Answered by `spawned`.
     Reopen { session_id: SessionId },
+    /// Optional ([`FEATURE_AGENT_LINK`]): from now on, every change of a Claude tab's link
+    /// ([`ServerMsg::Link`]); at once, every link known (restored tabs' too).
+    WatchLinks,
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -221,6 +248,10 @@ pub const FEATURE_SIGNALS: &str = "signals";
 /// [`ClientMsg::SaveWindow`], [`ClientMsg::SaveLayout`] and [`ClientMsg::SetSetting`]. Listed only
 /// while its state database is open. `SessionInfo::key` is sent either way.
 pub const FEATURE_PERSIST: &str = "persist";
+
+/// In [`ServerMsg::Welcome`]'s `features`: the supervisor links Claude tabs to their
+/// conversations, read-only, from Claude's own pid files, and understands [`ClientMsg::WatchLinks`].
+pub const FEATURE_AGENT_LINK: &str = "agent_link";
 
 /// The longest layout [`ClientMsg::SaveLayout`] may carry, as JSON text.
 pub const MAX_LAYOUT_BYTES: usize = 64 * 1024;
@@ -313,6 +344,8 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<SessionId>,
     },
+    /// After [`ClientMsg::WatchLinks`]: a Claude tab's link changed (or, at once, is this).
+    Link { session_id: SessionId, link: AgentLink },
     /// The reply to [`ClientMsg::LoadState`]: the client's saved window (absent if none), its tabs
     /// in order (each names a session in the `sessions` list this connection now gets), its layout
     /// (absent if none), the restore mode and retention period, and its other saved settings.

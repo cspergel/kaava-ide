@@ -50,6 +50,9 @@
   { "name": "cleared_all",      "json": { "type": "cleared" } },
   { "name": "spawned_save_off", "json": { "type": "spawned", "session": { "session_id": 1, "title": "S01 · Claude Code", "program": "claude", "alive": true, "exit_code": null, "key": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab", "save_screen": false } } },
   { "name": "state_empty",      "json": { "type": "state", "restore_mode": "nothing", "retention_days": 30, "tabs": [], "settings": {} } },
+  { "name": "link",             "json": { "type": "link", "session_id": 4, "link": { "state": "linked", "conversation_id": "475f712f-ca6b-429a-b5e9-acf779222fa9", "cwd": "C:\\work\\App" } } },
+  { "name": "link_pending",     "json": { "type": "link", "session_id": 5, "link": { "state": "pending" } } },
+  { "name": "link_not_linked",  "json": { "type": "link", "session_id": 6, "link": { "state": "not_linked" } } },
   { "name": "error_unauthorized", "json": { "type": "error", "message": "unauthorized" } },
   { "name": "error",            "json": { "type": "error", "message": "already attached to session 3" } }
 ]

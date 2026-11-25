@@ -25,5 +25,6 @@
   { "name": "set_project_save_screens", "json": { "type": "set_project_save_screens", "path": "C:\\work", "on": false } },
   { "name": "clear_saved",  "json": { "type": "clear_saved", "session_id": 3 } },
   { "name": "clear_saved_all", "json": { "type": "clear_saved" } },
-  { "name": "reopen",       "json": { "type": "reopen", "session_id": 3 } }
+  { "name": "reopen",       "json": { "type": "reopen", "session_id": 3 } },
+  { "name": "watch_links",  "json": { "type": "watch_links" } }
 ]

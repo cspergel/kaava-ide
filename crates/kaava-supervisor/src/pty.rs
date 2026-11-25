@@ -73,6 +73,13 @@ pub struct PtyHandles {
 }
 
 impl PtyHandles {
+    /// The child's process id and creation time (FILETIME ticks): what Claude Code writes in its
+    /// pid file as `pid` and `procStart`, so the agent link can tell the tab's own file from a stale
+    /// one of a process that had the same id (Phase 1 plan, Task 10).
+    pub fn child(&self) -> Option<(u32, u64)> {
+        self.process.identity()
+    }
+
     pub fn write(&self, data: &[u8]) -> Result<()> {
         self.writer.lock().unwrap().write_all(data)?;
         Ok(())
@@ -136,6 +143,23 @@ pub fn kill_all(sessions: &[&PtyHandles]) {
 struct Process(OwnedHandle);
 
 impl Process {
+    /// Its id and creation time, FILETIME ticks.
+    fn identity(&self) -> Option<(u32, u64)> {
+        use windows_sys::Win32::{
+            Foundation::FILETIME,
+            System::Threading::{GetProcessId, GetProcessTimes},
+        };
+        let (mut created, mut exited, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        // SAFETY: a valid process handle owned by `self`; four FILETIMEs to write.
+        unsafe {
+            let pid = GetProcessId(self.0.as_raw_handle());
+            if pid == 0 || GetProcessTimes(self.0.as_raw_handle(), &mut created, &mut exited, &mut kernel, &mut user) == 0 {
+                return None;
+            }
+            Some((pid, (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)))
+        }
+    }
+
     /// Waits for the process to end; its exit code, if Windows can tell it.
     fn wait_for_exit(&self) -> Option<u32> {
         use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};

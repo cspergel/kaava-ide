@@ -137,7 +137,7 @@ use std::{
 use alacritty_terminal::grid::Dimensions;
 use anyhow::{Result, anyhow, bail};
 use bytes::Bytes;
-use kaava_ipc::{Program, RestoreMode, Restored, SavedScreen, SessionId, SessionInfo};
+use kaava_ipc::{AgentLink, LinkState, Program, RestoreMode, Restored, SavedScreen, SessionId, SessionInfo};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 pub use crate::backlog::{Backlog, Lane};
@@ -146,6 +146,7 @@ use crate::{
     pty::{self, PtyHandles, SpawnSpec},
     scrollback::Scrollback,
     signals::{Facts, Message, Settler, Teller},
+    agents::claude::{self as claude_agent, link::Change as LinkChange, link::Link, watch::PidWatch},
     state::{OpenError, Store, records, restore, saver::Schedule, snapshots},
     vt::{self, KittyFlags, Query, Scanner, VtEvent, XtermModes},
 };
@@ -1076,6 +1077,8 @@ struct Session {
     /// The saved screen has been looked up for the attach under way (`restored_frame` is what was
     /// found, if anything): the attach needs no state-thread work. Cleared by the lane that takes it.
     restored_ready: bool,
+    /// A Claude tab's link (Task 10): told when its process ends.
+    links: Option<Arc<LinkHub>>,
 }
 
 /// Debug builds: `KAAVA_ENGINE_FAIL=1` makes every session's engine fail at its first use, to see
@@ -1118,6 +1121,7 @@ impl Session {
             restored_size: (cols, rows),
             restored_frame: None,
             restored_ready: false,
+            links: None,
         }
     }
 
@@ -1545,6 +1549,80 @@ fn partial_utf8_tail(bytes: &[u8]) -> usize {
 }
 
 /// The waiter thread's exit callback (runs once, after the output has drained).
+/// Claude tabs' links (Task 10): the pid-file watch, each tab's link as last told, and the
+/// connections that watch them. A new conversation is a new `agent_links` row, written at once (a
+/// crash keeps the last id); a moved folder updates the row it has.
+pub struct LinkHub {
+    watch: Arc<PidWatch>,
+    links: Mutex<HashMap<SessionId, AgentLink>>,
+    listeners: Mutex<Vec<Arc<Backlog>>>,
+    sessions: Weak<Mutex<HashMap<SessionId, Session>>>,
+    store: Mutex<Option<Arc<Store>>>,
+}
+
+impl LinkHub {
+    fn new(sessions: &Sessions) -> Arc<Self> {
+        Arc::new_cyclic(|me: &Weak<LinkHub>| {
+            let (hub, map) = (me.clone(), Arc::downgrade(sessions));
+            let watch = PidWatch::new(
+                Box::new(move |id, change| {
+                    if let Some(h) = hub.upgrade() {
+                        h.changed(id, change);
+                    }
+                }),
+                Box::new(move |id| at_prompt(&map, id)),
+            );
+            LinkHub { watch, links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default() }
+        })
+    }
+
+    fn changed(&self, id: SessionId, change: LinkChange) {
+        let link = match &change {
+            LinkChange::Linked { id: conv, cwd, .. } => AgentLink { state: LinkState::Linked, conversation_id: Some(conv.clone()), cwd: cwd.clone() },
+            LinkChange::NotLinked => AgentLink { state: LinkState::NotLinked, conversation_id: None, cwd: None },
+        };
+        if let LinkChange::Linked { id: conv, cwd, new_conversation } = change {
+            let key = self.sessions.upgrade().and_then(|m| m.lock().unwrap().get(&id).and_then(|s| s.info.key.clone()));
+            let store = self.store.lock().unwrap().clone();
+            if let (Some(store), Some(key)) = (store, key) {
+                store.submit(move |db| log_failure("a Claude tab's link", records::link_seen(db, &key, &conv, cwd.as_deref(), new_conversation)));
+            }
+        }
+        self.set(id, link);
+    }
+
+    fn set(&self, id: SessionId, link: AgentLink) {
+        self.links.lock().unwrap().insert(id, link.clone());
+        let mut listeners = self.listeners.lock().unwrap();
+        listeners.retain(|b| !b.is_finished());
+        for b in listeners.iter() {
+            b.send(kaava_ipc::ServerMsg::Link { session_id: id, link: link.clone() });
+        }
+    }
+
+    fn listen(&self, backlog: &Arc<Backlog>) {
+        let links = self.links.lock().unwrap();
+        let mut listeners = self.listeners.lock().unwrap();
+        let mut known: Vec<_> = links.iter().collect();
+        known.sort_by_key(|(id, _)| **id);
+        for (id, link) in known {
+            backlog.send(kaava_ipc::ServerMsg::Link { session_id: *id, link: link.clone() });
+        }
+        listeners.push(Arc::clone(backlog));
+    }
+}
+
+/// Whether Claude tab `id`'s terminal shows Claude at its prompt: a title set and the cursor shown
+/// (the trust dialog hides it, C§4).
+fn at_prompt(sessions: &Weak<Mutex<HashMap<SessionId, Session>>>, id: SessionId) -> bool {
+    let Some(map) = sessions.upgrade() else { return false };
+    let map = map.lock().unwrap();
+    map.get(&id).is_some_and(|s| {
+        let sig = s.vt.signals();
+        sig.title.is_some() && !sig.cursor_hidden
+    })
+}
+
 fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
     let released = {
         let mut map = sessions.lock().unwrap();
@@ -1564,6 +1642,10 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
             }
             s.info.alive = false;
             s.info.exit_code = code;
+            // Its last link stays (L13); its pid file is no longer read.
+            if let Some(links) = &s.links {
+                links.watch.untrack(id);
+            }
             if let (Some(store), Some(key)) = (&s.store, &s.info.key) {
                 let key = key.clone();
                 store.submit(move |db| log_failure("a session's exit", records::session_exited(db, &key, code)));
@@ -1627,7 +1709,7 @@ fn log_failure(what: &str, r: Result<()>) {
 
 /// A new stable key, for a session or a run: a UUID v4 (122 random bits), canonical: lowercase,
 /// hyphenated.
-fn new_key() -> String {
+pub fn new_key() -> String {
     uuid::Uuid::new_v4().hyphenated().to_string()
 }
 
@@ -1650,6 +1732,8 @@ pub struct SessionManager {
     store: Option<Arc<Store>>,
     /// Saves sessions' screens into it.
     saver: Option<Arc<SaveTimers>>,
+    /// Claude tabs' links to their conversations (Task 10).
+    links: Arc<LinkHub>,
     scrollback_cap: usize,
     policy: HiddenPolicy,
 }
@@ -1658,6 +1742,7 @@ impl Drop for SessionManager {
     fn drop(&mut self) {
         self.timers.stop();
         self.signal_timers.stop();
+        self.links.watch.stop();
         if let Some(saver) = &self.saver {
             saver.stop();
         }
@@ -1674,6 +1759,7 @@ impl SessionManager {
         let sessions: Sessions = Arc::default();
         Self {
             signal_timers: Arc::new(SignalTimers::new(&sessions, false)),
+            links: LinkHub::new(&sessions),
             watchers: Arc::default(),
             sessions,
             timers: Arc::new(Timers::new(false)),
@@ -1706,6 +1792,8 @@ impl SessionManager {
             Ok((records::restorable(db)?, lost, orphans, records::load_state(db, "")?.restore_mode))
         })?;
         self.saver = Some(Arc::new(SaveTimers::new(&self.sessions, Arc::clone(&store), mode == RestoreMode::TabsAndScreens)));
+        *self.links.store.lock().unwrap() = Some(Arc::clone(&store));
+        let last_links = store.exec(records::latest_links).unwrap_or_default();
         if lost + orphans > 0 {
             eprintln!("state.db: {lost} sessions were running when the last supervisor ended; {orphans} ended sessions no tab showed were removed");
         }
@@ -1740,6 +1828,10 @@ impl SessionManager {
                     }),
                     save_screen: (!r.save_screen).then_some(false),
                 };
+                if let Some((conv, cwd)) = last_links.get(info.key.as_deref().unwrap_or_default()) {
+                    let link = AgentLink { state: LinkState::Linked, conversation_id: Some(conv.clone()), cwd: cwd.clone() };
+                    self.links.links.lock().unwrap().insert(id, link);
+                }
                 let mut s = Session::restored(info, r.cols, r.rows);
                 s.store = Some(Arc::clone(&store));
                 map.insert(id, s);
@@ -2052,7 +2144,53 @@ impl SessionManager {
             store.submit(move |db| log_failure("a new session", records::session_spawned(db, &new)));
         }
 
-        self.start_process(id, info, &spec, true)
+        let info = self.start_process(id, info, &spec, true)?;
+        if program == Program::Claude {
+            self.follow_link(id, &spec, None);
+        }
+        Ok(info)
+    }
+
+    /// Follows Claude tab `id`'s pid file (Task 10): its process's id and creation time recorded,
+    /// in memory and in its row, and its link `Pending` (or, for a Resume, `known` from the start:
+    /// L7). Nothing if Claude's folder is not one to read (a test's real one).
+    fn follow_link(&self, id: SessionId, spec: &SpawnSpec, known: Option<(String, Option<String>)>) {
+        let Some(dir) = claude_agent::claude_dir(spec.env.as_ref()) else { return };
+        let child = {
+            let mut map = self.sessions.lock().unwrap();
+            let Some(s) = map.get_mut(&id) else { return };
+            let Pty::Running(h) = &s.pty else { return };
+            let Some(child) = h.child() else { return };
+            s.links = Some(Arc::clone(&self.links));
+            (child, s.info.key.clone())
+        };
+        let ((pid, proc_start), key) = child;
+        if let (Some(store), Some(key)) = (&self.store, key) {
+            store.submit(move |db| log_failure("a Claude tab's process", records::session_child(db, &key, pid, proc_start)));
+        }
+        let now = Instant::now();
+        let (link, view) = match known {
+            Some((conv, cwd)) => (Link::linked(pid, proc_start, now, conv.clone(), cwd.clone()), AgentLink { state: LinkState::Linked, conversation_id: Some(conv), cwd }),
+            None => (Link::new(pid, proc_start, now), AgentLink { state: LinkState::Pending, conversation_id: None, cwd: None }),
+        };
+        self.links.set(id, view);
+        self.links.watch.track(id, &dir, link);
+    }
+
+    /// Every change of a Claude tab's link goes to `backlog` from now on ([`ServerMsg::Link`]),
+    /// after every link known now (restored tabs' included).
+    pub fn watch_links(&self, backlog: &Arc<Backlog>) {
+        self.links.listen(backlog);
+    }
+
+    /// Session `id`'s link, if it is a Claude tab with one.
+    pub fn link_of(&self, id: SessionId) -> Option<AgentLink> {
+        self.links.links.lock().unwrap().get(&id).cloned()
+    }
+
+    /// Pid files read so far (tests).
+    pub fn pid_file_reads(&self) -> u64 {
+        self.links.watch.reads()
     }
 
     /// Starts session `id`'s process (registered already, `Pty::Starting`) and stores its handles.

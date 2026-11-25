@@ -94,6 +94,12 @@ fn expected(name: &str) -> ServerMsg {
         "cleared_all" => ServerMsg::Cleared { session_id: None },
         "spawned_save_off" => ServerMsg::Spawned { session: SessionInfo { save_screen: Some(false), ..with_key(claude(), KEY_1) } },
         "state_empty" => ServerMsg::State { restore_mode: RestoreMode::Nothing, retention_days: 30, window: None, tabs: vec![], layout: None, settings: Default::default() },
+        "link" => ServerMsg::Link {
+            session_id: 4,
+            link: kaava_ipc::AgentLink { state: kaava_ipc::LinkState::Linked, conversation_id: Some("475f712f-ca6b-429a-b5e9-acf779222fa9".into()), cwd: Some(r"C:\work\App".into()) },
+        },
+        "link_pending" => ServerMsg::Link { session_id: 5, link: kaava_ipc::AgentLink { state: kaava_ipc::LinkState::Pending, conversation_id: None, cwd: None } },
+        "link_not_linked" => ServerMsg::Link { session_id: 6, link: kaava_ipc::AgentLink { state: kaava_ipc::LinkState::NotLinked, conversation_id: None, cwd: None } },
         "error_unauthorized" => ServerMsg::Error { message: "unauthorized".into() },
         "error" => ServerMsg::Error { message: "already attached to session 3".into() },
         other => panic!("fixture entry {other:?} has no expected value"),

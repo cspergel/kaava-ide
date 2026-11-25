@@ -163,7 +163,7 @@ pub fn new_token() -> String {
 /// there would wait for flags that never come.
 pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
     let kitty = matches!(host, Some(ConsoleHost::Bundled(_)));
-    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST]
+    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK]
         .into_iter()
         .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || *f != FEATURE_PERSIST))
         .map(String::from)
@@ -363,7 +363,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     // Single writer task: it alone sends, what the backlog holds, in the backlog's order.
     let writer = tokio::spawn(write_loop(Arc::clone(&backlog), sink));
     let (prepared_tx, mut prepared_rx) = unbounded_channel();
-    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, preparing: HashMap::new(), prepared_tx };
+    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, preparing: HashMap::new(), prepared_tx };
     let mut check = tokio::time::interval(conn.shared.config.resync_check_every);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -422,6 +422,8 @@ struct Conn {
     watching: bool,
     /// It sent `load_state`: its `sessions` lists include restored sessions.
     state_client: bool,
+    /// It sent `watch_links`.
+    watching_links: bool,
     /// Restored sessions whose saved screen is being opened off the runtime before they are
     /// attached (`true`: for a `resume`).
     preparing: HashMap<SessionId, bool>,
@@ -525,6 +527,12 @@ impl Conn {
                 manager.watch_signals(&self.backlog);
             }
             ClientMsg::WatchSignals => {}
+            // Once per connection, as `watch_signals`.
+            ClientMsg::WatchLinks if !self.watching_links => {
+                self.watching_links = true;
+                manager.watch_links(&self.backlog);
+            }
+            ClientMsg::WatchLinks => {}
             ClientMsg::LoadState { client } => {
                 records::check_client(&client)?;
                 let store = Arc::clone(manager.store().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))?);
@@ -894,9 +902,9 @@ mod tests {
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals"]);
-        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals"]);
+        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link"]);
+        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link"]);
     }
 
     /// `persist` only while the state database is open: a client would otherwise ask for state
@@ -904,8 +912,8 @@ mod tests {
     #[test]
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link"]);
     }
 
     #[test]
