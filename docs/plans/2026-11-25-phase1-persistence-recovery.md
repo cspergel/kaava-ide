@@ -232,7 +232,7 @@ Verification commands used below:
 
 **Commit:** `perf(harness): startup and idle-wakeup cases; the Phase 1 persistence baseline`.
 
-**Baseline:** **not measured yet.** The owner schedules a quiet window for every CPU-measured series (other agents build on this PC overnight).
+**Baseline:** **measured** (2026-11-25, 05:50-06:50, the PC otherwise quiet), in the same series as the gates after Task 9 and the review's fixes: see "Gates measured after Task 9" below. The bins alternated round by round, as planned.
 - **The bin:** `%TEMP%\kaava-p1\bin-baseline-9d5847a`, built from `%TEMP%\kaava-p1\src-9d5847a` (an export of 9d5847a, this plan's branch point, with Task 0's `kaava:first-output` mark applied, as `BASELINE.txt` there says) by `.\scripts\ui-perf.ps1 -Scratch kaava-p1 -BuildOnly -Label baseline-9d5847a -Source $env:TEMP\kaava-p1\src-9d5847a`, into the scratch target `%TEMP%\kaava-p1-target`. **Built** (its `commit.txt` says what it is); the first try found `-Scratch` replaced by its own path (PowerShell's names ignore case), fixed in Task 0's harness.
 - **The run, in the quiet window:** `.\scripts\ui-perf.ps1 -Scratch kaava-p1 -Bin $env:TEMP\kaava-p1\bin-baseline-9d5847a -Case whole,signals,idle,idlewake,startup,g7,echo,bundle -Rounds 4`. E1, E2 (`idle`, `idlewake`), E3's echo, E4 (`startup`, no restore), E17 (`bundle`), K2 and K3: not measured yet.
 
@@ -733,6 +733,28 @@ The hands-on test found that the window's size and position aren't remembered (R
 - **Checkpoints:** `wal_checkpoint(TRUNCATE)` that another reader stops short is an error, so Clear does not report success.
 - **Smaller ones:** DPAPI's output is zeroed before it is freed. A snapshot's size, offset, kitty flags, alternate screen and width table are in its seal's associated data. A `reopen` whose shell will not start leaves the session restored, in memory and in its row. The `Debug` of `NewSession` and `Snapshot` leaves out the command line and the screen. The date and time tests no longer depend on the time zone. E8's `supervisor.log` search is built (`tests/state_sessions.rs`).
 - **Deferred:** another client's restored sessions in the desktop's restore, and day keys across a daylight-saving change ("Deferred").
+
+---
+
+**Gates measured after Task 9 and the review's fixes** (2026-11-25, 05:50-06:50; nothing else running). `ui-perf.ps1 -Scratch kaava-p1 -Case whole,signals,idle,idlewake,startup,g7,echo,bundle -Rounds 4 -Bin bin-baseline-9d5847a,bin-efdb630 -StartupState restore20`: 48 runs, all counted, the measured window never in front (0 ms), no input. Medians of 4 rounds (K3: of every switch). The head bin is `efdb630`, the same tree as the branch's head; the baseline is the branch point `9d5847a`, so the head also carries main's work merged since (terminal colours, the token pruning). Points are % of one core.
+
+| Gate | Baseline 9d5847a | Head | Budget | Verdict |
+|---|---|---|---|---|
+| E1 `whole`: overhead / supervisor / UI | 6.96 / 2.64 / 4.43 | 6.98 / 2.85 / 4.10 | +0.3 / +0.3 / +0.2 | **PASS** (+0.02 / +0.21 / −0.33) |
+| E1 `signals`: overhead / supervisor / UI | 7.74 / 3.04 / 4.54 | 7.29 / 2.98 / 4.21 | +0.3 / +0.3 / +0.2 | **PASS** (−0.45 / −0.06 / −0.33). No pid files yet: the link watcher is Task 10 |
+| E2 supervisor context switches/s, 9 idle shells | 0.06 | 0.05 | ≤ baseline + 1 | **PASS**. 0 saves and 0 saver wakeups while nothing changes: `state_saves.rs` (the saver's counters) |
+| E2 / K2 UI, unfocused: frames, recalcs, layouts | 0 / 0 / 0 | 0 / 0 / 0 | 0 | **PASS** (focused: 34 and 33 frames, 0 recalcs) |
+| E3 echo, idle p95 / p99 (ms) | 0.27 / 0.31 | 0.28 / 0.33 | ≤ 1 / ≤ 5 | **PASS**, saving on |
+| E3 echo, flood p95 / p99 (ms) | 0.17 / 0.21 | 0.17 / 0.24 | ≤ 15 / ≤ 50 | **PASS**, saving on |
+| E3 under-lock and off-lock save times | — | — | ≤ 2 ms (7 flood) / ≤ 3 ms | **not measured**: `kaava-state-bench` not built |
+| E4 launch to first drawn output (ms) | 769 (range 623-990), no restore | 673 (669-674) with `restore20` | ≤ baseline + 150 | **PASS** (−97). `restore20`: 20 shells of 10 000 lines (`prepare_restore20`); each head run restored and continued all 20 (21 sessions in its state.db at the end) |
+| E4 the supervisor's open, migrate and key unwrap; a restored tab's first show | — | — | ≤ 20 ms; ≤ 50 ms | not measured apart (inside the 673 ms above) |
+| K3 first shows (ms): flood / history / quiet 4 MiB; flood later; catch-up | 37.7 / 21.7 / 20.6; 33.4; 16.3 | 39.3 / 19.8 / 23.3; 33.2; 16.4 | G7 ≤ 50 | **PASS** |
+| E16 disk writes, agents load, 10 min (head only, every session hidden and saved) | — | 5 MiB in 600 s = **32 MiB an hour** (the process's WriteTransferCount, an upper bound: it counts its pipe writes too); snapshots 160 KB for 9 sessions | ≤ 400 MB an hour; ≤ 64 MiB stored | **PASS** |
+| E17 supervisor private bytes, the echo bench's `agents` scenario (20 sessions), most seen, 2 rounds | 14.4 / 13.9 MiB | 14.6 / 14.5 MiB | ≤ 130 MiB | **PASS** (+0.3 MiB) |
+| E17 / K7 bundle: JS gzip / CSS | 163.4 / 45.0 KB | 167.9 / 42.6 KB | +10 KB / +2 KB | **PASS** (+4.5 / −2.4: main's token pruning is in the head) |
+
+Also: the clean release-supervisor builds for the crates' cost ("New crates"). Not measured: E3's save times (no bench), E4's parts, K6 (not a Phase 1 gate: chrome nodes 474 → 503, Customize's new rows).
 
 ---
 
