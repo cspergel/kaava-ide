@@ -4543,4 +4543,53 @@ mod tests {
             assert!(seen.len() >= 8, "digit {pos} barely varies: {seen:?}");
         }
     }
+
+    /// Task 8: a restored shell's attach frame is opened for that attach only (not kept after
+    /// it); once continued, its raw ring holds the old screen, the continue reset and the marker
+    /// (a client without snapshots replays the same screen) and its engine draws them, under the
+    /// same id and key.
+    #[test]
+    fn a_continued_shell_keeps_its_old_screen_in_its_raw_ring() {
+        use crate::state::{Store, records};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let uuid = "00000000-0000-4000-8000-000000000001".to_string();
+        let mut e = Engine::new(80, 24);
+        e.feed(b"kaava-old-screen\r\nPS C:\\> ");
+        e.settle();
+        let mut stream = Vec::new();
+        e.snapshot(&mut stream);
+        let snap = snapshots::Snapshot { stream, cols: 80, rows: 24, stream_offset: 25, kitty_flags: 0, alt_screen: false, width_table: 1 };
+        let u = uuid.clone();
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        store
+            .exec(move |db| {
+                let new = records::NewSession { uuid: u.clone(), run_id: "an-earlier-run".into(), program: Program::Shell, cwd, cols: 80, rows: 24, cmdline: "cmd".into() };
+                records::session_spawned(db, &new)?;
+                snapshots::store(db, &u, &snap)?;
+                records::session_exited(db, &u, Some(0))?;
+                let tab = kaava_ipc::TabRecord { position: 0, session_key: u.clone(), project: None };
+                records::save_layout(db, "desktop", &[tab], &serde_json::json!({}))
+            })
+            .unwrap();
+        let m = SessionManager::new(1 << 20).with_store(store).unwrap();
+        let id = *m.sessions.lock().unwrap().keys().next().expect("restored");
+
+        let backlog = Arc::new(Backlog::new(1 << 20, 1));
+        let lane = m.attach_bounded(id, &backlog).unwrap();
+        assert!(m.sessions.lock().unwrap()[&id].restored_frame.is_none(), "the opened screen was kept after its attach");
+        backlog.close(&lane);
+
+        let spec = pty::SpawnSpec { program: "cmd.exe".into(), args: vec!["/k".into(), "echo kaava-new-shell".into()], cwd: std::env::temp_dir(), cols: 80, rows: 24, env: None, restored: None };
+        let info = m.reopen(id, spec).unwrap();
+        assert_eq!((info.session_id, info.key.as_deref(), info.alive), (id, Some(uuid.as_str()), true));
+        let a = m.attach(id).unwrap();
+        let raw = String::from_utf8_lossy(&a.replay_frame[FRAME_HEADER..]).into_owned();
+        let old = raw.find("kaava-old-screen").unwrap_or_else(|| panic!("the raw ring has no old screen: {raw:?}"));
+        let marker = raw.find("[Restored ").expect("the raw ring has no marker");
+        assert!(old < marker && raw.contains("\x1b[!p"), "{raw:?}");
+        let screen = String::from_utf8_lossy(&a.screen.as_ref().expect("an engine").bytes).into_owned();
+        assert!(screen.contains("kaava-old-screen") && screen.contains("[Restored "), "{screen:?}");
+        m.kill(id).unwrap();
+    }
 }

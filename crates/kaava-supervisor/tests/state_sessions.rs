@@ -244,6 +244,69 @@ async fn a_session_running_when_the_supervisor_is_killed_comes_back_lost() {
     wait_exit(&mut child);
 }
 
+/// P6: a saved screen that will not open gives its notice, never the screen and never a failed
+/// start: a blob changed on disk is damaged; a key that no longer unwraps (another Windows
+/// sign-in) is unreadable. The supervisor starts and runs sessions as usual.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screen_that_will_not_open_gives_its_notice() {
+    type Tamper = fn(&rusqlite::Connection);
+    let damaged: Tamper = |db| {
+        let mut blob: Vec<u8> = db.query_row("SELECT data FROM snapshots", [], |r| r.get(0)).unwrap();
+        let last = blob.len() - 1;
+        blob[last] ^= 0x01;
+        db.execute("UPDATE snapshots SET data = ?1", [blob]).unwrap();
+    };
+    let unreadable: Tamper = |db| {
+        db.execute("UPDATE keys SET wrapped = X'00010203'", []).unwrap();
+    };
+    for (name, tamper, notice, screen) in [
+        ("damaged", damaged, "[Saved screen was damaged]", kaava_ipc::SavedScreen::Damaged),
+        ("unreadable", unreadable, "[Saved screen can't be opened: it was saved under another Windows sign-in or the key was lost]", kaava_ipc::SavedScreen::Unreadable),
+    ] {
+        let state = tempfile::tempdir().unwrap();
+        let _guard = StopOnDrop(state.path().to_path_buf());
+        let (mut child, ep) = start(state.path());
+        let (mut c, _) = connect(&ep).await;
+        let _ = load_state(&mut c).await;
+        let s = spawn_shell(&mut c).await;
+        let key = s.key.clone().unwrap();
+        c.attach(s.session_id).await;
+        c.run_marker(s.session_id, "kaava-probe-", "screen").await;
+        c.input(s.session_id, "exit 3\r").await;
+        c.expect(|m| matches!(m, ServerMsg::Exited { .. })).await;
+        save_tab(&mut c, &key).await;
+        c.close().await;
+        assert!(stop(state.path()).status.success());
+        wait_exit(&mut child);
+        {
+            let db = rusqlite::Connection::open(state.path().join("state.db")).unwrap();
+            let saved: i64 = db.query_row("SELECT count(*) FROM snapshots", [], |r| r.get(0)).unwrap();
+            assert_eq!(saved, 1, "{name}: its screen was saved at its exit");
+            tamper(&db);
+        }
+
+        let (mut child, ep) = start(state.path());
+        let (mut c, _) = connect(&ep).await;
+        let _ = load_state(&mut c).await;
+        let sessions = list(&mut c).await;
+        let r = sessions.iter().find(|x| x.key.as_deref() == Some(key.as_str())).unwrap_or_else(|| panic!("{name}: not restored: {sessions:?}"));
+        c.send(&ClientMsg::Attach { session_id: r.session_id }).await;
+        let ServerMsg::Attached { session, .. } = c.expect(|m| matches!(m, ServerMsg::Attached { session, .. } if session.session_id == r.session_id)).await else { unreachable!() };
+        assert_eq!(session.restored.map(|x| x.screen), Some(screen), "{name}");
+        c.output_until(r.session_id, notice).await;
+        assert!(!c.output(r.session_id).contains("kaava-probe-screen"), "{name}: the saved screen was shown");
+        assert!(!c.output(r.session_id).contains("[Restored "), "{name}: a marker over a notice");
+        // A normal start: a new session runs.
+        let fresh = spawn_shell(&mut c).await;
+        c.attach(fresh.session_id).await;
+        c.run_marker(fresh.session_id, "kaava-still-", "working").await;
+        c.send(&ClientMsg::Kill { session_id: fresh.session_id }).await;
+        c.close().await;
+        assert!(stop(state.path()).status.success());
+        wait_exit(&mut child);
+    }
+}
+
 /// A restored session that is not a shell, or not restored at all, is not continued.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_restored_shell_is_continued() {
