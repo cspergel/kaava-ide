@@ -92,6 +92,10 @@ impl Store {
                     return;
                 }
             };
+            // No session of this run exists yet: every row still live was running when an
+            // earlier supervisor ended (a crash), and is settled first, so expiry counts its
+            // retention from its last save instead of sealing its screen again as a live one's.
+            settle_at_open(&mut db);
             // Expiry at open, then once a day: the thread's only timer, one wakeup a day.
             expire(&mut db);
             let mut next_expiry = Instant::now() + EXPIRY_EVERY;
@@ -100,7 +104,10 @@ impl Store {
                     // A panic in one piece of work loses that piece (its caller is told), not the
                     // thread and everything queued after it.
                     Ok(op) => {
-                        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| op(&mut db)));
+                        if std::panic::catch_unwind(AssertUnwindSafe(|| op(&mut db))).is_err() && !db.conn().is_autocommit() {
+                            // A transaction the panic left open would swallow every later write.
+                            let _ = db.conn().execute_batch("ROLLBACK;");
+                        }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         expire(&mut db);
@@ -177,6 +184,33 @@ impl Store {
 impl Drop for Store {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// Replaces the panic hook with one that logs where a panic happened and on which thread, never its
+/// message: a message may carry a session's text (a screen, a title, a command line, a brief), and
+/// the supervisor's stderr is `supervisor.log`. The supervisor's `main` installs it first.
+pub fn quiet_panics() {
+    std::panic::set_hook(Box::new(|info| {
+        let at = info.location().map_or_else(|| "an unknown place".to_owned(), |l| format!("{}:{}", l.file(), l.line()));
+        eprintln!("{}", panic_line(std::thread::current().name(), &at));
+    }));
+}
+
+/// The log line for a panic on `thread` at `at`.
+fn panic_line(thread: Option<&str>, at: &str) -> String {
+    format!("thread '{}' panicked at {at} (its message is not logged: it may hold a session's text)", thread.unwrap_or("unnamed"))
+}
+
+/// Marks every row still live as lost (see the state thread), logging how many (a count only).
+fn settle_at_open(db: &mut Db) {
+    if db.read_only() {
+        return;
+    }
+    match records::settle_at_open(db) {
+        Ok(0) => {}
+        Ok(n) => eprintln!("state.db: {n} sessions were running when the last supervisor ended"),
+        Err(e) => eprintln!("state.db: could not settle the last run's sessions: {e:#}"),
     }
 }
 
@@ -260,6 +294,94 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         let v = store.exec_async(|db| Ok(db.conn().query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?)).await.unwrap();
         assert_eq!(v, db::LATEST);
+    }
+
+    /// Review fix 1: a session running when the supervisor crashed stays `live` in the file. At the
+    /// next open it is settled before expiry, so a screen last saved 10 days ago expires (it is not
+    /// sealed again as a live session's would be).
+    #[test]
+    fn a_screen_left_live_by_a_crash_expires_from_its_last_save() {
+        use std::sync::atomic::AtomicI64;
+        let t = 1_764_072_000_000i64;
+        let at = Arc::new(AtomicI64::new(t - 10 * expiry::DAY_MS));
+        let read = Arc::clone(&at);
+        let clock: Clock = Arc::new(move || read.load(Ordering::SeqCst));
+        let dir = tempfile::tempdir().unwrap();
+        const UUID: &str = "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab";
+        let store = Store::open_with(dir.path(), Arc::clone(&clock)).unwrap();
+        store
+            .exec(|db| {
+                let new = records::NewSession { uuid: UUID.into(), run_id: "a-crashed-run".into(), program: kaava_ipc::Program::Shell, cwd: r"C:\x".into(), cols: 80, rows: 24, cmdline: "x".into() };
+                records::session_spawned(db, &new)?;
+                let snap = snapshots::Snapshot { stream: b"the old screen".to_vec(), cols: 80, rows: 24, stream_offset: 14, kitty_flags: 0, alt_screen: false, width_table: 1 };
+                snapshots::store(db, UUID, &snap)?;
+                Ok(())
+            })
+            .unwrap();
+        drop(store); // a crash, as far as the file knows: the row stays live
+        // 7 days and a millisecond after the save: past retention.
+        at.store(t - 3 * expiry::DAY_MS + 1, Ordering::SeqCst);
+        let store = Store::open_with(dir.path(), clock).unwrap();
+        let (state, snaps, keys_left): (String, i64, i64) = store
+            .exec(move |db| {
+                Ok(db.conn().query_row("SELECT state, (SELECT count(*) FROM snapshots), (SELECT count(*) FROM keys WHERE created_at > ?2) FROM sessions WHERE uuid = ?1", rusqlite::params![UUID, t - 10 * expiry::DAY_MS], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?)
+            })
+            .unwrap();
+        assert_eq!(state, "lost", "settled at open");
+        assert_eq!(snaps, 0, "a screen saved more than the retention period ago outlived a crash");
+        assert_eq!(keys_left, 0, "it was sealed again under a new key");
+    }
+
+    /// And one saved within the retention period is kept, still under its own key.
+    #[test]
+    fn a_screen_left_live_by_a_crash_within_retention_is_kept() {
+        use std::sync::atomic::AtomicI64;
+        let t = 1_764_072_000_000i64;
+        let at = Arc::new(AtomicI64::new(t));
+        let read = Arc::clone(&at);
+        let clock: Clock = Arc::new(move || read.load(Ordering::SeqCst));
+        let dir = tempfile::tempdir().unwrap();
+        const UUID: &str = "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab";
+        let store = Store::open_with(dir.path(), Arc::clone(&clock)).unwrap();
+        store
+            .exec(|db| {
+                let new = records::NewSession { uuid: UUID.into(), run_id: "a-crashed-run".into(), program: kaava_ipc::Program::Shell, cwd: r"C:\x".into(), cols: 80, rows: 24, cmdline: "x".into() };
+                records::session_spawned(db, &new)?;
+                let snap = snapshots::Snapshot { stream: b"the old screen".to_vec(), cols: 80, rows: 24, stream_offset: 14, kitty_flags: 0, alt_screen: false, width_table: 1 };
+                snapshots::store(db, UUID, &snap)?;
+                Ok(())
+            })
+            .unwrap();
+        drop(store);
+        at.store(t + 7 * expiry::DAY_MS, Ordering::SeqCst); // exactly the retention period: kept
+        let store = Store::open_with(dir.path(), clock).unwrap();
+        let loaded = store.exec(|db| snapshots::load(db, UUID).map_err(|e| anyhow!("{e:?}"))).unwrap();
+        assert_eq!(loaded.map(|s| s.stream), Some(b"the old screen".to_vec()));
+    }
+
+    /// Review fix 5: a piece of work that panics inside a transaction does not leave it open (every
+    /// later write would be in it, and lost with it).
+    #[test]
+    fn a_panic_inside_a_transaction_does_not_swallow_later_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let failed = store.exec(|db| -> Result<()> {
+            db.conn().execute_batch("BEGIN IMMEDIATE; INSERT INTO settings (key, value) VALUES ('theme', 'half');")?;
+            panic!("a bug inside a transaction")
+        });
+        assert!(failed.is_err());
+        store.exec(|db| Ok(db.conn().execute("INSERT INTO settings (key, value) VALUES ('ambient', 'on')", [])?)).unwrap();
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        let keys: Vec<String> = store.exec(|db| Ok(db.conn().prepare("SELECT key FROM settings ORDER BY key")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)).unwrap();
+        assert_eq!(keys, ["ambient"], "the half-done transaction was kept, or the write after it lost");
+    }
+
+    #[test]
+    fn a_panic_is_logged_with_its_place_and_never_its_message() {
+        let line = panic_line(Some("kaava-state"), r"src\state\x.rs:12");
+        assert_eq!(line, r"thread 'kaava-state' panicked at src\state\x.rs:12 (its message is not logged: it may hold a session's text)");
+        assert!(panic_line(None, "x:1").starts_with("thread 'unnamed' "));
     }
 
     #[test]

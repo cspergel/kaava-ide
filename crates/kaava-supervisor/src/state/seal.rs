@@ -251,11 +251,15 @@ fn blob(data: &[u8]) -> CRYPT_INTEGER_BLOB {
     CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr().cast_mut() }
 }
 
-/// Copies DPAPI's output and frees it.
+/// Copies DPAPI's output, zeroes it (an unwrapped key is plaintext) and frees it.
 fn take(out: CRYPT_INTEGER_BLOB) -> Vec<u8> {
     // SAFETY: DPAPI's output buffer, valid for `cbData` bytes, LocalAlloc'd for us to free.
     unsafe {
         let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        for i in 0..out.cbData as usize {
+            // Volatile, so the zeroing of a buffer about to be freed is not optimized out.
+            std::ptr::write_volatile(out.pbData.add(i), 0);
+        }
         LocalFree(out.pbData.cast());
         v
     }
@@ -292,14 +296,17 @@ pub fn wrap_key(w: &dyn Wrap, key: &KeyBytes) -> Result<Vec<u8>> {
 
 /// Unwraps a day key with `w`: the Windows error code if it will not.
 pub fn unwrap_key(w: &dyn Wrap, wrapped: &[u8]) -> Result<KeyBytes, u32> {
-    let plain = w.unprotect(wrapped, ENTROPY, DPAPI_FLAGS)?;
+    let mut plain = w.unprotect(wrapped, ENTROPY, DPAPI_FLAGS)?;
     let mut k = KeyBytes([0; KEY_LEN]);
-    if plain.len() != KEY_LEN {
+    let fits = plain.len() == KEY_LEN;
+    if fits {
+        k.0.copy_from_slice(&plain);
+    }
+    // SAFETY: plain writes through valid references; volatile so they are not optimized out.
+    plain.iter_mut().for_each(|b| unsafe { std::ptr::write_volatile(b, 0) });
+    if !fits {
         return Err(13); // ERROR_INVALID_DATA
     }
-    k.0.copy_from_slice(&plain);
-    let mut plain = plain;
-    plain.iter_mut().for_each(|b| unsafe { std::ptr::write_volatile(b, 0) });
     Ok(k)
 }
 

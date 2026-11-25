@@ -1073,6 +1073,9 @@ struct Session {
     /// A restored session's saved screen, opened for the attach under way (taken by its lane):
     /// the frame and its size.
     restored_frame: Option<(Vec<u8>, u16, u16)>,
+    /// The saved screen has been looked up for the attach under way (`restored_frame` is what was
+    /// found, if anything): the attach needs no state-thread work. Cleared by the lane that takes it.
+    restored_ready: bool,
 }
 
 /// Debug builds: `KAAVA_ENGINE_FAIL=1` makes every session's engine fail at its first use, to see
@@ -1114,6 +1117,7 @@ impl Session {
             saver: None,
             restored_size: (cols, rows),
             restored_frame: None,
+            restored_ready: false,
         }
     }
 
@@ -1271,12 +1275,17 @@ impl Session {
                 self.scrollback.append_from((from - ring_start) as usize, &mut frame);
                 backlog.open_at(&lane, self.info.clone(), self.flags, frame, end, Some(from), None);
             }
-            // A restored session: its saved screen (Task 8), opened for this attach.
-            _ => match self.restored_frame.take().or_else(|| self.screen_frame()) {
-                Some((frame, cols, rows)) => backlog.open_at(&lane, self.info.clone(), self.flags, frame, end, None, Some((cols, rows))),
-                // Only after the engine failed: the raw scrollback, as before it existed.
-                None => backlog.open_at(&lane, self.info.clone(), self.flags, self.replay_frame(), end, None, None),
-            },
+            _ => {
+                // A restored session: its saved screen (Task 8), opened for this attach only (the
+                // next one looks it up again).
+                let restored = self.restored_frame.take();
+                self.restored_ready = false;
+                match restored.or_else(|| self.screen_frame()) {
+                    Some((frame, cols, rows)) => backlog.open_at(&lane, self.info.clone(), self.flags, frame, end, None, Some((cols, rows))),
+                    // Only after the engine failed: the raw scrollback, as before it existed.
+                    None => backlog.open_at(&lane, self.info.clone(), self.flags, self.replay_frame(), end, None, None),
+                }
+            }
         }
         lane
     }
@@ -1831,17 +1840,18 @@ impl SessionManager {
     /// shell in an empty terminal. Refused for a session that is not a restored shell.
     pub fn reopen(&self, id: SessionId, mut spec: SpawnSpec) -> Result<SessionInfo> {
         let store = self.store.as_ref().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))?;
-        let (key, saved_at, size, save_screen, old_cwd) = {
+        let (key, saved_at, size, save_screen, old_cwd, old_info) = {
             let map = self.sessions.lock().unwrap();
             let s = map.get(&id).ok_or_else(|| anyhow!("no session {id}"))?;
             let r = s.info.restored.as_ref().ok_or_else(|| anyhow!("session {id} is not a restored session"))?;
             if s.info.program != Program::Shell {
                 bail!("only a shell is continued; session {id} is not one");
             }
-            (s.info.key.clone().ok_or_else(|| anyhow!("session {id} has no key"))?, r.saved_at.unwrap_or(0) as i64, s.restored_size, s.info.save_screen, s.info.cwd.clone())
+            (s.info.key.clone().ok_or_else(|| anyhow!("session {id} has no key"))?, r.saved_at.unwrap_or(0) as i64, s.restored_size, s.info.save_screen, s.info.cwd.clone(), s.info.clone())
         };
         let k = key.clone();
-        let snap = store.exec(move |db| Ok(snapshots::load(db, &k).ok().flatten())).ok().flatten().filter(|s| crate::engine::snapshot::audit(&s.stream).is_ok());
+        let (snap, before) = store.exec(move |db| Ok((snapshots::load(db, &k).ok().flatten(), records::row_before(db, &k)?)))?;
+        let snap = snap.filter(|s| crate::engine::snapshot::audit(&s.stream).is_ok());
         let (cols, rows) = session_size(snap.as_ref().map_or(size.0, |s| s.cols), snap.as_ref().map_or(size.1, |s| s.rows))?;
         (spec.cols, spec.rows) = (cols, rows);
         let mut seed = Vec::new();
@@ -1895,42 +1905,65 @@ impl SessionManager {
             }
             map.insert(id, session);
         }
-        let (run, k) = (self.run_id.clone(), key);
+        let (run, k) = (self.run_id.clone(), key.clone());
         store.submit(move |db| log_failure("a continued session", records::session_reopened(db, &k, &run, &cwd, cols, rows)));
-        self.start_process(id, info, &spec, false)
+        match self.start_process(id, info, &spec, false) {
+            Ok(info) => Ok(info),
+            Err(e) => {
+                // Its shell did not start: it stays the restored session it was, in memory and in
+                // its row, so its tab still shows its screen and can be continued again.
+                let mut s = Session::restored(old_info, size.0, size.1);
+                s.store = self.store.clone();
+                self.sessions.lock().unwrap().insert(id, s);
+                if let Some(before) = before {
+                    store.submit(move |db| log_failure("an undone continue", records::session_reopen_undone(db, &key, &before)));
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Whether attaching to session `id` would first need its saved screen looked up on the state
+    /// thread (a restored session not yet prepared: [`Self::prepare_restored`]). The server then
+    /// prepares it off the runtime before it attaches.
+    pub fn restored_frame_needed(&self, id: SessionId) -> bool {
+        self.store.is_some() && self.sessions.lock().unwrap().get(&id).is_some_and(|s| s.info.restored.is_some() && s.engine.is_none() && !s.restored_ready)
     }
 
     /// Opens a restored session's saved screen for the attach about to be made (Task 8; the
     /// persistence research §3.6): the stored stream after `snapshot::audit`, the view-only reset,
     /// and Windows Terminal's marker line on a main-screen stream; or the notice for one that will
     /// not open (P6). The decrypted bytes live only until the attach's lane holds them. Nothing for a
-    /// session that is not restored, or has no saved screen.
-    fn prepare_restored(&self, id: SessionId) {
+    /// session that is not restored, or is prepared already. It waits for the state thread: the
+    /// server runs it off the async runtime ([`Self::restored_frame_needed`]).
+    pub fn prepare_restored(&self, id: SessionId) {
         let Some(store) = &self.store else { return };
         let (key, saved_at, (cols, rows)) = {
             let map = self.sessions.lock().unwrap();
             let Some(s) = map.get(&id) else { return };
             let (Some(r), Some(key)) = (s.info.restored.as_ref(), s.info.key.clone()) else { return };
-            if s.engine.is_some() || s.restored_frame.is_some() {
+            if s.engine.is_some() || s.restored_ready {
                 return;
             }
             (key, r.saved_at.unwrap_or(0) as i64, s.restored_size)
         };
         let loaded = store.exec(move |db| Ok(snapshots::load(db, &key)));
-        let (body, size, screen) = match loaded {
-            Ok(Ok(Some(snap))) => match restore::view(&snap, saved_at) {
+        let opened = match loaded {
+            Ok(Ok(Some(snap))) => Some(match restore::view(&snap, saved_at) {
                 Ok(view) => (view, (snap.cols, snap.rows), SavedScreen::Saved),
                 Err(notice) => (restore::notice(notice), (cols, rows), SavedScreen::Damaged),
-            },
-            Ok(Ok(None)) | Err(_) => return,
-            Ok(Err(snapshots::LoadError::Open(OpenError::Unreadable))) => (restore::notice(restore::UNREADABLE), (cols, rows), SavedScreen::Unreadable),
-            Ok(Err(_)) => (restore::notice(restore::DAMAGED), (cols, rows), SavedScreen::Damaged),
+            }),
+            Ok(Ok(None)) | Err(_) => None,
+            Ok(Err(snapshots::LoadError::Open(OpenError::Unreadable))) => Some((restore::notice(restore::UNREADABLE), (cols, rows), SavedScreen::Unreadable)),
+            Ok(Err(_)) => Some((restore::notice(restore::DAMAGED), (cols, rows), SavedScreen::Damaged)),
         };
-        let mut frame = Vec::with_capacity(FRAME_HEADER + body.len());
-        frame.extend_from_slice(&id.to_le_bytes());
-        frame.extend_from_slice(&body);
         let mut map = self.sessions.lock().unwrap();
-        if let Some(s) = map.get_mut(&id) {
+        let Some(s) = map.get_mut(&id) else { return };
+        s.restored_ready = true;
+        if let Some((body, size, screen)) = opened {
+            let mut frame = Vec::with_capacity(FRAME_HEADER + body.len());
+            frame.extend_from_slice(&id.to_le_bytes());
+            frame.extend_from_slice(&body);
             if let Some(r) = s.info.restored.as_mut() {
                 r.screen = screen;
             }
@@ -4613,5 +4646,69 @@ mod tests {
         let screen = String::from_utf8_lossy(&a.screen.as_ref().expect("an engine").bytes).into_owned();
         assert!(screen.contains("kaava-old-screen") && screen.contains("[Restored "), "{screen:?}");
         m.kill(id).unwrap();
+    }
+
+    /// Review nit: a `reopen` whose shell will not start leaves the session restored, in memory and
+    /// in its row (not `live` with nothing running), and it can be tried again.
+    #[test]
+    fn a_continue_that_cannot_start_leaves_the_session_restored() {
+        use crate::state::{Store, records};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let uuid = "00000000-0000-4000-8000-000000000002".to_string();
+        let u = uuid.clone();
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        store
+            .exec(move |db| {
+                let new = records::NewSession { uuid: u.clone(), run_id: "an-earlier-run".into(), program: Program::Shell, cwd, cols: 80, rows: 24, cmdline: "cmd".into() };
+                records::session_spawned(db, &new)?;
+                records::session_exited(db, &u, Some(3))?;
+                let tab = kaava_ipc::TabRecord { position: 0, session_key: u.clone(), project: None };
+                records::save_layout(db, "desktop", &[tab], &serde_json::json!({}))
+            })
+            .unwrap();
+        let store2 = Arc::clone(&store);
+        let m = SessionManager::new(1 << 20).with_store(store).unwrap();
+        let id = *m.sessions.lock().unwrap().keys().next().expect("restored");
+        let spec = || pty::SpawnSpec { program: r"C:\no\such\shell.exe".into(), args: vec![], cwd: std::env::temp_dir(), cols: 80, rows: 24, env: None, restored: None };
+        assert!(m.reopen(id, spec()).is_err());
+        let listed = m.list_with_restored();
+        let s = listed.iter().find(|s| s.session_id == id).expect("the session is gone");
+        assert!(s.restored.is_some() && !s.alive && s.exit_code == Some(3), "{s:?}");
+        let u = uuid.clone();
+        let row: (String, Option<u32>, String) = store2.exec(move |db| Ok(db.conn().query_row("SELECT state, exit_code, run_id FROM sessions WHERE uuid = ?1", [&u], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?)).unwrap();
+        assert_eq!(row, ("exited".to_string(), Some(3), "an-earlier-run".to_string()), "the row was left live");
+        let again = format!("{:#}", m.reopen(id, spec()).unwrap_err());
+        assert!(!again.contains("not a restored session"), "a second try is refused as if it were not restored: {again}");
+    }
+
+    /// Review fix 7: the server can tell which attaches need the state thread first, and once one is
+    /// prepared, attaching needs no state-thread work.
+    #[test]
+    fn a_restored_attach_is_prepared_once_and_then_needs_nothing() {
+        use crate::state::{Store, records};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let u = "00000000-0000-4000-8000-000000000003".to_string();
+        let uu = u.clone();
+        store
+            .exec(move |db| {
+                let new = records::NewSession { uuid: uu.clone(), run_id: "an-earlier-run".into(), program: Program::Shell, cwd: r"C:\x".into(), cols: 80, rows: 24, cmdline: "cmd".into() };
+                records::session_spawned(db, &new)?;
+                records::session_exited(db, &uu, Some(0))?;
+                let tab = kaava_ipc::TabRecord { position: 0, session_key: uu.clone(), project: None };
+                records::save_layout(db, "desktop", &[tab], &serde_json::json!({}))
+            })
+            .unwrap();
+        let m = SessionManager::new(1 << 20).with_store(store).unwrap();
+        let id = *m.sessions.lock().unwrap().keys().next().expect("restored");
+        assert!(m.restored_frame_needed(id));
+        m.prepare_restored(id);
+        assert!(!m.restored_frame_needed(id), "prepared, and still needing the state thread");
+        let backlog = Arc::new(Backlog::new(1 << 20, 1));
+        let lane = m.attach_bounded(id, &backlog).unwrap();
+        backlog.close(&lane);
+        assert!(m.restored_frame_needed(id), "the next attach looks the screen up again");
+        assert!(!SessionManager::new(1 << 20).restored_frame_needed(id), "no state database, nothing to prepare");
     }
 }

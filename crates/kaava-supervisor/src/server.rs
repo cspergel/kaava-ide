@@ -362,7 +362,8 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     sink.send(text(&welcome)).await?;
     // Single writer task: it alone sends, what the backlog holds, in the backlog's order.
     let writer = tokio::spawn(write_loop(Arc::clone(&backlog), sink));
-    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false };
+    let (prepared_tx, mut prepared_rx) = unbounded_channel();
+    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, preparing: HashMap::new(), prepared_tx };
     let mut check = tokio::time::interval(conn.shared.config.resync_check_every);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -383,6 +384,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
                 }
             }
             Some(lane) = overrun_rx.recv() => conn.overrun(&lane),
+            Some(id) = prepared_rx.recv() => conn.prepared(id),
             () = conn.backlog.below_low_water(), if conn.resync.iter().any(|p| conn.may_resync(p)) => conn.resync_next(),
             _ = check.tick(), if conn.resync.iter().any(|p| !conn.may_resync(p)) => conn.check_quiet(),
         }
@@ -420,6 +422,11 @@ struct Conn {
     watching: bool,
     /// It sent `load_state`: its `sessions` lists include restored sessions.
     state_client: bool,
+    /// Restored sessions whose saved screen is being opened off the runtime before they are
+    /// attached (`true`: for a `resume`).
+    preparing: HashMap<SessionId, bool>,
+    /// Where that work says it is done.
+    prepared_tx: tokio::sync::mpsc::UnboundedSender<SessionId>,
 }
 
 /// A session waiting to be resynced.
@@ -653,6 +660,10 @@ impl Conn {
     fn resume(&mut self, id: SessionId) -> Result<()> {
         match self.attached.get(&id) {
             Some(Slot::Live(_) | Slot::Resync) => Ok(()),
+            Some(Slot::Hidden(_)) if self.shared.manager.restored_frame_needed(id) => {
+                self.prepare(id, true);
+                Ok(())
+            }
             Some(Slot::Hidden(hidden)) => match self.shared.manager.resume(id, &self.backlog, &Arc::clone(hidden)) {
                 Ok(lane) => {
                     self.attached.insert(id, Slot::Live(lane));
@@ -668,15 +679,50 @@ impl Conn {
     }
 
     /// Queues `Attached`, the replay, and `Exited` if the session has ended, then the live stream:
-    /// snapshot and subscription are taken together, so nothing is lost or repeated.
+    /// snapshot and subscription are taken together, so nothing is lost or repeated. A restored
+    /// session's saved screen is opened first, off the runtime ([`Self::prepare`]): it waits for
+    /// the state thread, which may be busy (an expiry, a flush).
     fn attach(&mut self, id: SessionId) -> Result<()> {
+        if self.shared.manager.restored_frame_needed(id) {
+            self.prepare(id, false);
+            return Ok(());
+        }
         let lane = self.shared.manager.attach_bounded(id, &self.backlog)?;
         self.attached.insert(id, Slot::Live(lane));
         Ok(())
     }
 
+    /// Opens restored session `id`'s saved screen on the blocking pool, then attaches (or resumes)
+    /// it from the reader loop ([`Self::prepared`]). Once per session at a time.
+    fn prepare(&mut self, id: SessionId, resume: bool) {
+        if self.preparing.insert(id, resume).is_some() {
+            return;
+        }
+        let (manager, tx) = (Arc::clone(&self.shared.manager), self.prepared_tx.clone());
+        tokio::spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || manager.prepare_restored(id)).await;
+            let _ = tx.send(id);
+        });
+    }
+
+    /// Session `id`'s saved screen is open: attach (or resume) it, unless it was detached meanwhile.
+    fn prepared(&mut self, id: SessionId) {
+        let Some(resume) = self.preparing.remove(&id) else { return };
+        let done = if resume {
+            self.resume(id)
+        } else {
+            self.shared.manager.attach_bounded(id, &self.backlog).map(|lane| {
+                self.attached.insert(id, Slot::Live(lane));
+            })
+        };
+        if let Err(e) = done {
+            self.backlog.send(ServerMsg::Error { message: format!("{e:#}") });
+        }
+    }
+
     /// Stops the session's stream to this connection; what it still has queued is dropped.
     fn detach(&mut self, id: SessionId) {
+        self.preparing.remove(&id);
         match self.attached.remove(&id) {
             Some(Slot::Live(lane)) => {
                 self.backlog.close(&lane);

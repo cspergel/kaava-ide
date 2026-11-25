@@ -306,10 +306,6 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "is_false")]
         bell: bool,
     },
-    /// The reply to [`ClientMsg::LoadState`]: the client's saved window (absent if none), its tabs
-    /// in order (each names a session in the `sessions` list this connection now gets), its layout
-    /// (absent if none), the restore mode and retention period, and its other saved settings.
-    /// Other replies may arrive before it.
     /// The reply to [`ClientMsg::Flush`]: every screen that changed is written.
     Flushed,
     /// The reply to [`ClientMsg::ClearSaved`]: done.
@@ -317,6 +313,10 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<SessionId>,
     },
+    /// The reply to [`ClientMsg::LoadState`]: the client's saved window (absent if none), its tabs
+    /// in order (each names a session in the `sessions` list this connection now gets), its layout
+    /// (absent if none), the restore mode and retention period, and its other saved settings.
+    /// Other replies may arrive before it.
     State {
         restore_mode: RestoreMode,
         retention_days: u32,

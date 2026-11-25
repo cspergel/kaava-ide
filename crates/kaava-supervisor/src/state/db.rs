@@ -13,9 +13,12 @@
 //!   It is never migrated down or wiped; every write to it fails.
 //! - **After an unclean end** (no `clean_shutdown` setting: it is written by a graceful stop
 //!   ([`Db::mark_clean`]) and cleared at every open), `PRAGMA quick_check` runs. A file that fails
-//!   it, or is not a database at all, is set aside as `state.db.corrupt-<Unix ms>` (with its `-wal`
-//!   and `-shm`), and a new one is created. Set-aside files are deleted after
-//!   [`policy::CORRUPT_KEEP`].
+//!   it, or is not a database at all (SQLite says `SQLITE_NOTADB` or `SQLITE_CORRUPT`), is set
+//!   aside as `state.db.corrupt-<Unix ms>` (with its `-wal` and `-shm`), and a new one is created.
+//!   Any other failure (busy, locked, an I/O error, a file that cannot be opened) sets nothing
+//!   aside: the open fails, the supervisor runs with nothing saved, and the file is kept as it is.
+//!   Set-aside files are deleted once what they hold is [`policy::CORRUPT_KEEP`] old (by their last
+//!   write, not the set-aside), and by Clear all.
 //!
 //! Only the state thread ([`super::Store`]) opens the file; nothing here is shared between threads.
 
@@ -105,16 +108,17 @@ impl Db {
                     return Ok((db, Opened { version: v, read_only: true, ..opened }));
                 }
                 Ok(_) => {}
-                Err(e) => {
+                Err(e) if is_damage(&e) => {
                     eprintln!("state.db cannot be read ({}): setting it aside", sqlite_code(&e));
                     opened.set_aside = Some(set_aside(path, now)?);
                 }
+                Err(e) => return Err(not_now(&e)),
             }
         }
         let mut conn = open_rw(path)?;
         if existed && opened.set_aside.is_none() && !was_clean(&conn) {
             opened.quick_checked = true;
-            if !quick_check_passes(&conn) {
+            if !quick_check_passes(&conn).map_err(|e| not_now(&e))? {
                 drop(conn);
                 eprintln!("state.db failed its integrity check after an unclean end: setting it aside");
                 opened.set_aside = Some(set_aside(path, now)?);
@@ -195,6 +199,18 @@ impl Db {
     }
 }
 
+/// Whether `e` says the file is damaged (not a database, or corrupt), the only failures that set
+/// it aside. Busy, locked, I/O errors and the like are about now, not the file.
+fn is_damage(e: &rusqlite::Error) -> bool {
+    matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt))
+}
+
+/// The open's error for a failure that is not damage: the file is kept as it is, and this run saves
+/// nothing.
+fn not_now(e: &rusqlite::Error) -> anyhow::Error {
+    anyhow!("state.db cannot be opened now ({}): it is kept as it is, and nothing is saved this run", sqlite_code(e))
+}
+
 /// SQLite's error code name, for the log: never a message that could hold data.
 fn sqlite_code(e: &rusqlite::Error) -> String {
     match e.sqlite_error_code() {
@@ -227,9 +243,14 @@ fn was_clean(conn: &Connection) -> bool {
     conn.query_row("SELECT value FROM settings WHERE key = ?1", [CLEAN], |r| r.get::<_, String>(0)).optional().is_ok_and(|v| v.as_deref() == Some("1"))
 }
 
-/// `PRAGMA quick_check` says "ok". An error (a page too damaged to read) is a failure.
-fn quick_check_passes(conn: &Connection) -> bool {
-    conn.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)).is_ok_and(|v| v == "ok")
+/// `PRAGMA quick_check` says "ok". A damage error (a page too damaged to read) is a failure; any
+/// other error is returned (see [`is_damage`]).
+fn quick_check_passes(conn: &Connection) -> rusqlite::Result<bool> {
+    match conn.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)) {
+        Ok(v) => Ok(v == "ok"),
+        Err(e) if is_damage(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 fn apply_pragmas(conn: &Connection, creating: bool) -> Result<()> {
@@ -269,16 +290,31 @@ fn set_aside_name(now: i64) -> String {
 }
 
 /// Moves `path` (and its `-wal` and `-shm`, first: a WAL left beside a new file could be replayed
-/// into it) to its set-aside name. Returns where the file went.
+/// into it) to its set-aside name. Returns where the file went. If any move fails, the ones done
+/// are undone, so the file is never left without its WAL.
 fn set_aside(path: &Path, now: i64) -> Result<PathBuf> {
     let to = path.with_file_name(set_aside_name(now));
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let undo = |moved: &[(PathBuf, PathBuf)]| {
+        for (from, to) in moved.iter().rev() {
+            let _ = std::fs::rename(to, from);
+        }
+    };
     for suffix in ["-wal", "-shm"] {
         let from = with_suffix(path, suffix);
         if from.exists() {
-            std::fs::rename(&from, with_suffix(&to, suffix)).with_context(|| format!("set aside {}", from.display()))?;
+            let dest = with_suffix(&to, suffix);
+            if let Err(e) = std::fs::rename(&from, &dest) {
+                undo(&moved);
+                return Err(e).with_context(|| format!("set aside {}", from.display()));
+            }
+            moved.push((from, dest));
         }
     }
-    std::fs::rename(path, &to).with_context(|| format!("set aside {}", path.display()))?;
+    if let Err(e) = std::fs::rename(path, &to) {
+        undo(&moved);
+        return Err(e).with_context(|| format!("set aside {}", path.display()));
+    }
     Ok(to)
 }
 
@@ -288,8 +324,10 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Deletes set-aside files (and their `-wal` and `-shm`) older than [`policy::CORRUPT_KEEP`]: only
-/// files of exactly that name pattern in `dir`, nothing else, nothing recursive.
+/// Deletes set-aside files (and their `-wal` and `-shm`) whose contents are older than
+/// [`policy::CORRUPT_KEEP`]: their age is from their last write (the rename keeps it), or from the
+/// set-aside if that is earlier, so a file that sat damaged for days is not given a fresh period.
+/// Only files of exactly that name pattern in `dir`, nothing else, nothing recursive.
 fn remove_old_set_aside(dir: &Path, now: i64) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let keep_ms = policy::CORRUPT_KEEP.as_millis() as i64;
@@ -299,6 +337,8 @@ fn remove_old_set_aside(dir: &Path, now: i64) {
         let Some(rest) = name.strip_prefix(&format!("{FILE}.corrupt-")) else { continue };
         let stamp = rest.strip_suffix("-wal").or_else(|| rest.strip_suffix("-shm")).unwrap_or(rest);
         let Ok(at) = stamp.parse::<i64>() else { continue };
+        let written = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
+        let at = written.map_or(at, |w| w.min(at));
         if now - at > keep_ms && e.file_type().is_ok_and(|t| t.is_file()) {
             let _ = std::fs::remove_file(e.path());
         }
@@ -436,6 +476,76 @@ mod tests {
         std::fs::write(dir.path().join(FILE), b"this is not an SQLite file, but long enough to have a header").unwrap();
         let (_, opened) = open(dir.path());
         assert!(opened.created && opened.set_aside.is_some(), "{opened:?}");
+    }
+
+    /// Review fix 3: a failure that is not damage (here SQLite's busy: another connection holds
+    /// the file's write lock) sets nothing aside: the open fails and says so, and the file stays.
+    #[test]
+    fn a_busy_file_is_not_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let holder = Connection::open(&path).unwrap();
+        holder.execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO settings VALUES ('theme', 'dark');").unwrap();
+        holder.execute_batch("BEGIN EXCLUSIVE; INSERT INTO settings VALUES ('ambient', 'on');").unwrap();
+        let err = Db::open(dir.path(), clock_at(T0)).err().expect("opened through another connection's exclusive lock");
+        assert!(format!("{err:#}").contains("kept as it is"), "{err:#}");
+        let aside: Vec<String> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains("corrupt")).collect();
+        assert_eq!(aside, Vec::<String>::new(), "a busy file was set aside");
+        holder.execute_batch("COMMIT;").unwrap();
+        let theme: String = holder.query_row("SELECT value FROM settings WHERE key = 'theme'", [], |r| r.get(0)).unwrap();
+        assert_eq!(theme, "dark");
+    }
+
+    #[test]
+    fn only_damage_sets_a_file_aside() {
+        let err = |code| rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+        for code in [rusqlite::ffi::SQLITE_NOTADB, rusqlite::ffi::SQLITE_CORRUPT] {
+            assert!(is_damage(&err(code)), "{code}");
+        }
+        for code in [rusqlite::ffi::SQLITE_BUSY, rusqlite::ffi::SQLITE_LOCKED, rusqlite::ffi::SQLITE_IOERR, rusqlite::ffi::SQLITE_CANTOPEN, rusqlite::ffi::SQLITE_FULL, rusqlite::ffi::SQLITE_PERM] {
+            assert!(!is_damage(&err(code)), "{code}");
+        }
+    }
+
+    /// A set-aside that cannot move the main file (it is held open) undoes the moves of its `-wal`
+    /// and `-shm`: the file is never left without its WAL.
+    #[test]
+    fn a_set_aside_that_fails_part_way_is_undone() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(&path, b"main").unwrap();
+        std::fs::write(with_suffix(&path, "-wal"), b"wal").unwrap();
+        std::fs::write(with_suffix(&path, "-shm"), b"shm").unwrap();
+        // Held without FILE_SHARE_DELETE: it cannot be renamed while this is open.
+        const FILE_SHARE_READ: u32 = 1;
+        let held = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&path).unwrap();
+        assert!(set_aside(&path, T0).is_err());
+        drop(held);
+        for (suffix, bytes) in [("", &b"main"[..]), ("-wal", b"wal"), ("-shm", b"shm")] {
+            assert_eq!(std::fs::read(with_suffix(&path, suffix)).unwrap(), bytes, "state.db{suffix} was left moved");
+            assert!(!with_suffix(&dir.path().join(set_aside_name(T0)), suffix).exists());
+        }
+    }
+
+    /// Review fix 6: a set-aside file's age counts from its last write, so one set aside today
+    /// whose contents were written 8 days ago goes now.
+    #[test]
+    fn a_set_aside_files_age_is_its_contents_age() {
+        let dir = tempfile::tempdir().unwrap();
+        let keep = policy::CORRUPT_KEEP.as_millis() as i64;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        let fresh = dir.path().join(format!("state.db.corrupt-{now}"));
+        let old_contents = dir.path().join(format!("state.db.corrupt-{}", now - 1));
+        let recent_contents = dir.path().join(format!("state.db.corrupt-{}", now - 2));
+        for p in [&fresh, &old_contents, &recent_contents] {
+            std::fs::write(p, b"x").unwrap();
+        }
+        let at = |ms: i64| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms as u64);
+        std::fs::File::options().write(true).open(&old_contents).unwrap().set_modified(at(now - keep - 1000)).unwrap();
+        std::fs::File::options().write(true).open(&recent_contents).unwrap().set_modified(at(now - keep + 60_000)).unwrap();
+        remove_old_set_aside(dir.path(), now);
+        assert_eq!([fresh.exists(), old_contents.exists(), recent_contents.exists()], [true, false, true]);
     }
 
     #[test]

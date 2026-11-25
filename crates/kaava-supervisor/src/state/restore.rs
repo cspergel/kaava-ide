@@ -26,9 +26,13 @@ pub const DAMAGED: &str = "[Saved screen was damaged]";
 
 /// `YYYY-MM-DD HH:MM`, local time, at `unix_ms`.
 pub fn local_stamp(unix_ms: i64) -> String {
-    let day = keys::local_day(unix_ms);
-    let (h, m) = keys::local_hour_minute(unix_ms);
-    format!("{day} {h:02}:{m:02}")
+    stamp_of(keys::local_ms(unix_ms))
+}
+
+/// `YYYY-MM-DD HH:MM` of a wall clock reading given as Unix ms.
+pub fn stamp_of(local_ms: i64) -> String {
+    let (h, m) = keys::hour_minute_of(local_ms);
+    format!("{} {h:02}:{m:02}", keys::day_of(local_ms))
 }
 
 /// Windows Terminal's marker line, at column 0.
@@ -133,7 +137,8 @@ mod tests {
     fn the_marker_goes_after_a_main_screen_stream_and_not_after_an_alternate_screen_one() {
         let main = view(&snap(false, stream_of(b"PS C:\\> ")), 1_764_072_000_000).unwrap();
         assert!(main.ends_with(b"\x1b[K\x1b[m\r\n"));
-        assert!(String::from_utf8_lossy(&main).contains("\x1b[100;37m  [Restored 2025-11-25 "), "{:?}", String::from_utf8_lossy(&main));
+        let want = format!("\x1b[100;37m  [Restored {}]", local_stamp(1_764_072_000_000));
+        assert!(String::from_utf8_lossy(&main).contains(&want), "{:?}", String::from_utf8_lossy(&main));
         let alt = view(&snap(true, stream_of(b"\x1b[?1049hClaude's frame")), 1_764_072_000_000).unwrap();
         assert!(!String::from_utf8_lossy(&alt).contains("[Restored"), "a marker over a fullscreen frame");
         assert!(alt.ends_with(VIEW_RESET));
@@ -166,9 +171,10 @@ mod tests {
     }
 
     #[test]
-    fn a_stamp_is_a_local_date_and_time() {
-        let s = local_stamp(1_764_072_000_000);
-        assert_eq!(s.len(), 16, "{s}");
-        assert!(s.starts_with("2025-11-25 "), "{s}");
+    fn a_stamp_is_a_date_and_a_time() {
+        assert_eq!(stamp_of(1_764_028_800_000 + 21 * 3_600_000 + 7 * 60_000), "2025-11-25 21:07");
+        assert_eq!(stamp_of(1_764_028_800_000 - 60_000), "2025-11-24 23:59");
+        let t = 1_764_072_000_000;
+        assert_eq!(local_stamp(t), stamp_of(keys::local_ms(t)), "the stamp is of this PC's local reading");
     }
 }

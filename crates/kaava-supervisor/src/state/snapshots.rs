@@ -9,6 +9,11 @@
 //!   `last_saved_at`, so a crash never leaves them disagreeing.
 //! - **The cap** ([`policy::SNAPSHOT_CAP`]): past it, the snapshots of the ended sessions that saved
 //!   longest ago are dropped first (their rows stay, for Resume); a live session's never.
+//! - **A save is written only if it may be** at the moment it is written: the session's own saving
+//!   is on and the restore mode keeps screens. A screen taken before "Don't save this tab's screen"
+//!   or a mode change, and written after it, is dropped: the state thread's order decides.
+//! - **The record is bound to its blob:** the size, offset, kitty flags, alternate screen and width
+//!   table are part of the seal's associated data, so a changed column makes the screen damaged.
 
 use anyhow::{Context, Result};
 use rusqlite::{OptionalExtension, params};
@@ -19,8 +24,9 @@ use super::{Db, Kind, OpenError, Sealed, policy};
 pub const FORMAT: u32 = 1;
 const ZSTD_LEVEL: i32 = 1;
 
-/// A screen as the saver takes it, under the `sessions` lock.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A screen as the saver takes it, under the `sessions` lock. Its `Debug` leaves the stream out
+/// (a session's screen).
+#[derive(Clone, PartialEq, Eq)]
 pub struct Snapshot {
     /// The VT stream (`Engine::snapshot`).
     pub stream: Vec<u8>,
@@ -33,6 +39,20 @@ pub struct Snapshot {
     pub width_table: u32,
 }
 
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Snapshot")
+            .field("stream", &format_args!("<{} bytes>", self.stream.len()))
+            .field("cols", &self.cols)
+            .field("rows", &self.rows)
+            .field("stream_offset", &self.stream_offset)
+            .field("kitty_flags", &self.kitty_flags)
+            .field("alt_screen", &self.alt_screen)
+            .field("width_table", &self.width_table)
+            .finish()
+    }
+}
+
 /// How a save went, for the bench and the counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Saved {
@@ -40,14 +60,38 @@ pub struct Saved {
     pub stored: usize,
     /// Snapshots the cap dropped.
     pub dropped: usize,
+    /// Written: the session's saving was on and the restore mode keeps screens when it came to it.
+    pub written: bool,
+}
+
+/// The session id a snapshot is sealed for: its UUID with the record's columns, so the seal's
+/// associated data covers them (a changed size, offset, kitty flags, alternate screen or width
+/// table makes the screen damaged, never a different one).
+pub(crate) fn aad_id(uuid: &str, cols: u16, rows: u16, stream_offset: u64, kitty_flags: u8, alt_screen: bool, width_table: u32) -> String {
+    format!("{uuid}|{cols}x{rows}|{stream_offset}|{kitty_flags}|{}|{width_table}", u8::from(alt_screen))
+}
+
+/// Whether session `uuid`'s screen may be written now: its own saving is on, and the restore mode
+/// keeps screens.
+fn may_save(db: &mut Db, uuid: &str) -> Result<bool> {
+    let on: bool = db.conn().query_row("SELECT EXISTS (SELECT 1 FROM sessions WHERE uuid = ?1 AND save_screen = 1)", [uuid], |r| r.get(0))?;
+    let mode: Option<String> = db.conn().query_row("SELECT value FROM settings WHERE key = 'restore_mode'", [], |r| r.get(0)).optional()?;
+    let mode = mode.as_deref().and_then(super::records::restore_mode_of).unwrap_or(policy::DEFAULT_RESTORE_MODE);
+    Ok(on && mode == kaava_ipc::RestoreMode::TabsAndScreens)
 }
 
 /// Saves `snap` as session `uuid`'s screen (replacing its last one), with its offset, in one
 /// transaction; then holds the total to the cap. `now`: Unix ms.
 pub fn store(db: &mut Db, uuid: &str, snap: &Snapshot) -> Result<Saved> {
+    // Checked here, on the state thread, in the order the work was handed over (see the module
+    // docs): nothing between this and the write below can change it.
+    if !may_save(db, uuid)? {
+        return Ok(Saved { raw: snap.stream.len(), stored: 0, dropped: 0, written: false });
+    }
     let now = db.now_ms();
     let compressed = zstd::bulk::compress(&snap.stream, ZSTD_LEVEL).context("compress a screen")?;
-    let sealed = db.seal(Kind::Snapshot, FORMAT, uuid, &compressed)?;
+    let id = aad_id(uuid, snap.cols, snap.rows, snap.stream_offset, snap.kitty_flags, snap.alt_screen, snap.width_table);
+    let sealed = db.seal(Kind::Snapshot, FORMAT, &id, &compressed)?;
     let stored = sealed.record.len();
     let tx = db.conn().transaction()?;
     tx.execute(
@@ -77,7 +121,7 @@ pub fn store(db: &mut Db, uuid: &str, snap: &Snapshot) -> Result<Saved> {
     tx.execute("UPDATE sessions SET last_saved_offset = ?2, last_saved_at = ?3 WHERE uuid = ?1", params![uuid, snap.stream_offset as i64, now])?;
     tx.commit()?;
     let dropped = hold_to_cap(db, policy::SNAPSHOT_CAP)?;
-    Ok(Saved { raw: snap.stream.len(), stored, dropped })
+    Ok(Saved { raw: snap.stream.len(), stored, dropped, written: true })
 }
 
 /// Drops the snapshots of the ended sessions that saved longest ago until the total is at most
@@ -133,9 +177,11 @@ pub fn load(db: &mut Db, uuid: &str) -> Result<Option<Snapshot>, LoadError> {
         .optional()
         .map_err(|e| LoadError::Db(e.to_string()))?;
     let Some((key_id, format, width_table, cols, rows, offset, kitty_flags, alt_screen, data)) = row else { return Ok(None) };
-    let compressed = db.open_sealed(&Sealed { key_id, record: data }, Kind::Snapshot, format, uuid).map_err(LoadError::Open)?;
+    let offset = offset.max(0) as u64;
+    let id = aad_id(uuid, cols, rows, offset, kitty_flags, alt_screen, width_table);
+    let compressed = db.open_sealed(&Sealed { key_id, record: data }, Kind::Snapshot, format, &id).map_err(LoadError::Open)?;
     let stream = zstd::bulk::decompress(&compressed, 64 << 20).map_err(|_| LoadError::Open(OpenError::Damaged))?;
-    Ok(Some(Snapshot { stream, cols, rows, stream_offset: offset.max(0) as u64, kitty_flags, alt_screen, width_table }))
+    Ok(Some(Snapshot { stream, cols, rows, stream_offset: offset, kitty_flags, alt_screen, width_table }))
 }
 
 /// Why a saved screen did not load.
@@ -201,6 +247,51 @@ mod tests {
         store(&mut db, A, &s2).unwrap();
         assert_eq!(load(&mut db, A).unwrap(), Some(s2));
         assert_eq!(db.conn().query_row("SELECT count(*) FROM snapshots", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+
+    /// Review fix 4: whether a screen may be saved is decided when it is written, so a save taken
+    /// before "Don't save this tab's screen" (or a mode without screens) and written after it is
+    /// dropped. Each switch back on lets the next one through.
+    #[test]
+    fn a_save_written_after_saving_was_turned_off_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _) = open(dir.path());
+        session(&mut db, A);
+        records::set_save_screen(&mut db, A, false).unwrap();
+        let saved = store(&mut db, A, &snap(screen(10))).unwrap();
+        assert!(!saved.written);
+        assert_eq!(load(&mut db, A).unwrap(), None, "written after the tab's saving was turned off");
+        let last_saved: Option<i64> = db.conn().query_row("SELECT last_saved_at FROM sessions WHERE uuid = ?1", [A], |r| r.get(0)).unwrap();
+        assert_eq!(last_saved, None, "a dropped save is not a save");
+        records::set_save_screen(&mut db, A, true).unwrap();
+        for (mode, kept) in [("tabs", false), ("nothing", false), ("tabs_and_screens", true)] {
+            db.conn().execute("DELETE FROM snapshots", []).unwrap();
+            records::set_setting(&mut db, "restore_mode", mode).unwrap();
+            assert_eq!(store(&mut db, A, &snap(screen(10))).unwrap().written, kept, "{mode}");
+            assert_eq!(load(&mut db, A).unwrap().is_some(), kept, "{mode}");
+        }
+        // An unknown session saves nothing either.
+        assert!(!store(&mut db, "00000000-0000-4000-8000-00000000000f", &snap(screen(1))).unwrap().written);
+    }
+
+    /// The record's columns are bound to the blob: changing any of them makes the screen damaged.
+    #[test]
+    fn a_changed_record_column_makes_the_screen_damaged() {
+        for (column, value) in [("cols", "81"), ("rows", "25"), ("stream_offset", "1"), ("kitty_flags", "0"), ("alt_screen", "0"), ("width_table", "2")] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut db, _) = open(dir.path());
+            session(&mut db, A);
+            store(&mut db, A, &snap(screen(10))).unwrap();
+            db.conn().execute(&format!("UPDATE snapshots SET {column} = {value}"), []).unwrap();
+            assert_eq!(load(&mut db, A), Err(LoadError::Open(OpenError::Damaged)), "{column} changed and the screen still opened");
+        }
+    }
+
+    #[test]
+    fn a_snapshots_debug_never_shows_the_screen() {
+        let s = snap(b"a secret on the screen".to_vec());
+        let shown = format!("{s:?}");
+        assert!(!shown.contains("secret") && shown.contains("<22 bytes>"), "{shown}");
     }
 
     #[test]

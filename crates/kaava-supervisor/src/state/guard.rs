@@ -1,8 +1,12 @@
 //! Where the state may live, and where a test may never touch it.
 //!
-//! - **The test guard** (gate E10): a test build (`cfg(test)`) or a process run with
-//!   `KAAVA_TEST=1` refuses the user's real state folder, `%LOCALAPPDATA%\Kaava`, and anything
-//!   under it. Tests and agents set `KAAVA_STATE_DIR` to a scratch folder; the refusal says so.
+//! - **The test guard** (gate E10): a test build (`cfg(test)`), a cargo test harness (an
+//!   integration test, where the library is not built with `cfg(test)`: cargo runs those from its
+//!   `deps` folder, or with the newer build-dir layout from `build\<package>\<hash>\out`) or a
+//!   process run with `KAAVA_TEST=1` refuses the user's real state folder,
+//!   `%LOCALAPPDATA%\Kaava`, and anything under it; and, with no `LOCALAPPDATA` to tell where that
+//!   is, refuses every folder. Tests and agents set `KAAVA_STATE_DIR` to a scratch folder; the
+//!   refusal says so.
 //!   Paths are compared after resolving both (made absolute, `.` and `..` resolved, links and
 //!   letter case resolved for the part that exists) and case-insensitively, as NTFS compares them.
 //! - **A network folder is refused** for the state database: SQLite's WAL needs a local disk
@@ -18,9 +22,27 @@ use std::{
 
 use anyhow::{Result, bail};
 
-/// Whether this process is a test: a test build, or `KAAVA_TEST=1`.
+/// Whether this process is a test: a test build, a cargo test harness, or `KAAVA_TEST=1`.
 pub fn test_mode() -> bool {
-    cfg!(test) || std::env::var_os("KAAVA_TEST").is_some_and(|v| v == "1")
+    cfg!(test) || is_test_harness() || std::env::var_os("KAAVA_TEST").is_some_and(|v| v == "1")
+}
+
+/// Whether this process is a cargo test harness: cargo builds and runs every test binary (unit
+/// and integration) from `target\<profile>\deps\`, or, with the newer build-dir layout (this
+/// repo's), from `<build-dir>\<profile>\build\<package>\<hash>\out\`; nothing else runs from
+/// there (the supervisor and the app run from `target\<profile>\` or their install folder).
+pub fn is_test_harness() -> bool {
+    std::env::current_exe().ok().is_some_and(|exe| in_harness_folder(&exe))
+}
+
+fn in_harness_folder(exe: &Path) -> bool {
+    let name = |p: Option<&Path>| p.and_then(Path::file_name).map(|n| n.to_string_lossy().to_ascii_lowercase());
+    let parent = exe.parent();
+    match name(parent).as_deref() {
+        Some("deps") => true,
+        Some("out") => name(parent.and_then(Path::parent).and_then(Path::parent).and_then(Path::parent)).as_deref() == Some("build"),
+        _ => false,
+    }
 }
 
 /// Refuses `dir` as the state folder of a test (see the module docs), given this process's
@@ -34,7 +56,12 @@ pub fn check_not_real_state_with(dir: &Path, test_mode: bool, local_app_data: Op
     if !test_mode {
         return Ok(());
     }
-    let Some(lad) = local_app_data.filter(|v| !v.is_empty()) else { return Ok(()) };
+    let Some(lad) = local_app_data.filter(|v| !v.is_empty()) else {
+        bail!(
+            "refusing {} in a test: LOCALAPPDATA is not set, so the user's own Kaava state cannot be told apart from it; set LOCALAPPDATA, and KAAVA_STATE_DIR to a scratch folder",
+            dir.display()
+        );
+    };
     let real = resolve(&PathBuf::from(lad).join("Kaava"));
     let asked = resolve(dir);
     if asked == real || asked.strip_prefix(&real).is_some_and(|rest| rest.starts_with('\\')) {
@@ -167,7 +194,30 @@ mod tests {
             assert!(check_not_real_state_with(&p, true, Some(lad.path().as_os_str())).is_ok(), "{}", p.display());
         }
         assert!(check_not_real_state_with(&real, false, Some(lad.path().as_os_str())).is_ok(), "the user's own supervisor uses it");
-        assert!(check_not_real_state_with(&real, true, None).is_ok(), "no LOCALAPPDATA: no real folder to protect");
+    }
+
+    /// Review fix 8: with no `LOCALAPPDATA` a test cannot tell the real folder from another, so it
+    /// refuses them all (fails closed); outside a test nothing changes.
+    #[test]
+    fn a_test_without_localappdata_refuses_every_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        for lad in [None, Some(OsStr::new(""))] {
+            let err = check_not_real_state_with(tmp.path(), true, lad).expect_err("passed with no LOCALAPPDATA");
+            assert!(err.to_string().contains("LOCALAPPDATA is not set"), "{err}");
+            assert!(check_not_real_state_with(tmp.path(), false, lad).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_cargo_test_harness_is_told_by_its_folder() {
+        assert!(is_test_harness(), "this unit test runs from cargo's harness folder: {:?}", std::env::current_exe());
+        assert!(in_harness_folder(Path::new(r"C:\t\target\debug\deps\state_saves-0123.exe")));
+        assert!(in_harness_folder(Path::new(r"C:\t\target\debug\DEPS\x.exe")));
+        assert!(in_harness_folder(Path::new(r"C:\t\target\debug\build\kaava-supervisor\d2512ddd6daa503b\out\state_guard-d2512ddd6daa503b.exe")));
+        assert!(!in_harness_folder(Path::new(r"C:\t\target\release\kaava-supervisor.exe")));
+        assert!(!in_harness_folder(Path::new(r"C:\Program Files\Kaava\kaava-supervisor.exe")));
+        assert!(!in_harness_folder(Path::new(r"C:\deps-not\kaava-supervisor.exe")));
+        assert!(!in_harness_folder(Path::new(r"C:\Users\x\out\kaava-supervisor.exe")), "an out folder that is not cargo's");
     }
 
     #[test]

@@ -1979,9 +1979,12 @@ const AUDIT_DEC_MODES: [u32; 17] = [1, 6, 7, 9, 25, 45, 1000, 1002, 1003, 1004, 
 /// Anything else (a query, OSC 52, DCS, a C1 control, which xterm.js acts on as it does on the
 /// 7-bit form) is reported, with its offset. Defence in depth for the tests and the fuzz: a
 /// snapshot is drawn by the client as output, so a sequence in it acts as the app's would.
+///
+/// The error names what was found and its byte offset, never the bytes: a snapshot is a session's
+/// screen (a restored one is decrypted), and an error may reach `supervisor.log`.
 pub fn audit(snapshot: &[u8]) -> Result<(), String> {
-    let s = std::str::from_utf8(snapshot).map_err(|e| format!("not UTF-8: {e}"))?;
-    let bad = |at: usize, what: &str| Err(format!("{what} at byte {at}: {:?}", &s[at..s.len().min(at + 24)]));
+    let s = std::str::from_utf8(snapshot).map_err(|e| format!("not UTF-8 from byte {}", e.valid_up_to()))?;
+    let bad = |at: usize, what: &str| Err(format!("{what} at byte {at}"));
     let mut chars = s.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
         match c {
@@ -2819,6 +2822,23 @@ mod tests {
         ] {
             assert!(super::audit(bad.as_bytes()).is_err(), "{bad:?} passed");
         }
+    }
+
+    /// A finding next to multi-byte text (a character straddling where an excerpt would be cut)
+    /// is reported without a panic, and the report holds none of the snapshot's text.
+    #[test]
+    fn an_audit_report_never_panics_and_never_quotes_the_screen() {
+        for pad in 0..30 {
+            let bad = format!("\x1b[6n{}é secret-text ünïcödé ✳✳✳", "a".repeat(pad));
+            let err = std::panic::catch_unwind(|| super::audit(bad.as_bytes())).unwrap_or_else(|_| panic!("the audit panicked with {pad} bytes of padding"));
+            let err = err.expect_err("a query passed");
+            assert!(err.ends_with("at byte 0"), "{err}");
+            for piece in ["aaa", "secret", "é", "✳", "\x1b"] {
+                assert!(!err.contains(piece), "the report quotes the screen: {err}");
+            }
+        }
+        let err = super::audit(&[b'o', b'k', 0xff, b's', b'e', b'c']).unwrap_err();
+        assert_eq!(err, "not UTF-8 from byte 2");
     }
 
     #[test]

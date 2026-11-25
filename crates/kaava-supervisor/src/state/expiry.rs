@@ -101,10 +101,22 @@ pub fn run(db: &mut Db) -> Result<Expired> {
 
     // 4. The space back, and no old frame left in the WAL.
     if out != Expired::default() {
-        db.conn().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        truncate_wal(db)?;
         db.conn().execute_batch("PRAGMA incremental_vacuum;")?;
     }
     Ok(out)
+}
+
+/// `wal_checkpoint(TRUNCATE)`, which must finish: every frame copied into the file and the WAL cut
+/// to nothing, so no old frame keeps what was just deleted. A reader holding the WAL (another
+/// process with the file open) makes it stop short; that is an error, not a silent success.
+pub fn truncate_wal(db: &mut Db) -> Result<()> {
+    let (busy, log, done): (i64, i64, i64) = db.conn().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    anyhow::ensure!(
+        busy == 0 && log == done,
+        "the WAL could not be truncated (another reader holds state.db): what was deleted may stay in it until the next checkpoint"
+    );
+    Ok(())
 }
 
 /// A sealed column's value, if it is under one of `old`.
@@ -135,14 +147,23 @@ fn reseal_under_today(db: &mut Db, old: &[i64]) -> Result<usize> {
             }
         }
     }
-    // Snapshots: the key id has a column of its own.
-    let snaps: Vec<(String, i64, u32, Vec<u8>)> = {
-        let mut stmt = db.conn().prepare(&format!("SELECT session_uuid, key_id, format, data FROM snapshots WHERE key_id IN ({})", ids(old)))?;
-        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?
+    // Snapshots: the key id has a column of its own, and the record's columns are sealed with the
+    // blob (`snapshots::aad_id`).
+    let snaps: Vec<(String, i64, u32, Vec<u8>, String)> = {
+        let mut stmt = db.conn().prepare(&format!(
+            "SELECT session_uuid, key_id, format, data, cols, rows, stream_offset, kitty_flags, alt_screen, width_table FROM snapshots WHERE key_id IN ({})",
+            ids(old)
+        ))?;
+        stmt.query_map([], |r| {
+            let uuid: String = r.get(0)?;
+            let id = super::snapshots::aad_id(&uuid, r.get(4)?, r.get(5)?, r.get::<_, i64>(6)?.max(0) as u64, r.get(7)?, r.get(8)?, r.get(9)?);
+            Ok((uuid, r.get(1)?, r.get(2)?, r.get(3)?, id))
+        })?
+        .collect::<rusqlite::Result<_>>()?
     };
-    for (uuid, key_id, format, data) in snaps {
-        if let Ok(plain) = db.open_sealed(&Sealed { key_id, record: data }, Kind::Snapshot, format, &uuid) {
-            let again = db.seal(Kind::Snapshot, format, &uuid, &plain)?;
+    for (uuid, key_id, format, data, id) in snaps {
+        if let Ok(plain) = db.open_sealed(&Sealed { key_id, record: data }, Kind::Snapshot, format, &id) {
+            let again = db.seal(Kind::Snapshot, format, &id, &plain)?;
             db.conn().execute("UPDATE snapshots SET key_id = ?1, data = ?2 WHERE session_uuid = ?3", params![again.key_id, again.record, uuid])?;
             moved += 1;
         }
@@ -182,14 +203,15 @@ fn reseal_under_today(db: &mut Db, old: &[i64]) -> Result<usize> {
 /// WAL truncated, so no old frame keeps it.
 pub fn clear_session(db: &mut Db, uuid: &str) -> Result<()> {
     db.conn().execute("DELETE FROM snapshots WHERE session_uuid = ?1", [uuid])?;
-    db.conn().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-    Ok(())
+    truncate_wal(db)
 }
 
 /// Clear saved screens, all of them (P4, the persistence research §4.4): every snapshot, sealed
 /// title, command line and brief deleted; the user's tab labels sealed again under a new key; every
 /// other key deleted (so any copy left anywhere is unreadable); then the WAL truncated and the
-/// freed pages given back. A live tab is saved again at its next save.
+/// freed pages given back; and damaged files set aside at an open (`state.db.corrupt-*`), which
+/// hold old screens too, deleted. A live tab is saved again at its next save. The keys in memory
+/// change only once the transaction has committed: a failed Clear leaves everything as it was.
 pub fn clear_all(db: &mut Db) -> Result<()> {
     // The labels, opened before their keys go.
     let labels: Vec<(String, i64, String, Vec<u8>)> = {
@@ -207,42 +229,64 @@ pub fn clear_all(db: &mut Db) -> Result<()> {
         let mut stmt = db.conn().prepare("SELECT id FROM keys")?;
         stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
     };
+    let now = db.now_ms();
+    let day = super::keys::local_day(now);
     db.conn().execute_batch("BEGIN IMMEDIATE;")?;
-    let cleared = (|| -> Result<()> {
+    let cleared = (|| -> Result<Option<(i64, super::seal::KeyBytes)>> {
         let c = db.conn();
         c.execute("DELETE FROM snapshots", [])?;
         c.execute("UPDATE sessions SET title_sealed = NULL, cmdline_sealed = NULL", [])?;
         c.execute("UPDATE agent_links SET brief_sealed = NULL, brief_at = NULL", [])?;
         c.execute("DELETE FROM keys", [])?;
-        if let Some(k) = db.keys_mut() {
-            k.forget(&keys);
-        }
-        // A new key for today, whatever is sealed next; the labels under it.
-        let now = db.now_ms();
-        let day = super::keys::local_day(now);
+        // A new key for today, whatever is sealed next; the labels under it. Stored in this
+        // transaction, and taken into memory only after it commits.
         let (conn, keys) = db.conn_and_keys();
-        if let Some(keys) = keys {
-            keys.today(conn, &day, now)?;
-        }
+        let Some(keys) = keys else { return Ok(None) };
+        let (id, key) = keys.make(conn, &day, now)?;
         for (client, position, uuid, plain) in &labels {
             let again = match plain {
-                Some(p) => Some(db.seal(Kind::Label, COLUMN_FORMAT, uuid, p)?.to_column()),
+                Some(p) => Some(super::seal::seal(&key, id, Kind::Label, COLUMN_FORMAT, uuid, p)?.to_column()),
                 None => None, // would not open: it goes
             };
-            db.conn().execute("UPDATE tabs SET label_sealed = ?1 WHERE client = ?2 AND position = ?3", params![again, client, position])?;
+            conn.execute("UPDATE tabs SET label_sealed = ?1 WHERE client = ?2 AND position = ?3", params![again, client, position])?;
         }
-        Ok(())
+        Ok(Some((id, key)))
     })();
-    match cleared {
-        Ok(()) => db.conn().execute_batch("COMMIT;")?,
+    let made = match cleared.and_then(|made| db.conn().execute_batch("COMMIT;").map(|()| made).map_err(Into::into)) {
+        Ok(made) => made,
         Err(e) => {
             let _ = db.conn().execute_batch("ROLLBACK;");
             return Err(e);
         }
+    };
+    if let Some(k) = db.keys_mut() {
+        k.forget(&keys);
+        if let Some((id, key)) = made {
+            k.adopt(id, key, &day);
+        }
     }
-    db.conn().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    remove_set_aside_files(db);
+    truncate_wal(db)?;
     db.conn().execute_batch("PRAGMA incremental_vacuum;")?;
     Ok(())
+}
+
+/// Deletes every damaged file set aside beside the database (`state.db.corrupt-*`, with its `-wal`
+/// and `-shm`): they hold what was saved before, under keys Clear all has just deleted, and the
+/// user asked for it all to go. Only files of exactly that name pattern, nothing recursive.
+fn remove_set_aside_files(db: &Db) {
+    let Some(dir) = db.path().parent() else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let prefix = format!("{}.corrupt-", super::db::FILE);
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(rest) = name.strip_prefix(&prefix) else { continue };
+        let stamp = rest.strip_suffix("-wal").or_else(|| rest.strip_suffix("-shm")).unwrap_or(rest);
+        if stamp.parse::<i64>().is_ok() && e.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 fn ids(v: &[i64]) -> String {
@@ -306,7 +350,7 @@ mod tests {
     fn session(db: &mut Db, uuid: &str, state: &str, created: i64, saved: i64, secret: &str) {
         let title = db.seal(Kind::Title, COLUMN_FORMAT, uuid, format!("title {secret}").as_bytes()).unwrap().to_column();
         let cmdline = db.seal(Kind::Cmdline, COLUMN_FORMAT, uuid, format!("cmd {secret}").as_bytes()).unwrap().to_column();
-        let snap = db.seal(Kind::Snapshot, 1, uuid, format!("screen {secret}").as_bytes()).unwrap();
+        let snap = db.seal(Kind::Snapshot, 1, &snap_id(uuid), format!("screen {secret}").as_bytes()).unwrap();
         let brief = db.seal(Kind::Brief, COLUMN_FORMAT, uuid, format!("brief {secret}").as_bytes()).unwrap().to_column();
         let ended = (state != "live").then_some(saved);
         db.conn()
@@ -331,6 +375,12 @@ mod tests {
             .unwrap();
     }
 
+    /// The id a test snapshot (80x24, offset 0, no kitty flags, main screen, width table 1) is
+    /// sealed for (`snapshots::aad_id`).
+    fn snap_id(uuid: &str) -> String {
+        crate::state::snapshots::aad_id(uuid, 80, 24, 0, 0, false, 1)
+    }
+
     /// What is left of a session: its title, command line, screen and brief, opened.
     fn left(db: &mut Db, uuid: &str) -> [Option<Result<String, OpenError>>; 4] {
         let (title, cmdline): (Option<Vec<u8>>, Option<Vec<u8>>) =
@@ -342,7 +392,7 @@ mod tests {
         [
             col(db, title, Kind::Title),
             col(db, cmdline, Kind::Cmdline),
-            snap.map(|(key_id, record)| text(db.open_sealed(&Sealed { key_id, record }, Kind::Snapshot, 1, uuid))),
+            snap.map(|(key_id, record)| text(db.open_sealed(&Sealed { key_id, record }, Kind::Snapshot, 1, &snap_id(uuid)))),
             col(db, brief, Kind::Brief),
         ]
     }
@@ -480,6 +530,70 @@ mod tests {
         let label: Vec<u8> = db.conn().query_row("SELECT label_sealed FROM tabs", [], |r| r.get(0)).unwrap();
         let s = Sealed::from_column(&label).unwrap();
         assert_eq!((s.key_id, db.open_sealed(&s, Kind::Label, COLUMN_FORMAT, A).unwrap()), (today, b"my tab".to_vec()));
+    }
+
+    /// Review fix 5: a Clear all that fails part way changes nothing, the keys in memory included:
+    /// what was sealed still opens, and what is sealed next is under a key the file has.
+    #[test]
+    fn a_clear_all_that_fails_leaves_every_key_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_time, clock) = Time::new();
+        let wrap = Arc::new(Counted::default());
+        let mut db = open(dir.path(), &clock, &wrap);
+        session(&mut db, A, "live", T, T, "kept");
+        db.conn().execute("INSERT INTO tabs (client, position, session_uuid) VALUES ('desktop', 0, ?1)", [A]).unwrap();
+        let label = db.seal(Kind::Label, COLUMN_FORMAT, A, b"my tab").unwrap().to_column();
+        db.conn().execute("UPDATE tabs SET label_sealed = ?1", [label]).unwrap();
+        // The labels' update fails, after the keys were deleted in the transaction.
+        db.conn().execute_batch("CREATE TEMP TRIGGER no_labels BEFORE UPDATE OF label_sealed ON tabs BEGIN SELECT RAISE(ABORT, 'refused'); END;").unwrap();
+        assert!(clear_all(&mut db).is_err());
+        assert_eq!(left(&mut db, A), all_open("kept"), "a failed Clear lost what it was clearing");
+        db.conn().execute_batch("DROP TRIGGER no_labels;").unwrap();
+        let next = db.seal(Kind::Title, COLUMN_FORMAT, A, b"after").unwrap();
+        let stored: i64 = db.conn().query_row("SELECT count(*) FROM keys WHERE id = ?1", [next.key_id], |r| r.get(0)).unwrap();
+        assert_eq!(stored, 1, "sealed under a key the file does not have");
+        drop(db);
+        let db = open(dir.path(), &clock, &wrap);
+        assert_eq!(db.open_sealed(&next, Kind::Title, COLUMN_FORMAT, A).unwrap(), b"after");
+    }
+
+    /// Review fix 6: Clear all also deletes the damaged files set aside at an open (they hold old
+    /// screens), and nothing else.
+    #[test]
+    fn clear_all_deletes_the_set_aside_files_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_time, clock) = Time::new();
+        let wrap = Arc::new(Counted::default());
+        let mut db = open(dir.path(), &clock, &wrap);
+        let names = ["state.db.corrupt-123", "state.db.corrupt-123-wal", "state.db.corrupt-123-shm", "state.db.corrupt-x", "notes.txt"];
+        for n in names {
+            std::fs::write(dir.path().join(n), b"an old screen").unwrap();
+        }
+        clear_all(&mut db).unwrap();
+        let left: Vec<bool> = names.iter().map(|n| dir.path().join(n).exists()).collect();
+        assert_eq!(left, [false, false, false, true, true]);
+    }
+
+    /// Review fix 10: a checkpoint another reader stops short is an error, not a silent success.
+    #[test]
+    fn a_clear_the_wal_cannot_be_truncated_for_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_time, clock) = Time::new();
+        let wrap = Arc::new(Counted::default());
+        let mut db = open(dir.path(), &clock, &wrap);
+        session(&mut db, A, "exited", T, T, "held");
+        // Another connection reads, and holds its snapshot of the WAL.
+        let reader = rusqlite::Connection::open(dir.path().join("state.db")).unwrap();
+        reader.busy_timeout(std::time::Duration::from_millis(100)).unwrap();
+        reader.execute_batch("BEGIN;").unwrap();
+        let _: i64 = reader.query_row("SELECT count(*) FROM snapshots", [], |r| r.get(0)).unwrap();
+        db.conn().busy_timeout(std::time::Duration::from_millis(200)).unwrap();
+        let err = clear_session(&mut db, A).expect_err("the WAL was held, and Clear said it was done");
+        let err = format!("{err:#}");
+        assert!(["could not be truncated", "busy", "locked"].iter().any(|w| err.contains(w)), "{err}");
+        reader.execute_batch("COMMIT;").unwrap();
+        drop(reader);
+        clear_session(&mut db, A).unwrap();
     }
 
     #[test]

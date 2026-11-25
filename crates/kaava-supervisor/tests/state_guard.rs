@@ -111,3 +111,11 @@ fn a_state_folder_on_a_network_path_is_refused() {
     assert!(!status.success());
     assert!(err.contains("local disk"), "{err}");
 }
+
+/// Review fix 8: in an integration test the library is built without `cfg(test)`; the test guard
+/// holds all the same, without `KAAVA_TEST`, because cargo runs this harness from `deps`.
+#[test]
+fn an_integration_test_is_a_test_without_kaava_test() {
+    assert!(kaava_supervisor::state::guard::is_test_harness(), "{:?}", std::env::current_exe());
+    assert!(kaava_supervisor::state::guard::test_mode());
+}

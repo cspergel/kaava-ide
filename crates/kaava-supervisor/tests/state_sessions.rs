@@ -29,15 +29,17 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// A supervisor of its own on `state`, as a test runs one.
+/// A supervisor of its own on `state`, as a test runs one; its stderr appended to
+/// `supervisor.log` there, as the launcher does.
 fn start(state: &Path) -> (Child, Endpoint) {
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(state.join("supervisor.log")).unwrap();
     let mut child = Command::new(EXE)
         .arg("run")
         .env("KAAVA_STATE_DIR", state)
         .env("KAAVA_TEST", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(log)
         .spawn()
         .unwrap();
     let deadline = Instant::now() + START;
@@ -307,6 +309,55 @@ async fn a_screen_that_will_not_open_gives_its_notice() {
         c.close().await;
         assert!(stop(state.path()).status.success());
         wait_exit(&mut child);
+    }
+}
+
+/// E8, its log half: what a session showed, its title and what its screen held never reach
+/// `supervisor.log`, as UTF-8 or UTF-16LE, through a save, a crash, a restore, a continue and a
+/// Clear all (the supervisor logs ids, counts and codes only).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_log_never_holds_what_a_session_showed() {
+    const SECRET: &str = "kaava-e8-secret-on-the-screen";
+    let state = tempfile::tempdir().unwrap();
+    let _guard = StopOnDrop(state.path().to_path_buf());
+    let (mut child, ep) = start(state.path());
+    let (mut c, _) = connect(&ep).await;
+    let _ = load_state(&mut c).await;
+    let s = spawn_shell(&mut c).await;
+    let key = s.key.clone().unwrap();
+    save_tab(&mut c, &key).await;
+    c.attach(s.session_id).await;
+    // On the screen and in the title; typed in two halves, so only the output holds it whole.
+    c.run_marker(s.session_id, "kaava-e8-secret-", "on-the-screen").await;
+    c.input(s.session_id, "$Host.UI.RawUI.WindowTitle = ('kaava-e8-secret-' + 'on-the-screen')\r").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    c.send(&ClientMsg::Flush).await;
+    c.expect(|m| matches!(m, ServerMsg::Flushed)).await;
+    let tree = process_tree(child.id());
+    child.kill().unwrap();
+    wait_exit(&mut child);
+    end_leftovers(&tree);
+
+    let (mut child, ep) = start(state.path());
+    let (mut c, _) = connect(&ep).await;
+    let _ = load_state(&mut c).await;
+    let r = list(&mut c).await.into_iter().find(|x| x.key.as_deref() == Some(key.as_str())).expect("restored");
+    c.attach(r.session_id).await;
+    c.output_until(r.session_id, SECRET).await;
+    c.send(&ClientMsg::Detach { session_id: r.session_id }).await;
+    c.send(&ClientMsg::Reopen { session_id: r.session_id }).await;
+    c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await;
+    c.send(&ClientMsg::ClearSaved { session_id: None }).await;
+    c.expect(|m| matches!(m, ServerMsg::Cleared { .. })).await;
+    c.close().await;
+    assert!(stop(state.path()).status.success());
+    wait_exit(&mut child);
+
+    let log = std::fs::read(state.path().join("supervisor.log")).unwrap();
+    assert!(String::from_utf8_lossy(&log).contains("listening on"), "the log was not written");
+    let wide: Vec<u8> = SECRET.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for (form, needle) in [("UTF-8", SECRET.as_bytes()), ("UTF-16LE", &wide[..])] {
+        assert!(!log.windows(needle.len()).any(|w| w == needle), "supervisor.log holds the screen's text ({form}):\n{}", String::from_utf8_lossy(&log));
     }
 }
 

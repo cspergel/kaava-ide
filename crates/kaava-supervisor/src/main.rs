@@ -43,6 +43,9 @@ enum Cmd {
 fn main() -> Result<()> {
     // First, before anything can load a DLL by bare name (the async runtime included).
     kaava_supervisor::dll_search::harden_dll_search().context("restrict DLL search path")?;
+    // A panic's message may hold a session's text (a screen, a title, a command line): the log
+    // (`supervisor.log`) gets where it happened, never what it said.
+    state::quiet_panics();
     let cmd = match std::env::args().nth(1).as_deref() {
         None | Some("run") => Cmd::Run,
         Some("stop") => Cmd::Stop,

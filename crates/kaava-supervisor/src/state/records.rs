@@ -21,8 +21,9 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::{Db, Kind, expiry, policy};
 
-/// A session as its row is written at spawn.
-#[derive(Debug, Clone)]
+/// A session as its row is written at spawn. Its `Debug` leaves the command line out (P2: it may
+/// hold a secret).
+#[derive(Clone)]
 pub struct NewSession {
     pub uuid: String,
     pub run_id: String,
@@ -32,6 +33,19 @@ pub struct NewSession {
     pub rows: u16,
     /// The program and its arguments, as started: sealed (P2).
     pub cmdline: String,
+}
+
+impl std::fmt::Debug for NewSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewSession")
+            .field("uuid", &self.uuid)
+            .field("run_id", &self.run_id)
+            .field("program", &self.program)
+            .field("cols", &self.cols)
+            .field("rows", &self.rows)
+            .field("cmdline", &format_args!("<{} bytes>", self.cmdline.len()))
+            .finish_non_exhaustive()
+    }
 }
 
 fn program_name(p: Program) -> &'static str {
@@ -74,6 +88,39 @@ pub fn session_reopened(db: &mut Db, uuid: &str, run_id: &str, cwd: &str, cols: 
     Ok(())
 }
 
+/// What `reopen` changes in a session's row, as it was before: put back if its shell will not start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowBefore {
+    pub state: String,
+    pub run_id: String,
+    pub cwd: Option<String>,
+    pub cols: u16,
+    pub rows: u16,
+    pub exit_code: Option<u32>,
+    pub ended_at: Option<i64>,
+}
+
+/// Session `uuid`'s row as `reopen` would change it (`None`: no such row).
+pub fn row_before(db: &mut Db, uuid: &str) -> Result<Option<RowBefore>> {
+    Ok(db
+        .conn()
+        .query_row("SELECT state, run_id, cwd, cols, rows, exit_code, ended_at FROM sessions WHERE uuid = ?1", [uuid], |r| {
+            Ok(RowBefore { state: r.get(0)?, run_id: r.get(1)?, cwd: r.get(2)?, cols: r.get(3)?, rows: r.get(4)?, exit_code: r.get(5)?, ended_at: r.get(6)? })
+        })
+        .optional()?)
+}
+
+/// A `reopen` whose shell did not start: the row as it was before ([`row_before`]).
+pub fn session_reopen_undone(db: &mut Db, uuid: &str, before: &RowBefore) -> Result<()> {
+    db.conn()
+        .execute(
+            "UPDATE sessions SET state = ?2, run_id = ?3, cwd = ?4, cols = ?5, rows = ?6, exit_code = ?7, ended_at = ?8 WHERE uuid = ?1",
+            params![uuid, before.state, before.run_id, before.cwd, before.cols, before.rows, before.exit_code, before.ended_at],
+        )
+        .context("undo a continued session")?;
+    Ok(())
+}
+
 /// A session's program has exited (`code`: its exit code, if it had one).
 pub fn session_exited(db: &mut Db, uuid: &str, code: Option<u32>) -> Result<()> {
     let now = db.now_ms();
@@ -88,6 +135,14 @@ pub fn session_exited(db: &mut Db, uuid: &str, code: Option<u32>) -> Result<()> 
 pub fn session_removed(db: &mut Db, uuid: &str) -> Result<()> {
     db.conn().execute("DELETE FROM sessions WHERE uuid = ?1", [uuid]).context("remove a session")?;
     Ok(())
+}
+
+/// At the database's open, before any session of this run exists: every row still `live` was
+/// running when an earlier run ended, and becomes `lost`, ended at its last save (its creation if it
+/// never saved). Runs before expiry, which then counts its retention as an ended session's (a live
+/// one's screen would be sealed again instead). Returns how many.
+pub fn settle_at_open(db: &mut Db) -> Result<usize> {
+    Ok(db.conn().execute("UPDATE sessions SET state = 'lost', ended_at = coalesce(last_saved_at, created_at) WHERE state = 'live'", [])?)
 }
 
 /// At open: rows still `live` under another run become `lost`, ended at their last save (their
@@ -307,7 +362,7 @@ pub fn check_setting(key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn restore_mode_of(v: &str) -> Option<RestoreMode> {
+pub(crate) fn restore_mode_of(v: &str) -> Option<RestoreMode> {
     match v {
         "nothing" => Some(RestoreMode::Nothing),
         "tabs" => Some(RestoreMode::Tabs),

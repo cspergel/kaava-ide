@@ -58,11 +58,8 @@ impl Keys {
         let id = match found {
             Some(id) => id,
             None => {
-                let key = KeyBytes::random()?;
-                let wrapped = seal::wrap_key(&*self.wrap, &key)?;
-                conn.execute("INSERT INTO keys (day, wrapped, created_at) VALUES (?1, ?2, ?3)", (day, wrapped, now)).context("store a new day key")?;
-                let id = conn.last_insert_rowid();
-                self.loaded.insert(id, Loaded::Ready { key, day: day.to_owned() });
+                let (id, key) = self.make(conn, day, now)?;
+                self.adopt(id, key, day);
                 id
             }
         };
@@ -70,6 +67,20 @@ impl Keys {
             Loaded::Ready { key, .. } => Ok((id, key)),
             Loaded::Unreadable => unreachable!("today's key is always one that unwrapped"),
         }
+    }
+
+    /// A new key for `day`, wrapped and stored at `now` (in `conn`'s transaction, if one is open),
+    /// but not yet in memory: [`Self::adopt`] takes it in, once what stored it has committed.
+    pub fn make(&self, conn: &Connection, day: &str, now: i64) -> Result<(i64, KeyBytes)> {
+        let key = KeyBytes::random()?;
+        let wrapped = seal::wrap_key(&*self.wrap, &key)?;
+        conn.execute("INSERT INTO keys (day, wrapped, created_at) VALUES (?1, ?2, ?3)", (day, wrapped, now)).context("store a new day key")?;
+        Ok((conn.last_insert_rowid(), key))
+    }
+
+    /// Takes key `id` (made by [`Self::make`]) into memory.
+    pub fn adopt(&mut self, id: i64, key: KeyBytes, day: &str) {
+        self.loaded.insert(id, Loaded::Ready { key, day: day.to_owned() });
     }
 
     /// Key `id`, to open a record: unreadable if it is gone or would not unwrap.
@@ -97,31 +108,32 @@ impl Keys {
 const EPOCH_1601: i64 = 116_444_736_000_000_000;
 
 /// The local date (`YYYY-MM-DD`) at `unix_ms`, in this PC's time zone.
+///
+/// (The key's day follows the wall clock, daylight saving included: a day of 23 or 25 hours is one
+/// key either way. Noted, not handled: a key's day only names it.)
 pub fn local_day(unix_ms: i64) -> String {
-    use windows_sys::Win32::{Foundation::FILETIME, Storage::FileSystem::FileTimeToLocalFileTime};
-    let ticks = unix_ms.saturating_mul(10_000).saturating_add(EPOCH_1601).max(0) as u64;
-    let utc = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
-    let mut local = FILETIME::default();
-    // SAFETY: two valid FILETIMEs.
-    let local_ticks = if unsafe { FileTimeToLocalFileTime(&utc, &mut local) } != 0 {
-        (u64::from(local.dwHighDateTime) << 32) | u64::from(local.dwLowDateTime)
-    } else {
-        ticks
-    };
-    let unix_days = (local_ticks as i64 - EPOCH_1601).div_euclid(864_000_000_000);
-    let (y, m, d) = civil_from_days(unix_days);
+    day_of(local_ms(unix_ms))
+}
+
+/// The date (`YYYY-MM-DD`) of a wall clock reading given as Unix ms (`local_ms`).
+pub fn day_of(local_ms: i64) -> String {
+    let (y, m, d) = civil_from_days(local_ms.div_euclid(86_400_000));
     format!("{y:04}-{m:02}-{d:02}")
 }
 
 /// The local hour and minute at `unix_ms`, in this PC's time zone.
 pub fn local_hour_minute(unix_ms: i64) -> (u32, u32) {
-    let local_ms = local_ms(unix_ms);
+    hour_minute_of(local_ms(unix_ms))
+}
+
+/// The hour and minute of a wall clock reading given as Unix ms.
+pub fn hour_minute_of(local_ms: i64) -> (u32, u32) {
     let in_day = local_ms.rem_euclid(86_400_000);
     ((in_day / 3_600_000) as u32, (in_day / 60_000 % 60) as u32)
 }
 
 /// `unix_ms` moved to this PC's local time (as Unix ms of the same wall clock reading).
-fn local_ms(unix_ms: i64) -> i64 {
+pub fn local_ms(unix_ms: i64) -> i64 {
     use windows_sys::Win32::{Foundation::FILETIME, Storage::FileSystem::FileTimeToLocalFileTime};
     let ticks = unix_ms.saturating_mul(10_000).saturating_add(EPOCH_1601).max(0) as u64;
     let utc = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
@@ -161,13 +173,29 @@ mod tests {
         assert_eq!(civil_from_days(-719_468), (0, 3, 1));
     }
 
+    /// The date and time of a wall clock reading, at the day's edges: independent of this PC's zone.
     #[test]
-    fn a_local_day_is_a_date_and_moves_once_a_day() {
-        let t = 1_764_072_000_000; // 2025-11-25 12:00 UTC: the same date in every zone within ±11 h
-        let day = local_day(t);
-        assert_eq!(day.len(), 10, "{day}");
-        assert_eq!(day, "2025-11-25", "the local date of noon UTC in this PC's zone");
-        assert_ne!(local_day(t + 86_400_000), day);
-        assert_eq!(local_day(t + 86_400_000), "2025-11-26");
+    fn a_wall_clock_reading_has_its_date_and_time_at_the_edges_of_a_day() {
+        let midnight = 1_764_028_800_000; // 2025-11-25 00:00 as a wall clock reading
+        assert_eq!(day_of(midnight), "2025-11-25");
+        assert_eq!(day_of(midnight - 1), "2025-11-24", "a millisecond before midnight");
+        assert_eq!(day_of(midnight + 86_400_000 - 1), "2025-11-25");
+        assert_eq!(day_of(midnight + 86_400_000), "2025-11-26");
+        assert_eq!(hour_minute_of(midnight), (0, 0));
+        assert_eq!(hour_minute_of(midnight - 1), (23, 59));
+        assert_eq!(hour_minute_of(midnight + 21 * 3_600_000 + 7 * 60_000 + 59_999), (21, 7));
+        assert_eq!(day_of(-1), "1969-12-31");
+    }
+
+    /// The local reading is this PC's zone's: whatever the zone, `local_day` is `day_of` it, and it
+    /// moves on by one date a day.
+    #[test]
+    fn a_local_day_is_the_date_of_the_local_reading() {
+        let t = 1_764_072_000_000;
+        let offset = local_ms(t) - t;
+        assert!(offset.abs() <= 14 * 3_600_000, "a zone offset of {offset} ms");
+        assert_eq!(local_day(t), day_of(t + offset));
+        assert_eq!(local_hour_minute(t), hour_minute_of(t + offset));
+        assert_ne!(local_day(t + 86_400_000), local_day(t));
     }
 }

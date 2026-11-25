@@ -722,6 +722,20 @@ The hands-on test found that the window's size and position aren't remembered (R
 
 ---
 
+**As built (the review's fixes, after Task 9):** an independent review of Tasks 0-9 found these; each fix has a test that fails without it.
+- **Settled before expiry:** at open, before the first expiry, every row still `live` (none of this run exists yet) becomes `lost`, ended at its last save. Before, expiry skipped those rows and sealed their screens again under today's key, so a 10-day-old screen outlived a crash.
+- **The audit never quotes a screen:** its error is what it found and the byte offset. It used to cut a 24-byte excerpt, which could panic mid-character (killing the connection) and put decrypted text in `supervisor.log`. The supervisor's panic hook now logs the place of a panic, never its message.
+- **Only damage sets a file aside:** `SQLITE_NOTADB` or `SQLITE_CORRUPT`. Busy, locked, I/O errors and the like fail the open ("kept as it is, and nothing is saved this run"). A set-aside that fails part way undoes the moves it made, so a file is never left without its WAL.
+- **A save is checked when it is written:** `snapshots::store` writes only if the session's saving is on and the restore mode keeps screens, on the state thread, in queue order. A screen taken before "Don't save this tab's screen" or a mode change, and written after it, is dropped.
+- **Clear all** changes the keys in memory only after its transaction commits. A piece of state-thread work that panics inside a transaction is rolled back. Clear all deletes the set-aside files too, and a set-aside file's age counts from its contents' last write.
+- **No state-thread wait on the runtime:** opening a restored session's screen for an attach (or a resume) runs on the blocking pool; the reader loop attaches when it is done. `spawn`'s project default already ran inside `spawn_blocking`.
+- **The guard in integration tests:** a cargo test harness (run from `deps`) counts as a test, and a test with no `LOCALAPPDATA` refuses every folder.
+- **Checkpoints:** `wal_checkpoint(TRUNCATE)` that another reader stops short is an error, so Clear does not report success.
+- **Smaller ones:** DPAPI's output is zeroed before it is freed. A snapshot's size, offset, kitty flags, alternate screen and width table are in its seal's associated data. A `reopen` whose shell will not start leaves the session restored, in memory and in its row. The `Debug` of `NewSession` and `Snapshot` leaves out the command line and the screen. The date and time tests no longer depend on the time zone. E8's `supervisor.log` search is built (`tests/state_sessions.rs`).
+- **Deferred:** another client's restored sessions in the desktop's restore, and day keys across a daylight-saving change ("Deferred").
+
+---
+
 ### Task 10: The Claude link
 
 **Files:**
@@ -1042,6 +1056,8 @@ The hands-on test found that the window's size and position aren't remembered (R
 | An incognito tab (nothing kept, even in memory, after it ends) | P§4.6 | later, if asked |
 | Retention other than 7 days in the UI | the user's figure is 7; `retention_days` is a setting already | when the user asks |
 | Trimming SQLite's build (`LIBSQLITE3_FLAGS`) | 1.6 MB is about 15 % of the supervisor's size class; not worth a custom build (P§2.6) | not planned |
+| Another client's restored sessions in the desktop's restore (`planRestore` drops the restored sessions no desktop tab names: another client's, once kaava-native keeps state too) | only the desktop keeps state today; the review's item 9 | with kaava-native's state client |
+| Day keys across a daylight-saving change | a key's day is the local wall-clock date: a 23- or 25-hour day is one key either way, and retention counts in milliseconds from the last save, not in days of keys, so nothing expires early or late by it. Noted, not handled | not planned |
 
 ---
 
