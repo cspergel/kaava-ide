@@ -1,0 +1,369 @@
+# The master controller: research and phased plan
+
+> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task by task. Phase M1 is planned to task level. M2 and M3 are planned to scope, to be detailed after M1's hands-on round.
+
+**Goal:** direct several agents from one place, as the user described: *"the goal is obviously to use agents and have a master controller"* (2026-11-25). Three surfaces from the chosen mockup (`planning docs/mockups/ChatGPT Image Nov 22, 2026, 11_53_13 AM.png`) and DESIGN §3, §5 and §7d:
+- **The "To: / Mode:" composer** (DESIGN calls it the team message field): send one message to one agent, to several, or to all of a project's Claude tabs, and see each delivery land.
+- **Mission Control and the Build Map:** a live board of a build ("Phase 2 of 4 · Task 6 of 10"), driven by the plan file the lead agent keeps, with honest progress only.
+- **A compact Strategy Studio:** the preset strategies (Build a feature · Fix an issue · Refactor · Plan & delegate · Review & QA) folded into Start chips, a plan preview, and a small editor that opens on demand ("more streamlined, not so large", the user's design direction, 2026-11-23).
+
+The documents this builds on:
+- `docs/plans/2026-11-26-agent-spy-status-bar.md` ("the Spy plan"): the transcript tailer, the Spy, the filtered file watcher, the repo watcher and build/test facts. M1 depends on parts of it (named per task).
+- `docs/research/2026-11-25-claude-sessions.md` (**C**), `docs/research/2026-11-24-repo-safety.md` (**RS**), `docs/research/2026-11-24-claude-terminal-signals.md`.
+- `docs/design/DESIGN.md` §3 (the team field and the one-input rule), §5 (Start, the plan preview, Studio), §7d (the Build Map), §14 rows 2, 16 and 19 (decided: no composer by default; the Build Map; `docs/BUILD-PLAN.md`).
+- The user's notes: the Build Map idea (2026-11-23: phases and tasks labelled, live, auto-updated when the lead revises the plan, a scrubbable timeline, the lead responsible for keeping the plan current), the design direction, the priorities.
+
+**The hard rules** (the user's; they shape every choice below):
+- Kaava starts `claude` exactly as the user asked, and only when the user asks. The only added flags are the documented ones for an action the user clicked (`--resume <id>`, `--fork-session`, `--worktree <name>`).
+- Kaava never edits Claude Code's config, `~/.claude/**`, `~/.claude.json`, `.claude/settings*.json`, `CLAUDE.md`, hooks or agent definitions (RS N7). It never turns on agent teams or any other Claude feature for the user.
+- Kaava writes nothing into a project's worktree (RS N6), and so never writes the plan file.
+- Honest progress only: counts of real things, never a percentage or a guess (DESIGN principle 9).
+
+---
+
+## Part 1: Research (2026-11-25, read-only)
+
+Two web surveys were run for this plan, read-only, with no sign-ups and no installs. Every fact below names its source; all pages were accessed on 2026-11-25, and dates in brackets are the source's own. The surveys' own words were checked against the primary pages they cite where it mattered (Claude Code's docs), and are marked "per <source>" where they come from a secondary or a single source.
+
+### 1.1 How Claude Code's agents work today
+
+**Subagents** ([sub-agents](https://code.claude.com/docs/en/sub-agents)):
+- Built-in types include Explore, Plan and general-purpose; custom ones are Markdown files with YAML front matter in `.claude/agents/`, `~/.claude/agents/`, a plugin, or the `--agents` flag. Front matter can set `background`, `isolation: worktree` and `model`.
+- Subagents Claude starts from the main conversation run **in the background by default**; Ctrl+B sends a foreground one to the background. Nesting is three deep by default and at most 20 run at once (environment variables change both).
+- Progress shows in a panel under Claude's prompt (nested ones as a tree) and in `/tasks`; results come back as completion notifications. On disk: `projects/<folder>/<session>/subagents/agent-<id>.jsonl` and `.meta.json` (C§8; Kaava's fixtures).
+- Claude itself can resume a subagent with `SendMessage`. **The user cannot address a subagent directly;** only the session that owns it can.
+
+**Agent teams** ([agent teams](https://code.claude.com/docs/en/agent-teams)):
+- **Experimental and off by default.** Turned on by `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` in the environment or in settings, and only in interactive sessions (not `-p`, not the Agent SDK).
+- A lead spawns teammates by calling the Agent tool with a `name`. Teammates talk through mailboxes (`~/.claude/teams/<team>/inboxes/<name>.json`) with `SendMessage`. **"To reach everyone, send one message per recipient":** there is no broadcast.
+- A shared task list: pending, in progress, completed, with dependencies (blocked until they finish) and owners (assigned by the lead or self-claimed). Ctrl+T shows it. "Task status can lag."
+- The user messages a teammate by selecting it in the lead's agent panel (Up/Down, Enter) and typing; plain text then goes to the teammate, slash commands to the lead.
+- Files: `teams/session-<first 8 of id>/config.json` (members; deleted when the session ends), `tasks/<team>/` (persists). The task JSON layout is not documented.
+- Limits: one team per session, no nesting, `/resume` doesn't restore in-process teammates, teammates' permission prompts appear in the lead's session.
+- **Windows:** in-process only. Split panes need tmux or iTerm2; "Add Windows Terminal as a split-pane backend" is open ([claude-code#24384](https://github.com/anthropics/claude-code/issues/24384) [opened 2026-02-09]); a report that `teammateMode: "tmux"` is ignored on Windows was closed as not planned ([#26244](https://github.com/anthropics/claude-code/issues/26244) [2026-03-23]).
+- Hooks `TeammateIdle`, `TaskCreated` and `TaskCompleted` exist ([hooks](https://code.claude.com/docs/en/hooks)), but every hook is a settings edit: not for Kaava.
+
+**Task lists** ([tools reference](https://code.claude.com/docs/en/tools-reference), "Task tool availability"): `TaskCreate`, `TaskGet`, `TaskList` and `TaskUpdate` replaced `TodoWrite`; on current models the task tools are **off unless the user turns them on**, so a session's own task list is usually empty. Lists live in `~/.claude/tasks/`, one directory per list ([.claude directory](https://code.claude.com/docs/en/claude-directory)). **Consequence:** the Build Map cannot rely on Claude's own task list; a plan file the lead keeps is the dependable source, as DESIGN row 19 already decided.
+
+**Agent view, `claude agents`** ([agent view](https://code.claude.com/docs/en/agent-view), research preview since v2.1.139):
+- One screen for **background** sessions, grouped Pinned, Ready for review, Needs input, Working, Completed. Each row has a summary written by a Haiku-class model at each turn end, PR badges and an age. "Interactive sessions you have open in other terminals don't appear until you background them"; subagents and teammates get no rows.
+- Space peeks and takes a reply to one session; Enter attaches; typing a prompt dispatches a new background session (into `.claude/worktrees/`, which may commit, push and open a draft PR; never merges). **No broadcast, and no documented non-interactive "send" command.**
+- `claude agents --json` is "the supported way to read session state from outside Claude Code" (`cwd`, `kind`, `pid`, `status`, `waitingFor`, `sessionId`, `name`). Works on Windows.
+
+**Ways an outside program can put work into a live interactive session:**
+
+| Way | Needs a flag, setting or plugin | Fits Kaava's rules |
+|---|---|---|
+| **Typing into its terminal** (what Kaava already relays for the user) | none | **yes:** it is exactly what the user does |
+| Claude's **cross-session messaging** (`SendMessage`, `@name`; on by default on native Windows from v2.1.234; [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging)) | none to use from inside Claude. The inbox is a per-session named pipe whose first line must carry a token exported only to that session's own hooks and Bash children | only **as a relay**: Kaava types "tell @api-worker …" into one session and Claude delivers it. Kaava can't post to the pipe itself without the token, and must not try |
+| Channels ([channels](https://code.claude.com/docs/en/channels)) | `--channels plugin:…` at launch plus an installed plugin | no: an added flag and a plugin |
+| Remote Control ([remote control](https://code.claude.com/docs/en/remote-control)) | `--remote-control` or `/remote-control`, a claude.ai login | no third-party interface |
+| `claude -p`, `--input-format stream-json`, the Agent SDK ([headless](https://code.claude.com/docs/en/headless)) | a separate process | no: a second process on the same conversation breaks "never a second writer" (Phase 1, D8), and it isn't the user's terminal |
+| Writing a teammate's `inboxes/*.json` | — | **never:** an undocumented write under `~/.claude` |
+
+**Conclusion:** typing into the PTY is the only way that is documented, flag-free, config-free and identical to the user's own action. Kaava's controller is therefore a **typist with rules**: it types what the user wrote, into the sessions the user chose, only when it is safe to type, and proves each delivery from Claude's own transcript.
+
+**Claude's permission modes** cycle with Shift+Tab in the prompt (the footer shows "⏵⏵ auto mode on", "⏸ plan mode on"; the transcript writes `permission-mode` records and each user record carries `permissionMode`, C§3). Switching modes by sending Shift+Tab is possible but blind unless Kaava reads the footer or the transcript after each press; it was not recorded in Kaava's research. Hence decision MC4 below.
+
+### 1.2 What comparable tools do
+
+| Tool | Windows | How it runs the agent | Sends to many? | Progress view, and its source |
+|---|---|---|---|---|
+| **Claude Code agent view / desktop app** | yes | first-party; background sessions | no ("one message per recipient") | state groups; Haiku-written summaries (costs tokens); teams' task list "can lag" |
+| **Conductor** (Mac; per [docs](https://docs.conductor.build/installation), "not available for Windows or Linux yet") | no | its own bundled `claude`; injects system prompts; can set the agent-teams variable ([llms-full](https://www.conductor.build/llms-full.txt)) | no | a Checks tab: git, CI, todos ("todos must be complete before merge"). Per [Axios](https://axios.com/2026/11/04/meta-acquires-ai-coding-startup-conductor) [2026-11-04] it was acquired and is winding down |
+| **Crystal → Nimbalyst** | Crystal: build-from-source beta; Nimbalyst: yes | not documented | no | Nimbalyst's kanban: cards **moved by hand** ([nimbalyst](https://nimbalyst.com/kanban-for-claude-code/)). Crystal deprecated (final v0.3.5 [2026-02-26], per [rywalker.com](https://rywalker.com/research/crystal)) |
+| **Pane** (dcouple, AGPL) | yes | real xterm.js terminals, "no SDK"; **but registers an MCP server and installs a skill** in the agents' config ([README](https://github.com/dcouple/Pane)) | through an orchestrator agent ("Pane Chat") | blocked/working/done, self-reported over a custom OSC 7501 |
+| **Sculptor** (Imbue) | no (Mac, Linux) | containers or worktrees (sources disagree) | no | none |
+| **Claude Squad** | broken: no ConPTY path ([#275](https://github.com/smtg-ai/claude-squad/issues/275) [2026-04-07]) | tmux + the real CLI; `-y` auto-accepts | no | none |
+| **Vibe Kanban** (sunsetting, [blog](https://www.vibekanban.com/blog/shutdown) [2026-04-10]) | unclear | **headless:** a pinned `claude-code` with `-p` stream-json, injected `Stop`/`PreToolUse` hooks ([source](https://raw.githubusercontent.com/BloopAI/vibe-kanban/main/crates/executors/src/executors/claude.rs)) | no | kanban of user-made tasks |
+| **Superset → Paradev** | no (Mac, Linux experimental) | chat or terminals kept by a background process | no | Working / Ready for review / Waiting |
+| **Uzi** | no (tmux) | real CLI in tmux | **yes:** `uzi prompt` sends one message to every agent ([docs](https://www.mintlify.com/devflowinc/uzi/commands/prompt)) | none |
+| **Codex app** (Windows since [2026-03-04], [OpenAI](https://openai.com/index/introducing-the-codex-app/)) | yes | first-party, Codex only | no | a review queue |
+| **Cursor 3 agents window** ([changelog](https://cursor.com/changelog/3-0) [2026-04-02]) | yes | its own agents; `/best-of-n` across worktrees | no | plans in chat |
+| **VS Code agents window** ([docs](https://code.visualstudio.com/docs/agents/run/agents-window)) | yes | Claude sessions on the **Agent SDK** in a separate host | no | session list |
+| **Zed terminal threads** ([blog](https://zed.dev/blog/terminal-threads) [2026-05-20]) | — | the real terminal, "the only way to keep using Claude Code in Zed with your existing Claude subscription"; says it **can't detect turn boundaries or steer** external agents | no | none |
+| **Warp** | yes | real terminal; Claude notifications need a Warp plugin installed into Claude ([docs](https://docs.warp.dev/agents/cli-agents/claude-code/)) | no | attention dots |
+
+**Patterns:** a worktree and branch per task everywhere; attention states (working, needs input, ready for review, done) in a sidebar; diff review with line comments sent back to the agent as a batch; one message to one agent at a time, with coordination handed to an orchestrator agent rather than a human fan-out.
+
+**Gaps Kaava can fill:**
+1. **Windows-native, the real interactive `claude`, and nothing changed in Claude's config.** Pane is closest but installs an MCP server and a skill; the tmux tools don't run on Windows; the rest run Claude headless, through the SDK, or as their own bundled binary.
+2. **A human's message to a chosen set of interactive sessions, with a receipt per recipient.** Only Uzi broadcasts, without receipts, and not on Windows.
+3. **A board from the lead's real plan, with its sources and staleness shown.** Nimbalyst's cards move by hand, agent view's summaries are model-written, teams' task status lags.
+4. **Zero-token observation.** Kaava reads what Claude already writes; agent view spends tokens summarising.
+5. **Turn boundaries.** Zed says it can't see them; Kaava already does (the title and cursor rule, 5/5 and 0 false in its recordings).
+
+**Ideas borrowed** (each lands in a task below): "To:" offering attention groups as recipients (agent view's grouping); a fan-out shown as a per-recipient receipt row (Uzi's broadcast, made visible); holding a message for a busy agent until its turn ends (the desktop app's "waits until current work finishes"); data sources and staleness on every Build Map card (Pane's stall reminders, teams' "can lag"); presets that only prefill the composer and never write settings; review lenses for "Review & QA" (security, performance, tests); never merging automatically (agent view).
+
+---
+
+## Part 2: Design
+
+### 2.1 Decisions (provisional; each is a question at the end)
+
+- **MC1. The composer types into terminals, and nothing else.** A send is a bracketed paste of exactly the text shown, then Enter, into each chosen session's PTY. No hidden prefix, no flag, no pipe, no file.
+- **MC2. It only types when typing is safe.** Per recipient, at the moment of sending, under the supervisor's session lock:
+  - the session is a **linked Claude tab** (shells are never recipients: text into a shell runs commands);
+  - it is **alive**, its program has bracketed paste on (`?2004`, which Claude sets), and its state is settled **Idle** or **Working** (never Needs you: keys typed into a permission dialog can answer it);
+  - it has **no unsent draft:** the supervisor sees every byte the user sends to a session, so it knows whether printable input has gone in since the last Enter, Esc or Ctrl+C;
+  - it is not a **Watch-only** pane (DESIGN §7b: Watch only refuses all input);
+  - for more than one recipient, the text doesn't start with `/`, `!` or `#` (a slash command, a shell command or a memory note would run in every session).
+  A recipient that fails a check is skipped and named ("S02 needs you first"), never typed into.
+- **MC3. A busy agent's message waits in Kaava.** For a Working recipient, Kaava holds the message and types it when the agent settles Idle, re-checking MC2 then. Claude also queues typed input while it works, but a turn can end in a permission dialog, and keys must never land in one. "Send now" (Claude queues it) is a per-message option.
+- **MC4. "Mode:" is a visible prompt template in M1, not a Claude setting.** Modes: **Ask** (the text as written), **Plan first** ("Plan this first and wait for my go-ahead before editing: …"), **Delegate** (to a lead: "Split this into tasks and use subagents; keep `docs/BUILD-PLAN.md` current: …"), **Review** ("Review … for correctness, security and tests; don't edit."). The template's words show in the field before sending and can be edited. Switching Claude's own permission mode by Shift+Tab is M2 at the earliest, after a recording proves Kaava can read the mode back.
+- **MC5. Every delivery gets a receipt from Claude's own transcript.** *Sent* (typed), *Delivered* (a `user` record or a `queue-operation` enqueue with that text appeared in the session's transcript, read by the Spy's tailer), *Started* (its title turned to a spinner). A send with no delivery after 5 s says "not seen in the transcript": the honest failure.
+- **MC6. "To:" lists terminals, not providers or models.** Recipients: one terminal (by chip and name), any set of them, **All Claude tabs in this project**, and the attention groups **Idle** and **Working**. Teammates (when the user runs agent teams) appear "via <lead>": Kaava types to the lead ("Message @researcher: …"), the only documented route. Subagents are shown, never addressable.
+- **MC7. Kaava starts `claude` only on a click.** The composer offers "Start a new Claude tab for this" and, in M2, "…in its own worktree" (`claude --worktree <name>`, documented). The new tab starts plain; once it is linked and Idle, Kaava types the message as the user would. No playbook ever starts a session by itself.
+- **MC8. The plan file is the lead's; Kaava only reads it.** `docs/BUILD-PLAN.md` (decided, row 19) with a fenced JSON block, schema below. Kaava sends the lead the "Create a build plan" or "Keep the Build Map plan" prompt on a click (visible text); the lead writes the file.
+- **MC9. Strategy Studio never writes Claude's config.** DESIGN §5 said "Studio writes native config (subagent definitions, hooks, agent teams)". That breaks the hard rule (RS N7). Instead, Studio's playbooks live in Kaava's own `state.db`, run as prompts typed into tabs, and where a native definition would help, Studio shows it as text with **Copy** for the user to add themselves.
+- **MC10. Honest progress on the board.** A task's state is what the plan file says, shown with **evidence** next to it (its owner tab's Spy state, commits naming its id, the last build and test facts) and a **stale** mark when they disagree for long (a task Working whose owner tab has been Idle or ended for 10 minutes: "Working? · S02 idle since 14:02"). No percentages anywhere.
+
+### 2.2 The composer
+
+Summoned only (DESIGN row 2): **Message team** in the terminal strip, **Ctrl+Shift+Enter**, the palette, or **Start** (Ctrl+Shift+S). While open it owns input (the gold frame; DESIGN §3); Enter sends and closes; Esc returns to the terminal.
+
+```
+┌ terminal (S01 · Lead) ────────────────────────────────────────────────────────────┐
+│ … Claude's screen, dimmed caret: "Typing goes to the team · Esc returns here"     │
+└────────────────────────────────────────────────────────────────────────────────────┘
+┌ Start ▾ │ To: [① S01 Lead ✕] [③ S03 Tests ✕] [+]  │ Mode: [Plan first ▾] │  ➤  ✕ ┐
+│ Plan this first and wait for my go-ahead before editing:                           │
+│ add offline reading, with resume where the user left off▌                          │
+├────────────────────────────────────────────────────────────────────────────────────┤
+│ ① S01  Delivered · started 14:02:11     ③ S03  Held: working · sends when idle     │
+│ ② S02  Skipped: needs you (permission prompt)                       [Send now ③]   │
+└────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **To:** chips in terminal-chip colours (DESIGN §7b). `+` opens a picker: the project's Claude tabs with their state words, then "All Claude tabs (4)", "All idle (2)", "All working (1)". Sending to more than one shows the list once more on Enter ("Send to 3 tabs?") unless it was picked as a group.
+- **Mode:** Ask · Plan first · Delegate · Review (MC4). Changing it rewrites the template part of the text, never the user's own words.
+- **The receipt row** appears after a send and stays until the field is summoned again or every receipt is final. Each row: chip, name, and Sent / Delivered / Started / Held / Skipped with the reason. A Held message can be cancelled.
+- No model chip and no mic in M1: Kaava doesn't choose a session's model (that is `/model` inside Claude, the user's to type), and dictation is Windows' own (Win+H works in any text field).
+
+### 2.3 Start, the plan preview and Strategy Studio
+
+**Start** (DESIGN §5) is a 392 px popover at the field's left with the five chips. In **M1 each chip is a one-step playbook:** a prompt template, a default recipient (the project's lead tab, the one with chip ①, unless the user picks another) and a default Mode. Choosing one fills the field; nothing is sent until Enter.
+
+| Chip | To | Mode | The text it puts in the field (editable) |
+|---|---|---|---|
+| Build a feature | the lead | Delegate | "Build: ▌. Write the plan into `docs/BUILD-PLAN.md` first (phases, tasks with ids, dependencies), keep it current as you go, use subagents for independent tasks, and run the tests before saying a task is done." |
+| Fix an issue | the lead | Plan first | "Fix: ▌. Reproduce it with a failing test first, then fix it, then show the test passing." |
+| Refactor | the lead | Plan first | "Refactor ▌ without changing behaviour. List what you'll change and why, then wait for my go-ahead." |
+| Plan & delegate | the lead | Delegate | "Plan ▌ as phases and tasks in `docs/BUILD-PLAN.md`, then start the first phase with subagents." |
+| Review & QA | the lead | Review | "Review ▌ with three subagents, one each for correctness, security and tests. Report findings; don't edit." |
+
+**The plan preview** (DESIGN §5, 540 px) comes in M2, with multi-step playbooks: steps (recipient, prompt, gate), each gate a point where Kaava waits for the user's OK before typing the next step; and the **permission envelope** chips become *descriptions of what the prompts ask for*, never settings ("Asks the lead to use worktrees for edits" rather than "Edits in worktrees only"), because Kaava doesn't change Claude's permissions.
+
+**Strategy Studio** (M2) is DESIGN §5's 500 px sheet, cut down: tabs **Steps · Text** (the YAML view, plain text for copy and paste), a playbook switcher, **Save**. "Team" and "Rules" are dropped from M2: they described native config Kaava won't write (MC9). Saved playbooks live in `state.db` and appear in Start's Saved row.
+
+```
+┌ Strategy Studio · [Build a feature ▾] ─────────────── ✕ ┐
+│ Steps   Text                                            │
+│ 1  ① Lead   "Plan … into docs/BUILD-PLAN.md"   ◇ gate   │
+│ 2  ① Lead   "Start phase 1 with subagents"              │
+│ 3  ③ new tab (own worktree)  "Write the tests for …"    │
+│ 4  ① Lead   "Review ③'s branch; don't merge"   ◇ gate   │
+│ + step                                                  │
+│ Copy a subagent definition for your .claude/agents/ …   │
+│                         Saved 14:02 · [Dry run] [Save]  │
+└─────────────────────────────────────────────────────────┘
+```
+
+### 2.4 Mission Control and the Build Map
+
+**Mission Control** (the sidebar destination) in M1 is one calm page: every project with a plan, its chip ("Phase 2/4 · 6/10"), its attention counts and its tabs' states, sorted Needs you first; a click opens that project's Build Map. Agent Room and Agent Mesh stay out of scope (DESIGN §13).
+
+**The Build Map** follows DESIGN §7d. M1 builds the header chip, the board, the task detail and the revision banner; M2 adds the timeline and scrubbing.
+
+```
+┌ Build Map · kaava-IDE ▾   Phase 2 of 4 · Headless VT engine · Task 6 of 10 done ─────────┐
+│ docs/BUILD-PLAN.md · read-only · updated by S01 at 14:02 · 41 commits · tests 877 passed ✓ │
+├──────────────┬────────────────────────────────────────┬──────────────┬────────────────────┤
+│ Phase 1 ✓    │ Phase 2 · NOW · 6 of 10                │ Phase 3 Next │ Phase 4 Later      │
+│ ✓ 1.1 …      │ ┌ 2.6 Serializer ─────────────┐        │ ○ 3.1 …      │ ○ 4.1 …            │
+│ ✓ 1.2 …      │ │ ◐ Working · ② S02           │        │ ○ 3.2 …      │                    │
+│ (15 done)    │ │ writes snapshots · after 2.3│        │              │                    │
+│              │ └─────────────────────────────┘        │              │                    │
+│              │ ┌ 2.7 Fidelity ───────────────┐        │              │                    │
+│              │ │ ◎ Needs you · ③ S03         │        │              │                    │
+│              │ └─────────────────────────────┘        │              │                    │
+│              │ ┌ 2.8 Reflow port ────────────┐        │              │                    │
+│              │ │ ◐ Working? · ④ idle since 13:40 (stale)               │                    │
+│              │ └─────────────────────────────┘        │              │                    │
+├──────────────┴────────────────────────────────────────┴──────────────┴────────────────────┤
+│ ◇ Plan updated 14:02 by S01: 2.8 split in two, 2.11 added. Reason: …  [Show changes] ✕     │
+│ timeline (M2):  ●──●──◦──|──●──◇──●───────────────────────────────────────────── [Live]   │
+└────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+**The plan file, schema v1** (`docs/BUILD-PLAN.md`, the first fenced ```` ```json ```` block, or a `BUILD-PLAN.json`):
+
+```json
+{
+  "schema": "kaava.build-plan/1",
+  "title": "Offline reading",
+  "phases": [{ "id": "1", "name": "Storage", "goal": "…" }],
+  "tasks": [{
+    "id": "1.2", "phase": "1", "name": "Schema", "does": "…", "fits": "…",
+    "state": "not_started | working | needs_you | in_review | done | failed",
+    "owner": "S02 or a subagent's name, optional",
+    "after": ["1.1"]
+  }],
+  "revisions": [{ "at": "2026-11-26T14:02:00Z", "by": "S01", "summary": "2.8 split in two", "reason": "…" }]
+}
+```
+
+- **Read-only, event-driven.** The Spy plan's filtered watcher (Task 9 there) watches the file; a change re-reads it, debounced 300 ms. A board update is one render.
+- **Validation:** unknown fields are ignored; a task with an unknown state shows "unknown"; a JSON error keeps the last good board with a quiet banner ("The plan file has an error at line 12; showing the version from 14:01"). Never a half-parsed board.
+- **Evidence beside each task** (MC10): its owner tab's state (by name or chip; a subagent owner by the Spy's child name), commits whose subject names the task id (`git log --grep` through `git.rs`), the worktree's last build and test facts (the Spy plan, Task 11), and the stale mark.
+- **Kaava's own plans as the first sample** (the user's note): an adapter reads this repo's `docs/plans/*.md` (`### Task N:` headings; a task is done when its "As built (Task N)" note exists). Read-only, M2, behind a per-project setting.
+- **Revisions:** each version of the plan Kaava sees is kept, parsed and sealed, in `state.db` (`plan_versions`: project, seen_at, hash, sealed JSON), with the same retention as screens. The banner compares the newest two; M2's timeline scrubs them. Git history of the file fills in versions from before Kaava watched (`git log -- docs/BUILD-PLAN.md` and `git show <rev>:docs/BUILD-PLAN.md`, added to `git.rs`'s allow-list).
+
+---
+
+## Part 3: Phased plan
+
+### Gates (C1–C10, on top of the Spy plan's and Phase 1's)
+
+| # | Gate | Budget | How |
+|---|---|---|---|
+| C1 | **Typing safety:** the MC2 matrix (a shell; dead; no bracketed paste; Needs you; a draft typed and not sent; Watch only; `/` to many; a state flip to Needs you between the check and the write) | **0** bytes typed into any refused case; each refusal named | `compose.rs` unit tests; e2e with the fake Claude (it echoes what it receives) |
+| C2 | **Exactly what was shown:** the bytes a recipient receives | `ESC[200~` + the shown text + `ESC[201~` + `\r`, nothing else; no environment or argv change (Phase 1 E14) | e2e byte compare; `parity_claude.rs` |
+| C3 | **Held messages:** a Working recipient | typed within 500 ms of its settled Idle, after MC2 again; never if it settled Needs you; cancelled ones never | e2e with the fake Claude's `busy`/`idle`/`waiting` |
+| C4 | **Receipts are honest** | Delivered only after the transcript shows the text; Started only after the spinner title; "not seen" after 5 s otherwise; 0 false Delivered | unit tests over the tailer's events; e2e |
+| C5 | **Idle costs nothing:** composer closed, Build Map closed, Mission Control closed; and each open but idle | 0 chrome frames (K2); 0 timers; the plan watch wakes only on a change | `ui-perf.ps1 -Case idle`; fake timers |
+| C6 | **Board speed:** 4 phases, 40 tasks | first render ≤ **50 ms**; re-render after a plan change ≤ **16 ms**; DOM ≤ **900** nodes | CDP marks, `kaava:buildmap` |
+| C7 | **Freshness:** the plan file saved → the board changed | p95 ≤ **1 s** | e2e |
+| C8 | **The plan parser:** fixtures and a fuzz corpus | never a crash; a bad file keeps the last good board; unknown states shown as unknown; 0 tasks invented | `build_plan.rs` tests |
+| C9 | **Read-only:** the repo and Claude's folder | S1 (the `.git` tree) and the plan file's hash unchanged by every Build Map path; the fake Claude folder unchanged (Spy plan A5) | `s1.py`; tree hashes |
+| C10 | **Bundle:** | main bundle **+ ≤ 3 KB** gzip JS, **+ ≤ 1 KB** CSS (the composer's shell and the chip); lazy chunks measured alone: Build Map ≤ 12 KB, Studio ≤ 8 KB, Start ≤ 3 KB | `vite build` sizes (see the Spy plan's question 1 on K7) |
+
+### Phase M1 (the MVP): one message to many, and a board that tells the truth
+
+**Depends on, from the Spy plan:** Task 2 (the tailer, for receipts), Task 4 (the Spy watch), Task 9 (the filtered watcher, for the plan file), Task 10 (`git.rs` extended, for commits). Tasks M1.1 and M1.2 can start before them.
+
+#### M1.0: Baseline and the fake Claude's input echo
+The fake Claude prints every byte it receives (hex) and acts on `busy`, `idle`, `waiting` and `draft` (pretends the prompt has text). Baseline K2, K5, K6, K7, C5. **0.5 h.**
+
+#### M1.1: The send primitive in the supervisor
+**Files:** `crates/kaava-supervisor/src/compose.rs` (pure checks + the bracketed write), `session.rs` (per session: draft-dirty from relayed input; the settled state from `signals`), `server.rs`, `messages.rs` (`FEATURE_COMPOSE = "compose"`: `ClientMsg::Compose { id, to: [SessionId], text, hold: bool }` → `ServerMsg::Receipt { id, session_id, state: sent | held | skipped | delivered | started | not_seen | cancelled, reason? }`; `ClientMsg::CancelHeld { id, session_id }`).
+**Built:** MC2's checks under the session lock, atomically with the write; MC3's hold (one pending message per recipient, typed on the settled Idle after re-checking); the draft tracker (printable bytes since Enter/Esc/Ctrl+C, excluding Kaava's own writes).
+**Tests:** C1, C2, C3. **Mutants:** the Needs-you check dropped; the check outside the lock (a race test flips the state between); the draft ignored; Kaava's own paste counted as a draft; a held message typed into Needs you; `/` allowed to many; no bracketed paste. **1.25 h.**
+
+#### M1.2: Receipts from the transcript
+**Files:** `agents/claude/receipts.rs` (matches the Spy tailer's `user` and `queue-operation` events to pending sends by text hash; the title's spinner from `signals`).
+**Tests:** C4 over fixtures (`queue-operation` enqueue in the worktree fixture; a plain `user` prompt), a 5 s "not seen", a text that Claude shows as "[Pasted text #1]" still matched (the transcript holds the full text). **Mutants:** Delivered on Sent; Started without a spinner. **0.75 h.** (Needs the Spy plan's Task 2.)
+
+#### M1.3: The composer UI
+**Files:** `apps/desktop/src/ui/Composer.tsx` (main bundle: the field shell), `ui/ToPicker.tsx` (lazy), `state/compose.ts`, `main.ts`, `ui/TerminalStrip.tsx` (Message team), `ui/shell.css`.
+**Built:** §2.2: summon, the one-input rule (the terminal's caret dims, the strip says so), To chips and picker with attention groups, Mode templates, the confirmation for many, the receipt row, Held → Cancel or Send now, Esc back to the terminal. Never covers a terminal that needs input (the field sits under the stage, never over it; DESIGN §3).
+**Tests:** keyboard path end to end (Ctrl+Shift+Enter, Tab through chips, Enter, Esc); the template never touches the user's words; receipts render per state; focus returns to the terminal; K2 with the field open and idle. **Mutants:** focus left in the field after Esc; the template replacing the text; a group expanded to a shell. **1.5 h.**
+
+#### M1.4: Start chips (one-step playbooks)
+**Files:** `ui/Start.tsx` (lazy), `state/playbooks.ts` (the five built-ins of §2.3 as data).
+**Built:** the popover, a chip fills To, Mode and the text; "Start a new Claude tab for this" (MC7: spawns plain `claude` on the click, then the message is Held until the tab is linked and Idle).
+**Tests:** each chip's fill; nothing sent on choosing; the new-tab path spawns argv `[exe]` (E14) and types only after Idle. **0.75 h.**
+
+#### M1.5: The plan file reader and the `plan` messages
+**Files:** `crates/kaava-supervisor/src/build_plan.rs` (find the block, parse schema v1, validate), `state/` (`plan_versions`, migration), `server.rs`, `messages.rs` (`FEATURE_PLAN = "plan"`: `WatchPlan { path }` → `Plan { path, plan?, error?, seen_at, versions }`; `PlanVersion { path, at }` → the sealed version, decrypted).
+**Built:** MC8 and §2.4: the watch through the Spy plan's `fs_watch`; the last good plan kept on an error; each new version stored sealed; the task-id commit evidence through `git.rs` (`log --grep`, capped at 20).
+**Tests:** C7, C8, C9; a 1 MB plan file parsed in ≤ 20 ms. **Mutants:** a half-parsed board on an error; the file written (a hash test); versions stored plain (E8's grep). **1.25 h.**
+
+#### M1.6: The Build Map board and the header chip
+**Files:** `ui/BuildMap.tsx`, `ui/TaskDetail.tsx` (one lazy chunk), `ui/Header.tsx` (the chip, main bundle), `state/buildmap.ts` (pure: plan + Spy + checks → cards with evidence and stale marks).
+**Built:** DESIGN §7d's board without the timeline: phases as columns, task cards with state, owner and "after", selection outlining needs and unblocks, the detail panel with **Jump to session** and Peek (the Spy plan's Task 6), the revision banner with "Show changes" (a diff of the newest two versions), the empty state with a **Create a build plan** button that fills the composer (Start → Plan & delegate). Static; redrawn only on events; the one-time highlight on changed cards.
+**Tests:** C6; stale after 10 minutes of an idle owner (fake clock, no timer: the mark is computed when an event arrives or the map opens, never ticked); no percentage anywhere (a render test); keyboard navigation across columns; both themes (K11). **Mutants:** a stale mark from a timer; progress as a bar width; a task without evidence shown as "verified". **2 h.**
+
+#### M1.7: Mission Control
+**Files:** `ui/MissionControl.tsx` (in the Build Map chunk), `ui/Sidebar.tsx` (the destination row).
+**Built:** §2.4's page: projects with a plan, their chips and attention, Needs you first; a click opens the Build Map. **0.5 h.**
+
+#### M1.8: Gates, docs and the hands-on round
+C1–C10 and the Spy plan's K gates; DESIGN §3, §5, §7d and §14 updated with MC1–MC10 (after the user's answers); `docs/ROADMAP.md`. **Hands-on (H-M1):** with real Claude, the user's account: message three tabs at once (one working, one at a permission prompt, one idle) and watch the receipts; "Build a feature" on a small repo, and watch the lead create `docs/BUILD-PLAN.md` and the board fill and move; edit the plan by hand and see the revision banner. **1.25 h** + about 1 h of measuring wall clock.
+
+**M1 total: ≈ 9.75 agent hours.**
+
+### Phase M2: playbooks, the timeline, isolation (scope; detailed after H-M1)
+
+| Step | What | Agent hours |
+|---|---|---|
+| M2.1 | The timeline strip and scrubbing (versions from `state.db` and the file's git history); task completions, test runs, commits and revisions on real time | 1.5 |
+| M2.2 | Evidence richer on cards: files changed per task (commits), the stale rule tuned from H-M1 | 0.75 |
+| M2.3 | The adapter for Kaava's own `docs/plans/*.md` (dogfood) | 0.75 |
+| M2.4 | Multi-step playbooks: the plan preview, gates (Kaava waits for the step's recipient to settle Done, then for the user's OK), the runner as a pure state machine in the supervisor | 2 |
+| M2.5 | Strategy Studio (Steps · Text), saved playbooks in `state.db`, Copy for native definitions (MC9) | 1.5 |
+| M2.6 | "New isolated session": `claude --worktree <name>` on a click, from the composer and from playbook steps; the checkout chip (DESIGN §7c) | 1 |
+| M2.7 | Claude's permission mode from Mode (Shift+Tab, read back from the transcript's `permission-mode` records), **only if** a recording (needs the user's OK) shows it can be read back reliably | 1 + a recording |
+| | **M2 total** | **≈ 8.5** |
+
+### Phase M3: teams and the wider view (scope)
+
+| Step | What | Agent hours |
+|---|---|---|
+| M3.1 | Agent teams, when the user runs them: teammates as recipients "via the lead" (MC6); the team's task list as a second Build Map source, shown with its own label and "can lag" | 1.5 (after the Spy plan's Task 7) |
+| M3.2 | Team controls: **Interrupt** (Esc to one agent or a chosen set, confirmed), **Stop** (closes the tab, as the user's own kill). No "Pause": Claude has none, and Esc is an interrupt, not a pause | 0.75 |
+| M3.3 | Mission Control across projects: one board of every project's current phase, attention first | 1 |
+| M3.4 | Relay through Claude's cross-session messaging: "Ask S01 to tell @api-worker …" as a Mode, for sessions Kaava didn't start | 0.5 |
+| | **M3 total** | **≈ 3.75** |
+
+**Total for all three phases: ≈ 22 agent hours** (M1 9.75, M2 8.5, M3 3.75), on top of the Spy plan's 14.5.
+
+### Order, parallel work and checkpoints
+
+- **Parallel worktrees in M1:** **D** (M1.0 → M1.1 → M1.3 → M1.4) can start at once, alongside the Spy plan; **E** (M1.5 → M1.6 → M1.7) starts when the Spy plan's Task 9 (`fs_watch`) is in, and its commit evidence when Task 10 (`git.rs` extended) is in. M1.2 joins once the Spy plan's Task 2 is in. With two agents, M1's elapsed time is about 5–6 agent hours.
+- **Merge friction:** `messages.rs` and its fixtures again (merge after the Spy plan's protocol tasks); `state.db` gets one migration (`plan_versions`), which must follow Phase 1's numbering.
+- **Human checkpoints:**
+  - **H-Q** before M1: the design questions below (MC1–MC10 and the sketches).
+  - **The K7 budget** (the Spy plan's question 1).
+  - **H-M1** at M1.8: the hands-on round.
+  - **H-M2.7**: a recording of Shift+Tab mode switching, only if Mode should change Claude's own mode.
+  - **H-M3.1**: depends on the user turning agent teams on (the Spy plan's H2).
+
+---
+
+## Risks
+
+1. **Typing into the wrong moment.** A permission dialog appears between Kaava's check and its write, and the paste answers it. *Mitigation:* the check and the write are atomic under the session lock; the state is the settled one (300 ms hold); Held messages re-check; C1's race test. Residual: a dialog drawn in the same millisecond as the write. Bracketed paste makes Claude treat the bytes as pasted text, not keys, which a dialog is less likely to act on; the hands-on round checks it.
+2. **Typing into the user's draft.** *Mitigation:* the draft tracker; a tab with keyboard focus that had keys in the last 2 s is skipped even if the draft looks empty.
+3. **A broadcast multiplies a mistake** (a destructive instruction to every agent). *Mitigation:* the confirmation for many; no `/`, `!`, `#` to many; receipts; Interrupt (M3) to stop them.
+4. **The lead doesn't keep the plan current.** Then the board lags. *Mitigation:* evidence and stale marks next to every state (MC10); the "Keep the Build Map plan" prompt is one click; the board says when the plan last changed.
+5. **The plan schema drifts** as leads improvise. *Mitigation:* tolerant parsing (unknown fields ignored, unknown states shown as unknown), the schema line in every prompt that asks for the file, the last good board on an error.
+6. **Claude Code's input handling changes** (bracketed paste, queued input, `[Pasted text]`). *Mitigation:* receipts make a failed delivery visible; the fake Claude's tests pin the bytes; re-record after an update.
+7. **Mode templates feel like Kaava putting words in Claude's mouth.** *Mitigation:* the words are visible and editable before sending; Ask is the default.
+8. **Scope creep toward an orchestrator.** Every comparable tool that orchestrated ended up running Claude headless or editing its config. *Mitigation:* the hard rules; Kaava types and reads, the lead orchestrates.
+9. **Bundle budgets** (K7 at its limit). *Mitigation:* lazy chunks; C10.
+
+---
+
+## Deferred
+
+| What | Why | Where |
+|---|---|---|
+| Model choice in the composer (the mockup's "Opus 5.5" chip) | a session's model is `/model` inside Claude; Kaava can't set it without typing a command for the user | not planned; maybe as a Mode that types `/model …` with the user's OK |
+| The mic | Windows' own dictation (Win+H) works in the field | not planned |
+| Agent Room, Agent Mesh | DESIGN §13 | later |
+| Merging a branch from the board | the Review Packet's job; never automatic (RS N16) | with the Review Packet |
+| Triggers (on a commit, on a schedule) | needs the M2 runner and the user's view on unattended typing | after M2 |
+| Other agent CLIs as recipients | the adapter seam is ready; Claude first | the agent adapters step |
+| Posting to Claude's inbox pipe | needs a token Claude gives only to its own children; undocumented for outside callers | never, unless Claude documents it |
+
+---
+
+## Questions for the user (design input)
+
+Each has a recommended answer; the plan follows the recommendation until told otherwise.
+
+1. **The composer types into terminals only** (MC1), as you would, with the rules of MC2. *Recommended: yes.* It is the only way that needs no flag, no setting and no plugin.
+2. **Who can be a recipient** (MC6): Claude tabs of the current project (one, several, all, or the Idle / Working groups); never shells; subagents shown but not addressable; teammates via the lead. *Recommended: yes, project-scoped in M1;* all projects at once in M3, behind a confirmation.
+3. **A busy agent's message waits in Kaava until its turn ends** (MC3), with "Send now" to let Claude queue it. *Recommended: wait.* A turn can end in a permission dialog, and keys must never land there.
+4. **What "Mode:" means** (MC4): visible prompt templates (Ask, Plan first, Delegate, Review) in M1; switching Claude's own permission mode (Shift+Tab) only after a recording proves Kaava can read it back. *Recommended: templates first.* Which four modes, and their words, are yours to change.
+5. **The plan file** (MC8): `docs/BUILD-PLAN.md` with a JSON block (already decided, row 19), written by the lead when you click "Create a build plan"; Kaava never writes it. Also read Kaava's own `docs/plans/*.md` as a second format, for dogfooding? *Recommended: yes to both,* the second in M2.
+6. **Strategy Studio never writes Claude's config** (MC9): DESIGN §5 said it would write subagent definitions, hooks and agent teams. *Recommended: never write; show the text with Copy.* This changes a line of the design spec.
+7. **Studio's size:** two tabs (Steps · Text) instead of four (Steps · Team · Rules · YAML), because Team and Rules described config Kaava won't write. *Recommended: two.* "More streamlined, not so large."
+8. **The five Start chips and their texts** (§2.3). *Recommended: as written;* edit freely. Should "Build a feature" always ask for the plan file (so the board works), or only when you pick "Plan & delegate"? *Recommended: always,* since the board is the point.
+9. **Plan versions kept, sealed, in `state.db`** for the revision banner and the timeline, with the screens' retention. *Recommended: yes.* The alternative is git history only, which misses the lead's uncommitted edits.
+10. **Stale marks** (MC10): "Working?" when the owner tab has been idle or ended for 10 minutes. *Recommended: yes, 10 minutes.*
+11. **"Interrupt" instead of "Pause"** in Team controls (M3). *Recommended: Interrupt.* Claude has no pause; Esc interrupts.
+12. **Kaava starts `claude` for a message only on a click** ("Start a new Claude tab for this"; in M2 "…in its own worktree"). *Recommended: yes;* no playbook step ever starts a session without that click.
+13. **Mission Control in M1** is a single list of projects with plans and attention; Agent Room later. *Recommended: yes.*
+14. **The sketches** above (composer, Studio, board): do the layouts match what you pictured? In particular, should the receipt row stay under the field (as sketched) or appear as a toast?
