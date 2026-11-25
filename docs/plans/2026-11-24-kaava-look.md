@@ -1102,6 +1102,13 @@ DESIGN §7b, two panes only.
 - **Harness:** `split3c`, `split3f`, `split4c` and `split4f` (`ui-perf.ps1`), as splitc and splitf: One + two or the grid on whole's load, claude-like only or with the flood in the last pane; `K3.<case>` is the slowest show of the panes resumed. Not measured yet.
 - **Not built:** the per-project arrangement (leaving the project still ends the split), the checkout chip, the palette rows.
 
+**As built later: each project keeps its own layout (DESIGN §7b "Saved per project", §4).**
+- **The split:** leaving a project parks its split as it is (main.ts `parked`: the arrangement, the tabs in the panes, the typing pane, Watch only); its panes are paused like any hidden tab. Coming back (its row, or one of its tabs from anywhere) brings the split back: a tab in it takes the keyboard there (not in a Watch-only pane), one off it goes into the typing pane. A tab closed while its project is away leaves that split (with one pane left, there is none).
+- **The preset:** Agents or Focus, chosen in a project, comes back with it; a project where none was chosen keeps the one on screen. It is applied before the panes coming on screen are fitted, so a switch fits nothing more than before.
+- **Cost:** a switch resumes and fits only the panes that come on screen, and schedules no idle refit of the hidden tabs (`projectlayouts.test.ts` counts the fits, with a hidden tab at another size).
+- **Kept:** the layout record (still `v: 1`) gains `projects`, each other project's preset and split by project key; `preset` and `split` stay the current project's. An older record reads as before, an older build ignores `projects`, and one project's entry that does not read is left out alone.
+- **Tests:** `projectlayouts.test.ts` (the real main.ts with the fake supervisor). **Mutants: 18 of 18 killed**, with the isolation ones (`isolation.test.ts`): not parked, not brought back, Watch only ignored, a closed tab left in a parked split, `projects` not saved, not restored, the preset not applied, not remembered, a switch that refits the hidden tabs, a switch that resumes the project's other tabs, and the eight isolated-session mutants.
+
 
 ---
 

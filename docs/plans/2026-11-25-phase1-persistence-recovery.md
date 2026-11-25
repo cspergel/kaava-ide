@@ -508,7 +508,7 @@ The hands-on test found that the window's size and position aren't remembered (R
   - `kaava.theme`, `kaava.ambient` and the terminal-colour choice are written to `state.db` and stay in `localStorage` as the paint cache.
 - **Switching to *Nothing* or *Tabs*** deletes every saved screen at once (as WT does with `persistedLayout`), through Task 9's Clear. Until Task 9, the setting only stops new saves.
 
-**Not built:** per-project layout presets (with binders, "Deferred").
+**Not built:** per-project layout presets (with binders, "Deferred"). *Built later:* each project's own split and preset, kept in the layout record's `projects` through the same `save_layout` (`docs/plans/2026-11-24-kaava-look.md`, "each project keeps its own layout").
 
 **Steps:**
 1. Failing tests:
@@ -1097,8 +1097,9 @@ Also: the clean release-supervisor builds for the crates' cost ("New crates"). N
 | Relaunch after a Windows Update restart (`RegisterApplicationRestart` on `WM_QUERYENDSESSION`, as WT does) | the user deferred it | after the Phase 1 hands-on round |
 | A hidden window in the supervisor, to hear `WM_ENDSESSION` while the UI is closed | it loads user32 into the supervisor; measure what a reboot loses first (P§decision 6) | after the hands-on round, if item 1 or 9 shows a loss |
 | Isolating a running session (`--resume <id> --fork-session` from a new worktree, with the uncommitted-edit patch) | needs the worktree flow | the repo-safety work (design row 17) |
+| **Resuming an isolated session** (follow-up, the user's call: not built now). "New isolated session" (`claude --worktree <name>`, `agents/claude/worktree.rs`) is built; a Resume of such a tab runs `claude --resume <id>` in the folder Claude recorded, which is the worktree's (`<repo>\.claude\worktrees\<name>`). The fresh tab then lands in a project of its own (its folder is the worktree's, not the repository's) and carries no worktree marker. To do: give the resumed tab the worktree (`SessionInfo.worktree`, from the tab it came from or the folder's `.claude\worktrees\<name>`) and group it under the repository's project | built after the isolation step was decided | the repo-safety work, with "Isolate this session" |
 | Alerts that survive a reload (unseen Done and Failed) | D17: after a reboot nothing is still waiting; the table and its rules go with the next step | the step after this one |
-| Per-project layout presets, three- and four-pane splits | needs the project model | Phase 1: "R: project model", binders |
+| Per-project layout presets, three- and four-pane splits | needs the project model | Phase 1: "R: project model", binders. *Built since:* three- and four-pane splits, and each project's own split and preset (`docs/plans/2026-11-24-kaava-look.md`) |
 | Incremental snapshots | about 0.1 % of a core and some writes; hard with cold-line eviction and width-dependent rendering (P§3.5) | only if E1 or E16 shows the need |
 | Flattening the Claude frame into the main buffer | D14: Resume uses a fresh tab | not planned |
 | Linking a `claude` typed inside a shell tab (descendant processes) | D15: not Kaava's child; needs a process-tree walk and its own matrix cases | with the Spy |
