@@ -123,6 +123,29 @@ def build_css(keep=None) -> str:
     return "".join(parts)
 
 
+
+def build_app_css(keep: set) -> str:
+    """The app's tokens.css: only the variables in `keep`, and each theme once. The app resolves
+    Auto itself and says what is shown on <html data-scheme="dark|light"> (main.ts, design/theme.ts),
+    so the light values need no second copy under a prefers-color-scheme query."""
+    def used(pairs):
+        return [(k, v) for k, v in pairs if k in keep]
+    dark = used(theme_vars(TOKENS["themes"]["dark"]))
+    light = used(theme_vars(TOKENS["themes"]["light"]))
+    durations = [k for k in ("--k-dur-fast", "--k-dur-base", "--k-dur-slow") if k in keep]
+    return "".join([
+        "/* Kaava design tokens for the app. GENERATED from tokens.json by tools/build_tokens.py; do not edit by hand.\n"
+        "   Only the variables the app names. data-scheme on <html> is the theme shown (dark, or light: the\n"
+        "   light theme, or Auto in a light Windows), set by main.ts before anything is drawn. */\n\n",
+        block(":root", used(shared_vars())),
+        "\n/* Dark: on :root, and on the dark islands (class=\"k-dark\") when light is shown. */\n",
+        block(':root, :root[data-scheme="light"] .k-dark', [("color-scheme", "dark")] + dark),
+        "\n/* Light: when shown, and on the light islands (class=\"k-light\") in any theme. */\n",
+        block(':root[data-scheme="light"], .k-light', [("color-scheme", "light")] + light),
+        "\n/* Reduced motion: every duration collapses to zero. One-shot attention pulses are removed in components. */\n",
+        "@media (prefers-reduced-motion: reduce) {\n  :root { " + " ".join(f"{k}: 0ms;" for k in durations) + " }\n}\n",
+    ])
+
 # ---------- the app's tokens.ts ----------
 
 # themes.dark.terminal key -> xterm.js ITheme key (the rest are the same).
@@ -168,7 +191,7 @@ def build_ts() -> str:
 
 
 def app_files() -> dict:
-    return {APP / "tokens.css": build_css(referenced()), APP / "tokens.ts": build_ts()}
+    return {APP / "tokens.css": build_app_css(referenced()), APP / "tokens.ts": build_ts()}
 
 
 def stale_app_files() -> list:

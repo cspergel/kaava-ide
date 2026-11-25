@@ -2,6 +2,43 @@
    fixed size, so a changing count or word can never change the stage's size and refit a terminal.
    Colours, fonts and sizes come only from the tokens (styles.lint.test.ts). */
 
+/* One line, cut with an ellipsis (the rules below keep the rest of their own). */
+.proj .name,
+.crumbs .proj-name,
+.crumbs .path,
+.rail h2,
+.rail .card .row1 .title,
+.rail .card .row2 .topic,
+.rail .activity .what .name,
+.menu-row .lbl,
+.q-item .t,
+.cell .ph1 b,
+.cell .proj-l { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* A row, its items centred (the rules below keep the rest of their own). */
+.brand,
+.top-right,
+.side-head,
+.proj .l1,
+.proj .line,
+.header,
+.crumbs,
+.crumbs .proj-name,
+.crumbs .path,
+.header-right,
+.tabrow,
+.tab-actions,
+.rail .card .row2,
+.sb-main,
+.pill .grp,
+.q-head,
+.q-foot,
+.toast .acts,
+.strip .title,
+.sb-right,
+.cell .ph1, .cell .ph2,
+.claude-hint { display: flex; align-items: center; }
+
 /* ============ the grid ============ */
 .app {
   --sb-w: var(--k-size-sidebar);
@@ -46,7 +83,7 @@
   grid-area: top; display: flex; align-items: center; gap: var(--k-space-2); padding-left: var(--k-space-7);
   background: var(--k-bg-chrome); border-bottom: 1px solid var(--k-border-subtle); user-select: none;
 }
-.brand { display: flex; align-items: center; gap: var(--k-space-5); width: calc(var(--sb-w) - var(--k-space-7)); min-width: 0; color: var(--k-text-primary); }
+.brand { gap: var(--k-space-5); width: calc(var(--sb-w) - var(--k-space-7)); min-width: 0; color: var(--k-text-primary); }
 .brand .mark { width: 30px; height: 30px; }
 .brand b { font-size: 19px; font-weight: var(--k-fw-semibold); letter-spacing: -0.015em; }
 .app[data-sidebar="collapsed"] .brand b { display: none; }
@@ -56,7 +93,7 @@
   background: var(--k-surface-selected); color: var(--k-text-accent); border: 1px solid var(--k-border-accent); font-weight: var(--k-fw-medium);
 }
 /* The right of the bar: the theme, the bell, and the Windows caption buttons (plan Task 11). */
-.top-right { margin-left: auto; display: flex; align-items: center; gap: var(--k-space-3); height: 100%; }
+.top-right { margin-left: auto; gap: var(--k-space-3); height: 100%; }
 /* Windows' caption buttons, flush right, full height; close red on hover as Windows does. */
 .caption { display: flex; height: 100%; margin-left: var(--k-space-3); }
 .caption button {
@@ -74,7 +111,7 @@
 }
 /* Ambient light off (Customize): the flat panel. */
 :root[data-ambient="off"] .sidebar { background: var(--k-surface-1); }
-.side-head { display: flex; align-items: center; justify-content: space-between; padding: 0 var(--k-space-3) var(--k-space-5) var(--k-space-4); }
+.side-head { justify-content: space-between; padding: 0 var(--k-space-3) var(--k-space-5) var(--k-space-4); }
 .side-head h2 { margin: 0; font-size: var(--k-fs-lg); font-weight: var(--k-fw-semibold); }
 .projects { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; overflow-y: auto; min-height: 0; }
 .proj {
@@ -84,10 +121,10 @@
 .proj:hover { background: var(--k-surface-hover); color: var(--k-text-primary); }
 .proj[aria-current="true"] { background: var(--k-surface-selected); border-color: var(--k-border-accent); color: var(--k-text-primary); }
 .proj .txt { flex: 1; min-width: 0; display: grid; gap: var(--k-space-1); line-height: 1.25; }
-.proj .l1 { display: flex; align-items: center; gap: var(--k-space-3); min-width: 0; height: 20px; }
-.proj .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--k-fw-medium); color: var(--k-text-primary); }
+.proj .l1 { gap: var(--k-space-3); min-width: 0; height: 20px; }
+.proj .name { flex: 1; min-width: 0; font-weight: var(--k-fw-medium); color: var(--k-text-primary); }
 .proj[aria-current="true"] .name { font-weight: var(--k-fw-semibold); }
-.proj .line { display: flex; align-items: center; gap: var(--k-space-3); font-size: var(--k-fs-xs); color: var(--k-text-secondary); white-space: nowrap; overflow: hidden; }
+.proj .line { gap: var(--k-space-3); font-size: var(--k-fs-xs); color: var(--k-text-secondary); white-space: nowrap; overflow: hidden; }
 .proj .line span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .proj .ico { position: relative; display: grid; flex: none; }
 
@@ -162,15 +199,15 @@
   grid-template-rows: var(--k-size-header) var(--k-size-tabrow) minmax(0, 1fr);
   padding: 0 var(--k-space-7) var(--k-space-6);
 }
-.header { display: flex; align-items: center; gap: var(--k-space-5); min-width: 0; }
-.crumbs { display: flex; align-items: center; gap: var(--k-space-6); min-width: 0; }
-.crumbs .proj-name { display: flex; align-items: center; gap: var(--k-space-5); font-size: var(--k-fs-xl); font-weight: var(--k-fw-semibold); letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.crumbs .path { display: flex; align-items: center; gap: var(--k-space-5); color: var(--k-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.header { gap: var(--k-space-5); min-width: 0; }
+.crumbs { gap: var(--k-space-6); min-width: 0; }
+.crumbs .proj-name { gap: var(--k-space-5); font-size: var(--k-fs-xl); font-weight: var(--k-fw-semibold); letter-spacing: -0.01em; }
+.crumbs .path { gap: var(--k-space-5); color: var(--k-text-secondary); }
 .crumbs .slash { color: var(--k-text-muted); }
-.header-right { margin-left: auto; display: flex; align-items: center; gap: var(--k-space-5); flex: none; }
+.header-right { margin-left: auto; gap: var(--k-space-5); flex: none; }
 
-.tabrow { display: flex; align-items: center; gap: var(--k-space-3); min-width: 0; padding-bottom: var(--k-space-3); }
-.tab-actions { display: flex; align-items: center; gap: var(--k-space-3); flex: none; }
+.tabrow { gap: var(--k-space-3); min-width: 0; padding-bottom: var(--k-space-3); }
+.tab-actions { gap: var(--k-space-3); flex: none; }
 
 .stage { display: grid; min-width: 0; min-height: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 /* The terminal panel, in the terminal's own colours (Customize: Terminal colours; main.ts puts
@@ -190,7 +227,7 @@
   box-shadow: var(--k-shadow-1);
 }
 .app[data-layout="focus"] .rail { display: none; }
-.rail h2 { margin: 0 0 var(--k-space-4); font-size: var(--k-fs-lg); font-weight: var(--k-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rail h2 { margin: 0 0 var(--k-space-4); font-size: var(--k-fs-lg); font-weight: var(--k-fw-semibold); }
 .rail .note { margin: 0; color: var(--k-text-muted); font-size: var(--k-fs-sm); }
 /* The rail scrolls on its own; the cards and the activity list never move the terminal. */
 .rail-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--k-space-4); }
@@ -221,12 +258,12 @@
 .rail .ava .st-done.ava-st { background: var(--k-status-done); box-shadow: 0 0 0 2px var(--k-surface-2); }
 .rail .ava .st-error.ava-st { background: var(--k-status-error); }
 .rail .card .row1 { display: flex; align-items: baseline; gap: var(--k-space-4); min-width: 0; }
-.rail .card .row1 .title { font-weight: var(--k-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rail .card .row1 .title { font-weight: var(--k-fw-semibold); min-width: 0; }
 .rail .card .row1 .program { color: var(--k-text-muted); font-size: var(--k-fs-sm); white-space: nowrap; }
-.rail .card .row2 { display: flex; align-items: center; gap: var(--k-space-3); min-width: 0; font-size: var(--k-fs-sm); color: var(--k-text-secondary); }
+.rail .card .row2 { gap: var(--k-space-3); min-width: 0; font-size: var(--k-fs-sm); color: var(--k-text-secondary); }
 .rail .card .row2 .word { flex: none; white-space: nowrap; }
 .rail .card.needs .row2 .word { color: var(--k-status-attention); font-weight: var(--k-fw-semibold); }
-.rail .card .row2 .topic { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rail .card .row2 .topic { min-width: 0; }
 .rail .card .row2 .topic::before { content: "· "; color: var(--k-text-muted); }
 .rail .card .more { position: absolute; top: var(--k-space-4); right: var(--k-space-4); width: 28px; height: 28px; opacity: 0; }
 .rail .card:hover .more, .rail .card:focus-within .more, .rail .card .more[aria-expanded="true"] { opacity: 1; }
@@ -234,7 +271,7 @@
 .rail .activity { display: grid; gap: var(--k-space-4); }
 .rail .activity li { display: grid; grid-template-columns: auto 10px minmax(0, 1fr); gap: var(--k-space-4); align-items: center; }
 .rail .activity .what { display: flex; gap: var(--k-space-2); min-width: 0; }
-.rail .activity .what .name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rail .activity .what .name { min-width: 0; }
 .rail .activity .what .word { flex: none; white-space: nowrap; color: var(--k-text-primary); }
 
 .rail .activity time { color: var(--k-text-muted); font-variant-numeric: tabular-nums; }
@@ -246,7 +283,7 @@
   background: var(--k-bg-chrome); border-top: 1px solid var(--k-border-subtle); font-size: var(--k-fs-xs); color: var(--k-text-secondary);
 }
 .sb { display: inline-flex; align-items: center; gap: var(--k-space-3); height: 24px; padding: 0 var(--k-space-4); border-radius: var(--k-radius-sm); white-space: nowrap; }
-.sb-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--k-space-1); height: 100%; }
+.sb-main { flex: 1; min-width: 0; gap: var(--k-space-1); height: 100%; }
 
 /* ============ header: breadcrumb and the status pill ============ */
 .crumbs .proj-name { border: 0; background: transparent; color: var(--k-text-primary); padding: var(--k-space-2) var(--k-space-3); margin-left: calc(-1 * var(--k-space-3)); border-radius: var(--k-radius-md); cursor: pointer; min-width: 0; }
@@ -260,7 +297,7 @@
   color: var(--k-text-primary); font-weight: var(--k-fw-medium); white-space: nowrap; cursor: pointer;
 }
 .pill:hover { border-color: var(--k-border-strong); }
-.pill .grp { display: flex; align-items: center; gap: 7px; }
+.pill .grp { gap: 7px; }
 .pill .dot-sep { color: var(--k-text-muted); margin-right: var(--k-space-1); }
 .pill .st-attention { box-shadow: 0 0 0 2px var(--k-surface-2), 0 0 0 3.5px var(--k-status-attention); margin: 0 2px; }
 /* A new Needs you: the ring on its glyph plays twice (700 ms each), then stops. */
@@ -287,7 +324,7 @@
 }
 .menu-row:hover, .menu-row:focus-visible { background: var(--k-surface-hover); }
 .menu-row[aria-checked="true"] .lbl { color: var(--k-text-accent); font-weight: var(--k-fw-semibold); }
-.menu-row .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-row .lbl { flex: 1; min-width: 0; }
 .menu-row .hint { color: var(--k-text-muted); font-size: var(--k-fs-xs); white-space: nowrap; }
 .menu-title { font-size: var(--k-fs-xs); font-weight: var(--k-fw-semibold); color: var(--k-text-muted); padding: var(--k-space-4) var(--k-space-5) var(--k-space-2); }
 .customize { height: 36px; gap: var(--k-space-4); }
@@ -298,7 +335,7 @@
 
 /* ============ the attention queue ============ */
 .queue { width: var(--k-size-peek-w); padding: 0; display: flex; flex-direction: column; max-height: min(640px, calc(100vh - var(--k-size-topbar) - var(--k-size-statusbar) - 24px)); }
-.q-head { display: flex; align-items: center; gap: var(--k-space-2); padding: var(--k-space-4) var(--k-space-4) 0 var(--k-space-7); border-bottom: 1px solid var(--k-border-subtle); }
+.q-head { gap: var(--k-space-2); padding: var(--k-space-4) var(--k-space-4) 0 var(--k-space-7); border-bottom: 1px solid var(--k-border-subtle); }
 .q-head h4 { margin: 0 var(--k-space-6) 0 0; font-size: var(--k-fs-md); font-weight: var(--k-fw-semibold); padding-bottom: var(--k-space-4); }
 .q-tabs { display: flex; flex: 1; }
 .q-tab { height: 34px; padding: 0 var(--k-space-5); border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--k-text-secondary); font-weight: var(--k-fw-medium); font-size: var(--k-fs-sm); cursor: pointer; }
@@ -311,14 +348,14 @@
 .q-item { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: var(--k-space-2) var(--k-space-6); align-items: center; padding: var(--k-space-5); border-radius: var(--k-radius-md); }
 .q-item:hover { background: var(--k-surface-hover); }
 .q-item .st { justify-self: center; }
-.q-item .t { font-weight: var(--k-fw-semibold); font-size: var(--k-fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.q-item .t { font-weight: var(--k-fw-semibold); font-size: var(--k-fs-sm); }
 .q-item .t span { color: var(--k-text-muted); font-weight: var(--k-fw-regular); }
 .q-item .d { grid-column: 2 / -1; color: var(--k-text-secondary); font-size: var(--k-fs-sm); }
 .q-item time { font-size: var(--k-fs-xs); color: var(--k-text-muted); font-variant-numeric: tabular-nums; }
 .q-item .acts { grid-column: 2 / -1; display: flex; gap: var(--k-space-3); margin-top: var(--k-space-3); }
 .q-item .acts .btn { height: 28px; font-size: var(--k-fs-sm); padding: 0 var(--k-space-5); }
 .q-empty { margin: 0; padding: var(--k-space-8) var(--k-space-6); color: var(--k-text-muted); font-size: var(--k-fs-sm); }
-.q-foot { display: flex; align-items: center; justify-content: flex-end; padding: var(--k-space-4) var(--k-space-6); border-top: 1px solid var(--k-border-subtle); }
+.q-foot { justify-content: flex-end; padding: var(--k-space-4) var(--k-space-6); border-top: 1px solid var(--k-border-subtle); }
 .q-foot .btn { height: 28px; color: var(--k-text-accent); font-size: var(--k-fs-sm); }
 .q-foot .q-hint { margin-right: auto; color: var(--k-text-muted); font-size: var(--k-fs-xs); }
 .q-foot kbd { font-family: var(--k-font-mono); font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
@@ -343,7 +380,7 @@
 .toast .tx { padding-top: 1px; min-width: 0; }
 .toast b { display: block; font-weight: var(--k-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .toast small { display: block; color: var(--k-text-secondary); font-size: var(--k-fs-sm); margin-top: var(--k-space-1); }
-.toast .acts { grid-column: 2 / -1; display: flex; align-items: center; gap: var(--k-space-3); margin-top: var(--k-space-5); }
+.toast .acts { grid-column: 2 / -1; gap: var(--k-space-3); margin-top: var(--k-space-5); }
 .toast .acts .btn { height: 28px; font-size: var(--k-fs-sm); padding: 0 var(--k-space-6); }
 .toast .more { margin-left: auto; margin-right: var(--k-space-3); font-size: var(--k-fs-xs); color: var(--k-text-muted); }
 @keyframes k-rise { from { opacity: 0; transform: translateY(8px); } }
@@ -354,7 +391,7 @@
   display: flex; align-items: center; gap: var(--k-space-6); height: 46px; padding: 0 var(--k-space-5) 0 var(--k-space-7); flex: none;
   border-bottom: 1px solid var(--k-border-subtle); background: linear-gradient(180deg, var(--k-accent-tint), transparent 90%); color: var(--k-text-primary);
 }
-.strip .title { min-width: 0; display: flex; align-items: center; gap: var(--k-space-5); color: var(--k-text-accent); font-weight: var(--k-fw-semibold); font-size: var(--k-fs-lg); white-space: nowrap; }
+.strip .title { min-width: 0; gap: var(--k-space-5); color: var(--k-text-accent); font-weight: var(--k-fw-semibold); font-size: var(--k-fs-lg); white-space: nowrap; }
 .strip .tt { overflow: hidden; text-overflow: ellipsis; }
 .strip .role { flex: none; color: var(--k-text-secondary); white-space: nowrap; padding-left: var(--k-space-6); border-left: 1px solid var(--k-border-default); }
 .strip .more { margin-left: auto; width: 30px; height: 30px; }
@@ -370,7 +407,7 @@
 @media (prefers-reduced-motion: reduce) { .tab.pulse::after { animation: none; } }
 
 /* ============ status bar: counts and the layout switcher ============ */
-.sb-right { margin-left: auto; display: flex; align-items: center; }
+.sb-right { margin-left: auto; }
 .sb-layout { display: inline-flex; align-items: center; gap: var(--k-space-3); }
 .sb-layout .lbl { color: var(--k-text-muted); }
 .sb-seg { display: inline-flex; gap: 1px; border-radius: var(--k-radius-sm); border: 1px solid var(--k-border-default); background: var(--k-bg-canvas); }
@@ -403,13 +440,13 @@
 /* One row: the title takes the room and is cut last; the project is cut first, and hides in a
    narrow pane; the badge, the input owner's pill, the lock and the menu keep their place. */
 .cell { container-type: inline-size; }
-.cell .ph1, .cell .ph2 { display: flex; align-items: center; gap: var(--k-space-4); min-width: 0; }
+.cell .ph1, .cell .ph2 { gap: var(--k-space-4); min-width: 0; }
 .cell .ph1 { flex: 1; }
 .cell .ph2 { flex: none; gap: var(--k-space-2); }
 .cell .ph1 > :not(b):not(.proj-l) { flex: none; }
-.cell .ph1 b { flex: 0 1 auto; font-weight: var(--k-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 3em; }
+.cell .ph1 b { flex: 0 1 auto; font-weight: var(--k-fw-semibold); min-width: 3em; }
 .cell.typing .ph1 b { color: var(--k-text-accent); }
-.cell .proj-l { flex: 0 1000 auto; color: var(--k-text-secondary); font-size: var(--k-fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cell .proj-l { flex: 0 1000 auto; color: var(--k-text-secondary); font-size: var(--k-fs-sm); min-width: 0; }
 @container (max-width: 480px) { .cell .proj-l { display: none; } }
 /* Very narrow: the input owner's pill keeps its icon (the pane's name and title say the words). */
 @container (max-width: 400px) { .cell .typing-here .t, .cell .watchb .t { display: none; } .cell .typing-here, .cell .watchb { padding: 0 var(--k-space-3); } }
@@ -424,17 +461,14 @@
 .cell .ph2 .icon-btn { width: 26px; height: 22px; border-radius: var(--k-radius-sm); }
 .cell .ph2 .icon-btn .i { width: 15px; height: 15px; }
 .cell .ph2 .icon-btn[aria-pressed="true"] { color: var(--k-text-primary); background: var(--k-surface-hover); box-shadow: inset 0 0 0 1px var(--k-border-strong); }
-/* The one-time hint about Claude Code's own colours, when the terminal turns light (no focus taken). */
-.claude-hint {
-  position: absolute; right: var(--k-space-7); bottom: var(--k-space-7); display: flex; align-items: center; gap: var(--k-space-5); max-width: 440px;
-  padding: var(--k-space-4) var(--k-space-4) var(--k-space-4) var(--k-space-6); border-radius: var(--k-radius-md); background: var(--k-surface-3);
+/* The notes over the terminal: Watch only's refusal, and the hint about Claude Code's colours. */
+.claude-hint, .watch-note {
+  position: absolute; bottom: var(--k-space-7); border-radius: var(--k-radius-md); background: var(--k-surface-3);
   border: 1px solid var(--k-border-strong); color: var(--k-text-primary); font-size: var(--k-fs-sm); box-shadow: var(--k-shadow-2);
 }
-.watch-note {
-  position: absolute; left: 50%; bottom: var(--k-space-7); transform: translateX(-50%); padding: var(--k-space-3) var(--k-space-6);
-  border-radius: var(--k-radius-md); background: var(--k-surface-3); border: 1px solid var(--k-border-strong); color: var(--k-text-primary);
-  font-size: var(--k-fs-sm); white-space: nowrap; box-shadow: var(--k-shadow-2);
-}
+/* The hint, when the terminal turns light (no focus taken). */
+.claude-hint { right: var(--k-space-7); gap: var(--k-space-5); max-width: 440px; padding: var(--k-space-4) var(--k-space-4) var(--k-space-4) var(--k-space-6); }
+.watch-note { left: 50%; transform: translateX(-50%); padding: var(--k-space-3) var(--k-space-6); white-space: nowrap; }
 .split-btn { gap: var(--k-space-3); }
 .split-btn[aria-pressed="true"] { color: var(--k-text-accent); border-color: var(--k-border-accent); }
 .split-menu .menu-row { height: 46px; }
