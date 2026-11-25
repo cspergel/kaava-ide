@@ -167,10 +167,10 @@
     },
     {
      "check": "rail",
-     "app": "#0a1426",
+     "app": "#0e192e",
      "prototype": "#0e192e",
-     "deltaE": 3.32,
-     "ok": false
+     "deltaE": 0.0,
+     "ok": true
     },
     {
      "check": "status bar",
@@ -348,7 +348,193 @@
  },
  {
   "name": "customize-layout",
-  "status": "not built"
+  "status": "built",
+  "checks": {
+   "layout": [
+    {
+     "check": "top bar height",
+     "app": 48,
+     "prototype": 48,
+     "ok": true
+    },
+    {
+     "check": "sidebar width",
+     "app": 228,
+     "prototype": 228,
+     "ok": true
+    },
+    {
+     "check": "header height",
+     "app": 52,
+     "prototype": 52,
+     "ok": true
+    },
+    {
+     "check": "tab row height",
+     "app": 40,
+     "prototype": 40,
+     "ok": true
+    },
+    {
+     "check": "rail width",
+     "app": 284,
+     "prototype": 284,
+     "ok": true
+    },
+    {
+     "check": "status bar height",
+     "app": 30,
+     "prototype": 30,
+     "ok": true
+    },
+    {
+     "check": "terminal panel left",
+     "app": 244,
+     "prototype": 244,
+     "ok": true
+    },
+    {
+     "check": "terminal panel top",
+     "app": 140,
+     "prototype": 140,
+     "ok": true
+    },
+    {
+     "check": "terminal panel width",
+     "app": 888,
+     "prototype": 888,
+     "ok": true
+    },
+    {
+     "check": "terminal panel height",
+     "app": 718,
+     "prototype": 718,
+     "ok": true
+    },
+    {
+     "check": "project row height",
+     "app": 48,
+     "prototype": 48,
+     "ok": true
+    },
+    {
+     "check": "project name size",
+     "app": 13,
+     "prototype": 14,
+     "ok": true
+    },
+    {
+     "check": "sidebar heading size",
+     "app": 15,
+     "prototype": 15,
+     "ok": true
+    },
+    {
+     "check": "tab height",
+     "app": 34,
+     "prototype": 34,
+     "ok": true
+    },
+    {
+     "check": "tab text size",
+     "app": 13,
+     "prototype": 14,
+     "ok": true
+    },
+    {
+     "check": "terminal strip height",
+     "app": 46,
+     "prototype": 46,
+     "ok": true
+    },
+    {
+     "check": "rail heading size",
+     "app": 15,
+     "prototype": 15,
+     "ok": true
+    },
+    {
+     "check": "rail card height",
+     "app": 68,
+     "prototype": 115.59375,
+     "ok": false
+    },
+    {
+     "check": "status bar text size",
+     "app": 12,
+     "prototype": 12,
+     "ok": true
+    },
+    {
+     "check": "brand mark width",
+     "app": 30,
+     "prototype": 30,
+     "ok": true
+    },
+    {
+     "check": "brand word size",
+     "app": 19,
+     "prototype": 19,
+     "ok": true
+    },
+    {
+     "check": "Customize height",
+     "app": 36,
+     "prototype": 36,
+     "ok": true
+    },
+    {
+     "check": "pill height",
+     "app": 34,
+     "prototype": 34,
+     "ok": true
+    }
+   ],
+   "colour": [
+    {
+     "check": "top bar",
+     "app": "#071224",
+     "prototype": "#071224",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "sidebar",
+     "app": "#0a1426",
+     "prototype": "#0a1426",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "header",
+     "app": "#020914",
+     "prototype": "#020914",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "rail",
+     "app": "#0e192e",
+     "prototype": "#0e192e",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "status bar",
+     "app": "#071224",
+     "prototype": "#071224",
+     "deltaE": 0.0,
+     "ok": true
+    },
+    {
+     "check": "terminal",
+     "app": "#071227",
+     "prototype": "#121e34",
+     "deltaE": 5.71,
+     "ok": false
+    }
+   ]
+  }
  },
  {
   "name": "plan-preview",
@@ -526,10 +712,10 @@
     },
     {
      "check": "rail",
-     "app": "#0a1426",
+     "app": "#0e192e",
      "prototype": "#0e192e",
-     "deltaE": 3.32,
-     "ok": false
+     "deltaE": 0.0,
+     "ok": true
     },
     {
      "check": "status bar",
@@ -716,10 +902,10 @@
     },
     {
      "check": "rail",
-     "app": "#f7f3ea",
+     "app": "#fdfbf6",
      "prototype": "#fdfbf6",
-     "deltaE": 3.49,
-     "ok": false
+     "deltaE": 0.0,
+     "ok": true
     },
     {
      "check": "status bar",
@@ -730,10 +916,10 @@
     },
     {
      "check": "terminal",
-     "app": "#071227",
+     "app": "#fcfaf5",
      "prototype": "#071227",
-     "deltaE": 0.0,
-     "ok": true
+     "deltaE": 94.47,
+     "ok": false
     }
    ]
   }
@@ -906,10 +1092,10 @@
     },
     {
      "check": "rail",
-     "app": "#0a1426",
+     "app": "#0e192e",
      "prototype": "#0e192e",
-     "deltaE": 3.32,
-     "ok": false
+     "deltaE": 0.0,
+     "ok": true
     },
     {
      "check": "status bar",
@@ -1096,10 +1282,10 @@
     },
     {
      "check": "rail",
-     "app": "#0a1426",
+     "app": "#0e192e",
      "prototype": "#0e192e",
-     "deltaE": 3.32,
-     "ok": false
+     "deltaE": 0.0,
+     "ok": true
     },
     {
      "check": "status bar",
