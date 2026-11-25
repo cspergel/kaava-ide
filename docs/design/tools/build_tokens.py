@@ -206,7 +206,7 @@ def flat(theme: dict) -> dict:
 
 
 SURFACES = ["color.bg.canvas", "color.bg.chrome", "color.surface.1", "color.surface.2",
-            "color.surface.3", "color.surface.hover", "color.surface.selected"]
+            "color.surface.3", "color.surface.hover", "color.surface.selected", "color.surface.selectedHi"]
 TEXT_PAIRS = [  # (foreground, minimum) checked against every UI surface
     ("color.text.primary", 4.5), ("color.text.secondary", 4.5), ("color.text.muted", 4.5),
     ("color.text.accent", 4.5),
@@ -277,6 +277,9 @@ def report() -> tuple[str, int]:
         r = ratio(t["color.text.accent"], t["color.accent.quiet"])
         fails += 0 if r >= 4.5 else 1
         lines.append(f"Quiet gold button: text.accent on accent.quiet = **{r:.2f}** {'pass' if r >= 4.5 else 'FAIL'} (4.5)")
+        r = ratio(t["color.text.accent"], t["color.accent.quietHover"])
+        fails += 0 if r >= 4.5 else 1
+        lines.append(f"Quiet gold button, hovered: text.accent on accent.quietHover = **{r:.2f}** {'pass' if r >= 4.5 else 'FAIL'} (4.5)")
         r = ratio(t["color.text.primary"], t["color.accent.quiet"])
         lines.append(f"Quiet gold button: text.primary on accent.quiet = **{r:.2f}**")
         bg = t["terminal.background"]

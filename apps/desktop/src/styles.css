@@ -10,20 +10,26 @@ body {
 }
 button { font: inherit; color: inherit; }
 
-/* Session tabs (main.ts creates them; only the current project's are shown). */
-.tabs { display: flex; align-items: center; gap: var(--k-space-3); flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+::selection { background: var(--k-accent-tint-strong); }
+
+/* Session tabs (main.ts creates them; only the current project's are shown). The padding (taken
+   back by the margin) keeps the tabs' lit edges, shadows and focus rings inside the scroller. */
+.tabs { display: flex; align-items: center; gap: var(--k-space-3); flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; margin: -4px -4px -6px; padding: 4px 4px 6px; }
 .tab {
   position: relative; display: flex; align-items: center; gap: var(--k-space-4); height: 34px; padding: 0 var(--k-space-4) 0 var(--k-space-6); flex: none;
-  border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); background: var(--k-surface-2);
+  border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); background: var(--raise);
+  box-shadow: var(--hl), var(--k-shadow-1);
   color: var(--k-text-secondary); font-weight: var(--k-fw-medium); cursor: pointer; white-space: nowrap;
 }
 .tab[hidden] { display: none; }
-.tab:hover { color: var(--k-text-primary); border-color: var(--k-border-strong); }
-.tab.active { color: var(--k-text-primary); border-color: var(--k-accent-base); background: linear-gradient(180deg, var(--k-accent-tint), transparent), var(--k-surface-2); }
+.tab:hover { color: var(--k-text-primary); border-color: var(--k-border-strong); background: var(--k-surface-hover); }
+/* The shown tab: the selected gold fill, a warm top edge and a short glow under it. */
+.tab.active { color: var(--k-text-primary); border-color: var(--k-accent-base); background: var(--lit); box-shadow: var(--hl-gold), 0 2px 8px -3px var(--k-accent-glow); }
 /* A hidden tab with output it has not shown yet. */
 .tab.activity .label::after { content: " \2022"; color: var(--k-accent-base); }
 .tab .close { display: grid; place-items: center; width: 22px; height: 22px; border-radius: var(--k-radius-sm); color: var(--k-text-muted); }
 .tab .close:hover { background: var(--k-surface-hover); color: var(--k-text-primary); }
+.tab.active .close:hover { background: var(--k-accent-quiet-hover); }
 
 /* The terminals. */
 .panes { position: relative; flex: 1; min-height: 0; background: var(--k-surface-terminal); }
@@ -37,7 +43,7 @@ button { font: inherit; color: inherit; }
 .pane.measure { display: block; visibility: hidden; pointer-events: none; }
 /* The connection is down: input is not sent until it is back. */
 .panes.offline .pane { opacity: 0.55; }
-:focus-visible { outline: 2px solid var(--k-focus); outline-offset: 1px; }
+:focus-visible { outline: 2px solid var(--k-focus); outline-offset: 2px; }
 
 /* The two-pane split (plan Task 15; #paneheads draws each pane's header and frame over these).
    Each pane sits in its half of the stage, below its 58 px header, with a gutter between them. */

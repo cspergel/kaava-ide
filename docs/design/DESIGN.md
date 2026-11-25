@@ -459,7 +459,7 @@ Kaava must never steal keys that the shell or Claude Code expects (terminal pari
 
 ## 10. Accessibility
 
-**Contrast targets:** WCAG AA. Text and status text ≥ 4.5:1. Focus rings, icons and control boundaries ≥ 3:1 (1.4.11). The ratios come from `tools/build_tokens.py`, which checks each colour against every UI surface (canvas, chrome, surface 1–3, hover, selected) and reports the worst case. **Re-checked 2026-11-23 for round 2** (tokens v0.3.0). The script now also checks the lit-row tints (the status colour, primary and secondary text on each), the solid badges, the edge and folder colours at 3:1, the new `status.review`, and every ANSI colour at the unfocused-pane opacity. **0 pairs fail.**
+**Contrast targets:** WCAG AA. Text and status text ≥ 4.5:1. Focus rings, icons and control boundaries ≥ 3:1 (1.4.11). The ratios come from `tools/build_tokens.py`, which checks each colour against every UI surface (canvas, chrome, surface 1–3, hover, selected, and since the second polish pass the lit end of the selected fill, `surface.selectedHi`) and reports the worst case; it also checks the quiet gold button hovered. **Re-checked 2026-11-23 for round 2** (tokens v0.3.0). The script now also checks the lit-row tints (the status colour, primary and secondary text on each), the solid badges, the edge and folder colours at 3:1, the new `status.review`, and every ANSI colour at the unfocused-pane opacity. **0 pairs fail.**
 
 | Pair (worst surface) | Dark | Light |
 |---|---|---|
@@ -508,7 +508,7 @@ All pass. `brightBlack` (dim text) is kept at AA on purpose; most terminal theme
 | Rule | Budget |
 |---|---|
 | **Idle frames** | **0 fps** from the chrome when nothing changes. The one exception is the caret blink: xterm's blink (530ms steps), stopped when the window loses focus. The prototype stops it after 6 blinks to show that it can be bounded. |
-| Allowed animated properties | `opacity` and `transform` only (compositor-only). Colour transitions on hover, at most 120ms. |
+| Allowed animated properties | `opacity` and `transform` only (compositor-only). State transitions (hover, press, selection) on colour, background colour, border colour and box-shadow, at most 120ms (`dur.fast`, 0 under reduced motion), on chrome controls only; nothing transitions on the terminal panel. |
 | Durations | fast 120ms (hover, press, exits) · base 180ms (menus, popovers, Peek, toast) · slow 240ms (Studio sheet). Entrances use exponential ease-out; exits are faster than entrances. |
 | Layout changes | **Instant.** Preset switches, panel resizes, the rail collapsing and the team field appearing are never animated, because animating them would reflow the terminal every frame. |
 | Infinite animations | **None.** No spinners that rotate forever (the tests ring is a static fraction), no shimmer, no pulsing dots, no animated gradients or backgrounds. |
@@ -516,8 +516,8 @@ All pass. `brightBlack` (dim text) is kept at AA on purpose; most terminal theme
 | Split view | Unfocused panes use a static opacity (`effect.paneDim`). Moving the keyboard between panes is instant. |
 | Build Map | Static. Redrawn only on events: a plan-file change (file watcher), a task event, a click, a scrub. Scrubbing redraws once per input event, with no tweening. |
 | Blur | **None.** No `backdrop-filter` anywhere. The palette scrim is a flat 45% tint. |
-| Glow and gradient | **Static only.** One gold frame on the panel that owns input (`shadow.activePanel`, with a vertical offset). A gold wash at 12% on the active tab and the terminal title strip. The warm corner light in the sidebar is painted once and can be turned off. |
-| Shadows | Three neutral elevation levels (cards, popovers, toast/sheet), all with vertical offset. |
+| Glow and gradient | **Static only.** One gold frame on the panel that owns input (`shadow.activePanel`, with a vertical offset). A gold wash on the terminal title strip. The warm corner light in the sidebar is painted once and can be turned off. Since the second polish pass (the user: "it feels flat"), the selected things are lit gold: the current project, tab, rail card, Terminal view, pressed preset and the empty state's tile take the selected fill (`surface.selectedHi` to `surface.selected`, text checked on both), a warm top edge (`edge.gold`) and a short gold light under them (`shadow.glow`, or a smaller one from `accent.glow` where the row is too short), always offset down, never a halo; Customize, the header's one gold control, glows the same way. The sidebar and the rail are tonal planes: a shade lighter at the top (surface 2 to 1, surface 3 to 2). |
+| Shadows | Neutral levels, all with vertical offset: controls (`shadow.1`: buttons, tabs, the pill), cards (`shadow.raised`: rail cards), floating planes (`shadow.panel`: the rail), and the top plane (`shadow.3`: popovers, menus, the toast). Every raised surface has a 1px lit top edge (`edge.highlight`); a pressed control sinks (`shadow.pressed`); the layout switcher is a sunken well. Shadows and gradients are on chrome only, never on the terminal panel or the xterm canvas. |
 | Live previews | Peek ≤ 4 fps while open. Preview grid ≤ 2 fps per tile. Both are 0 when hidden, minimised or scrolled away. |
 | Status updates | Batched to at most 4 UI updates/s per project. Counters update in place, with no count-up animation. |
 | Reduced motion | All durations become 0; the arrival ring, row pulse, highlights and caret blink are off. |
