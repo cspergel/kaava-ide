@@ -11,7 +11,14 @@ import { stubBrowser } from './testing/dom-terminal';
 
 /** What `caret_blink` answers (lib.rs): Windows' caret blink time, or null for no blinking. */
 const caret = vi.hoisted(() => ({ reply: (): Promise<number | null> => Promise.resolve(530) }));
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async (cmd: string) => (cmd === 'caret_blink' ? caret.reply() : { port: 1, token: 'tok' })) }));
+/** Every Tauri command main.ts invoked, with its arguments. */
+const tauri = vi.hoisted(() => ({ calls: [] as Array<[string, unknown]> }));
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: vi.fn(async (cmd: string, args?: unknown) => {
+    tauri.calls.push([cmd, args]);
+    return cmd === 'caret_blink' ? caret.reply() : { port: 1, token: 'tok' };
+  }),
+}));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
 
 type Listener = (ev: { data?: unknown }) => void;
@@ -77,6 +84,7 @@ const INDEX_BODY = INDEX_HTML.replace(/^[\s\S]*<body>|<\/body>[\s\S]*$/g, '')
 /** Loads a fresh main.ts and returns its first socket, open and welcomed with `features`. */
 async function start(features: string[] | undefined): Promise<FakeSocket> {
   testStart = performance.now();
+  tauri.calls = [];
   vi.resetModules();
   FakeSocket.all = [];
   document.body.innerHTML = INDEX_BODY;
@@ -799,5 +807,35 @@ describe('main.ts marks the first output a shown tab drew (the UI perf harness t
     ws.receiveOutput(2, 'later');
     await new Promise((r) => setTimeout(r, 50));
     expect(marks()).toHaveLength(1);
+  });
+});
+
+describe('main.ts places the window once, where a supervisor that keeps state kept it', () => {
+  const placements = (): unknown[] => tauri.calls.filter(([cmd]) => cmd === 'place_window').map(([, args]) => args);
+  const W = { monitor: '\\\\.\\DISPLAY2', x: -1928, y: -8, width: 1600, height: 900, dpi: 144, maximized: true };
+
+  it('asks for its state after the list, and places the window with the saved placement, once', async () => {
+    const ws = await start(['focus', 'persist']);
+    const types = ws.sent.map((m) => m.type);
+    expect(types.filter((t) => t === 'load_state'), 'asked once').toHaveLength(1);
+    expect(types.indexOf('load_state'), 'load_state after the list: that list has no restored sessions').toBeGreaterThan(types.lastIndexOf('list'));
+    expect(ws.sent.at(-1)).toEqual({ type: 'load_state', client: 'desktop' });
+    expect(placements(), 'placed before the state came').toEqual([]);
+    ws.receive({ type: 'state', restore_mode: 'tabs_and_screens', retention_days: 7, window: W, tabs: [], settings: {} });
+    expect(placements()).toEqual([{ placement: W }]);
+    ws.receive({ type: 'state', restore_mode: 'tabs_and_screens', retention_days: 7, tabs: [], settings: {} });
+    expect(placements(), 'placed again').toEqual([{ placement: W }]);
+  });
+
+  it('a state with no window kept places it where Windows puts it', async () => {
+    const ws = await start(['persist']);
+    ws.receive({ type: 'state', restore_mode: 'tabs', retention_days: 7, tabs: [], settings: {} });
+    expect(placements()).toEqual([{ placement: null }]);
+  });
+
+  it('a supervisor that keeps no state is not asked, and the window is placed at once', async () => {
+    const ws = await start(['focus']);
+    expect(ws.sent.some((m) => m.type === 'load_state')).toBe(false);
+    expect(placements()).toEqual([{ placement: null }]);
   });
 });

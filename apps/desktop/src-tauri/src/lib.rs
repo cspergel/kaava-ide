@@ -1,16 +1,23 @@
 //! The Kaava window. Its job on the Rust side is to find or start the supervisor and tell the
 //! webview how to reach it (the webview then talks to the supervisor directly over WebSocket),
 //! and to set up the webview itself.
-use std::sync::Mutex;
+use std::{
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 pub mod desktop_log;
+pub mod placement;
 pub mod wt_font;
 
 use desktop_log::Exit;
-use kaava_ipc::{Endpoint, endpoint, launcher, paths};
+use kaava_ipc::{Endpoint, WindowPlacement, endpoint, launcher, paths};
 use serde::Serialize;
 use tauri::{
-    AppHandle, Config, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Config, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
     utils::config::{FrontendDist, WindowConfig},
 };
 
@@ -135,6 +142,98 @@ fn system_menu(window: tauri::WebviewWindow) {
     let _ = window;
 }
 
+/// How long the window waits, hidden, for the page to place it (`place_window`) before it is shown
+/// where Windows put it: Kaava always appears, supervisor or not.
+const PLACE_WAIT: Duration = Duration::from_millis(1500);
+
+/// The main window's placement, as the app keeps it: whether it has been shown (once, already
+/// placed), and what its own moves say to save ([`placement::Tracker`]).
+#[derive(Default)]
+struct Placing {
+    shown: AtomicBool,
+    tracker: Mutex<placement::Tracker>,
+}
+
+/// Shows the window, once: the first of `place_window` and the [`PLACE_WAIT`] fallback.
+fn show_once(window: &tauri::WebviewWindow) {
+    let placing = window.state::<Placing>();
+    if placing.shown.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Err(e) = window.show() {
+        eprintln!("could not show the window: {e}");
+    }
+}
+
+/// The monitors there are now, as [`placement::fit`] reads them.
+fn monitors_of(window: &tauri::WebviewWindow) -> Vec<placement::Monitor> {
+    let primary = window.primary_monitor().ok().flatten().and_then(|m| m.name().cloned());
+    window
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let work = m.work_area();
+            placement::Monitor {
+                name: m.name().cloned(),
+                work: placement::Rect { x: work.position.x, y: work.position.y, width: work.size.width, height: work.size.height },
+                dpi: dpi_of(m.scale_factor()),
+                primary: primary.is_some() && m.name() == primary.as_ref(),
+            }
+        })
+        .collect()
+}
+
+/// A scale factor (1.5) as a DPI (144).
+fn dpi_of(scale: f64) -> u32 {
+    (scale * 96.0).round().clamp(24.0, 1920.0) as u32
+}
+
+/// The page's answer to where the window goes (Phase 1 plan, Task 5): the placement the supervisor
+/// kept (`state.window`), or none. The window was built hidden; it is put there, fitted to the
+/// monitors there are now (`placement::fit`), maximized if it was, and only then shown. Once shown
+/// (by this or by the [`PLACE_WAIT`] fallback) it is never moved by this again.
+#[tauri::command]
+fn place_window(window: tauri::WebviewWindow, placement: Option<WindowPlacement>) {
+    if window.state::<Placing>().shown.load(Ordering::SeqCst) {
+        return;
+    }
+    if let Some(p) = placement.as_ref().and_then(|saved| placement::fit(saved, &monitors_of(&window))) {
+        let moved = window
+            .set_position(PhysicalPosition::new(p.rect.x, p.rect.y))
+            .and_then(|()| window.set_size(PhysicalSize::new(p.rect.width, p.rect.height)));
+        if let Err(e) = moved {
+            eprintln!("could not place the window: {e}");
+        }
+        window.state::<Placing>().tracker.lock().unwrap_or_else(|e| e.into_inner()).placed(p.rect);
+        if p.maximized
+            && let Err(e) = window.maximize()
+        {
+            eprintln!("could not maximize the window: {e}");
+        }
+    }
+    show_once(&window);
+}
+
+/// The window moved or was resized: what to save, told to the page (`kaava://placement`), which
+/// hands it to the supervisor. Nothing while it is minimized, and never the maximized rectangle as
+/// the normal one ([`placement::Tracker`]).
+fn track_placement(window: &tauri::WebviewWindow) {
+    let (Ok(pos), Ok(size), Ok(maximized), Ok(minimized)) = (window.outer_position(), window.inner_size(), window.is_maximized(), window.is_minimized()) else {
+        return;
+    };
+    let monitor = window.current_monitor().ok().flatten();
+    let name = monitor.as_ref().and_then(|m| m.name().cloned());
+    let dpi = monitor.as_ref().map_or(96, |m| dpi_of(m.scale_factor()));
+    let rect = placement::Rect { x: pos.x, y: pos.y, width: size.width, height: size.height };
+    let saved = window.state::<Placing>().tracker.lock().unwrap_or_else(|e| e.into_inner()).update(rect, maximized, minimized, name, dpi);
+    if let Some(p) = saved
+        && let Err(e) = window.emit_to(MAIN_WINDOW, "kaava://placement", &p)
+    {
+        eprintln!("could not tell the page the window's placement: {e}");
+    }
+}
+
 /// The system menu's commands (WM_SYSCOMMAND): SC_RESTORE, SC_MOVE, SC_SIZE, SC_MINIMIZE,
 /// SC_MAXIMIZE and SC_CLOSE.
 const SC_RESTORE: u32 = 0xF120;
@@ -250,7 +349,8 @@ pub fn run() {
         // First: a second Kaava focuses this window and exits before it builds anything.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| focus_main_window(app)))
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![ensure_supervisor, find_supervisor, caret_blink, terminal_font, system_menu])
+        .manage(Placing::default())
+        .invoke_handler(tauri::generate_handler![ensure_supervisor, find_supervisor, caret_blink, terminal_font, system_menu, place_window])
         .setup(|app| Ok(open_main_window(app.handle())?))
         .build(tauri::generate_context!());
     let app = match app {
@@ -297,6 +397,9 @@ fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
         .expect("tauri.conf.json defines the main window");
     let app_url = app_url(app.config(), &config, tauri::is_dev())?;
     config.url = WebviewUrl::External("about:blank".parse().expect("valid URL"));
+    // Built hidden: shown once, already where it was last (`place_window`), so it never flashes at
+    // its default place first.
+    config.visible = false;
     // Clipboard reads (right-click paste, `navigator.clipboard.readText`) without a prompt. No
     // general autofill (on by default in WebView2): it would offer suggestions on xterm.js's textarea.
     let window = WebviewWindowBuilder::from_config(app, &config)?.enable_clipboard_access().general_autofill_enabled(false).build()?;
@@ -324,6 +427,22 @@ fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
         let Some(change) = minimized.lock().unwrap_or_else(|e| e.into_inner()).update(now) else { return };
         if let Err(e) = handle.with_webview(move |webview| webview2::set_minimized(&webview, change)) {
             eprintln!("could not tell the webview the window was {}: {e}", if change { "minimized" } else { "restored" });
+        }
+    });
+    let placed = window.clone();
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+            track_placement(&placed);
+        }
+    });
+    // Kaava always appears: shown where Windows put it if the page has not placed it by then (no
+    // supervisor answered, or an older one that keeps no placement).
+    let fallback = window.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(PLACE_WAIT);
+        let w = fallback.clone();
+        if let Err(e) = fallback.run_on_main_thread(move || show_once(&w)) {
+            eprintln!("could not show the window: {e}");
         }
     });
     #[cfg(debug_assertions)]

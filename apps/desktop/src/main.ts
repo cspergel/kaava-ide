@@ -22,7 +22,8 @@ import './design/tokens.css';
 import './styles.css';
 import { TERMINAL_THEME } from './design/tokens';
 import { storedAmbient, storedTheme, type Theme } from './design/theme';
-import { FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SIGNALS, FEATURE_SNAPSHOT, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type SignalsMsg } from './protocol';
+import { FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type SignalsMsg, type WindowPlacement } from './protocol';
+import { PlacementSaver, Placer } from './placement';
 import { pasteText, rightClickAction } from './clipboard';
 import { stepTab, type AppAction } from './appkeys';
 import { decideKey } from './keyhandler';
@@ -146,6 +147,18 @@ const appWindow: AppWindow | null = (() => {
   }
 })();
 const warnWindow = (err: unknown): void => console.warn('a window call failed', err);
+
+/** This client's name in the supervisor's state (`load_state`, `save_window`, `save_layout`). */
+const STATE_CLIENT = 'desktop';
+/**
+ * The window's placement (placement.ts): placed once, at start, where the supervisor kept it (or
+ * where Windows puts it); its moves saved, a drag at a time, to a supervisor that keeps state.
+ */
+const placer = new Placer((placement) => void invoke('place_window', { placement }).catch(warnWindow));
+const placementSaver = new PlacementSaver((p) => {
+  if (link === 'open' && features.includes(FEATURE_PERSIST)) send(msg.saveWindow(STATE_CLIENT, p));
+});
+appWindow?.listen<WindowPlacement>('kaava://placement', (e) => placementSaver.queue(e.payload)).catch(warnWindow);
 
 /** Stores a preference; storage that throws leaves it for this run. */
 function remember(key: string, value: string): void {
@@ -1173,6 +1186,10 @@ function onServer(m: ServerMsg): void {
       setOffline(false);
       apply(policy.welcome(m.supervisor_version, socketToken ?? ''));
       send(msg.list());
+      // After the list: that list is today's, without restored sessions (protocol.ts, `persist`).
+      // Its reply places the window; a supervisor that keeps no state leaves it where Windows puts it.
+      if (features.includes(FEATURE_PERSIST)) send(msg.loadState(STATE_CLIENT));
+      else placer.placeOnce(null);
       break;
     case 'sessions':
       restore(m.sessions);
@@ -1231,6 +1248,9 @@ function onServer(m: ServerMsg): void {
       break;
     case 'signals':
       if (tabs.has(m.session_id)) store.feed({ type: 'signals', at: Date.now(), session: m.session_id, signals: sessionSignals(m) });
+      break;
+    case 'state':
+      placer.placeOnce(m.window ?? null);
       break;
   }
 }
