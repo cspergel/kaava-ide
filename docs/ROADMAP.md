@@ -53,6 +53,7 @@ Order agreed with the user. **R** marks a research step that must finish before 
   - `--resume`, `--continue`, `--session-id` and `--fork-session`;
   - how compaction shows up;
   - how to link a tab to its conversation **read-only**, with no flags and no config changes, to keep parity.
+  - **Researched on 2026-11-25** in `docs/research/2026-11-25-claude-sessions.md` (13 real prompts, scratch folders only). Link a tab through Claude's own per-process file `~/.claude/sessions/<pid>.json` (session id, cwd, busy/waiting/idle), matched by PID and process start time; watching the transcript folder is unreliable here because a plugin writes its own transcripts there. Resume runs `claude --resume <id>` in a fresh tab; the in-flight tool call is not rerun. Decisions for the user are listed there.
 - **Persistence:** sessions, engine snapshots and layout survive a supervisor restart and a reboot.
 - **Session recovery (user priority):**
   - one-click Resume of the exact Claude conversation with its screen;

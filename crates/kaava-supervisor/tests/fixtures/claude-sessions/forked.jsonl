@@ -1,0 +1,7 @@
+{"type": "ai-title", "aiTitle": "Ping 127.0.0.1 output", "sessionId": "2488c0af-87b6-4c99-9c91-69d76b18fc88"}
+{"type": "mode", "mode": "normal", "sessionId": "2488c0af-87b6-4c99-9c91-69d76b18fc88"}
+{"type": "permission-mode", "permissionMode": "auto", "sessionId": "2488c0af-87b6-4c99-9c91-69d76b18fc88"}
+{"type": "derived-from", "sessionId": "2488c0af-87b6-4c99-9c91-69d76b18fc88", "sessions": [{"type": "claude_code_session", "id": "b90ebdcd-269c-4177-876f-d8d847cb4370", "via": "clear"}, {"type": "claude_code_session", "id": "475f712f-ca6b-429a-b5e9-acf779222fa9", "via": "fork"}]}
+{"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-11-25T04:01:00.381Z", "sessionId": "2488c0af-87b6-4c99-9c91-69d76b18fc88", "content": "[queued prompt dropped]"}
+{"type": "queue-operation", "operation": "dequeue", "timestamp": "2026-11-25T04:01:00.382Z", "sessionId": "2488c0af-87b6-4c99-9c91-69d76b18fc88"}
+{"parentUuid": "f3eea3aa-1c6f-49ad-bce2-2736d9f3ac2d", "isSidechain": false, "type": "user", "isMeta": true, "uuid": "e10facb6-a47e-42f3-b0b8-23b334548766", "timestamp": "2026-11-25T03:57:33.444Z", "userType": "external", "entrypoint": "sdk-cli", "cwd": "C:\\Users\\USER\\scratch\\a", "sessionId": "2488c0af-87b6-4c99-9c91-69d76b18fc88", "version": "2.1.330", "gitBranch": "HEAD", "message": {"role": "user", "content": "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a reques…[truncated]"}}
