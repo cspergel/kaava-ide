@@ -1079,6 +1079,8 @@ struct Session {
     restored_ready: bool,
     /// A Claude tab's link (Task 10): told when its process ends.
     links: Option<Arc<LinkHub>>,
+    /// A Claude tab's process id (Resume's live check tells Kaava's own writers by it).
+    child_pid: Option<u32>,
 }
 
 /// Debug builds: `KAAVA_ENGINE_FAIL=1` makes every session's engine fail at its first use, to see
@@ -1122,6 +1124,7 @@ impl Session {
             restored_frame: None,
             restored_ready: false,
             links: None,
+            child_pid: None,
         }
     }
 
@@ -1549,6 +1552,14 @@ fn partial_utf8_tail(bytes: &[u8]) -> usize {
 }
 
 /// The waiter thread's exit callback (runs once, after the output has drained).
+fn resume_mode(mode: kaava_ipc::ResumeMode) -> claude_agent::resume::Mode {
+    match mode {
+        kaava_ipc::ResumeMode::Resume => claude_agent::resume::Mode::Resume,
+        kaava_ipc::ResumeMode::Fork => claude_agent::resume::Mode::Fork,
+        kaava_ipc::ResumeMode::Choose => claude_agent::resume::Mode::Choose,
+    }
+}
+
 /// Claude tabs' links (Task 10): the pid-file watch, each tab's link as last told, and the
 /// connections that watch them. A new conversation is a new `agent_links` row, written at once (a
 /// crash keeps the last id); a moved folder updates the row it has.
@@ -2087,7 +2098,13 @@ impl SessionManager {
     /// Refused ("supervisor is stopping") once [`Self::kill_all`] has started, and for an empty
     /// size; a larger one than [`MAX_COLS`] x [`MAX_ROWS`] is clamped ([`session_size`]). The
     /// session gets a stable key ([`SessionInfo::key`]), new and random.
-    pub fn spawn(&self, program: Program, mut spec: SpawnSpec) -> Result<SessionInfo> {
+    pub fn spawn(&self, program: Program, spec: SpawnSpec) -> Result<SessionInfo> {
+        self.spawn_linked(program, spec, None)
+    }
+
+    /// As [`Self::spawn`]; a Claude tab whose conversation is `known` (a Resume) is linked to it from
+    /// the start (L7).
+    fn spawn_linked(&self, program: Program, mut spec: SpawnSpec, known: Option<(String, Option<String>)>) -> Result<SessionInfo> {
         (spec.cols, spec.rows) = session_size(spec.cols, spec.rows)?;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let label = match program {
@@ -2146,9 +2163,79 @@ impl SessionManager {
 
         let info = self.start_process(id, info, &spec, true)?;
         if program == Program::Claude {
-            self.follow_link(id, &spec, None);
+            self.follow_link(id, &spec, known);
         }
         Ok(info)
+    }
+
+    /// Whether session `id`'s conversation may be resumed (Task 11): `resume_ready` or
+    /// `resume_refused`. Reads Claude's folder; waits for nothing else.
+    pub fn resume_check(&self, id: SessionId) -> kaava_ipc::ServerMsg {
+        let (conv, link_cwd, start) = self.resume_facts(id);
+        match self.checked(id, kaava_ipc::ResumeMode::Resume, conv.as_deref(), link_cwd.as_deref(), start.as_deref()) {
+            Ok(folder) => kaava_ipc::ServerMsg::ResumeReady { session_id: id, start_folder: start.as_deref() == Some(folder.as_str()), folder },
+            Err(refused) => *refused,
+        }
+    }
+
+    /// Resumes session `id`'s conversation in a fresh Claude tab (Task 11, D13): the checks again
+    /// (a writer may have started since the check), then `claude` with exactly
+    /// `resume::args(mode, id)`, in the checked folder (or the tab's start folder `folder`, when
+    /// its own is gone), the user's own environment, the old tab's size. `resumed`, or why not.
+    pub fn resume_agent(&self, id: SessionId, mode: kaava_ipc::ResumeMode, folder: Option<String>) -> Result<kaava_ipc::ServerMsg> {
+        use kaava_ipc::{ResumeMode, ResumeRefusal, ServerMsg};
+        let (conv, link_cwd, start) = self.resume_facts(id);
+        let folder = match self.checked(id, mode, conv.as_deref(), link_cwd.as_deref(), start.as_deref()) {
+            Ok(f) => f,
+            // Its folder is gone: the tab's own start folder, if that is what the user chose.
+            Err(r) if matches!(*r, ServerMsg::ResumeRefused { reason: ResumeRefusal::FolderMissing, .. }) && folder.is_some() && folder == start && folder.as_deref().is_some_and(|f| std::path::Path::new(f).is_dir()) => folder.unwrap(),
+            Err(refused) => return Ok(*refused),
+        };
+        let (key, (cols, rows)) = {
+            let map = self.sessions.lock().unwrap();
+            let s = map.get(&id).ok_or_else(|| anyhow!("no session {id}"))?;
+            (s.info.key.clone(), s.restored_size)
+        };
+        let args = claude_agent::resume::args(resume_mode(mode), conv.as_deref().unwrap_or_default());
+        let spec = crate::programs::resume_spec(folder.clone(), cols, rows, args).map_err(|e| anyhow!(e))?;
+        let known = (mode == ResumeMode::Resume).then(|| (conv.clone().unwrap_or_default(), Some(folder)));
+        let session = self.spawn_linked(Program::Claude, spec, known)?;
+        if let (Some(store), Some(new), Some(from)) = (&self.store, session.key.clone(), key) {
+            store.submit(move |db| log_failure("a resumed tab", records::session_resumed_from(db, &new, &from)));
+        }
+        Ok(ServerMsg::Resumed { from: id, session })
+    }
+
+    /// Session `id`'s conversation, the folder its link last named, and its start folder.
+    fn resume_facts(&self, id: SessionId) -> (Option<String>, Option<String>, Option<String>) {
+        let link = self.link_of(id);
+        let start = self.sessions.lock().unwrap().get(&id).and_then(|s| s.info.cwd.clone());
+        (link.as_ref().and_then(|l| l.conversation_id.clone()), link.and_then(|l| l.cwd), start)
+    }
+
+    /// The checks for `mode` (Fork's are Resume's without the live check: another writer is why it
+    /// forks; Choose needs only its start folder). The folder, or the refusal to send.
+    fn checked(&self, id: SessionId, mode: kaava_ipc::ResumeMode, conv: Option<&str>, link_cwd: Option<&str>, start: Option<&str>) -> std::result::Result<String, Box<kaava_ipc::ServerMsg>> {
+        use kaava_ipc::{ResumeMode, ResumeRefusal, ServerMsg};
+        let refuse = |reason, live_session, folder| Box::new(ServerMsg::ResumeRefused { session_id: id, reason, live_session, folder });
+        if mode == ResumeMode::Choose {
+            return start.filter(|f| std::path::Path::new(f).is_dir()).map(str::to_owned).ok_or_else(|| refuse(ResumeRefusal::FolderMissing, None, start.map(str::to_owned)));
+        }
+        let Some(claude) = claude_agent::claude_dir(None) else { return Err(refuse(ResumeRefusal::NoTranscript, None, None)) };
+        let nobody = |_: u32, _: u64| false;
+        let alive: &dyn Fn(u32, u64) -> bool = if mode == ResumeMode::Fork { &nobody } else { &claude_agent::resume::alive };
+        claude_agent::resume::check(&claude, conv, link_cwd, start, alive).map(|k| k.folder).map_err(|r| match r {
+            claude_agent::resume::Refused::NotLinked => refuse(ResumeRefusal::NotLinked, None, None),
+            claude_agent::resume::Refused::NoTranscript => refuse(ResumeRefusal::NoTranscript, None, None),
+            claude_agent::resume::Refused::FolderMissing { folder } => refuse(ResumeRefusal::FolderMissing, None, Some(folder)),
+            claude_agent::resume::Refused::Live { pid } => {
+                let here = self.sessions.lock().unwrap().iter().find(|(_, s)| s.info.alive && s.child_pid == Some(pid)).map(|(sid, _)| *sid);
+                match here {
+                    Some(sid) => refuse(ResumeRefusal::LiveHere, Some(sid), None),
+                    None => refuse(ResumeRefusal::LiveElsewhere, None, None),
+                }
+            }
+        })
     }
 
     /// Follows Claude tab `id`'s pid file (Task 10): its process's id and creation time recorded,
@@ -2162,6 +2249,7 @@ impl SessionManager {
             let Pty::Running(h) = &s.pty else { return };
             let Some(child) = h.child() else { return };
             s.links = Some(Arc::clone(&self.links));
+            s.child_pid = Some(child.0);
             (child, s.info.key.clone())
         };
         let ((pid, proc_start), key) = child;

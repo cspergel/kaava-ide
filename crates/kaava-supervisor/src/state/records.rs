@@ -121,6 +121,12 @@ pub fn session_reopen_undone(db: &mut Db, uuid: &str, before: &RowBefore) -> Res
     Ok(())
 }
 
+/// A tab resumed from session `from` (D13): its row says so.
+pub fn session_resumed_from(db: &mut Db, uuid: &str, from: &str) -> Result<()> {
+    db.conn().execute("UPDATE sessions SET resumed_from = ?2 WHERE uuid = ?1", params![uuid, from]).context("record a resumed tab")?;
+    Ok(())
+}
+
 /// A Claude tab's process: its id and creation time (FILETIME ticks), as its pid file names them.
 pub fn session_child(db: &mut Db, uuid: &str, pid: u32, proc_start: u64) -> Result<()> {
     db.conn().execute("UPDATE sessions SET pid = ?2, proc_start = ?3 WHERE uuid = ?1", params![uuid, pid, proc_start as i64]).context("record a Claude tab's process")?;

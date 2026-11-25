@@ -231,3 +231,120 @@ async fn l14_l15_a_stale_or_torn_file_never_links_the_wrong_conversation() {
         w.stop(child);
     }
 }
+
+/// The rest of the line of session `id`'s output after the last `prefix` (to the line's end).
+async fn line_after(c: &mut Client, id: SessionId, prefix: &str) -> String {
+    // Searched in everything received (an earlier wait may have read past it).
+    if !c.output(id).contains(prefix) {
+        c.output_until(id, prefix).await;
+    }
+    while !c.output(id).rsplit(prefix).next().is_some_and(|rest| rest.contains('\n')) {
+        c.output_until(id, "\n").await;
+    }
+    let out = c.output(id).to_owned();
+    let at = out.rfind(prefix).unwrap() + prefix.len();
+    out[at..].split(['\r', '\n']).next().unwrap().to_owned()
+}
+
+/// Every file under `dir`: its path, size and write time.
+fn tree(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let m = e.metadata().unwrap();
+            if m.is_dir() {
+                todo.push(e.path());
+            } else {
+                out.push((e.path(), m.len(), m.modified().unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Resumes session `id` with `mode`; the fresh tab's id, attached.
+async fn resume(c: &mut Client, id: SessionId, mode: kaava_ipc::ResumeMode) -> SessionId {
+    c.send(&ClientMsg::ResumeAgent { session_id: id, mode, folder: None }).await;
+    let ServerMsg::Resumed { from, session } = c.expect(|m| matches!(m, ServerMsg::Resumed { .. } | ServerMsg::ResumeRefused { .. })).await else { panic!("refused") };
+    assert_eq!(from, id);
+    c.attach(session.session_id).await;
+    session.session_id
+}
+
+/// E13 and L7: the checks (live in a Kaava tab, no transcript, ready in the start folder), then
+/// Resume runs exactly `claude --resume <id>` in that folder, with the environment a new Claude tab
+/// gets, linked to that id from the start; Fork exactly `--resume <id> --fork-session`; Choose
+/// exactly `--resume`.
+#[tokio::test(flavor = "multi_thread")]
+async fn e13_resume_runs_exactly_claude_resume_id_in_its_folder() {
+    use kaava_ipc::{ResumeMode, ResumeRefusal};
+    let w = World::new(&[]);
+    let _stop = StopOnDrop(w.state.clone());
+    let (child, ep) = w.start();
+    let mut c = connect(&ep).await;
+    let mut lw = watcher(&ep).await;
+    let work = w.claude.parent().unwrap().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let (id, _) = spawn_claude(&mut c, &work).await;
+    let conv = fake_id(&mut c, id).await;
+    let env = line_after(&mut c, id, "fake-claude env: ").await;
+    let argv = line_after(&mut c, id, "fake-claude argv: ").await;
+    assert!(argv.starts_with('[') && !argv.contains("\", \""), "a new Claude tab got arguments: {argv}");
+    link(&mut lw, id, LinkState::Linked).await;
+    c.input(id, "prompt\r").await;
+    c.output_until(id, "fake-claude now ").await;
+
+    // Live in this very tab: refused, naming it.
+    c.send(&ClientMsg::ResumeCheck { session_id: id }).await;
+    let r = c.expect(|m| matches!(m, ServerMsg::ResumeRefused { .. } | ServerMsg::ResumeReady { .. })).await;
+    assert_eq!(r, ServerMsg::ResumeRefused { session_id: id, reason: ResumeRefusal::LiveHere, live_session: Some(id), folder: None });
+
+    // A tab that never got a prompt: nothing to resume.
+    let (other, _) = spawn_claude(&mut c, &work).await;
+    fake_id(&mut c, other).await;
+    link(&mut lw, other, LinkState::Linked).await;
+    c.input(other, "exit\r").await;
+    c.expect(|m| matches!(m, ServerMsg::Exited { session_id, .. } if *session_id == other)).await;
+    c.send(&ClientMsg::ResumeCheck { session_id: other }).await;
+    let r = c.expect(|m| matches!(m, ServerMsg::ResumeRefused { .. } | ServerMsg::ResumeReady { .. })).await;
+    assert!(matches!(r, ServerMsg::ResumeRefused { reason: ResumeRefusal::NoTranscript, .. }), "{r:?}");
+
+    c.input(id, "exit\r").await;
+    c.expect(|m| matches!(m, ServerMsg::Exited { session_id, .. } if *session_id == id)).await;
+    // The checks read Claude's folder and write nothing in it (E14).
+    let before = tree(&w.claude);
+    c.send(&ClientMsg::ResumeCheck { session_id: id }).await;
+    let r = c.expect(|m| matches!(m, ServerMsg::ResumeRefused { .. } | ServerMsg::ResumeReady { .. })).await;
+    assert_eq!(r, ServerMsg::ResumeReady { session_id: id, folder: work.to_string_lossy().into_owned(), start_folder: true });
+    assert_eq!(tree(&w.claude), before, "the checks changed Claude's folder");
+
+    let resumed = resume(&mut c, id, ResumeMode::Resume).await;
+    let argv = line_after(&mut c, resumed, "fake-claude argv: ").await;
+    assert!(argv.ends_with(&format!(r#", "--resume", "{conv}"]"#)) && argv.matches("\", \"").count() == 2, "{argv}");
+    assert_eq!(line_after(&mut c, resumed, "fake-claude cwd: ").await, format!("{}|", work.display()), "not the checked folder");
+    assert_eq!(line_after(&mut c, resumed, "fake-claude env: ").await, env, "the environment differs from a new Claude tab's");
+    // Linked to that id from the start (L7): its first link is the conversation, not pending.
+    let ServerMsg::Link { link: first, .. } = lw.expect(|m| matches!(m, ServerMsg::Link { session_id, .. } if *session_id == resumed)).await else { unreachable!() };
+    assert_eq!((first.state, first.conversation_id.as_deref()), (LinkState::Linked, Some(conv.as_str())));
+
+    // The checks run again at the spawn: the resumed tab now holds the conversation, so a second
+    // Resume of the old tab is refused (never a second writer, D8).
+    c.send(&ClientMsg::ResumeAgent { session_id: id, mode: ResumeMode::Resume, folder: None }).await;
+    let r = c.expect(|m| matches!(m, ServerMsg::Resumed { .. } | ServerMsg::ResumeRefused { .. })).await;
+    assert_eq!(r, ServerMsg::ResumeRefused { session_id: id, reason: ResumeRefusal::LiveHere, live_session: Some(resumed), folder: None });
+
+    let fork = resume(&mut c, id, ResumeMode::Fork).await;
+    let argv = line_after(&mut c, fork, "fake-claude argv: ").await;
+    assert!(argv.ends_with(&format!(r#", "--resume", "{conv}", "--fork-session"]"#)) && argv.matches("\", \"").count() == 3, "{argv}");
+    let choose = resume(&mut c, id, ResumeMode::Choose).await;
+    let argv = line_after(&mut c, choose, "fake-claude argv: ").await;
+    assert!(argv.ends_with(r#", "--resume"]"#) && argv.matches("\", \"").count() == 1, "{argv}");
+    for t in [resumed, fork, choose] {
+        c.input(t, "exit\r").await;
+    }
+    lw.close().await;
+    c.close().await;
+    w.stop(child);
+}

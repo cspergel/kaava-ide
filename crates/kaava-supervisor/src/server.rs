@@ -533,6 +533,28 @@ impl Conn {
                 manager.watch_links(&self.backlog);
             }
             ClientMsg::WatchLinks => {}
+            ClientMsg::ResumeCheck { session_id } => {
+                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                tokio::spawn(async move {
+                    let reply = tokio::task::spawn_blocking(move || manager.resume_check(session_id)).await;
+                    backlog.send(reply.unwrap_or_else(|e| ServerMsg::Error { message: format!("resume check failed: {e}") }));
+                });
+            }
+            ClientMsg::ResumeAgent { session_id, mode, folder } => {
+                let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
+                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                tokio::spawn(async move {
+                    // The checks run again here, under the spawn's own guard (a writer may have
+                    // started since the check).
+                    let reply = tokio::task::spawn_blocking(move || manager.resume_agent(session_id, mode, folder)).await;
+                    drop(guard);
+                    backlog.send(match reply {
+                        Ok(Ok(m)) => m,
+                        Ok(Err(e)) => ServerMsg::Error { message: format!("{e:#}") },
+                        Err(e) => ServerMsg::Error { message: format!("resume failed: {e}") },
+                    });
+                });
+            }
             ClientMsg::LoadState { client } => {
                 records::check_client(&client)?;
                 let store = Arc::clone(manager.store().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))?);

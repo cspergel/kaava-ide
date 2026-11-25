@@ -62,6 +62,8 @@ export interface SessionFacts {
   savedAt?: number;
   /** A Claude tab's link to its conversation (Phase 1, Task 10). */
   link?: 'pending' | 'linked' | 'not_linked';
+  /** A tab a Resume came from, kept read-only beside the new one (D9) until dismissed. */
+  before?: boolean;
   /** Its terminal's number in its project (state/chips.ts): on its tab, its pane and in the rail. */
   chip: number;
 }
@@ -108,6 +110,8 @@ export interface Actions {
   setSaveScreen(session: SessionId, on: boolean): void;
   /** Deletes a session's saved screen, or (none) every saved screen, after asking. */
   clearSaved(session?: SessionId): void;
+  /** Resume a Claude tab's conversation in a fresh tab (`choose`: Claude's own picker). */
+  resume(session: SessionId, choose: boolean): void;
   /** Customize → Terminal colours: Match theme, Always dark, or Windows Terminal's scheme (`kaava.terminalColors`). */
   setTerminalColors(choice: TerminalColors): void;
   /** The one-time hint about Claude Code's own colours: dismissed, and never shown again. */

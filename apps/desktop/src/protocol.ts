@@ -169,6 +169,8 @@ export type ClientMsg =
   | { type: 'resume'; session_id: SessionId }
   | { type: 'watch_signals' }
   | { type: 'watch_links' }
+  | { type: 'resume_check'; session_id: SessionId }
+  | { type: 'resume_agent'; session_id: SessionId; mode: ResumeMode; folder?: string }
   | { type: 'load_state'; client: string }
   | { type: 'save_window'; client: string; placement: WindowPlacement }
   | { type: 'save_layout'; client: string; tabs: TabRecord[]; layout: unknown }
@@ -192,7 +194,10 @@ export type ServerMsg =
   | StateMsg
   | { type: 'flushed' }
   | { type: 'cleared'; session_id?: SessionId }
-  | { type: 'link'; session_id: SessionId; link: AgentLink };
+  | { type: 'link'; session_id: SessionId; link: AgentLink }
+  | { type: 'resume_ready'; session_id: SessionId; folder: string; start_folder: boolean }
+  | { type: 'resume_refused'; session_id: SessionId; reason: ResumeRefusal; live_session?: SessionId; folder?: string }
+  | { type: 'resumed'; from: SessionId; session: SessionInfo };
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
@@ -250,6 +255,10 @@ export interface AgentLink {
   cwd?: string;
 }
 const LINK_STATES: readonly string[] = ['pending', 'linked', 'not_linked'];
+/** Resume (Phase 1, Task 11): the tab's conversation, a fork of it, or Claude's own picker. */
+export type ResumeMode = 'resume' | 'fork' | 'choose';
+export type ResumeRefusal = 'not_linked' | 'no_transcript' | 'live_here' | 'live_elsewhere' | 'folder_missing';
+const REFUSALS: readonly string[] = ['not_linked', 'no_transcript', 'live_here', 'live_elsewhere', 'folder_missing'];
 
 export const msg = {
   hello: (token: string): ClientMsg => ({ type: 'hello', token }),
@@ -266,6 +275,8 @@ export const msg = {
   resume: (session_id: SessionId): ClientMsg => ({ type: 'resume', session_id }),
   watchSignals: (): ClientMsg => ({ type: 'watch_signals' }),
   watchLinks: (): ClientMsg => ({ type: 'watch_links' }),
+  resumeCheck: (session_id: SessionId): ClientMsg => ({ type: 'resume_check', session_id }),
+  resumeAgent: (session_id: SessionId, mode: ResumeMode, folder?: string): ClientMsg => (folder === undefined ? { type: 'resume_agent', session_id, mode } : { type: 'resume_agent', session_id, mode, folder }),
   loadState: (client: string): ClientMsg => ({ type: 'load_state', client }),
   saveWindow: (client: string, placement: WindowPlacement): ClientMsg => ({ type: 'save_window', client, placement }),
   saveLayout: (client: string, tabs: TabRecord[], layout: unknown): ClientMsg => ({ type: 'save_layout', client, tabs, layout }),
@@ -364,6 +375,14 @@ export function parseServerMsg(text: string): ServerMsg | null {
       return m as ServerMsg;
     case 'cleared':
       return m.session_id === undefined || isId(m.session_id) ? (m as ServerMsg) : null;
+    case 'resume_ready':
+      return isId(m.session_id) && typeof m.folder === 'string' && typeof m.start_folder === 'boolean' ? (m as ServerMsg) : null;
+    case 'resume_refused':
+      return isId(m.session_id) && typeof m.reason === 'string' && REFUSALS.includes(m.reason) && (m.live_session === undefined || isId(m.live_session)) && (m.folder === undefined || typeof m.folder === 'string')
+        ? (m as ServerMsg)
+        : null;
+    case 'resumed':
+      return isId(m.from) && isSession(m.session) ? (m as ServerMsg) : null;
     case 'link': {
       const l = m.link as Record<string, unknown> | null;
       return isId(m.session_id) && isObj(l) && typeof l.state === 'string' && LINK_STATES.includes(l.state) &&

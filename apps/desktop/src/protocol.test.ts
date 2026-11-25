@@ -40,6 +40,9 @@ const built: Record<string, ClientMsg> = {
   clear_saved_all: msg.clearSaved(),
   reopen: msg.reopen(3),
   watch_links: msg.watchLinks(),
+  resume_check: msg.resumeCheck(3),
+  resume_agent: msg.resumeAgent(3, 'resume'),
+  resume_agent_folder: msg.resumeAgent(3, 'fork', 'C:\\work'),
 };
 
 describe('client messages', () => {
@@ -78,7 +81,7 @@ describe('parseServerMsg', () => {
       expect(parsed, f.name).toEqual(f.json);
       tags.add(parsed!.type);
     }
-    expect([...tags].sort()).toEqual(['activity', 'attached', 'cleared', 'error', 'exited', 'flushed', 'kitty', 'link', 'sessions', 'signals', 'spawned', 'state', 'welcome']);
+    expect([...tags].sort()).toEqual(['activity', 'attached', 'cleared', 'error', 'exited', 'flushed', 'kitty', 'link', 'resume_ready', 'resume_refused', 'resumed', 'sessions', 'signals', 'spawned', 'state', 'welcome']);
   });
   it('keeps exit codes above 2^31 (NTSTATUS values such as 0xC000013A) exact', () => {
     const f = serverFixtures.find((x) => x.name === 'sessions')!;

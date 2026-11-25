@@ -1,0 +1,57 @@
+//! The parity guard (Phase 1 plan, Task 11, E14), over the supervisor's own source: `--resume`
+//! and `--fork-session` are built in `agents/claude/resume.rs` only, and `--continue` and
+//! `--session-id` are in no code at all (comments may name them). A Claude tab otherwise runs
+//! with no argument and the user's own environment (`claude_link_e2e.rs` checks the argv and the
+//! environment's hash live).
+use std::path::{Path, PathBuf};
+
+fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            sources(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// The code of a source file: its lines without comments, and without its `#[cfg(test)]` module.
+fn code(text: &str) -> Vec<String> {
+    let body = text.split("#[cfg(test)]").next().unwrap_or(text);
+    body.lines().map(|l| l.split("//").next().unwrap_or("").to_owned()).collect()
+}
+
+#[test]
+fn resume_flags_are_built_in_one_place_and_continue_nowhere() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    assert!(files.len() > 20, "the walk found {} files", files.len());
+    let mut found = Vec::new();
+    for f in &files {
+        let rel = f.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        for (n, line) in code(&std::fs::read_to_string(f).unwrap()).iter().enumerate() {
+            for flag in ["--resume", "--fork-session"] {
+                if line.contains(flag) && rel != "agents/claude/resume.rs" {
+                    found.push(format!("{rel}:{}: {flag}", n + 1));
+                }
+            }
+            for flag in ["--continue", "--session-id"] {
+                if line.contains(flag) {
+                    found.push(format!("{rel}:{}: {flag}", n + 1));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+    let resume = std::fs::read_to_string(src.join("agents/claude/resume.rs")).unwrap();
+    assert!(code(&resume).iter().any(|l| l.contains("--fork-session")), "the guard looks at nothing");
+}
+
+#[test]
+fn the_scan_sees_code_and_skips_comments_and_tests() {
+    let lines = code("let a = \"--continue\"; // --session-id\n/// --resume\n#[cfg(test)]\nmod t { \"--fork-session\" }");
+    assert_eq!(lines.iter().filter(|l| l.contains("--continue")).count(), 1);
+    assert!(!lines.iter().any(|l| l.contains("--session-id") || l.contains("--resume") || l.contains("--fork-session")));
+}

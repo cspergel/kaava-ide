@@ -26,5 +26,8 @@
   { "name": "clear_saved",  "json": { "type": "clear_saved", "session_id": 3 } },
   { "name": "clear_saved_all", "json": { "type": "clear_saved" } },
   { "name": "reopen",       "json": { "type": "reopen", "session_id": 3 } },
-  { "name": "watch_links",  "json": { "type": "watch_links" } }
+  { "name": "watch_links",  "json": { "type": "watch_links" } },
+  { "name": "resume_check", "json": { "type": "resume_check", "session_id": 3 } },
+  { "name": "resume_agent", "json": { "type": "resume_agent", "session_id": 3, "mode": "resume" } },
+  { "name": "resume_agent_folder", "json": { "type": "resume_agent", "session_id": 3, "mode": "fork", "folder": "C:\\work" } }
 ]

@@ -80,6 +80,34 @@ pub struct AgentLink {
     pub cwd: Option<String>,
 }
 
+/// What a Resume runs (Phase 1 plan, Task 11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResumeMode {
+    /// The tab's own conversation (`claude --resume <id>`).
+    Resume,
+    /// A new conversation from it, when another process holds it (`--fork-session`).
+    Fork,
+    /// Claude's own picker, for a tab that is not linked (`claude --resume`).
+    Choose,
+}
+
+/// Why a conversation is not resumed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResumeRefusal {
+    /// Not linked: the UI offers Choose conversation….
+    NotLinked,
+    /// Nothing to resume: the session never got a prompt.
+    NoTranscript,
+    /// A Kaava tab runs it (`live_session`): Open its tab.
+    LiveHere,
+    /// Another terminal runs it: Fork instead.
+    LiveElsewhere,
+    /// The folder it would resume in (`folder`) is gone.
+    FolderMissing,
+}
+
 /// What there is of a restored session's last screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -223,6 +251,18 @@ pub enum ClientMsg {
     /// Optional ([`FEATURE_AGENT_LINK`]): from now on, every change of a Claude tab's link
     /// ([`ServerMsg::Link`]); at once, every link known (restored tabs' too).
     WatchLinks,
+    /// Optional ([`FEATURE_AGENT_LINK`]): whether session `session_id`'s conversation may be
+    /// resumed. Answered by `resume_ready` or `resume_refused`.
+    ResumeCheck { session_id: SessionId },
+    /// Optional ([`FEATURE_AGENT_LINK`]): resumes it in a fresh tab, the checks run again first.
+    /// `folder`: the tab's own start folder, when the check said its folder is gone. Answered by
+    /// `resumed` or `resume_refused`.
+    ResumeAgent {
+        session_id: SessionId,
+        mode: ResumeMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+    },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -344,6 +384,20 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<SessionId>,
     },
+    /// The reply to [`ClientMsg::ResumeCheck`]: it may be resumed, in `folder` (`start_folder`: the
+    /// tab's own, so no confirmation is asked).
+    ResumeReady { session_id: SessionId, folder: String, start_folder: bool },
+    /// The reply to [`ClientMsg::ResumeCheck`] or [`ClientMsg::ResumeAgent`]: not resumed, and why.
+    ResumeRefused {
+        session_id: SessionId,
+        reason: ResumeRefusal,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        live_session: Option<SessionId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+    },
+    /// The reply to [`ClientMsg::ResumeAgent`]: the fresh tab, resumed from session `from`.
+    Resumed { from: SessionId, session: SessionInfo },
     /// After [`ClientMsg::WatchLinks`]: a Claude tab's link changed (or, at once, is this).
     Link { session_id: SessionId, link: AgentLink },
     /// The reply to [`ClientMsg::LoadState`]: the client's saved window (absent if none), its tabs

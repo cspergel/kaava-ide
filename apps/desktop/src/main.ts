@@ -246,10 +246,47 @@ let features: readonly string[] = [];
 /** This connection sent `watch_signals` (once per connection). */
 let watching = false;
 /** Whether this supervisor tracks kitty keyboard flags: only then are they answered and used. */
+const confirmed = (q: string): boolean => typeof window.confirm === 'function' && window.confirm(q);
+
+/** Why a Resume did not run, and what is offered instead (C§6). */
+function refusedResume(id: SessionId, reason: string, live?: SessionId, folder?: string): void {
+  const start = tabs.get(id)?.view.info.cwd ?? null;
+  if (reason === 'not_linked') send(msg.resumeAgent(id, 'choose'));
+  else if (reason === 'live_here') {
+    const open = live === undefined ? undefined : tabs.get(live);
+    if (open) activate(open);
+  } else if (reason === 'live_elsewhere') {
+    if (confirmed('This conversation is open in another terminal. Fork it into a new conversation instead?')) send(msg.resumeAgent(id, 'fork'));
+  } else if (reason === 'folder_missing') {
+    if (start && confirmed(`${folder ?? 'Its folder'} is gone. Resume in ${start}?`)) send(msg.resumeAgent(id, 'resume', start));
+  } else if (typeof window.alert === 'function') window.alert('Nothing to resume: this session never got a prompt.');
+}
+
+/** A Resume's fresh tab (D13): right after the tab it came from, shown; that one is kept, read-only,
+ *  as "Before · " until dismissed. */
+function resumedTab(from: SessionId, info: SessionInfo): void {
+  const tab = createTab(info);
+  const was = tabs.get(from);
+  if (was) {
+    order.splice(order.indexOf(tab), 1);
+    order.splice(order.indexOf(was) + 1, 0, tab);
+    was.button.after(tab.button);
+    before.add(was);
+    const label = was.button.querySelector('.label');
+    if (label && !label.textContent?.startsWith('Before · ')) label.textContent = `Before · ${label.textContent ?? ''}`;
+    syncSessions();
+  }
+  activate(tab);
+  send(msg.attach(info.session_id));
+  tab.view.stream();
+}
+
 /** Claude tabs' links, by session (the supervisor's `link` messages). */
 const links = new Map<SessionId, 'pending' | 'linked' | 'not_linked'>();
 /** `watch_links` sent on this connection. */
 let watchingLinks = false;
+/** Tabs a Resume came from: read-only, "Before · " in their name, until dismissed (D9). */
+const before = new Set<Tab>();
 const kittySupported = (): boolean => features.includes(FEATURE_KITTY);
 /**
  * Whether hidden tabs can be paused (FEATURE_PAUSE): then a hidden tab receives its output only
@@ -733,7 +770,7 @@ function syncSessions(): void {
     (t): SessionFacts => ({
       id: t.view.info.session_id, title: t.view.info.title, program: t.view.info.program, folder: t.view.info.cwd ?? null, project: t.project,
       alive: t.view.info.alive && !t.orphan, exitCode: t.view.info.exit_code, orphan: t.orphan,
-      saveScreen: t.view.info.save_screen !== false, chip: t.chip, link: links.get(t.view.info.session_id),
+      saveScreen: t.view.info.save_screen !== false, chip: t.chip, link: links.get(t.view.info.session_id), before: before.has(t),
       ...(t.view.info.restored?.screen === 'saved' && t.view.info.restored.saved_at != null ? { savedAt: t.view.info.restored.saved_at } : {}),
     }),
   );
@@ -769,6 +806,7 @@ const paneResized = (tab: Tab): boolean => tab.pane.clientWidth !== tab.fittedTo
 
 function removeTab(tab: Tab): void {
   tab.unbind();
+  before.delete(tab);
   webglOps.release(tab);
   tab.resize.cancel();
   tab.term.dispose();
@@ -1599,6 +1637,16 @@ function onServer(m: ServerMsg): void {
     case 'state':
       onState(m);
       break;
+    case 'resume_ready':
+      // One click in the tab's own folder; asked first when it resumes elsewhere.
+      if (m.start_folder || confirmed(`Resume in ${m.folder}?`)) send(msg.resumeAgent(m.session_id, 'resume'));
+      break;
+    case 'resume_refused':
+      refusedResume(m.session_id, m.reason, m.live_session, m.folder);
+      break;
+    case 'resumed':
+      resumedTab(m.from, m.session);
+      break;
     case 'link':
       if (links.get(m.session_id) !== m.link.state) {
         links.set(m.session_id, m.link.state);
@@ -1745,6 +1793,7 @@ const actions: Actions = {
     if (keepsState() && link === 'open') send(msg.setSetting('theme', theme));
     applyColors();
   },
+  resume: (id: SessionId, choose: boolean) => send(choose ? msg.resumeAgent(id, 'choose') : msg.resumeCheck(id)),
   setTerminalColors: (choice: TerminalColors) => {
     store.terminalColors.value = choice;
     remember(TERMINAL_COLORS_KEY, choice);

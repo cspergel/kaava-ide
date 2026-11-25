@@ -199,6 +199,12 @@ async fn server_understands_every_message_of_the_shared_fixture() {
         Frame::Msg(ServerMsg::Sessions { .. }) => {}
         other => panic!("watch_signals was answered: {other:?}"),
     }
+    // Resume, of a session that is no Claude tab: refused, each with its reply.
+    for name in ["resume_check", "resume_agent", "resume_agent_folder"] {
+        send(&mut c, &mut sent, name, get(name)).await;
+        let r = c.expect(|m| matches!(m, ServerMsg::ResumeRefused { .. } | ServerMsg::ResumeReady { .. } | ServerMsg::Resumed { .. } | ServerMsg::Error { .. })).await;
+        assert!(matches!(r, ServerMsg::ResumeRefused { session_id: 3, .. }), "{name}: {r:?}");
+    }
     // watch_links, with no Claude tab: nothing to tell, and nothing answers it.
     send(&mut c, &mut sent, "watch_links", get("watch_links")).await;
     c.send(&ClientMsg::List).await;

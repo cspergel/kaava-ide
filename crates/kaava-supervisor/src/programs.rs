@@ -130,6 +130,15 @@ pub fn spawn_spec(program: Program, cwd: Option<String>, cols: u16, rows: u16) -
     Ok(SpawnSpec { program: exe, args, cwd, cols, rows, env: Some(env), restored: None })
 }
 
+/// A Claude tab resumed (Phase 1 plan, Task 11): exactly what [`spawn_spec`] gives a new Claude
+/// tab (the user's own environment, Claude's path), in `cwd` as given, with `args` (built only by
+/// `agents::claude::resume::args`).
+pub fn resume_spec(cwd: String, cols: u16, rows: u16, args: Vec<String>) -> Result<SpawnSpec, String> {
+    let mut spec = spawn_spec(Program::Claude, Some(cwd), cols, rows)?;
+    spec.args = args;
+    Ok(spec)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

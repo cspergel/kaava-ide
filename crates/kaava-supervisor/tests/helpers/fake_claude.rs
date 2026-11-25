@@ -59,6 +59,7 @@ fn main() {
     print!("\x1b]2;\u{2733} Claude Code\x07\x1b[?25h");
     println!("fake-claude argv: {:?}", args);
     println!("fake-claude env: {:016x}", h.finish());
+    println!("fake-claude cwd: {cwd}|");
     println!("fake-claude ready {id}");
     std::io::stdout().flush().unwrap();
     let mut status = "idle".to_string();

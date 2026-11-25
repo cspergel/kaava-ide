@@ -14,6 +14,7 @@ pub mod folder;
 pub mod link;
 pub mod locate;
 pub mod pidfile;
+pub mod resume;
 pub mod watch;
 
 use std::path::{Path, PathBuf};

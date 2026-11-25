@@ -36,7 +36,7 @@ export function savedLabel(at: number, now = Date.now()): string {
   return `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${time}`;
 }
 
-export function TerminalStrip({ store }: Props): JSX.Element {
+export function TerminalStrip({ store, actions }: Props): JSX.Element {
   const id = store.shown.value;
   const facts = store.sessions.value.find((s) => s.id === id);
   const text = useComputed(() => stripTitle(store));
@@ -48,6 +48,11 @@ export function TerminalStrip({ store }: Props): JSX.Element {
         <span class="tt">{text}</span>
       </span>
       {facts && <span class="role">{programLabel(facts.program)}</span>}
+      {facts?.program === 'claude' && !facts.alive && (
+        <button type="button" class="btn btn-quiet resume" onClick={() => (facts.before ? actions.close(facts.id) : actions.resume(facts.id, facts.link !== 'linked'))}>
+          {facts.before ? 'Dismiss' : facts.link === 'linked' ? 'Resume' : 'Choose conversation…'}
+        </button>
+      )}
       {facts?.savedAt !== undefined && <span class="role saved">Saved {savedLabel(facts.savedAt)}</span>}
       {facts && (
         <button

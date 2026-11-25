@@ -916,6 +916,21 @@ Also: the clean release-supervisor builds for the crates' cost ("New crates"). N
 
 **Commit:** `feat: one-click Resume of a Claude conversation in a fresh tab, after checks; never a second writer`.
 
+**As built (Task 11):**
+- **`agents/claude/resume.rs`** holds the checks and the only builder of `--resume` and `--fork-session`. The checks run in the plan's order: not linked; no transcript; a live writer (any pid file naming the id whose process runs with that `procStart`), told apart by the manager as one of Kaava's live tabs (by the child's pid) or another terminal; the folder (`relocatedCwd`, else the link's `cwd`, else the start folder, spelled as recorded, and still there).
+- **Fork** runs Resume's checks without the live check (another writer is why it forks). **Choose** needs only the tab's start folder.
+- **Protocol:** `resume_check` gets `resume_ready { folder, start_folder }` or `resume_refused { reason, live_session?, folder? }`. `resume_agent { mode: resume | fork | choose, folder? }` gets `resumed { from, session }` or `resume_refused`. `folder` is accepted only as the tab's own start folder, when the check said its folder is gone. The plan's `SessionInfo.resumed_from` is a field of `resumed` instead (no change to `SessionInfo`); the row's `resumed_from` is written.
+- **The race:** `resume_agent` runs the checks again under the spawn guard. A tab resumed already makes a second Resume of the old tab `live_here` (tested).
+- **The spawn:** `programs::resume_spec` is `spawn_spec(Claude)` (the user's own environment, Claude's path) with the arguments `resume::args` built. It uses the old tab's size, and a fresh tab with a new key. A Resume is linked to its id from the start (L7).
+- **The desktop:** an ended Claude tab's strip has Resume (linked) or Choose conversation… (not linked); a tab a Resume came from has Dismiss.
+  - One click when the folder is the tab's own; `confirm` ("Resume in <folder>?") otherwise.
+  - The refusals: live here opens that tab; live elsewhere asks to Fork; folder missing asks to resume in the start folder; not linked runs Choose; no transcript says "Nothing to resume: this session never got a prompt."
+  - The fresh tab goes right after the old one and is shown. The old one is labelled "Before · ", read-only, until Dismiss closes it (removing its rows).
+- **Not built:** placing the before view in the split beside the new tab (it stays a tab); the brief instead of "nothing to resume" (Task 12).
+- **JS:** +2.11 KB minified, **+0.65 KB gzip** (on top of Task 10's +0.26 KB); CSS unchanged (the strip's button uses `.btn .btn-quiet`).
+- **Tests:** `resume.rs` (each mode's argv exactly; not linked; an id that is not a UUID; no transcript; a live writer, and a stale file that is not one; `alive` needs the creation time; the link's folder spelled as recorded, lower case kept; the start folder; a missing folder named; `relocatedCwd` before the link's); `claude_link_e2e.rs` E13 (live here, no transcript, ready in the start folder; Resume's argv exactly `[exe, "--resume", <id>]` in the folder, the same environment hash as a new Claude tab, linked from the start; a second Resume refused; Fork's and Choose's argv exactly; a new tab's argv is `[exe]`; Claude's folder unchanged by the checks); `parity_claude.rs` (E14: the flags in `resume.rs` only, `--continue` and `--session-id` in no code); `resume.test.ts`.
+- **Mutants: 17 of 17 killed** (one, "a stale pid file counted live", once `alive` had its own test): the live check skipped (unit and live); a stale file counted live (unit and `alive`); the folder canonicalized; the link's folder before `relocatedCwd`; `--continue` for Choose (unit and parity); an extra flag; a variable added to the environment; the checks not run again at the spawn; a Resume not linked from the start; TS: one click asks anyway; elsewhere without asking; the new tab at the end; the old tab replaced; Choose sends a check.
+
 ---
 
 ### Task 12: Read-only git and the recovery brief
