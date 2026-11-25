@@ -278,6 +278,50 @@ export function guardNext(verdict, attempt, retries) {
   throw new Error(`unknown guard verdict ${verdict}`);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Phase 1's cases (docs/plans/2026-11-25-phase1-persistence-recovery.md, Task 0).
+
+/**
+ * The `startup` case: from the launch (`launchedAt`, the wall clock in Unix ms when ui-perf.ps1
+ * started the desktop process) to the page's `kaava:first-output` mark (the first output a shown
+ * tab drew), in ms. The mark's wall clock is the page's `performance.timeOrigin` plus its
+ * `startTime`: the page's own clock starts at its navigation, after the window was made, so the
+ * launch is the reference, never the page. A mark before the launch is an error (clocks mixed up).
+ */
+export function startupMs({ launchedAt, timeOrigin, markStartTime }) {
+  for (const [k, v] of Object.entries({ launchedAt, timeOrigin, markStartTime })) {
+    if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`startup: ${k} is missing`);
+  }
+  const ms = timeOrigin + markStartTime - launchedAt;
+  if (ms < 0) throw new Error(`startup: the mark (${timeOrigin + markStartTime}) is before the launch (${launchedAt})`);
+  return +ms.toFixed(1);
+}
+
+/**
+ * The `idlewake` case: the supervisor's context switches a second, from samples of Windows' own
+ * per-thread counters (`\Thread(kaava-supervisor/N)\Context Switches/sec` read raw, a count, and
+ * `ID Thread`), as `[{ t: seconds, threads: { [threadId]: rawCount } }]` in time order. Each
+ * thread's switches between two samples it is in are counted; a thread that starts or ends
+ * between samples is counted while it is seen. A thread whose count goes backwards (the counter
+ * was reset, or an id reused) is an error, never a negative rate.
+ */
+export function switchRate(samples) {
+  if (!Array.isArray(samples) || samples.length < 2) throw new Error('idlewake: at least two samples are needed');
+  let switches = 0;
+  for (let i = 1; i < samples.length; i++) {
+    const [a, b] = [samples[i - 1], samples[i]];
+    if (!(b.t > a.t)) throw new Error(`idlewake: sample ${i} is not after the one before it`);
+    for (const [tid, n] of Object.entries(b.threads)) {
+      const before = a.threads[tid];
+      if (before === undefined) continue; // a thread new since the last sample
+      if (n < before) throw new Error(`idlewake: thread ${tid}'s count went backwards (${before} -> ${n}) between samples ${i - 1} and ${i}: reset, not a negative rate`);
+      switches += n - before;
+    }
+  }
+  const secs = samples[samples.length - 1].t - samples[0].t;
+  return { perSecond: +(switches / secs).toFixed(3), switches, seconds: secs };
+}
+
 /**
  * Before the driver starts: `go` once the user has been idle for `needMs`, `wait` before that, and
  * `skip` once `maxWaitMs` has been spent waiting. ui-perf.ps1 applies the same rule each poll.

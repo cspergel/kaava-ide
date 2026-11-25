@@ -6,8 +6,9 @@
 
 .DESCRIPTION
   Never touches the user's own Kaava: every build goes to the scratch target
-  ($env:TEMP\kaava-look-target) with the identifier ai.kaava.desktop.g7test, and the binaries are
-  copied out of it ($env:TEMP\kaava-look\bin-<label>). Every run has its own KAAVA_STATE_DIR and
+  ($env:TEMP\<Scratch>-target; -Scratch is kaava-look by default) with the identifier
+  ai.kaava.desktop.g7test, and the binaries are copied out of it ($env:TEMP\<Scratch>\bin-<label>).
+  Every run has its own KAAVA_STATE_DIR and
   WebView2 profile under -Out, and only the processes the run started are stopped.
 
   Cases (each run once per round; with several -Bin, the bins alternate round by round, the order
@@ -32,6 +33,12 @@
     typical  K9: 8 claude-like, the UI's memory
     echo     K8's echo latency: kaava-echo-bench --scenario flood (its idle case, then under the load; no UI)
     bundle   K7: the bin's built asset sizes (once per bin, not per round)
+    startup  Phase 1's E4: from the desktop's launch to its kaava:first-output mark (the first output
+             a shown tab drew), over one shell; with -StartupState, the scratch state folder starts
+             as a copy of that folder (a prepared state.db: Task 8's restore20)
+    idlewake Phase 1's E2: idle's 9 shells; the scratch supervisor's context switches a second over
+             -IdleWakeSeconds, from Windows' own per-thread counters (Thread\Context Switches/sec,
+             read raw, with Thread\ID Thread and ID Process: only this run's supervisor)
   Every UI case also counts the DOM outside #panes (K6). Sessions are 160x45 and the window its
   default 1280x820, tab 1 shown.
 
@@ -52,6 +59,8 @@
   .\scripts\ui-perf.ps1 -BuildOnly -Label baseline-12cd364 -Source <a worktree of 12cd364>
   .\scripts\ui-perf.ps1 -Case g7,idle,whole -Rounds 4
   .\scripts\ui-perf.ps1 -Case whole -Rounds 4 -Bin $env:TEMP\kaava-look\bin-baseline-12cd364, $env:TEMP\kaava-look\bin-abc1234
+  .\scripts\ui-perf.ps1 -Scratch kaava-p1 -BuildOnly -Label baseline-9d5847a
+  .\scripts\ui-perf.ps1 -Scratch kaava-p1 -Case whole,signals,idle,idlewake,startup,g7,echo,bundle -Rounds 4
 #>
 param(
   [string[]]$Case = @('g7', 'idle', 'whole'),
@@ -99,7 +108,15 @@ param(
   [string]$Cwds = '',
   [string]$Shots = '',
   # whole, signals, typical: save the page's JavaScript CPU profile over each sample (<run>.cpuprofile).
-  [switch]$Profile
+  [switch]$Profile,
+  # The harness's scratch folder under %TEMP% (bins, runs) and, with -target, its cargo target:
+  # each piece of work its own, so two never build into or measure from the same one.
+  [string]$Scratch = 'kaava-look',
+  # startup: the scratch state folder starts as a copy of this one (a prepared state.db).
+  [string]$StartupState = '',
+  # idlewake: how long the supervisor's context switches are counted, and how often sampled.
+  [int]$IdleWakeSeconds = 60,
+  [int]$IdleWakeEvery = 5
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -107,13 +124,15 @@ $driver = Join-Path $repo 'apps\desktop\scripts\ui-perf.mjs'
 $node = (Get-Command node -CommandType Application | Select-Object -First 1).Source
 if (-not $Source) { $Source = $repo }
 $desktopDir = Join-Path $Source 'apps\desktop'
-$scratch = Join-Path $env:TEMP 'kaava-look'
+# The target first: PowerShell's names ignore case, so the next line replaces $Scratch itself.
+$targetDir = Join-Path $env:TEMP "$Scratch-target"
+$scratch = Join-Path $env:TEMP $Scratch
 # Cargo where rustup puts it, if it is not on PATH.
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $env:PATH = (Join-Path $env:USERPROFILE '.cargo\bin') + ';' + $env:PATH }
 # `-File` hands a comma list over as one string.
 $Case = @($Case | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Bin = @($Bin | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'splitc', 'splitf', 'floodone', 'typical', 'echo', 'bundle', 'shots') -notcontains $c) { throw "unknown case $c" } }
+foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'splitc', 'splitf', 'floodone', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake') -notcontains $c) { throw "unknown case $c" } }
 
 function Build-Bin {
   if (-not $Label) {
@@ -129,7 +148,7 @@ function Build-Bin {
   $config = Join-Path $scratch 'g7test.conf.json'
   '{ "identifier": "ai.kaava.desktop.g7test" }' | Set-Content -LiteralPath $config -Encoding ascii
   $saved = @{ CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR; KAAVA_STATE_DIR = $env:KAAVA_STATE_DIR }
-  $env:CARGO_TARGET_DIR = Join-Path $env:TEMP 'kaava-look-target'
+  $env:CARGO_TARGET_DIR = $targetDir
   $env:KAAVA_STATE_DIR = Join-Path $scratch 'buildstate'
   Push-Location $desktopDir
   try {
@@ -145,7 +164,7 @@ function Build-Bin {
     Pop-Location
     foreach ($k in $saved.Keys) { if ($null -eq $saved[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } else { Set-Item "Env:$k" $saved[$k] } }
   }
-  $target = Join-Path $env:TEMP 'kaava-look-target'
+  $target = $targetDir
   foreach ($f in 'kaava-desktop.exe', 'kaava-supervisor.exe', 'conpty.dll', 'OpenConsole.exe') {
     Copy-Item -LiteralPath (Join-Path $target "release\$f") -Destination $dest -Force
   }
@@ -154,7 +173,12 @@ function Build-Bin {
   }
   # The bin's bundle, as built (K7).
   node $driver bundle (Join-Path $desktopDir 'dist') --out (Join-Path $dest 'bundle.json') --bin $Label | Out-Null
-  (git -C $Source rev-parse HEAD).Trim() | Set-Content -LiteralPath (Join-Path $dest 'commit.txt') -Encoding ascii
+  # A tree that is not a git checkout (an exported commit) says what it is in BASELINE.txt.
+  $commit = cmd /c "git -C `"$Source`" rev-parse HEAD 2>nul"
+  if (-not $commit -and (Test-Path (Join-Path $Source 'BASELINE.txt'))) { $commit = Get-Content -LiteralPath (Join-Path $Source 'BASELINE.txt') -Raw }
+  "$commit".Trim() | Set-Content -LiteralPath (Join-Path $dest 'commit.txt') -Encoding ascii
+  # git's failure on an exported tree is expected: it must not become the script's exit code.
+  $global:LASTEXITCODE = 0
   Write-Host "built $dest"
   return $dest
 }
@@ -345,6 +369,25 @@ $loads = @{
   floodone = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
   # A shell, then two Claude sessions (the replayer under -ClaudePath), in the folders of -Cwds.
   shots   = @{ Spec = 'idle,claude-session:2'; Sessions = 3; Wait = 3 }
+  # Phase 1: one shell, the launch timed to its first output; idle's shells, the supervisor's wakeups.
+  startup  = @{ Spec = 'idle'; Sessions = 1; Wait = 3 }
+  idlewake = @{ Spec = 'idle:9'; Sessions = 9; Wait = 3 }
+}
+
+# The context switches so far of each thread of the supervisor `$supPid` (thread id -> raw count),
+# from Windows' own Thread counters: the same data as Get-Counter
+# '\Thread(kaava-supervisor*)\Context Switches/sec', read raw. Only that process's threads, by
+# ID Process: the user's own supervisor has the same name.
+function Get-SupervisorSwitches([int]$supPid) {
+  $data = (New-Object Diagnostics.PerformanceCounterCategory 'Thread').ReadCategory()
+  $cs = $data['Context Switches/sec']; $tid = $data['ID Thread']; $owner = $data['ID Process']
+  $out = @{}
+  foreach ($name in @($cs.Keys)) {
+    if (-not "$name".StartsWith('kaava-supervisor')) { continue }
+    if ($owner[$name].RawValue -ne $supPid) { continue }
+    $out["$($tid[$name].RawValue)"] = $cs[$name].RawValue
+  }
+  return $out
 }
 
 # The signals case's Claude: kaava-loadgen of the tool bin copied as claude-signals.exe, which
@@ -386,6 +429,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
   $run = Join-Path $Out $name
   New-Item -ItemType Directory -Force (Join-Path $run 'state'), (Join-Path $run 'wv2') | Out-Null
   $state = Join-Path $run 'state'
+  if ($kase -eq 'startup' -and $StartupState) { Copy-Item -Path (Join-Path $StartupState '*') -Destination $state -Recurse -Force }
   $L = $loads[$kase]
   $sup = $null; $p = $null; $g = $null
   # Native programs' stderr is not an error here: exit codes are checked.
@@ -408,6 +452,8 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
     # turned off: the page stays visible.
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port --disable-features=CalculateNativeWinOcclusion"
     Update-UserWindow
+    # The startup case's reference: the wall clock just before the launch (ui-perf-lib startupMs).
+    $launchedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $p = Start-Process -FilePath (Join-Path $binDir 'kaava-desktop.exe') -PassThru
     [void]$script:OurPids.Add([uint32]$p.Id)
     $g = New-Guard $p
@@ -426,7 +472,19 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       Watch-Guard $g 'wait' 1000 $null
     }
     if ($waited.Elapsed.TotalSeconds -ge 1) { "  waited $([int]$waited.Elapsed.TotalSeconds) s for the user to be idle $UserIdleSeconds s: $gate" }
-    if ($gate -eq 'go') {
+    if ($gate -eq 'go' -and $kase -eq 'idlewake') {
+      # No driver: the page is left alone while the supervisor's threads are counted.
+      $samples = Join-Path $run 'switches.jsonl'
+      $clock = [Diagnostics.Stopwatch]::StartNew()
+      $lines = [Collections.Generic.List[string]]::new()
+      while ($true) {
+        $lines.Add((@{ t = $clock.Elapsed.TotalSeconds; threads = (Get-SupervisorSwitches $sup.Id) } | ConvertTo-Json -Compress))
+        if ($clock.Elapsed.TotalSeconds -ge $IdleWakeSeconds) { break }
+        Watch-Guard $g 'drive' ($IdleWakeEvery * 1000) $null
+      }
+      [IO.File]::WriteAllLines($samples, $lines)
+      "  " + (node $driver switches $samples --out (Join-Path $Out "$name.json") --bin $label --round $round)
+    } elseif ($gate -eq 'go') {
       $fg = [IntPtr]::Zero
       $inFront = [UiPerf.User32]::ForegroundPid([ref]$fg) -eq $g.Pid
       "  desktop pid $($p.Id) (window in front: $inFront, off screen), supervisor pid $($sup.Id)"
@@ -435,7 +493,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       $layoutArgs = if ($Layout) { @('--layout', $Layout) + $(if ($LayoutAtStart) { @('--layout-reload', '1') } else { @() }) } else { @() }
       if ($Profile -and @('whole', 'signals', 'splitc', 'splitf', 'floodone', 'typical') -contains $kase) { $layoutArgs += @('--profile', (Join-Path $Out "$name.cpuprofile")) }
       if ($kase -eq 'shots') { $layoutArgs += @('--shots', $(if ($Shots) { $Shots } else { Join-Path $run 'shots' }), '--shots-queue', '1', '--shots-look', '1') }
-      $argv = @($driver, 'drive', $kase, (Join-Path $Out "$name.json"), '--port', "$Port", '--state', $state, '--desktop', "$($p.Id)", '--sessions', "$($L.Sessions)", '--order', $order, '--seconds', "$secs", '--bin', $label, '--round', "$round", '--repo', $repo, '--front', "$inFront") + $layoutArgs
+      $argv = @($driver, 'drive', $kase, (Join-Path $Out "$name.json"), '--port', "$Port", '--state', $state, '--desktop', "$($p.Id)", '--sessions', "$($L.Sessions)", '--order', $order, '--seconds', "$secs", '--bin', $label, '--round', "$round", '--repo', $repo, '--front', "$inFront", '--launched-at', "$launchedAt") + $layoutArgs
       # The driver runs beside the guard, which keeps polling until it exits.
       $dp = Start-Process -FilePath $node -ArgumentList (Join-Args $argv) -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
       $null = $dp.Handle # without this, Windows PowerShell loses the exit code

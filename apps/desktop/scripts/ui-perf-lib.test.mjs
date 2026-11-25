@@ -12,7 +12,9 @@ import {
   parseEcho,
   parseGuardLog,
   parseLoadSpec,
+  startupMs,
   summarize,
+  switchRate,
   verdict,
 } from './ui-perf-lib.mjs';
 
@@ -74,6 +76,47 @@ describe('verdict', () => {
 let nextId = 1;
 const el = (name, attrs = {}, children = []) => ({ nodeId: nextId++, nodeType: 1, nodeName: name, attributes: Object.entries(attrs).flat(), children });
 const text = (s) => ({ nodeId: nextId++, nodeType: 3, nodeName: '#text', nodeValue: s });
+
+describe('startupMs', () => {
+  it('is from the launch to the mark, the mark read on the wall clock', () => {
+    // The page's clock starts 400 ms after the launch (the window made, WebView2 started); the mark
+    // comes 900 ms into the page: 1300 ms after the launch, not 900.
+    expect(startupMs({ launchedAt: 1_764_000_000_000, timeOrigin: 1_764_000_000_400, markStartTime: 900 })).toBe(1300);
+  });
+  it('is a startup gate: passes at exactly baseline + 150 ms, fails one ms over (E4)', () => {
+    const budget = { baseline: 1300, plus: 150 };
+    expect(verdict(startupMs({ launchedAt: 0, timeOrigin: 400, markStartTime: 1050 }), budget)).toBe('PASS');
+    expect(verdict(startupMs({ launchedAt: 0, timeOrigin: 400, markStartTime: 1051 }), budget)).toBe('FAIL');
+  });
+  it('throws on a missing value or a mark before the launch', () => {
+    expect(() => startupMs({ launchedAt: 10, timeOrigin: 5, markStartTime: 1 })).toThrow(/before the launch/);
+    expect(() => startupMs({ launchedAt: 10, timeOrigin: 5 })).toThrow(/markStartTime/);
+    expect(() => startupMs({ launchedAt: Number.NaN, timeOrigin: 5, markStartTime: 1 })).toThrow(/launchedAt/);
+  });
+});
+
+describe('switchRate', () => {
+  const s = (t, threads) => ({ t, threads });
+  it('counts each thread between the samples it is in, a second', () => {
+    const r = switchRate([s(0, { 10: 100, 11: 5 }), s(30, { 10: 130, 11: 5 }), s(60, { 10: 160, 11: 35 })]);
+    expect(r).toEqual({ perSecond: 1.5, switches: 90, seconds: 60 });
+  });
+  it('a thread that starts or ends between samples counts while it is seen', () => {
+    const r = switchRate([s(0, { 10: 100 }), s(10, { 10: 110, 12: 3 }), s(20, { 12: 8 })]);
+    expect(r.switches).toBe(15);
+    expect(r.perSecond).toBe(0.75);
+  });
+  it('an idle supervisor (no switches) is 0, not an error', () => {
+    expect(switchRate([s(0, { 10: 7 }), s(60, { 10: 7 })]).perSecond).toBe(0);
+  });
+  it('a counter that resets mid-sample is an error, not a negative rate', () => {
+    expect(() => switchRate([s(0, { 10: 100 }), s(30, { 10: 4 }), s(60, { 10: 50 })])).toThrow(/went backwards/);
+  });
+  it('needs two samples in time order', () => {
+    expect(() => switchRate([s(0, { 10: 1 })])).toThrow(/two samples/);
+    expect(() => switchRate([s(5, { 10: 1 }), s(5, { 10: 2 })])).toThrow(/not after/);
+  });
+});
 
 describe('countNodes', () => {
   const doc = () => ({

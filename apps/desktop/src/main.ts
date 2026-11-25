@@ -919,6 +919,21 @@ function afterFrames(n: number, fn: () => void): void {
   else requestAnimationFrame(() => afterFrames(n - 1, fn));
 }
 
+let firstOutputMarked = false;
+/**
+ * The page's `kaava:first-output` mark, once: the first output a shown tab received, parsed and the
+ * next frame drawn. The UI perf harness's `startup` case times the launch to it (Phase 1, E4).
+ */
+function markFirstOutput(tab: Tab): void {
+  firstOutputMarked = true;
+  // Once that output is parsed (its write is queued already), at the next frame. Nothing is
+  // written to the terminal for it.
+  const parsed = tab.term.onWriteParsed(() => {
+    parsed.dispose();
+    afterFrames(1, () => performance.mark('kaava:first-output'));
+  });
+}
+
 /**
  * Measures a tab switch: from the click to its catch-up (or replay) parsed and the next frame
  * drawn, as a performance measure `name` (`kaava:switch`, or `kaava:restore` for the page shown
@@ -1269,6 +1284,7 @@ async function connect(via: Via): Promise<void> {
     const tab = tabs.get(frame.sessionId);
     if (!tab) return;
     tab.view.onOutput(frame.data);
+    if (!firstOutputMarked && frame.data.length > 0 && isShown(tab)) markFirstOutput(tab);
     // Its first output while shown: no longer Starting (status.ts `output`). Once per tab, so
     // output frames do not otherwise touch the store.
     if (!tab.drewOutput && isShown(tab)) {

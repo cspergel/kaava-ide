@@ -230,7 +230,16 @@ Verification commands used below:
 
 **Commit:** `perf(harness): startup and idle-wakeup cases; the Phase 1 persistence baseline`.
 
-**Baseline:** (filled in by Task 0)
+**Baseline:** **not measured yet.** The owner schedules a quiet window for every CPU-measured series (other agents build on this PC overnight).
+- **The bin:** `%TEMP%\kaava-p1\bin-baseline-9d5847a`, built from `%TEMP%\kaava-p1\src-9d5847a` (an export of 9d5847a, this plan's branch point, with Task 0's `kaava:first-output` mark applied, as `BASELINE.txt` there says) by `.\scripts\ui-perf.ps1 -Scratch kaava-p1 -BuildOnly -Label baseline-9d5847a -Source $env:TEMP\kaava-p1\src-9d5847a`, into the scratch target `%TEMP%\kaava-p1-target`.
+- **The run, in the quiet window:** `.\scripts\ui-perf.ps1 -Scratch kaava-p1 -Bin $env:TEMP\kaava-p1\bin-baseline-9d5847a -Case whole,signals,idle,idlewake,startup,g7,echo,bundle -Rounds 4`. E1, E2 (`idle`, `idlewake`), E3's echo, E4 (`startup`, no restore), E17 (`bundle`), K2 and K3: not measured yet.
+
+**As built (Task 0):**
+- **`-Scratch`** (default `kaava-look`) names the harness's scratch folder and its cargo target (`%TEMP%\<Scratch>-target`), so this plan's bins and runs never share the Kaava look's, which another agent may be using.
+- **`startup`:** one shell; `ui-perf.ps1` reads the wall clock just before it starts the desktop, and the driver reads the page's `kaava:first-output` mark as `performance.timeOrigin + startTime` (`ui-perf-lib` `startupMs`), so the launch, not the page's own start, is the reference. `-StartupState <dir>` seeds the run's state folder (Task 8's `restore20`).
+- **`idlewake`:** `idle`'s 9 shells; no driver. Every `-IdleWakeEvery` (5 s) for `-IdleWakeSeconds` (60 s) the script reads Windows' own Thread counters raw (`Context Switches/sec` with `ID Thread` and `ID Process`, through .NET's `PerformanceCounterCategory`, the data `Get-Counter` reads), only this run's supervisor's threads (the user's own supervisor has the same name), and `ui-perf-lib` `switchRate` counts each thread between the samples it is in. A count that goes backwards is an error.
+- **The mark** is made once per page, when the first output a shown tab received has been parsed and the next frame drawn (`main.test.ts`).
+- **Tests and mutants:** `ui-perf-lib.test.mjs` (startup at exactly baseline + 150 ms passes, 1 ms over fails; a reset counter is an error); `main.test.ts` (the mark: once, for a shown tab, not for an empty frame). Mutants killed: the verdict strict at the budget; the reset counted as a negative rate; startup timed from the page's start; the mark for a hidden tab, on an empty frame, on every frame, never.
 
 ---
 

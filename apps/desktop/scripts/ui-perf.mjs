@@ -21,11 +21,16 @@
 //       run.json (when the driver wrote one) as `guard`; prints it with what to do next
 //   node ui-perf.mjs summary <outdir>          medians and ranges of every counted run in <outdir>,
 //                                              and every run's foreground time and guard verdict
+//   node ui-perf.mjs switches <switches.jsonl> --out F [--bin L --round N]
+//       idlewake (Phase 1's E2): the supervisor's context switches a second (ui-perf-lib switchRate)
+//       from ui-perf.ps1's samples of its threads' counters
+//   drive's startup case (Phase 1's E4) takes --launched-at <Unix ms>: the launch, as ui-perf.ps1
+//       timed it
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { G7_ORDERS, claudeLikeText, countNodes, guardNext, guardRun, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, summarize } from './ui-perf-lib.mjs';
+import { G7_ORDERS, claudeLikeText, countNodes, guardNext, guardRun, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, startupMs, summarize, switchRate } from './ui-perf-lib.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const [cmd, ...rest] = process.argv.slice(2);
@@ -277,7 +282,15 @@ async function drive(kase, out, f) {
   if (result.page.visibility !== 'visible') throw new Error(`the page is ${result.page.visibility}: the window is minimized or occluded`);
   const M = result.measures;
 
-  if (kase === 'g7') {
+  if (kase === 'startup') {
+    // The mark stays in the page's timeline: read it however late the driver connected.
+    const READ = `(() => { const m = performance.getEntriesByName('kaava:first-output')[0]; return m ? { timeOrigin: performance.timeOrigin, markStartTime: m.startTime } : null; })()`;
+    let mark = null;
+    for (const end = Date.now() + 30_000; Date.now() < end && !(mark = await page.evaluate(READ)); ) await sleep(200);
+    if (!mark) throw new Error('no kaava:first-output mark within 30 s: the build has no mark, or no tab drew output');
+    result.firstOutput = { launchedAt: Number(f['launched-at']), ...mark };
+    M['E4.startupMs'] = startupMs(result.firstOutput);
+  } else if (kase === 'g7') {
     const order = G7_ORDERS[f.order ?? 'A'];
     result.order = f.order ?? 'A';
     result.shows = [];
@@ -516,6 +529,13 @@ else if (cmd === 'bundle' || cmd === 'echo') {
   if (f.out) writeFileSync(f.out, JSON.stringify(run, null, 2));
   console.log(JSON.stringify(run.measures));
 } else if (cmd === 'summary') summary(f._[0]);
+else if (cmd === 'switches') {
+  const samples = readFileSync(f._[0], 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim()).map((l) => JSON.parse(l));
+  const rate = switchRate(samples);
+  const run = { case: 'idlewake', bin: f.bin ?? 'bin', round: Number(f.round ?? 1), at: new Date().toISOString(), switches: rate, measures: { 'E2.supervisorSwitchesPerSec': rate.perSecond } };
+  if (f.out) writeFileSync(f.out, JSON.stringify(run, null, 2));
+  console.log(JSON.stringify(run.measures));
+}
 else if (cmd === 'guard') {
   const g = guardRun(parseGuardLog(readFileSync(f._[0], 'utf8')), { maxFrontMs: Number(f['max-front-ms'] ?? 200) });
   g.attempt = Number(f.attempt ?? 1);

@@ -780,3 +780,24 @@ describe('main.ts draws a snapshot at the size it was taken at, then fits (FEATU
     await vi.waitFor(() => expect(resizes(ws, 2)).toEqual(['90x20']));
   });
 });
+
+describe('main.ts marks the first output a shown tab drew (the UI perf harness times startup to it)', () => {
+  const marks = (): PerformanceEntry[] => performance.getEntriesByName('kaava:first-output').filter((m) => m.startTime >= testStart);
+
+  it("once, at the shown tab's first output; not for a hidden tab, an empty frame or later output", async () => {
+    const ws = await start(['focus', 'kitty', 'pause']);
+    ws.receive({ type: 'sessions', sessions: [session(1), session(2)] });
+    ws.receive({ type: 'attached', session: session(1), kitty_flags: 0 });
+    ws.receiveOutput(2, 'hidden output'); // tab 2 is not shown
+    ws.receiveOutput(1, ''); // a header-only replay: nothing drawn
+    await new Promise((r) => setTimeout(r, 50));
+    expect(marks()).toHaveLength(0);
+    ws.receiveOutput(1, 'PS C:\\> ');
+    await vi.waitFor(() => expect(marks()).toHaveLength(1));
+    ws.receiveOutput(1, 'more');
+    tabButtons()[1].click();
+    ws.receiveOutput(2, 'later');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(marks()).toHaveLength(1);
+  });
+});
