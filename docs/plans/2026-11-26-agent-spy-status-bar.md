@@ -426,6 +426,8 @@ Effort is in **agent hours**, calibrated on Phase 1: its Tasks 0–9, estimated 
 
 ## Questions for the user
 
+**Decided 2026-11-25:** the user accepted every recommended answer below ("Sure to your questions", in reply to "recommended ok"). Treat each recommendation as the decision.
+
 Each is decided provisionally above. Confirm or change it.
 
 1. **The bundle budget (K7).** JS is 17 bytes under +30 KB gzip and CSS is 2.6 KB over 40 KB after the Kaava look, so no new UI fits as it stands. *Recommended:* reset the baseline at today's main and give each plan its own budget (this one: +5 KB JS, +1.5 KB CSS in the main bundle), with on-demand surfaces (popovers, Peek, the grid, the tour, the Build Map) in lazy chunks measured separately. The alternative is cutting existing styles first.

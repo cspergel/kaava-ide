@@ -351,6 +351,8 @@ C1–C10 and the Spy plan's K gates; DESIGN §3, §5, §7d and §14 updated with
 
 ## Questions for the user (design input)
 
+**Decided 2026-11-25:** the user accepted every recommended answer below ("Sure to your questions", in reply to "recommended ok"). Treat each recommendation as the decision.
+
 Each has a recommended answer; the plan follows the recommendation until told otherwise.
 
 1. **The composer types into terminals only** (MC1), as you would, with the rules of MC2. *Recommended: yes.* It is the only way that needs no flag, no setting and no plugin.

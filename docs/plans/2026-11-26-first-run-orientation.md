@@ -162,6 +162,8 @@ The tour touches only chrome files that the Spy and master-controller plans also
 
 ## Questions for the user
 
+**Decided 2026-11-25:** the user accepted every recommended answer below ("Sure to your questions", in reply to "recommended ok"). Treat each recommendation as the decision.
+
 1. **Existing installs:** show the tour once after the upgrade, or only on true first launches? *Recommended: first launches only.* You can open it from Customize.
 2. **The five stops and their words** as listed. *Recommended: as written.* Should stop 2 mention Watch only, or keep to drag and Alt+1…4? *Recommended: keep it short; leave Watch only out.*
 3. **Esc:** close for good, the same as Skip, or close for this launch only? *Recommended: for good* (reopen it from Customize). A tour that comes back is the nagging kind.
