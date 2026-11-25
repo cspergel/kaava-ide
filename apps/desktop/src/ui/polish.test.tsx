@@ -2,10 +2,13 @@
 // The polish pass (C2, after the owner's review against the prototype): the rail's cards open their
 // session as a whole (click and keyboard), with ⋯ next in the tab order; the activity timeline's
 // parts; the tabs' agent icons; the status bar's connection in a word; Customize's icons and checks.
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { mount } from '../testing/render';
 import { waiting, world, type World } from '../testing/status-world';
-import { CustomizeMenu } from './Customize';
+import { CustomizeButton, CustomizeMenu } from './Customize';
 import { Rail } from './Rail';
 import { ConnectionStatus, connectionWord } from './StatusBar';
 import { tabParts } from './tabState';
@@ -116,6 +119,31 @@ describe('the status bar: the connection in a word', () => {
     expect(el.querySelector('.dot')).not.toBeNull();
     expect(el.title).toBe('Connected · supervisor 0.0.1');
     expect(el.classList.contains('conn-ok')).toBe(true);
+  });
+});
+
+describe('the header in a small window (polish 2: Customize ran under the rail at 640 px)', () => {
+  const css = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'shell.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  /** The body of the `@container (max-width: Npx)` block. */
+  const at = (px: number): string => css.match(new RegExp(`@container \\(max-width: ${px}px\\) \\{([^}]*\\})+? \\}`))?.[0] ?? '';
+
+  it('the header is a size container, and its right-hand controls are never squeezed (they give up words instead)', () => {
+    expect(css).toMatch(/\.header \{[^}]*container-type: inline-size/);
+    expect(css).toMatch(/\.header-right \{[^}]*flex: none/);
+  });
+
+  it('narrowing: the session crumb goes at 760, Customize keeps only its icon at 640, the pill its first two counts at 540', () => {
+    expect(at(760)).toMatch(/\.crumbs \.path \{ display: none; \}/);
+    expect(at(640)).toMatch(/\.header \.customize \{[^}]*width: 36px[^}]*font-size: 0/);
+    expect(at(540)).toMatch(/\.pill \.grp:nth-child\(n\+3\) \{ display: none; \}/);
+  });
+
+  it('an icon-only Customize keeps its word in the DOM: its accessible name stays "Customize"', () => {
+    const w = world({ Alpha: [1] });
+    const root = show(<CustomizeButton store={w.store} actions={w.actions} />);
+    const b = root.querySelector<HTMLButtonElement>('.customize')!;
+    expect(b.textContent).toBe('Customize');
+    expect(b.querySelector('svg.i')).not.toBeNull();
   });
 });
 

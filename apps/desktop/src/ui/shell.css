@@ -165,12 +165,18 @@
   grid-template-rows: var(--k-size-header) var(--k-size-tabrow) minmax(0, 1fr);
   padding: 0 var(--k-space-7) var(--k-space-6);
 }
-.header { display: flex; align-items: center; gap: var(--k-space-5); min-width: 0; }
+/* The header is a size container: as it narrows, the session crumb goes first, then Customize's
+   word (its icon and accessible name stay), then the pill's later counts (the queue has them all),
+   so the right-hand controls never run under the rail. */
+.header { display: flex; align-items: center; gap: var(--k-space-5); min-width: 0; container-type: inline-size; }
 .crumbs { display: flex; align-items: center; gap: var(--k-space-6); min-width: 0; }
 .crumbs .proj-name { display: flex; align-items: center; gap: var(--k-space-5); font-size: var(--k-fs-xl); font-weight: var(--k-fw-semibold); letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.crumbs .path { display: flex; align-items: center; gap: var(--k-space-5); color: var(--k-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crumbs .path { display: flex; align-items: center; gap: var(--k-space-5); flex-shrink: 1000; min-width: 0; color: var(--k-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .crumbs .slash { color: var(--k-text-muted); }
-.header-right { margin-left: auto; display: flex; align-items: center; gap: var(--k-space-5); flex: none; }
+.header-right { margin-left: auto; display: flex; align-items: center; gap: var(--k-space-5); flex: none; max-width: 100%; }
+@container (max-width: 760px) { .crumbs .path { display: none; } }
+@container (max-width: 640px) { .header .customize { width: 36px; padding: 0; justify-content: center; font-size: 0; gap: 0; } }
+@container (max-width: 540px) { .pill .grp:nth-child(n+3) { display: none; } .header .pill { padding: 0 var(--k-space-6); } }
 
 .tabrow { display: flex; align-items: center; gap: var(--k-space-3); min-width: 0; padding-bottom: var(--k-space-3); }
 .tab-actions { display: flex; align-items: center; gap: var(--k-space-3); flex: none; }
@@ -258,7 +264,7 @@
 .crumbs .proj-name .nm { overflow: hidden; text-overflow: ellipsis; }
 .crumbs .proj-name .chev { width: 16px; height: 16px; color: var(--k-text-secondary); }
 .pill {
-  display: flex; align-items: center; gap: var(--k-space-5); height: 34px; padding: 0 var(--k-space-6) 0 var(--k-space-7);
+  display: flex; align-items: center; gap: var(--k-space-5); height: 34px; padding: 0 var(--k-space-6) 0 var(--k-space-7); min-width: 0; overflow: hidden;
   border-radius: var(--k-radius-pill); border: 1px solid var(--k-border-default); background: var(--k-surface-2);
   color: var(--k-text-primary); font-weight: var(--k-fw-medium); white-space: nowrap; cursor: pointer;
 }
