@@ -377,3 +377,42 @@ async fn only_a_restored_shell_is_continued() {
     assert!(stop(state.path()).status.success());
     wait_exit(&mut child);
 }
+
+/// Not a test: prepares E4's `restore20` state (Phase 1 plan, Task 8), 20 shell sessions of 10 000
+/// lines each, saved with their tabs, in the folder `KAAVA_RESTORE20_DIR` names (a scratch folder;
+/// the guard refuses the real one). `ui-perf.ps1 -Case startup -StartupState <that folder>` starts
+/// from a copy of its `state.db`. Run with `--ignored prepare_restore20`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "prepares a measurement's state; run with KAAVA_RESTORE20_DIR set"]
+async fn prepare_restore20() {
+    let Some(dir) = std::env::var_os("KAAVA_RESTORE20_DIR").map(PathBuf::from) else { panic!("set KAAVA_RESTORE20_DIR to a scratch folder") };
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(!dir.join("state.db").exists(), "{} already holds a state.db", dir.display());
+    let _guard = StopOnDrop(dir.clone());
+    let (mut child, ep) = start(&dir);
+    let (mut c, _) = connect(&ep).await;
+    let _ = load_state(&mut c).await;
+    let mut tabs = Vec::new();
+    for i in 0..20u32 {
+        let s = spawn_shell(&mut c).await;
+        c.attach(s.session_id).await;
+        c.input(s.session_id, &format!("1..10000 | ForEach-Object {{ \"restore20 session {i:02} line $_ of a long history\" }}; Write-Output ('restore20-' + 'done-{i:02}')\r")).await;
+        tabs.push((s.session_id, TabRecord { position: i, session_key: s.key.clone().unwrap(), project: None }));
+    }
+    for (i, (id, _)) in tabs.iter().enumerate() {
+        c.output_until(*id, &format!("restore20-done-{i:02}")).await;
+    }
+    let records: Vec<TabRecord> = tabs.iter().map(|(_, t)| t.clone()).collect();
+    let shown = records[0].session_key.clone();
+    c.send(&ClientMsg::SaveLayout { client: "desktop".into(), tabs: records.clone(), layout: json!({"v": 1, "preset": "focus", "split": null, "shown": shown}) }).await;
+    c.send(&ClientMsg::Flush).await;
+    c.expect(|m| matches!(m, ServerMsg::Flushed)).await;
+    assert_eq!(tabs_of(&load_state(&mut c).await), records);
+    c.close().await;
+    assert!(stop(&dir).status.success());
+    wait_exit(&mut child);
+    let db = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    let (n, raw): (i64, i64) = db.query_row("SELECT count(*), coalesce(sum(raw_len), 0) FROM snapshots", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(n, 20, "every session's screen saved");
+    println!("restore20: 20 sessions, {raw} bytes of screens");
+}
