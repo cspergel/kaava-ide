@@ -365,6 +365,15 @@ describe('the guard acts on its own window only (scripts/ui-perf.ps1)', () => {
     expect(changing.map(([, name]) => name).sort()).toEqual(['Deactivate', 'MakeToolWindow', 'MoveAway']);
     for (const [, name, body] of changing) expect([name, body.trimStart().startsWith('if (!OwnedBy(ours, ourPid)) return')]).toEqual([name, true]);
   });
+  it('deactivates by hiding (a minimized window can stay active), makes its windows unactivatable, and stops its own desktop if it stays in front', () => {
+    const deactivate = native.slice(native.indexOf('public static int Deactivate('), native.indexOf('const int GWL_EXSTYLE'));
+    expect(deactivate).toContain('ShowWindow(ours, 0); // SW_HIDE');
+    expect(deactivate).not.toContain('ShowWindow(ours, 6)');
+    expect(native).toMatch(/long want = \(ex \| WS_EX_TOOLWINDOW \| WS_EX_NOACTIVATE\) & ~WS_EX_APPWINDOW;/);
+    const step = script.slice(script.indexOf('function Step-Guard'), script.indexOf('function Watch-Guard'));
+    expect(step).toMatch(/if \(\$still\) \{[\s\S]*?Stop-Process -Id \$g\.Pid -Force/);
+    expect(script.match(/Stop-Process -Id ([^ ]+)/g)?.every((m) => /\$(g\.Pid|p\.Id|sup\.Id|dp\.Id)/.test(m)), 'only processes the run started').toBe(true);
+  });
   it('each poll takes every new window of the run (hidden ones too) off the monitors and out of the taskbar, and logs whether one is on a monitor', () => {
     const step = script.slice(script.indexOf('function Step-Guard'), script.indexOf('function Watch-Guard'));
     expect(step).toContain('::TameNew($g.Pid, (Get-AwayX), (Get-AwayY))');
