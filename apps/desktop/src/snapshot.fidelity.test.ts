@@ -70,6 +70,50 @@ describe.each(FIXTURES)('%s', { timeout: 120_000 }, (name) => {
   });
 });
 
+/**
+ * The view-only reset a restored screen is shown with (Phase 1 plan, Task 8, E6), read from the
+ * supervisor's source (crates/kaava-supervisor/src/state/restore.rs `VIEW_RESET`), so this holds
+ * the bytes it sends.
+ */
+function viewReset(): string {
+  const src = readFileSync(fileURLToPath(new URL('../../../crates/kaava-supervisor/src/state/restore.rs', import.meta.url)), 'utf8');
+  const m = /pub const VIEW_RESET: &\[u8\] = b"([^"]*)";/.exec(src);
+  if (!m) throw new Error('VIEW_RESET not found in restore.rs');
+  return m[1].replace(/\\x([0-9a-f]{2})/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
+}
+
+/** The modes line with the input modes the view reset turns off set to off. */
+const inputModesOff = (modes: string): string =>
+  modes.replace(/bracketedPaste=\d/, 'bracketedPaste=0').replace(/focus=\d/, 'focus=0').replace(/mouse=\S+/, 'mouse=none').replace(/mouseEncoding=\S+/, 'mouseEncoding=DEFAULT');
+
+describe('a restored screen (the snapshot, then the view-only reset)', { timeout: 120_000 }, () => {
+  it('shows the same rows, cursor and title as the snapshot, with only the input modes off', async () => {
+    const reset = viewReset();
+    let turnedOff = 0;
+    for (const name of FIXTURES) {
+      const snap = readFileSync(vt(`${name}.snap`));
+      const live = makeTerminal(COLS, ROWS);
+      await write(live, FULL_RESET);
+      await write(live, snap);
+      const restored = makeTerminal(COLS, ROWS);
+      await write(restored, FULL_RESET);
+      await write(restored, snap);
+      await write(restored, reset);
+      const [a, b] = [parse(canonical(live)), parse(canonical(restored))];
+      live.dispose();
+      restored.dispose();
+      const modes = (d: Dump) => d.rest.find((l) => l.startsWith('modes '))!;
+      const others = (d: Dump) => d.rest.filter((l) => !l.startsWith('modes '));
+      expect(b.lines, `${name}: a cell changed`).toEqual(a.lines);
+      expect(others(b), `${name}: the cursor, title or another state changed`).toEqual(others(a));
+      expect(modes(b), `${name}: an input mode left on, or another mode changed`).toBe(inputModesOff(modes(a)));
+      if (modes(a) !== modes(b)) turnedOff++;
+    }
+    // The fixtures turn on focus (flood-tail), and mouse, SGR and bracketed paste (torture).
+    expect(turnedOff, 'no fixture had an input mode on: the check saw nothing').toBe(2);
+  });
+});
+
 describe('the reference is configured as Kaava is', () => {
   const main = readFileSync(fileURLToPath(new URL('./main.ts', import.meta.url)), 'utf8');
 
