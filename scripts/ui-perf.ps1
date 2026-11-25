@@ -6,8 +6,11 @@
 
 .DESCRIPTION
   Never touches the user's own Kaava: every build goes to the scratch target
-  ($env:TEMP\<Scratch>-target; -Scratch is kaava-look by default) with the identifier
-  ai.kaava.desktop.g7test, and the binaries are copied out of it ($env:TEMP\<Scratch>\bin-<label>).
+  ($env:TEMP\<Scratch>-target; -Scratch is kaava-look by default) with the identifier -Identifier
+  (ai.kaava.desktop.perftest by default: the harness's own, so a run's desktop is never taken for
+  another Kaava by the single-instance plugin, which focuses the first window of an identifier and
+  exits the second), and the binaries are copied out of it ($env:TEMP\<Scratch>\bin-<label>).
+  The user's hands-on test copy is built with -Identifier ai.kaava.desktop.g7test, its own.
   Every run has its own KAAVA_STATE_DIR and
   WebView2 profile under -Out, and only the processes the run started are stopped.
 
@@ -84,6 +87,9 @@ param(
   [switch]$BuildOnly,
   # The bin's label when building (default: the short commit, with -dirty for local changes).
   [string]$Label = '',
+  # -BuildOnly: the app identifier the bin is built with (its WebView2 profile and single-instance
+  # key). The harness's bins use their own; the user's hands-on copy is built with g7test.
+  [ValidatePattern('^ai\.kaava\.desktop\.[a-z0-9]+$')][string]$Identifier = 'ai.kaava.desktop.perftest',
   # The tree to build (default: this repo), for example a worktree of the baseline commit.
   [string]$Source = '',
   [string]$Out = '',
@@ -159,8 +165,8 @@ function Build-Bin {
   $dest = Join-Path $scratch "bin-$Label"
   New-Item -ItemType Directory -Force $dest, (Join-Path $scratch 'buildstate') | Out-Null
   # A config file, not inline JSON: Windows PowerShell drops the quotes of a native argument.
-  $config = Join-Path $scratch 'g7test.conf.json'
-  '{ "identifier": "ai.kaava.desktop.g7test" }' | Set-Content -LiteralPath $config -Encoding ascii
+  $config = Join-Path $scratch "$Identifier.conf.json"
+  "{ `"identifier`": `"$Identifier`" }" | Set-Content -LiteralPath $config -Encoding ascii
   $saved = @{ CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR; KAAVA_STATE_DIR = $env:KAAVA_STATE_DIR }
   $env:CARGO_TARGET_DIR = $targetDir
   $env:KAAVA_STATE_DIR = Join-Path $scratch 'buildstate'

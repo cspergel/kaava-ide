@@ -17,6 +17,8 @@ import {
   metricDeltas,
   parseEcho,
   parseGuardLog,
+  parsePortOwners,
+  cdpOwnedBy,
   parseLoadSpec,
   startupMs,
   summarize,
@@ -316,6 +318,28 @@ describe('parseGuardLog', () => {
       { t: 0.5, phase: 'launch', front: false, tick: 100, shown: true },
       { t: 50, phase: 'settle', front: false, tick: 100, shown: false },
     ]);
+  });
+});
+
+describe('the CDP port is the run\'s own desktop', () => {
+  it('reads the listeners and their parents', () => {
+    expect(parsePortOwners('8812 4100\r\n\n 8813 4100 \n')).toEqual([{ pid: 8812, parent: 4100 }, { pid: 8813, parent: 4100 }]);
+    expect(parsePortOwners('')).toEqual([]);
+    expect(() => parsePortOwners('8812')).toThrow(/line 1/);
+    expect(() => parsePortOwners('x 1')).toThrow(/line 1/);
+  });
+  it("drives only a port whose every listener is the run's desktop or its child", () => {
+    expect(cdpOwnedBy([{ pid: 8812, parent: 4100 }], 4100)).toBe(true);
+    expect(cdpOwnedBy([{ pid: 4100, parent: 1 }], 4100), 'the desktop itself').toBe(true);
+    expect(cdpOwnedBy([], 4100), 'nothing listens').toBe(false);
+    expect(cdpOwnedBy([{ pid: 9001, parent: 7000 }], 4100), "another Kaava's browser").toBe(false);
+    expect(cdpOwnedBy([{ pid: 8812, parent: 4100 }, { pid: 9001, parent: 7000 }], 4100), 'shared with another').toBe(false);
+  });
+  it('the driver checks the port before it opens the page, and needs the desktop pid', () => {
+    const drv = readFileSync(new URL('./ui-perf.mjs', import.meta.url), 'utf8');
+    const cdpFn = drv.slice(drv.indexOf('async function cdp('), drv.indexOf('new WebSocket(target.webSocketDebuggerUrl)'));
+    expect(cdpFn).toContain('checkPortOwner(port, desktopPid);');
+    expect(drv).toContain('await cdp(Number(f.port), Number(f.desktop))');
   });
 });
 

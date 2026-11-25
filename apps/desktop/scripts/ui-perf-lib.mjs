@@ -304,6 +304,30 @@ export function guardRun(samples, { maxFrontMs = 200 } = {}) {
 }
 
 /**
+ * The processes listening on the CDP port, as `<pid> <parent pid>` lines (ui-perf.mjs reads them
+ * with Get-NetTCPConnection and Win32_Process); blank lines ignored, anything else an error.
+ */
+export function parsePortOwners(text) {
+  return text
+    .split(/\r?\n/)
+    .filter((l) => l.trim() !== '')
+    .map((l, i) => {
+      const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(l);
+      if (!m) throw new Error(`port owner line ${i + 1} is malformed: ${JSON.stringify(l)}`);
+      return { pid: Number(m[1]), parent: Number(m[2]) };
+    });
+}
+
+/**
+ * Whether the CDP port belongs to the desktop this run started: something listens on it, and
+ * every listener is that desktop's WebView2 browser process (its child) or the desktop itself.
+ * Another Kaava (the user's own, or their test copy) with the same port is never driven.
+ */
+export function cdpOwnedBy(owners, desktopPid) {
+  return owners.length > 0 && owners.every((o) => o.parent === desktopPid || o.pid === desktopPid);
+}
+
+/**
  * What the harness does with a run after its guard: `count` it, `retry` it (the user was active;
  * `attempt` is 1 for the first try, so a run gets `retries` more tries), `skip` it once the
  * retries are spent, or `fail` it (it held the foreground too long: never retried).

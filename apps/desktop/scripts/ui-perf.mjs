@@ -27,11 +27,11 @@
 //       from ui-perf.ps1's samples of its threads' counters
 //   drive's startup case (Phase 1's E4) takes --launched-at <Unix ms>: the launch, as ui-perf.ps1
 //       timed it
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { G7_ORDERS, K4_LOAD, K4_ORDER, claudeLikeText, countNodes, guardNext, guardRun, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, startupMs, summarize, switchRate } from './ui-perf-lib.mjs';
+import { G7_ORDERS, K4_LOAD, K4_ORDER, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePortOwners, startupMs, summarize, switchRate } from './ui-perf-lib.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const [cmd, ...rest] = process.argv.slice(2);
@@ -115,7 +115,18 @@ async function load(state, bindir, spec, size, rundir) {
 // ---------------------------------------------------------------------------------------------
 // CDP.
 
-async function cdp(port) {
+/**
+ * Fails unless CDP port `port` is served by the desktop this run started (`desktopPid`): its
+ * WebView2 browser process listens on it. Read-only (Get-NetTCPConnection, Win32_Process).
+ */
+function checkPortOwner(port, desktopPid) {
+  const ps = `Get-NetTCPConnection -LocalPort ${Number(port)} -State Listen -ErrorAction SilentlyContinue | ForEach-Object { $p = Get-CimInstance Win32_Process -Filter "ProcessId=$($_.OwningProcess)"; "$($_.OwningProcess) $($p.ParentProcessId)" }`;
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', windowsHide: true });
+  const owners = parsePortOwners(r.stdout ?? '');
+  if (!cdpOwnedBy(owners, Number(desktopPid))) throw new Error(`CDP port ${port} is not this run's desktop (pid ${desktopPid}): listeners ${JSON.stringify(owners)}; not driven`);
+}
+
+async function cdp(port, desktopPid) {
   let target;
   for (let i = 0; i < 200 && !target; i++) {
     try {
@@ -127,6 +138,7 @@ async function cdp(port) {
     if (!target) await sleep(300);
   }
   if (!target) throw new Error(`no Kaava page on CDP port ${port}`);
+  checkPortOwner(port, desktopPid);
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((ok) => ws.addEventListener('open', ok));
   let id = 0;
@@ -266,7 +278,8 @@ async function window10s(page, seconds) {
 }
 
 async function drive(kase, out, f) {
-  const page = await cdp(Number(f.port));
+  if (!f.desktop) throw new Error('drive needs --desktop PID: the CDP port is checked to be that desktop\'s');
+  const page = await cdp(Number(f.port), Number(f.desktop));
   const sessions = Number(f.sessions ?? 0);
   const seconds = Number(f.seconds ?? 60);
   const repo = f.repo ?? path.resolve(import.meta.dirname, '../../..');
