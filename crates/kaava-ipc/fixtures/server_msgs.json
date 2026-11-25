@@ -3,6 +3,11 @@
   { "name": "welcome_no_features", "json": { "type": "welcome", "supervisor_version": "0.0.1", "features": [] } },
   { "name": "spawned",          "json": { "type": "spawned", "session": { "session_id": 1, "title": "S01 · Claude Code", "program": "claude", "alive": true, "exit_code": null } } },
   { "name": "spawned_cwd",      "json": { "type": "spawned", "session": { "session_id": 1, "title": "S01 · Claude Code", "program": "claude", "alive": true, "exit_code": null, "cwd": "C:\\Users\\me\\work\\App" } } },
+  { "name": "spawned_key",      "json": { "type": "spawned", "session": { "session_id": 1, "title": "S01 · Claude Code", "program": "claude", "alive": true, "exit_code": null, "cwd": "C:\\Users\\me\\work\\App", "key": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab" } } },
+  { "name": "sessions_key",     "json": { "type": "sessions", "sessions": [
+      { "session_id": 1, "title": "S01 · Claude Code", "program": "claude", "alive": true, "exit_code": null, "key": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab" },
+      { "session_id": 2, "title": "S02 · Shell", "program": "shell", "alive": false, "exit_code": 0, "key": "f47ac10b-58cc-4372-a567-0e02b2c3d479" }
+  ] } },
   { "name": "sessions_empty",   "json": { "type": "sessions", "sessions": [] } },
   { "name": "sessions",         "json": { "type": "sessions", "sessions": [
       { "session_id": 1, "title": "S01 · Claude Code", "program": "claude", "alive": true, "exit_code": null },

@@ -63,6 +63,7 @@ fn server_messages_have_the_shape_the_frontend_switches_on() {
         alive: false,
         exit_code: Some(7),
         cwd: None,
+        key: None,
     };
     assert_eq!(
         serde_json::to_value(ServerMsg::Spawned { session: info }).unwrap(),
@@ -79,7 +80,7 @@ fn server_messages_have_the_shape_the_frontend_switches_on() {
 }
 
 fn claude_info() -> SessionInfo {
-    SessionInfo { session_id: 1, title: "S01 · Claude".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None }
+    SessionInfo { session_id: 1, title: "S01 · Claude".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None }
 }
 
 #[test]

@@ -9,7 +9,14 @@ fn entries(raw: &str) -> Vec<Value> {
 }
 
 fn info(session_id: u32, title: &str, program: Program, alive: bool, exit_code: Option<u32>) -> SessionInfo {
-    SessionInfo { session_id, title: title.into(), program, alive, exit_code, cwd: None }
+    SessionInfo { session_id, title: title.into(), program, alive, exit_code, cwd: None, key: None }
+}
+
+const KEY_1: &str = "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab";
+const KEY_2: &str = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+
+fn with_key(s: SessionInfo, key: &str) -> SessionInfo {
+    SessionInfo { key: Some(key.into()), ..s }
 }
 
 fn expected(name: &str) -> ServerMsg {
@@ -20,6 +27,10 @@ fn expected(name: &str) -> ServerMsg {
         "welcome_no_features" => ServerMsg::Welcome { supervisor_version: "0.0.1".into(), features: vec![] },
         "spawned" => ServerMsg::Spawned { session: claude() },
         "spawned_cwd" => ServerMsg::Spawned { session: in_dir(claude(), r"C:\Users\me\work\App") },
+        "spawned_key" => ServerMsg::Spawned { session: with_key(in_dir(claude(), r"C:\Users\me\work\App"), KEY_1) },
+        "sessions_key" => ServerMsg::Sessions {
+            sessions: vec![with_key(claude(), KEY_1), with_key(info(2, "S02 · Shell", Program::Shell, false, Some(0)), KEY_2)],
+        },
         "sessions_empty" => ServerMsg::Sessions { sessions: vec![] },
         "sessions" => ServerMsg::Sessions {
             sessions: vec![claude(), info(u32::MAX, "S02 · Shell", Program::Shell, false, Some(0xC000_013A))],
@@ -111,6 +122,28 @@ fn a_protocol_v1_client_reads_a_session_that_has_a_cwd() {
     assert_eq!(session, V1SessionInfo { session_id: 1, title: "S01 · Claude Code".into(), program: Program::Claude, alive: true, exit_code: None });
     let ServerMsg::Sessions { sessions } = serde_json::from_value(fixture_json("sessions_cwd")).unwrap() else { panic!("not sessions") };
     assert_eq!(sessions[1].cwd.as_deref(), Some(r"\\server\share\x"));
+}
+
+#[test]
+fn a_protocol_v1_client_reads_a_session_that_has_a_key() {
+    let session: V1SessionInfo = serde_json::from_value(fixture_json("spawned_key")["session"].clone()).unwrap();
+    assert_eq!(session, V1SessionInfo { session_id: 1, title: "S01 · Claude Code".into(), program: Program::Claude, alive: true, exit_code: None });
+    let ServerMsg::Sessions { sessions } = serde_json::from_value(fixture_json("sessions_key")).unwrap() else { panic!("not sessions") };
+    assert_eq!(sessions.iter().map(|s| s.key.as_deref()).collect::<Vec<_>>(), [Some(KEY_1), Some(KEY_2)]);
+    assert!(serde_json::from_value::<Vec<V1SessionInfo>>(fixture_json("sessions_key")["sessions"].clone()).is_ok());
+}
+
+/// An older supervisor's session has no key: it reads as `None`, and a session without one is
+/// sent without the field (not as null), so every message without a key reads exactly as before.
+#[test]
+fn a_session_from_an_older_supervisor_has_no_key_and_is_sent_without_one() {
+    let ServerMsg::Spawned { session } = serde_json::from_value(fixture_json("spawned_cwd")).unwrap() else { panic!("not spawned") };
+    assert_eq!(session.key, None);
+    let back = serde_json::to_value(&session).unwrap();
+    assert!(back.get("key").is_none(), "an absent key is left out, not sent as null: {back}");
+    let mut wrong = fixture_json("spawned_key");
+    wrong["session"]["key"] = serde_json::json!(5);
+    assert!(serde_json::from_value::<ServerMsg>(wrong).is_err(), "a key that is not a string");
 }
 
 #[test]

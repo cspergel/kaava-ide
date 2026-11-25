@@ -86,6 +86,25 @@ describe('parseServerMsg', () => {
     }
     expect(parseServerMsg(JSON.stringify({ type: 'spawned', session: { ...session, cwd: '' } }))).not.toBeNull();
   });
+  it("takes a session's key when it is a canonical UUID, and a session without one (an older supervisor)", () => {
+    const spawned = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'spawned_key')!.json));
+    expect(spawned?.type === 'spawned' && spawned.session.key).toBe('0b6f2c1e-8d1a-4c3e-9f00-1234567890ab');
+    const listed = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'sessions_key')!.json));
+    expect(listed?.type === 'sessions' && listed.sessions.map((s) => s.key)).toEqual(['0b6f2c1e-8d1a-4c3e-9f00-1234567890ab', 'f47ac10b-58cc-4372-a567-0e02b2c3d479']);
+    const without = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'spawned')!.json));
+    expect(without?.type === 'spawned' && 'key' in without.session).toBe(false);
+  });
+  it('rejects a session whose key is not a canonical UUID', () => {
+    const session = { session_id: 1, title: 'S01', program: 'shell', alive: true, exit_code: null };
+    const ok = '0b6f2c1e-8d1a-4c3e-9f00-1234567890ab';
+    const bad = [5, null, true, 'abc', '', ok.toUpperCase(), ok.replace(/-/g, ''), `{${ok}}`, ok.slice(1), `${ok}0`, ` ${ok}`, ok.replace('0b', 'g0'), [ok], { key: ok }];
+    for (const key of bad) {
+      expect(parseServerMsg(JSON.stringify({ type: 'spawned', session: { ...session, key } })), String(key)).toBeNull();
+      expect(parseServerMsg(JSON.stringify({ type: 'sessions', sessions: [{ ...session, key }] })), String(key)).toBeNull();
+      expect(parseServerMsg(JSON.stringify({ type: 'attached', session: { ...session, key } })), String(key)).toBeNull();
+    }
+    expect(parseServerMsg(JSON.stringify({ type: 'attached', session: { ...session, key: ok } }))).not.toBeNull();
+  });
   it('rejects text that is not a server message', () => {
     expect(parseServerMsg('not json')).toBeNull();
     expect(parseServerMsg('null')).toBeNull();

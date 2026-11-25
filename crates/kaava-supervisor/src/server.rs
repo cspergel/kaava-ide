@@ -683,7 +683,7 @@ mod tests {
     /// A lane of live session `id` in `backlog`, starting with its `Attached` and empty replay.
     fn opened(backlog: &Backlog, id: u32) -> Arc<Lane> {
         let lane = Lane::new(u64::from(id), id);
-        let info = SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None };
+        let info = SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None };
         backlog.open(&lane, info, 0, encode_output(id, b""));
         lane
     }

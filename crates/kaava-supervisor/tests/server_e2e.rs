@@ -346,6 +346,58 @@ async fn sessions_report_the_folder_they_run_in() {
     srv.manager.kill_all();
 }
 
+/// A canonical UUID v4 as text: 36 characters, lowercase hex in 8-4-4-4-12 groups, version 4,
+/// variant 10.
+fn is_uuid_v4(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { *c == b'-' } else { matches!(c, b'0'..=b'9' | b'a'..=b'f') })
+        && b[14] == b'4'
+        && matches!(b[19], b'8' | b'9' | b'a' | b'b')
+}
+
+/// Every session carries a stable key (Phase 1 plan, Task 1): a canonical lowercase UUID v4, the
+/// same in `spawned`, `sessions` and `attached`, different for each session, and different again
+/// for the first session of another supervisor run, whose `session_id` is the same 1 (a key made
+/// from the counter would repeat across runs).
+#[tokio::test]
+async fn sessions_carry_a_key_no_other_session_or_run_shares() {
+    async fn spawned(c: &mut Client) -> kaava_ipc::SessionInfo {
+        c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24 }).await;
+        let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+        session
+    }
+    let srv = start().await;
+    let mut c = Client::connect(srv.port, TOKEN).await;
+    let (a, b) = (spawned(&mut c).await, spawned(&mut c).await);
+    let key_a = a.key.clone().expect("spawned carries a key");
+    let key_b = b.key.clone().expect("spawned carries a key");
+    assert!(is_uuid_v4(&key_a) && is_uuid_v4(&key_b), "{key_a} {key_b}");
+    assert_ne!(key_a, key_b, "two sessions share a key");
+
+    c.send(&ClientMsg::List).await;
+    let ServerMsg::Sessions { sessions } = c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await else { unreachable!() };
+    let listed = |id: SessionId| sessions.iter().find(|s| s.session_id == id).and_then(|s| s.key.clone());
+    assert_eq!(listed(a.session_id).as_deref(), Some(key_a.as_str()));
+    assert_eq!(listed(b.session_id).as_deref(), Some(key_b.as_str()));
+
+    c.send(&ClientMsg::Attach { session_id: b.session_id }).await;
+    let ServerMsg::Attached { session, .. } = c.expect(|m| matches!(m, ServerMsg::Attached { .. })).await else { unreachable!() };
+    assert_eq!(session.key.as_deref(), Some(key_b.as_str()), "attached carries the session's key");
+
+    // Another run: its first session has the same id, never the same key.
+    let other = start().await;
+    let mut d = Client::connect(other.port, TOKEN).await;
+    let first = spawned(&mut d).await;
+    assert_eq!((a.session_id, first.session_id), (1, 1), "both runs' first sessions are session 1");
+    let key_first = first.key.expect("spawned carries a key");
+    assert!(is_uuid_v4(&key_first), "{key_first}");
+    assert!(key_first != key_a && key_first != key_b, "a key repeated across runs: {key_first}");
+    assert_ne!(srv.manager.run_id(), other.manager.run_id());
+    srv.manager.kill_all();
+    other.manager.kill_all();
+}
+
 #[tokio::test]
 async fn session_outlives_its_client_and_replays_history_on_reattach() {
     let srv = start().await;

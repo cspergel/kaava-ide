@@ -1334,6 +1334,12 @@ pub fn session_size(cols: u16, rows: u16) -> Result<(u16, u16)> {
     Ok((cols.min(MAX_COLS), rows.min(MAX_ROWS)))
 }
 
+/// A new stable key, for a session or a run: a UUID v4 (122 random bits), canonical: lowercase,
+/// hyphenated.
+fn new_key() -> String {
+    uuid::Uuid::new_v4().hyphenated().to_string()
+}
+
 pub struct SessionManager {
     sessions: Sessions,
     /// Sends held output when it is due.
@@ -1346,6 +1352,9 @@ pub struct SessionManager {
     /// Set by `kill_all` under the `sessions` lock; no session is added after that.
     stopping: AtomicBool,
     next_id: AtomicU32,
+    /// This manager's run: a UUID v4 of its own, made once. Sessions' state rows name the run that
+    /// owned them, so the next run can tell which were live when this one ended.
+    run_id: String,
     scrollback_cap: usize,
     policy: HiddenPolicy,
 }
@@ -1373,13 +1382,21 @@ impl SessionManager {
             started: Condvar::new(),
             stopping: AtomicBool::new(false),
             next_id: AtomicU32::new(1),
+            run_id: new_key(),
             scrollback_cap,
             policy,
         }
     }
 
+    /// This manager's run id (see the field): a canonical lowercase UUID v4, different for every
+    /// manager.
+    pub fn run_id(&self) -> &str {
+        &self.run_id
+    }
+
     /// Refused ("supervisor is stopping") once [`Self::kill_all`] has started, and for an empty
-    /// size; a larger one than [`MAX_COLS`] x [`MAX_ROWS`] is clamped ([`session_size`]).
+    /// size; a larger one than [`MAX_COLS`] x [`MAX_ROWS`] is clamped ([`session_size`]). The
+    /// session gets a stable key ([`SessionInfo::key`]), new and random.
     pub fn spawn(&self, program: Program, mut spec: SpawnSpec) -> Result<SessionInfo> {
         (spec.cols, spec.rows) = session_size(spec.cols, spec.rows)?;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
@@ -1389,7 +1406,9 @@ impl SessionManager {
         };
         // The folder as resolved (`programs::spawn_spec`: the one asked for, or the profile folder).
         let cwd = Some(spec.cwd.to_string_lossy().into_owned());
-        let info = SessionInfo { session_id: id, title: format!("S{id:02} · {label}"), program, alive: true, exit_code: None, cwd };
+        // Its stable key (`SessionInfo::key`): random, so neither the counter nor the run repeats it.
+        let key = Some(new_key());
+        let info = SessionInfo { session_id: id, title: format!("S{id:02} · {label}"), program, alive: true, exit_code: None, cwd, key };
         {
             let mut map = self.sessions.lock().unwrap();
             // Checked under the lock `kill_all` sets it with, so `kill_all` sees every session
@@ -1820,7 +1839,7 @@ mod tests {
     use crate::signals::spinner_only;
 
     fn info(id: SessionId) -> SessionInfo {
-        SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None }
+        SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None }
     }
 
     /// Sessions with no process (only `alive` matters to these tests), each with `subscribers`.
@@ -3865,5 +3884,57 @@ mod tests {
         // Focus out and in at the prompt: one idle message, and nothing else.
         let r = replay("kaava-env-focus");
         assert!(r.messages.iter().all(|(_, m)| phase(m) == "idle"), "{:?}", r.messages);
+    }
+
+    /// A canonical UUID v4 as text: 36 characters, lowercase hex in 8-4-4-4-12 groups, version 4,
+    /// variant 10.
+    fn is_uuid_v4(s: &str) -> bool {
+        let b = s.as_bytes();
+        b.len() == 36
+            && b.iter().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { *c == b'-' } else { matches!(c, b'0'..=b'9' | b'a'..=b'f') })
+            && b[14] == b'4'
+            && matches!(b[19], b'8' | b'9' | b'a' | b'b')
+    }
+
+    #[test]
+    fn the_uuid_check_refuses_what_is_not_canonical() {
+        assert!(is_uuid_v4("0b6f2c1e-8d1a-4c3e-9f00-1234567890ab"));
+        for bad in [
+            "0B6F2C1E-8D1A-4C3E-9F00-1234567890AB", // upper case
+            "0b6f2c1e8d1a4c3e9f001234567890ab",     // no hyphens
+            "0b6f2c1e-8d1a-1c3e-9f00-1234567890ab", // version 1
+            "0b6f2c1e-8d1a-4c3e-cf00-1234567890ab", // variant 110
+            "0b6f2c1e-8d1a-4c3e-9f00-1234567890a",  // short
+            "{0b6f2c1e-8d1a-4c3e-9f00-1234567890ab}",
+            "00000001",
+        ] {
+            assert!(!is_uuid_v4(bad), "{bad}");
+        }
+    }
+
+    /// Each manager is a run, with an id of its own: canonical, and new for every run (an id from
+    /// a counter or a constant would repeat).
+    #[test]
+    fn every_manager_has_a_run_id_of_its_own() {
+        let ids: Vec<String> = (0..4).map(|_| SessionManager::new(1024).run_id().to_owned()).collect();
+        for id in &ids {
+            assert!(is_uuid_v4(id), "{id}");
+        }
+        let distinct: std::collections::BTreeSet<&String> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len(), "{ids:?}");
+        let m = SessionManager::new(1024);
+        assert_eq!(m.run_id(), m.run_id(), "a run's id changed while it ran");
+    }
+
+    /// Session keys are random: over many, every hex digit but the version varies, as for a v4
+    /// UUID (a key built from the session id, a clock or a counter would not).
+    #[test]
+    fn session_keys_are_random_uuids() {
+        let keys: Vec<String> = (0..256).map(|_| new_key()).collect();
+        assert!(keys.iter().all(|k| is_uuid_v4(k)), "{keys:?}");
+        for pos in (0..36).filter(|p| ![8, 13, 14, 18, 19, 23].contains(p)) {
+            let seen: std::collections::BTreeSet<u8> = keys.iter().map(|k| k.as_bytes()[pos]).collect();
+            assert!(seen.len() >= 8, "digit {pos} barely varies: {seen:?}");
+        }
     }
 }

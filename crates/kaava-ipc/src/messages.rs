@@ -22,6 +22,13 @@ pub struct SessionInfo {
     /// `SessionInfo` has no such field, ignores it (no `deny_unknown_fields` here).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// The session's stable key: a UUID v4, canonical and lowercase, made at spawn. Unlike
+    /// `session_id`, a counter that starts again with every supervisor run, it names the session
+    /// across runs (its saved state, its tab, its agent link: [`FEATURE_PERSIST`]). Optional and
+    /// additive, as `cwd`: sent to every client, ignored by a protocol-v1 one; absent from an
+    /// older supervisor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// Client → supervisor, sent as WebSocket text frames.
@@ -87,6 +94,11 @@ pub const FEATURE_SNAPSHOT: &str = "snapshot";
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::WatchSignals`]
 /// and sends [`ServerMsg::Signals`].
 pub const FEATURE_SIGNALS: &str = "signals";
+/// In [`ServerMsg::Welcome`]'s `features`: the supervisor keeps sessions, tabs, layout and window
+/// placement in its state database across runs, and understands the persistence messages. Not
+/// listed yet: the messages come with the state database (Phase 1 plan, Task 4). `SessionInfo::key`
+/// does not wait for it.
+pub const FEATURE_PERSIST: &str = "persist";
 
 /// OSC 9;4 progress (ConEmu's, which Windows Terminal shows on the taskbar): `state` 0 none, 1
 /// normal, 2 error, 3 indeterminate, 4 paused; `value` 0-100.
