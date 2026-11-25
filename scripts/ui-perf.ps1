@@ -454,7 +454,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       $order = if ($round % 2 -eq 1) { 'A' } else { 'B' }
       $secs = if ($kase -eq 'idle') { $IdleSeconds } elseif ($L.Seconds) { $L.Seconds } else { $Seconds }
       $layoutArgs = if ($Layout) { @('--layout', $Layout) + $(if ($LayoutAtStart) { @('--layout-reload', '1') } else { @() }) } else { @() }
-      if ($Profile -and @('whole', 'signals', 'splitc', 'splitf', 'floodone', 'typical') -contains $kase) { $layoutArgs += @('--profile', (Join-Path $Out "$name.cpuprofile")) }
+      if ($Profile -and @('whole', 'signals', 'splitc', 'splitf', 'floodone', 'typical', 'storm', 'stormheld', 'stormq') -contains $kase) { $layoutArgs += @('--profile', (Join-Path $Out "$name.cpuprofile")) }
       if ($kase -eq 'shots') { $layoutArgs += @('--shots', $(if ($Shots) { $Shots } else { Join-Path $run 'shots' }), '--shots-queue', '1', '--shots-look', '1') }
       $argv = @($driver, 'drive', $kase, (Join-Path $Out "$name.json"), '--port', "$Port", '--state', $state, '--desktop', "$($p.Id)", '--sessions', "$($L.Sessions)", '--order', $order, '--seconds', "$secs", '--bin', $label, '--round', "$round", '--repo', $repo, '--front', "$inFront") + $layoutArgs
       # The driver runs beside the guard, which keeps polling until it exits.

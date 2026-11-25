@@ -324,13 +324,22 @@ async function drive(kase, out, f) {
     result.rows = await page.evaluate(`document.querySelectorAll('#sidebar [data-project]').length`);
     await page.evaluate(`(() => { window.__uiPerfStates = 0; const o = new MutationObserver((ms) => { for (const m of ms) if (m.attributeName === 'data-state') window.__uiPerfStates++; }); o.observe(document.querySelector('#tabs'), { subtree: true, attributes: true, attributeFilter: ['data-state'] }); window.__uiPerfStateObs = o; return 1; })()`);
     const marks0 = await page.evaluate(MARK_COUNTS);
+    if (f.profile) {
+      await page.call('Profiler.enable');
+      await page.call('Profiler.setSamplingInterval', { interval: 1000 });
+      await page.call('Profiler.start');
+    }
     const t0 = await processTimes(f.port).catch(() => null);
     const at0 = performance.now();
-    const s = await sample(kase, seconds);
+    // And over 10 s in its middle: animation frames, style recalcs, layouts, task time.
+    const [s, mid] = await Promise.all([sample(kase, seconds), (async () => { await sleep(Math.max(0, (seconds - 10) / 2) * 1000); return window10s(page, 10); })()]);
+    result.window = mid;
+    for (const k of ['raf', 'RecalcStyleCount', 'LayoutCount', 'TaskDuration']) if (typeof mid[k] === 'number') M[`K5.${kase}.${k}`] = mid[k];
     const elapsed = (performance.now() - at0) / 1000;
     const t1 = await processTimes(f.port).catch(() => null);
     const marks1 = await page.evaluate(MARK_COUNTS);
     const states = await page.evaluate('window.__uiPerfStates');
+    if (f.profile) writeFileSync(f.profile, JSON.stringify((await page.call('Profiler.stop')).profile));
     result.sample = s;
     if (t0 && t1) M[`K5.${kase}.uiCdp`] = +Object.keys(t1).reduce((a, k) => a + (100 * (t1[k] - (t0[k] ?? 0))) / elapsed, 0).toFixed(2);
     M[`K5.${kase}.ui`] = group(s, 'UI')?.cpuPct;
