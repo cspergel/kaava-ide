@@ -61,6 +61,14 @@ PROTO_SHOTS = "../prototype/screenshots"
 LAYOUT_TOLERANCE_PX = 1
 COLOUR_TOLERANCE_DE = 2.0
 
+# Small windows (the app only; the prototype is drawn for 1440x900): each of the header's controls
+# whole in the header's room, from the work column's left edge (the project name bleeds into the
+# padding on hover) to the header's right edge (past it a control is cut off, or runs under the
+# rail), and none squeezed to nothing. At 640x400 Customize ran 15 px past it and the name was 12 px.
+NARROW_SIZES = [(640, 400), (800, 500), (1280, 820)]
+NARROW_CONTROLS = [("project name", ".crumbs .proj-name"), ("status pill", ".header .pill"), ("Customize", ".header .customize")]
+NARROW_MIN_WIDTH = 24
+
 # Every state the prototype's screenshots show (docs/design/prototype/screenshots), with the
 # prototype's query, and how the app is brought there: None if the app does not have it yet.
 STATES = [
@@ -68,7 +76,8 @@ STATES = [
     ("s01-agents", "", {"layout": "agents"}),
     ("s01-focus", "layout=focus&toast=0", {"layout": "focus", "toast": False}),
     ("s01-dev", "layout=dev&toast=0", None),
-    ("customize-layout", "open=layout&toast=0", None),
+    # Customize open at its layouts: the app lists them in the menu itself, the prototype in a flyout.
+    ("customize-layout", "open=layout&toast=0", {"layout": "agents", "open": "customize", "toast": False}),
     ("plan-preview", "open=plan&plan=feature&toast=0", None),
     ("peek-agent", "open=peek&peek=impl&toast=0", None),
     ("attention-queue", "sim=need&open=queue", {"layout": "agents", "open": "queue"}),
@@ -177,8 +186,19 @@ def append_history(history: list[dict], run: dict) -> list[dict]:
     return [*history, dict(run)]
 
 
+def fits(box: dict | None, bounds: dict | None, min_width: float = NARROW_MIN_WIDTH) -> bool:
+    """A control's box (left, width) lies whole within `bounds` (left, width: the header's room),
+    within half a pixel, and is at least `min_width` wide: not cut off, not under the next zone, not
+    squeezed away."""
+    if not box or not bounds:
+        return False
+    return (box["width"] >= min_width and box["left"] >= bounds["left"] - 0.5
+            and box["left"] + box["width"] <= bounds["left"] + bounds["width"] + 0.5)
+
+
 def counts_line(c: dict) -> str:
-    return f"Layout {c['layout'][0]} of {c['layout'][1]} · Colour {c['colour'][0]} of {c['colour'][1]} · States {c['states'][0]} of {c['states'][1]} built"
+    line = f"Layout {c['layout'][0]} of {c['layout'][1]} · Colour {c['colour'][0]} of {c['colour'][1]} · States {c['states'][0]} of {c['states'][1]} built"
+    return line + (f" · Fit {c['fit'][0]} of {c['fit'][1]}" if "fit" in c else "")
 
 
 # ---- driving the app and the prototype ----
@@ -243,8 +263,8 @@ def shoot_prototype(browser, query: str):
     return page
 
 
-def shoot_app(browser, http_port: int, fake_port: int, setup: dict):
-    page = browser.new_page(viewport={"width": W, "height": H}, device_scale_factor=1)
+def shoot_app(browser, http_port: int, fake_port: int, setup: dict, size: tuple[int, int] = (W, H)):
+    page = browser.new_page(viewport={"width": size[0], "height": size[1]}, device_scale_factor=1)
     page.emulate_media(reduced_motion="reduce")
     prefs = {"kaava.layout": setup.get("layout", "agents"), "kaava.theme": setup.get("theme", "dark")}
     page.add_init_script("".join(f"localStorage.setItem({json.dumps(k)}, {json.dumps(v)});" for k, v in prefs.items()))
@@ -256,6 +276,10 @@ def shoot_app(browser, http_port: int, fake_port: int, setup: dict):
     if setup.get("open") == "queue":
         page.click("#header .pill")
         page.wait_for_selector("#overlays [role='dialog']")
+    if setup.get("open") == "customize":
+        page.click("#header .customize")
+        page.wait_for_selector("#overlays .customize-menu")
+        page.mouse.move(0, H - 1)
     if setup.get("split"):
         page.click("#tab-actions .split-btn")
         page.click("#overlays [role='menuitemradio']:has-text('Side by side')")
@@ -356,7 +380,7 @@ document.querySelectorAll('.state').forEach((s) => {
 """
 
 
-def render_page(results: list[dict], totals: dict, history: list[dict], mockup: str | None) -> str:
+def render_page(results: list[dict], totals: dict, history: list[dict], mockup: str | None, fit: list[dict] | None = None) -> str:
     e = html.escape
     rows = []
     for r in results:
@@ -385,6 +409,12 @@ def render_page(results: list[dict], totals: dict, history: list[dict], mockup: 
     hist = "".join(f'<tr><td>{e(h["date"])}</td><td>{e(h["commit"])}</td><td>{e(counts_line(h["counts"]))}</td></tr>' for h in reversed(history))
     ref = (f'<details><summary>The base mockup (a reference only: other size and content, not compared)</summary>'
            f'<figure class="ref"><img src="shots/{mockup}" alt="The base mockup" loading="lazy"></figure></details>') if mockup else ""
+    if fit:
+        ftable = "".join(f'<tr><td>{e(f["size"])}</td><td>{e(f["check"])}</td><td>{"" if not f["box"] else round(f["box"]["width"], 1)}</td>'
+                         f'<td class="{"ok" if f["ok"] else "bad"}">{"fits" if f["ok"] else "cut off"}</td></tr>' for f in fit)
+        ref += (f'<h2 style="margin-top:20px">Small windows</h2><p>The app alone, in the Agents layout: each of the header\'s controls whole between the work column\'s left edge '
+                f'and the header\'s right edge (not cut off, not under the rail) and at least {NARROW_MIN_WIDTH} px wide.</p>'
+                f'<table><tr><th>Window</th><th>Control</th><th>width px</th><th></th></tr>{ftable}</table>')
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kaava against the prototype</title><style>{PAGE_CSS}</style></head>
@@ -408,7 +438,7 @@ def main() -> int:
 
     shots = OUT / "shots"
     shots.mkdir(parents=True, exist_ok=True)
-    results = []
+    results, fit = [], []
     with tempfile.TemporaryDirectory(prefix="kaava-compare-") as tmp:
         bundle = Path(tmp) / "dist"
         build_bundle(bundle)
@@ -430,6 +460,16 @@ def main() -> int:
                 proto_page.close()
                 results.append({"name": name, "status": "built", "checks": checks})
                 print(f"{name}: layout {sum(c['ok'] for c in checks['layout'])} of {len(checks['layout'])}, colour {sum(c['ok'] for c in checks['colour'])} of {len(checks['colour'])}")
+            for w, h in NARROW_SIZES:
+                app_page = shoot_app(browser, http_port, fake_port, {"layout": "agents", "toast": False}, (w, h))
+                got = boxes(app_page, [".work", ".work .header"] + [s for _n, s in NARROW_CONTROLS])
+                app_page.close()
+                work, header = got.get(".work"), got.get(".work .header")
+                room = {"left": work["left"], "width": header["left"] + header["width"] - work["left"]} if work and header else None
+                for label, sel in NARROW_CONTROLS:
+                    ok = fits(got.get(sel), room)
+                    fit.append({"size": f"{w}x{h}", "check": label, "box": got.get(sel), "ok": ok})
+                print(f"narrow {w}x{h}: {sum(f['ok'] for f in fit if f['size'] == f'{w}x{h}')} of {len(NARROW_CONTROLS)} fit")
             browser.close()
     mockup = None
     if MOCKUP.exists():
@@ -442,13 +482,14 @@ def main() -> int:
         "layout": [sum(c["ok"] for r in built for c in r["checks"]["layout"]), sum(len(r["checks"]["layout"]) for r in built)],
         "colour": [sum(c["ok"] for r in built for c in r["checks"]["colour"]), sum(len(r["checks"]["colour"]) for r in built)],
         "states": [len(built), len(results)],
+        "fit": [sum(f["ok"] for f in fit), len(fit)],
     }
     hist_path = OUT / "history.json"
     history = json.loads(hist_path.read_text(encoding="utf-8")) if hist_path.exists() else []
     history = append_history(history, {"commit": commit(SOURCE), "date": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "counts": totals})
     hist_path.write_text(json.dumps(history, indent=1) + "\n", encoding="utf-8", newline="\n")
     (OUT / "results.json").write_text(json.dumps(results, indent=1) + "\n", encoding="utf-8", newline="\n")
-    (OUT / "index.html").write_text(render_page(results, totals, history, mockup), encoding="utf-8", newline="\n")
+    (OUT / "index.html").write_text(render_page(results, totals, history, mockup, fit), encoding="utf-8", newline="\n")
     keep = {f"{r['name']}-app.webp" for r in results if r["status"] == "built"} | ({mockup} if mockup else set())
     for f in shots.iterdir():
         if f.name not in keep:

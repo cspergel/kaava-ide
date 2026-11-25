@@ -76,7 +76,8 @@ class States(unittest.TestCase):
         self.assertEqual(compare.state_list(states), [("a", "built"), ("b", "not built")])
         listed = dict(compare.state_list())
         self.assertEqual(len(listed), 13, "every screenshot of the prototype")
-        self.assertEqual(sum(v == "built" for v in listed.values()), 6)
+        self.assertEqual(sum(v == "built" for v in listed.values()), 7, "Customize open at its layouts was added in the second polish pass")
+        self.assertEqual(listed["customize-layout"], "built")
         self.assertEqual(set(listed.values()), {"built", "not built"})
 
     def test_counts_are_words_never_percentages(self):
@@ -87,6 +88,37 @@ class States(unittest.TestCase):
                                    {"layout": [1, 1], "colour": [0, 0], "states": [1, 2]}, [], None)
         self.assertNotIn("%", page.split("<style>")[0] + page.split("</style>")[1].split("<script>")[0])
         self.assertIn("not built in the app yet", page)
+
+    def test_the_fit_count_follows_when_a_run_has_it(self):
+        c = {"layout": [11, 12], "colour": [9, 10], "states": [7, 13], "fit": [8, 9]}
+        self.assertEqual(compare.counts_line(c), "Layout 11 of 12 · Colour 9 of 10 · States 7 of 13 built · Fit 8 of 9")
+        fit = [{"size": "640x400", "check": "Customize", "box": {"left": 600, "width": 36}, "ok": False}]
+        page = compare.render_page([], c, [], None, fit)
+        self.assertIn("Small windows", page)
+        self.assertIn("cut off", page)
+
+
+class Fit(unittest.TestCase):
+    """The small-window check: the 640 px header, where Customize ran under the rail."""
+    # 640x400: the header's room, from the work column's left edge (56, after the collapsed sidebar)
+    # to the header's right edge (564; the slim rail starts at 580).
+    work = {"left": 56, "width": 508}
+
+    def test_a_control_whole_in_the_room_fits(self):
+        self.assertTrue(compare.fits({"left": 528, "width": 36}, self.work))  # Customize, icon only, flush right
+        self.assertTrue(compare.fits({"left": 66, "width": 150}, self.work))  # the project name, bleeding into the padding
+        self.assertTrue(compare.fits({"left": 528.4, "width": 36}, self.work), "within half a pixel")
+
+    def test_a_control_past_the_header_or_under_the_sidebar_does_not_fit(self):
+        # The bug, as measured at 008bf9a: Customize with its word, 15 px past the header, cut off at the rail.
+        self.assertFalse(compare.fits({"left": 465.6, "width": 113.6}, self.work))
+        self.assertFalse(compare.fits({"left": 529, "width": 36}, self.work))
+        self.assertFalse(compare.fits({"left": 50, "width": 100}, self.work), "under the sidebar")
+
+    def test_a_control_squeezed_to_nothing_or_missing_does_not_fit(self):
+        self.assertFalse(compare.fits({"left": 72, "width": 12}, self.work))
+        self.assertFalse(compare.fits(None, self.work))
+        self.assertFalse(compare.fits({"left": 72, "width": 40}, None))
 
 
 if __name__ == "__main__":
