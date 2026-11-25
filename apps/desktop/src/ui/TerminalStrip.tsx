@@ -144,6 +144,22 @@ export function NewSessionMenu({ store, actions, anchor, onClose }: Props & { an
           {project !== null && <span class="hint">in {projectName(store, project)}</span>}
         </button>
       ))}
+      {/* Claude Code in its own worktree of the project's repository (`claude --worktree`). */}
+      {store.isolation.value && project !== null && store.model.get(project)?.folder && (
+        <button
+          type="button"
+          role="menuitem"
+          class="menu-row"
+          onClick={() => {
+            onClose('done');
+            actions.spawn('claude', true);
+          }}
+        >
+          <Icon name="branch" />
+          <span class="lbl">New isolated session</span>
+          <span class="hint">own copy</span>
+        </button>
+      )}
     </Popover>
   );
 }

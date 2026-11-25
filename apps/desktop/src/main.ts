@@ -21,7 +21,7 @@ import '@xterm/xterm/css/xterm.css';
 import './design/tokens.css';
 import './styles.css';
 import { storedAmbient, storedTheme, type Theme } from './design/theme';
-import { FEATURE_AGENT_LINK, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type SignalsMsg, type StateMsg, type TabRecord, type WindowPlacement } from './protocol';
+import { FEATURE_AGENT_LINK, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type SignalsMsg, type StateMsg, type TabRecord, type WindowPlacement } from './protocol';
 import { PlacementSaver, Placer } from './placement';
 import { pasteText, rightClickAction } from './clipboard';
 import { stepTab, type AppAction } from './appkeys';
@@ -44,6 +44,7 @@ import { bindTabState, tabParts } from './ui/tabState';
 import { ARRANGEMENT_FOR, BOXES, arrange, keyArrangement, nearestPane, openSplit, paneOf, removePaneAt, replacePane, setLocked, typeIn, watchOnly, type Arrangement, type Direction, type PaneIndex, type Split } from './split';
 import { chipColour, chipFor } from './state/chips';
 import { isDragRegion } from './ui/Caption';
+import { BRANCH } from './ui/icons';
 import { FALLBACK_FONT, fontOptions, isTerminalFont, sameFont, type TerminalFont } from './terminalFont';
 import { CLAUDE_HINT_KEY, TERMINAL_COLORS_KEY, resolveColors, schemesOf, storedTerminalColors, type ResolvedColors, type TerminalColors } from './terminalColors';
 
@@ -675,6 +676,15 @@ function createTab(info: SessionInfo): Tab {
   chip.textContent = String(chipNo);
   chip.setAttribute('aria-hidden', 'true');
   button.append(label, close);
+  // An isolated session: the worktree marker and its branch (the whole name in its title).
+  if (info.worktree) {
+    const wt = document.createElement('span');
+    wt.className = 'wt';
+    wt.title = `Own copy: its own worktree, on branch ${info.worktree.branch}`;
+    wt.innerHTML = `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${BRANCH}"/></svg>`;
+    wt.append(` ${info.worktree.branch}`);
+    label.after(wt);
+  }
   button.hidden = store.current.peek() !== null && project !== store.current.peek();
   // Dragged onto a pane, it is shown there; a right-click offers Show in pane 1 to 4.
   button.draggable = true;
@@ -785,6 +795,7 @@ function syncSessions(): void {
       id: t.view.info.session_id, title: t.view.info.title, program: t.view.info.program, folder: t.view.info.cwd ?? null, project: t.project,
       alive: t.view.info.alive && !t.orphan, exitCode: t.view.info.exit_code, orphan: t.orphan,
       saveScreen: t.view.info.save_screen !== false, chip: t.chip, link: links.get(t.view.info.session_id), before: before.has(t),
+      ...(t.view.info.worktree ? { worktree: t.view.info.worktree.branch } : {}),
       ...(t.view.info.restored?.screen === 'saved' && t.view.info.restored.saved_at != null ? { savedAt: t.view.info.restored.saved_at } : {}),
     }),
   );
@@ -1265,10 +1276,17 @@ function sendFocus(): void {
   if (m) send(m);
 }
 
-/** A new session in the current project's folder (none: the supervisor's default, the profile folder). */
-function spawn(program: Program): void {
+/**
+ * A new session in the current project's folder (none: the supervisor's default, the profile
+ * folder); `isolated`: "New isolated session" (`spawnIsolated`).
+ */
+function spawn(program: Program, isolated = false): void {
   const project = store.current.peek();
   const cwd = (project !== null ? store.model.get(project)?.folder : null) ?? '';
+  if (isolated) {
+    spawnIsolated(cwd);
+    return;
+  }
   if (cwd) store.recent.value = pushRecent(storage, cwd);
   if (link !== 'open') {
     // Made after the next restore; with nothing (re)trying, this starts a supervisor again.
@@ -1278,6 +1296,21 @@ function spawn(program: Program): void {
   }
   const { cols, rows } = measure();
   send(msg.spawn(program, cwd || null, cols, rows));
+}
+
+/**
+ * "New isolated session" (docs/research/2026-11-24-repo-safety.md, the user's decision 1): Claude
+ * Code in its own worktree of the project's repository, `claude --worktree <name>`, which the
+ * supervisor builds (the one flag Kaava adds, for this action only). A short name is asked for
+ * first (none is fine); a cancel starts nothing. A refusal comes back as an `error` naming why.
+ */
+function spawnIsolated(cwd: string): void {
+  if (!cwd || link !== 'open' || !features.includes(FEATURE_WORKTREE) || typeof window.prompt !== 'function') return;
+  const name = window.prompt('New isolated session: Claude Code works in its own worktree of this repository, on a branch of its own.\n\nA short name for it (optional):', '');
+  if (name === null) return;
+  store.recent.value = pushRecent(storage, cwd);
+  const { cols, rows } = measure();
+  send(msg.spawnIsolated(cwd, name.trim(), cols, rows));
 }
 
 /**
@@ -1611,6 +1644,7 @@ function onServer(m: ServerMsg): void {
   switch (m.type) {
     case 'welcome':
       features = m.features ?? [];
+      store.isolation.value = features.includes(FEATURE_WORKTREE);
       link = 'open';
       setOffline(false);
       apply(policy.welcome(m.supervisor_version, socketToken ?? ''));
@@ -1684,6 +1718,12 @@ function onServer(m: ServerMsg): void {
       break;
     }
     case 'error':
+      // "New isolated session" refused (no repository, a synced or network folder…): said, and
+      // nothing about the connection changes.
+      if (m.message.startsWith('not isolated:')) {
+        if (typeof window.alert === 'function') window.alert(`No isolated session: ${m.message.slice(14)}.`);
+        break;
+      }
       if (awaitingState) {
         // `load_state` failed: the tabs come back as from a supervisor that keeps nothing.
         awaitingState = false;
@@ -1708,6 +1748,18 @@ function onServer(m: ServerMsg): void {
     case 'resumed':
       resumedTab(m.from, m.session);
       break;
+    case 'worktree_ignore': {
+      // Claude Code's worktrees show as `?? .claude/` until the repository ignores them. That is an
+      // edit to the user's repository: asked, once per repository (the supervisor asks no more
+      // after either answer), once the new tab is drawn. Never changed without a yes.
+      const path = m.path;
+      afterFrames(2, () => {
+        if (typeof window.confirm !== 'function') return;
+        const add = window.confirm(`Claude Code keeps isolated sessions in .claude/worktrees/ inside ${path}.\n\nAdd .claude/worktrees/ to that repository's .gitignore, so they don't show as untracked files?\n\nOK adds that one line. Cancel leaves .gitignore as it is; Kaava won't ask again for this repository.`);
+        send(msg.ignoreWorktrees(path, add));
+      });
+      break;
+    }
     case 'link':
       if (links.get(m.session_id) !== m.link.state) {
         links.set(m.session_id, m.link.state);
@@ -1799,7 +1851,7 @@ const actions: Actions = {
     const tab = order.find((t) => t.view.info.session_id === id);
     if (tab) activate(tab);
   },
-  spawn: (program) => spawn(program),
+  spawn: (program, isolated) => spawn(program, isolated),
   kill: (id) => {
     const tab = tabs.get(id);
     if (!tab || !tab.view.info.alive) return;

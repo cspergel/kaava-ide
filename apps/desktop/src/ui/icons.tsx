@@ -3,6 +3,9 @@
 // is made afresh per use (a vnode is never shared between two places in the tree).
 import type { JSX } from 'preact';
 
+/** A branch, as one path: the main line, a commit off it, and the curve that joins them. */
+export const BRANCH = 'M7 3.5v17M17 4.5a2 2 0 1 0 .01 0M17 8.5c0 4.5-10 3.5-10 8';
+
 /** A pane's outline, cut by `d`. */
 const box = (d: string) => () => (
   <>
@@ -97,6 +100,8 @@ const PATHS = {
       <path d="M8 10.5V8a4 4 0 0 1 7.6-1.7" />
     </>
   ),
+  /** A branch: an isolated session's own worktree (the tab's marker draws the same, ui/tabState.ts). */
+  branch: () => <path d={BRANCH} />,
   sliders: () => (
     <>
       <path d="M4 7h9M17 7h3M4 17h3M11 17h9" />

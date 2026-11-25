@@ -66,6 +66,8 @@ export interface SessionFacts {
   before?: boolean;
   /** Its terminal's number in its project (state/chips.ts): on its tab, its pane and in the rail. */
   chip: number;
+  /** An isolated session's branch (its own worktree, Claude Code's: `worktree-kaava-s02-…`). */
+  worktree?: string;
 }
 
 /**
@@ -85,8 +87,11 @@ export interface ChildAgent {
 export interface Actions {
   /** Shows the session's tab (and makes its project current). */
   activate(session: SessionId): void;
-  /** A new session in the current project. */
-  spawn(program: Program): void;
+  /**
+   * A new session in the current project; `isolated` (Claude only): "New isolated session", in its
+   * own worktree (`claude --worktree <name>`).
+   */
+  spawn(program: Program, isolated?: boolean): void;
   /** Kills a live session (the user's own act: it raises no alert). */
   kill(session: SessionId): void;
   /** Closes a tab (killing its session first if it is live). */
@@ -197,6 +202,8 @@ export interface Store {
   retentionDays: Signal<number | null>;
   /** The window is maximized (the caption's middle button shows Restore). main.ts follows the window. */
   maximized: Signal<boolean>;
+  /** The supervisor starts isolated sessions (FEATURE_WORKTREE): the + menu offers one. */
+  isolation: Signal<boolean>;
   /** The terminal font read from Windows Terminal (Customize says which), null until read. */
   terminalFont: Signal<TerminalFont | null>;
   /** Customize → Terminal colours (main.ts applies it). */
@@ -275,6 +282,7 @@ export function createStore(
     restoreMode: signal<RestoreMode | null>(null),
     retentionDays: signal<number | null>(null),
     maximized: signal(false),
+    isolation: signal(false),
     terminalFont: signal<TerminalFont | null>(null),
     terminalColors: signal<TerminalColors>(opts.terminalColors ?? 'match'),
     wtSchemes: signal<WtSchemes | null>(null),

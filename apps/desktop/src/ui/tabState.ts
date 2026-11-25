@@ -55,9 +55,10 @@ export function bindTabState(parts: TabParts, store: Store, id: SessionId): () =
     const kind = STATE_KIND[state];
     if (parts.button.dataset.state !== kind) parts.button.dataset.state = kind;
     // The accessible name carries the state in words for every state ("S01 · Claude: Working").
-    // An unlinked Claude tab says so (Phase 1, Task 10); a linked one adds nothing.
-    const unlinked = store.sessions.value.some((s) => s.id === id && s.link === 'not_linked');
-    const label = v?.label && (unlinked ? `${v.label}, not linked` : v.label);
+    // An unlinked Claude tab says so (Phase 1, Task 10); a linked one adds nothing. An isolated one
+    // names its own copy's branch.
+    const facts = store.sessions.value.find((s) => s.id === id);
+    const label = v?.label && `${v.label}${facts?.link === 'not_linked' ? ', not linked' : ''}${facts?.worktree ? `, own copy on ${facts.worktree}` : ''}`;
     if (label && parts.button.getAttribute('aria-label') !== label) parts.button.setAttribute('aria-label', label);
     const pulse = v?.pulse ?? false;
     if (pulse !== pulsed) {
