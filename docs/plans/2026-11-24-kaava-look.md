@@ -1302,6 +1302,25 @@ The owner's list after step 1, one commit each, in this order.
   - `splitf`: final **30.43** against `floodone` 27.35, **+3.08, FAIL** (before: 28.35 against 26.80, +1.55; Task 17's series: +2.64). The supervisor streams the flood at about 10 % against 4.7 % with it alone: the flood at half width makes more rows. Item 2 fits and resumes the new pane first; it does not change the steady state the sample measures, and the series' noise (±2 points on `splitf`) is larger than any effect it could have there.
 - **The foreground guard:** every one of the 127 runs above had one incident, the launch, 42-105 ms. Earlier in this work, outside the counted series: a diagnostic `typical` run held it **209.4 ms** in one incident at its launch (failed, not counted; my memory pollers were running beside it), and **one run held it 2 239 ms in 4 incidents**: I started a second harness while a diagnostic one was still running, their guards each took the other's window for the user's and handed the foreground between them (failed, not counted; never repeated: every later series ran one at a time).
 
+### The next round: K7's CSS and the storm's motion (the owner's decisions)
+
+**As built (K7's CSS, `631d715`).**
+- The app's `tokens.css` writes each theme once: `main.ts` resolves Auto and says the theme shown on `<html data-scheme>` (`paintTheme`, at start, on a theme change and on Windows' change), so the light values need no copy under `prefers-color-scheme`. `docs/design/tokens.css` and the prototype keep their own form.
+- `shell.css`: the one-line cut (nowrap, hidden, ellipsis) and the centred row (flex, centre) are each one rule naming the 11 and 22 rules that used them; the Watch-only note and the Claude colours hint share their box.
+- **CSS 42.6 → 39.9 KB (39 920 bytes): PASS.**
+- **The look is unchanged.** Every element's computed style, `::before` and `::after` included, in 20 states (dark and light; Agents, Focus, the queue, the split, each menu and popover open) is the same before and after; the one difference is a toast's height, where its text wraps by the scenario's timing. Before/after screenshots of Agents, dark and light, are pixel-identical. The comparison page: **Layout 128 of 133**, Colour 28 of 35, States 6 of 13, the same as before.
+- **Tests,** seen failing first: `tokens.test.ts` (the app copy's blocks are the docs copy's for the names used, each light value once, no `prefers-color-scheme`, no `data-theme`), `shell.test.ts` (`data-scheme` follows the theme, Auto by Windows and its change, and a reload).
+
+**As built (the storm's motion, `fc06c58`).** The user's rule: a brief pulse when a state starts, then steady, never animating forever.
+- The status model moves each project at most once per `motion.delay.arrivalGap` (3 s, a new token): its row's pulse or highlight and its tab's pulse share one gate. An arrival is still set only by its event and cleared by the next publish.
+- The pill's ring plays at most once per gap, and its class lasts only while it plays; the toast keeps one element while one is up (it rises when it appears, not again for a newer toast in its place).
+- **Tests,** seen failing on the code before: `status.test.ts` 2 (a storm moves a row once; not again 1 ms short of the gap, again at exactly the gap; another project not held back; the tab's pulse likewise), `Alerts.test.tsx` 2 (the ring; the toast's one element). The arrival test's Done now comes past the gap (setup only).
+- **Not measured yet:** `stormheld` and the other CPU gates wait for a quiet PC.
+
+**K7's JS after this round: 164.544 KB gzip, +30.06, over the +30 budget by 62 bytes.** The Auto attribute costs 9 bytes, saved elsewhere (`setLayout` through `remember`); the motion gate, the ring's gap and the toast cost about 60. Smaller forms of the icons and of the token palettes were tried and saved nothing after gzip. The budget is with the user.
+
+**Recorded as known costs (the owner's decision): a flood in a split pane.** A tab shown into a split pane while it floods takes 52.9 ms (budget 50), and a split of a claude-like session and the flood costs +3.08 points of UI against the flood alone (budget +1): the flood at half width is parsed and drawn whole and makes more rows (the supervisor runs at about 10 % against 4.7 % with it alone). No work planned; revisit if the hands-on round shows lag.
+
 ---
 
 ## Size
@@ -1359,4 +1378,5 @@ The chrome (Tasks 5–12) can start before Task 3 ends: the status model's fallb
 | Sound and OS notifications (§7) | off by default anyway | later, Customize → Notifications |
 | Forced colours / high contrast (§10, "to build") | not needed for the gates; checked once the chrome settles | the step after this one |
 | Mockup import into any project (the user's idea, in full) | needs binder import | Phase 1 binders |
+| **Known cost:** a flooding session shown in a split pane: 52.9 ms to show it (K3, budget 50), +3.08 UI points against the flood alone (the split gate, budget +1) | the flood at half width makes more rows, all parsed and drawn; the supervisor streams it at about twice the CPU | recorded by the owner; revisit after the hands-on round if it lags |
 | **Known gap:** the Snap Layouts flyout when hovering the maximize button (Task 11, Q1's known loss; Win+Z, drag-to-edge snapping and the system menu all work) | Windows shows the flyout only for a window that answers `WM_NCHITTEST` with `HTMAXBUTTON` over its maximize button; Kaava's button is in the webview, which takes the hit test. The likely route: a subclass of the window procedure (or WebView2's non-client region support) answering `HTMAXBUTTON` over the button's rectangle, as the page reports it, and the click then handled as Windows' own maximize. It needs care with the WebView2 child window and hands-on checks at every scale | deferred by the owner; after the hands-on round |

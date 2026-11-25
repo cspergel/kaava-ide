@@ -730,10 +730,10 @@
     },
     {
      "check": "terminal",
-     "app": "#071227",
+     "app": "#fcfaf5",
      "prototype": "#071227",
-     "deltaE": 0.0,
-     "ok": true
+     "deltaE": 94.47,
+     "ok": false
     }
    ]
   }
