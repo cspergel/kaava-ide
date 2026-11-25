@@ -1,0 +1,214 @@
+//! The supervisor's persistent state: `state.db`, one SQLite file in the state folder
+//! (`kaava_ipc::paths::state_dir()`), its only writer the state thread here.
+//!
+//! - **One writer** (Phase 1 plan, "Architecture"): one connection ([`db::Db`]), owned by one
+//!   thread at below-normal priority. Everyone else hands it work ([`Store::exec`],
+//!   [`Store::submit`], [`Store::exec_async`]), done in the order it was handed over, and gets the
+//!   result back on a channel of its own.
+//! - **Never the user's state from a test** ([`guard`]).
+//! - **What is kept, and for how long,** is in [`policy`].
+//!
+//! The persistence research (docs/research/2026-11-25-persistence-privacy.md) has the measurements
+//! behind every setting.
+
+pub mod db;
+pub mod guard;
+pub mod policy;
+
+use std::{
+    panic::AssertUnwindSafe,
+    path::Path,
+    sync::{Arc, mpsc},
+    thread::JoinHandle,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Result, anyhow};
+
+pub use db::{Db, Opened};
+
+/// The time, in Unix ms. Injected in tests (expiry, day keys).
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// The system clock.
+pub fn system_clock() -> Clock {
+    Arc::new(|| SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64))
+}
+
+/// Work for the state thread.
+type Op = Box<dyn FnOnce(&mut Db) + Send>;
+
+/// The handle to `state.db` and its thread. Dropping it stops the thread after the work already
+/// handed over, without marking the file clean: only [`Store::close`] does (a graceful stop).
+pub struct Store {
+    tx: Option<mpsc::Sender<Op>>,
+    thread: Option<JoinHandle<()>>,
+    opened: Opened,
+}
+
+impl Store {
+    /// Opens `state.db` in `dir` (which must exist) on a new state thread, and waits for it to be
+    /// open: see [`Db::open`] for what that may involve.
+    pub fn open(dir: &Path) -> Result<Self> {
+        Self::open_with(dir, system_clock())
+    }
+
+    /// As [`Self::open`], with the clock given.
+    pub fn open_with(dir: &Path, clock: Clock) -> Result<Self> {
+        let (tx, rx) = mpsc::channel::<Op>();
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<Opened>>();
+        let dir = dir.to_path_buf();
+        let thread = std::thread::Builder::new().name("kaava-state".into()).spawn(move || {
+            below_normal_priority();
+            let mut db = match Db::open(&dir, clock) {
+                Ok((db, opened)) => {
+                    let _ = ready_tx.send(Ok(opened));
+                    db
+                }
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e));
+                    return;
+                }
+            };
+            for op in rx {
+                // A panic in one piece of work loses that piece (its caller is told), not the
+                // thread and everything queued after it.
+                let _ = std::panic::catch_unwind(AssertUnwindSafe(|| op(&mut db)));
+            }
+        })?;
+        match ready_rx.recv() {
+            Ok(Ok(opened)) => Ok(Self { tx: Some(tx), thread: Some(thread), opened }),
+            Ok(Err(e)) => {
+                let _ = thread.join();
+                Err(e)
+            }
+            Err(_) => {
+                let _ = thread.join();
+                Err(anyhow!("the state thread ended while opening state.db"))
+            }
+        }
+    }
+
+    /// What opening found and did.
+    pub fn opened(&self) -> &Opened {
+        &self.opened
+    }
+
+    /// Runs `f` on the state thread after the work handed over before it, and waits for its result.
+    /// Never call it from work running on the state thread (it would wait for itself).
+    pub fn exec<T: Send + 'static>(&self, f: impl FnOnce(&mut Db) -> Result<T> + Send + 'static) -> Result<T> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.submit(move |db| {
+            let _ = tx.send(f(db));
+        });
+        rx.recv().map_err(|_| anyhow!("state.db work failed: the state thread panicked or has stopped"))?
+    }
+
+    /// As [`Self::exec`], for async callers: the runtime thread is not blocked meanwhile.
+    pub async fn exec_async<T: Send + 'static>(&self, f: impl FnOnce(&mut Db) -> Result<T> + Send + 'static) -> Result<T> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.submit(move |db| {
+            let _ = tx.send(f(db));
+        });
+        rx.await.map_err(|_| anyhow!("state.db work failed: the state thread panicked or has stopped"))?
+    }
+
+    /// Hands `f` to the state thread, and returns at once. Nothing tells the caller how it went.
+    pub fn submit(&self, f: impl FnOnce(&mut Db) + Send + 'static) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Box::new(f));
+        }
+    }
+
+    /// A graceful stop: the work already handed over is done, the file is marked clean (the next
+    /// open skips its integrity check) and the WAL checkpointed, then the thread ends.
+    pub fn close(mut self) -> Result<()> {
+        let marked = self.exec(|db| db.mark_clean());
+        self.stop();
+        marked
+    }
+
+    fn stop(&mut self) {
+        drop(self.tx.take());
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// The state thread runs below normal priority: saving must never compete with sessions' output.
+fn below_normal_priority() {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+    // SAFETY: the pseudo-handle of the calling thread.
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn work_runs_in_order_on_one_thread_and_returns_its_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        assert!(store.opened().created);
+        let main = std::thread::current().id();
+        for i in 0..20 {
+            store.submit(move |db| {
+                db.conn().execute("INSERT INTO settings (key, value) VALUES (?1, ?2)", [format!("k{i:02}"), i.to_string()]).unwrap();
+            });
+        }
+        let (keys, thread) = store
+            .exec(|db| {
+                let keys: Vec<String> = db.conn().prepare("SELECT key FROM settings ORDER BY rowid").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+                Ok((keys, std::thread::current().id()))
+            })
+            .unwrap();
+        assert_eq!(keys, (0..20).map(|i| format!("k{i:02}")).collect::<Vec<_>>(), "submitted work ran out of order or was lost");
+        assert_ne!(thread, main);
+        let priority = store.exec(|_| Ok(unsafe { windows_sys::Win32::System::Threading::GetThreadPriority(windows_sys::Win32::System::Threading::GetCurrentThread()) })).unwrap();
+        assert_eq!(priority, windows_sys::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL);
+    }
+
+    #[test]
+    fn a_panic_in_one_piece_of_work_loses_only_that_piece() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let failed = store.exec(|_| -> Result<()> { panic!("a bug in one op") });
+        assert!(failed.is_err());
+        assert_eq!(store.exec(|db| Ok(db.conn().query_row("SELECT 7", [], |r| r.get::<_, i64>(0))?)).unwrap(), 7);
+    }
+
+    #[test]
+    fn close_marks_the_file_clean_and_a_drop_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        Store::open(dir.path()).unwrap().close().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        assert!(!store.opened().quick_checked, "a graceful stop was not marked");
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        assert!(store.opened().quick_checked, "a drop (a crash, as far as the file knows) was marked clean");
+    }
+
+    #[tokio::test]
+    async fn async_callers_get_their_result_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let v = store.exec_async(|db| Ok(db.conn().query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?)).await.unwrap();
+        assert_eq!(v, db::LATEST);
+    }
+
+    #[test]
+    fn an_open_that_fails_says_why() {
+        let missing = tempfile::tempdir().unwrap().path().join("no-such-folder");
+        assert!(Store::open(&missing).is_err());
+    }
+}

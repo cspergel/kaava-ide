@@ -1,0 +1,476 @@
+//! `state.db`: one SQLite file in the state folder, opened with what the persistence research
+//! measured (docs/research/2026-11-25-persistence-privacy.md §2).
+//!
+//! - **Every open** sets `journal_mode=WAL` and `synchronous=NORMAL` (40 kills mid-write left no
+//!   damaged or torn database; a power cut may roll back the last transaction, which the next save
+//!   rewrites), `foreign_keys=ON`, `secure_delete=ON` (deleted rows are zeroed, §4.4),
+//!   `temp_store=MEMORY` and `journal_size_limit` ([`policy::JOURNAL_SIZE_LIMIT`]: SQLite never cuts
+//!   the WAL back otherwise). `auto_vacuum=INCREMENTAL` is set once, at creation, before the first
+//!   table. The busy timeout stays at rusqlite's 5 s.
+//! - **Migrations** run on `PRAGMA user_version`: [`MIGRATIONS`] in order, each step in one
+//!   transaction with its version bump, forward only.
+//! - **A newer file than this code knows** (a downgrade) is opened read-only and the log says so.
+//!   It is never migrated down or wiped; every write to it fails.
+//! - **After an unclean end** (no `clean_shutdown` setting: it is written by a graceful stop
+//!   ([`Db::mark_clean`]) and cleared at every open), `PRAGMA quick_check` runs. A file that fails
+//!   it, or is not a database at all, is set aside as `state.db.corrupt-<Unix ms>` (with its `-wal`
+//!   and `-shm`), and a new one is created. Set-aside files are deleted after
+//!   [`policy::CORRUPT_KEEP`].
+//!
+//! Only the state thread ([`super::Store`]) opens the file; nothing here is shared between threads.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
+
+use super::{Clock, guard, policy};
+
+/// The database's file name in the state folder.
+pub const FILE: &str = "state.db";
+
+/// The schema's migrations, in order: step `i` takes `user_version` from `i` to `i + 1`.
+pub const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_init.sql")];
+
+/// The schema version this code writes.
+pub const LATEST: u32 = MIGRATIONS.len() as u32;
+
+/// The setting a graceful stop writes and every open clears.
+const CLEAN: &str = "clean_shutdown";
+
+/// What opening the database found and did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Opened {
+    /// A new file (none before, or the old one was set aside).
+    pub created: bool,
+    /// The schema version now.
+    pub version: u32,
+    /// The version it was migrated from (`None`: no migration ran).
+    pub migrated_from: Option<u32>,
+    /// A newer file than this code knows: opened read-only.
+    pub read_only: bool,
+    /// `quick_check` ran (the last run did not end cleanly).
+    pub quick_checked: bool,
+    /// Where a damaged file was set aside.
+    pub set_aside: Option<PathBuf>,
+}
+
+/// The open database: one connection, used by one thread.
+pub struct Db {
+    conn: Connection,
+    path: PathBuf,
+    read_only: bool,
+    clock: Clock,
+}
+
+impl Db {
+    /// Opens (creating, migrating or setting aside as needed: see the module docs) `state.db` in
+    /// the state folder `dir`, which must exist. Refused for a test's real state folder and for a
+    /// network folder ([`guard`]).
+    pub fn open(dir: &Path, clock: Clock) -> Result<(Self, Opened)> {
+        guard::check_state_dir(dir)?;
+        Self::open_path(&dir.join(FILE), clock, MIGRATIONS)
+    }
+
+    /// As [`Self::open`], with the migrations given (tests).
+    pub(crate) fn open_path(path: &Path, clock: Clock, steps: &[&str]) -> Result<(Self, Opened)> {
+        let now = clock();
+        if let Some(dir) = path.parent() {
+            remove_old_set_aside(dir, now);
+        }
+        let mut opened = Opened::default();
+        let existed = std::fs::metadata(path).is_ok_and(|m| m.len() > 0);
+        if existed {
+            match peek_version(path) {
+                Ok(v) if v > steps.len() as u32 => {
+                    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+                        .with_context(|| format!("open {} read-only", path.display()))?;
+                    eprintln!("state.db is schema version {v}, newer than this supervisor's {}: opened read-only, nothing will be saved", steps.len());
+                    let db = Db { conn, path: path.to_path_buf(), read_only: true, clock };
+                    return Ok((db, Opened { version: v, read_only: true, ..opened }));
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    eprintln!("state.db cannot be read ({}): setting it aside", sqlite_code(&e));
+                    opened.set_aside = Some(set_aside(path, now)?);
+                }
+            }
+        }
+        let mut conn = open_rw(path)?;
+        if existed && opened.set_aside.is_none() && !was_clean(&conn) {
+            opened.quick_checked = true;
+            if !quick_check_passes(&conn) {
+                drop(conn);
+                eprintln!("state.db failed its integrity check after an unclean end: setting it aside");
+                opened.set_aside = Some(set_aside(path, now)?);
+                conn = open_rw(path)?;
+            }
+        }
+        let creating = user_version(&conn)? == 0 && table_count(&conn)? == 0;
+        apply_pragmas(&conn, creating)?;
+        opened.migrated_from = migrate(&mut conn, steps)?;
+        opened.version = user_version(&conn)?;
+        opened.created = creating;
+        conn.execute("DELETE FROM settings WHERE key = ?1", [CLEAN]).context("clear the clean-shutdown mark")?;
+        Ok((Db { conn, path: path.to_path_buf(), read_only: false, clock }, opened))
+    }
+
+    /// The connection, for the state's own modules (and tests). Only the state thread has one.
+    pub fn conn(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Opened read-only (a newer file: see the module docs).
+    pub fn read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// Now, in Unix ms, by this database's clock (injected in tests).
+    pub fn now_ms(&self) -> i64 {
+        (self.clock)()
+    }
+
+    /// A graceful stop: marks the file as cleanly closed (the next open skips `quick_check`) and
+    /// checkpoints the WAL into the file, truncating it. Nothing for a read-only file.
+    pub fn mark_clean(&mut self) -> Result<()> {
+        if self.read_only {
+            return Ok(());
+        }
+        self.conn
+            .execute("INSERT INTO settings (key, value) VALUES (?1, '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value", [CLEAN])
+            .context("mark state.db clean")?;
+        self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).context("checkpoint state.db")?;
+        Ok(())
+    }
+}
+
+/// SQLite's error code name, for the log: never a message that could hold data.
+fn sqlite_code(e: &rusqlite::Error) -> String {
+    match e.sqlite_error_code() {
+        Some(code) => format!("{code:?}"),
+        None => "error".into(),
+    }
+}
+
+fn open_rw(path: &Path) -> Result<Connection> {
+    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .with_context(|| format!("open {}", path.display()))
+}
+
+/// The file's schema version, read without changing it.
+fn peek_version(path: &Path) -> rusqlite::Result<u32> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+}
+
+fn user_version(conn: &Connection) -> Result<u32> {
+    Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
+}
+
+fn table_count(conn: &Connection) -> Result<u32> {
+    Ok(conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?)
+}
+
+/// Whether the last run marked the file clean. Anything unreadable counts as not.
+fn was_clean(conn: &Connection) -> bool {
+    conn.query_row("SELECT value FROM settings WHERE key = ?1", [CLEAN], |r| r.get::<_, String>(0)).optional().is_ok_and(|v| v.as_deref() == Some("1"))
+}
+
+/// `PRAGMA quick_check` says "ok". An error (a page too damaged to read) is a failure.
+fn quick_check_passes(conn: &Connection) -> bool {
+    conn.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)).is_ok_and(|v| v == "ok")
+}
+
+fn apply_pragmas(conn: &Connection, creating: bool) -> Result<()> {
+    if creating {
+        // Only takes effect before the first table.
+        conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
+    }
+    let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+    anyhow::ensure!(mode.eq_ignore_ascii_case("wal"), "state.db would not switch to WAL (journal_mode {mode})");
+    conn.execute_batch(&format!(
+        "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; PRAGMA temp_store = MEMORY; PRAGMA journal_size_limit = {};",
+        policy::JOURNAL_SIZE_LIMIT
+    ))?;
+    Ok(())
+}
+
+/// Applies the steps after the file's version, each in one transaction with its version bump.
+/// Returns the version it started from, if any step ran.
+pub(crate) fn migrate(conn: &mut Connection, steps: &[&str]) -> Result<Option<u32>> {
+    let from = user_version(conn)?;
+    if from as usize >= steps.len() {
+        return Ok(None);
+    }
+    for (i, sql) in steps.iter().enumerate().skip(from as usize) {
+        let version = i as u32 + 1;
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql).with_context(|| format!("state.db migration {version}"))?;
+        tx.pragma_update(None, "user_version", version)?;
+        tx.commit().with_context(|| format!("commit state.db migration {version}"))?;
+    }
+    Ok(Some(from))
+}
+
+/// The name a damaged file set aside at `now` gets.
+fn set_aside_name(now: i64) -> String {
+    format!("{FILE}.corrupt-{now}")
+}
+
+/// Moves `path` (and its `-wal` and `-shm`, first: a WAL left beside a new file could be replayed
+/// into it) to its set-aside name. Returns where the file went.
+fn set_aside(path: &Path, now: i64) -> Result<PathBuf> {
+    let to = path.with_file_name(set_aside_name(now));
+    for suffix in ["-wal", "-shm"] {
+        let from = with_suffix(path, suffix);
+        if from.exists() {
+            std::fs::rename(&from, with_suffix(&to, suffix)).with_context(|| format!("set aside {}", from.display()))?;
+        }
+    }
+    std::fs::rename(path, &to).with_context(|| format!("set aside {}", path.display()))?;
+    Ok(to)
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+/// Deletes set-aside files (and their `-wal` and `-shm`) older than [`policy::CORRUPT_KEEP`]: only
+/// files of exactly that name pattern in `dir`, nothing else, nothing recursive.
+fn remove_old_set_aside(dir: &Path, now: i64) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let keep_ms = policy::CORRUPT_KEEP.as_millis() as i64;
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(rest) = name.strip_prefix(&format!("{FILE}.corrupt-")) else { continue };
+        let stamp = rest.strip_suffix("-wal").or_else(|| rest.strip_suffix("-shm")).unwrap_or(rest);
+        let Ok(at) = stamp.parse::<i64>() else { continue };
+        if now - at > keep_ms && e.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    const T0: i64 = 1_764_000_000_000;
+
+    fn clock_at(ms: i64) -> Clock {
+        Arc::new(move || ms)
+    }
+
+    fn open(dir: &Path) -> (Db, Opened) {
+        Db::open(dir, clock_at(T0)).unwrap()
+    }
+
+    fn pragma<T: rusqlite::types::FromSql>(db: &mut Db, name: &str) -> T {
+        db.conn().query_row(&format!("PRAGMA {name}"), [], |r| r.get(0)).unwrap()
+    }
+
+    fn wal_len(dir: &Path) -> u64 {
+        std::fs::metadata(dir.join("state.db-wal")).map(|m| m.len()).unwrap_or(0)
+    }
+
+    #[test]
+    fn a_new_file_is_at_the_latest_version_with_every_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, opened) = open(dir.path());
+        assert_eq!(opened, Opened { created: true, version: LATEST, migrated_from: Some(0), ..Opened::default() });
+        assert_eq!(LATEST, 1);
+        assert_eq!(pragma::<u32>(&mut db, "user_version"), 1);
+        assert_eq!(pragma::<String>(&mut db, "journal_mode"), "wal");
+        assert_eq!(pragma::<i64>(&mut db, "secure_delete"), 1, "deleted rows must be zeroed");
+        assert_eq!(pragma::<i64>(&mut db, "auto_vacuum"), 2, "incremental");
+        assert_eq!(pragma::<i64>(&mut db, "synchronous"), 1, "normal");
+        assert_eq!(pragma::<i64>(&mut db, "foreign_keys"), 1);
+        assert_eq!(pragma::<i64>(&mut db, "temp_store"), 2, "memory");
+        assert_eq!(pragma::<i64>(&mut db, "journal_size_limit"), 8 << 20);
+        let tables: Vec<String> =
+            db.conn().prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(tables, ["agent_links", "keys", "layouts", "projects", "sessions", "settings", "snapshots", "tabs", "windows"]);
+    }
+
+    #[test]
+    fn a_second_open_migrates_nothing_and_keeps_what_was_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _) = open(dir.path());
+        db.conn().execute("INSERT INTO settings (key, value) VALUES ('theme', 'dark')", []).unwrap();
+        drop(db);
+        let (mut db, opened) = open(dir.path());
+        assert_eq!(opened, Opened { version: LATEST, quick_checked: true, ..Opened::default() });
+        let theme: String = db.conn().query_row("SELECT value FROM settings WHERE key = 'theme'", [], |r| r.get(0)).unwrap();
+        assert_eq!(theme, "dark");
+        // The settings are applied at every open, not only at creation.
+        assert_eq!(pragma::<i64>(&mut db, "secure_delete"), 1);
+        assert_eq!(pragma::<i64>(&mut db, "journal_size_limit"), 8 << 20);
+    }
+
+    #[test]
+    fn a_file_newer_than_the_code_opens_read_only_and_is_left_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch("PRAGMA user_version = 99; CREATE TABLE future (x); INSERT INTO future VALUES (1);").unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let (mut db, opened) = open(dir.path());
+        assert_eq!(opened, Opened { version: 99, read_only: true, ..Opened::default() });
+        assert!(db.read_only());
+        assert!(db.conn().execute("INSERT INTO future VALUES (2)", []).is_err(), "a write to a newer file");
+        assert!(db.mark_clean().is_ok(), "a graceful stop writes nothing to it");
+        drop(db);
+        assert_eq!(std::fs::read(&path).unwrap(), before, "the newer file was changed");
+        assert!(!dir.path().join("state.db-wal").exists());
+    }
+
+    /// A file with `filler`'s 4th leaf page overwritten, as a crash mid-write on a bad disk could
+    /// leave it. `clean`: the run before ended gracefully.
+    fn damaged(dir: &Path, clean: bool) {
+        let (mut db, _) = open(dir);
+        db.conn().execute_batch("CREATE TABLE filler (x BLOB); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300) INSERT INTO filler SELECT randomblob(2000) FROM n;").unwrap();
+        let page: i64 = db.conn().query_row("SELECT pageno FROM dbstat WHERE name = 'filler' AND pagetype = 'leaf' ORDER BY pageno LIMIT 1 OFFSET 3", [], |r| r.get(0)).unwrap();
+        let size: i64 = pragma(&mut db, "page_size");
+        if clean {
+            db.mark_clean().unwrap();
+        }
+        drop(db); // closing checkpoints the WAL into the file
+        let path = dir.join(FILE);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let at = ((page - 1) * size) as usize;
+        bytes[at..at + size as usize].fill(0xa5);
+        std::fs::write(&path, bytes).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_after_an_unclean_end_is_set_aside_and_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        damaged(dir.path(), false);
+        let damaged_bytes = std::fs::read(dir.path().join(FILE)).unwrap();
+        let (mut db, opened) = Db::open(dir.path(), clock_at(T0 + 5)).unwrap();
+        assert!(opened.quick_checked);
+        assert!(opened.created, "{opened:?}");
+        let aside = opened.set_aside.clone().expect("set aside");
+        assert_eq!(aside, dir.path().join(format!("state.db.corrupt-{}", T0 + 5)));
+        assert_eq!(std::fs::read(&aside).unwrap(), damaged_bytes, "the damaged file is kept as it was");
+        assert_eq!(pragma::<u32>(&mut db, "user_version"), LATEST);
+        let filler: u32 = db.conn().query_row("SELECT count(*) FROM sqlite_master WHERE name = 'filler'", [], |r| r.get(0)).unwrap();
+        assert_eq!(filler, 0, "the new file starts empty");
+        assert_eq!(pragma::<String>(&mut db, "quick_check"), "ok");
+    }
+
+    #[test]
+    fn a_clean_end_skips_the_check() {
+        let dir = tempfile::tempdir().unwrap();
+        damaged(dir.path(), true);
+        let (mut db, opened) = open(dir.path());
+        assert_eq!(opened, Opened { version: LATEST, ..Opened::default() }, "quick_check ran after a clean end");
+        let filler: u32 = db.conn().query_row("SELECT count(*) FROM sqlite_master WHERE name = 'filler'", [], |r| r.get(0)).unwrap();
+        assert_eq!(filler, 1, "the file was kept");
+        drop(db);
+        // The mark is cleared at open: the next open, after this unclean end, checks (and finds the damage).
+        let (_, opened) = open(dir.path());
+        assert!(opened.quick_checked && opened.set_aside.is_some(), "{opened:?}");
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_database_is_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(FILE), b"this is not an SQLite file, but long enough to have a header").unwrap();
+        let (_, opened) = open(dir.path());
+        assert!(opened.created && opened.set_aside.is_some(), "{opened:?}");
+    }
+
+    #[test]
+    fn set_aside_files_are_deleted_after_their_time_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let keep = policy::CORRUPT_KEEP.as_millis() as i64;
+        let old = T0 - keep - 1;
+        let edge = T0 - keep; // exactly the period: kept
+        let names = [
+            format!("state.db.corrupt-{old}"),
+            format!("state.db.corrupt-{old}-wal"),
+            format!("state.db.corrupt-{old}-shm"),
+            format!("state.db.corrupt-{edge}"),
+            format!("state.db.corrupt-{}", T0 - 1),
+            format!("other.corrupt-{old}"),
+            format!("state.db.corrupt-{old}.txt"),
+        ];
+        for n in &names {
+            std::fs::write(dir.path().join(n), b"x").unwrap();
+        }
+        let _ = open(dir.path());
+        let left: Vec<bool> = names.iter().map(|n| dir.path().join(n).exists()).collect();
+        assert_eq!(left, [false, false, false, true, true, true, true]);
+    }
+
+    #[test]
+    fn the_wal_is_cut_back_to_its_limit_after_a_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _) = open(dir.path());
+        db.conn().execute_batch("CREATE TABLE big (x BLOB); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20) INSERT INTO big SELECT randomblob(1000000) FROM n;").unwrap();
+        assert!(wal_len(dir.path()) > 20_000_000, "the 20 MB transaction is in the WAL: {}", wal_len(dir.path()));
+        db.conn().query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(())).unwrap();
+        // The next write starts the WAL over, and its commit cuts the file back.
+        db.conn().execute("INSERT INTO settings (key, value) VALUES ('theme', 'light')", []).unwrap();
+        let len = wal_len(dir.path());
+        assert!(len <= 8 << 20, "WAL {len} bytes after a checkpoint");
+    }
+
+    #[test]
+    fn a_failed_migration_leaves_the_file_at_the_version_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let steps = ["CREATE TABLE one (x);", "CREATE TABLE half (x); INSERT INTO no_such_table VALUES (1);"];
+        let err = Db::open_path(&path, clock_at(T0), &steps).err().expect("the second step fails");
+        assert!(format!("{err:#}").contains("migration 2"), "{err:#}");
+        let c = Connection::open(&path).unwrap();
+        assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0)).unwrap(), 1, "step 1 committed, step 2 not");
+        let tables: Vec<String> = c.prepare("SELECT name FROM sqlite_master ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(tables, ["one"], "half of step 2 was kept");
+        drop(c);
+        // A fixed step 2 runs from version 1 on the next open.
+        let steps = ["CREATE TABLE one (x);", "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);"];
+        let (_, opened) = Db::open_path(&path, clock_at(T0), &steps).unwrap();
+        assert_eq!((opened.migrated_from, opened.version), (Some(1), 2));
+    }
+
+    #[test]
+    fn a_graceful_stop_marks_the_file_and_an_open_clears_the_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = |db: &mut Db| db.conn().query_row("SELECT value FROM settings WHERE key = 'clean_shutdown'", [], |r| r.get::<_, String>(0)).optional().unwrap();
+        let (mut db, _) = open(dir.path());
+        assert_eq!(mark(&mut db), None);
+        db.mark_clean().unwrap();
+        assert_eq!(mark(&mut db).as_deref(), Some("1"));
+        assert_eq!(wal_len(dir.path()), 0, "the WAL is truncated at a graceful stop");
+        drop(db);
+        let (mut db, opened) = open(dir.path());
+        assert!(!opened.quick_checked);
+        assert_eq!(mark(&mut db), None, "the mark outlived the open");
+    }
+
+    /// The guard runs before anything is opened. Proven on a stand-in for `%LOCALAPPDATA%`
+    /// (guard.rs, tests/state_guard.rs): a test never opens the real folder, even to check it is
+    /// refused.
+    #[test]
+    fn open_refuses_a_network_folder_before_touching_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().to_string_lossy().into_owned();
+        let (drive, rest) = local.split_once(r":\").expect("a drive-letter temp folder");
+        let net = PathBuf::from(format!(r"\\localhost\{}$\{rest}", drive.to_lowercase()));
+        let err = Db::open(&net, clock_at(T0)).err().expect("refused");
+        assert!(err.to_string().contains("local disk"), "{err}");
+    }
+}

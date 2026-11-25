@@ -14,4 +14,6 @@ Terminal-first AI development command center. Canonical product spec: `planning 
     cargo test --workspace
     cd apps/desktop; pnpm install; pnpm test; pnpm tauri dev
 
+Tests and agents never touch the user's own state: set `KAAVA_STATE_DIR` to a scratch folder and `KAAVA_TEST=1` for every test run and every supervisor or app they start. With `KAAVA_TEST=1` (and in any test build) the supervisor refuses `%LOCALAPPDATA%\Kaava`, and says so. The supervisor keeps its saved state in `state.db` in the state directory, which must be on a local disk.
+
 Browser shortcuts (F5, F12, Ctrl+Shift+I, ...) are off in the Kaava window. In a debug build, set `KAAVA_DEVTOOLS=1` before starting it to open devtools. The window has no console in any build (it is a Windows GUI app, so no second console window opens, and closing one cannot kill it): what it prints to stdout/stderr (panics, Rust and Tauri messages) goes to `desktop.log` in the state directory (`%LOCALAPPDATA%\Kaava`, or `KAAVA_STATE_DIR`), next to the supervisor's `supervisor.log`; a log over 1 MiB starts afresh at the next launch. Started with its output redirected (`kaava-desktop.exe 2> err.txt`), it keeps that redirect. The webview's own console is in devtools. A running supervisor locks its exe: stop it with `target\debug\kaava-supervisor.exe stop` before rebuilding (`pnpm dev` / `pnpm build` do this).

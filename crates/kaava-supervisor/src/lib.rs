@@ -11,4 +11,5 @@ pub mod scrollback;
 pub mod server;
 pub mod session;
 pub mod signals;
+pub mod state;
 pub mod vt;

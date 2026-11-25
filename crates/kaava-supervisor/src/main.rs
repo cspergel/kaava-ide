@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
 use kaava_ipc::{ClientMsg, Endpoint, ServerMsg, endpoint, launcher::LOCK_WAIT, paths};
-use kaava_supervisor::{dir_watch::DirWatch, dll_search::ConsoleHost, instance::InstanceLock, server, session::SessionManager};
+use kaava_supervisor::{dir_watch::DirWatch, dll_search::ConsoleHost, instance::InstanceLock, server, session::SessionManager, state};
 use tokio::{net::TcpListener, sync::Notify};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
@@ -47,6 +47,12 @@ fn main() -> Result<()> {
         Some(other) => bail!("unknown command {other:?} (expected `run` or `stop`)"),
     };
     let state_dir = paths::state_dir()?;
+    // Before anything is created there: a test never runs (or stops) the user's own supervisor,
+    // and the state database needs a local disk (see `state::guard`).
+    state::guard::check_not_real_state(&state_dir)?;
+    if matches!(cmd, Cmd::Run) {
+        state::guard::check_local(&state_dir)?;
+    }
     std::fs::create_dir_all(&state_dir).with_context(|| format!("create {}", state_dir.display()))?;
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let result = match cmd {
@@ -79,6 +85,26 @@ async fn run(state_dir: &Path) -> Result<()> {
     };
     // We are the only supervisor for this directory, so any endpoint file here is stale: replace it.
 
+    // The state database, opened by this supervisor alone (it holds the lock). If it cannot be
+    // opened, sessions still run, with nothing saved.
+    let store = match state::Store::open(state_dir) {
+        Ok(store) => {
+            let o = store.opened();
+            eprintln!(
+                "state.db open: schema {}{}{}{}",
+                o.version,
+                if o.created { ", new" } else { "" },
+                if o.quick_checked { ", checked after an unclean end" } else { "" },
+                if o.read_only { ", read-only" } else { "" }
+            );
+            Some(store)
+        }
+        Err(e) => {
+            eprintln!("state.db could not be opened ({e:#}); running with nothing saved");
+            None
+        }
+    };
+
     // Exactly 127.0.0.1:0: `serve` refuses any non-loopback address.
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
@@ -102,6 +128,12 @@ async fn run(state_dir: &Path) -> Result<()> {
         never = keep_endpoint(state_dir, &ep) => match never {},
     };
     endpoint::remove_if_owned(state_dir, pid);
+    // Last: every session has ended. Marks the file cleanly closed.
+    if let Some(store) = store
+        && let Err(e) = store.close()
+    {
+        eprintln!("state.db did not close cleanly: {e:#}");
+    }
     match &result {
         Ok(()) => eprintln!("kaava-supervisor stopped"),
         Err(e) => eprintln!("kaava-supervisor stopped: {e:#}"),

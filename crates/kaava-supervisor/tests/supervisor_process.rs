@@ -218,6 +218,7 @@ async fn run_while_a_supervisor_is_alive_exits_and_leaves_it_alone() {
     let mut second = Command::new(EXE)
         .arg("run")
         .env("KAAVA_STATE_DIR", state.path())
+        .env("KAAVA_TEST", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -249,6 +250,7 @@ fn run_replaces_the_endpoint_of_a_supervisor_that_died() {
     let mut child = Command::new(EXE)
         .arg("run")
         .env("KAAVA_STATE_DIR", state.path())
+        .env("KAAVA_TEST", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -321,6 +323,7 @@ async fn closing_the_supervisors_console_shuts_it_down_gracefully() {
     let mut cmd = conpty::Command::new(EXE);
     cmd.arg("run");
     cmd.env("KAAVA_STATE_DIR", state.path());
+    cmd.env("KAAVA_TEST", "1");
     cmd.cwd(state.path());
     let child = console.spawn(&cmd).unwrap();
     let exited = |ms: u32| unsafe { WaitForSingleObject(child.as_raw_handle(), ms) == WAIT_OBJECT_0 };

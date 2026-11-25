@@ -56,6 +56,13 @@ path = "tests/helpers/torture.rs"
 test = false
 doc = false
 
+# Commits two-row transactions through the state store until it is killed (tests/state_crash.rs).
+[[bin]]
+name = "kaava-test-state-writer"
+path = "tests/helpers/state_writer.rs"
+test = false
+doc = false
+
 [dependencies]
 kaava-ipc = { path = "../kaava-ipc" }
 # The session engine's terminal (src/engine): Kaava's patched copy, vendor/alacritty_terminal/0.26.0.
@@ -64,6 +71,8 @@ anyhow.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 memchr = "2"
+# state.db (src/state): SQLite 3.50.2, compiled from the bundled source (Phase 1 plan, "New crates").
+rusqlite = { version = "=0.37.0", features = ["bundled"] }
 serde_json.workspace = true
 socket2.workspace = true
 tokio.workspace = true
