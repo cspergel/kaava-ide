@@ -8,7 +8,9 @@ const port = Number(new URLSearchParams(location.search).get('port') ?? 0);
 export async function invoke<T>(cmd: string): Promise<T> {
   if (cmd === 'ensure_supervisor' || cmd === 'find_supervisor') return { port, token: 'compare' } as T;
   if (cmd === 'caret_blink') return null as T; // Windows' caret blink off: the screenshots are still
-  if (cmd === 'terminal_font') return { face: 'Cascadia Mono', sizePt: 12, sizePx: 16, weight: 400, lineHeight: 1, profile: null } as T;
+  // A page may stand in for Windows Terminal's scheme (`window.__compareScheme`, wt_scheme.rs's reply shape).
+  const scheme = (window as { __compareScheme?: unknown }).__compareScheme;
+  if (cmd === 'terminal_font') return { face: 'Cascadia Mono', sizePt: 12, sizePx: 16, weight: 400, lineHeight: 1, profile: null, ...(scheme ? { scheme } : {}) } as T;
   return undefined as T;
 }
 

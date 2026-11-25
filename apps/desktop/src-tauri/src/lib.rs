@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 pub mod desktop_log;
 pub mod wt_font;
+pub mod wt_scheme;
 
 use desktop_log::Exit;
 use kaava_ipc::{Endpoint, endpoint, launcher, paths};
@@ -102,17 +103,33 @@ mod caret {
     }
 }
 
-/// The terminal's font and size from the user's Windows Terminal profile, read-only (wt_font.rs):
-/// asked at start and whenever the window gets focus. Never fails: the fallback is Cascadia Mono 12pt.
+/// What `terminal_font` replies: the font (its fields, as before) and the colour scheme of the same
+/// profile (`scheme`), both read from one read of WT's settings.
+#[derive(Debug, Clone, Serialize)]
+struct TerminalSettings {
+    #[serde(flatten)]
+    font: wt_font::TerminalFont,
+    scheme: wt_scheme::TerminalSchemes,
+}
+
+impl TerminalSettings {
+    fn resolve(settings: Option<&str>, shell: wt_font::Shell) -> Self {
+        TerminalSettings { font: wt_font::resolve(settings, shell), scheme: wt_scheme::resolve(settings, shell) }
+    }
+}
+
+/// The terminal's font and size, and its colour scheme, from the user's Windows Terminal profile,
+/// read-only (wt_font.rs, wt_scheme.rs): asked at start and whenever the window gets focus. Never
+/// fails: the fallback is Cascadia Mono 12pt and Campbell.
 #[tauri::command]
-async fn terminal_font() -> wt_font::TerminalFont {
+async fn terminal_font() -> TerminalSettings {
     tauri::async_runtime::spawn_blocking(|| {
-        let Some(local) = std::env::var_os("LOCALAPPDATA") else { return wt_font::TerminalFont::fallback() };
         let shell = wt_font::shell_on(&std::env::var_os("PATH").unwrap_or_default());
-        wt_font::resolve(wt_font::read_first(&wt_font::settings_paths(std::path::Path::new(&local))).as_deref(), shell)
+        let Some(local) = std::env::var_os("LOCALAPPDATA") else { return TerminalSettings::resolve(None, shell) };
+        TerminalSettings::resolve(wt_font::read_first(&wt_font::settings_paths(std::path::Path::new(&local))).as_deref(), shell)
     })
     .await
-    .unwrap_or_else(|_| wt_font::TerminalFont::fallback())
+    .unwrap_or_else(|_| TerminalSettings::resolve(None, wt_font::Shell::WindowsPowerShell))
 }
 
 /// A right-click on the title bar's drag region (main.ts asks; the page cannot show it itself):
@@ -614,6 +631,18 @@ mod webview2 {
 mod tests {
     use super::*;
     use kaava_supervisor::server::ALLOWED_ORIGINS;
+
+    /// The page reads the font's fields where they always were, and the scheme beside them.
+    #[test]
+    fn terminal_font_replies_the_font_as_before_and_the_scheme_of_the_same_profile() {
+        let text = r#"{ "profiles": { "defaults": { "font": { "face": "Fira Code" }, "colorScheme": "One Half Light" }, "list": [] } }"#;
+        let v = serde_json::to_value(TerminalSettings::resolve(Some(text), wt_font::Shell::Pwsh)).unwrap();
+        assert_eq!((v["face"].as_str(), v["sizePx"].as_f64(), v["lineHeight"].as_f64()), (Some("Fira Code"), Some(16.0), Some(1.0)));
+        assert_eq!((v["scheme"]["light"]["name"].as_str(), v["scheme"]["dark"]["theme"]["background"].as_str()), (Some("One Half Light"), Some("#fafafa")));
+        assert_eq!(v["scheme"]["profile"].as_str(), Some("defaults"));
+        assert_eq!(v["scheme"]["light"]["light"].as_bool(), Some(true));
+        assert!(v["scheme"]["dark"]["missing"].is_null());
+    }
 
     #[cfg(windows)]
     #[test]

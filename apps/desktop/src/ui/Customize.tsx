@@ -1,10 +1,12 @@
 // The top bar's theme button and the header's Customize menu (DESIGN §2, §4, §12; plan Task 10).
 // Customize has only rows that work today: Appearance (Theme: Dark · Light · Auto; Ambient light;
-// the terminal font read from Windows Terminal, said, not chosen) and Layout & panels (Focus ·
-// Agents). Its other rows wait for what they control.
+// the terminal font read from Windows Terminal, said, not chosen; Terminal colours: Match theme ·
+// Always dark · Windows Terminal's scheme, with where the scheme came from) and Layout & panels
+// (Focus · Agents). Its other rows wait for what they control.
 import type { JSX } from 'preact';
 import { flippedTheme, shownTheme, type Theme } from '../design/theme';
 import { fontLabel } from '../terminalFont';
+import type { TerminalColors } from '../terminalColors';
 import type { Actions, Layout, Rect, Store } from '../state/store';
 import { Icon, type IconName } from './icons';
 import { Popover, rectOf, type CloseReason } from './Popover';
@@ -47,6 +49,11 @@ const THEMES: Array<{ theme: Theme; label: string; icon: IconName }> = [
   { theme: 'light', label: 'Light', icon: 'sun' },
   { theme: 'auto', label: 'Auto', icon: 'auto' },
 ];
+const COLORS: Array<{ colors: TerminalColors; label: string; icon: IconName }> = [
+  { colors: 'match', label: 'Match theme', icon: 'auto' },
+  { colors: 'dark', label: 'Always dark', icon: 'moon' },
+  { colors: 'wt', label: "Windows Terminal's scheme", icon: 'terminal' },
+];
 const LAYOUTS: Array<{ layout: Layout; label: string; hint: string; icon: IconName }> = [
   { layout: 'focus', label: 'Focus', hint: 'Terminal only', icon: 'layoutFocus' },
   { layout: 'agents', label: 'Agents', hint: 'Terminal and agent rail', icon: 'layoutAgents' },
@@ -61,6 +68,8 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
   const layout = store.layout.value;
   const ambient = store.ambient.value;
   const font = store.terminalFont.value;
+  const colors = store.terminalColors.value;
+  const shown = shownTheme(store.theme.value, store.osDark.value);
   return (
     <Popover anchor={anchor} align="end" role="menu" label="Customize" class="menu customize-menu" trigger="customize" onClose={onClose}>
       <div class="menu-title" id="cz-theme">
@@ -87,6 +96,19 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
           Terminal font: {fontLabel(font)}
         </div>
       )}
+      <div class="menu-title" id="cz-colors">
+        Terminal colours
+      </div>
+      <div role="group" aria-labelledby="cz-colors">
+        {COLORS.map((c) => (
+          <button type="button" role="menuitemradio" class="menu-row" key={c.colors} aria-checked={colors === c.colors} onClick={() => actions.setTerminalColors(c.colors)}>
+            <Icon name={c.icon} />
+            <span class="lbl">{c.label}</span>
+            <Check on={colors === c.colors} />
+          </button>
+        ))}
+      </div>
+      {colors === 'wt' && <div class="menu-note">Scheme: {store.wtSchemes.value?.[shown].label}</div>}
       <div class="menu-sep" />
       <div class="menu-title" id="cz-layout">
         Layout &amp; panels

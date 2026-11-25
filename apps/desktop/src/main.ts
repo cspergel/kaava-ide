@@ -20,7 +20,6 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import './design/tokens.css';
 import './styles.css';
-import { TERMINAL_THEME } from './design/tokens';
 import { storedAmbient, storedTheme, type Theme } from './design/theme';
 import { FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SIGNALS, FEATURE_SNAPSHOT, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type SignalsMsg } from './protocol';
 import { pasteText, rightClickAction } from './clipboard';
@@ -43,6 +42,7 @@ import { bindTabState, tabParts } from './ui/tabState';
 import { nearestPane, openSplit, paneOf, replacePane, setLocked, typeIn, watchOnly, type Arrangement, type Direction, type PaneIndex, type Split } from './split';
 import { isDragRegion } from './ui/Caption';
 import { FALLBACK_FONT, fontOptions, isTerminalFont, sameFont, type TerminalFont } from './terminalFont';
+import { CLAUDE_HINT_KEY, TERMINAL_COLORS_KEY, resolveColors, schemesOf, storedTerminalColors, type ResolvedColors, type TerminalColors } from './terminalColors';
 
 /** What ensure_supervisor and find_supervisor return: the endpoint's port and token, nothing else. */
 interface Connection {
@@ -72,6 +72,8 @@ interface Tab {
   font: TerminalFont;
   /** Its pane's size when it was last fitted: a tab that stays on screen is fitted again only if that changed. */
   fittedTo: { w: number; h: number };
+  /** The key of the terminal colours it was last given (a hidden tab is given new ones when next shown). */
+  colorsKey: string;
 }
 
 /** What main.ts reads of xterm.js's internals: its core's user-input event (Watch only). */
@@ -101,6 +103,14 @@ const startTheme = storedTheme(() => localStorage.getItem(THEME_KEY));
 const startAmbient = storedAmbient(() => localStorage.getItem(AMBIENT_KEY));
 document.documentElement.dataset.theme = startTheme;
 document.documentElement.dataset.ambient = startAmbient ? 'on' : 'off';
+// The terminal's colours (Customize → Terminal colours, terminalColors.ts): Match theme unless
+// `kaava.terminalColors` says otherwise; resolved for the theme at start, before anything is drawn.
+const startColors = storedTerminalColors(() => localStorage.getItem(TERMINAL_COLORS_KEY));
+// What auto shows (the theme button's icon and words follow it; the colours are CSS's).
+const darkQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+/** The colours every terminal has (or is given when next shown), and the panel. */
+let colors: ResolvedColors = resolveColors(startColors, startTheme, darkQuery?.matches ?? true, null);
+const hintDismissed = !storedAmbient(() => localStorage.getItem(CLAUDE_HINT_KEY));
 
 /** Opens a link if it was a Ctrl+click on an http(s) URL (links.ts), in the default browser. */
 function openLink(ev: MouseEvent, uri: string): void {
@@ -109,7 +119,7 @@ function openLink(ev: MouseEvent, uri: string): void {
 }
 
 const TERMINAL_OPTIONS: ITerminalOptions = {
-  allowProposedApi: true, cursorBlink: true, scrollback: 10_000, theme: TERMINAL_THEME,
+  allowProposedApi: true, cursorBlink: true, scrollback: 10_000, theme: colors.theme,
   // The user's Windows Terminal font (lib.rs `terminal_font`, read-only), Cascadia Mono 12pt until
   // it is read or when WT sets none. Canvas renderers can't read CSS vars, so it is set here.
   ...fontOptions(FALLBACK_FONT),
@@ -137,7 +147,7 @@ function recentFolders(): string[] {
   }
   return legacy.trim() ? pushRecent(storage, legacy.trim()) : [];
 }
-const store = createStore({ layout: storedLayout(() => localStorage.getItem(LAYOUT_KEY)), theme: startTheme, ambient: startAmbient, recent: recentFolders() });
+const store = createStore({ layout: storedLayout(() => localStorage.getItem(LAYOUT_KEY)), theme: startTheme, ambient: startAmbient, recent: recentFolders(), terminalColors: startColors, claudeHintDismissed: hintDismissed });
 
 /** This window (Tauri's), or null where there is none (tests in jsdom). */
 const appWindow: AppWindow | null = (() => {
@@ -266,6 +276,13 @@ function giveFont(tab: Tab): void {
  * switch, and given the font itself when shown. The same font again does nothing.
  */
 function applyTerminalFont(reply: unknown): void {
+  // The same reply carries the profile's colour scheme (wt_scheme.rs): Customize says it, and it is
+  // the terminal's colours when Windows Terminal's scheme is chosen.
+  const schemes = schemesOf(reply);
+  if (schemes) {
+    store.wtSchemes.value = schemes;
+    applyColors();
+  }
   if (!isTerminalFont(reply)) return;
   store.terminalFont.value = reply;
   if (sameFont(reply, terminalFont)) return;
@@ -278,6 +295,42 @@ function applyTerminalFont(reply: unknown): void {
   }
   scheduleHiddenRefit();
 }
+/**
+ * The terminal panel in the terminal's colours: a dark or light island (k-dark, k-light: the chrome
+ * in it, the strip and the pane headers, takes that theme's tokens), and a Windows Terminal
+ * scheme's own background (on the panel and the panes, so there is no seam).
+ */
+function paintPanel(): void {
+  const scheme = colors.key.startsWith('wt:'); // a Windows Terminal scheme (resolveColors' key)
+  for (const el of [terminalEl, panesEl]) {
+    if (!el) continue;
+    el.classList.toggle('k-dark', !colors.light);
+    el.classList.toggle('k-light', colors.light);
+    if (scheme) el.style.setProperty('--k-surface-terminal', String(colors.theme.background));
+    else el.style.removeProperty('--k-surface-terminal');
+  }
+  store.terminalLight.value = colors.light;
+}
+
+function giveColors(tab: Tab): void {
+  tab.colorsKey = colors.key;
+  tab.term.options.theme = colors.theme;
+}
+
+/**
+ * The colours for the choice and the theme on screen now: a change goes to new tabs, the panel and
+ * the shown terminals at once; hidden tabs take them when next shown. The same colours again do
+ * nothing (no option set, no redraw).
+ */
+function applyColors(): void {
+  const next = resolveColors(store.terminalColors.peek(), store.theme.peek(), store.osDark.peek(), store.wtSchemes.peek());
+  if (next.key === colors.key) return;
+  colors = next;
+  TERMINAL_OPTIONS.theme = next.theme;
+  paintPanel();
+  for (const t of shownTabs()) giveColors(t);
+}
+
 const readTerminalFont = (): void => {
   invoke<unknown>('terminal_font').then(applyTerminalFont, (err: unknown) => console.warn('could not read the terminal font', err));
 };
@@ -512,7 +565,7 @@ function createTab(info: SessionInfo): Tab {
   // The state glyph and word, kept by one signals effect on this same button.
   const unbind = bindTabState(tabParts(button, info.program), store, id);
 
-  const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false, project, activity: false, unbind, drewOutput: false, font: terminalFont, fittedTo: { w: -1, h: -1 } };
+  const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false, project, activity: false, unbind, drewOutput: false, font: terminalFont, fittedTo: { w: -1, h: -1 }, colorsKey: colors.key };
   // A snapshot is drawn at the size it was taken at; once it is, the tab shown is fitted to its
   // pane (xterm.js reflows it; the supervisor's engine does the same when the resize reaches it),
   // and the PTY is told at once if that changed the size. A hidden tab is fitted when shown.
@@ -683,6 +736,8 @@ function show(tab: Tab, before: readonly Tab[], clicked: number, measure: string
     // A font that changed while it was hidden: given now that it is laid out (a hidden pane cannot
     // measure its cells), before the fit.
     if (!sameFont(t.font, terminalFont)) giveFont(t);
+    // Colours that changed while it was hidden.
+    if (t.colorsKey !== colors.key) giveColors(t);
     // WebGL before the fit: its cells are whole device pixels and the DOM renderer's are not, so
     // the two fit a pane to different sizes.
     if (!webglOps.holds(t)) webglOps.load(t);
@@ -1343,12 +1398,22 @@ const actions: Actions = {
   typeIn: (pane) => typeInPane(pane),
   lockPane,
   removePane,
-  // The theme and the ambient light are CSS only (tokens.css by `data-theme`, shell.css by
-  // `data-ambient`): nothing is refitted, and the terminal stays dark (`k-dark`) in every theme.
+  // The theme and the ambient light are CSS (tokens.css by `data-theme`, shell.css by
+  // `data-ambient`): nothing is refitted. The terminal's colours follow the theme with Match theme.
   setTheme: (theme: Theme) => {
     store.theme.value = theme;
     document.documentElement.dataset.theme = theme;
     remember(THEME_KEY, theme);
+    applyColors();
+  },
+  setTerminalColors: (choice: TerminalColors) => {
+    store.terminalColors.value = choice;
+    remember(TERMINAL_COLORS_KEY, choice);
+    applyColors();
+  },
+  dismissClaudeHint: () => {
+    store.claudeHintDismissed.value = true;
+    remember(CLAUDE_HINT_KEY, 'off');
   },
   minimize: () => void appWindow?.minimize().catch(warnWindow),
   toggleMaximize: () => void appWindow?.toggleMaximize().catch(warnWindow),
@@ -1385,11 +1450,11 @@ document.querySelector('#topbar')?.addEventListener('contextmenu', (ev) => {
   ev.preventDefault();
   invoke('system_menu').catch(warnWindow);
 });
-// What auto shows (the theme button's icon and words follow it; the colours are CSS's).
-const darkQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 store.osDark.value = darkQuery?.matches ?? true;
+paintPanel();
 darkQuery?.addEventListener?.('change', (e) => {
   store.osDark.value = e.matches;
+  applyColors();
 });
 window.addEventListener('focus', () => store.feed({ type: 'windowFocus', at: Date.now(), focused: true }));
 window.addEventListener('blur', () => store.feed({ type: 'windowFocus', at: Date.now(), focused: false }));

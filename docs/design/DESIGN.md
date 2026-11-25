@@ -536,7 +536,14 @@ All pass. `brightBlack` (dim text) is kept at AA on purpose; most terminal theme
 - A brighter gold fill (`#d4a84a`) with navy text for the solid button.
 - Status colours are darkened to pass AA on ivory.
 
-**Dark islands.** The terminal **stays dark** in the light theme, as do the preview tiles, the diff and the Peek screen. A light terminal hurts ANSI readability and differs from the user's Windows Terminal. These islands carry the class `k-dark`, which re-applies the dark tokens inside them, so their gold title, borders and dim text stay correct. A light terminal palette is a later option (separate ANSI palette, blueprint 9.2).
+**Terminal colours** (Customize, Appearance; the user's decision, 2026-11-24):
+- **Match theme** (the default): the light terminal palette (`themes.light.terminal`) in the light theme, the dark one in dark; Auto follows Windows. Both palettes are checked by `build_tokens.py`: the foreground and all 16 ANSI colours at 4.5:1 on the background, also at `fx.paneDim`, the cursor at 3:1, and the panel's `surface.terminal` equal to the terminal's background (no seam). In the light palette the white slots are the strong text and black is the background's family, as the dark palette's black is its background's, so PowerShell's numbers and types (bright white, white) stay readable.
+- **Always dark**: the dark palette in every theme.
+- **Windows Terminal's scheme**: the scheme of the profile the font comes from, read-only (`colorScheme`, layered as WT layers it; the user's `schemes`, then WT's built-in schemes, embedded; Campbell when none is named or found). Customize says which scheme and where it came from.
+
+The terminal panel and the split panes take the terminal's colours: class `k-dark` (the dark tokens) or `k-light` (the light tokens) on the panel, and a Windows Terminal scheme's background. **Claude Code draws in its own colours**, which Kaava never changes: the first time the terminal turns light with a Claude session open, a hint says to run `/theme` in Claude and pick a light theme, until dismissed.
+
+**Dark islands.** The preview tiles, the diff and the Peek screen stay dark in the light theme (class `k-dark`, which re-applies the dark tokens inside them, so their gold title, borders and dim text stay correct).
 
 Theme options: **Dark · Light · Auto**, the last following the OS (`data-theme="auto"`). The layout and meaning never change with the theme (blueprint A3).
 
@@ -585,7 +592,6 @@ Diffs, file names and the Peek screens use `font.mono` at their own fixed sizes 
 - Onboarding and empty project states beyond the inspector empty state.
 - Custom theme editor UI (Accent, Density and Ambient appear only as menu rows).
 - The "Bind keys to presets…" dialog and the terminal-font override dialog. They appear only as menu rows.
-- A light terminal palette.
 - **Collision detection and worktree creation.** §7c designs only the visuals and the interaction. Detection waits for the Spy transcript tailing, and worktrees for the repo-safety research.
 - Merging an isolated session's branch back (the Review Packet).
 - Drag handles for resizing panes, and moving panes between projects.
@@ -602,7 +608,7 @@ Rendered, with today's data (`docs/plans/2026-11-24-kaava-look.md` has each task
 - the four alert surfaces of §7 and the bell; "Needs you" read from Claude Code's terminal signals, read-only;
 - the keys of §9 this step needs (Ctrl+Tab, Ctrl+Shift+J, Alt+Shift+Plus / Minus, Alt+Arrow while split);
 - **two-pane split** (§7b: side by side and stacked, one typing pane, Watch only);
-- the terminal in the user's Windows Terminal font and size (§12a);
+- the terminal in the user's Windows Terminal font and size (§12a), and its colours: Match theme, Always dark, or Windows Terminal's scheme (§12);
 - the comparison page, `docs/design/compare/index.html`: the app against the prototype, as counts over time.
 
 Not rendered yet: the destinations (Mission Control, Agent Room, Strategy Studio, Agent Mesh, Settings), the other session views, the command palette, Peek and the preview grid, the team message field, three- and four-pane splits and the per-project arrangement, the checkout chip, Isolate and the collision banner (§7c), the Build Map (§7d), Dev, the Snap Layouts flyout on the maximize button. Each waits for the data or the research the plan's "Deferred" table names.

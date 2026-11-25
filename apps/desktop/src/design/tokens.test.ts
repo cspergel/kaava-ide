@@ -7,7 +7,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { DELAY_PEEK, DELAY_TOAST_COLLAPSE, DUR_HIGHLIGHT, DUR_PULSE, TERMINAL_THEME } from './tokens';
+import { DELAY_PEEK, DELAY_TOAST_COLLAPSE, DUR_HIGHLIGHT, DUR_PULSE, TERMINAL_THEME, TERMINAL_THEME_LIGHT } from './tokens';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '../../../..');
@@ -189,6 +189,14 @@ describe('tokens.ts', () => {
     for (const [[k], v] of leaves((themes.dark as Node).terminal)) want[k === 'selection' ? 'selectionBackground' : k] = v;
     expect(Object.keys(want)).toHaveLength(21);
     expect(TERMINAL_THEME).toEqual(want);
+  });
+
+  it("TERMINAL_THEME_LIGHT is themes.light.terminal, key by key (Terminal colours: Match theme in light)", () => {
+    const want: Record<string, string> = {};
+    for (const [[k], v] of leaves((themes.light as Node).terminal)) want[k === 'selection' ? 'selectionBackground' : k] = v;
+    expect(Object.keys(want)).toHaveLength(21);
+    expect(TERMINAL_THEME_LIGHT).toEqual(want);
+    expect(TERMINAL_THEME_LIGHT.background).not.toBe(TERMINAL_THEME.background);
   });
 
   it('the durations JS needs are motion.* in ms', () => {

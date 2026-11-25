@@ -47,10 +47,10 @@
   --k-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* The dark theme, once: on :root, and on the dark islands. Terminal surfaces (terminal panel,
-   preview tiles, diff, Peek screen) stay dark in the light theme, so their chrome uses the dark
-   text and border tokens. Mark them class="k-dark". In auto the islands need no @media: they
-   are dark whichever theme the OS picks. */
+/* The dark theme, once: on :root, and on the dark islands. A surface that stays dark in the light
+   theme (the terminal panel with Terminal colours: Always dark, preview tiles, diff, Peek screen)
+   uses the dark text and border tokens: mark it class="k-dark". In auto the islands need no
+   @media: they are dark whichever theme the OS picks. */
 :root, :root[data-theme="light"] .k-dark, :root[data-theme="auto"] .k-dark {
   color-scheme: dark;
   --k-bg-canvas: #020914;
@@ -106,7 +106,10 @@
   --k-ambient: radial-gradient(130% 55% at 0% 100%, rgba(180, 132, 60, 0.16), transparent 62%);
 }
 
-:root[data-theme="light"] {
+
+/* The light theme; and a light island (class="k-light": the terminal panel when its colours are
+   light in the dark theme, Customize's Terminal colours) in any theme. */
+:root[data-theme="light"], .k-light {
   color-scheme: light;
   --k-bg-canvas: #e6e0d2;
   --k-bg-chrome: #f2ede2;
@@ -115,7 +118,7 @@
   --k-surface-3: #ffffff;
   --k-surface-hover: #ece5d5;
   --k-surface-selected: #f0e2bd;
-  --k-surface-terminal: #0b1428;
+  --k-surface-terminal: #fcfaf5;
   --k-border-subtle: #e2dac8;
   --k-border-default: #d2c7b0;
   --k-border-strong: #82755b;
@@ -171,7 +174,7 @@
     --k-surface-3: #ffffff;
     --k-surface-hover: #ece5d5;
     --k-surface-selected: #f0e2bd;
-    --k-surface-terminal: #0b1428;
+    --k-surface-terminal: #fcfaf5;
     --k-border-subtle: #e2dac8;
     --k-border-default: #d2c7b0;
     --k-border-strong: #82755b;

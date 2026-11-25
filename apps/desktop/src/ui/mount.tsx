@@ -40,6 +40,24 @@ function Empty({ store, actions }: Props): JSX.Element | null {
 }
 
 /**
+ * The one-time hint when the terminal is light and a Claude session is open: Claude Code draws in
+ * its own colours (for a dark terminal unless told otherwise), which Kaava never changes. Shown
+ * until dismissed, and never again once it is (`kaava.claudeHint`). It takes no focus.
+ */
+export function ClaudeHint({ store, actions }: Props): JSX.Element | null {
+  if (!store.terminalLight.value || store.claudeHintDismissed.value) return null;
+  if (!store.sessions.value.some((s) => s.program === 'claude' && s.alive)) return null;
+  return (
+    <div class="claude-hint" role="status">
+      <span>Claude Code has its own colours: run /theme in Claude and pick a light theme.</span>
+      <button type="button" class="btn btn-quiet" onClick={() => actions.dismissClaudeHint()}>
+        Got it
+      </button>
+    </div>
+  );
+}
+
+/**
  * The overlay layer: the toast, and the one open popover. Closing one with Esc (or its close
  * button) gives the keyboard back to the terminal; a click outside leaves focus where it went.
  */
@@ -93,7 +111,13 @@ export function mountChrome(store: Store, actions: Actions, doc: Document = docu
   at('#paneheads', <PaneHeads {...props} />);
   at('#strip', <TerminalStrip {...props} />);
   at('#statusbar', <StatusBar {...props} />);
-  at('#term-empty', <Empty {...props} />);
+  at(
+    '#term-empty',
+    <>
+      <Empty {...props} />
+      <ClaudeHint {...props} />
+    </>,
+  );
   at('#rail', <Rail {...props} />);
   at('#overlays', <Overlays {...props} />);
 }

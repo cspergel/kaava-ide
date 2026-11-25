@@ -594,8 +594,10 @@ describe('the theme and Customize (plan Task 10)', () => {
     return b;
   };
   const darkIslands = (): boolean => document.querySelector('#terminal')!.classList.contains('k-dark') && document.querySelector('#panes')!.classList.contains('k-dark');
+  /** Terminal colours: Match theme (the default) makes the panel a light island in light. */
+  const lightIslands = (): boolean => document.querySelector('#terminal')!.classList.contains('k-light') && document.querySelector('#panes')!.classList.contains('k-light');
 
-  it('the theme button flips data-theme between dark and light, stores it, and a reload starts in it; the terminal stays dark', async () => {
+  it('the theme button flips data-theme between dark and light, stores it, and a reload starts in it; the terminal follows (Match theme)', async () => {
     delete html().dataset.theme;
     const ws = await startApp();
     ws.receive({ type: 'sessions', sessions: [session(1, A)] });
@@ -605,7 +607,8 @@ describe('the theme and Customize (plan Task 10)', () => {
     expect(html().dataset.theme).toBe('light');
     expect(localStorage.getItem('kaava.theme')).toBe('light');
     expect(themeButton().getAttribute('aria-label')).toBe('Switch to dark theme');
-    expect(darkIslands(), 'the terminal panel and the panes are dark islands in light').toBe(true);
+    expect(lightIslands(), 'Terminal colours: Match theme, the default: the terminal panel and the panes are light in light').toBe(true);
+    expect(darkIslands()).toBe(false);
     delete html().dataset.theme;
     await startApp(); // a reload
     expect(html().dataset.theme).toBe('light');
@@ -624,7 +627,7 @@ describe('the theme and Customize (plan Task 10)', () => {
     expect(themeButton().getAttribute('aria-label'), 'Windows is dark').toBe('Switch to light theme');
     os.set(false);
     expect(themeButton().getAttribute('aria-label'), 'Windows turned light').toBe('Switch to dark theme');
-    expect(darkIslands()).toBe(true);
+    expect(lightIslands(), 'Match theme follows Auto').toBe(true);
     themeButton().click();
     expect(html().dataset.theme, 'an explicit choice').toBe('dark');
   });
@@ -642,6 +645,9 @@ describe('the theme and Customize (plan Task 10)', () => {
       'menuitemradio Light false',
       'menuitemradio Auto false',
       'menuitemcheckbox Ambient light true',
+      'menuitemradio Match theme true',
+      'menuitemradio Always dark false',
+      "menuitemradio Windows Terminal's scheme false",
       'menuitemradio Focus false',
       'menuitemradio Agents true',
     ]);
