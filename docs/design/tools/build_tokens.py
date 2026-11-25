@@ -4,9 +4,12 @@ Usage (from the repo root):
     python docs/design/tools/build_tokens.py          # writes docs/design/tokens.css and the app's copies, prints the report
     python docs/design/tools/build_tokens.py --check  # exits 1 if any required pair fails, or the app's copies are stale
 
-The app's copies (apps/desktop/src/design): tokens.css, exactly docs/design/tokens.css, and
+The app's copies (apps/desktop/src/design): tokens.css, docs/design/tokens.css with only the
+variables the app's own CSS and TS reference (`referenced`: a `--k-*` name anywhere in
+apps/desktop/src outside the generated files and the tests; gate K7, the CSS budget), and
 tokens.ts, what the app's code needs as values (the terminal theme, which xterm.js's renderers
-cannot read from CSS variables, and the durations timers need).
+cannot read from CSS variables, and the durations timers need). docs/design/tokens.css and the
+prototype keep every token; the contrast report checks every token, used or not.
 
 No third-party packages.
 """
@@ -74,14 +77,34 @@ def block(selector: str, pairs, indent="  ") -> str:
     return f"{selector} {{\n{body}\n}}\n"
 
 
-def build_css() -> str:
-    dark = theme_vars(TOKENS["themes"]["dark"])
-    light = theme_vars(TOKENS["themes"]["light"])
+APP_SRC = APP.parent
+# The generated files do not count as uses, nor do the tests.
+NOT_USES = {APP / "tokens.css", APP / "tokens.ts"}
+
+
+def referenced(src: Path = APP_SRC, not_uses=None) -> set:
+    """Every `--k-*` name the app's CSS, TS, TSX and HTML name (outside the generated files and tests)."""
+    skip = NOT_USES if not_uses is None else not_uses
+    names = set()
+    for path in sorted(src.rglob("*")):
+        if path.suffix not in (".css", ".ts", ".tsx", ".html") or path in skip or ".test." in path.name:
+            continue
+        names |= set(re.findall(r"--k-[a-z0-9-]+", path.read_text(encoding="utf-8")))
+    return names
+
+
+def build_css(keep=None) -> str:
+    """tokens.css; with `keep` (a set of names), only those variables: the app's copy."""
+    def used(pairs):
+        return [(k, v) for k, v in pairs if keep is None or k in keep]
+    dark = used(theme_vars(TOKENS["themes"]["dark"]))
+    light = used(theme_vars(TOKENS["themes"]["light"]))
+    durations = [k for k in ("--k-dur-fast", "--k-dur-base", "--k-dur-slow") if keep is None or k in keep]
     parts = [
         "/* Kaava design tokens. GENERATED from tokens.json by tools/build_tokens.py; do not edit by hand. */\n",
         "/* Dark (Navy Gold) is the default. Set data-theme=\"light\" on <html> for Ivory / Navy / Gold,\n"
         "   or data-theme=\"auto\" to follow the OS. */\n\n",
-        block(":root", shared_vars()),
+        block(":root", used(shared_vars())),
         "\n/* The dark theme, once: on :root, and on the dark islands. Terminal surfaces (terminal panel,\n"
         "   preview tiles, diff, Peek screen) stay dark in the light theme, so their chrome uses the dark\n"
         "   text and border tokens. Mark them class=\"k-dark\". In auto the islands need no @media: they\n"
@@ -93,7 +116,7 @@ def build_css() -> str:
         "  " + block(':root[data-theme="auto"]', [("color-scheme", "light")] + light, indent="    ").replace("\n}", "\n  }"),
         "}\n",
         "\n/* Reduced motion: every duration collapses to zero. One-shot attention pulses are removed in components. */\n",
-        "@media (prefers-reduced-motion: reduce) {\n  :root { --k-dur-fast: 0ms; --k-dur-base: 0ms; --k-dur-slow: 0ms; }\n}\n",
+        "@media (prefers-reduced-motion: reduce) {\n  :root { " + " ".join(f"{k}: 0ms;" for k in durations) + " }\n}\n",
     ]
     return "".join(parts)
 
@@ -141,7 +164,7 @@ def build_ts() -> str:
 
 
 def app_files() -> dict:
-    return {APP / "tokens.css": build_css(), APP / "tokens.ts": build_ts()}
+    return {APP / "tokens.css": build_css(referenced()), APP / "tokens.ts": build_ts()}
 
 
 def stale_app_files() -> list:
