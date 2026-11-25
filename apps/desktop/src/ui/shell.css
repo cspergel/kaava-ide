@@ -282,7 +282,7 @@
   position: fixed; z-index: 40; background: var(--k-surface-3); border: 1px solid var(--k-border-default);
   border-radius: var(--k-radius-lg); box-shadow: var(--k-shadow-2); padding: var(--k-space-3); color: var(--k-text-primary);
   /* Inside the window at any size: its room (Popover.tsx `place`), scrolling inside. */
-  max-width: calc(100vw - 16px); max-height: var(--pop-max, calc(100vh - 16px)); overflow-y: auto; overscroll-behavior: contain;
+  max-width: calc(100vw - 16px); max-height: var(--pop-max, calc(100vh - 16px)); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
 }
 .pop:focus { outline: none; }
 .menu { width: 300px; display: grid; gap: var(--k-space-1); }
