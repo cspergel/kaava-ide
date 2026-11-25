@@ -5,6 +5,7 @@ pub mod dir_watch;
 pub mod dll_search;
 pub mod engine;
 pub mod environment;
+pub mod git;
 pub mod instance;
 pub mod programs;
 pub mod pty;

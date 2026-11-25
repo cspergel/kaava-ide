@@ -171,6 +171,7 @@ export type ClientMsg =
   | { type: 'watch_links' }
   | { type: 'resume_check'; session_id: SessionId }
   | { type: 'resume_agent'; session_id: SessionId; mode: ResumeMode; folder?: string }
+  | { type: 'brief'; session_id: SessionId }
   | { type: 'load_state'; client: string }
   | { type: 'save_window'; client: string; placement: WindowPlacement }
   | { type: 'save_layout'; client: string; tabs: TabRecord[]; layout: unknown }
@@ -197,7 +198,8 @@ export type ServerMsg =
   | { type: 'link'; session_id: SessionId; link: AgentLink }
   | { type: 'resume_ready'; session_id: SessionId; folder: string; start_folder: boolean }
   | { type: 'resume_refused'; session_id: SessionId; reason: ResumeRefusal; live_session?: SessionId; folder?: string }
-  | { type: 'resumed'; from: SessionId; session: SessionInfo };
+  | { type: 'resumed'; from: SessionId; session: SessionInfo }
+  | { type: 'brief'; session_id: SessionId; brief: BriefInfo };
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
@@ -257,6 +259,23 @@ export interface AgentLink {
 const LINK_STATES: readonly string[] = ['pending', 'linked', 'not_linked'];
 /** Resume (Phase 1, Task 11): the tab's conversation, a fork of it, or Claude's own picker. */
 export type ResumeMode = 'resume' | 'fork' | 'choose';
+/** The recovery brief (Phase 1, Task 12): every item optional, left out when it can't be found. */
+export interface BriefInfo {
+  conversation_id?: string;
+  saved: boolean;
+  last_prompt?: string;
+  last_reply?: string;
+  in_flight?: string;
+  files?: string[];
+  files_since?: string;
+  lost?: string[];
+  compacted?: string;
+  unreadable?: number;
+  git_base?: string;
+  git?: { branch_then?: string; branch_now?: string; log?: string[]; diff_stat?: string[]; status?: string[] };
+}
+const strings = (v: unknown): boolean => v === undefined || (Array.isArray(v) && v.every((x) => typeof x === 'string'));
+const optText = (v: unknown): boolean => v === undefined || typeof v === 'string';
 export type ResumeRefusal = 'not_linked' | 'no_transcript' | 'live_here' | 'live_elsewhere' | 'folder_missing';
 const REFUSALS: readonly string[] = ['not_linked', 'no_transcript', 'live_here', 'live_elsewhere', 'folder_missing'];
 
@@ -276,6 +295,7 @@ export const msg = {
   watchSignals: (): ClientMsg => ({ type: 'watch_signals' }),
   watchLinks: (): ClientMsg => ({ type: 'watch_links' }),
   resumeCheck: (session_id: SessionId): ClientMsg => ({ type: 'resume_check', session_id }),
+  brief: (session_id: SessionId): ClientMsg => ({ type: 'brief', session_id }),
   resumeAgent: (session_id: SessionId, mode: ResumeMode, folder?: string): ClientMsg => (folder === undefined ? { type: 'resume_agent', session_id, mode } : { type: 'resume_agent', session_id, mode, folder }),
   loadState: (client: string): ClientMsg => ({ type: 'load_state', client }),
   saveWindow: (client: string, placement: WindowPlacement): ClientMsg => ({ type: 'save_window', client, placement }),
@@ -383,6 +403,16 @@ export function parseServerMsg(text: string): ServerMsg | null {
         : null;
     case 'resumed':
       return isId(m.from) && isSession(m.session) ? (m as ServerMsg) : null;
+    case 'brief': {
+      const b = m.brief as Record<string, unknown> | null;
+      const g = isObj(b) ? (b.git as Record<string, unknown> | undefined) : undefined;
+      return isId(m.session_id) && isObj(b) && typeof b.saved === 'boolean' &&
+        ['last_prompt', 'last_reply', 'in_flight', 'files_since', 'compacted', 'conversation_id', 'git_base'].every((k) => optText(b[k])) &&
+        strings(b.files) && strings(b.lost) && (b.unreadable === undefined || isU32(b.unreadable)) &&
+        (g === undefined || (isObj(g) && optText(g.branch_then) && optText(g.branch_now) && strings(g.log) && strings(g.diff_stat) && strings(g.status)))
+        ? (m as ServerMsg)
+        : null;
+    }
     case 'link': {
       const l = m.link as Record<string, unknown> | null;
       return isId(m.session_id) && isObj(l) && typeof l.state === 'string' && LINK_STATES.includes(l.state) &&

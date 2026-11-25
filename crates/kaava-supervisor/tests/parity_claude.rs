@@ -2,7 +2,7 @@
 //! and `--fork-session` are built in `agents/claude/resume.rs` only, and `--continue` and
 //! `--session-id` are in no code at all (comments may name them). A Claude tab otherwise runs
 //! with no argument and the user's own environment (`claude_link_e2e.rs` checks the argv and the
-//! environment's hash live).
+//! environment's hash live). And git is run from `git.rs` only (Task 12).
 use std::path::{Path, PathBuf};
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -16,9 +16,10 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The code of a source file: its lines without comments, and without its `#[cfg(test)]` module.
+/// The code of a source file: its lines without comments, and without its `#[cfg(test)] mod`
+/// (a `#[cfg(test)]` on anything else is code all the same).
 fn code(text: &str) -> Vec<String> {
-    let body = text.split("#[cfg(test)]").next().unwrap_or(text);
+    let body = text.split("#[cfg(test)]\nmod ").next().unwrap_or(text);
     body.lines().map(|l| l.split("//").next().unwrap_or("").to_owned()).collect()
 }
 
@@ -42,6 +43,10 @@ fn resume_flags_are_built_in_one_place_and_continue_nowhere() {
                     found.push(format!("{rel}:{}: {flag}", n + 1));
                 }
             }
+            // Task 12: git runs only from git.rs, read-only.
+            if rel != "git.rs" && (line.contains("Command::new(\"git") || line.contains("git.exe")) {
+                found.push(format!("{rel}:{}: a git process outside git.rs", n + 1));
+            }
         }
     }
     assert!(found.is_empty(), "{found:#?}");
@@ -51,7 +56,7 @@ fn resume_flags_are_built_in_one_place_and_continue_nowhere() {
 
 #[test]
 fn the_scan_sees_code_and_skips_comments_and_tests() {
-    let lines = code("let a = \"--continue\"; // --session-id\n/// --resume\n#[cfg(test)]\nmod t { \"--fork-session\" }");
-    assert_eq!(lines.iter().filter(|l| l.contains("--continue")).count(), 1);
+    let lines = code("let a = \"--continue\"; // --session-id\n/// --resume\n#[cfg(test)]\nfn helper() { \"--continue\" }\n#[cfg(test)]\nmod t { \"--fork-session\" }");
+    assert_eq!(lines.iter().filter(|l| l.contains("--continue")).count(), 2, "a test-only function before the tests module is still read");
     assert!(!lines.iter().any(|l| l.contains("--session-id") || l.contains("--resume") || l.contains("--fork-session")));
 }

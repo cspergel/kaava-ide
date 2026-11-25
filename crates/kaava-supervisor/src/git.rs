@@ -1,0 +1,142 @@
+//! The one module that runs git (Phase 1 plan, Task 12; the repo-safety research, rec. 3), and in
+//! this plan only to read. A source test (`tests/parity_claude.rs`) fails on a git process started
+//! anywhere else.
+//!
+//! Every call:
+//! - runs the real `git.exe`, found once from `git --exec-path`, never through a shell, with no
+//!   console window;
+//! - gets `--no-optional-locks` (and `GIT_OPTIONAL_LOCKS=0`), so a read never takes `index.lock` or
+//!   refreshes the index; `-c gc.auto=0` and `-c maintenance.auto=false`, so a read never starts
+//!   housekeeping; `-c core.fsmonitor=false`, so no repo-configured hook runs (the research keeps the
+//!   built-in daemon for status polling; a brief runs git a few times, so it is simply off);
+//!   `GIT_TERMINAL_PROMPT=0` and a null stdin, so git never waits for an answer;
+//! - is one of an allow-list ([`Call`]): `rev-parse HEAD`, `symbolic-ref`, `log`, `diff --stat`
+//!   (no external diff, no textconv), `status --porcelain=v2`. A revision it is given must be a
+//!   full hex object id, so nothing reaches git as an option.
+
+use std::{
+    ffi::OsString,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::OnceLock,
+};
+
+/// A read Kaava may make.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Call {
+    /// `rev-parse --verify HEAD`: the commit checked out.
+    Head,
+    /// `symbolic-ref --short -q HEAD`: the branch checked out (none when detached).
+    Branch,
+    /// `log --format=%h %s -n <max> <base>..HEAD`: the commits since `base`.
+    Log { base: String, max: u32 },
+    /// `diff --stat <base>`: what changed since `base`, the worktree included.
+    DiffStat { base: String },
+    /// `status --porcelain=v2 --branch`.
+    Status,
+}
+
+/// The flags every call gets, before its subcommand.
+pub const SAFE: [&str; 7] = ["--no-optional-locks", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.fsmonitor=false"];
+
+/// `CREATE_NO_WINDOW`: git is a console program; it must never flash a window.
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+impl Call {
+    /// Its subcommand and arguments, or `None` for a revision that is not a full object id.
+    fn args(&self) -> Option<Vec<String>> {
+        let rev = |b: &str| (b.len() == 40 || b.len() == 64) && b.bytes().all(|c| c.is_ascii_hexdigit());
+        Some(match self {
+            Call::Head => vec!["rev-parse".into(), "--verify".into(), "-q".into(), "HEAD".into()],
+            Call::Branch => vec!["symbolic-ref".into(), "--short".into(), "-q".into(), "HEAD".into()],
+            Call::Log { base, max } if rev(base) => vec!["log".into(), "--no-color".into(), "--format=%h %s".into(), format!("-n{max}"), format!("{base}..HEAD"), "--".into()],
+            Call::DiffStat { base } if rev(base) => vec!["diff".into(), "--no-color".into(), "--no-ext-diff".into(), "--no-textconv".into(), "--stat".into(), base.clone(), "--".into()],
+            Call::Status => vec!["status".into(), "--porcelain=v2".into(), "--branch".into()],
+            Call::Log { .. } | Call::DiffStat { .. } => return None,
+        })
+    }
+}
+
+/// The command for `call` in the repository at `repo` (the seam the tests look at), with `git` the
+/// program to run. `None` if the call is refused.
+pub fn command(git: &Path, repo: &Path, call: &Call) -> Option<Command> {
+    let args = call.args()?;
+    let mut c = Command::new(git);
+    c.args(SAFE).arg("-C").arg(repo).args(args);
+    c.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0");
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    c.creation_flags(CREATE_NO_WINDOW);
+    Some(c)
+}
+
+/// The real `git.exe` (from `git --exec-path`, once), if git is installed.
+pub fn git_exe() -> Option<&'static Path> {
+    static GIT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    GIT.get_or_init(|| {
+        let out = Command::new("git")
+            .arg("--exec-path")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        let exe = dir.join("git.exe");
+        exe.is_file().then_some(exe)
+    })
+    .as_deref()
+}
+
+/// Runs `call` in `repo`: its output's lines, or `None` (no git, not a repository, an error).
+pub fn read(repo: &Path, call: &Call) -> Option<Vec<String>> {
+    let out = command(git_exe()?, repo, call)?.output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().map(str::to_owned).collect())
+}
+
+/// The commit and the branch checked out in `repo` (`None` each if there is none).
+pub fn head_and_branch(repo: &Path) -> (Option<String>, Option<String>) {
+    let first = |c: &Call| read(repo, c).and_then(|l| l.into_iter().next()).filter(|s| !s.is_empty());
+    (first(&Call::Head), first(&Call::Branch))
+}
+
+/// The arguments of `command`, for tests.
+pub fn argv(c: &Command) -> Vec<OsString> {
+    c.get_args().map(OsString::from).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHA: &str = "9e6ccc40afb8c4db6689d563e9679e47f21c10cf";
+
+    #[test]
+    fn every_call_gets_the_safe_flags_and_no_prompt() {
+        for call in [Call::Head, Call::Branch, Call::Log { base: SHA.into(), max: 20 }, Call::DiffStat { base: SHA.into() }, Call::Status] {
+            let c = command(Path::new(r"C:\git.exe"), Path::new(r"C:\repo"), &call).expect("allowed");
+            let argv: Vec<String> = argv(&c).into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
+            assert_eq!(&argv[..7], ["--no-optional-locks", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.fsmonitor=false"], "{call:?}");
+            assert_eq!(&argv[7..9], ["-C", r"C:\repo"]);
+            let envs: Vec<(String, String)> = c.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.unwrap().to_string_lossy().into_owned())).collect();
+            assert!(envs.contains(&("GIT_OPTIONAL_LOCKS".into(), "0".into())) && envs.contains(&("GIT_TERMINAL_PROMPT".into(), "0".into())), "{envs:?}");
+        }
+    }
+
+    #[test]
+    fn a_diff_never_runs_an_external_program() {
+        let c = command(Path::new("git"), Path::new("."), &Call::DiffStat { base: SHA.into() }).unwrap();
+        let argv: Vec<String> = argv(&c).into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(argv.contains(&"--no-ext-diff".into()) && argv.contains(&"--no-textconv".into()), "{argv:?}");
+    }
+
+    /// A revision that is not a full object id (an option, a range, a path) never reaches git.
+    #[test]
+    fn a_revision_that_is_not_an_object_id_is_refused() {
+        for bad in ["--output=C:\\x", "HEAD~1", "main", &SHA[..39], &format!("{SHA}..HEAD"), ""] {
+            assert!(command(Path::new("git"), Path::new("."), &Call::Log { base: bad.into(), max: 20 }).is_none(), "{bad}");
+            assert!(command(Path::new("git"), Path::new("."), &Call::DiffStat { base: bad.into() }).is_none(), "{bad}");
+        }
+    }
+}

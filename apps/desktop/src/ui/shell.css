@@ -560,3 +560,9 @@
 
 /* Under 1600 px the tab row's Split shows its icon only, as the prototype's tab-row buttons do. */
 @media (max-width: 1599.98px) { .split-btn .t, .split-btn .i-sm { display: none; } .split-btn { width: 34px; padding: 0; justify-content: center; } }
+
+/* The recovery brief (Phase 1, Task 12): a panel over the tab's own last screen. */
+.brief { position: fixed; top: 64px; right: var(--k-space-4); z-index: 40; width: min(480px, calc(100vw - 32px)); max-height: 75vh; overflow: auto; padding: var(--k-space-3) var(--k-space-4); background: var(--k-surface-2); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-lg); box-shadow: var(--k-shadow-2); }
+.brief header { display: flex; align-items: center; justify-content: space-between; }
+.brief h3 { margin: var(--k-space-3) 0 var(--k-space-1); font-size: inherit; }
+.brief ul { margin: 0; padding-left: var(--k-space-4); }

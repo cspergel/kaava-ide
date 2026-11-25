@@ -1,6 +1,7 @@
 // One `render()` per static container of index.html. The chrome reads the store and calls
 // actions; it never renders into #panes or #tabs (main.ts's), so it can never re-create an
 // xterm.js host, take focus from a terminal's textarea, or reflow a terminal.
+import { BriefPanel } from './Brief';
 import { render, type JSX } from 'preact';
 import type { Actions, Store } from '../state/store';
 import { launchers } from '../state/agents';
@@ -70,6 +71,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
   return (
     <>
       <Toast store={store} actions={actions} />
+      <BriefPanel store={store} />
       {o?.kind === 'queue' && <AttentionQueue store={store} actions={actions} overlay={o} onClose={close} key="queue" />}
       {o?.kind === 'projects' && <ProjectMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="projects" />}
       {o?.kind === 'new' && <NewSessionMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="new" />}
