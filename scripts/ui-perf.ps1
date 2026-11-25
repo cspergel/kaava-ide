@@ -30,6 +30,11 @@
              CPU (to compare with whole's, the same sessions with one tab shown) and the show of
              the tab put into the second pane (kaava:switch)
     floodone splitf's one-tab case: the same load with the flood tab shown alone
+    split3c  the multi-pane layouts: whole's load with three claude-like sessions in One + two
+    split3f  the same with two claude-like sessions and the flood (the flood in the last pane)
+    split4c  whole's load with four claude-like sessions in the grid
+    split4f  the same with three claude-like sessions and the flood; each as splitc and splitf
+             (the UI's CPU, and the slowest show of the panes resumed, kaava:switch)
     projects K4: 8 sessions in 4 folders (alpha, beta: a flood first and a claude-like; gamma,
              delta: two claude-like); project rows clicked in turn (ui-perf-lib K4_ORDER), each
              switch's kaava:project, floodToFlood, floodToClaude, claudeToFlood
@@ -141,7 +146,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $env:PATH = (Join-
 # `-File` hands a comma list over as one string.
 $Case = @($Case | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Bin = @($Bin | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'splitc', 'splitf', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake') -notcontains $c) { throw "unknown case $c" } }
+foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake') -notcontains $c) { throw "unknown case $c" } }
 
 function Build-Bin {
   if (-not $Label) {
@@ -374,6 +379,11 @@ $loads = @{
   # The split gate (plan Task 15): whole's load, two panes on screen (two claude-like; one and the flood).
   splitc  = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
   splitf  = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
+  # The multi-pane layouts: three and four panes on screen, claude-like only or with the flood.
+  split3c = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
+  split3f = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
+  split4c = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
+  split4f = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
   # splitf's one-tab case: the same load with the flood shown alone.
   floodone = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
   # K4: the sessions go to the folders in turn (ui-perf-lib K4_LOAD).
@@ -512,7 +522,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       $order = if ($round % 2 -eq 1) { 'A' } else { 'B' }
       $secs = if ($kase -eq 'idle') { $IdleSeconds } elseif ($L.Seconds) { $L.Seconds } else { $Seconds }
       $layoutArgs = if ($Layout) { @('--layout', $Layout) + $(if ($LayoutAtStart) { @('--layout-reload', '1') } else { @() }) } else { @() }
-      if ($Profile -and @('whole', 'signals', 'splitc', 'splitf', 'floodone', 'typical', 'storm', 'stormheld', 'stormq') -contains $kase) { $layoutArgs += @('--profile', (Join-Path $Out "$name.cpuprofile")) }
+      if ($Profile -and @('whole', 'signals', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'typical', 'storm', 'stormheld', 'stormq') -contains $kase) { $layoutArgs += @('--profile', (Join-Path $Out "$name.cpuprofile")) }
       if ($kase -eq 'shots') { $layoutArgs += @('--shots', $(if ($Shots) { $Shots } else { Join-Path $run 'shots' }), '--shots-queue', '1', '--shots-look', '1') }
       $argv = @($driver, 'drive', $kase, (Join-Path $Out "$name.json"), '--port', "$Port", '--state', $state, '--desktop', "$($p.Id)", '--sessions', "$($L.Sessions)", '--order', $order, '--seconds', "$secs", '--bin', $label, '--round', "$round", '--repo', $repo, '--front', "$inFront", '--launched-at', "$launchedAt") + $layoutArgs
       # The driver runs beside the guard, which keeps polling until it exits.

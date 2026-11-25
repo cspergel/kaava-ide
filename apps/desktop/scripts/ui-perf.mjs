@@ -11,7 +11,8 @@
 //                          [--layout focus|agents]   the preset to measure in, through the status
 //                          bar's switcher (a build without one is measured as it is)
 //       cases: g7 (K3, and K4 once projects exist), idle (K2), whole (K1, K8's supervisor),
-//       signals (K1 under live signals: Claude sessions run by a stand-in), typical (K9), shots (CDP screenshots of the page as it is, then after clicking each
+//       signals (K1 under live signals: Claude sessions run by a stand-in), typical (K9), splitc,
+//       splitf, split3c, split3f, split4c, split4f (two, three or four panes: SPLIT_CASES), shots (CDP screenshots of the page as it is, then after clicking each
 //       project row in turn, into --shots DIR). Every case also counts the DOM (K6) and reads the
 //       window's size.
 //   node ui-perf.mjs bundle <distdir> [--out F --bin L --round N]   K7: the assets' sizes (raw, gzip)
@@ -225,6 +226,21 @@ const RAF_COUNTER = `(() => {
 })()`;
 
 /**
+ * The split cases (the split gate of plan Task 15, and the multi-pane layouts), each on whole's
+ * load (8 claude-like, then the flood, tab 9): the Split ▾ row picked, the tab shown first (its
+ * index; the next tabs go into the other panes), and the arrangement that must then be on.
+ * `c`: claude-like sessions only; `f`: the flood is the last pane's.
+ */
+const SPLIT_CASES = {
+  splitc: { row: 'Side by side', first: 0, on: 'side' },
+  splitf: { row: 'Side by side', first: 7, on: 'side' },
+  split3c: { row: 'One + two', first: 0, on: 'main3' },
+  split3f: { row: 'One + two', first: 6, on: 'main3' },
+  split4c: { row: 'Grid', first: 0, on: 'grid' },
+  split4f: { row: 'Grid', first: 5, on: 'grid' },
+};
+
+/**
  * Marks and measures by name since the page started, and the app's own counters (Task 5 on:
  * `window.kaavaCounters`, as kaava:fit and kaava:render; counters, not marks, which would pile up).
  */
@@ -431,31 +447,33 @@ async function drive(kase, out, f) {
       await shot('look-light-customize');
     }
     result.rows = rows;
-  } else if (kase === 'whole' || kase === 'typical' || kase === 'signals' || kase === 'splitc' || kase === 'splitf' || kase === 'floodone') {
+  } else if (kase === 'whole' || kase === 'typical' || kase === 'signals' || kase in SPLIT_CASES || kase === 'floodone') {
     if (kase === 'floodone') {
       // The split gate's one-tab case for splitf's sessions: the flood shown alone.
       await page.evaluate(`document.querySelectorAll('#tabs button.tab')[8].click(); 1`);
       await sleep(Number(f['split-settle'] ?? 10) * 1000 + 6000);
     }
-    if (kase === 'splitc' || kase === 'splitf') {
-      // The split gate (plan Task 15): the tab shown first (splitf: the last claude-like, whose
-      // next tab is the flood), then Side by side from Split ▾: the next tab goes into the second
-      // pane, resumed, its show timed as kaava:switch. Then a settle, and the sample as whole's.
-      const first = kase === 'splitc' ? 0 : 7;
+    if (kase in SPLIT_CASES) {
+      // The split gate (plan Task 15, and the multi-pane layouts): the tab shown first, then the
+      // arrangement from Split ▾: the next tabs go into the other panes, resumed, each show timed
+      // as kaava:switch. The *f cases start where the flood is the last pane's. Then a settle, and
+      // the sample as whole's.
+      const { row, first, on } = SPLIT_CASES[kase];
       await page.evaluate(`document.querySelectorAll('#tabs button.tab')[${first}].click(); 1`);
       await sleep(3000);
       await page.evaluate(`performance.clearMeasures('kaava:switch'); 1`);
       // The menu renders on the next frame: open it, then pick its row.
       await page.evaluate(`document.querySelector('#tab-actions .split-btn')?.click(); 1`);
       await sleep(500);
-      await page.evaluate(`[...document.querySelectorAll('#overlays [role="menuitemradio"]')].find((b) => b.textContent.startsWith('Side by side'))?.click(); 1`);
+      await page.evaluate(`[...document.querySelectorAll('#overlays [role="menuitemradio"]')].find((b) => b.textContent.startsWith(${JSON.stringify(row)}))?.click(); 1`);
       await sleep(500);
       result.split = await page.evaluate(`({ on: document.querySelector('#panes')?.dataset.split ?? null, panes: [...document.querySelectorAll('#paneheads .cell')].map((c) => c.getAttribute('aria-label')) })`);
-      if (result.split.on !== 'side') throw new Error('the split did not open');
+      if (result.split.on !== on) throw new Error(`the split did not open (${on}: ${result.split.on})`);
       await sleep(3000);
       const shows = await page.evaluate(`performance.getEntriesByName('kaava:switch').map((e) => ({ ms: +e.duration.toFixed(1), ...e.detail }))`);
       result.splitShows = shows;
-      M[`K3.${kase}`] = shows.length > 0 ? shows[0].ms : Number.NaN;
+      // With more than one pane resumed: the slowest of their shows.
+      M[`K3.${kase}`] = shows.length > 0 ? Math.max(...shows.map((s) => s.ms)) : Number.NaN;
       await sleep(Number(f['split-settle'] ?? 10) * 1000);
     }
     const marks0 = kase === 'signals' ? await page.evaluate(MARK_COUNTS) : null;
@@ -483,7 +501,7 @@ async function drive(kase, out, f) {
       const sum = +Object.values(result.processCpuPct).reduce((a, x) => a + x, 0).toFixed(2);
       if (kase === 'signals') M['K1s.uiCdp'] = sum;
       else if (kase === 'whole') M['K1.uiCdp'] = sum;
-      else if (kase === 'splitc' || kase === 'splitf' || kase === 'floodone') M[`${kase}.uiCdp`] = sum;
+      else if (kase in SPLIT_CASES || kase === 'floodone') M[`${kase}.uiCdp`] = sum;
       else M['K9.uiCdp'] = sum;
     }
     if (f.profile) writeFileSync(f.profile, JSON.stringify((await page.call('Profiler.stop')).profile));
@@ -500,7 +518,7 @@ async function drive(kase, out, f) {
       M['K1s.rendersPerSecond'] = +(((marks1['kaava:render'] ?? 0) - (marks0['kaava:render'] ?? 0)) / seconds).toFixed(2);
       result.working = await page.evaluate(`document.querySelectorAll('#tabs button.tab[data-state="working"]').length`);
       result.claudeTabs = await page.evaluate(`[...document.querySelectorAll('#tabs button.tab .label')].filter((l) => /Claude/.test(l.textContent)).length`);
-    } else if (kase === 'splitc' || kase === 'splitf' || kase === 'floodone') {
+    } else if (kase in SPLIT_CASES || kase === 'floodone') {
       M[`${kase}.ui`] = ui?.cpuPct;
       M[`${kase}.supervisor`] = sup?.cpuPct;
     } else if (kase === 'whole') {
