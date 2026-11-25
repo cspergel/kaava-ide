@@ -108,7 +108,10 @@ function serve(socket) {
   const screen = (id) => {
     const s = SESSIONS.find((x) => x.id === id);
     if (!s) return;
-    sendJson({ type: 'attached', session: info(s, !ended.has(id)), kitty_flags: 0 });
+    // A recording is drawn at the size it was recorded at (120 x 30, its README), as a snapshot, and
+    // then fitted to its pane; a shell's screen is plain lines.
+    const size = s.screen ? { cols: 120, rows: 30 } : {};
+    sendJson({ type: 'attached', session: info(s, !ended.has(id)), kitty_flags: 0, ...size });
     sendOutput(id, screenOf(s));
   };
   let rest = Buffer.alloc(0);
@@ -123,7 +126,7 @@ function serve(socket) {
       if (f.opcode === 9) socket.write(frame(10, f.data));
       if (f.opcode !== 1) continue;
       const m = JSON.parse(f.data.toString('utf8'));
-      if (m.type === 'hello') sendJson({ type: 'welcome', supervisor_version: '0.0.1', features: ['focus', 'pause', 'signals'] });
+      if (m.type === 'hello') sendJson({ type: 'welcome', supervisor_version: '0.0.1', features: ['focus', 'pause', 'snapshot', 'signals'] });
       else if (m.type === 'list') sendJson({ type: 'sessions', sessions: SESSIONS.map((s) => info(s)) });
       else if (m.type === 'attach' || m.type === 'resume') screen(m.session_id);
       else if (m.type === 'watch_signals') {

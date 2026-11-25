@@ -1,7 +1,8 @@
 // The split panes' headers (DESIGN §7b, plan Task 15), in #paneheads over #panes: main.ts owns the
-// panes and their terminals; this draws, for each pane, its 58 px header and its frame. Line 1: the
-// session, its project, its state badge, and "Typing here" or the dashed "Watch only". Line 2: the
-// lock toggle and ⋯ (Watch only, Remove from split). The typing pane has the gold frame. A
+// panes and their terminals; this draws, for each pane, its 58 px header and its frame, on one row:
+// the session, its project, its state badge, "Typing here" or the dashed "Watch only", the lock
+// toggle and ⋯ (Watch only, Remove from split). DESIGN's second line holds the checkout chip, not
+// built, so the row is one (the owner's review). The typing pane has the gold frame. A
 // Watch-only pane pressed says so for 2.5 s. Not built: the checkout chip (DESIGN §7c, Phase 1).
 import type { JSX } from 'preact';
 import type { PaneIndex } from '../split';
@@ -37,19 +38,18 @@ function PaneHead({ store, actions, split, pane }: Props & { split: SplitView; p
           {view && view.state !== 'idle' && view.state !== 'starting' && <StateBadge state={view.state} />}
           <span class="grow" />
           {typing ? (
-            <span class="typing-here">
+            <span class="typing-here" title="Typing here">
               <Icon name="kbd" />
-              Typing here
+              <span class="t">Typing here</span>
             </span>
           ) : locked ? (
-            <span class="watchb">
+            <span class="watchb" title="Watch only">
               <Icon name="lock" />
-              Watch only
+              <span class="t">Watch only</span>
             </span>
           ) : null}
         </div>
         <div class="ph2">
-          <span class="grow" />
           <button
             type="button"
             class="icon-btn"

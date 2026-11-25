@@ -394,15 +394,24 @@
 /* The typing pane: the static gold frame (and its words, never colour alone). */
 .cells .cell.typing { box-shadow: var(--k-shadow-active-panel); }
 .cell .pane-head {
-  pointer-events: auto; height: var(--k-size-pane-head); padding: var(--k-space-2) var(--k-space-4) 0 var(--k-space-7);
-  display: grid; grid-template-rows: 30px 22px; box-sizing: border-box; border-bottom: 1px solid var(--k-border-subtle);
+  pointer-events: auto; height: var(--k-size-pane-head); padding: 0 var(--k-space-4) 0 var(--k-space-7);
+  display: flex; align-items: center; gap: var(--k-space-4); box-sizing: border-box; border-bottom: 1px solid var(--k-border-subtle);
   background: var(--k-surface-terminal); border-radius: var(--k-radius-xl) var(--k-radius-xl) 0 0; color: var(--k-text-primary);
 }
 .cell.typing .pane-head { background: linear-gradient(180deg, var(--k-accent-tint), transparent 90%), var(--k-surface-terminal); }
+/* One row: the title takes the room and is cut last; the project is cut first, and hides in a
+   narrow pane; the badge, the input owner's pill, the lock and the menu keep their place. */
+.cell { container-type: inline-size; }
 .cell .ph1, .cell .ph2 { display: flex; align-items: center; gap: var(--k-space-4); min-width: 0; }
-.cell .ph1 b { font-weight: var(--k-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cell .ph1 { flex: 1; }
+.cell .ph2 { flex: none; gap: var(--k-space-2); }
+.cell .ph1 > :not(b):not(.proj-l) { flex: none; }
+.cell .ph1 b { flex: 0 1 auto; font-weight: var(--k-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 3em; }
 .cell.typing .ph1 b { color: var(--k-text-accent); }
-.cell .proj-l { color: var(--k-text-secondary); font-size: var(--k-fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cell .proj-l { flex: 0 1000 auto; color: var(--k-text-secondary); font-size: var(--k-fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+@container (max-width: 480px) { .cell .proj-l { display: none; } }
+/* Very narrow: the input owner's pill keeps its icon (the pane's name and title say the words). */
+@container (max-width: 400px) { .cell .typing-here .t, .cell .watchb .t { display: none; } .cell .typing-here, .cell .watchb { padding: 0 var(--k-space-3); } }
 .cell .grow { flex: 1; min-width: 4px; }
 .typing-here, .watchb {
   display: inline-flex; align-items: center; gap: var(--k-space-3); height: 22px; padding: 0 var(--k-space-4); border-radius: var(--k-radius-pill);
