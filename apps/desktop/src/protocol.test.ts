@@ -33,6 +33,7 @@ const built: Record<string, ClientMsg> = {
     { preset: 'focus', split: { mode: 'side', ratio: 0.5 } },
   ),
   set_setting: msg.setSetting('theme', 'dark'),
+  flush: msg.flush(),
 };
 
 describe('client messages', () => {
@@ -71,7 +72,7 @@ describe('parseServerMsg', () => {
       expect(parsed, f.name).toEqual(f.json);
       tags.add(parsed!.type);
     }
-    expect([...tags].sort()).toEqual(['activity', 'attached', 'error', 'exited', 'kitty', 'sessions', 'signals', 'spawned', 'state', 'welcome']);
+    expect([...tags].sort()).toEqual(['activity', 'attached', 'error', 'exited', 'flushed', 'kitty', 'sessions', 'signals', 'spawned', 'state', 'welcome']);
   });
   it('keeps exit codes above 2^31 (NTSTATUS values such as 0xC000013A) exact', () => {
     const f = serverFixtures.find((x) => x.name === 'sessions')!;

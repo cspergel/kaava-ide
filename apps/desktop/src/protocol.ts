@@ -72,7 +72,8 @@
 //   run ended, so it has no exit code). A connection that never sent it never sees them.
 //   `save_window`, `save_layout` and `set_setting` get no reply; a bad one (an unknown setting, a
 //   bad value, two tabs at one position, a layout over 64 KiB) is an `error` and changes nothing.
-//   A `kill` of a restored session removes it, and every row the supervisor kept of it.
+//   A `kill` of a restored session removes it, and every row the supervisor kept of it. `flush`
+//   saves every screen that changed since its last save, now; `flushed` says they are written.
 // - Sizes (`spawn`, `resize`): a session's terminal is at most 1000 columns by 500 rows. A larger
 //   size is clamped to that (the console and the supervisor's terminal state both get the clamped
 //   one; nothing tells the client), and one with 0 columns or rows is refused with an `error`
@@ -161,7 +162,8 @@ export type ClientMsg =
   | { type: 'load_state'; client: string }
   | { type: 'save_window'; client: string; placement: WindowPlacement }
   | { type: 'save_layout'; client: string; tabs: TabRecord[]; layout: unknown }
-  | { type: 'set_setting'; key: string; value: string };
+  | { type: 'set_setting'; key: string; value: string }
+  | { type: 'flush' };
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
@@ -173,7 +175,8 @@ export type ServerMsg =
   | { type: 'exited'; session_id: SessionId; exit_code: number | null }
   | { type: 'error'; message: string }
   | SignalsMsg
-  | StateMsg;
+  | StateMsg
+  | { type: 'flushed' };
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
@@ -240,6 +243,7 @@ export const msg = {
   saveWindow: (client: string, placement: WindowPlacement): ClientMsg => ({ type: 'save_window', client, placement }),
   saveLayout: (client: string, tabs: TabRecord[], layout: unknown): ClientMsg => ({ type: 'save_layout', client, tabs, layout }),
   setSetting: (key: string, value: string): ClientMsg => ({ type: 'set_setting', key, value }),
+  flush: (): ClientMsg => ({ type: 'flush' }),
 };
 
 /**
@@ -324,6 +328,8 @@ export function parseServerMsg(text: string): ServerMsg | null {
       return isId(m.session_id) && isExitCode(m.exit_code) ? (m as ServerMsg) : null;
     case 'error':
       return typeof m.message === 'string' ? (m as ServerMsg) : null;
+    case 'flushed':
+      return m as ServerMsg;
     case 'state':
       return typeof m.restore_mode === 'string' && RESTORE_MODES.includes(m.restore_mode) &&
         isU32(m.retention_days) && (m.retention_days as number) >= 1 &&

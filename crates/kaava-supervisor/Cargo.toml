@@ -73,6 +73,9 @@ futures-util.workspace = true
 memchr = "2"
 # state.db (src/state): SQLite 3.50.2, compiled from the bundled source (Phase 1 plan, "New crates").
 rusqlite = { version = "=0.37.0", features = ["bundled"] }
+# Saved screens, compressed at level 1 before they are sealed (src/state/snapshots.rs; Phase 1
+# plan, "New crates"). No legacy decoders.
+zstd = { version = "=0.13.3", default-features = false }
 serde_json.workspace = true
 socket2.workspace = true
 tokio.workspace = true

@@ -550,7 +550,24 @@ impl Conn {
             }
             ClientMsg::SetSetting { key, value } => {
                 records::check_setting(&key, &value)?;
+                // Screens are saved only under the restore mode that restores them.
+                if key == "restore_mode" {
+                    let mode = serde_json::from_value(serde_json::Value::String(value.clone()))?;
+                    manager.set_restore_mode(mode);
+                }
                 self.store()?.submit(move |db| log_failure("a setting", records::set_setting(db, &key, &value)));
+            }
+            ClientMsg::Flush => {
+                self.store()?;
+                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                tokio::spawn(async move {
+                    let reply = match tokio::task::spawn_blocking(move || manager.flush()).await {
+                        Ok(Ok(_)) => ServerMsg::Flushed,
+                        Ok(Err(e)) => ServerMsg::Error { message: format!("flush failed: {e:#}") },
+                        Err(e) => ServerMsg::Error { message: format!("flush failed: {e}") },
+                    };
+                    backlog.send(reply);
+                });
             }
         }
         Ok(())

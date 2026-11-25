@@ -23,3 +23,7 @@ pub const JOURNAL_SIZE_LIMIT: i64 = 8 << 20;
 
 /// D2: what a relaunch restores, by default.
 pub const DEFAULT_RESTORE_MODE: kaava_ipc::RestoreMode = kaava_ipc::RestoreMode::TabsAndScreens;
+
+/// The most saved screens kept, in all (the persistence research §3.3): past it, the screens of the
+/// ended sessions that saved longest ago are dropped first; a live session's never.
+pub const SNAPSHOT_CAP: u64 = 64 << 20;

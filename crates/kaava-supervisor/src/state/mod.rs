@@ -17,7 +17,9 @@ pub mod guard;
 pub mod keys;
 pub mod policy;
 pub mod records;
+pub mod saver;
 pub mod seal;
+pub mod snapshots;
 
 use std::{
     panic::AssertUnwindSafe,

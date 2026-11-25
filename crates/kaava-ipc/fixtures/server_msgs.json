@@ -45,6 +45,7 @@
       ],
       "layout": { "preset": "focus", "split": { "mode": "side", "ratio": 0.5 } },
       "settings": { "ambient": "on", "theme": "dark" } } },
+  { "name": "flushed",          "json": { "type": "flushed" } },
   { "name": "state_empty",      "json": { "type": "state", "restore_mode": "nothing", "retention_days": 30, "tabs": [], "settings": {} } },
   { "name": "error_unauthorized", "json": { "type": "error", "message": "unauthorized" } },
   { "name": "error",            "json": { "type": "error", "message": "already attached to session 3" } }

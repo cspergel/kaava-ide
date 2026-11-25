@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: it may find or start the supervisor, read Windows' caret blink setting and the Windows Terminal font (read-only), open http(s) links in the default browser, and, from its own title bar, move, minimize, maximize and close the window, follow whether it is maximized, and open its system menu (a right-click on the title bar); and place itself where it was last, once, at launch.",
+  "description": "Main window: it may find or start the supervisor, read Windows' caret blink setting and the Windows Terminal font (read-only), open http(s) links in the default browser, and, from its own title bar, move, minimize, maximize and close the window, follow whether it is maximized, and open its system menu (a right-click on the title bar); place itself where it was last, once, at launch; and say when the supervisor has saved its screens as Windows ends the session.",
   "windows": ["main"],
   "permissions": [
     "allow-ensure-supervisor",
@@ -10,6 +10,7 @@
     "allow-terminal-font",
     "allow-system-menu",
     "allow-place-window",
+    "allow-end-session-flushed",
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",
     "core:window:allow-minimize",

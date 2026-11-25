@@ -170,6 +170,10 @@ pub enum ClientMsg {
     /// `retention_days`, `theme`, `ambient`, `terminal_colours`, `recent_folders`). No reply; an
     /// unknown key or a bad value is an `error`, and changes nothing.
     SetSetting { key: String, value: String },
+    /// Optional ([`FEATURE_PERSIST`]): save every session's screen that changed since its last
+    /// save, now (Windows is ending the session, or the window closes). Answered by
+    /// [`ServerMsg::Flushed`] once they are written.
+    Flush,
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -284,6 +288,8 @@ pub enum ServerMsg {
     /// in order (each names a session in the `sessions` list this connection now gets), its layout
     /// (absent if none), the restore mode and retention period, and its other saved settings.
     /// Other replies may arrive before it.
+    /// The reply to [`ClientMsg::Flush`]: every screen that changed is written.
+    Flushed,
     State {
         restore_mode: RestoreMode,
         retention_days: u32,

@@ -137,7 +137,7 @@ use std::{
 use alacritty_terminal::grid::Dimensions;
 use anyhow::{Result, anyhow, bail};
 use bytes::Bytes;
-use kaava_ipc::{Program, Restored, SavedScreen, SessionId, SessionInfo};
+use kaava_ipc::{Program, RestoreMode, Restored, SavedScreen, SessionId, SessionInfo};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 pub use crate::backlog::{Backlog, Lane};
@@ -146,7 +146,7 @@ use crate::{
     pty::{self, PtyHandles, SpawnSpec},
     scrollback::Scrollback,
     signals::{Facts, Message, Settler, Teller},
-    state::{Store, records},
+    state::{Store, records, saver::Schedule, snapshots},
     vt::{self, KittyFlags, Query, Scanner, VtEvent, XtermModes},
 };
 
@@ -577,6 +577,187 @@ impl SignalTimers {
     }
 }
 
+/// When sessions' screens are saved (`state::saver`'s schedule), and the thread that saves them:
+/// one for a manager with a state database, started at the first output. It waits for the
+/// earliest deadline only; with nothing dirty it waits for nothing (no timer, no wakeup). The
+/// snapshot is taken under the `sessions` lock; compressing, sealing and writing it are the state
+/// thread's (`snapshots::store`).
+pub struct SaveTimers {
+    sessions: Weak<Mutex<HashMap<SessionId, Session>>>,
+    store: Arc<Store>,
+    state: Mutex<SaveState>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct SaveState {
+    schedule: Schedule,
+    /// The deadline the thread waits for (`None`: none).
+    armed: Option<Instant>,
+    started: bool,
+    stop: bool,
+    /// Whether screens are saved at all (the restore mode is Tabs and screens).
+    on: bool,
+    /// Times the thread woke (tests, and gate E2: none while nothing is dirty).
+    wakeups: u64,
+    /// Screens taken (at a deadline, at an exit or at a flush).
+    saves: u64,
+}
+
+impl SaveTimers {
+    fn new(sessions: &Sessions, store: Arc<Store>, on: bool) -> Self {
+        let state = SaveState { on, ..SaveState::default() };
+        Self { sessions: Arc::downgrade(sessions), store, state: Mutex::new(state), wake: Condvar::new() }
+    }
+
+    /// A new session (`sessions` locked).
+    fn added(&self, id: SessionId) {
+        let mut st = self.state.lock().unwrap();
+        let on = st.on;
+        st.schedule.add(id, on);
+    }
+
+    fn removed(&self, id: SessionId) {
+        self.state.lock().unwrap().schedule.remove(id);
+    }
+
+    /// Output delivered (`sessions` locked): its deadline, armed if it is earlier than the one
+    /// the thread waits for.
+    fn output(self: &Arc<Self>, id: SessionId, now: Instant, heavy: bool) {
+        let mut st = self.state.lock().unwrap();
+        st.schedule.output(id, now, heavy);
+        self.arm(st, id);
+    }
+
+    fn resized(self: &Arc<Self>, id: SessionId, now: Instant) {
+        let mut st = self.state.lock().unwrap();
+        st.schedule.resized(id, now);
+        self.arm(st, id);
+    }
+
+    fn arm(self: &Arc<Self>, mut st: std::sync::MutexGuard<'_, SaveState>, id: SessionId) {
+        let Some(at) = st.schedule.deadline(id) else { return };
+        if st.stop || st.armed.is_some_and(|armed| armed <= at) {
+            return;
+        }
+        st.armed = Some(at);
+        if !st.started {
+            let timers = Arc::clone(self);
+            if std::thread::Builder::new().name("kaava-saver".into()).spawn(move || timers.run()).is_err() {
+                return;
+            }
+            st.started = true;
+        }
+        drop(st);
+        self.wake.notify_one();
+    }
+
+    /// Session `s` exited (`sessions` locked): its final screen is saved at once, if it changed
+    /// since its last save.
+    fn exited(&self, s: &mut Session, now: Instant) {
+        let id = s.info.session_id;
+        let due = {
+            let st = self.state.lock().unwrap();
+            st.on && st.schedule.dirty().contains(&id)
+        };
+        if due {
+            self.save(s, now);
+        }
+        self.removed(id);
+    }
+
+    /// Takes session `s`'s screen (`sessions` locked), marks it saved, and hands it to the state
+    /// thread.
+    fn save(&self, s: &mut Session, now: Instant) {
+        // Marked saved whatever comes of it: a session with no engine left (it failed) has no
+        // screen to save, and must not stay due.
+        let snap = s.save_snapshot();
+        {
+            let mut st = self.state.lock().unwrap();
+            st.schedule.saved(s.info.session_id, now);
+            if snap.is_some() {
+                st.saves += 1;
+            }
+        }
+        let (Some(key), Some(snap)) = (s.info.key.clone(), snap) else { return };
+        self.store.submit(move |db| log_failure("a saved screen", snapshots::store(db, &key, &snap).map(|_| ())));
+    }
+
+    fn run(&self) {
+        loop {
+            let ids: Vec<SessionId> = {
+                let mut st = self.state.lock().unwrap();
+                loop {
+                    if st.stop {
+                        return;
+                    }
+                    let now = Instant::now();
+                    match st.schedule.next() {
+                        Some(at) if at <= now => break,
+                        Some(at) => {
+                            st.armed = Some(at);
+                            st = self.wake.wait_timeout(st, at - now).unwrap().0;
+                        }
+                        None => {
+                            st.armed = None;
+                            st = self.wake.wait(st).unwrap();
+                        }
+                    }
+                    st.wakeups += 1;
+                }
+                st.armed = None;
+                st.schedule.due(Instant::now())
+            };
+            let Some(sessions) = self.sessions.upgrade() else { return };
+            let mut map = sessions.lock().unwrap();
+            let now = Instant::now();
+            for id in ids {
+                match map.get_mut(&id) {
+                    Some(s) if s.info.alive => self.save(s, now),
+                    // Gone, or ended (its exit saved it): nothing more to save.
+                    _ => self.removed(id),
+                }
+            }
+        }
+    }
+
+    /// Takes every dirty session's screen at once (`flush`, a stop): under the `sessions` lock,
+    /// then waits until the state thread has written them all. Returns how many.
+    fn flush(&self, sessions: &Sessions) -> Result<usize> {
+        let dirty = {
+            let st = self.state.lock().unwrap();
+            if !st.on { Vec::new() } else { st.schedule.dirty() }
+        };
+        let mut map = sessions.lock().unwrap();
+        let now = Instant::now();
+        let mut n = 0;
+        for id in dirty {
+            if let Some(s) = map.get_mut(&id) {
+                self.save(s, now);
+                n += 1;
+            }
+        }
+        drop(map);
+        // Everything handed over before this is written once it returns.
+        self.store.exec(|_| Ok(()))?;
+        Ok(n)
+    }
+
+    /// Screens saved or not, for every session from now on (the restore mode changed).
+    fn set_on(&self, on: bool, ids: impl Iterator<Item = SessionId>) {
+        let mut st = self.state.lock().unwrap();
+        st.on = on;
+        for id in ids {
+            st.schedule.set_saves(id, on);
+        }
+    }
+
+    fn stop(&self) {
+        self.state.lock().unwrap().stop = true;
+        self.wake.notify_one();
+    }
+}
+
 /// Looks at the signals of the sessions `ids` at `now` (their timer fired).
 fn fire_signals(sessions: &Sessions, ids: &[SessionId], now: Instant) {
     let mut map = sessions.lock().unwrap();
@@ -850,6 +1031,8 @@ struct Session {
     signals_held: Option<Instant>,
     /// Where its state row is kept (`None`: nowhere; a manager without a state database).
     store: Option<Arc<Store>>,
+    /// Saves its screen (`None`: never; no state database).
+    saver: Option<Arc<SaveTimers>>,
 }
 
 /// Debug builds: `KAAVA_ENGINE_FAIL=1` makes every session's engine fail at its first use, to see
@@ -888,7 +1071,28 @@ impl Session {
             signals_armed: None,
             signals_held: None,
             store: None,
+            saver: None,
         }
+    }
+
+    /// Its screen as the saver keeps it, taken under the `sessions` lock (`None`: no engine).
+    fn save_snapshot(&mut self) -> Option<snapshots::Snapshot> {
+        let (offset, kitty) = (self.delivered, self.flags);
+        self.with_engine("save", |e| {
+            e.settle();
+            let mut stream = Vec::with_capacity(64 * 1024);
+            e.snapshot(&mut stream);
+            let term = e.term();
+            snapshots::Snapshot {
+                stream,
+                cols: term.columns() as u16,
+                rows: term.screen_lines() as u16,
+                stream_offset: offset,
+                kitty_flags: kitty,
+                alt_screen: term.mode().contains(alacritty_terminal::term::TermMode::ALT_SCREEN),
+                width_table: crate::engine::width::TABLE_VERSION,
+            }
+        })
     }
 
     /// A session restored from the state database: it ended in an earlier run (or in this one,
@@ -971,6 +1175,9 @@ impl Session {
     fn resize_engine(&mut self, cols: u16, rows: u16, now: Instant) {
         self.flush(now);
         self.with_engine("resize", |e| e.resize(cols, rows));
+        if let Some(saver) = &self.saver {
+            saver.resized(self.info.session_id, now);
+        }
     }
 
     /// Whether its hidden attachments are held now: it went over the rate less than the hold-off
@@ -1167,6 +1374,9 @@ impl Session {
         self.scrollback.push(&chunk);
         self.delivered += chunk.len() as u64;
         chunk.end = self.delivered;
+        if let Some(saver) = &self.saver {
+            saver.output(self.info.session_id, now, self.heavy(now));
+        }
         let replies = Bytes::from(replies);
         chunk.replies = replies.clone();
         self.broadcast(Event::Output(self.info.session_id, chunk));
@@ -1296,6 +1506,10 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
                 s.deliver(chunk, now);
             }
             s.flush(now);
+            // Its final screen, at once (before the row says it exited: one is never without the other).
+            if let Some(saver) = s.saver.clone() {
+                saver.exited(s, now);
+            }
             s.info.alive = false;
             s.info.exit_code = code;
             if let (Some(store), Some(key)) = (&s.store, &s.info.key) {
@@ -1382,6 +1596,8 @@ pub struct SessionManager {
     run_id: String,
     /// The state database, if there is one ([`Self::with_store`]).
     store: Option<Arc<Store>>,
+    /// Saves sessions' screens into it.
+    saver: Option<Arc<SaveTimers>>,
     scrollback_cap: usize,
     policy: HiddenPolicy,
 }
@@ -1390,6 +1606,9 @@ impl Drop for SessionManager {
     fn drop(&mut self) {
         self.timers.stop();
         self.signal_timers.stop();
+        if let Some(saver) = &self.saver {
+            saver.stop();
+        }
     }
 }
 
@@ -1411,6 +1630,7 @@ impl SessionManager {
             next_id: AtomicU32::new(1),
             run_id: new_key(),
             store: None,
+            saver: None,
             scrollback_cap,
             policy,
         }
@@ -1429,10 +1649,11 @@ impl SessionManager {
     /// [`Self::list_with_restored`]. Call it before the first spawn.
     pub fn with_store(mut self, store: Arc<Store>) -> Result<Self> {
         let run_id = self.run_id.clone();
-        let (rows, lost, orphans) = store.exec(move |db| {
+        let (rows, lost, orphans, mode) = store.exec(move |db| {
             let (lost, orphans) = records::settle_earlier_runs(db, &run_id)?;
-            Ok((records::restorable(db)?, lost, orphans))
+            Ok((records::restorable(db)?, lost, orphans, records::load_state(db, "")?.restore_mode))
         })?;
+        self.saver = Some(Arc::new(SaveTimers::new(&self.sessions, Arc::clone(&store), mode == RestoreMode::TabsAndScreens)));
         if lost + orphans > 0 {
             eprintln!("state.db: {lost} sessions were running when the last supervisor ended; {orphans} ended sessions no tab showed were removed");
         }
@@ -1461,6 +1682,31 @@ impl SessionManager {
         }
         self.store = Some(store);
         Ok(self)
+    }
+
+    /// Screens are saved only under the restore mode that restores them (D2): Tabs and screens.
+    pub fn set_restore_mode(&self, mode: RestoreMode) {
+        if let Some(saver) = &self.saver {
+            let ids: Vec<SessionId> = self.sessions.lock().unwrap().keys().copied().collect();
+            saver.set_on(mode == RestoreMode::TabsAndScreens, ids.into_iter());
+        }
+    }
+
+    /// Saves every session whose screen changed since its last save, now, and returns once they
+    /// are written (a client's `flush`: Windows is ending the session). How many were.
+    pub fn flush(&self) -> Result<usize> {
+        match &self.saver {
+            Some(saver) => saver.flush(&self.sessions),
+            None => Ok(0),
+        }
+    }
+
+    /// The saver's counters: (times its thread woke, screens taken). Tests, and gate E2.
+    pub fn saver_counts(&self) -> (u64, u64) {
+        self.saver.as_ref().map_or((0, 0), |s| {
+            let st = s.state.lock().unwrap();
+            (st.wakeups, st.saves)
+        })
     }
 
     /// The state database sessions are kept in, if any.
@@ -1512,6 +1758,10 @@ impl SessionManager {
             session.watchers = Some(Arc::clone(&self.watchers));
             session.signal_timers = Some(Arc::clone(&self.signal_timers));
             session.store = self.store.clone();
+            session.saver = self.saver.clone();
+            if let Some(saver) = &self.saver {
+                saver.added(id);
+            }
             map.insert(id, session);
         }
         // Its row, handed over before the process starts: the state thread does work in order, so
@@ -1573,6 +1823,9 @@ impl SessionManager {
             Err(e) => {
                 self.sessions.lock().unwrap().remove(&id);
                 self.started.notify_all();
+                if let Some(saver) = &self.saver {
+                    saver.removed(id);
+                }
                 if let (Some(store), Some(key)) = (&self.store, info.key) {
                     store.submit(move |db| log_failure("a session that did not start", records::session_removed(db, &key)));
                 }

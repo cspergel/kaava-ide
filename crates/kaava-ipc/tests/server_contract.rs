@@ -89,6 +89,7 @@ fn expected(name: &str) -> ServerMsg {
             layout: Some(serde_json::json!({"preset": "focus", "split": {"mode": "side", "ratio": 0.5}})),
             settings: [("ambient", "on"), ("theme", "dark")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
         },
+        "flushed" => ServerMsg::Flushed,
         "state_empty" => ServerMsg::State { restore_mode: RestoreMode::Nothing, retention_days: 30, window: None, tabs: vec![], layout: None, settings: Default::default() },
         "error_unauthorized" => ServerMsg::Error { message: "unauthorized".into() },
         "error" => ServerMsg::Error { message: "already attached to session 3".into() },

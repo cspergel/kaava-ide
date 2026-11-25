@@ -41,6 +41,7 @@ fn expected(name: &str) -> ClientMsg {
             layout: json!({"preset": "focus", "split": {"mode": "side", "ratio": 0.5}}),
         },
         "set_setting" => ClientMsg::SetSetting { key: "theme".into(), value: "dark".into() },
+        "flush" => ClientMsg::Flush,
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
@@ -48,7 +49,7 @@ fn expected(name: &str) -> ClientMsg {
 #[test]
 fn client_messages_match_shared_fixture_in_both_directions() {
     let fx = fixture();
-    assert_eq!(fx.len(), 18, "every ClientMsg variant needs a fixture entry");
+    assert_eq!(fx.len(), 19, "every ClientMsg variant needs a fixture entry");
     for (name, json) in fx {
         let want = expected(&name);
         let parsed: ClientMsg =

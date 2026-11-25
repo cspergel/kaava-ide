@@ -176,6 +176,17 @@ const placementSaver = new PlacementSaver((p) => {
   if (link === 'open' && features.includes(FEATURE_PERSIST)) send(msg.saveWindow(STATE_CLIENT, p));
 });
 appWindow?.listen<WindowPlacement>('kaava://placement', (e) => placementSaver.queue(e.payload)).catch(warnWindow);
+/**
+ * Windows is ending the session (lib.rs, end_session.rs): the supervisor saves every screen that
+ * changed, now; its `flushed` is told back to Rust, whose `WM_ENDSESSION` waits for it (2 s at most).
+ */
+let flushAsked = false;
+const flushScreens = (): void => {
+  if (link !== 'open' || !features.includes(FEATURE_PERSIST)) return;
+  flushAsked = true;
+  send(msg.flush());
+};
+appWindow?.listen('kaava://flush', flushScreens).catch(warnWindow);
 
 /** Stores a preference; storage that throws leaves it for this run. */
 function remember(key: string, value: string): void {
@@ -1453,6 +1464,12 @@ function onServer(m: ServerMsg): void {
     case 'state':
       onState(m);
       break;
+    case 'flushed':
+      if (flushAsked) {
+        flushAsked = false;
+        invoke('end_session_flushed').catch(warnWindow);
+      }
+      break;
   }
 }
 
@@ -1581,7 +1598,11 @@ const actions: Actions = {
   },
   minimize: () => void appWindow?.minimize().catch(warnWindow),
   toggleMaximize: () => void appWindow?.toggleMaximize().catch(warnWindow),
-  closeWindow: () => void appWindow?.close().catch(warnWindow),
+  closeWindow: () => {
+    // The window goes (the sessions run on): their screens are saved first.
+    flushScreens();
+    void appWindow?.close().catch(warnWindow);
+  },
   setAmbient: (on) => {
     store.ambient.value = on;
     document.documentElement.dataset.ambient = on ? 'on' : 'off';

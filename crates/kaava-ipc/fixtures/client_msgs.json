@@ -19,5 +19,6 @@
       { "position": 0, "session_key": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab", "project": "C:\\work\\App" },
       { "position": 1, "session_key": "f47ac10b-58cc-4372-a567-0e02b2c3d479" }
   ], "layout": { "preset": "focus", "split": { "mode": "side", "ratio": 0.5 } } } },
-  { "name": "set_setting",  "json": { "type": "set_setting", "key": "theme", "value": "dark" } }
+  { "name": "set_setting",  "json": { "type": "set_setting", "key": "theme", "value": "dark" } },
+  { "name": "flush",        "json": { "type": "flush" } }
 ]

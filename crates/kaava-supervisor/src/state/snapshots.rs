@@ -1,0 +1,250 @@
+//! Saved screens (Phase 1 plan, Task 7; the persistence research §3): the engine's snapshot, a VT
+//! stream that rebuilds the session's whole terminal state, compressed with zstd at level 1,
+//! sealed (AES-256-GCM, [`Kind::Snapshot`]) and kept as one row per session, replaced at each save.
+//!
+//! - **The record** keeps beside the blob what the stream does not carry or the restore needs
+//!   first: the size, the kitty keyboard flags, whether the alternate screen was up, the width
+//!   table's version, the stream offset it was taken at, and the supervisor's version.
+//! - **One transaction** writes the snapshot and the session's `last_saved_offset` and
+//!   `last_saved_at`, so a crash never leaves them disagreeing.
+//! - **The cap** ([`policy::SNAPSHOT_CAP`]): past it, the snapshots of the ended sessions that saved
+//!   longest ago are dropped first (their rows stay, for Resume); a live session's never.
+
+use anyhow::{Context, Result};
+use rusqlite::{OptionalExtension, params};
+
+use super::{Db, Kind, OpenError, Sealed, policy};
+
+/// The record's format: the engine's snapshot VT, zstd level 1, AES-256-GCM.
+pub const FORMAT: u32 = 1;
+const ZSTD_LEVEL: i32 = 1;
+
+/// A screen as the saver takes it, under the `sessions` lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    /// The VT stream (`Engine::snapshot`).
+    pub stream: Vec<u8>,
+    pub cols: u16,
+    pub rows: u16,
+    /// Delivered output bytes at the save.
+    pub stream_offset: u64,
+    pub kitty_flags: u8,
+    pub alt_screen: bool,
+    pub width_table: u32,
+}
+
+/// How a save went, for the bench and the counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Saved {
+    pub raw: usize,
+    pub stored: usize,
+    /// Snapshots the cap dropped.
+    pub dropped: usize,
+}
+
+/// Saves `snap` as session `uuid`'s screen (replacing its last one), with its offset, in one
+/// transaction; then holds the total to the cap. `now`: Unix ms.
+pub fn store(db: &mut Db, uuid: &str, snap: &Snapshot) -> Result<Saved> {
+    let now = db.now_ms();
+    let compressed = zstd::bulk::compress(&snap.stream, ZSTD_LEVEL).context("compress a screen")?;
+    let sealed = db.seal(Kind::Snapshot, FORMAT, uuid, &compressed)?;
+    let stored = sealed.record.len();
+    let tx = db.conn().transaction()?;
+    tx.execute(
+        "INSERT INTO snapshots (session_uuid, key_id, format, engine, width_table, cols, rows, stream_offset, kitty_flags, alt_screen, raw_len, written_at, data)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+         ON CONFLICT(session_uuid) DO UPDATE SET key_id = excluded.key_id, format = excluded.format, engine = excluded.engine,
+           width_table = excluded.width_table, cols = excluded.cols, rows = excluded.rows, stream_offset = excluded.stream_offset,
+           kitty_flags = excluded.kitty_flags, alt_screen = excluded.alt_screen, raw_len = excluded.raw_len,
+           written_at = excluded.written_at, data = excluded.data",
+        params![
+            uuid,
+            sealed.key_id,
+            FORMAT,
+            env!("CARGO_PKG_VERSION"),
+            snap.width_table,
+            snap.cols,
+            snap.rows,
+            snap.stream_offset as i64,
+            snap.kitty_flags,
+            snap.alt_screen,
+            snap.stream.len() as i64,
+            now,
+            sealed.record
+        ],
+    )
+    .context("save a screen")?;
+    tx.execute("UPDATE sessions SET last_saved_offset = ?2, last_saved_at = ?3 WHERE uuid = ?1", params![uuid, snap.stream_offset as i64, now])?;
+    tx.commit()?;
+    let dropped = hold_to_cap(db, policy::SNAPSHOT_CAP)?;
+    Ok(Saved { raw: snap.stream.len(), stored, dropped })
+}
+
+/// Drops the snapshots of the ended sessions that saved longest ago until the total is at most
+/// `cap` bytes. A live session's snapshot is never dropped. Returns how many were.
+pub fn hold_to_cap(db: &mut Db, cap: u64) -> Result<usize> {
+    let total: i64 = db.conn().query_row("SELECT coalesce(sum(length(data)), 0) FROM snapshots", [], |r| r.get(0))?;
+    let mut over = total.saturating_sub(cap as i64);
+    if over <= 0 {
+        return Ok(0);
+    }
+    let oldest: Vec<(String, i64)> = {
+        let mut stmt = db.conn().prepare(
+            "SELECT s.session_uuid, length(s.data) FROM snapshots s JOIN sessions x ON x.uuid = s.session_uuid
+             WHERE x.state <> 'live' ORDER BY coalesce(x.last_saved_at, x.ended_at, x.created_at), s.session_uuid",
+        )?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+    };
+    let mut dropped = 0;
+    let tx = db.conn().transaction()?;
+    for (uuid, len) in oldest {
+        if over <= 0 {
+            break;
+        }
+        tx.execute("DELETE FROM snapshots WHERE session_uuid = ?1", [&uuid])?;
+        over -= len;
+        dropped += 1;
+    }
+    tx.commit()?;
+    Ok(dropped)
+}
+
+/// Session `uuid`'s saved screen: `Ok(None)` if it has none, an [`OpenError`] if it will not open.
+pub fn load(db: &mut Db, uuid: &str) -> Result<Option<Snapshot>, LoadError> {
+    let row = db
+        .conn()
+        .query_row(
+            "SELECT key_id, format, width_table, cols, rows, stream_offset, kitty_flags, alt_screen, data FROM snapshots WHERE session_uuid = ?1",
+            [uuid],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, u32>(1)?,
+                    r.get::<_, u32>(2)?,
+                    r.get::<_, u16>(3)?,
+                    r.get::<_, u16>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, u8>(6)?,
+                    r.get::<_, bool>(7)?,
+                    r.get::<_, Vec<u8>>(8)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| LoadError::Db(e.to_string()))?;
+    let Some((key_id, format, width_table, cols, rows, offset, kitty_flags, alt_screen, data)) = row else { return Ok(None) };
+    let compressed = db.open_sealed(&Sealed { key_id, record: data }, Kind::Snapshot, format, uuid).map_err(LoadError::Open)?;
+    let stream = zstd::bulk::decompress(&compressed, 64 << 20).map_err(|_| LoadError::Open(OpenError::Damaged))?;
+    Ok(Some(Snapshot { stream, cols, rows, stream_offset: offset.max(0) as u64, kitty_flags, alt_screen, width_table }))
+}
+
+/// Why a saved screen did not load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadError {
+    Open(OpenError),
+    Db(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    };
+
+    use super::*;
+    use crate::state::{Clock, records};
+
+    const T: i64 = 1_764_072_000_000;
+    const A: &str = "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab";
+
+    fn open(dir: &std::path::Path) -> (Db, Arc<AtomicI64>) {
+        let at = Arc::new(AtomicI64::new(T));
+        let read = Arc::clone(&at);
+        let clock: Clock = Arc::new(move || read.load(Ordering::SeqCst));
+        (Db::open(dir, clock).unwrap().0, at)
+    }
+
+    fn session(db: &mut Db, uuid: &str) {
+        let s = records::NewSession { uuid: uuid.into(), run_id: "run".into(), program: kaava_ipc::Program::Shell, cwd: r"C:\x".into(), cols: 80, rows: 24, cmdline: "pwsh".into() };
+        records::session_spawned(db, &s).unwrap();
+    }
+
+    /// A Claude-like screen: coloured, repetitive, as compressible as the real thing.
+    fn screen(lines: usize) -> Vec<u8> {
+        let mut v = Vec::new();
+        for i in 0..lines {
+            v.extend_from_slice(format!("\x1b[38;2;{};120;200m\u{23fa}\x1b[0m line {i} of the session reads src/main.ts\r\n", i % 256).as_bytes());
+        }
+        v
+    }
+
+    fn snap(stream: Vec<u8>) -> Snapshot {
+        Snapshot { stream, cols: 120, rows: 30, stream_offset: 123_456, kitty_flags: 5, alt_screen: true, width_table: 1 }
+    }
+
+    #[test]
+    fn a_stored_screen_opens_to_exactly_what_was_saved_with_its_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _) = open(dir.path());
+        session(&mut db, A);
+        let s = snap(screen(1000));
+        let saved = store(&mut db, A, &s).unwrap();
+        assert_eq!(load(&mut db, A).unwrap(), Some(s.clone()), "kitty flags, alt screen, width table and the stream round-trip");
+        assert!(saved.stored < saved.raw / 3, "not compressed: {saved:?}");
+        let (offset, at): (i64, i64) = db.conn().query_row("SELECT last_saved_offset, last_saved_at FROM sessions WHERE uuid = ?1", [A], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((offset, at), (123_456, T), "the session's offset, written with its screen");
+        let data: Vec<u8> = db.conn().query_row("SELECT data FROM snapshots", [], |r| r.get(0)).unwrap();
+        assert!(!data.windows(10).any(|w| w == b"src/main.t"), "a screen is stored in the clear");
+        // A second save replaces the first.
+        let s2 = Snapshot { stream: b"later".to_vec(), kitty_flags: 0, alt_screen: false, stream_offset: 200_000, ..s };
+        store(&mut db, A, &s2).unwrap();
+        assert_eq!(load(&mut db, A).unwrap(), Some(s2));
+        assert_eq!(db.conn().query_row("SELECT count(*) FROM snapshots", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+
+    #[test]
+    fn no_screen_is_none_and_a_damaged_one_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _) = open(dir.path());
+        session(&mut db, A);
+        assert_eq!(load(&mut db, A).unwrap(), None);
+        store(&mut db, A, &snap(screen(10))).unwrap();
+        db.conn().execute("UPDATE snapshots SET kitty_flags = 5, data = CAST(zeroblob(64) AS BLOB)", []).unwrap();
+        assert_eq!(load(&mut db, A), Err(LoadError::Open(OpenError::Damaged)));
+    }
+
+    #[test]
+    fn the_cap_drops_the_oldest_ended_sessions_screens_first_never_a_live_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, at) = open(dir.path());
+        let ids = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000004"];
+        // Incompressible screens of about 10 KB each, saved a second apart.
+        for (i, id) in ids.iter().enumerate() {
+            session(&mut db, id);
+            at.store(T + i as i64 * 1000, Ordering::SeqCst);
+            let mut noise = vec![0u8; 10_000];
+            crate::state::seal::random(&mut noise).unwrap();
+            store(&mut db, id, &snap(noise)).unwrap();
+        }
+        // 1 is live (saved first), 2 and 3 ended, 4 ended last.
+        for id in &ids[1..] {
+            records::session_exited(&mut db, id, Some(0)).unwrap();
+        }
+        let len = |db: &mut Db| db.conn().query_row("SELECT coalesce(sum(length(data)), 0) FROM snapshots", [], |r| r.get::<_, i64>(0)).unwrap() as u64;
+        let total = len(&mut db);
+        // Room for three: the oldest ended one (2) goes; the live one (1), older still, stays.
+        assert_eq!(hold_to_cap(&mut db, total - 1).unwrap(), 1);
+        let left: Vec<String> = db.conn().prepare("SELECT session_uuid FROM snapshots ORDER BY session_uuid").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(left, [ids[0], ids[2], ids[3]]);
+        // At exactly the cap, nothing goes.
+        let total = len(&mut db);
+        assert_eq!(hold_to_cap(&mut db, total).unwrap(), 0);
+        // Room for none: every ended one goes, the live one stays.
+        assert_eq!(hold_to_cap(&mut db, 0).unwrap(), 2);
+        let left: Vec<String> = db.conn().prepare("SELECT session_uuid FROM snapshots").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(left, [ids[0]]);
+        let rows: i64 = db.conn().query_row("SELECT count(*) FROM sessions", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 4, "the rows stay, for Resume");
+    }
+}

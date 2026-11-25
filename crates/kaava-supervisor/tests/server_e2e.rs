@@ -201,7 +201,7 @@ async fn server_understands_every_message_of_the_shared_fixture() {
     }
 
     // The persistence messages reach their handlers: this server keeps no state, and says so.
-    for name in ["load_state", "save_window", "save_layout", "set_setting"] {
+    for name in ["load_state", "save_window", "save_layout", "set_setting", "flush"] {
         send(&mut c, &mut sent, name, get(name)).await;
         let err = c.expect_error().await;
         assert!(err.contains("state database is not open"), "{name}: {err}");

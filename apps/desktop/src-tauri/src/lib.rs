@@ -10,6 +10,7 @@ use std::{
 };
 
 pub mod desktop_log;
+pub mod end_session;
 pub mod placement;
 pub mod wt_font;
 
@@ -189,6 +190,16 @@ fn dpi_of(scale: f64) -> u32 {
     (scale * 96.0).round().clamp(24.0, 1920.0) as u32
 }
 
+/// The page's `flushed`, once Windows asked to end the session (end_session.rs).
+static FLUSHED: end_session::Flushed = end_session::Flushed::new();
+
+/// The supervisor has saved every screen the page asked it to (`flush` -> `flushed`): a
+/// `WM_ENDSESSION` waiting for it goes on.
+#[tauri::command]
+async fn end_session_flushed() {
+    FLUSHED.done();
+}
+
 /// The page's answer to where the window goes (Phase 1 plan, Task 5): the placement the supervisor
 /// kept (`state.window`), or none. The window was built hidden; it is put there, fitted to the
 /// monitors there are now (`placement::fit`), maximized if it was, and only then shown. Once shown
@@ -350,7 +361,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| focus_main_window(app)))
         .plugin(tauri_plugin_opener::init())
         .manage(Placing::default())
-        .invoke_handler(tauri::generate_handler![ensure_supervisor, find_supervisor, caret_blink, terminal_font, system_menu, place_window])
+        .invoke_handler(tauri::generate_handler![ensure_supervisor, find_supervisor, caret_blink, terminal_font, system_menu, place_window, end_session_flushed])
         .setup(|app| Ok(open_main_window(app.handle())?))
         .build(tauri::generate_context!());
     let app = match app {
@@ -429,6 +440,19 @@ fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
             eprintln!("could not tell the webview the window was {}: {e}", if change { "minimized" } else { "restored" });
         }
     });
+    // Windows ending the session asks the page to have every screen saved (end_session.rs).
+    #[cfg(windows)]
+    {
+        let page = window.clone();
+        let tell = Box::new(move || {
+            if let Err(e) = page.emit_to(MAIN_WINDOW, "kaava://flush", ()) {
+                eprintln!("could not ask the page to save its screens: {e}");
+            }
+        });
+        if !end_session::install(hwnd, tell, &FLUSHED) {
+            eprintln!("could not hear the end of the Windows session: screens are saved by the 2 s and 30 s saves only");
+        }
+    }
     let placed = window.clone();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {

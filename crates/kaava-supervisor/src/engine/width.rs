@@ -6,6 +6,11 @@
 
 include!(concat!(env!("OUT_DIR"), "/width_table.rs"));
 
+/// The width table's version, kept with every saved screen (`snapshots.width_table`): a screen
+/// saved under another table is shown all the same (its text is all there), and the mismatch
+/// logged. Bump it whenever the fixture changes.
+pub const TABLE_VERSION: u32 = 1;
+
 /// The cells `c` occupies when printed, for `alacritty_terminal::term::Config::char_width` (P3):
 /// 0, 1 or 2. `None` for C0 and C1 controls (and DEL), which a terminal executes, never prints.
 pub fn char_width(c: char) -> Option<usize> {

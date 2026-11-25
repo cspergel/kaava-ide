@@ -7,7 +7,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeSocket, startApp, stubApp } from './testing/fake-socket';
 import type { SessionInfo, TabRecord } from './protocol';
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async (cmd: string) => (cmd === 'caret_blink' ? 530 : { port: 1, token: 'tok' })) }));
+/** Every Tauri command main.ts invoked. */
+const tauri = vi.hoisted(() => ({ calls: [] as string[] }));
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: vi.fn(async (cmd: string) => {
+    tauri.calls.push(cmd);
+    return cmd === 'caret_blink' ? 530 : { port: 1, token: 'tok' };
+  }),
+}));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
 
 const FEATURES = ['focus', 'kitty', 'pause', 'snapshot', 'persist'];
@@ -189,5 +196,24 @@ describe('Customize: When Kaava starts', () => {
     openCustomize();
     expect(document.querySelector('[role="menu"]')).not.toBeNull();
     expect(rows()).toEqual([]);
+  });
+});
+
+describe('the screens are saved before the window goes', () => {
+  it("closing the window asks the supervisor to save every screen; its answer is told to Rust once", async () => {
+    const ws = await relaunch({}, [kept(1, 'shell', false)]);
+    tauri.calls = [];
+    document.querySelector<HTMLButtonElement>('#topbar button.close[aria-label="Close"]')!.click();
+    expect(ws.sent.at(-1)).toEqual({ type: 'flush' });
+    ws.receive({ type: 'flushed' });
+    expect(tauri.calls.filter((c) => c === 'end_session_flushed')).toHaveLength(1);
+    ws.receive({ type: 'flushed' });
+    expect(tauri.calls.filter((c) => c === 'end_session_flushed'), 'a flushed nobody asked for').toHaveLength(1);
+  });
+
+  it('a supervisor that keeps no state is not asked', async () => {
+    const ws = await startApp(['focus', 'kitty', 'pause', 'snapshot']);
+    document.querySelector<HTMLButtonElement>('#topbar button.close[aria-label="Close"]')!.click();
+    expect(ws.sent.some((m) => m.type === 'flush')).toBe(false);
   });
 });
