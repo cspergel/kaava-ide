@@ -12,20 +12,27 @@
 //! behind every setting.
 
 pub mod db;
+pub mod expiry;
 pub mod guard;
+pub mod keys;
 pub mod policy;
+pub mod seal;
 
 use std::{
     panic::AssertUnwindSafe,
     path::Path,
     sync::{Arc, mpsc},
     thread::JoinHandle,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Result, anyhow};
 
 pub use db::{Db, Opened};
+pub use seal::{Kind, OpenError, Sealed};
+
+/// How often expiry runs while the supervisor runs (it also runs at every open).
+pub const EXPIRY_EVERY: Duration = Duration::from_secs(24 * 3600);
 
 /// The time, in Unix ms. Injected in tests (expiry, day keys).
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -55,12 +62,17 @@ impl Store {
 
     /// As [`Self::open`], with the clock given.
     pub fn open_with(dir: &Path, clock: Clock) -> Result<Self> {
+        Self::open_custom(dir, clock, Arc::new(seal::Dpapi))
+    }
+
+    /// As [`Self::open_with`], with day keys wrapped by `wrap` instead of DPAPI (tests).
+    pub fn open_custom(dir: &Path, clock: Clock, wrap: Arc<dyn seal::Wrap>) -> Result<Self> {
         let (tx, rx) = mpsc::channel::<Op>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<Opened>>();
         let dir = dir.to_path_buf();
         let thread = std::thread::Builder::new().name("kaava-state".into()).spawn(move || {
             below_normal_priority();
-            let mut db = match Db::open(&dir, clock) {
+            let mut db = match Db::open_with(&dir, clock, wrap) {
                 Ok((db, opened)) => {
                     let _ = ready_tx.send(Ok(opened));
                     db
@@ -70,10 +82,22 @@ impl Store {
                     return;
                 }
             };
-            for op in rx {
-                // A panic in one piece of work loses that piece (its caller is told), not the
-                // thread and everything queued after it.
-                let _ = std::panic::catch_unwind(AssertUnwindSafe(|| op(&mut db)));
+            // Expiry at open, then once a day: the thread's only timer, one wakeup a day.
+            expire(&mut db);
+            let mut next_expiry = Instant::now() + EXPIRY_EVERY;
+            loop {
+                match rx.recv_timeout(next_expiry.saturating_duration_since(Instant::now())) {
+                    // A panic in one piece of work loses that piece (its caller is told), not the
+                    // thread and everything queued after it.
+                    Ok(op) => {
+                        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| op(&mut db)));
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        expire(&mut db);
+                        next_expiry = Instant::now() + EXPIRY_EVERY;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
             }
         })?;
         match ready_rx.recv() {
@@ -139,6 +163,18 @@ impl Store {
 impl Drop for Store {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// Runs expiry, logging what it did (counts only) or why it failed.
+fn expire(db: &mut Db) {
+    match std::panic::catch_unwind(AssertUnwindSafe(|| expiry::run(db))) {
+        Ok(Ok(e)) if e != expiry::Expired::default() => {
+            eprintln!("state.db expiry: {} sessions' saved screens removed, {} values sealed again, {} keys deleted", e.sessions, e.resealed, e.keys)
+        }
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => eprintln!("state.db expiry failed: {e:#}"),
+        Err(_) => eprintln!("state.db expiry panicked"),
     }
 }
 

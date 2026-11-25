@@ -19,12 +19,20 @@
 //!
 //! Only the state thread ([`super::Store`]) opens the file; nothing here is shared between threads.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
-use super::{Clock, guard, policy};
+use super::{
+    Clock, guard,
+    keys::{self, Keys},
+    policy,
+    seal::{self, Dpapi, Kind, OpenError, Sealed, Wrap},
+};
 
 /// The database's file name in the state folder.
 pub const FILE: &str = "state.db";
@@ -55,12 +63,14 @@ pub struct Opened {
     pub set_aside: Option<PathBuf>,
 }
 
-/// The open database: one connection, used by one thread.
+/// The open database: one connection, used by one thread, and the day keys it seals with.
 pub struct Db {
     conn: Connection,
     path: PathBuf,
     read_only: bool,
     clock: Clock,
+    /// `None` for a read-only (newer) file, and a schema without keys (tests).
+    keys: Option<Keys>,
 }
 
 impl Db {
@@ -68,12 +78,17 @@ impl Db {
     /// the state folder `dir`, which must exist. Refused for a test's real state folder and for a
     /// network folder ([`guard`]).
     pub fn open(dir: &Path, clock: Clock) -> Result<(Self, Opened)> {
-        guard::check_state_dir(dir)?;
-        Self::open_path(&dir.join(FILE), clock, MIGRATIONS)
+        Self::open_with(dir, clock, Arc::new(Dpapi))
     }
 
-    /// As [`Self::open`], with the migrations given (tests).
-    pub(crate) fn open_path(path: &Path, clock: Clock, steps: &[&str]) -> Result<(Self, Opened)> {
+    /// As [`Self::open`], with day keys wrapped by `wrap` instead of DPAPI (tests).
+    pub fn open_with(dir: &Path, clock: Clock, wrap: Arc<dyn Wrap>) -> Result<(Self, Opened)> {
+        guard::check_state_dir(dir)?;
+        Self::open_path(&dir.join(FILE), clock, wrap, MIGRATIONS)
+    }
+
+    /// As [`Self::open_with`], with the migrations given (tests).
+    pub(crate) fn open_path(path: &Path, clock: Clock, wrap: Arc<dyn Wrap>, steps: &[&str]) -> Result<(Self, Opened)> {
         let now = clock();
         if let Some(dir) = path.parent() {
             remove_old_set_aside(dir, now);
@@ -86,7 +101,7 @@ impl Db {
                     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
                         .with_context(|| format!("open {} read-only", path.display()))?;
                     eprintln!("state.db is schema version {v}, newer than this supervisor's {}: opened read-only, nothing will be saved", steps.len());
-                    let db = Db { conn, path: path.to_path_buf(), read_only: true, clock };
+                    let db = Db { conn, path: path.to_path_buf(), read_only: true, clock, keys: None };
                     return Ok((db, Opened { version: v, read_only: true, ..opened }));
                 }
                 Ok(_) => {}
@@ -112,7 +127,9 @@ impl Db {
         opened.version = user_version(&conn)?;
         opened.created = creating;
         conn.execute("DELETE FROM settings WHERE key = ?1", [CLEAN]).context("clear the clean-shutdown mark")?;
-        Ok((Db { conn, path: path.to_path_buf(), read_only: false, clock }, opened))
+        let has_keys = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'keys'", [], |r| r.get::<_, u32>(0))? == 1;
+        let keys = if has_keys { Some(Keys::load(&conn, wrap)?) } else { None };
+        Ok((Db { conn, path: path.to_path_buf(), read_only: false, clock, keys }, opened))
     }
 
     /// The connection, for the state's own modules (and tests). Only the state thread has one.
@@ -132,6 +149,31 @@ impl Db {
     /// Now, in Unix ms, by this database's clock (injected in tests).
     pub fn now_ms(&self) -> i64 {
         (self.clock)()
+    }
+
+    /// The day keys (`None`: a read-only file).
+    pub fn keys(&self) -> Option<&Keys> {
+        self.keys.as_ref()
+    }
+
+    pub(crate) fn keys_mut(&mut self) -> Option<&mut Keys> {
+        self.keys.as_mut()
+    }
+
+    /// Seals `plain` as a record of `kind` and `format` for the session `session_uuid`, under
+    /// today's key (made, wrapped and stored if this is the day's first seal).
+    pub fn seal(&mut self, kind: Kind, format: u32, session_uuid: &str, plain: &[u8]) -> Result<Sealed> {
+        let now = self.now_ms();
+        let day = keys::local_day(now);
+        let keys = self.keys.as_mut().ok_or_else(|| anyhow!("state.db is read-only: nothing is sealed"))?;
+        let (id, key) = keys.today(&self.conn, &day, now)?;
+        seal::seal(key, id, kind, format, session_uuid, plain)
+    }
+
+    /// Opens a record sealed by [`Self::seal`] as the same kind, format and session.
+    pub fn open_sealed(&self, sealed: &Sealed, kind: Kind, format: u32, session_uuid: &str) -> Result<Vec<u8>, OpenError> {
+        let key = self.keys.as_ref().ok_or(OpenError::Unreadable)?.get(sealed.key_id)?;
+        seal::open(key, sealed, kind, format, session_uuid)
     }
 
     /// A graceful stop: marks the file as cleanly closed (the next open skips `quick_check`) and
@@ -260,8 +302,6 @@ fn remove_old_set_aside(dir: &Path, now: i64) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     const T0: i64 = 1_764_000_000_000;
@@ -433,7 +473,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE);
         let steps = ["CREATE TABLE one (x);", "CREATE TABLE half (x); INSERT INTO no_such_table VALUES (1);"];
-        let err = Db::open_path(&path, clock_at(T0), &steps).err().expect("the second step fails");
+        let err = Db::open_path(&path, clock_at(T0), Arc::new(Dpapi), &steps).err().expect("the second step fails");
         assert!(format!("{err:#}").contains("migration 2"), "{err:#}");
         let c = Connection::open(&path).unwrap();
         assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0)).unwrap(), 1, "step 1 committed, step 2 not");
@@ -442,7 +482,7 @@ mod tests {
         drop(c);
         // A fixed step 2 runs from version 1 on the next open.
         let steps = ["CREATE TABLE one (x);", "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);"];
-        let (_, opened) = Db::open_path(&path, clock_at(T0), &steps).unwrap();
+        let (_, opened) = Db::open_path(&path, clock_at(T0), Arc::new(Dpapi), &steps).unwrap();
         assert_eq!((opened.migrated_from, opened.version), (Some(1), 2));
     }
 
