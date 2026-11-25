@@ -112,12 +112,15 @@ fn under(bytes: &Option<Vec<u8>>, old: &[i64]) -> Option<Sealed> {
     bytes.as_deref().and_then(|b| Sealed::from_column(b).ok()).filter(|s| old.contains(&s.key_id))
 }
 
+/// A session's uuid with its sealed title and command line.
+type SealedRow = (String, Option<Vec<u8>>, Option<Vec<u8>>);
+
 /// Seals again, under today's key, every sealed value under a key in `old` that still opens (one
 /// that does not stays as it is, and goes with its key). Returns how many moved.
 fn reseal_under_today(db: &mut Db, old: &[i64]) -> Result<usize> {
     let mut moved = 0;
     // Sessions' title and command line.
-    let rows: Vec<(String, Option<Vec<u8>>, Option<Vec<u8>>)> = {
+    let rows: Vec<SealedRow> = {
         let mut stmt = db.conn().prepare("SELECT uuid, title_sealed, cmdline_sealed FROM sessions WHERE title_sealed IS NOT NULL OR cmdline_sealed IS NOT NULL")?;
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?
     };
@@ -415,7 +418,7 @@ mod tests {
         let wrap = Arc::new(Counted::default());
         let mut db = open(dir.path(), &clock, &wrap);
         // A: ended (last saved) 8 days ago, under that day's key.
-        let a_saved = T - 8 * DAY_MS - 3600_000;
+        let a_saved = T - 8 * DAY_MS - 3_600_000;
         time.set(a_saved);
         session(&mut db, A, "exited", a_saved - DAY_MS, a_saved, "alpha");
         let a_key: i64 = db.conn().query_row("SELECT key_id FROM snapshots WHERE session_uuid = ?1", [A], |r| r.get(0)).unwrap();

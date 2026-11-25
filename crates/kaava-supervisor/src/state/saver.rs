@@ -165,7 +165,7 @@ mod tests {
         let (mut s, t0) = (Schedule::default(), Instant::now());
         s.add(1, true);
         let writing = |heavy| move |s: &mut Schedule, t: Duration, now: Instant| {
-            if t.as_millis() % 100 == 0 {
+            if t.as_millis().is_multiple_of(100) {
                 s.output(1, now, heavy);
             }
         };

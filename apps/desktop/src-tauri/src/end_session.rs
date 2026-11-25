@@ -83,12 +83,15 @@ mod subclass {
         fn DefSubclassProc(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
     }
 
+    /// Tells the page to flush its screens.
+    pub type Tell = Box<dyn Fn() + Send + Sync>;
+
     /// The page to tell, and the flush to wait for: one window, set once.
-    pub static HOOK: OnceLock<(Box<dyn Fn() + Send + Sync>, &'static Flushed)> = OnceLock::new();
+    pub static HOOK: OnceLock<(Tell, &'static Flushed)> = OnceLock::new();
 
     unsafe extern "system" fn proc(hwnd: isize, msg: u32, wparam: usize, lparam: isize, _id: usize, _data: usize) -> isize {
         if let Some((tell, flushed)) = HOOK.get()
-            && let Some(r) = on_message(msg, wparam, flushed, || tell())
+            && let Some(r) = on_message(msg, wparam, flushed, tell)
         {
             return r;
         }

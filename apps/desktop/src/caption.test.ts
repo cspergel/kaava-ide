@@ -22,6 +22,8 @@ const win = vi.hoisted(() => {
       w.resized.push(cb);
       return () => {};
     }),
+    // The window's own events (the placement and the end-of-session flush, Phase 1): none here.
+    listen: vi.fn(async () => () => {}),
   };
   return w;
 });

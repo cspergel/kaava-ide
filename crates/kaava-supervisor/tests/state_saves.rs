@@ -29,7 +29,7 @@ fn manager(dir: &std::path::Path) -> (SessionManager, Arc<Store>) {
 /// Session `key`'s saved screen as text, if it has one.
 fn saved(store: &Store, key: &str) -> Option<String> {
     let key = key.to_owned();
-    store.exec(move |db| Ok(snapshots::load(db, &key).map_err(|e| anyhow::anyhow!("{e:?}"))?)).unwrap().map(|s| String::from_utf8_lossy(&s.stream).into_owned())
+    store.exec(move |db| snapshots::load(db, &key).map_err(|e| anyhow::anyhow!("{e:?}"))).unwrap().map(|s| String::from_utf8_lossy(&s.stream).into_owned())
 }
 
 /// Waits up to `limit` for `done`.

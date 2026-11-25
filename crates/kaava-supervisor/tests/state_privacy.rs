@@ -62,7 +62,7 @@ fn assert_no_marker(dir: &Path, when: &str) {
 fn assert_none_of(dir: &Path, blob: &[u8], when: &str) {
     assert!(blob.len() >= 64, "{when}: nothing to look for");
     for (name, bytes) in files(dir) {
-        for piece in blob.chunks_exact(32) {
+        for piece in blob.as_chunks::<32>().0 {
             assert!(memchr::memmem::find(&bytes, piece).is_none(), "{when}: a piece of the cleared ciphertext is still in {name}");
         }
     }

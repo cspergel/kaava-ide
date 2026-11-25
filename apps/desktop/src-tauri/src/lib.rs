@@ -914,7 +914,7 @@ mod tests {
         let capability: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
         let mut own: Vec<&str> = capability["permissions"].as_array().unwrap().iter().filter_map(|p| p.as_str()).filter(|p| p.starts_with("allow-")).collect();
         own.sort_unstable();
-        assert_eq!(own, ["allow-caret-blink", "allow-ensure-supervisor", "allow-find-supervisor", "allow-system-menu", "allow-terminal-font"]);
+        assert_eq!(own, ["allow-caret-blink", "allow-end-session-flushed", "allow-ensure-supervisor", "allow-find-supervisor", "allow-place-window", "allow-system-menu", "allow-terminal-font"]);
     }
 
     /// Alt+Space opens the window's system menu, as in Windows Terminal (its `openSystemMenu`):
