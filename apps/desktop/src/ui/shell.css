@@ -10,6 +10,9 @@
   grid-template-rows: var(--k-size-topbar) minmax(0, 1fr) var(--k-size-statusbar);
   grid-template-columns: var(--sb-w) minmax(0, 1fr) var(--rail-w);
   grid-template-areas: "top top top" "side work rail" "status status status";
+  /* The canvas's static light (gold over the header, a blue-violet pool low left): one background,
+     painted once, behind every panel. Ambient light off (Customize) removes it. */
+  background: var(--k-canvas-light);
 }
 /* DESIGN §3: 228 and 284 under 1600 px wide (no token holds these). */
 @media (max-width: 1599.98px) { .app { --sb-w: 228px; --rail-w: calc(284px + var(--k-size-gutter)); } }
@@ -35,6 +38,8 @@
   --raise: linear-gradient(var(--k-surface-3), var(--k-surface-2));
   --hl: inset 0 1px 0 var(--k-edge-highlight);
   --hl-gold: inset 0 1px 0 var(--k-edge-gold);
+  /* The luminous frame's gold: bright at the top and bottom edges and corners, deeper along the sides. */
+  --frame: linear-gradient(var(--k-frame-hi), var(--k-frame-lo) 30%, var(--k-frame-lo) 80%, var(--k-frame-hi));
 }
 /* One stroke weight for every icon at every size: 1.5 px on screen, whatever the icon's box. */
 .i { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
@@ -65,9 +70,8 @@
 /* Rows in a scrolling list ring inside their own edge, where the list cannot clip it. */
 .tab:focus-visible, .proj:focus-visible, .menu-row:focus-visible, .rail .card-open:focus-visible, .q-tab:focus-visible, .pathbox .recent button:focus-visible, .sb-seg button:focus-visible { outline-offset: -2px; }
 /* The chrome's scrollbars: thin, in the panel's colours (the terminal draws its own). */
-.sidebar, .rail, #overlays { scrollbar-color: var(--k-scrollbar-thumb) transparent; }
+.sidebar, .rail, #overlays { scrollbar-color: var(--k-border-default) transparent; }
 .projects, .rail-body, .q-body, .pathbox .recent { scrollbar-width: thin; }
-kbd { padding: 0 var(--k-space-2); border: 1px solid var(--k-border-default); border-bottom-width: 2px; border-radius: var(--k-radius-xs); background: var(--k-surface-2); }
 
 /* ============ top bar ============ */
 .topbar {
@@ -81,8 +85,8 @@ kbd { padding: 0 var(--k-space-2); border: 1px solid var(--k-border-default); bo
 /* The one session view built (Terminal): the active view's gold outline and text (DESIGN §3). */
 .view {
   display: flex; align-items: center; gap: var(--k-space-4); height: 34px; padding: 0 var(--k-space-6); border-radius: var(--k-radius-md);
-  background: var(--lit); color: var(--k-text-accent); border: 1px solid var(--k-border-accent); font-weight: var(--k-fw-medium);
-  box-shadow: var(--hl-gold), 0 2px 10px -4px var(--k-accent-glow);
+  background: var(--lit) padding-box, var(--frame) border-box; color: var(--k-text-accent); border: 1px solid transparent; font-weight: var(--k-fw-semibold);
+  box-shadow: var(--hl-gold), 0 2px 12px -3px var(--k-accent-glow);
 }
 /* The right of the bar: the theme, the bell, and the Windows caption buttons (plan Task 11). */
 .top-right { margin-left: auto; display: flex; align-items: center; gap: var(--k-space-3); height: 100%; }
@@ -105,8 +109,9 @@ kbd { padding: 0 var(--k-space-2); border: 1px solid var(--k-border-default); bo
 }
 /* Ambient light off (Customize): no corner light. */
 :root[data-ambient="off"] .sidebar { background: var(--sheen); }
+:root[data-ambient="off"] .app { background: none; }
 .side-head { display: flex; align-items: center; justify-content: space-between; padding: 0 var(--k-space-3) var(--k-space-5) var(--k-space-4); }
-.side-head h2, .rail h2 { margin: 0; font-size: var(--k-fs-lg); font-weight: var(--k-fw-semibold); letter-spacing: -0.01em; }
+.side-head h2, .rail h2 { margin: 0; font-size: var(--k-fs-lg); font-weight: var(--k-fw-bold); letter-spacing: -0.01em; }
 /* The padding gives a row's focus ring and glow room inside the scrolling list. */
 .projects { list-style: none; margin: -4px -6px 0; padding: 4px 6px 8px; display: grid; align-content: start; gap: 3px; overflow-y: auto; min-height: 0; }
 .proj {
@@ -114,12 +119,11 @@ kbd { padding: 0 var(--k-space-2); border: 1px solid var(--k-border-default); bo
   border: 1px solid transparent; border-radius: var(--k-radius-md); background: transparent; color: var(--k-text-secondary); cursor: pointer; text-align: left;
 }
 .proj:hover { background: var(--k-surface-hover); color: var(--k-text-primary); box-shadow: var(--hl); }
-/* The current project: lit gold from the left, a warm top edge, and its static glow. */
+/* The current project: lit gold from the left inside the frame's gold border, and its static glow. */
 .proj[aria-current="true"] {
-  background: linear-gradient(90deg, var(--k-surface-selected-hi), var(--k-surface-selected) 80%); border-color: var(--k-accent-deep); color: var(--k-text-primary);
+  background: linear-gradient(90deg, var(--k-surface-selected-hi), var(--k-surface-selected) 80%) padding-box, var(--frame) border-box; border-color: transparent; color: var(--k-text-primary);
   box-shadow: var(--hl-gold), var(--k-shadow-glow);
 }
-.proj[aria-current="true"]:hover { border-color: var(--k-accent-base); }
 .proj .txt { flex: 1; min-width: 0; display: grid; gap: var(--k-space-1); line-height: 1.25; }
 .proj .l1 { display: flex; align-items: center; gap: var(--k-space-3); min-width: 0; height: 20px; }
 .proj .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--k-fw-medium); color: var(--k-text-primary); }
@@ -146,7 +150,7 @@ kbd { padding: 0 var(--k-space-2); border: 1px solid var(--k-border-default); bo
 .proj[data-lit="attention"] { background: var(--k-status-attention-row); box-shadow: inset 3px 0 0 var(--k-status-attention); }
 .proj[data-lit="error"] { background: var(--k-status-error-row); box-shadow: inset 3px 0 0 var(--k-status-error); }
 .proj[data-lit]:hover { border-color: var(--k-border-strong); }
-.proj[aria-current="true"][data-lit] { background: var(--k-surface-selected); }
+.proj[aria-current="true"][data-lit] { background: linear-gradient(var(--k-surface-selected) 0 0) padding-box, var(--frame) border-box; }
 /* The badge: solid Needs you and Failed, tinted Done, glyph and word for the rest. */
 .sbadge {
   display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; flex: none;
@@ -209,7 +213,7 @@ kbd { padding: 0 var(--k-space-2); border: 1px solid var(--k-border-default); bo
    so the right-hand controls never run under the rail. */
 .header { display: flex; align-items: center; gap: var(--k-space-5); min-width: 0; container-type: inline-size; }
 .crumbs { display: flex; align-items: center; gap: var(--k-space-6); min-width: 0; }
-.crumbs .proj-name { display: flex; align-items: center; gap: var(--k-space-5); font-size: var(--k-fs-xl); font-weight: var(--k-fw-semibold); letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crumbs .proj-name { display: flex; align-items: center; gap: var(--k-space-5); font-size: var(--k-fs-xl); font-weight: var(--k-fw-bold); letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .crumbs .path { display: flex; align-items: center; gap: var(--k-space-5); flex-shrink: 1000; min-width: 0; color: var(--k-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .crumbs .slash { color: var(--k-text-muted); }
 .header-right { margin-left: auto; display: flex; align-items: center; gap: var(--k-space-5); flex: none; max-width: 100%; }
@@ -220,13 +224,18 @@ kbd { padding: 0 var(--k-space-2); border: 1px solid var(--k-border-default); bo
 .tabrow { display: flex; align-items: center; gap: var(--k-space-3); min-width: 0; padding-bottom: var(--k-space-3); }
 .tab-actions { display: flex; align-items: center; gap: var(--k-space-3); flex: none; }
 
-.stage { display: grid; min-width: 0; min-height: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+/* The luminous gold frame (the mockup's terminal panel): a 2 px gold ring and its warm glow, drawn
+   by the stage's own pseudo-element under the terminal panel, which sits 2 px inside it. Static:
+   painted once per theme, never in the terminal's layer. Split panes frame themselves. */
+.stage { position: relative; display: grid; min-width: 0; min-height: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); padding: 2px; }
+.stage::before { content: ""; position: absolute; inset: 0; border-radius: var(--k-radius-xl); background: var(--frame); box-shadow: var(--k-shadow-frame); pointer-events: none; }
+.stage:has(> [data-split]) { padding: 0; }
+.stage:has(> [data-split])::before { display: none; }
 /* The terminal panel, in the terminal's own colours (Customize: Terminal colours; main.ts puts
-   k-dark or k-light on it, and the background of a Windows Terminal scheme), with the prototype's
-   static gold frame and soft glow (repainted only on a theme change). */
+   k-dark or k-light on it, and the background of a Windows Terminal scheme). */
 .term {
   position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden;
-  background: var(--k-surface-terminal); border-radius: var(--k-radius-xl); box-shadow: var(--k-shadow-active-panel);
+  background: var(--k-surface-terminal); border-radius: 12px;
 }
 /* No session yet: a gold-ringed terminal tile, the line as a title, then the launchers. */
 .term .empty { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--k-space-6); text-align: center; color: var(--k-text-primary); font-size: var(--k-fs-lg); font-weight: var(--k-fw-semibold); }
@@ -234,7 +243,7 @@ kbd { padding: 0 var(--k-space-2); border: 1px solid var(--k-border-default); bo
 .term .empty::before { border-radius: var(--k-radius-xl); border: 1px solid var(--k-border-accent); background: var(--lit); box-shadow: var(--hl-gold), var(--k-shadow-glow); }
 .term .empty::after {
   background: var(--k-text-accent); scale: 0.5;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round'%3E%3Crect x='3' y='4' width='18' height='16' rx='2.5'/%3E%3Cpath d='M7 9l3 3-3 3m5.5 0H17'/%3E%3C/svg%3E") center / contain no-repeat;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round'%3E%3Crect x='3' y='4' width='18' height='16' rx='2.5'/%3E%3Cpath d='M7 9l3 3-3 3m5.5 0H17'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 .term .empty .row { display: flex; justify-content: center; gap: var(--k-space-4); margin-top: var(--k-space-2); font-size: var(--k-fs-sm); font-weight: var(--k-fw-medium); }
 
@@ -243,14 +252,13 @@ kbd { padding: 0 var(--k-space-2); border: 1px solid var(--k-border-default); bo
   grid-area: rail; display: flex; flex-direction: column; min-height: 0; margin: var(--k-size-gutter) var(--k-size-gutter) var(--k-size-gutter) 0;
   /* A plane floating over the canvas, a step above the sidebar: lit at the top. */
   background: linear-gradient(var(--k-surface-3), var(--k-surface-2) 160px); border: 1px solid var(--k-border-subtle); border-radius: var(--k-radius-xl); padding: var(--k-space-7);
-  box-shadow: var(--hl), var(--k-shadow-panel);
+  box-shadow: var(--hl), var(--k-shadow-2);
 }
 .app[data-layout="focus"] .rail { display: none; }
 .rail h2 { margin: 0 0 var(--k-space-5); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rail .note { margin: 0; color: var(--k-text-muted); font-size: var(--k-fs-sm); }
 /* No session yet: a dashed place where the cards will be. */
 .rail-body > .note:first-child { padding: var(--k-space-8) var(--k-space-6); border: 1px dashed var(--k-border-default); border-radius: var(--k-radius-lg); text-align: center; color: var(--k-text-secondary); }
-.rail-body > .note:last-child { padding-top: var(--k-space-6); border-top: 1px solid var(--k-border-subtle); font-size: var(--k-fs-xs); }
 /* The rail scrolls on its own; the cards and the activity list never move the terminal. The
    padding gives the cards' shadows and focus rings room inside it. */
 .rail-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--k-space-4); margin: -4px -6px 0; padding: 4px 6px 6px; }
@@ -266,18 +274,18 @@ kbd { padding: 0 var(--k-space-2); border: 1px solid var(--k-border-default); bo
    shows on hover or keyboard focus. */
 .rail .card { position: relative; display: block; padding: 0; border: 1px solid var(--k-border-default); border-radius: var(--k-radius-lg); background: var(--raise); box-shadow: var(--hl), var(--k-shadow-raised); }
 .rail .card:hover { border-color: var(--k-border-strong); background: linear-gradient(var(--k-surface-hover), var(--k-surface-3)); }
-.rail .card[aria-current="true"] { border-color: var(--k-accent-base); background: var(--lit); box-shadow: var(--hl-gold), var(--k-shadow-glow); }
+.rail .card[aria-current="true"] { border-color: transparent; background: var(--lit) padding-box, var(--frame) border-box; box-shadow: var(--hl-gold), var(--k-shadow-glow); }
 .rail .card.needs { border-color: var(--k-status-attention); background: linear-gradient(var(--k-status-attention-tint), var(--k-status-attention-tint)), var(--k-surface-2); }
 .rail .card-open {
-  width: 100%; display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: var(--k-space-1) var(--k-space-6); align-items: center;
+  width: 100%; display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: var(--k-space-1) var(--k-space-6); align-items: center;
   padding: var(--k-space-6) var(--k-space-11) var(--k-space-6) var(--k-space-6); border: 0; border-radius: inherit; background: transparent; color: var(--k-text-primary); text-align: left; cursor: pointer;
 }
 .rail .ava {
-  grid-row: 1 / 3; width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; position: relative;
-  /* The identity colour as a soft tinted disc with a ring of its own (mixed from the tokens). */
-  color: var(--ident); background: color-mix(in srgb, var(--ident) 14%, var(--k-surface-1)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ident) 55%, transparent);
+  grid-row: 1 / 3; width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; position: relative;
+  /* The identity colour as a lit disc (brighter at its top left) with a ring of its own, mixed from the tokens. */
+  color: var(--ident); background: radial-gradient(circle at 32% 26%, color-mix(in srgb, var(--ident) 42%, var(--k-surface-1)), color-mix(in srgb, var(--ident) 14%, var(--k-surface-1)) 75%); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ident) 70%, transparent), 0 2px 8px -2px color-mix(in srgb, var(--ident) 45%, transparent);
 }
-.rail .ava .i { width: 21px; height: 21px; }
+.rail .ava .i { width: 23px; height: 23px; }
 .rail .ava .ava-st { position: absolute; right: -1px; bottom: -1px; width: 11px; height: 11px; background-color: var(--k-surface-2); }
 .rail .ava .st-working.ava-st { background: conic-gradient(var(--k-status-working) 0 50%, var(--k-surface-2) 0); box-shadow: 0 0 0 2px var(--k-surface-2), inset 0 0 0 1.6px var(--k-status-working); }
 .rail .ava .st-idle.ava-st { box-shadow: 0 0 0 2px var(--k-surface-2), inset 0 0 0 1.6px var(--k-status-idle); }
@@ -361,8 +369,8 @@ kbd { padding: 0 var(--k-space-2); border: 1px solid var(--k-border-default); bo
 .menu-title { padding: var(--k-space-5) var(--k-space-5) var(--k-space-2); }
 /* Customize, the header's one gold control, glows as the mockup's does. */
 .customize { height: 36px; gap: var(--k-space-4); }
-.header .customize { box-shadow: var(--hl-gold), var(--k-shadow-glow); }
-.header .customize[aria-expanded="true"] { border-color: var(--k-accent-base); background: var(--k-accent-quiet-hover); }
+.header .customize { border-color: transparent; background: linear-gradient(var(--k-accent-quiet-hover), var(--k-accent-quiet)) padding-box, var(--frame) border-box; box-shadow: var(--hl-gold), var(--k-shadow-glow); }
+.header .customize:hover, .header .customize[aria-expanded="true"] { background: linear-gradient(var(--k-accent-quiet-hover) 0 0) padding-box, var(--frame) border-box; }
 .menu-note { font-size: var(--k-fs-xs); color: var(--k-text-secondary); padding: var(--k-space-3) var(--k-space-5); }
 .menu-sep { height: 1px; background: var(--k-border-subtle); margin: var(--k-space-3) var(--k-space-2); }
 .pathpop { width: 340px; padding: 0; }
@@ -390,9 +398,8 @@ kbd { padding: 0 var(--k-space-2); border: 1px solid var(--k-border-default); bo
 .q-item time { font-size: var(--k-fs-xs); color: var(--k-text-muted); font-variant-numeric: tabular-nums; }
 .q-item .acts { grid-column: 2 / -1; display: flex; gap: var(--k-space-3); margin-top: var(--k-space-3); }
 .q-item .acts .btn { height: 28px; font-size: var(--k-fs-sm); padding: 0 var(--k-space-5); }
-/* An empty list: the idle glyph in a soft ring above the words. */
-.q-empty { margin: 0; padding: var(--k-space-8) var(--k-space-6); display: grid; justify-items: center; gap: var(--k-space-5); color: var(--k-text-secondary); font-size: var(--k-fs-sm); }
-.q-empty::before { content: ""; width: 14px; height: 14px; border-radius: 50%; box-shadow: inset 0 0 0 1.6px var(--k-status-idle), 0 0 0 6px var(--k-surface-hover); margin: var(--k-space-3); }
+/* An empty list: the words, centred. */
+.q-empty { margin: 0; padding: var(--k-space-8) var(--k-space-6); text-align: center; color: var(--k-text-secondary); font-size: var(--k-fs-sm); }
 .q-foot { display: flex; align-items: center; justify-content: flex-end; padding: var(--k-space-4) var(--k-space-6); border-top: 1px solid var(--k-border-subtle); }
 .q-foot .btn { height: 28px; color: var(--k-text-accent); font-size: var(--k-fs-sm); }
 .q-foot .q-hint { margin-right: auto; color: var(--k-text-muted); font-size: var(--k-fs-xs); }
@@ -412,10 +419,9 @@ kbd { padding: 0 var(--k-space-2); border: 1px solid var(--k-border-default); bo
 .app[data-layout="focus"] ~ #overlays .toast { width: 340px; right: 28px; bottom: calc(var(--k-size-statusbar) + 26px); }
 .toast-ico { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; }
 .toast-ico .i { width: 18px; height: 18px; stroke-width: 1.75; }
-/* The state's colour, in a soft ring of its tint. */
-.toast-ico.needsYou { background: var(--k-status-attention); color: var(--k-status-on-attention); box-shadow: 0 0 0 4px var(--k-status-attention-tint); }
-.toast-ico.failed { background: var(--k-status-error-row); box-shadow: 0 0 0 4px var(--k-status-error-tint); }
-.toast-ico.done { background: var(--k-status-done-row); color: var(--k-status-done); box-shadow: 0 0 0 4px var(--k-status-done-tint); }
+.toast-ico.needsYou { background: var(--k-status-attention); color: var(--k-status-on-attention); }
+.toast-ico.failed { background: var(--k-status-error-row); }
+.toast-ico.done { background: var(--k-status-done-row); color: var(--k-status-done); }
 .toast .tx { padding-top: 1px; min-width: 0; }
 .toast b { display: block; font-weight: var(--k-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .toast small { display: block; color: var(--k-text-secondary); font-size: var(--k-fs-sm); margin-top: var(--k-space-1); }
@@ -430,7 +436,7 @@ kbd { padding: 0 var(--k-space-2); border: 1px solid var(--k-border-default); bo
   display: flex; align-items: center; gap: var(--k-space-6); height: 46px; padding: 0 var(--k-space-5) 0 var(--k-space-7); flex: none;
   border-bottom: 1px solid var(--k-border-subtle); background: linear-gradient(180deg, var(--k-accent-tint), transparent 90%); color: var(--k-text-primary);
 }
-.strip .title { min-width: 0; display: flex; align-items: center; gap: var(--k-space-5); color: var(--k-text-accent); font-weight: var(--k-fw-semibold); font-size: var(--k-fs-lg); white-space: nowrap; }
+.strip .title { min-width: 0; display: flex; align-items: center; gap: var(--k-space-5); color: var(--k-text-accent); font-weight: var(--k-fw-bold); font-size: var(--k-fs-lg); white-space: nowrap; }
 .strip .tt { overflow: hidden; text-overflow: ellipsis; }
 .strip .role { flex: none; color: var(--k-text-secondary); white-space: nowrap; padding-left: var(--k-space-6); border-left: 1px solid var(--k-border-default); }
 .strip .more { margin-left: auto; width: 30px; height: 30px; }
@@ -529,17 +535,16 @@ kbd { padding: 0 var(--k-space-2); border: 1px solid var(--k-border-default); bo
    on a faint gold wash. */
 .customize-menu .menu-row .i { color: var(--k-text-secondary); }
 .customize-menu .menu-row[aria-checked="true"] .i { color: var(--k-text-accent); }
-.menu-row[aria-checked="true"] { background: linear-gradient(90deg, var(--k-accent-wash), transparent 75%); }
-.menu-row[aria-checked="true"]:hover { background-color: var(--k-surface-hover); }
+.menu-row[aria-checked="true"] { background: linear-gradient(90deg, var(--k-accent-tint), transparent 60%); }
 .menu-row .mark { width: 16px; display: grid; place-items: center; flex: none; color: var(--k-text-accent); }
 .menu-row .mark .i { width: 15px; height: 15px; stroke-width: 1.75; }
 
-/* The status bar: the connection's dot, in a soft ring of its colour, and word (full words on hover). */
+/* The status bar: the connection's dot and word (its full words on hover). */
 .statusbar #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .sb.conn { gap: var(--k-space-4); }
-.sb.conn .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--k-status-done); box-shadow: 0 0 0 3px var(--k-status-done-tint); }
-.sb.conn.conn-busy .dot { background: var(--k-status-attention); box-shadow: 0 0 0 3px var(--k-status-attention-tint); }
-.sb.conn.conn-down .dot { background: var(--k-status-error); box-shadow: 0 0 0 3px var(--k-status-error-tint); }
+.sb.conn .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--k-status-done); }
+.sb.conn.conn-busy .dot { background: var(--k-status-attention); }
+.sb.conn.conn-down .dot { background: var(--k-status-error); }
 
 /* The toast's title wraps to two lines instead of cutting the session's name. */
 .toast b, .toast .t1 { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
