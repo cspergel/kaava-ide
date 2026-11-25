@@ -2,9 +2,10 @@
 //
 // - **The layout record** it saves with its tabs (`save_layout`'s `layout`): the preset, the split
 //   (its panes by session key), the tab shown, and each tab's terminal number (`chips`). `parseLayout`
-//   reads one back, and refuses anything else. Version 1 throughout: a split of three or four panes
-//   and `chips` were added to it, so a record an older build saved (two panes, no chips) reads as it
-//   did.
+//   reads one back, and refuses anything else. Version 1 throughout: a split of three or four panes,
+//   `chips` and `projects` (each other project's own preset and split, DESIGN §7b) were added to it,
+//   so a record an older build saved (two panes, no chips, one split) reads as it did, and an older
+//   build reading a newer one ignores `projects`.
 // - **The one-time move out of localStorage** (D16): the recent folders (`kaava.projects.recent`,
 //   and the folder box of older builds, `kaava.cwd`), the preset (`kaava.layout`) and any
 //   `kaava.split.*` go to the supervisor, and are removed from localStorage only once a `state`
@@ -41,29 +42,59 @@ export interface LayoutRecord {
   shown: string | null;
   /** Each tab's terminal number (state/chips.ts), by its session's key; absent in older records. */
   chips?: Record<string, number>;
+  /**
+   * Each other project's own layout, by project key (state/projects.ts `folderKey`): its preset if
+   * one was chosen there, and its split as it was left. Absent in older records. `preset` and
+   * `split` above are the current project's.
+   */
+  projects?: Record<string, ProjectLayout>;
+}
+
+/** A project's own layout while it is not current (`LayoutRecord.projects`). */
+export interface ProjectLayout {
+  preset?: Layout;
+  split?: SplitRecord;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** A layout record as `state` brings it back, or null for anything else (an older or a damaged one). */
+/** A split record, or null for anything else. */
+function parseSplit(s: unknown): SplitRecord | null {
+  if (!isObj(s) || typeof s.arrangement !== 'string' || !Object.hasOwn(BOXES, s.arrangement)) return null;
+  const n = BOXES[s.arrangement as Arrangement].length;
+  const { panes, locked, typing } = s;
+  if (!Array.isArray(panes) || panes.length !== n || !panes.every((p) => typeof p === 'string') || new Set(panes).size !== n) return null;
+  if (!(typing === null || (Number.isInteger(typing) && (typing as number) >= 0 && (typing as number) < n))) return null;
+  if (!Array.isArray(locked) || locked.length !== n || !locked.every((x) => typeof x === 'boolean')) return null;
+  return { arrangement: s.arrangement as Arrangement, panes: [...panes], typing: typing as PaneIndex | null, locked: [...locked] };
+}
+
+const isPreset = (v: unknown): v is Layout => v === 'agents' || v === 'focus';
+
+/**
+ * A layout record as `state` brings it back, or null for anything else (an older or a damaged one).
+ * One project's own layout that does not read (an arrangement a later build added) is left out alone.
+ */
 export function parseLayout(v: unknown): LayoutRecord | null {
-  if (!isObj(v) || v.v !== 1 || (v.preset !== 'agents' && v.preset !== 'focus')) return null;
+  if (!isObj(v) || v.v !== 1 || !isPreset(v.preset)) return null;
   if (!(v.shown === null || typeof v.shown === 'string')) return null;
-  let split: SplitRecord | null = null;
-  if (v.split !== null) {
-    const s = v.split;
-    if (!isObj(s) || typeof s.arrangement !== 'string' || !Object.hasOwn(BOXES, s.arrangement)) return null;
-    const n = BOXES[s.arrangement as Arrangement].length;
-    const { panes, locked, typing } = s;
-    if (!Array.isArray(panes) || panes.length !== n || !panes.every((p) => typeof p === 'string') || new Set(panes).size !== n) return null;
-    if (!(typing === null || (Number.isInteger(typing) && (typing as number) >= 0 && (typing as number) < n))) return null;
-    if (!Array.isArray(locked) || locked.length !== n || !locked.every((x) => typeof x === 'boolean')) return null;
-    split = { arrangement: s.arrangement as Arrangement, panes: [...panes], typing: typing as PaneIndex | null, locked: [...locked] };
-  }
+  const split = v.split === null ? null : parseSplit(v.split);
+  if (v.split !== null && !split) return null;
   const out: LayoutRecord = { v: 1, preset: v.preset, split, shown: v.shown };
   if (v.chips !== undefined) {
     if (!isObj(v.chips) || !Object.values(v.chips).every((n) => Number.isInteger(n) && (n as number) > 0)) return null;
     out.chips = { ...(v.chips as Record<string, number>) };
+  }
+  if (isObj(v.projects)) {
+    out.projects = {};
+    for (const [key, p] of Object.entries(v.projects)) {
+      if (!isObj(p)) continue;
+      const own: ProjectLayout = {};
+      if (isPreset(p.preset)) own.preset = p.preset;
+      const s = parseSplit(p.split);
+      if (s) own.split = s;
+      if (own.preset || own.split) out.projects[key] = own;
+    }
   }
   return out;
 }

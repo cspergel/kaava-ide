@@ -31,7 +31,7 @@ import { ConnectionPolicy, type Step, type Via } from './reconnect';
 import { guardReplies } from './replyguard';
 import { ResizeSender, spawnSize } from './resize';
 import { planRestore, type SavedTabs } from './restore';
-import { migrate, parseLayout, type LayoutRecord } from './state/persist';
+import { migrate, parseLayout, type LayoutRecord, type ProjectLayout, type SplitRecord } from './state/persist';
 import { FULL_RESET, SessionView } from './session';
 import { SLICE_BYTES, sliceAtLineEnds } from './slices';
 import { visibilityStep } from './visibility';
@@ -235,6 +235,14 @@ invoke<number | null>('caret_blink').then(applyCaretBlink, (err: unknown) => con
 let active: Tab | null = null;
 /** The split (split.ts: two to four panes), or null: one tab shown. Kept with the layout (`save_layout`). */
 let split: Split<Tab> | null = null;
+/**
+ * Each other project's split, as it was left (DESIGN §7b, saved per project): its panes' tabs are
+ * hidden (paused) until the project is current again, and it comes back as it was. Never the
+ * current project's (that is `split`).
+ */
+const parked = new Map<ProjectKey, Split<Tab>>();
+/** Each project's preset, once one was chosen there (DESIGN §4); a project with none keeps the one on screen. */
+const presets = new Map<ProjectKey, Layout>();
 /** The tabs on screen: the split's panes, or the one shown. Each streams; none is paused. */
 const shownTabs = (): Tab[] => (split ? [...split.panes] : active ? [active] : []);
 const isShown = (tab: Tab): boolean => (split ? paneOf(split, tab) !== null : tab === active);
@@ -742,19 +750,25 @@ function scheduleLayoutSave(): void {
       const folder = store.model.get(t.project)?.folder ?? t.view.info.cwd;
       tabsNow.push({ position: tabsNow.length, session_key: key, ...(folder ? { project: folder } : {}) });
     }
-    const paneKeys = split ? split.panes.map(keyOf) : [];
+    const splitRecord = (s: Split<Tab> | null): SplitRecord | null => {
+      const panes = s ? s.panes.map(keyOf) : [];
+      return s && panes.every((k) => k !== null) ? { arrangement: s.arrangement, panes: panes as string[], typing: s.typing, locked: [...s.locked] } : null;
+    };
     const chips: Record<string, number> = {};
     for (const t of order) {
       const key = keyOf(t);
       if (key !== null) chips[key] = t.chip;
     }
-    const record: LayoutRecord = {
-      v: 1,
-      preset: store.layout.peek(),
-      split: split && paneKeys.every((k) => k !== null) ? { arrangement: split.arrangement, panes: paneKeys as string[], typing: split.typing, locked: [...split.locked] } : null,
-      shown: active ? keyOf(active) : null,
-      chips,
-    };
+    const record: LayoutRecord = { v: 1, preset: store.layout.peek(), split: splitRecord(split), shown: active ? keyOf(active) : null, chips };
+    // The other projects' own presets and splits (the current one's are the two above).
+    const projects: Record<string, ProjectLayout> = {};
+    const here = store.current.peek();
+    for (const [p, preset] of presets) if (p !== here) projects[p] = { preset };
+    for (const [p, s] of parked) {
+      const r = splitRecord(s);
+      if (r) projects[p] = { ...projects[p], split: r };
+    }
+    if (Object.keys(projects).length > 0) record.projects = projects;
     const m = msg.saveLayout(STATE_CLIENT, tabsNow, record);
     const text = JSON.stringify(m);
     if (text === layoutSent) return;
@@ -816,6 +830,14 @@ function removeTab(tab: Tab): void {
   order.splice(order.indexOf(tab), 1);
   store.feed({ type: 'removed', at: Date.now(), session: tab.view.info.session_id });
   syncSessions();
+  // Out of another project's split too: it comes back without it.
+  for (const [project, s] of parked) {
+    const at = paneOf(s, tab);
+    if (at === null) continue;
+    const rest = removePaneAt(s, at);
+    if (rest) parked.set(project, rest);
+    else parked.delete(project);
+  }
   const pane = paneOf(split, tab);
   if (split && pane !== null) {
     // The other panes' sessions stay on screen.
@@ -848,7 +870,9 @@ const current = (tab: Tab | null): tab is Tab => tab !== null && !tab.orphan && 
  * Shows `tab` (and makes its project current), timed as `measure` from now: `kaava:switch` for a
  * tab click, `kaava:project` for a project row. In a split (DESIGN §7b): a tab already in a pane
  * takes the keyboard there; one of the same project that is not on screen goes into the typing
- * pane; one of another project ends the split.
+ * pane. One of another project leaves the split parked as it is (`parked`), and brings back that
+ * project's own split, if it left one: the tab takes the keyboard there if it is in it (unless its
+ * pane is Watch only), else it goes into the typing pane.
  */
 function activate(tab: Tab, measure = 'kaava:switch'): void {
   const clicked = performance.now();
@@ -859,7 +883,18 @@ function activate(tab: Tab, measure = 'kaava:switch'): void {
       typeInPane(pane);
       return;
     }
-    split = tab.project === split.panes[0].project ? replacePane(split, split.typing ?? 0, tab) : null;
+    if (tab.project === split.panes[0].project) split = replacePane(split, split.typing ?? 0, tab);
+    else {
+      parked.set(split.panes[0].project, split);
+      split = null;
+    }
+  }
+  const own = split ? undefined : parked.get(tab.project);
+  if (own) {
+    parked.delete(tab.project);
+    const at = paneOf(own, tab);
+    split = at === null ? replacePane(own, own.typing ?? 0, tab) : (typeIn(own, at) ?? own);
+    if (split.typing !== null) tab = split.panes[split.typing];
   }
   show(tab, before, clicked, measure);
 }
@@ -882,10 +917,7 @@ function show(tab: Tab, before: readonly Tab[], clicked: number, measure: string
   layoutPanes();
   for (const t of shown) setActivity(t, false);
   store.model.setShown(tab.project, tab.view.info.session_id);
-  if (store.current.peek() !== tab.project) {
-    store.current.value = tab.project;
-    filterTabs();
-  }
+  if (store.current.peek() !== tab.project) enterProject(tab.project);
   store.shown.value = tab.view.info.session_id;
   feedShown();
   if (prefetching && shown.includes(prefetching)) {
@@ -934,6 +966,20 @@ function show(tab: Tab, before: readonly Tab[], clicked: number, measure: string
   }
   focusTyping();
   sendFocus();
+}
+
+/**
+ * `project` becomes current: its tabs in the row, and its own preset if one was chosen there
+ * (applied before the panes coming on screen are fitted: no fit more than the switch's own).
+ */
+function enterProject(project: ProjectKey): void {
+  store.current.value = project;
+  filterTabs();
+  const preset = presets.get(project);
+  if (preset !== undefined && preset !== store.layout.peek()) {
+    store.layout.value = preset;
+    applyLayout(preset);
+  }
 }
 
 /** The status model is told what is on screen: the tab shown, and the split's other panes beside it. */
@@ -1061,7 +1107,7 @@ function setSplit(arrangement: Arrangement | null): void {
  * Shows `tab` in pane `pane` (store.ts `showIn`): one on screen swaps with the one there (split.ts
  * `replacePane`); a pane past the last makes the split as big (the panes between take the
  * project's next tabs not on screen); pane 0 with no split shows it alone. A tab of another project
- * is shown first (that ends the split).
+ * is shown first (with that project's own split, if it left one; this one's is kept for it).
  */
 function showIn(tab: Tab, pane: PaneIndex): void {
   if (tab.project !== active?.project || (!split && pane === 0)) activate(tab);
@@ -1101,6 +1147,7 @@ function pauseLeft(left: Tab | null): void {
 /** `project` becomes current with no tab shown (it has none yet, or its last one closed). */
 function showNothing(project: ProjectKey): void {
   const left = shownTabs();
+  if (split && split.panes[0].project !== project) parked.set(split.panes[0].project, split);
   split = null;
   layoutPanes();
   active = null;
@@ -1112,9 +1159,8 @@ function showNothing(project: ProjectKey): void {
   }
   if (pausing() && link === 'open') for (const t of left) pauseLeft(t);
   releaseHiddenWebgl();
-  store.current.value = project;
+  enterProject(project);
   store.shown.value = null;
-  filterTabs();
   store.feed({ type: 'visited', at: Date.now(), project });
   sendFocus();
 }
@@ -1323,25 +1369,40 @@ function onState(m: StateMsg): void {
   send(msg.list());
 }
 
-/** The kept layout, once its tabs exist: the preset, the tab shown, and the split. */
+/** The live tab of session key `key`. */
+const byKey = (key: string | null): Tab | undefined => (key === null ? undefined : order.find((t) => !t.orphan && t.view.info.key === key));
+
+/**
+ * A kept split, with the panes whose tabs came back (all of one project: `project`, else the first
+ * pane's); fewer panes if some did not. Null: fewer than two came back.
+ */
+function keptSplit(r: SplitRecord, project?: ProjectKey): Split<Tab> | null {
+  const panes = r.panes.map(byKey);
+  const of = project ?? panes.find(Boolean)?.project;
+  const back = panes.flatMap((t, i) => (t && t.project === of ? [i] : []));
+  if (back.length < 2) return null;
+  const typing = r.typing !== null && back.includes(r.typing) ? back.indexOf(r.typing) : null;
+  const next: Split<Tab> = { arrangement: back.length === r.panes.length ? r.arrangement : ARRANGEMENT_FOR[back.length], panes: back.map((i) => panes[i]!), typing, locked: back.map((i) => r.locked[i]) };
+  return typing === null && next.locked.includes(false) ? setLocked(next, next.locked.indexOf(false), false) : next;
+}
+
+/** The kept layout, once its tabs exist: the preset, the tab shown, the split, and each other project's own. */
 function restoreLayout(record: LayoutRecord | null): void {
   if (!record) return;
   if (record.preset !== store.layout.peek()) {
     store.layout.value = record.preset;
     applyLayout(record.preset);
   }
-  const byKey = (key: string | null): Tab | undefined => (key === null ? undefined : order.find((t) => !t.orphan && t.view.info.key === key));
   const shown = byKey(record.shown);
-  // The split, with the panes whose tabs came back (all of one project); fewer panes if some did not.
-  const r = record.split;
-  const panes = r ? r.panes.map(byKey) : [];
-  const back = panes.flatMap((t, i) => (t && t.project === panes.find(Boolean)?.project ? [i] : []));
-  if (r && back.length >= 2) {
-    const typing = r.typing !== null && back.includes(r.typing) ? back.indexOf(r.typing) : null;
-    const next: Split<Tab> = { arrangement: back.length === r.panes.length ? r.arrangement : ARRANGEMENT_FOR[back.length], panes: back.map((i) => panes[i]!), typing, locked: back.map((i) => r.locked[i]) };
-    showSplit(typing === null && next.locked.includes(false) ? setLocked(next, next.locked.indexOf(false), false) : next, next.panes[0], shownTabs());
-  } else if (shown) {
-    show(shown, shownTabs(), performance.now(), 'kaava:switch');
+  const back = record.split ? keptSplit(record.split) : null;
+  if (back) showSplit(back, back.panes[0], shownTabs());
+  else if (shown) show(shown, shownTabs(), performance.now(), 'kaava:switch');
+  const here = store.current.peek();
+  if (here !== null) presets.set(here, record.preset);
+  for (const [project, own] of Object.entries(record.projects ?? {})) {
+    if (own.preset) presets.set(project, own.preset);
+    const s = own.split && project !== here ? keptSplit(own.split, project) : null;
+    if (s) parked.set(project, s);
   }
 }
 
@@ -1760,6 +1821,12 @@ const actions: Actions = {
   pickFolder: () => invoke<string | null>('pick_folder', { start: store.recent.peek()[0] ?? null }).catch((err: unknown) => (warnWindow(err), null)),
   focusTerminal: () => focusTyping(),
   setLayout: (layout) => {
+    // The current project's own preset from now on (DESIGN §4).
+    const project = store.current.peek();
+    if (project !== null && presets.get(project) !== layout) {
+      presets.set(project, layout);
+      scheduleLayoutSave();
+    }
     if (store.layout.peek() === layout) return;
     store.layout.value = layout;
     if (layoutRestored) scheduleLayoutSave();
