@@ -217,7 +217,7 @@ pub fn marker_session() -> (kaava_supervisor::session::SessionManager, u32) {
         cols: 80,
         rows: 24,
         env: None,
-        restored: false,
+        restored: None,
     };
     let info = manager.spawn(kaava_ipc::Program::Shell, spec).expect("spawn");
     let mut att = manager.attach(info.session_id).expect("attach");

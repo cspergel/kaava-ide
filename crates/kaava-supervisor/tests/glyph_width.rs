@@ -26,7 +26,7 @@ fn spec() -> pty::SpawnSpec {
         cols: 80,
         rows: 24,
         env: None,
-        restored: false,
+        restored: None,
     }
 }
 
@@ -35,7 +35,7 @@ fn spec() -> pty::SpawnSpec {
 fn console_columns(flags: Option<u32>, restored: bool) -> Vec<i32> {
     let (tx, rx) = mpsc::channel();
     let mut spec = spec();
-    spec.restored = restored;
+    spec.restored = restored.then_some((1, 1));
     let on_output = move |b: &[u8]| drop(tx.send(b.to_vec()));
     let h = match flags {
         Some(flags) => pty::spawn_with_flags(&spec, flags, on_output, |_| {}),

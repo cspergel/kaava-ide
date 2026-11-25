@@ -24,7 +24,7 @@ use kaava_supervisor::{
 const MARKER: &str = "kaava-secret-7f3a9c";
 
 fn cmd(script: &str) -> SpawnSpec {
-    SpawnSpec { program: "cmd.exe".into(), args: vec!["/c".into(), script.into()], cwd: std::env::temp_dir(), cols: 100, rows: 30, env: None, restored: false }
+    SpawnSpec { program: "cmd.exe".into(), args: vec!["/c".into(), script.into()], cwd: std::env::temp_dir(), cols: 100, rows: 30, env: None, restored: None }
 }
 
 /// A clock the test can move forward.

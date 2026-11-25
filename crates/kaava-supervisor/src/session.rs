@@ -1828,7 +1828,7 @@ impl SessionManager {
         let k = key.clone();
         let snap = store.exec(move |db| Ok(snapshots::load(db, &k).ok().flatten())).ok().flatten().filter(|s| crate::engine::snapshot::audit(&s.stream).is_ok());
         let (cols, rows) = session_size(snap.as_ref().map_or(size.0, |s| s.cols), snap.as_ref().map_or(size.1, |s| s.rows))?;
-        (spec.cols, spec.rows, spec.restored) = (cols, rows, true);
+        (spec.cols, spec.rows) = (cols, rows);
         let mut seed = Vec::new();
         if let Some(s) = &snap {
             seed.extend_from_slice(&s.stream);
@@ -1839,6 +1839,9 @@ impl SessionManager {
         }
         let mut engine = Engine::restore(cols, rows, &seed);
         engine.settle();
+        // The new console starts at the engine's cursor, under the marker (INHERIT_CURSOR).
+        let (row, col) = engine.cursor_report();
+        spec.restored = Some((row as u16, col as u16));
         let cwd = spec.cwd.to_string_lossy().into_owned();
         let info = SessionInfo {
             session_id: id,

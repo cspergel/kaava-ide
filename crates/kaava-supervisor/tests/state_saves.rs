@@ -17,7 +17,7 @@ use kaava_supervisor::{
 };
 
 fn cmd(script: &str) -> SpawnSpec {
-    SpawnSpec { program: "cmd.exe".into(), args: vec!["/c".into(), script.into()], cwd: std::env::temp_dir(), cols: 100, rows: 30, env: None, restored: false }
+    SpawnSpec { program: "cmd.exe".into(), args: vec!["/c".into(), script.into()], cwd: std::env::temp_dir(), cols: 100, rows: 30, env: None, restored: None }
 }
 
 fn manager(dir: &std::path::Path) -> (SessionManager, Arc<Store>) {

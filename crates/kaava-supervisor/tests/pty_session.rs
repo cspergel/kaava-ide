@@ -27,7 +27,7 @@ fn spec(program: &str, args: &[&str]) -> SpawnSpec {
         cols: 80,
         rows: 24,
         env: None,
-        restored: false,
+        restored: None,
     }
 }
 
@@ -517,7 +517,7 @@ async fn new_and_restored_sessions_get_their_own_conpty_flags() {
     let mut new = spec("cmd.exe", &["/k", "echo kaava-new-session"]);
     (new.cols, new.rows) = (97, 31);
     let mut restored = spec("cmd.exe", &["/k", "echo kaava-restored-session"]);
-    (restored.cols, restored.rows, restored.restored) = (98, 32, true);
+    (restored.cols, restored.rows, restored.restored) = (98, 32, Some((1, 1)));
     let (a, mut ca) = start(&m, new);
     let (b, mut cb) = start(&m, restored);
     ca.until_contains("kaava-new-session").await;

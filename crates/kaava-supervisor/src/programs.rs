@@ -127,7 +127,7 @@ pub fn spawn_spec(program: Program, cwd: Option<String>, cols: u16, rows: u16) -
             (exe, Vec::new())
         }
     };
-    Ok(SpawnSpec { program: exe, args, cwd, cols, rows, env: Some(env), restored: false })
+    Ok(SpawnSpec { program: exe, args, cwd, cols, rows, env: Some(env), restored: None })
 }
 
 #[cfg(test)]

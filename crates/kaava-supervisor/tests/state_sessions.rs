@@ -227,6 +227,14 @@ async fn a_session_running_when_the_supervisor_is_killed_comes_back_lost() {
     d.output_until(r.session_id, "kaava-before-the-kill").await;
     d.output_until(r.session_id, "[Restored ").await;
     d.run_marker(r.session_id, "kaava-after-", "the-restart").await;
+    // The new shell writes under the old screen and the marker, not over them: a client attached
+    // now sees all three, in that order, top to bottom.
+    let mut e = connect(&ep).await.0;
+    e.attach(r.session_id).await;
+    e.output_until(r.session_id, "kaava-before-the-kill").await;
+    e.output_until(r.session_id, "[Restored ").await;
+    e.output_until(r.session_id, "kaava-after-the-restart").await;
+    e.close().await;
     let sessions = list(&mut d).await;
     assert!(sessions.iter().any(|s| s.session_id == r.session_id && s.alive), "a continued session is an ordinary live one: {sessions:?}");
     d.close().await;

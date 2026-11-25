@@ -28,6 +28,14 @@ function stripTitle(store: Store): string {
   return title ? `${name} — ${title}` : name;
 }
 
+/** "Saved 21:07" today, else "Saved Nov 24, 21:07": the user's own date and time format. */
+export function savedLabel(at: number, now = Date.now()): string {
+  const d = new Date(at);
+  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  if (d.toDateString() === new Date(now).toDateString()) return time;
+  return `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${time}`;
+}
+
 export function TerminalStrip({ store }: Props): JSX.Element {
   const id = store.shown.value;
   const facts = store.sessions.value.find((s) => s.id === id);
@@ -40,6 +48,7 @@ export function TerminalStrip({ store }: Props): JSX.Element {
         <span class="tt">{text}</span>
       </span>
       {facts && <span class="role">{programLabel(facts.program)}</span>}
+      {facts?.savedAt !== undefined && <span class="role saved">Saved {savedLabel(facts.savedAt)}</span>}
       {facts && (
         <button
           type="button"

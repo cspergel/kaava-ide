@@ -8,7 +8,7 @@ import { waiting, working, world, type World } from '../testing/status-world';
 import { Overlays } from './mount';
 import { StatusBar } from './StatusBar';
 import { bindTabState, tabParts } from './tabState';
-import { TerminalStrip } from './TerminalStrip';
+import { savedLabel, TerminalStrip } from './TerminalStrip';
 
 let cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -66,6 +66,26 @@ describe('the terminal strip', () => {
     expect(items()).toEqual(['Close tab']);
     [...root.querySelectorAll<HTMLButtonElement>('#overlays [role="menuitem"]')][0].click();
     expect(w.actions.close).toHaveBeenCalledWith(1);
+  });
+
+  it('a restored session with a saved screen says when it was saved; a live one says nothing', () => {
+    const w = world({ Alpha: [1, 2] });
+    const at = new Date(2026, 10, 24, 21, 7).getTime();
+    w.store.sessions.value = w.store.sessions.value.map((s) => (s.id === 1 ? { ...s, alive: false, savedAt: at } : s));
+    const root = strip(w);
+    expect(text(root.querySelector('#strip .saved'))).toBe(`Saved ${savedLabel(at)}`);
+    expect(savedLabel(at), 'its date and time').toMatch(/21:07|9:07/);
+    w.actions.activate(2);
+    expect(root.querySelector('#strip .saved'), 'no saved screen').toBeNull();
+  });
+
+  it('a saved time is the time alone the same day, with its date on another', () => {
+    const at = new Date(2026, 10, 24, 21, 7).getTime();
+    const time = new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    const date = new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    expect(savedLabel(at, new Date(2026, 10, 24, 23, 59).getTime())).toBe(time);
+    expect(savedLabel(at, new Date(2026, 10, 25, 0, 0).getTime()), 'the next day, at midnight').toBe(`${date}, ${time}`);
+    expect(savedLabel(at, new Date(2026, 10, 24, 0, 0).getTime()), 'that day, at its start').toBe(time);
   });
 
   it('a shell is named Shell: nothing outside the agent adapters names an agent', () => {

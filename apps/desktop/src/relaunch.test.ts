@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeSocket, startApp, stubApp } from './testing/fake-socket';
 import type { SessionInfo, TabRecord } from './protocol';
+import { savedLabel } from './ui/TerminalStrip';
 
 /** Every Tauri command main.ts invoked. */
 const tauri = vi.hoisted(() => ({ calls: [] as string[] }));
@@ -81,12 +82,16 @@ describe('a relaunch brings back the kept tabs', () => {
     const ws = await relaunch({ tabs: [tab(1, 0), tab(2, 1), tab(3, 2)] }, [kept(1, 'claude', true), kept(2, 'shell', true, 'C:\\Work\\Beta'), kept(3, 'claude', true)]);
     expect(ws.sent.filter((m) => m.type === 'reopen').map((m) => m.session_id)).toEqual([2]);
     expect(ws.sent.some((m) => m.type === 'spawn'), 'a new shell in a new tab').toBe(false);
+    // Its saved screen shown first: an ended tab.
+    ws.receive({ type: 'attached', session: kept(2, 'shell', true, 'C:\\Work\\Beta'), kitty_flags: 0 });
+    const button = (): Element => document.querySelectorAll('#tabs button.tab')[1];
+    expect(button().classList.contains('exited')).toBe(true);
     const from = ws.sent.length;
     ws.receive({ type: 'spawned', session: kept(2, 'shell', false, 'C:\\Work\\Beta') });
     expect(labels()).toEqual(['S01 · Claude', 'S02 · Shell', 'S03 · Claude']);
     expect(ws.since(from).slice(0, 2), 'the ended attachment goes before the live one').toEqual(['detach 2', 'pause 2']);
     expect(ws.sent.some((m) => m.type === 'kill'), 'the session was removed').toBe(false);
-    expect(document.querySelectorAll('#tabs button.tab')[1].classList.contains('exited')).toBe(false);
+    expect(button().classList.contains('exited'), 'still shown ended').toBe(false);
   });
 
   it('restored shells are continued the shown one first, the rest 100 ms apart', async () => {
@@ -255,6 +260,18 @@ describe("saved screens: Clear, and “Don't save this tab's screen” (Task 9)"
     openMenu();
     menuRow('Clear this tab’s saved screen')!.click();
     expect(ws.sent.at(-1)).toEqual({ type: 'clear_saved', session_id: 1 });
+  });
+
+  it("a restored tab's strip says when its screen was saved, only for a screen that is saved", async () => {
+    const at = Date.UTC(2026, 10, 24, 12, 0);
+    await relaunch({ tabs: [tab(1, 0)] }, [{ ...kept(1, 'claude', true), restored: { screen: 'saved', saved_at: at, lost: true } }]);
+    expect(document.querySelector('#strip .saved')?.textContent).toBe(`Saved ${savedLabel(at)}`);
+  });
+
+  it('no saved line for a restored tab whose screen is not there', async () => {
+    await relaunch({ tabs: [tab(1, 0)] }, [{ ...kept(1, 'claude', true), restored: { screen: 'unreadable', saved_at: Date.UTC(2026, 10, 24), lost: true } }]);
+    expect(document.querySelector('#strip .role')).not.toBeNull();
+    expect(document.querySelector('#strip .saved')).toBeNull();
   });
 
   it('a session kept with saving off shows it checked', async () => {

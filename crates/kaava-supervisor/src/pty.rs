@@ -27,10 +27,11 @@ pub struct SpawnSpec {
     /// `Some`: the exact environment (normal sessions — built by `spawn_spec`).
     /// `None` (tests only): the supervisor's own process environment.
     pub env: Option<EnvVars>,
-    /// A session reopened into a terminal that already shows its text (none yet: every session is
-    /// new). Its console then starts at the terminal's cursor, as a restored Windows Terminal tab
-    /// does ([`conpty::session_flags`]).
-    pub restored: bool,
+    /// A session reopened into a terminal that already shows its text (a restored shell continued,
+    /// `SessionManager::reopen`): the terminal's cursor, row and column from 1. Its console then
+    /// starts there, as a restored Windows Terminal tab does ([`conpty::session_flags`]), and its
+    /// cursor request is answered with it. `None`: a new session, in an empty terminal.
+    pub restored: Option<(u16, u16)>,
 }
 
 /// Prints variable names only: session environments carry user secrets (API keys, tokens), and a
@@ -189,8 +190,8 @@ fn terminate_process(h: RawHandle) -> std::io::Result<()> {
 ///
 /// - CPR `ESC[6n`: only from a console created with [`conpty::INHERIT_CURSOR`] (a restored
 ///   session, and every session under the inbox conhost): the host asks where the cursor is, and
-///   the child cannot run until a report arrives. A session's cursor is at the origin when it
-///   starts: `ESC[1;1R`. Without the flag the host sends none, so the first CPR is the program's
+///   the child cannot run until a report arrives. A new session's cursor is at the origin when it
+///   starts: `ESC[1;1R`; a restored one's is where the terminal's is (`SpawnSpec::restored`). Without the flag the host sends none, so the first CPR is the program's
 ///   own, which the session's terminal must answer: it is not looked for.
 /// - DA1 `ESC[c`: OpenConsole (the bundled host) always asks for the terminal's device attributes
 ///   (and with `INHERIT_CURSOR` waits for them, up to about a second, before it starts the child).
@@ -218,13 +219,17 @@ struct StartupRequests {
     seen: usize,
     answered: [bool; STARTUP_REQUESTS.len()],
     done: bool,
+    /// The cursor report sent for the CPR (the table's is the origin's).
+    cursor: Vec<u8>,
 }
 
 impl StartupRequests {
-    /// For a console created with `flags`: the CPR is looked for only if it inherits the cursor.
-    fn new(flags: u32) -> Self {
+    /// For a console created with `flags`: the CPR is looked for only if it inherits the cursor, and
+    /// answered with `cursor` (row, column, from 1).
+    fn new(flags: u32, cursor: (u16, u16)) -> Self {
         let cpr = flags & conpty::INHERIT_CURSOR != 0;
-        Self { held: Vec::new(), seen: 0, answered: [!cpr, false], done: false }
+        let cursor = format!("\x1b[{};{}R", cursor.0.max(1), cursor.1.max(1)).into_bytes();
+        Self { held: Vec::new(), seen: 0, answered: [!cpr, false], done: false, cursor }
     }
 
     /// Appends the bytes of `chunk` to forward to `out`, and the replies to the requests it
@@ -247,7 +252,7 @@ impl StartupRequests {
                     }
                     if rest.starts_with(request) {
                         self.answered[k] = true;
-                        replies.extend_from_slice(reply);
+                        replies.extend_from_slice(if k == 0 { &self.cursor } else { reply });
                         i += request.len();
                         continue 'bytes;
                     }
@@ -338,7 +343,7 @@ where
     E: FnOnce(Option<u32>) + Send + 'static,
 {
     let host = crate::dll_search::load_conpty().context("restrict DLL search path")?;
-    spawn_with_flags(spec, conpty::session_flags(host, spec.restored), on_output, on_exit)
+    spawn_with_flags(spec, conpty::session_flags(host, spec.restored.is_some()), on_output, on_exit)
 }
 
 /// [`spawn`] with the pseudoconsole's flags given, for probes and tests of the flags themselves.
@@ -381,9 +386,10 @@ where
     let (drained_tx, drained_rx) = mpsc::channel::<()>();
     // Only for answering the startup requests; released as soon as those are settled.
     let mut answer = Some(Arc::clone(&writer));
+    let cursor = spec.restored.unwrap_or((1, 1));
     let reader_thread = std::thread::Builder::new().name("pty-reader".into()).spawn(move || {
         let mut buf = vec![0u8; READ_BUFFER];
-        let mut startup = StartupRequests::new(flags);
+        let mut startup = StartupRequests::new(flags, cursor);
         let (mut filtered, mut replies) = (Vec::new(), Vec::new());
         let mut pacer = Pacer::default();
         loop {
@@ -468,7 +474,7 @@ mod tests {
             cols: 80,
             rows: 24,
             env: Some(vec![(OsString::from("SECRET_TOKEN"), OsString::from("hunter2"))]),
-            restored: false,
+            restored: None,
         };
         let shown = format!("{spec:?}");
         assert!(shown.contains("SECRET_TOKEN") && shown.contains("pwsh.exe"), "{shown}");
@@ -485,7 +491,7 @@ mod tests {
     }
 
     fn run_with(flags: u32, chunks: &[&[u8]]) -> (Vec<Filtered>, Vec<bool>) {
-        let mut f = StartupRequests::new(flags);
+        let mut f = StartupRequests::new(flags, (1, 1));
         let mut done = Vec::new();
         let out = chunks
             .iter()
@@ -517,6 +523,15 @@ mod tests {
         let (out, done) = run(&[b"\x1b[?9001h\x1b[?1004h\x1b[6n", b"PS C:\\> "]);
         assert_eq!(out, vec![pair(b"\x1b[?9001h\x1b[?1004h", b"\x1b[1;1R"), pair(b"PS C:\\> ", b"")]);
         assert_eq!(done, vec![false, false]);
+    }
+
+    /// A restored session's console starts where the terminal's cursor is: its CPR gets that.
+    #[test]
+    fn a_restored_consoles_cursor_request_gets_the_terminals_cursor() {
+        let mut f = StartupRequests::new(conpty::INHERIT_CURSOR, (12, 5));
+        let (mut out, mut replies) = (Vec::new(), Vec::new());
+        f.filter(b"\x1b[6n\x1b[c", &mut out, &mut replies);
+        assert_eq!(replies, b"\x1b[12;5R\x1b[?1;2c");
     }
 
     #[test]
@@ -574,7 +589,7 @@ mod tests {
     #[test]
     fn reader_releases_the_writer_once_the_startup_requests_are_answered() {
         // A new session, and a restored one (whose console asks for the cursor too).
-        for restored in [false, true] {
+        for restored in [None, Some((1, 1))] {
             let spec = SpawnSpec {
                 program: PathBuf::from("cmd.exe"),
                 args: vec!["/k".into(), "echo kaava-%OS%-started".into()],
@@ -594,7 +609,7 @@ mod tests {
             }
             let refs = Arc::strong_count(&h.writer);
             kill_all(&[&h]);
-            assert_eq!(refs, 1, "restored {restored}: the reader thread still holds the writer");
+            assert_eq!(refs, 1, "restored {restored:?}: the reader thread still holds the writer");
         }
     }
 

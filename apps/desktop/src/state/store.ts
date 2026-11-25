@@ -56,6 +56,8 @@ export interface SessionFacts {
   orphan: boolean;
   /** Its screen is saved (off: "Don't save this tab's screen"). */
   saveScreen: boolean;
+  /** A restored session's saved screen: when it was saved (ms since the epoch). */
+  savedAt?: number;
 }
 
 /** What the chrome may ask for; main.ts carries each out. */
