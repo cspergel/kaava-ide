@@ -83,11 +83,13 @@ desktop (Tauri + WebView2)                          kaava-supervisor
 
 | Crate | Why | Build time | Binary | Notes |
 |---|---|---|---|---|
-| `rusqlite = { version = "=0.37.0", features = ["bundled"] }` (pulls `libsqlite3-sys` 0.35.0, SQLite 3.50.2, and `cc`) | `state.db` | **+11.6 s** clean release, +3.6 s clean debug (measured, P§2.6); 0 on incremental builds | **+1.6 MB** (measured, P§2.6) | Compiles the 9 MB `sqlite3.c` with MSVC, which the build already needs. In the cargo cache. `LIBSQLITE3_FLAGS` trimming is not worth it (P§2.6) |
-| `zstd = { version = "=0.13.3", default-features = false }` (pulls `zstd-sys`, compiles libzstd) | snapshots stored 7× smaller (P§3.2) | **not measured yet:** Task 7 measures it. Budget ≤ +15 s clean release | Budget ≤ +1 MB | `default-features = false` drops the legacy decoders. Level 1 only. In the cargo cache. If it is over budget, Task 7 stops and asks |
+| `rusqlite = { version = "=0.37.0", features = ["bundled"] }` (pulls `libsqlite3-sys` 0.35.0, SQLite 3.50.2, and `cc`) | `state.db` | **+11.6 s** clean release, +3.6 s clean debug (measured, P§2.6); 0 on incremental builds. **Measured again (Task 2):** +17.9 s and +31.2 s over two rounds of the supervisor's fat-LTO profile | **+1.6 MB** (measured, P§2.6). **Measured again:** +2.0 MiB (2 092 544 bytes) on the supervisor | Compiles the 9 MB `sqlite3.c` with MSVC, which the build already needs. In the cargo cache. `LIBSQLITE3_FLAGS` trimming is not worth it (P§2.6) |
+| `zstd = { version = "=0.13.3", default-features = false }` (pulls `zstd-sys`, compiles libzstd) | snapshots stored 7× smaller (P§3.2) | **Measured (Task 7):** −3.3 s and +0.7 s over two rounds (within the noise). Budget ≤ +15 s clean release: **within** | **+0.72 MiB** (759 296 bytes). Budget ≤ +1 MB: **within** | `default-features = false` drops the legacy decoders. Level 1 only. In the cargo cache. If it is over budget, Task 7 stops and asks |
 | windows-sys feature `Win32_Security_Cryptography` | DPAPI (`CryptProtectData`) and CNG (`BCryptEncrypt`, `BCryptGenRandom`) | none: windows-sys is already a dependency | `bcrypt.dll` and `crypt32.dll` are Windows' own | No new crate |
 | A file watcher | — | — | — | **None needed.** `crates/kaava-supervisor/src/dir_watch.rs` (`FindFirstChangeNotificationW`, the endpoint keeper's) already watches one folder's files with no polling. It watches `~/.claude/sessions/` too |
 | Migrations | — | — | — | Hand-rolled on `PRAGMA user_version` (about 30 lines, P§2.5). `rusqlite_migration` is not added |
+
+Measured on this machine (Task 7; clean `--profile release-supervisor` builds of the supervisor, one after another, two rounds, nothing else building): the branch point 31.5 s / 28.9 s and 2 103 296 bytes; with rusqlite 49.4 s / 60.1 s and 4 195 840 bytes; with rusqlite and zstd 46.1 s / 60.8 s and 4 955 136 bytes.
 
 Nothing is added to the desktop: no npm package, no Rust crate. The Tauri side uses Tauri's own monitor and window calls, and declares the two Win32 functions it needs by hand, as `lib.rs` already does.
 
@@ -231,7 +233,7 @@ Verification commands used below:
 **Commit:** `perf(harness): startup and idle-wakeup cases; the Phase 1 persistence baseline`.
 
 **Baseline:** **not measured yet.** The owner schedules a quiet window for every CPU-measured series (other agents build on this PC overnight).
-- **The bin:** `%TEMP%\kaava-p1\bin-baseline-9d5847a`, built from `%TEMP%\kaava-p1\src-9d5847a` (an export of 9d5847a, this plan's branch point, with Task 0's `kaava:first-output` mark applied, as `BASELINE.txt` there says) by `.\scripts\ui-perf.ps1 -Scratch kaava-p1 -BuildOnly -Label baseline-9d5847a -Source $env:TEMP\kaava-p1\src-9d5847a`, into the scratch target `%TEMP%\kaava-p1-target`.
+- **The bin:** `%TEMP%\kaava-p1\bin-baseline-9d5847a`, built from `%TEMP%\kaava-p1\src-9d5847a` (an export of 9d5847a, this plan's branch point, with Task 0's `kaava:first-output` mark applied, as `BASELINE.txt` there says) by `.\scripts\ui-perf.ps1 -Scratch kaava-p1 -BuildOnly -Label baseline-9d5847a -Source $env:TEMP\kaava-p1\src-9d5847a`, into the scratch target `%TEMP%\kaava-p1-target`. **Built** (its `commit.txt` says what it is); the first try found `-Scratch` replaced by its own path (PowerShell's names ignore case), fixed in Task 0's harness.
 - **The run, in the quiet window:** `.\scripts\ui-perf.ps1 -Scratch kaava-p1 -Bin $env:TEMP\kaava-p1\bin-baseline-9d5847a -Case whole,signals,idle,idlewake,startup,g7,echo,bundle -Rounds 4`. E1, E2 (`idle`, `idlewake`), E3's echo, E4 (`startup`, no restore), E17 (`bundle`), K2 and K3: not measured yet.
 
 **As built (Task 0):**
@@ -272,6 +274,12 @@ Verification commands used below:
 **Verification:** Rust; TS.
 
 **Commit:** `feat(protocol): sessions carry a stable key (UUID), additive`.
+
+**As built (Task 1):**
+- `SessionInfo.key`: a canonical lowercase UUID v4 from `uuid::Uuid::new_v4()` at `spawn` (`session::new_key`), sent in `spawned`, `sessions` and `attached`; left out when absent. The manager's `run_id` is a UUID v4 of its own.
+- The desktop accepts a key only as a canonical lowercase UUID (`protocol.ts` `isUuid`), any other value makes the message not a session.
+- **Tests:** `server_e2e.rs` `sessions_carry_a_key_no_other_session_or_run_shares` (two sessions, `spawned` / `sessions` / `attached`, and a second run's session 1); `session.rs` unit tests (the run id, 256 keys' digits all vary); `server_contract.rs` (a v1 `SessionInfo` reads a keyed one; no key reads `None` and is sent without the field; a number is refused); `protocol.test.ts`.
+- **Mutants:** Rust, 4 of 4 killed: key from the u32 id; one key for every session; a constant run id; key sent as null when absent.
 
 ---
 
@@ -323,6 +331,16 @@ Verification commands used below:
 
 **Commit:** `feat(supervisor): state.db (WAL, secure delete, migrations, one writer), refused to tests outside a scratch folder`.
 
+**As built (Task 2):**
+- `state/db.rs` opens `state.db`; `state/mod.rs` `Store` owns the state thread (below-normal priority) that holds the one connection; `exec`, `exec_async` and `submit` hand it work, in order; a panic in one piece of work loses only that piece.
+- **The clean mark** is the `clean_shutdown` setting: written by `Store::close` (a graceful stop, after every session's exit is recorded: `main.rs` waits up to 3 s for them), cleared at every open. Without it, `quick_check` runs; a failing file (or one that is not a database at all) is set aside with its `-wal` and `-shm` (those first, so no old WAL can be replayed into the new file).
+- **The guard** (`state/guard.rs`) refuses, in a test build or under `KAAVA_TEST=1`, `%LOCALAPPDATA%\Kaava` **and anything under it** (stricter than the plan's "equal"), resolved (absolute, `..` folded, the existing part canonicalized) and compared in lower case. It runs first in `main`, before anything is created, for `run` **and `stop`** (a test can never stop the user's supervisor either: an addition), and again in every `Db::open`. A network folder (UNC, `\\?\UNC\`, or a drive Windows calls remote) is refused for `run`.
+- **Schema:** the plan's, with two changes made while building Tasks 3 and 4: `keys.day` is not unique (a day whose key will not unwrap gets a second one), and `windows` keeps the monitor's `dpi` (a whole number) rather than a float `scale`. `snapshots.key_id` has no foreign key, so expiry can always delete a key.
+- **Policy values** are all in `state/policy.rs`.
+- **Tests:** `db.rs` (the settings of a new file; a second open; a version-99 file read-only and unchanged; a damaged page after an unclean end set aside, kept after a clean one; a non-database set aside; set-aside files deleted after their time, at the boundary; the WAL cut back to 8 MiB after a 20 MB transaction; a failed migration leaves the version before it; the clean mark), `guard.rs`, `mod.rs` (order, one thread, below-normal priority, a panic, the clean mark), `tests/state_guard.rs` (the real supervisor with a stand-in `LOCALAPPDATA`), `tests/state_crash.rs` (40 kills).
+- **Mutants:** Rust, 9 of 9 killed: the writer's two rows in two transactions; secure_delete off; the version bump outside the migration's transaction; a newer file migrated; the guard case-sensitive; the guard skipped under KAAVA_TEST; the network check skipped; the damaged file not set aside; journal_size_limit dropped.
+- **The build cost of rusqlite:** +17.9 s and +31.2 s over two rounds of clean `--profile release-supervisor` builds (P§2.6 measured +11.6 s on a plain release build), and +2.0 MiB; see "New crates".
+
 ---
 
 ### Task 3: Day keys and sealing
@@ -365,6 +383,13 @@ Verification commands used below:
 
 **Commit:** `feat(supervisor): day keys wrapped by DPAPI, records sealed with AES-256-GCM (CNG), expiry by key`.
 
+**As built (Task 3):**
+- `state/seal.rs`: CNG's AES-GCM pseudo-handle (`BCRYPT_AES_GCM_ALG_HANDLE`), a fresh 12-byte nonce per seal from `BCryptGenRandom`, the additional data `kaava-seal-v1 | kind | format | key id | session UUID`. A sealed column is `1 | key id (i64 LE) | record`. DPAPI behind the `Wrap` trait, always with `CRYPTPROTECT_UI_FORBIDDEN` and the entropy `kaava-state-key-v1`.
+- `state/keys.rs`: the local day from `FileTimeToLocalFileTime` and a civil-date conversion (no new windows-sys feature). Keys that will not unwrap are listed (`Keys::failed`) and logged once by id and error code.
+- `state/expiry.rs`: run by the state thread at open and every 24 h (its only timer). Its boundaries are exclusive: a session that ended exactly 7 days ago, or a key exactly 8 days old, is kept until the next run. The retention is the `retention_days` setting if it is 1-365, else 7.
+- **Tests:** `seal.rs` (round trips, fresh nonces, flipped bytes, cut records, a record moved to another session, kind, format or key; DPAPI wrap and a flipped wrapping); `keys.rs` (the calendar); `expiry.rs` (one DPAPI wrap a day and one unwrap per key at open, flags and entropy through the seam; a key that will not unwrap; 8 days gone, 6 kept, exactly 7 kept, counted from the last save; a key at exactly retention + grace kept; a live session 9 days old re-sealed and still opening; the setting).
+- **Mutants:** Rust, 7 of 7 killed: the AAD without the session UUID; a fixed nonce; keys not deleted at expiry; the re-seal skipped; expiry from the start, not the last save; a key per seal; UI_FORBIDDEN dropped.
+
 ---
 
 ### Task 4: Sessions and layout in the store; the `persist` messages
@@ -403,6 +428,15 @@ Verification commands used below:
 **Verification:** Rust; TS.
 
 **Commit:** `feat(supervisor): sessions, tabs, layout and window placement kept in state.db (protocol: persist)`.
+
+**As built (Task 4):**
+- **Rows:** written at spawn before the process starts (so its exit is never recorded first), with the command line sealed; `exited` at exit; deleted with everything under it by a `kill` of an ended session. Closing a live tab is a `kill` of a live session in today's desktop: its row is kept as exited until the tab, ended, is closed.
+- **At open** (`records::settle_earlier_runs`): `live` rows of another run become `lost`, ended at their last save (their creation if they never saved); ended rows that no tab names are deleted (an addition: nothing could show them again, and they would otherwise accumulate).
+- **Restored sessions** (`SessionManager::with_store`): no process, no engine, a fresh id, `SessionInfo.restored` (`screen: none` until Task 8), listed only by `list_with_restored` to a connection that sent `load_state`.
+- **`persist` is listed only while `state.db` is open.** `load_state` replies `state` from a task of its own (other replies may come first); `save_window`, `save_layout` and `set_setting` are checked synchronously (client name, placement bounds, distinct tab positions, keys, a 64 KiB layout, the settings allow-list) and written by the state thread.
+- `WindowPlacement` carries `dpi: u32` rather than the plan's `scale` (a float would cost the messages their `Eq`); the desktop converts.
+- **Tests:** `records.rs` (spawn, exit, removal with its tab and links; the project's default; lost at the last save; orphans; window and layout round trips; a layout whole or not at all, through a seam that fails between tabs and JSON; the allow-list), `tests/state_sessions.rs` (a clean stop, then a kill of the supervisor, each restarted on the same folder), the contract tests both ways, `protocol.test.ts`.
+- **Mutants:** Rust, 7 of 7 killed: restored sessions listed to every connection; the lost marking skipped; ended_at set to the open time; a removed session's rows kept; a layout's tabs and JSON in two transactions; a setting off the allow-list accepted; lost sessions not restored at all (e2e).
 
 ---
 
@@ -445,6 +479,14 @@ The hands-on test found that the window's size and position aren't remembered (R
 
 **Commit:** `feat(desktop): the window comes back where it was, at its size, shown once`.
 
+**As built (Task 5):**
+- `placement.rs` `fit` and `Tracker`; `lib.rs` builds the window hidden, `place_window` fits, sizes, maximizes and shows it once (`Placing.shown`), and a thread shows it after 1.5 s if the page has not. Moves and resizes are tracked from the window's events and told to the page as `kaava://placement`.
+- **What is saved** is the outer position and the inner size (what `set_position` and `set_size` take back), in physical pixels, with the monitor's DPI.
+- The page (`placement.ts`) places once and saves the latest placement 500 ms after the moves stop.
+- **Not built:** the relaunch e2e that reads `GetWindowPlacement`, and the `WM_SHOWWINDOW` count: both need the app run, which tonight's rules kept for the owner's window.
+- **Tests:** `placement.rs` (the table of the plan, with the 100 px and the top-row boundaries), `placement.test.ts`, `main.test.ts` (placed once, from the state; at once without one; after a failed `load_state`).
+- **Mutants:** Rust, 4 of 4 killed: the maximized rectangle saved as the normal one; no off-screen check; the band check on the whole window; the scale ignored.
+
 ---
 
 ### Task 6: The relaunch: tabs, layout and the restore modes
@@ -482,6 +524,16 @@ The hands-on test found that the window's size and position aren't remembered (R
 **Verification:** TS; the fake-supervisor e2e.
 
 **Commit:** `feat(desktop): a relaunch brings back the tabs, the split and the preset; restore modes in Customize`.
+
+**As built (Task 6):**
+- **The order of a start** with a supervisor that keeps state: `welcome`, `load_state`, `state` (the window placed, localStorage moved, the recent folders and paint cache taken from it), `list`, `sessions`, then the restore with the kept tabs. A failed `load_state` (an `error` while waiting) asks for the list at once and restores as before; nothing is then saved, so the kept tabs are never overwritten.
+- **`planRestore`** (restore.ts) gains `saved` (the mode and the kept tabs) and, only then, `drop` and `fresh`; the existing cases compare equal as before.
+- **A restored shell's tab** gets a fresh shell in its folder (`fresh`): the `spawned` that answers it is matched by folder (spawn replies carry no request id) and takes the tab's place in the order, the row and the split; the old session is removed. Task 8 replaced this with `reopen`: the same tab continues under its old screen, keeping its key.
+- **The layout record** (state/persist.ts): `{ v: 1, preset, split: { arrangement, panes: [key, key], typing, locked }, shown }`, saved with the tabs at most once a 300 ms, only when it changed, and only once the kept tabs are back.
+- **localStorage** (D16) moves as the plan says; from then on the recent folders, theme and ambient light are sent to the supervisor (`set_setting`), the theme and ambient light still also written to the paint cache.
+- **Customize** has "When Kaava starts" only with a supervisor that keeps state.
+- **Tests:** restore.test.ts (6 new cases, the 6 existing unchanged), persist.test.ts, status.test.ts (a lost session), relaunch.test.ts (the real main.ts with the fake supervisor: order, Nothing, Ended, the fresh shell in place (since Task 8: reopen), preset, split and tab shown, one save a burst, no save before the tabs are back or after a failed load_state, none without persist, Customize, the localStorage move), main.test.ts (Task 5's order test now expects the state first). The plan named shell.test.ts; the cases are in a file of their own, relaunch.test.ts.
+- **Mutants killed (12 of 12):** the default Claude on top of the kept tabs; keys removed before confirmation; the paint cache removed; a lost session Failed; save_layout on every change; the split not restored; the preset not restored; the fresh shell not in place; kept sessions not removed; a layout saved before the kept tabs are back (killed once the test went through a failed load_state); a saved tab with no session kept; the restore mode not sent.
 
 ---
 
@@ -537,6 +589,19 @@ The hands-on test found that the window's size and position aren't remembered (R
 
 **Commit:** `feat(supervisor): screens saved, compressed and sealed (idle 2 s, every 30 s, at exit and on flush)`.
 
+**As built (Task 7):**
+- `state/saver.rs` is the pure schedule (`Schedule`); `session.rs` `SaveTimers` is its thread and the hooks (output delivered, resize, exit, flush). The stagger is 100 ms a session over 10 slots. The deadlines are scanned (a few dozen sessions at most) rather than kept in a heap: the same behaviour, less code.
+- **The exit save** happens in `record_exit`, before the row says the session exited, and only if the screen changed since its last save.
+- **Screens are saved only under Tabs and screens** (the restore mode, read at open and on `set_setting`), and only for sessions whose own saving is on (Task 9).
+- **`flush` / `flushed`:** the screens of every dirty session taken under the lock, then the call returns once the state thread has written them.
+- **The end of the Windows session** (end_session.rs): a comctl32 window subclass. `WM_ENDSESSION` waits on a condvar for the page's `end_session_flushed`, 2 s at most. While it waits the window's thread is blocked, so the page's answer may only reach Rust after it: the flush itself was sent at `WM_QUERYENDSESSION`, and the supervisor writes it at once.
+- **New crate: zstd =0.13.3**, `default-features = false`; the lockfile adds zstd, zstd-safe 7.2.4, zstd-sys 2.0.16+zstd.1.5.7 (pinned to the versions the research measured, which were in the cargo cache) and jobserver 0.1.35 (cc's).
+- **Not built:** `kaava-state-bench` (E3's numbers); the mutant "the offset written in a separate transaction" (no test can see it short of a crash between the two writes).
+- **Measured:** the zstd build cost and binary size, within budget ("New crates").
+- **Not measured yet:** E1, E2, E3, E16.
+- **Tests:** saver.rs (one save 2 s after a chunk, exactly; 30, 60, 90 s while writing, 60 s heavy; 2 s after the last output; the stagger; flush; saving off; nothing armed for 10 virtual minutes), snapshots.rs (the round trip with its record, compression, sealing; damaged; the cap), tests/state_saves.rs (real sessions: the idle save before the exit save, sealed in the file; a flush at once and no wakeup while nothing changes; nothing saved under Tabs), end_session.rs (TRUE at once; 2 s at most without an answer, sooner with one), relaunch.test.ts (closing the window flushes; the answer told to Rust once).
+- **Mutants:** Rust, 10 of 10 killed: the idle save never fires; the periodic save at every chunk; heavy sessions every 30 s; a deadline armed while nothing is dirty; the exit save skipped; zstd skipped; the cap drops a live session's screen; saved under a mode that keeps no screens; WM_ENDSESSION waits forever; a flush leaves the saver armed.
+
 ---
 
 ### Task 8: Restoring screens
@@ -590,6 +655,17 @@ The hands-on test found that the window's size and position aren't remembered (R
 
 **Commit:** `feat(supervisor): saved screens restored; shell tabs continue under their old screen, as Windows Terminal does`.
 
+**As built (Task 8):**
+- **Six commits** rather than one: viewing; `reopen`; the console's cursor and the strip's line; the notice tests; the gone folder; the differential.
+- **Viewing:** `SessionManager::prepare_restored`, before an attach or a resume of a restored session, opens its saved screen on the state thread and leaves the frame for that attach's lane only (`open_lane` takes it): the audited stream, `restore::VIEW_RESET`, and the marker after a main-screen stream. The date and time in the marker are local, `YYYY-MM-DD HH:MM`, not the user's locale format (the strip's line is in the user's format). A screen that will not open gives its notice, and the session's `restored.screen` becomes `damaged` or `unreadable`.
+- **`reopen { session_id }`** (a new client message under `persist`, answered by `spawned` with the same id and key): the engine rebuilt from the saved stream, the continue reset (which also sets autowrap on and the cursor shown, as a fresh terminal has them), the marker, a line if the folder is gone, the raw ring seeded with the same bytes, and a new shell whose console starts at the engine's cursor. `SpawnSpec::restored` is the cursor (`Option<(row, col)>`), not a bool: the console's cursor request is answered with it, where the plan had only `true`.
+- **The desktop** sends `reopen` for each restored shell (the shown tab first, the rest 100 ms apart), in place of Task 6's fresh shell in a new tab; the `spawned` revives the same tab. Restored Claude tabs stay ended with their screen.
+- **The strip** says "Saved <time>" (the time alone the same day) for a restored session whose screen is saved. The P6 notices are in the terminal, not the strip.
+- **Not built:** the e2e with `kaava-test-ctrl-report` (E7 is covered by restore.rs over the engine's modes and by the e2e's prompt under the marker); flattening the Claude frame (D14, as planned); E4 and E17's `restore20` state in ui-perf.mjs.
+- **Not measured yet:** E4, E17.
+- **Tests:** restore.rs (the view reset changes no cell and turns the input modes off; the marker after a main-screen stream only; the audit; the continue reset leaves a fresh engine's modes and no title, E7; the stamp); pty.rs (the CPR answered with the given cursor); session.rs (the opened screen not kept after its attach; a continued shell's raw ring and engine hold the old screen, the reset, the marker and the folder line); snapshot_fixtures.rs (E6 through the state database); state_sessions.rs (a restored tab's last screen and marker, after a clean stop and after a kill; `reopen`: same id and key, a second client sees old screen, marker and new prompt in that order; a live session refused; the damaged and unreadable notices, then a normal start); snapshot.fidelity.test.ts (E6's differential for restored screens); relaunch.test.ts and TerminalStrip.test.tsx.
+- **Mutants:** Rust, 14 of 17 killed: the marker over an alternate-screen frame; the audit skipped; no view reset; a restored screen never opened at attach; continue reset keeps the alternate screen; reopen without the old screen; the CPR answered with the origin; reopen at the origin; a damaged screen gives no notice; an unreadable screen called damaged; the raw ring not seeded; the decrypted stream kept after the attach; no line when the folder is gone; the line always. Survived: continue reset keeps the kitty flags (equivalent: the session's kitty flags are the scanner's, not the engine's, and a continued session's start at 0; the bytes stay for a client replaying the raw ring). Survived: continue reset keeps application cursor (equivalent: DECSTR, earlier in the same reset, already turns application cursor keys off (in the engine and in xterm.js); the explicit bytes stay). Survived: reopen of a live session (equivalent: `reopen` checks twice (before loading the screen, and again under the lock); the second still refuses). TS: savedAt never set; savedAt for an unreadable screen; shells spawned fresh, not reopened; no stagger; the shown tab not first; a revived tab still ended (killed once the test showed it ended first); no detach before the live attach; the label ignoring the date (killed once the label had its own test): 8 of 8 killed. The differential: bracketed paste or focus left on, the reset clearing the screen or homing the cursor: 4 of 4 killed.
+
 ---
 
 ### Task 9: Clear, expiry and "don't save this tab's screen"
@@ -636,6 +712,13 @@ The hands-on test found that the window's size and position aren't remembered (R
 **Verification:** Rust; TS.
 
 **Commit:** `feat: clear saved screens, 7-day expiry, and "don't save this tab's screen" (per tab, per project default)`.
+
+**As built (Task 9):**
+- Clear this tab, Clear all, saving off per tab, the project default for new sessions (read at spawn), and the Customize and ⋯ rows, as the plan says. Clear all opens the tab labels before their keys go and seals them again; it always leaves one new key.
+- Built before Task 8's second half (`reopen`), so that the build that saves screens already has Clear (D12).
+- **Not built:** the project-default row in Customize (the supervisor's `state` does not say each project's default yet), and E8's grep of `supervisor.log` (the test runs the manager in-process; the supervisor logs ids and counts only).
+- **Tests:** tests/state_privacy.rs (E8, four cases), relaunch.test.ts (the ⋯ toggle and Clear this tab; a kept session with saving off; Clear all asks first; switching mode clears; none without persist), protocol tests.
+- **Mutants:** Rust, 6 of 6 killed: secure_delete off (E8); no TRUNCATE after Clear this tab; Clear all keeps the old keys; saving off keeps the saved screen; saving off still saves; key ids reused. TS: the toggle sends nothing; Clear all without asking; a mode without screens keeps them; the toggle's state not shown: all killed.
 
 ---
 
