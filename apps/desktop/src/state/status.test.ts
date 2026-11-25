@@ -539,6 +539,24 @@ describe('a session restored already ended (a reload, a reconnect)', () => {
     expect(v.queue.finished).toEqual([]);
   });
 
+  it('one still running when an earlier supervisor run ended is Ended "when Kaava closed", never Failed, and raises nothing', () => {
+    const r = new Run().do(
+      { type: 'spawned', session: 1, project: 'b', program: 'claude', ended: { code: null, lost: true } },
+      { type: 'spawned', session: 2, project: 'b', program: 'shell', ended: { code: null } },
+    );
+    const v = r.view();
+    expect(v.sessions.get(1)).toMatchObject({ state: 'ended', word: 'Ended when Kaava closed', glyph: 'ring', label: 'S01: Ended when Kaava closed' });
+    expect(v.sessions.get(2)!.state, 'not lost: no exit code is a failure').toBe('failed');
+    expect(r.row('b')).toMatchObject({ badge: null, lit: false, arrival: null });
+    expect(v.toast).toBeNull();
+    expect(v.queue.failed).toEqual([]);
+    expect(v.queue.finished).toEqual([]);
+    // Nothing later makes it fail: not the supervisor going away, not an exit.
+    r.do({ type: 'supervisorGone' }, { type: 'exited', session: 1, code: 1 });
+    expect(r.view().sessions.get(1)).toMatchObject({ state: 'ended', word: 'Ended when Kaava closed' });
+    expect(r.view().toast).toBeNull();
+  });
+
   it('a later exit event for it raises nothing either', () => {
     const r = new Run().do({ type: 'spawned', session: 1, project: 'b', program: 'shell', ended: { code: 1 } }, { type: 'exited', session: 1, code: 1 });
     expect(r.view().toast).toBeNull();

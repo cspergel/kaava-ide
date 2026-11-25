@@ -9,7 +9,7 @@
 // trailing; one timer, armed only while something changes), and not at all for an event that only
 // turned a title's spinner glyph (`titleOf`). Output frames never touch the store.
 import { computed, signal, type ReadonlySignal, type Signal } from '@preact/signals';
-import type { Program } from '../protocol';
+import type { Program, RestoreMode } from '../protocol';
 import type { Theme } from '../design/theme';
 import type { TerminalFont } from '../terminalFont';
 import type { Arrangement, PaneIndex } from '../split';
@@ -77,6 +77,8 @@ export interface Actions {
   setTheme(theme: Theme): void;
   /** The sidebar's ambient light on or off (`kaava.ambient`, `<html data-ambient>`). */
   setAmbient(on: boolean): void;
+  /** What a relaunch brings back (the supervisor's `restore_mode` setting). */
+  setRestoreMode(mode: RestoreMode): void;
   /** The caption buttons of Kaava's own title bar (plan Task 11). */
   minimize(): void;
   toggleMaximize(): void;
@@ -142,6 +144,8 @@ export interface Store {
   /** Windows asks for dark (`prefers-color-scheme: dark`): what auto shows. main.ts follows matchMedia. */
   osDark: Signal<boolean>;
   ambient: Signal<boolean>;
+  /** What a relaunch brings back; null while the supervisor keeps no state (Customize then has no such row). */
+  restoreMode: Signal<RestoreMode | null>;
   /** The window is maximized (the caption's middle button shows Restore). main.ts follows the window. */
   maximized: Signal<boolean>;
   /** The terminal font read from Windows Terminal (Customize says which), null until read. */
@@ -207,6 +211,7 @@ export function createStore(opts: { layout?: Layout; theme?: Theme; ambient?: bo
     theme: signal<Theme>(opts.theme ?? 'dark'),
     osDark: signal(true),
     ambient: signal(opts.ambient ?? true),
+    restoreMode: signal<RestoreMode | null>(null),
     maximized: signal(false),
     terminalFont: signal<TerminalFont | null>(null),
     narrow,

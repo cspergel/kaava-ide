@@ -25,8 +25,10 @@ export type AlertKind = 'needsYou' | 'failed' | 'done';
 
 export type StatusEvent = { at: number } & (
   /** A session the client now holds. `ended`: it had already ended when restored (a reload, a
-   *  reconnect): it shows Done or Failed by its exit code and raises nothing. */
-  | { type: 'spawned'; session: SessionId; project: ProjectKey; program: string; title?: string; ended?: { code: number | null } }
+   *  reconnect): it shows Done or Failed by its exit code and raises nothing. `ended.lost`: it was
+   *  still running when an earlier supervisor run ended (Kaava closed, a crash, a reboot): it is
+   *  Ended, "Ended when Kaava closed", never Failed, and raises nothing. */
+  | { type: 'spawned'; session: SessionId; project: ProjectKey; program: string; title?: string; ended?: { code: number | null; lost?: boolean } }
   | { type: 'exited'; session: SessionId; code: number | null }
   /** The user killed or closed it: it raises nothing, not even when its exit follows. */
   | { type: 'killedByUser'; session: SessionId }
@@ -131,6 +133,8 @@ export interface StatusView {
   recent: Map<ProjectKey, ActivityItem[]>;
 }
 
+/** A lost session's word (`spawned`'s `ended.lost`). */
+export const LOST_WORD = 'Ended when Kaava closed';
 const WORDS: Record<SessionState, string> = { starting: 'Starting', working: 'Working', idle: 'Idle', needsYou: 'Needs you', done: 'Done', failed: 'Failed', ended: 'Ended' };
 const GLYPHS: Record<SessionState, Glyph> = { starting: 'ring', working: 'half', idle: 'ring', needsYou: 'ringDot', done: 'check', failed: 'diamond', ended: 'ring' };
 
@@ -187,6 +191,8 @@ interface Session {
   title?: string;
   exitCode?: number | null;
   reason?: string;
+  /** It was still running when an earlier supervisor run ended (`spawned`'s `ended.lost`). */
+  lost?: boolean;
   killed: boolean;
   activity: boolean;
   /** An unseen Done or Failed alert. */
@@ -307,7 +313,8 @@ export class StatusModel {
       if (e.ended) {
         const s = this.sessions.get(e.session)!;
         s.exitCode = e.ended.code;
-        s.state = e.ended.code === 0 ? 'done' : 'failed';
+        s.lost = e.ended.lost === true;
+        s.state = s.lost ? 'ended' : e.ended.code === 0 ? 'done' : 'failed';
       }
       return;
     }
@@ -441,7 +448,7 @@ export class StatusModel {
     const queue: StatusView['queue'] = { needsYou: [], failed: [], finished: [], working: [] };
     const per = new Map<ProjectKey, Counts & { lit: boolean }>(this.projects.map((p) => [p, { needsYou: 0, failed: 0, done: 0, working: 0, lit: false }]));
     for (const s of this.sessions.values()) {
-      const word = WORDS[s.state];
+      const word = s.lost && s.state === 'ended' ? LOST_WORD : WORDS[s.state];
       // The title in words: an accessible name reads no spinner glyph, and stays the same as it turns.
       const name = titleWords(s.title) ?? `S${String(s.id).padStart(2, '0')}`;
       sessions.set(s.id, {

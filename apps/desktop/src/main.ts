@@ -22,7 +22,7 @@ import './design/tokens.css';
 import './styles.css';
 import { TERMINAL_THEME } from './design/tokens';
 import { storedAmbient, storedTheme, type Theme } from './design/theme';
-import { FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type SignalsMsg, type WindowPlacement } from './protocol';
+import { FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type SignalsMsg, type StateMsg, type TabRecord, type WindowPlacement } from './protocol';
 import { PlacementSaver, Placer } from './placement';
 import { pasteText, rightClickAction } from './clipboard';
 import { stepTab, type AppAction } from './appkeys';
@@ -31,13 +31,14 @@ import { linkToOpen } from './links';
 import { ConnectionPolicy, type Step, type Via } from './reconnect';
 import { guardReplies } from './replyguard';
 import { ResizeSender, spawnSize } from './resize';
-import { planRestore } from './restore';
+import { planRestore, type SavedTabs } from './restore';
+import { migrate, parseLayout, type LayoutRecord } from './state/persist';
 import { FULL_RESET, SessionView } from './session';
 import { SLICE_BYTES, sliceAtLineEnds } from './slices';
 import { visibilityStep } from './visibility';
 import { loseContexts, releaseAllBut, type WebglOps } from './webgl';
 import { LAYOUT_KEY, WATCH_NOTICE_MS, counters, createStore, storedLayout, type Actions, type Layout, type SessionFacts, type SplitPaneView } from './state/store';
-import { loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/projects';
+import { RECENT_KEY, loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/projects';
 import type { SessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
 import { bindTabState, tabParts } from './ui/tabState';
@@ -122,8 +123,24 @@ const terminalEl = document.querySelector<HTMLElement>('#terminal');
 const statusEl = document.querySelector<HTMLSpanElement>('#status')!;
 const appEl = document.querySelector<HTMLElement>('#app');
 
-/** localStorage, which may throw (storage turned off); state/projects.ts catches that. */
-const storage: KeyValue = { getItem: (k) => localStorage.getItem(k), setItem: (k, v) => localStorage.setItem(k, v) };
+/**
+ * The recent folders as a supervisor that keeps state holds them (`recent_folders`), once it does
+ * (or once they were sent to it); until then, null: they are in localStorage (state/persist.ts).
+ */
+let keptRecent: string | null = null;
+/**
+ * localStorage, which may throw (storage turned off; state/projects.ts catches that), but for the
+ * recent folders once the supervisor keeps them: they go to it, not to localStorage (D16).
+ */
+const storage: KeyValue = {
+  getItem: (k) => (k === RECENT_KEY && keptRecent !== null ? keptRecent : localStorage.getItem(k)),
+  setItem: (k, v) => {
+    if (k === RECENT_KEY && keptRecent !== null) {
+      keptRecent = v;
+      send(msg.setSetting('recent_folders', v));
+    } else localStorage.setItem(k, v);
+  },
+};
 /** The recent folders; the folder box of earlier builds (`kaava.cwd`) seeds an empty list. */
 function recentFolders(): string[] {
   const recent = loadRecent(storage);
@@ -231,6 +248,19 @@ let link: 'connecting' | 'open' | 'down' = 'down';
 let firstRestore = true;
 /** Spawns asked for while there was no connection; made after the next restore. */
 let pendingSpawns: Program[] = [];
+/**
+ * What a supervisor that keeps state kept (its `state`), until the first restore has used it; and
+ * whether this connection still waits for it before it asks for the list (the list that follows it
+ * has the sessions kept for its tabs).
+ */
+let kept: { tabs: SavedTabs; layout: LayoutRecord | null } | null = null;
+let awaitingState = false;
+/** The first restore of a supervisor that keeps state is done: the layout is saved from now on. */
+let layoutRestored = false;
+/** Restored shells waiting for their fresh shell (restore.ts `fresh`), by the folder it starts in. */
+let freshPending: { replaces: SessionId; cwd: string | null }[] = [];
+/** This supervisor keeps state, and has said what it kept. */
+const keepsState = (): boolean => features.includes(FEATURE_PERSIST) && (kept !== null || layoutRestored);
 const policy = new ConnectionPolicy();
 
 const send = (m: ClientMsg): void => {
@@ -540,7 +570,10 @@ function createTab(info: SessionInfo): Tab {
     e.stopPropagation();
     closeTab(tab);
   });
-  store.feed({ type: 'spawned', at: Date.now(), session: id, project, program: info.program, title: info.title, ...(info.alive ? {} : { ended: { code: info.exit_code } }) });
+  store.feed({
+    type: 'spawned', at: Date.now(), session: id, project, program: info.program, title: info.title,
+    ...(info.alive ? {} : { ended: { code: info.exit_code, ...(info.restored?.lost ? { lost: true } : {}) } }),
+  });
   syncSessions();
   return tab;
 }
@@ -557,8 +590,45 @@ function closeTab(tab: Tab): void {
   if (!tab.view.info.alive) removeTab(tab);
 }
 
+/**
+ * What a supervisor that keeps state is told of the tabs and the layout (`save_layout`), at most
+ * once per LAYOUT_SAVE_MS and only when it changed: the tabs in order (by session key, with their
+ * project's folder), the preset, the split and the tab shown (state/persist.ts `LayoutRecord`).
+ */
+const LAYOUT_SAVE_MS = 300;
+let layoutTimer: ReturnType<typeof setTimeout> | null = null;
+let layoutSent = '';
+function scheduleLayoutSave(): void {
+  if (!layoutRestored || !features.includes(FEATURE_PERSIST) || layoutTimer !== null) return;
+  layoutTimer = setTimeout(() => {
+    layoutTimer = null;
+    if (link !== 'open') return;
+    const keyOf = (t: Tab): string | null => (t.orphan ? null : (t.view.info.key ?? null));
+    const tabsNow: TabRecord[] = [];
+    for (const t of order) {
+      const key = keyOf(t);
+      if (key === null) continue;
+      const folder = store.model.get(t.project)?.folder ?? t.view.info.cwd;
+      tabsNow.push({ position: tabsNow.length, session_key: key, ...(folder ? { project: folder } : {}) });
+    }
+    const paneKeys = split ? [keyOf(split.panes[0]), keyOf(split.panes[1])] : null;
+    const record: LayoutRecord = {
+      v: 1,
+      preset: store.layout.peek(),
+      split: split && paneKeys && paneKeys[0] && paneKeys[1] ? { arrangement: split.arrangement, panes: [paneKeys[0], paneKeys[1]], typing: split.typing, locked: [split.locked[0], split.locked[1]] } : null,
+      shown: active ? keyOf(active) : null,
+    };
+    const m = msg.saveLayout(STATE_CLIENT, tabsNow, record);
+    const text = JSON.stringify(m);
+    if (text === layoutSent) return;
+    layoutSent = text;
+    send(m);
+  }, LAYOUT_SAVE_MS);
+}
+
 /** The store's copy of the session facts, in tab order (the chrome reads it). */
 function syncSessions(): void {
+  scheduleLayoutSave();
   store.sessions.value = order.map(
     (t): SessionFacts => ({
       id: t.view.info.session_id, title: t.view.info.title, program: t.view.info.program, folder: t.view.info.cwd ?? null, project: t.project,
@@ -662,6 +732,7 @@ function activate(tab: Tab, measure = 'kaava:switch'): void {
  */
 function show(tab: Tab, before: readonly Tab[], clicked: number, measure: string): void {
   active = tab;
+  scheduleLayoutSave();
   const shown = shownTabs();
   for (const t of order) {
     const on = shown.includes(t);
@@ -1019,8 +1090,108 @@ function appAction(action: AppAction): void {
 }
 
 /** The `sessions` reply after a welcome: the supervisor's list is the truth (restore.ts). */
+/**
+ * A supervisor that keeps state said what it kept: the window is placed, what localStorage still
+ * holds is moved (state/persist.ts `migrate`), the recent folders and the paint cache follow the
+ * supervisor, and (the first time) the list is asked for, with the kept tabs to restore it by.
+ */
+function onState(m: StateMsg): void {
+  placer.placeOnce(m.window ?? null);
+  store.restoreMode.value = m.restore_mode;
+  const local = {
+    keys: (): string[] => {
+      try {
+        return Object.keys(localStorage);
+      } catch {
+        return [];
+      }
+    },
+    get: (k: string): string | null => {
+      try {
+        return localStorage.getItem(k);
+      } catch {
+        return null;
+      }
+    },
+  };
+  const move = migrate(local, m);
+  for (const [k, v] of move.settings) send(msg.setSetting(k, v));
+  for (const k of move.remove) {
+    try {
+      localStorage.removeItem(k);
+    } catch {
+      /* storage unavailable */
+    }
+  }
+  for (const [k, v] of move.paint) {
+    remember(k, v);
+    if (k === THEME_KEY) actions.setTheme(storedTheme(() => v));
+    if (k === AMBIENT_KEY) actions.setAmbient(storedAmbient(() => v));
+  }
+  // The recent folders are the supervisor's from now on (or once it has what was just sent).
+  const recent = m.settings.recent_folders ?? move.settings.find(([k]) => k === 'recent_folders')?.[1];
+  if (recent !== undefined) {
+    keptRecent = recent;
+    store.recent.value = loadRecent(storage);
+  }
+  if (!awaitingState) return;
+  awaitingState = false;
+  const layout = parseLayout(m.layout);
+  kept = { tabs: { mode: m.restore_mode, tabs: m.tabs }, layout: layout ?? (move.preset ? { v: 1, preset: move.preset, split: null, shown: null } : null) };
+  send(msg.list());
+}
+
+/** The kept layout, once its tabs exist: the preset, the tab shown, and the split. */
+function restoreLayout(record: LayoutRecord | null): void {
+  if (!record) return;
+  if (record.preset !== store.layout.peek()) {
+    store.layout.value = record.preset;
+    applyLayout(record.preset);
+  }
+  const byKey = (key: string | null): Tab | undefined => (key === null ? undefined : order.find((t) => !t.orphan && t.view.info.key === key));
+  const shown = byKey(record.shown);
+  const panes = record.split ? [byKey(record.split.panes[0]), byKey(record.split.panes[1])] : null;
+  if (record.split && panes && panes[0] && panes[1] && panes[0].project === panes[1].project) {
+    const typing = record.split.typing;
+    split = { arrangement: record.split.arrangement, panes: [panes[0], panes[1]], typing, locked: [record.split.locked[0], record.split.locked[1]] };
+    show(typing !== null ? split.panes[typing] : panes[0], shownTabs(), performance.now(), 'kaava:switch');
+  } else if (shown) {
+    show(shown, shownTabs(), performance.now(), 'kaava:switch');
+  }
+}
+
+/** A restored shell's fresh shell (`spawned`) takes its tab's place: the old one is removed. */
+function replaceWithFresh(old: SessionId, info: SessionInfo): void {
+  const was = tabs.get(old);
+  const tab = createTab(info);
+  if (!was) {
+    send(msg.attach(info.session_id));
+    tab.view.stream();
+    return;
+  }
+  // In its place in the tab order and the tab row.
+  order.splice(order.indexOf(tab), 1);
+  order.splice(order.indexOf(was), 0, tab);
+  was.button.before(tab.button);
+  const pane = paneOf(split, was);
+  if (split && pane !== null) split = replacePane(split, pane, tab);
+  const shown = was === active || pane !== null;
+  if (shown) show(split ? (split.typing !== null ? split.panes[split.typing] : tab) : tab, [was], performance.now(), 'kaava:switch');
+  if (shown || !pausing()) {
+    send(msg.attach(info.session_id));
+    tab.view.stream();
+  } else {
+    send(msg.pause(info.session_id));
+    tab.view.pause();
+  }
+  // The old session, ended, goes with its tab.
+  send(msg.kill(old));
+  removeTab(was);
+}
+
 function restore(sessions: SessionInfo[]): void {
-  const plan = planRestore({ first: firstRestore, tabIds: [...tabs.keys()], sessions, pending: pendingSpawns });
+  const saved = firstRestore && kept ? kept : null;
+  const plan = planRestore({ first: firstRestore, tabIds: [...tabs.keys()], sessions, pending: pendingSpawns, saved: saved?.tabs ?? null });
   firstRestore = false;
   pendingSpawns = [];
   for (const id of plan.orphan) {
@@ -1028,6 +1199,19 @@ function restore(sessions: SessionInfo[]): void {
     if (tab) orphanTab(tab);
   }
   for (const s of plan.create) createTab(s);
+  // Kept sessions no tab shows: removed (a `kill` of an ended session).
+  for (const id of plan.drop ?? []) send(msg.kill(id));
+  // A restored shell's tab gets a fresh shell in its folder (its `spawned` takes the tab's place).
+  for (const f of plan.fresh ?? []) {
+    freshPending.push(f);
+    const { cols, rows } = measure();
+    send(msg.spawn('shell', f.cwd, cols, rows));
+  }
+  if (saved) {
+    kept = null;
+    restoreLayout(saved.layout);
+    layoutRestored = true;
+  }
   if (!active) {
     // The current project's first tab; before any project is current, the first tab.
     const project = store.current.peek();
@@ -1185,16 +1369,27 @@ function onServer(m: ServerMsg): void {
       link = 'open';
       setOffline(false);
       apply(policy.welcome(m.supervisor_version, socketToken ?? ''));
-      send(msg.list());
-      // After the list: that list is today's, without restored sessions (protocol.ts, `persist`).
-      // Its reply places the window; a supervisor that keeps no state leaves it where Windows puts it.
-      if (features.includes(FEATURE_PERSIST)) send(msg.loadState(STATE_CLIENT));
-      else placer.placeOnce(null);
+      if (features.includes(FEATURE_PERSIST)) {
+        // What it kept first (it places the window, and has the tabs): the list asked for after
+        // it has the sessions kept for those tabs (protocol.ts, `persist`).
+        awaitingState = true;
+        send(msg.loadState(STATE_CLIENT));
+      } else {
+        // A supervisor that keeps no state: the window where Windows puts it, the list at once.
+        placer.placeOnce(null);
+        send(msg.list());
+      }
       break;
     case 'sessions':
       restore(m.sessions);
       break;
     case 'spawned': {
+      // A restored shell's fresh shell (restore.ts `fresh`): it takes that tab's place.
+      const fresh = m.session.program === 'shell' ? freshPending.findIndex((f) => f.cwd === (m.session.cwd ?? null)) : -1;
+      if (fresh >= 0) {
+        replaceWithFresh(freshPending.splice(fresh, 1)[0].replaces, m.session);
+        break;
+      }
       // Replies to concurrent spawns may arrive in any order: match by id.
       const tab = createTab(m.session);
       activate(tab);
@@ -1244,13 +1439,19 @@ function onServer(m: ServerMsg): void {
       break;
     }
     case 'error':
+      if (awaitingState) {
+        // `load_state` failed: the tabs come back as from a supervisor that keeps nothing.
+        awaitingState = false;
+        placer.placeOnce(null);
+        send(msg.list());
+      }
       apply(policy.error(m.message));
       break;
     case 'signals':
       if (tabs.has(m.session_id)) store.feed({ type: 'signals', at: Date.now(), session: m.session_id, signals: sessionSignals(m) });
       break;
     case 'state':
-      placer.placeOnce(m.window ?? null);
+      onState(m);
       break;
   }
 }
@@ -1353,10 +1554,13 @@ const actions: Actions = {
   setLayout: (layout) => {
     if (store.layout.peek() === layout) return;
     store.layout.value = layout;
-    try {
-      localStorage.setItem(LAYOUT_KEY, layout);
-    } catch {
-      /* storage unavailable: the preset lasts for this run */
+    if (layoutRestored) scheduleLayoutSave();
+    else {
+      try {
+        localStorage.setItem(LAYOUT_KEY, layout);
+      } catch {
+        /* storage unavailable: the preset lasts for this run */
+      }
     }
     // Instant (DESIGN §4): the grid changes now, and the shown terminal is fitted once.
     applyLayout(layout);
@@ -1372,7 +1576,8 @@ const actions: Actions = {
   setTheme: (theme: Theme) => {
     store.theme.value = theme;
     document.documentElement.dataset.theme = theme;
-    remember(THEME_KEY, theme);
+    remember(THEME_KEY, theme); // the paint cache
+    if (keepsState() && link === 'open') send(msg.setSetting('theme', theme));
   },
   minimize: () => void appWindow?.minimize().catch(warnWindow),
   toggleMaximize: () => void appWindow?.toggleMaximize().catch(warnWindow),
@@ -1380,7 +1585,13 @@ const actions: Actions = {
   setAmbient: (on) => {
     store.ambient.value = on;
     document.documentElement.dataset.ambient = on ? 'on' : 'off';
-    remember(AMBIENT_KEY, on ? 'on' : 'off');
+    remember(AMBIENT_KEY, on ? 'on' : 'off'); // the paint cache
+    if (keepsState() && link === 'open') send(msg.setSetting('ambient', on ? 'on' : 'off'));
+  },
+  setRestoreMode: (mode) => {
+    if (store.restoreMode.peek() === null || store.restoreMode.peek() === mode) return;
+    store.restoreMode.value = mode;
+    if (link === 'open') send(msg.setSetting('restore_mode', mode));
   },
   feed: (event) => store.feed(event),
 };

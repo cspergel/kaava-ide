@@ -1,8 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import type { SessionInfo } from './protocol';
-import { planRestore } from './restore';
+import type { Program, SessionInfo, TabRecord } from './protocol';
+import { planRestore, type SavedTabs } from './restore';
 
 const s = (id: number, alive = true): SessionInfo => ({ session_id: id, title: `S0${id} · Shell`, program: 'shell', alive, exit_code: alive ? null : 0 });
+
+/** The key of session `id` in these tests. */
+const key = (id: number): string => `00000000-0000-4000-8000-${String(id).padStart(12, '0')}`;
+/** A session with its key; `restored`: kept from an earlier run (ended, no process). */
+const k = (id: number, program: Program = 'shell', restored = false, cwd = `C:\\p${id}`): SessionInfo => ({
+  session_id: id, title: `S0${id}`, program, alive: !restored, exit_code: null, cwd, key: key(id), ...(restored ? { restored: { screen: 'none', lost: true } } : {}),
+});
+const tab = (id: number, position: number): TabRecord => ({ position, session_key: key(id) });
+const saved = (mode: SavedTabs['mode'], ...tabs: TabRecord[]): SavedTabs => ({ mode, tabs });
 
 describe('planRestore: what a `sessions` reply after a welcome does to the tabs', () => {
   it('first start with no sessions: spawns Claude', () => {
@@ -38,5 +47,53 @@ describe('planRestore: what a `sessions` reply after a welcome does to the tabs'
   it('spawns what the user asked for while there was no supervisor, instead of the default Claude', () => {
     expect(planRestore({ first: true, tabIds: [], sessions: [], pending: ['shell'] }).spawn).toEqual(['shell']);
     expect(planRestore({ first: false, tabIds: [], sessions: [s(1)], pending: ['claude', 'shell'] }).spawn).toEqual(['claude', 'shell']);
+  });
+
+  it('without saved state, removes nothing and starts no fresh shell', () => {
+    const plan = planRestore({ first: true, tabIds: [], sessions: [s(2), s(1, false)], pending: [] });
+    expect([plan.drop ?? [], plan.fresh ?? []]).toEqual([[], []]);
+  });
+});
+
+describe('planRestore with the tabs a supervisor kept (Phase 1, Task 6)', () => {
+  it('Tabs: 3 saved tabs come back in their saved order, no Claude is spawned', () => {
+    const sessions = [k(1, 'claude', true), k(2, 'shell', true), k(3, 'claude', true)];
+    const plan = planRestore({ first: true, tabIds: [], sessions, pending: [], saved: saved('tabs', tab(3, 0), tab(1, 2), tab(2, 1)) });
+    expect(plan.create.map((x) => x.session_id)).toEqual([3, 2, 1]);
+    expect(plan.spawn).toEqual([]);
+    expect(plan.drop).toEqual([]);
+  });
+
+  it("a restored shell's tab gets a fresh shell in its saved folder; a restored Claude tab comes back ended", () => {
+    const sessions = [k(1, 'claude', true), k(2, 'shell', true, 'C:\\work')];
+    const plan = planRestore({ first: true, tabIds: [], sessions, pending: [], saved: saved('tabs_and_screens', tab(1, 0), tab(2, 1)) });
+    expect(plan.fresh).toEqual([{ replaces: 2, cwd: 'C:\\work' }]);
+    expect(plan.create.map((x) => x.session_id)).toEqual([1, 2]);
+  });
+
+  it('Nothing: spawns one Claude as today, and removes what was kept', () => {
+    const sessions = [k(1, 'claude', true), k(2, 'shell', true)];
+    const plan = planRestore({ first: true, tabIds: [], sessions, pending: [], saved: saved('nothing', tab(1, 0), tab(2, 1)) });
+    expect(plan).toEqual({ create: [], attach: [], orphan: [], spawn: ['claude'], drop: [1, 2], fresh: [] });
+  });
+
+  it('a saved tab whose session the supervisor no longer lists is dropped; a kept session no tab names is removed', () => {
+    const sessions = [k(1, 'shell', true), k(4, 'claude', true)];
+    const plan = planRestore({ first: true, tabIds: [], sessions, pending: [], saved: saved('tabs', tab(9, 0), tab(1, 1)) });
+    expect(plan.create.map((x) => x.session_id)).toEqual([1]);
+    expect(plan.drop).toEqual([4]);
+    expect(plan.attach).toEqual([1]);
+  });
+
+  it('sessions still running (the window closed, the supervisor not) keep their saved order, then any started since', () => {
+    const sessions = [k(1), k(2), k(5)];
+    const plan = planRestore({ first: true, tabIds: [], sessions, pending: [], saved: saved('tabs', tab(2, 0), tab(1, 1)) });
+    expect(plan.create.map((x) => x.session_id)).toEqual([2, 1, 5]);
+    expect([plan.fresh, plan.drop, plan.spawn]).toEqual([[], [], []]);
+  });
+
+  it('saved tabs that all name nothing leave the start as a fresh one: one Claude', () => {
+    const plan = planRestore({ first: true, tabIds: [], sessions: [], pending: [], saved: saved('tabs', tab(9, 0)) });
+    expect(plan.spawn).toEqual(['claude']);
   });
 });

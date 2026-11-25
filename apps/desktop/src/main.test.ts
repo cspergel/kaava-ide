@@ -814,15 +814,16 @@ describe('main.ts places the window once, where a supervisor that keeps state ke
   const placements = (): unknown[] => tauri.calls.filter(([cmd]) => cmd === 'place_window').map(([, args]) => args);
   const W = { monitor: '\\\\.\\DISPLAY2', x: -1928, y: -8, width: 1600, height: 900, dpi: 144, maximized: true };
 
-  it('asks for its state after the list, and places the window with the saved placement, once', async () => {
+  it('asks for its state first, then for the list, and places the window with the saved placement, once', async () => {
     const ws = await start(['focus', 'persist']);
     const types = ws.sent.map((m) => m.type);
     expect(types.filter((t) => t === 'load_state'), 'asked once').toHaveLength(1);
-    expect(types.indexOf('load_state'), 'load_state after the list: that list has no restored sessions').toBeGreaterThan(types.lastIndexOf('list'));
+    expect(types, 'the list before the state: it would have no kept sessions').not.toContain('list');
     expect(ws.sent.at(-1)).toEqual({ type: 'load_state', client: 'desktop' });
     expect(placements(), 'placed before the state came').toEqual([]);
     ws.receive({ type: 'state', restore_mode: 'tabs_and_screens', retention_days: 7, window: W, tabs: [], settings: {} });
     expect(placements()).toEqual([{ placement: W }]);
+    expect(ws.sent.at(-1), 'the list once the state came').toEqual({ type: 'list' });
     ws.receive({ type: 'state', restore_mode: 'tabs_and_screens', retention_days: 7, tabs: [], settings: {} });
     expect(placements(), 'placed again').toEqual([{ placement: W }]);
   });
@@ -837,5 +838,12 @@ describe('main.ts places the window once, where a supervisor that keeps state ke
     const ws = await start(['focus']);
     expect(ws.sent.some((m) => m.type === 'load_state')).toBe(false);
     expect(placements()).toEqual([{ placement: null }]);
+  });
+
+  it('a load_state that fails places the window where Windows puts it and asks for the list', async () => {
+    const ws = await start(['persist']);
+    ws.receive({ type: 'error', message: 'load_state failed: disk I/O error' });
+    expect(placements()).toEqual([{ placement: null }]);
+    expect(ws.sent.at(-1)).toEqual({ type: 'list' });
   });
 });

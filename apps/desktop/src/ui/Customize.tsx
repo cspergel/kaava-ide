@@ -1,8 +1,10 @@
 // The top bar's theme button and the header's Customize menu (DESIGN §2, §4, §12; plan Task 10).
 // Customize has only rows that work today: Appearance (Theme: Dark · Light · Auto; Ambient light;
-// the terminal font read from Windows Terminal, said, not chosen) and Layout & panels (Focus ·
-// Agents). Its other rows wait for what they control.
+// the terminal font read from Windows Terminal, said, not chosen), Layout & panels (Focus ·
+// Agents), and, with a supervisor that keeps state, When Kaava starts (Nothing · Tabs · Tabs and
+// screens). Its other rows wait for what they control.
 import type { JSX } from 'preact';
+import type { RestoreMode } from '../protocol';
 import { flippedTheme, shownTheme, type Theme } from '../design/theme';
 import { fontLabel } from '../terminalFont';
 import type { Actions, Layout, Rect, Store } from '../state/store';
@@ -52,6 +54,12 @@ const LAYOUTS: Array<{ layout: Layout; label: string; hint: string; icon: IconNa
   { layout: 'agents', label: 'Agents', hint: 'Terminal and agent rail', icon: 'layoutAgents' },
 ];
 
+const RESTORE_MODES: Array<{ mode: RestoreMode; label: string; hint: string }> = [
+  { mode: 'nothing', label: 'Nothing', hint: 'A new Claude tab' },
+  { mode: 'tabs', label: 'Tabs', hint: 'The tabs and layout' },
+  { mode: 'tabs_and_screens', label: 'Tabs and screens', hint: 'Each tab\u2019s last screen too' },
+];
+
 /** The check of a chosen row: the same mark for every radio and checkbox row (and the gold word). */
 const Check = ({ on }: { on: boolean }): JSX.Element => <span class="mark">{on && <Icon name="check" />}</span>;
 
@@ -61,6 +69,7 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
   const layout = store.layout.value;
   const ambient = store.ambient.value;
   const font = store.terminalFont.value;
+  const restoreMode = store.restoreMode.value;
   return (
     <Popover anchor={anchor} align="end" role="menu" label="Customize" class="menu customize-menu" trigger="customize" onClose={onClose}>
       <div class="menu-title" id="cz-theme">
@@ -101,6 +110,23 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
           </button>
         ))}
       </div>
+      {restoreMode !== null && (
+        <>
+          <div class="menu-sep" />
+          <div class="menu-title" id="cz-restore">
+            When Kaava starts
+          </div>
+          <div role="group" aria-labelledby="cz-restore">
+            {RESTORE_MODES.map((r) => (
+              <button type="button" role="menuitemradio" class="menu-row" key={r.mode} aria-checked={restoreMode === r.mode} onClick={() => actions.setRestoreMode(r.mode)}>
+                <span class="lbl">{r.label}</span>
+                <span class="hint">{r.hint}</span>
+                <Check on={restoreMode === r.mode} />
+              </button>
+            ))}
+          </div>
+        </>
+      )}
     </Popover>
   );
 }

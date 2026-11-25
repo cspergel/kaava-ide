@@ -53,7 +53,7 @@ export function world(projects: Record<string, number[]>): World {
       store.shown.value = id;
       feed({ type: 'shown', session: id });
     }),
-    spawn: vi.fn(), kill: vi.fn(), close: vi.fn(), openFolder: vi.fn(), focusTerminal: vi.fn(), setLayout: vi.fn(), setTheme: vi.fn(), setAmbient: vi.fn(), minimize: vi.fn(), toggleMaximize: vi.fn(), closeWindow: vi.fn(),
+    spawn: vi.fn(), kill: vi.fn(), close: vi.fn(), openFolder: vi.fn(), focusTerminal: vi.fn(), setLayout: vi.fn(), setTheme: vi.fn(), setAmbient: vi.fn(), setRestoreMode: vi.fn(), minimize: vi.fn(), toggleMaximize: vi.fn(), closeWindow: vi.fn(),
     setSplit: vi.fn(), typeIn: vi.fn(), lockPane: vi.fn(), removePane: vi.fn(),
     openProject: vi.fn((project: string) => {
       store.current.value = project;
