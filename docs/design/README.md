@@ -1,6 +1,6 @@
 # docs/design
 
-The Kaava design direction for review: the Phase 0 "Kaava look" step in `docs/ROADMAP.md`. Design only; no application code changes.
+The Kaava design direction: the Phase 0 "Kaava look" step in `docs/ROADMAP.md`. The spec, the tokens and the prototype live here; the app built from them is `apps/desktop` (`docs/plans/2026-11-24-kaava-look.md`), and `compare/` shows the two side by side.
 
 | File | What it is |
 |---|---|
@@ -11,6 +11,8 @@ The Kaava design direction for review: the Phase 0 "Kaava look" step in `docs/RO
 | `prototype/screenshots/` | Thirteen headless-Edge renders at 1440×900, lossless WebP (about 1.6 MB in total): `s01-agents` (the default), `s01-focus`, `s01-dev`, `customize-layout`, `plan-preview` (team field summoned), `peek-agent`, `attention-queue`, `s01-light-agents`, `sidebar-alerts` (every project state), `split-focus-watch` (one pane types, one is Watch only), `split-collision` (the collision banner), `build-map` (Kaava's own build, task detail open) and `build-map-revision` (a plan change). |
 | `tools/build_tokens.py` | Regenerates `tokens.css`, inlines it into the prototype, and prints the WCAG contrast report, including the alert-row tints, the badges and the unfocused-pane opacity. `--check` exits 1 if any pair fails. |
 | `tools/screenshots.py` | Re-renders the screenshot set with Playwright (Edge channel, no browser download), encodes lossless WebP with Pillow, and removes any image not in the set. |
+| `compare/index.html` | **The comparison page:** the live app (headless Edge, a fixed scenario from the committed Claude recordings) beside the prototype's screenshots, per state, side by side, as an onion skin and as a difference, with counts: each zone and element within 1 px, each zone's colour within delta E 2, and how many of the prototype's states the app has. `history.json` keeps every run's counts. Offline. |
+| `tools/compare.py` | Writes the comparison page (`python docs/design/tools/compare.py`; `--source <tree>` measures another worktree, for a "before"). Its checks are tested by `tools/test_compare.py`. Needs the desktop app's `node_modules`, Playwright and Pillow; downloads nothing. |
 
 ## View the prototype
 
@@ -50,7 +52,7 @@ The user's decisions are recorded in `DESIGN.md` §14:
 1. Ctrl+K in the terminal goes to the shell. The palette is Ctrl+Shift+K, with Ctrl+Shift+P as an alias.
 2. No composer by default. The team message field is summoned (terminal-strip button or Ctrl+Shift+Enter). Start is reachable from it and from the palette.
 3. The UI font is Segoe UI Variable (fallbacks: Segoe UI, system-ui, Inter). No Google Fonts; fully offline.
-4. The terminal font and size follow the user's Windows Terminal profile (read-only). Fallback: Cascadia Mono, 15px / 1.4.
+4. The terminal font and size follow the user's Windows Terminal profile (read-only). Fallback: Cascadia Mono 12pt, line height 1.0, as WT (the prototype shows 15px / 1.4).
 5. "Needs you" alerts are coral-orange.
 6. New projects open in **Agents** (changed from Focus in round 2).
 7. The preview grid is off by default in Agents.

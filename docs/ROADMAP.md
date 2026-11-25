@@ -34,10 +34,11 @@ Order agreed with the user. **R** marks a research step that must finish before 
   - Survey them.
   - Pull out the shared tokens and the differences.
   - **The user picks the locked direction.** The blueprint's exit gate is "locked design rendered".
-- **Kaava look:**
+- **Kaava look (built 2026-11-24; the hands-on round with the user is next):** `docs/plans/2026-11-24-kaava-look.md`.
   - a design system: tokens for colour, type, spacing, radius and motion, in dark and light;
-  - the S01 Project Control Terminal layout built around the live terminal;
-  - a screenshot-vs-mockup comparison view (the user's mockup-tracking idea).
+  - the S01 Project Control Terminal layout built around the live terminal, with Focus and Agents, project states and alerts ("Needs you" from Claude Code's terminal signals, read-only), Kaava's own title bar, Windows Terminal's font, and a two-pane split with Watch only;
+  - a screenshot-vs-mockup comparison view (the user's mockup-tracking idea): `docs/design/compare/index.html`, counts over time.
+  - Still open: the hands-on round, the gates that did not pass (see the plan's "Gates after Task 17, step 1"), and the Snap Layouts flyout (deferred).
 - **R: repo safety on Windows.** Topics: git worktrees, file locks (Defender, indexers), long paths, CRLF/autocrlf behaviour, and what Kaava must never do to a repo.
 - **Project switching benchmark and repo-safety checks.**
 
@@ -57,7 +58,7 @@ Order agreed with the user. **R** marks a research step that must finish before 
   - one-click Resume of the exact Claude conversation with its screen;
   - a recovery brief when resume isn't possible: transcript tail, git diff and branch, last output.
 - **R: project model.** How Paradev/Superset, VS Code workspaces and Zed model projects, worktrees and tasks. Keep it light, then design binders.
-- **Project binders, tabs and splits, layout restore.** Layout restore includes the window's size and position: the hands-on test found these aren't remembered across a relaunch.
+- **Project binders, tabs and splits, layout restore.** Layout restore includes the window's size and position: the hands-on test found these aren't remembered across a relaunch. Two-pane split exists (the Kaava look); three and four panes and the arrangement saved per project come here.
 
 ## Later: every major agent CLI and model provider (a goal from 2026-11-24)
 The user's words: "we should be able to work with all major providers and distributors of models easily." Claude comes first. Every phase keeps the door open:

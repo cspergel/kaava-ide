@@ -1,6 +1,6 @@
 # Kaava design spec: S01 and the workspace around it
 
-Status: **decisions recorded** (2026-11-23), **round 2 applied** (the user's feedback on the prototype): Agents is the default, project alert states (§7a), split view (§7b), isolation and collisions (§7c) and the Build Map (§7d). The user's choices are in §14. This is the Phase 0 "Kaava look" step in `docs/ROADMAP.md`. Nothing here changes application code.
+Status: **decisions recorded** (2026-11-23), **round 2 applied** (the user's feedback on the prototype): Agents is the default, project alert states (§7a), split view (§7b), isolation and collisions (§7c) and the Build Map (§7d). The user's choices are in §14. **Built in the app** (2026-11-24, `docs/plans/2026-11-24-kaava-look.md`): what today's data supports, listed in §13 "As built in the app"; the hands-on round with the user is still to come.
 
 - Base design: `planning docs/mockups/ChatGPT Image Nov 22, 2026, 11_53_13 AM.png` (gold/amber Kaava).
 - Tokens: `tokens.json` (source) and `tokens.css` (generated).
@@ -86,7 +86,7 @@ Reference sizes at 1920×1080. All values are tokens (`--k-size-*`).
 | Status bar | 30px | build and session facts · layout switcher (right) | 12px text, the smallest UI size. |
 | Toast | as wide as the rail, bottom right | one alert at a time | Over the rail in Agents. In Focus and Dev it sits bottom right over the stage, and moves above the team field when the field is open, so it never covers send. |
 
-**Terminal panel title strip:** gold title "*Project* — Primary Project Controlling Terminal", then the role ("Orchestrator · agent team"), then a quiet **Message team** button (with its `Ctrl Shift Enter` hint where there is room; icon-only in Dev under 1600px), the worktree chip and a "⋯" menu. The PTY below uses the user's Windows Terminal font and size (§12a), falling back to Cascadia Mono, 15px / 1.4. The transcript in the prototype is styled HTML. In the app it is xterm output drawn with the `terminal.*` palette.
+**Terminal panel title strip:** gold title "*Project* — Primary Project Controlling Terminal", then the role ("Orchestrator · agent team"), then a quiet **Message team** button (with its `Ctrl Shift Enter` hint where there is room; icon-only in Dev under 1600px), the worktree chip and a "⋯" menu. The PTY below uses the user's Windows Terminal font and size (§12a), falling back to Cascadia Mono 12pt at line height 1.0, as WT (§12a). The transcript in the prototype is styled HTML. In the app it is xterm output drawn with the `terminal.*` palette.
 
 **The team message field and the one-input rule.** You type into the terminal: the real prompt is the PTY, and nothing else on screen takes text by default. The blueprint (2.3) allows one input owner at a time. The team field is how you message the whole team or one teammate without going through the Lead's prompt, and it appears **only when summoned**:
 
@@ -566,8 +566,9 @@ Segoe UI covers Windows 10, `system-ui` covers anything else, and Inter is used 
   - `font.size` in points, and the legacy `fontSize`, converted to px at 96 dpi (12pt = 16px) and then scaled by the OS like the rest of the UI;
   - `font.weight`;
   - `font.cellHeight` for line height, when set.
-- **When:** at startup and when the file changes. A file-change notification triggers the re-read, never polling ("idle costs nothing"). A change re-measures the terminal once.
-- **Fallback:** if the file is missing, unreadable or has no font set, the terminal uses `font.mono` **Cascadia Mono** (WT's own default) at `fontSize.terminal` **15px** and `lineHeight.terminal` **1.4**. The prototype always shows the fallback values.
+- **When:** at startup and whenever Kaava's window gets focus (as built: no file watcher and no polling, so "idle costs nothing"; a font changed in WT applies when the user comes back to Kaava). A change re-measures the terminal once.
+- **Line height:** WT's: the font's own height (1.0) unless the profile sets `font.cellHeight`. Not the prototype's 1.4, which would show about 30 % fewer rows than WT in the same window (the look plan's Decision 6).
+- **Fallback:** if the file is missing, unreadable or has no font set, the terminal uses `font.mono` **Cascadia Mono** (WT's own default) at **12pt (16px)**, WT's own default size, and line height **1.0**. The prototype's HTML terminal shows 15px / 1.4: those are a picture's values, not the live terminal's.
 - **Shown to the user:** Customize → Appearance → **Terminal font: "Windows Terminal"**. Opening it shows the resolved face and size ("Cascadia Mono · 12pt, from your PowerShell profile") and an optional Kaava-only override. An override is stored in Kaava's settings, never in WT's.
 
 Diffs, file names and the Peek screens use `font.mono` at their own fixed sizes (13px, 12.5px, 11.5px), not the WT size, because they are pictures of output rather than the live terminal.
@@ -592,6 +593,20 @@ Diffs, file names and the Peek screens use `font.mono` at their own fixed sizes 
 - The compact Build Map panel (listed in Insert panel only).
 - Building any of this in `apps/desktop`. This is the spec; the build follows the Phase 0 decision.
 
+### As built in the app (Phase 0, the Kaava look)
+
+Rendered, with today's data (`docs/plans/2026-11-24-kaava-look.md` has each task's notes and the gates):
+
+- the tokens (dark, light, auto) generated from `tokens.json`, and the S01 shell: Kaava's own title bar with Windows' caption buttons (Alt+Space and a right-click on the bar open the system menu), the Workspaces sidebar with project states (§7a), the header with the status pill and Customize (Appearance, Layout & panels), the tab row with state glyphs and agent icons, the terminal panel with its strip, the agent rail (session cards and recent activity), the status bar with the layout switcher;
+- **Focus** and **Agents** (Dev waits for the inspector's data);
+- the four alert surfaces of §7 and the bell; "Needs you" read from Claude Code's terminal signals, read-only;
+- the keys of §9 this step needs (Ctrl+Tab, Ctrl+Shift+J, Alt+Shift+Plus / Minus, Alt+Arrow while split);
+- **two-pane split** (§7b: side by side and stacked, one typing pane, Watch only);
+- the terminal in the user's Windows Terminal font and size (§12a);
+- the comparison page, `docs/design/compare/index.html`: the app against the prototype, as counts over time.
+
+Not rendered yet: the destinations (Mission Control, Agent Room, Strategy Studio, Agent Mesh, Settings), the other session views, the command palette, Peek and the preview grid, the team message field, three- and four-pane splits and the per-project arrangement, the checkout chip, Isolate and the collision banner (§7c), the Build Map (§7d), Dev, the Snap Layouts flyout on the maximize button. Each waits for the data or the research the plan's "Deferred" table names.
+
 ---
 
 ## 14. Decided
@@ -603,7 +618,7 @@ The user's decisions (2026-11-23). They are final and are applied throughout thi
 | 1 | Ctrl+K | **Ctrl+K inside the terminal goes to the shell** (kill-line), as in Windows Terminal. Kaava never binds plain Ctrl+K. The palette is **Ctrl+Shift+K**, with **Ctrl+Shift+P** as an alias. | §9; the top-bar Search hint reads `Ctrl Shift K` |
 | 2 | Composer | **No composer by default.** You type into the terminal. The team message field (routing chips + "Message the team") appears only when summoned: the **Message team** button in the terminal strip, or **Ctrl+Shift+Enter**. Start chips are reachable from the summoned field and from the palette. | §3, §5, §9 |
 | 3 | UI font | **Segoe UI Variable** (native; nothing to ship). Fallbacks: Segoe UI, system-ui, then Inter. The Google Fonts dependency is removed, so the prototype is fully offline. | §12a, `font.ui` |
-| 4 | Terminal font and size | **Follow the user's Windows Terminal profile**, read read-only from WT's `settings.json` at runtime; Kaava never writes there. Fallback: Cascadia Mono, 15px / 1.4 (what the prototype shows). | §12a, `font.mono`, `fontSize.terminal`, `lineHeight.terminal` |
+| 4 | Terminal font and size | **Follow the user's Windows Terminal profile**, read read-only from WT's `settings.json` at runtime; Kaava never writes there. Fallback: Cascadia Mono 12pt (16px), line height 1.0 as WT (the look plan, Decision 6; the prototype shows 15px / 1.4). | §12a, `font.mono`, `fontSize.terminal`, `lineHeight.terminal` |
 | 5 | "Needs you" colour | **Coral-orange** (`status.attention`), distinct from the gold accent. | §7 |
 | 6 | Default preset | **New projects open in Agents** (terminal + agent rail); round 2 changed this from Focus. Focus and Dev are one click away in the status-bar switcher. The prototype opens in Agents. | §1, §2, §4 |
 | 7 | Preview grid | **Off by default** in Agents. The Previews button turns it on. | §4, §6 |
