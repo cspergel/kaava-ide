@@ -1,0 +1,112 @@
+// @vitest-environment jsdom
+// Popovers stay inside the window at any size: Popover.tsx `place` gives each its top under the
+// trigger and its distance from the window's edge, and shell.css caps its height to the room below
+// (it scrolls inside) and its width to the room beside it. Keyboard moves scroll the row into view.
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mount } from '../testing/render';
+import type { Rect } from '../state/store';
+import { Popover, place } from './Popover';
+
+const rect = (left: number, top: number, w: number, h: number): Rect => ({ left, top, right: left + w, bottom: top + h });
+
+/** The Customize button's box in a window `vw` wide (the header's right end). */
+const customizeAt = (vw: number): Rect => rect(vw - 147, 63, 126, 36);
+
+describe('place: under the trigger, its edge on the trigger’s, 8 px from the window’s edge at least', () => {
+  for (const vw of [1280, 800, 640]) {
+    it(`at ${vw} px wide the Customize menu hangs 6 px under its button, its right edge on the button’s`, () => {
+      expect(place(customizeAt(vw), 'end', vw)).toEqual({ '--pop-y': '105px', '--pop-x': '21px', right: '21px' });
+    });
+  }
+
+  it('start-aligned: its left edge on the trigger’s', () => {
+    expect(place(rect(177, 60, 34, 34), 'start', 1280)).toEqual({ '--pop-y': '100px', '--pop-x': '177px', left: '177px' });
+  });
+
+  it('never closer than 8 px to the window’s edge on its own side', () => {
+    expect(place(rect(2, 60, 30, 30), 'start', 640).left).toBe('8px');
+    expect(place(rect(610, 60, 30, 30), 'end', 640).right).toBe('8px');
+  });
+
+  it('no anchor: the bottom-right corner, above the status bar, with no top', () => {
+    expect(place(null, 'end', 640)).toEqual({ right: '17px', bottom: 'calc(var(--k-size-statusbar) + 17px)' });
+  });
+});
+
+describe('shell.css caps every popover to the room it has', () => {
+  // The file itself (Vitest hands a test an empty module for an imported stylesheet).
+  const css = readFileSync(path.join((import.meta as unknown as { dirname: string }).dirname, 'shell.css'), 'utf8').replace(/\r\n/g, '\n');
+  const rule = (selector: string): string => {
+    const m = new RegExp(`(?:^|\\n)${selector.replace('.', '\\.')} \\{([^}]*)\\}`).exec(css);
+    if (!m) throw new Error(`no rule ${selector}`);
+    return m[1].replace(/\/\*[\s\S]*?\*\//g, '');
+  };
+
+  it('.pop: its top under the trigger, no taller than down to 8 px above the window’s bottom, scrolling inside', () => {
+    const pop = rule('.pop');
+    expect(pop).toMatch(/top: var\(--pop-y, auto\);/);
+    expect(pop).toMatch(/max-height: calc\(100vh - var\(--pop-y, 8px\) - 8px\);/);
+    expect(pop).toMatch(/overflow-y: auto;/);
+  });
+
+  it('.pop: no wider than the room to 8 px from the window’s other edge', () => {
+    expect(rule('.pop')).toMatch(/max-width: calc\(100vw - var\(--pop-x, 8px\) - 8px\);/);
+  });
+
+  it('the queue keeps its own caps and takes the room under its trigger too', () => {
+    expect(rule('.queue')).toMatch(/max-height: min\(640px, calc\(100vh - var\(--pop-y, 0px\) - 8px\), /);
+  });
+});
+
+describe('the popover', () => {
+  let unmount: (() => void) | null = null;
+  afterEach(() => {
+    unmount?.();
+    unmount = null;
+  });
+
+  function menu(n: number, anchor: Rect | null): HTMLElement {
+    const m = mount(
+      <Popover anchor={anchor} align="end" role="menu" label="Test" class="menu" trigger="test" onClose={() => {}}>
+        {Array.from({ length: n }, (_, i) => (
+          <button type="button" role="menuitem" class="menu-row" key={i}>
+            Row {i}
+          </button>
+        ))}
+      </Popover>,
+    );
+    unmount = m.unmount;
+    return m.root.querySelector<HTMLElement>('.pop')!;
+  }
+
+  it('carries its place on its style', () => {
+    const pop = menu(3, rect(500, 63, 120, 36));
+    expect(pop.style.getPropertyValue('--pop-y')).toBe('105px');
+    expect(pop.style.getPropertyValue('--pop-x')).toBe(`${innerWidth - 620}px`);
+    expect(pop.style.right).toBe(`${innerWidth - 620}px`);
+  });
+
+  it('the arrow keys scroll the row they focus into view; Home goes back to the top, with its title', () => {
+    const into = vi.fn();
+    (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView = into;
+    try {
+      const pop = menu(16, customizeAt(640));
+      const rows = [...pop.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+      expect(document.activeElement).toBe(rows[0]);
+      pop.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+      expect(document.activeElement).toBe(rows[15]);
+      expect(into).toHaveBeenLastCalledWith({ block: 'nearest' });
+      expect(into.mock.contexts.at(-1)).toBe(rows[15]);
+      pop.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+      expect(into.mock.contexts.at(-1)).toBe(rows[14]);
+      pop.scrollTop = 200;
+      pop.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+      expect(document.activeElement).toBe(rows[0]);
+      expect(pop.scrollTop).toBe(0);
+    } finally {
+      delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+});

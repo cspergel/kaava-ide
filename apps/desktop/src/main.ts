@@ -41,7 +41,8 @@ import { RECENT_KEY, loadRecent, pushRecent, type KeyValue, type ProjectKey } fr
 import type { SessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
 import { bindTabState, tabParts } from './ui/tabState';
-import { nearestPane, openSplit, paneOf, replacePane, setLocked, typeIn, watchOnly, type Arrangement, type Direction, type PaneIndex, type Split } from './split';
+import { ARRANGEMENT_FOR, BOXES, arrange, keyArrangement, nearestPane, openSplit, paneOf, removePaneAt, replacePane, setLocked, typeIn, watchOnly, type Arrangement, type Direction, type PaneIndex, type Split } from './split';
+import { chipColour, chipFor } from './state/chips';
 import { isDragRegion } from './ui/Caption';
 import { FALLBACK_FONT, fontOptions, isTerminalFont, sameFont, type TerminalFont } from './terminalFont';
 import { CLAUDE_HINT_KEY, TERMINAL_COLORS_KEY, resolveColors, schemesOf, storedTerminalColors, type ResolvedColors, type TerminalColors } from './terminalColors';
@@ -76,7 +77,13 @@ interface Tab {
   fittedTo: { w: number; h: number };
   /** The key of the terminal colours it was last given (a hidden tab is given new ones when next shown). */
   colorsKey: string;
+  /** Its terminal's number in its project (state/chips.ts), on its button as a chip. */
+  chip: number;
 }
+
+/** A tab dragged onto a pane: its session id, under this type (the drop is a tab's, not a file's). */
+const TAB_DRAG = 'application/x-kaava-tab';
+const isTabDrag = (ev: Event): boolean => !!(ev as DragEvent).dataTransfer?.types.includes(TAB_DRAG);
 
 /** What main.ts reads of xterm.js's internals: its core's user-input event (Watch only). */
 interface XtermInternals {
@@ -226,10 +233,10 @@ const applyCaretBlink = (ms: number | null): void => {
 invoke<number | null>('caret_blink').then(applyCaretBlink, (err: unknown) => console.warn('could not read the caret blink setting', err));
 /** The tab shown, or in a split the one in the typing pane (the last one that typed, while none does). */
 let active: Tab | null = null;
-/** The two-pane split (split.ts), or null: one tab shown. It lasts for this run only (Phase 1 saves it). */
+/** The split (split.ts: two to four panes), or null: one tab shown. Kept with the layout (`save_layout`). */
 let split: Split<Tab> | null = null;
-/** The tabs on screen: the split's two, or the one shown. Both stream; neither is paused. */
-const shownTabs = (): Tab[] => (split ? [split.panes[0], split.panes[1]] : active ? [active] : []);
+/** The tabs on screen: the split's panes, or the one shown. Each streams; none is paused. */
+const shownTabs = (): Tab[] => (split ? [...split.panes] : active ? [active] : []);
 const isShown = (tab: Tab): boolean => (split ? paneOf(split, tab) !== null : tab === active);
 let socket: WebSocket | null = null;
 /** The token of the endpoint the current socket was opened with. */
@@ -557,7 +564,8 @@ function createTab(info: SessionInfo): Tab {
     pane.addEventListener(
       type,
       (ev) => {
-        if (!watchOnly(split, tab)) return;
+        // A tab dragged onto the pane is not input: it is shown there (below, on #terminal).
+        if (!watchOnly(split, tab) || isTabDrag(ev)) return;
         ev.preventDefault();
         ev.stopImmediatePropagation();
       },
@@ -611,13 +619,31 @@ function createTab(info: SessionInfo): Tab {
   close.className = 'close';
   close.textContent = '×';
   close.title = 'Kill session (click again to close an exited tab)';
+  // Its terminal's chip: the lowest number free in its project (or the one a relaunch kept for it).
+  const chipNo = chipFor(order.filter((t) => t.project === project).map((t) => t.chip), kept?.layout?.chips?.[info.key ?? '']);
+  const chip = document.createElement('span');
+  chip.className = `chip c${chipColour(chipNo)}`;
+  chip.textContent = String(chipNo);
+  chip.setAttribute('aria-hidden', 'true');
   button.append(label, close);
   button.hidden = store.current.peek() !== null && project !== store.current.peek();
+  // Dragged onto a pane, it is shown there; a right-click offers Show in pane 1 to 4.
+  button.draggable = true;
+  button.addEventListener('dragstart', (ev) => {
+    ev.dataTransfer?.setData(TAB_DRAG, String(id));
+    if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move';
+  });
+  button.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    const { clientX: x, clientY: y } = ev;
+    store.overlay.value = { kind: 'tab', anchor: { top: y, bottom: y, left: x, right: x }, session: id };
+  });
   tabsEl.appendChild(button);
   // The state glyph and word, kept by one signals effect on this same button.
   const unbind = bindTabState(tabParts(button, info.program), store, id);
+  button.prepend(chip);
 
-  const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false, project, activity: false, unbind, drewOutput: false, font: terminalFont, fittedTo: { w: -1, h: -1 }, colorsKey: colors.key };
+  const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false, project, activity: false, unbind, drewOutput: false, font: terminalFont, fittedTo: { w: -1, h: -1 }, colorsKey: colors.key, chip: chipNo };
   // A snapshot is drawn at the size it was taken at; once it is, the tab shown is fitted to its
   // pane (xterm.js reflows it; the supervisor's engine does the same when the resize reaches it),
   // and the PTY is told at once if that changed the size. A hidden tab is fitted when shown.
@@ -675,12 +701,18 @@ function scheduleLayoutSave(): void {
       const folder = store.model.get(t.project)?.folder ?? t.view.info.cwd;
       tabsNow.push({ position: tabsNow.length, session_key: key, ...(folder ? { project: folder } : {}) });
     }
-    const paneKeys = split ? [keyOf(split.panes[0]), keyOf(split.panes[1])] : null;
+    const paneKeys = split ? split.panes.map(keyOf) : [];
+    const chips: Record<string, number> = {};
+    for (const t of order) {
+      const key = keyOf(t);
+      if (key !== null) chips[key] = t.chip;
+    }
     const record: LayoutRecord = {
       v: 1,
       preset: store.layout.peek(),
-      split: split && paneKeys && paneKeys[0] && paneKeys[1] ? { arrangement: split.arrangement, panes: [paneKeys[0], paneKeys[1]], typing: split.typing, locked: [split.locked[0], split.locked[1]] } : null,
+      split: split && paneKeys.every((k) => k !== null) ? { arrangement: split.arrangement, panes: paneKeys as string[], typing: split.typing, locked: [...split.locked] } : null,
       shown: active ? keyOf(active) : null,
+      chips,
     };
     const m = msg.saveLayout(STATE_CLIENT, tabsNow, record);
     const text = JSON.stringify(m);
@@ -697,7 +729,7 @@ function syncSessions(): void {
     (t): SessionFacts => ({
       id: t.view.info.session_id, title: t.view.info.title, program: t.view.info.program, folder: t.view.info.cwd ?? null, project: t.project,
       alive: t.view.info.alive && !t.orphan, exitCode: t.view.info.exit_code, orphan: t.orphan,
-      saveScreen: t.view.info.save_screen !== false,
+      saveScreen: t.view.info.save_screen !== false, chip: t.chip,
       ...(t.view.info.restored?.screen === 'saved' && t.view.info.restored.saved_at != null ? { savedAt: t.view.info.restored.saved_at } : {}),
     }),
   );
@@ -721,14 +753,11 @@ function answered(tab: Tab): void {
   }
 }
 
-/** The panes' size when the shown terminal was last fitted. */
-let fitted = { w: -1, h: -1 };
 /** Fits `tab`'s terminal to its pane (counted for the perf harness, K5). */
 function fitTab(tab: Tab): void {
   counters.fit++;
   tab.fit.fit();
   tab.fittedTo = { w: tab.pane.clientWidth, h: tab.pane.clientHeight };
-  if (isShown(tab)) fitted = { w: panesEl.clientWidth, h: panesEl.clientHeight };
 }
 
 /** Whether `tab`'s pane is not the size it was last fitted at. */
@@ -747,10 +776,8 @@ function removeTab(tab: Tab): void {
   syncSessions();
   const pane = paneOf(split, tab);
   if (split && pane !== null) {
-    // The other pane's session stays, alone.
-    const keep = split.panes[pane === 0 ? 1 : 0];
-    split = null;
-    show(keep, [keep], performance.now(), 'kaava:switch');
+    // The other panes' sessions stay on screen.
+    leavePane(pane, shownTabs().filter((t) => t !== tab));
     return;
   }
   if (active === tab) {
@@ -867,11 +894,11 @@ function show(tab: Tab, before: readonly Tab[], clicked: number, measure: string
   sendFocus();
 }
 
-/** The status model is told what is on screen: the tab shown, and the split's other pane beside it. */
+/** The status model is told what is on screen: the tab shown, and the split's other panes beside it. */
 function feedShown(): void {
   if (!active) return;
-  const beside = split ? split.panes[split.panes[0] === active ? 1 : 0] : null;
-  store.feed({ type: 'shown', at: Date.now(), session: active.view.info.session_id, ...(beside ? { beside: beside.view.info.session_id } : {}) });
+  const beside = shownTabs().filter((t) => t !== active).map((t) => t.view.info.session_id);
+  store.feed({ type: 'shown', at: Date.now(), session: active.view.info.session_id, ...(beside.length ? { beside } : {}) });
 }
 
 /** The keyboard to the typing pane's terminal; nowhere while every pane is Watch only. */
@@ -884,8 +911,9 @@ function focusTyping(): void {
   active?.term.focus();
 }
 
-/** The split's panes on the page (#panes and the pane headers' `store.split`). */
+/** The split's panes on the page (#panes, each pane's place, and the pane headers' `store.split`). */
 function layoutPanes(): void {
+  scheduleLayoutSave();
   if (split) {
     panesEl.dataset.split = split.arrangement;
     if (terminalEl) terminalEl.dataset.split = split.arrangement;
@@ -895,9 +923,10 @@ function layoutPanes(): void {
   }
   for (const t of order) {
     const pane = paneOf(split, t);
-    t.pane.classList.toggle('split-a', pane === 0);
-    t.pane.classList.toggle('split-b', pane === 1);
-    // The pane that does not type: its screen dimmed (fx.paneDim, a static opacity).
+    for (let i = 0; i < 4; i++) t.pane.classList.toggle(`split-${'abcd'[i]}`, pane === i);
+    // Its place: a box of the arrangement's 6 x 2 grid (split.ts BOXES; styles.css does the rest).
+    if (pane !== null) BOXES[split!.arrangement][pane].forEach((v, i) => t.pane.style.setProperty(`--${'xywh'[i]}`, String(v)));
+    // The panes that do not type: their screens dimmed (fx.paneDim, a static opacity).
     t.pane.classList.toggle('dim', pane !== null && pane !== split!.typing);
     t.pane.classList.toggle('watch-only', watchOnly(split, t));
   }
@@ -905,7 +934,7 @@ function layoutPanes(): void {
   store.split.value = split
     ? {
         arrangement: split.arrangement,
-        panes: [0, 1].map((i) => ({ session: split!.panes[i].view.info.session_id, locked: split!.locked[i] })) as [SplitPaneView, SplitPaneView],
+        panes: split.panes.map((t, i) => ({ session: t.view.info.session_id, locked: split!.locked[i] })),
         typing: split.typing,
         notice,
       }
@@ -945,30 +974,59 @@ function refuseWatchOnly(pane: PaneIndex): void {
   focusTyping();
 }
 
-/** Split ▾ and Alt+Shift+Plus / Minus: two panes, side by side or stacked; null: one session. */
+/** The current project's tabs that can go into a pane, from the one after `from` on, wrapping around. */
+function tabsAfter(from: Tab): Tab[] {
+  const here = order.filter((t) => t.project === from.project && !t.orphan);
+  const at = here.indexOf(from);
+  return [...here.slice(at + 1), ...here.slice(0, Math.max(0, at))];
+}
+
+/**
+ * `next` on screen with the keyboard where it says (or, while every pane is Watch only, on `keep`
+ * if it stays on screen), after `before` was: what left is paused, what came is resumed.
+ */
+function showSplit(next: Split<Tab> | null, keep: Tab, before: readonly Tab[]): void {
+  split = next;
+  const typing = next && next.typing !== null ? next.panes[next.typing] : next && !next.panes.includes(keep) ? next.panes[0] : keep;
+  show(typing, before, performance.now(), 'kaava:switch');
+}
+
+/**
+ * Split ▾ and Alt+Shift+Plus / Minus: two to four panes (split.ts); null: one session. A pane more
+ * takes the next tab of the project not on screen; a pane fewer lets the last ones go (the typing
+ * pane's session stays). The same sessions in another arrangement: nothing paused or resumed, and
+ * only a pane whose size changed is fitted again.
+ */
 function setSplit(arrangement: Arrangement | null): void {
+  if (!active) return;
   if (arrangement === null) {
-    if (!split || !active) return;
-    const before = shownTabs();
-    split = null;
-    show(active, before, performance.now(), 'kaava:switch');
+    if (split) showSplit(null, active, shownTabs());
     return;
   }
-  if (split) {
-    if (split.arrangement === arrangement) return;
-    split = { ...split, arrangement };
+  if (active.orphan || split?.arrangement === arrangement) return;
+  const next = arrange(split ?? openSplit(arrangement, active), arrangement, tabsAfter(active));
+  if (!next) return;
+  if (split && next.panes.length === split.panes.length) {
+    split = next;
     layoutPanes();
-    for (const t of shownTabs()) fitTab(t);
+    for (const t of shownTabs()) if (paneResized(t)) fitTab(t);
     return;
   }
-  if (!active || active.orphan) return;
-  const project = active.project;
-  // The next tab of the project goes into the second pane; with none, there is no split.
-  const second = stepTab(order.filter((t) => t.project === project && !t.orphan), active, 1);
-  if (!second || second === active) return;
-  const before = shownTabs();
-  split = openSplit(arrangement, active, second);
-  show(active, before, performance.now(), 'kaava:switch');
+  showSplit(next, active, shownTabs());
+}
+
+/**
+ * Shows `tab` in pane `pane` (store.ts `showIn`): one on screen swaps with the one there (split.ts
+ * `replacePane`); a pane past the last makes the split as big (the panes between take the
+ * project's next tabs not on screen); pane 0 with no split shows it alone. A tab of another project
+ * is shown first (that ends the split).
+ */
+function showIn(tab: Tab, pane: PaneIndex): void {
+  if (tab.project !== active?.project || (!split && pane === 0)) activate(tab);
+  if ((!split && pane === 0) || !active || tab.orphan) return;
+  let next: Split<Tab> | null = split ?? openSplit('side', active);
+  if (pane >= next.panes.length) next = arrange(next, ARRANGEMENT_FOR[pane + 1], [tab, ...tabsAfter(active)]);
+  if (next) showSplit(replacePane(next, pane, tab), active, shownTabs());
 }
 
 /** Pane `pane` Watch only, or not (its lock button, its ⋯ menu). */
@@ -983,13 +1041,11 @@ function lockPane(pane: PaneIndex, locked: boolean): void {
   focusTyping();
 }
 
-/** Remove from split: the other pane's session stays on screen alone; this one keeps running. */
-function removePane(pane: PaneIndex): void {
+/** Pane `pane` leaves the split (Remove from split, or its tab closed): the others stay on screen. */
+function leavePane(pane: PaneIndex, before = shownTabs()): void {
   if (!split) return;
-  const before = shownTabs();
-  const keep = split.panes[pane === 0 ? 1 : 0];
-  split = null;
-  show(keep, before, performance.now(), 'kaava:switch');
+  const next = removePaneAt(split, pane);
+  showSplit(next, split.panes[pane === 0 ? 1 : 0], before);
 }
 
 /** The tab left is hidden: paused, unless it has ended or does not stream. */
@@ -1149,7 +1205,12 @@ function appAction(action: AppAction): void {
     return;
   }
   if (action === 'splitSide' || action === 'splitStacked') {
-    setSplit(action === 'splitSide' ? 'side' : 'stacked');
+    const next = keyArrangement(split?.arrangement ?? null, action === 'splitSide' ? 'plus' : 'minus');
+    if (next) setSplit(next);
+    return;
+  }
+  if (action.startsWith('inPane')) {
+    if (split && active) showIn(active, Number(action.slice(6)) - 1);
     return;
   }
   if (action === 'paneLeft' || action === 'paneRight' || action === 'paneUp' || action === 'paneDown') {
@@ -1229,11 +1290,14 @@ function restoreLayout(record: LayoutRecord | null): void {
   }
   const byKey = (key: string | null): Tab | undefined => (key === null ? undefined : order.find((t) => !t.orphan && t.view.info.key === key));
   const shown = byKey(record.shown);
-  const panes = record.split ? [byKey(record.split.panes[0]), byKey(record.split.panes[1])] : null;
-  if (record.split && panes && panes[0] && panes[1] && panes[0].project === panes[1].project) {
-    const typing = record.split.typing;
-    split = { arrangement: record.split.arrangement, panes: [panes[0], panes[1]], typing, locked: [record.split.locked[0], record.split.locked[1]] };
-    show(typing !== null ? split.panes[typing] : panes[0], shownTabs(), performance.now(), 'kaava:switch');
+  // The split, with the panes whose tabs came back (all of one project); fewer panes if some did not.
+  const r = record.split;
+  const panes = r ? r.panes.map(byKey) : [];
+  const back = panes.flatMap((t, i) => (t && t.project === panes.find(Boolean)?.project ? [i] : []));
+  if (r && back.length >= 2) {
+    const typing = r.typing !== null && back.includes(r.typing) ? back.indexOf(r.typing) : null;
+    const next: Split<Tab> = { arrangement: back.length === r.panes.length ? r.arrangement : ARRANGEMENT_FOR[back.length], panes: back.map((i) => panes[i]!), typing, locked: back.map((i) => r.locked[i]) };
+    showSplit(typing === null && next.locked.includes(false) ? setLocked(next, next.locked.indexOf(false), false) : next, next.panes[0], shownTabs());
   } else if (shown) {
     show(shown, shownTabs(), performance.now(), 'kaava:switch');
   }
@@ -1630,6 +1694,7 @@ const actions: Actions = {
     store.recent.value = pushRecent(storage, f);
     openProject(project);
   },
+  pickFolder: () => invoke<string | null>('pick_folder', { start: store.recent.peek()[0] ?? null }).catch((err: unknown) => (warnWindow(err), null)),
   focusTerminal: () => focusTyping(),
   setLayout: (layout) => {
     if (store.layout.peek() === layout) return;
@@ -1642,15 +1707,20 @@ const actions: Actions = {
         /* storage unavailable: the preset lasts for this run */
       }
     }
-    // Instant (DESIGN §4): the grid changes now, and the shown terminal is fitted once.
+    // Instant (DESIGN §4): the grid changes now (every pane on screen changes size), and each
+    // terminal on screen is fitted once.
     applyLayout(layout);
     for (const t of shownTabs()) fitTab(t);
     scheduleHiddenRefit();
   },
   setSplit,
+  showIn: (id, pane) => {
+    const tab = order.find((t) => t.view.info.session_id === id);
+    if (tab) showIn(tab, pane);
+  },
   typeIn: (pane) => typeInPane(pane),
   lockPane,
-  removePane,
+  removePane: (pane) => leavePane(pane),
   // The theme and the ambient light are CSS (tokens.css by `data-theme`, shell.css by
   // `data-ambient`): nothing is refitted. The terminal's colours follow the theme with Match theme.
   setTheme: (theme: Theme) => {
@@ -1742,9 +1812,44 @@ darkQuery?.addEventListener?.('change', (e) => {
 window.addEventListener('focus', () => store.feed({ type: 'windowFocus', at: Date.now(), focused: true }));
 window.addEventListener('blur', () => store.feed({ type: 'windowFocus', at: Date.now(), focused: false }));
 mountChrome(store, actions);
-// The window or the chrome's grid changed the panes' size: the shown terminal is fitted, once per
-// size (a layout switch has fitted it already).
+// The window or the chrome's grid changed the panes' size: each terminal on screen whose pane is
+// not the size it was fitted at is fitted, once per size (a layout switch has fitted it already).
 new ResizeObserver(() => {
-  if (active && (panesEl.clientWidth !== fitted.w || panesEl.clientHeight !== fitted.h)) for (const t of shownTabs()) fitTab(t);
+  for (const t of shownTabs()) if (paneResized(t)) fitTab(t);
 }).observe(panesEl);
+// A tab dragged onto a pane (its header or its screen) is shown there (`showIn`); with no split,
+// onto the terminal. The pane it would go to is outlined while it is over it.
+/** The pane under `target` a dropped tab would be shown in, or null. */
+function dropTarget(target: EventTarget | null): PaneIndex | null {
+  const el = target instanceof Element ? target : null;
+  const cell = el?.closest<HTMLElement>('[data-pane]');
+  if (cell) return Number(cell.dataset.pane);
+  const pane = el?.closest('.pane');
+  const tab = pane ? order.find((t) => t.pane === pane) : undefined;
+  return tab && isShown(tab) ? (paneOf(split, tab) ?? 0) : null;
+}
+let dropOn: HTMLElement | null = null;
+const markDrop = (el: HTMLElement | null): void => {
+  if (dropOn === el) return;
+  dropOn?.classList.remove('drop');
+  dropOn = el;
+  el?.classList.add('drop');
+};
+terminalEl?.addEventListener('dragover', (ev) => {
+  const at = isTabDrag(ev) ? dropTarget(ev.target) : null;
+  markDrop(at === null ? null : ((split ? split.panes[at] : active)?.pane ?? null));
+  if (at === null) return;
+  ev.preventDefault();
+  ev.dataTransfer!.dropEffect = 'move';
+});
+terminalEl?.addEventListener('dragleave', (ev) => {
+  if (!terminalEl.contains(ev.relatedTarget as Node | null)) markDrop(null);
+});
+terminalEl?.addEventListener('drop', (ev) => {
+  markDrop(null);
+  const at = isTabDrag(ev) ? dropTarget(ev.target) : null;
+  if (at === null) return;
+  ev.preventDefault();
+  actions.showIn(Number(ev.dataTransfer!.getData(TAB_DRAG)), at);
+});
 void connect('launch');

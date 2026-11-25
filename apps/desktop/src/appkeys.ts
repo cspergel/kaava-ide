@@ -1,7 +1,10 @@
 // The keys Kaava takes from the terminal (DESIGN §9, plan Task 12). Windows Terminal takes the same
 // ones, so the shell never saw them there either. Every other key reaches the PTY exactly as
 // before: Ctrl+K, plain Ctrl+letter, every Ctrl+Alt chord (AltGr included), and Alt+Arrow while
-// there is no split. Alt+Shift+Plus and Alt+Shift+Minus split (Task 15), as in Windows Terminal. appkeys.test.ts checks that exhaustively against keyhandler.ts.
+// there is no split. Alt+Shift+Plus and Alt+Shift+Minus split (Task 15), as in Windows Terminal.
+// While split, Alt+1 to Alt+4 put the current tab in that pane (Windows Terminal binds no Alt+digit;
+// the shells' digit-argument, readline's and PSReadLine's Alt+0…9, keeps them while not split).
+// appkeys.test.ts checks that exhaustively against keyhandler.ts.
 //
 // Keys are matched by their Windows virtual-key code, as Windows Terminal binds them, and by
 // exact modifiers: Ctrl+Shift+Alt+Tab is not Ctrl+Shift+Tab.
@@ -20,7 +23,12 @@ export type AppAction =
   | 'paneLeft'
   | 'paneRight'
   | 'paneUp'
-  | 'paneDown';
+  | 'paneDown'
+  /** Alt+1 to Alt+4, only while split: the current tab into that pane (swapping with the one there). */
+  | 'inPane1'
+  | 'inPane2'
+  | 'inPane3'
+  | 'inPane4';
 
 export interface AppKeyContext {
   /** A split is open (Task 15): only then are Alt+Arrow Kaava's. */
@@ -49,7 +57,7 @@ export function appKey(ev: KeyLike, ctx: AppKeyContext): AppAction | null {
   if (ev.keyCode === VK_J && m === 'CS') return 'attention';
   if (ev.keyCode === VK_OEM_PLUS && m === 'SA') return 'splitSide';
   if (ev.keyCode === VK_OEM_MINUS && m === 'SA') return 'splitStacked';
-  if (ctx.split && m === 'A') return ARROWS[ev.keyCode] ?? null;
+  if (ctx.split && m === 'A') return ARROWS[ev.keyCode] ?? (ev.keyCode >= 0x31 && ev.keyCode <= 0x34 ? (`inPane${ev.keyCode - 0x30}` as AppAction) : null);
   return null;
 }
 

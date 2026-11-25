@@ -1,7 +1,7 @@
 // The Workspaces sidebar: one row per project (the folders sessions run in, ProjectRow), keyed by
 // project so a row keeps its element (and a running arrival animation) whatever changes around
 // it, and the + that opens the path box (in the overlay layer): a folder to open as a project,
-// with the recent folders.
+// typed or picked with Browse… (Windows' folder picker), with the recent folders.
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
 import type { Actions, Store } from '../state/store';
@@ -42,8 +42,11 @@ export function Sidebar({ store, actions }: { store: Store; actions: Actions }):
   );
 }
 
-/** A folder path box (no folder dialog: that would need a plugin), and the recent folders. */
-export function PathBox({ recent, onOpen }: { recent: readonly string[]; onOpen: (folder: string) => void }): JSX.Element {
+/**
+ * A folder path box with Browse… (Windows' own folder picker, `browse`: lib.rs `pick_folder`, modal
+ * to the window), and the recent folders. A folder picked opens as Enter does; a cancel does nothing.
+ */
+export function PathBox({ recent, onOpen, browse }: { recent: readonly string[]; onOpen: (folder: string) => void; browse: () => Promise<string | null> }): JSX.Element {
   const [value, setValue] = useState('');
   const input = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => input.current?.focus(), []);
@@ -55,14 +58,19 @@ export function PathBox({ recent, onOpen }: { recent: readonly string[]; onOpen:
         if (value.trim()) onOpen(value.trim());
       }}
     >
-      <input
-        aria-label="Folder to open as a project"
-        placeholder="C:\path\to\project"
-        spellcheck={false}
-        ref={input}
-        value={value}
-        onInput={(e) => setValue((e.currentTarget as HTMLInputElement).value)}
-      />
+      <div class="pathrow">
+        <input
+          aria-label="Folder to open as a project"
+          placeholder="C:\path\to\project"
+          spellcheck={false}
+          ref={input}
+          value={value}
+          onInput={(e) => setValue((e.currentTarget as HTMLInputElement).value)}
+        />
+        <button type="button" class="btn" onClick={() => void browse().then((f) => f && onOpen(f))}>
+          Browse…
+        </button>
+      </div>
       {recent.length > 0 ? (
         <ul class="recent" aria-label="Recent folders">
           {recent.map((f) => (

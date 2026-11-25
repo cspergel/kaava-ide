@@ -6,7 +6,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeSocket, session, startApp, stubApp } from './testing/fake-socket';
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async (cmd: string) => (cmd === 'caret_blink' ? 530 : { port: 1, token: 'tok' })) }));
+/** What the folder picker (`pick_folder`) answers, and what it was asked. */
+const picker = vi.hoisted(() => ({ reply: null as string | null, asked: [] as unknown[] }));
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: vi.fn(async (cmd: string, args?: unknown) => {
+    if (cmd === 'pick_folder') {
+      picker.asked.push(args);
+      return picker.reply;
+    }
+    return cmd === 'caret_blink' ? 530 : { port: 1, token: 'tok' };
+  }),
+}));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
 
 const A = 'C:\\Work\\Alpha';
@@ -144,6 +154,42 @@ describe('a project row shows that project', () => {
     newSession('New Claude session');
     expect(ws.sent.at(-1)).toMatchObject({ type: 'spawn', program: 'claude', cwd: 'D:\\New\\Gamma' });
     expect(JSON.parse(localStorage.getItem('kaava.projects.recent')!)).toEqual(['D:\\New\\Gamma']);
+  });
+
+  /** The sidebar's +, then the path box's Browse…, with the picker answering `reply`. */
+  async function browse(reply: string | null): Promise<void> {
+    picker.reply = reply;
+    picker.asked = [];
+    document.querySelector<HTMLButtonElement>('#sidebar [aria-label="Open a folder as a project"]')!.click();
+    const button = [...document.querySelectorAll<HTMLButtonElement>('#overlays .pathbox button')].find((b) => b.textContent === 'Browse…')!;
+    button.click();
+    await vi.waitFor(() => expect(picker.asked).toHaveLength(1));
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  }
+
+  it('Browse… asks Windows’ folder picker, starting from the folder opened last; the folder picked opens as a project', async () => {
+    localStorage.setItem('kaava.projects.recent', JSON.stringify(['D:\\Code\\Old']));
+    const ws = await twoProjects();
+    const from = ws.sent.length;
+    await browse('D:\\Code\\Gamma');
+    expect(picker.asked).toEqual([{ start: 'D:\\Code\\Old' }]);
+    await vi.waitFor(() => expect(row('Gamma').getAttribute('aria-current')).toBe('true'));
+    expect(ws.since(from)).toEqual(['pause 1']);
+    expect(document.querySelector('#overlays .pathbox'), 'the path box closed').toBeNull();
+    expect(JSON.parse(localStorage.getItem('kaava.projects.recent')!)).toEqual(['D:\\Code\\Gamma', 'D:\\Code\\Old']);
+  });
+
+  it('a cancelled pick changes nothing: the path box stays open, the project stays', async () => {
+    localStorage.clear();
+    const ws = await twoProjects();
+    const from = ws.sent.length;
+    const current = projectRows().find((r) => r.getAttribute('aria-current') === 'true');
+    await browse(null);
+    expect(picker.asked).toEqual([{ start: null }]);
+    expect(ws.since(from)).toEqual([]);
+    expect(projectRows()).toHaveLength(2);
+    expect(projectRows().find((r) => r.getAttribute('aria-current') === 'true')).toBe(current);
+    expect(document.querySelector('#overlays .pathbox'), 'still open').not.toBeNull();
   });
 });
 

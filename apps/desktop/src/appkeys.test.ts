@@ -38,6 +38,9 @@ function listed(code: string, m: (typeof MODS)[number], split: boolean): AppActi
   if (code === 'Minus' && exactly(false, true, true)) return 'splitStacked';
   const pane: Record<string, AppAction> = { ArrowLeft: 'paneLeft', ArrowRight: 'paneRight', ArrowUp: 'paneUp', ArrowDown: 'paneDown' };
   if (split && code in pane && exactly(false, false, true)) return pane[code];
+  // The multi-pane layouts: Alt+1 to Alt+4 (the main keyboard's digits), only while split.
+  const into: Record<string, AppAction> = { Digit1: 'inPane1', Digit2: 'inPane2', Digit3: 'inPane3', Digit4: 'inPane4' };
+  if (split && code in into && exactly(false, false, true)) return into[code];
   return null;
 }
 
@@ -72,8 +75,8 @@ describe('the app keys, against every other key', () => {
     }
     expect(checked).toBeGreaterThan(40_000);
     // Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Shift+J (each split or not); the four Alt+Arrows while split;
-    // Alt+Shift+Plus and Alt+Shift+Minus, split or not.
-    expect(taken.size).toBe(3 + 3 + 4 + 4);
+    // Alt+Shift+Plus and Alt+Shift+Minus, split or not; Alt+1 to Alt+4 while split.
+    expect(taken.size).toBe(3 + 3 + 4 + 4 + 4);
   });
 
   it('Alt+Left is the PTY\'s until a split is open', () => {
@@ -81,6 +84,14 @@ describe('the app keys, against every other key', () => {
     expect(decideKey(altLeft, false, true, null, { split: false })).toEqual(decideKey(altLeft, false, true, null));
     expect(decideKey(altLeft, false, true, null, { split: false }).do).toBe('send');
     expect(decideKey(altLeft, false, true, null, { split: true })).toEqual({ do: 'app', action: 'paneLeft' });
+  });
+
+  it('Alt+1 to Alt+4 are the PTY\'s (readline and PSReadLine digit-argument) until a split is open; Alt+5 and the numpad stay the PTY\'s', () => {
+    const alt = (code: string, keyCode: number): KeyLike => ({ type: 'keydown', key: code.slice(-1), code, keyCode, ctrlKey: false, shiftKey: false, altKey: true, metaKey: false });
+    expect(decideKey(alt('Digit3', 0x33), false, true, null, { split: false })).toEqual(decideKey(alt('Digit3', 0x33), false, true, null));
+    expect(decideKey(alt('Digit3', 0x33), false, true, null, { split: true })).toEqual({ do: 'app', action: 'inPane3' });
+    expect(decideKey(alt('Digit5', 0x35), false, true, null, { split: true })).toEqual(decideKey(alt('Digit5', 0x35), false, true, null));
+    expect(decideKey(alt('Numpad1', 0x61), false, true, null, { split: true })).toEqual(decideKey(alt('Numpad1', 0x61), false, true, null));
   });
 
   it('come before the kitty encoder: with every kitty report on, Ctrl+Shift+J is still Kaava\'s', () => {

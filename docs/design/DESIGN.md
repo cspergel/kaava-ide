@@ -274,7 +274,11 @@ The project folders carry the alerts. A glance at the sidebar shows which projec
 
 Two to four sessions can be on screen at once. Only one of them takes your typing.
 
-**Arrangements.** The **Split ▾** button in the tab row, the palette, or the keys in §9 offer: **Side by side** (2), **Stacked** (2), **One + two** (3), **Grid** (4) and **One session**. An arrangement that needs more sessions than the project has is disabled. A pane can also hold a session from another project, which is why every pane header names its project.
+**Arrangements.** The **Split ▾** button in the tab row, the palette, or the keys in §9 offer: **Side by side** (2), **Stacked** (2), **One + two** (3: one large pane, two stacked beside it), **Three columns** (3), **Grid** (4) and **One session**. An arrangement that needs more sessions than the project has is disabled. A pane can also hold a session from another project, which is why every pane header names its project.
+
+**Swapping.** Any number of terminals stay open; the panes choose which are on screen. Drag a tab onto a pane (its screen or its header), right-click a tab (**Show in pane 1…4**), press **Alt+1…4** while split, or use a pane header's picker (the chip and session name, ▾: the project's terminals, each with where it is). A session already in another pane swaps with the one there, each keeping its Watch only; a pane past the split's last makes the split as big.
+
+**Terminal chips.** Each terminal of a project has a number (1, 2, 3…) in a colour (`chip.1`…`chip.6`, in turn), on its tab, its pane header and its rail card. A number stays the terminal's while it lives (a new one takes the lowest free) and comes back on a relaunch. Chips are ownership, never status: each colour is checked apart from every status colour and the accent (`build_tokens.py`). The rail lists the terminals in chip order and says which pane each is in; a Claude session's subagents and teammates go under their terminal's chip once Kaava reads its transcripts.
 
 **One pane types.** Exactly one pane receives the keyboard.
 
@@ -443,7 +447,8 @@ Kaava must never steal keys that the shell or Claude Code expects (terminal pari
 | Ctrl+1…9 | Switch to project 1…9 | chrome only |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous session tab | always (Windows Terminal parity) |
 | **Alt+←↑→↓** | Move the keyboard to the nearest split pane in that direction, skipping Watch-only panes | **only while split**; otherwise it reaches the PTY. Windows Terminal's own move-focus key |
-| Alt+Shift+Plus / Alt+Shift+Minus | Split side by side / stacked; when already split, add a pane | always (Windows Terminal's split-pane keys) |
+| Alt+Shift+Plus / Alt+Shift+Minus | Split side by side / stacked; pressed again, add a pane (Plus: three columns, then the grid; Minus: One + two, then the grid); the other key switches the arrangement | always (Windows Terminal's split-pane keys) |
+| Alt+1…4 | Put the current tab in that pane (swapping with the session there) | **only while split**; otherwise it reaches the PTY (readline's and PSReadLine's digit-argument). Windows Terminal binds no Alt+digit |
 | Alt+Shift+←↑→↓ | Resize the typing pane (not in the prototype) | only while split (Windows Terminal's resize-pane keys) |
 | (none) | Watch only, Build Map | palette rows; no default keys |
 | Esc | Close the top layer: overlay, then the task detail, then the Build Map, then Studio, then the team field. Focus returns to the input owner. | Esc is only taken when a Kaava layer is open; otherwise it reaches the PTY |
@@ -459,7 +464,7 @@ Kaava must never steal keys that the shell or Claude Code expects (terminal pari
 
 ## 10. Accessibility
 
-**Contrast targets:** WCAG AA. Text and status text ≥ 4.5:1. Focus rings, icons and control boundaries ≥ 3:1 (1.4.11). The ratios come from `tools/build_tokens.py`, which checks each colour against every UI surface (canvas, chrome, surface 1–3, hover, selected) and reports the worst case. **Re-checked 2026-11-23 for round 2** (tokens v0.3.0). The script now also checks the lit-row tints (the status colour, primary and secondary text on each), the solid badges, the edge and folder colours at 3:1, the new `status.review`, and every ANSI colour at the unfocused-pane opacity. **0 pairs fail.**
+**Contrast targets:** WCAG AA. Text and status text ≥ 4.5:1. Focus rings, icons and control boundaries ≥ 3:1 (1.4.11). The ratios come from `tools/build_tokens.py`, which checks each colour against every UI surface (canvas, chrome, surface 1–3, hover, selected, and since the second polish pass the lit end of the selected fill, `surface.selectedHi`) and reports the worst case; it also checks the quiet gold button hovered. **Re-checked 2026-11-23 for round 2** (tokens v0.3.0). The script now also checks the lit-row tints (the status colour, primary and secondary text on each), the solid badges, the edge and folder colours at 3:1, the new `status.review`, and every ANSI colour at the unfocused-pane opacity. **0 pairs fail.**
 
 | Pair (worst surface) | Dark | Light |
 |---|---|---|
@@ -508,7 +513,7 @@ All pass. `brightBlack` (dim text) is kept at AA on purpose; most terminal theme
 | Rule | Budget |
 |---|---|
 | **Idle frames** | **0 fps** from the chrome when nothing changes. The one exception is the caret blink: xterm's blink (530ms steps), stopped when the window loses focus. The prototype stops it after 6 blinks to show that it can be bounded. |
-| Allowed animated properties | `opacity` and `transform` only (compositor-only). Colour transitions on hover, at most 120ms. |
+| Allowed animated properties | `opacity` and `transform` only (compositor-only). State transitions (hover, press, selection) on colour, background colour, border colour and box-shadow, at most 120ms (`dur.fast`, 0 under reduced motion), on chrome controls only; nothing transitions on the terminal panel. |
 | Durations | fast 120ms (hover, press, exits) · base 180ms (menus, popovers, Peek, toast) · slow 240ms (Studio sheet). Entrances use exponential ease-out; exits are faster than entrances. |
 | Layout changes | **Instant.** Preset switches, panel resizes, the rail collapsing and the team field appearing are never animated, because animating them would reflow the terminal every frame. |
 | Infinite animations | **None.** No spinners that rotate forever (the tests ring is a static fraction), no shimmer, no pulsing dots, no animated gradients or backgrounds. |
@@ -516,8 +521,8 @@ All pass. `brightBlack` (dim text) is kept at AA on purpose; most terminal theme
 | Split view | Unfocused panes use a static opacity (`effect.paneDim`). Moving the keyboard between panes is instant. |
 | Build Map | Static. Redrawn only on events: a plan-file change (file watcher), a task event, a click, a scrub. Scrubbing redraws once per input event, with no tweening. |
 | Blur | **None.** No `backdrop-filter` anywhere. The palette scrim is a flat 45% tint. |
-| Glow and gradient | **Static only.** One gold frame on the panel that owns input (`shadow.activePanel`, with a vertical offset). A gold wash at 12% on the active tab and the terminal title strip. The warm corner light in the sidebar is painted once and can be turned off. |
-| Shadows | Three neutral elevation levels (cards, popovers, toast/sheet), all with vertical offset. |
+| Glow and gradient | **Static only.** One gold frame on the panel that owns input (`shadow.activePanel`, with a vertical offset). A gold wash on the terminal title strip. The warm corner light in the sidebar is painted once and can be turned off. Since the second polish pass (the user: "it feels flat"), the selected things are lit gold: the current project, tab, rail card, Terminal view, pressed preset and the empty state's tile take the selected fill (`surface.selectedHi` to `surface.selected`, text checked on both), a warm top edge (`edge.gold`) and a short gold light under them (`shadow.glow`, or a smaller one from `accent.glow` where the row is too short), always offset down, never a halo; Customize, the header's one gold control, glows the same way. The sidebar and the rail are tonal planes: a shade lighter at the top (surface 2 to 1, surface 3 to 2). **Third pass ("still flat" at a glance):** the terminal panel's frame is luminous, a 2px gold ring (`frame.hi` at its top and bottom edges and corners, `frame.lo` along the sides) with a warm outer glow (`shadow.frame`), drawn by the stage's pseudo-element under the panel, so nothing of it is in the terminal's layer; the current tab, project, rail card, Terminal view and Customize take the same gold as their border. The canvas has one static light on the app root (`canvasLight`: warm gold at the top centre, over the header), and the sidebar's corner light is now a blue-violet pool over the warm light (`ambient`); Ambient off removes both. The surfaces step further apart (chrome, surface 1–3, hover, borders), titles are bold (`fontWeight.bold`), and agent avatars are larger lit discs of their identity colour. |
+| Shadows | Neutral levels, all with vertical offset: controls (`shadow.1`: buttons, tabs, the pill), cards (`shadow.raised`: rail cards), floating planes (`shadow.2`: the rail), and the top plane (`shadow.3`: popovers, menus, the toast). Every raised surface has a 1px lit top edge (`edge.highlight`); a pressed control sinks (`shadow.pressed`); the layout switcher is a sunken well. Shadows and gradients are on chrome only, never on the terminal panel or the xterm canvas. |
 | Live previews | Peek ≤ 4 fps while open. Preview grid ≤ 2 fps per tile. Both are 0 when hidden, minimised or scrolled away. |
 | Status updates | Batched to at most 4 UI updates/s per project. Counters update in place, with no count-up animation. |
 | Reduced motion | All durations become 0; the arrival ring, row pulse, highlights and caret blink are off. |
@@ -607,11 +612,11 @@ Rendered, with today's data (`docs/plans/2026-11-24-kaava-look.md` has each task
 - **Focus** and **Agents** (Dev waits for the inspector's data);
 - the four alert surfaces of §7 and the bell; "Needs you" read from Claude Code's terminal signals, read-only;
 - the keys of §9 this step needs (Ctrl+Tab, Ctrl+Shift+J, Alt+Shift+Plus / Minus, Alt+Arrow while split);
-- **two-pane split** (§7b: side by side and stacked, one typing pane, Watch only);
+- **the split** (§7b: two to four panes, side by side, stacked, One + two, three columns and the grid; one typing pane, Watch only; swapping by drag, Show in pane N, Alt+1…4 and the pane's picker; terminal chips, kept with the layout);
 - the terminal in the user's Windows Terminal font and size (§12a), and its colours: Match theme, Always dark, or Windows Terminal's scheme (§12);
 - the comparison page, `docs/design/compare/index.html`: the app against the prototype, as counts over time.
 
-Not rendered yet: the destinations (Mission Control, Agent Room, Strategy Studio, Agent Mesh, Settings), the other session views, the command palette, Peek and the preview grid, the team message field, three- and four-pane splits and the per-project arrangement, the checkout chip, Isolate and the collision banner (§7c), the Build Map (§7d), Dev, the Snap Layouts flyout on the maximize button. Each waits for the data or the research the plan's "Deferred" table names.
+Not rendered yet: the destinations (Mission Control, Agent Room, Strategy Studio, Agent Mesh, Settings), the other session views, the command palette, Peek and the preview grid, the team message field, the per-project arrangement, the checkout chip, Isolate and the collision banner (§7c), the Build Map (§7d), Dev, the Snap Layouts flyout on the maximize button. Each waits for the data or the research the plan's "Deferred" table names.
 
 ---
 
@@ -628,7 +633,7 @@ The user's decisions (2026-11-23). They are final and are applied throughout thi
 | 5 | "Needs you" colour | **Coral-orange** (`status.attention`), distinct from the gold accent. | §7 |
 | 6 | Default preset | **New projects open in Agents** (terminal + agent rail); round 2 changed this from Focus. Focus and Dev are one click away in the status-bar switcher. The prototype opens in Agents. | §1, §2, §4 |
 | 7 | Preview grid | **Off by default** in Agents. The Previews button turns it on. | §4, §6 |
-| 8 | Ambient light | **Keep the static warm corner light.** Painted once, can be turned off in Customize → Appearance. | §3, §11 |
+| 8 | Ambient light | **Keep the static warm corner light.** Painted once, can be turned off in Customize → Appearance. (Polish 3: a blue-violet pool now sits over it in the lower left, and the canvas has a static gold light at the top centre; the same switch turns both off.) | §3, §11 |
 | 9 | Layout shortcuts | **No default global shortcuts for presets**, so Windows Terminal's Ctrl+Alt+n keeps working. Presets switch from the compact status-bar switcher, Customize → Layout & panels, and the palette. Users bind their own keys in **Customize → Layout & panels → Bind keys to presets…** | §4, §9 |
 
 **Round 2** (the user's feedback on the prototype, 2026-11-23):

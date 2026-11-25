@@ -11,6 +11,7 @@ use std::{
 
 pub mod desktop_log;
 pub mod end_session;
+pub mod folder_picker;
 pub mod placement;
 pub mod wt_font;
 pub mod wt_scheme;
@@ -144,6 +145,48 @@ async fn terminal_font() -> TerminalSettings {
 /// the window's system menu at the cursor, as Windows Terminal shows it for a right-click on its
 /// title bar. The menu is shown on the window's thread; the command the user picks (Restore,
 /// Move, Size, Minimize, Maximize, Close) is sent to the window as Windows itself would send it.
+/// The path box's Browse… (Sidebar.tsx): Windows' folder picker, modal to this window, starting
+/// beside `start` (the folder opened last) unless Windows remembers a folder of its own
+/// (folder_picker.rs). The folder picked, or `None` for a cancel. The dialog runs on a thread of its
+/// own (an STA, as it needs), never the window's, which keeps pumping its messages meanwhile; one
+/// at a time.
+#[tauri::command]
+async fn pick_folder(window: tauri::WebviewWindow, start: Option<String>) -> Option<String> {
+    #[cfg(windows)]
+    {
+        static PICKING: AtomicBool = AtomicBool::new(false);
+        let owner = match window.hwnd() {
+            Ok(hwnd) => hwnd.0 as isize,
+            Err(e) => {
+                eprintln!("could not show the folder picker: {e}");
+                return None;
+            }
+        };
+        if PICKING.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        let start = start.as_deref().and_then(folder_picker::start_folder);
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            let thread = std::thread::Builder::new().name("folder-picker".into()).spawn(move || folder_picker::pick(owner, start.as_deref()));
+            let picked = match thread {
+                Ok(thread) => thread.join().ok().flatten(),
+                Err(e) => {
+                    eprintln!("could not show the folder picker: {e}");
+                    None
+                }
+            };
+            PICKING.store(false, Ordering::Release);
+            picked
+        });
+        picked.await.ok().flatten()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, start);
+        None
+    }
+}
+
 #[tauri::command]
 fn system_menu(window: tauri::WebviewWindow) {
     #[cfg(windows)]
@@ -378,7 +421,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| focus_main_window(app)))
         .plugin(tauri_plugin_opener::init())
         .manage(Placing::default())
-        .invoke_handler(tauri::generate_handler![ensure_supervisor, find_supervisor, caret_blink, terminal_font, system_menu, place_window, end_session_flushed])
+        .invoke_handler(tauri::generate_handler![ensure_supervisor, find_supervisor, caret_blink, terminal_font, system_menu, pick_folder, place_window, end_session_flushed])
         .setup(|app| Ok(open_main_window(app.handle())?))
         .build(tauri::generate_context!());
     let app = match app {
@@ -943,7 +986,7 @@ mod tests {
         let capability: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
         let mut own: Vec<&str> = capability["permissions"].as_array().unwrap().iter().filter_map(|p| p.as_str()).filter(|p| p.starts_with("allow-")).collect();
         own.sort_unstable();
-        assert_eq!(own, ["allow-caret-blink", "allow-end-session-flushed", "allow-ensure-supervisor", "allow-find-supervisor", "allow-place-window", "allow-system-menu", "allow-terminal-font"]);
+        assert_eq!(own, ["allow-caret-blink", "allow-end-session-flushed", "allow-ensure-supervisor", "allow-find-supervisor", "allow-pick-folder", "allow-place-window", "allow-system-menu", "allow-terminal-font"]);
     }
 
     /// Alt+Space opens the window's system menu, as in Windows Terminal (its `openSystemMenu`):

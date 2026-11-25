@@ -10,16 +10,21 @@ body {
 }
 button { font: inherit; color: inherit; }
 
-/* Session tabs (main.ts creates them; only the current project's are shown). */
-.tabs { display: flex; align-items: center; gap: var(--k-space-3); flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+::selection { background: var(--k-accent-tint-strong); }
+
+/* Session tabs (main.ts creates them; only the current project's are shown). The padding (taken
+   back by the margin) keeps the tabs' lit edges, shadows and focus rings inside the scroller. */
+.tabs { display: flex; align-items: center; gap: var(--k-space-3); flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; margin: -4px -4px -6px; padding: 4px 4px 6px; }
 .tab {
   position: relative; display: flex; align-items: center; gap: var(--k-space-4); height: 34px; padding: 0 var(--k-space-4) 0 var(--k-space-6); flex: none;
-  border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); background: var(--k-surface-2);
+  border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); background: var(--raise);
+  box-shadow: var(--hl), var(--k-shadow-1);
   color: var(--k-text-secondary); font-weight: var(--k-fw-medium); cursor: pointer; white-space: nowrap;
 }
 .tab[hidden] { display: none; }
-.tab:hover { color: var(--k-text-primary); border-color: var(--k-border-strong); }
-.tab.active { color: var(--k-text-primary); border-color: var(--k-accent-base); background: linear-gradient(180deg, var(--k-accent-tint), transparent), var(--k-surface-2); }
+.tab:hover { color: var(--k-text-primary); border-color: var(--k-border-strong); background: var(--k-surface-hover); }
+/* The shown tab: the selected gold fill, a warm top edge and a short glow under it. */
+.tab.active { color: var(--k-text-primary); border-color: transparent; background: var(--lit) padding-box, var(--frame) border-box; box-shadow: var(--hl-gold), 0 2px 12px -3px var(--k-accent-glow); }
 /* A hidden tab with output it has not shown yet. */
 .tab.activity .label::after { content: " \2022"; color: var(--k-accent-base); }
 .tab .close { display: grid; place-items: center; width: 22px; height: 22px; border-radius: var(--k-radius-sm); color: var(--k-text-muted); }
@@ -37,17 +42,20 @@ button { font: inherit; color: inherit; }
 .pane.measure { display: block; visibility: hidden; pointer-events: none; }
 /* The connection is down: input is not sent until it is back. */
 .panes.offline .pane { opacity: 0.55; }
-:focus-visible { outline: 2px solid var(--k-focus); outline-offset: 1px; }
+:focus-visible { outline: 2px solid var(--k-focus); outline-offset: 2px; }
 
-/* The two-pane split (plan Task 15; #paneheads draws each pane's header and frame over these).
-   Each pane sits in its half of the stage, below its 58 px header, with a gutter between them. */
+/* The split (plan Task 15 and the multi-pane layouts; #paneheads draws each pane's header and
+   frame over these). Each pane, and its header's cell, sits in its box of the arrangement: a 6 x 2
+   grid, `--x --y --w --h` (split.ts BOXES, set by main.ts and PaneHeads), with a gutter between
+   boxes; the pane below its 58 px header (`--t`). */
 .panes[data-split] { background: transparent; }
-.panes[data-split] .pane.split-a, .panes[data-split] .pane.split-b {
-  background: var(--k-surface-terminal); border-radius: 0 0 var(--k-radius-xl) var(--k-radius-xl);
+.panes[data-split] .pane.active, .cells .cell {
+  --g: calc(100% + var(--k-size-gutter));
+  left: calc(var(--x) * var(--g) / 6); right: calc((6 - var(--x) - var(--w)) * var(--g) / 6);
+  top: calc(var(--y) * var(--g) / 2 + var(--t, 0px)); bottom: calc((2 - var(--y) - var(--h)) * var(--g) / 2);
 }
-.panes[data-split="side"] .pane.split-a { top: var(--k-size-pane-head); right: calc(50% + var(--k-size-gutter) / 2); }
-.panes[data-split="side"] .pane.split-b { top: var(--k-size-pane-head); left: calc(50% + var(--k-size-gutter) / 2); }
-.panes[data-split="stacked"] .pane.split-a { top: var(--k-size-pane-head); bottom: calc(50% + var(--k-size-gutter) / 2); }
-.panes[data-split="stacked"] .pane.split-b { top: calc(50% + var(--k-size-gutter) / 2 + var(--k-size-pane-head)); }
+.panes[data-split] .pane.active { --t: var(--k-size-pane-head); background: var(--k-surface-terminal); border-radius: 0 0 var(--k-radius-xl) var(--k-radius-xl); }
+/* A tab dragged over a pane: where it would be shown. */
+.pane.drop { outline: 2px dashed var(--k-accent-base); outline-offset: -2px; }
 /* The pane that does not type: its screen at fx.paneDim (a static compositor opacity, no frames). */
 .pane.dim .xterm { opacity: var(--k-fx-pane-dim); }

@@ -11,7 +11,8 @@
 //                          [--layout focus|agents]   the preset to measure in, through the status
 //                          bar's switcher (a build without one is measured as it is)
 //       cases: g7 (K3, and K4 once projects exist), idle (K2), whole (K1, K8's supervisor),
-//       signals (K1 under live signals: Claude sessions run by a stand-in), typical (K9), shots (CDP screenshots of the page as it is, then after clicking each
+//       signals (K1 under live signals: Claude sessions run by a stand-in), typical (K9), splitc,
+//       splitf, split3c, split3f, split4c, split4f (two, three or four panes: SPLIT_CASES), shots (CDP screenshots of the page as it is, then after clicking each
 //       project row in turn, into --shots DIR). Every case also counts the DOM (K6) and reads the
 //       window's size.
 //   node ui-perf.mjs bundle <distdir> [--out F --bin L --round N]   K7: the assets' sizes (raw, gzip)
@@ -26,11 +27,11 @@
 //       from ui-perf.ps1's samples of its threads' counters
 //   drive's startup case (Phase 1's E4) takes --launched-at <Unix ms>: the launch, as ui-perf.ps1
 //       timed it
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { G7_ORDERS, K4_LOAD, K4_ORDER, claudeLikeText, countNodes, guardNext, guardRun, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, startupMs, summarize, switchRate } from './ui-perf-lib.mjs';
+import { G7_ORDERS, K4_LOAD, K4_ORDER, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePortOwners, startupMs, summarize, switchRate } from './ui-perf-lib.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const [cmd, ...rest] = process.argv.slice(2);
@@ -114,7 +115,18 @@ async function load(state, bindir, spec, size, rundir) {
 // ---------------------------------------------------------------------------------------------
 // CDP.
 
-async function cdp(port) {
+/**
+ * Fails unless CDP port `port` is served by the desktop this run started (`desktopPid`): its
+ * WebView2 browser process listens on it. Read-only (Get-NetTCPConnection, Win32_Process).
+ */
+function checkPortOwner(port, desktopPid) {
+  const ps = `Get-NetTCPConnection -LocalPort ${Number(port)} -State Listen -ErrorAction SilentlyContinue | ForEach-Object { $p = Get-CimInstance Win32_Process -Filter "ProcessId=$($_.OwningProcess)"; "$($_.OwningProcess) $($p.ParentProcessId)" }`;
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', windowsHide: true });
+  const owners = parsePortOwners(r.stdout ?? '');
+  if (!cdpOwnedBy(owners, Number(desktopPid))) throw new Error(`CDP port ${port} is not this run's desktop (pid ${desktopPid}): listeners ${JSON.stringify(owners)}; not driven`);
+}
+
+async function cdp(port, desktopPid) {
   let target;
   for (let i = 0; i < 200 && !target; i++) {
     try {
@@ -126,6 +138,7 @@ async function cdp(port) {
     if (!target) await sleep(300);
   }
   if (!target) throw new Error(`no Kaava page on CDP port ${port}`);
+  checkPortOwner(port, desktopPid);
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((ok) => ws.addEventListener('open', ok));
   let id = 0;
@@ -225,6 +238,21 @@ const RAF_COUNTER = `(() => {
 })()`;
 
 /**
+ * The split cases (the split gate of plan Task 15, and the multi-pane layouts), each on whole's
+ * load (8 claude-like, then the flood, tab 9): the Split ▾ row picked, the tab shown first (its
+ * index; the next tabs go into the other panes), and the arrangement that must then be on.
+ * `c`: claude-like sessions only; `f`: the flood is the last pane's.
+ */
+const SPLIT_CASES = {
+  splitc: { row: 'Side by side', first: 0, on: 'side' },
+  splitf: { row: 'Side by side', first: 7, on: 'side' },
+  split3c: { row: 'One + two', first: 0, on: 'main3' },
+  split3f: { row: 'One + two', first: 6, on: 'main3' },
+  split4c: { row: 'Grid', first: 0, on: 'grid' },
+  split4f: { row: 'Grid', first: 5, on: 'grid' },
+};
+
+/**
  * Marks and measures by name since the page started, and the app's own counters (Task 5 on:
  * `window.kaavaCounters`, as kaava:fit and kaava:render; counters, not marks, which would pile up).
  */
@@ -250,7 +278,8 @@ async function window10s(page, seconds) {
 }
 
 async function drive(kase, out, f) {
-  const page = await cdp(Number(f.port));
+  if (!f.desktop) throw new Error('drive needs --desktop PID: the CDP port is checked to be that desktop\'s');
+  const page = await cdp(Number(f.port), Number(f.desktop));
   const sessions = Number(f.sessions ?? 0);
   const seconds = Number(f.seconds ?? 60);
   const repo = f.repo ?? path.resolve(import.meta.dirname, '../../..');
@@ -431,31 +460,33 @@ async function drive(kase, out, f) {
       await shot('look-light-customize');
     }
     result.rows = rows;
-  } else if (kase === 'whole' || kase === 'typical' || kase === 'signals' || kase === 'splitc' || kase === 'splitf' || kase === 'floodone') {
+  } else if (kase === 'whole' || kase === 'typical' || kase === 'signals' || kase in SPLIT_CASES || kase === 'floodone') {
     if (kase === 'floodone') {
       // The split gate's one-tab case for splitf's sessions: the flood shown alone.
       await page.evaluate(`document.querySelectorAll('#tabs button.tab')[8].click(); 1`);
       await sleep(Number(f['split-settle'] ?? 10) * 1000 + 6000);
     }
-    if (kase === 'splitc' || kase === 'splitf') {
-      // The split gate (plan Task 15): the tab shown first (splitf: the last claude-like, whose
-      // next tab is the flood), then Side by side from Split ▾: the next tab goes into the second
-      // pane, resumed, its show timed as kaava:switch. Then a settle, and the sample as whole's.
-      const first = kase === 'splitc' ? 0 : 7;
+    if (kase in SPLIT_CASES) {
+      // The split gate (plan Task 15, and the multi-pane layouts): the tab shown first, then the
+      // arrangement from Split ▾: the next tabs go into the other panes, resumed, each show timed
+      // as kaava:switch. The *f cases start where the flood is the last pane's. Then a settle, and
+      // the sample as whole's.
+      const { row, first, on } = SPLIT_CASES[kase];
       await page.evaluate(`document.querySelectorAll('#tabs button.tab')[${first}].click(); 1`);
       await sleep(3000);
       await page.evaluate(`performance.clearMeasures('kaava:switch'); 1`);
       // The menu renders on the next frame: open it, then pick its row.
       await page.evaluate(`document.querySelector('#tab-actions .split-btn')?.click(); 1`);
       await sleep(500);
-      await page.evaluate(`[...document.querySelectorAll('#overlays [role="menuitemradio"]')].find((b) => b.textContent.startsWith('Side by side'))?.click(); 1`);
+      await page.evaluate(`[...document.querySelectorAll('#overlays [role="menuitemradio"]')].find((b) => b.textContent.startsWith(${JSON.stringify(row)}))?.click(); 1`);
       await sleep(500);
       result.split = await page.evaluate(`({ on: document.querySelector('#panes')?.dataset.split ?? null, panes: [...document.querySelectorAll('#paneheads .cell')].map((c) => c.getAttribute('aria-label')) })`);
-      if (result.split.on !== 'side') throw new Error('the split did not open');
+      if (result.split.on !== on) throw new Error(`the split did not open (${on}: ${result.split.on})`);
       await sleep(3000);
       const shows = await page.evaluate(`performance.getEntriesByName('kaava:switch').map((e) => ({ ms: +e.duration.toFixed(1), ...e.detail }))`);
       result.splitShows = shows;
-      M[`K3.${kase}`] = shows.length > 0 ? shows[0].ms : Number.NaN;
+      // With more than one pane resumed: the slowest of their shows.
+      M[`K3.${kase}`] = shows.length > 0 ? Math.max(...shows.map((s) => s.ms)) : Number.NaN;
       await sleep(Number(f['split-settle'] ?? 10) * 1000);
     }
     const marks0 = kase === 'signals' ? await page.evaluate(MARK_COUNTS) : null;
@@ -483,7 +514,7 @@ async function drive(kase, out, f) {
       const sum = +Object.values(result.processCpuPct).reduce((a, x) => a + x, 0).toFixed(2);
       if (kase === 'signals') M['K1s.uiCdp'] = sum;
       else if (kase === 'whole') M['K1.uiCdp'] = sum;
-      else if (kase === 'splitc' || kase === 'splitf' || kase === 'floodone') M[`${kase}.uiCdp`] = sum;
+      else if (kase in SPLIT_CASES || kase === 'floodone') M[`${kase}.uiCdp`] = sum;
       else M['K9.uiCdp'] = sum;
     }
     if (f.profile) writeFileSync(f.profile, JSON.stringify((await page.call('Profiler.stop')).profile));
@@ -500,7 +531,7 @@ async function drive(kase, out, f) {
       M['K1s.rendersPerSecond'] = +(((marks1['kaava:render'] ?? 0) - (marks0['kaava:render'] ?? 0)) / seconds).toFixed(2);
       result.working = await page.evaluate(`document.querySelectorAll('#tabs button.tab[data-state="working"]').length`);
       result.claudeTabs = await page.evaluate(`[...document.querySelectorAll('#tabs button.tab .label')].filter((l) => /Claude/.test(l.textContent)).length`);
-    } else if (kase === 'splitc' || kase === 'splitf' || kase === 'floodone') {
+    } else if (kase in SPLIT_CASES || kase === 'floodone') {
       M[`${kase}.ui`] = ui?.cpuPct;
       M[`${kase}.supervisor`] = sup?.cpuPct;
     } else if (kase === 'whole') {
@@ -553,7 +584,7 @@ function summary(dir) {
   if (guards.length > 0) {
     guards.sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
     console.log('== foreground guard (ms the measured window was the foreground window, upper bound; inputs while measuring)');
-    for (const g of guards) console.log(`  ${g.name.padEnd(48)} ${String(g.frontMs).padStart(7)} ms  ${String(g.incidents.length).padStart(2)} incident(s)  inputs ${String(g.inputs).padStart(3)}  ${g.verdict} -> ${g.next}`);
+    for (const g of guards) console.log(`  ${g.name.padEnd(48)} ${String(g.frontMs).padStart(7)} ms  ${String(g.incidents.length).padStart(2)} incident(s)  inputs ${String(g.inputs).padStart(3)}  on a monitor ${String(g.shownMs ?? 0).padStart(7)} ms  ${g.verdict} -> ${g.next}`);
     const total = guards.reduce((a, g) => a + g.frontMs, 0);
     console.log(`  total ${+total.toFixed(1)} ms over ${guards.length} runs; counted ${guards.filter((g) => g.verdict === 'ok').length}, retried or skipped ${guards.filter((g) => g.verdict.endsWith('user-active')).length}, failed ${guards.filter((g) => g.verdict === 'fail-foreground').length}`);
   }
@@ -599,7 +630,7 @@ else if (cmd === 'guard') {
     run.guard = g;
     writeFileSync(f.run, JSON.stringify(run, null, 2));
   }
-  console.log(JSON.stringify({ verdict: g.verdict, next: g.next, frontMs: g.frontMs, incidents: g.incidents.length, inputs: g.inputs }));
+  console.log(JSON.stringify({ verdict: g.verdict, next: g.next, frontMs: g.frontMs, incidents: g.incidents.length, inputs: g.inputs, shownMs: g.shownMs, shown: g.shown.length }));
 }
 else {
   console.error('usage: node ui-perf.mjs load|drive|bundle|echo|summary …');

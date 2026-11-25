@@ -33,7 +33,7 @@ export function world(projects: Record<string, number[]>): World {
     const key = store.model.add(folder);
     keys.set(name, key);
     for (const id of ids) {
-      facts.push({ id, title: `S0${id} · Claude`, program: 'claude', folder, project: key, alive: true, exitCode: null, orphan: false, saveScreen: true });
+      facts.push({ id, title: `S0${id} · Claude`, program: 'claude', folder, project: key, alive: true, exitCode: null, orphan: false, saveScreen: true, chip: facts.filter((f) => f.project === key).length + 1 });
       feed({ type: 'spawned', session: id, project: key, program: 'claude', title: `S0${id} · Claude` }, { type: 'signals', session: id, signals: { title: '✳ Claude Code', cursorHidden: false } });
     }
   }
@@ -53,8 +53,8 @@ export function world(projects: Record<string, number[]>): World {
       store.shown.value = id;
       feed({ type: 'shown', session: id });
     }),
-    spawn: vi.fn(), kill: vi.fn(), close: vi.fn(), openFolder: vi.fn(), focusTerminal: vi.fn(), setLayout: vi.fn(), setTheme: vi.fn(), setAmbient: vi.fn(), setRestoreMode: vi.fn(), setSaveScreen: vi.fn(), clearSaved: vi.fn(), setTerminalColors: vi.fn(), dismissClaudeHint: vi.fn(), minimize: vi.fn(), toggleMaximize: vi.fn(), closeWindow: vi.fn(),
-    setSplit: vi.fn(), typeIn: vi.fn(), lockPane: vi.fn(), removePane: vi.fn(),
+    spawn: vi.fn(), kill: vi.fn(), close: vi.fn(), openFolder: vi.fn(), pickFolder: vi.fn(async () => null), focusTerminal: vi.fn(), setLayout: vi.fn(), setTheme: vi.fn(), setAmbient: vi.fn(), setRestoreMode: vi.fn(), setSaveScreen: vi.fn(), clearSaved: vi.fn(), setTerminalColors: vi.fn(), dismissClaudeHint: vi.fn(), minimize: vi.fn(), toggleMaximize: vi.fn(), closeWindow: vi.fn(),
+    setSplit: vi.fn(), showIn: vi.fn(), typeIn: vi.fn(), lockPane: vi.fn(), removePane: vi.fn(),
     openProject: vi.fn((project: string) => {
       store.current.value = project;
       feed({ type: 'visited', project });

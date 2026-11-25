@@ -1,7 +1,9 @@
 // A popover (menu or dialog), DESIGN §8: position: fixed under its trigger, rendered in #overlays
-// so no contained chrome region clips it. Opening it moves focus into it; Esc closes it and gives
-// the keyboard back to the terminal (the input owner). A click outside closes it and leaves focus
-// where the click put it. Menus move with the arrow keys.
+// so no contained chrome region clips it. It stays inside the window at any size: shell.css caps
+// its height to the room under it (and it scrolls inside) and its width to the room beside it, from
+// the two numbers `place` gives it. Opening it moves focus into it; Esc closes it and gives the
+// keyboard back to the terminal (the input owner). A click outside closes it and leaves focus where
+// the click put it. Menus move with the arrow keys, the focused row scrolled into view.
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import type { ComponentChildren, JSX } from 'preact';
 import type { Rect } from '../state/store';
@@ -24,6 +26,19 @@ export interface PopoverProps {
 
 const FOCUSABLE = '[data-autofocus], [role^="menuitem"], button:not([disabled]), input, [tabindex]:not([tabindex="-1"])';
 
+/**
+ * Where a popover goes: under its trigger (`--pop-y`, its top), its edge on the trigger's (`align`),
+ * at least 8 px from the window's edge (`--pop-x`). shell.css does the rest in CSS, so it follows a
+ * resize: no taller than the room down to 8 px above the window's bottom, no wider than the room
+ * to 8 px from the window's other edge. No anchor: the bottom-right corner, above the status bar
+ * (where the toast is).
+ */
+export function place(anchor: Rect | null, align: 'start' | 'end', vw: number): Record<string, string> {
+  if (!anchor) return { right: '17px', bottom: 'calc(var(--k-size-statusbar) + 17px)' };
+  const x = `${Math.max(8, align === 'end' ? vw - anchor.right : anchor.left)}px`;
+  return { '--pop-y': `${anchor.bottom + 6}px`, '--pop-x': x, [align === 'end' ? 'right' : 'left']: x };
+}
+
 export function Popover({ anchor, align = 'start', role, label, class: cls, trigger, onClose, children }: PopoverProps): JSX.Element {
   const ref = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
@@ -40,9 +55,6 @@ export function Popover({ anchor, align = 'start', role, label, class: cls, trig
     document.addEventListener('pointerdown', down, true);
     return () => document.removeEventListener('pointerdown', down, true);
   }, []);
-  const style: Record<string, string> = anchor
-    ? { top: `${anchor.bottom + 6}px`, ...(align === 'end' ? { right: `${Math.max(8, innerWidth - anchor.right)}px` } : { left: `${Math.max(8, anchor.left)}px` }) }
-    : { right: '17px', bottom: 'calc(var(--k-size-statusbar) + 17px)' };
   const keys = (e: KeyboardEvent): void => {
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -56,10 +68,14 @@ export function Popover({ anchor, align = 'start', role, label, class: cls, trig
     e.preventDefault();
     const i = items.indexOf(document.activeElement as HTMLElement);
     const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-    items[next].focus();
+    items[next].focus({ preventScroll: true });
+    // In a menu that scrolls (a small window): the row into view, and at the first row the top
+    // with its title.
+    if (next === 0) ref.current!.scrollTop = 0;
+    else items[next].scrollIntoView?.({ block: 'nearest' });
   };
   return (
-    <div ref={ref} class={`pop${cls ? ` ${cls}` : ''}`} role={role} aria-label={label} tabIndex={-1} style={style} onKeyDown={keys}>
+    <div ref={ref} class={`pop${cls ? ` ${cls}` : ''}`} role={role} aria-label={label} tabIndex={-1} style={place(anchor, align, innerWidth)} onKeyDown={keys}>
       {children}
     </div>
   );

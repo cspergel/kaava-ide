@@ -1,15 +1,17 @@
 // What the desktop keeps in the supervisor's state database (Phase 1 plan, Task 6), pure:
 //
 // - **The layout record** it saves with its tabs (`save_layout`'s `layout`): the preset, the split
-//   (its panes by session key), and the tab shown. `parseLayout` reads one back, and refuses
-//   anything else.
+//   (its panes by session key), the tab shown, and each tab's terminal number (`chips`). `parseLayout`
+//   reads one back, and refuses anything else. Version 1 throughout: a split of three or four panes
+//   and `chips` were added to it, so a record an older build saved (two panes, no chips) reads as it
+//   did.
 // - **The one-time move out of localStorage** (D16): the recent folders (`kaava.projects.recent`,
 //   and the folder box of older builds, `kaava.cwd`), the preset (`kaava.layout`) and any
 //   `kaava.split.*` go to the supervisor, and are removed from localStorage only once a `state`
 //   holds them (the write is confirmed). The theme and the ambient light go too, and stay in
 //   localStorage as the paint cache, so the first paint is right before the supervisor answers;
 //   the supervisor's value is the truth, and a different one is written back to the cache.
-import type { Arrangement, PaneIndex } from '../split';
+import { BOXES, type Arrangement, type PaneIndex } from '../split';
 import type { Layout } from './store';
 
 export const RECENT_LOCAL = 'kaava.projects.recent';
@@ -24,10 +26,10 @@ export const PAINT_CACHE: ReadonlyArray<readonly [string, string]> = [
 
 export interface SplitRecord {
   arrangement: Arrangement;
-  /** The first (left or top) and the second pane's sessions, by key. */
-  panes: [string, string];
+  /** The panes' sessions, by key, in pane order (as many as the arrangement has). */
+  panes: string[];
   typing: PaneIndex | null;
-  locked: [boolean, boolean];
+  locked: boolean[];
 }
 
 /** `save_layout`'s `layout`: this client's own JSON. */
@@ -37,10 +39,11 @@ export interface LayoutRecord {
   split: SplitRecord | null;
   /** The tab shown, by its session's key. */
   shown: string | null;
+  /** Each tab's terminal number (state/chips.ts), by its session's key; absent in older records. */
+  chips?: Record<string, number>;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const isPane = (v: unknown): v is PaneIndex => v === 0 || v === 1;
 
 /** A layout record as `state` brings it back, or null for anything else (an older or a damaged one). */
 export function parseLayout(v: unknown): LayoutRecord | null {
@@ -49,13 +52,20 @@ export function parseLayout(v: unknown): LayoutRecord | null {
   let split: SplitRecord | null = null;
   if (v.split !== null) {
     const s = v.split;
-    if (!isObj(s) || (s.arrangement !== 'side' && s.arrangement !== 'stacked')) return null;
-    if (!Array.isArray(s.panes) || s.panes.length !== 2 || !s.panes.every((p) => typeof p === 'string') || s.panes[0] === s.panes[1]) return null;
-    if (!(s.typing === null || isPane(s.typing))) return null;
-    if (!Array.isArray(s.locked) || s.locked.length !== 2 || !s.locked.every((x) => typeof x === 'boolean')) return null;
-    split = { arrangement: s.arrangement, panes: [s.panes[0], s.panes[1]], typing: s.typing, locked: [s.locked[0], s.locked[1]] };
+    if (!isObj(s) || typeof s.arrangement !== 'string' || !Object.hasOwn(BOXES, s.arrangement)) return null;
+    const n = BOXES[s.arrangement as Arrangement].length;
+    const { panes, locked, typing } = s;
+    if (!Array.isArray(panes) || panes.length !== n || !panes.every((p) => typeof p === 'string') || new Set(panes).size !== n) return null;
+    if (!(typing === null || (Number.isInteger(typing) && (typing as number) >= 0 && (typing as number) < n))) return null;
+    if (!Array.isArray(locked) || locked.length !== n || !locked.every((x) => typeof x === 'boolean')) return null;
+    split = { arrangement: s.arrangement as Arrangement, panes: [...panes], typing: typing as PaneIndex | null, locked: [...locked] };
   }
-  return { v: 1, preset: v.preset, split, shown: v.shown };
+  const out: LayoutRecord = { v: 1, preset: v.preset, split, shown: v.shown };
+  if (v.chips !== undefined) {
+    if (!isObj(v.chips) || !Object.values(v.chips).every((n) => Number.isInteger(n) && (n as number) > 0)) return null;
+    out.chips = { ...(v.chips as Record<string, number>) };
+  }
+  return out;
 }
 
 /** What localStorage holds, as the move reads it. */
