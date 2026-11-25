@@ -168,6 +168,7 @@ export type ClientMsg =
   | { type: 'pause'; session_id: SessionId }
   | { type: 'resume'; session_id: SessionId }
   | { type: 'watch_signals' }
+  | { type: 'watch_links' }
   | { type: 'load_state'; client: string }
   | { type: 'save_window'; client: string; placement: WindowPlacement }
   | { type: 'save_layout'; client: string; tabs: TabRecord[]; layout: unknown }
@@ -190,7 +191,8 @@ export type ServerMsg =
   | SignalsMsg
   | StateMsg
   | { type: 'flushed' }
-  | { type: 'cleared'; session_id?: SessionId };
+  | { type: 'cleared'; session_id?: SessionId }
+  | { type: 'link'; session_id: SessionId; link: AgentLink };
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
@@ -238,6 +240,16 @@ export const FEATURE_SIGNALS = 'signals';
  * state database, and understands `load_state`, `save_window`, `save_layout` and `set_setting`.
  */
 export const FEATURE_PERSIST = 'persist';
+/** `welcome.features`: Claude tabs are linked to their conversations (`watch_links`, `link`). */
+export const FEATURE_AGENT_LINK = 'agent_link';
+
+/** A Claude tab's link to its conversation, from Claude's own pid file (Phase 1, Task 10). */
+export interface AgentLink {
+  state: 'pending' | 'linked' | 'not_linked';
+  conversation_id?: string;
+  cwd?: string;
+}
+const LINK_STATES: readonly string[] = ['pending', 'linked', 'not_linked'];
 
 export const msg = {
   hello: (token: string): ClientMsg => ({ type: 'hello', token }),
@@ -253,6 +265,7 @@ export const msg = {
   pause: (session_id: SessionId): ClientMsg => ({ type: 'pause', session_id }),
   resume: (session_id: SessionId): ClientMsg => ({ type: 'resume', session_id }),
   watchSignals: (): ClientMsg => ({ type: 'watch_signals' }),
+  watchLinks: (): ClientMsg => ({ type: 'watch_links' }),
   loadState: (client: string): ClientMsg => ({ type: 'load_state', client }),
   saveWindow: (client: string, placement: WindowPlacement): ClientMsg => ({ type: 'save_window', client, placement }),
   saveLayout: (client: string, tabs: TabRecord[], layout: unknown): ClientMsg => ({ type: 'save_layout', client, tabs, layout }),
@@ -351,6 +364,13 @@ export function parseServerMsg(text: string): ServerMsg | null {
       return m as ServerMsg;
     case 'cleared':
       return m.session_id === undefined || isId(m.session_id) ? (m as ServerMsg) : null;
+    case 'link': {
+      const l = m.link as Record<string, unknown> | null;
+      return isId(m.session_id) && isObj(l) && typeof l.state === 'string' && LINK_STATES.includes(l.state) &&
+        (l.conversation_id === undefined || isUuid(l.conversation_id)) && (l.cwd === undefined || typeof l.cwd === 'string')
+        ? (m as ServerMsg)
+        : null;
+    }
     case 'state':
       return typeof m.restore_mode === 'string' && RESTORE_MODES.includes(m.restore_mode) &&
         isU32(m.retention_days) && (m.retention_days as number) >= 1 &&

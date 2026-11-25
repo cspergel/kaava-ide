@@ -858,6 +858,19 @@ Also: the clean release-supervisor builds for the crates' cost ("New crates"). N
 
 **Commit:** `feat(supervisor): Claude tabs linked to their conversation, read-only, by Claude's own pid file`.
 
+**As built (Task 10):**
+- **Two commits:** the supervisor and protocol; the desktop. No adapter trait yet (one agent): `agents/claude` is the adapter.
+- **The matcher** (`link.rs`) is pure: pending, linked by an accepted file, each new id a new conversation (a new `agent_links` row), a moved `cwd` an update of its row, a torn read read again once 50 ms later, not linked 10 s after the start once the terminal shows Claude at its prompt (a title set, the cursor shown). A file accepted later still links a tab that was not linked. Nothing unlinks a tab: a deleted or bad file keeps the last link.
+- **The watch** (`watch.rs`): one `DirWatch` per `sessions/` folder, started with its first Claude tab and stopped with its last; a folder Claude has not made yet is looked at once a second. A notification reads only Kaava's own children's `<pid>.json`, and only when its size or write time changed (a read counter proves it).
+- **The child's pid and creation time** come from the process handle (`GetProcessId`, `GetProcessTimes`) and go to the session's row.
+- **Protocol:** `watch_links`; `link { session_id, link: { state, conversation_id?, cwd? } }`. A watcher is told every link known at once (restored tabs' from their last `agent_links` row), then each change.
+- **The desktop:** a linked Claude card says "Conversation saved", an unlinked one "Not linked" (its reason in the title); an unlinked tab's accessible name ends ", not linked". `Store.children` (main's slot for subagents) is not written: subagents need the Spy.
+- **JS:** +0.83 KB minified, **+0.26 KB gzip**; CSS unchanged.
+- **Not built:** the `claude agents --json --cwd` fallback (it runs Claude, and no real Claude runs here): a tab still pending at its prompt after 10 s is not linked. The pid file's status is parsed but not given to the status model, so E12 holds trivially (nothing from the pid file can raise or clear Needs you); the "permission prompt" reason on the Needs-you line is not built. The `claude-signals` loadgen's pid files (E1's watcher cost) are not built.
+- **Tests:** the matrix as unit tests (`link.rs`: L1, L2, L5-L7, L9, L10, L12-L16; `watch.rs`: L4, L14, L17; `locate.rs`: L3, L9, L11, L12, L18); the folder vectors, 200 and 201 units, the Java hash; the pid file's fixture and bad shapes; `claude_link_e2e.rs` with `kaava-test-fake-claude` (no real Claude): L1, L4, L5, L13, L14, L15; `link.test.ts`.
+- **Mutants: 18 of 18 killed:** procStart not checked (unit and live); no retry; any file of the id's name taken; bytes instead of UTF-16 units; not linked at the trust dialog; not linked a millisecond early; a new id not a new conversation; a link row overwritten; every file re-read; the real Claude folder read in a test; a link unlinked by a deleted file; a link never sent; the last links not told to a new watcher; TS: watch_links never sent; Not linked on a pending tab; every tab named not linked; a bad link message kept.
+- **Not measured:** E1 with the watcher (needs the harness's measuring round).
+
 ---
 
 ### Task 11: Resume

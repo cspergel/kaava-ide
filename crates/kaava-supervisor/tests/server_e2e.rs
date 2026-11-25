@@ -152,7 +152,7 @@ async fn server_understands_every_message_of_the_shared_fixture() {
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { supervisor_version, features }) => {
             assert_eq!(supervisor_version, env!("CARGO_PKG_VERSION"));
-            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE, kaava_ipc::FEATURE_SNAPSHOT, kaava_ipc::FEATURE_SIGNALS]);
+            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE, kaava_ipc::FEATURE_SNAPSHOT, kaava_ipc::FEATURE_SIGNALS, kaava_ipc::FEATURE_AGENT_LINK]);
         }
         other => panic!("expected welcome, got {other:?}"),
     }
@@ -198,6 +198,13 @@ async fn server_understands_every_message_of_the_shared_fixture() {
     match c.next().await {
         Frame::Msg(ServerMsg::Sessions { .. }) => {}
         other => panic!("watch_signals was answered: {other:?}"),
+    }
+    // watch_links, with no Claude tab: nothing to tell, and nothing answers it.
+    send(&mut c, &mut sent, "watch_links", get("watch_links")).await;
+    c.send(&ClientMsg::List).await;
+    match c.next().await {
+        Frame::Msg(ServerMsg::Sessions { .. }) => {}
+        other => panic!("watch_links was answered: {other:?}"),
     }
 
     // The persistence messages reach their handlers: this server keeps no state, and says so.

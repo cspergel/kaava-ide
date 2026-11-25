@@ -60,6 +60,8 @@ export interface SessionFacts {
   saveScreen: boolean;
   /** A restored session's saved screen: when it was saved (ms since the epoch). */
   savedAt?: number;
+  /** A Claude tab's link to its conversation (Phase 1, Task 10). */
+  link?: 'pending' | 'linked' | 'not_linked';
   /** Its terminal's number in its project (state/chips.ts): on its tab, its pane and in the rail. */
   chip: number;
 }

@@ -63,6 +63,12 @@ function SessionCard({ store, actions, facts, view, shown, kids }: Props & { fac
             <span class="word">{word}</span>
             {line && <span class="topic">{line}</span>}
             {where && <span class="where">{where}</span>}
+            {facts.link === 'linked' && <span class="where">Conversation saved</span>}
+            {facts.link === 'not_linked' && (
+              <span class="where" title="No pid file of its own from Claude Code: Resume can't name this conversation">
+                Not linked
+              </span>
+            )}
           </span>
         </button>
         <button

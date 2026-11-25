@@ -21,7 +21,7 @@ import '@xterm/xterm/css/xterm.css';
 import './design/tokens.css';
 import './styles.css';
 import { storedAmbient, storedTheme, type Theme } from './design/theme';
-import { FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type SignalsMsg, type StateMsg, type TabRecord, type WindowPlacement } from './protocol';
+import { FEATURE_AGENT_LINK, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type SignalsMsg, type StateMsg, type TabRecord, type WindowPlacement } from './protocol';
 import { PlacementSaver, Placer } from './placement';
 import { pasteText, rightClickAction } from './clipboard';
 import { stepTab, type AppAction } from './appkeys';
@@ -246,6 +246,10 @@ let features: readonly string[] = [];
 /** This connection sent `watch_signals` (once per connection). */
 let watching = false;
 /** Whether this supervisor tracks kitty keyboard flags: only then are they answered and used. */
+/** Claude tabs' links, by session (the supervisor's `link` messages). */
+const links = new Map<SessionId, 'pending' | 'linked' | 'not_linked'>();
+/** `watch_links` sent on this connection. */
+let watchingLinks = false;
 const kittySupported = (): boolean => features.includes(FEATURE_KITTY);
 /**
  * Whether hidden tabs can be paused (FEATURE_PAUSE): then a hidden tab receives its output only
@@ -729,7 +733,7 @@ function syncSessions(): void {
     (t): SessionFacts => ({
       id: t.view.info.session_id, title: t.view.info.title, program: t.view.info.program, folder: t.view.info.cwd ?? null, project: t.project,
       alive: t.view.info.alive && !t.orphan, exitCode: t.view.info.exit_code, orphan: t.orphan,
-      saveScreen: t.view.info.save_screen !== false, chip: t.chip,
+      saveScreen: t.view.info.save_screen !== false, chip: t.chip, link: links.get(t.view.info.session_id),
       ...(t.view.info.restored?.screen === 'saved' && t.view.info.restored.saved_at != null ? { savedAt: t.view.info.restored.saved_at } : {}),
     }),
   );
@@ -1376,6 +1380,10 @@ function restore(sessions: SessionInfo[]): void {
     watching = true;
     send(msg.watchSignals());
   }
+  if (features.includes(FEATURE_AGENT_LINK) && !watchingLinks) {
+    watchingLinks = true;
+    send(msg.watchLinks());
+  }
   for (const program of plan.spawn) spawn(program);
   schedulePrefetch();
 }
@@ -1591,6 +1599,12 @@ function onServer(m: ServerMsg): void {
     case 'state':
       onState(m);
       break;
+    case 'link':
+      if (links.get(m.session_id) !== m.link.state) {
+        links.set(m.session_id, m.link.state);
+        syncSessions();
+      }
+      break;
     case 'flushed':
       if (flushAsked) {
         flushAsked = false;
@@ -1633,6 +1647,7 @@ async function connect(via: Via): Promise<void> {
   socketToken = token;
   features = []; // until this supervisor's welcome says otherwise
   watching = false;
+  watchingLinks = false;
   ws.addEventListener('open', () => send(msg.hello(token)));
   ws.addEventListener('message', (ev) => {
     if (socket !== ws) return;
