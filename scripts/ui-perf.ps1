@@ -207,18 +207,21 @@ Add-Type -Namespace UiPerf -Name User32 -ErrorAction SilentlyContinue -MemberDef
 [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
 [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
 [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
-[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
 [DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);
 [DllImport("user32.dll")] public static extern bool IsWindow(System.IntPtr h);
-[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n);
-[DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr h, System.IntPtr after, int x, int y, int cx, int cy, uint flags);
+[DllImport("user32.dll")] static extern bool ShowWindow(System.IntPtr h, int n);
+[DllImport("user32.dll")] static extern bool SetWindowPos(System.IntPtr h, System.IntPtr after, int x, int y, int cx, int cy, uint flags);
+[DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern System.IntPtr GetWindowLongPtr(System.IntPtr h, int i);
+[DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern System.IntPtr SetWindowLongPtr(System.IntPtr h, int i, System.IntPtr v);
+[DllImport("user32.dll")] static extern bool IsWindowVisible(System.IntPtr h);
+[DllImport("user32.dll")] static extern System.IntPtr MonitorFromRect(ref RECT r, uint flags);
+public delegate bool EnumWindowsProc(System.IntPtr h, System.IntPtr l);
+[DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc f, System.IntPtr l);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, out RECT r);
 [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
 [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(System.IntPtr c);
 [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
-[DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
 [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO i);
-[DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
 
 /// The process that owns the foreground window (0 when there is none), and that window.
 public static uint ForegroundPid(out System.IntPtr h) {
@@ -239,40 +242,105 @@ public static uint LastInputTick() {
 /// How long ago that was, in ms.
 public static uint IdleMs() { return unchecked((uint)System.Environment.TickCount - LastInputTick()); }
 
-[DllImport("user32.dll")] public static extern bool BringWindowToTop(System.IntPtr h);
-[DllImport("user32.dll")] public static extern void SwitchToThisWindow(System.IntPtr h, bool altTab);
+/// Whether window `h` belongs to process `pid` (the desktop this run started).
+public static bool OwnedBy(System.IntPtr h, uint pid) {
+  if (h == System.IntPtr.Zero || !IsWindow(h)) return false;
+  uint owner;
+  GetWindowThreadProcessId(h, out owner);
+  return owner == pid;
+}
 
 static bool Away(uint ourPid) { System.IntPtr h; return ForegroundPid(out h) != ourPid; }
 
-/// Takes the foreground away from the measured window (`ours`, of process `ourPid`) and gives it
-/// to `to`, the window the user had. Never sends input. Windows may refuse a background process's
-/// SetForegroundWindow, so each step is tried only while the measured window still has it:
-///   1 SetForegroundWindow(to); 2 the same with this thread attached to the foreground thread's
-///   input; 3 SwitchToThisWindow(to); 4 last resort: minimize the measured window (Windows then
-///   activates the next window) and restore it at once without activating it (its page is hidden
-///   for that moment, so that run is spoiled; it fails on its foreground time anyway).
-/// Returns the step after which the measured window no longer had the foreground, or -1.
-public static int HandBack(System.IntPtr to, System.IntPtr ours, uint ourPid) {
-  bool target = to != System.IntPtr.Zero && IsWindow(to);
-  if (target) {
-    SetForegroundWindow(to);
-    if (Away(ourPid)) return 1;
-    uint ignored;
-    uint fgThread = GetWindowThreadProcessId(GetForegroundWindow(), out ignored);
-    uint me = GetCurrentThreadId();
-    bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
-    try { SetForegroundWindow(to); BringWindowToTop(to); } finally { if (attached) AttachThreadInput(me, fgThread, false); }
-    if (Away(ourPid)) return 2;
-    SwitchToThisWindow(to, true);
-    System.Threading.Thread.Sleep(5);
-    if (Away(ourPid)) return 3;
+/// Takes the foreground away from the measured window `ours` (of process `ourPid`, the desktop
+/// this run started) by deactivating that window itself, and nothing else: it is minimized
+/// (Windows then activates whichever window it chooses) and at once restored without being
+/// activated. Its page is hidden for that moment, so that run is spoiled (it fails on its
+/// foreground time anyway). It never activates, raises or focuses any other window, never attaches
+/// to another thread's input, and does nothing to a window that is not the run's own.
+/// Returns 1 when the measured window no longer has the foreground, or -1.
+public static int Deactivate(System.IntPtr ours, uint ourPid) {
+  if (!OwnedBy(ours, ourPid)) return -1;
+  ShowWindow(ours, 6); // SW_MINIMIZE: deactivates it
+  ShowWindow(ours, 4); // SW_SHOWNOACTIVATE: restored where it was (off screen), not activated
+  return Away(ourPid) ? 1 : -1;
+}
+
+const int GWL_EXSTYLE = -20;
+const long WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000;
+
+/// Makes the run's own window `ours` a tool window: no taskbar button and no Alt+Tab entry, so the
+/// user cannot click or switch to it. A window not shown yet (Kaava builds its window hidden and
+/// shows it once placed) takes it at once; a visible one keeps its taskbar button until it is
+/// shown again, so it is hidden and shown without activation (its page is hidden for that moment,
+/// in the launch phase, long before anything is measured). A hidden window is never shown.
+/// Returns whether it changed the window.
+public static bool MakeToolWindow(System.IntPtr ours, uint ourPid) {
+  if (!OwnedBy(ours, ourPid)) return false;
+  long ex = GetWindowLongPtr(ours, GWL_EXSTYLE).ToInt64();
+  long want = (ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
+  if (want == ex) return false;
+  SetWindowLongPtr(ours, GWL_EXSTYLE, new System.IntPtr(want));
+  if (IsWindowVisible(ours)) {
+    ShowWindow(ours, 0); // SW_HIDE
+    ShowWindow(ours, 4); // SW_SHOWNOACTIVATE
   }
-  if (ours != System.IntPtr.Zero && IsWindow(ours)) {
-    ShowWindow(ours, 6); // SW_MINIMIZE: deactivates it, the next window is activated
-    ShowWindow(ours, 4); // SW_SHOWNOACTIVATE: restored where it was (off screen), not activated
-    if (Away(ourPid)) return 4;
+  return true;
+}
+
+static readonly System.Collections.Generic.HashSet<long> tamed = new System.Collections.Generic.HashSet<long>();
+
+/// Every top-level window of process `ourPid` not seen before, hidden ones included: made a tool
+/// window and moved to (x, y), so that when Kaava shows its window (built hidden, shown once
+/// placed) it never appears on a monitor or in the taskbar. Only windows of `ourPid` are listed
+/// (OwnedBy is checked again by each helper). Returns how many it took.
+public static int TameNew(uint ourPid, int x, int y) {
+  var mine = new System.Collections.Generic.List<System.IntPtr>();
+  EnumWindows(delegate (System.IntPtr h, System.IntPtr l) {
+    uint owner;
+    GetWindowThreadProcessId(h, out owner);
+    if (owner == ourPid && !tamed.Contains(h.ToInt64())) mine.Add(h);
+    return true;
+  }, System.IntPtr.Zero);
+  foreach (var h in mine) {
+    if (!OwnedBy(h, ourPid)) continue;
+    MoveAway(h, ourPid, x, y);
+    MakeToolWindow(h, ourPid);
+    tamed.Add(h.ToInt64());
   }
-  return -1;
+  return mine.Count;
+}
+
+/// Whether the run's own window `ours` is a tool window without the app-window style.
+public static bool IsToolWindow(System.IntPtr ours, uint ourPid) {
+  if (!OwnedBy(ours, ourPid)) return false;
+  long ex = GetWindowLongPtr(ours, GWL_EXSTYLE).ToInt64();
+  return (ex & WS_EX_TOOLWINDOW) != 0 && (ex & WS_EX_APPWINDOW) == 0;
+}
+
+/// Moves the run's own window `ours` to (x, y) without sizing, raising or activating it; a
+/// minimized one is first restored without activation. Nothing for any other window.
+public static bool MoveAway(System.IntPtr ours, uint ourPid, int x, int y) {
+  if (!OwnedBy(ours, ourPid)) return false;
+  if (IsIconic(ours)) ShowWindow(ours, 4); // SW_SHOWNOACTIVATE
+  return SetWindowPos(ours, System.IntPtr.Zero, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010); // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+}
+
+/// Whether any visible top-level window of process `pid` overlaps a monitor (a window the user
+/// could see or click), read-only.
+public static bool OnAMonitor(uint pid) {
+  bool seen = false;
+  EnumWindows(delegate (System.IntPtr h, System.IntPtr l) {
+    uint owner;
+    GetWindowThreadProcessId(h, out owner);
+    if (owner != pid || !IsWindowVisible(h)) return true;
+    RECT r;
+    GetWindowRect(h, out r);
+    if (r.R <= r.L || r.B <= r.T) return true;
+    if (MonitorFromRect(ref r, 0) != System.IntPtr.Zero) { seen = true; return false; } // MONITOR_DEFAULTTONULL
+    return true;
+  }, System.IntPtr.Zero);
+  return seen;
 }
 '@
 # Physical pixels, as the window itself uses (per-monitor aware v2).
@@ -281,16 +349,22 @@ public static int HandBack(System.IntPtr to, System.IntPtr ours, uint ourPid) {
 <#
   The foreground guard. The measured window is never where the user can see or type into it: the
   user works in other windows on this PC.
-  - As soon as the window exists it is moved right of every monitor (same size, not activated,
-    never minimized: a minimized page is hidden, and Kaava pauses the tab shown); once a second it
-    is put back there if tao or WebView2 moved it, restored without activation if minimized.
+  - The guard acts only on the run's own window: every call that changes a window checks first
+    that the window belongs to the desktop process this run started (OwnedBy). It never activates,
+    raises or focuses any other window, and never attaches to another thread's input.
+  - As soon as the window exists it is made a tool window (no taskbar button, no Alt+Tab entry,
+    so it cannot be clicked or switched to) and moved past the right edge of the virtual screen
+    (every monitor: SM_XVIRTUALSCREEN + SM_CXVIRTUALSCREEN), same size, not activated, never left
+    minimized (a minimized page is hidden, and Kaava pauses the tab shown). Once a second both are
+    checked again, and the window put back if tao or WebView2 moved it or a monitor was added.
   - Every -GuardMs (50 ms) while the run is live (launch, settle, the wait for the user, the
-    driver, the stop), if the measured window (any window of the desktop process) is the
-    foreground window, the foreground goes straight back to the window the user had last (the one
-    in front before the launch, or since), and the result is checked at once.
-  - Each poll is logged (t, phase, in front, the last-input tick) to <run>.guard.tsv; ui-perf-lib
-    guardRun turns the log into the time the window held the foreground (an upper bound) and the
-    run's verdict: more than -MaxFrontMs in all fails the run.
+    driver, the stop), if the run's window is the foreground window it is deactivated itself
+    (minimized and restored without activation; Windows picks the next window), and the result is
+    checked at once.
+  - Each poll is logged (t, phase, in front, the last-input tick, on a monitor: whether any visible
+    window of the desktop overlaps a monitor) to <run>.guard.tsv; ui-perf-lib guardRun turns the
+    log into the time the window held the foreground and the time it was on a monitor (upper
+    bounds) and the run's verdict: more than -MaxFrontMs in front fails the run.
   Chromium's occlusion tracking is off (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS below), so the page
   stays visible and draws off screen.
 #>
@@ -299,26 +373,22 @@ function New-Guard($p) {
     P = $p; Pid = [uint32]$p.Id; Handle = [IntPtr]::Zero
     Clock = [Diagnostics.Stopwatch]::StartNew(); AwayAt = -1e9
     Samples = [Collections.Generic.List[string]]::new()
-    # How many hand-backs worked at each step of HandBack (1-4), and how many did not (-1).
-    Steps = @{ 1 = 0; 2 = 0; 3 = 0; 4 = 0; -1 = 0 }
+    # How many times the measured window was deactivated (1), and how many times that did not take it out of the front (-1).
+    Steps = @{ 1 = 0; -1 = 0 }
   }
 }
 
-# The window the user had last: any foreground window that is not one of the harness's desktop
-# processes, kept across runs (so a run that starts while the previous run's window was briefly in
-# front still knows where to give the foreground back).
-$script:UserWindow = [IntPtr]::Zero
+# The desktop processes the harness started (every run's), so a window of an earlier run is known.
 $script:OurPids = [Collections.Generic.HashSet[uint32]]::new()
-function Update-UserWindow {
-  $fg = [IntPtr]::Zero
-  $fpid = [UiPerf.User32]::ForegroundPid([ref]$fg)
-  if ($fg -ne [IntPtr]::Zero -and $fpid -ne 0 -and -not $script:OurPids.Contains($fpid)) { $script:UserWindow = $fg }
-}
 
-function Get-AwayX { [UiPerf.User32]::GetSystemMetrics(76) + [UiPerf.User32]::GetSystemMetrics(78) + 400 } # right of the virtual screen
+# Past the right edge of the virtual screen (all monitors): SM_XVIRTUALSCREEN + SM_CXVIRTUALSCREEN;
+# its top, SM_YVIRTUALSCREEN. Read each time, so a monitor added during a run is passed too.
+function Get-AwayX { [UiPerf.User32]::GetSystemMetrics(76) + [UiPerf.User32]::GetSystemMetrics(78) + 400 }
+function Get-AwayY { [UiPerf.User32]::GetSystemMetrics(77) }
 
 function Add-GuardSample($g, [string]$phase, [bool]$front) {
-  $g.Samples.Add(('{0:F1}' -f $g.Clock.Elapsed.TotalMilliseconds) + "`t$phase`t$([int]$front)`t$([UiPerf.User32]::LastInputTick())")
+  $shown = [UiPerf.User32]::OnAMonitor($g.Pid)
+  $g.Samples.Add(('{0:F1}' -f $g.Clock.Elapsed.TotalMilliseconds) + "`t$phase`t$([int]$front)`t$([UiPerf.User32]::LastInputTick())`t$([int]$shown)")
 }
 
 # One poll: hand the foreground back if the measured window has it, log, keep the window away.
@@ -326,20 +396,21 @@ function Step-Guard($g, [string]$phase) {
   $fg = [IntPtr]::Zero
   $front = [UiPerf.User32]::ForegroundPid([ref]$fg) -eq $g.Pid
   Add-GuardSample $g $phase $front
+  # Every new window of the run's desktop, hidden ones too (before Kaava shows its window), off
+  # every monitor and out of the taskbar.
+  [void][UiPerf.User32]::TameNew($g.Pid, (Get-AwayX), (Get-AwayY))
   if ($front) {
-    $step = [UiPerf.User32]::HandBack($script:UserWindow, $fg, $g.Pid)
+    $step = [UiPerf.User32]::Deactivate($fg, $g.Pid)
     $g.Steps[$step]++
     $fg2 = [IntPtr]::Zero
     Add-GuardSample $g $phase ([UiPerf.User32]::ForegroundPid([ref]$fg2) -eq $g.Pid)
-  } else {
-    Update-UserWindow
   }
   if ($g.Handle -eq [IntPtr]::Zero) {
     $g.P.Refresh()
     if ($g.P.MainWindowHandle -ne [IntPtr]::Zero) {
       $g.Handle = $g.P.MainWindowHandle
-      # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
-      [void][UiPerf.User32]::SetWindowPos($g.Handle, [IntPtr]::Zero, (Get-AwayX), 0, 0, 0, 0x0001 -bor 0x0004 -bor 0x0010)
+      [void][UiPerf.User32]::MoveAway($g.Handle, $g.Pid, (Get-AwayX), (Get-AwayY))
+      [void][UiPerf.User32]::MakeToolWindow($g.Handle, $g.Pid)
       $g.AwayAt = $g.Clock.Elapsed.TotalMilliseconds
     }
   } elseif ($g.Clock.Elapsed.TotalMilliseconds - $g.AwayAt -ge 1000) {
@@ -347,12 +418,11 @@ function Step-Guard($g, [string]$phase) {
     $r = New-Object UiPerf.User32+RECT
     [void][UiPerf.User32]::GetWindowRect($g.Handle, [ref]$r)
     $x = Get-AwayX
-    $iconic = [UiPerf.User32]::IsIconic($g.Handle)
-    if ($iconic -or $r.L -lt $x) {
-      if ($iconic) { [void][UiPerf.User32]::ShowWindow($g.Handle, 4) } # SW_SHOWNOACTIVATE: restored where it was (off screen), not activated
-      [void][UiPerf.User32]::SetWindowPos($g.Handle, [IntPtr]::Zero, $x, 0, 0, 0, 0x0001 -bor 0x0004 -bor 0x0010)
+    if ([UiPerf.User32]::IsIconic($g.Handle) -or $r.L -lt $x) {
+      [void][UiPerf.User32]::MoveAway($g.Handle, $g.Pid, $x, (Get-AwayY))
       "  the window came back on screen or minimized at $([int]($g.AwayAt / 1000)) s: moved away again"
     }
+    if ([UiPerf.User32]::MakeToolWindow($g.Handle, $g.Pid)) { "  the window had lost its tool-window style at $([int]($g.AwayAt / 1000)) s: made a tool window again" }
   }
 }
 
@@ -482,7 +552,6 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
     # then pauses the tab shown, as when minimized. The window is kept off screen, so occlusion is
     # turned off: the page stays visible.
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port --disable-features=CalculateNativeWinOcclusion"
-    Update-UserWindow
     # The startup case's reference: the wall clock just before the launch (ui-perf-lib startupMs).
     $launchedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $p = Start-Process -FilePath (Join-Path $binDir 'kaava-desktop.exe') -PassThru
@@ -546,7 +615,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
   $tsv = Join-Path $Out "$name.guard.tsv"
   [IO.File]::WriteAllLines($tsv, $g.Samples)
   $taken = ($g.Steps.Values | Measure-Object -Sum).Sum
-  if ($taken -gt 0) { "  the window was found in front $taken time(s); taken back by SetForegroundWindow $($g.Steps[1]), with attached input $($g.Steps[2]), SwitchToThisWindow $($g.Steps[3]), minimize and restore $($g.Steps[4]); not at all $($g.Steps[-1])" }
+  if ($taken -gt 0) { "  the window was found in front $taken time(s); deactivated (minimize, restore without activating) $($g.Steps[1]); still in front after $($g.Steps[-1])" }
   $verdictLine = node $driver guard $tsv --out (Join-Path $Out "$name.guard.json") --run (Join-Path $Out "$name.json") --max-front-ms $MaxFrontMs --attempt $attempt --retries $Retries
   "  guard: $verdictLine"
   return $verdictLine

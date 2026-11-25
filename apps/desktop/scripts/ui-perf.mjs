@@ -571,7 +571,7 @@ function summary(dir) {
   if (guards.length > 0) {
     guards.sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
     console.log('== foreground guard (ms the measured window was the foreground window, upper bound; inputs while measuring)');
-    for (const g of guards) console.log(`  ${g.name.padEnd(48)} ${String(g.frontMs).padStart(7)} ms  ${String(g.incidents.length).padStart(2)} incident(s)  inputs ${String(g.inputs).padStart(3)}  ${g.verdict} -> ${g.next}`);
+    for (const g of guards) console.log(`  ${g.name.padEnd(48)} ${String(g.frontMs).padStart(7)} ms  ${String(g.incidents.length).padStart(2)} incident(s)  inputs ${String(g.inputs).padStart(3)}  on a monitor ${String(g.shownMs ?? 0).padStart(7)} ms  ${g.verdict} -> ${g.next}`);
     const total = guards.reduce((a, g) => a + g.frontMs, 0);
     console.log(`  total ${+total.toFixed(1)} ms over ${guards.length} runs; counted ${guards.filter((g) => g.verdict === 'ok').length}, retried or skipped ${guards.filter((g) => g.verdict.endsWith('user-active')).length}, failed ${guards.filter((g) => g.verdict === 'fail-foreground').length}`);
   }
@@ -617,7 +617,7 @@ else if (cmd === 'guard') {
     run.guard = g;
     writeFileSync(f.run, JSON.stringify(run, null, 2));
   }
-  console.log(JSON.stringify({ verdict: g.verdict, next: g.next, frontMs: g.frontMs, incidents: g.incidents.length, inputs: g.inputs }));
+  console.log(JSON.stringify({ verdict: g.verdict, next: g.next, frontMs: g.frontMs, incidents: g.incidents.length, inputs: g.inputs, shownMs: g.shownMs, shown: g.shown.length }));
 }
 else {
   console.error('usage: node ui-perf.mjs load|drive|bundle|echo|summary …');

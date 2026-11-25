@@ -254,9 +254,10 @@ export function parseGuardLog(text) {
     const f = line.split('\t');
     const t = Number(f[0]);
     const tick = Number(f[3]);
-    if (f.length !== 4 || f[0] === '' || !Number.isFinite(t) || !PHASES.has(f[1]) || (f[2] !== '0' && f[2] !== '1') || f[3] === '' || !Number.isInteger(tick))
+    if ((f.length !== 4 && f.length !== 5) || f[0] === '' || !Number.isFinite(t) || !PHASES.has(f[1]) || (f[2] !== '0' && f[2] !== '1') || f[3] === '' || !Number.isInteger(tick) || (f.length === 5 && f[4] !== '0' && f[4] !== '1'))
       throw new Error(`guard log line ${i + 1} is malformed: ${JSON.stringify(line)}`);
-    out.push({ t, phase: f[1], front: f[2] === '1', tick });
+    // The fifth field: a window of the run on a monitor (logs from before it have four fields).
+    out.push({ t, phase: f[1], front: f[2] === '1', tick, ...(f.length === 5 ? { shown: f[4] === '1' } : {}) });
   });
   return out;
 }
@@ -275,23 +276,31 @@ export function parseGuardLog(text) {
  */
 export function guardRun(samples, { maxFrontMs = 200 } = {}) {
   if (samples.length === 0) throw new Error('an empty guard log: the run was not watched');
-  const incidents = [];
-  for (let i = 0; i < samples.length; i++) {
-    if (!samples[i].front) continue;
-    let j = i;
-    while (j + 1 < samples.length && samples[j + 1].front) j++;
-    const from = i > 0 ? samples[i - 1].t : samples[i].t;
-    const to = j + 1 < samples.length ? samples[j + 1].t : samples[j].t;
-    incidents.push({ at: samples[i].t, ms: +(to - from).toFixed(1), phase: samples[i].phase });
-    i = j;
-  }
+  // Each stretch of samples where `key` holds, from the sample before it to the sample after it.
+  const stretches = (key) => {
+    const out = [];
+    for (let i = 0; i < samples.length; i++) {
+      if (!samples[i][key]) continue;
+      let j = i;
+      while (j + 1 < samples.length && samples[j + 1][key]) j++;
+      const from = i > 0 ? samples[i - 1].t : samples[i].t;
+      const to = j + 1 < samples.length ? samples[j + 1].t : samples[j].t;
+      out.push({ at: samples[i].t, ms: +(to - from).toFixed(1), phase: samples[i].phase });
+      i = j;
+    }
+    return out;
+  };
+  const incidents = stretches('front');
   const frontMs = +incidents.reduce((a, x) => a + x.ms, 0).toFixed(1);
+  // Recorded, not a verdict: when a window of the run was on a monitor, where the user could see or click it.
+  const shown = stretches('shown');
+  const shownMs = +shown.reduce((a, x) => a + x.ms, 0).toFixed(1);
   let inputs = 0;
   for (let i = 1; i < samples.length; i++) if (samples[i].phase === 'drive' && samples[i].tick !== samples[i - 1].tick) inputs++;
   const drove = samples.some((s) => s.phase === 'drive');
   const waited = samples.some((s) => s.phase === 'wait');
   const verdict = frontMs > maxFrontMs ? 'fail-foreground' : !drove && waited ? 'skip-user-active' : inputs > 0 ? 'retry-user-active' : 'ok';
-  return { frontMs, incidents, inputs, verdict, maxFrontMs };
+  return { frontMs, incidents, inputs, verdict, maxFrontMs, shownMs, shown };
 }
 
 /**

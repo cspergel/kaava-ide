@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   G7_ORDERS,
@@ -307,6 +308,45 @@ describe('parseGuardLog', () => {
     expect(() => parseGuardLog('x\tdrive\t0\t5')).toThrow(/line 1/);
     expect(() => parseGuardLog('0\tdrive\t0\t5\t6')).toThrow(/line 1/);
     expect(() => parseGuardLog('0\tdrive\t0')).toThrow(/line 1/);
+    expect(() => parseGuardLog('0\tdrive\t0\t5\t1\t1'), 'a sixth field').toThrow(/line 1/);
+    expect(() => parseGuardLog('0\tdrive\t0\t5\t'), 'an empty fifth').toThrow(/line 1/);
+  });
+  it('reads the fifth field, a window of the run on a monitor, when there is one (older logs have four)', () => {
+    expect(parseGuardLog('0.5\tlaunch\t0\t100\t1\n50\tsettle\t0\t100\t0')).toEqual([
+      { t: 0.5, phase: 'launch', front: false, tick: 100, shown: true },
+      { t: 50, phase: 'settle', front: false, tick: 100, shown: false },
+    ]);
+  });
+});
+
+describe('the guard acts on its own window only (scripts/ui-perf.ps1)', () => {
+  const ps1 = readFileSync(new URL('../../../scripts/ui-perf.ps1', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const start = ps1.indexOf("-MemberDefinition @'");
+  const end = ps1.indexOf("\n'@", start);
+  const native = ps1.slice(start, end);
+  const script = ps1.slice(0, start) + ps1.slice(end);
+  it('never activates, raises or focuses another window, nor attaches to another thread, nor sends input', () => {
+    expect(start).toBeGreaterThan(0);
+    for (const call of ['SetForegroundWindow', 'SwitchToThisWindow', 'BringWindowToTop', 'AttachThreadInput', 'SetActiveWindow', 'SetFocus', 'AllowSetForegroundWindow', 'SendInput', 'keybd_event', 'mouse_event', 'PostMessage', 'SendMessage'])
+      expect([call, ps1.includes(call)]).toEqual([call, false]);
+  });
+  it("changes windows only through helpers that first check the window is the run's own", () => {
+    for (const raw of ['ShowWindow', 'SetWindowPos', 'SetWindowLongPtr']) {
+      // Private to the native block: the script cannot call them.
+      expect(native).toMatch(new RegExp(`\\] static extern [\\w.]+ ${raw}\\(`));
+      expect([raw, script.includes(`${raw}(`)]).toEqual([raw, false]);
+    }
+    const fns = [...native.matchAll(/public static \w+ (\w+)\([^)]*\) \{\n([\s\S]*?)\n\}/g)];
+    const changing = fns.filter(([, , body]) => /\b(ShowWindow|SetWindowPos|SetWindowLongPtr)\(/.test(body));
+    expect(changing.map(([, name]) => name).sort()).toEqual(['Deactivate', 'MakeToolWindow', 'MoveAway']);
+    for (const [, name, body] of changing) expect([name, body.trimStart().startsWith('if (!OwnedBy(ours, ourPid)) return')]).toEqual([name, true]);
+  });
+  it('each poll takes every new window of the run (hidden ones too) off the monitors and out of the taskbar, and logs whether one is on a monitor', () => {
+    const step = script.slice(script.indexOf('function Step-Guard'), script.indexOf('function Watch-Guard'));
+    expect(step).toContain('::TameNew($g.Pid, (Get-AwayX), (Get-AwayY))');
+    expect(script).toMatch(/function Add-GuardSample[\s\S]*?OnAMonitor\(\$g\.Pid\)[\s\S]*?`t\$\(\[int\]\$shown\)"\)/);
+    // Past every monitor: the virtual screen's left edge plus its width.
+    expect(script).toContain('GetSystemMetrics(76) + [UiPerf.User32]::GetSystemMetrics(78)');
   });
 });
 
@@ -376,6 +416,14 @@ describe('guardRun', () => {
   it('the foreground failure wins over the user being active', () => {
     const rows = [[0, 'drive', false, 1], [1, 'drive', true, 2], [500, 'drive', false, 2]];
     expect(guardRun(parseGuardLog(glog(rows))).verdict).toBe('fail-foreground');
+  });
+
+  it('counts the time a window of the run was on a monitor (an upper bound), and older logs as none', () => {
+    const rows = [[0, 'launch', 0, 7, 1], [50, 'launch', 0, 7, 1], [100, 'launch', 0, 7, 0], [5000, 'drive', 0, 7, 0], [5050, 'drive', 0, 7, 1], [5100, 'drive', 0, 7, 0]];
+    const g = guardRun(parseGuardLog(rows.map((r) => r.join('\t')).join('\n')));
+    expect([g.shownMs, g.shown]).toEqual([200, [{ at: 0, ms: 100, phase: 'launch' }, { at: 5050, ms: 100, phase: 'drive' }]]);
+    expect(g.verdict, 'recorded, not a verdict').toBe('ok');
+    expect(guardRun(parseGuardLog(glog([[0, 'drive', false, 7], [50, 'drive', false, 7]]))).shownMs).toBe(0);
   });
 
   it('an empty log is an error, not an ok run', () => {
