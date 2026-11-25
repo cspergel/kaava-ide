@@ -10,11 +10,13 @@
 //! environment (tests), else `CLAUDE_CONFIG_DIR` from the tab's environment, else
 //! `%USERPROFILE%\.claude`. A test (`state::guard::test_mode`) is refused the user's real one.
 
+pub mod brief;
 pub mod folder;
 pub mod link;
 pub mod locate;
 pub mod pidfile;
 pub mod resume;
+pub mod transcript;
 pub mod watch;
 
 use std::path::{Path, PathBuf};

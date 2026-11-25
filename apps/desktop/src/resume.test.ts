@@ -100,9 +100,8 @@ describe('Resume', () => {
     expect(ws.sent.at(-1)).toEqual({ type: 'resume_agent', session_id: 1, mode: 'resume', folder: A });
     ws.receive({ type: 'resume_refused', session_id: 3, reason: 'not_linked' });
     expect(ws.sent.at(-1)).toEqual({ type: 'resume_agent', session_id: 3, mode: 'choose' });
-    const sent = ws.sent.length;
+    // Nothing to resume: the brief opens instead (Task 12).
     ws.receive({ type: 'resume_refused', session_id: 1, reason: 'no_transcript' });
-    expect(window.alert).toHaveBeenCalledWith('Nothing to resume: this session never got a prompt.');
-    expect(ws.sent.length).toBe(sent);
+    expect(ws.sent.at(-1)).toEqual({ type: 'brief', session_id: 1 });
   });
 });

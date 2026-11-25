@@ -57,6 +57,8 @@
   { "name": "resume_refused",   "json": { "type": "resume_refused", "session_id": 4, "reason": "live_here", "live_session": 7 } },
   { "name": "resume_refused_folder", "json": { "type": "resume_refused", "session_id": 4, "reason": "folder_missing", "folder": "C:\\gone" } },
   { "name": "resumed",          "json": { "type": "resumed", "from": 4, "session": { "session_id": 9, "title": "S09 · Claude Code", "program": "claude", "alive": true, "exit_code": null, "key": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab" } } },
+  { "name": "brief",            "json": { "type": "brief", "session_id": 4, "brief": { "conversation_id": "475f712f-ca6b-429a-b5e9-acf779222fa9", "saved": true, "last_prompt": "Run the tests", "in_flight": "PowerShell: ping -n 30 127.0.0.1 (interrupted: outcome unknown)", "files": ["C:\\w\\notes.txt"], "compacted": "compacted at 2026-11-25T04:07:21.085Z (manual)", "unreadable": 1, "git": { "branch_then": "main", "branch_now": "main", "log": ["abc1234 Fix it"], "diff_stat": [" a.txt | 1 +"], "status": ["1 .M N... 100644 100644 100644 aaa bbb a.txt"] } } } },
+  { "name": "brief_unsaved",    "json": { "type": "brief", "session_id": 5, "brief": { "saved": false } } },
   { "name": "error_unauthorized", "json": { "type": "error", "message": "unauthorized" } },
   { "name": "error",            "json": { "type": "error", "message": "already attached to session 3" } }
 ]
