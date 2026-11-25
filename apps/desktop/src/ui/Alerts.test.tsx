@@ -4,6 +4,7 @@
 // resume are checked with the real main.ts in shell.test.ts.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '../testing/render';
+import { DELAY_ARRIVAL_GAP, DUR_PULSE } from '../design/tokens';
 import { waiting, working, world, type World } from '../testing/status-world';
 import { Header, TopBar } from './Header';
 import { Overlays } from './mount';
@@ -93,6 +94,36 @@ describe('the status pill', () => {
   });
 });
 
+describe('the ring, at most once per DELAY_ARRIVAL_GAP', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('a second Needs you within the gap rings nothing new; one at the gap rings again; a glyph back after the ring is still', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(100_000);
+    const w = world({ Home: [1], A: [2, 3, 4] });
+    const root = chrome(w);
+    w.feed(working(2), waiting(2));
+    const first = $(root, '.pill .st-attention.arrive');
+    expect(first).not.toBeNull();
+    vi.setSystemTime(100_000 + DELAY_ARRIVAL_GAP - 1);
+    w.feed(working(3), waiting(3));
+    expect(text(pill(root))).toBe('2 need you');
+    expect($(root, '.pill .st-attention'), 'within the gap: the same glyph, no new ring').toBe(first);
+    expect(first!.classList.contains('arrive'), 'its ring has played out').toBe(false);
+    vi.setSystemTime(100_000 + DELAY_ARRIVAL_GAP);
+    w.feed(working(4), waiting(4));
+    const second = $(root, '.pill .st-attention.arrive');
+    expect(second, 'at the gap: a new ring').not.toBeNull();
+    expect(second).not.toBe(first);
+    // Answered, then a Needs you again after the ring has played: the glyph comes back still.
+    vi.setSystemTime(100_000 + DELAY_ARRIVAL_GAP + 2 * DUR_PULSE);
+    w.feed({ type: 'inputSent', session: 2 }, { type: 'inputSent', session: 3 }, { type: 'inputSent', session: 4 });
+    expect(pill(root)?.querySelector('.st-attention') ?? null).toBeNull();
+    w.feed(working(2), waiting(2));
+    expect($(root, '.pill .st-attention')?.classList.contains('arrive')).toBe(false);
+  });
+});
+
 describe('the bell', () => {
   it('counts Needs you only', () => {
     const w = world({ Home: [1], A: [2, 3, 4] });
@@ -107,6 +138,22 @@ describe('the bell', () => {
 });
 
 describe('the toast', () => {
+  it('rises when it appears; a new toast in its place changes the words on the same element (no rise again)', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(200_000);
+    const w = world({ Home: [1], A: [2, 3] });
+    const root = chrome(w);
+    expect(toast(root)).toBeNull();
+    w.feed(working(2), waiting(2));
+    const first = toast(root);
+    expect(text($(first!, 'b'))).toBe('A · S02 · Claude needs you');
+    vi.setSystemTime(201_000); // the newest Needs you is on top
+    w.feed(working(3), waiting(3));
+    expect(text($(toast(root)!, 'b'))).toBe('A · S03 · Claude needs you');
+    expect(toast(root), 'the same element: its rise does not play again').toBe(first);
+    vi.useRealTimers();
+  });
+
   it('a Done toast folds into the bell after 8 s, and leaves no timer pending', () => {
     const w = world({ Home: [1], A: [2] });
     const root = chrome(w);
