@@ -72,6 +72,11 @@ pub fn continue_reset(alt_screen: bool) -> Vec<u8> {
     v
 }
 
+/// The line a continued shell gets when its folder is gone: where it starts instead.
+pub fn folder_gone(old: &str, new: &str) -> Vec<u8> {
+    notice(&format!("[{old} is gone: this shell starts in {new}]"))
+}
+
 /// A notice as a whole screen: on a terminal just reset, dim, on its own line.
 pub fn notice(text: &str) -> Vec<u8> {
     format!("\x1b[2m{text}\x1b[m\r\n").into_bytes()

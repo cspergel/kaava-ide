@@ -227,6 +227,7 @@ async fn a_session_running_when_the_supervisor_is_killed_comes_back_lost() {
     d.output_until(r.session_id, "kaava-before-the-kill").await;
     d.output_until(r.session_id, "[Restored ").await;
     d.run_marker(r.session_id, "kaava-after-", "the-restart").await;
+    assert!(!d.output(r.session_id).contains(" is gone: "), "its folder is still there");
     // The new shell writes under the old screen and the marker, not over them: a client attached
     // now sees all three, in that order, top to bottom.
     let mut e = connect(&ep).await.0;

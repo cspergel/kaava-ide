@@ -1816,14 +1816,14 @@ impl SessionManager {
     /// shell in an empty terminal. Refused for a session that is not a restored shell.
     pub fn reopen(&self, id: SessionId, mut spec: SpawnSpec) -> Result<SessionInfo> {
         let store = self.store.as_ref().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))?;
-        let (key, saved_at, size, save_screen) = {
+        let (key, saved_at, size, save_screen, old_cwd) = {
             let map = self.sessions.lock().unwrap();
             let s = map.get(&id).ok_or_else(|| anyhow!("no session {id}"))?;
             let r = s.info.restored.as_ref().ok_or_else(|| anyhow!("session {id} is not a restored session"))?;
             if s.info.program != Program::Shell {
                 bail!("only a shell is continued; session {id} is not one");
             }
-            (s.info.key.clone().ok_or_else(|| anyhow!("session {id} has no key"))?, r.saved_at.unwrap_or(0) as i64, s.restored_size, s.info.save_screen)
+            (s.info.key.clone().ok_or_else(|| anyhow!("session {id} has no key"))?, r.saved_at.unwrap_or(0) as i64, s.restored_size, s.info.save_screen, s.info.cwd.clone())
         };
         let k = key.clone();
         let snap = store.exec(move |db| Ok(snapshots::load(db, &k).ok().flatten())).ok().flatten().filter(|s| crate::engine::snapshot::audit(&s.stream).is_ok());
@@ -1836,6 +1836,10 @@ impl SessionManager {
         seed.extend_from_slice(&restore::continue_reset(snap.as_ref().is_some_and(|s| s.alt_screen)));
         if snap.is_some() {
             seed.extend_from_slice(&restore::marker(saved_at));
+        }
+        // Its folder is gone (the caller started it elsewhere): a line saying where it is.
+        if let Some(old) = old_cwd.filter(|old| std::path::Path::new(old) != spec.cwd) {
+            seed.extend_from_slice(&restore::folder_gone(&old, &spec.cwd.to_string_lossy()));
         }
         let mut engine = Engine::restore(cols, rows, &seed);
         engine.settle();
@@ -4561,7 +4565,8 @@ mod tests {
         e.snapshot(&mut stream);
         let snap = snapshots::Snapshot { stream, cols: 80, rows: 24, stream_offset: 25, kitty_flags: 0, alt_screen: false, width_table: 1 };
         let u = uuid.clone();
-        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        // Its folder is gone by now: it continues in the one it is given, with a line saying so.
+        let cwd = dir.path().join("gone").to_string_lossy().into_owned();
         store
             .exec(move |db| {
                 let new = records::NewSession { uuid: u.clone(), run_id: "an-earlier-run".into(), program: Program::Shell, cwd, cols: 80, rows: 24, cmdline: "cmd".into() };
@@ -4588,6 +4593,8 @@ mod tests {
         let old = raw.find("kaava-old-screen").unwrap_or_else(|| panic!("the raw ring has no old screen: {raw:?}"));
         let marker = raw.find("[Restored ").expect("the raw ring has no marker");
         assert!(old < marker && raw.contains("\x1b[!p"), "{raw:?}");
+        let gone = raw.find(" is gone: this shell starts in ").expect("no line about the folder");
+        assert!(marker < gone && raw.contains(&std::env::temp_dir().to_string_lossy().into_owned()), "{raw:?}");
         let screen = String::from_utf8_lossy(&a.screen.as_ref().expect("an engine").bytes).into_owned();
         assert!(screen.contains("kaava-old-screen") && screen.contains("[Restored "), "{screen:?}");
         m.kill(id).unwrap();
