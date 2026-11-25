@@ -111,4 +111,34 @@ describe('parseLayout', () => {
     ];
     for (const v of bad) expect(parseLayout(v), JSON.stringify(v)).toBeNull();
   });
+
+  // The multi-pane layouts: three and four panes, and the terminals' numbers, in the same version.
+  it('reads three- and four-pane splits and the chips back; an older two-pane record reads as it did', () => {
+    const grid: LayoutRecord = { v: 1, preset: 'agents', split: { arrangement: 'grid', panes: ['k1', 'k2', 'k3', 'k4'], typing: 3, locked: [false, true, false, false] }, shown: 'k4', chips: { k1: 1, k2: 2, k3: 3, k4: 7 } };
+    expect(parseLayout(JSON.parse(JSON.stringify(grid)))).toEqual(grid);
+    const three: LayoutRecord = { v: 1, preset: 'focus', split: { arrangement: 'main3', panes: ['a', 'b', 'c'], typing: null, locked: [true, true, true] }, shown: 'a' };
+    expect(parseLayout(three)).toEqual(three);
+    expect(parseLayout({ ...three, split: { ...three.split!, arrangement: 'cols3' } })?.split?.arrangement).toBe('cols3');
+    // What an older build saved: two panes, no chips.
+    const old = JSON.parse(JSON.stringify(RECORD));
+    expect(parseLayout(old)).toEqual(RECORD);
+    expect('chips' in parseLayout(old)!).toBe(false);
+  });
+
+  it('refuses a split whose panes do not fit its arrangement, a typing pane past the last, or bad chips', () => {
+    const s = { arrangement: 'grid', panes: ['k1', 'k2', 'k3', 'k4'], typing: 0, locked: [false, false, false, false] };
+    const bad: unknown[] = [
+      { ...RECORD, split: { ...s, panes: ['k1', 'k2', 'k3'] } },
+      { ...RECORD, split: { ...s, arrangement: 'main3' } },
+      { ...RECORD, split: { ...s, panes: ['k1', 'k2', 'k3', 'k1'] } },
+      { ...RECORD, split: { ...s, typing: 4 } },
+      { ...RECORD, split: { ...s, typing: 1.5 } },
+      { ...RECORD, split: { ...s, locked: [false, false, false] } },
+      { ...RECORD, split: { ...s, arrangement: 'toString' } },
+      { ...RECORD, chips: { k1: 0 } },
+      { ...RECORD, chips: { k1: '2' } },
+      { ...RECORD, chips: [1, 2] },
+    ];
+    for (const v of bad) expect(parseLayout(v), JSON.stringify(v)).toBeNull();
+  });
 });

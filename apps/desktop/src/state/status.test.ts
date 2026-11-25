@@ -728,6 +728,19 @@ describe('a split (plan Task 15): the session beside the one shown is on screen 
     expect(alone.view().toast?.item).toMatchObject({ session: 3, kind: 'done' });
   });
 
+  it('three or four panes: every session beside the shown one is on screen; one that leaves raises again', () => {
+    const r = new Run().spawn(1, 'b').spawn(2, 'b').spawn(3, 'b').spawn(4, 'b').phase(1, 'idle').phase(2, 'idle').phase(3, 'idle').phase(4, 'idle');
+    r.do({ type: 'shown', session: 1, beside: [2, 3] });
+    r.do({ type: 'exited', session: 3, code: 0 }, { type: 'exited', session: 2, code: 0 });
+    expect(r.view().toast, 'both seen as they happened').toBeNull();
+    // Session 4 is not on screen: its end raises a toast.
+    r.do({ type: 'exited', session: 4, code: 0 });
+    expect(r.view().toast?.item).toMatchObject({ session: 4, kind: 'done' });
+    // Coming beside clears it, as showing it does.
+    r.do({ type: 'shown', session: 1, beside: [2, 4] });
+    expect(r.view().toast).toBeNull();
+  });
+
   it('coming beside the shown one clears its Done and its toast, as showing it does', () => {
     const r = twoProjects().do({ type: 'exited', session: 3, code: 0 });
     expect(r.view().toast?.item.session).toBe(3);
