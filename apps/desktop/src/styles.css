@@ -44,15 +44,18 @@ button { font: inherit; color: inherit; }
 .panes.offline .pane { opacity: 0.55; }
 :focus-visible { outline: 2px solid var(--k-focus); outline-offset: 2px; }
 
-/* The two-pane split (plan Task 15; #paneheads draws each pane's header and frame over these).
-   Each pane sits in its half of the stage, below its 58 px header, with a gutter between them. */
+/* The split (plan Task 15 and the multi-pane layouts; #paneheads draws each pane's header and
+   frame over these). Each pane, and its header's cell, sits in its box of the arrangement: a 6 x 2
+   grid, `--x --y --w --h` (split.ts BOXES, set by main.ts and PaneHeads), with a gutter between
+   boxes; the pane below its 58 px header (`--t`). */
 .panes[data-split] { background: transparent; }
-.panes[data-split] .pane.split-a, .panes[data-split] .pane.split-b {
-  background: var(--k-surface-terminal); border-radius: 0 0 var(--k-radius-xl) var(--k-radius-xl);
+.panes[data-split] .pane.active, .cells .cell {
+  --g: calc(100% + var(--k-size-gutter));
+  left: calc(var(--x) * var(--g) / 6); right: calc((6 - var(--x) - var(--w)) * var(--g) / 6);
+  top: calc(var(--y) * var(--g) / 2 + var(--t, 0px)); bottom: calc((2 - var(--y) - var(--h)) * var(--g) / 2);
 }
-.panes[data-split="side"] .pane.split-a { top: var(--k-size-pane-head); right: calc(50% + var(--k-size-gutter) / 2); }
-.panes[data-split="side"] .pane.split-b { top: var(--k-size-pane-head); left: calc(50% + var(--k-size-gutter) / 2); }
-.panes[data-split="stacked"] .pane.split-a { top: var(--k-size-pane-head); bottom: calc(50% + var(--k-size-gutter) / 2); }
-.panes[data-split="stacked"] .pane.split-b { top: calc(50% + var(--k-size-gutter) / 2 + var(--k-size-pane-head)); }
+.panes[data-split] .pane.active { --t: var(--k-size-pane-head); background: var(--k-surface-terminal); border-radius: 0 0 var(--k-radius-xl) var(--k-radius-xl); }
+/* A tab dragged over a pane: where it would be shown. */
+.pane.drop { outline: 2px dashed var(--k-accent-base); outline-offset: -2px; }
 /* The pane that does not type: its screen at fx.paneDim (a static compositor opacity, no frames). */
 .pane.dim .xterm { opacity: var(--k-fx-pane-dim); }

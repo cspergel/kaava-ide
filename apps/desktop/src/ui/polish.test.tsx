@@ -58,11 +58,12 @@ describe("the rail's session cards", () => {
     expect(w.store.overlay.value).toMatchObject({ kind: 'session', session: 1 });
   });
 
-  it("the avatar carries the agent's icon in the session's identity colour and the state's glyph; Needs you marks the card", () => {
+  it("the avatar carries the agent's icon in its terminal's chip colour and the state's glyph; Needs you marks the card", () => {
     const w = world({ Alpha: [1, 2] });
     const root = show(<Rail store={w.store} actions={w.actions} />);
     const ava = card(root, 2).querySelector('.ava')!;
-    expect(ava.classList.contains('ident-2')).toBe(true);
+    // The multi-pane layouts: the chip's colour (was the identity colour by session id).
+    expect(ava.closest('.term-g')!.classList.contains('c2')).toBe(true);
     expect(ava.querySelector('svg')).not.toBeNull();
     expect(ava.querySelector('.st')!.className).toContain('st-idle');
     w.feed(waiting(2));

@@ -34,11 +34,12 @@ export interface SplitPaneView {
   locked: boolean;
 }
 
-/** The two-pane split (main.ts's, split.ts), as the chrome shows it. */
+/** The split (main.ts's, split.ts), as the chrome shows it. */
 export interface SplitView {
   arrangement: Arrangement;
-  panes: readonly [SplitPaneView, SplitPaneView];
-  /** The pane with the keyboard; null while both are Watch only. */
+  /** Two to four panes, in pane order. */
+  panes: readonly SplitPaneView[];
+  /** The pane with the keyboard; null while every pane is Watch only. */
   typing: PaneIndex | null;
   /** The Watch-only pane saying it refuses input (for 2.5 s), if any. */
   notice: PaneIndex | null;
@@ -59,6 +60,21 @@ export interface SessionFacts {
   saveScreen: boolean;
   /** A restored session's saved screen: when it was saved (ms since the epoch). */
   savedAt?: number;
+  /** Its terminal's number in its project (state/chips.ts): on its tab, its pane and in the rail. */
+  chip: number;
+}
+
+/**
+ * An agent working under a terminal's session: a Claude session's subagent or teammate, as the
+ * read-only Claude link (Phase 1, Task 10) will tell them. The rail lists them under their
+ * terminal's chip; until the link writes `Store.children`, there are none.
+ */
+export interface ChildAgent {
+  id: string;
+  name: string;
+  role: 'subagent' | 'teammate';
+  /** What it is doing, in words ("Working", "Done"), if known. */
+  word?: string;
 }
 
 /** What the chrome may ask for; main.ts carries each out. */
@@ -98,13 +114,19 @@ export interface Actions {
   minimize(): void;
   toggleMaximize(): void;
   closeWindow(): void;
-  /** Split ▾ and its keys: two panes side by side or stacked; null: one session (Task 15). */
+  /** Split ▾ and its keys: two to four panes in an arrangement (split.ts); null: one session. */
   setSplit(arrangement: Arrangement | null): void;
+  /**
+   * Shows a session in pane `pane` (a tab dropped on a pane, Show in pane N, Alt+N, the pane's
+   * picker): one already in another pane swaps with the one there; a pane past the split's last
+   * makes the split as big; pane 0 with no split shows it alone.
+   */
+  showIn(session: SessionId, pane: PaneIndex): void;
   /** The keyboard to a pane (refused on a Watch-only one). */
   typeIn(pane: PaneIndex): void;
   /** A pane Watch only, or not. */
   lockPane(pane: PaneIndex, locked: boolean): void;
-  /** Remove from split: the other pane's session stays on screen; this one keeps running. */
+  /** Remove from split: the other panes stay on screen; this one's session keeps running. */
   removePane(pane: PaneIndex): void;
   /** For the status model's events the chrome causes (Mark all seen, Later, the toast's timer). */
   feed(event: StatusEvent): void;
@@ -138,7 +160,11 @@ export type Overlay =
   /** The tab row's Split ▾: side by side, stacked, one session. */
   | { kind: 'split'; anchor: Rect }
   /** A split pane's ⋯: Watch only, Remove from split. */
-  | { kind: 'pane'; anchor: Rect; pane: PaneIndex };
+  | { kind: 'pane'; anchor: Rect; pane: PaneIndex }
+  /** A right-click on a tab: Show in pane 1 to 4. */
+  | { kind: 'tab'; anchor: Rect; session: SessionId }
+  /** A pane header's picker: which of the project's terminals the pane shows. */
+  | { kind: 'picker'; anchor: Rect; pane: PaneIndex };
 
 export const EMPTY_VIEW: StatusView = {
   current: null, sessions: new Map(), rows: [], pill: '', bell: 0,
@@ -185,8 +211,10 @@ export interface Store {
   status: Signal<StatusView>;
   /** The open popover, if any (the chrome's own state: which surface is open). */
   overlay: Signal<Overlay | null>;
-  /** The two-pane split, or null (main.ts writes it). */
+  /** The split, or null (main.ts writes it). */
   split: Signal<SplitView | null>;
+  /** Each terminal's subagents and teammates (the Claude link's to write, Task 10); empty until then. */
+  children: Signal<ReadonlyMap<SessionId, readonly ChildAgent[]>>;
   /** The folders seen so far (main.ts adds each session's). */
   model: Projects;
   /**
@@ -253,6 +281,7 @@ export function createStore(
     status,
     overlay: signal<Overlay | null>(null),
     split: signal<SplitView | null>(null),
+    children: signal<ReadonlyMap<SessionId, readonly ChildAgent[]>>(new Map()),
     model,
     titleOf,
     feed(event) {

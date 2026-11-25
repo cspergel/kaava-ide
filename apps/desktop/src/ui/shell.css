@@ -267,8 +267,10 @@
 .rail h3 { margin: var(--k-space-6) 0 0; }
 .rail .cards, .rail .activity { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .rail .cards { gap: var(--k-space-3); }
-.ident-1 { --ident: var(--k-identity-1); } .ident-2 { --ident: var(--k-identity-2); } .ident-3 { --ident: var(--k-identity-3); } .ident-4 { --ident: var(--k-identity-4); }
-.ident-5 { --ident: var(--k-identity-5); } .ident-6 { --ident: var(--k-identity-6); } .ident-7 { --ident: var(--k-identity-7); } .ident-8 { --ident: var(--k-identity-8); }
+/* Terminal chips (state/chips.ts): a terminal's number in its colour, on its tab, its pane header
+   and its rail card; the card's avatar and its agents' line take the same colour (--chip). */
+.c1 { --chip: var(--k-chip-1); } .c2 { --chip: var(--k-chip-2); } .c3 { --chip: var(--k-chip-3); } .c4 { --chip: var(--k-chip-4); } .c5 { --chip: var(--k-chip-5); } .c6 { --chip: var(--k-chip-6); }
+.chip { display: inline-grid; place-items: center; flex: none; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 5px; background: var(--chip); color: var(--k-chip-on); font-size: 11px; font-weight: var(--k-fw-bold); line-height: 1; font-variant-numeric: tabular-nums; }
 /* The rail's session cards: an avatar (the agent's icon in its identity colour, the state's glyph
    on its corner), name and kind, then the state and topic. The whole card opens the session; ⋯
    shows on hover or keyboard focus. */
@@ -283,7 +285,7 @@
 .rail .ava {
   grid-row: 1 / 3; width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; position: relative;
   /* The identity colour as a lit disc (brighter at its top left) with a ring of its own, mixed from the tokens. */
-  color: var(--ident); background: radial-gradient(circle at 32% 26%, color-mix(in srgb, var(--ident) 42%, var(--k-surface-1)), color-mix(in srgb, var(--ident) 14%, var(--k-surface-1)) 75%); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ident) 70%, transparent), 0 2px 8px -2px color-mix(in srgb, var(--ident) 45%, transparent);
+  color: var(--chip); background: radial-gradient(circle at 32% 26%, color-mix(in srgb, var(--chip) 42%, var(--k-surface-1)), color-mix(in srgb, var(--chip) 14%, var(--k-surface-1)) 75%); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--chip) 70%, transparent), 0 2px 8px -2px color-mix(in srgb, var(--chip) 45%, transparent);
 }
 .rail .ava .i { width: 23px; height: 23px; }
 .rail .ava .ava-st { position: absolute; right: -1px; bottom: -1px; width: 11px; height: 11px; background-color: var(--k-surface-2); }
@@ -298,6 +300,12 @@
 .rail .card .row2 .word { flex: none; white-space: nowrap; }
 .rail .card.needs .row2 .word { color: var(--k-status-attention); font-weight: var(--k-fw-semibold); }
 .rail .card .row2 .topic { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rail .card .row1 .chip { align-self: center; }
+.rail .where { margin-left: auto; flex: none; font-size: var(--k-fs-xs); }
+/* A terminal's agents (Store.children: the Claude link's), on its chip's line under its card. */
+.rail .kids { list-style: none; margin: var(--k-space-2) 0 0 var(--k-space-8); padding-left: var(--k-space-4); border-left: 2px solid var(--chip); font-size: var(--k-fs-sm); }
+.rail .kids .menu-row { height: 28px; gap: var(--k-space-3); }
+.rail .kids .role, .rail .kids .word { color: var(--k-text-secondary); }
 .rail .card .row2 .topic::before { content: "· "; color: var(--k-text-muted); }
 .rail .card .more { position: absolute; top: var(--k-space-4); right: var(--k-space-4); width: 28px; height: 28px; opacity: 0; }
 .rail .card:hover .more, .rail .card:focus-within .more, .rail .card .more[aria-expanded="true"] { opacity: 1; }
@@ -362,7 +370,7 @@
   width: 100%; display: flex; align-items: center; gap: var(--k-space-6); height: 38px; padding: 0 var(--k-space-5); border: 0; border-radius: var(--k-radius-sm);
   background: transparent; color: var(--k-text-primary); text-align: left; cursor: pointer;
 }
-.menu-row:hover, .menu-row:focus-visible { background: var(--k-surface-hover); }
+.menu-row:hover, .menu-row:focus-visible, .cell .pick:hover, .cell .pick[aria-expanded="true"] { background: var(--k-surface-hover); }
 .menu-row[aria-checked="true"] .lbl { color: var(--k-text-accent); font-weight: var(--k-fw-semibold); }
 .menu-row .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu-row .hint { color: var(--k-text-muted); font-size: var(--k-fs-xs); white-space: nowrap; }
@@ -471,10 +479,6 @@
 .cells .cell {
   position: absolute; border-radius: var(--k-radius-xl); box-shadow: 0 0 0 1px var(--k-border-default);
 }
-.cells[data-arrangement="side"] .cell-a { inset: 0 calc(50% + var(--k-size-gutter) / 2) 0 0; }
-.cells[data-arrangement="side"] .cell-b { inset: 0 0 0 calc(50% + var(--k-size-gutter) / 2); }
-.cells[data-arrangement="stacked"] .cell-a { inset: 0 0 calc(50% + var(--k-size-gutter) / 2) 0; }
-.cells[data-arrangement="stacked"] .cell-b { inset: calc(50% + var(--k-size-gutter) / 2) 0 0 0; }
 /* The typing pane: the static gold frame (and its words, never colour alone). */
 .cells .cell.typing { box-shadow: var(--k-shadow-active-panel); }
 .cell .pane-head {
@@ -489,13 +493,18 @@
 .cell .ph1, .cell .ph2 { display: flex; align-items: center; gap: var(--k-space-4); min-width: 0; }
 .cell .ph1 { flex: 1; }
 .cell .ph2 { flex: none; gap: var(--k-space-2); }
-.cell .ph1 > :not(b):not(.proj-l) { flex: none; }
-.cell .ph1 b { flex: 0 1 auto; font-weight: var(--k-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 3em; }
-.cell.typing .ph1 b { color: var(--k-text-accent); }
+.cell .ph1 > :not(.pick):not(.proj-l) { flex: none; }
+/* The chip and session: the pane's picker (which terminal it shows). */
+.cell .pick { flex: 0 1 auto; display: flex; align-items: center; gap: var(--k-space-3); min-width: 7em; height: 28px; margin-left: calc(-1 * var(--k-space-3)); padding: 0 var(--k-space-3); border: 0; border-radius: var(--k-radius-sm); background: none; cursor: pointer; }
+.cell .pick .i-sm { flex: none; width: 13px; height: 13px; color: var(--k-text-muted); }
+.cell .pick b { font-weight: var(--k-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 3em; }
+.cell.typing .pick b { color: var(--k-text-accent); }
 .cell .proj-l { flex: 0 1000 auto; color: var(--k-text-secondary); font-size: var(--k-fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 @container (max-width: 480px) { .cell .proj-l { display: none; } }
 /* Very narrow: the input owner's pill keeps its icon (the pane's name and title say the words). */
 @container (max-width: 400px) { .cell .typing-here .t, .cell .watchb .t { display: none; } .cell .typing-here, .cell .watchb { padding: 0 var(--k-space-3); } }
+/* Three columns or the grid in a small window: the state badge goes too (the tab and the rail say it). */
+@container (max-width: 320px) { .cell .sbadge { display: none; } }
 .cell .grow { flex: 1; min-width: 4px; }
 .typing-here, .watchb {
   display: inline-flex; align-items: center; gap: var(--k-space-3); height: 22px; padding: 0 var(--k-space-4); border-radius: var(--k-radius-pill);
@@ -522,8 +531,8 @@
 .split-btn[aria-pressed="true"] { color: var(--k-text-accent); border-color: var(--k-border-accent); background: var(--lit); }
 .split-menu .menu-row { height: 46px; }
 .split-menu .lbl small { display: block; color: var(--k-text-muted); font-size: var(--k-fs-xs); font-weight: var(--k-fw-regular); }
-.split-menu .menu-row:disabled { opacity: 0.5; cursor: default; }
-.split-menu kbd, .menu-foot kbd { font-family: var(--k-font-mono); font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
+.menu-row:disabled { opacity: 0.5; cursor: default; }
+.menu kbd { font-family: var(--k-font-mono); font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
 .menu-foot { font-size: var(--k-fs-xs); color: var(--k-text-muted); padding: var(--k-space-3) var(--k-space-5); white-space: normal; }
 
 /* ============ polish (C2): the prototype's depth, frames and cards; all static ============ */
@@ -547,7 +556,7 @@
 .sb.conn.conn-down .dot { background: var(--k-status-error); }
 
 /* The toast's title wraps to two lines instead of cutting the session's name. */
-.toast b, .toast .t1 { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.toast b { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
 /* Under 1600 px the tab row's Split shows its icon only, as the prototype's tab-row buttons do. */
 @media (max-width: 1599.98px) { .split-btn .t, .split-btn .i-sm { display: none; } .split-btn { width: 34px; padding: 0; justify-content: center; } }

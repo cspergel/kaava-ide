@@ -64,11 +64,39 @@ describe('the rail', () => {
     expect(card(root, 2).getAttribute('aria-current')).toBeNull();
   });
 
-  it('gives each session an identity glyph of its own, by session, from the identity tokens', () => {
+  // The multi-pane layouts: the avatar takes its terminal's chip colour (was: an identity colour by
+  // session id), so a card, its tab and its pane share one mark.
+  it("gives each terminal its chip, number and colour (chip tokens, in turn), on its card and around its agents", () => {
     const w = world({ Alpha: [1, 2, 9] });
+    w.store.sessions.value = w.store.sessions.value.map((s) => (s.id === 9 ? { ...s, chip: 7 } : s));
     const root = rail(w);
-    const ident = (id: number) => [...card(root, id).querySelector('.ident')!.classList].find((c) => /^ident-\d$/.test(c));
-    expect([ident(1), ident(2), ident(9)]).toEqual(['ident-1', 'ident-2', 'ident-1']);
+    const colour = (id: number) => [...card(root, id).parentElement!.classList].find((c) => /^c\d$/.test(c));
+    expect([colour(1), colour(2), colour(9)]).toEqual(['c1', 'c2', 'c1']);
+    expect(card(root, 9).querySelector('.chip')!.textContent).toBe('7');
+    expect(card(root, 9).querySelector('.chip')!.className).toBe('chip c1');
+  });
+
+  it('groups the terminals by chip: in chip order, each card with the agents under it (Store.children), each of which shows that terminal', () => {
+    const w = world({ Alpha: [1, 2, 3] });
+    w.store.sessions.value = w.store.sessions.value.map((s) => ({ ...s, chip: { 1: 3, 2: 1, 3: 2 }[s.id]! }));
+    const root = rail(w);
+    expect(cards(root).map((c) => c.dataset.sessionCard), 'chip order, not tab order').toEqual(['2', '3', '1']);
+    expect(root.querySelector('.kids'), 'no agent is guessed').toBeNull();
+    w.store.children.value = new Map([[1, [{ id: 'a', name: 'Explore', role: 'subagent', word: 'Working' }, { id: 'b', name: 'Reviewer', role: 'teammate' }]]]);
+    const kids = card(root, 1).parentElement!.querySelector('.kids')!;
+    expect(kids.getAttribute('aria-label')).toBe('Agents of terminal 3');
+    expect([...kids.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Explore SubagentWorking', 'Reviewer Teammate']);
+    expect(card(root, 2).parentElement!.querySelector('.kids'), 'under its own terminal only').toBeNull();
+    kids.querySelector('button')!.click();
+    expect(w.actions.activate).toHaveBeenCalledWith(1);
+  });
+
+  it('says which pane each terminal is in while split', () => {
+    const w = world({ Alpha: [1, 2, 3] });
+    const root = rail(w);
+    expect(root.querySelector('.where'), 'no split: no pane tags').toBeNull();
+    w.store.split.value = { arrangement: 'side', panes: [{ session: 3, locked: false }, { session: 1, locked: false }], typing: 0, notice: null };
+    expect(['1', '2', '3'].map((id) => card(root, Number(id)).querySelector('.where')?.textContent ?? null)).toEqual(['Pane 2', null, 'Pane 1']);
   });
 
   it('Open shows that session; ⋯ opens its actions', () => {

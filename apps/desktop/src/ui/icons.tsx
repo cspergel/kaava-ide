@@ -3,6 +3,14 @@
 // is made afresh per use (a vnode is never shared between two places in the tree).
 import type { JSX } from 'preact';
 
+/** A pane's outline, cut by `d`. */
+const box = (d: string) => () => (
+  <>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+    <path d={d} />
+  </>
+);
+
 const PATHS = {
   terminal: () => (
     <>
@@ -65,18 +73,12 @@ const PATHS = {
       <path d="M8 2.5v1.5M2.5 8H4M13 13a8 8 0 0 0-5-5M19 19a14 14 0 0 0-11-11" />
     </>
   ),
-  split: () => (
-    <>
-      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
-      <path d="M12 4.5v15" />
-    </>
-  ),
-  stacked: () => (
-    <>
-      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
-      <path d="M3.5 12h17" />
-    </>
-  ),
+  // The split's arrangements: the pane's outline, cut as the arrangement cuts it.
+  split: box('M12 4.5v15'),
+  stacked: box('M3.5 12h17'),
+  main3: box('M12 4.5v15M12 12h8.5'),
+  cols3: box('M9.2 4.5v15M14.8 4.5v15'),
+  grid: box('M12 4.5v15M3.5 12h17'),
   kbd: () => (
     <>
       <rect x="2.5" y="6" width="19" height="12" rx="2.5" />
