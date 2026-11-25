@@ -3,10 +3,10 @@
 // model: words and glyph shapes for every state, acknowledgement on a visit, keyed rows, and the
 // one-time arrival classes.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mount } from '../testing/render';
+import { byRole, mount } from '../testing/render';
 import { createStore, type Actions, type SessionFacts, type Store } from '../state/store';
 import type { StatusEvent } from '../state/status';
-import { Sidebar } from './Sidebar';
+import { PathBox, Sidebar } from './Sidebar';
 
 type Ev = StatusEvent extends infer E ? (E extends unknown ? Omit<E, 'at'> : never) : never;
 
@@ -56,7 +56,7 @@ function world(projects: Record<string, number[]>): World {
   if (firstSession) feed({ type: 'shown', session: firstSession.id });
   else feed({ type: 'visited', project: first });
   const actions = {
-    activate: vi.fn(), spawn: vi.fn(), kill: vi.fn(), close: vi.fn(), openFolder: vi.fn(), focusTerminal: vi.fn(), setLayout: vi.fn(), setTheme: vi.fn(), setAmbient: vi.fn(), setRestoreMode: vi.fn(), setSaveScreen: vi.fn(), clearSaved: vi.fn(), setTerminalColors: vi.fn(), dismissClaudeHint: vi.fn(), minimize: vi.fn(), toggleMaximize: vi.fn(), closeWindow: vi.fn(), setSplit: vi.fn(), typeIn: vi.fn(), lockPane: vi.fn(), removePane: vi.fn(), feed: vi.fn(),
+    activate: vi.fn(), spawn: vi.fn(), kill: vi.fn(), close: vi.fn(), openFolder: vi.fn(), pickFolder: vi.fn(async () => null), focusTerminal: vi.fn(), setLayout: vi.fn(), setTheme: vi.fn(), setAmbient: vi.fn(), setRestoreMode: vi.fn(), setSaveScreen: vi.fn(), clearSaved: vi.fn(), setTerminalColors: vi.fn(), dismissClaudeHint: vi.fn(), minimize: vi.fn(), toggleMaximize: vi.fn(), closeWindow: vi.fn(), setSplit: vi.fn(), typeIn: vi.fn(), lockPane: vi.fn(), removePane: vi.fn(), feed: vi.fn(),
     openProject: vi.fn((project: string) => {
       store.current.value = project;
       feed({ type: 'visited', project });
@@ -193,5 +193,51 @@ describe('the arrival motion is one-time', () => {
     w.feed({ type: 'windowFocus', focused: true });
     expect(w.row('Gamma').classList.contains('pulse')).toBe(false);
     expect(w.row('Gamma').dataset.lit).toBe('attention');
+  });
+});
+
+describe('the path box: Browse… opens Windows’ folder picker', () => {
+  function pathBox(picked: Promise<string | null>): { browse: ReturnType<typeof vi.fn>; onOpen: ReturnType<typeof vi.fn>; root: HTMLElement } {
+    const browse = vi.fn(() => picked);
+    const onOpen = vi.fn();
+    const m = mount(<PathBox recent={['C:\\Work\\Alpha']} onOpen={onOpen} browse={browse} />);
+    unmount = m.unmount;
+    return { browse, onOpen, root: m.root };
+  }
+  const browseButton = (root: HTMLElement): HTMLButtonElement => byRole(root, 'button', 'Browse…')[0] as HTMLButtonElement;
+  /** Lets the picker's promise settle and its `then` run. */
+  const settle = async (): Promise<void> => {
+    for (let i = 0; i < 3; i++) await Promise.resolve();
+  };
+
+  it('a folder picked opens as Enter does, once', async () => {
+    const p = pathBox(Promise.resolve('D:\\New\\Gamma'));
+    expect(p.browse).not.toHaveBeenCalled();
+    browseButton(p.root).click();
+    expect(p.browse).toHaveBeenCalledTimes(1);
+    await settle();
+    expect(p.onOpen).toHaveBeenCalledWith('D:\\New\\Gamma');
+    expect(p.onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it('a cancel opens nothing, and the typed box and the recent folders stay', async () => {
+    const p = pathBox(Promise.resolve(null));
+    browseButton(p.root).click();
+    expect(p.browse).toHaveBeenCalledTimes(1);
+    await settle();
+    expect(p.onOpen).not.toHaveBeenCalled();
+    expect(p.root.querySelector('input[aria-label="Folder to open as a project"]')).not.toBeNull();
+    expect(byRole(p.root, 'button', 'C:\\Work\\Alpha')).toHaveLength(1);
+  });
+
+  it('it is a plain button: it never submits the typed path', async () => {
+    const p = pathBox(new Promise(() => {}));
+    const input = p.root.querySelector<HTMLInputElement>('input')!;
+    input.value = 'C:\\Typed';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(browseButton(p.root).type).toBe('button');
+    browseButton(p.root).click();
+    await settle();
+    expect(p.onOpen).not.toHaveBeenCalled();
   });
 });

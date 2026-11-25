@@ -25,6 +25,9 @@ tauri-plugin-opener = "2"
 # The WebView2 bindings Tauri itself uses (keep in step with tauri's own webview2-com / windows-core).
 webview2-com = "0.39"
 windows-core = "0.62"
+# The path box's folder picker (folder_picker.rs: IFileOpenDialog over COM). Already in the build
+# through tauri and webview2-com: keep in step with their version.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
 
 [dev-dependencies]
 serde_json.workspace = true

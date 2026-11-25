@@ -1630,6 +1630,7 @@ const actions: Actions = {
     store.recent.value = pushRecent(storage, f);
     openProject(project);
   },
+  pickFolder: () => invoke<string | null>('pick_folder', { start: store.recent.peek()[0] ?? null }).catch((err: unknown) => (warnWindow(err), null)),
   focusTerminal: () => focusTyping(),
   setLayout: (layout) => {
     if (store.layout.peek() === layout) return;

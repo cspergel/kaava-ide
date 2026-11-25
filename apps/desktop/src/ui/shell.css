@@ -148,6 +148,9 @@
   background: var(--k-bg-canvas); color: var(--k-text-primary); font: var(--k-fs-xs)/var(--k-lh-ui) var(--k-font-mono);
 }
 .pathbox input::placeholder { color: var(--k-text-muted); }
+.pathrow { display: flex; gap: var(--k-space-3); }
+.pathrow input { flex: 1; min-width: 0; }
+.pathrow .btn { height: 30px; flex: none; padding: 0 var(--k-space-5); font-size: var(--k-fs-xs); }
 .pathbox .recent { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--k-space-1); max-height: 220px; overflow-y: auto; }
 .pathbox .recent button {
   width: 100%; padding: var(--k-space-2) var(--k-space-3); border: 0; border-radius: var(--k-radius-sm); background: transparent; text-align: left;

@@ -81,6 +81,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
         <Popover anchor={o.anchor} role="dialog" label="Open a folder" class="pathpop" trigger="pathbox" onClose={close} key="pathbox">
           <PathBox
             recent={store.recent.value}
+            browse={actions.pickFolder}
             onOpen={(folder) => {
               close('done');
               actions.openFolder(folder);

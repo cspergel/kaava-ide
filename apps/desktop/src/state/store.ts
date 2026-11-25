@@ -75,6 +75,8 @@ export interface Actions {
   openProject(project: ProjectKey): void;
   /** Opens a folder as a project (from the path box), even with no session in it yet. */
   openFolder(folder: string): void;
+  /** The path box's Browse…: Windows' folder picker (lib.rs `pick_folder`); the folder, or null for a cancel. */
+  pickFolder(): Promise<string | null>;
   /** Gives the keyboard back to the shown terminal. */
   focusTerminal(): void;
   setLayout(layout: Layout): void;
