@@ -1,6 +1,6 @@
-/* Kaava design tokens. GENERATED from tokens.json by tools/build_tokens.py; do not edit by hand. */
-/* Dark (Navy Gold) is the default. Set data-theme="light" on <html> for Ivory / Navy / Gold,
-   or data-theme="auto" to follow the OS. */
+/* Kaava design tokens for the app. GENERATED from tokens.json by tools/build_tokens.py; do not edit by hand.
+   Only the variables the app names. data-scheme on <html> is the theme shown (dark, or light: the
+   light theme, or Auto in a light Windows), set by main.ts before anything is drawn. */
 
 :root {
   --k-font-ui: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, "Inter", sans-serif;
@@ -49,11 +49,8 @@
   --k-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* The dark theme, once: on :root, and on the dark islands. A surface that stays dark in the light
-   theme (the terminal panel with Terminal colours: Always dark, preview tiles, diff, Peek screen)
-   uses the dark text and border tokens: mark it class="k-dark". In auto the islands need no
-   @media: they are dark whichever theme the OS picks. */
-:root, :root[data-theme="light"] .k-dark, :root[data-theme="auto"] .k-dark {
+/* Dark: on :root, and on the dark islands (class="k-dark") when light is shown. */
+:root, :root[data-scheme="light"] .k-dark {
   color-scheme: dark;
   --k-bg-canvas: #020914;
   --k-bg-chrome: #091529;
@@ -119,10 +116,8 @@
   --k-canvas-light: radial-gradient(26% 36% at 52% 0%, rgba(214, 178, 94, 0.32), transparent 80%);
 }
 
-
-/* The light theme; and a light island (class="k-light": the terminal panel when its colours are
-   light in the dark theme, Customize's Terminal colours) in any theme. */
-:root[data-theme="light"], .k-light {
+/* Light: when shown, and on the light islands (class="k-light") in any theme. */
+:root[data-scheme="light"], .k-light {
   color-scheme: light;
   --k-bg-canvas: #e6ddca;
   --k-bg-chrome: #f1ebdf;
@@ -186,74 +181,6 @@
   --k-shadow-frame: 0 0 0 1px rgba(224, 182, 92, 0.20), 0 0 22px -4px rgba(184, 137, 46, 0.40), 0 14px 36px -16px rgba(120, 85, 20, 0.35);
   --k-ambient: radial-gradient(90% 38% at 0% 100%, rgba(112, 104, 236, 0.10), transparent 70%), radial-gradient(140% 60% at 10% 100%, rgba(184, 137, 46, 0.10), transparent 65%);
   --k-canvas-light: radial-gradient(26% 36% at 52% 0%, rgba(255, 236, 190, 0.75), transparent 80%);
-}
-
-@media (prefers-color-scheme: light) {
-  :root[data-theme="auto"] {
-    color-scheme: light;
-    --k-bg-canvas: #e6ddca;
-    --k-bg-chrome: #f1ebdf;
-    --k-surface-1: #f6f1e6;
-    --k-surface-2: #fdfbf6;
-    --k-surface-3: #ffffff;
-    --k-surface-hover: #ebe2cf;
-    --k-surface-selected: #f0e2bd;
-    --k-surface-selected-hi: #f7ecd0;
-    --k-surface-terminal: #fcfaf5;
-    --k-border-subtle: #ded4bf;
-    --k-border-default: #ccbfa4;
-    --k-border-strong: #82755b;
-    --k-border-accent: #b8913f;
-    --k-edge-highlight: rgba(255, 255, 255, 0.85);
-    --k-edge-gold: rgba(255, 250, 236, 0.90);
-    --k-text-primary: #15213b;
-    --k-text-secondary: #45516b;
-    --k-text-muted: #525c78;
-    --k-text-accent: #7a5512;
-    --k-accent-base: #9c7020;
-    --k-accent-strong: #7a5512;
-    --k-accent-deep: #8d6418;
-    --k-accent-quiet: #f1e4c3;
-    --k-accent-quiet-hover: #ead8ab;
-    --k-accent-tint: rgba(184, 137, 46, 0.12);
-    --k-accent-tint-strong: rgba(184, 137, 46, 0.22);
-    --k-accent-glow: rgba(184, 137, 46, 0.34);
-    --k-focus: #8a5f10;
-    --k-frame-hi: #e0b65c;
-    --k-frame-lo: #a97a24;
-    --k-status-working: #1a62ab;
-    --k-status-done: #0b6b41;
-    --k-status-attention: #9c4210;
-    --k-status-error: #ab2833;
-    --k-status-idle: #525c78;
-    --k-status-done-tint: rgba(15, 122, 75, 0.10);
-    --k-status-attention-tint: rgba(176, 76, 22, 0.10);
-    --k-status-error-tint: rgba(191, 47, 58, 0.10);
-    --k-status-attention-row: #f3decc;
-    --k-status-error-row: #f2dcd6;
-    --k-status-done-row: #dbe7d8;
-    --k-status-on-attention: #ffffff;
-    --k-status-on-error: #ffffff;
-    --k-caption-close-hover: #c42b1c;
-    --k-caption-on-close: #ffffff;
-    --k-chip-1: #0a7a86;
-    --k-chip-2: #b03f74;
-    --k-chip-3: #4a7a16;
-    --k-chip-4: #a3329a;
-    --k-chip-5: #6d6a10;
-    --k-chip-6: #836e48;
-    --k-chip-on: #ffffff;
-    --k-shadow-1: 0 1px 2px rgba(60, 45, 20, 0.10);
-    --k-shadow-2: 0 8px 24px -8px rgba(60, 45, 20, 0.22), 0 2px 6px rgba(60, 45, 20, 0.08);
-    --k-shadow-3: 0 18px 44px -12px rgba(60, 45, 20, 0.28), 0 4px 12px rgba(60, 45, 20, 0.10);
-    --k-shadow-active-panel: 0 0 0 1.5px rgba(184, 137, 46, 0.85), 0 0 18px -4px rgba(184, 137, 46, 0.30), 0 12px 32px -14px rgba(120, 85, 20, 0.30);
-    --k-shadow-raised: 0 1px 2px rgba(60, 45, 20, 0.08), 0 6px 14px -8px rgba(60, 45, 20, 0.22);
-    --k-shadow-glow: 0 4px 16px -6px rgba(184, 137, 46, 0.42);
-    --k-shadow-pressed: inset 0 1px 2px rgba(60, 45, 20, 0.16);
-    --k-shadow-frame: 0 0 0 1px rgba(224, 182, 92, 0.20), 0 0 22px -4px rgba(184, 137, 46, 0.40), 0 14px 36px -16px rgba(120, 85, 20, 0.35);
-    --k-ambient: radial-gradient(90% 38% at 0% 100%, rgba(112, 104, 236, 0.10), transparent 70%), radial-gradient(140% 60% at 10% 100%, rgba(184, 137, 46, 0.10), transparent 65%);
-    --k-canvas-light: radial-gradient(26% 36% at 52% 0%, rgba(255, 236, 190, 0.75), transparent 80%);
-  }
 }
 
 /* Reduced motion: every duration collapses to zero. One-shot attention pulses are removed in components. */

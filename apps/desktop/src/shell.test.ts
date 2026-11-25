@@ -664,6 +664,22 @@ describe('the theme and Customize (plan Task 10)', () => {
     expect(localStorage.getItem('kaava.theme')).toBe('dark');
   });
 
+  it('<html data-scheme> is the theme shown, which tokens.css reads: Auto resolved by Windows, and following a change', async () => {
+    const os = osTheme(true);
+    delete html().dataset.scheme;
+    await startApp();
+    expect(html().dataset.scheme, 'dark, before anything else').toBe('dark');
+    themeButton().click();
+    expect(html().dataset.scheme).toBe('light');
+    item(openCustomize(), 'Auto').click();
+    expect([html().dataset.theme, html().dataset.scheme], 'Auto, Windows dark').toEqual(['auto', 'dark']);
+    os.set(false);
+    expect(html().dataset.scheme, 'Windows turned light').toBe('light');
+    delete html().dataset.scheme;
+    await startApp(); // a reload in Auto, Windows light
+    expect([html().dataset.theme, html().dataset.scheme]).toEqual(['auto', 'light']);
+  });
+
   it('Auto follows Windows: the button names the other of what Windows asks for, and follows a change', async () => {
     const os = osTheme(true);
     await startApp();
