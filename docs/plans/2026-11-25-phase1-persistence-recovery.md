@@ -129,6 +129,10 @@ Notes:
 - **E1's `signals` case gains pid files.** `kaava-loadgen`'s `claude-signals` mode (the Claude stand-in) writes a pid file with a status change about once a second when started with a sidecar naming a scratch Claude folder (Task 10). E1 therefore includes the watcher's cost.
 - **E5 cannot test a power cut.** WAL with `synchronous=NORMAL` may roll back the last transaction after one (P§2.1). That costs at most what the next save would have written.
 - **E16's write volume:** a busy shell with full history writes about 160 KB a save (P§3.4). The agents load's 8 claude-like sessions are scrolling output, not Claude's fullscreen frame, so this load is the heavy case: about 155 MB an hour, twice that with the WAL. If E16 fails, a session whose last save was over 100 KB backs off to 120 s (P§3.4).
+- **E1 and E2 on main `4ac6539` (Tasks 10-11; measured by the Kaava look's round of 2026-11-25, its plan has the tables).** E1's figures are against `008bf9a`, the bin before Tasks 10-11, with polish 2 and 3 and the multi-pane layouts between them.
+  - **E1 `whole`, 8 alternated rounds:** overhead −0.71, supervisor +0.04, UI −0.49: **PASS**. The first 4 rounds alone had overhead +0.66 and supervisor +0.34, and the next 4 −0.90 and −0.38. That is the noise this budget sits in.
+  - **E1 `signals`, with pid files:** overhead −0.80, supervisor **+0.20**, UI −0.85: **PASS**.
+  - **E2:** supervisor context switches 0.05 a second against 0.08 (`idlewake`), so the link and watch threads add no wakeups; UI as K2: **PASS**. The saver's counters wait for Task 7.
 
 ---
 

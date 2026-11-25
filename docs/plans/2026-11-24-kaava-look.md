@@ -1314,6 +1314,49 @@ The owner's list after step 1, one commit each, in this order.
   - `splitf`: final **30.43** against `floodone` 27.35, **+3.08, FAIL** (before: 28.35 against 26.80, +1.55; Task 17's series: +2.64). The supervisor streams the flood at about 10 % against 4.7 % with it alone: the flood at half width makes more rows. Item 2 fits and resumes the new pane first; it does not change the steady state the sample measures, and the series' noise (±2 points on `splitf`) is larger than any effect it could have there.
 - **The foreground guard:** every one of the 127 runs above had one incident, the launch, 42-105 ms. Earlier in this work, outside the counted series: a diagnostic `typical` run held it **209.4 ms** in one incident at its launch (failed, not counted; my memory pollers were running beside it), and **one run held it 2 239 ms in 4 incidents**: I started a second harness while a diagnostic one was still running, their guards each took the other's window for the user's and handed the foreground between them (failed, not counted; never repeated: every later series ran one at a time).
 
+### The gates on main `4ac6539` (polish 2 and 3, multi-pane layouts, Phase 1 Tasks 10-11), 2026-11-25
+
+- **Setup:**
+  - Bins: `perftest-008bf9a` (the follow-ups and the K7 CSS work up to `008bf9a`), `perftest-a3b83db` (polish 3, before the multi-pane layouts; the split series only) and `perftest-4ac6539` (main). Each was built from a clean worktree with the harness identifier `ai.kaava.desktop.perftest` and given `4ac6539`'s load tools. The harness and guard are `c8f6e44`'s. Runs were one at a time, `-Layout agents`, 4 rounds alternated round by round, and a check before each series that no cargo, rustc, tsc, vite or vitest was running.
+  - **`look-k7-k5` is not in these bins.** Its commits (`631d715`, `fc06c58`, `c15654e`, `add98ac`) are not on main. So the head bin has neither the light-tokens-once CSS change nor the arrival-motion gate, and K7's CSS and K5 below are main without them.
+  - **Other load:** another agent ran a `du` over a 50 000-file folder for about 2 minutes, ending shortly before 15:54 EST. The runs then (round 3 of `whole` and `signals`, 15:48-15:57) are inside their series' ranges and were kept.
+  - **A second `whole` series** was run (`perf-r4-whole2`, 4 more alternated rounds). The first series' `whole` medians had the head over K1's overhead budget. Round by round, the head-minus-baseline overhead was −0.23, +1.64, −0.06 and +1.22. The second series had the head lower in every figure. The verdict uses all 8 rounds of each bin.
+  - **K2 top-up:** in the main series 2 of the head's 4 `idle` runs were skipped for the user's input. Two more alternated rounds (`perf-r4-idle2`) give the head 4 counted runs and the baseline 6.
+
+| # | Gate | Budget | Before | `4ac6539` | Verdict |
+|---|---|---|---|---|---|
+| K1 / E1 | `whole` | K1: UI ≤ +0.5, overhead ≤ +0.5. E1: overhead ≤ +0.3, supervisor ≤ +0.3, UI ≤ +0.2 | `008bf9a`, 8 rounds: UI 4.79, uiCdp 4.95, supervisor 3.07, overhead 7.84 | UI **4.30, −0.49**; uiCdp 4.56, −0.39; supervisor **3.11, +0.04**; overhead **7.13, −0.71** (first series alone: UI +0.34, supervisor +0.34, overhead +0.66; second alone: −0.62, −0.38, −0.90) | **PASS** on 8 rounds. The first 4 alone would fail by overhead, and the second pass by about as much the other way: the noise is ±1 point |
+| K1 / E1 | `signals` (8 Claude stand-ins writing pid files, and the flood) | as above | UI 5.04 (4.24-6.68), uiCdp 5.24, supervisor 3.39, overhead 8.57 | UI **4.19, −0.85** (4.03-5.04, n=3: round 2 skipped 3 times for the user's input); uiCdp 5.06; supervisor **3.59, +0.20**; overhead **7.77, −0.80**; 0 chrome renders a second | **PASS** |
+| K2 | Idle UI, 9 shells | ≤ +0.2 each; 0 frames and 0 recalcs unfocused | focused 1.33, unfocused 0.08 (n=6) | focused **1.30, −0.03**; unfocused **0.16, +0.08** (n=4). Over 10 s unfocused: 0 frames, 0 recalcs, 0 layouts, 0 fits, 0 renders. Focused: 34 frames (the caret) against 33, 0 recalcs | **PASS** |
+| E2 | Idle wakeups, 9 shells (`idlewake`, 60 s) | supervisor context switches/s ≤ baseline + 1; 0 saves and 0 saver wakeups | 0.08 a second (0.07-0.08, n=3) | **0.05** (0.05-0.10, n=4). The link and watch threads add no wakeups. There is no saver yet (Task 7), so its counters were not read | switches **PASS**; saver counters **not applicable yet** |
+| K3 | A tab shown into a split pane | ≤ 50 ms | `a3b83db`: claude-like 45.5 (44.1-60.6), the flood 49.0 (46.1-58.6) | claude-like **62.1** (45.4-67.5; 59.7 in the 3/4-pane series), the flood **58.5** (52.4-77.2) | **FAIL**, and a **regression of about 15 ms** (claude-like) and 9 ms (the flood) since polish 3. It is the multi-pane layouts or Tasks 10-11; not yet bisected |
+| Split | `splitc`, `splitf` against `a3b83db` | the split gate: +1 against the one-tab case | `splitc` UI 4.79, supervisor 2.96; `splitf` UI 26.76, supervisor 9.99 | `splitc` UI **4.69, −0.10**, supervisor 3.20; against `whole` in the same bin (3/4-pane series) **4.76 vs 4.42, +0.34**. `splitf` UI **27.42, +0.66**, supervisor 9.84 | `splitc` **PASS**; `splitf` unchanged, still the known cost (+3.08 against `floodone`, Task 17 follow-ups) |
+| K7 | Bundle | JS ≤ 134.482 + 30 KB gzip (the user's decision pending; +45 proposed); CSS ≤ 50 KB (raised by the user) | `008bf9a`: JS 612.9 KB min, 168.069 gzip; CSS 42.96 KB | JS 622.8 KB min, **171.345 KB gzip, +36.86** (+3.28 since `008bf9a`); CSS **49.80 KB** | CSS **PASS** (0.2 KB under 50); JS **FAIL** at +30, within the proposed +45 |
+
+- **Three and four panes** (`4ac6539` only, 4 rounds, all 24 runs counted; `whole` and `splitc` in the same series):
+
+| Case | Visible | UI | uiCdp | Supervisor | K3 (slowest pane shown) |
+|---|---|---|---|---|---|
+| `whole` | 1 claude-like | 4.42 (4.13-4.68) | 4.50 | 2.86 | |
+| `splitc` | 2 claude-like | 4.76 (4.42-5.67) | 4.88 | 2.89 | 59.7 |
+| `split3c` | 3 claude-like | 6.02 (4.92-6.29) | 5.52 | 3.12 | 60.6 (57.9-69.9) |
+| `split4c` | 4 claude-like | 5.46 (4.63-7.39) | 5.47 | 2.96 | 68.8 (65.0-74.3) |
+| `split3f` | 2 claude-like + the flood | 27.12 (25.9-28.3) | 26.74 | 9.45 | 82.0 (76.1-88.8) |
+| `split4f` | 3 claude-like + the flood | 27.29 (25.9-29.0) | 27.07 | 9.35 | 86.6 (81.6-87.0) |
+
+  - **CPU:** each extra visible claude-like pane costs about **0.35 points** (uiCdp, the steadier figure: 4.50 → 4.88 → 5.52 → 5.47). `split3c`'s perf-sample UI, 6.02, is the noisiest figure. The supervisor stays flat, since it sends the same output whatever is shown. With the flood in a pane, the flood is the cost: 27 points of UI and 9.4 of supervisor, the same with 2, 3 or 4 panes (`splitf` 27.42).
+  - **Show time:** K3 here is the slowest pane of a layout shown all at once. It grows with the panes, 60-69 ms claude-like and 82-87 ms with the flood. That is over K3's 50 ms, which was set for one tab.
+  - **Proposed gates:**
+    - **CPU:** an N-pane case ≤ its one-tab case + 1 + 0.5 × (N − 2), by uiCdp. That is the split gate's +1 for two panes, then half a point a pane. Today: `split3c` **+1.02 against a budget of 1.5, PASS**; `split4c` **+0.97 against 2.0, PASS**. By perf-sample UI, `split3c` is +1.60, over by 0.1. The `f` cases ≤ `splitf` + 0.5 × (N − 2): `split3f` −0.30 and `split4f` −0.13 against `splitf`, from a different series, **PASS**.
+    - **Show:** a layout shown all at once ≤ 50 ms + 10 ms a pane past the first. That is 60 for two, 70 for three, 80 for four. Today claude-like `splitc` 59.7, `split3c` 60.6 and `split4c` 68.8 **PASS**; with the flood `split3f` 82.0 and `split4f` 86.6 **FAIL**. The flood's first show is already near K3's budget alone.
+  - **Four panes open all day:** not too costly in CPU. Four claude-like panes cost about 1 point of a core more than one. The flood is the expensive case with or without panes. Not measured: four panes idle (K2 is one tab), and memory with four panes.
+- **The foreground guard** (`c8f6e44`): **104 runs** in the round (main series 47, split 21, 3/4-pane 24, the K2 top-up 4, the second `whole` 8) and the visibility check before it.
+  - Every run was "on a monitor" for **28-91 ms** at its launch. That is Kaava's window shown by Tauri, before the guard's first poll moves it off the virtual screen. It was **in front 0 ms** in 103 of the 104.
+  - **One incident:** `signals`, head, round 2, attempt 2. The user was active (699 inputs, so the run was retried anyway). 11.8 s after the launch, in the settle, the window was found in front, off every monitor. Deactivating it (hide, show without activating) did not take it out of the front, and the kill-switch stopped that run's desktop (by its PID) 11 ms later. **93.2 ms in front** in all, under the 200 ms limit. The kill-switch fired once in the round; the stop rule allowed 2.
+  - How an off-screen tool window with `WS_EX_NOACTIVATE` came to the front while the user was typing is not known yet.
+  - **A harness bug it showed:** after the kill, the once-a-second re-check went on reporting "came back on screen or minimized" for the dead window (169 lines) until the run's timeout. It did nothing, since `MoveAway` refuses a window that is not the run's, but it should stop once the desktop is stopped.
+- Results: `%TEMP%\kaava-look\perf-r4-k12e2`, `perf-r4-split2`, `perf-r4-split34`, `perf-r4-idle2`, `perf-r4-whole2`, `perf-r4-vis` (the visibility check).
+
 ---
 
 ## Size
