@@ -281,8 +281,10 @@
 .pop {
   position: fixed; z-index: 40; background: var(--k-surface-3); border: 1px solid var(--k-border-default);
   border-radius: var(--k-radius-lg); box-shadow: var(--k-shadow-2); padding: var(--k-space-3); color: var(--k-text-primary);
-  /* Inside the window at any size: its room (Popover.tsx `place`), scrolling inside. */
-  max-width: calc(100vw - 16px); max-height: var(--pop-max, calc(100vh - 16px)); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  /* Inside the window at any size (Popover.tsx `place`): under its trigger, no taller than the room
+     down to 8 px above the window's bottom (scrolling inside), no wider than the room beside it. */
+  top: var(--pop-y, auto); max-height: calc(100vh - var(--pop-y, 8px) - 8px); max-width: calc(100vw - var(--pop-x, 8px) - 8px);
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
 }
 .pop:focus { outline: none; }
 .menu { width: 300px; display: grid; gap: var(--k-space-1); }
@@ -302,7 +304,7 @@
 .pathpop .pathbox { margin: 0; border: 0; background: transparent; }
 
 /* ============ the attention queue ============ */
-.queue { width: var(--k-size-peek-w); padding: 0; display: flex; flex-direction: column; max-height: min(640px, var(--pop-max, 100vh), calc(100vh - var(--k-size-topbar) - var(--k-size-statusbar) - 24px)); }
+.queue { width: var(--k-size-peek-w); padding: 0; display: flex; flex-direction: column; max-height: min(640px, calc(100vh - var(--pop-y, 0px) - 8px), calc(100vh - var(--k-size-topbar) - var(--k-size-statusbar) - 24px)); }
 .q-head { display: flex; align-items: center; gap: var(--k-space-2); padding: var(--k-space-4) var(--k-space-4) 0 var(--k-space-7); border-bottom: 1px solid var(--k-border-subtle); }
 .q-head h4 { margin: 0 var(--k-space-6) 0 0; font-size: var(--k-fs-md); font-weight: var(--k-fw-semibold); padding-bottom: var(--k-space-4); }
 .q-tabs { display: flex; flex: 1; }
