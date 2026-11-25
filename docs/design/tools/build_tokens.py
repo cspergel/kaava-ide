@@ -14,6 +14,7 @@ prototype keep every token; the contrast report checks every token, used or not.
 No third-party packages.
 """
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -256,6 +257,45 @@ def state_report(t: dict) -> tuple[list[str], int]:
     return lines, fails
 
 
+def lab(h: str) -> tuple[float, float, float]:
+    def ch(c):
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (ch(c) for c in hex_rgb(h))
+    x = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047
+    y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883
+    f = lambda t: t ** (1 / 3) if t > 216 / 24389 else (24389 / 27 * t + 16) / 116  # noqa: E731
+    return 116 * f(y) - 16, 500 * (f(x) - f(y)), 200 * (f(y) - f(z))
+
+
+def delta_e(a: str, b: str) -> float:
+    """CIE76 colour difference of two hex colours."""
+    return math.dist(lab(a), lab(b))
+
+
+# Terminal chips (DESIGN 7b): ownership colours that must never read as a state.
+CHIP_APART = 20.0  # CIE76, from every status colour, the accent and each other chip
+CHIP_STATUS = ["color.status.working", "color.status.done", "color.status.attention", "color.status.error",
+               "color.status.idle", "color.status.review", "color.accent.base"]
+
+
+def chip_report(t: dict) -> tuple[list[str], int]:
+    """Each chip: its numeral (chip.on) at 4.5:1, the chip itself at 3:1 on every surface and the
+    terminal panel (a pane header's), and at least CHIP_APART from every status colour, the accent
+    and every other chip."""
+    chips = sorted(k for k in t if k.startswith("color.chip.") and k != "color.chip.on")
+    lines, fails = ["", "| chip | numeral (4.5) | worst surface (3) | nearest status or accent (dE 20) | nearest chip (dE 20) |", "|---|---|---|---|---|"], 0
+    for c in chips:
+        num = ratio(t["color.chip.on"], t[c])
+        surf = min(ratio(t[c], t[s]) for s in SURFACES + ["color.surface.terminal"])
+        near = min((delta_e(t[c], t[s]), s) for s in CHIP_STATUS)
+        other = min(delta_e(t[c], t[o]) for o in chips if o != c)
+        ok = num >= 4.5 and surf >= 3.0 and near[0] >= CHIP_APART and other >= CHIP_APART
+        fails += 0 if ok else 1
+        lines.append(f"| {c.split('.')[-1]} `{t[c]}` | {num:.2f} | {surf:.2f} | {near[1].replace('color.', '')} {near[0]:.1f} | {other:.1f} {'pass' if ok else 'FAIL'} |")
+    return lines, fails
+
+
 def report() -> tuple[str, int]:
     lines, fails = [], 0
     for name in ("dark", "light"):
@@ -304,6 +344,9 @@ def report() -> tuple[str, int]:
         fails += 0 if ok else 1
         lines.append(f"Unfocused split pane, screen at {dim} opacity: worst is {worst[1]} **{worst[0]:.2f}** {'pass' if ok else 'FAIL'} (4.5)")
         more, f2 = state_report(t)
+        lines += more
+        fails += f2
+        more, f2 = chip_report(t)
         lines += more
         fails += f2
     return "\n".join(lines), fails
