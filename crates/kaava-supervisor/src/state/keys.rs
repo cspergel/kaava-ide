@@ -113,6 +113,27 @@ pub fn local_day(unix_ms: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// The local hour and minute at `unix_ms`, in this PC's time zone.
+pub fn local_hour_minute(unix_ms: i64) -> (u32, u32) {
+    let local_ms = local_ms(unix_ms);
+    let in_day = local_ms.rem_euclid(86_400_000);
+    ((in_day / 3_600_000) as u32, (in_day / 60_000 % 60) as u32)
+}
+
+/// `unix_ms` moved to this PC's local time (as Unix ms of the same wall clock reading).
+fn local_ms(unix_ms: i64) -> i64 {
+    use windows_sys::Win32::{Foundation::FILETIME, Storage::FileSystem::FileTimeToLocalFileTime};
+    let ticks = unix_ms.saturating_mul(10_000).saturating_add(EPOCH_1601).max(0) as u64;
+    let utc = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let mut local = FILETIME::default();
+    // SAFETY: two valid FILETIMEs.
+    if unsafe { FileTimeToLocalFileTime(&utc, &mut local) } == 0 {
+        return unix_ms;
+    }
+    let local_ticks = (u64::from(local.dwHighDateTime) << 32) | u64::from(local.dwLowDateTime);
+    (local_ticks as i64 - EPOCH_1601) / 10_000
+}
+
 /// Days since 1970-01-01 to (year, month, day), proleptic Gregorian (Howard Hinnant's algorithm).
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;

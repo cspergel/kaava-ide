@@ -146,7 +146,7 @@ use crate::{
     pty::{self, PtyHandles, SpawnSpec},
     scrollback::Scrollback,
     signals::{Facts, Message, Settler, Teller},
-    state::{Store, records, saver::Schedule, snapshots},
+    state::{OpenError, Store, records, restore, saver::Schedule, snapshots},
     vt::{self, KittyFlags, Query, Scanner, VtEvent, XtermModes},
 };
 
@@ -1053,6 +1053,11 @@ struct Session {
     store: Option<Arc<Store>>,
     /// Saves its screen (`None`: never; no state database).
     saver: Option<Arc<SaveTimers>>,
+    /// A restored session's size, as it was saved.
+    restored_size: (u16, u16),
+    /// A restored session's saved screen, opened for the attach under way (taken by its lane):
+    /// the frame and its size.
+    restored_frame: Option<(Vec<u8>, u16, u16)>,
 }
 
 /// Debug builds: `KAAVA_ENGINE_FAIL=1` makes every session's engine fail at its first use, to see
@@ -1092,6 +1097,8 @@ impl Session {
             signals_held: None,
             store: None,
             saver: None,
+            restored_size: (cols, rows),
+            restored_frame: None,
         }
     }
 
@@ -1249,7 +1256,8 @@ impl Session {
                 self.scrollback.append_from((from - ring_start) as usize, &mut frame);
                 backlog.open_at(&lane, self.info.clone(), self.flags, frame, end, Some(from), None);
             }
-            _ => match self.screen_frame() {
+            // A restored session: its saved screen (Task 8), opened for this attach.
+            _ => match self.restored_frame.take().or_else(|| self.screen_frame()) {
                 Some((frame, cols, rows)) => backlog.open_at(&lane, self.info.clone(), self.flags, frame, end, None, Some((cols, rows))),
                 // Only after the engine failed: the raw scrollback, as before it existed.
                 None => backlog.open_at(&lane, self.info.clone(), self.flags, self.replay_frame(), end, None, None),
@@ -1792,6 +1800,44 @@ impl SessionManager {
         })
     }
 
+    /// Opens a restored session's saved screen for the attach about to be made (Task 8; the
+    /// persistence research §3.6): the stored stream after `snapshot::audit`, the view-only reset,
+    /// and Windows Terminal's marker line on a main-screen stream; or the notice for one that will
+    /// not open (P6). The decrypted bytes live only until the attach's lane holds them. Nothing for a
+    /// session that is not restored, or has no saved screen.
+    fn prepare_restored(&self, id: SessionId) {
+        let Some(store) = &self.store else { return };
+        let (key, saved_at, (cols, rows)) = {
+            let map = self.sessions.lock().unwrap();
+            let Some(s) = map.get(&id) else { return };
+            let (Some(r), Some(key)) = (s.info.restored.as_ref(), s.info.key.clone()) else { return };
+            if s.engine.is_some() || s.restored_frame.is_some() {
+                return;
+            }
+            (key, r.saved_at.unwrap_or(0) as i64, s.restored_size)
+        };
+        let loaded = store.exec(move |db| Ok(snapshots::load(db, &key)));
+        let (body, size, screen) = match loaded {
+            Ok(Ok(Some(snap))) => match restore::view(&snap, saved_at) {
+                Ok(view) => (view, (snap.cols, snap.rows), SavedScreen::Saved),
+                Err(notice) => (restore::notice(notice), (cols, rows), SavedScreen::Damaged),
+            },
+            Ok(Ok(None)) | Err(_) => return,
+            Ok(Err(snapshots::LoadError::Open(OpenError::Unreadable))) => (restore::notice(restore::UNREADABLE), (cols, rows), SavedScreen::Unreadable),
+            Ok(Err(_)) => (restore::notice(restore::DAMAGED), (cols, rows), SavedScreen::Damaged),
+        };
+        let mut frame = Vec::with_capacity(FRAME_HEADER + body.len());
+        frame.extend_from_slice(&id.to_le_bytes());
+        frame.extend_from_slice(&body);
+        let mut map = self.sessions.lock().unwrap();
+        if let Some(s) = map.get_mut(&id) {
+            if let Some(r) = s.info.restored.as_mut() {
+                r.screen = screen;
+            }
+            s.restored_frame = Some((frame, size.0, size.1));
+        }
+    }
+
     /// The state database sessions are kept in, if any.
     pub fn store(&self) -> Option<&Arc<Store>> {
         self.store.as_ref()
@@ -1940,6 +1986,7 @@ impl SessionManager {
     /// `Attached`, the replay, `Exited` if the session has ended, then the live stream. Detach
     /// with the lane's id ([`Lane::id`]).
     pub fn attach_bounded(&self, id: SessionId, backlog: &Arc<Backlog>) -> Result<Arc<Lane>> {
+        self.prepare_restored(id);
         let mut map = self.sessions.lock().unwrap();
         let s = Self::attachable(&mut map, id)?;
         let lane = s.open_lane(backlog, None);
@@ -2003,6 +2050,7 @@ impl SessionManager {
     /// the scrollback still holds everything since and it is at most [`CATCH_UP_MAX`], `Attached`
     /// (`catch_up`) and only that output; otherwise `Attached` and a snapshot. Then live output.
     pub fn resume(&self, id: SessionId, backlog: &Arc<Backlog>, hidden: &Hidden) -> Result<Arc<Lane>> {
+        self.prepare_restored(id);
         let mut map = self.sessions.lock().unwrap();
         let s = Self::attachable(&mut map, id)?;
         s.subscribers.remove(&hidden.key);

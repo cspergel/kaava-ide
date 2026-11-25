@@ -139,6 +139,14 @@ async fn a_session_that_ended_before_a_clean_stop_comes_back_to_a_state_client_o
     assert!(!restored.lost, "it exited by itself, before the stop");
     assert_eq!(list(&mut plain).await, [], "still none for the other connection");
 
+    // Its last screen comes back (Task 8): saved at its exit, shown as a snapshot at its size,
+    // with Windows Terminal's marker line under it.
+    c.send(&ClientMsg::Attach { session_id: r.session_id }).await;
+    let ServerMsg::Attached { cols, rows, .. } = c.expect(|m| matches!(m, ServerMsg::Attached { session, .. } if session.session_id == r.session_id)).await else { unreachable!() };
+    assert_eq!((cols, rows), (Some(100), Some(30)), "a saved screen is a snapshot at its saved size");
+    c.output_until(r.session_id, "exit 7").await;
+    c.output_until(r.session_id, "[Restored ").await;
+
     // Removing it (a kill of an ended session) removes its rows: it does not come back again.
     c.send(&ClientMsg::Kill { session_id: r.session_id }).await;
     assert_eq!(list(&mut c).await, []);
@@ -183,6 +191,10 @@ async fn a_session_running_when_the_supervisor_is_killed_comes_back_lost() {
     let s = spawn_shell(&mut c).await;
     let key = s.key.clone().unwrap();
     save_tab(&mut c, &key).await;
+    // Its prompt drawn, then quiet long enough to be saved (2 s after its output).
+    c.attach(s.session_id).await;
+    c.run_marker(s.session_id, "kaava-before-", "the-kill").await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
     let tree = process_tree(child.id());
     assert!(tree.len() >= 2, "the session's processes: {tree:?}");
     child.kill().unwrap(); // TerminateProcess, on this test's own handle
@@ -199,6 +211,10 @@ async fn a_session_running_when_the_supervisor_is_killed_comes_back_lost() {
     let r = &sessions[0];
     assert_eq!((r.key.as_deref(), r.alive, r.exit_code), (Some(key.as_str()), false, None));
     assert!(r.restored.as_ref().is_some_and(|x| x.lost), "running when the supervisor was killed: lost, {r:?}");
+    // Its screen as it was saved before the kill comes back.
+    c.attach(r.session_id).await;
+    c.output_until(r.session_id, "kaava-before-the-kill").await;
+    c.output_until(r.session_id, "[Restored ").await;
     c.close().await;
     plain.close().await;
     assert!(stop(state.path()).status.success());

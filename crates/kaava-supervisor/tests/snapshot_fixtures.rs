@@ -72,3 +72,34 @@ fn chunking_does_not_change_the_state() {
     }
     assert_eq!(canonical::dump(&whole), canonical::dump(&bytewise));
 }
+
+/// E6 (Phase 1 plan, Task 8): every fixture's snapshot, through the state database (zstd, sealed,
+/// stored, loaded, opened), is the snapshot byte for byte, with its record; and it passes the audit
+/// the restore runs. A record whose kitty flags are dropped is not the one saved.
+#[test]
+fn every_fixture_round_trips_through_the_state_database() {
+    use kaava_supervisor::state::{Store, records, snapshots};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    for (i, name) in FIXTURES.iter().enumerate() {
+        let e = engine(&std::fs::read(path(name, "bin")).unwrap());
+        let mut stream = Vec::new();
+        e.snapshot(&mut stream);
+        kaava_supervisor::engine::snapshot::audit(&stream).unwrap_or_else(|why| panic!("{name}: {why}"));
+        let snap = snapshots::Snapshot { stream, cols: COLS, rows: ROWS, stream_offset: 1000 + i as u64, kitty_flags: (i as u8) + 1, alt_screen: i == 0, width_table: 1 };
+        let uuid = format!("00000000-0000-4000-8000-{i:012}");
+        let (u, s) = (uuid.clone(), snap.clone());
+        let back = store
+            .exec(move |db| {
+                let new = records::NewSession { uuid: u.clone(), run_id: "r".into(), program: kaava_ipc::Program::Shell, cwd: "C:\\x".into(), cols: COLS, rows: ROWS, cmdline: "x".into() };
+                records::session_spawned(db, &new)?;
+                snapshots::store(db, &u, &s)?;
+                snapshots::load(db, &u).map_err(|e| anyhow::anyhow!("{e:?}"))
+            })
+            .unwrap();
+        let back = back.unwrap_or_else(|| panic!("{name}: not stored"));
+        assert!(back.stream == snap.stream, "{name}: the stream differs after the state database ({} vs {} bytes)", back.stream.len(), snap.stream.len());
+        assert_eq!(back, snap, "{name}: the record differs");
+        assert_ne!(snapshots::Snapshot { kitty_flags: 0, ..back }, snap, "{name}: the kitty flags are part of the record");
+    }
+}
