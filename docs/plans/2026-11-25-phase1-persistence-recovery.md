@@ -1,0 +1,977 @@
+# Phase 1 · Persistence and session recovery: implementation plan
+
+> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task by task.
+
+**Goal:** Kaava survives a relaunch, a supervisor restart and a reboot, and a Claude tab that ended can be resumed with one click. In practice:
+- **Sessions get a stable identity** that outlives the supervisor run, and the supervisor keeps one SQLite database, `state.db`, as their record.
+- **The window, its tabs and its layout come back** after a relaunch, including the window's size and position. The hands-on test found these aren't remembered.
+- **Each tab's last screen comes back,** encrypted at rest. A shell tab gets a new shell under its old screen, as Windows Terminal does. A Claude tab comes back ended, with its last screen and a Resume action.
+- **A Claude tab is linked to its conversation, read-only,** through Claude Code's own per-process file. The link shows on the tab and the rail.
+- **Resume runs `claude --resume <id>` in a fresh tab,** after checks that refuse every case where it would do harm.
+- **A recovery brief** says what was happening: the last prompt and reply, the tool call in flight, the files touched, the git branch and the diff since the tab started, and the last screen.
+- **The user controls what is kept:** a Clear button, expiry after 7 days, and a per-tab "don't save this tab's screen".
+
+The two research docs this plan builds on, both read in full:
+- `docs/research/2026-11-25-persistence-privacy.md` ("the persistence research"): §-numbers below with a **P** prefix (P§3.4) point there. Its policy rows are P1–P7.
+- `docs/research/2026-11-25-claude-sessions.md` ("the Claude research"): §-numbers with a **C** prefix (C§6).
+
+**The hard parity rule** (the user's, not provisional):
+- Kaava starts `claude` exactly as the user asked for it: no added flags, no added environment.
+- Kaava never edits Claude Code's config or anything under `~/.claude`.
+- Linking a tab to its conversation is read-only.
+- A user-clicked Resume that starts `claude --resume <id>` in a fresh tab is allowed, and so are its two variants below (Fork instead, Choose conversation…), each only on a click.
+
+**Decided by the user:**
+1. **Saved scrollback is encrypted at rest, expires after about 7 days, and has a Clear button.** The research refines DPAPI into key-wrapping, adopted here: one random 256-bit key per local day, wrapped by DPAPI (CurrentUser), and every record sealed with AES-256-GCM through Windows CNG (P§4.1).
+2. **Well-known crates are allowed** (rusqlite with `bundled`, zstd, a file watcher if needed), each named with its build-time and binary cost ("New crates" below). No tools, no installers.
+3. **Session recovery is the user's top priority.**
+
+**Provisional decisions (provisional, user to confirm).** Each follows the researchers' recommendation. They are listed again, as questions, in "Questions for the user".
+- **Persistence:**
+  - **D1. Policy P1–P7 as proposed** (P§"Proposed policy"). Titles, alert text, recovery briefs, command lines and the last output lines are encrypted. Paths, ids, sizes, times, layout and settings stay plain.
+  - **D2. Three restore modes,** as Windows Terminal's `firstWindowPreference`: *Nothing* (a fresh Claude tab, as today), *Tabs* (layout only) and *Tabs and screens*. **Default: Tabs and screens.**
+  - **D3. Shell tabs** start a new shell at once, under the old screen, with WT's `[Restored <date> <time>]` line between. Kaava resets the old program's modes first.
+  - **D4. Claude tabs** come back ended, with their last screen and a Resume action. Kaava never starts `claude` by itself.
+  - **D5. A per-tab "Don't save this tab's screen"**, with a per-project default.
+  - **Deferred:** relaunch after a Windows Update restart (`RegisterApplicationRestart`), and a hidden window in the supervisor to hear the end of the session itself.
+- **Claude:**
+  - **D6. Link through `~/.claude/sessions/<pid>.json`,** matched on the PID and the process creation time, with `claude agents --json` as the fallback. On any mismatch the tab shows "not linked", and Resume becomes **Choose conversation…**, which opens `claude --resume`'s own picker in a fresh tab.
+  - **D7. Resume's folder** is the latest one Claude recorded, else the tab's start folder.
+  - **D8. Never a second writer.** If the conversation is live elsewhere: switch to its Kaava tab, or offer **Fork instead** (`--resume <id> --fork-session`).
+  - **D9. The old screen stays as a dismissable, read-only "before" view.**
+  - **D10. Never `--continue`.**
+  - **D11. Store only ids, offsets and the brief,** never copies of transcript content.
+  - **Deferred:** isolating a running session with `--resume <id> --fork-session` from a new worktree goes with the repo-safety work.
+
+**Decisions made here** (coordinator, under the user's delegation; also in "Questions for the user"):
+- **D12. Clear, expiry and the don't-save toggle come right after the screens are saved and restored (Task 9), before the Claude work.** The user's list put them eighth. Moved so that no build ever saves screens for days without a way to clear them. It is about a day of work, and the Claude tasks don't depend on it.
+- **D13. A resumed Claude conversation gets a fresh tab, with a new session key, next to the old one.** The old tab stays as the "before" view (D9) until dismissed. The persistence research (P§5.3) had the resumed process replace the tab's. The user's rule says "a fresh tab", and the before view needs its own saved screen, so it keeps the old key.
+  - A shell continued after a relaunch keeps its tab and its key (D3), as WT keeps a pane's GUID.
+- **D14. The Claude frame is not flattened into the main buffer** (P§5.2's `snapshot_flattened`). Resume runs in a fresh tab, so nothing would overwrite the old frame.
+- **D15. A `claude` typed inside a shell tab is not linked.** It is a grandchild of the console, not Kaava's child, so the PID match does not apply. Matching descendants is deferred.
+- **D16. The theme and ambient light stay mirrored in `localStorage`** as a paint cache, so the first paint is right before the supervisor answers. `state.db` holds the truth. Recent folders, the layout and the split move out of `localStorage` for good.
+- **D17. No alerts are persisted in this plan.** After a reboot no process is still waiting, so there is no Needs you left to keep. Unseen Done and Failed surviving a reload stay deferred (the Kaava look's "Deferred" table) to the step after this.
+- **D18. The marker line is written only to a main-screen stream.** A stream that ended on the alternate screen (Claude Code's fullscreen frame) gets none, because the line would scroll the frame. Its strip says when it was saved.
+
+**Architecture:**
+
+```
+desktop (Tauri + WebView2)                          kaava-supervisor
+┌─────────────────────────────┐   127.0.0.1 WS     ┌───────────────────────────────────────────────┐
+│ main.ts  store.ts  status.ts│ ◀── protocol-v1 ──▶│ server.rs ─ session.rs (SessionManager)        │
+│  restore.ts (planRestore)   │   + "persist"      │   │  per session: key (UUID), engine, saver    │
+│  persist.ts (pure)          │   + "agent_link"   │   │  state: dirty offset, heavy, save_screen   │
+│ ui/: TerminalStrip, Rail,   │                    │   ▼                                            │
+│      Customize, Brief       │                    │ state/ ── one persistence thread (below normal)│
+│ src-tauri: placement.rs,    │                    │   saver.rs: idle 2 s · 30/60 s · exit · flush  │
+│   end_session.rs            │                    │   seal.rs: day keys (DPAPI) + AES-GCM (CNG)    │
+└─────────────────────────────┘                    │   db.rs: rusqlite, WAL, one connection ──▶ state.db
+                                                   │ agents/claude/ (read-only)                     │
+   ~/.claude/sessions/<pid>.json ──(dir_watch)────▶│   link.rs · pidfile.rs · folder.rs             │
+   ~/.claude/projects/<folder>/<id>.jsonl ─(read)─▶│   transcript.rs (tail) · brief.rs              │
+   git (read-only wrapper, git.rs) ◀──────────────│   resume.rs: the only builder of --resume      │
+                                                   └───────────────────────────────────────────────┘
+```
+
+- **The supervisor owns the state** (P§rec. 1). It is the long-lived process, it knows the sessions, and kaava-native will be a second client of the same state. The UI reads and writes layout and placement through new messages.
+- **One writer.** One rusqlite connection, owned by one persistence thread at below-normal priority. Everything else sends it work over a channel. Only the snapshot itself is built under the `sessions` lock (≤ 2 ms, G6); zstd, sealing and the write run on the persistence thread.
+- **No timer while nothing changes.** The saver arms one deadline, the earliest of the dirty sessions'. With nothing dirty, nothing is armed, as with the signals timer.
+- **The Claude adapter is an adapter.** `agents/claude/` implements `detect`, `resume_spec` and `brief` behind `agents::AgentAdapter` (P§5.3's sketch), so Codex or Gemini CLI can be added the same way (ROADMAP, "Later"). The persistence layer stores links and sealed briefs, and knows nothing about Claude.
+- **Everything new on the wire is additive,** behind two `welcome.features`, and opt-in per connection. A `protocol-v1` client (kaava-native M1) never sees a restored session, a link or a new field it didn't ask for.
+
+**New crates, and what they cost:**
+
+| Crate | Why | Build time | Binary | Notes |
+|---|---|---|---|---|
+| `rusqlite = { version = "=0.37.0", features = ["bundled"] }` (pulls `libsqlite3-sys` 0.35.0, SQLite 3.50.2, and `cc`) | `state.db` | **+11.6 s** clean release, +3.6 s clean debug (measured, P§2.6); 0 on incremental builds | **+1.6 MB** (measured, P§2.6) | Compiles the 9 MB `sqlite3.c` with MSVC, which the build already needs. In the cargo cache. `LIBSQLITE3_FLAGS` trimming is not worth it (P§2.6) |
+| `zstd = { version = "=0.13.3", default-features = false }` (pulls `zstd-sys`, compiles libzstd) | snapshots stored 7× smaller (P§3.2) | **not measured yet:** Task 7 measures it. Budget ≤ +15 s clean release | Budget ≤ +1 MB | `default-features = false` drops the legacy decoders. Level 1 only. In the cargo cache. If it is over budget, Task 7 stops and asks |
+| windows-sys feature `Win32_Security_Cryptography` | DPAPI (`CryptProtectData`) and CNG (`BCryptEncrypt`, `BCryptGenRandom`) | none: windows-sys is already a dependency | `bcrypt.dll` and `crypt32.dll` are Windows' own | No new crate |
+| A file watcher | — | — | — | **None needed.** `crates/kaava-supervisor/src/dir_watch.rs` (`FindFirstChangeNotificationW`, the endpoint keeper's) already watches one folder's files with no polling. It watches `~/.claude/sessions/` too |
+| Migrations | — | — | — | Hand-rolled on `PRAGMA user_version` (about 30 lines, P§2.5). `rusqlite_migration` is not added |
+
+Nothing is added to the desktop: no npm package, no Rust crate. The Tauri side uses Tauri's own monitor and window calls, and declares the two Win32 functions it needs by hand, as `lib.rs` already does.
+
+**Scope:** Windows only. Claude Code and PowerShell tabs, as today.
+
+**Out of scope:** see "Deferred" at the end.
+
+---
+
+## Performance, safety and parity gates
+
+Each gate is measured in Task 0 (the baseline, at this plan's branch point) where it has a baseline, and again in Task 13. "Points" are % of one core. CPU gates are medians of 4 rounds, alternating the baseline and new bins round by round, with `scripts/ui-perf.ps1` as the Kaava look did. A FAIL blocks the merge, or gets a recorded deferral with the user's agreement.
+
+The CPU budget: the persistence research estimates saving at **about 0.1 % of a core** under the agents load (P§3.4), and the link watcher should add less. The budget is **+0.3 points**, three times the estimate, because the UI figure alone moves about 1 point from run to run (the Kaava look, Task 13).
+
+| # | Gate | Budget | Baseline | How |
+|---|---|---|---|---|
+| E1 | **CPU, whole app,** the agents load (`whole`: 8 claude-like + 1 flood) and the `signals` case (8 Claude stand-ins that also write pid files, plus the flood), saving and linking on | overhead ≤ baseline **+ 0.3** points; supervisor ≤ **+ 0.3**; UI ≤ **+ 0.2** | Task 0 | `ui-perf.ps1 -Case whole,signals -Rounds 4`, alternated bins |
+| E2 | **Idle costs nothing.** 9 shells at their prompt, 60 s after their last save | supervisor **0 saves and 0 saver wakeups** in 60 s; supervisor context switches/s ≤ baseline + 1; UI as K2 (0 frames, 0 recalcs unfocused) | Task 0 | the saver's counters (test hook); `ui-perf.ps1 -Case idle,idlewake` |
+| E3 | **Save cost.** One save of a 10 000-line Claude-like session; a flood tab holding lines back | under the `sessions` lock **≤ 2 ms** (G6), ≤ 7 ms for a flood tab (measured 5.4–5.8, P§3.4); off the lock (zstd + GCM + SQLite) **≤ 3 ms** median; echo within G3 during saves (idle p95 ≤ 1 ms, p99 ≤ 5; flood p95 ≤ 15, p99 ≤ 50) | research numbers | `kaava-state-bench` (new); `kaava-echo-bench --scenario flood` with saving on |
+| E4 | **Startup stays flat** with 20 restored sessions of 10 000 lines (P§B1) | launch to first drawn output **≤ baseline + 150 ms**; the supervisor's open, migrate and key unwrap **≤ 20 ms** (plus `quick_check` after an unclean end, ≤ 60 ms for a 64 MiB file); a restored tab's first show **≤ 50 ms** (G7) | Task 0 (no restore) | `ui-perf.ps1 -Case startup,g7` with a prepared scratch state dir |
+| E5 | **Crash safety.** Kills in the middle of writes | **0** databases failing `integrity_check`; **0** half-written transactions (a session row and its snapshot always agree); each restored snapshot equals one that was committed | (new) | 40 kills of `kaava-test-state-writer`; 40 kills of the real supervisor under the agents load (Task 13) |
+| E6 | **Restore fidelity** | byte-exact engine round trip through store, seal, open and load for every committed fixture and the torture prefix; `snapshot::audit` passes on every loaded stream; xterm.js shows the same screen: **0 differing cells**, cursor, modes and title equal | G11 | `snapshot_fixtures.rs` extended; the `xterm-dump.mjs` differential on restored streams |
+| E7 | **A continued shell is clean** | cursor below the marker line; after the reset, the engine's modes equal a fresh engine's: **0** modes of the dead program left on | (new) | e2e with `kaava-test-cpr` and `kaava-test-ctrl-report` |
+| E8 | **Privacy: no plaintext secret.** A marker string put in a session's output, its title, a brief and a command line | **0** occurrences (UTF-8 and UTF-16LE) in `state.db`, `-wal`, `-shm` and `supervisor.log` at any point; after Clear and after expiry also **0** occurrences of any 32-byte window of the cleared ciphertexts | (new) | `state_privacy.rs` greps the raw files |
+| E9 | **Privacy: no transcript content stored** | after linking and briefing every fixture, every sealed value decrypted holds nothing from the fixtures beyond the brief's capped items; plain columns hold only ids, paths, offsets and numbers | (new) | `claude_brief.rs`, decrypting every sealed column |
+| E10 | **Tests never open the real state** | the guard refuses `%LOCALAPPDATA%\Kaava\state.db` from a test build or under `KAAVA_TEST=1`, and the real `~/.claude` likewise; a test proves each refusal | (new) | `state_guard.rs` |
+| E11 | **Linking: the 18-case matrix** (L1–L18, Task 10) | **18 of 18 right; 0 wrong links.** A wrong link fails the gate outright: "not linked" is the only allowed failure | (new) | unit tests over the fixtures; a live e2e test with a fake Claude that writes its own pid file |
+| E12 | **No false Needs you from the pid file** | the signals replay unchanged (5 of 5 Needs you, 5 of 5 Done, 8 of 8 working spells, 0 false), with pid-file statuses injected at every sample, out of phase included | 5/5, 5/5, 0 false | `signals.replay.test.ts` extended |
+| E13 | **Resume** | each bad case refused with its reason; the good case spawns exactly `[claude.exe, "--resume", <id>]` in exactly the recorded folder string; Fork exactly `--resume <id> --fork-session`; Choose exactly `--resume` | (new) | `claude_resume.rs`; e2e with the fake Claude printing its argv |
+| E14 | **Parity** | a user-started `claude` gets args `[]` and exactly the user's environment; `--resume` and `--fork-session` appear only in `resume.rs`; `--continue` and `--session-id` appear nowhere in the supervisor outside tests; nothing under the Claude folder is written; every existing test passes with its assertions unchanged | all pass | `parity_claude.rs`; the fake Claude's tree hash; `cargo test`, `pnpm test` |
+| E15 | **Window placement** | size, position, maximized state and monitor restored **exactly** (±0 px at the same scale) across a relaunch; a saved rectangle that is off every monitor is moved onto one; the window is shown once, already placed | (new) | `placement.rs` unit tests; a scratch-identifier e2e reading `GetWindowPlacement` |
+| E16 | **Disk** | stored snapshots ≤ **64 MiB** (oldest ended sessions dropped first); writes under the agents load reported and **≤ 400 MB an hour** with the WAL | (new) | the saver's counters over a 10-minute agents run |
+| E17 | **Footprint** | supervisor private bytes, 20 sessions, ≤ 130 MiB (G5); UI JS ≤ +10 KB gzip; CSS ≤ +2 KB | G5 79 MiB; K7 | `kaava-echo-bench --scenario agents`; `vite build` sizes |
+
+Notes:
+- **E1's `signals` case gains pid files.** `kaava-loadgen`'s `claude-signals` mode (the Claude stand-in) writes a pid file with a status change about once a second when started with a sidecar naming a scratch Claude folder (Task 10). E1 therefore includes the watcher's cost.
+- **E5 cannot test a power cut.** WAL with `synchronous=NORMAL` may roll back the last transaction after one (P§2.1). That costs at most what the next save would have written.
+- **E16's write volume:** a busy shell with full history writes about 160 KB a save (P§3.4). The agents load's 8 claude-like sessions are scrolling output, not Claude's fullscreen frame, so this load is the heavy case: about 155 MB an hour, twice that with the WAL. If E16 fails, a session whose last save was over 100 KB backs off to 120 s (P§3.4).
+
+---
+
+## Protocol (additive; behind `welcome.features`)
+
+Two features. A client sends none of these unless its `welcome` lists the feature, and the supervisor sends none of the new messages to a connection that didn't opt in.
+
+**`FEATURE_PERSIST = "persist"`** (Tasks 1, 4, 6, 7, 8, 9):
+- `SessionInfo` gains, each optional, `#[serde(default, skip_serializing_if = …)]`:
+  - `key: Option<String>`: the session's UUID, stable across runs (Task 1). Sent to every client: a v1 client ignores it.
+  - `restored: Option<Restored>` with `saved_at` (Unix ms), `screen` (`saved`, `none`, `off`, `expired`, `unreadable`, `damaged`) and `lost` (ended with an earlier supervisor run). Present only on a session restored from `state.db`.
+  - `save_screen: Option<bool>`: sent only when false.
+- `ClientMsg::LoadState { client }` → `ServerMsg::State { restore_mode, retention_days, window, tabs, layout, settings }`. It also opts the connection in: from then on its `sessions` lists include restored sessions, which other connections never see.
+- `ClientMsg::SaveWindow { client, placement }` and `ClientMsg::SaveLayout { client, tabs, layout }`. No reply.
+- `ClientMsg::SetSetting { key, value }`, for an allow-list of keys. No reply.
+- `ClientMsg::Reopen { session_id }`: continue a restored shell under its screen (Task 8). Replies `Spawned`, with the same `key`.
+- `ClientMsg::Flush` → `ServerMsg::Flushed`: every dirty session saved, synchronously.
+- `ClientMsg::SetSaveScreen { session_id, on }` and `ClientMsg::SetProjectSaveScreens { path, on }`. No reply.
+- `ClientMsg::ClearSaved { session_id: Option<SessionId> }` → `ServerMsg::Cleared { session_id }`.
+- `ClientMsg::Kill` on a restored session removes it and every row it has, as `Kill` already removes an exited session from the list.
+
+**`FEATURE_AGENT_LINK = "agent_link"`** (Tasks 10, 11, 12):
+- `ClientMsg::WatchLinks` → `ServerMsg::Link { session_id, state, conversation?, status?, waiting_for? }` for every agent session, at once and on each change. `state` is `pending`, `linked` or `not_linked`. `status` is the pid file's `busy`, `waiting` or `idle`, only while the process lives.
+- `ClientMsg::ResumeCheck { session_id, mode }` → `ServerMsg::ResumeCheck { session_id, mode, ok, reason?, folder?, live_session_id? }`. `mode` is `resume`, `fork` or `choose`. The UI uses it for the confirmation and the buttons.
+- `ClientMsg::ResumeAgent { session_id, mode, folder }` runs the checks again, atomically with the spawn. It replies `Spawned` (with `resumed_from`, the old key), or `ServerMsg::ResumeRefused { session_id, mode, reason, live_session_id?, folder? }`.
+  - **The name is not `Resume`:** `ClientMsg::Resume` already means "stream this paused session again".
+- `ClientMsg::Brief { session_id }` → `ServerMsg::Brief { session_id, brief }`.
+
+Every message goes into `crates/kaava-ipc/fixtures/*.json`, with contract tests in both directions, and a test that a v1-shaped `SessionInfo` still deserializes (the Kaava look's Task 2 pattern).
+
+---
+
+## Schema (migration 1)
+
+The persistence research's sketch (P§2.4), with these changes:
+- **No `alerts` table yet** (D17).
+- **`sessions` gains:**
+  - `resumed_from` (D13);
+  - `pid` and `proc_start` (the child's, for the link);
+  - `spawn_head` and `spawn_branch` (git at spawn, for the brief);
+  - `cmdline_sealed` (P2);
+  - `last_saved_offset`.
+- **`agent_links` becomes a history:** `(session_uuid, seq)` as the key, with these columns:
+  - `conversation_id`, `cwd` (as Claude recorded it), `source` (`pidfile` or `agents_json`), `detected_at`;
+  - `transcript_path`, `transcript_offset`;
+  - `brief_sealed`, `brief_at`.
+
+  Each new id from `/clear`, `/resume` or a fork is a new row. The brief and the Spy use the history (C§"The recommended linker", step 3).
+
+Every open sets `journal_mode=WAL; synchronous=NORMAL; foreign_keys=ON; secure_delete=ON; temp_store=MEMORY; journal_size_limit=8388608`. `auto_vacuum=INCREMENTAL` is set at creation, before the first table. The busy timeout stays at rusqlite's default of 5 s.
+
+---
+
+## Conventions for every task
+
+As in the previous plans:
+- Paths are relative to the repo root. The shell is PowerShell 5.1: chain with `;` and `if ($?) { … }`, not `&&`.
+- **Tests must earn their pass:** real output, a boundary and a failing case, never a value the test made itself. Each new test is seen failing first. Each task's core is mutation-checked: break the code on purpose and watch a test fail. Each task lists the mutants to kill. No snapshot tests of rendered markup.
+- **Existing tests keep their assertions.** A change to an existing test (a constructor gaining a field, a list of messages or features gaining one) is called out in its task.
+- **Never build into the user's `target\` while their Kaava runs from it:** `$env:CARGO_TARGET_DIR = "$env:TEMP\kaava-p1-target"` for every Rust build and test.
+- **Never touch the user's state:**
+  - every test and every run that starts a supervisor sets `KAAVA_STATE_DIR` to a scratch folder and `KAAVA_TEST=1`;
+  - Claude's folder is a scratch folder too (`KAAVA_CLAUDE_CONFIG_DIR`, Task 10);
+  - never `%LOCALAPPDATA%\Kaava`, never the user's `~/.claude`, never the user's running Kaava or its supervisor.
+- **No real Claude prompts.** The fixtures from the Claude research and a fake Claude (Task 10) cover every test. Real Claude is used only in the hands-on round, by the user.
+- **Desktop runs** for measuring or hands-on use the scratch identifier `ai.kaava.desktop.g7test`, built with `ui-perf.ps1 -BuildOnly` into the scratch target.
+- Commit per task. Each task gets an "As built" note when it is done, as in the Kaava look plan.
+
+Verification commands used below:
+- **TS:** `cd apps\desktop; pnpm test; if ($?) { pnpm typecheck }`
+- **Rust:** `$env:CARGO_TARGET_DIR = "$env:TEMP\kaava-p1-target"; $env:KAAVA_TEST = "1"; cargo test -p kaava-ipc; if ($?) { cargo test -p kaava-supervisor }; if ($?) { cargo test -p kaava-desktop }`
+
+---
+
+### Task 0: The baseline, and the harness cases this plan needs
+
+**Files:**
+- Modify: `apps/desktop/scripts/ui-perf.mjs`, `ui-perf-lib.mjs`, `ui-perf-lib.test.mjs`, `scripts/ui-perf.ps1`
+- Modify: `apps/desktop/src/main.ts` (one mark, `kaava:first-output`, when the first tab first draws output)
+- Modify: this plan ("Baseline" below)
+
+**Built:**
+- **Two new harness cases:**
+  - `startup`: launch to `kaava:first-output`, with a given scratch state directory, which may be prepared;
+  - `idlewake`: the supervisor's context switches a second over 60 s idle, from `Get-Counter '\Thread(kaava-supervisor*)\Context Switches/sec'`. Windows' own counters: nothing to install.
+- **The baseline** of E1, E2, E3's echo, E4 (no restore), E17, K2 and K3, from a bin built at this plan's branch point plus the mark.
+
+**Not built:** the `restore20` state for E4 (Task 8 prepares it), the kill harness (Tasks 2 and 13).
+
+**Steps:**
+1. Failing tests in `ui-perf-lib.test.mjs`:
+   - the startup verdict at exactly the budget (pass) and one unit over (fail);
+   - a context-switch series whose counter resets mid-sample is an error, not a negative rate.
+2. Add the mark, the cases and the parser.
+3. Mutants: the verdict strict at the budget; the reset counted as a negative rate; `startup` timed from the window's show instead of the launch.
+4. Build the baseline bin and run `-Case whole,signals,idle,idlewake,startup,g7,echo,bundle -Rounds 4`. Write the numbers below.
+
+**Gate:** none of its own; it sets the baseline every other gate is measured against.
+
+**Verification:** `cd apps\desktop; pnpm test -- ui-perf-lib`; the harness produces one JSON with every number, and the user's own Kaava keeps running.
+
+**Commit:** `perf(harness): startup and idle-wakeup cases; the Phase 1 persistence baseline`.
+
+**Baseline:** (filled in by Task 0)
+
+---
+
+### Task 1: Stable session keys
+
+`SessionId` is a `u32` counter that restarts with every supervisor run (`session.rs`, `next_id`). Persisted sessions need a key that doesn't (P§rec. 7).
+
+**Files:**
+- Modify: `crates/kaava-ipc/src/messages.rs` (`SessionInfo.key: Option<String>`; `FEATURE_PERSIST`, listed in `welcome` only from Task 4 on), `crates/kaava-ipc/fixtures/server_msgs.json`, `crates/kaava-ipc/tests/contract.rs`, `server_contract.rs`
+- Modify: `crates/kaava-supervisor/src/session.rs` (a UUID v4 per session at `spawn`, from the `uuid` crate already in the build; a `run_id` per `SessionManager`)
+- Modify: `apps/desktop/src/protocol.ts` (`key?: string`; `isSession` accepts it absent or a UUID string), `protocol.test.ts`
+
+**Built:** every new session has a key, sent in `spawned`, `sessions` and `attached`. A run id for the manager.
+
+**Not built:** anything that stores the key (Task 4).
+
+**Steps:**
+1. Failing tests:
+   - Rust:
+     - two sessions get different keys, and a key is a canonical lowercase UUID v4;
+     - a v1-shaped `SessionInfo` (a local copy without the field) reads a message that has `key`;
+     - one without `key` reads as `None`.
+   - e2e (`server_e2e.rs`): `spawned` and `sessions` carry the same key for a session.
+   - TS: the key is parsed when it is a UUID; `5`, `null` and `"abc"` are rejected; an absent key is accepted.
+2. Implement.
+3. Mutants: the key taken from the `u32` id; the same key reused for every session; `skip_serializing_if` dropped; `isSession` accepting any string.
+
+**Gate:** E14's "existing tests pass" (the `SessionInfo` literals in existing tests gain `key: None`: construction only).
+
+**Verification:** Rust; TS.
+
+**Commit:** `feat(protocol): sessions carry a stable key (UUID), additive`.
+
+---
+
+### Task 2: `state.db`, owned by the supervisor
+
+**Files:**
+- Modify: `crates/kaava-supervisor/Cargo.toml` (`rusqlite = { version = "=0.37.0", features = ["bundled"] }`)
+- Create: `crates/kaava-supervisor/src/state/mod.rs` (the `Store` handle and its channel), `state/db.rs` (open, pragmas, migrations, the writer thread), `state/guard.rs` (the test guard), `state/migrations/0001_init.sql` (the schema above)
+- Create: `crates/kaava-supervisor/tests/helpers/state_writer.rs` (`kaava-test-state-writer`: commits two-row transactions of 1–200 KB through `Store` in a loop), `tests/state_crash.rs`, `tests/state_guard.rs`
+- Modify: `crates/kaava-supervisor/src/main.rs` (open the store at `run`, close it last at shutdown), `crates/kaava-supervisor/tests/common/mod.rs` (`KAAVA_TEST=1` wherever a supervisor is started)
+- Modify: `README.md` ("Dev"): tests and agents set `KAAVA_STATE_DIR` to a scratch folder and `KAAVA_TEST=1`. The repo has no `CLAUDE.md`, and this plan doesn't add one
+
+**Built:**
+- **Open:** `state_dir()/state.db`. A `KAAVA_STATE_DIR` on a network path is refused, with an error that says WAL needs a local disk (P§2.2).
+- **The pragmas** above, at every open. `auto_vacuum=INCREMENTAL` at creation.
+- **Migrations** on `PRAGMA user_version`: an ordered list of `include_str!` steps, each applied with its version bump in one transaction, forward only.
+  - A database newer than the code is opened read-only, and the log says so. It is never migrated down or wiped.
+- **A damaged file.** After an unclean end (a `clean_shutdown` setting, set at a graceful stop and cleared at open), `PRAGMA quick_check` runs at open. A file that fails it is renamed `state.db.corrupt-<time>`, and a new one is created. The old one is deleted after the retention period.
+  - If `quick_check` takes over 60 ms on a 64 MiB file (E4's budget), it moves to the persistence thread, and writes wait for it.
+- **One writer thread**, at below-normal priority, holding the one connection. Everything else sends it `Op`s and gets replies on oneshot channels.
+- **The guard** (`state/guard.rs`): `Store::open` refuses a path equal to `%LOCALAPPDATA%\Kaava\state.db` (compared after resolving both, case-insensitively) when built with `cfg(test)` or when `KAAVA_TEST=1`. The refusal names the variable to set.
+
+**Not built:** what goes into the tables (Tasks 4 and 7), sealing (Task 3).
+
+**Steps:**
+1. Failing tests:
+   - `db.rs`:
+     - a new file has `user_version` 1, WAL, `secure_delete` on and `auto_vacuum` incremental;
+     - a second open migrates nothing;
+     - a file at version 99 opens read-only and refuses a write;
+     - a file with a damaged page, after an unclean end, is renamed and replaced, while a clean end skips `quick_check`;
+     - `journal_size_limit` holds the WAL under 8 MiB after a checkpoint of 20 MB of writes.
+   - `state_guard.rs`: with `KAAVA_TEST=1` and `LOCALAPPDATA` pointed at a temporary folder holding `Kaava\`, opening the default path is refused, and opening a `KAAVA_STATE_DIR` beside it works. A network path (`\\localhost\c$\…`) is refused.
+   - `state_crash.rs` (E5, first half): 40 runs of `kaava-test-state-writer`, each killed with `TerminateProcess` at a random 150–550 ms. After each: `integrity_check` = ok, and the two rows of every transaction agree.
+2. Implement.
+3. Mutants:
+   - the writer helper's two rows committed in two transactions (the crash test must see a torn pair);
+   - `secure_delete` off;
+   - no version bump in a migration's transaction;
+   - the downgrade migrated;
+   - the guard comparing case-sensitively, or skipped under `KAAVA_TEST`;
+   - the network check skipped;
+   - the rename skipped.
+4. **Measure the build cost** of `rusqlite` on this machine (clean release of the supervisor, before and after) and write it into this plan.
+
+**Gate:** E5 (writer-helper half), E10 (state half).
+
+**Verification:** Rust.
+
+**Commit:** `feat(supervisor): state.db (WAL, secure delete, migrations, one writer), refused to tests outside a scratch folder`.
+
+---
+
+### Task 3: Day keys and sealing
+
+**Files:**
+- Modify: `crates/kaava-supervisor/Cargo.toml` (windows-sys feature `Win32_Security_Cryptography`)
+- Create: `crates/kaava-supervisor/src/state/seal.rs` (DPAPI wrap and unwrap; CNG AES-256-GCM; `BCryptGenRandom`), `state/keys.rs` (one key per local day, created at the first seal of the day; unwrapped once into memory at open)
+- Create: `crates/kaava-supervisor/src/state/expiry.rs` (deleting old rows and keys, and re-sealing live rows; run at open and once a day, at idle priority)
+
+**Built:**
+- **`seal(kind, format, session_uuid, plain) -> Sealed`**: the record is `nonce(12) | ciphertext | tag(16)` under today's key. The AAD is the record kind, the format, the session UUID and the key id, so a blob moved to another row fails to open (P§4.1).
+- **`open(record) -> Result<Plain, Unreadable | Damaged>`:**
+  - a key that won't unwrap is `Unreadable`, logged once per key with its id and error code only;
+  - a tag mismatch (`STATUS_AUTH_TAG_MISMATCH`) is `Damaged`.
+- **Keys:** DPAPI with `CRYPTPROTECT_UI_FORBIDDEN` and the entropy `kaava-state-key-v1`. A key that won't unwrap at open is skipped: a new key is made for today, and startup never blocks or prompts (P6).
+- **Expiry** (P3):
+  1. a session ended more than `retention_days` (7) ago, by its last save, loses its snapshot, its sealed title, its command line and its briefs;
+  2. any live row still under a key older than retention is re-sealed under today's key;
+  3. keys older than retention + 1 day are deleted;
+  4. then `wal_checkpoint(TRUNCATE)` and `PRAGMA incremental_vacuum`.
+
+  The session row, its tab and its link ids stay, so a tab whose screen expired still has Resume.
+
+**Not built:** the snapshot pipeline (Task 7), Clear (Task 9).
+
+**Steps:**
+1. Failing tests:
+   - a seal opens; the same plaintext sealed twice gives different records (fresh nonces);
+   - a flipped byte, a truncated record and a record moved to another session's row each fail as `Damaged`;
+   - a wrapped key with a flipped byte fails as `Unreadable` and the store still opens, with a new key for today;
+   - one DPAPI call per day: 100 seals in a day make 1 wrap (counted);
+   - with an injected clock: a session ended 8 days ago has no snapshot, no sealed title and no key; one ended 6 days ago keeps all three;
+   - a live session started 9 days ago still opens, because it was re-sealed.
+2. Implement.
+3. Mutants: the AAD without the session UUID; a fixed nonce; keys not deleted at expiry; the re-seal skipped; expiry measured from the start instead of the last save; a key per seal instead of per day; the DPAPI flag `UI_FORBIDDEN` dropped (caught by a test that checks the flags passed through a seam).
+
+**Gate:** feeds E8 and E9; P6 behaviour.
+
+**Verification:** Rust.
+
+**Commit:** `feat(supervisor): day keys wrapped by DPAPI, records sealed with AES-256-GCM (CNG), expiry by key`.
+
+---
+
+### Task 4: Sessions and layout in the store; the `persist` messages
+
+**Files:**
+- Modify: `crates/kaava-ipc/src/messages.rs` (`FEATURE_PERSIST` listed in `welcome`; `LoadState`, `State`, `SaveWindow`, `SaveLayout`, `SetSetting`; `Restored`; `WindowPlacement { monitor, x, y, width, height, scale, maximized }`; `TabRecord { position, session_key, project }`), fixtures, contract tests
+- Modify: `crates/kaava-supervisor/src/session.rs` (rows written at spawn, exit, kill and removal), `crates/kaava-supervisor/src/server.rs` (the messages; restored sessions listed only to connections that sent `LoadState`)
+- Create: `crates/kaava-supervisor/src/state/records.rs` (sessions, tabs, windows, layouts, projects, settings)
+- Modify: `apps/desktop/src/protocol.ts`, `protocol.test.ts`
+
+**Built:**
+- **A row per session:**
+  - spawn: `live`, with program, cwd, size, run id, the sealed command line, and `save_screen` from the project's default;
+  - exit: `exited` with the code;
+  - removal by the user (`Kill` on an exited session, or closing a live tab): the row and everything under it deleted.
+- **Lost sessions:** at open, rows still `live` under another run id become `lost`, with `ended_at` = their last save (P§5.1). A supervisor restart and a reboot take the same path.
+- **Restored sessions in the manager.** Each lost or exited row with a tab becomes a `Session` with no PTY and no engine, and a fresh runtime `SessionId`, listed only to state clients. It is attachable (Task 8) and removable with `Kill`.
+- **Layout and placement:**
+  - `SaveWindow` and `SaveLayout` write one small transaction each (0.02 ms, P§2.1);
+  - `State` answers with the last saved window, tabs, layout JSON and settings;
+  - the settings are an allow-list: `restore_mode`, `retention_days`, `theme`, `ambient`, `terminal_colours`, and the recent folders.
+
+**Not built:** the desktop's side (Tasks 5 and 6), screens (Tasks 7 and 8).
+
+**Steps:**
+1. Failing tests:
+   - `records.rs`: spawn, exit and removal give the rows above; a row `live` under an old run id is `lost` after open, with `ended_at` = its last save; an unknown setting key is refused.
+   - e2e: a supervisor stopped and started again on the same state dir lists the old session to a connection that sent `load_state`, with `restored.lost = false` and its exit code after a clean exit. Killed with `TerminateProcess`, it lists it with `lost = true`. A connection that never sent `load_state` sees an empty list.
+   - Contract: every new message in both directions; a v1 `SessionInfo` still reads.
+   - TS: the new messages parse; a bad placement (negative width, NaN) is rejected.
+2. Implement.
+3. Mutants: restored sessions listed to every connection; the lost marking skipped; `ended_at` set to the open time; a removed session's rows kept; `SaveLayout`'s tabs and layout written in two transactions (a seam that fails the second write leaves a half, which the test sees); a setting accepted off the allow-list.
+
+**Gate:** E5 (no half-written layout), E14 (the welcome's feature list in existing tests gains `persist`: a list of features, called out).
+
+**Verification:** Rust; TS.
+
+**Commit:** `feat(supervisor): sessions, tabs, layout and window placement kept in state.db (protocol: persist)`.
+
+---
+
+### Task 5: The window's size and position
+
+The hands-on test found that the window's size and position aren't remembered (ROADMAP §3).
+
+**Files:**
+- Create: `apps/desktop/src-tauri/src/placement.rs` (pure `fit(saved, monitors) -> Placement`; the window's last normal rectangle, tracked)
+- Modify: `apps/desktop/src-tauri/src/lib.rs` (`open_main_window` builds the window hidden; a `place_window` command; a show fallback after 1.5 s; placement events sent to the page)
+- Modify: `apps/desktop/src/main.ts` (after `State`, calls `place_window`; forwards placement events as `save_window`, debounced 500 ms)
+
+**Built:**
+- **Hidden, placed, then shown.** The window is created with `visible(false)`. The page gets `State` and calls `place_window(placement)`. Rust fits the placement to the monitors (Tauri's `available_monitors()`), sets the size and position, maximizes if it was, and shows the window. **One show, no flash** (P§2.4).
+  - With no supervisor answer in 1.5 s, the window is shown at its default, so Kaava never fails to appear.
+- **`fit`:**
+  - the saved rectangle is used as it is if its top 40 px band overlaps a monitor's work area by at least 100 px;
+  - else it is centred on the monitor it was nearest to, or on the primary one, at its saved size clamped to the work area;
+  - a saved scale that differs from the monitor's now is converted through logical pixels.
+- **Saving:** on `Moved` and `Resized` while not minimized, Rust records the last *normal* rectangle (not the maximized one), the maximized flag, the monitor's name and scale, and emits `kaava://placement` to the page, which sends `save_window`.
+
+**Not built:** several windows (Kaava has one); kaava-native's window (its own `client` row).
+
+**Steps:**
+1. Failing tests (`placement.rs`, table-driven):
+   - on screen: kept exactly;
+   - off every monitor (a monitor unplugged): moved onto the nearest;
+   - partly off by more than the band: kept;
+   - larger than the work area: clamped;
+   - maximized: the normal rectangle kept, the flag kept;
+   - 150 % saved, 100 % now: converted;
+   - a minimized state is never saved or restored.
+2. Implement.
+3. Mutants: the maximized rectangle saved as the normal one; no off-screen check; the band check on the whole window instead of its top; the scale ignored; the window shown before it is placed (caught by an e2e that counts `WM_SHOWWINDOW` through a test hook); no fallback show.
+4. **e2e** (scratch identifier, off-screen as the harness does): move and size the window, relaunch, read `GetWindowPlacement`: equal.
+
+**Gate:** E15.
+
+**Verification:** `cargo test -p kaava-desktop`; TS; the e2e.
+
+**Commit:** `feat(desktop): the window comes back where it was, at its size, shown once`.
+
+---
+
+### Task 6: The relaunch: tabs, layout and the restore modes
+
+**Files:**
+- Create: `apps/desktop/src/state/persist.ts` (pure: the one-time `localStorage` migration plan; the layout record), `persist.test.ts`
+- Modify: `apps/desktop/src/restore.ts` (`planRestore` takes the restored tabs and the mode), `restore.test.ts` (new cases; the existing ones unchanged)
+- Modify: `apps/desktop/src/main.ts` (sends `load_state` after `welcome` when `persist` is listed; builds tabs from it; sends `save_layout` on every tab, split or preset change, debounced 300 ms), `state/store.ts`, `state/status.ts` (a lost session shows Ended, never Failed)
+- Modify: `apps/desktop/src/ui/Customize.tsx` ("When Kaava starts": Nothing · Tabs · Tabs and screens)
+
+**Built:**
+- **The relaunch,** by mode (D2):
+  - *Nothing:* today's behaviour, a fresh Claude tab;
+  - *Tabs:* every tab back in order, in its project, with the split and the preset. A shell tab starts a fresh shell in its saved folder (no old screen, as WT's `persistedLayout`). A Claude tab comes back ended, with Resume once Task 11 lands;
+  - *Tabs and screens:* the same, plus each screen (Tasks 7 and 8).
+- **The status model:** a lost session (`restored.lost`) is **Ended**, with "Ended when Kaava closed" as its word, and raises nothing. An exited one shows Done or Failed by its code, as `spawned … ended` does today.
+- **`localStorage` moved once** (D16):
+  - `kaava.projects.recent`, `kaava.cwd`, `kaava.layout` and any `kaava.split.*` go into `state.db`, then are removed, but only after the supervisor has confirmed the write (the next `State` holds them);
+  - `kaava.theme`, `kaava.ambient` and the terminal-colour choice are written to `state.db` and stay in `localStorage` as the paint cache.
+- **Switching to *Nothing* or *Tabs*** deletes every saved screen at once (as WT does with `persistedLayout`), through Task 9's Clear. Until Task 9, the setting only stops new saves.
+
+**Not built:** per-project layout presets (with binders, "Deferred").
+
+**Steps:**
+1. Failing tests:
+   - `restore.test.ts` (new cases): *Tabs* with 3 saved tabs and no live sessions makes 3 tabs and spawns no Claude; *Nothing* spawns one Claude as today; a saved tab whose key the supervisor no longer lists is dropped; the existing cases, with no state, behave as before.
+   - `persist.test.ts`: the migration plan moves each key once, removes only after confirmation, keeps the paint cache, and does nothing on the second run.
+   - `status.test.ts`: a lost session is Ended and raises nothing.
+   - `shell.test.ts` (with the real `main.ts` and the fake supervisor): a relaunch restores the tab order, the split and the preset; changing them sends one `save_layout` per 300 ms.
+2. Implement.
+3. Mutants: the default Claude spawned on top of the restored tabs; keys removed before confirmation; the paint cache removed; a lost session shown Failed; `save_layout` sent on every event; the split not restored.
+
+**Gate:** E14 (existing `restore.test.ts` and `main.test.ts` assertions unchanged).
+
+**Verification:** TS; the fake-supervisor e2e.
+
+**Commit:** `feat(desktop): a relaunch brings back the tabs, the split and the preset; restore modes in Customize`.
+
+---
+
+### Task 7: Saving screens
+
+**Files:**
+- Modify: `crates/kaava-supervisor/Cargo.toml` (`zstd = { version = "=0.13.3", default-features = false }`)
+- Create: `crates/kaava-supervisor/src/state/saver.rs` (dirty tracking and the one deadline), `state/snapshots.rs` (the pipeline: zstd level 1, seal, write; the 64 MiB cap)
+- Create: `crates/kaava-supervisor/src/bin/kaava-state-bench.rs` (E3's numbers, on the committed fixtures and synthetic loads)
+- Modify: `crates/kaava-supervisor/src/session.rs` (the saver's hooks: output delivered, resize, exit; the snapshot built under the lock), `server.rs` (`Flush` / `Flushed`; flush on `Shutdown` and `stop`), `crates/kaava-ipc/src/messages.rs`
+- Create: `apps/desktop/src-tauri/src/end_session.rs` (a window subclass: on `WM_QUERYENDSESSION`, tell the page to flush; on `WM_ENDSESSION`, wait at most 2 s for its answer)
+- Modify: `apps/desktop/src/main.ts` (sends `flush` on that event and on window close; answers Rust when `flushed` arrives)
+
+**Built:**
+- **Dirty:** a session is dirty when its delivered offset (`output_bytes`) has moved since its last save, or it was resized.
+- **When a dirty session is saved** (P§3.4):
+  1. at once when it exits (the final screen);
+  2. on `flush`, `Shutdown` and `stop`: every dirty session, synchronously (20 × 3.3 ms ≈ 70 ms);
+  3. 2 s after its output goes quiet;
+  4. 30 s after its last save while it keeps writing, or 60 s if it is heavy (the existing `HiddenPolicy` token bucket says so). Deadlines are staggered so sessions don't save in the same tick.
+- **How:**
+  - the snapshot is built under the `sessions` lock (`Engine::snapshot`);
+  - the record keeps `kitty_flags`, `alt_screen`, `width_table`, `cols`, `rows`, `stream_offset` and `engine` (the supervisor's version) beside the blob;
+  - compression, sealing and the write run on the persistence thread;
+  - the session's `last_saved_offset` is written in the same transaction as its snapshot.
+- **One deadline:** the saver keeps a min-heap of dirty sessions' deadlines and one condvar wait for the earliest. Nothing is armed while nothing is dirty.
+- **Not saved:** a session whose `save_screen` is off, or under a restore mode other than *Tabs and screens*.
+- **The cap:** past 64 MiB of stored snapshots, the snapshots of the oldest ended sessions are dropped first (P§3.3). Their rows stay. Live sessions are never dropped.
+- **The end of the Windows session:** `WM_QUERYENDSESSION` makes the page send `flush`, and `WM_ENDSESSION` waits up to 2 s for `flushed`, as WT persists from its own `WM_ENDSESSION` (P§rec. 9). The supervisor's console handler does not run at a reboot (P§rec. 9), so this and the 2 s / 30 s saves are the whole defence.
+
+**Not built:** incremental snapshots (P§3.5, deferred); restoring (Task 8).
+
+**Steps:**
+1. Failing tests (`saver.rs` on a virtual clock, `start_paused`):
+   - one chunk, then quiet: one save at 2 s, then none;
+   - continuous output for 95 s: saves at 30, 60 and 90 s; a heavy session at 60 s only;
+   - an exit saves at once;
+   - `flush` saves every dirty session and none that is clean;
+   - nothing dirty: no deadline armed (the saver's `armed()` hook is false, and its wakeup counter does not move over 10 virtual minutes);
+   - a session with saving off is never saved;
+   - the cap drops the oldest ended session's snapshot first, never a live one.
+   - `snapshots.rs`: the stored record opens to the exact snapshot; `kitty_flags` and `width_table` round-trip.
+   - e2e: a shell prints a marker, goes quiet; 2 s later `state.db` holds a snapshot whose decrypted stream contains the marker (decrypted in the test, through `seal::open`).
+   - Tauri: the subclass answers `WM_QUERYENDSESSION` with TRUE at once, and `WM_ENDSESSION` returns within 2 s when the page never answers.
+2. Implement.
+3. Mutants: the idle save never fires; the periodic save every chunk; heavy sessions at 30 s; the exit save skipped; a deadline armed while nothing is dirty; zstd skipped (the size check fails); the offset written in a separate transaction; the cap dropping live sessions; `WM_ENDSESSION` waiting forever.
+4. **Measure the build cost** of `zstd` (clean release of the supervisor, before and after) and its binary size. Over the budget in "New crates": stop and ask.
+5. **E3, E1, E2, E16:** `kaava-state-bench`; `ui-perf.ps1 -Case whole,signals,idle,idlewake`, alternated with the Task 0 bin.
+
+**Gate:** E1, E2, E3, E16.
+
+**Verification:** Rust; TS; `cargo test -p kaava-desktop`; the gates above.
+
+**Commit:** `feat(supervisor): screens saved, compressed and sealed (idle 2 s, every 30 s, at exit and on flush)`.
+
+---
+
+### Task 8: Restoring screens
+
+**Files:**
+- Modify: `crates/kaava-supervisor/src/session.rs` (`Session::restored`: the attach frame is the stored stream; `Reopen`), `server.rs`
+- Create: `crates/kaava-supervisor/src/state/restore.rs` (load, open, `snapshot::audit`; the marker line; the view-only and continue resets)
+- Modify: `crates/kaava-supervisor/src/pty.rs`, `programs.rs` (a shell spec with `restored: true`)
+- Modify: `crates/kaava-supervisor/tests/snapshot_fixtures.rs` (the round trip through the store), `apps/desktop/scripts/snapshot-differential.mjs` (restored streams)
+- Modify: `apps/desktop/src/main.ts` (sends `reopen` for each restored shell tab, the shown one first, the rest 100 ms apart), `ui/TerminalStrip.tsx` (an ended tab's line: "Saved <time>", or the P6 notice)
+- Modify: `apps/desktop/scripts/ui-perf.mjs` (prepares the `restore20` state for E4)
+
+**Built:**
+- **Viewing a restored session needs no engine** (P§3.6). On attach, the supervisor:
+  1. opens the record and runs `snapshot::audit` on it;
+  2. sends `Attached { cols, rows }` with the stored size, then the stream: the existing `FEATURE_SNAPSHOT` path;
+  3. appends a **view-only reset**: mouse 1000/1002/1003/1005/1006, focus 1004 and bracketed paste 2004 off. Cells, cursor and screen are untouched, so the user can select and copy;
+  4. appends the marker line `ESC[100;37m  [Restored <date> <time>]ESC[K ESC[m CRLF` (WT's sequence and text, with the date and time in the user's locale format), but only if the stream ended on the main screen (D18).
+
+  The decrypted bytes are held only while a client attaches.
+- **A notice instead of a screen** (P6) for a record that can't be opened:
+  - unreadable: `[Saved screen can't be opened: it was saved under another Windows sign-in or the key was lost]`;
+  - damaged: `[Saved screen was damaged]`;
+  - expired, off or none: the strip says so, and the terminal is empty.
+- **A shell tab continues** (D3), on `Reopen`:
+  1. the engine is rebuilt with `Engine::restore(cols, rows, stream)` (8 ms for 10 000 lines);
+  2. the **continue reset**: `?1049l` if the alternate screen was up, DECSTR, and off for mouse, focus, bracketed paste, app cursor and keypad, kitty flags 0, and the title cleared;
+  3. the marker line;
+  4. a new shell in the saved folder (the profile folder if that is gone, with a line saying so), with `SpawnSpec.restored = true`. That gives the console `INHERIT_CURSOR` (`conpty::session_flags`), and its cursor request is answered from the engine (`pty.rs`).
+
+  The raw ring is seeded with the same bytes, so a client without `FEATURE_SNAPSHOT` replays the same screen. The session keeps its key and its tab, and its later saves include the old history, as WT's buffer does.
+- **A Claude tab** stays ended, with its last screen (D4). Resume is Task 11.
+
+**Not built:** flattening the Claude frame (D14).
+
+**Steps:**
+1. Failing tests:
+   - `snapshot_fixtures.rs` (E6): every committed fixture and the torture prefix, through store, seal, open and load, equals the saved snapshot byte for byte, and `audit` passes. A record with `kitty_flags` dropped fails.
+   - The differential (E6): xterm.js fed a restored stream shows the same rows, cursor, modes and title as when fed the live session's snapshot, with the view reset's modes as the one listed difference.
+   - `restore.rs`: after the continue reset, the engine's modes equal `Engine::new`'s, for every fixture (E7). The view reset changes no cell. The marker goes after a main-screen stream and not after an alternate-screen one.
+   - e2e (E7): a shell in `kaava-test-ctrl-report` mode with mouse and bracketed paste on; the supervisor stops and starts again; `reopen` gives a new shell whose first prompt is under the marker (the cursor from `kaava-test-cpr`), with no mouse or paste mode on.
+   - e2e: a damaged blob and a key that won't unwrap each give their notice line and a normal start (P6).
+   - TS: a restored tab draws the stream at its size, then fits; the strip shows "Saved <time>" and the notices.
+2. Implement.
+3. Mutants: no `INHERIT_CURSOR`; no continue reset; the reset missing the kitty flags; the marker on an alternate-screen stream; `audit` skipped; the raw ring not seeded; the decrypted stream kept after the attach; the shown tab reopened last.
+4. **E4 and E17:** prepare 20 sessions of 10 000 lines in a scratch state dir, then `ui-perf.ps1 -Case startup,g7`.
+
+**Gate:** E4, E6, E7, E17.
+
+**Verification:** Rust; TS; the differential; E4.
+
+**Commit:** `feat(supervisor): saved screens restored; shell tabs continue under their old screen, as Windows Terminal does`.
+
+---
+
+### Task 9: Clear, expiry and "don't save this tab's screen"
+
+**Files:**
+- Modify: `crates/kaava-supervisor/src/state/expiry.rs` (Clear), `server.rs`, `crates/kaava-ipc/src/messages.rs` (`ClearSaved`, `Cleared`, `SetSaveScreen`, `SetProjectSaveScreens`)
+- Create: `crates/kaava-supervisor/tests/state_privacy.rs` (E8)
+- Modify: `apps/desktop/src/ui/Customize.tsx` (a "Saved screens" group), `ui/TerminalStrip.tsx` (the tab's ⋯), `main.ts`, `state/store.ts`
+
+**Built:**
+- **Clear** (P4, P§4.4):
+  - *Clear this tab's saved screen:* delete its snapshot, then `wal_checkpoint(TRUNCATE)`;
+  - *Clear saved screens* (all):
+    1. delete every snapshot, sealed title, command line and brief;
+    2. re-seal user-set tab labels under a new key (Kaava has none yet; the column exists);
+    3. delete every other key;
+    4. `wal_checkpoint(TRUNCATE)`, then `incremental_vacuum`.
+
+    A live tab is saved again at its next save, unless saving is off for it.
+- **Don't save this tab's screen** (P5): in the tab's ⋯, a checked item. Turning it off deletes the tab's snapshot at once. The layout, the folder and the link are still saved, so the tab comes back with Resume and a "not saved" line.
+  - **The project default** is a Customize row while a project is current: "Save screens in <project>". It applies to new tabs. Existing tabs keep their own setting.
+- **Customize, "Saved screens":**
+  - the restore mode (Task 6);
+  - "Kept for 7 days" (text only: `retention_days` is a setting, not offered in the UI until the user decides);
+  - "Clear saved screens…", which asks first;
+  - the honest line: "Kaava's saved screens are encrypted. Claude Code keeps its own transcripts." (P§4.5).
+- **Switching to *Nothing* or *Tabs*** runs Clear all (Task 6's promise).
+
+**Not built:** an incognito tab that guarantees nothing stays in memory (P§4.6, deferred).
+
+**Steps:**
+1. Failing tests (`state_privacy.rs`, E8): a session prints a marker, sets it as its title, and is spawned with a command line holding it; a brief with it is stored.
+   - Before Clear: 0 occurrences in `state.db`, `-wal`, `-shm` and `supervisor.log`, as UTF-8 and UTF-16LE.
+   - After *Clear this tab*: also 0 occurrences of any 32-byte window of its old ciphertext, in all three files.
+   - After *Clear all*: the same for every session, and the `keys` table holds one new key.
+   - After expiry (injected clock, 8 days): the same.
+   - Saving off: no snapshot written over 60 s of output, and the existing one gone at once.
+   - TS: the ⋯ item toggles and sends `set_save_screen`; Clear all asks first; the project row applies to new tabs only.
+2. Implement.
+3. Mutants: `secure_delete` off; no `TRUNCATE`; Clear all keeping the old keys; the title stored plain; the log line carrying the title; the toggle not deleting the existing snapshot; the project default applied to existing tabs.
+
+**Gate:** E8.
+
+**Verification:** Rust; TS.
+
+**Commit:** `feat: clear saved screens, 7-day expiry, and "don't save this tab's screen" (per tab, per project default)`.
+
+---
+
+### Task 10: The Claude link
+
+**Files:**
+- Create: `crates/kaava-supervisor/src/agents/mod.rs` (`AgentAdapter`: `detect`, `resume_spec`, `brief`)
+- Create: `crates/kaava-supervisor/src/agents/claude/`:
+  - `mod.rs`;
+  - `folder.rs` (the project-folder encoder over UTF-16 code units, with the 200-character hash, C§2);
+  - `pidfile.rs` (parse and accept);
+  - `link.rs` (the matcher: pure, events in, link state out);
+  - `watch.rs` (`dir_watch` on `sessions/`, filtered to Kaava's Claude children);
+  - `agents_json.rs` (the `claude agents --json --cwd` fallback);
+  - `locate.rs` (finding a transcript by id).
+- Modify: `crates/kaava-supervisor/src/pty.rs` (the child's PID and creation time, from `GetProcessId` and `GetProcessTimes`), `session.rs` (`pid`, `proc_start` on the session and its row)
+- Create: `crates/kaava-supervisor/tests/helpers/fake_claude.rs` (`kaava-test-fake-claude`), `tests/claude_link.rs` (the matrix), `tests/claude_link_e2e.rs`
+- Modify: `crates/kaava-supervisor/src/bin/kaava-loadgen.rs` (`claude-signals` writes a pid file when a sidecar names a folder)
+- Modify: `crates/kaava-ipc/src/messages.rs` (`FEATURE_AGENT_LINK`, `WatchLinks`, `Link`), fixtures, contract tests
+- Modify: `apps/desktop/src/protocol.ts`, `main.ts`, `state/store.ts` (`linkOf`, one signal per session, as `titleOf`), `state/agents.ts` (the pid status as a corroborating fact), `state/signals.replay.test.ts`, `ui/Rail.tsx`, `ui/names.ts`, `ui/TerminalStrip.tsx`
+
+**Built:**
+- **Claude's folder** is `CLAUDE_CONFIG_DIR` from the tab's own environment if set, else `%USERPROFILE%\.claude`. `KAAVA_CLAUDE_CONFIG_DIR` in the supervisor's own environment overrides both, for tests. It is never passed to Claude. Under `KAAVA_TEST=1` the real folder is refused (E10).
+- **At spawn,** a Claude session records its PID and creation time (FILETIME ticks, as `endpoint::process_started` gives them), and is `pending`.
+- **The watch:** one `DirWatch` on `<claude>/sessions/`, started when the first Claude tab starts and stopped with the last. A change notification makes it re-read only `<pid>.json` for Kaava's live Claude children, skipping any whose size and write time haven't changed.
+- **Accepting a pid file** (C§"The recommended linker"):
+  - it parses (a JSON error is retried once, 50 ms later);
+  - `pid` equals the child's PID **and** `procStart` equals its creation time;
+  - `sessionId` is a canonical UUID.
+
+  Anything else leaves the tab as it was. The Claude Code version is logged, without content.
+- **Linked:** each new `sessionId` is a new `agent_links` row, written at once, so a crash keeps the last id. `cwd` and `status` are kept with it, and `waitingFor` is kept only in memory.
+- **Not linked:**
+  - still `pending` 10 s after the process started, with no trust dialog on screen (the cursor shown and the title set): `claude agents --json --cwd <cwd>` is run once (0.6 s, read-only, C§6);
+  - its answer is accepted by the same PID and `procStart` rule;
+  - else the tab is `not_linked`, for good.
+
+  The trust dialog only delays the file (C§4), so `pending` lasts while it shows.
+- **Finding the transcript** (C§linker step 4): `projects/<folder(cwd)>/<id>.jsonl` first, else `<id>.jsonl` in every project folder. A file is accepted only if its records carry that `sessionId`.
+- **On the tab and the rail:**
+  - the rail card says "Conversation saved" when linked and "Not linked" when not, with the reason in its title;
+  - the tab's accessible name adds "not linked" only for an unlinked Claude tab;
+  - no new pixel on a linked tab.
+- **The pid file's `waiting` corroborates, never alarms** (E12). The adapter's rule is unchanged: Needs you comes only from the settled terminal signals (the cursor hidden, the title not a spinner). The pid status is a fact the adapter may read for one thing only: when the terminal already says waiting, the Needs-you line gains Claude's reason ("permission prompt"). A pid `waiting` with a working or idle terminal changes nothing. A pid `busy` never clears a Needs you.
+
+**The matrix** (E11). The Claude research's 18 launches and its §5 scenarios, as 18 cases. Each case is a unit test of `link.rs` over the fixtures, with a fake clock and a fake folder. The ones marked e2e also run live, with the fake Claude.
+
+| # | Case | Expected |
+|---|---|---|
+| L1 | Interactive start in a trusted folder (e2e) | `pending`, then linked within 2 s of the file; status `idle` |
+| L2 | Untrusted folder: no file while the trust dialog shows | `pending` through the dialog (no fallback, no `not_linked`), linked after it |
+| L3 | First prompt: the transcript appears about 0.8 s after Enter | the link unchanged; the transcript found by id; status `busy` |
+| L4 | Two tabs started 62 ms apart in one folder (e2e) | two links, two ids, each tab its own |
+| L5 | `/clear` (e2e: the fake rewrites `sessionId`) | a new link row within 1 s; the old one kept in the history |
+| L6 | In-session `/resume <id>` and `/branch` | a new link row with the new id |
+| L7 | Kaava's own Resume (`--resume <id>`) | linked to that id from the start |
+| L8 | Fork (`--resume <id> --fork-session`) | linked to the new id from the start; the source untouched |
+| L9 | `--worktree`, then exit with "Keep worktree" | `cwd` is the worktree; after exit the moved transcript is found by id in the main checkout's folder (fixture `worktree-subagent-compact-relocated.jsonl`) |
+| L10 | Compaction | the link unchanged |
+| L11 | Resume from another folder | the transcript found in the original folder by the id search (`resumed-after-kill.jsonl`) |
+| L12 | The cwd spelled in lower case | linked; the transcript found (NTFS ignores case); the exact recorded spelling kept for Resume |
+| L13 | Hard kill: the pid file is left behind (e2e) | the tab is ended, the last link kept; the stale file never re-links anything |
+| L14 | A new process with a reused PID: a stale file whose `procStart` differs (e2e) | rejected; linked only when the child's own file is written |
+| L15 | A torn or bad pid file: half-written JSON, no `sessionId`, an id that is not a UUID, a `pid` field that differs from the file name (e2e for the torn case) | retried once; a good second read links; else the previous state is kept, and a tab never linked becomes `not_linked` after the fallback |
+| L16 | No pid file ever (a future Claude Code, or one that skips registration) | after 10 s, `claude agents --json` once; its entry accepted by PID and `procStart`; else `not_linked` |
+| L17 | Claude outside Kaava: in another terminal, or typed inside a shell tab (D15) | never linked to a tab; counted as a live writer by Resume's check (Task 11) |
+| L18 | The plugin's SDK transcripts in the same folder (`plugin-sdk-noise.jsonl`) | never picked: the linker doesn't watch transcript folders, and a transcript must carry the linked id |
+
+**The fake Claude** (`kaava-test-fake-claude`). It is copied into a temporary folder with a sidecar `<exe>.claude-dir` naming the scratch Claude folder: the session's environment is the user's own, so a test can't pass it any other way. It runs as the supervisor's Claude through `KAAVA_CLAUDE_PATH`.
+- **At start** it writes `sessions/<pid>.json` with its own PID and creation time, a `sessionId` (the one after `--resume`, else a new one), its cwd and `status: idle`.
+- **On stdin commands** it acts as Claude would: `busy`, `waiting`, `idle`, `clear` (a new id), `prompt` (writes a transcript in the encoded folder), `exit` (deletes the file and exits 0) and `die` (exits without deleting).
+- **It prints** its argv and a hash of its environment, for E13 and E14.
+
+**Not built:** the Spy (transcript tailing for subagents and progress), descendants of a shell (D15), teammates.
+
+**Steps:**
+1. Failing tests:
+   - `folder.rs`: the four vectors in the fixtures README, `ü` as one `-`, an emoji as two, exactly 200 and 201 characters;
+   - `pidfile.rs`: the fixture `pid-file-waiting.json` parses; each bad shape in L15 is rejected;
+   - `claude_link.rs`: L1–L18;
+   - `claude_link_e2e.rs`: L1, L4, L5, L13, L14 and L15 against a real supervisor and the fake;
+   - `signals.replay.test.ts` (E12): the three recordings with a pid status injected at every sample, `waiting` during every working spell and every idle spell: still 5 of 5 Needs you, 5 of 5 Done, 8 of 8 working spells, 0 false; a Needs-you line gains "permission prompt" only when both say waiting;
+   - TS: `link` parsed; the rail and the accessible name.
+2. Implement.
+3. Mutants:
+   - the `procStart` check dropped (L14 fails);
+   - no retry (L15);
+   - the first file in the folder taken (L18);
+   - bytes instead of UTF-16 units in the encoder;
+   - the fallback run while the trust dialog shows (L2);
+   - a link row overwritten instead of appended (L5);
+   - the watcher re-reading every file on every change (a read counter);
+   - the pid `waiting` raising Needs you (E12);
+   - the pid `busy` clearing it;
+   - the real `~/.claude` read under `KAAVA_TEST`.
+4. **E1 again**, with the `signals` case's pid files on.
+
+**Gate:** E10 (the Claude half), E11, E12, E1.
+
+**Verification:** Rust; TS; E1.
+
+**Commit:** `feat(supervisor): Claude tabs linked to their conversation, read-only, by Claude's own pid file`.
+
+---
+
+### Task 11: Resume
+
+**Files:**
+- Create: `crates/kaava-supervisor/src/agents/claude/resume.rs` (the checks, and the **only** builder of `--resume` and `--fork-session` in the code), `tests/claude_resume.rs`, `tests/parity_claude.rs`
+- Modify: `crates/kaava-supervisor/src/programs.rs` (`resume_spec(cwd, args)`: the user's environment exactly as `spawn_spec`, Claude's path, and the given args), `server.rs`, `crates/kaava-ipc/src/messages.rs` (`ResumeCheck`, `ResumeAgent`, `ResumeRefused`; `SessionInfo.resumed_from`), fixtures
+- Modify: `apps/desktop/src/main.ts`, `state/store.ts`, `ui/TerminalStrip.tsx` (Resume, Choose conversation…, Open its tab, Fork instead, Dismiss), `restore.ts` (the new tab goes right after the old one)
+
+**Built:**
+- **The checks,** in order (C§6), each with its refusal reason:
+  1. the tab is linked (`not_linked` → the button is **Choose conversation…**);
+  2. a transcript exists for the id (`no_transcript`: "Nothing to resume: this session never got a prompt"; the brief opens instead);
+  3. no live process holds the id. Every pid file in `sessions/` whose process is alive with a matching `procStart` is a writer: `live_here` (a Kaava tab: **Open its tab**) or `live_elsewhere` (another terminal: **Fork instead**);
+  4. the folder: the transcript's last `relocated.relocatedCwd`, else the link's latest `cwd`, else the tab's start folder (D7), **spelled exactly as recorded**, and it still exists. If it doesn't: `folder_missing`, and the UI offers "Resume in <start folder>" or Cancel.
+- **The command lines,** built only in `resume.rs`:
+  - Resume: `claude --resume <id>`;
+  - Fork instead: `claude --resume <id> --fork-session`;
+  - Choose conversation…: `claude --resume`.
+
+  Each runs with the user's own environment, exactly as a new Claude tab gets it, in the checked folder, in a **fresh tab with a new key** (D13), placed right after the old tab and shown.
+- **One click.** Resume spawns at once when the folder is the tab's own start folder. The confirmation ("Resume in <folder>?") shows only when the folder differs or is missing.
+- **The race:** `ResumeAgent` runs the checks again under the spawn's own guard. A writer that appears in between is caught there. One that appears after the spawn is Claude's own documented case (C§6, "Two `--resume <id>` at once"), and is named in the risks.
+- **The before view** (D9): the old tab stays as it is, read-only, with "Before · " in its name and a **Dismiss** button. The split's Side by side puts it beside the new tab, Watch only. Dismiss closes it, which removes its rows.
+- **The parity guard** (E14):
+  - `spawn_spec(Program::Claude, …)` has args `[]` and exactly the user's environment;
+  - the fake Claude started as a normal tab prints argv `[exe]` and the same environment hash as a shell's;
+  - a source test reads `crates/kaava-supervisor/src/**/*.rs` and fails if `--resume` or `--fork-session` appears outside `resume.rs`, or `--continue` or `--session-id` appears anywhere outside tests;
+  - the fake Claude folder's tree (names, sizes, write times) is unchanged by linking, every check and every brief.
+
+**Not built:** isolating a running session in a new worktree (deferred to the repo-safety work).
+
+**Steps:**
+1. Failing tests (`claude_resume.rs`, E13): each refusal (not linked, no transcript, live in a Kaava tab, live elsewhere, folder missing, an id that is not a UUID); the good case's argv and cwd exactly; Fork's and Choose's argv exactly; a lowercase recorded folder used as it is; `relocatedCwd` preferred over the pid file's `cwd`; a stale pid file (dead process) not counted as a writer. `parity_claude.rs` as above.
+   - e2e: an ended linked tab, `resume_agent` → the fake prints `[exe, "--resume", "<id>"]` in the folder; the new tab is linked to the same id (L7).
+   - TS: the strip's buttons per state; one click with no confirmation in the start folder; the confirmation when the folder differs; the new tab placed after the old one; Dismiss removes the before tab.
+2. Implement.
+3. Mutants: the live check skipped; a stale pid file counted live; the folder canonicalized (the lowercase test); the spawn folder used instead of `relocatedCwd`; `--continue` used for Choose; an extra flag (`--verbose`) added to the argv; the environment given a variable; the checks not re-run at spawn; the old tab replaced instead of kept.
+
+**Gate:** E13, E14.
+
+**Verification:** Rust; TS.
+
+**Commit:** `feat: one-click Resume of a Claude conversation in a fresh tab, after checks; never a second writer`.
+
+---
+
+### Task 12: Read-only git and the recovery brief
+
+**Files:**
+- Create: `crates/kaava-supervisor/src/git.rs` (the one module allowed to spawn git; read-only in this plan)
+- Create: `crates/kaava-supervisor/src/agents/claude/transcript.rs` (the tail reader), `agents/claude/brief.rs`, `tests/claude_brief.rs`
+- Modify: `crates/kaava-supervisor/src/session.rs` (at a Claude spawn, `HEAD` and the branch recorded off the spawn path), `server.rs`, `crates/kaava-ipc/src/messages.rs` (`Brief`), fixtures
+- Create: `apps/desktop/src/ui/Brief.tsx`; modify `ui/TerminalStrip.tsx` (Brief), `main.ts`, `protocol.ts`
+
+**Built:**
+- **`git.rs`, per the repo-safety research (rec. 3):**
+  - the real `git.exe`, found once from `git --exec-path`, never through a shell;
+  - every call gets `--no-optional-locks`, `-c gc.auto=0`, `-c maintenance.auto=false`, `GIT_TERMINAL_PROMPT=0` and a null stdin, plus `-c core.fsmonitor=false` when the repo sets it to a hook path;
+  - an allow-list: `rev-parse`, `symbolic-ref`, `log`, `diff --stat`, `status --porcelain=v2`;
+  - a source test fails on any `Command::new("git")` outside `git.rs`.
+
+  The repo-safety step extends this module; it doesn't replace it.
+- **At a Claude spawn:** `rev-parse HEAD` and the branch, once, on a blocking task after the spawn has replied, so the spawn isn't slower (17 ms, repo-safety §5).
+- **The brief** (C§7), built on request, on a background thread at below-normal priority, one at a time:
+  - **Last user prompt and last assistant text:** the transcript read backwards in 4 MiB steps, split on `\n` only, a torn last line skipped, with C§7's filters (no sidechain, no meta, no compact summary, no command wrappers). Each is capped at 500 characters.
+  - **The tool call in flight:** a `tool_use` with no `tool_result` of its id later in the main chain, or a `tool_result` with `toolDenialKind: "interrupted"`. It shows the tool name and its input's command or file path, capped at 200 characters, as "interrupted: outcome unknown".
+  - **Files touched:** the `file_path` of `Write`, `Edit`, `MultiEdit` and `NotebookEdit` calls, and `file-history-delta.trackingPath`. A forward pass reads only lines that hold those names (memchr prefilter), over at most the last 64 MiB, and says "since <time>" when it stopped short. At most 100 files. **Git is the truth** for files changed by shell commands.
+  - **Background work lost:** `Agent` calls launched async with no later `<task-notification>`.
+  - **Compaction:** "compacted at <time> (manual or auto)".
+  - **Git:** the branch at spawn and now, `log <spawnHEAD>..HEAD` (at most 20 subjects), `diff --stat <spawnHEAD>` and `status --porcelain=v2` (at most 50 lines). For a `--worktree` session the base is `worktree-state.originalHeadCommit`.
+  - **The last screen:** the tab already shows it. The brief says so, and doesn't copy it.
+  - **What couldn't be read:** unknown records and fields are ignored; unparseable lines are counted and reported. A missing transcript gives the git part, the screen and the id, and says no conversation was saved.
+- **Stored sealed** (P2), in `agent_links.brief_sealed`, with the transcript's size and offset, and rebuilt only when the transcript has grown. Nothing else from the transcript is stored (D11).
+- **The panel:** Brief on an ended Claude tab's strip opens it. It opens by itself when Resume is refused with `no_transcript` or the tab is not linked.
+
+**Not built:** the Spy's live index of files touched (C§7: the brief does its own bounded pass); todos (rare here, C§7, optional).
+
+**Steps:**
+1. Failing tests (`claude_brief.rs`, over the fixtures):
+   - `clear-then-killed-mid-tool.jsonl`: the in-flight `ping` call;
+   - `truncated-mid-line.jsonl`: the torn line skipped, the same in-flight call;
+   - `resumed-after-kill.jsonl`: interrupted, marked by the `toolDenialKind`;
+   - `worktree-subagent-compact-relocated.jsonl`: `notes.txt` touched, the subagent finished (not lost), compaction found, `originalHeadCommit` as the git base;
+   - `permission-denied.jsonl`: no call in flight (it was answered);
+   - `plugin-sdk-noise.jsonl`: never read (a different id);
+   - a string holding U+2028 doesn't split a record;
+   - a 64 MiB synthetic transcript: the brief within 200 ms.
+   - **E9:** every fixture's other text (tool results, replies past the cap) is absent from every decrypted sealed value, and every item is within its cap.
+   - `git.rs`: the flags on every call (through a seam that records the argv); a subcommand off the allow-list refused; the source test.
+   - e2e in a scratch repo: a commit and an edit after spawn show in the brief's log, diffstat and status; `index.lock` never appears while the brief runs.
+   - TS: the panel's sections, and its opening on a refusal.
+2. Implement.
+3. Mutants: universal-newline splitting; the torn line parsed; a `tool_result` from a sidechain counted; the caps removed (E9 fails); `--no-optional-locks` dropped; the spawn waiting for git; the brief rebuilt on every request; the brief stored plain.
+
+**Gate:** E9; E14 (the Claude folder's tree unchanged by briefs).
+
+**Verification:** Rust; TS.
+
+**Commit:** `feat: the recovery brief (transcript tail, tool in flight, files touched, git since spawn), read-only`.
+
+---
+
+### Task 13: Measure every gate, the kill tests, the docs and the hands-on list
+
+**Files:**
+- Create: `crates/kaava-supervisor/tests/state_supervisor_kill.rs` (`#[ignore]`, run by name: 40 kills of the real supervisor under the agents load)
+- Modify: this plan ("As built" per task, every gate before and after), `docs/ROADMAP.md`, `docs/design/DESIGN.md` (the Resume and before-view surfaces as built), the Kaava look plan's "Deferred" rows that this plan closes
+
+**Steps:**
+1. **E5, second half:** the supervisor runs the agents load on a scratch state dir and is killed with `TerminateProcess` at a random point, 40 rounds. After each: `integrity_check` = ok; each session's restored snapshot equals one whose hash the supervisor logged as committed (a test-only log line, ids and hashes only); no session's row disagrees with its snapshot.
+2. **E1–E4, E16, E17** with Task 0's harness, 4 rounds, alternating the Task 0 bin and the final one. E6–E15 are the test suites above, run once more at the final commit.
+3. The hands-on round with the user (below). Fix what fails, or record a deferral with the user's agreement.
+
+**Gate:** all of them.
+
+**Commit:** `docs: persistence and session recovery as built, gates measured`.
+
+**The hands-on list for the user.** A release build with the scratch identifier first, then the user's own build if they choose. Real Claude, the user's account.
+1. **A reboot.** Before it:
+   - three projects;
+   - two Claude tabs, one mid-turn and one at a permission prompt;
+   - two shells, one with a TUI open (`python`, or `less` from Git);
+   - a split;
+   - the window moved to the second monitor and resized.
+
+   Reboot Windows and open Kaava. Check:
+   - the window is back on that monitor, at that size, shown once with no flash;
+   - the tabs, their order, their projects and the split are back;
+   - the shells have new prompts under their old screens, after the grey `[Restored …]` line, and the TUI's mouse mode is gone;
+   - the Claude tabs are ended, with their last frames and Resume.
+2. **Resume:** one click on the mid-turn Claude tab. Claude redraws the conversation, and says the tool call was interrupted. The old tab is "Before ·", read-only. Text in it can be selected and copied. Side by side works, and Dismiss works.
+3. **The command line** in Task Manager's Details tab: a normal Claude tab shows `claude.exe` with no arguments; the resumed tab shows `claude.exe --resume <id>`, and nothing more.
+4. **A second writer:** run `claude --resume <id>` for the same conversation in Windows Terminal, then press Resume in Kaava. Kaava refuses and offers Fork instead. Fork opens a new conversation, and the Windows Terminal one is untouched.
+5. **Not linked:** a `claude` typed in a shell tab is not linked and shows nothing new. Choose conversation… on a Claude tab opens Claude's own picker.
+6. **The brief** on an ended Claude tab: the last prompt, the call in flight, the files touched, the branch, and the commits and diff since the tab started.
+7. **Don't save this tab's screen** on one shell, then relaunch: the tab is back with "not saved" and no screen. Clear saved screens, then relaunch: no screens, and the tabs are back.
+8. **The restore modes:** Nothing, Tabs, and Tabs and screens, each with a relaunch.
+9. **A crash:** end `kaava-supervisor.exe` in Task Manager while a shell prints, then relaunch. The tabs come back, and at most the last 30 s of output is missing.
+10. **A monitor unplugged** between runs: the window comes back on the remaining monitor.
+11. **Speed:** switching to restored tabs feels like switching to live ones, and typing in a continued shell is as before.
+12. **The questions below,** answered.
+
+---
+
+## Size
+
+| Tasks | What | Estimate (focused days) |
+|---|---|---|
+| 0 | harness cases and baseline | ≈ 0.5 |
+| 1 | session keys | ≈ 0.5 |
+| 2, 3 | `state.db`; day keys and sealing | ≈ 3–3.5 |
+| 4, 5, 6 | sessions and layout in the store; window placement; the relaunch | ≈ 4–5 |
+| 7, 8 | saving and restoring screens | ≈ 4–4.5 |
+| 9 | Clear, expiry, don't save | ≈ 1–1.5 |
+| 10 | the Claude link and its matrix | ≈ 2.5–3 |
+| 11 | Resume | ≈ 1.5–2 |
+| 12 | git and the brief | ≈ 2 |
+| 13 | gates, kill tests, docs, hands-on | ≈ 1.5 |
+| | **Total** | **≈ 21–24** |
+
+- **Two parallel threads.** Tasks 10–12 (the Claude work) depend only on Tasks 1, 2, 3 and 4. They can run alongside Tasks 5–9 once Task 4 is in.
+- **Order of value:** recovery is the user's priority. After Task 8, a reboot already brings back every tab and screen. After Task 11, a Claude conversation resumes with one click.
+
+---
+
+## Risks
+
+1. **A wrong link is worse than none.** Resume would open someone else's conversation, or the plugin's. *Mitigation:*
+   - the PID and creation-time match;
+   - a transcript accepted only if it carries the id;
+   - "not linked" as the only failure;
+   - E11 fails outright on any wrong link.
+2. **Claude Code changes its pid file or its transcript format.** The format is internal (C§9). *Mitigation:*
+   - the fallback to `claude agents --json`, the documented interface;
+   - the fixtures pinned to 2.1.330;
+   - the version logged;
+   - after an update, re-record one prompt, `/clear` and one resume, and diff the record types (C§9);
+   - the brief ignores what it doesn't know.
+3. **Two writers to one transcript** if another terminal resumes the same conversation between Kaava's check and its spawn. *Mitigation:* the checks run again at the spawn. The window that is left is under a second, and Claude Code documents the result ("messages from one of them can be missing").
+4. **Secrets end up on disk in plain text anyway:**
+   - Claude Code's own transcripts are plain JSONL;
+   - WebView2's profile;
+   - the page file and hibernation file;
+   - crash dumps.
+
+   *Mitigation:* Kaava's store is sealed; logs carry ids and sizes only (E8 greps `supervisor.log`); the recent folders leave `localStorage`; and the UI promises no more than "Kaava's saved screens are encrypted. Claude Code keeps its own transcripts." The page file and crash dumps are out of scope, and the docs say so.
+5. **DPAPI can't open old keys** after an administrator resets the password, or on another PC. *Mitigation:* P6. Never block or prompt. Show a notice line. Delete at the normal expiry.
+6. **Saving costs more than measured** on a flood tab: settling its held lines takes 5.4–5.8 ms under the lock. *Mitigation:* a heavy session is saved half as often; E3's lock budget; the snapshot is the only work under the lock.
+7. **A reboot loses more than 30 s,** because the UI's flush may not reach the supervisor before Windows ends it. *Mitigation:* the 2 s idle save covers every session that had gone quiet. The hands-on reboot (item 1) and the crash test (item 9) measure what is lost. The supervisor's hidden window is the deferred fix.
+8. **A continued shell inherits the dead program's state:** mouse mode, a kitty flag, a title. *Mitigation:* the continue reset, and E7's test that the modes equal a fresh engine's.
+9. **Startup with many shells to continue** starts 20 shells at once. *Mitigation:* the shown tab first, the rest 100 ms apart; E4.
+10. **Tests or agents touch the user's state.** *Mitigation:*
+    - the guards for `state.db` and `~/.claude` under `KAAVA_TEST`, each with a test;
+    - `KAAVA_STATE_DIR` in every test helper;
+    - the repo's agent notes.
+11. **The bundled C builds slow every clean build** (SQLite measured at +11.6 s; zstd to be measured). *Mitigation:* incremental builds pay nothing; zstd has a budget and a stop.
+12. **A restored window lands off screen,** or at the wrong size after a scale change. *Mitigation:* `fit`'s table, E15, and hands-on item 10.
+13. **Protocol drift with kaava-native.** *Mitigation:* two features, each opt-in per connection; restored sessions shown only to state clients; a v1 `SessionInfo` test for each new field.
+14. **The one-time `localStorage` move loses the user's recent folders.** *Mitigation:* the keys are removed only after the supervisor confirms the write, and a second run does nothing.
+15. **Git from the brief collides with an agent's git.** *Mitigation:* the wrapper's `--no-optional-locks` (measured in repo safety: 0 % failures with it), a read-only allow-list, and one call per spawn and per brief.
+
+---
+
+## Deferred
+
+| What | Why not now | Where it goes |
+|---|---|---|
+| Relaunch after a Windows Update restart (`RegisterApplicationRestart` on `WM_QUERYENDSESSION`, as WT does) | the user deferred it | after the Phase 1 hands-on round |
+| A hidden window in the supervisor, to hear `WM_ENDSESSION` while the UI is closed | it loads user32 into the supervisor; measure what a reboot loses first (P§decision 6) | after the hands-on round, if item 1 or 9 shows a loss |
+| Isolating a running session (`--resume <id> --fork-session` from a new worktree, with the uncommitted-edit patch) | needs the worktree flow | the repo-safety work (design row 17) |
+| Alerts that survive a reload (unseen Done and Failed) | D17: after a reboot nothing is still waiting; the table and its rules go with the next step | the step after this one |
+| Per-project layout presets, three- and four-pane splits | needs the project model | Phase 1: "R: project model", binders |
+| Incremental snapshots | about 0.1 % of a core and some writes; hard with cold-line eviction and width-dependent rendering (P§3.5) | only if E1 or E16 shows the need |
+| Flattening the Claude frame into the main buffer | D14: Resume uses a fresh tab | not planned |
+| Linking a `claude` typed inside a shell tab (descendant processes) | D15: not Kaava's child; needs a process-tree walk and its own matrix cases | with the Spy |
+| The Spy: live transcript tailing, subagents, progress, teammates | its own step (ROADMAP "Agent spy") | after this plan |
+| An incognito tab (nothing kept, even in memory, after it ends) | P§4.6 | later, if asked |
+| Retention other than 7 days in the UI | the user's figure is 7; `retention_days` is a setting already | when the user asks |
+| Trimming SQLite's build (`LIBSQLITE3_FLAGS`) | 1.6 MB is about 15 % of the supervisor's size class; not worth a custom build (P§2.6) | not planned |
+
+---
+
+## Questions for the user
+
+Each is decided provisionally above, following the research. Confirm or change it in the morning.
+
+1. **The privacy policy P1–P7** (D1). Titles, alert text, briefs and command lines are encrypted. Paths, ids, sizes, times and layout stay plain. *Recommended: yes.* Encrypting paths too costs nothing in CPU, but loses lookups by folder.
+2. **Retention: 7 days** after a session ends, with keys destroyed after 8. *Recommended: 7.* The other sensible points are 1 and 30 days.
+3. **What a relaunch restores** (D2): Nothing, Tabs, or Tabs and screens. *Recommended default: Tabs and screens.*
+4. **Shell tabs start a new shell at once under their old screen** (D3), as WT does. *Recommended: yes.* The alternative waits for a click, which is cheaper at startup with many tabs.
+5. **Claude tabs come back ended with Resume, never started by themselves** (D4). *Recommended: yes.*
+6. **"Don't save this tab's screen" per tab, with a per-project default** (D5). *Recommended: yes, on (saved) by default.*
+7. **The link through Claude's pid file, with `claude agents --json` as the fallback,** and "not linked" leading to Choose conversation… (D6). *Recommended: yes.*
+8. **Resume's folder: the latest one Claude recorded** (D7), confirmed only when it differs from the tab's own. *Recommended: yes.*
+9. **Never a second writer:** switch to the tab, or Fork instead (D8). *Recommended: yes.*
+10. **The before view, read-only and dismissable** (D9), with the resumed conversation in a fresh tab beside it (D13). *Recommended: yes.*
+11. **Never `--continue`** (D10), and **only ids, offsets and the short sealed brief stored** (D11). *Recommended: yes.* On this PC, `claude -p --continue` continues the episodic-memory plugin's sessions (C§6), which may matter for your own scripts.
+12. **Coordinator's choices,** for a yes or no:
+    - Clear and expiry built before the Claude work (D12);
+    - no flattening of the Claude frame (D14);
+    - a `claude` typed in a shell tab not linked for now (D15);
+    - the theme kept in `localStorage` as a paint cache (D16);
+    - no alerts persisted yet (D17);
+    - no marker line over a fullscreen frame (D18).
