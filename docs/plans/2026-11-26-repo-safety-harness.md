@@ -1,0 +1,145 @@
+# Repo-safety harness (plan and results, 2026-11-26)
+
+This plan covers the roadmap step "Project switching benchmark and repo-safety checks". It builds the harness that `docs/research/2026-11-24-repo-safety.md` proposes in "Proposed benchmark and safety checks": its fixtures, benchmarks B1–B7 and safety checks S1–S11. Checks that can run against today's code run now. The others are written out with their exact pass criteria and turn on when their feature lands.
+
+- **Harness:** `scripts/repo-safety/`, in Python, stdlib only.
+  - `harness.py` is the command line.
+  - `rs_common.py`: the scratch root and its guards, sandboxed git, junction-safe delete, hashing.
+  - `rs_fixtures.py`: the fixtures.
+  - `rs_checks.py`: S1, S2, S4d/S4f, S5, S6d, and the pending checks.
+  - `rs_static.py`: S3a, S7, S2s, S5s, S1w.
+  - `rs_bench.py`: B5, B6g/B7g, and the B1–B4/B6/B7 specs.
+  - `rs_selftest.py`: the harness's own tests.
+- **Rust:** `crates/kaava-supervisor/tests/repo_safety_static.rs` runs S3's grep and S7 under `cargo test`.
+
+## How to run
+
+```
+python -I scripts/repo-safety/harness.py list       # every check, its status today and its pass criteria
+python -I scripts/repo-safety/harness.py static     # S3a, S7, S2s, S5s, S1w: reads sources only, about 1 s
+python -I scripts/repo-safety/harness.py selftest   # the scanners and the junction-safe delete
+python -I scripts/repo-safety/harness.py run        # fixtures, S1/S2/S4d/S4f/S5/S6d, B5, B6g/B7g; fixtures deleted after
+python -I scripts/repo-safety/harness.py clean      # delete leftover fixtures (after a --keep run)
+cargo test -p kaava-supervisor --test repo_safety_static
+```
+
+`run` options:
+
+| Option | Default | Effect |
+|---|---|---|
+| `--fixtures` | `small,large,mono` | Each is built, checked and deleted in turn. A size is skipped, with the reason, if the estimate would pass `--max-gb` (15) or leave under 20 GB free |
+| `--variants` | `junction,submodule,lfs,longpath,eol` | Each variant is a small repo of its own |
+| `--worktrees` | `1,5,10` | The worktree counts each size is checked at |
+| `--b5-seconds` | `60` | Per polling mode. The agent-alone control runs 20 s |
+| `--no-b5` | off | Skip B5 |
+| `--git-wrapper` | `crates/kaava-supervisor/src/git.rs` | The one module allowed to spawn git (its `git/` folder counts too). The Rust test reads `KAAVA_GIT_WRAPPER` |
+| `--keep` | off | Leave the fixtures for inspection |
+| `--strict` | off | WIRE counts as a failure |
+
+The exit code is 0 when nothing FAILed. Results are saved as JSON in `%TEMP%\kaava-repo-safety\results\` and are kept by `clean`.
+
+**Run it only when the PC is otherwise idle.** It is heavy: the research measured `git add` of 50 000 small files at 87 s, and the mono fixture has 200 000. B5 also loads git for 2 × 60 s per size. Don't run it during a CPU measuring round or a gate series.
+
+## How the harness keeps itself safe
+
+- **Scratch only.** Everything is under `%TEMP%\kaava-repo-safety\`. The harness refuses to start if that root lies inside a git repo, or overlaps `%TEMP%\kaava-test` or `%LOCALAPPDATA%\Kaava`. Its `git()` refuses any working directory outside the root.
+- **Git config.**
+  - Every git it runs gets `GIT_CONFIG_GLOBAL` set to a sandbox file (`core.longpaths=true`, an identity, `init.defaultBranch=main`), and inherits no `GIT_*` variables. The harness runs inside a worktree of the real repo.
+  - The system config is read as is, because the research measured with it (`core.autocrlf=true`, `core.fscache=true`).
+  - Nothing writes global or system config. S2 checks this.
+- **No windows or prompts.** Every process gets `CREATE_NO_WINDOW` and a null stdin, and `GIT_TERMINAL_PROMPT=0`.
+- **Junction-safe delete.**
+  1. Every reparse point is found without descending into it.
+  2. Each one is unlinked on its own: a directory link with `cmd /c rmdir`, never `/s`.
+  3. The tree is checked again for reparse points.
+  4. Only then is the rest removed.
+  The S4f fixture deliberately lets git delete through a junction. Its target is a folder inside the scratch root, and the harness asserts that before running it.
+- **No auto-gc.** Every git that builds a fixture gets `-c gc.auto=0 -c maintenance.auto=false`, so no detached gc can run into a later snapshot. The B5 agent uses `-c gc.auto=0` too. The fixture repos' own config is left at git's defaults, so S1 still tests that the read flags prevent gc.
+- **Only its own processes.** It never kills a process it didn't start. Git runs with long timeouts, because killing git leaves `index.lock` behind (claude-code#100704).
+
+## Fixtures
+
+| Fixture | Files | Notes |
+|---|---|---|
+| *small* | 800 (16 × 50) | About the Kaava repo's size |
+| *large* | 50 000 (500 × 100) | |
+| *mono* | 200 000 (2000 × 100) | Built only if the disk allows |
+| v-junction | small + wt1 | wt1 has a gitignored `node_modules` junction to an outside folder holding `sentinel.txt` |
+| v-submodule | small + `vendor/sub` | The submodule is a 50-file repo |
+| v-lfs | small + 5 × 64 KiB `*.bin` in LFS | Skipped if git-lfs is absent. If the system config has no LFS filter, it runs `git lfs install --local` (repo only) |
+| v-longpath | small + 1 file | Full path ≥ 300 characters |
+| v-eol | small + 3 files committed with mixed endings | Branch `planted-crlf` has all 800 files rewritten CRLF and committed with `-c core.autocrlf=false` (the research's agent B). Branch `real-edit` changes one line |
+
+- **Files.** Each file is `src/d<D>/f<F>.rs` with 50 LF lines, as in the research. The first line names the file, so every blob is different, unlike the research's identical blobs.
+- **Commit.** After the first commit, objects are packed (`repack -ad`), as most of a real repo's are.
+- **Extra files.** Every fixture also has `.gitignore` (`.claude/worktrees/`, `node_modules/`) and Claude Code's project files for S5: `.claude/settings.json`, `CLAUDE.md`, `.worktreeinclude`.
+- **Worktrees** go where `claude --worktree` puts them (research rec. 1): `<repo>/.claude/worktrees/wt<N>` on branch `kaava/wt<N>`. Each size is checked with 1, 5 and 10 of them, and each variant with one.
+
+## What runs today
+
+| ID | What runs | Pass |
+|---|---|---|
+| **S1** | For each size at 1, 5 and 10 worktrees, and for each variant, it hashes the whole common `.git` (every file's path, size, mtime and SHA-256, plus directory mtimes, so a created-and-deleted `index.lock` shows) and every worktree's `.git` file. It makes the main checkout and wt1 stale first: 20 files with a new mtime, one real edit, one untracked file, and in the variants an edit inside the submodule and a changed LFS file. Then it runs every read path in every checkout, hashes again, and compares. | Identical |
+| | **Control (teeth):** at the last stage, and on v-submodule, a plain `git status` must change the snapshot. Otherwise the check is reported as having no teeth. | |
+| **S1w** | Static. Once the wrapper exists, its non-test code must hold `--no-optional-locks`, `gc.auto=0`, `maintenance.auto=false`, `GIT_TERMINAL_PROMPT`, `core.fsmonitor=false`, `--exec-path` and `Stdio::null`. | All present (SKIP until `git.rs` exists) |
+| **S2** | Hashes `~/.gitconfig`, the XDG git config, the system gitconfig (from `git config --system --show-origin`) and the sandbox `GIT_CONFIG_GLOBAL`, before and after the run. | Identical |
+| **S2s** | Static. Product code holds no literal `--global`, `--system`, `safe.directory`, `--no-verify`, `maintenance start/register` or `lfs install`. | Grep clean |
+| **S3a** | The grep. No string literal naming git (`"git"`, `"git.exe"`, a path to it, or `"git <args>"`) in product code outside the wrapper. The scan covers Rust in `crates/*/src`, `build.rs` and `apps/desktop/src-tauri/src`, and TS/JS in `apps/desktop/src` and `apps/desktop/scripts`. It skips comments and test code. | Grep clean |
+| **S4d** | N15's detector: the reparse points under a worktree whose target is outside it. Run on v-junction's wt1. | Exactly the planted junction |
+| **S4f** | S4's proof that the fixture works. A bare `git worktree remove` (no `--force`) of v-junction's wt1 must empty the junction's target, reproducing GfW #6545. | Sentinel deleted |
+| **S5** | Hashes the fixtures' Claude files, right after each build and again before each delete. It also hashes the user's `~/.claude/settings*.json`, `CLAUDE.md`, `keybindings.json` and `rules/`, and the repo's `.claude/settings*.json` and `CLAUDE.md`, read-only. A change to the user's files is reported but doesn't fail the check: no Kaava process runs in the window, and the user's own Claude sessions may write them. `~/.claude.json` and transcripts are left out, because Claude Code rewrites them itself. | Fixture files identical |
+| **S5s** | Static. No filesystem write call in `agents/claude/` outside `#[cfg(test)]`. | Grep clean |
+| **S6d** | The review packet's line-ending-only detector. For each file it compares `git diff --numstat base...head` with the same plus `--ignore-cr-at-eol`. It also counts `git ls-files --eol` on each side, including `w/mixed` for the "mixed line endings" chip. | `planted-crlf`: 800 flagged, 0 content lines, 0 real. `real-edit`: 0 flagged, 1 real |
+| **S7** | Static. No `Add-MpPreference`, `Set-MpPreference`, `reg add`, `fsutil`, `New-ItemProperty`, `RegSetValue`/`RegCreateKey`, `runas`, `requireAdministrator` and similar in product code. No `requestedExecutionLevel` other than `asInvoker` in any manifest source. Every `kaava*.exe` under this worktree's `target/` has its `RT_MANIFEST` read as a data file and checked. | Grep clean, all asInvoker |
+| **B5** | The `lock_test.py` loop. One agent runs `add -A` + `commit` while two pollers run `status --porcelain=v2 --branch` back to back, polling the main checkout of each size with 10 worktrees present. It runs three modes: agent alone (control), plain `git status`, and `git --no-optional-locks status`. It measures git itself, not Kaava. | 0 `index.lock` failures with `--no-optional-locks` and alone. Plain polling is the baseline, expected > 0 |
+| **B6g / B7g** | Git's share of isolate and remove: every `git worktree add`, and plain `git worktree remove` of 3 clean worktrees, timed. Reference only. | INFO (research: 0.34 / 0.19 s small, about 11 / 4.5 s large) |
+
+**S1's read paths are stand-ins.** Kaava on main spawns no git and reads no repo files: its only reads are the Claude link's reads of Claude's own folder. So S1 runs the calls `git.rs` will make (Phase 1 Task 12's allow-list, plus the research's ahead/behind and worktree list), with the wrapper's flags (`--no-optional-locks -c gc.auto=0 -c maintenance.auto=false`, plus `-c core.fsmonitor=false` for a hook path). It also reads the state files (`HEAD`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `rebase-*`). The calls are:
+- `rev-parse HEAD`
+- `symbolic-ref -q --short HEAD`
+- `rev-parse --absolute-git-dir --git-common-dir`
+- `log -n 20`
+- `diff --stat --no-ext-diff --no-textconv HEAD`
+- `status --porcelain=v2 --branch`
+- `worktree list --porcelain -z`
+- `rev-list --left-right --count main...HEAD`
+
+When `git.rs` merges, S1 should call the wrapper itself, either through a test binary or a supervisor request, instead of repeating its command lines.
+
+**Why the Rust test holds only S3 and S7.** They are the only checks that fit today's code. The wrapper's table test (S3b) and S4 need the wrapper's mutating API and the safe-remove flow, so they belong in those modules' own tests. Task 12's plan also gives `git.rs` its own source test for the grep. The two overlap on purpose, and either one catches a stray spawn.
+
+## What is skipped, and what each needs
+
+A skipped check turns **WIRE** as soon as a module it waits for exists, so it can't stay skipped by accident. `harness.py list` prints them all.
+
+| ID | Pass criteria | Needs | Turns WIRE when this exists |
+|---|---|---|---|
+| S3b | Every forbidden command is refused by the wrapper: `reset --hard`, `checkout -- <path>`, `restore`, `clean`, any `stash`, `branch -D`, `worktree remove --force`, `worktree prune` without `--expire`, `push --force`, `rebase`, any `gc`, `maintenance run/start/register`, `prune`, `repack`, `reflog expire`, `update-ref -d`, `config --global/--system`, `--force` checkout of a branch used elsewhere, `-B` over an existing branch, `-c safe.directory=*`, `--no-verify`, `lfs install`. Mutations need a `UserConfirmed` value that only a UI action builds | The wrapper's mutating API (Task 12's `git.rs` is read-only). The table test goes in the wrapper's cargo tests | `src/git/mutate.rs`, `src/git/confirm.rs` |
+| S4 | The sentinel survives Kaava's safe-remove of v-junction's worktree, which S4f proves the fixture can catch. No reparse point in a new Kaava worktree points outside it (S4d) | Safe-remove (rec. 5) and isolate | `src/worktree.rs` or `src/worktree/` |
+| S6k | After create, isolate, review and remove on v-eol, `git status` and `git ls-files --eol` are unchanged except for the agent's own edits | The session lifecycle | `src/worktree.rs`, `src/review.rs` |
+| S8 | Refused: a worktree in `%OneDrive%` (Documents is redirected there on this PC), in the Dropbox folder, on a UNC root or on a mapped network drive; a root leaving under 60 characters for the longest tracked path. Warned: a project in OneDrive or Dropbox; root + longest tracked path > 240 (v-longpath is a real case) | Path preflight | `src/preflight.rs` or `src/preflight/` |
+| S9 | A stash pushed in worktree A during B's isolated session shows as a warning in B's review packet | The review packet | `src/review.rs` |
+| S10 | Each of these is refused, with its reason named: dirty, untracked, ignored files present, unmerged or unpushed commits, locked, a live session, no Kaava marker | Safe-remove | `src/worktree.rs` |
+| S11 | With a tracked file and `.git/index` held without `FILE_SHARE_DELETE` for 3 s (`hold_test.py`'s `CreateFileW`), Kaava retries at 100, 250, 500, 1000 and 2000 ms, then names the lock and the file, and leaves no half-made worktree. A read-only status retry never mutates | A mutating action (isolate or remove) | `src/worktree.rs` |
+| B1 | P95 < 150 ms over 100 switches (rail and keyboard), 5 projects with 10+ sessions. 0 restarts, 0 synchronous git spawns on the switch path | The project rail with performance marks, and the supervisor's status cache | — (NOT_RUNNABLE) |
+| B2 | Watching costs ≤ 0.1 % of a core more than with it off; ≤ 1 git spawn per worktree per 5 min (10 × *large*, 10 min idle). `rs_bench.process_cpu_s(pid)` reads the CPU | The supervisor's repo watching, and a switch to turn it off | — |
+| B3 | ≤ 1 status per worktree per 500 ms; ≤ 1 % of a core; UI frame budget held. `rs_bench.edit_storm` is the scripted agent | Repo watching with its debounce, and a status-run counter | — |
+| B4 | Chip P95 ≤ 2 s (dirty, ahead/behind), ≤ 1 s (conflict) | Status chips, or timestamped supervisor events | — |
+| B6 | Isolate: *small* ≤ 1.5 s; *large* shows progress and never blocks the UI thread | Isolate | — |
+| B7 | Safe-remove: *small* ≤ 1 s; *large* with progress | Safe-remove | — |
+
+All module paths are under `crates/kaava-supervisor/`. B5 has one more step: run it **with Kaava watching** in place of the stand-in pollers once watching exists. The pass is the same: 0 failures.
+
+## Results
+
+Not run yet. The harness was written during a CPU measuring round, when fixtures and benchmarks were off limits. Only the static checks have run:
+
+| Check | Result |
+|---|---|
+| S3a | PASS: 117 product source files, 0 git literals. `git.rs` is not on main, so no spawn is allowed anywhere |
+| S7 | PASS: 0 token hits; no `requestedExecutionLevel` in any manifest source (tauri-build's default manifest declares none, which means asInvoker); no built exe in this worktree |
+| S2s | PASS: 0 hits |
+| S5s | PASS: 7 files in `agents/claude/`, 0 write calls |
+| S1w | SKIP: `git.rs` absent |
+
+The full run's numbers, the git version and every setting from the research's Appendix A go here after the run.

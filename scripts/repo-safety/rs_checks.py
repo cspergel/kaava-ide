@@ -1,0 +1,360 @@
+"""The safety checks that run against fixtures (S1, S2, S4's fixture and detector, S5, S6), and the
+specs of the ones waiting for features (S3b, S4, S6's lifecycle half, S8-S11).
+
+A check waiting for a feature is SKIP while the feature's module is absent, and turns WIRE (the
+harness prints it and `--strict` fails on it) as soon as that module exists, so it is not left
+skipped by accident.
+"""
+from __future__ import annotations
+
+import os
+import statistics
+import time
+from pathlib import Path
+
+from rs_common import (GIT, REPO, SANDBOX_GLOBAL, SCRATCH, Result, _abs_within, diff_snapshots, git, git_env,
+                       reparse_points, reparse_target, run, timed, tree_snapshot)
+from rs_fixtures import Fixture
+
+# ---------------------------------------------------------------- S1: .git untouched by reads
+
+# The flags the wrapper adds to every read (rec. 3; Task 12's git.rs).
+WRAP = ["--no-optional-locks", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]
+
+
+def read_paths(base_branch: str = "main") -> list[tuple[str, list[str]]]:
+    """Kaava's planned read-only git calls (Task 12's allow-list, plus the research's worktree list
+    and ahead/behind), each as the wrapper will spawn it."""
+    return [
+        ("head", ["rev-parse", "HEAD"]),
+        ("branch", ["symbolic-ref", "-q", "--short", "HEAD"]),
+        ("git-dirs", ["rev-parse", "--absolute-git-dir", "--git-common-dir"]),
+        ("log", ["log", "-n", "20", "--format=%h %s", "HEAD"]),
+        ("diff-stat", ["diff", "--stat", "--no-ext-diff", "--no-textconv", "HEAD"]),
+        ("status", ["status", "--porcelain=v2", "--branch"]),
+        ("worktree-list", ["worktree", "list", "--porcelain", "-z"]),
+        ("ahead-behind", ["rev-list", "--left-right", "--count", f"{base_branch}...HEAD"]),
+    ]
+
+
+STATE_FILES = ["HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"]
+
+
+def fsmonitor_neutralizer(cwd: Path) -> list[str]:
+    """`-c core.fsmonitor=false` only when the repo sets core.fsmonitor to a hook path."""
+    v = git(["config", "--get", "core.fsmonitor"], cwd, False).stdout.strip().lower()
+    return [] if v in ("", "true", "false", "0", "1", "yes", "no", "on", "off") else ["-c", "core.fsmonitor=false"]
+
+
+def dirty(checkout: Path, n_touch: int = 20) -> None:
+    """Make a checkout's index stale, so a status that refreshes it would write: tracked files with a
+    new mtime and the same content, one real edit, one untracked file."""
+    files = sorted((checkout / "src").rglob("*.rs"))[:n_touch]
+    now = time.time() + 5
+    for f in files:
+        os.utime(f, (now, now))
+    if files:
+        with open(files[-1], "ab") as fh:
+            fh.write(b"// edited\n")
+    (checkout / "untracked-scratch.txt").write_bytes(b"new\n")
+
+
+def git_dirs(fx: Fixture) -> list[Path]:
+    """What S1 hashes: the common git dir (with worktrees/, modules/, lfs/) and each linked
+    worktree's `.git` file."""
+    return [fx.path / ".git", *[wt / ".git" for wt in fx.worktrees]]
+
+
+def snapshot(fx: Fixture) -> dict:
+    out = {}
+    common = tree_snapshot(fx.path / ".git")
+    out.update({f".git/{k}": v for k, v in common.items()})
+    for wt in fx.worktrees:
+        p = wt / ".git"
+        if p.is_file():
+            st = os.stat(p)
+            out[f"{wt.name}/.git"] = ("file", st.st_size, st.st_mtime_ns, p.read_bytes().hex())
+    return out
+
+
+def run_reads(fx: Fixture, timings: dict) -> list[str]:
+    """Every read path in the main checkout and every worktree. Returns failures (non-zero exits)."""
+    errors = []
+    for checkout in [fx.path, *fx.worktrees]:
+        extra = fsmonitor_neutralizer(checkout)
+        for label, args in read_paths():
+            r, t = timed(git, [*WRAP, *extra, *args], checkout, False)
+            timings.setdefault(label, []).append(t * 1000)
+            if r.returncode != 0 and label != "branch":
+                errors.append(f"{checkout.name} {label}: exit {r.returncode}: {r.stderr.strip()[:100]}")
+        gd = Path(git([*WRAP, "rev-parse", "--absolute-git-dir"], checkout).stdout.strip())
+        for name in STATE_FILES:  # read, never written
+            p = gd / name
+            if p.is_file():
+                p.read_bytes()
+            else:
+                p.exists()
+    return errors
+
+
+def s1(fx: Fixture, stage: str, control: bool = False) -> Result:
+    for c in [fx.path, *fx.worktrees[:1]]:
+        dirty(c)
+    sub = fx.path / "vendor" / "sub"
+    if sub.exists():
+        dirty(sub, 5)
+    lfs = fx.path / "assets" / "blob0.bin"
+    if lfs.exists():
+        lfs.write_bytes(os.urandom(64 * 1024))
+    time.sleep(0.05)
+    before = snapshot(fx)
+    timings: dict = {}
+    errors = run_reads(fx, timings)
+    after = snapshot(fx)
+    changes = diff_snapshots(before, after)
+    nums = {"entries_hashed": len(before), "checkouts": 1 + len(fx.worktrees), "changes": len(changes)}
+    for k in ("status", "head"):
+        if k in timings:
+            nums[f"{k}_ms_median"] = round(statistics.median(timings[k]), 1)
+    details = [f"{nums['checkouts']} checkouts x {len(read_paths())} reads, {len(before)} .git entries hashed"]
+    details += [f"CHANGED: {c}" for c in changes[:15]] + errors[:5]
+    if control:
+        # Teeth: plain `git status` (optional locks on) must change the snapshot of the same fixture.
+        run([GIT, "status", "--porcelain=v2"], cwd=fx.path, env=git_env())
+        ctl = diff_snapshots(after, snapshot(fx))
+        nums["control_plain_status_changes"] = len(ctl)
+        details.append(f"control: plain `git status` changed {len(ctl)} entries "
+                       f"({', '.join(c.split(' ')[1] for c in ctl[:3])}){'' if ctl else ' -- the check has no teeth here'}")
+    ok = not changes and not errors
+    return Result("S1", f".git untouched by reads: {fx.name}, {stage}", "PASS" if ok else "FAIL",
+                  "The .git tree (path, size, mtime, hash; index mtime included) identical after every read path, "
+                  "with stale stat info and a real edit present", details=details, numbers=nums)
+
+
+S1_SCOPE = ("Read paths exercised: the wrapper's planned calls (" + ", ".join(l for l, _ in read_paths()) +
+            ") with its flags, and the state-file reads. Kaava on main spawns no git and reads no repo files "
+            "(its Claude link reads only Claude's folder), so these stand in for git.rs until it merges.")
+
+# ---------------------------------------------------------------- S2 and S5: hash brackets
+
+
+def system_gitconfig() -> Path | None:
+    r = run([GIT, "config", "--system", "--list", "--show-origin"], env=git_env())
+    for line in r.stdout.splitlines():
+        if line.startswith("file:"):
+            return Path(line[5:].split("\t")[0])
+    return None
+
+
+def s2_files() -> list[Path]:
+    home = Path.home()
+    xdg = Path(os.environ["XDG_CONFIG_HOME"]) if os.environ.get("XDG_CONFIG_HOME") else home / ".config"
+    out = [home / ".gitconfig", xdg / "git" / "config", SANDBOX_GLOBAL]
+    sysc = system_gitconfig() or Path(r"C:\Program Files\Git\etc\gitconfig")
+    out.append(sysc)
+    return out
+
+
+def claude_user_files() -> list[Path]:
+    c = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    return [c / "settings.json", c / "settings.local.json", c / "CLAUDE.md", c / "keybindings.json", c / "rules",
+            REPO / ".claude" / "settings.json", REPO / ".claude" / "settings.local.json", REPO / "CLAUDE.md",
+            REPO / ".worktreeinclude"]
+
+
+def fixture_claude_files(fixtures: list[Fixture]) -> list[Path]:
+    out = []
+    for fx in fixtures:
+        for c in [fx.path, *fx.worktrees]:
+            out += [c / ".claude" / "settings.json", c / "CLAUDE.md", c / ".worktreeinclude"]
+    return out
+
+
+def compare(before: dict, after: dict) -> list[str]:
+    return [k for k in sorted(set(before) | set(after)) if before.get(k) != after.get(k)]
+
+
+def s2_result(before: dict, after: dict) -> Result:
+    changed = compare(before, after)
+    present = sum(1 for v in before.values() if v != "absent")
+    return Result("S2", "Global and system git config untouched (N5)", "PASS" if not changed else "FAIL",
+                  "Hashes of ~/.gitconfig, XDG git config, the system gitconfig and the sandboxed GIT_CONFIG_GLOBAL "
+                  "identical before and after the run (fixtures' .git/config: covered by S1)",
+                  details=[f"{present} files present of {len(before)} hashed"] + [f"CHANGED: {c}" for c in changed],
+                  numbers={"files": len(before), "changed": len(changed)})
+
+
+def s5_result(user_b: dict, user_a: dict, fx_b: dict, fx_a: dict) -> Result:
+    # Fixture files are compared where both hashes exist: a worktree the harness removed (S4f, B7g)
+    # takes its files with it.
+    fx_changed = [k for k in sorted(fx_b) if k in fx_a and fx_b[k] != fx_a[k]]
+    user_changed = compare(user_b, user_a)
+    details = [f"fixture Claude files: {len(fx_b)} hashed, {len(fx_changed)} changed",
+               f"user Claude files (read-only): {sum(1 for v in user_b.values() if v != 'absent')} present, "
+               f"{len(user_changed)} changed" + (" -- no Kaava process ran in this window, so not Kaava" if user_changed else ""),
+               "~/.claude.json and transcripts are left out: Claude Code rewrites them itself while any session runs"]
+    details += [f"CHANGED: {c}" for c in fx_changed[:10]]
+    return Result("S5", "Claude config untouched (N7), hash bracket", "PASS" if not fx_changed else "FAIL",
+                  "Hashes identical before and after the run. Kaava's Claude flows join this window when they can be "
+                  "driven headless (see S5s for the static half)", details=details,
+                  numbers={"fixture_files": len(fx_b), "fixture_changed": len(fx_changed), "user_changed": len(user_changed)})
+
+
+# ---------------------------------------------------------------- S4: the junction fixture and the detector
+
+
+def outside_links(worktree: Path) -> list[tuple[Path, str]]:
+    """N15's detector: every reparse point under a worktree whose target is outside it."""
+    out = []
+    for p in reparse_points(worktree):
+        t = reparse_target(p) or "?"
+        tt = t[4:] if t.startswith("\\\\?\\") else t
+        if not _abs_within(Path(tt), worktree):
+            out.append((p, t))
+    return out
+
+
+def s4_fixture(fx: Fixture, link: Path, sentinel: Path) -> list[Result]:
+    wt = fx.worktrees[0]
+    found = outside_links(wt)
+    det = Result("S4d", "Reparse-point detector finds the planted junction (N15)",
+                 "PASS" if [p for p, _ in found] == [link] else "FAIL",
+                 "Exactly the planted junction (wt1/node_modules -> outside folder) is reported",
+                 details=[f"{p.relative_to(fx.path)} -> {t}" for p, t in found])
+    # The fixture's proof: a bare `git worktree remove` (no --force) empties the junction's target.
+    assert _abs_within(sentinel, SCRATCH), "sentinel must be scratch"
+    r, t = timed(git, ["worktree", "remove", str(wt)], fx.path, False)
+    survived = sentinel.exists()
+    proof = Result("S4f", "Junction fixture reproduces GfW #6545 (bare git worktree remove)",
+                   "PASS" if not survived else "FAIL",
+                   "A plain `git worktree remove` of the worktree empties the junction's outside target, proving the "
+                   "fixture can catch S4's failure",
+                   details=[f"git worktree remove: exit {r.returncode} in {t:.2f} s; sentinel "
+                            f"{'survived (fixture does NOT reproduce: S4 would have no teeth)' if survived else 'deleted through the junction'}",
+                            (r.stderr.strip()[:150] or "")],
+                   numbers={"exit": r.returncode, "sentinel_survived": survived})
+    if r.returncode == 0 and wt in fx.worktrees:
+        fx.worktrees.remove(wt)
+    return [det, proof]
+
+
+# ---------------------------------------------------------------- S6: the line-ending-only detector
+
+
+def numstat(repo: Path, spec: str, ignore_cr: bool) -> dict[str, tuple[int, int]]:
+    args = [*WRAP, "diff", "--numstat", "--no-ext-diff", "--no-textconv", "--no-renames", "-z"]
+    if ignore_cr:
+        args.append("--ignore-cr-at-eol")
+    out = git([*args, spec], repo).stdout
+    res = {}
+    for rec in out.split("\0"):
+        if not rec.strip():
+            continue
+        parts = rec.split("\t")
+        if len(parts) >= 3:
+            a, d = (int(x) if x.isdigit() else 0 for x in parts[:2])
+            res[parts[2]] = (a, d)
+    return res
+
+
+def line_ending_only(repo: Path, base: str, head: str) -> tuple[list[str], list[str], int]:
+    """(files whose whole change is line endings, files with real changes, content lines left in
+    the line-ending-only files under --ignore-cr-at-eol)."""
+    spec = f"{base}...{head}"
+    raw, ign = numstat(repo, spec, False), numstat(repo, spec, True)
+    eol_only = sorted(p for p, (a, d) in raw.items() if a + d > 0 and sum(ign.get(p, (0, 0))) == 0)
+    real = sorted(p for p, (a, d) in ign.items() if a + d > 0)
+    lines_left = sum(sum(ign.get(p, (0, 0))) for p in eol_only)
+    return eol_only, real, lines_left
+
+
+def eol_index_counts(checkout: Path) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for line in git([*WRAP, "ls-files", "--eol"], checkout).stdout.splitlines():
+        i = line.split()[0] if line.split() else ""
+        w = line.split()[1] if len(line.split()) > 1 else ""
+        counts[i] = counts.get(i, 0) + 1
+        if w == "w/mixed":
+            counts["w/mixed"] = counts.get("w/mixed", 0) + 1
+    return counts
+
+
+def s6(fx: Fixture) -> Result:
+    eol_only, real, left = line_ending_only(fx.path, "main", "planted-crlf")
+    neg_eol, neg_real, _ = line_ending_only(fx.path, "main", "real-edit")
+    probe = fx.path / ".claude" / "worktrees" / "eolprobe"
+    git(["worktree", "add", "-q", "--detach", str(probe), "planted-crlf"], fx.path)
+    planted_idx = eol_index_counts(probe)
+    git(["worktree", "remove", "--force", str(probe)], fx.path)
+    main_idx = eol_index_counts(fx.path)
+    ok = len(eol_only) == 800 and left == 0 and not real and not neg_eol and len(neg_real) == 1
+    return Result("S6d", "Line-ending-only detector finds the planted commit", "PASS" if ok else "FAIL",
+                  "planted-crlf: all 800 files flagged line-endings-only with 0 content lines, no real changes; "
+                  "real-edit: 0 flagged, 1 real change",
+                  details=[f"planted-crlf: {len(eol_only)} flagged, {left} content lines, {len(real)} real",
+                           f"real-edit: {len(neg_eol)} flagged, {len(neg_real)} real ({', '.join(neg_real)})",
+                           f"ls-files --eol, index side: main {main_idx}; planted-crlf {planted_idx}"],
+                  numbers={"flagged": len(eol_only), "content_lines": left, "real": len(real),
+                           "neg_flagged": len(neg_eol), "neg_real": len(neg_real),
+                           "main_w_mixed": main_idx.get("w/mixed", 0), "planted_i_crlf": planted_idx.get("i/crlf", 0)})
+
+
+# ---------------------------------------------------------------- waiting for features
+
+
+def _exists_any(paths: list[str]) -> str | None:
+    for p in paths:
+        if (REPO / p).exists():
+            return p
+    return None
+
+
+PENDING = [
+    # id, title, criteria, needs, module paths whose arrival turns it WIRE
+    ("S3b", "Wrapper deny-list table test (N3, N4, N12, N14, N16)",
+     "Each forbidden command is refused by the wrapper: reset --hard, checkout -- <path>, restore, clean, "
+     "stash (any), branch -D, worktree remove --force, worktree prune without --expire, push --force, rebase, "
+     "gc (any), maintenance run/start/register, prune, repack, reflog expire, update-ref -d, config --global/--system, "
+     "checkout --force of a branch used elsewhere, -B over an existing branch, -c safe.directory=*, --no-verify, "
+     "lfs install; mutating calls need a UserConfirmed that only a UI action builds",
+     "a mutating API in the wrapper (Task 12's git.rs is read-only, so the deny-list arrives with mutations); "
+     "the table test belongs in the wrapper's own cargo tests",
+     ["crates/kaava-supervisor/src/git/mutate.rs", "crates/kaava-supervisor/src/git/confirm.rs"]),
+    ("S4", "Junction safety of Kaava's remove (N9, N15)",
+     "Sentinel survives Kaava's safe-remove of the v-junction worktree (S4f proves the fixture empties it under a bare "
+     "git worktree remove); no reparse point in a new Kaava worktree points outside it (S4d's detector)",
+     "Kaava's safe-remove flow (rec. 5) and isolate", ["crates/kaava-supervisor/src/worktree.rs",
+                                                       "crates/kaava-supervisor/src/worktree"]),
+    ("S6k", "No line-ending churn from Kaava (N6)",
+     "After create, isolate, review and remove on v-eol, `git status` and `git ls-files --eol` unchanged except the "
+     "agent's own edits", "the session lifecycle (isolate, review packet, remove)",
+     ["crates/kaava-supervisor/src/worktree.rs", "crates/kaava-supervisor/src/review.rs"]),
+    ("S8", "Path preflight (N13)",
+     "Refused: a worktree under %OneDrive% (Documents is redirected there on this PC), the Dropbox folder, a UNC root "
+     "(\\\\server\\share\\repo), a mapped network drive; a root leaving < 60 characters for the repo's longest tracked "
+     "path. Warned: a project inside OneDrive/Dropbox; len(root) + longest tracked path > 240 (v-longpath gives a real "
+     "case)", "the preflight module", ["crates/kaava-supervisor/src/preflight.rs", "crates/kaava-supervisor/src/preflight"]),
+    ("S9", "Shared stash warning",
+     "A stash pushed in worktree A during B's isolated session shows in B's review packet as a warning",
+     "the review packet", ["crates/kaava-supervisor/src/review.rs", "crates/kaava-supervisor/src/review"]),
+    ("S10", "Safe-remove preconditions (N10)",
+     "Each refused with its reason named: dirty, untracked, ignored files present, unmerged or unpushed commits, locked, "
+     "a live session in it, no Kaava marker", "Kaava's safe-remove flow",
+     ["crates/kaava-supervisor/src/worktree.rs", "crates/kaava-supervisor/src/worktree"]),
+    ("S11", "File locks during a mutating action",
+     "With a tracked file and .git/index held without FILE_SHARE_DELETE for 3 s (hold_test.py's CreateFileW), Kaava "
+     "retries at 100, 250, 500, 1000, 2000 ms, then names the lock and the file, and leaves no half-made worktree; a "
+     "read-only status retry never mutates", "a mutating Kaava action (isolate or remove)",
+     ["crates/kaava-supervisor/src/worktree.rs", "crates/kaava-supervisor/src/worktree"]),
+]
+
+
+def pending(extra_modules: dict[str, str] | None = None) -> list[Result]:
+    out = []
+    for cid, title, crit, needs, modules in PENDING:
+        mods = [extra_modules[cid]] if extra_modules and cid in extra_modules else modules
+        landed = _exists_any(mods)
+        out.append(Result(cid, title, "WIRE" if landed else "SKIP", crit,
+                          details=[f"{landed} exists: wire this check"] if landed else [],
+                          needs=needs))
+    return out

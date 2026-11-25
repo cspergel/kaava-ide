@@ -1,0 +1,373 @@
+"""Static checks over Kaava's product code: S3's grep (git spawned only by the wrapper module), S7
+(no elevation, security or registry calls; the manifest), and the static halves of S2 (no global
+or system git config writes), S5 (the Claude link module never writes) and N2 (the wrapper's
+flags, once the wrapper exists).
+
+Comments are stripped and test code is left out (Rust: `tests/` folders and everything after a
+top-level `#[cfg(test)]`; TypeScript: `*.test.*`, `*.spec.*` and `src/testing/`).
+"""
+from __future__ import annotations
+
+import ctypes
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from rs_common import REPO, Result
+
+DEFAULT_WRAPPER = "crates/kaava-supervisor/src/git.rs"
+
+RUST_ROOTS = ["crates/*/src", "apps/desktop/src-tauri/src"]
+RUST_FILES = ["crates/*/build.rs", "apps/desktop/src-tauri/build.rs"]
+TS_ROOTS = ["apps/desktop/src", "apps/desktop/scripts"]
+TS_EXT = {".ts", ".tsx", ".js", ".mjs", ".cjs"}
+
+
+@dataclass
+class Lit:
+    path: str
+    line: int
+    text: str
+
+
+# ---------------------------------------------------------------- lexers
+
+
+def rust_scan(src: str) -> tuple[str, list[tuple[int, str]]]:
+    """(code without comments, string literals with their line numbers), for non-test code."""
+    m = re.search(r"(?m)^#\[cfg\(test\)\]", src)
+    if m:
+        src = src[: m.start()]
+    code, lits = [], []
+    i, n, line = 0, len(src), 1
+    while i < n:
+        c = src[i]
+        if c == "\n":
+            line += 1
+            code.append(c)
+            i += 1
+        elif src.startswith("//", i):
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+        elif src.startswith("/*", i):
+            depth, i = 1, i + 2
+            while i < n and depth:
+                if src.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif src.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    line += src[i] == "\n"
+                    i += 1
+        elif (c == "r" or (c == "b" and src.startswith("br", i))) and re.match(r'b?r#*"', src[i:i + 40]) \
+                and not (i and (src[i - 1].isalnum() or src[i - 1] == "_")):
+            mm = re.match(r'(b?r)(#*)"', src[i:])
+            hashes = mm.group(2)
+            start = i + len(mm.group(0))
+            end = src.find('"' + hashes, start)
+            end = n if end < 0 else end
+            lit = src[start:end]
+            lits.append((line, lit))
+            code.append('"' + lit + '"')
+            line += lit.count("\n")
+            i = end + 1 + len(hashes)
+        elif c == '"' or (c == "b" and src.startswith('b"', i)):
+            i += 1 if c == '"' else 2
+            buf, start_line = [], line
+            while i < n and src[i] != '"':
+                if src[i] == "\\" and i + 1 < n:
+                    buf.append(src[i:i + 2])
+                    i += 2
+                    continue
+                line += src[i] == "\n"
+                buf.append(src[i])
+                i += 1
+            i += 1
+            lit = "".join(buf).replace("\\\\", "\\")
+            lits.append((start_line, lit))
+            code.append('"' + lit + '"')
+        elif c == "'" and re.match(r"'(\\.|[^\\'])'", src[i:i + 4]):
+            mm = re.match(r"'(\\.|[^\\'])'", src[i:i + 4])
+            code.append(mm.group(0))
+            i += len(mm.group(0))
+        else:
+            code.append(c)
+            i += 1
+    return "".join(code), lits
+
+
+def ts_scan(src: str) -> tuple[str, list[tuple[int, str]]]:
+    """The same for TypeScript and JavaScript (regex literals are not special-cased)."""
+    code, lits = [], []
+    i, n, line = 0, len(src), 1
+    while i < n:
+        c = src[i]
+        if c == "\n":
+            line += 1
+            code.append(c)
+            i += 1
+        elif src.startswith("//", i):
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+        elif src.startswith("/*", i):
+            j = src.find("*/", i + 2)
+            j = n if j < 0 else j
+            line += src[i:j].count("\n")
+            i = j + 2
+        elif c in "'\"`":
+            q, i, buf, start_line = c, i + 1, [], line
+            while i < n and src[i] != q:
+                if src[i] == "\\" and i + 1 < n:
+                    buf.append(src[i + 1])
+                    i += 2
+                    continue
+                line += src[i] == "\n"
+                buf.append(src[i])
+                i += 1
+            i += 1
+            lit = "".join(buf)
+            lits.append((start_line, lit))
+            code.append(q + lit + q)
+        else:
+            code.append(c)
+            i += 1
+    return "".join(code), lits
+
+
+# ---------------------------------------------------------------- the source set
+
+
+def _glob(root: Path, pattern: str) -> list[Path]:
+    return sorted(root.glob(pattern))
+
+
+def rust_sources(root: Path = REPO) -> list[Path]:
+    out = []
+    for pat in RUST_ROOTS:
+        for d in _glob(root, pat):
+            out += [p for p in d.rglob("*.rs") if "tests" not in p.relative_to(d).parts]
+    for pat in RUST_FILES:
+        out += _glob(root, pat)
+    return sorted(set(out))
+
+
+def ts_sources(root: Path = REPO) -> list[Path]:
+    out = []
+    for r in TS_ROOTS:
+        d = root / r
+        if not d.exists():
+            continue
+        for p in d.rglob("*"):
+            rel = p.relative_to(d).parts
+            if p.suffix not in TS_EXT or "node_modules" in rel or "testing" in rel:
+                continue
+            if re.search(r"\.(test|spec)\.[a-z]+$", p.name):
+                continue
+            out.append(p)
+    return sorted(out)
+
+
+def scanned(root: Path = REPO):
+    """(relative path, code, literals) for every product source file."""
+    for p in rust_sources(root):
+        code, lits = rust_scan(p.read_text(encoding="utf-8", errors="replace"))
+        yield p.relative_to(root).as_posix(), code, lits
+    for p in ts_sources(root):
+        code, lits = ts_scan(p.read_text(encoding="utf-8", errors="replace"))
+        yield p.relative_to(root).as_posix(), code, lits
+
+
+# ---------------------------------------------------------------- S3
+
+
+def names_git(lit: str) -> bool:
+    """A string literal that names the git program: `git`, `git.exe`, a path ending in one, or a
+    command line starting with one (`git status`)."""
+    first = lit.strip().split()[0] if lit.strip() else ""
+    if lit.strip().lower().endswith(("\\git.exe", "/git.exe")):
+        return True
+    base = re.split(r"[\\/]", first)[-1].lower()
+    return base in ("git", "git.exe")
+
+
+def is_wrapper(rel: str, wrapper: str) -> bool:
+    w = wrapper.replace("\\", "/").strip("/")
+    stem = w[:-3] if w.endswith(".rs") else w
+    return rel == w or rel.startswith(stem + "/")
+
+
+def s3_grep(wrapper: str = DEFAULT_WRAPPER, root: Path = REPO) -> Result:
+    hits, files = [], 0
+    for rel, _code, lits in scanned(root):
+        files += 1
+        if is_wrapper(rel, wrapper):
+            continue
+        hits += [f"{rel}:{ln}: \"{t[:60]}\"" for ln, t in lits if names_git(t)]
+    wrapper_exists = (root / wrapper).exists()
+    r = Result(
+        "S3a", "No git spawn outside the wrapper module (grep)", "PASS" if not hits else "FAIL",
+        f'No string literal naming git ("git", "git.exe", a path to it, "git <args>") in product code '
+        f"outside {wrapper}",
+        details=[f"{files} product source files scanned; wrapper {wrapper} "
+                 f"{'present' if wrapper_exists else 'not on this branch yet (no git spawns allowed anywhere)'}"] + hits[:20],
+        numbers={"files": files, "hits": len(hits)},
+    )
+    return r
+
+
+# ---------------------------------------------------------------- S7
+
+S7_TOKENS = [
+    "Add-MpPreference", "Set-MpPreference", "Remove-MpPreference", "reg add", "reg delete", "reg import", "reg.exe",
+    "fsutil", "New-ItemProperty", "Set-ItemProperty", "RegSetValue", "RegSetKeyValue", "RegCreateKey",
+    "RegDeleteKey", "RegDeleteValue", "SHSetValue", "runas", "requireAdministrator", "highestAvailable",
+    "Start-Process -Verb",
+]
+
+
+def s7_tokens(root: Path = REPO) -> list[str]:
+    hits = []
+    for rel, code, _lits in scanned(root):
+        low = code.lower()
+        for t in S7_TOKENS:
+            for m in re.finditer(re.escape(t.lower()), low):
+                ln = low.count("\n", 0, m.start()) + 1
+                hits.append(f"{rel}:{ln}: {t}")
+    return hits
+
+
+def manifest_files(root: Path = REPO) -> list[str]:
+    """requestedExecutionLevel anywhere in the product tree's manifests and build inputs."""
+    out = []
+    dirs = [root / "crates", root / "apps" / "desktop" / "src-tauri"]
+    for d in dirs:
+        for p in d.rglob("*"):
+            if any(x in p.parts for x in ("target", "node_modules", "gen")) or not p.is_file():
+                continue
+            if p.suffix.lower() in (".manifest", ".rc", ".xml", ".toml", ".json") or p.name == "build.rs":
+                try:
+                    t = p.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                for m in re.finditer(r"requestedExecutionLevel[^>]*level\s*=\s*['\"](\w+)", t):
+                    out.append(f"{p.relative_to(root).as_posix()}: level={m.group(1)}")
+    return out
+
+
+def exe_manifest(path: Path) -> str | None:
+    """The RT_MANIFEST resource (id 1) of an exe, read as a data file (nothing is run)."""
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.LoadLibraryExW.restype = ctypes.c_void_p
+    k32.LoadLibraryExW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_uint32]
+    k32.FindResourceW.restype = ctypes.c_void_p
+    k32.FindResourceW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    k32.SizeofResource.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    k32.LoadResource.restype = ctypes.c_void_p
+    k32.LoadResource.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    k32.LockResource.restype = ctypes.c_void_p
+    k32.LockResource.argtypes = [ctypes.c_void_p]
+    k32.FreeLibrary.argtypes = [ctypes.c_void_p]
+    h = k32.LoadLibraryExW(str(path), None, 0x02 | 0x20)  # AS_DATAFILE | AS_IMAGE_RESOURCE
+    if not h:
+        return None
+    try:
+        res = k32.FindResourceW(h, ctypes.c_void_p(1), ctypes.c_void_p(24))
+        if not res:
+            return ""
+        size = k32.SizeofResource(h, res)
+        ptr = k32.LockResource(k32.LoadResource(h, res))
+        return ctypes.string_at(ptr, size).decode("utf-8", errors="replace")
+    finally:
+        k32.FreeLibrary(h)
+
+
+def built_exes(root: Path = REPO) -> list[Path]:
+    t = root / "target"
+    if not t.exists():
+        return []
+    return sorted(p for prof in t.iterdir() if prof.is_dir() for p in prof.glob("*.exe")
+                  if p.stem.startswith(("kaava", "Kaava")))
+
+
+def s7(root: Path = REPO, exes: list[Path] | None = None) -> Result:
+    hits = s7_tokens(root)
+    levels = manifest_files(root)
+    bad_levels = [x for x in levels if not x.endswith("level=asInvoker")]
+    details = [f"tokens searched: {len(S7_TOKENS)}; hits: {len(hits)}"] + hits[:20]
+    details.append("manifest sources: " + (", ".join(levels) if levels else
+                   "no requestedExecutionLevel anywhere; tauri-build's default manifest has none (asInvoker)"))
+    exe_notes, bad_exe = [], []
+    for exe in (exes if exes is not None else built_exes(root)):
+        m = exe_manifest(exe)
+        lvl = re.search(r"requestedExecutionLevel[^>]*level\s*=\s*['\"](\w+)", m or "")
+        level = lvl.group(1) if lvl else ("none (asInvoker)" if m is not None else "unreadable")
+        exe_notes.append(f"{exe.relative_to(root).as_posix() if exe.is_relative_to(root) else exe}: {level}")
+        if lvl and lvl.group(1) != "asInvoker":
+            bad_exe.append(exe.name)
+    details.append("built exes: " + (", ".join(exe_notes) if exe_notes else "none in this worktree's target/"))
+    ok = not hits and not bad_levels and not bad_exe
+    return Result("S7", "No elevation, security or registry calls (static)", "PASS" if ok else "FAIL",
+                  "Grep clean in product code; every manifest asInvoker (or no level, which is asInvoker)",
+                  details=details, numbers={"token_hits": len(hits), "exes_checked": len(exe_notes)})
+
+
+# ---------------------------------------------------------------- S2 / S5 static, wrapper flags
+
+S2_LITERALS = ["--global", "--system", "safe.directory", "--no-verify"]
+
+
+def s2_static(root: Path = REPO) -> Result:
+    hits = []
+    for rel, _code, lits in scanned(root):
+        for ln, t in lits:
+            low = t.lower()
+            if any(x == low.strip() or f" {x}" in f" {low}" for x in S2_LITERALS):
+                hits.append(f"{rel}:{ln}: \"{t[:60]}\"")
+            if re.search(r"\bmaintenance\s+(start|register)\b|\blfs\s+install\b", low):
+                hits.append(f"{rel}:{ln}: \"{t[:60]}\"")
+    return Result("S2s", "No global/system git config writes in code (static half of S2)",
+                  "PASS" if not hits else "FAIL",
+                  'No literal "--global", "--system", "safe.directory", "--no-verify", "maintenance start/register", '
+                  '"lfs install" in product code',
+                  details=hits[:20], numbers={"hits": len(hits)})
+
+
+S5_WRITES = ["fs::write", "File::create", "OpenOptions", "fs::rename", "remove_file", "remove_dir", "create_dir",
+             "set_permissions", "fs::copy", "hard_link", "symlink"]
+CLAUDE_MODULE = "crates/kaava-supervisor/src/agents/claude"
+
+
+def s5_static(root: Path = REPO) -> Result:
+    d = root / CLAUDE_MODULE
+    if not d.exists():
+        return Result("S5s", "Claude link module never writes (static half of S5)", "SKIP",
+                      "No filesystem write call in the Claude link module's non-test code", needs=f"{CLAUDE_MODULE}/")
+    hits = []
+    for p in sorted(d.rglob("*.rs")):
+        code, _ = rust_scan(p.read_text(encoding="utf-8", errors="replace"))
+        for t in S5_WRITES:
+            for m in re.finditer(re.escape(t), code):
+                hits.append(f"{p.relative_to(root).as_posix()}:{code.count(chr(10), 0, m.start()) + 1}: {t}")
+    return Result("S5s", "Claude link module never writes (static half of S5)", "PASS" if not hits else "FAIL",
+                  f"No filesystem write call ({', '.join(S5_WRITES)}) in {CLAUDE_MODULE}/ outside #[cfg(test)]",
+                  details=[f"{len(list(d.rglob('*.rs')))} files scanned"] + hits[:20], numbers={"hits": len(hits)})
+
+
+WRAPPER_FLAGS = ["--no-optional-locks", "gc.auto=0", "maintenance.auto=false", "GIT_TERMINAL_PROMPT",
+                 "core.fsmonitor=false", "--exec-path"]
+
+
+def wrapper_flags(wrapper: str = DEFAULT_WRAPPER, root: Path = REPO) -> Result:
+    p = root / wrapper
+    crit = ("The wrapper's non-test code holds every flag of rec. 3 (" + ", ".join(WRAPPER_FLAGS) +
+            ") and gives git a null stdin (Stdio::null)")
+    if not p.exists():
+        return Result("S1w", "Wrapper adds the read flags (N2, static)", "SKIP", crit,
+                      needs=f"{wrapper} (Phase 1 Task 12, unmerged branch); --git-wrapper picks another path")
+    code, lits = rust_scan(p.read_text(encoding="utf-8", errors="replace"))
+    joined = "\n".join(t for _, t in lits)
+    missing = [f for f in WRAPPER_FLAGS if f not in joined]
+    if "Stdio::null" not in code and "Stdio::null" not in code.replace(" ", ""):
+        missing.append("Stdio::null")
+    return Result("S1w", "Wrapper adds the read flags (N2, static)", "PASS" if not missing else "FAIL", crit,
+                  details=[f"missing: {', '.join(missing)}"] if missing else [f"{wrapper}: all present"])
