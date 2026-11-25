@@ -9,7 +9,7 @@ fn entries(raw: &str) -> Vec<Value> {
 }
 
 fn info(session_id: u32, title: &str, program: Program, alive: bool, exit_code: Option<u32>) -> SessionInfo {
-    SessionInfo { session_id, title: title.into(), program, alive, exit_code, cwd: None, key: None, restored: None, save_screen: None }
+    SessionInfo { session_id, title: title.into(), program, alive, exit_code, cwd: None, key: None, restored: None, save_screen: None, worktree: None }
 }
 
 const KEY_1: &str = "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab";
@@ -106,6 +106,13 @@ fn expected(name: &str) -> ServerMsg {
         "resumed" => ServerMsg::Resumed { from: 4, session: SessionInfo { session_id: 9, title: "S09 · Claude Code".into(), ..with_key(claude(), KEY_1) } },
         "error_unauthorized" => ServerMsg::Error { message: "unauthorized".into() },
         "error" => ServerMsg::Error { message: "already attached to session 3".into() },
+        "spawned_isolated" => ServerMsg::Spawned {
+            session: SessionInfo {
+                worktree: Some(kaava_ipc::Worktree { name: "kaava-s02-fix-the-lint".into(), branch: "worktree-kaava-s02-fix-the-lint".into() }),
+                ..with_key(in_dir(info(2, "S02 · Claude Code", Program::Claude, true, None), r"C:\work\App"), KEY_1)
+            },
+        },
+        "worktree_ignore" => ServerMsg::WorktreeIgnore { path: r"C:\work\App".into() },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }

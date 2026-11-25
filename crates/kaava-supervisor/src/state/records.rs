@@ -424,6 +424,60 @@ pub fn set_setting(db: &mut Db, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// The supervisor's own settings for isolated sessions (never a client's: off the allow-list, and
+/// not in [`load_state`]'s): each session's worktree name, by session key; and the repositories
+/// whose user said no to `.claude/worktrees/` in their `.gitignore`, by root.
+const WORKTREES: &str = "session_worktrees";
+const UNIGNORED: &str = "worktrees_unignored";
+
+fn own_setting(db: &mut Db, key: &str) -> Result<Option<String>> {
+    Ok(db.conn().query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+}
+
+fn put_own_setting(db: &mut Db, key: &str, value: String) -> Result<()> {
+    db.conn()
+        .execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, value])
+        .with_context(|| format!("save {key}"))?;
+    Ok(())
+}
+
+fn worktree_map(db: &mut Db) -> Result<BTreeMap<String, String>> {
+    Ok(own_setting(db, WORKTREES)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+}
+
+/// Session `uuid` is isolated, in Claude Code's worktree `name`.
+pub fn session_worktree(db: &mut Db, uuid: &str, name: &str) -> Result<()> {
+    let mut all = worktree_map(db)?;
+    all.insert(uuid.to_owned(), name.to_owned());
+    put_own_setting(db, WORKTREES, serde_json::to_string(&all)?)
+}
+
+/// The isolated sessions' worktrees, by session key, keeping only the sessions `keep` names (at
+/// open: those restored; the others' rows are gone).
+pub fn session_worktrees(db: &mut Db, keep: impl Fn(&str) -> bool) -> Result<BTreeMap<String, String>> {
+    let all = worktree_map(db)?;
+    let kept: BTreeMap<String, String> = all.iter().filter(|(k, _)| keep(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+    if kept.len() != all.len() {
+        put_own_setting(db, WORKTREES, serde_json::to_string(&kept)?)?;
+    }
+    Ok(kept)
+}
+
+/// The repositories whose user said no to the ignore rule.
+pub fn worktrees_unignored(db: &mut Db) -> Result<Vec<String>> {
+    Ok(own_setting(db, UNIGNORED)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+}
+
+/// The user said no to the ignore rule for the repository at `root`: never asked again.
+pub fn worktrees_unignored_add(db: &mut Db, root: &str) -> Result<()> {
+    let mut all = worktrees_unignored(db)?;
+    if !all.iter().any(|r| r == root) {
+        all.push(root.to_owned());
+        put_own_setting(db, UNIGNORED, serde_json::to_string(&all)?)?;
+    }
+    Ok(())
+}
+
 /// What [`kaava_ipc::ServerMsg::State`] carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedState {
@@ -656,5 +710,26 @@ mod tests {
         for c in ["", "Desktop", "a b", &"a".repeat(33), "../x"] {
             assert!(check_client(c).is_err(), "{c}");
         }
+    }
+
+    #[test]
+    fn isolated_sessions_worktrees_and_the_ignore_answers_are_kept_and_never_a_clients() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _) = open(dir.path());
+        session_worktree(&mut db, A, "kaava-s01-lint").unwrap();
+        session_worktree(&mut db, B, "kaava-s02").unwrap();
+        assert_eq!(session_worktrees(&mut db, |_| true).unwrap().get(A).map(String::as_str), Some("kaava-s01-lint"));
+        // At open only the restored sessions' are kept: the others are gone for good.
+        let kept = session_worktrees(&mut db, |k| k == B).unwrap();
+        assert_eq!(kept.into_iter().collect::<Vec<_>>(), [(B.to_owned(), "kaava-s02".to_owned())]);
+        assert_eq!(session_worktrees(&mut db, |_| true).unwrap().len(), 1, "A's was not removed");
+        worktrees_unignored_add(&mut db, r"c:\work\app").unwrap();
+        worktrees_unignored_add(&mut db, r"c:\work\app").unwrap();
+        assert_eq!(worktrees_unignored(&mut db).unwrap(), [r"c:\work\app"]);
+        // Neither is a client's to set or to read.
+        for k in [WORKTREES, UNIGNORED] {
+            assert!(set_setting(&mut db, k, "{}").is_err(), "{k}");
+        }
+        assert!(load_state(&mut db, "desktop").unwrap().settings.is_empty());
     }
 }

@@ -43,6 +43,9 @@ const built: Record<string, ClientMsg> = {
   resume_check: msg.resumeCheck(3),
   resume_agent: msg.resumeAgent(3, 'resume'),
   resume_agent_folder: msg.resumeAgent(3, 'fork', 'C:\\work'),
+  spawn_isolated: msg.spawnIsolated('C:\\work\\App', 'Fix the lint', 120, 40),
+  spawn_isolated_unnamed: msg.spawnIsolated('C:\\work\\App', '', 120, 40),
+  ignore_worktrees: msg.ignoreWorktrees('C:\\work\\App', true),
 };
 
 describe('client messages', () => {
@@ -81,7 +84,16 @@ describe('parseServerMsg', () => {
       expect(parsed, f.name).toEqual(f.json);
       tags.add(parsed!.type);
     }
-    expect([...tags].sort()).toEqual(['activity', 'attached', 'cleared', 'error', 'exited', 'flushed', 'kitty', 'link', 'resume_ready', 'resume_refused', 'resumed', 'sessions', 'signals', 'spawned', 'state', 'welcome']);
+    expect([...tags].sort()).toEqual(['activity', 'attached', 'cleared', 'error', 'exited', 'flushed', 'kitty', 'link', 'resume_ready', 'resume_refused', 'resumed', 'sessions', 'signals', 'spawned', 'state', 'welcome', 'worktree_ignore']);
+  });
+  it("takes an isolated session's worktree, and rejects a mistyped one", () => {
+    const m = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'spawned_isolated')!.json));
+    expect(m?.type === 'spawned' && m.session.worktree).toEqual({ name: 'kaava-s02-fix-the-lint', branch: 'worktree-kaava-s02-fix-the-lint' });
+    const session = { session_id: 1, title: 'S01', program: 'claude', alive: true, exit_code: null };
+    for (const worktree of [null, 'kaava-s01', { name: 'kaava-s01' }, { name: 1, branch: 'b' }, [{ name: 'a', branch: 'b' }]]) {
+      expect(parseServerMsg(JSON.stringify({ type: 'spawned', session: { ...session, worktree } })), JSON.stringify(worktree)).toBeNull();
+    }
+    expect(parseServerMsg(JSON.stringify({ type: 'worktree_ignore', path: 5 }))).toBeNull();
   });
   it('keeps exit codes above 2^31 (NTSTATUS values such as 0xC000013A) exact', () => {
     const f = serverFixtures.find((x) => x.name === 'sessions')!;

@@ -51,6 +51,9 @@ fn expected(name: &str) -> ClientMsg {
         "resume_check" => ClientMsg::ResumeCheck { session_id: 3 },
         "resume_agent" => ClientMsg::ResumeAgent { session_id: 3, mode: kaava_ipc::ResumeMode::Resume, folder: None },
         "resume_agent_folder" => ClientMsg::ResumeAgent { session_id: 3, mode: kaava_ipc::ResumeMode::Fork, folder: Some("C:\\work".into()) },
+        "spawn_isolated" => ClientMsg::SpawnIsolated { cwd: r"C:\work\App".into(), name: Some("Fix the lint".into()), cols: 120, rows: 40 },
+        "spawn_isolated_unnamed" => ClientMsg::SpawnIsolated { cwd: r"C:\work\App".into(), name: None, cols: 120, rows: 40 },
+        "ignore_worktrees" => ClientMsg::IgnoreWorktrees { path: r"C:\work\App".into(), add: true },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
@@ -58,7 +61,7 @@ fn expected(name: &str) -> ClientMsg {
 #[test]
 fn client_messages_match_shared_fixture_in_both_directions() {
     let fx = fixture();
-    assert_eq!(fx.len(), 28, "every ClientMsg variant needs a fixture entry");
+    assert_eq!(fx.len(), 31, "every ClientMsg variant needs a fixture entry");
     for (name, json) in fx {
         let want = expected(&name);
         let parsed: ClientMsg =
@@ -104,6 +107,7 @@ fn server_messages_have_the_shape_the_frontend_switches_on() {
         key: None,
         restored: None,
         save_screen: None,
+        worktree: None,
     };
     assert_eq!(
         serde_json::to_value(ServerMsg::Spawned { session: info }).unwrap(),
@@ -120,7 +124,7 @@ fn server_messages_have_the_shape_the_frontend_switches_on() {
 }
 
 fn claude_info() -> SessionInfo {
-    SessionInfo { session_id: 1, title: "S01 · Claude".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None }
+    SessionInfo { session_id: 1, title: "S01 · Claude".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None }
 }
 
 #[test]

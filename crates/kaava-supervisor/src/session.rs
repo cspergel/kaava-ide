@@ -1745,6 +1745,11 @@ pub struct SessionManager {
     saver: Option<Arc<SaveTimers>>,
     /// Claude tabs' links to their conversations (Task 10).
     links: Arc<LinkHub>,
+    /// Isolated sessions' repositories ([`Self::spawn_isolated`]), by root folded to lower case:
+    /// those asked about the ignore rule this run, not answered yet; and those whose user said no
+    /// (kept in the state database), never asked again.
+    worktree_asked: Mutex<std::collections::HashSet<String>>,
+    worktree_unignored: Mutex<std::collections::HashSet<String>>,
     scrollback_cap: usize,
     policy: HiddenPolicy,
 }
@@ -1780,6 +1785,8 @@ impl SessionManager {
             run_id: new_key(),
             store: None,
             saver: None,
+            worktree_asked: Mutex::default(),
+            worktree_unignored: Mutex::default(),
             scrollback_cap,
             policy,
         }
@@ -1805,6 +1812,10 @@ impl SessionManager {
         self.saver = Some(Arc::new(SaveTimers::new(&self.sessions, Arc::clone(&store), mode == RestoreMode::TabsAndScreens)));
         *self.links.store.lock().unwrap() = Some(Arc::clone(&store));
         let last_links = store.exec(records::latest_links).unwrap_or_default();
+        // Isolated sessions' worktrees: the restored ones' (the others' rows are gone).
+        let restored_keys: std::collections::HashSet<String> = rows.iter().map(|r| r.uuid.clone()).collect();
+        let worktrees = store.exec(move |db| records::session_worktrees(db, |k| restored_keys.contains(k))).unwrap_or_default();
+        *self.worktree_unignored.lock().unwrap() = store.exec(records::worktrees_unignored).unwrap_or_default().into_iter().collect();
         if lost + orphans > 0 {
             eprintln!("state.db: {lost} sessions were running when the last supervisor ended; {orphans} ended sessions no tab showed were removed");
         }
@@ -1816,6 +1827,7 @@ impl SessionManager {
                     Program::Claude => "Claude Code",
                     Program::Shell => "Shell",
                 };
+                let worktree = worktrees.get(&r.uuid).map(String::as_str).map(claude_agent::worktree::info);
                 let info = SessionInfo {
                     session_id: id,
                     title: format!("S{id:02} · {label}"),
@@ -1838,6 +1850,7 @@ impl SessionManager {
                         lost: r.lost,
                     }),
                     save_screen: (!r.save_screen).then_some(false),
+                    worktree,
                 };
                 if let Some((conv, cwd)) = last_links.get(info.key.as_deref().unwrap_or_default()) {
                     let link = AgentLink { state: LinkState::Linked, conversation_id: Some(conv.clone()), cwd: cwd.clone() };
@@ -1985,6 +1998,7 @@ impl SessionManager {
             key: Some(key.clone()),
             restored: None,
             save_screen,
+            worktree: None,
         };
         {
             let mut map = self.sessions.lock().unwrap();
@@ -2099,14 +2113,61 @@ impl SessionManager {
     /// size; a larger one than [`MAX_COLS`] x [`MAX_ROWS`] is clamped ([`session_size`]). The
     /// session gets a stable key ([`SessionInfo::key`]), new and random.
     pub fn spawn(&self, program: Program, spec: SpawnSpec) -> Result<SessionInfo> {
-        self.spawn_linked(program, spec, None)
+        self.spawn_linked(program, spec, None, None)
+    }
+
+    /// "New isolated session" (`agents/claude/worktree.rs`): a Claude tab started as
+    /// `claude --worktree <name>` in the folder `spec.cwd` (a Claude tab's spec, otherwise exactly
+    /// a new Claude tab's), its worktree named for its id and the user's `words`, or refused with
+    /// the reason. Also the repository's root when the user is to be asked about the ignore rule:
+    /// its `.gitignore` does not cover Claude Code's worktrees, and its user has not said no.
+    pub fn spawn_isolated(&self, spec: SpawnSpec, words: &str) -> Result<(SessionInfo, Option<String>)> {
+        let root = claude_agent::worktree::repo_root(&spec.cwd);
+        let info = self.spawn_linked(Program::Claude, spec, None, Some(words))?;
+        let ask = root.filter(|r| !claude_agent::worktree::ignored(r)).map(|r| r.to_string_lossy().into_owned()).filter(|r| {
+            let key = r.to_lowercase();
+            let declined = self.worktree_unignored.lock().unwrap().contains(&key);
+            if !declined {
+                self.worktree_asked.lock().unwrap().insert(key);
+            }
+            !declined
+        });
+        Ok((info, ask))
+    }
+
+    /// The user's answer about the repository at `path`, one Kaava asked about this run: `add` puts
+    /// `.claude/worktrees/` in its `.gitignore`; a no is kept (in the state database), and it is
+    /// never asked again. Kaava writes nothing in a repository it did not ask about.
+    pub fn answer_ignore(&self, path: &str, add: bool) -> Result<()> {
+        let key = path.to_lowercase();
+        if !self.worktree_asked.lock().unwrap().remove(&key) {
+            bail!("no question about {path}'s .gitignore is open");
+        }
+        if add {
+            return claude_agent::worktree::add_ignore(std::path::Path::new(path)).map_err(|e| anyhow!("cannot add .claude/worktrees/ to {path}'s .gitignore: {e}"));
+        }
+        self.worktree_unignored.lock().unwrap().insert(key.clone());
+        if let Some(store) = &self.store {
+            store.submit(move |db| log_failure("a no to the ignore rule", records::worktrees_unignored_add(db, &key)));
+        }
+        Ok(())
     }
 
     /// As [`Self::spawn`]; a Claude tab whose conversation is `known` (a Resume) is linked to it from
-    /// the start (L7).
-    fn spawn_linked(&self, program: Program, mut spec: SpawnSpec, known: Option<(String, Option<String>)>) -> Result<SessionInfo> {
+    /// the start (L7); `isolate` (the user's words): an isolated session ([`Self::spawn_isolated`]).
+    fn spawn_linked(&self, program: Program, mut spec: SpawnSpec, known: Option<(String, Option<String>)>, isolate: Option<&str>) -> Result<SessionInfo> {
         (spec.cols, spec.rows) = session_size(spec.cols, spec.rows)?;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        // An isolated session: its worktree checked and named for this id, and the one flag Kaava
+        // adds (worktree.rs `args`, exactly `--worktree <name>`).
+        let worktree = match isolate {
+            Some(words) => {
+                let plan = claude_agent::worktree::plan(&spec.cwd, id, words, spec.env.as_ref()).map_err(|r| anyhow!("{r}"))?;
+                spec.args = claude_agent::worktree::args(&plan.name);
+                Some(claude_agent::worktree::info(&plan.name))
+            }
+            None => None,
+        };
         let label = match program {
             Program::Claude => "Claude Code",
             Program::Shell => "Shell",
@@ -2123,7 +2184,7 @@ impl SessionManager {
             }
             None => true,
         };
-        let info = SessionInfo { session_id: id, title: format!("S{id:02} · {label}"), program, alive: true, exit_code: None, cwd, key, restored: None, save_screen: None };
+        let info = SessionInfo { session_id: id, title: format!("S{id:02} · {label}"), program, alive: true, exit_code: None, cwd, key, restored: None, save_screen: None, worktree: worktree.clone() };
         {
             let mut map = self.sessions.lock().unwrap();
             // Checked under the lock `kill_all` sets it with, so `kill_all` sees every session
@@ -2159,6 +2220,10 @@ impl SessionManager {
                 cmdline: std::iter::once(spec.program.to_string_lossy().into_owned()).chain(spec.args.iter().cloned()).collect::<Vec<_>>().join(" "),
             };
             store.submit(move |db| log_failure("a new session", records::session_spawned(db, &new)));
+            if let Some(w) = worktree {
+                let key = key.clone();
+                store.submit(move |db| log_failure("an isolated session's worktree", records::session_worktree(db, &key, &w.name)));
+            }
         }
 
         let info = self.start_process(id, info, &spec, true)?;
@@ -2199,7 +2264,7 @@ impl SessionManager {
         let args = claude_agent::resume::args(resume_mode(mode), conv.as_deref().unwrap_or_default());
         let spec = crate::programs::resume_spec(folder.clone(), cols, rows, args).map_err(|e| anyhow!(e))?;
         let known = (mode == ResumeMode::Resume).then(|| (conv.clone().unwrap_or_default(), Some(folder)));
-        let session = self.spawn_linked(Program::Claude, spec, known)?;
+        let session = self.spawn_linked(Program::Claude, spec, known, None)?;
         if let (Some(store), Some(new), Some(from)) = (&self.store, session.key.clone(), key) {
             store.submit(move |db| log_failure("a resumed tab", records::session_resumed_from(db, &new, &from)));
         }
@@ -2723,7 +2788,7 @@ mod tests {
     use crate::signals::spinner_only;
 
     fn info(id: SessionId) -> SessionInfo {
-        SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None }
+        SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None }
     }
 
     /// Sessions with no process (only `alive` matters to these tests), each with `subscribers`.

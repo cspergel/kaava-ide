@@ -152,7 +152,7 @@ async fn server_understands_every_message_of_the_shared_fixture() {
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { supervisor_version, features }) => {
             assert_eq!(supervisor_version, env!("CARGO_PKG_VERSION"));
-            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE, kaava_ipc::FEATURE_SNAPSHOT, kaava_ipc::FEATURE_SIGNALS, kaava_ipc::FEATURE_AGENT_LINK]);
+            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE, kaava_ipc::FEATURE_SNAPSHOT, kaava_ipc::FEATURE_SIGNALS, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE]);
         }
         other => panic!("expected welcome, got {other:?}"),
     }
@@ -212,6 +212,20 @@ async fn server_understands_every_message_of_the_shared_fixture() {
         Frame::Msg(ServerMsg::Sessions { .. }) => {}
         other => panic!("watch_links was answered: {other:?}"),
     }
+
+    // Isolated sessions: pointed at a missing folder, the spawn is refused before anything starts;
+    // an answer about a repository never asked about is refused, and writes nothing.
+    for name in ["spawn_isolated", "spawn_isolated_unnamed"] {
+        let mut m = get(name);
+        m["cwd"] = Value::String(r"C:\no\such\dir\kaava-fixture".into());
+        send(&mut c, &mut sent, name, m).await;
+        let err = c.expect_error().await;
+        assert!(err.contains("does not exist") && err.contains("kaava-fixture"), "{name}: {err}");
+    }
+    let mut m = get("ignore_worktrees");
+    m["path"] = Value::String(r"C:\no\such\dir\kaava-fixture".into());
+    send(&mut c, &mut sent, "ignore_worktrees", m).await;
+    assert!(c.expect_error().await.contains("no question"));
 
     // The persistence messages reach their handlers: this server keeps no state, and says so.
     for name in ["load_state", "save_window", "save_layout", "set_setting", "flush", "set_save_screen", "set_project_save_screens", "clear_saved", "clear_saved_all", "reopen"] {

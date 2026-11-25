@@ -40,6 +40,18 @@ pub struct SessionInfo {
     /// this tab's screen"). Absent: it is (or the supervisor keeps no state).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub save_screen: Option<bool>,
+    /// An isolated session's worktree ([`FEATURE_WORKTREE`]): a Claude tab started as
+    /// `claude --worktree <name>`, working in its own copy. Absent for every other session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<Worktree>,
+}
+
+/// An isolated session's worktree ([`SessionInfo::worktree`]), as Claude Code makes it:
+/// `.claude/worktrees/<name>/` at the repository's root, on the branch `worktree-<name>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Worktree {
+    pub name: String,
+    pub branch: String,
 }
 
 /// What is known of a restored session ([`SessionInfo::restored`]).
@@ -263,6 +275,23 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         folder: Option<String>,
     },
+    /// Optional ([`FEATURE_WORKTREE`]): a new isolated Claude session ("New isolated session"):
+    /// `claude --worktree <worktree name>` in `cwd`, the project's folder, which must be in a git
+    /// repository. The name is `kaava-s<NN>-<name>` (`name`, the user's words for it, made a slug;
+    /// absent or empty: `kaava-s<NN>`), never one a worktree or branch already has. Answered by
+    /// `spawned` (with [`SessionInfo::worktree`]), then `worktree_ignore` if the repository's
+    /// `.gitignore` does not cover Claude Code's worktrees; or an `error` naming why not.
+    SpawnIsolated {
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        cols: u16,
+        rows: u16,
+    },
+    /// Optional ([`FEATURE_WORKTREE`]): the user's answer to `worktree_ignore` for the repository
+    /// at `path`: `add` puts `.claude/worktrees/` in its `.gitignore`; no means never asked again
+    /// for it (and its `?? .claude/` is left out of Kaava's own status). No reply.
+    IgnoreWorktrees { path: String, add: bool },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -292,6 +321,11 @@ pub const FEATURE_PERSIST: &str = "persist";
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor links Claude tabs to their
 /// conversations, read-only, from Claude's own pid files, and understands [`ClientMsg::WatchLinks`].
 pub const FEATURE_AGENT_LINK: &str = "agent_link";
+
+/// In [`ServerMsg::Welcome`]'s `features`: the supervisor starts isolated sessions with Claude
+/// Code's own worktrees ([`ClientMsg::SpawnIsolated`], [`ClientMsg::IgnoreWorktrees`],
+/// [`ServerMsg::WorktreeIgnore`], [`SessionInfo::worktree`]).
+pub const FEATURE_WORKTREE: &str = "worktree";
 
 /// The longest layout [`ClientMsg::SaveLayout`] may carry, as JSON text.
 pub const MAX_LAYOUT_BYTES: usize = 64 * 1024;
@@ -400,6 +434,10 @@ pub enum ServerMsg {
     Resumed { from: SessionId, session: SessionInfo },
     /// After [`ClientMsg::WatchLinks`]: a Claude tab's link changed (or, at once, is this).
     Link { session_id: SessionId, link: AgentLink },
+    /// After the `spawned` of a [`ClientMsg::SpawnIsolated`]: the repository at `path` does not
+    /// ignore Claude Code's worktrees (`.claude/worktrees/`), and the user was not asked about it
+    /// yet. Ask once; the answer is [`ClientMsg::IgnoreWorktrees`].
+    WorktreeIgnore { path: String },
     /// The reply to [`ClientMsg::LoadState`]: the client's saved window (absent if none), its tabs
     /// in order (each names a session in the `sessions` list this connection now gets), its layout
     /// (absent if none), the restore mode and retention period, and its other saved settings.

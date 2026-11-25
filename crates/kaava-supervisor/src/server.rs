@@ -163,7 +163,7 @@ pub fn new_token() -> String {
 /// there would wait for flags that never come.
 pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
     let kitty = matches!(host, Some(ConsoleHost::Bundled(_)));
-    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK]
+    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE]
         .into_iter()
         .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || *f != FEATURE_PERSIST))
         .map(String::from)
@@ -488,6 +488,35 @@ impl Conn {
                     backlog.send(reply);
                 });
             }
+            ClientMsg::SpawnIsolated { cwd, name, cols, rows } => {
+                let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
+                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                tokio::spawn(async move {
+                    let spawned = tokio::task::spawn_blocking(move || {
+                        // A new Claude tab's own spec (the user's environment, Claude's path), in
+                        // the project's folder; `spawn_isolated` adds `--worktree <name>`.
+                        let spec = programs::spawn_spec(kaava_ipc::Program::Claude, Some(cwd), cols, rows).map_err(|e| anyhow!(e))?;
+                        manager.spawn_isolated(spec, name.as_deref().unwrap_or_default())
+                    })
+                    .await;
+                    drop(guard);
+                    match spawned {
+                        Ok(Ok((session, ask))) => {
+                            backlog.send(ServerMsg::Spawned { session });
+                            if let Some(path) = ask {
+                                backlog.send(ServerMsg::WorktreeIgnore { path });
+                            }
+                        }
+                        Ok(Err(e)) => {
+                            backlog.send(ServerMsg::Error { message: format!("{e:#}") });
+                        }
+                        Err(e) => {
+                            backlog.send(ServerMsg::Error { message: format!("spawn failed: {e}") });
+                        }
+                    }
+                });
+            }
+            ClientMsg::IgnoreWorktrees { path, add } => manager.answer_ignore(&path, add)?,
             ClientMsg::List => {
                 let sessions = if self.state_client { manager.list_with_restored() } else { manager.list() };
                 self.backlog.send(ServerMsg::Sessions { sessions });
@@ -874,7 +903,7 @@ mod tests {
     /// A lane of live session `id` in `backlog`, starting with its `Attached` and empty replay.
     fn opened(backlog: &Backlog, id: u32) -> Arc<Lane> {
         let lane = Lane::new(u64::from(id), id);
-        let info = SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None };
+        let info = SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None };
         backlog.open(&lane, info, 0, encode_output(id, b""));
         lane
     }
@@ -924,9 +953,9 @@ mod tests {
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link"]);
-        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link"]);
+        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree"]);
+        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree"]);
     }
 
     /// `persist` only while the state database is open: a client would otherwise ask for state
@@ -934,8 +963,8 @@ mod tests {
     #[test]
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree"]);
     }
 
     #[test]

@@ -4,7 +4,9 @@
 //! - [`pidfile`]: `sessions/<pid>.json`, parsed and accepted only for the tab's own process;
 //! - [`link`]: the matcher, pure: what a tab's pid-file reads mean for its link;
 //! - [`watch`]: one change notification on `sessions/`, reading only Kaava's Claude children's files;
-//! - [`locate`]: a conversation's transcript, found by its id.
+//! - [`locate`]: a conversation's transcript, found by its id;
+//! - [`worktree`]: isolated sessions, `claude --worktree <name>` (the one flag Kaava adds, for the
+//!   user's own "New isolated session").
 //!
 //! **Claude's folder** ([`claude_dir`]) is `KAAVA_CLAUDE_CONFIG_DIR` in the supervisor's own
 //! environment (tests), else `CLAUDE_CONFIG_DIR` from the tab's environment, else
@@ -16,6 +18,7 @@ pub mod locate;
 pub mod pidfile;
 pub mod resume;
 pub mod watch;
+pub mod worktree;
 
 use std::path::{Path, PathBuf};
 

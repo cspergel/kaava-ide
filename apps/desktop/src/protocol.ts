@@ -109,6 +109,8 @@ export interface SessionInfo {
   restored?: Restored;
   /** Sent only as false (FEATURE_PERSIST): this session's screen is never saved. */
   save_screen?: boolean;
+  /** An isolated session's worktree (FEATURE_WORKTREE): Claude Code's, on its own branch. */
+  worktree?: { name: string; branch: string };
 }
 
 /** What there is of a restored session's last screen. */
@@ -179,7 +181,9 @@ export type ClientMsg =
   | { type: 'set_save_screen'; session_id: SessionId; on: boolean }
   | { type: 'set_project_save_screens'; path: string; on: boolean }
   | { type: 'clear_saved'; session_id?: SessionId }
-  | { type: 'reopen'; session_id: SessionId };
+  | { type: 'reopen'; session_id: SessionId }
+  | { type: 'spawn_isolated'; cwd: string; name?: string; cols: number; rows: number }
+  | { type: 'ignore_worktrees'; path: string; add: boolean };
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
@@ -197,7 +201,8 @@ export type ServerMsg =
   | { type: 'link'; session_id: SessionId; link: AgentLink }
   | { type: 'resume_ready'; session_id: SessionId; folder: string; start_folder: boolean }
   | { type: 'resume_refused'; session_id: SessionId; reason: ResumeRefusal; live_session?: SessionId; folder?: string }
-  | { type: 'resumed'; from: SessionId; session: SessionInfo };
+  | { type: 'resumed'; from: SessionId; session: SessionInfo }
+  | { type: 'worktree_ignore'; path: string };
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
@@ -247,6 +252,11 @@ export const FEATURE_SIGNALS = 'signals';
 export const FEATURE_PERSIST = 'persist';
 /** `welcome.features`: Claude tabs are linked to their conversations (`watch_links`, `link`). */
 export const FEATURE_AGENT_LINK = 'agent_link';
+/**
+ * `welcome.features`: isolated sessions, by Claude Code's own worktrees (`spawn_isolated`,
+ * `ignore_worktrees`, `worktree_ignore`, `SessionInfo.worktree`).
+ */
+export const FEATURE_WORKTREE = 'worktree';
 
 /** A Claude tab's link to its conversation, from Claude's own pid file (Phase 1, Task 10). */
 export interface AgentLink {
@@ -286,6 +296,9 @@ export const msg = {
   setProjectSaveScreens: (path: string, on: boolean): ClientMsg => ({ type: 'set_project_save_screens', path, on }),
   clearSaved: (session_id?: SessionId): ClientMsg => (session_id === undefined ? { type: 'clear_saved' } : { type: 'clear_saved', session_id }),
   reopen: (session_id: SessionId): ClientMsg => ({ type: 'reopen', session_id }),
+  /** `name`: the user's words for it; none (or empty) leaves it unnamed. */
+  spawnIsolated: (cwd: string, name: string, cols: number, rows: number): ClientMsg => ({ type: 'spawn_isolated', cwd, ...(name ? { name } : {}), cols, rows }),
+  ignoreWorktrees: (path: string, add: boolean): ClientMsg => ({ type: 'ignore_worktrees', path, add }),
 };
 
 /**
@@ -323,7 +336,8 @@ const isSession = (v: unknown): v is SessionInfo =>
   isObj(v) && isId(v.session_id) && typeof v.title === 'string' && (v.program === 'claude' || v.program === 'shell') &&
   typeof v.alive === 'boolean' && isExitCode(v.exit_code) && (v.cwd === undefined || typeof v.cwd === 'string') &&
   (v.key === undefined || isUuid(v.key)) && (v.restored === undefined || isRestored(v.restored)) &&
-  (v.save_screen === undefined || typeof v.save_screen === 'boolean');
+  (v.save_screen === undefined || typeof v.save_screen === 'boolean') &&
+  (v.worktree === undefined || (isObj(v.worktree) && typeof v.worktree.name === 'string' && typeof v.worktree.branch === 'string'));
 /** A placement as the supervisor sends one: whole numbers, a size of at least 1. */
 export const isPlacement = (v: unknown): v is WindowPlacement =>
   isObj(v) && (v.monitor === undefined || typeof v.monitor === 'string') && isI32(v.x) && isI32(v.y) &&
@@ -383,6 +397,8 @@ export function parseServerMsg(text: string): ServerMsg | null {
         : null;
     case 'resumed':
       return isId(m.from) && isSession(m.session) ? (m as ServerMsg) : null;
+    case 'worktree_ignore':
+      return typeof m.path === 'string' ? (m as ServerMsg) : null;
     case 'link': {
       const l = m.link as Record<string, unknown> | null;
       return isId(m.session_id) && isObj(l) && typeof l.state === 'string' && LINK_STATES.includes(l.state) &&
