@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   G7_ORDERS,
+  K4_LOAD,
+  K4_ORDER,
+  K5_FOLDERS,
   claudeLikeText,
+  k4Case,
+  loadFolders,
   countNodes,
   g7Cases,
   guardNext,
@@ -150,6 +155,47 @@ describe('G7', () => {
       expect(order[i - 1]).toMatchObject({ click: 0 });
       expect(order[i + 1]).toMatchObject({ case: 'catch-up-10s' });
     }
+  });
+});
+
+describe('K4 (project switch)', () => {
+  it('the load puts a flood first in alpha and beta and only claude-like sessions in gamma and delta', () => {
+    const jobs = parseLoadSpec(K4_LOAD.spec);
+    const byFolder = {};
+    jobs.forEach((j, n) => (byFolder[K4_LOAD.folders[n % K4_LOAD.folders.length]] ??= []).push(j.kind));
+    expect(byFolder).toEqual({ alpha: ['flood', 'claude-like'], beta: ['flood', 'claude-like'], gamma: ['claude-like', 'claude-like'], delta: ['claude-like', 'claude-like'] });
+  });
+  it('a switch is named by what the shown tab of each side does', () => {
+    expect(k4Case('alpha', 'beta')).toBe('floodToFlood');
+    expect(k4Case('beta', 'gamma')).toBe('floodToClaude');
+    expect(k4Case('delta', 'alpha')).toBe('claudeToFlood');
+    expect(() => k4Case('alpha', 'alpha')).toThrow();
+  });
+  it('the order starts from alpha (the first tab), switches every time, and measures each case at least 4 times', () => {
+    let at = 'alpha';
+    const count = {};
+    for (const step of K4_ORDER) {
+      expect(step.to).not.toBe(at);
+      expect(step.case).toBe(k4Case(at, step.to));
+      count[step.case] = (count[step.case] ?? 0) + 1;
+      at = step.to;
+    }
+    expect(count.floodToFlood).toBeGreaterThanOrEqual(4);
+    expect(count.floodToClaude).toBeGreaterThanOrEqual(4);
+    expect(count.claudeToFlood).toBeGreaterThanOrEqual(4);
+  });
+});
+
+describe('K5 (status storm)', () => {
+  it('20 sessions in 10 folders, two in each', () => {
+    expect(K5_FOLDERS).toHaveLength(10);
+    const per = {};
+    for (let n = 0; n < 20; n++) per[loadFolders(K5_FOLDERS)[n % 10]] = (per[loadFolders(K5_FOLDERS)[n % 10]] ?? 0) + 1;
+    expect(Object.values(per)).toEqual(Array(10).fill(2));
+  });
+  it('loadFolders joins folder paths under a root, in order', () => {
+    expect(loadFolders(['a', 'b'], 'C:\\run')).toEqual(['C:\\run\\a', 'C:\\run\\b']);
+    expect(loadFolders(['a'])).toEqual(['a']);
   });
 });
 

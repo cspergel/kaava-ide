@@ -116,6 +116,34 @@ export const G7_ORDERS = {
   ],
 };
 
+/**
+ * K4 (project switch): 8 sessions in 4 folders (the load's sessions go to the folders in turn):
+ * alpha and beta each a flood first (so it is the tab a click on the project shows) and a
+ * claude-like session; gamma and delta two claude-like sessions each.
+ */
+export const K4_LOAD = { spec: 'flood,flood,claude-like:6', folders: ['alpha', 'beta', 'gamma', 'delta'] };
+const K4_FLOODS = new Set(['alpha', 'beta']);
+
+/** A project switch's case, by what the shown tab of each side does: floodToFlood, floodToClaude, claudeToFlood. */
+export function k4Case(from, to) {
+  if (from === to) throw new Error(`no switch: ${from} to itself`);
+  const kind = (p) => (K4_FLOODS.has(p) ? 'flood' : 'claude');
+  const [a, b] = [kind(from), kind(to)];
+  return `${a}To${b[0].toUpperCase()}${b.slice(1)}`;
+}
+
+/** The project rows clicked in turn, from alpha (the first tab's project, current at start). */
+export const K4_ORDER = ['beta', 'alpha', 'gamma', 'beta', 'delta', 'alpha', 'beta', 'alpha', 'delta', 'beta', 'gamma', 'alpha', 'beta', 'alpha'].map((to, i, all) => ({
+  to,
+  case: k4Case(i === 0 ? 'alpha' : all[i - 1], to),
+}));
+
+/** K5 (status storm): the 10 folders of its 20 sessions (two each, in turn). */
+export const K5_FOLDERS = ['p01', 'p02', 'p03', 'p04', 'p05', 'p06', 'p07', 'p08', 'p09', 'p10'];
+
+/** Folder names as paths under `root` (Windows separators), or as they are without one. */
+export const loadFolders = (names, root = '') => names.map((n) => (root ? `${root}\\${n}` : n));
+
 /** The cases an order measures, in order. */
 export const g7Cases = (order) => order.filter((s) => s.case).map((s) => s.case);
 

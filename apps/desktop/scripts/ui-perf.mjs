@@ -25,7 +25,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { G7_ORDERS, claudeLikeText, countNodes, guardNext, guardRun, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, summarize } from './ui-perf-lib.mjs';
+import { G7_ORDERS, K4_LOAD, K4_ORDER, claudeLikeText, countNodes, guardNext, guardRun, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, summarize } from './ui-perf-lib.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const [cmd, ...rest] = process.argv.slice(2);
@@ -300,6 +300,46 @@ async function drive(kase, out, f) {
     // K4, once project rows exist (Task 5); none before.
     result.projects = await page.evaluate(`document.querySelectorAll('[data-project]').length`);
     if (result.projects < 2) result.k4 = 'skipped: fewer than two projects in the page';
+  } else if (kase === 'projects') {
+    // K4: a click on a project row, timed as kaava:project (from the click to its shown tab's
+    // catch-up drawn), from and to projects whose shown tab floods (K4_LOAD, K4_ORDER).
+    result.rows = await page.evaluate(`[...document.querySelectorAll('#sidebar [data-project]')].map((r) => r.querySelector('.name')?.textContent ?? '')`);
+    for (const name of K4_LOAD.folders) if (!result.rows.includes(name)) throw new Error(`no project row ${name} (rows: ${result.rows.join(', ')})`);
+    await sleep(3000);
+    result.switches = [];
+    for (const step of K4_ORDER) {
+      await page.evaluate(`performance.clearMeasures('kaava:project'); [...document.querySelectorAll('#sidebar [data-project]')].find((r) => r.querySelector('.name')?.textContent === ${JSON.stringify(step.to)})?.click(); 1`);
+      await sleep(3000);
+      const shows = await page.evaluate(`performance.getEntriesByName('kaava:project').map((e) => ({ ms: +e.duration.toFixed(1), ...e.detail }))`);
+      const current = await page.evaluate(`document.querySelector('#sidebar [data-project][aria-current="true"] .name, #sidebar [data-project].current .name')?.textContent ?? null`);
+      result.switches.push({ ...step, current, shows });
+      (M[`K4.${step.case}`] ??= []).push(shows.length > 0 ? shows[0].ms : Number.NaN);
+    }
+  } else if (kase === 'storm' || kase === 'stormheld' || kase === 'stormq') {
+    // K5: 20 sessions in 10 projects. storm: Claude sessions changing state 10 times a second
+    // (kaava-loadgen claude-storm), stormheld: each state held 332 ms (past the supervisor's 300 ms
+    // settle), stormq: the same output with no signals (claude-like in shells). Over the sample:
+    // the chrome's publishes and the terminal fits (kaava:render, kaava:fit), the state changes
+    // the tab buttons showed, and the UI's CPU.
+    result.rows = await page.evaluate(`document.querySelectorAll('#sidebar [data-project]').length`);
+    await page.evaluate(`(() => { window.__uiPerfStates = 0; const o = new MutationObserver((ms) => { for (const m of ms) if (m.attributeName === 'data-state') window.__uiPerfStates++; }); o.observe(document.querySelector('#tabs'), { subtree: true, attributes: true, attributeFilter: ['data-state'] }); window.__uiPerfStateObs = o; return 1; })()`);
+    const marks0 = await page.evaluate(MARK_COUNTS);
+    const t0 = await processTimes(f.port).catch(() => null);
+    const at0 = performance.now();
+    const s = await sample(kase, seconds);
+    const elapsed = (performance.now() - at0) / 1000;
+    const t1 = await processTimes(f.port).catch(() => null);
+    const marks1 = await page.evaluate(MARK_COUNTS);
+    const states = await page.evaluate('window.__uiPerfStates');
+    result.sample = s;
+    if (t0 && t1) M[`K5.${kase}.uiCdp`] = +Object.keys(t1).reduce((a, k) => a + (100 * (t1[k] - (t0[k] ?? 0))) / elapsed, 0).toFixed(2);
+    M[`K5.${kase}.ui`] = group(s, 'UI')?.cpuPct;
+    M[`K5.${kase}.supervisor`] = group(s, 'Supervisor')?.cpuPct;
+    M[`K5.${kase}.rendersPerSecond`] = +(((marks1['kaava:render'] ?? 0) - (marks0['kaava:render'] ?? 0)) / elapsed).toFixed(2);
+    M[`K5.${kase}.fits`] = (marks1['kaava:fit'] ?? 0) - (marks0['kaava:fit'] ?? 0);
+    M[`K5.${kase}.stateChangesPerSecond`] = +(states / elapsed).toFixed(2);
+    M[`K5.${kase}.projects`] = result.rows;
+    result.tabStates = await page.evaluate(`[...document.querySelectorAll('#tabs button.tab')].map((b) => b.dataset.state ?? '')`);
   } else if (kase === 'idle') {
     // Focused: the window is never brought to the front (the user works in other windows on this
     // PC, and their keys would land in it); CDP's focus emulation makes the page focused instead,

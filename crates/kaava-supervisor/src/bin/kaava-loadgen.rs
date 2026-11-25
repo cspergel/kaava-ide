@@ -8,6 +8,15 @@
 //!                                              docs/plans/2026-11-24-kaava-look.md Task 3): each
 //!                                              frame drawn with the cursor hidden, and a spinner
 //!                                              title (OSC 0, `◐`/`◑`) about once a second
+//! kaava-loadgen claude-storm [secs] [--seed N]  a status storm (the plan's gate K5): claude-like
+//!                                              frames every 100 ms, each changing Claude Code's
+//!                                              state in turn (working: a spinner title; idle: the
+//!                                              `✳` title; needs you: the `✳` title with the cursor
+//!                                              left hidden): 10 changes a second
+//! kaava-loadgen claude-storm-held [secs] [--seed N]  the same storm with each state held for 4
+//!                                              claude-like frames (332 ms), past the supervisor's
+//!                                              300 ms settle: about 3 changes a second that reach
+//!                                              the UI
 //! kaava-loadgen light [secs] [--seed N]        status redraw once a second plus a line every 10 s
 //!                                              (an agent that is waiting or thinking)
 //! kaava-loadgen flood [secs] [--seed N]        coloured log lines as fast as the console accepts
@@ -45,6 +54,8 @@ impl SplitMix64 {
 enum Mode {
     ClaudeLike,
     ClaudeSignals,
+    ClaudeStorm,
+    ClaudeStormHeld,
     Light,
     Flood,
 }
@@ -54,6 +65,8 @@ impl Mode {
         match s {
             "claude-like" => Some(Self::ClaudeLike),
             "claude-signals" => Some(Self::ClaudeSignals),
+            "claude-storm" => Some(Self::ClaudeStorm),
+            "claude-storm-held" => Some(Self::ClaudeStormHeld),
             "light" => Some(Self::Light),
             "flood" => Some(Self::Flood),
             _ => None,
@@ -63,16 +76,26 @@ impl Mode {
     /// Time between frames; `None`: as fast as the console accepts.
     fn period(self) -> Option<Duration> {
         match self {
-            Self::ClaudeLike | Self::ClaudeSignals => Some(Duration::from_millis(83)),
+            Self::ClaudeLike | Self::ClaudeSignals | Self::ClaudeStormHeld => Some(Duration::from_millis(83)),
+            Self::ClaudeStorm => Some(Duration::from_millis(100)),
             Self::Light => Some(Duration::from_millis(1000)),
             Self::Flood => None,
+        }
+    }
+
+    /// A storm changes Claude Code's state every this many frames.
+    fn storm_every(self) -> Option<u64> {
+        match self {
+            Self::ClaudeStorm => Some(1),
+            Self::ClaudeStormHeld => Some(4),
+            _ => None,
         }
     }
 
     /// A status-mode session prints a finished line every this many frames.
     fn line_every(self) -> u64 {
         match self {
-            Self::ClaudeLike | Self::ClaudeSignals => 6,
+            Self::ClaudeLike | Self::ClaudeSignals | Self::ClaudeStorm | Self::ClaudeStormHeld => 6,
             Self::Light | Self::Flood => 10,
         }
     }
@@ -110,8 +133,17 @@ impl Gen {
                     (r >> 32) % 1000
                 );
             }
-            Mode::ClaudeLike | Mode::ClaudeSignals | Mode::Light => {
+            Mode::ClaudeLike | Mode::ClaudeSignals | Mode::ClaudeStorm | Mode::ClaudeStormHeld | Mode::Light => {
                 let signals = self.mode == Mode::ClaudeSignals;
+                // A storm: the state of frame i is working, idle, needs you in turn (`storm_every`
+                // frames each); needs you leaves the cursor hidden at the end of its frames.
+                let every = self.mode.storm_every();
+                let storm = every.map(|every| (i / every) % 3);
+                if let (Some(state), Some(every)) = (storm, every) {
+                    // Each working spell turns the spinner glyph once, as Claude Code does about once a second.
+                    let title = if state == 0 { if (i / every / 3).is_multiple_of(2) { '◐' } else { '◑' } } else { '✳' };
+                    let _ = write!(buf, "\x1b]0;{title} Storm load\x07\x1b[?25l");
+                }
                 if signals {
                     // The title flips every 12 frames (Claude Code: about every 0.96 s), and every
                     // frame is drawn with the cursor hidden.
@@ -140,7 +172,7 @@ impl Gen {
                         (r >> 16) % 1000
                     );
                 }
-                if signals {
+                if signals || storm.is_some_and(|state| state != 2) {
                     buf.extend_from_slice(b"\x1b[?25h");
                 }
             }
@@ -323,6 +355,34 @@ mod tests {
         }
         assert_eq!(Mode::parse("claude-signals"), Some(Mode::ClaudeSignals));
         assert_eq!(Mode::ClaudeSignals.period(), Mode::ClaudeLike.period());
+    }
+
+    /// The status storm of gate K5: Claude Code's three states in turn (working with a spinner
+    /// title, idle with the `✳` title, needs you with the cursor left hidden), one per frame at
+    /// 10 frames a second, or each held for 4 claude-like frames (332 ms, past the 300 ms settle).
+    #[test]
+    fn a_storm_turns_working_idle_and_needs_you_in_turn() {
+        let state = |f: &str| {
+            let title = f.split("\x1b]0;").nth(1).and_then(|t| t.split('\x07').next()).expect("a title in every storm frame");
+            let hidden = f.rfind("\x1b[?25l") > f.rfind("\x1b[?25h");
+            match (title.starts_with('✳'), hidden) {
+                (false, false) => "working",
+                (true, false) => "idle",
+                (true, true) => "needs you",
+                (false, true) => "working, hidden",
+            }
+        };
+        let storm: Vec<_> = frames(Mode::ClaudeStorm, 0, 7).iter().map(|f| state(f)).collect();
+        assert_eq!(storm, ["working", "idle", "needs you", "working", "idle", "needs you", "working"]);
+        assert_eq!(Mode::ClaudeStorm.period(), Some(Duration::from_millis(100)), "10 changes a second");
+        let held: Vec<_> = frames(Mode::ClaudeStormHeld, 0, 13).iter().map(|f| state(f)).collect();
+        assert_eq!(held, [["working"; 4], ["idle"; 4], ["needs you"; 4], ["working"; 4]].concat()[..13]);
+        assert!(Mode::ClaudeStormHeld.period().unwrap() * 4 > Duration::from_millis(300), "each state outlasts the settle");
+        // Each working spell turns the spinner glyph; the storm's frames are claude-like frames.
+        let titles: Vec<_> = frames(Mode::ClaudeStorm, 0, 7).iter().map(|f| f.chars().nth(4).unwrap()).collect();
+        assert_eq!(titles, ['◐', '✳', '✳', '◑', '✳', '✳', '◐']);
+        assert!(frames(Mode::ClaudeStorm, 0, 1)[0].contains("Working… "));
+        assert_eq!((Mode::parse("claude-storm"), Mode::parse("claude-storm-held")), (Some(Mode::ClaudeStorm), Some(Mode::ClaudeStormHeld)));
     }
 
     #[test]
