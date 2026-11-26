@@ -200,6 +200,13 @@ impl TouchIndex {
         self.files.get(&id)
     }
 
+    /// Changes file `id`'s disk note (Task 3's L2 candidate) with `f`, if the file is still touched.
+    pub fn disk_note(&mut self, id: u64, f: impl FnOnce(&mut Option<Box<DiskChange>>)) {
+        if let Some(e) = self.files.get_mut(&id) {
+            f(&mut e.disk);
+            self.generation += 1;
+        }
+    }
 
     /// Whether the last status of the entry's worktree lists it as changed (`None`: no status).
     pub fn dirty(&self, e: &Entry) -> Option<bool> {

@@ -284,6 +284,13 @@ fn repo_hub(manager: &Arc<SessionManager>) -> Arc<crate::repo::watch::RepoHub> {
             r.status(&root.to_string_lossy(), &common.to_string_lossy(), started, out);
         }
     }));
+    // And each worktree file's change, for the disk changes no edit call explains (L2).
+    let radar = Arc::downgrade(manager.radar());
+    hub.on_path(Arc::new(move |root: &std::path::Path, rel: &str| {
+        if let Some(r) = radar.upgrade() {
+            r.disk_changed(&root.to_string_lossy(), rel, crate::agents::claude::clock::now_ms());
+        }
+    }));
     hub
 }
 

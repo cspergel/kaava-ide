@@ -253,6 +253,17 @@ As the review plan (§5): scratch state and Claude folders, `KAAVA_TEST=1`, `$en
 **Tests:** the fake Claude's `edit` then the file's change → no L2 (explained); `shell-write` by S03 into S02's file → L2; a write under `target\` → never reaches the radar (the Spy plan's filter); the user's editor saving S02's file while S03 works → L2 with "or you".
 **Mutants:** the window ±0 (every edit becomes L2); L2 when the toucher works alone; paths outside the index checked against the index's file list (a cost counter). **0.75 h.**
 
+**As built (2026-11-26):**
+- **The hook:** `repo/watch.rs` gains `RepoHub::on_path(PathHook)`, set once. The root watches' filters call it with the worktree's root and the path, for each event they keep as a worktree file (`WORKTREE`). The git folder's events, `target\`, `node_modules\` and ignored folders never reach it: the filter drops them first, or no watch covers them. Nothing else in the hub changed.
+- **`radar/disk.rs`:** a changed path costs one hash lookup (the index's `lookups` counter). A touched file's change waits `SETTLE` = 2.5 s (the ±2 s window, plus the Spy's own read delay, so the edit call's record is in by then) and is then judged.
+  - **Explained** if any session's call for the file still awaits its result, if its last call or last result is within 2 s, or if the change falls between them.
+  - **Otherwise an L2 candidate,** but only if a session that is not one of the file's touchers was working in that worktree when the file changed. The file's disk note then holds the time, those suspects and a count.
+  - A burst of notices for one save is one change. A file clean by judgement time says nothing.
+- **Session facts** (`Radar::claude_tab`, `linked`, `activity`, `ended`): a session's worktree is looked up from its folder at each use, so a root learned later counts. Task 5 wires them.
+- **Not yet:** the judgement runs on `Radar::settle(now)`. The thread that calls it when due is Task 5's.
+- **Tests:** `radar/disk.rs` (an edit's own write and the window's edge; a pending call; another session's write while it works, as L2 in the model; the toucher alone; a session in another worktree; the one-lookup cost; clean before judgement) and `repo/watch.rs`'s `the_path_hook_hears_the_worktrees_own_files_only` (a real watch with the fake git: `src\a.rs` heard, `target\` and `.git\index` never).
+- **Not built:** the fake Claude's `shell-write`. The unit tests stand in for it, with no process.
+
 ### Task 4: The collision model and its matrix
 **Files:** `radar/model.rs` (pure), `tests/radar_matrix.rs`.
 
