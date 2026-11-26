@@ -73,7 +73,19 @@ export function builtExe(root, env, release) {
 export const INSTALLED = ['kaava-supervisor.exe', 'conpty.dll', 'OpenConsole.exe'];
 
 /**
- * Copies each of INSTALLED from `fromDir` to `toDir`, skipping a file already there byte for byte
+ * The cargo arguments that build the status-line command (crates/kaava-statusline: the quota
+ * forecaster's opt-in exact limits), which sits next to the desktop exe like the supervisor: its
+ * exe alone (not its test stand-in), with the supervisor's profile for a release build.
+ */
+export function statuslineBuildArgs(release) {
+  return ['build', '-p', 'kaava-statusline', '--bin', 'kaava-statusline', ...(release ? ['--profile', RELEASE_PROFILE] : [])];
+}
+
+/** What a release build installs of the status-line command (`installSupervisor`'s `names`). */
+export const STATUSLINE_INSTALLED = ['kaava-statusline.exe'];
+
+/**
+ * Copies each of `names` (INSTALLED unless given) from `fromDir` to `toDir`, skipping a file already there byte for byte
  * (a running supervisor locks its exe, and its sessions their OpenConsole.exe: an install with
  * nothing new succeeds while they run). A file that differs is removed, then copied: replaced, not
  * written into, because cargo hard-links its outputs and writing into a link changes every name
@@ -83,14 +95,14 @@ export const INSTALLED = ['kaava-supervisor.exe', 'conpty.dll', 'OpenConsole.exe
  * @returns {{ ok: true, copied: string[] } | { ok: false, file: string, locked: boolean, error: string }}
  *   `locked`: the copy failed because the destination is in use (EBUSY, EPERM, EACCES).
  */
-export function installSupervisor(fromDir, toDir, fs) {
+export function installSupervisor(fromDir, toDir, fs, names = INSTALLED) {
   const copied = [];
   try {
     fs.makeDir(toDir);
   } catch (e) {
     return { ok: false, file: toDir, locked: false, error: String(e?.message ?? e) };
   }
-  for (const name of INSTALLED) {
+  for (const name of names) {
     const src = path.win32.join(fromDir, name);
     const dest = path.win32.join(toDir, name);
     let have = null;

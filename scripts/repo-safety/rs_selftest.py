@@ -88,6 +88,45 @@ class ScanATree(unittest.TestCase):
         self.assertEqual(rs_static.wrapper_flags(root=self.root).status, "FAIL")
         self.assertEqual(rs_static.wrapper_flags("crates/none/src/git.rs", root=self.root).status, "SKIP")
 
+    def test_s1_coverage(self):
+        """S1c over a planted wrapper: a `Call` S1 runs with every flag passes; a flag S1 does not
+        pass, a `Call` with no read path, and a wrapper with no `Call` enum fail."""
+        wrapper = (
+            "pub enum Call {\n    Head,\n    DiffNumstat { base: String, ignore_cr: bool },\n    CheckIgnore,\n}\n"
+            "impl Call {\n    fn args(&self) -> Option<Vec<String>> {\n        Some(match self {\n"
+            '            Call::Head => vec!["rev-parse".into(), "--verify".into(), "-q".into(), "HEAD".into()],\n'
+            "            Call::DiffNumstat { base, ignore_cr } if rev(base) => {\n"
+            '                let mut a = vec!["diff-index".into(), "--numstat".into(), "-M".into(), "-z".into()];\n'
+            '                if *ignore_cr { a.push("--ignore-cr-at-eol".into()); }\n'
+            '                a.extend([base.clone(), "--".into()]); a\n            }\n'
+            '            Call::CheckIgnore => vec!["check-ignore".into(), "--stdin".into(), "-z".into()],\n'
+            "            Call::DiffNumstat { .. } => return None,\n        })\n    }\n\n    fn takes_input(&self) {}\n}\n")
+        (self.src / "git.rs").write_text(wrapper, encoding="utf-8")
+        r = rs_static.s1_coverage(root=self.root)
+        self.assertEqual(r.status, "PASS", r.details)
+        (self.src / "git.rs").write_text(wrapper.replace('"-z".into()];', '"-z".into(), "--find-copies".into()];'),
+                                         encoding="utf-8")
+        r = rs_static.s1_coverage(root=self.root)
+        self.assertEqual(r.status, "FAIL")
+        self.assertIn("DiffNumstat: S1 runs it without --find-copies (in diff-numstat)", " ".join(r.details))
+        # A flag given only under an `if` needs one read path with it, not all.
+        (self.src / "git.rs").write_text(wrapper.replace('"--ignore-cr-at-eol"', '"--ignore-space-at-eol"'),
+                                         encoding="utf-8")
+        r = rs_static.s1_coverage(root=self.root)
+        self.assertEqual(r.status, "FAIL")
+        self.assertIn("without --ignore-space-at-eol", " ".join(r.details))
+        (self.src / "git.rs").write_text(wrapper.replace("    CheckIgnore,\n", "    CheckIgnore,\n    Blame,\n"),
+                                         encoding="utf-8")
+        r = rs_static.s1_coverage(root=self.root)
+        self.assertEqual(r.status, "FAIL")
+        self.assertIn("Call::Blame has no S1 read path", " ".join(r.details))
+        (self.src / "git.rs").write_text("fn nothing() {}\n", encoding="utf-8")
+        self.assertEqual(rs_static.s1_coverage(root=self.root).status, "FAIL", "no enum: no teeth")
+        self.assertEqual(rs_static.s1_coverage("crates/none/src/git.rs", root=self.root).status, "SKIP")
+
+    def test_s1_coverage_of_the_real_wrapper(self):
+        self.assertEqual(rs_static.s1_coverage().status, "PASS", rs_static.s1_coverage().details)
+
     def test_s7_catches_a_registry_write(self):
         self.assertEqual(rs_static.s7(root=self.root, exes=[]).status, "PASS")
         (self.src / "x.rs").write_text('fn f() { run("powershell", "Add-MpPreference -ExclusionPath C:\\\\x"); }\n',
@@ -152,6 +191,18 @@ class Detector(unittest.TestCase):
             self.assertEqual(rs_checks.line_ending_only(Path("."), "main", "x"), (["a.rs"], ["b.rs"], 0))
         finally:
             rs_checks.numstat = orig
+
+
+class IndexProbe(unittest.TestCase):
+    def test_numstat_index_parses_renames_and_binaries(self):
+        out = "3\t1\tsrc/a.rs\0-\t-\tlogo.png\0" + "0\t0\t\0old.rs\0new.rs\0"
+        orig = rs_checks.git
+        try:
+            rs_checks.git = lambda args, cwd, check=True: type("R", (), {"stdout": out})()
+            self.assertEqual(rs_checks.numstat_index(Path("."), "x", False),
+                             {"src/a.rs": (3, 1), "logo.png": (0, 0), "new.rs": (0, 0)})
+        finally:
+            rs_checks.git = orig
 
 
 class WatchHelpers(unittest.TestCase):

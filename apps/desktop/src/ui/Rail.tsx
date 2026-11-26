@@ -13,8 +13,10 @@
 // third into `N done`, lost ones into one line; nested ones indent a step. The terminal's card gains
 // one line: its own tool call now, and `Subagents 2 of 3 done` (a count, never a bar). A row's click
 // shows its terminal and opens its detail (SpyDetail, its own chunk) over the rail only.
+// A Done or ended agent card expands into its review instead (the review cards plan, RV1): see
+// ReviewSlot.tsx (the chevron, the Reviewed mark, the slot) and ReviewCard.tsx (its own chunk).
 import { Component, type JSX } from 'preact';
-import { useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import { useComputed } from '@preact/signals';
 import { CHILD_WORD, callsWords, leadLine } from '../spy';
 import { programLabel } from '../state/agents';
@@ -26,6 +28,7 @@ import { Icon } from './icons';
 import { clockTime, projectName } from './names';
 import { rectOf } from './Popover';
 import { Glyph } from './StateBadge';
+import { ReviewMarkWords, ReviewSlot, reviewable } from './ReviewSlot';
 // Peek (the Spy plan, Task 6): the card's Peek button and Space.
 import { PeekButton, peekKey } from './PeekLayer';
 
@@ -161,6 +164,14 @@ function SessionCard({ store, actions, facts, view, shown }: Props & { facts: Se
   // The Spy's line: what its own agent does now, and its subagents counted. `Waiting: …` only
   // while the terminal already says Needs you: it explains, it never raises one.
   const spyLine = leadLine(lead, state === 'needsYou');
+  // The review card (ReviewSlot.tsx; the review cards plan, RV1): its mark and whether it is the
+  // one expanded, each a computed of its own, so another card's mark or review leaves this one alone.
+  const mark = useComputed(() => store.review.marks.value.get(facts.id)).value;
+  const expanded = useComputed(() => store.review.open.value === facts.id).value;
+  const reviewOn = store.review.on.value;
+  const canReview = reviewable(reviewOn, facts, state, mark);
+  const openBtn = useRef<HTMLButtonElement>(null);
+  const onCard = (): void => (expanded ? actions.reviewClose?.(facts.id) : canReview && actions.reviewOpen ? actions.reviewOpen(facts.id) : actions.activate(facts.id));
   const open = (kid: ChildAgent, row: HTMLElement): void => {
     actions.activate(facts.id);
     const railEl = row.closest('.rail') ?? row;
@@ -171,7 +182,15 @@ function SessionCard({ store, actions, facts, view, shown }: Props & { facts: Se
     <li class={`term-g c${chipColour(facts.chip)}`}>
       <div class={`card${state === 'needsYou' ? ' needs' : ''}`} data-session-card={facts.id} aria-current={shown ? 'true' : undefined} aria-label={`${facts.title}: ${word}`}>
         {/* The whole card shows its terminal (click, Enter or Space); ⋯ shows on hover or focus. */}
-        <button type="button" class="card-open" aria-label={`Open ${facts.title}`} onClick={() => actions.activate(facts.id)} onKeyDown={(e) => peekKey(e, actions, facts)}>
+        <button
+          type="button"
+          class="card-open"
+          ref={openBtn}
+          aria-label={canReview || expanded ? `Review ${facts.title}` : `Open ${facts.title}`}
+          aria-expanded={canReview || expanded ? expanded : undefined}
+          onClick={onCard}
+          onKeyDown={(e) => peekKey(e, actions, facts)}
+        >
           <span class="ava" aria-hidden="true">
             <Icon name={agentIcon(facts.program)} />
             <Glyph state={state} class="ava-st" />
@@ -191,6 +210,7 @@ function SessionCard({ store, actions, facts, view, shown }: Props & { facts: Se
                 Not linked
               </span>
             )}
+            <ReviewMarkWords on={reviewOn} facts={facts} can={canReview} mark={mark} />
           </span>
           {/* Kept (empty) while the Spy knows the session, so a call that ends never changes the card's height. */}
           {lead && (
@@ -212,6 +232,7 @@ function SessionCard({ store, actions, facts, view, shown }: Props & { facts: Se
         </button>
         <PeekButton actions={actions} facts={facts} />
       </div>
+      {expanded && <ReviewSlot store={store} actions={actions} facts={facts} back={openBtn} />}
       <Kids facts={facts} kids={kids} lead={lead} open={open} />
     </li>
   );

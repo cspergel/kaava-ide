@@ -391,6 +391,33 @@ pub enum ClientMsg {
         minimized: bool,
     },
 
+    // ---- The review ([`crate::FEATURE_REVIEW`]; crates/kaava-ipc/src/review.rs) ----
+    /// Optional ([`crate::FEATURE_REVIEW`]): session `session_id`'s card is open: its review,
+    /// [`ServerMsg::Review`], at once and again on each change while it stays open (at most 2 a
+    /// second), until `review_close`. Read-only: git through `git.rs`, the transcript read.
+    ReviewOpen { session_id: SessionId },
+    /// Optional ([`crate::FEATURE_REVIEW`]): the card closed. No reply.
+    ReviewClose { session_id: SessionId },
+    /// Optional ([`crate::FEATURE_REVIEW`]): the user reviewed session `session_id`'s work up to
+    /// now: Kaava's own mark (a checkpoint; the next review starts here). It runs no git and
+    /// touches no file but `state.db`; it never commits, merges or pushes. Answered by
+    /// [`ServerMsg::Reviewed`] (and a [`ServerMsg::ReviewMark`] to every watcher).
+    ReviewApprove { session_id: SessionId },
+    /// Optional ([`crate::FEATURE_REVIEW`]): from now on, [`ServerMsg::ReviewMark`] for every agent
+    /// session: at once for each known, then on each change. Once per connection.
+    WatchReviews,
+    // ---- The collision radar ([`crate::FEATURE_COLLISIONS`]; crates/kaava-ipc/src/radar.rs) ----
+    /// Optional ([`crate::FEATURE_COLLISIONS`]): from now on, [`ServerMsg::Collision`] for each
+    /// collision new or changed (at once for every one shown now) and
+    /// [`ServerMsg::CollisionCleared`] for each one gone, at most 2 rounds a second in all, none
+    /// while nothing changes. Once per connection; no other reply.
+    WatchCollisions,
+    /// Optional ([`crate::FEATURE_COLLISIONS`]): dismisses collision `id` (Not now): cleared
+    /// (`dismissed`) until either side edits one of its files again. An id not shown is ignored.
+    CollisionDismiss { id: String },
+    /// Optional ([`crate::FEATURE_COLLISIONS`]): the files session `session_id`'s agents edited
+    /// since each was last clean, answered by [`ServerMsg::TouchedFiles`]. Memory only.
+    TouchedFiles { session_id: SessionId },
     // ---- Peek ([`crate::FEATURE_PEEK`]; crates/kaava-ipc/src/peek.rs; the Spy plan, Task 6) ----
     /// Optional ([`crate::FEATURE_PEEK`]): send this connection [`ServerMsg::Peek`] for session
     /// `session_id`: one at once, then one whenever its output moved since the last, at most `fps`
@@ -579,6 +606,46 @@ pub enum ServerMsg {
     /// git is not installed).
     Repo { path: String, repo: Option<Box<crate::RepoState>> },
 
+    // ---- The review ([`crate::FEATURE_REVIEW`]; crates/kaava-ipc/src/review.rs) ----
+    /// After [`ClientMsg::ReviewOpen`]: session `session_id`'s review.
+    Review { session_id: SessionId, review: Box<crate::review::Review> },
+    /// The reply to [`ClientMsg::ReviewApprove`]: the checkpoint was written at `at`.
+    Reviewed { session_id: SessionId, at: u64 },
+    /// After [`ClientMsg::WatchReviews`]: where agent session `session_id`'s review stands.
+    /// `reviewed_at`: its last Approve (absent: never approved). `unreviewed_since`: present when
+    /// there is work no Approve covers, from when (the first record after the last Approve, or the
+    /// conversation's start); absent when everything seen is reviewed, or nothing is known.
+    ReviewMark {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reviewed_at: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unreviewed_since: Option<u64>,
+    },
+    // ---- The collision radar ([`crate::FEATURE_COLLISIONS`]; crates/kaava-ipc/src/radar.rs) ----
+    /// After [`ClientMsg::WatchCollisions`]: a collision, new or changed (all that is known of it).
+    /// `sessions`: the sides, lowest id first (one for `within_lead` and `edited_outside`);
+    /// `worktree`: the folder's worktree root ("" outside every repository); `other_worktree`: the
+    /// second worktree of a `merge_overlap`; `files`: the latest edited first, 20 at most, `more`
+    /// counting the rest; `since`: when it began (Unix ms); `dirty`: the repo watcher's last status
+    /// lists every file as changed. Kaava can't tell whether the edits conflict.
+    Collision {
+        id: String,
+        level: crate::CollisionLevel,
+        sessions: Vec<SessionId>,
+        worktree: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        other_worktree: Option<String>,
+        files: Vec<crate::CollisionFile>,
+        more: u32,
+        since: u64,
+        dirty: bool,
+    },
+    /// After [`ClientMsg::WatchCollisions`]: collision `id` is gone, and why.
+    CollisionCleared { id: String, reason: crate::ClearReason },
+    /// The reply to [`ClientMsg::TouchedFiles`]: the latest edited first (none for a session the
+    /// radar knows nothing of).
+    TouchedFiles { session_id: SessionId, files: Vec<crate::TouchedFile> },
     // ---- Peek ([`crate::FEATURE_PEEK`]; crates/kaava-ipc/src/peek.rs; the Spy plan, Task 6) ----
     /// After [`ClientMsg::PeekStart`]: session `session_id`'s visible screen now (boxed: one of the
     /// larger messages). A newer one replaces an older one still queued toward the client.

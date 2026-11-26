@@ -20,7 +20,11 @@ import type { Actions, Rect, SessionFacts, Store } from '../state/store';
 import { Chip } from './Chip';
 import { drawScreen, fitScale, paletteOf, screenRows, type ScreenPalette } from './PeekScreen';
 import { rectOf } from './Popover';
-import './peek.css';
+import { adoptCss } from './adopt-css';
+import css from './peek.css?inline';
+
+// A lazy chunk: its CSS as text, added once (./adopt-css.ts; a plain CSS import is dropped from the build).
+adoptCss('peek', css);
 
 /** The mini screen's font size (DESIGN §12a: a picture, not UI text). */
 export const SCREEN_PX = 11.5;

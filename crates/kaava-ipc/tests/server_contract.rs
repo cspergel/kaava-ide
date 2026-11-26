@@ -175,6 +175,16 @@ fn server_messages_match_shared_fixture_in_both_directions() {
     for e in repo["server"].as_array().unwrap() {
         covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
     }
+    // So have the review messages (tests/review_contract.rs).
+    let review: Value = serde_json::from_str(include_str!("../fixtures/review_msgs.json")).unwrap();
+    for e in review["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
+    // So do the collision radar's (tests/radar_contract.rs).
+    let radar: Value = serde_json::from_str(include_str!("../fixtures/radar_msgs.json")).unwrap();
+    for e in radar["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
     // So have Peek's (tests/peek_contract.rs).
     let peek: Value = serde_json::from_str(include_str!("../fixtures/peek_msgs.json")).unwrap();
     for e in peek["server"].as_array().unwrap() {

@@ -1,0 +1,42 @@
+{
+  "client": [
+    { "name": "watch_collisions",  "json": { "type": "watch_collisions" } },
+    { "name": "collision_dismiss", "json": { "type": "collision_dismiss", "id": "both_edited-2-3-00c0ffee00c0ffee" } },
+    { "name": "touched_files",     "json": { "type": "touched_files", "session_id": 3 } }
+  ],
+  "server": [
+    { "name": "collision_both_edited", "json": {
+      "type": "collision", "id": "both_edited-2-3-00c0ffee00c0ffee", "level": "both_edited", "sessions": [2, 3],
+      "worktree": "C:\\work\\App",
+      "files": [
+        { "path": "C:\\work\\App\\src\\reader\\progress.ts", "by": [
+          { "session_id": 2, "at": 1764100920000 },
+          { "session_id": 3, "child": "a8f8f27e2f359095d", "at": 1764101100000 }
+        ] }
+      ],
+      "more": 2, "since": 1764101100000, "dirty": true
+    } },
+    { "name": "collision_merge_overlap", "json": {
+      "type": "collision", "id": "merge_overlap-2-4-00c0ffee00c0ffee", "level": "merge_overlap", "sessions": [2, 4],
+      "worktree": "C:\\work\\App", "other_worktree": "C:\\work\\App\\.claude\\worktrees\\kaava-s04-tests",
+      "files": [ { "path": "C:\\work\\App\\src\\a.rs", "by": [ { "session_id": 2, "at": 1764100920000 }, { "session_id": 4, "at": 1764100930000 } ] } ],
+      "more": 0, "since": 1764100930000, "dirty": false
+    } },
+    { "name": "collision_edited_outside", "json": {
+      "type": "collision", "id": "edited_outside-3-3-00c0ffee00c0ffee", "level": "edited_outside", "sessions": [3],
+      "worktree": "C:\\work\\App",
+      "files": [ { "path": "C:\\work\\App\\src\\a.rs", "by": [ { "session_id": 3, "at": 1764101200000 } ] } ],
+      "more": 0, "since": 1764101200000, "dirty": true
+    } },
+    { "name": "collision_cleared",           "json": { "type": "collision_cleared", "id": "both_edited-2-3-00c0ffee00c0ffee", "reason": "clean" } },
+    { "name": "collision_cleared_dismissed", "json": { "type": "collision_cleared", "id": "both_edited-2-3-00c0ffee00c0ffee", "reason": "dismissed" } },
+    { "name": "touched_files", "json": {
+      "type": "touched_files", "session_id": 3,
+      "files": [
+        { "path": "C:\\work\\App\\src\\reader\\progress.ts", "at": 1764101100000, "edits": 4, "dirty": true, "also_by": [2], "also_elsewhere": [4] },
+        { "path": "C:\\Users\\me\\notes.txt", "at": 1764101000000, "edits": 1 }
+      ]
+    } },
+    { "name": "touched_files_none", "json": { "type": "touched_files", "session_id": 9, "files": [] } }
+  ]
+}

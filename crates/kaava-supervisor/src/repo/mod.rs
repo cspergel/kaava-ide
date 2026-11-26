@@ -279,6 +279,89 @@ impl Place {
     }
 }
 
+/// Where a folder's repository is, found from the files alone (no spawn): for Approve, which runs
+/// no git (the review cards plan, RV6), and the review's stash count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitFiles {
+    /// The worktree's root (the folder holding `.git`).
+    pub root: PathBuf,
+    /// Its own git folder (`.git`, or a linked worktree's `.git\worktrees\<id>`).
+    pub git_dir: PathBuf,
+    /// The common git folder (the same as `git_dir` in a main checkout).
+    pub common: PathBuf,
+}
+
+impl GitFiles {
+    /// The repository `folder` is in: the nearest `.git` folder, or `.git` file (`gitdir: <path>`,
+    /// a linked worktree's) at or above it, and the common folder its `commondir` names. `None`
+    /// outside a repository, or for a `.git` file that names no folder.
+    pub fn find(folder: &Path) -> Option<Self> {
+        for dir in folder.ancestors() {
+            let dot = dir.join(".git");
+            let Ok(meta) = dot.symlink_metadata() else { continue };
+            let git_dir = if meta.is_dir() {
+                dot
+            } else {
+                let text = std::fs::read_to_string(&dot).ok()?;
+                let to = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+                dir.join(to.replace('/', "\\"))
+            };
+            if !git_dir.is_dir() {
+                return None;
+            }
+            let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+                Ok(c) => lexical(&git_dir.join(c.trim().replace('/', "\\"))),
+                Err(_) => git_dir.clone(),
+            };
+            return Some(Self { root: dir.to_path_buf(), git_dir, common });
+        }
+        None
+    }
+
+    /// The branch checked out, from `HEAD` (none when detached).
+    pub fn branch(&self) -> Option<String> {
+        let head = std::fs::read_to_string(self.git_dir.join("HEAD")).ok()?;
+        head.trim().strip_prefix("ref:").map(str::trim).and_then(|r| r.strip_prefix("refs/heads/")).map(str::to_owned)
+    }
+
+    /// The commit checked out, a full object id, from `HEAD` and the refs it names (loose, then
+    /// `packed-refs`). `None` before the first commit, or for anything that is not an object id.
+    pub fn head(&self) -> Option<String> {
+        let oid = |s: &str| {
+            let s = s.trim();
+            ((s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| s.to_ascii_lowercase())
+        };
+        let head = std::fs::read_to_string(self.git_dir.join("HEAD")).ok()?;
+        let Some(name) = head.trim().strip_prefix("ref:").map(str::trim) else { return oid(&head) };
+        if name.split('/').any(|p| p.is_empty() || p == "..") {
+            return None;
+        }
+        for dir in [&self.git_dir, &self.common] {
+            if let Ok(s) = std::fs::read_to_string(dir.join(name.replace('/', "\\"))) {
+                return oid(&s);
+            }
+        }
+        let packed = std::fs::read_to_string(self.common.join("packed-refs")).ok()?;
+        packed.lines().filter(|l| !l.starts_with('#') && !l.starts_with('^')).find_map(|l| l.split_once(' ').filter(|(_, r)| r.trim() == name).and_then(|(o, _)| oid(o)))
+    }
+}
+
+/// `p` with its `.` and `..` resolved by the names alone (a `commondir` of `../..`).
+fn lexical(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// A path as a key: `\`-separated, lower case, no trailing `\`.
 pub fn fold(p: &Path) -> String {
     p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()

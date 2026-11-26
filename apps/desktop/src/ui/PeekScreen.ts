@@ -8,6 +8,9 @@
 // - `paletteOf(theme)`: the 256 colours, the foreground and background from xterm.js's theme
 //   (the one the terminals are drawn with: Customize's Terminal colours).
 // - `screenRows(screen)`: each row's text, blank-filled to its width (tests, accessible names).
+// Its styles (`.pk-screen`, `.pk-row`) are ui/peek.css's: a chunk that draws with it and not through
+// ui/Peek.tsx (which adds them) adds them itself, `import css from './peek.css?inline'` and
+// `adoptCss('peek', css)` (ui/adopt-css.ts: a plain CSS import is dropped from a lazy chunk's build).
 import type { ITheme } from '@xterm/xterm';
 import { BOLD, DIM, HIDDEN, INVERSE, ITALIC, STRIKE, UNDERLINE, type PeekColour, type PeekScreen, type PeekStyle } from '../peek';
 

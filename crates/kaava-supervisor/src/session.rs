@@ -1769,10 +1769,10 @@ fn partial_utf8_tail(bytes: &[u8]) -> usize {
 /// The waiter thread's exit callback (runs once, after the output has drained).
 /// The calling thread at below-normal priority while it lives (a brief never competes with
 /// sessions' output); normal again after.
-struct BelowNormal;
+pub(crate) struct BelowNormal;
 
 impl BelowNormal {
-    fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
         // SAFETY: the pseudo-handle of the calling thread.
         unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
@@ -1803,6 +1803,8 @@ pub struct LinkHub {
     watch: Arc<PidWatch>,
     /// The Spy (its plan, Task 4): linked tabs' agents, read-only.
     spy: Arc<claude_agent::spy_watch::SpyHub>,
+    /// The collision radar (its plan): the files the Spy sees the agents edit.
+    radar: Arc<crate::radar::Radar>,
     links: Mutex<HashMap<SessionId, AgentLink>>,
     listeners: Mutex<Vec<Arc<Backlog>>>,
     sessions: Weak<Mutex<HashMap<SessionId, Session>>>,
@@ -1822,13 +1824,23 @@ impl LinkHub {
                 Box::new(move |id| at_prompt(&map, id)),
             );
             let spy = claude_agent::spy_watch::SpyHub::new();
-            let waits = Arc::downgrade(&spy);
-            watch.on_status(Box::new(move |id, waiting| {
+            let radar = crate::radar::Radar::new();
+            let (waits, busy) = (Arc::downgrade(&spy), Arc::downgrade(&radar));
+            watch.on_status(Box::new(move |id, waiting, status| {
                 if let Some(s) = waits.upgrade() {
                     s.waiting(id, waiting);
                 }
+                if let Some(r) = busy.upgrade() {
+                    r.activity(id, status.as_deref());
+                }
             }));
-            LinkHub { watch, spy, links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default() }
+            let feed = Arc::downgrade(&radar);
+            spy.on_touch(Arc::new(move |id, touches| {
+                if let Some(r) = feed.upgrade() {
+                    r.touched(id, &touches, claude_agent::clock::now_ms());
+                }
+            }));
+            LinkHub { watch, spy, radar, links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default() }
         })
     }
 
@@ -1839,6 +1851,7 @@ impl LinkHub {
         };
         if let LinkChange::Linked { id: conv, cwd, .. } = &change {
             self.spy.linked(id, conv, cwd.clone());
+            self.radar.linked(id, cwd.as_deref());
         }
         if let LinkChange::Linked { id: conv, cwd, new_conversation } = change {
             let key = self.sessions.upgrade().and_then(|m| m.lock().unwrap().get(&id).and_then(|s| s.info.key.clone()));
@@ -1905,6 +1918,7 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
             if let Some(links) = &s.links {
                 links.watch.untrack(id);
                 links.spy.ended(id);
+                links.radar.ended(id);
             }
             if let (Some(store), Some(key)) = (&s.store, &s.info.key) {
                 let key = key.clone();
@@ -2012,6 +2026,7 @@ impl Drop for SessionManager {
         self.peeks.stop();
         self.links.watch.stop();
         self.links.spy.stop();
+        self.links.radar.stop();
         if let Some(saver) = &self.saver {
             saver.stop();
         }
@@ -2720,9 +2735,9 @@ impl SessionManager {
             let Some(child) = h.child() else { return };
             s.links = Some(Arc::clone(&self.links));
             s.child_pid = Some(child.0);
-            (child, s.info.key.clone())
+            (child, s.info.key.clone(), s.info.worktree.is_some())
         };
-        let ((pid, proc_start), key) = child;
+        let ((pid, proc_start), key, isolated) = child;
         if let (Some(store), Some(key)) = (&self.store, key) {
             store.submit(move |db| log_failure("a Claude tab's process", records::session_child(db, &key, pid, proc_start)));
         }
@@ -2732,10 +2747,13 @@ impl SessionManager {
             None => (Link::new(pid, proc_start, now), AgentLink { state: LinkState::Pending, conversation_id: None, cwd: None }),
         };
         self.links.spy.claude_tab(id, &dir, proc_start);
+        // The radar: an isolated session (`--worktree`) is in its own copy from its start.
+        self.links.radar.claude_tab(id, isolated);
         self.links.set(id, view.clone());
         // A Resume is linked from the start: its conversation is spied on at once.
         if let (LinkState::Linked, Some(conv)) = (view.state, view.conversation_id.as_deref()) {
             self.links.spy.linked(id, conv, view.cwd.clone());
+            self.links.radar.linked(id, view.cwd.as_deref());
         }
         self.links.watch.track(id, &dir, link);
     }
@@ -2749,6 +2767,29 @@ impl SessionManager {
     /// Session `id`'s link, if it is a Claude tab with one.
     pub fn link_of(&self, id: SessionId) -> Option<AgentLink> {
         self.links.links.lock().unwrap().get(&id).cloned()
+    }
+
+    // ---- The review (the review cards plan, Tasks 3 and 5) ----
+
+    /// What the review knows of session `id` from memory: its key, program, state, link and
+    /// folders. No file is read.
+    pub fn review_facts(&self, id: SessionId) -> Option<crate::review::Facts> {
+        let (conv, link_cwd, start) = self.resume_facts(id);
+        let sessions = self.sessions.lock().unwrap();
+        let info = &sessions.get(&id)?.info;
+        Some(crate::review::Facts { key: info.key.clone(), program: Some(info.program), alive: info.alive, conversation_id: conv, link_cwd, start_cwd: start, isolated: info.worktree.as_ref().map(|w| w.branch.clone()) })
+    }
+
+    /// The agent (Claude) sessions, live and ended, in id order.
+    pub fn agent_sessions(&self) -> Vec<SessionId> {
+        let mut ids: Vec<SessionId> = self.sessions.lock().unwrap().iter().filter(|(_, s)| s.info.program == Program::Claude).map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// From now on, `hook` is told each linked tab whose Spy state changed (the review marks).
+    pub fn spy_on_change(&self, hook: claude_agent::spy_watch::ChangeHook) {
+        self.links.spy.on_change(hook);
     }
 
     /// Pid files read so far (tests).
@@ -2773,6 +2814,11 @@ impl SessionManager {
     /// The answer to `spy_detail`: child `child`'s last tool calls in tab `id`'s conversation.
     pub fn spy_detail(&self, id: SessionId, child: &str) -> kaava_ipc::ServerMsg {
         self.links.spy.detail(id, child)
+    }
+
+    /// The collision radar (its plan): the touch index, fed by the Spy and the repo watcher.
+    pub fn radar(&self) -> &Arc<crate::radar::Radar> {
+        &self.links.radar
     }
 
     /// Transcript and meta files the Spy has opened so far (tests: gate A2).
@@ -3111,6 +3157,7 @@ impl SessionManager {
                     let removed = map.remove(&id);
                     self.watchers.forget(id);
                     self.links.spy.removed(id);
+                    self.links.radar.removed(id);
                     if let Some(Session { store: Some(store), info: SessionInfo { key: Some(key), .. }, .. }) = removed {
                         store.submit(move |db| log_failure("a removed session", records::session_removed(db, &key)));
                     }

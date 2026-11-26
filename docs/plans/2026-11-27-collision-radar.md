@@ -234,11 +234,35 @@ As the review plan (§5): scratch state and Claude folders, `KAAVA_TEST=1`, `$en
 **Tests:** keys: `C:\Repo\src\A.rs` = `c:/repo/src/a.rs` = `\\?\C:\Repo\src\..\src\A.rs`; a relative `file_path` against the record's `cwd`; a path in a linked worktree keyed to that worktree, not the main checkout; outside every repo by its full path. Index: lead and child edits; `trackingPath`; clean drops; 2 000-file fold; a `Read` adds nothing.
 **Mutants:** case-sensitive keys; the worktree of the main checkout used for a linked worktree's file; reads counted as touches; clean never dropping. **1 h.**
 
+**As built (2026-11-26):**
+- **Keys** (`radar/path_key.rs`): CR4 as written, plus Win32's own rule that a name's trailing dots and spaces are dropped. Folding is per character, one to one (`ß` stays). A root-relative `\x` takes the `cwd`'s drive; a drive-relative `D:x` takes the `cwd` only on `D:` (else `D:\x`: another drive's current folder is not known). `Roots` holds each worktree root with its repository (the common git folder), and a file belongs to the innermost root that holds it. A root learned later (the first status of a worktree comes after the Spy's catch-up) re-keys the files it holds.
+- **The Spy's side** (`tail.rs`, `spy_watch.rs`; not `spy.rs`: the Spy model stays as it was): `"trackingPath"` joins the prefilter, and a read's `Batch::edits` carries each edit call's file whole (a `ToolUse` target is capped at 80 characters) with its record's `cwd`. A `file-history-delta` has no `cwd` and no session id; it takes the file's last `cwd`, as the brief already reads it. `Reader` turns them into `Touched` (`Edit`, `Done` for an edit call's result, `Restarted` when a transcript is read again from its start), lead and children apart, and `SpyWatch::on_touch` hands them over outside its lock, as `on_edit` does. The `Event` enum is unchanged, so no existing test's event list moved.
+- **The index** (`radar/index.rs`): one entry per file (by a hash of the folded full path, checked on every hit), a touch per (session, lead or subagent), with its edit count, its open calls, and its first and last call and last result times. **CR2's "clean" uses the result time**, not the call's. A file is dropped from the index when a status of its worktree that *began after the touch's last result* doesn't list it. A call still waiting for its result (a permission prompt) is never dropped, and a status that began before the write can't drop it. A touch read after a clean status (the catch-up after a restart) is checked against that status at once. A failed edit call takes its count back. Bounds: 2 000 files per session (its oldest settled file goes first, then its oldest) and 64 touches per file.
+- **The status** (`radar/status.rs`): the repo watcher's own `status --porcelain=v2` output, handed over by a new `RepoHub::on_status` hook (root, common git folder, start time, output) outside the hub's lock. No git is run for it. Paths come with C-quoting undone (`core.quotePath`), both sides of a rename are counted, and an untracked folder covers everything under it. Past 50 000 paths, every file counts as changed.
+- **API for the review plan:** `Radar::touched_files(session) -> Vec<kaava_ipc::TouchedFile>` (`SessionManager::radar()`), the latest file first, each with:
+  - `path`, `at`, `edits`;
+  - `dirty` (from the last status; absent when none is known);
+  - `also_by`: other sessions in the same folder, ended ones included;
+  - `also_elsewhere`: the same repository-relative path in another worktree of the repository.
+- **X5 is not met at its worst case.** 20 sessions × 2 000 distinct files is about **6.5 MiB** by the index's own estimate (`heap_bytes`), against the 4 MiB budget. The weight is the table's power-of-two buckets plus a heap path and a touch list per file. The test holds it under 7 MiB. Two ways to meet 4 MiB: a per-session cap of about 1 200 files, or a string arena with inline touches (about 1 h).
+- **Tests:** `radar/path_key.rs` (CR4's spellings, `..` at the root, `cwd` resolution, the innermost worktree), `radar/status.rs`, `radar/index.rs` (lead and child, keyed to its own worktree, the clean rule's edges, the file history after a clean status, failed edits, the 2 000-file fold, 64 touchers, forget and remove, `touched_files`, X5), `tests/radar_touch.rs` (the fixture's `Write` and `file-history-delta`; only edit tools write; the Reader's touches, a child's own `cwd`, a restart; the radar fed end to end).
+
 ### Task 3: Disk changes against the index (L2)
 **Files:** `radar/disk.rs`; modify `repo/watch.rs` (hands changed paths in the index to the radar; nothing else).
 **Built:** §2.1's ±2 s rule; L2 candidates; only while another session works in that worktree.
 **Tests:** the fake Claude's `edit` then the file's change → no L2 (explained); `shell-write` by S03 into S02's file → L2; a write under `target\` → never reaches the radar (the Spy plan's filter); the user's editor saving S02's file while S03 works → L2 with "or you".
 **Mutants:** the window ±0 (every edit becomes L2); L2 when the toucher works alone; paths outside the index checked against the index's file list (a cost counter). **0.75 h.**
+
+**As built (2026-11-26):**
+- **The hook:** `repo/watch.rs` gains `RepoHub::on_path(PathHook)`, set once. The root watches' filters call it with the worktree's root and the path, for each event they keep as a worktree file (`WORKTREE`). The git folder's events, `target\`, `node_modules\` and ignored folders never reach it: the filter drops them first, or no watch covers them. Nothing else in the hub changed.
+- **`radar/disk.rs`:** a changed path costs one hash lookup (the index's `lookups` counter). A touched file's change waits `SETTLE` = 2.5 s (the ±2 s window, plus the Spy's own read delay, so the edit call's record is in by then) and is then judged.
+  - **Explained** if any session's call for the file still awaits its result, if its last call or last result is within 2 s, or if the change falls between them.
+  - **Otherwise an L2 candidate,** but only if a session that is not one of the file's touchers was working in that worktree when the file changed. The file's disk note then holds the time, those suspects and a count.
+  - A burst of notices for one save is one change. A file clean by judgement time says nothing.
+- **Session facts** (`Radar::claude_tab`, `linked`, `activity`, `ended`): a session's worktree is looked up from its folder at each use, so a root learned later counts. Task 5 wires them.
+- **Not yet:** the judgement runs on `Radar::settle(now)`. The thread that calls it when due is Task 5's.
+- **Tests:** `radar/disk.rs` (an edit's own write and the window's edge; a pending call; another session's write while it works, as L2 in the model; the toucher alone; a session in another worktree; the one-lookup cost; clean before judgement) and `repo/watch.rs`'s `the_path_hook_hears_the_worktrees_own_files_only` (a real watch with the fake git: `src\a.rs` heard, `target\` and `.git\index` never).
+- **Not built:** the fake Claude's `shell-write`. The unit tests stand in for it, with no process.
 
 ### Task 4: The collision model and its matrix
 **Files:** `radar/model.rs` (pure), `tests/radar_matrix.rs`.
@@ -264,10 +288,55 @@ As the review plan (§5): scratch state and Claude folders, `KAAVA_TEST=1`, `$en
 
 **Mutants:** the dirty rule dropped (M2 fails); L3 shown as a banner; within-lead as Needs you; dismissals never re-arming; M9's ended session still counted. **Gate:** X4. **1 h.**
 
+**As built (2026-11-26):**
+- **The model** (`radar/model.rs`, pure): `collisions(&Inputs { index, sessions, dismissed, now }) -> Outcome { shown, hidden }`.
+- **A fifth level, `edited_outside`,** is CR8's alert, as its own collision of one session. The protocol's level list gains it.
+- **Groups:** one collision per (level, folder, pair of sessions); within-lead and edited-outside have one session.
+  - Ids are stable: `<level>-<a>-<b>-<hash of the folded root>`, so the catch-up after a restart rebuilds the same id (M14).
+  - An L1 and an L2 for the same pair are two collisions, not one with mixed evidence. The UI may merge them.
+  - 64 sessions on one file would be 2 016 pairs: at most 128 collisions are shown (M15).
+- **Hidden, with the reason** (`Hidden::Ended | Isolated | Dismissed`), so Task 5 can say why a collision cleared:
+  - a pair with a session that ended over 10 minutes ago (exactly 10 minutes still counts);
+  - a pair whose isolated side's edits there all came before its isolation;
+  - a dismissed collision, until any of its edits is newer than the one it was dismissed at.
+- **Within-lead** needs two distinct subagents. The lead and one of its own subagents is the lead's own work, and raises nothing.
+- **L3 needs one repository:** the same common git folder, two worktrees, two sessions. `other_worktree` names the second worktree.
+- **CR8 needs the repository too:** a file in another worktree of the session's own repository, edited at or after `isolated_since`. A path outside every worktree is not the shared copy.
+- **`since`** is the second side's first edit of a file, the earliest over the collision's files. **`latest`** is the last edit in it (what a dismissal holds against). **`dirty`** means every listed file is changed per the last status. At most 20 files are listed; `more` counts the rest.
+- **Tests:** `tests/radar_matrix.rs`, M1–M15, with boundaries. No L2 cases here: they need Task 3's disk notes, and its tests cover them.
+
 ### Task 5: Wiring and the `collisions` messages
 **Files:** `radar/mod.rs` (owns the index and the model, on the Spy's thread), `server.rs`, `crates/kaava-ipc/src/messages.rs` (`FEATURE_COLLISIONS`), fixtures, contract tests; `tests/radar_e2e.rs`.
 **Built:** the model run on each index change, coalesced to 2 a second; the messages; `TouchedFiles`.
 **Tests:** e2e M1, M2, M13 with the fake Claude; X2 (an idle minute with a collision up: 0 wakeups); X3. **Mutants:** the model run per event without coalescing (a count); messages sent while nothing changed. **0.75 h.**
+
+**As built (2026-11-26):**
+- **Protocol**, additive, behind `welcome.features` `"collisions"`. The types live in `kaava-ipc/src/radar.rs`; the variants sit in their own blocks at the end of both enums in `messages.rs`.
+  - `ClientMsg::WatchCollisions` (once per connection), `CollisionDismiss { id }`, `TouchedFiles { session_id }`.
+  - `ServerMsg::Collision { id, level, sessions, worktree, other_worktree?, files: [{ path, by: [{ session_id, child?, at }] }], more, since, dirty }`. Two fields more than §4: `sessions`, and `other_worktree` for L3. `level` is one of `both_edited | changed_under | merge_overlap | within_lead | edited_outside`; the last is CR8's.
+  - `ServerMsg::CollisionCleared { id, reason: clean | ended | dismissed | isolated }`.
+  - `ServerMsg::TouchedFiles { session_id, files }`.
+  - Fixtures: `fixtures/radar_msgs.json`, with contract tests both ways in `tests/radar_contract.rs`. `server_contract.rs`'s every-variant check reads that file too, as it does the repo one. The welcome feature lists in `server_e2e.rs` and in `server.rs`'s two feature tests gain `"collisions"`. Those are the only existing assertions extended.
+- **`radar/mod.rs`:** the `Radar` holds the index, the disk queue, the sessions' facts, the dismissals and what each listener was sent, behind one lock. Its feeds only update that state and wake its thread. The thread:
+  - runs the model at most every 500 ms;
+  - judges disk changes when due, and re-runs the model when an ended session's 10 minutes are up;
+  - sends only what changed: a collision new or different, or a `collision_cleared` with the model's reason (`clean` when it is simply gone);
+  - arms no timer while nothing is due (X2).
+  - **Ids** hold for a pair whatever the folder, so a root learned after its files keeps the id. A test covers it, `a_root_learned_later_keeps_the_collisions_id`. L3's id also names its worktree.
+- **Wiring** (`session.rs`, `agents/claude/watch.rs`, `server.rs`):
+  - the Spy's touches;
+  - the pid file's `status` (`OnStatus` now passes it, beside `waitingFor`);
+  - the link's `cwd`;
+  - the tab's start (isolated when started with `--worktree`), its end and its removal;
+  - the repo watcher's statuses and paths;
+  - the radar's thread stops with the session manager.
+- **Read-only (X6):** S5s now scans `src/radar/` too.
+- **Tests:**
+  - `tests/radar_e2e.rs`, the fake Claude in two tabs: M1 with X3's latency (one debug sample, about 0.1 s), `touched_files`, X2 (4 s idle: no run, no wake, no message), a status that changes nothing sends nothing, dismiss then warn again, the coalescing (at most 2 runs a second), and M2. The repo status there is handed to the radar directly, as the hub's hook would: no git repository is made.
+  - The hub's `on_status` hook has its own test, with the fake git.
+  - In the e2e, the fake's `busy` reaches the radar's facts through the pid watch.
+  - The radar's own tests (`radar/mod.rs`): M13 (an isolated tab, its link in its worktree, an edit of the shared copy), an ended session's pair cleared as `ended` after 10 minutes and not before, an L2 judged by the thread, a burst of 50 edits in 300 ms running the model at most twice, a closed tab's collision cleared.
+  - Not run with the fake Claude: M13 needs a real `--worktree` spawn, which needs a git repository.
 
 ### Task 6: Interrupt and Hold
 **Files:** `compose.rs` (the controller plan's M1.1; built here if M1.1 hasn't merged, as the smallest piece of it: the checks under the session lock and one write), `session.rs` (`held`), `messages.rs` (`FEATURE_INTERRUPT`), tests.

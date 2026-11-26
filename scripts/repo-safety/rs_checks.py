@@ -22,21 +22,46 @@ from rs_fixtures import Fixture
 WRAP = ["--no-optional-locks", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]
 
 
-def read_paths(base_branch: str = "main") -> list[tuple[str, list[str]]]:
-    """Kaava's planned read-only git calls (Task 12's allow-list, plus the research's worktree list
-    and ahead/behind), each as the wrapper will spawn it."""
+def read_paths(base: str = "HEAD", base_branch: str = "main") -> list[tuple[str, list[str]]]:
+    """Kaava's read-only git calls, each with the arguments git.rs gives it (its `Call`s; `base`
+    stands for the full object id git.rs is given), plus the research's worktree list and
+    ahead/behind. The static S1c fails when a `Call` in git.rs has no path here with all its
+    arguments (S1_CALLS)."""
     return [
-        ("head", ["rev-parse", "HEAD"]),
-        ("branch", ["symbolic-ref", "-q", "--short", "HEAD"]),
-        ("git-dirs", ["rev-parse", "--absolute-git-dir", "--git-common-dir"]),
-        ("log", ["log", "-n", "20", "--format=%h %s", "HEAD"]),
+        ("head", ["rev-parse", "--verify", "-q", "HEAD"]),
+        ("branch", ["symbolic-ref", "--short", "-q", "HEAD"]),
+        ("git-dirs", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"]),
+        ("log", ["log", "--no-color", "--format=%h %s", "-n20", f"{base}..HEAD", "--"]),
         # Plumbing, not `git diff --stat`: porcelain diff rewrites the index when files are stat-dirty,
         # whatever --no-optional-locks says (S1p).
-        ("diff-stat", ["diff-index", "--stat", "--no-ext-diff", "--no-textconv", "HEAD"]),
+        ("diff-stat", ["diff-index", "--no-color", "--no-ext-diff", "--no-textconv", "--stat", base, "--"]),
+        # The review (the review cards plan, Task 4): per-file counts, and again with CRs at line ends
+        # ignored (the "line endings only" chip); the commits since the base.
+        ("diff-numstat", ["diff-index", "--no-color", "--no-ext-diff", "--no-textconv", "--numstat", "-M", "-z", base, "--"]),
+        ("diff-numstat-eol", ["diff-index", "--no-color", "--no-ext-diff", "--no-textconv", "--numstat", "-M", "-z",
+                              "--ignore-cr-at-eol", base, "--"]),
+        ("log-count", ["rev-list", "--count", f"{base}..HEAD", "--"]),
         ("status", ["status", "--porcelain=v2", "--branch"]),
         ("worktree-list", ["worktree", "list", "--porcelain", "-z"]),
         ("ahead-behind", ["rev-list", "--left-right", "--count", f"{base_branch}...HEAD"]),
     ]
+
+
+# Which S1 read paths run each `Call` of git.rs (the static S1c holds every `Call` to this map).
+S1_CALLS = {
+    "Head": ["head"],
+    "Branch": ["branch"],
+    "Log": ["log"],
+    "DiffStat": ["diff-stat"],
+    "DiffNumstat": ["diff-numstat", "diff-numstat-eol"],
+    "LogCount": ["log-count"],
+    "Status": ["status"],
+    "Where": ["git-dirs"],
+}
+# A `Call` S1 cannot run as a plain read path, and what covers it instead.
+S1_EXEMPT = {
+    "CheckIgnore": "reads paths on its stdin; `harness.py watch` (S1 watch) runs it through the real watcher",
+}
 
 
 STATE_FILES = ["HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"]
@@ -86,7 +111,9 @@ def run_reads(fx: Fixture, timings: dict, blame: dict) -> list[str]:
     errors = []
     for n, checkout in enumerate([fx.path, *fx.worktrees]):
         extra = fsmonitor_neutralizer(checkout)
-        for label, args in read_paths():
+        # git.rs is given a full object id: the first commit, so the ranges are not empty.
+        base = git([*WRAP, "rev-list", "--max-parents=0", "HEAD"], checkout).stdout.split()[0]
+        for label, args in read_paths(base):
             pre = snapshot(fx, hashes=False) if n < 2 else None
             r, t = timed(git, [*WRAP, *extra, *args], checkout, False)
             timings.setdefault(label, []).append(t * 1000)
@@ -103,6 +130,11 @@ def run_reads(fx: Fixture, timings: dict, blame: dict) -> list[str]:
                 p.read_bytes()
             else:
                 p.exists()
+        # The review's stash count (git.rs's stash_count): the common reflog, read directly.
+        common = Path(git([*WRAP, "rev-parse", "--path-format=absolute", "--git-common-dir"], checkout).stdout.strip())
+        stash = common / "logs" / "refs" / "stash"
+        if stash.is_file():
+            stash.read_bytes()
     return errors
 
 
@@ -352,6 +384,55 @@ def s6(fx: Fixture) -> Result:
                   numbers={"flagged": len(eol_only), "content_lines": left, "real": len(real),
                            "neg_flagged": len(neg_eol), "neg_real": len(neg_real),
                            "main_w_mixed": main_idx.get("w/mixed", 0), "planted_i_crlf": planted_idx.get("i/crlf", 0)})
+
+
+def numstat_index(checkout: Path, base: str, ignore_cr: bool) -> dict[str, tuple[int, int]]:
+    """git.rs's DiffNumstat, exactly (the worktree against `base`), parsed from its -z output."""
+    args = [*WRAP, "-c", "core.fsmonitor=false", "diff-index", "--no-color", "--no-ext-diff", "--no-textconv",
+            "--numstat", "-M", "-z", *(["--ignore-cr-at-eol"] if ignore_cr else []), base, "--"]
+    fields = git(args, checkout).stdout.split("\0")
+    res, i = {}, 0
+    while i < len(fields):
+        parts = fields[i].split("\t")
+        i += 1
+        if len(parts) < 3:
+            continue
+        path = parts[2]
+        if not path:  # a rename: old and new follow
+            path, i = (fields[i + 1] if i + 1 < len(fields) else ""), i + 2
+        a, d = (int(x) if x.isdigit() else 0 for x in parts[:2])
+        res[path] = (a, d)
+    return res
+
+
+def s6_index(fx: Fixture) -> Result:
+    """The review's probe (the review cards plan, Task 4; RV5): `diff-index --numstat` of the
+    worktree against a commit honours `--ignore-cr-at-eol`, as S6d's `diff base...head` does for two
+    commits. A worktree on planted-crlf against main: every file has lines changed without the flag
+    and none with it; on real-edit, the one real line stays. If the flag were ignored here, RV5 would
+    fall back to `diff-tree` for committed changes only."""
+    main = git([*WRAP, "rev-parse", "main"], fx.path).stdout.strip()
+    probe = fx.path / ".claude" / "worktrees" / "eolindex"
+    out = {}
+    for branch in ("planted-crlf", "real-edit"):
+        git(["worktree", "add", "-q", "--detach", str(probe), branch], fx.path)
+        try:
+            raw, ign = numstat_index(probe, main, False), numstat_index(probe, main, True)
+        finally:
+            git(["worktree", "remove", "--force", str(probe)], fx.path)
+        changed = {p for p, (a, d) in raw.items() if a + d > 0}
+        eol_only = sorted(p for p in changed if sum(ign.get(p, (0, 0))) == 0)
+        out[branch] = (len(changed), len(eol_only), sum(a + d for a, d in ign.values()))
+    (pc, pe, pl), (rc, re_, rl) = out["planted-crlf"], out["real-edit"]
+    ok = pc == 800 and pe == 800 and pl == 0 and rc == 1 and re_ == 0 and rl == 2
+    return Result("S6i", "diff-index honours --ignore-cr-at-eol for the worktree against a commit (RV5's probe)",
+                  "PASS" if ok else "FAIL",
+                  "planted-crlf worktree vs main: 800 files with lines changed, all 800 with none under the flag; "
+                  "real-edit: 1 file, not flagged, its 2 lines (1 added, 1 removed) kept",
+                  details=[f"planted-crlf: {pc} changed, {pe} line-endings only, {pl} lines left under the flag",
+                           f"real-edit: {rc} changed, {re_} line-endings only, {rl} lines left under the flag"],
+                  numbers={"planted_changed": pc, "planted_eol_only": pe, "planted_lines_left": pl,
+                           "real_changed": rc, "real_eol_only": re_, "real_lines_left": rl})
 
 
 # ---------------------------------------------------------------- waiting for features

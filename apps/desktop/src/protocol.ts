@@ -91,6 +91,7 @@
 //   to be matched on.
 import { parseSpy, type SpyClientMsg, type SpyServerMsg } from './spy';
 import { parseRepoMsg, type RepoClientMsg, type RepoMsg } from './repo';
+import type { ReviewClientMsg, ReviewServerMsg } from './review';
 import { parsePeek, type PeekClientMsg, type PeekMsg } from './peek';
 
 export type SessionId = number;
@@ -193,6 +194,8 @@ export type ClientMsg =
   | SpyClientMsg
   // Repo watching (FEATURE_REPO): repo.ts.
   | RepoClientMsg
+  // The review cards (FEATURE_REVIEW): review.ts.
+  | ReviewClientMsg
   // Peek (FEATURE_PEEK): peek.ts.
   | PeekClientMsg;
 
@@ -219,6 +222,8 @@ export type ServerMsg =
   | SpyServerMsg
   // Repo watching (FEATURE_REPO): repo.ts.
   | RepoMsg
+  // The review cards (FEATURE_REVIEW): review.ts.
+  | ReviewServerMsg
   // Peek (FEATURE_PEEK): peek.ts.
   | PeekMsg;
 
@@ -475,6 +480,14 @@ export function parseServerMsg(text: string): ServerMsg | null {
     // Repo watching (FEATURE_REPO): repo.ts.
     case 'repo':
       return parseRepoMsg(m);
+    // The review cards (FEATURE_REVIEW): review.ts. The envelope only: the card's chunk checks the
+    // review itself (state/review.ts `parseReview`).
+    case 'review_mark':
+      return isId(m.session_id) && (m.reviewed_at === undefined || isTime(m.reviewed_at)) && (m.unreviewed_since === undefined || isTime(m.unreviewed_since)) ? (m as ServerMsg) : null;
+    case 'reviewed':
+      return isId(m.session_id) && isTime(m.at) ? (m as ServerMsg) : null;
+    case 'review':
+      return isId(m.session_id) && isObj(m.review) ? (m as ServerMsg) : null;
     // Peek (FEATURE_PEEK): peek.ts.
     case 'peek':
       return parsePeek(m);

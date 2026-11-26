@@ -186,7 +186,7 @@ fn content_text(r: &Value) -> Option<String> {
 }
 
 /// What the user asked in record `r`, if it is a prompt (see the module docs).
-fn prompt(r: &Value) -> Option<String> {
+pub(crate) fn prompt(r: &Value) -> Option<String> {
     let flag = |k: &str| r.get(k).and_then(Value::as_bool).unwrap_or(false);
     if flag("isMeta") || flag("isCompactSummary") || r.get("toolUseResult").is_some() {
         return None;

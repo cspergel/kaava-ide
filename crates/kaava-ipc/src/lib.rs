@@ -7,6 +7,8 @@ pub mod messages;
 pub mod paths;
 pub mod spy;
 pub mod repo;
+pub mod review;
+pub mod radar;
 pub mod peek;
 
 pub use endpoint::Endpoint;
@@ -18,5 +20,9 @@ pub use messages::{
 // The Spy (its own block: the Spy plan, Task 4).
 pub use spy::{Child, ChildKind, ChildState, FEATURE_SPY, Folded, Lead, PlanCount, SpyState, ToolNow};
 pub use repo::{Check, CheckState, Checks, Dirty, FEATURE_REPO, MAX_WATCHED_REPOS, RepoOp, RepoState};
+// The review (its own block: the review cards plan, Tasks 3 and 5).
+pub use review::FEATURE_REVIEW;
+// The collision radar (its own block: docs/plans/2026-11-27-collision-radar.md).
+pub use radar::{ClearReason, CollisionBy, CollisionFile, CollisionLevel, FEATURE_COLLISIONS, TouchedFile};
 // Peek (its own block: the Spy plan, Task 6).
 pub use peek::{FEATURE_PEEK, MAX_PEEK_FPS, MAX_PEEKS, PeekColour, PeekRun, PeekScreen, PeekStyle};

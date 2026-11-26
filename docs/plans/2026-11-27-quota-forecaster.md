@@ -228,6 +228,15 @@ For the limit record, the **marker** that identifies it is written down as a fix
 **Output:** an appendix to `docs/research/2026-11-25-claude-sessions.md` ("Usage shapes, 2026-11-2x") and synthetic fixtures: `usage-split-records.jsonl`, `usage-subagent.jsonl`, `limit-hit.jsonl`, `sdk-background-usage.jsonl`. If no limit record is found, QF5's learned ceiling waits for one, and the user-entered ceiling works alone.
 **0.5 h** (+ the user's OK).
 
+**As built (2026-11-26):** the appendix "Usage shapes, 2026-11-26" in `docs/research/2026-11-25-claude-sessions.md`. Versions 2.0.77 and 2.1.306 to 2.1.330.
+- **Shared `message.id`:** a message is written as 1 to 9+ records, all with one `requestId`. Their `usage` is identical, except that `output_tokens` grows in about 0.7 % of groups, with the last record the largest.
+- **`requestId`:** present on all but 6 usage records (2.0.77 and `<synthetic>`).
+- **Subagents' usage:** in their own `subagents/agent-*.jsonl` files, with the parent's `sessionId` (inline in 2.0.77).
+- **A limit hit:** `isApiErrorMessage: true` with `error: "rate_limit"`, and its window and reset as fields: `apiErrorParams.rate_limit_info.rateLimitType` and `.resetsAt` (epoch seconds). Only weekly hits were found, so the 5-hour window's `rateLimitType` name is unconfirmed.
+- **`cost-state`:** per-session running totals by model. Not used.
+
+Fixtures: the four planned, plus `sdk-background-usage-2.0.77.jsonl` (the older SDK layout, which has no `entrypoint`), with their expected totals in the fixtures README. Nothing from the user's files is in them.
+
 ### Task 2: The usage reader
 **Files:** `crates/kaava-supervisor/src/usage/reader.rs`, `usage/dedupe.rs`, `usage/buckets.rs`, `usage/attrib.rs`; modify `agents/claude/tail.rs` (`"usage"` in the prefilter; the usage-only parse), `state/migrations/000N_usage.sql`, `state/expiry.rs`.
 **Built:** §2.4: the live path through the Spy's tail; the recursive watch on `projects/`; the first scan, newest first; dedupe; attribution (Kaava tab by the link; other terminal by a pid file not Kaava's; background by `entrypoint`); buckets with their offsets in one transaction; limit-hit marks; 8-day expiry.
@@ -239,6 +248,24 @@ For the limit record, the **marker** that identifies it is written down as a fix
 **Built:** §2.3. The whitelist as a typed struct (a field not in it can't be written). Atomic writes. `--tee` (stdin copied to stdout byte for byte) and `--then`, with stdin passed through, stdout and the exit code passed back, and no shell added by Kaava (the command string is run as Claude would run it: the docs say through Git Bash when it exists, else PowerShell; the shim uses the same rule). The snippet builder (reads `statusLine.command` from the user's settings, read-only, and quotes it).
 **Tests:** U5, U8, U10's whitelist; `--then` differential (output and exit code identical, stdin identical); a malformed stdin writes nothing and still runs `--then`; a missing `rate_limits` keeps the last sample until its `resets_at`; the folder written in a scratch dir in tests (`--dir`).
 **Mutants:** the whole JSON written (the schema test fails); `cwd` kept; `--then`'s output altered (a trailing newline added); a window kept past `resets_at`; the snippet written into settings (a write-call grep). **1.5 h.**
+
+**As built (2026-11-26):**
+- **`crates/kaava-statusline`** (serde and `serde_json` only). Its library is the whitelist as typed structs (`Sample`, with `deny_unknown_fields`, so a file with any other key is refused on read); its binary is the command.
+  - Writes go through a temporary file and a rename, one file per session (`<session_id>.json`). The id must be `[A-Za-z0-9_-]{1,128}` and not a Windows device name.
+  - A value of the wrong type is left out, never guessed. Input over 1 MiB, or not JSON, writes nothing.
+  - `--tee` copies stdin to stdout byte for byte. `--then <program> <args>…` runs the program directly (no shell), feeds it the same stdin from a thread, inherits stdout and stderr, and exits with its code (32 bits whole; 127 if it can't start). `--dir` is for tests.
+- **How the user's own status line is kept** (`usage/snippet.rs`, read-only). Claude Code 2.1.330's own rules, read from its bundled code, decide the form: a status line runs through Git Bash when Git Bash is found (`CLAUDE_CODE_GIT_BASH_PATH`, then `C:\Program Files\Git\bin`, then `(x86)`, then beside the git on `PATH`), else through PowerShell (`-Command`).
+  - **Git Bash:** `kaava-statusline --tee | <theirs>`, so their command runs in Claude's own shell exactly as before. A list or a comment (`;` `&` `|` `#` or a newline) is wrapped as `{ <theirs>⏎}`. A first word ending in `.sh` gets the `bash ` Claude would have added. The exe path takes forward slashes, and single quotes when it has a space, with no backslash anywhere.
+  - **PowerShell:** `kaava-statusline --then <theirs>`, for a plain command only (PowerShell parses its words as before). A pipeline, a script block, a redirection, a `.ps1` run by name, or quotes of both kinds is refused with a note, never guessed.
+  - Their other `statusLine` keys (`padding`, `refreshInterval`) are kept. A status line that already runs `kaava-statusline` is shown as it is. Unreadable settings offer nothing. With no status line, the shim runs alone, and the note says the line will be empty.
+- **The reader** (`usage/statusline.rs`): `Exact` keeps one account-wide series per window (5-hour, weekly, spend), from every session's samples.
+  - A window is dropped at its `resets_at`. A sample without a window keeps that window's last point until its reset. Resets within 5 minutes of each other count as one window.
+  - `points()` gives the last 15 minutes of the current window plus its latest point, however old ("as of").
+  - `scan()` reads a file only when its size or write time changed, and only a file named after its session. `sweep()` deletes samples not written for 24 h and temporaries older than an hour. `watch()` is the folder's change notification (wiring is Task 5).
+- **Bundling:** `prepare-supervisor.mjs` builds `kaava-statusline` (its exe only, not the test stand-in) with the supervisor's profile, and a release build installs it beside the desktop exe.
+- **S5s** now also scans `usage/snippet.rs`, and a unit test greps the module for write calls.
+- **Tests:** the shim's 6 integration tests (fed recorded-shape JSON from the docs' field list, with a marker in every non-whitelisted field; a `--then` differential against a stand-in command) and 6 unit tests; 17 supervisor unit tests; 2 vitest cases. **34 mutants, all killed** (one survived at first, a misnamed file, and its test was fixed).
+- **Not done here:** U8's timing (Task 8 measures it). A cancelled run's child under `--then` is not tied to the shim with a job object: if Claude Code kills the shim, their command finishes on its own.
 
 ### Task 4: The model and the forecast
 **Files:** `usage/model.rs` (pure), `usage/prices.rs` (the pinned, dated price table; unknown models → raw tokens), `tests/usage_model.rs`.
@@ -258,6 +285,25 @@ For the limit record, the **marker** that identifies it is written down as a fix
 | F10 | An unknown model | raw tokens for it, said so; shares still computed in tokens |
 
 **Mutants:** a forecast from one sample; a percentage computed against no ceiling; the range dropped; background left out of the shares; F2 forecast after the reset. **1.5 h.**
+
+**As built (2026-11-26):** `usage/model.rs` (pure), `usage/prices.rs`, `tests/usage_model.rs`.
+- **Inputs, for Task 2's reader to feed:**
+  - `UsageEvent` `{at_ms, session, attribution, model, tokens}`, one per API message, already deduplicated. `Tokens` has five kinds, with cache writes split 5 m / 1 h as the transcripts give them. `Attribution` is `KaavaTab`, `OtherTerminal` or `Background`.
+  - `LimitHit` `{at_ms, session, window, resets_at_s}`, where `HitWindow::from_type` reads `rateLimitType`.
+  - `ExactPoint` and `SessionExact` come from `statusline.rs`.
+  - The test file reads Task 1's fixtures into these inputs, and their totals match the README's.
+- **Outputs:** §2.5's shape. `Window` has `source`, the levels, `resets_at`, `start_est`, `ceiling`, the paces with their `unit`, `forecast {at, from, to, before_reset}`, a `no_forecast` reason, `warn`, the hit (time, window, reset) and `unpriced_models`. There are also `SessionUsage`, `OtherUsage`, and `suggestions` by 15-minute share.
+- **Decisions made here:**
+  - **F2 against QF6:** at 90 % used, the warning yields to a pace that shows the reset coming first. With no pace known, 90 % still warns `imminent`.
+  - **A hit of any window is `hit`**, because no message gets through either way. A weekly hit holds until its `resetsAt`. Any other hit (including a 5-hour one, whose `rateLimitType` name is unconfirmed) holds within its window.
+  - **The Exact hit time** is counted from the last sample's time, not from now.
+  - **Unpriced models:** a model missing from the price table is counted in tokens, and the window lists it. A dollar ceiling then gives no forecast (`Unpriced`); a token ceiling still forecasts. Shares switch to tokens. A zero-usage `<synthetic>` message costs nothing and makes nothing unpriced.
+  - **The weekly window** is Claude Code's level, reset and hit only (its forecast is deferred, §9).
+- **Prices:** dated 2026-11-26, from the pricing page. Ids are matched without a `[1m]` or date suffix, and Haiku 5.5's long-prompt price applies above 100 000 prompt tokens. A test fails when a model in the fixtures has no row (Task 7's upkeep test).
+- **Not done:**
+  - Exact-mode weight fitting (least squares of percentage steps). It needs Task 2's per-model live cost steps, so the split uses the price table's dollars until then.
+  - QF5's "smoothed by the token pace": the Exact pace is the samples' slope alone.
+- **Tests:** F1 to F10 plus the range, sample-count, card-line, weekly and fixture cases (17), and 4 price tests, all seen failing against stubs first. **30 mutants, all killed** (the five planned, and 25 more: boundaries of 60 min, idle, stale, the window end and Haiku's 100 000; a rounded start or level; a learned ceiling over the user's; dollar forecasts and shares with an unpriced model; a hit ignored or held past its reset; the price table's suffix rules).
 
 ### Task 5: Wiring and the `usage` messages
 **Files:** `usage/mod.rs`, `server.rs`, `crates/kaava-ipc/src/messages.rs` (`FEATURE_USAGE`), fixtures, contract tests; `tests/usage_e2e.rs`.
