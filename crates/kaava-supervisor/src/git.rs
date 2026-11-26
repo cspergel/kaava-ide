@@ -5,14 +5,20 @@
 //! Every call:
 //! - runs the real `git.exe`, found once from `git --exec-path`, never through a shell, with no
 //!   console window;
-//! - gets `--no-optional-locks` (and `GIT_OPTIONAL_LOCKS=0`), so a read never takes `index.lock` or
-//!   refreshes the index; `-c gc.auto=0` and `-c maintenance.auto=false`, so a read never starts
+//! - gets `--no-optional-locks` (and `GIT_OPTIONAL_LOCKS=0`), so `status` never takes `index.lock`
+//!   or refreshes the index; `-c gc.auto=0` and `-c maintenance.auto=false`, so a read never starts
 //!   housekeeping; `-c core.fsmonitor=false`, so no repo-configured hook runs (the research keeps the
 //!   built-in daemon for status polling; a brief runs git a few times, so it is simply off);
 //!   `GIT_TERMINAL_PROMPT=0` and a null stdin, so git never waits for an answer;
-//! - is one of an allow-list ([`Call`]): `rev-parse HEAD`, `symbolic-ref`, `log`, `diff --stat`
-//!   (no external diff, no textconv), `status --porcelain=v2`. A revision it is given must be a
-//!   full hex object id, so nothing reaches git as an option.
+//! - is one of an allow-list ([`Call`]): `rev-parse HEAD`, `symbolic-ref`, `log`, `diff-index
+//!   --stat` (no external diff, no textconv), `status --porcelain=v2`. A revision it is given must
+//!   be a full hex object id, so nothing reaches git as an option.
+//!
+//! Never porcelain `git diff` against the worktree: when it finds files whose stat info is stale
+//! but whose content is unchanged (after a checkout, a build, an editor's save), it rewrites
+//! `.git/index` afterwards, `--no-optional-locks` and `GIT_OPTIONAL_LOCKS=0` notwithstanding
+//! (git 2.51.1; the repo-safety harness's S1p, docs/plans/2026-11-26-repo-safety-harness.md).
+//! Plumbing `diff-index` prints the same `--stat` and writes nothing.
 
 use std::{
     ffi::OsString,
@@ -31,7 +37,7 @@ pub enum Call {
     Branch,
     /// `log --format=%h %s -n <max> <base>..HEAD`: the commits since `base`.
     Log { base: String, max: u32 },
-    /// `diff --stat <base>`: what changed since `base`, the worktree included.
+    /// `diff-index --stat <base>`: what changed since `base`, the worktree included.
     DiffStat { base: String },
     /// `status --porcelain=v2 --branch`.
     Status,
@@ -51,7 +57,7 @@ impl Call {
             Call::Head => vec!["rev-parse".into(), "--verify".into(), "-q".into(), "HEAD".into()],
             Call::Branch => vec!["symbolic-ref".into(), "--short".into(), "-q".into(), "HEAD".into()],
             Call::Log { base, max } if rev(base) => vec!["log".into(), "--no-color".into(), "--format=%h %s".into(), format!("-n{max}"), format!("{base}..HEAD"), "--".into()],
-            Call::DiffStat { base } if rev(base) => vec!["diff".into(), "--no-color".into(), "--no-ext-diff".into(), "--no-textconv".into(), "--stat".into(), base.clone(), "--".into()],
+            Call::DiffStat { base } if rev(base) => vec!["diff-index".into(), "--no-color".into(), "--no-ext-diff".into(), "--no-textconv".into(), "--stat".into(), base.clone(), "--".into()],
             Call::Status => vec!["status".into(), "--porcelain=v2".into(), "--branch".into()],
             Call::Log { .. } | Call::DiffStat { .. } => return None,
         })
@@ -129,6 +135,9 @@ mod tests {
         let c = command(Path::new("git"), Path::new("."), &Call::DiffStat { base: SHA.into() }).unwrap();
         let argv: Vec<String> = argv(&c).into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(argv.contains(&"--no-ext-diff".into()) && argv.contains(&"--no-textconv".into()), "{argv:?}");
+        // Plumbing: porcelain `diff` rewrites the index on stale stat info (the module comment).
+        assert_eq!(argv[9], "diff-index", "{argv:?}");
+        assert!(!argv.contains(&"diff".into()), "{argv:?}");
     }
 
     /// A revision that is not a full object id (an option, a range, a path) never reaches git.

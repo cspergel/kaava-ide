@@ -375,7 +375,8 @@ async fn the_brief_tells_what_changed_since_the_start_and_takes_no_lock() {
     git(&repo, &["config", "user.email", "t@example.invalid"]);
     git(&repo, &["config", "user.name", "t"]);
     std::fs::write(repo.join("a.txt"), "one\n").unwrap();
-    git(&repo, &["add", "a.txt"]);
+    std::fs::write(repo.join("stale.txt"), "same\n").unwrap();
+    git(&repo, &["add", "a.txt", "stale.txt"]);
     git(&repo, &["commit", "-q", "-m", "first commit"]);
     let (child, ep) = w.start();
     let mut c = connect(&ep).await;
@@ -395,7 +396,12 @@ async fn the_brief_tells_what_changed_since_the_start_and_takes_no_lock() {
     c.input(id, "die\r").await;
     c.expect(|m| matches!(m, ServerMsg::Exited { session_id, .. } if *session_id == id)).await;
 
+    // Stale stat info, content unchanged (a checkout, a build, an editor's save): porcelain `git diff`
+    // rewrites the index on this, whatever --no-optional-locks says (repo-safety S1p).
+    let later = std::time::SystemTime::now() + Duration::from_secs(10);
+    std::fs::File::options().write(true).open(repo.join("stale.txt")).unwrap().set_modified(later).unwrap();
     let index_mtime = std::fs::metadata(repo.join(".git/index")).unwrap().modified().unwrap();
+    let index_bytes = std::fs::read(repo.join(".git/index")).unwrap();
     let lock = repo.join(".git/index.lock");
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -416,6 +422,7 @@ async fn the_brief_tells_what_changed_since_the_start_and_takes_no_lock() {
     watch.join().unwrap();
     assert!(!seen.load(std::sync::atomic::Ordering::SeqCst), "index.lock appeared while the brief ran");
     assert_eq!(std::fs::metadata(repo.join(".git/index")).unwrap().modified().unwrap(), index_mtime, "the index was refreshed");
+    assert!(std::fs::read(repo.join(".git/index")).unwrap() == index_bytes, "the index was rewritten");
 
     assert!(b.saved, "{b:?}");
     assert_eq!(b.last_prompt.as_deref(), Some("hello"));
@@ -424,6 +431,7 @@ async fn the_brief_tells_what_changed_since_the_start_and_takes_no_lock() {
     assert_eq!(g.log.len(), 1, "{:?}", g.log);
     assert!(g.log[0].ends_with(" second commit after the spawn"), "{:?}", g.log);
     assert!(g.diff_stat.iter().any(|l| l.contains("a.txt")) && g.diff_stat.iter().any(|l| l.contains("b.txt")), "{:?}", g.diff_stat);
+    assert!(!g.diff_stat.iter().any(|l| l.contains("stale.txt")), "a file with only stale stat info listed: {:?}", g.diff_stat);
     assert!(g.status.iter().any(|l| l.ends_with(" a.txt")), "{:?}", g.status);
 
     // Kept sealed, and not built again while the transcript has not grown.
