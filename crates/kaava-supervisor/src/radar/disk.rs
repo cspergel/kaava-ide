@@ -149,7 +149,7 @@ mod tests {
     }
 
     fn note(ix: &TouchIndex) -> Option<Vec<SessionId>> {
-        ix.entry(&PathKey::new(A, None).unwrap()).and_then(|e| e.disk.as_ref()).map(|d| d.suspects.clone())
+        ix.entry(&PathKey::new(A, None).unwrap()).and_then(|e| e.disk).map(|d| d.suspects.clone())
     }
 
     /// The edit's own write is explained: within the window of its call or its result.

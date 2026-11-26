@@ -13,6 +13,7 @@ import type { BriefInfo, Program, RestoreMode } from '../protocol';
 import type { ToolNow } from '../spy';
 import type { RepoState } from '../repo';
 import type { ReviewMark } from '../review';
+import { NO_COLLISIONS, type Collisions } from './collisions';
 import type { PeekUi } from '../peek';
 import { storedChoice, type Theme } from '../design/theme';
 import type { TerminalFont } from '../terminalFont';
@@ -192,6 +193,11 @@ export interface Actions {
    * `resume`: the tab has ended ("Resume and send"). Offered only while `review.ask` says so.
    */
   askForChanges?(session: SessionId, resume: boolean): void;
+  // ---- The collision radar (FEATURE_COLLISIONS; state/collisions.ts; the radar plan, Task 8). Optional, as the review's. ----
+  /** Not now: `collision_dismiss` for each (a new edit of one of its files warns again). */
+  dismissCollision?(ids: readonly string[]): void;
+  /** Show both: the two side by side, the second Watch only. */
+  showBoth?(a: SessionId, b: SessionId): void;
   /** Peek and the preview grid (peek.ts; the Spy plan, Task 6), when the app has them. */
   peek?: PeekUi;
 }
@@ -311,6 +317,8 @@ export interface Store {
   model: Projects;
   /** The review cards (FEATURE_REVIEW). */
   review: ReviewSignals;
+  /** The collision radar's collisions by id (FEATURE_COLLISIONS; main.ts writes them, paced: state/collisions.ts). */
+  collisions: Signal<Collisions>;
   /**
    * Each watched folder's repository (FEATURE_REPO; repo.ts writes it): null outside a repository,
    * absent until the supervisor says.
@@ -418,6 +426,7 @@ export function createStore(
       current: signal<{ session: SessionId; review: Record<string, unknown> } | null>(null),
       approving: signal<SessionId | null>(null),
     },
+    collisions: signal<Collisions>(NO_COLLISIONS),
     titleOf,
     feed(event) {
       if (event.type === 'signals' && event.signals.title !== undefined) titleOf(event.session).value = event.signals.title;

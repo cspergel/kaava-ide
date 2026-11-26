@@ -43,6 +43,10 @@ import type { SessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
 import { FEATURE_SPY, spyFeed, spyMsg, type SpyServerMsg } from './spy';
 import { FEATURE_COMPOSE, FEATURE_REVIEW, reviewMsg, takeReview } from './review';
+import { effect } from '@preact/signals';
+import { FEATURE_COLLISIONS, NO_COLLISIONS, collisionFeed, collisionMsg, hasBanner, type Banner, type CollisionActions } from './state/collisions';
+import { CollisionStrips } from './ui/collisionStrip';
+import { clockTime } from './ui/names';
 import { bindTabState, tabParts } from './ui/tabState';
 import { ARRANGEMENT_FOR, BOXES, arrange, boxInset, keyArrangement, nearestPane, openSplit, paneOf, removePaneAt, replacePane, setLocked, typeIn, watchOnly, type Arrangement, type Direction, type PaneIndex, type Split } from './split';
 import { chipColour, chipFor } from './state/chips';
@@ -308,6 +312,8 @@ let watchingLinks = false;
 let watchingSpy = false;
 /** `watch_reviews` sent on this connection (the review cards plan, Task 7). */
 let watchingReviews = false;
+/** `watch_collisions` sent on this connection (the radar plan, Task 8). */
+let watchingCollisions = false;
 /** Tabs a Resume came from: read-only, "Before · " in their name, until dismissed (D9). */
 const before = new Set<Tab>();
 const kittySupported = (): boolean => features.includes(FEATURE_KITTY);
@@ -765,6 +771,7 @@ function createTab(info: SessionInfo): Tab {
     ...(info.alive ? {} : { ended: { code: info.exit_code, ...(info.restored?.lost ? { lost: true } : {}) } }),
   });
   syncSessions();
+  syncStrips(); // a collision that came before its tab (nothing to do while there is none)
   return tab;
 }
 
@@ -872,6 +879,7 @@ function fitTab(tab: Tab): void {
 const paneResized = (tab: Tab): boolean => tab.pane.clientWidth !== tab.fittedTo.w || tab.pane.clientHeight !== tab.fittedTo.h;
 
 function removeTab(tab: Tab): void {
+  strips.forget(tab);
   tab.unbind();
   before.delete(tab);
   webglOps.release(tab);
@@ -1574,6 +1582,10 @@ function restore(sessions: SessionInfo[]): void {
     watchingSpy = true;
     send(spyMsg.watchSpy());
   }
+  if (features.includes(FEATURE_COLLISIONS) && !watchingCollisions) {
+    watchingCollisions = true;
+    send(collisionMsg.watch());
+  }
   if (features.includes(FEATURE_REVIEW) && !watchingReviews) {
     watchingReviews = true;
     send(reviewMsg.watch());
@@ -1849,6 +1861,14 @@ function onServer(m: ServerMsg): void {
     case 'repo':
       repoWatch.onRepo(m);
       break;
+    // The collision radar (state/collisions.ts). `touched_files` has no reader yet (the Isolate
+    // preview's and the review's).
+    case 'collision':
+    case 'collision_cleared':
+      takeCollision(m);
+      break;
+    case 'touched_files':
+      break;
     // The review cards (review.ts).
     case 'review_mark':
     case 'reviewed':
@@ -1912,6 +1932,8 @@ async function connect(via: Via): Promise<void> {
   watchingLinks = false;
   watchingSpy = false;
   watchingReviews = false;
+  watchingCollisions = false;
+  store.collisions.value = NO_COLLISIONS; // the supervisor sends them all again on `watch_collisions`
   reviewFeatures(); // none until the welcome: every card closes and its mark goes
   peekHub.reset(false);
   ws.addEventListener('open', () => send(msg.hello(token)));
@@ -2085,6 +2107,12 @@ const actions: Actions = {
     if (ok) send(msg.clearSaved());
   },
   feed: (event) => store.feed(event),
+  // The collision radar (state/collisions.ts): Not now is the supervisor's to clear (it answers
+  // `collision_cleared`, dismissed); Show both splits the two, the second Watch only.
+  dismissCollision: (ids) => {
+    if (link === 'open' && features.includes(FEATURE_COLLISIONS)) for (const id of ids) send(collisionMsg.dismiss(id));
+  },
+  showBoth: (a, b) => showBoth(a, b),
   // The review cards (review.ts): one card open at a time; Approve once (the card guards it too).
   // `review.on` only while this connection's supervisor offers them (`send` drops what a closed
   // socket can't take).
@@ -2277,6 +2305,76 @@ function reviewFeatures(): void {
   r.approving.value = null;
   r.marks.value = new Map();
 }
+
+// ---- The collision radar (the radar plan, Task 8; state/collisions.ts): a banner above each ----
+// colliding terminal (ui/collisionStrip.ts places it; ui/Collision.tsx, its own lazy chunk, draws
+// it), the tab's word, the rail's line, the queue. The messages are paced into the store
+// (collisionFeed: one write per round, at most two a second, no timer while idle).
+const takeCollision = collisionFeed(() => store.collisions.peek(), (c) => (store.collisions.value = c), {
+  now: () => performance.now(),
+  set: (fn, ms) => setTimeout(fn, ms),
+  clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+});
+
+/**
+ * What the banner offers. **The hooks for the actions not built yet** go here, and each shows once
+ * the supervisor lists its feature (state/collisions.ts `offered`):
+ * - `isolate(session)`: the radar plan's Task 7 (FEATURE_ISOLATE). It opens the Isolate popover
+ *   (ui/IsolatePopover.tsx, in the `collision` chunk), which sends `isolate_check` and then
+ *   `isolate` with the prompt as the user left it.
+ * - `interrupt(session)` and `hold(session, on)`: Task 6 (FEATURE_INTERRUPT), on the master
+ *   controller's send primitive. They send `interrupt` (Esc, Working sessions only: the banner
+ *   lists only those) and `set_hold`.
+ */
+const collisionActions: CollisionActions = {
+  dismiss: (ids) => actions.dismissCollision?.(ids),
+  open: (id) => {
+    const t = tabs.get(id);
+    if (t) activate(t);
+  },
+  showBoth: (a, b) => showBoth(a, b),
+};
+
+/** Show both (the queue's, the banner's): `a` and `b` side by side, `b` Watch only. */
+function showBoth(a: SessionId, b: SessionId): void {
+  const ta = tabs.get(a);
+  const tb = tabs.get(b);
+  if (!ta || !tb || ta.orphan || tb.orphan) return;
+  if (ta.project !== tb.project) return activate(ta);
+  if (ta.project !== active?.project) activate(ta);
+  showSplit(setLocked(openSplit('side', ta, tb), 1, true), ta, shownTabs());
+}
+
+const sessionTitle = (id: SessionId): string => store.sessions.peek().find((s) => s.id === id)?.title ?? `S${String(id).padStart(2, '0')}`;
+
+// The banner's chunk (its words, its look, the strip's track): loaded the first time something
+// collides, and before the first strip goes up, so the strip's one refit happens with its CSS in.
+let bannerChunk: typeof import('./ui/Collision') | null = null;
+let bannerLoading = false;
+function drawBanner(el: HTMLElement, b: Banner | null): void {
+  const env = { name: sessionTitle, time: clockTime, isWorking: (id: SessionId) => store.status.peek().sessions.get(id)?.state === 'working', features, actions: collisionActions };
+  bannerChunk?.renderBanner(el, b && bannerChunk.propsFor(b, env));
+}
+
+const strips = new CollisionStrips<Tab>({ refit: fitTab, render: drawBanner });
+function* stripPanes(): Generator<readonly [Tab, { pane: HTMLElement; session: SessionId; shown: boolean }]> {
+  for (const t of order) yield [t, { pane: t.pane, session: t.view.info.session_id, shown: isShown(t) }];
+}
+function syncStrips(): void {
+  const book = store.collisions.peek();
+  if (bannerChunk) return strips.sync(book, stripPanes);
+  // Nothing to show yet (a strip can only be up once the chunk is in): nothing at all to do.
+  if (bannerLoading || !hasBanner(book)) return;
+  bannerLoading = true;
+  void import('./ui/Collision').then((m) => {
+    bannerChunk = m;
+    syncStrips();
+  });
+}
+effect(() => {
+  void store.collisions.value;
+  syncStrips();
+});
 
 // The Build Map (the controller plan, M1.6): each shown project's plan file watched while the
 // supervisor offers it (state/plans.ts `sync`; `connect` at each welcome and close).

@@ -11,6 +11,7 @@ import { Icon } from './icons';
 import { alertLine, clockTime, projectName, sessionName } from './names';
 import { Popover, rectOf, type CloseReason } from './Popover';
 import { Glyph } from './StateBadge';
+import { PillCollisions, QueueCollisions, queueCollisions } from './QueueCollisions';
 
 interface Props {
   store: Store;
@@ -47,12 +48,14 @@ export function StatusPill({ store }: Props): JSX.Element | null {
   if (v.bell > a.seen && Date.now() - a.at >= DELAY_ARRIVAL_GAP) a.at = Date.now();
   a.seen = v.bell;
   const parts = counts(v);
-  if (parts.length === 0) return null;
+  const collisions = queueCollisions(store).length;
+  if (parts.length === 0 && collisions === 0) return null;
   return (
     <button type="button" class="pill" data-opens="queue" aria-label={`Attention: ${v.pill}`} aria-haspopup="dialog" onClick={(e) => toggleQueue(store, e.currentTarget)}>
+      <PillCollisions n={collisions} />
       {parts.map((c, i) => (
         <span class="grp" key={c.state}>
-          {i > 0 && <span class="dot-sep"> · </span>}
+          {(i > 0 || collisions > 0) && <span class="dot-sep"> · </span>}
           {c.state === 'needsYou' ? <Glyph key={a.at} state="needsYou" class={Date.now() - a.at < 2 * DUR_PULSE ? 'arrive' : undefined} /> : <Glyph state={c.state} />}
           {`${c.n} ${c.words}`}
         </span>
@@ -145,7 +148,8 @@ const TABS: Array<{ tab: QueueTab; label: string }> = [
 export function AttentionQueue({ store, actions, overlay, onClose }: Props & { overlay: Extract<Overlay, { kind: 'queue' }>; onClose: (reason: CloseReason) => void }): JSX.Element {
   const [tab, setTab] = useState<QueueTab>(overlay.tab);
   const q = store.status.value.queue;
-  const n: Record<QueueTab, number> = { needsYou: q.needsYou.length, finished: q.failed.length + q.finished.length, working: q.working.length };
+  const colls = queueCollisions(store).length;
+  const n: Record<QueueTab, number> = { needsYou: q.needsYou.length + colls, finished: q.failed.length + q.finished.length, working: q.working.length };
   const groups: Array<[string, QueueItem[]]> =
     tab === 'needsYou'
       ? [['Needs you', q.needsYou], ['Failed', q.failed], ['Finished while you were away', q.finished]]
@@ -188,7 +192,8 @@ export function AttentionQueue({ store, actions, overlay, onClose }: Props & { o
         </button>
       </div>
       <div class="q-body" role="tabpanel">
-        {shown.length === 0 && <p class="q-empty">{tab === 'working' ? 'No agent is working.' : 'Nothing needs you.'}</p>}
+        {tab === 'needsYou' && <QueueCollisions store={store} actions={actions} done={() => onClose('done')} />}
+        {shown.length === 0 && !(tab === 'needsYou' && colls > 0) && <p class="q-empty">{tab === 'working' ? 'No agent is working.' : 'Nothing needs you.'}</p>}
         {shown.map(([title, items]) => (
           <section key={title} aria-label={title}>
             <h5 class="q-group">{title}</h5>

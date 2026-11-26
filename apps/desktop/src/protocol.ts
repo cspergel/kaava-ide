@@ -92,6 +92,7 @@
 import { parseSpy, type SpyClientMsg, type SpyServerMsg } from './spy';
 import { parseRepoMsg, type RepoClientMsg, type RepoMsg } from './repo';
 import type { ReviewClientMsg, ReviewServerMsg } from './review';
+import { parseCollisionMsg, type CollisionClientMsg, type CollisionServerMsg } from './state/collisions';
 import { parsePeek, type PeekClientMsg, type PeekMsg } from './peek';
 // The composer (FEATURE_COMPOSE): compose.ts.
 import { parseReceipt, type ComposeClientMsg, type ReceiptMsg } from './compose';
@@ -200,6 +201,8 @@ export type ClientMsg =
   | RepoClientMsg
   // The review cards (FEATURE_REVIEW): review.ts.
   | ReviewClientMsg
+  // The collision radar (FEATURE_COLLISIONS): state/collisions.ts.
+  | CollisionClientMsg
   // Peek (FEATURE_PEEK): peek.ts.
   | PeekClientMsg
   // The composer (FEATURE_COMPOSE): compose.ts.
@@ -232,6 +235,8 @@ export type ServerMsg =
   | RepoMsg
   // The review cards (FEATURE_REVIEW): review.ts.
   | ReviewServerMsg
+  // The collision radar (FEATURE_COLLISIONS): state/collisions.ts.
+  | CollisionServerMsg
   // Peek (FEATURE_PEEK): peek.ts.
   | PeekMsg
   // The composer (FEATURE_COMPOSE): compose.ts.
@@ -500,6 +505,11 @@ export function parseServerMsg(text: string): ServerMsg | null {
       return isId(m.session_id) && isTime(m.at) ? (m as ServerMsg) : null;
     case 'review':
       return isId(m.session_id) && isObj(m.review) ? (m as ServerMsg) : null;
+    // The collision radar (FEATURE_COLLISIONS): state/collisions.ts.
+    case 'collision':
+    case 'collision_cleared':
+    case 'touched_files':
+      return parseCollisionMsg(m);
     // Peek (FEATURE_PEEK): peek.ts.
     case 'peek':
       return parsePeek(m);
