@@ -171,6 +171,8 @@ export interface Actions {
   feed(event: StatusEvent): void;
   /** Asks for a child agent's last tool calls (its detail popover; the Spy plan, Task 5). */
   spyDetail(session: SessionId, child: string): void;
+  /** Customize → Show the tour: the first-run tour from stop 1, whether or not it was seen (src/tour). */
+  showTour?(): void;
 }
 
 /** Where a popover hangs from: its trigger's box (getBoundingClientRect), or none (the toast's corner). */

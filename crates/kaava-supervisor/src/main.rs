@@ -92,16 +92,10 @@ async fn run(state_dir: &Path) -> Result<()> {
 
     // The state database, opened by this supervisor alone (it holds the lock). If it cannot be
     // opened, sessions still run, with nothing saved.
+    let opening = Instant::now();
     let store = match state::Store::open(state_dir) {
         Ok(store) => {
-            let o = store.opened();
-            eprintln!(
-                "state.db open: schema {}{}{}{}",
-                o.version,
-                if o.created { ", new" } else { "" },
-                if o.quick_checked { ", checked after an unclean end" } else { "" },
-                if o.read_only { ", read-only" } else { "" }
-            );
+            eprintln!("{}", open_line(store.opened(), opening.elapsed()));
             Some(Arc::new(store))
         }
         Err(e) => {
@@ -348,5 +342,33 @@ mod console {
             bail!("SetConsoleCtrlHandler failed: {}", std::io::Error::last_os_error());
         }
         Ok(())
+    }
+}
+
+/// The log's line for the state database's open: its schema, what happened, and how long the open,
+/// migration and key unwrap took (E4).
+fn open_line(o: &state::Opened, took: Duration) -> String {
+    format!(
+        "state.db open: schema {}{}{}{}, in {:.1} ms",
+        o.version,
+        if o.created { ", new" } else { "" },
+        if o.quick_checked { ", checked after an unclean end" } else { "" },
+        if o.read_only { ", read-only" } else { "" },
+        took.as_secs_f64() * 1000.0
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The open line names the schema, what happened, and how long the open took (E4's open,
+    /// migrate and key unwrap; the UI perf harness reads it, ui-perf-lib `supervisorOpenMs`).
+    #[test]
+    fn the_open_line_says_how_long_the_open_took() {
+        let new = state::Opened { created: true, version: 1, ..state::Opened::default() };
+        assert_eq!(open_line(&new, Duration::from_micros(12_540)), "state.db open: schema 1, new, in 12.5 ms");
+        let checked = state::Opened { version: 1, quick_checked: true, ..state::Opened::default() };
+        assert_eq!(open_line(&checked, Duration::from_millis(61)), "state.db open: schema 1, checked after an unclean end, in 61.0 ms");
     }
 }

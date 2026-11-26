@@ -13,10 +13,10 @@
       <!-- Kaava's own title bar (the window has no native frame): every part of it that is not a
            control drags the window, and a double-click there maximizes it (Tauri's drag region). -->
       <header id="topbar" class="topbar" data-tauri-drag-region="deep"></header>
-      <nav id="sidebar" class="sidebar" aria-label="Workspaces"></nav>
+      <nav id="sidebar" class="sidebar" aria-label="Workspaces" data-tour="projects"></nav>
       <section class="work">
         <div id="header" class="header"></div>
-        <div class="tabrow">
+        <div class="tabrow" data-tour="tabs">
           <div id="tabs" class="tabs" role="tablist" aria-label="Sessions"></div>
           <div id="tab-actions" class="tab-actions"></div>
         </div>
@@ -30,7 +30,7 @@
           </section>
         </div>
       </section>
-      <aside id="rail" class="rail" aria-label="Sessions of this project"></aside>
+      <aside id="rail" class="rail" aria-label="Sessions of this project" data-tour="agents"></aside>
       <footer class="statusbar"><span id="status" class="sb">Starting…</span><div id="statusbar" class="sb-main"></div></footer>
     </div>
     <div id="overlays"></div>

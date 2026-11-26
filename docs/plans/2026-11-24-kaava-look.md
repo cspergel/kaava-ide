@@ -1440,15 +1440,15 @@ The chrome (Tasks 5–12) can start before Task 3 ends: the status model's fallb
 
 | Surface (DESIGN) | Why not now | Where it goes |
 |---|---|---|
-| Layout, split arrangement and Previews remembered **per project** (§4, §7b) | needs persisted layout state; one global preset is kept in `localStorage` meanwhile | Phase 1: persistence, "layout restore" |
+| Layout, split arrangement and Previews remembered **per project** (§4, §7b) | needs persisted layout state; one global preset is kept in `localStorage` meanwhile | Phase 1: persistence, "layout restore". **Closed:** each project's own split and preset (`e142a7a`), kept across a relaunch (Phase 1 Tasks 4 and 6) |
 | Projects with no live session beyond the 10 recent folders; project grouping, worktrees, binders | needs the project model research | Phase 1: "R: project model", binders |
 | Done / Failed alerts surviving a UI reload or reboot | alerts live in the UI's memory; nothing about sessions is stored | Phase 1: persistence |
-| Window size and position restored | found in the hands-on test; part of layout restore | Phase 1 |
+| Window size and position restored | found in the hands-on test; part of layout restore | Phase 1. **Closed:** Phase 1 Task 5 (gate E15) |
 | Lead / subagents / teammates, progress "2/5", Team Controls in the rail (§2, §8) | needs Claude's transcripts, read-only | Phase 1: "R: Claude Code sessions" (Spy) |
-| Disconnected / resumable banner and Resume (§8, terminal panel) | needs session recovery | Phase 1: session recovery |
+| Disconnected / resumable banner and Resume (§8, terminal panel) | needs session recovery | Phase 1: session recovery. **Closed in part:** Resume, Fork, Choose conversation… and the brief on an ended Claude tab (Phase 1 Tasks 11 and 12); no banner |
 | **Build Map** and its header chip (§7d) | needs the plan file watcher (`docs/BUILD-PLAN.md`, decided row 19), git and test results per project | Phase 1, with binders |
 | Collision banner, Isolate this session, the checkout chip (§7c) | detection needs the Spy; worktrees need the repo-safety research | Phase 0 "R: repo safety", then Phase 1 |
-| Three- and four-pane splits, pane resize | Q2 scopes split to two panes | Phase 1: tabs and splits |
+| Three- and four-pane splits, pane resize | Q2 scopes split to two panes | Phase 1: tabs and splits. **Closed:** three- and four-pane splits (`b743f47`); pane resize still to come |
 | Peek and the preview grid (§6) | need a screen subscription at ≤ 4 fps (a new protocol message, the supervisor already holds every screen) | the step after this one |
 | Command palette, Insert panel (§9) | nothing built here is reachable only through them | with Customize's next rows |
 | Team message field, Start, plan preview, Strategy Studio (§3, §5) | need agent-team routing and playbooks | later, after transcripts |

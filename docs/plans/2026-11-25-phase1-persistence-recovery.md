@@ -1082,6 +1082,93 @@ Also: the clean release-supervisor builds for the crates' cost ("New crates"). N
 11. **Speed:** switching to restored tabs feels like switching to live ones, and typing in a continued shell is as before.
 12. **The questions below,** answered.
 
+**The hands-on list, as of main `0b4b474`,** is `docs/hands-on/phase1.md`. It covers the 12 items above and adds the work merged beside this plan:
+- each project's own split and preset;
+- New isolated session;
+- four panes and swapping;
+- the folder picker;
+- a monitor unplugged.
+
+**Gates measured in Task 13** (2026-11-25, 20:28-22:20 EST; the PC quiet, other lanes waiting):
+- **Bins:**
+  - `perftest-9d5847a-hw` (the branch point with Task 0's mark) against `perftest-0b4b474-hw` (main). Each was built in a cargo target of its own, with the harness's window setting (below).
+  - `-ToolBin` was the head's, so both bins ran exactly the same load. Task 9's round gave each bin its own tools.
+- **The series:** `ui-perf.ps1 -Scratch kaava-p1 -Case whole,signals,idle,idlewake,startup,g7,echo,bundle -Rounds 4 -StartupState restore20`, alternated round by round. 51 runs: 48 counted, 3 retried for the user's input.
+- **The foreground guard:** 0 ms in front, 0 ms on a monitor, no kill-switch.
+- **E16 and E17** were measured right after, with no UI.
+- **The K-series** (K1/K2 against the look's bins, K3's split shows, the 3/4-pane gates, K4) is left for one combined round on the final main (the coordinator's decision).
+
+| Gate | Baseline 9d5847a | Head 0b4b474 | Budget | Verdict |
+|---|---|---|---|---|
+| E1 `whole`: overhead / supervisor / UI | 6.36 / 2.67 / 3.77 | 7.10 / 3.11 / 3.90 | +0.3 / +0.3 / +0.2 | **FAIL:** +0.74 / **+0.44** / +0.13. The supervisor's rise is steady round by round (+0.47, +0.44, +0.54, +0.44); the overhead's is not (−0.25, +1.30, −0.18, +1.09). Task 9 had +0.21, and Tasks 10-11 +0.04 (the Kaava look's 4ac6539 round). Being looked into |
+| E1 `signals`: overhead / supervisor / UI | 7.36 / 3.02 / 4.51 | 7.59 / 2.87 / 4.71 | +0.3 / +0.3 / +0.2 | **PASS** (+0.23 / −0.15 / +0.20, the UI at the budget). The stand-in writes no pid files yet (Task 10's "not built") |
+| E2 supervisor context switches/s, 9 idle shells | 0.03 | 0.07 | ≤ baseline + 1 | **PASS**. 0 saves and 0 saver wakeups while nothing changes: `state_saves.rs` |
+| E2 / K2 unfocused: frames, recalcs, layouts, fits, renders | 0 / 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 / 0 | 0 | **PASS** (UI focused 1.12 → 1.51, unfocused 0.62 → 0.55) |
+| E3 echo, idle p95 / p99 (ms) | 0.27 / 0.33 | 0.27 / 0.33 | ≤ 1 / ≤ 5 | **PASS**, saving on |
+| E3 echo, flood p95 / p99 (ms) | 0.17 / 0.22 | 0.19 / 0.24 | ≤ 15 / ≤ 50 | **PASS**, saving on |
+| E3 save, under the `sessions` lock: 10 000-line Claude-like / a flood tab holding lines back | — | 0.58 / 1.24 ms median (max 0.67 / 1.92) | ≤ 2 / ≤ 7 ms | **PASS** (`state_bench.rs`, release; snapshot 1.1 MB raw, 188 000 bytes held) |
+| E3 save, off the lock (zstd + GCM + SQLite) | — | 0.70 ms median (max 0.96), 62 KB stored | ≤ 3 ms | **PASS** |
+| E4 launch to first drawn output (ms) | 662 (625-1064), no restore | 1053 (748-1216) with `restore20` (21 tabs) | ≤ baseline + 150 | **FAIL:** +391 (paired +304, +559, +112, +82). Task 9 had −97. Both the launch-to-page part (head 298-582 against 285-510) and the page part (432-724 against 340-554) grew. Being looked into |
+| G7 a restored tab's first show, etc. (ms): flood first / history / quiet 4 MiB / flood later / catch-up | 44.4 / 20.9 / 28.2 / 34.4 / 19.3 | 46.2 / 28.5 / 34.3 / 37.7 / 21.1 | ≤ 50 each | **PASS**, every case slower than the baseline |
+| E5 crash safety: 40 kills of the real supervisor under the agents load | — | 40 of 40: `integrity_check` ok; 241 saved screens checked, each one the supervisor was committing (951 commits logged), each row agreeing with its screen and each screen opening | 0 damaged, 0 torn, every screen a committed one | **PASS** (`state_supervisor_kill.rs`, 23 minutes) |
+| E5, the writer's 40 kills | — | `state_crash.rs` in the full run | as above | **PASS** |
+| E6-E15 | | the suites at the final commit (below) | all pass | **PASS** |
+| E16 disk, the head, the agents load for 600 s, every screen saved | — | 5.8 MiB written = **34.7 MiB an hour** (the process's WriteTransferCount, an upper bound); `state.db` and its WAL 4.3 MiB at the end | ≤ 400 MB an hour; ≤ 64 MiB stored | **PASS** |
+| E17 supervisor private bytes, the echo bench's `agents` scenario (20 sessions), most seen, 2 rounds | 14.9 / 14.2 MiB | 14.7 / 14.6 MiB | ≤ 130 MiB | **PASS** |
+| E17 bundle: JS gzip / CSS | 163.396 / 45.0 KB | 173.447 / 47.6 KB | +10 KB / +2 KB | **FAIL by 51 bytes / 0.6 KB.** The figure is main's whole growth since 9d5847a, not Phase 1's alone. Tasks 10, 11 and 12 add 0.26 + 0.65 + 0.79 KB gzip and 0.10 KB of CSS. Task 9's round measured +4.5 KB for Tasks 0-9, together with main's work merged by then. Since then main has added the multi-pane layouts, polish 2 and 3, and the per-project layouts. Under the per-plan reset (the user's decision), K7's new baseline is **0b4b474: JS 628 842 bytes, 173 447 gzip; CSS 47 602** |
+
+**Looking into E1 and E4** (the same night, while other lanes built: counters and short runs, no gate series, so CPU figures carry the build load's noise):
+- **E4.**
+  - **No process the restore did not need.** During a `restore20` launch the head started 21 `powershell.exe` and 21 `OpenConsole.exe` (the shells continued, plus the startup case's own) and 6 WebView2 processes. No `git.exe`: Task 12's git runs only at a Claude tab's spawn and for a brief, and lane B's worktree code only for "New isolated session".
+  - **`4ac6539` against `0b4b474`, 3 alternated `startup` runs each with `restore20`:** 759 / 734 / 776 ms against 760 / 740 / 1947 ms. That is the same, but for one run whose page part took 1546 ms.
+  - **In the series,** three of the head's four runs had a slow launch-to-page part (497, 493, 583 ms, against about 300 elsewhere), and two a slower page part.
+  - So no change since `4ac6539` explains it. What remains is a slow start now and then, in both parts. It is not yet known whether that comes from the restore or from the machine.
+  - **The harness now measures the parts:** `E4.preMs` (launch to page), `E4.pageMs` (page to mark), and `E4.openMs`, the supervisor's own open, migrate and key unwrap. That last one is gated at 20 ms and was not measured before; it comes from the supervisor's open line, which now says how long the open took.
+  - **Proposed:** E4 over 8 rounds in the quiet round, with the parts.
+- **E1's supervisor.**
+  - **Nothing on the output path has changed since `4ac6539`.** `server.rs` gained the isolated-session and brief messages only, `session.rs` gained the spawn-time git and the worktree, and no dependency moved.
+  - **The supervisor alone** (whole's load, no UI, 60 s after 25 s): base 2.29 / 2.44, `4ac6539` 2.11 / 2.44, head 2.29 / 2.68, and head with Tabs (no screens saved) 2.86 / 2.21. No difference beyond the noise. I/O: the saver's 2.5-3 writes and about 5 KiB a second; reads alike.
+  - **With the UI** (`whole`, 2 rounds, three bins): base 2.93, `4ac6539` 2.65, head 3.15.
+  - So the steady +0.44 of the quiet series is Phase 1 as a whole against no persistence, Tasks 0-11, rather than anything since. Task 9 measured +0.21 for Tasks 0-9, and the look's round +0.04 for Tasks 10-11.
+  - **Proposed:** in the quiet round, the head with `-RestoreMode tabs` beside the head and the baseline. The difference is the screen saver's share, and what is left over is the persist and link traffic.
+
+Two findings came out of the setup:
+- **tao ignores a window position on no monitor.** The harness's window was built at its default place (256,256) for about 80 ms. It is now built at the corner past the rightmost monitor.
+- **A shared cargo target can mix trees.** Cargo keys a workspace crate's build without its absolute path, so two trees of the same crates can reuse each other's builds. 008bf9a's supervisor was compiled against 0b4b474's `kaava-ipc` and failed. The Kaava look's bins were checked: `a3b83db` and `f21c653` took 008bf9a's supervisor and engine, but those three commits have the same `crates` and `vendor`. `4ac6539` compiled its own workspace crates and took the vendored engine, which is unchanged. So the earlier comparisons stand.
+
+**Tests at the final commit** (`phase1-task13`):
+- `cargo test --workspace`: 742 passed, 0 failed, 26 ignored (benches and the long runs, run by name).
+- Desktop: 1 236 passed, 5 skipped.
+- `build_tokens.py --check` 0 failing pairs; the Python tools' tests 20 passed.
+- The new tests, each seen failing first:
+  - the commit log (`snapshots.rs`: only with both variables exactly "1", ids and hashes only);
+  - the harness window's corner (`lib.rs`: one monitor at 125 %, two side by side, a tie);
+  - the guard naming a window on a monitor and leaving out a layered window never drawn (`ui-perf-lib.test.mjs`).
+- **Mutants:** 7 of 7 killed. Rust 5: the commit log on with one variable; FNV's prime changed; the log naming the compressed bytes, not the stored ones (the kill test fails at round 0); the corner of the leftmost monitor; the corner in physical units. Harness 2: the layered window counted; the window on a monitor not named.
+
+**As built (Task 13):**
+- **The kill test** (`tests/state_supervisor_kill.rs`, `#[ignore]`, run by name):
+  - The real supervisor runs on a scratch state folder under the agents load: 8 claude-like sessions and a flood, plus 4 shells that write a 1 s burst every 3.5 s, so saves are frequent.
+  - It is ended by `TerminateProcess` (on the test's own child handle) at a random 2–40 s, 40 times. Between rounds it starts again on the same folder.
+  - After each kill:
+    - `integrity_check` is ok;
+    - every saved screen's bytes hash to one the supervisor logged just before committing it;
+    - each screen's `last_saved_offset` is its own offset;
+    - every screen opens (its seal covers the record's columns).
+  - The log line is test-only: `snapshots::log_commit`, on only with `KAAVA_TEST=1` and `KAAVA_TEST_COMMITS=1`. It names the session id and the FNV-1a hash of the stored bytes, never the screen. It is written just before the commit, so a row found after a kill is always one the log named.
+- **E3's bench** (`tests/state_bench.rs`, `#[ignore]`, release) is the plan's `kaava-state-bench`, as a test rather than a binary.
+  - Under the lock it times what `Session::save_snapshot` does: settle the engine, then take its snapshot. Off the lock it times `snapshots::store` (zstd, GCM, SQLite) on a scratch `state.db`. Each figure is the median of 31.
+  - The cases are a 10 000-line Claude-like session at 160x45, and a flood holding plain lines back (`feed_deferred`, 188 000 bytes held).
+- **The harness, safer:**
+  - `KAAVA_HARNESS_WINDOW` now builds the harness's window at the bottom-right corner of the monitor that reaches furthest right (`corner_past_monitors`). tao keeps a window's position only if it is on a monitor, edges included; otherwise it builds the window at its default place. That is why 996f969's position past every monitor appeared at 256,256 for about 80 ms. The window is then moved where the harness asked.
+  - The guard names, read-only, each window of the run that comes onto a monitor (class, main or not, extended style, rectangle). It no longer counts a layered window that never had its attributes set, since Windows never draws one. The 18x18 helper window of the single-instance plugin (`<identifier>-sic`, `WS_VISIBLE` and `WS_EX_LAYERED` at 0,0) was the head's "92 ms on a monitor".
+- **The baselines carry the same harness-only setting.** It is a backport of the change above, applied to scratch rebuilds only, under the perftest identifier and the variable, as Task 0's mark was applied to 9d5847a. Without it an old bin's window was activated at its first show:
+  - the bins build the window hidden and show it with `SW_SHOW`;
+  - once the user has been away long enough for Windows' foreground lock to lapse, that show takes the foreground;
+  - in the first try of this round, the 9d5847a bin's window was in front 126 ms in, and the guard's kill-switch stopped it at 138 ms;
+  - the round was stopped there and started again with the rebuilt bins.
+- **Each bin in a cargo target of its own** (`%TEMP%\kaava-t13-<commit>-target`). Cargo keys a workspace crate's build without its absolute path. So two trees of the same crates sharing a target can reuse each other's builds when the older tree's files are older than the build: 008bf9a's supervisor was compiled against 0b4b474's `kaava-ipc` and failed. Bins built into one shared target from several trees, such as the Kaava look's `kaava-look-target`, may hold another tree's workspace crates.
+
 ---
 
 ## Size

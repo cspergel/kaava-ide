@@ -71,6 +71,37 @@ pub(crate) fn aad_id(uuid: &str, cols: u16, rows: u16, stream_offset: u64, kitty
     format!("{uuid}|{cols}x{rows}|{stream_offset}|{kitty_flags}|{}|{width_table}", u8::from(alt_screen))
 }
 
+/// FNV-1a (64-bit) of a stored screen's bytes (`snapshots.data`): what the test-only commit log
+/// names ([`log_commit`]), and what gate E5's kill test (tests/state_supervisor_kill.rs) compares
+/// with the rows it finds.
+pub fn record_hash(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+/// Whether the test-only commit log is on: `KAAVA_TEST=1` and `KAAVA_TEST_COMMITS=1`, read once.
+fn commit_log_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| commit_log_wanted(std::env::var("KAAVA_TEST").ok().as_deref(), std::env::var("KAAVA_TEST_COMMITS").ok().as_deref()))
+}
+
+fn commit_log_wanted(test: Option<&str>, commits: Option<&str>) -> bool {
+    test == Some("1") && commits == Some("1")
+}
+
+/// The line the test-only commit log writes for a screen about to be committed: the session's id
+/// and the hash of the bytes stored, never the screen. Written just before the commit, so a row
+/// found after a kill is always one the log named (a kill between the line and the commit leaves
+/// the row before, which an earlier line named).
+pub fn commit_line(uuid: &str, record: &[u8]) -> String {
+    format!("test: committing screen {uuid} {:016x}", record_hash(record))
+}
+
+fn log_commit(uuid: &str, record: &[u8]) {
+    if commit_log_on() {
+        eprintln!("{}", commit_line(uuid, record));
+    }
+}
+
 /// Whether session `uuid`'s screen may be written now: its own saving is on, and the restore mode
 /// keeps screens.
 fn may_save(db: &mut Db, uuid: &str) -> Result<bool> {
@@ -119,6 +150,7 @@ pub fn store(db: &mut Db, uuid: &str, snap: &Snapshot) -> Result<Saved> {
     )
     .context("save a screen")?;
     tx.execute("UPDATE sessions SET last_saved_offset = ?2, last_saved_at = ?3 WHERE uuid = ?1", params![uuid, snap.stream_offset as i64, now])?;
+    log_commit(uuid, &sealed.record);
     tx.commit()?;
     let dropped = hold_to_cap(db, policy::SNAPSHOT_CAP)?;
     Ok(Saved { raw: snap.stream.len(), stored, dropped, written: true })
@@ -227,6 +259,20 @@ mod tests {
 
     fn snap(stream: Vec<u8>) -> Snapshot {
         Snapshot { stream, cols: 120, rows: 30, stream_offset: 123_456, kitty_flags: 5, alt_screen: true, width_table: 1 }
+    }
+
+    /// The test-only commit log: on only with both variables exactly "1"; its line names the
+    /// session and the stored bytes' FNV-1a hash, never the screen.
+    #[test]
+    fn the_commit_log_is_test_only_and_names_ids_and_hashes() {
+        assert!(commit_log_wanted(Some("1"), Some("1")));
+        for (t, c) in [(None, Some("1")), (Some("1"), None), (Some("0"), Some("1")), (Some("1"), Some("0")), (Some("true"), Some("1")), (None, None)] {
+            assert!(!commit_log_wanted(t, c), "{t:?} {c:?}");
+        }
+        assert_eq!(record_hash(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(record_hash(b"a"), 0xaf63_dc4c_8601_ec8c, "FNV-1a 64");
+        assert_eq!(commit_line(A, b"a"), format!("test: committing screen {A} af63dc4c8601ec8c"));
+        assert!(!commit_line(A, b"secret screen").contains("secret"));
     }
 
     #[test]

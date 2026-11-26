@@ -3,6 +3,7 @@
 // to the desktop's WebView2 over CDP (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port).
 //
 //   node ui-perf.mjs load <statedir> <bindir> <spec> <cols>x<rows> <rundir>
+//   node ui-perf.mjs setting <statedir> <key> <value>   a scratch supervisor's setting (-RestoreMode)
 //       spawns one shell session per job of <spec> (ui-perf-lib parseLoadSpec) in the supervisor of
 //       <statedir> and types its command; no client stays attached. Prints {pid, ids}.
 //   node ui-perf.mjs drive <case> <out.json> --port N --state DIR --desktop PID --sessions N
@@ -32,7 +33,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { G7_ORDERS, K4_LOAD, K4_ORDER, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePortOwners, startupMs, summarize, switchRate } from './ui-perf-lib.mjs';
+import { G7_ORDERS, K4_LOAD, K4_ORDER, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePortOwners, startupMs, startupParts, summarize, supervisorOpenMs, switchRate } from './ui-perf-lib.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const [cmd, ...rest] = process.argv.slice(2);
@@ -320,6 +321,18 @@ async function drive(kase, out, f) {
     if (!mark) throw new Error('no kaava:first-output mark within 30 s: the build has no mark, or no tab drew output');
     result.firstOutput = { launchedAt: Number(f['launched-at']), ...mark };
     M['E4.startupMs'] = startupMs(result.firstOutput);
+    const parts = startupParts(result.firstOutput);
+    M['E4.preMs'] = parts.preMs;
+    M['E4.pageMs'] = parts.pageMs;
+    // The scratch supervisor's open line (ui-perf.ps1 keeps its output in the state folder).
+    let supLog = '';
+    try {
+      supLog = readFileSync(path.join(f.state, 'supervisor.err'), 'utf8');
+    } catch {
+      /* an older harness or bin: no log */
+    }
+    const open = supervisorOpenMs(supLog);
+    if (open !== null) M['E4.openMs'] = open;
   } else if (kase === 'g7') {
     const order = G7_ORDERS[f.order ?? 'A'];
     result.order = f.order ?? 'A';
@@ -609,6 +622,16 @@ function summary(dir) {
 
 const f = flags(rest);
 if (cmd === 'load') await load(...f._);
+if (cmd === 'setting') {
+  // A setting of the scratch supervisor (ui-perf.ps1 -RestoreMode): set_setting, then a list as a
+  // fence (the supervisor handles a connection's messages in order).
+  const [state, key, value] = f._;
+  const { ws, send, waitMsg } = await supervisorSocket(state);
+  send({ type: 'set_setting', key, value });
+  send({ type: 'list' });
+  await waitMsg((m) => m.type === 'sessions' || m.type === 'error');
+  ws.close();
+}
 else if (cmd === 'drive') await drive(f._[0], f._[1], f);
 else if (cmd === 'bundle' || cmd === 'echo') {
   let r;

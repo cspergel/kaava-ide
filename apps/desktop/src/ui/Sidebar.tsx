@@ -22,6 +22,7 @@ export function Sidebar({ store, actions }: { store: Store; actions: Actions }):
           type="button"
           class="icon-btn"
           data-opens="pathbox"
+          data-tour="add"
           aria-label="Open a folder as a project"
           title="Open a folder as a project"
           aria-haspopup="dialog"

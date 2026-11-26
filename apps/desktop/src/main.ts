@@ -49,6 +49,7 @@ import { isDragRegion } from './ui/Caption';
 import { BRANCH } from './ui/icons';
 import { FALLBACK_FONT, fontOptions, isTerminalFont, sameFont, type TerminalFont } from './terminalFont';
 import { CLAUDE_HINT_KEY, TERMINAL_COLORS_KEY, resolveColors, schemesOf, storedTerminalColors, type ResolvedColors, type TerminalColors } from './terminalColors';
+import { TOUR_SEEN, firstLaunch, loadTour, tourGate } from './tour/gate';
 
 /** What ensure_supervisor and find_supervisor return: the endpoint's port and token, nothing else. */
 interface Connection {
@@ -1390,6 +1391,7 @@ function onState(m: StateMsg): void {
       }
     },
   };
+  if (firstLaunch(m)) tour.soon();
   const move = migrate(local, m);
   for (const [k, v] of move.settings) send(msg.setSetting(k, v));
   for (const k of move.remove) {
@@ -1873,7 +1875,21 @@ function applyLayout(layout: Layout): void {
   appEl.dataset.sidebar = store.collapsed.peek() ? 'collapsed' : 'full';
 }
 
+/**
+ * The first-run tour (src/tour): its chunk imported only when it shows, on a first launch or from
+ * Customize. Its dismissal writes `tour_seen`, once; a window gone (a test's) drops its timer.
+ */
+const tour = tourGate(
+  store,
+  focusTyping,
+  loadTour,
+  // Only a supervisor that keeps state starts the tour (its State) or offers it (Customize).
+  () => (send(msg.setSetting(TOUR_SEEN, '1')), link === 'open'),
+  (fn) => whenIdle(() => tabsEl.isConnected && fn()),
+);
+
 const actions: Actions = {
+  showTour: () => tour.run(),
   activate: (id) => {
     const tab = order.find((t) => t.view.info.session_id === id);
     if (tab) activate(tab);

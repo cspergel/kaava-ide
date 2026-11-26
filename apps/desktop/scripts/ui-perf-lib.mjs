@@ -359,6 +359,25 @@ export function startupMs({ launchedAt, timeOrigin, markStartTime }) {
 }
 
 /**
+ * E4's two parts: from the launch to the page's start (the process, the window, WebView2: `preMs`)
+ * and from there to the mark (the page, the supervisor's answers, the first output drawn: `pageMs`).
+ * Checked as startupMs checks them.
+ */
+export function startupParts(o) {
+  startupMs(o);
+  return { preMs: +(o.timeOrigin - o.launchedAt).toFixed(1), pageMs: +o.markStartTime.toFixed(1) };
+}
+
+/**
+ * E4's third part: how long the supervisor took to open its state (open, migrate, unwrap the keys),
+ * from its log's open line (`state.db open: …, in N ms`); null when the log has no such line.
+ */
+export function supervisorOpenMs(log) {
+  const m = /^state\.db open: [^\n]*, in ([0-9.]+) ms$/m.exec(log);
+  return m ? Number(m[1]) : null;
+}
+
+/**
  * The `idlewake` case: the supervisor's context switches a second, from samples of Windows' own
  * per-thread counters (`\Thread(kaava-supervisor/N)\Context Switches/sec` read raw, a count, and
  * `ID Thread`), as `[{ t: seconds, threads: { [threadId]: rawCount } }]` in time order. Each

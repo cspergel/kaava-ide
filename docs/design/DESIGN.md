@@ -618,6 +618,37 @@ Rendered, with today's data (`docs/plans/2026-11-24-kaava-look.md` has each task
 
 Not rendered yet: the destinations (Mission Control, Agent Room, Strategy Studio, Agent Mesh, Settings), the other session views, the command palette, Peek and the preview grid, the team message field, the per-project arrangement, the checkout chip, Isolate and the collision banner (§7c), the Build Map (§7d), Dev, the Snap Layouts flyout on the maximize button. Each waits for the data or the research the plan's "Deferred" table names.
 
+### As built in the app (Phase 1, persistence and recovery)
+
+Rendered (`docs/plans/2026-11-25-phase1-persistence-recovery.md` has each task's notes and the gates):
+
+- **A relaunch:**
+  - The window comes back where it was: monitor, size, maximized. It is shown once, already placed.
+  - The tabs, their order and projects, and the split come back.
+  - Each shell continues under its old screen, after a grey `[Restored <date time>]` line; the strip says "Saved <time>".
+  - Claude tabs come back ended, with their last screen.
+- **Restore modes** (Customize): Nothing, Tabs, Tabs and screens. Also in Customize: **Clear saved screens…**, which asks first.
+- **A tab's ⋯ menu:** **Don't save this tab's screen** and **Clear this tab's saved screen**.
+- **An ended Claude tab's strip:**
+  - **Resume** when the tab is linked to its conversation; one click when the folder is the tab's own, otherwise it asks.
+  - **Choose conversation…** when it isn't linked.
+  - **Brief**: a panel with the last prompt, the call in flight, the files touched, and git since the tab started (branch, commits, diffstat, status). It shows only the sections that have something in them.
+- **Resume's refusals:**
+  - live in another Kaava tab: that tab opens;
+  - live elsewhere: it offers **Fork**;
+  - the folder is gone: it offers the start folder;
+  - no transcript: the brief opens.
+- **After a Resume** the fresh tab sits right after the old one. The old one is labelled **Before ·** and is read-only, with **Dismiss**.
+- **The Claude card** says "Conversation saved" when the tab is linked and "Not linked" when it isn't. An unlinked tab's accessible name ends ", not linked".
+- **The + menu's New isolated session:** Claude Code in its own worktree (`claude --worktree <name>`), and the tab shows the worktree marker and the branch.
+- **The split and preset** are kept per project.
+
+Not rendered yet:
+- the before view placed in the split beside the resumed tab (it stays a tab);
+- the "permission prompt" reason on the Needs-you line;
+- alerts that survive a relaunch (D17);
+- resuming an isolated session into its repository's project (the plan's "Deferred").
+
 ---
 
 ## 14. Decided
