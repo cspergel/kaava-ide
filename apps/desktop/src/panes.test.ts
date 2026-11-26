@@ -96,10 +96,21 @@ describe('the arrangements: two to four panes', () => {
     expect(cells()).toHaveLength(4);
     expect(document.activeElement).toBe(textarea(panes()[0]));
     expect(cells().map((c) => c.classList.contains('typing'))).toEqual([true, false, false, false]);
-    // Each pane, and its header's cell, in its box of the 6 x 2 grid (styles.css places them).
-    const box = (el: HTMLElement): string => ['--x', '--y', '--w', '--h'].map((p) => el.style.getPropertyValue(p)).join(' ');
-    expect(panes().slice(0, 4).map(box)).toEqual(['0 0 3 1', '3 0 3 1', '0 1 3 1', '3 1 3 1']);
-    expect(cells().map(box)).toEqual(['0 0 3 1', '3 0 3 1', '0 1 3 1', '3 1 3 1']);
+    // Each pane, and its header's cell, in its box of the 6 x 2 grid (split.ts boxInset), the pane under its header.
+    const G = '(100% + var(--k-size-gutter))';
+    const top = (y: number) => `calc(${y} * ${G} / 2 + var(--k-size-pane-head))`;
+    expect(panes().slice(0, 4).map((p) => p.style.inset)).toEqual([
+      `${top(0)} calc(3 * ${G} / 6) calc(1 * ${G} / 2) 0`,
+      `${top(0)} 0 calc(1 * ${G} / 2) calc(3 * ${G} / 6)`,
+      `${top(1)} calc(3 * ${G} / 6) 0 0`,
+      `${top(1)} 0 0 calc(3 * ${G} / 6)`,
+    ]);
+    expect(cells().map((c) => c.style.inset)).toEqual([
+      `0 calc(3 * ${G} / 6) calc(1 * ${G} / 2) 0`,
+      `0 0 calc(1 * ${G} / 2) calc(3 * ${G} / 6)`,
+      `calc(1 * ${G} / 2) calc(3 * ${G} / 6) 0 0`,
+      `calc(1 * ${G} / 2) 0 0 calc(3 * ${G} / 6)`,
+    ]);
     expect(panes().slice(0, 4).map((p) => p.classList.contains('dim'))).toEqual([false, true, true, true]);
     attachAll(ws, [2, 3, 4]);
     from = ws.sent.length;
@@ -425,6 +436,67 @@ describe('the layout is kept: save_layout, and a relaunch', () => {
     await relaunch({ layout }, [1, 2, 3, 4]);
     expect([arrangement(), onScreen()]).toEqual(['main3', [1, 2, 4]]);
     expect(cells().map((c) => [c.classList.contains('typing'), c.classList.contains('watch')])).toEqual([[true, false], [false, true], [false, false]]);
+  });
+});
+
+describe('K3: a show restyles only the panes whose place changed', () => {
+  // The K3 regression after the multi-pane layouts: every show set each pane's box again, as
+  // inherited custom properties, so the browser restyled every element of every pane on screen
+  // (the terminals' too) before the shown tab's catch-up could be drawn.
+  it('the keyboard moving restyles no pane; a tab shown into a pane, or two panes swapping, restyles just those', async () => {
+    await grid();
+    // Every write to a pane's inline style, whatever its value (the browser restyles on a write of
+    // the same value too; jsdom does not report one as a mutation): the setters and setProperty.
+    const written = new Set<CSSStyleDeclaration>();
+    const proto = Object.getPrototypeOf(panes()[0].style) as Record<string, unknown>;
+    const owner = (name: string): object => {
+      for (let o: object | null = proto; o; o = Object.getPrototypeOf(o)) if (Object.getOwnPropertyDescriptor(o, name)) return o;
+      throw new Error(`no ${name}`);
+    };
+    const restore: Array<() => void> = [];
+    for (const name of ['inset', 'left', 'top', 'right', 'bottom', 'cssText']) {
+      const at = owner(name);
+      const d = Object.getOwnPropertyDescriptor(at, name)!;
+      Object.defineProperty(at, name, {
+        ...d,
+        set(this: CSSStyleDeclaration, v: string) {
+          written.add(this);
+          d.set!.call(this, v);
+        },
+      });
+      restore.push(() => Object.defineProperty(at, name, d));
+    }
+    const setPropertyOwner = owner('setProperty') as Record<string, unknown>;
+    const setProperty = setPropertyOwner.setProperty as (this: CSSStyleDeclaration, ...a: string[]) => void;
+    setPropertyOwner.setProperty = function (this: CSSStyleDeclaration, ...a: string[]) {
+      written.add(this);
+      setProperty.apply(this, a);
+    };
+    restore.push(() => (setPropertyOwner.setProperty = setProperty));
+    const which = (): number[] => {
+      const got = panes().flatMap((p, i) => (written.has(p.style) ? [i + 1] : []));
+      written.clear();
+      return got;
+    };
+    try {
+      press(typingPane()!, 'ArrowRight', 'ArrowRight', 0x27, { altKey: true });
+      press(typingPane()!, 'ArrowDown', 'ArrowDown', 0x28, { altKey: true });
+      expect(which(), 'the keyboard moved').toEqual([]);
+      // Tab 5 into pane 4 (session 4 leaves the screen): pane 5 is placed, pane 4 let go.
+      document.querySelector<HTMLButtonElement>('#rail [data-session-card="5"] .card-open')!.click();
+      expect(onScreen()).toEqual([1, 2, 3, 5]);
+      expect(which()).toEqual([4, 5]);
+      // Session 1 into pane 2 (Alt+2 from pane 1): the two swap; panes 3 and 5 stay as they are.
+      press(typingPane()!, 'ArrowUp', 'ArrowUp', 0x26, { altKey: true });
+      press(typingPane()!, 'ArrowLeft', 'ArrowLeft', 0x25, { altKey: true });
+      expect(document.activeElement).toBe(textarea(panes()[0]));
+      expect(which(), 'the keyboard moved').toEqual([]);
+      altDigit(2);
+      expect(onScreen()).toEqual([2, 1, 3, 5]);
+      expect(which()).toEqual([1, 2]);
+    } finally {
+      for (const r of restore) r();
+    }
   });
 });
 

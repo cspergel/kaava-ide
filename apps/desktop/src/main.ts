@@ -41,7 +41,7 @@ import { RECENT_KEY, loadRecent, pushRecent, type KeyValue, type ProjectKey } fr
 import type { SessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
 import { bindTabState, tabParts } from './ui/tabState';
-import { ARRANGEMENT_FOR, BOXES, arrange, keyArrangement, nearestPane, openSplit, paneOf, removePaneAt, replacePane, setLocked, typeIn, watchOnly, type Arrangement, type Direction, type PaneIndex, type Split } from './split';
+import { ARRANGEMENT_FOR, BOXES, arrange, boxInset, keyArrangement, nearestPane, openSplit, paneOf, removePaneAt, replacePane, setLocked, typeIn, watchOnly, type Arrangement, type Direction, type PaneIndex, type Split } from './split';
 import { chipColour, chipFor } from './state/chips';
 import { isDragRegion } from './ui/Caption';
 import { BRANCH } from './ui/icons';
@@ -80,6 +80,8 @@ interface Tab {
   colorsKey: string;
   /** Its terminal's number in its project (state/chips.ts), on its button as a chip. */
   chip: number;
+  /** Its pane's place in the split, as last set (split.ts `boxInset`); '' while not in one. */
+  inset: string;
 }
 
 /** A tab dragged onto a pane: its session id, under this type (the drop is a tab's, not a file's). */
@@ -709,7 +711,7 @@ function createTab(info: SessionInfo): Tab {
   const unbind = bindTabState(tabParts(button, info.program), store, id);
   button.prepend(chip);
 
-  const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false, project, activity: false, unbind, drewOutput: false, font: terminalFont, fittedTo: { w: -1, h: -1 }, colorsKey: colors.key, chip: chipNo };
+  const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false, project, activity: false, unbind, drewOutput: false, font: terminalFont, fittedTo: { w: -1, h: -1 }, colorsKey: colors.key, chip: chipNo, inset: '' };
   // A snapshot is drawn at the size it was taken at; once it is, the tab shown is fitted to its
   // pane (xterm.js reflows it; the supervisor's engine does the same when the resize reaches it),
   // and the PTY is told at once if that changed the size. A hidden tab is fitted when shown.
@@ -1030,8 +1032,10 @@ function layoutPanes(): void {
   for (const t of order) {
     const pane = paneOf(split, t);
     for (let i = 0; i < 4; i++) t.pane.classList.toggle(`split-${'abcd'[i]}`, pane === i);
-    // Its place: a box of the arrangement's 6 x 2 grid (split.ts BOXES; styles.css does the rest).
-    if (pane !== null) BOXES[split!.arrangement][pane].forEach((v, i) => t.pane.style.setProperty(`--${'xywh'[i]}`, String(v)));
+    // Its place: a box of the arrangement's 6 x 2 grid, under its header (split.ts `boxInset`), set
+    // only when it changes: a show that leaves a pane where it was restyles nothing in it (K3).
+    const inset = pane === null ? '' : boxInset(BOXES[split!.arrangement][pane], 'var(--k-size-pane-head)');
+    if (t.inset !== inset) t.pane.style.inset = t.inset = inset;
     // The panes that do not type: their screens dimmed (fx.paneDim, a static opacity).
     t.pane.classList.toggle('dim', pane !== null && pane !== split!.typing);
     t.pane.classList.toggle('watch-only', watchOnly(split, t));
