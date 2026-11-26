@@ -43,6 +43,7 @@ import type { SessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
 import { FEATURE_SPY, childrenOf, leadOf, sameLead, spyMsg, type SpyServerMsg } from './spy';
 import { publishThrottled } from './state/status';
+import { batch } from '@preact/signals';
 import { bindTabState, tabParts } from './ui/tabState';
 import { ARRANGEMENT_FOR, BOXES, arrange, boxInset, keyArrangement, nearestPane, openSplit, paneOf, removePaneAt, replacePane, setLocked, typeIn, watchOnly, type Arrangement, type Direction, type PaneIndex, type Split } from './split';
 import { chipColour, chipFor } from './state/chips';
@@ -2126,8 +2127,11 @@ const flushSpy = publishThrottled(() => {
   // Tabs closed since: their agents go with them.
   for (const id of [...kids.keys()]) if (!tabs.has(id)) kids.delete(id);
   for (const id of [...leads.keys()]) if (!tabs.has(id)) leads.delete(id);
-  store.children.value = kids;
-  store.spy.value = leads;
+  // One batch: a card that reads both renders once.
+  batch(() => {
+    store.children.value = kids;
+    store.spy.value = leads;
+  });
 }, 250);
 
 function spyIn(m: SpyServerMsg): void {

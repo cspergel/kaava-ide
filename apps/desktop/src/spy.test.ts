@@ -60,6 +60,9 @@ describe('the Spy in words', () => {
     expect(third[1].tools).toBe(9);
     expect(first[0]).toMatchObject({ id: 'a8f8f27e2f359095d', role: 'subagent', state: 'working', word: 'Working', detail: 'Editing `src/reader/progress.ts`', tools: 3, depth: 1, agentType: 'general-purpose' });
     expect(first[1]).toMatchObject({ depth: 2, branch: 'worktree-agent-b1', finishedAt: 1795579560000 });
+    // Nothing changed: the same list (so nothing that shows it renders again); one changed: a new one.
+    expect(childrenOf(JSON.parse(JSON.stringify(spy)) as SpyInfo, first)).toBe(first);
+    expect(third).not.toBe(again);
   });
 
   it("counts the card's subagents honestly (the folded ones included) and says Waiting only while it needs you", () => {
