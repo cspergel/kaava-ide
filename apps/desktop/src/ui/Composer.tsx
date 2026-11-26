@@ -19,22 +19,12 @@ import { GROUP_LABEL, MODE_LABEL, MODES, claudeTabs, receiptWords, type Group, t
 import type { Actions, Rect, Store } from '../state/store';
 import { Icon } from './icons';
 import { Popover, rectOf, type CloseReason } from './Popover';
+import { adoptCss } from './adopt-css';
 import css from './composer.css?inline';
 
 interface Props {
   store: Store;
   actions: Actions;
-}
-
-let styled = false;
-/** composer.css, once, the first time the chunk renders (it stays: the chunk does too). */
-function style(doc: Document): void {
-  if (styled) return;
-  styled = true;
-  const el = doc.createElement('style');
-  el.dataset.chunk = 'composer';
-  el.textContent = css;
-  doc.head.appendChild(el);
 }
 
 /** A session's chip number and title, from the store. */
@@ -109,7 +99,7 @@ export function Composer({ store, actions }: Props): JSX.Element | null {
   const area = useRef<HTMLTextAreaElement>(null);
   const startBtn = useRef<HTMLButtonElement>(null);
   const [picker, setPicker] = useState<Rect | null>(null);
-  style(document);
+  adoptCss('composer', css);
   const open = c.open.value;
   const to = c.to.value;
   // The keyboard to the field each time it is summoned, and when the new tab it waited for

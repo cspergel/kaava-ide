@@ -55,6 +55,8 @@ export type StatusEvent = { at: number } & (
   | { type: 'toastTimeout' }
   /** Later, on a toast: it goes, the item stays in the queue. */
   | { type: 'toastLater'; session: SessionId }
+  /** Approve on its review (the review cards plan, RV6): its Done or Failed alert is seen, as if shown. */
+  | { type: 'reviewed'; session: SessionId }
 );
 
 export interface SessionView {
@@ -425,6 +427,12 @@ export class StatusModel {
       }
       case 'toastLater':
         this.dropToast(s.id);
+        return;
+      case 'reviewed':
+        // Seen, as a show would see it; a question it waits on stays (Approve answers none).
+        s.activity = false;
+        s.alert = null;
+        this.dropToast(s.id, ['done', 'failed']);
         return;
     }
   }

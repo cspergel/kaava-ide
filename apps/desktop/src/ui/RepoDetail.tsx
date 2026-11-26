@@ -9,7 +9,11 @@ import type { Actions, Rect, Store } from '../state/store';
 import { clockTime, sessionName } from './names';
 import { Popover, type CloseReason } from './Popover';
 import { checkWords, fetchWords, syncWords } from './StatusBar';
-import './repo-detail.css';
+import { adoptCss } from './adopt-css';
+import css from './repo-detail.css?inline';
+
+// A lazy chunk: its CSS as text, added once (./adopt-css.ts; a plain CSS import is dropped from the build).
+adoptCss('repo-detail', css);
 
 const OP_LONG = { merge: 'A merge', rebase: 'A rebase', cherry_pick: 'A cherry-pick', revert: 'A revert', am: 'Applying patches (git am)' } as const;
 

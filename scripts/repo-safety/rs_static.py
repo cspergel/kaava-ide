@@ -345,6 +345,13 @@ def enclosing_fn(code: str, pos: int) -> str:
     found = list(re.finditer(r"\bfn\s+(\w+)", code[:pos]))
     return found[-1].group(1) if found else ""
 CLAUDE_MODULE = "crates/kaava-supervisor/src/agents/claude"
+# The collision radar reads only what the Spy and the repo watcher hand it (its plan, X6): no write
+# call there either.
+RADAR_MODULE = "crates/kaava-supervisor/src/radar"
+# Other code that reads Claude's files and must never write them: the quota forecaster's settings
+# reader, which shows the user's status line inside the one to add, and never writes the file
+# (docs/plans/2026-11-27-quota-forecaster.md, U9).
+S5_EXTRA = ["crates/kaava-supervisor/src/usage/snippet.rs"]
 
 
 def s5_static(root: Path = REPO) -> Result:
@@ -353,18 +360,19 @@ def s5_static(root: Path = REPO) -> Result:
         return Result("S5s", "Claude link module never writes (static half of S5)", "SKIP",
                       "No filesystem write call in the Claude link module's non-test code", needs=f"{CLAUDE_MODULE}/")
     hits, allowed = [], []
-    for p in sorted(d.rglob("*.rs")):
+    files = sorted(d.rglob("*.rs")) + sorted((root / RADAR_MODULE).rglob("*.rs")) + [root / x for x in S5_EXTRA if (root / x).exists()]
+    for p in files:
         code, _ = rust_scan(p.read_text(encoding="utf-8", errors="replace"))
         for t in S5_WRITES:
             for m in re.finditer(re.escape(t), code):
                 where = f"{p.relative_to(root).as_posix()}:{code.count(chr(10), 0, m.start()) + 1}: {t}"
                 fn = enclosing_fn(code, m.start())
                 (allowed if (p.name, fn) in S5_ALLOWED else hits).append(f"{where} (in fn {fn})")
-    details = [f"{len(list(d.rglob('*.rs')))} files scanned"] + hits[:20]
+    details = [f"{len(files)} files scanned (with {RADAR_MODULE}/)"] + hits[:20]
     details += [f"allowed (the user's .gitignore decision): {a}" for a in allowed]
     return Result("S5s", "Claude modules write nothing but the consented .gitignore rule (static half of S5)",
                   "PASS" if not hits else "FAIL",
-                  f"No filesystem write call ({', '.join(S5_WRITES)}) in {CLAUDE_MODULE}/ outside #[cfg(test)], except "
+                  f"No filesystem write call ({', '.join(S5_WRITES)}) in {CLAUDE_MODULE}/, {RADAR_MODULE}/ or {', '.join(S5_EXTRA)} outside #[cfg(test)], except "
                   f"{', '.join(f'{a}::{b}' for a, b in sorted(S5_ALLOWED))}",
                   details=details, numbers={"hits": len(hits), "allowed": len(allowed)})
 
@@ -390,3 +398,67 @@ def wrapper_flags(wrapper: str = DEFAULT_WRAPPER, root: Path = REPO) -> Result:
         missing.append("Stdio::null")
     return Result("S1w", "Wrapper adds the read flags (N2, static)", "PASS" if not missing else "FAIL", crit,
                   details=[f"missing: {', '.join(missing)}"] if missing else [f"{wrapper}: all present"])
+
+
+def wrapper_calls(src: str) -> tuple[list[str], dict[str, tuple[list[str], list[str]]]]:
+    """The wrapper's `Call` variants, and each one's literal arguments in `Call::args` (format
+    strings, which hold a revision, left out), from its non-test code: (always given, given only
+    under an `if` in the arm)."""
+    code, _ = rust_scan(src)
+    enum = re.search(r"pub enum Call \{(.*?)\n\}", code, re.S)
+    variants = re.findall(r"(?m)^    (\w+)\b", enum.group(1)) if enum else []
+    body = re.search(r"fn args\(&self\)(.*?)\n    fn ", code, re.S)
+    arms: dict[str, tuple[list[str], list[str]]] = {}
+    lits = lambda text: [t for t in re.findall(r'"([^"]*)"', text) if "{" not in t]  # noqa: E731
+    if body:
+        starts = list(re.finditer(r"Call::(\w+)\b[^=]*?=>", body.group(1)))
+        for i, m in enumerate(starts):
+            end = starts[i + 1].start() if i + 1 < len(starts) else len(body.group(1))
+            arm = body.group(1)[m.end():end]
+            cond_blocks = re.findall(r"\bif\b[^{]*\{([^}]*)\}", arm)
+            always, cond = arms.setdefault(m.group(1), ([], []))
+            always.extend(lits(re.sub(r"\bif\b[^{]*\{[^}]*\}", "", arm)))
+            cond.extend(t for b in cond_blocks for t in lits(b))
+    return variants, arms
+
+
+def s1_coverage(wrapper: str = DEFAULT_WRAPPER, root: Path = REPO) -> Result:
+    """S1c: every git call the wrapper may make is one S1 runs, with the same arguments. A `Call`
+    added to git.rs without its S1 read path (rs_checks.read_paths and S1_CALLS), or with a flag
+    S1 does not pass, fails here before any fixture is built."""
+    import rs_checks  # the read paths live with S1
+    crit = ("Every `Call` variant in the wrapper maps to S1 read paths (rs_checks.S1_CALLS) whose arguments include "
+            "every literal argument of its arm in `Call::args`, or is exempt with what covers it (S1_EXEMPT)")
+    p = root / wrapper
+    if not p.exists():
+        return Result("S1c", "S1 runs every git call the wrapper makes (static)", "SKIP", crit, needs=wrapper)
+    variants, arms = wrapper_calls(p.read_text(encoding="utf-8", errors="replace"))
+    paths = dict(rs_checks.read_paths("BASE"))
+    problems, covered = [], []
+    if not variants:
+        problems.append("no `pub enum Call` found: the check looks at nothing")
+    for v in variants:
+        if v in rs_checks.S1_EXEMPT:
+            covered.append(f"{v}: exempt ({rs_checks.S1_EXEMPT[v]})")
+            continue
+        labels = rs_checks.S1_CALLS.get(v)
+        if not labels:
+            problems.append(f"Call::{v} has no S1 read path (add it to rs_checks.read_paths and S1_CALLS)")
+            continue
+        unknown = [lb for lb in labels if lb not in paths]
+        if unknown:
+            problems.append(f"Call::{v}: S1_CALLS names read paths that do not exist: {', '.join(unknown)}")
+            continue
+        always, cond = arms.get(v, ([], []))
+        # An argument always given must be in each of its read paths; one given only under an `if`
+        # (a flag) in at least one of them.
+        missing = [f"{a} (in {lb})" for lb in labels for a in always if a not in paths[lb]]
+        missing += [a for a in cond if not any(a in paths[lb] for lb in labels)]
+        if not always:
+            problems.append(f"Call::{v}: no arguments found in Call::args")
+        elif missing:
+            problems.append(f"Call::{v}: S1 runs it without {', '.join(missing)}")
+        else:
+            covered.append(f"{v} -> {', '.join(labels)}")
+    return Result("S1c", "S1 runs every git call the wrapper makes (static)", "PASS" if not problems else "FAIL", crit,
+                  details=problems + covered, numbers={"calls": len(variants), "problems": len(problems)})

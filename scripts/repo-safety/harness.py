@@ -2,7 +2,7 @@
 safety checks"; results and how to run: docs/plans/2026-11-26-repo-safety-harness.md).
 
     python -I scripts/repo-safety/harness.py list        every check and benchmark, with its pass criteria
-    python -I scripts/repo-safety/harness.py static      the static checks only (S3a, S7, S2s, S5s, S1w): no git, no fixtures
+    python -I scripts/repo-safety/harness.py static      the static checks only (S3a, S7, S2s, S5s, S1w, S1c): no git, no fixtures
     python -I scripts/repo-safety/harness.py selftest    the harness's own tests (scanners, junction-safe delete)
     python -I scripts/repo-safety/harness.py run         build the fixtures, run everything that runs today, delete the fixtures
     python -I scripts/repo-safety/harness.py clean       delete the fixtures, junction-safe (results are kept)
@@ -41,7 +41,7 @@ GB = 1e9
 
 def static_results(wrapper: str) -> list[Result]:
     return [rs_static.s3_grep(wrapper), rs_static.s7(), rs_static.s2_static(), rs_static.s5_static(),
-            rs_static.wrapper_flags(wrapper)]
+            rs_static.wrapper_flags(wrapper), rs_static.s1_coverage(wrapper)]
 
 
 def cmd_list(_args) -> int:
@@ -49,11 +49,13 @@ def cmd_list(_args) -> int:
         ("S1", "PASS/FAIL", rs_checks.S1_SCOPE),
         ("S1p", "PASS/FAIL", "porcelain `git --no-optional-locks diff --stat` leaves .git alone (it doesn't: use diff-index)"),
         ("S1w", "static", "the wrapper's flags and no porcelain diff, once git.rs exists"),
+        ("S1c", "static", "every git.rs `Call` is an S1 read path with all its arguments (or exempt, with what covers it)"),
         ("S2", "PASS/FAIL", "hash bracket of the global/system/sandbox git config; S2s: static half"),
         ("S3a", "static", "git spawned only by the wrapper module"),
         ("S4d/S4f", "PASS/FAIL", "reparse-point detector; the junction fixture reproduces GfW #6545"),
         ("S5", "PASS/FAIL", "hash bracket of Claude files; S5s: the Claude link module never writes"),
         ("S6d", "PASS/FAIL", "line-ending-only detector on the planted commit"),
+        ("S6i", "PASS/FAIL", "diff-index (the worktree against a commit) honours --ignore-cr-at-eol: the review's RV5 probe"),
         ("S7", "static", "no elevation, security or registry calls; manifests asInvoker"),
         ("B5", "PASS/FAIL", "index.lock failures: plain polling vs --no-optional-locks (git itself)"),
         ("B6g/B7g", "INFO", "git's share of isolate and remove"),
@@ -156,6 +158,7 @@ class Run:
                 fx = fxm.variant_eol()
                 self.built(fx)
                 self.add(rs_checks.s6(fx))
+                self.add(rs_checks.s6_index(fx))
                 self.add(rs_checks.s1(fx, "eol variant", control=False))
             else:
                 raise SystemExit(f"unknown variant {v}")

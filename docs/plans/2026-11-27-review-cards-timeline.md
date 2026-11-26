@@ -426,16 +426,43 @@ As in the Spy plan: paths relative to the repo root; PowerShell 5.1; tests earn 
 **Built:** RV2's window from the checkpoint; RV3's groups; RV4's base selection; §2.4's risks; the cache key (transcript length, `HEAD`, the watcher's change counter); one assembly at a time, on a below-normal thread; the card's shell answered first, sections as they're ready.
 **Tests:** see Task 6's matrix (the pure half is here). **Mutants:** the git diff claimed as the agent's in a shared copy; the base taken from spawn when a checkpoint exists; risks computed from the wrong session's index; the cache not invalidated by a commit. **1.75 h.**
 
+**As built (lane V-B, 2026-11-26):**
+- **`review/assemble.rs`** (pure: `Inputs` in, `kaava_ipc::review::Review` out), **`review/sources.rs`** (the facts), **`review::review`** in `review/mod.rs` (gathers, assembles, caches; one at a time on a below-normal thread).
+- **The radar's index, through a trait of the review's own:** `sources::Touches { fn touched_files(&self, session) -> Vec<TouchedFile> }`, implemented for `crate::radar::Radar` (the radar lane's `894888e`, merged here) and for tests' own. The server passes `manager.radar()`.
+- **"Edited by" joins two sources**, as the radar lane advised: the radar's `touched_files` (still dirty, with `also_by` / `also_elsewhere`) and the window's own edit calls read from the transcript (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`; the lead's and each subagent's `subagents/agent-*.jsonl`, marked with the meta's description), so a file the agent edited and then committed (dropped from the index) is still claimed. A path is matched case-insensitively, relative to the worktree's root; an edit outside the root is the "edited the shared copy" risk for an isolated session.
+- **Git, four reads at card open** (`git.rs` only): `diff-index --numstat` twice (RV5), `rev-list --count`, `status --porcelain=v2` (untracked files with their size, never read; uncommitted files; conflicts). The operation from the state files, the stash from its reflog. No base (a shell tab, a tab started before Task 12's `spawn_head`, no Approve) is said: `changes.unknown: no_base`, git not asked.
+- **The window:** a checkpoint of another conversation (a `/clear` since) is dropped; the base is the checkpoint's `HEAD`, else `spawn_head`, else `originalHeadCommit`; own copy when Kaava isolated it or the transcript has a `worktree-state`.
+- **Cache key** (RV11): the transcript's length, `HEAD` (from the files), the index's write time, the stash count, the touch index's size and latest edit, the mark and the checkpoint's time. The in-process test found the checkpoint missing from the first key (a review after Approve came from the cache): fixed.
+- **Protocol:** `review_open { session_id }` → `review { session_id, review }`, again on each Spy change while open, coalesced, at least 500 ms apart and only when it changed; `review_close`. The types in `kaava-ipc/src/review.rs` (§4's shape; `FileStat` gains `also_elsewhere` and `child`; `Asked.missing` and `Changes.unknown` say what is not known; `ReviewCheck` is the Spy's `Check` flattened with `edits_after`). Fixtures `review_shared` and `review_unknown`; bad kinds, places, states and counts rejected.
+- **Not built here:** the card's shell answered before the sections (one message); `changes_asked` (it needs the controller's receipts); **checks are always empty**, because the Spy plan's build and test facts (its Task 11) are not built on main: `RepoState.checks` is never filled. The assembler takes them, so H5/H6 run on fixed inputs. The stash's count at the window's start is kept in memory (at Approve, else when Kaava first looks), not in `reviews`: after a relaunch a stash change before the first look is not told.
+
 ### Task 4: `git.rs` additions, and S1 for them
 **Files:** `crates/kaava-supervisor/src/git.rs` (`Call::DiffNumstat { base, ignore_cr: bool }` = `diff-index --no-color --no-ext-diff --no-textconv --numstat -M [--ignore-cr-at-eol] <base> --`; `Call::LogCount { base }` = `rev-list --count <base>..HEAD`), `scripts/repo-safety/rs_checks.py` (S1's read list gains both), the source tests.
 **Built:** both calls with the wrapper's flags; the stash reflog line count read directly from `<common git dir>/logs/refs/stash` (no spawn; a missing file is 0).
 **First step (a probe, as S1p was):** on the *small* fixture with stale files, run both calls and confirm that `.git` is byte-identical **and** that `--ignore-cr-at-eol` changes `diff-index --numstat`'s counts on v-eol's `planted-crlf` branch (S6d used `git diff base...head`, two commits; this is the worktree against a commit). If `diff-index` ignores the flag, RV5 uses `diff-tree --numstat --ignore-cr-at-eol <base> HEAD` for committed changes only, and says "line endings: committed changes only".
 **Tests:** the argv (through the seam); S1 with teeth; S1w (no porcelain `"diff"`); the flag's effect. **Mutants:** porcelain `diff --numstat` (S1 fails on the index); `--textconv` left on; the stash file written (no: opened read-only, a handle test). **0.75 h.**
 
+**As built (lane V-B, 2026-11-26):**
+- **The probe passed: `diff-index` honours `--ignore-cr-at-eol`** for the worktree against a commit (the harness's new **S6i** on v-eol: a worktree on `planted-crlf` against `main` has 800 files with lines changed, all 800 with none under the flag; `real-edit` keeps its 2 lines). RV5 uses `diff-index` twice; no `diff-tree` fallback, and no "committed changes only" wording.
+- `git.rs`: `Call::DiffNumstat { base, ignore_cr }` is `diff-index --no-color --no-ext-diff --no-textconv --numstat -M -z [--ignore-cr-at-eol] <base> --`: `-z` added, so a path is never quoted and a rename is `old\0new`. `Call::LogCount { base }` is `rev-list --count <base>..HEAD --`; `rev-list` joins `SUBCOMMANDS`. Both take a full object id only, as `Log` does.
+- `git::diff_numstat(repo, base)` runs both and joins them (`join_eol`): a file with no line changed (stat info only, or its mode) is left out, a rename and a binary are kept, `eol_only` only for a file with lines changed and none under the flag. On git 2.51.1 `diff-index --numstat` itself lists no stat-only file (the join's filter is a guard). `git::log_count`; `git::stash_count(common)` reads `logs/refs/stash`'s lines with `File::open` (read-only), no spawn, a missing file 0.
+- **S1 with teeth, in cargo:** `tests/review_git.rs` builds scratch repositories under `%TEMP%\kaava-repo-safety\cargo` (`tests/scratch_git/`, the harness's guards: not inside a repository, no overlap with `%TEMP%\kaava-test` or `%LOCALAPPDATA%\Kaava`), makes ten files stat-dirty, runs the three reads and finds `.git` identical; porcelain `git --no-optional-locks diff --numstat` on the same repository then changes `.git/index`, so the test can fail.
+- **The harness:** S1's read paths now mirror `git.rs`'s argv exactly (with the first commit as the base), and include `diff-numstat`, `diff-numstat-eol`, `log-count` and the stash reflog read. A new static check, **S1c**, parses `git.rs`'s `Call` enum and `Call::args` and fails on a `Call` with no S1 read path (`rs_checks.S1_CALLS`), or a read path without one of its arguments (an argument given under an `if`, the CR flag, needs one path with it). `CheckIgnore` is exempt, covered by `harness.py watch`. Run: `harness.py run --fixtures small --variants eol --worktrees 1 --no-b5`: 12 PASS, 0 FAIL (S1 small and v-eol with 11 reads each, S6d, S6i, S1c, S1w).
+- **Mutants (11, all killed):** porcelain `diff` for `DiffNumstat` (the argv test and, alone, the S1 cargo test on `.git/index`); `--textconv`; the reflog opened for writing (the read-only handle test); the CR flag never passed (the probe test); stat-only files kept; `eol_only` without its lines-changed guard; the range reversed; any revision accepted; a rename's paths swapped; blank reflog lines counted. S1c's own: `-M` dropped from one numstat path, no path with the CR flag, `LogCount` unmapped: each FAIL.
+
 ### Task 5: Approve and the review marks
 **Files:** `review/marks.rs`, the migration's `reviews` table, `server.rs`, `messages.rs` (`FEATURE_REVIEW`: `ReviewOpen`, `Review`, `ReviewClose`, `ReviewApprove`, `Reviewed`, `WatchReviews`, `ReviewMark`), fixtures, contract tests.
 **Built:** RV6; the mark per session; "unreviewed since" after a new turn; marks survive a relaunch (plain rows), and go with the session's rows.
 **Tests:** Approve writes one row and acknowledges the Done; a new turn → unreviewed with the new window; a relaunch keeps the mark; Approve on a session with no transcript works (window from spawn). **Mutants:** Approve running any git (a spawn counter); the window not moved by Approve; the mark lost on relaunch. **0.75 h.**
+
+**As built (lane V-B, 2026-11-26):**
+- **Migration `0003_reviews.sql`** (numbered after the timeline lane's `0002_timeline.sql` on main d7b18cf; until this branch merges main it is the second migration): `reviews (session_uuid, seq, conversation_id, transcript_offset, head, at)`, one row per Approve, `ON DELETE CASCADE` with its session, plain under P2. `db.rs`'s new-file test now says version 2 and lists `reviews` among the tables (the only existing assertions changed, both by the migration itself).
+- **Protocol** (`crates/kaava-ipc/src/review.rs`, its own block in `messages.rs`): `FEATURE_REVIEW = "review"`, offered only with the state database (`persist`); `review_approve { session_id }` → `reviewed { session_id, at }`; `watch_reviews` → `review_mark { session_id, reviewed_at?, unreviewed_since? }` for every agent session at once and on each change. Fixtures `fixtures/review_msgs.json`, `tests/review_contract.rs` both ways, bad values rejected, an older client skips them. `review_open`, `review` and `review_close` arrive with Task 3. The server's feature-list test gained `"review"` in its two `persist` lists.
+- **`review/marks.rs`:** `approve`/`latest`/`latest_all` on the rows; `window_offset` (RV2: the checkpoint's offset when it is of this conversation and the transcript still reaches it, else 0: a `/clear` starts a new window); `mark` (reviewed while the transcript's length equals the checkpoint's; unreviewed since the first record after it otherwise, the checkpoint's time when no record has one; never approved: since the conversation's first record); the `Hub` (watchers, the marks told, the checkpoints). `review::approve` reads `HEAD` from the git folder's files (`repo::GitFiles`: `.git` folder or file, `commondir`, loose ref, `packed-refs`, detached), so **Approve spawns nothing**; it answers `reviewed` before the new mark goes out.
+- **A new turn after Approve** is seen through a hook on the Spy's publish (`SpyHub::on_change`, wired by the server): a reviewed session's transcript length is compared with its checkpoint (one `stat`, and one read of at most 1 MiB from the offset for the time: `transcript::first_time_after`); an unreviewed one is not looked at again until its next Approve.
+- **"Acknowledges the Done alert"** is the client's: `review_mark`'s `reviewed_at` is what the rail turns calm on (Task 7).
+- **Tests:** `review/marks.rs` units (the boundary: one byte past the checkpoint is a new turn; a shorter transcript is unreviewed; a new conversation is not covered; no transcript); `transcript.rs` (the first time after an offset, a cut record skipped, a torn line never read); `tests/review_marks.rs`: in process, Approve on a shell tab in a scratch repository writes one row with the real `HEAD` and no offset, `git::spawns()` unchanged, a second Approve a second row, both kept after the store is reopened; refused for an unknown session or with no database; end to end with the real supervisor and the fake Claude: never approved → unreviewed; Approve → `reviewed` then a reviewed mark; a new turn → unreviewed from it; after a relaunch `watch_reviews` still gives the Approve's time. `tests/review_git.rs`: `GitFiles` against git's own answer (loose, packed, linked worktree, detached, outside).
+- **Mutants (9, all killed):** `HEAD` read with git (the spawn counter); the window not moved by Approve; `latest_all` empty (the relaunch, in process and e2e); a grown transcript still reviewed; the Spy's change never reaching the marks (e2e); a new conversation covered by the old checkpoint; `review` offered without a database; an unchanged mark resent; `first_time_after` reading the cut record (survived first: a cut record seldom parses alone; a test with a line that does was added, then killed).
 
 ### Task 6: The honest-review matrix
 Pure tests over `review/mod.rs` with fixtures and scratch repos (built by the harness's fixture code):
@@ -459,11 +486,73 @@ Pure tests over `review/mod.rs` with fixtures and scratch repos (built by the ha
 
 **Mutants:** listed in Task 3. **Gate:** V10. **0.5 h** (on top of Task 3).
 
+**As built (lane V-B, 2026-11-26):** `crates/kaava-supervisor/tests/review_matrix.rs`, 17 tests: H1-H6, H9-H12 over fixed inputs; H7 (3 CRLF-only files and a real edit), H8 (a stash pushed in another worktree, 0 → 1), H11 (a real merge conflict), H13 and H14 (a rename, a binary, a new file, a stray untracked one) over scratch repositories read through `git.rs`; plus the base order (RV4), Asked's caps, and another session's edit of the same file. Every review there checks that each risk has its evidence. In `tests/review_marks.rs`: the review of a real tab in process (no base before an Approve, the checkpoint's after; an untracked file listed, never claimed; a commit since seen; the cached review with no git; the radar's index claims the session's own new file, never another session's), and end to end (`review_open` after Approve; after a `/clear` the old checkpoint covers nothing).
+- **Gate V10 on these:** 0 files claimed for the wrong group, 0 "passed" without a run (checks are only ever this session's runs, and none are produced yet), 0 risks without evidence, unknown said (`missing`, `unknown`).
+- **Mutants (17, all killed; one only after a test was added):** the folder's diff claimed in a shared copy; the base from spawn when a checkpoint exists; the wrong session's index; the cache not invalidated by a commit; edits before the checkpoint counted; an untracked file claimed; the line-endings flag dropped; another session's run counted; "no tests seen" not said; the conflict not told; the stash risk with no change; no cap on files held; the subagent's name lost; a subagent's edits from before the window read; a case-sensitive path key; the edit outside its own copy not told; and the checkpoint of another conversation kept (survived until the e2e test did a `/clear`).
+
 ### Task 7: The expanded card in the rail
 **Files:** `apps/desktop/src/ui/ReviewCard.tsx` (lazy chunk `review`), `ui/Rail.tsx` (the chevron and expansion; the main bundle), `state/review.ts` (pure: the protocol's `Review` to the card's view), `protocol.ts`, `main.ts`, `ui/shell.css` (only the chevron and the Reviewed state; the card's own styles in the chunk); tests `ReviewCard.test.tsx`, `review.test.ts`.
 **Built:** §2.1. RV1's click rule. Approve, Ask for changes (opens the composer with `To:` set; the controller plan's M1.3), Resume and send (RV7), Open. The receipts row under the actions while a note is in flight.
 **Tests:** a Done card's click expands without switching the terminal; a Working card's click still opens the terminal (D6 unchanged, its existing test untouched); Esc collapses and focus returns to the card; sections render per state; caps and "+N more"; Ask for changes on an ended tab shows Resume and send; no percentage anywhere; the K6 count.
 **Mutants:** the click switching the terminal; Approve sent twice; Ask for changes sent to a shell; a "passed" rendered from a missing check; every card re-rendered on one review update (a render counter). **1.75 h.**
+
+**As built (lane V-C, 2026-11-26):** the card without the timeline strip (Task 8) and without the receipts row (it needs the controller's `Receipt`).
+- **Files:**
+  - `src/review.ts`: the protocol's own block (`FEATURE_REVIEW`, `reviewMsg`, the marks) and `takeReview`, the messages into the store. The envelopes are checked in `protocol.ts`'s switch.
+  - `state/review.ts` (the chunk): `parseReview` (the whole `Review`, refused whole on any value it doesn't know) and `reviewView`, which is pure.
+  - `ui/ReviewSlot.tsx` (main bundle): `reviewable` (RV1), the card's "Review ›" chevron and "✓ Reviewed 14:10", and the slot. The slot shows "Reading the review…" at once, then the chunk.
+  - `ui/ReviewCard.tsx` and `ui/review.css` (the `ReviewCard` chunk). Its styles are added once as a `<style>`, the tour's way (`?inline`).
+  - `Rail.tsx`: about 20 lines in `SessionCard`, computeds of its own for the mark and "open".
+  - `store.ts` gains `review` (`on`, `ask`, `marks`, `open`, `current`, `approving`) and four optional actions.
+  - `status.ts` gains the event `reviewed`: Approve sees the Done alert and its toast, as a show would (RV6).
+  - `main.ts`: `watch_reviews` once per connection, only with the feature; the actions; one card open at a time.
+- **RV1:** a click on a Done (unseen-turn) or ended Claude card expands it, unless its mark says reviewed. Every other card (a shell's, and any card while the supervisor doesn't list `review`) shows its terminal as before.
+- **Checks:** always empty on main, so the card says "No tests seen in this review". A check, when one comes, is shown as its runner, its state and its counts, never "passed" without a run.
+- **Ask for changes:** hidden until `store.review.ask`. main.ts sets that only when the supervisor lists `compose` **and** `openComposer` (main.ts, the review block) is set. **The controller's composer plugs in there:** it sets `openComposer(to, resume)` (`resume`: "Resume and send", MC7) and calls `reviewFeatures()`.
+- **Tests:**
+  - `review.test.ts` (18): the fixtures both ways, the boundaries, the view (RV3's groups, chips, own copy, unknowns, H5's "no pass without a run", risks with evidence), `takeReview`, and the status model's `reviewed`.
+  - `ui/ReviewCard.test.tsx` (18): RV1 per state, sections, the 8-row cap, unreadable, the keys, Approve once, Ask for changes and Resume and send, render counts, and K6 (≤ 250 nodes).
+  - `review.main.test.ts` (3): the real main.ts with a fake socket.
+  - The UI tests were seen failing first (15 of 18) against main's `Rail.tsx`.
+- **Mutants (29, 28 killed):**
+  - the click switching the terminal;
+  - Approve sent twice (the card's guard);
+  - a shell tab reviewable;
+  - "passed" from a missing check;
+  - every card re-rendered on a review update;
+  - a resent mark rendering its card;
+  - the open card rendered on every publish (it survived at first; the sessions-update step was added and kills it);
+  - the keyboard not given back (it survived while two places did it; now only the slot does);
+  - Approve not acknowledging the Done;
+  - `reviewed` keeping the toast;
+  - 9 rows a group;
+  - "Also changed" claimed;
+  - the folder's changes merged into "Edited by";
+  - a Working card reviewable;
+  - an ended card not reviewable;
+  - a reviewed card still asking;
+  - no "Resume and send";
+  - Ask shown without the composer;
+  - Ask offered on `compose` with no composer wired;
+  - `watch_reviews` without the feature;
+  - a review kept for a card not open;
+  - Approve before a review is shown;
+  - an unknown review state accepted;
+  - the open review not closed before another opens;
+  - the review left open when its card goes;
+  - a single prompt shown twice;
+  - a non-object review accepted.
+  - **Survived (covered by the other layer):** main.ts's own Approve guard removed. The card's guard still sends it once.
+- **K7 / V12** (`vite build`, gzip level 9, against 02e4618). The `ReviewCard` chunk measured alone:
+
+  | Measure | Value | Gate |
+  |---|---|---|
+  | Main JS | **+1.04 KB** gzip (172.83 → 173.87) | about 40 bytes over the +1.0 KB line |
+  | Main CSS | **+0.12 KB** (48.99 → 49.11 KB) | under the 50 KB line |
+  | `ReviewCard` chunk | **5.3 KB** gzip, styles included (`?inline`) | ≤ 8 KB |
+  | Expanded card with 300 files | **≤ 250** DOM nodes | the K6 test |
+
+- **Found on the way, not fixed here:** `vite.config.ts`'s `noPreload` helper (`load => load()`) drops the CSS that a lazy chunk imports. So `SpyDetail`'s `spy.css` and `RepoDetail`'s `repo-detail.css` are never loaded in a built app, though they work under `vite` dev and in tests. The review card uses the tour's `?inline` way instead.
 
 ### Task 8: The timeline strip and the frame popover
 **Files:** `ui/Timeline.tsx` (lazy chunk `timeline`), `ui/Peek.tsx` (its screen renderer reused for frames; the Spy plan's Task 6), `state/timeline.ts`.

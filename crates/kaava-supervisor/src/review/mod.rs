@@ -1,0 +1,226 @@
+//! The review of an agent's work (docs/plans/2026-11-27-review-cards-timeline.md): read-only facts
+//! about what a session was asked, what changed, what it ran and what may be wrong, for its card
+//! in the rail. Kaava never commits, merges or pushes from here (N16), never runs a git command
+//! that writes (every call goes through `git.rs`), and never writes under Claude's folder.
+//!
+//! - [`marks`]: Approve (a checkpoint) and the review marks (Task 5).
+//! - [`assemble`]: the review itself, pure (Task 3); [`sources`]: where its facts come from;
+//!   [`review`] puts them together, one at a time, below normal priority, cached.
+
+pub mod assemble;
+pub mod marks;
+pub mod sources;
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use anyhow::{Result, anyhow};
+use kaava_ipc::{Program, ServerMsg, SessionId};
+
+use crate::{agents::claude as claude_agent, session::SessionManager};
+
+/// What the review knows of a session from the supervisor's memory (no file read).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// Its key (`SessionInfo::key`): its rows in `state.db`. None: nothing is saved.
+    pub key: Option<String>,
+    pub program: Option<Program>,
+    pub alive: bool,
+    /// The agent's conversation, and the folder it last ran in, from its link.
+    pub conversation_id: Option<String>,
+    pub link_cwd: Option<String>,
+    /// The folder the tab started in.
+    pub start_cwd: Option<String>,
+    /// Kaava's isolated session (`claude --worktree`): its branch.
+    pub isolated: Option<String>,
+}
+
+impl Facts {
+    /// The folder the session works in: where it last ran, else where it started.
+    pub fn folder(&self) -> Option<PathBuf> {
+        self.link_cwd.as_deref().or(self.start_cwd.as_deref()).map(PathBuf::from).filter(|p| p.is_dir())
+    }
+
+    /// Its transcript, found in Claude's folder (read-only).
+    pub fn transcript(&self) -> Option<PathBuf> {
+        let conv = self.conversation_id.as_deref()?;
+        claude_agent::locate::transcript(&claude_agent::claude_dir(None)?, conv, self.link_cwd.as_deref().or(self.start_cwd.as_deref()))
+    }
+}
+
+/// The transcript now, against checkpoint `cp`: its length, and the time its window starts at.
+fn now_of(facts: &Facts, transcript: Option<&Path>, cp: Option<&marks::Checkpoint>) -> marks::Now {
+    let mut now = marks::Now { conversation_id: facts.conversation_id.clone(), ..marks::Now::default() };
+    let Some(path) = transcript else { return now };
+    let Ok(len) = std::fs::metadata(path).map(|m| m.len()) else { return now };
+    now.len = Some(len);
+    let from = marks::window_offset(cp, &now);
+    if let Ok((len, at)) = claude_agent::transcript::first_time_after(path, from) {
+        (now.len, now.first_at) = (Some(len), at);
+    }
+    now
+}
+
+/// Session `id`'s mark now, against checkpoint `cp`.
+pub fn mark_of(facts: &Facts, cp: Option<&marks::Checkpoint>) -> marks::Mark {
+    marks::mark(cp, &now_of(facts, facts.transcript().as_deref(), cp))
+}
+
+/// Approve (RV6): writes session `id`'s checkpoint, and keeps it in `hub`. Runs no git: `HEAD` is
+/// read from the git folder's files. The reply ([`ServerMsg::Reviewed`]) and the new mark, which
+/// the caller sends in that order ([`marks::Hub::publish`]).
+pub fn approve(manager: &SessionManager, hub: &marks::Hub, id: SessionId, at: u64) -> Result<(ServerMsg, marks::Mark)> {
+    let facts = manager.review_facts(id).ok_or_else(|| anyhow!("no session {id}"))?;
+    let key = facts.key.clone().ok_or_else(|| anyhow!("session {id} is not saved: nothing to mark"))?;
+    let store = Arc::clone(manager.store().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))?);
+    let transcript = facts.transcript();
+    let len = transcript.as_deref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
+    let files = facts.folder().and_then(|f| crate::repo::GitFiles::find(&f));
+    let head = files.as_ref().and_then(|g| g.head());
+    let cp = marks::Checkpoint { conversation_id: facts.conversation_id.clone(), transcript_offset: len, head, at };
+    let row = cp.clone();
+    store.exec(move |db| marks::approve(db, &key, &row))?;
+    hub.set_checkpoint(id, cp.clone());
+    // The next window starts here: so does its stash count (the reflog, read; no spawn).
+    if let Some(g) = &files {
+        hub.set_stash_start(id, crate::git::stash_count(&g.common));
+    }
+    let mark = marks::mark(Some(&cp), &now_of(&facts, transcript.as_deref(), Some(&cp)));
+    Ok((ServerMsg::Reviewed { session_id: id, at }, mark))
+}
+
+/// Every agent session's mark, the checkpoints loaded into `hub` (one query).
+pub fn marks_all(manager: &SessionManager, hub: &marks::Hub) -> Vec<(SessionId, marks::Mark)> {
+    let saved = manager.store().and_then(|s| s.exec(marks::latest_all).ok()).unwrap_or_default();
+    let mut out = Vec::new();
+    for id in manager.agent_sessions() {
+        let Some(facts) = manager.review_facts(id) else { continue };
+        let cp = facts.key.as_ref().and_then(|k| saved.get(k)).cloned();
+        if let Some(cp) = &cp {
+            hub.set_checkpoint(id, cp.clone());
+        }
+        out.push((id, mark_of(&facts, cp.as_ref())));
+    }
+    out
+}
+
+/// The Spy saw session `id` change: an open card's review is built again (at most 2 a second);
+/// a reviewed session whose transcript grew is unreviewed now. A session already unreviewed stays
+/// so until its next Approve (nothing is read for it).
+pub fn spy_changed(manager: &Arc<SessionManager>, hub: &Arc<marks::Hub>, id: SessionId) {
+    if !hub.open_for(id).is_empty() {
+        refresh(manager, hub, id);
+    }
+    if !hub.watched() || hub.told(id).is_some_and(|m| m.unreviewed_since.is_some()) {
+        return;
+    }
+    let Some(facts) = manager.review_facts(id) else { return };
+    if facts.program != Some(Program::Claude) {
+        return;
+    }
+    let cp = hub.checkpoint(id);
+    hub.publish(id, mark_of(&facts, cp.as_ref()));
+}
+
+/// The least time between two reviews of one session sent to its open cards.
+pub const REVIEW_GAP: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Builds session `id`'s review again for its open cards, coalesced: at most one waits, and two
+/// go out at least [`REVIEW_GAP`] apart. An unchanged review is not sent again.
+pub fn refresh(manager: &Arc<SessionManager>, hub: &Arc<marks::Hub>, id: SessionId) {
+    let Some(wait) = hub.schedule(id, REVIEW_GAP) else { return };
+    let (m, h) = (Arc::downgrade(manager), Arc::downgrade(hub));
+    let _ = std::thread::Builder::new().name("review".into()).spawn(move || {
+        std::thread::sleep(wait);
+        let (Some(m), Some(h)) = (m.upgrade(), h.upgrade()) else { return };
+        let before = h.last(id);
+        let Ok(r) = review(&m, &h, m.radar().as_ref(), id, claude_agent::clock::now_ms()) else { return };
+        if before.as_ref() != Some(&r) {
+            for b in h.open_for(id) {
+                b.send(ServerMsg::Review { session_id: id, review: Box::new(r.clone()) });
+            }
+        }
+    });
+}
+
+/// Session `id`'s review (Task 3): its facts gathered ([`sources`]) and assembled
+/// ([`assemble::assemble`]); one at a time, below normal priority, cached by what it depends on
+/// ([`marks::CacheKey`]). Read-only: four git reads at most (`git.rs`), the transcript read.
+pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources::Touches, id: SessionId, now: u64) -> Result<kaava_ipc::review::Review> {
+    use kaava_ipc::review::{Missing, ReviewState};
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let _low = crate::session::BelowNormal::enter();
+    let facts = manager.review_facts(id).ok_or_else(|| anyhow!("no session {id}"))?;
+    let store = manager.store().cloned();
+    let cp = hub.checkpoint(id).or_else(|| {
+        let (s, k) = (store.as_ref()?, facts.key.clone()?);
+        let cp = s.exec(move |db| marks::latest(db, &k)).ok().flatten()?;
+        hub.set_checkpoint(id, cp.clone());
+        Some(cp)
+    });
+    // A checkpoint of another conversation (a `/clear` since) covers nothing of this one.
+    let cp = cp.filter(|c| facts.conversation_id.is_none() || c.conversation_id == facts.conversation_id);
+    let transcript = facts.transcript();
+    let tnow = now_of(&facts, transcript.as_deref(), cp.as_ref());
+    let files = facts.folder().and_then(|f| crate::repo::GitFiles::find(&f));
+    let head = files.as_ref().and_then(|g| g.head());
+    let stash_now = files.as_ref().map(|g| crate::git::stash_count(&g.common));
+    let touched = touches.touched_files(id);
+    let told = hub.told(id);
+    let key: marks::CacheKey = (
+        tnow.len,
+        head,
+        files.as_ref().and_then(|g| crate::repo::mtime(&g.git_dir.join("index"))),
+        stash_now,
+        (touched.len(), touched.iter().map(|t| t.at).max().unwrap_or(0)),
+        (told, cp.as_ref().map(|c| c.at)),
+    );
+    if let Some(r) = hub.cached(id, &key) {
+        return Ok(r);
+    }
+    let since = cp.as_ref().map(|c| c.at);
+    let read = transcript.as_deref().map(|p| sources::read_window(p, marks::window_offset(cp.as_ref(), &tnow), facts.conversation_id.as_deref().unwrap_or_default(), since));
+    let window_read = read.as_ref().and_then(|r| r.as_ref().ok()).cloned().unwrap_or_default();
+    let prompts = match (&facts.conversation_id, &read) {
+        (None, _) => Err(Missing::NotLinked),
+        (Some(_), None | Some(Err(_))) => Err(Missing::TranscriptRemoved),
+        (Some(_), Some(Ok(w))) => Ok(w.prompts.clone()),
+    };
+    let spawn_head = match (&store, facts.key.clone()) {
+        (Some(s), Some(k)) => s.exec(move |db| crate::state::records::session_spawn_git_of(db, &k)).ok().and_then(|(h, _)| h),
+        _ => None,
+    };
+    let window = assemble::WindowIn { checkpoint: cp.as_ref().map(|c| (c.at, c.head.clone())), spawn_head, worktree_origin: window_read.worktree_origin.clone(), first_at: window_read.first_at };
+    let (base, _) = assemble::base(&window);
+    let git = files.as_ref().map(|g| sources::git_facts(g, base.as_deref(), assemble::FILES_MAX));
+    let state = match told {
+        Some(m) if m.reviewed_at.is_some() && m.unreviewed_since.is_none() => ReviewState::Reviewed,
+        _ if facts.alive => ReviewState::Done,
+        _ => ReviewState::Ended,
+    };
+    let inputs = assemble::Inputs {
+        session_id: id,
+        state: Some(state),
+        now,
+        window,
+        prompts: Some(prompts),
+        own_copy: facts.isolated.is_some() || window_read.worktree_origin.is_some(),
+        branch: facts.isolated.clone().or_else(|| files.as_ref().and_then(|g| g.branch())),
+        root: files.as_ref().map(|g| g.root.to_string_lossy().into_owned()),
+        edits: window_read.edits,
+        touched,
+        git,
+        // The Spy's build and test facts (its plan, Task 11) are not built yet: none seen.
+        checks: Vec::new(),
+        lost: window_read.lost,
+        interrupted: window_read.interrupted,
+        failed_children: window_read.failed_children,
+        stash: stash_now.map(|n| (hub.stash_start(id, n), n)),
+    };
+    let r = assemble::assemble(&inputs);
+    hub.cache(id, key, r.clone());
+    Ok(r)
+}

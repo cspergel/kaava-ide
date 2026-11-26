@@ -55,6 +55,20 @@ export function world(projects: Record<string, number[]>): World {
     }),
     spawn: vi.fn(), kill: vi.fn(), close: vi.fn(), openFolder: vi.fn(), pickFolder: vi.fn(async () => null), focusTerminal: vi.fn(), setLayout: vi.fn(), setTheme: vi.fn(), setAmbient: vi.fn(), setRestoreMode: vi.fn(), setSaveScreen: vi.fn(), clearSaved: vi.fn(), setTerminalColors: vi.fn(), resume: vi.fn(), openBrief: vi.fn(), dismissClaudeHint: vi.fn(), minimize: vi.fn(), toggleMaximize: vi.fn(), closeWindow: vi.fn(),
     setSplit: vi.fn(), showIn: vi.fn(), typeIn: vi.fn(), lockPane: vi.fn(), removePane: vi.fn(), spyDetail: vi.fn(), showTour: vi.fn(),
+    // The review cards, as main.ts carries them out on the store (the messages sent are main.ts's).
+    reviewOpen: vi.fn((id: number) => {
+      store.review.open.value = id;
+      store.review.current.value = null;
+    }),
+    reviewClose: vi.fn((id: number) => {
+      if (store.review.open.peek() !== id) return;
+      store.review.open.value = null;
+      store.review.current.value = null;
+    }),
+    reviewApprove: vi.fn((id: number) => {
+      store.review.approving.value = id;
+    }),
+    askForChanges: vi.fn(),
     openProject: vi.fn((project: string) => {
       store.current.value = project;
       feed({ type: 'visited', project });

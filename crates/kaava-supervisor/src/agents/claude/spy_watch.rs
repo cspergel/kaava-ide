@@ -25,6 +25,8 @@
 //!   transcript; a transcript that moved (a worktree's exit) is found again by its id.
 //! - **At the process's end:** one last read, every unfinished child `lost`, the watches stopped.
 //!   The last state is kept for connections that watch later.
+//! - **The files its agents write** ([`Touched`]), lead and children, go to the collision radar
+//!   ([`SpyWatch::on_touch`]): no read of its own, the same records.
 
 use std::{
     collections::HashMap,
@@ -78,6 +80,29 @@ pub struct Reader {
     /// Files the lead's and the children's `Write`, `Edit`, `MultiEdit` and `NotebookEdit` calls
     /// named since the last [`Self::take_edits`]: the repo watcher's hint (repo safety §7, step 4).
     edits: Vec<String>,
+    /// What the radar is told, since the last [`Self::take_touches`].
+    touches: Vec<Touched>,
+    /// Edit calls with no result yet (their results are the radar's), oldest first.
+    open_edits: std::collections::VecDeque<String>,
+}
+
+/// The most edit calls awaiting a result a reader keeps (a result never written can't grow it).
+const OPEN_EDITS: usize = 64;
+
+/// What the collision radar is told of a conversation's written files (the radar plan, §2.1), in
+/// the order its records gave them. `child`: the subagent whose own transcript said it (`None`:
+/// the lead's).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Touched {
+    /// An edit call (`id`) or a `file-history-delta` (no id) named `path`: absolute, or relative to
+    /// `cwd` (the record's, else the tab's).
+    Edit { child: Option<String>, id: Option<String>, path: String, cwd: Option<String>, at: Option<u64> },
+    /// Edit call `id`'s result came at `at`: the file is written by then (`failed`: the call was an
+    /// error, and wrote nothing).
+    Done { child: Option<String>, id: String, at: Option<u64>, failed: bool },
+    /// That transcript was read again from its start: what it said before is forgotten (it comes
+    /// again).
+    Restarted { child: Option<String> },
 }
 
 /// The files `events`' edit calls name (their targets, a capped path's `…` dropped: its folder is
@@ -96,12 +121,55 @@ impl Reader {
     /// Conversation `conversation` of a tab under Claude's folder `claude`, whose folder is `cwd`
     /// and whose process started at `process_start` (Unix ms).
     pub fn new(claude: &Path, conversation: &str, cwd: Option<String>, process_start: Option<u64>) -> Self {
-        Self { claude: claude.to_path_buf(), conversation: conversation.to_owned(), cwd, lead: None, metas: HashMap::new(), tails: HashMap::new(), spy: Spy::new(process_start), meta_reads: 0, searched: false, edits: Vec::new() }
+        Self {
+            claude: claude.to_path_buf(),
+            conversation: conversation.to_owned(),
+            cwd,
+            lead: None,
+            metas: HashMap::new(),
+            tails: HashMap::new(),
+            spy: Spy::new(process_start),
+            meta_reads: 0,
+            searched: false,
+            edits: Vec::new(),
+            touches: Vec::new(),
+            open_edits: std::collections::VecDeque::new(),
+        }
     }
 
     /// The files edit calls named since the last call (see the field).
     pub fn take_edits(&mut self) -> Vec<String> {
         std::mem::take(&mut self.edits)
+    }
+
+    /// What the radar is to be told since the last call (see [`Touched`]).
+    pub fn take_touches(&mut self) -> Vec<Touched> {
+        std::mem::take(&mut self.touches)
+    }
+
+    /// The touches in `batch`, read from the lead's (`child` `None`) or a child's transcript.
+    fn touched(&mut self, child: Option<&str>, batch: &super::tail::Batch) {
+        let child = child.map(str::to_owned);
+        if batch.restarted {
+            self.touches.push(Touched::Restarted { child: child.clone() });
+        }
+        for e in &batch.edits {
+            if let Some(id) = &e.id {
+                self.open_edits.push_back(id.clone());
+                if self.open_edits.len() > OPEN_EDITS {
+                    self.open_edits.pop_front();
+                }
+            }
+            self.touches.push(Touched::Edit { child: child.clone(), id: e.id.clone(), path: e.path.clone(), cwd: e.cwd.clone().or_else(|| self.cwd.clone()), at: e.at });
+        }
+        for ev in &batch.events {
+            if let super::tail::Event::ToolResult { id, is_error, at, .. } = ev
+                && let Some(i) = self.open_edits.iter().position(|o| o == id)
+            {
+                self.open_edits.remove(i);
+                self.touches.push(Touched::Done { child: child.clone(), id: id.clone(), at: *at, failed: *is_error });
+            }
+        }
     }
 
     pub fn conversation(&self) -> &str {
@@ -202,6 +270,7 @@ impl Reader {
             }
             edited(&batch.events, &mut self.edits);
             self.spy.lead(&batch.events);
+            self.touched(None, &batch);
         }
     }
 
@@ -235,6 +304,7 @@ impl Reader {
                         }
                         edited(&batch.events, &mut self.edits);
                         self.spy.child(agent, &batch.events, at);
+                        self.touched(Some(agent), &batch);
                     }
                 }
             }
@@ -391,12 +461,18 @@ pub type Report = Box<dyn Fn(SessionId, SpyState) + Send + Sync>;
 /// Told each file an edit call named (outside the watch's lock): the repo watcher's `touched`.
 pub type EditHook = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// Told each tab whose Spy state changed (after its watchers are): the review marks.
+pub type ChangeHook = Arc<dyn Fn(SessionId) + Send + Sync>;
+/// Told each session's [`Touched`] files, in order (outside the watch's lock): the collision radar's.
+pub type TouchHook = Arc<dyn Fn(SessionId, Vec<Touched>) + Send + Sync>;
+
 /// The thread that reads linked sessions' files as they change (see the module docs).
 pub struct SpyWatch {
     state: Mutex<State>,
     wake: Condvar,
     report: Report,
     on_edit: Mutex<Option<EditHook>>,
+    on_touch: Mutex<Option<TouchHook>>,
     /// The folder watches (`ReadDirectoryChangesW`, named changes), made on first use. Added and
     /// removed only outside `state`'s lock: its thread takes that lock to tell a change.
     fs: std::sync::OnceLock<Arc<FsWatcher>>,
@@ -404,12 +480,17 @@ pub struct SpyWatch {
 
 impl SpyWatch {
     pub fn new(report: Report) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::default(), wake: Condvar::new(), report, on_edit: Mutex::default(), fs: std::sync::OnceLock::new() })
+        Arc::new(Self { state: Mutex::default(), wake: Condvar::new(), report, on_edit: Mutex::default(), on_touch: Mutex::default(), fs: std::sync::OnceLock::new() })
     }
 
     /// From now on, `hook` is told each file the sessions' edit calls name.
     pub fn on_edit(&self, hook: EditHook) {
         *self.on_edit.lock().unwrap() = Some(hook);
+    }
+
+    /// From now on, `hook` is told the files each session's agents write ([`Touched`]).
+    pub fn on_touch(&self, hook: TouchHook) {
+        *self.on_touch.lock().unwrap() = Some(hook);
     }
 
     /// Spies on tab `id`'s conversation `conversation` from now on (a new conversation replaces
@@ -522,6 +603,7 @@ impl SpyWatch {
             let mut gone = Vec::new();
             let mut dropped: Vec<((PathBuf, Watch), DirWatch)> = Vec::new();
             let mut edits = Vec::new();
+            let mut touches = Vec::new();
             let mut refreshes = 0;
             for (&id, t) in st.tracked.iter_mut() {
                 if !t.next().is_some_and(|d| d <= now) {
@@ -539,6 +621,10 @@ impl SpyWatch {
                     let h = if h == 0 { hint::ALL } else { h };
                     t.reader.refresh_parts(h & hint::LEAD != 0, h & (hint::META | hint::CHILD) != 0);
                     edits.extend(t.reader.take_edits());
+                    let touched = t.reader.take_touches();
+                    if !touched.is_empty() {
+                        touches.push((id, touched));
+                    }
                     if let Some(at) = t.ending {
                         t.reader.spy.ended(at);
                         gone.push(id);
@@ -587,7 +673,7 @@ impl SpyWatch {
                 }
             }
             let (add, remove) = trees_wanted(&mut st);
-            if !out.is_empty() || !dropped.is_empty() || !ended.is_empty() || !edits.is_empty() || !add.is_empty() || !remove.is_empty() {
+            if !out.is_empty() || !dropped.is_empty() || !ended.is_empty() || !edits.is_empty() || !touches.is_empty() || !add.is_empty() || !remove.is_empty() {
                 drop(st);
                 // Watches are dropped, added and removed outside the lock: a watch's thread takes it
                 // to notify.
@@ -623,6 +709,12 @@ impl SpyWatch {
                 if let Some(hook) = hook {
                     for path in &edits {
                         hook(path);
+                    }
+                }
+                let hook = self.on_touch.lock().unwrap().clone();
+                if let Some(hook) = hook {
+                    for (id, t) in touches {
+                        hook(id, t);
                     }
                 }
                 st = self.state.lock().unwrap();
@@ -767,6 +859,7 @@ pub struct SpyHub {
     listeners: Mutex<Vec<Arc<Backlog>>>,
     /// Each Claude tab's Claude folder and process start (Unix ms), from its spawn.
     tabs: Mutex<HashMap<SessionId, (PathBuf, Option<u64>)>>,
+    on_change: Mutex<Option<ChangeHook>>,
 }
 
 impl SpyHub {
@@ -778,7 +871,7 @@ impl SpyHub {
                     h.publish(id, state);
                 }
             }));
-            SpyHub { watch, last: Mutex::default(), listeners: Mutex::default(), tabs: Mutex::default() }
+            SpyHub { watch, last: Mutex::default(), listeners: Mutex::default(), tabs: Mutex::default(), on_change: Mutex::default() }
         })
     }
 
@@ -803,6 +896,11 @@ impl SpyHub {
         self.watch.on_edit(hook);
     }
 
+    /// From now on, `hook` is told the files each session's agents write (the collision radar's).
+    pub fn on_touch(&self, hook: TouchHook) {
+        self.watch.on_touch(hook);
+    }
+
     /// Tab `id`'s process ended.
     pub fn ended(&self, id: SessionId) {
         if self.tabs.lock().unwrap().remove(&id).is_some() {
@@ -810,12 +908,23 @@ impl SpyHub {
         }
     }
 
+    /// From now on, `hook` is told each tab whose state changed (the review marks).
+    pub fn on_change(&self, hook: ChangeHook) {
+        *self.on_change.lock().unwrap() = Some(hook);
+    }
+
     fn publish(&self, id: SessionId, state: SpyState) {
         self.last.lock().unwrap().insert(id, state.clone());
-        let mut listeners = self.listeners.lock().unwrap();
-        listeners.retain(|b| !b.is_finished());
-        for b in listeners.iter() {
-            b.send(ServerMsg::Spy { session_id: id, spy: Box::new(state.clone()) });
+        {
+            let mut listeners = self.listeners.lock().unwrap();
+            listeners.retain(|b| !b.is_finished());
+            for b in listeners.iter() {
+                b.send(ServerMsg::Spy { session_id: id, spy: Box::new(state.clone()) });
+            }
+        }
+        let hook = self.on_change.lock().unwrap().clone();
+        if let Some(h) = hook {
+            h(id);
         }
     }
 

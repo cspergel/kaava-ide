@@ -117,6 +117,13 @@ export interface Composer {
    * supervisor until the tab is linked and Idle.
    */
   newTab(spawn: () => void): void;
+  /**
+   * The review card's "Ask for changes" (its plan's RV7): the field empty, Mode Ask, To the
+   * session. With `resume` (the tab has ended: "Resume and send"), `resume` resumes it in a
+   * fresh tab (the user's click) and To becomes that tab once it appears; the supervisor holds the
+   * message until it is linked and Idle (MC7).
+   */
+  askFor(session: number, resume?: () => void): void;
   /** main.ts: how to send, and the welcome's features (both again at each reconnect). */
   connect(send: ((m: ComposeClientMsg) => void) | null, features: readonly string[]): void;
 }
@@ -197,6 +204,14 @@ export function createComposer(src: Sources): Composer {
       caret.value = p.caret;
       confirming.value = false;
       startOpen.value = false;
+    },
+    askFor(session, resume) {
+      text.value = '';
+      mode.value = 'ask';
+      if (resume) {
+        c.summon();
+        c.newTab(resume);
+      } else c.summon([session]);
     },
     newTab(spawn) {
       before = new Set(src.sessions.peek().map((f) => f.id));

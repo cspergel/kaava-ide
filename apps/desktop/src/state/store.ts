@@ -12,6 +12,7 @@ import { computed, signal, type ReadonlySignal, type Signal } from '@preact/sign
 import type { BriefInfo, Program, RestoreMode } from '../protocol';
 import type { ToolNow } from '../spy';
 import type { RepoState } from '../repo';
+import type { ReviewMark } from '../review';
 import { storedChoice, type Theme } from '../design/theme';
 import type { TerminalFont } from '../terminalFont';
 import type { TerminalColors, WtSchemes } from '../terminalColors';
@@ -175,6 +176,35 @@ export interface Actions {
   spyDetail(session: SessionId, child: string): void;
   /** Customize → Show the tour: the first-run tour from stop 1, whether or not it was seen (src/tour). */
   showTour?(): void;
+  // ---- The review cards (FEATURE_REVIEW; review.ts; the review cards plan, Task 7). Optional, so
+  // a chrome without them (another lane's test double) still type-checks; main.ts has them all. ----
+  /** Expands a Done or ended card's review in place (RV1: the terminal shown stays); one at a time. */
+  reviewOpen?(session: SessionId): void;
+  /** Collapses it (Esc, a second click, Approve, the card gone). */
+  reviewClose?(session: SessionId): void;
+  /** Approve: Kaava's own mark (RV6), sent once; the card collapses on `reviewed`. */
+  reviewApprove?(session: SessionId): void;
+  /**
+   * Ask for changes (RV7): the master controller's composer, `To:` this session, the field empty;
+   * `resume`: the tab has ended ("Resume and send"). Offered only while `review.ask` says so.
+   */
+  askForChanges?(session: SessionId, resume: boolean): void;
+}
+
+/** The review cards' state (main.ts writes it; the rail and the card's chunk read it). */
+export interface ReviewSignals {
+  /** The supervisor lists FEATURE_REVIEW: Done and ended agent cards expand into their review. */
+  on: Signal<boolean>;
+  /** "Ask for changes" can be offered: the supervisor lists FEATURE_COMPOSE and a composer is wired (main.ts). */
+  ask: Signal<boolean>;
+  /** Each agent session's mark (`review_mark`); an unchanged one keeps its object. */
+  marks: Signal<ReadonlyMap<SessionId, ReviewMark>>;
+  /** The one card expanded, if any. */
+  open: Signal<SessionId | null>;
+  /** The open card's latest review, unchecked (the card's chunk checks it: state/review.ts). */
+  current: Signal<{ session: SessionId; review: Record<string, unknown> } | null>;
+  /** An Approve sent and not yet answered (so it is sent once). */
+  approving: Signal<SessionId | null>;
 }
 
 /** Where a popover hangs from: its trigger's box (getBoundingClientRect), or none (the toast's corner). */
@@ -274,6 +304,8 @@ export interface Store {
   spyDetail: Signal<{ session: SessionId; child: string; tools: readonly ToolNow[] } | null>;
   /** The folders seen so far (main.ts adds each session's). */
   model: Projects;
+  /** The review cards (FEATURE_REVIEW). */
+  review: ReviewSignals;
   /**
    * Each watched folder's repository (FEATURE_REPO; repo.ts writes it): null outside a repository,
    * absent until the supervisor says.
@@ -369,6 +401,14 @@ export function createStore(
     spy: signal<ReadonlyMap<SessionId, SpyLead>>(new Map()),
     spyDetail: signal<{ session: SessionId; child: string; tools: readonly ToolNow[] } | null>(null),
     model,
+    review: {
+      on: signal(false),
+      ask: signal(false),
+      marks: signal<ReadonlyMap<SessionId, ReviewMark>>(new Map()),
+      open: signal<SessionId | null>(null),
+      current: signal<{ session: SessionId; review: Record<string, unknown> } | null>(null),
+      approving: signal<SessionId | null>(null),
+    },
     titleOf,
     feed(event) {
       if (event.type === 'signals' && event.signals.title !== undefined) titleOf(event.session).value = event.signals.title;

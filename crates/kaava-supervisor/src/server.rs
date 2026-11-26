@@ -163,9 +163,10 @@ pub fn new_token() -> String {
 /// there would wait for flags that never come.
 pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
     let kitty = matches!(host, Some(ConsoleHost::Bundled(_)));
-    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_COMPOSE]
+    // The review's marks are rows in `state.db`: offered only with it (the review cards plan, Task 5).
+    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_COMPOSE]
         .into_iter()
-        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || *f != FEATURE_PERSIST))
+        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW)))
         .map(String::from)
         .collect()
 }
@@ -262,6 +263,8 @@ struct Shared {
     features: Vec<String>,
     /// Repositories watched for clients ([`kaava_ipc::FEATURE_REPO`]): one watch per worktree.
     repos: Arc<crate::repo::watch::RepoHub>,
+    /// The review marks' watchers ([`kaava_ipc::FEATURE_REVIEW`]).
+    reviews: Arc<crate::review::marks::Hub>,
 }
 
 /// The repo hub, its status leaving Claude Code's worktrees out where the user said no to the
@@ -275,6 +278,33 @@ fn repo_hub(manager: &Arc<SessionManager>) -> Arc<crate::repo::watch::RepoHub> {
     manager.spy_on_edit(Arc::new(move |path: &str| {
         if let Some(r) = repos.upgrade() {
             r.touched(std::path::Path::new(path));
+        }
+    }));
+    // Each status tells the collision radar which files are clean again (its plan, CR2).
+    let radar = Arc::downgrade(manager.radar());
+    hub.on_status(Arc::new(move |root: &std::path::Path, common: &std::path::Path, started: u64, out: Option<&str>| {
+        if let Some(r) = radar.upgrade() {
+            r.status(&root.to_string_lossy(), &common.to_string_lossy(), started, out);
+        }
+    }));
+    // And each worktree file's change, for the disk changes no edit call explains (L2).
+    let radar = Arc::downgrade(manager.radar());
+    hub.on_path(Arc::new(move |root: &std::path::Path, rel: &str| {
+        if let Some(r) = radar.upgrade() {
+            r.disk_changed(&root.to_string_lossy(), rel);
+        }
+    }));
+    hub
+}
+
+/// The review marks' hub (the review cards plan, Task 5): a Spy change of a reviewed session is
+/// checked against its checkpoint, weakly, so the hub goes with the server.
+fn review_hub(manager: &Arc<SessionManager>) -> Arc<crate::review::marks::Hub> {
+    let hub = Arc::new(crate::review::marks::Hub::default());
+    let (m, h) = (Arc::downgrade(manager), Arc::downgrade(&hub));
+    manager.spy_on_change(Arc::new(move |id| {
+        if let (Some(m), Some(h)) = (m.upgrade(), h.upgrade()) {
+            crate::review::spy_changed(&m, &h, id);
         }
     }));
     hub
@@ -303,7 +333,8 @@ pub async fn serve_with(
     // The host every session of this process gets (`main` has already loaded it).
     let features = features(crate::dll_search::load_conpty().ok(), manager.store().is_some());
     let repos = repo_hub(&manager);
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos });
+    let reviews = review_hub(&manager);
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -382,7 +413,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     // Single writer task: it alone sends, what the backlog holds, in the backlog's order.
     let writer = tokio::spawn(write_loop(Arc::clone(&backlog), sink));
     let (prepared_tx, mut prepared_rx) = unbounded_channel();
-    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_spy: false, preparing: HashMap::new(), prepared_tx };
+    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_spy: false, watching_reviews: false, watching_collisions: false, preparing: HashMap::new(), prepared_tx };
     let mut check = tokio::time::interval(conn.shared.config.resync_check_every);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -446,6 +477,10 @@ struct Conn {
     watching_links: bool,
     /// `watch_spy` sent on this connection (the Spy plan, Task 4).
     watching_spy: bool,
+    /// `watch_reviews` sent on this connection (the review cards plan, Task 5).
+    watching_reviews: bool,
+    /// It sent `watch_collisions` (the collision radar).
+    watching_collisions: bool,
     /// Restored sessions whose saved screen is being opened off the runtime before they are
     /// attached (`true`: for a `resume`).
     preparing: HashMap<SessionId, bool>,
@@ -593,6 +628,16 @@ impl Conn {
             ClientMsg::SpyDetail { session_id, child } => {
                 self.backlog.send(manager.spy_detail(session_id, &child));
             }
+            // The collision radar (its plan, Task 5): once per connection, as `watch_spy`.
+            ClientMsg::WatchCollisions if !self.watching_collisions => {
+                self.watching_collisions = true;
+                manager.radar().listen(&self.backlog);
+            }
+            ClientMsg::WatchCollisions => {}
+            ClientMsg::CollisionDismiss { id } => manager.radar().dismiss(&id),
+            ClientMsg::TouchedFiles { session_id } => {
+                self.backlog.send(ServerMsg::TouchedFiles { session_id, files: manager.radar().touched_files(session_id) });
+            }
             ClientMsg::ResumeCheck { session_id } => {
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
                 tokio::spawn(async move {
@@ -712,6 +757,53 @@ impl Conn {
             // on this thread.
             ClientMsg::WatchRepo { path } => self.shared.repos.watch(&self.backlog, &path).map_err(|e| anyhow!("watch_repo: {e}"))?,
             ClientMsg::UnwatchRepo { path } => self.shared.repos.unwatch(&self.backlog, &path),
+            // The review (FEATURE_REVIEW; review/): Approve writes one row and runs no git.
+            ClientMsg::ReviewApprove { session_id } => {
+                self.store()?;
+                let (manager, backlog, hub) = (Arc::clone(manager), Arc::clone(&self.backlog), Arc::clone(&self.shared.reviews));
+                tokio::spawn(async move {
+                    let at = crate::agents::claude::clock::now_ms();
+                    let hub2 = Arc::clone(&hub);
+                    let reply = tokio::task::spawn_blocking(move || crate::review::approve(&manager, &hub2, session_id, at)).await;
+                    match reply {
+                        // The reply first, then the mark to every watcher (this one too).
+                        Ok(Ok((m, mark))) => {
+                            backlog.send(m);
+                            hub.publish(session_id, mark);
+                        }
+                        Ok(Err(e)) => _ = backlog.send(ServerMsg::Error { message: format!("review_approve: {e:#}") }),
+                        Err(e) => _ = backlog.send(ServerMsg::Error { message: format!("review_approve failed: {e}") }),
+                    }
+                });
+            }
+            // The card opened: its review now, then again on each change while open (review/).
+            ClientMsg::ReviewOpen { session_id } => {
+                self.shared.reviews.open(&self.backlog, session_id);
+                let (manager, backlog, hub) = (Arc::clone(manager), Arc::clone(&self.backlog), Arc::clone(&self.shared.reviews));
+                tokio::spawn(async move {
+                    let now = crate::agents::claude::clock::now_ms();
+                    let reply = tokio::task::spawn_blocking(move || crate::review::review(&manager, &hub, manager.radar().as_ref(), session_id, now)).await;
+                    backlog.send(match reply {
+                        Ok(Ok(review)) => ServerMsg::Review { session_id, review: Box::new(review) },
+                        Ok(Err(e)) => ServerMsg::Error { message: format!("review_open: {e:#}") },
+                        Err(e) => ServerMsg::Error { message: format!("review_open failed: {e}") },
+                    });
+                });
+            }
+            ClientMsg::ReviewClose { session_id } => self.shared.reviews.close(&self.backlog, session_id),
+            ClientMsg::WatchReviews if !self.watching_reviews => {
+                self.store()?;
+                self.watching_reviews = true;
+                let (manager, backlog, hub) = (Arc::clone(manager), Arc::clone(&self.backlog), Arc::clone(&self.shared.reviews));
+                tokio::spawn(async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let marks = crate::review::marks_all(&manager, &hub);
+                        hub.listen(&backlog, marks);
+                    })
+                    .await;
+                });
+            }
+            ClientMsg::WatchReviews => {}
             ClientMsg::RepoView { shown, minimized } => self.shared.repos.view(&self.backlog, shown.as_deref(), minimized),
             // The composer (the controller plan, M1.1; compose.rs): checked and typed under each
             // recipient's lock, receipts to this connection.
@@ -1005,9 +1097,9 @@ mod tests {
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "compose"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "compose"]);
-        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "compose"]);
+        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "compose"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "compose"]);
+        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "compose"]);
     }
 
     /// `persist` only while the state database is open: a client would otherwise ask for state
@@ -1015,8 +1107,9 @@ mod tests {
     #[test]
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "compose"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "compose"]);
+        // `review` (its marks are rows in the database) with `persist`, and never without it (above).
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "compose"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "compose"]);
     }
 
     #[test]

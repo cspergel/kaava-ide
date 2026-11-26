@@ -166,6 +166,30 @@ describe('the composer', () => {
     }
   });
 
+  it("opens for a review card's Ask for changes: To the session, the field empty, nothing sent", () => {
+    const { c, sent } = setup();
+    c.text.value = 'an old draft';
+    c.setMode('plan');
+    c.askFor(3);
+    expect([c.open.value, c.to.value, c.text.value, c.mode.value]).toEqual([true, [3], '', 'ask']);
+    expect(sent).toEqual([]);
+  });
+
+  it('resumes an ended tab first for Resume and send, and sends to the new tab only on submit', () => {
+    const { w, c, sent } = setup();
+    const resume = vi.fn();
+    c.askFor(2, resume);
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(c.to.value).toEqual([]);
+    const f = w.store.sessions.peek()[0];
+    w.store.sessions.value = [...w.store.sessions.peek(), { ...f, id: 8, title: 'S08 · Claude', chip: 5 }];
+    expect(c.to.value).toEqual([8]);
+    expect(sent).toEqual([]);
+    c.text.value = 'please fix the test';
+    c.submit();
+    expect(sent).toEqual([{ type: 'compose', id: c.sent.value!.id, to: [8], text: 'please fix the test', hold: true }]);
+  });
+
   it('words every reason', () => {
     expect(receiptWords({ state: 'skipped', reason: 'needs_you' })).toBe('Skipped: needs you first');
     expect(receiptWords({ state: 'skipped', reason: 'command_to_many' })).toBe('Skipped: a command goes to one tab only');

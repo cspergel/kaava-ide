@@ -28,8 +28,9 @@ pub type Report = Box<dyn Fn(SessionId, Change) + Send + Sync>;
 /// Whether a tab's terminal shows Claude at its prompt (the cursor shown, a title set).
 pub type AtPrompt = Box<dyn Fn(SessionId) -> bool + Send + Sync>;
 /// Told what each accepted read of a tab's pid file says it waits for (its `waitingFor` while its
-/// `status` is `waiting`), or nothing: the Spy's (outside the watch's lock).
-pub type OnStatus = Box<dyn Fn(SessionId, Option<String>) + Send + Sync>;
+/// `status` is `waiting`), or nothing, and its `status` itself (`busy`, `idle`, `waiting`): the
+/// Spy's and the collision radar's (outside the watch's lock).
+pub type OnStatus = Box<dyn Fn(SessionId, Option<String>, Option<String>) + Send + Sync>;
 
 /// A notification that never comes (a network path) is made up for this often.
 const FALLBACK: Duration = Duration::from_secs(30);
@@ -159,7 +160,7 @@ impl PidWatch {
                 if let Some(Read::File(f)) = &read
                     && pidfile::accepts(f, pid, t.link.proc_start())
                 {
-                    statuses.push((id, (f.status.as_deref() == Some("waiting")).then(|| f.waiting_for.clone()).flatten()));
+                    statuses.push((id, (f.status.as_deref() == Some("waiting")).then(|| f.waiting_for.clone()).flatten(), f.status.clone()));
                 }
                 if let Some(r) = read
                     && let Some(c) = t.link.read(r, now)
@@ -173,8 +174,8 @@ impl PidWatch {
                     (self.report)(id, c);
                 }
                 if let Some(f) = self.on_status.get() {
-                    for (id, w) in statuses {
-                        f(id, w);
+                    for (id, w, status) in statuses {
+                        f(id, w, status);
                     }
                 }
                 st = self.state.lock().unwrap();

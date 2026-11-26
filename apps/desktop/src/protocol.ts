@@ -91,6 +91,7 @@
 //   to be matched on.
 import { parseSpy, type SpyClientMsg, type SpyServerMsg } from './spy';
 import { parseRepoMsg, type RepoClientMsg, type RepoMsg } from './repo';
+import type { ReviewClientMsg, ReviewServerMsg } from './review';
 // The composer (FEATURE_COMPOSE): compose.ts.
 import { parseReceipt, type ComposeClientMsg, type ReceiptMsg } from './compose';
 
@@ -194,6 +195,8 @@ export type ClientMsg =
   | SpyClientMsg
   // Repo watching (FEATURE_REPO): repo.ts.
   | RepoClientMsg
+  // The review cards (FEATURE_REVIEW): review.ts.
+  | ReviewClientMsg
   // The composer (FEATURE_COMPOSE): compose.ts.
   | ComposeClientMsg;
 
@@ -220,6 +223,8 @@ export type ServerMsg =
   | SpyServerMsg
   // Repo watching (FEATURE_REPO): repo.ts.
   | RepoMsg
+  // The review cards (FEATURE_REVIEW): review.ts.
+  | ReviewServerMsg
   // The composer (FEATURE_COMPOSE): compose.ts.
   | ReceiptMsg;
 
@@ -476,6 +481,14 @@ export function parseServerMsg(text: string): ServerMsg | null {
     // Repo watching (FEATURE_REPO): repo.ts.
     case 'repo':
       return parseRepoMsg(m);
+    // The review cards (FEATURE_REVIEW): review.ts. The envelope only: the card's chunk checks the
+    // review itself (state/review.ts `parseReview`).
+    case 'review_mark':
+      return isId(m.session_id) && (m.reviewed_at === undefined || isTime(m.reviewed_at)) && (m.unreviewed_since === undefined || isTime(m.unreviewed_since)) ? (m as ServerMsg) : null;
+    case 'reviewed':
+      return isId(m.session_id) && isTime(m.at) ? (m as ServerMsg) : null;
+    case 'review':
+      return isId(m.session_id) && isObj(m.review) ? (m as ServerMsg) : null;
     // The composer (FEATURE_COMPOSE): compose.ts.
     case 'receipt':
       return parseReceipt(m);
