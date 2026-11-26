@@ -9,9 +9,18 @@
 //!   shows its cursor, as Claude at its prompt.
 //! - **It prints** `fake-claude argv: [...]` and `fake-claude env: <hash>` (the environment's
 //!   names and values, sorted, hashed), then `fake-claude ready <id>`.
-//! - **On stdin lines:** `busy`, `waiting`, `idle` (the status); `clear` (a new id); `prompt` (a
-//!   transcript in the encoded project folder); `torn` (half a file, then the whole one 300 ms
-//!   later); `exit` (deletes its file, exits 0); `die` (exits 1, the file left behind).
+//! - **On stdin lines:** `busy`, `waiting`, `idle` (the status, in the pid file and on the screen
+//!   as Claude shows it: `busy` a spinner title, `waiting` the idle title with the cursor hidden,
+//!   `idle` the idle title with the cursor shown); `draft` (it pretends its prompt holds text the
+//!   user typed: `fake-claude draft`); `later <ms> <busy|waiting|idle>` (that state's screen `ms`
+//!   from now, then `fake-claude later <state>`: a change with no key typed then); `clear` (a new id); `prompt` (a transcript in the encoded
+//!   project folder); `torn` (half a file, then the whole one 300 ms later); `exit` (deletes its
+//!   file, exits 0); `die` (exits 1, the file left behind).
+//! - **Input echo** (the controller plan, M1.0): its console input is raw and in VT mode, as Claude
+//!   Code's is, and it turns bracketed paste on (`ESC[?2004h`), as Claude Code does. It prints every
+//!   byte it reads, in hex, 32 to a line: `fake-claude in 1b5b3230307e…`. A line is what comes
+//!   before a CR or LF; a paste's brackets are left out of it, so a pasted `busy` then Enter acts
+//!   as a typed one. A line that is no command is a prompt: `fake-claude prompt <text>`.
 //! - **Sidecars** `<exe>.stale-first` (a stale file of another process first, L14) and
 //!   `<exe>.torn-first` (half a file first, L15).
 //!
@@ -35,7 +44,7 @@
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
-    io::{BufRead, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -73,8 +82,9 @@ fn main() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     write(&id, "idle");
-    // A title and the cursor shown: Claude at its prompt.
-    print!("\x1b]2;\u{2733} Claude Code\x07\x1b[?25h");
+    raw_console_input();
+    // A title and the cursor shown: Claude at its prompt, with bracketed paste on.
+    print!("\x1b]2;\u{2733} Claude Code\x07\x1b[?25h\x1b[?2004h");
     println!("fake-claude argv: {:?}", args);
     println!("fake-claude env: {:016x}", h.finish());
     println!("fake-claude cwd: {cwd}|");
@@ -84,8 +94,7 @@ fn main() {
     let mut open_tools: Vec<String> = Vec::new();
     let mut metas: std::collections::HashMap<String, serde_json::Value> = std::collections::HashMap::new();
     let mut seq = 0u64;
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
+    for line in input_lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         let t = Transcript { claude: &claude, cwd: &cwd, id: &id };
         match words.as_slice() {
@@ -141,6 +150,19 @@ fn main() {
                 std::io::stdout().flush().unwrap();
                 continue;
             }
+            // `later <ms> <busy|waiting|idle>`: that state's screen `ms` from now (the pid file is
+            // left as it is), so a test can change the state without typing a key then.
+            ["later", ms, state @ ("busy" | "waiting" | "idle")] => {
+                let (ms, screen): (u64, &'static str) = (ms.parse().unwrap_or(0), screen_of(state));
+                let state = state.to_string();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                    print!("{screen}");
+                    println!("fake-claude later {state}");
+                    std::io::stdout().flush().unwrap();
+                });
+                continue;
+            }
             ["blob"] => {
                 let rec = format!("{{\"type\":\"api-request-blob\",\"sessionId\":\"{id}\",\"blob\":\"{}\"}}", "x".repeat(300 * 1024));
                 t.lead(&rec);
@@ -169,7 +191,18 @@ fn main() {
             _ => {}
         }
         match line.trim() {
-            s @ ("busy" | "waiting" | "idle") => status = s.to_string(),
+            s @ ("busy" | "waiting" | "idle") => {
+                status = s.to_string();
+                // The screen as Claude shows it (docs/research/2026-11-24-claude-terminal-signals.md):
+                // working while the title starts with a spinner glyph; otherwise waiting on the
+                // user while the cursor is hidden; otherwise idle.
+                print!("{}", screen_of(s));
+            }
+            "draft" => {
+                println!("fake-claude draft");
+                std::io::stdout().flush().unwrap();
+                continue;
+            }
             "clear" => id = kaava_supervisor::session::new_key(),
             "prompt" => {
                 let dir = claude.join("projects").join(kaava_supervisor::agents::claude::folder::encode(&cwd));
@@ -188,11 +221,26 @@ fn main() {
                 std::process::exit(0);
             }
             "die" => std::process::exit(1),
-            _ => continue,
+            "" => continue,
+            text => {
+                println!("fake-claude prompt {text}");
+                std::io::stdout().flush().unwrap();
+                continue;
+            }
         }
         write(&id, &status);
         println!("fake-claude now {id} {status}");
         std::io::stdout().flush().unwrap();
+    }
+}
+
+/// A state's screen, as Claude shows it: `busy` a spinner title; `waiting` the idle title with the
+/// cursor hidden; `idle` (anything else) the idle title with the cursor shown.
+fn screen_of(state: &str) -> &'static str {
+    match state {
+        "busy" => "\x1b]2;\u{2736} Claude Code\x07\x1b[?25h",
+        "waiting" => "\x1b]2;\u{2733} Claude Code\x07\x1b[?25l",
+        _ => "\x1b]2;\u{2733} Claude Code\x07\x1b[?25h",
     }
 }
 
@@ -311,4 +359,75 @@ fn main_checkout(cwd: &str) -> String {
     let worktree = p.parent().and_then(|w| w.file_name()).is_some_and(|n| n == "worktrees") && p.parent().and_then(Path::parent).and_then(|c| c.file_name()).is_some_and(|n| n == ".claude");
     let up = if worktree { p.parent().and_then(Path::parent).and_then(Path::parent) } else { p.parent() };
     up.unwrap_or(p).to_string_lossy().into_owned()
+}
+
+/// Its console input as Claude Code's is: raw (no line editing, no echo, Ctrl+C a byte) and in VT
+/// mode, so a paste's brackets and the terminal's key sequences arrive as they were sent. Nothing
+/// changes when its input is not a console (a pipe, in `fake_claude_spy.rs`).
+fn raw_console_input() {
+    use windows_sys::Win32::System::Console::{
+        ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_VIRTUAL_TERMINAL_INPUT, GetConsoleMode, GetStdHandle,
+        STD_INPUT_HANDLE, SetConsoleMode,
+    };
+    // SAFETY: plain console calls on this process's own standard input.
+    unsafe {
+        let input = GetStdHandle(STD_INPUT_HANDLE);
+        let mut mode = 0;
+        if GetConsoleMode(input, &mut mode) != 0 {
+            mode &= !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT);
+            SetConsoleMode(input, mode | ENABLE_VIRTUAL_TERMINAL_INPUT);
+        }
+    }
+}
+
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
+
+/// The lines typed (or pasted) into it, each read printed in hex first (see the module docs). A
+/// CR or LF inside a paste is part of the line, as in Claude Code's prompt.
+fn input_lines() -> impl Iterator<Item = String> {
+    let mut stdin = std::io::stdin();
+    let (mut line, mut pending) = (Vec::<u8>::new(), Vec::<u8>::new());
+    let mut pasting = false;
+    let mut ready = std::collections::VecDeque::<String>::new();
+    let mut buf = [0u8; 4096];
+    std::iter::from_fn(move || {
+        loop {
+            if let Some(l) = ready.pop_front() {
+                return Some(l);
+            }
+            let n = match stdin.read(&mut buf) {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => n,
+            };
+            let mut out = std::io::stdout();
+            for row in buf[..n].chunks(32) {
+                let hex: String = row.iter().map(|b| format!("{b:02x}")).collect();
+                let _ = writeln!(out, "fake-claude in {hex}");
+            }
+            let _ = out.flush();
+            // A bracket may be split between reads: what could still become one waits.
+            pending.extend_from_slice(&buf[..n]);
+            let mut i = 0;
+            while i < pending.len() {
+                let rest = &pending[i..];
+                let marker = if pasting { PASTE_END } else { PASTE_START };
+                if rest.starts_with(marker) {
+                    pasting = !pasting;
+                    i += marker.len();
+                    continue;
+                }
+                if rest[0] == 0x1b && marker.starts_with(rest) {
+                    break; // the start of a bracket: wait for the rest
+                }
+                match rest[0] {
+                    b'\r' | b'\n' if !pasting => ready.push_back(String::from_utf8_lossy(&std::mem::take(&mut line)).into_owned()),
+                    b'\r' => line.push(b'\n'),
+                    b => line.push(b),
+                }
+                i += 1;
+            }
+            pending.drain(..i);
+        }
+    })
 }

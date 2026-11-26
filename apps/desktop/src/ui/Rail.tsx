@@ -30,6 +30,8 @@ import { rectOf } from './Popover';
 import { Glyph } from './StateBadge';
 import { ReviewMarkWords, ReviewSlot, reviewable } from './ReviewSlot';
 import { RailCollision } from './RailCollision';
+// Peek (the Spy plan, Task 6): the card's Peek button and Space.
+import { PeekButton, peekKey } from './PeekLayer';
 
 interface Props {
   store: Store;
@@ -188,6 +190,7 @@ function SessionCard({ store, actions, facts, view, shown }: Props & { facts: Se
           aria-label={canReview || expanded ? `Review ${facts.title}` : `Open ${facts.title}`}
           aria-expanded={canReview || expanded ? expanded : undefined}
           onClick={onCard}
+          onKeyDown={(e) => peekKey(e, actions, facts)}
         >
           <span class="ava" aria-hidden="true">
             <Icon name={agentIcon(facts.program)} />
@@ -228,6 +231,7 @@ function SessionCard({ store, actions, facts, view, shown }: Props & { facts: Se
         >
           <Icon name="more" />
         </button>
+        <PeekButton actions={actions} facts={facts} />
       </div>
       {/* The collision radar's line (RailCollision.tsx): absent while it collides in nothing. */}
       <RailCollision store={store} actions={actions} session={facts.id} />

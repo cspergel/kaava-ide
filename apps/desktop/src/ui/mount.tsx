@@ -16,6 +16,7 @@ import { StatusBar } from './StatusBar';
 import { NewSessionButton, NewSessionMenu, SessionMenu, TerminalStrip } from './TerminalStrip';
 import { PaneHeads } from './PaneHeads';
 import { PaneMenu, PanePicker, SplitButton, SplitMenu, TabMenu } from './SplitMenu';
+import { PreviewsButton } from './PeekLayer';
 import './shell.css';
 
 interface Props {
@@ -77,6 +78,32 @@ export function LazyRepoDetail(props: Props & { anchor: Rect; onClose: (reason: 
     };
   }, []);
   return C ? <C {...props} /> : null;
+}
+
+type ComposerComponent = typeof import('./Composer').Composer;
+let composer: ComposerComponent | null = null;
+
+/**
+ * The composer (the controller plan, M1.3), from its own chunk with its CSS, loaded the first time
+ * it is summoned (then kept). Nothing renders, and nothing is loaded, while it is closed with no
+ * receipts to show.
+ */
+export function LazyComposer(props: Props): JSX.Element | null {
+  const c = props.store.composer;
+  const wanted = c.open.value || c.sent.value !== null;
+  const [C, setC] = useState<ComposerComponent | null>(() => composer);
+  useEffect(() => {
+    if (C || !wanted) return;
+    let live = true;
+    void import('./Composer').then((m) => {
+      composer = m.Composer;
+      if (live) setC(() => m.Composer);
+    });
+    return () => {
+      live = false;
+    };
+  }, [wanted]);
+  return C && wanted ? <C {...props} /> : null;
 }
 
 /** SpyDetail's props (ui/SpyDetail.tsx). */
@@ -148,6 +175,7 @@ export function mountChrome(store: Store, actions: Actions, doc: Document = docu
   at(
     '#tab-actions',
     <>
+      <PreviewsButton {...props} />
       <SplitButton {...props} />
       <NewSessionButton {...props} />
     </>,
@@ -163,5 +191,6 @@ export function mountChrome(store: Store, actions: Actions, doc: Document = docu
     </>,
   );
   at('#rail', <Rail {...props} />);
+  at('#composer', <LazyComposer {...props} />);
   at('#overlays', <Overlays {...props} />);
 }

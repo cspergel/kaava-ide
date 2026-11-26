@@ -93,6 +93,9 @@ import { parseSpy, type SpyClientMsg, type SpyServerMsg } from './spy';
 import { parseRepoMsg, type RepoClientMsg, type RepoMsg } from './repo';
 import type { ReviewClientMsg, ReviewServerMsg } from './review';
 import { parseCollisionMsg, type CollisionClientMsg, type CollisionServerMsg } from './state/collisions';
+import { parsePeek, type PeekClientMsg, type PeekMsg } from './peek';
+// The composer (FEATURE_COMPOSE): compose.ts.
+import { parseReceipt, type ComposeClientMsg, type ReceiptMsg } from './compose';
 
 export type SessionId = number;
 export type Program = 'claude' | 'shell';
@@ -197,7 +200,11 @@ export type ClientMsg =
   // The review cards (FEATURE_REVIEW): review.ts.
   | ReviewClientMsg
   // The collision radar (FEATURE_COLLISIONS): state/collisions.ts.
-  | CollisionClientMsg;
+  | CollisionClientMsg
+  // Peek (FEATURE_PEEK): peek.ts.
+  | PeekClientMsg
+  // The composer (FEATURE_COMPOSE): compose.ts.
+  | ComposeClientMsg;
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
@@ -225,7 +232,11 @@ export type ServerMsg =
   // The review cards (FEATURE_REVIEW): review.ts.
   | ReviewServerMsg
   // The collision radar (FEATURE_COLLISIONS): state/collisions.ts.
-  | CollisionServerMsg;
+  | CollisionServerMsg
+  // Peek (FEATURE_PEEK): peek.ts.
+  | PeekMsg
+  // The composer (FEATURE_COMPOSE): compose.ts.
+  | ReceiptMsg;
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
@@ -493,6 +504,12 @@ export function parseServerMsg(text: string): ServerMsg | null {
     case 'collision_cleared':
     case 'touched_files':
       return parseCollisionMsg(m);
+    // Peek (FEATURE_PEEK): peek.ts.
+    case 'peek':
+      return parsePeek(m);
+    // The composer (FEATURE_COMPOSE): compose.ts.
+    case 'receipt':
+      return parseReceipt(m);
     default:
       return null;
   }

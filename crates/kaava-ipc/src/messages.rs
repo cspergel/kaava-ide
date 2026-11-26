@@ -418,6 +418,38 @@ pub enum ClientMsg {
     /// Optional ([`crate::FEATURE_COLLISIONS`]): the files session `session_id`'s agents edited
     /// since each was last clean, answered by [`ServerMsg::TouchedFiles`]. Memory only.
     TouchedFiles { session_id: SessionId },
+    // ---- Peek ([`crate::FEATURE_PEEK`]; crates/kaava-ipc/src/peek.rs; the Spy plan, Task 6) ----
+    /// Optional ([`crate::FEATURE_PEEK`]): send this connection [`ServerMsg::Peek`] for session
+    /// `session_id`: one at once, then one whenever its output moved since the last, at most `fps`
+    /// a second (1 to [`crate::MAX_PEEK_FPS`]), none while it is quiet, until `peek_stop`. A second
+    /// start of the same session changes its `fps` (and sends one at once). At most
+    /// [`crate::MAX_PEEKS`] sessions per connection: a start past that is an `error`.
+    PeekStart { session_id: SessionId, fps: u8 },
+    /// Optional ([`crate::FEATURE_PEEK`]): no more `peek` for session `session_id` (a frame already
+    /// on its way may still arrive). No reply.
+    PeekStop { session_id: SessionId },
+    // ---- The composer (the controller plan, M1.1; [`crate::FEATURE_COMPOSE`]; compose.rs) ----
+    /// Optional ([`crate::FEATURE_COMPOSE`]): type `text` into each session of `to` (1 to
+    /// [`crate::MAX_RECIPIENTS`], repeats ignored), exactly as given: a bracketed paste of it
+    /// (`ESC[200~`, the text with each newline a CR, `ESC[201~`), then Enter (`CR`), and nothing
+    /// else. Each recipient is checked first, under its session's lock and atomically with the
+    /// write (MC2); one that fails a check is never typed into. `hold`: a Working recipient's
+    /// message waits in the supervisor and is typed at its next settled Idle, after every check
+    /// again (MC3); without it, a Working recipient is typed into at once (Claude queues it: "Send
+    /// now"). `id`: the client's name for the message (1 to [`crate::MAX_COMPOSE_ID`] of `A-Z a-z
+    /// 0-9 - _ .`), in each of its receipts. Answered by one [`ServerMsg::Receipt`] per recipient
+    /// now, and more as each moves on. A bad message (no recipient, an empty or too long text, a
+    /// control character other than a tab or a newline, a bad id) is an `error`, and nothing is
+    /// typed anywhere.
+    Compose { id: String, to: Vec<SessionId>, text: String, hold: bool },
+    /// Optional ([`crate::FEATURE_COMPOSE`]): cancel message `id`'s copy held for `session_id`.
+    /// Answered by its `receipt` `cancelled`; nothing if no such copy is held (it was typed or
+    /// ended meanwhile: its receipt says so).
+    CancelHeld { id: String, session_id: SessionId },
+    /// Optional ([`crate::FEATURE_COMPOSE`]): "Send now" for message `id`'s copy held for
+    /// `session_id`: it no longer waits for the turn to end. It is typed at once if every check
+    /// passes with Working allowed (`receipt` `sent`), else it stays held. Nothing if none is held.
+    SendHeld { id: String, session_id: SessionId },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -636,4 +668,19 @@ pub enum ServerMsg {
     /// The reply to [`ClientMsg::TouchedFiles`]: the latest edited first (none for a session the
     /// radar knows nothing of).
     TouchedFiles { session_id: SessionId, files: Vec<crate::TouchedFile> },
+    // ---- Peek ([`crate::FEATURE_PEEK`]; crates/kaava-ipc/src/peek.rs; the Spy plan, Task 6) ----
+    /// After [`ClientMsg::PeekStart`]: session `session_id`'s visible screen now (boxed: one of the
+    /// larger messages). A newer one replaces an older one still queued toward the client.
+    Peek { session_id: SessionId, screen: Box<crate::PeekScreen> },
+    // ---- The composer (the controller plan, M1.1; [`crate::FEATURE_COMPOSE`]; compose.rs) ----
+    /// Where message `id`'s copy for `session_id` stands (after [`ClientMsg::Compose`],
+    /// [`ClientMsg::CancelHeld`] or [`ClientMsg::SendHeld`], and as a held copy moves on). `reason`:
+    /// why it is held or skipped (absent otherwise).
+    Receipt {
+        id: String,
+        session_id: SessionId,
+        state: crate::ReceiptState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<crate::ReceiptReason>,
+    },
 }

@@ -142,7 +142,9 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 pub use crate::backlog::{Backlog, Lane};
 use crate::{
+    compose::{self, Draft, Recipient, Rule, Verdict},
     engine::Engine,
+    peek,
     pty::{self, PtyHandles, SpawnSpec},
     scrollback::Scrollback,
     signals::{Facts, Message, Settler, Teller},
@@ -574,6 +576,102 @@ impl SignalTimers {
             let Some(sessions) = self.sessions.upgrade() else { return };
             fire_signals(&sessions, &ids, Instant::now());
         }
+    }
+
+    fn stop(&self) {
+        self.state.lock().unwrap().stop = true;
+        self.wake.notify_one();
+    }
+}
+
+/// Peek's deadlines ([`crate::peek`]) for every session of a manager, and the thread that sends
+/// their frames: one, started at the first deadline armed. It waits only for armed deadlines, and
+/// with none (no peek open, or every peeked session quiet) for nothing: no timer, no wakeup. A
+/// frame's grid is copied under the `sessions` lock; its runs are built and sent off it.
+struct PeekTimers {
+    sessions: Weak<Mutex<HashMap<SessionId, Session>>>,
+    state: Mutex<PeekState>,
+    wake: Condvar,
+    /// Tests: no thread; they fire due frames themselves ([`Self::fire`]).
+    manual: bool,
+    /// Frames sent (tests, and gate A8's counter).
+    frames: AtomicU64,
+}
+
+#[derive(Default)]
+struct PeekState {
+    book: peek::Book,
+    started: bool,
+    stop: bool,
+}
+
+impl PeekTimers {
+    fn new(sessions: &Sessions, manual: bool) -> Self {
+        Self { sessions: Arc::downgrade(sessions), state: Mutex::default(), wake: Condvar::new(), manual, frames: AtomicU64::new(0) }
+    }
+
+    /// Session `id`'s output is at `delivered` (`sessions` locked): its peeks behind it are due a
+    /// frame, the thread started if it has not been.
+    fn output(self: &Arc<Self>, id: SessionId, delivered: u64, now: Instant) {
+        let mut st = self.state.lock().unwrap();
+        if st.stop || st.book.output(id, delivered, now).is_none() {
+            return;
+        }
+        if !st.started && !self.manual {
+            let timers = Arc::clone(self);
+            if std::thread::Builder::new().name("peek".into()).spawn(move || timers.run()).is_err() {
+                return;
+            }
+            st.started = true;
+        }
+        drop(st);
+        self.wake.notify_one();
+    }
+
+    fn run(&self) {
+        loop {
+            {
+                let mut st = self.state.lock().unwrap();
+                loop {
+                    if st.stop {
+                        return;
+                    }
+                    let now = Instant::now();
+                    match st.book.next_due() {
+                        Some(at) if at <= now => break,
+                        Some(at) => st = self.wake.wait_timeout(st, at - now).unwrap().0,
+                        None => st = self.wake.wait(st).unwrap(),
+                    }
+                }
+            }
+            let Some(sessions) = self.sessions.upgrade() else { return };
+            self.fire(&sessions, Instant::now());
+        }
+    }
+
+    /// Sends every frame due at `now`: the grids copied under the `sessions` lock, the frames
+    /// built and sent after it is let go. How many were sent.
+    fn fire(&self, sessions: &Sessions, now: Instant) -> usize {
+        let due = {
+            let mut map = sessions.lock().unwrap();
+            let mut st = self.state.lock().unwrap();
+            st.book.take_due(now, |id| {
+                let s = map.get_mut(&id)?;
+                let grid = s.with_engine("peek", |e| {
+                    e.settle();
+                    timeline::frame::Grid::copy(e)
+                })?;
+                Some((s.delivered, grid))
+            })
+        };
+        let mut sent = 0;
+        for (sink, id, grid) in due {
+            if sink.send(id, &grid) {
+                sent += 1;
+            }
+        }
+        self.frames.fetch_add(sent as u64, Ordering::Relaxed);
+        sent
     }
 
     fn stop(&self) {
@@ -1189,6 +1287,32 @@ struct Session {
     links: Option<Arc<LinkHub>>,
     /// A Claude tab's process id (Resume's live check tells Kaava's own writers by it).
     child_pid: Option<u32>,
+    /// Its peeks' timers, only while a client peeks it ([`SessionManager::peek_start`]): with none,
+    /// its output costs Peek nothing.
+    peek: Option<Arc<PeekTimers>>,
+    /// What the user has typed into its prompt and not sent (the composer's checks: compose.rs).
+    draft: Draft,
+    /// A composer message waiting to be typed into it (MC3: one at most).
+    held: Option<Held>,
+}
+
+/// A composer message waiting in the supervisor for its recipient (the controller plan's MC3): its
+/// id, the bytes to type, how it may be typed, where its receipts go, and why it waits.
+struct Held {
+    id: String,
+    bytes: Vec<u8>,
+    rule: Rule,
+    sink: Arc<Backlog>,
+    reason: kaava_ipc::ReceiptReason,
+}
+
+/// Tests: what runs between a composer check and its write (C1's race test).
+#[cfg(test)]
+type BetweenHook = Box<dyn Fn(&Sessions) + Send>;
+
+/// Sends message `id`'s receipt for session `session` to `sink`.
+fn receipt(sink: &Backlog, id: &str, session: SessionId, state: kaava_ipc::ReceiptState, reason: Option<kaava_ipc::ReceiptReason>) {
+    sink.send(kaava_ipc::ServerMsg::Receipt { id: id.to_owned(), session_id: session, state, reason });
 }
 
 /// Debug builds: `KAAVA_ENGINE_FAIL=1` makes every session's engine fail at its first use, to see
@@ -1233,6 +1357,9 @@ impl Session {
             restored_ready: false,
             links: None,
             child_pid: None,
+            peek: None,
+            draft: Draft::default(),
+            held: None,
         }
     }
 
@@ -1292,6 +1419,9 @@ impl Session {
         {
             self.signals_held = w.send(self.info.session_id, msg.as_ref(), now);
         }
+        // A held message is checked again whenever the settled state may have changed (MC3), after
+        // the watchers are told of it (a client sees the Idle, then the message sent).
+        self.retry_held(now);
         let next = match (next, self.signals_held) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -1301,6 +1431,74 @@ impl Session {
             && timers.arm(next, self.info.session_id)
         {
             self.signals_armed = Some(next);
+        }
+    }
+
+    // ---- The composer (the controller plan, M1.1; compose.rs) ----
+
+    /// What the composer's checks read of it at `now` (`sessions` locked). Its engine is settled
+    /// first (lines held back unparsed are parsed), so its modes are read as of all its output.
+    fn recipient(&mut self, now: Instant) -> Recipient {
+        let id = self.info.session_id;
+        let bracketed_paste = self.with_engine("compose", |e| {
+            e.settle();
+            e.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE)
+        });
+        let (facts, settling) = self.settler.settled();
+        Recipient {
+            program: self.info.program,
+            ended: !self.info.alive,
+            running: self.info.alive && self.input.is_some(),
+            // Lock order: `sessions`, then the hub's `links` (nothing takes them the other way).
+            link: self.links.as_ref().and_then(|h| h.links.lock().unwrap().get(&id).map(|l| l.state)),
+            bracketed_paste,
+            phase: timeline::capture::phase(facts.title.as_deref(), facts.cursor_hidden),
+            settling,
+            draft: self.draft.dirty(),
+            typing: self.draft.typing(now),
+        }
+    }
+
+    /// Types `bytes` (Kaava's own write: never the user's draft) for its writer thread, `sessions`
+    /// locked. False if it takes no input (it is starting or has ended). A paste then Enter counts
+    /// as a prompt sent for its timeline, as one the user typed does.
+    fn type_now(&mut self, bytes: &[u8], now: Instant) -> bool {
+        let Some(input) = &self.input else { return false };
+        if input.send(bytes.to_vec()).is_err() {
+            return false;
+        }
+        if let Some(saver) = &self.saver {
+            saver.input(self.info.session_id, bytes, now);
+        }
+        true
+    }
+
+    /// Checks its held message again (`sessions` locked): typed if it passes now, kept (its receipt
+    /// sent again only when the reason it waits changes), or skipped for good. Dropped without a
+    /// word if the connection it came from has gone: nobody would see it typed.
+    fn retry_held(&mut self, now: Instant) {
+        let Some(h) = &self.held else { return };
+        let (session, rule) = (self.info.session_id, h.rule);
+        if h.sink.is_finished() {
+            self.held = None;
+            return;
+        }
+        match compose::check(&self.recipient(now), rule) {
+            Verdict::Hold(reason) => {
+                if let Some(h) = self.held.as_mut().filter(|h| h.reason != reason) {
+                    h.reason = reason;
+                    receipt(&h.sink, &h.id, session, kaava_ipc::ReceiptState::Held, Some(reason));
+                }
+            }
+            Verdict::Type => {
+                let h = self.held.take().expect("held");
+                let (state, reason) = if self.type_now(&h.bytes, now) { (kaava_ipc::ReceiptState::Sent, None) } else { (kaava_ipc::ReceiptState::Skipped, Some(kaava_ipc::ReceiptReason::Ended)) };
+                receipt(&h.sink, &h.id, session, state, reason);
+            }
+            Verdict::Skip(reason) => {
+                let h = self.held.take().expect("held");
+                receipt(&h.sink, &h.id, session, kaava_ipc::ReceiptState::Skipped, Some(reason));
+            }
         }
     }
 
@@ -1547,6 +1745,9 @@ impl Session {
         if let Some(saver) = &self.saver {
             saver.output(self.info.session_id, now, self.heavy(now), self.delivered);
         }
+        if let Some(peeks) = &self.peek {
+            peeks.output(self.info.session_id, self.delivered, now);
+        }
         let replies = Bytes::from(replies);
         chunk.replies = replies.clone();
         self.broadcast(Event::Output(self.info.session_id, chunk));
@@ -1757,6 +1958,13 @@ impl LinkHub {
             }
         }
         self.set(id, link);
+        // A message held for a tab still starting (MC7's new tab) is checked again once it links
+        // (or never will). `links` is not held here (see `Session::recipient`'s lock order).
+        if let Some(map) = self.sessions.upgrade()
+            && let Some(s) = map.lock().unwrap().get_mut(&id)
+        {
+            s.retry_held(Instant::now());
+        }
     }
 
     fn set(&self, id: SessionId, link: AgentLink) {
@@ -1819,6 +2027,10 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
             if let (Some(store), Some(key)) = (&s.store, &s.info.key) {
                 let key = key.clone();
                 store.submit(move |db| log_failure("a session's exit", records::session_exited(db, &key, code)));
+            }
+            // A message held for it will never be typed.
+            if let Some(h) = s.held.take() {
+                receipt(&h.sink, &h.id, id, kaava_ipc::ReceiptState::Skipped, Some(kaava_ipc::ReceiptReason::Ended));
             }
             s.broadcast(Event::Exited(id, code));
             // Dropping the senders ends every subscriber's channel: `Exited` is the last event.
@@ -1911,12 +2123,18 @@ pub struct SessionManager {
     worktree_unignored: Mutex<std::collections::HashSet<String>>,
     scrollback_cap: usize,
     policy: HiddenPolicy,
+    /// Clients' peeks of sessions' screens (the Spy plan, Task 6).
+    peeks: Arc<PeekTimers>,
+    /// Tests: run between a composer check and its write, `sessions` locked (C1's race test).
+    #[cfg(test)]
+    between: Mutex<Option<BetweenHook>>,
 }
 
 impl Drop for SessionManager {
     fn drop(&mut self) {
         self.timers.stop();
         self.signal_timers.stop();
+        self.peeks.stop();
         self.links.watch.stop();
         self.links.spy.stop();
         self.links.radar.stop();
@@ -1936,6 +2154,7 @@ impl SessionManager {
         let sessions: Sessions = Arc::default();
         Self {
             signal_timers: Arc::new(SignalTimers::new(&sessions, false)),
+            peeks: Arc::new(PeekTimers::new(&sessions, false)),
             links: LinkHub::new(&sessions),
             watchers: Arc::default(),
             sessions,
@@ -1950,6 +2169,8 @@ impl SessionManager {
             worktree_unignored: Mutex::default(),
             scrollback_cap,
             policy,
+            #[cfg(test)]
+            between: Mutex::default(),
         }
     }
 
@@ -2104,6 +2325,68 @@ impl SessionManager {
     /// Timeline frames taken so far (tests, and gates V2 and V4).
     pub fn timeline_frames(&self) -> u64 {
         self.saver.as_ref().map_or(0, |s| s.state.lock().unwrap().frames)
+    }
+
+    // ---- Peek (the Spy plan, Task 6; crate::peek) ----
+
+    /// Starts `sink`'s peek of session `id` at `fps` (or re-paces it), and sends it the screen now.
+    /// Refused past [`kaava_ipc::MAX_PEEKS`] for the connection, for an `fps` outside 1 to
+    /// [`kaava_ipc::MAX_PEEK_FPS`], and for a session that has no screen (none, or a restored one).
+    pub fn peek_start(&self, sink: peek::Sink, id: SessionId, fps: u8) -> Result<()> {
+        let grid = {
+            let mut map = self.sessions.lock().unwrap();
+            let s = map.get_mut(&id).ok_or_else(|| anyhow!("no session {id}"))?;
+            let grid = s
+                .with_engine("peek", |e| {
+                    e.settle();
+                    timeline::frame::Grid::copy(e)
+                })
+                .ok_or_else(|| anyhow!("session {id} has no screen to peek"))?;
+            self.peeks.state.lock().unwrap().book.start(sink.clone(), id, fps, s.delivered, Instant::now()).map_err(|e| anyhow!("{e}"))?;
+            s.peek = Some(Arc::clone(&self.peeks));
+            grid
+        };
+        if sink.send(id, &grid) {
+            self.peeks.frames.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Stops connection `conn`'s peek of session `id` (nothing if there is none).
+    pub fn peek_stop(&self, conn: usize, id: SessionId) {
+        let mut map = self.sessions.lock().unwrap();
+        if !self.peeks.state.lock().unwrap().book.stop(conn, id)
+            && let Some(s) = map.get_mut(&id)
+        {
+            s.peek = None;
+        }
+    }
+
+    /// Stops every peek of connection `conn` (it has closed).
+    pub fn peek_forget(&self, conn: usize) {
+        let mut map = self.sessions.lock().unwrap();
+        let free = self.peeks.state.lock().unwrap().book.forget(conn);
+        for id in free {
+            if let Some(s) = map.get_mut(&id) {
+                s.peek = None;
+            }
+        }
+    }
+
+    /// Peek frames sent so far (tests, and gate A8's counter).
+    pub fn peek_frames(&self) -> u64 {
+        self.peeks.frames.load(Ordering::Relaxed)
+    }
+
+    /// Peeks open, and how many have a deadline armed (tests: none armed while quiet or closed).
+    pub fn peeks(&self) -> (usize, usize) {
+        let st = self.peeks.state.lock().unwrap();
+        (st.book.len(), st.book.armed())
+    }
+
+    /// Whether Peek's thread was ever started (tests: never, while no peek saw output).
+    pub fn peek_thread_started(&self) -> bool {
+        self.peeks.state.lock().unwrap().started
     }
 
     /// The folder a restored session ran in (`reopen` starts its new shell there).
@@ -2937,8 +3220,10 @@ impl SessionManager {
     /// delayed). Errors are those known up front (no such session, still starting, exited); a
     /// write that fails later means the console is gone, and `Exited` follows.
     pub fn send_input(&self, id: SessionId, data: Vec<u8>) -> Result<()> {
-        let map = self.sessions.lock().unwrap();
-        let s = map.get(&id).ok_or_else(|| anyhow!("no session {id}"))?;
+        let mut map = self.sessions.lock().unwrap();
+        let s = map.get_mut(&id).ok_or_else(|| anyhow!("no session {id}"))?;
+        // What the user types is their draft (compose.rs); Kaava's own writes never come here.
+        s.draft.input(&data, Instant::now());
         match (&s.pty, &s.input) {
             (Pty::Running(_), Some(input)) => {
                 if let Some(saver) = &s.saver {
@@ -2949,6 +3234,95 @@ impl SessionManager {
             (Pty::Running(_), None) => Err(anyhow!("session {id} is not accepting input")),
             (Pty::Starting { .. }, _) => Err(anyhow!("session {id} is still starting")),
             (Pty::Released, _) => Err(anyhow!("session {id} has exited")),
+        }
+    }
+
+    // ---- The send primitive (the controller plan, M1.1; compose.rs) ----
+
+    /// **The send primitive.** Writes `bytes` into session `id`'s terminal if, and only if, `rule`
+    /// says [`Verdict::Type`] of it, the check and the write made in one hold of the `sessions`
+    /// lock: nothing the session's output says can change between them (C1). Kaava's own write:
+    /// never counted as the user's draft. Gives the verdict (an unknown session:
+    /// `Skip(NoSession)`; one that takes no input after all: `Skip(Ended)`). The composer's paste is
+    /// [`Self::compose`]; another feature that types (the radar's Interrupt, an Esc) brings its
+    /// own rule over the same [`Recipient`].
+    pub fn type_checked(&self, id: SessionId, bytes: &[u8], rule: impl FnOnce(&Recipient) -> Verdict) -> Verdict {
+        let now = Instant::now();
+        let mut map = self.sessions.lock().unwrap();
+        let Some(s) = map.get_mut(&id) else { return Verdict::Skip(kaava_ipc::ReceiptReason::NoSession) };
+        let verdict = rule(&s.recipient(now));
+        if verdict == Verdict::Type && !s.type_now(bytes, now) {
+            return Verdict::Skip(kaava_ipc::ReceiptReason::Ended);
+        }
+        verdict
+    }
+
+    /// The composer's send ([`kaava_ipc::ClientMsg::Compose`]; MC1-MC3): `text` into each session
+    /// of `to`, as [`compose::paste`] makes it, each recipient checked by [`compose::check`] and
+    /// written in the same lock hold. `wait`: a Working recipient's copy is held (MC3) and typed
+    /// at its next settled Idle, after every check again. One receipt per recipient goes to
+    /// `sink` now, and more as a held copy moves on. A bad message (see [`compose::message`]) is an
+    /// error, and nothing is typed anywhere.
+    pub fn compose(&self, id: &str, to: &[SessionId], text: &str, wait: bool, sink: &Arc<Backlog>) -> Result<()> {
+        use kaava_ipc::{ReceiptReason, ReceiptState};
+        let (to, bytes) = compose::message(id, to, text).map_err(|e| anyhow!(e))?;
+        let rule = Rule { many: to.len() > 1, command: compose::is_command(text), wait, held: false };
+        for session in to {
+            let now = Instant::now();
+            let mut map = self.sessions.lock().unwrap();
+            let Some(s) = map.get_mut(&session) else {
+                receipt(sink, id, session, ReceiptState::Skipped, Some(ReceiptReason::NoSession));
+                continue;
+            };
+            if s.held.is_some() {
+                receipt(sink, id, session, ReceiptState::Skipped, Some(ReceiptReason::AlreadyHolding));
+                continue;
+            }
+            let verdict = compose::check(&s.recipient(now), rule);
+            #[cfg(test)]
+            self.between();
+            match verdict {
+                Verdict::Type if s.type_now(&bytes, now) => receipt(sink, id, session, ReceiptState::Sent, None),
+                Verdict::Type => receipt(sink, id, session, ReceiptState::Skipped, Some(ReceiptReason::Ended)),
+                Verdict::Hold(reason) => {
+                    s.held = Some(Held { id: id.to_owned(), bytes: bytes.clone(), rule: Rule { held: true, ..rule }, sink: Arc::clone(sink), reason });
+                    receipt(sink, id, session, ReceiptState::Held, Some(reason));
+                }
+                Verdict::Skip(reason) => receipt(sink, id, session, ReceiptState::Skipped, Some(reason)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Cancels message `id`'s copy held for session `session` ([`kaava_ipc::ClientMsg::CancelHeld`]):
+    /// its receipt `cancelled`. Nothing if no such copy is held.
+    pub fn cancel_held(&self, id: &str, session: SessionId) {
+        let mut map = self.sessions.lock().unwrap();
+        if let Some(s) = map.get_mut(&session)
+            && s.held.as_ref().is_some_and(|h| h.id == id)
+        {
+            let h = s.held.take().expect("held");
+            receipt(&h.sink, id, session, kaava_ipc::ReceiptState::Cancelled, None);
+        }
+    }
+
+    /// "Send now" for message `id`'s copy held for session `session`
+    /// ([`kaava_ipc::ClientMsg::SendHeld`]): it no longer waits for a turn to end, and is checked
+    /// again at once. Nothing if no such copy is held.
+    pub fn send_held(&self, id: &str, session: SessionId) {
+        let mut map = self.sessions.lock().unwrap();
+        if let Some(s) = map.get_mut(&session)
+            && let Some(h) = s.held.as_mut().filter(|h| h.id == id)
+        {
+            h.rule.wait = false;
+            s.retry_held(Instant::now());
+        }
+    }
+
+    #[cfg(test)]
+    fn between(&self) {
+        if let Some(f) = self.between.lock().unwrap().as_ref() {
+            f(&self.sessions);
         }
     }
 
@@ -5434,5 +5808,354 @@ mod tests {
             armed += usize::from(st.timeline.get(&1).unwrap().deadline().is_some());
         }
         assert_eq!((m.timeline_frames(), armed), (0, 0));
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Peek (the Spy plan, Task 6; crate::peek).
+
+    /// A manager whose Peek fires only when a test says (no thread), with one live session `id`
+    /// (no process) of `cols` x `rows`.
+    fn peek_session(id: SessionId, cols: u16, rows: u16) -> SessionManager {
+        let mut m = SessionManager::new(1 << 20);
+        m.peeks = Arc::new(PeekTimers::new(&m.sessions, true));
+        let mut s = Session::new(info(id), cols, rows, 1 << 20);
+        s.pty = Pty::Released;
+        m.sessions.lock().unwrap().insert(id, s);
+        m
+    }
+
+    /// What a test sink was sent, each with whether the `sessions` lock was free then.
+    type PeekGot = Arc<Mutex<Vec<(kaava_ipc::ServerMsg, bool)>>>;
+
+    /// A sink that keeps what it is sent, and whether the `sessions` lock was free each time.
+    fn peek_sink(m: &SessionManager, conn: usize) -> (peek::Sink, PeekGot) {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let (g, sessions) = (Arc::clone(&got), Arc::downgrade(&m.sessions));
+        let sink = peek::Sink::new(conn, move |msg| {
+            let free = sessions.upgrade().is_some_and(|s| s.try_lock().is_ok());
+            g.lock().unwrap().push((msg, free));
+            true
+        });
+        (sink, got)
+    }
+
+    fn peek_texts(got: &Mutex<Vec<(kaava_ipc::ServerMsg, bool)>>) -> Vec<String> {
+        got.lock()
+            .unwrap()
+            .iter()
+            .map(|(m, _)| match m {
+                kaava_ipc::ServerMsg::Peek { screen, .. } => screen.lines.iter().map(|l| l.iter().map(|r| r.3.as_str()).collect::<String>()).collect::<Vec<_>>().join("|"),
+                other => panic!("not a peek: {other:?}"),
+            })
+            .collect()
+    }
+
+    /// No peek open: output arms nothing, starts no thread and sends nothing; the session holds no
+    /// Peek timer (the cost of Peek when no preview is open is one `None` check per chunk).
+    #[test]
+    fn with_no_peek_open_output_costs_peek_nothing() {
+        let m = SessionManager::new(1 << 20);
+        let mut s = Session::new(info(1), 20, 3, 1 << 20);
+        s.pty = Pty::Released;
+        m.sessions.lock().unwrap().insert(1, s);
+        let t0 = Instant::now();
+        for i in 0..200u64 {
+            deliver_at(&m.sessions, 1, format!("line {i}\r\n").as_bytes(), t0 + Duration::from_millis(i));
+        }
+        assert_eq!((m.peeks(), m.peek_frames(), m.peek_thread_started()), ((0, 0), 0, false));
+        assert!(m.sessions.lock().unwrap()[&1].peek.is_none());
+    }
+
+    /// The screen at once; nothing while quiet; the next frame only after output, and only once a
+    /// quarter second has passed at 4 fps; built and sent with the `sessions` lock free.
+    #[test]
+    fn a_peek_sends_the_screen_at_once_then_on_output_paced() {
+        let m = peek_session(1, 20, 3);
+        deliver_at(&m.sessions, 1, b"hello", Instant::now());
+        let (sink, got) = peek_sink(&m, 1);
+        m.peek_start(sink, 1, 4).unwrap();
+        let t0 = Instant::now();
+        assert_eq!(peek_texts(&got), ["hello||"]);
+        assert_eq!(m.peeks(), (1, 0), "quiet: nothing armed");
+        assert_eq!(m.peeks.fire(&m.sessions, t0 + Duration::from_secs(5)), 0);
+        deliver_at(&m.sessions, 1, b" world", t0 + Duration::from_millis(10));
+        assert_eq!(m.peeks(), (1, 1));
+        assert_eq!(m.peeks.fire(&m.sessions, t0 + Duration::from_millis(200)), 0, "not yet due");
+        assert_eq!(m.peeks.fire(&m.sessions, t0 + Duration::from_millis(260)), 1);
+        assert_eq!(peek_texts(&got)[1], "hello world||");
+        assert!(got.lock().unwrap().iter().all(|(_, free)| *free), "a frame built or sent under the sessions lock");
+        assert_eq!(m.peeks(), (1, 0));
+        assert_eq!(m.peek_frames(), 2);
+    }
+
+    /// A stop disarms the deadline and takes the timer off the session; output after it sends
+    /// nothing. Another connection's peek of the same session keeps it peeked.
+    #[test]
+    fn peek_stop_disarms_and_frees_the_session() {
+        let m = peek_session(1, 20, 3);
+        let ((a, got_a), (b, got_b)) = (peek_sink(&m, 1), peek_sink(&m, 2));
+        m.peek_start(a, 1, 4).unwrap();
+        m.peek_start(b, 1, 2).unwrap();
+        let t0 = Instant::now();
+        deliver_at(&m.sessions, 1, b"x", t0);
+        assert_eq!(m.peeks(), (2, 2));
+        m.peek_stop(1, 1);
+        assert_eq!(m.peeks(), (1, 1));
+        assert!(m.sessions.lock().unwrap()[&1].peek.is_some(), "still peeked by connection 2");
+        m.peek_forget(2);
+        assert_eq!(m.peeks(), (0, 0));
+        assert!(m.sessions.lock().unwrap()[&1].peek.is_none());
+        m.peek_start(peek_sink(&m, 3).0, 1, 4).unwrap();
+        m.peek_stop(3, 1);
+        assert!(m.sessions.lock().unwrap()[&1].peek.is_none(), "the last stop takes the timer off the session");
+        deliver_at(&m.sessions, 1, b"y", t0 + Duration::from_millis(1));
+        assert_eq!(m.peeks.fire(&m.sessions, t0 + Duration::from_secs(5)), 0);
+        assert_eq!((got_a.lock().unwrap().len(), got_b.lock().unwrap().len()), (1, 1), "the first frames only");
+    }
+
+    /// The alternate screen is the picture while the program is on it, and the main one after.
+    #[test]
+    fn a_peek_shows_the_alternate_screen_while_the_program_is_on_it() {
+        let m = peek_session(1, 20, 2);
+        deliver_at(&m.sessions, 1, b"main", Instant::now());
+        let (sink, got) = peek_sink(&m, 1);
+        m.peek_start(sink, 1, 4).unwrap();
+        let t0 = Instant::now();
+        deliver_at(&m.sessions, 1, b"\x1b[?1049h\x1b[Halt", t0);
+        m.peeks.fire(&m.sessions, t0 + Duration::from_secs(1));
+        deliver_at(&m.sessions, 1, b"\x1b[?1049l", t0 + Duration::from_secs(2));
+        m.peeks.fire(&m.sessions, t0 + Duration::from_secs(3));
+        assert_eq!(peek_texts(&got), ["main|", "alt|", "main|"]);
+        let alts: Vec<bool> = got.lock().unwrap().iter().map(|(m, _)| matches!(m, kaava_ipc::ServerMsg::Peek { screen, .. } if screen.alt)).collect();
+        assert_eq!(alts, [false, true, false]);
+    }
+
+    /// Refused: no session, a 5th session on one connection, an fps of 0; none of them opens one.
+    #[test]
+    fn a_peek_past_the_limits_is_refused() {
+        let m = peek_session(1, 20, 2);
+        for id in 2..=5 {
+            let mut s = Session::new(info(id), 20, 2, 1 << 20);
+            s.pty = Pty::Released;
+            m.sessions.lock().unwrap().insert(id, s);
+        }
+        let (sink, got) = peek_sink(&m, 1);
+        assert!(m.peek_start(sink.clone(), 9, 4).unwrap_err().to_string().contains("no session 9"));
+        for id in 1..=4 {
+            m.peek_start(sink.clone(), id, 4).unwrap();
+        }
+        assert!(m.peek_start(sink.clone(), 5, 4).unwrap_err().to_string().contains("at most 4"));
+        assert!(m.sessions.lock().unwrap()[&5].peek.is_none());
+        assert!(m.peek_start(peek_sink(&m, 2).0, 5, 0).is_err());
+        assert_eq!((m.peeks().0, got.lock().unwrap().len()), (4, 4));
+    }
+
+    /// The real thread: a peek of a session that keeps writing gets frames by itself, at most 4 a
+    /// second; once stopped, none (waits bounded: 2 s of output, then 0.5 s of silence).
+    #[test]
+    fn the_peek_thread_paces_a_live_session_and_goes_quiet_when_stopped() {
+        let mut m = peek_session(1, 40, 3);
+        m.peeks = Arc::new(PeekTimers::new(&m.sessions, false));
+        let (sink, got) = peek_sink(&m, 1);
+        m.peek_start(sink, 1, 4).unwrap();
+        let start = Instant::now();
+        let mut i = 0u64;
+        while start.elapsed() < Duration::from_secs(2) {
+            deliver_at(&m.sessions, 1, format!("\r{i:08}").as_bytes(), Instant::now());
+            i += 1;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let n = got.lock().unwrap().len();
+        assert!((5..=10).contains(&n), "{n} frames in 2 s at 4 fps (the first at the start)");
+        m.peek_stop(1, 1);
+        std::thread::sleep(Duration::from_millis(100));
+        let after = got.lock().unwrap().len();
+        for _ in 0..50 {
+            deliver_at(&m.sessions, 1, b"more", Instant::now());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(got.lock().unwrap().len(), after, "a frame after peek_stop");
+        assert_eq!(m.peeks(), (0, 0));
+    }
+
+    // ---- The send primitive (the controller plan, M1.1; compose.rs) ----
+
+    /// Claude's screens: at its prompt (bracketed paste on), working, and waiting on the user.
+    const AT_PROMPT: &str = "\x1b]2;\u{2733} Claude Code\x07\x1b[?25h\x1b[?2004h";
+    const BUSY: &str = "\x1b]2;\u{2736} Claude Code\x07\x1b[?25h";
+    const WAITING: &str = "\x1b]2;\u{2733} Claude Code\x07\x1b[?25l";
+
+    /// Session 1, a Claude tab with link `link`, at its prompt (settled at `t0` + HOLD), and the
+    /// receiver of what its writer is given.
+    fn claude_tab(link: LinkState) -> (SessionManager, mpsc::Receiver<Vec<u8>>, Instant) {
+        let (m, input) = manager_with_input(1 << 20);
+        {
+            let mut map = m.sessions.lock().unwrap();
+            let s = map.get_mut(&1).unwrap();
+            s.info.program = Program::Claude;
+            s.links = Some(Arc::clone(&m.links));
+        }
+        m.links.links.lock().unwrap().insert(1, AgentLink { state: link, conversation_id: None, cwd: None });
+        let t0 = Instant::now();
+        settle(&m, AT_PROMPT, t0);
+        (m, input, t0)
+    }
+
+    /// Output delivered at `at`, settled (its signals held for HOLD).
+    fn settle(m: &SessionManager, screen: &str, at: Instant) {
+        deliver_at(&m.sessions, 1, screen.as_bytes(), at);
+        fire_signals(&m.sessions, &[1], at + crate::signals::HOLD);
+    }
+
+    /// The receipts sent so far, as "id session state [reason]".
+    fn receipts(b: &Backlog) -> Vec<String> {
+        b.write(usize::MAX)
+            .into_iter()
+            .filter_map(|t| {
+                let v: serde_json::Value = serde_json::from_str(&t).ok()?;
+                (v["type"] == "receipt").then(|| format!("{} {} {}{}", v["id"].as_str().unwrap(), v["session_id"], v["state"].as_str().unwrap(), v["reason"].as_str().map(|r| format!(" {r}")).unwrap_or_default()))
+            })
+            .collect()
+    }
+
+    const PASTE_HI: &str = "\x1b[200~hi\x1b[201~\r";
+
+    /// C2 and C1's Idle case: an idle linked Claude tab gets exactly the paste and its Enter, once;
+    /// Kaava's own paste is no draft, so a second message goes too. A bad message types nothing.
+    #[test]
+    fn a_message_is_typed_exactly_once_into_an_idle_claude_tab() {
+        let (m, input, _) = claude_tab(LinkState::Linked);
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        m.compose("m1", &[1], "hi", true, &b).unwrap();
+        assert_eq!(sent_to_program(&input), PASTE_HI);
+        m.compose("m2", &[1, 1], "again", true, &b).unwrap();
+        assert_eq!(sent_to_program(&input), "\x1b[200~again\x1b[201~\r", "Kaava's own paste was taken for the user's draft");
+        assert_eq!(receipts(&b), ["m1 1 sent", "m2 1 sent"]);
+        assert!(m.compose("bad id", &[1], "hi", true, &b).unwrap_err().to_string().contains("bad message id"));
+        assert!(m.compose("m3", &[1], "a\x1b[201~b", true, &b).is_err());
+        assert_eq!((sent_to_program(&input), receipts(&b)), (String::new(), vec![]), "a refused message typed something");
+    }
+
+    /// C1: a draft, a key just pressed, Needs you, a shell, an unknown session, a slash command to
+    /// many: 0 bytes, each named.
+    #[test]
+    fn a_refused_recipient_gets_no_byte() {
+        let (m, input, t0) = claude_tab(LinkState::Linked);
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        let _ = m.send_input(1, b"half a prompt".to_vec()); // the user's draft (no process here: not written)
+        m.compose("draft", &[1], "hi", true, &b).unwrap();
+        let _ = m.send_input(1, b"\r".to_vec()); // sent: no draft now, but a key just now
+        m.compose("typing", &[1], "hi", true, &b).unwrap();
+        m.sessions.lock().unwrap().get_mut(&1).unwrap().draft = Draft::default();
+        settle(&m, WAITING, t0 + Duration::from_secs(1));
+        m.compose("needs", &[1], "hi", true, &b).unwrap();
+        m.compose("unknown", &[9], "hi", true, &b).unwrap();
+        settle(&m, AT_PROMPT, t0 + Duration::from_secs(2));
+        m.compose("many", &[1, 9], "/clear", true, &b).unwrap();
+        settle(&m, "\x1b[?2004l", t0 + Duration::from_secs(3)); // its program turned bracketed paste off
+        m.compose("nopaste", &[1], "hi", true, &b).unwrap();
+        m.sessions.lock().unwrap().get_mut(&1).unwrap().info.program = Program::Shell;
+        m.compose("shell", &[1], "hi", true, &b).unwrap();
+        assert_eq!(sent_to_program(&input), "", "a byte typed into a refused recipient");
+        assert_eq!(
+            receipts(&b),
+            ["draft 1 skipped draft", "typing 1 skipped typing", "needs 1 skipped needs_you", "unknown 9 skipped no_session", "many 1 skipped command_to_many", "many 9 skipped no_session", "nopaste 1 skipped no_bracketed_paste", "shell 1 skipped not_claude"]
+        );
+    }
+
+    /// C3: a Working tab's message waits, and is typed when it settles Idle (not before), after
+    /// every check again; while it waits, a Needs you keeps it waiting; one message per tab.
+    #[test]
+    fn a_held_message_is_typed_at_the_settled_idle_and_never_into_needs_you() {
+        let (m, input, t0) = claude_tab(LinkState::Linked);
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        settle(&m, BUSY, t0 + Duration::from_secs(1));
+        m.compose("m1", &[1], "hi", true, &b).unwrap();
+        m.compose("m2", &[1], "too", true, &b).unwrap();
+        let t1 = t0 + Duration::from_secs(2);
+        settle(&m, WAITING, t1);
+        assert_eq!(sent_to_program(&input), "", "typed while working, or into Needs you");
+        let t2 = t1 + Duration::from_secs(1);
+        deliver_at(&m.sessions, 1, AT_PROMPT.as_bytes(), t2);
+        fire_signals(&m.sessions, &[1], t2 + crate::signals::HOLD - MS);
+        assert_eq!(sent_to_program(&input), "", "typed before Idle had settled");
+        fire_signals(&m.sessions, &[1], t2 + crate::signals::HOLD);
+        assert_eq!(sent_to_program(&input), PASTE_HI);
+        fire_signals(&m.sessions, &[1], t2 + 2 * crate::signals::HOLD);
+        assert_eq!(sent_to_program(&input), "", "typed twice");
+        assert_eq!(receipts(&b), ["m1 1 held working", "m2 1 skipped already_holding", "m1 1 held settling", "m1 1 held needs_you", "m1 1 held settling", "m1 1 sent"]);
+    }
+
+    /// "Send now": a held message goes into the Working tab at once (Claude queues it); a cancelled
+    /// one never goes; an end skips it.
+    #[test]
+    fn a_held_message_can_be_sent_now_cancelled_or_ended() {
+        let (m, input, t0) = claude_tab(LinkState::Linked);
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        settle(&m, BUSY, t0 + Duration::from_secs(1));
+        m.compose("now", &[1], "hi", true, &b).unwrap();
+        m.send_held("other", 1);
+        assert_eq!(sent_to_program(&input), "", "another message's Send now sent this one");
+        m.send_held("now", 1);
+        assert_eq!(sent_to_program(&input), PASTE_HI);
+        m.compose("cancel", &[1], "hi", true, &b).unwrap();
+        m.cancel_held("cancel", 1);
+        settle(&m, AT_PROMPT, t0 + Duration::from_secs(2));
+        assert_eq!(sent_to_program(&input), "", "a cancelled message was typed");
+        settle(&m, BUSY, t0 + Duration::from_secs(3));
+        m.compose("ends", &[1], "hi", true, &b).unwrap();
+        record_exit(&m.sessions, 1, Some(0));
+        assert_eq!(receipts(&b), ["now 1 held working", "now 1 sent", "cancel 1 held working", "cancel 1 cancelled", "ends 1 held working", "ends 1 skipped ended"]);
+        m.compose("after", &[1], "hi", true, &b).unwrap();
+        assert_eq!((sent_to_program(&input), receipts(&b)), (String::new(), vec!["after 1 skipped ended".to_string()]));
+    }
+
+    /// MC7's new tab: a message for a tab still starting waits for its link, and is typed once it
+    /// is linked at its prompt; one that may not wait is skipped.
+    #[test]
+    fn a_message_for_a_starting_tab_waits_for_its_link() {
+        let (m, input, _) = claude_tab(LinkState::Pending);
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        m.compose("now", &[1], "hi", false, &b).unwrap();
+        m.compose("wait", &[1], "hi", true, &b).unwrap();
+        assert_eq!(sent_to_program(&input), "");
+        m.links.changed(1, LinkChange::Linked { id: "c0ffee00-0000-4000-8000-000000000000".into(), cwd: None, new_conversation: true });
+        assert_eq!(sent_to_program(&input), PASTE_HI);
+        assert_eq!(receipts(&b), ["now 1 skipped starting", "wait 1 held starting", "wait 1 sent"]);
+    }
+
+    /// C1's race: the check and the write are one hold of the `sessions` lock, so a state that
+    /// turns Needs you between them can't be typed into: nothing else gets the lock between them.
+    #[test]
+    fn nothing_changes_between_the_check_and_the_write() {
+        let (m, input, t0) = claude_tab(LinkState::Linked);
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        let flipped = Arc::new(AtomicBool::new(false));
+        let f = Arc::clone(&flipped);
+        *m.between.lock().unwrap() = Some(Box::new(move |sessions: &Sessions| {
+            // Another thread's output (a permission dialog) wants the lock now.
+            if let Ok(mut map) = sessions.try_lock() {
+                let s = map.get_mut(&1).unwrap();
+                s.deliver(Chunk::new(1, WAITING.as_bytes()), t0 + Duration::from_secs(1));
+                s.pump_signals(t0 + Duration::from_secs(2));
+                f.store(true, Ordering::SeqCst);
+            }
+        }));
+        m.compose("m1", &[1], "hi", true, &b).unwrap();
+        assert!(!flipped.load(Ordering::SeqCst), "the state changed between the check and the write");
+        assert_eq!(sent_to_program(&input), PASTE_HI);
+    }
+
+    /// The send primitive for other features: their own rule over the same facts, checked and
+    /// written in one hold.
+    #[test]
+    fn type_checked_writes_only_on_its_rules_type() {
+        let (m, input, t0) = claude_tab(LinkState::Linked);
+        let working_only = |r: &Recipient| if r.phase == Some(timeline::capture::Phase::Working) { Verdict::Type } else { Verdict::Skip(kaava_ipc::ReceiptReason::NeedsYou) };
+        assert_eq!(m.type_checked(1, b"\x1b", working_only), Verdict::Skip(kaava_ipc::ReceiptReason::NeedsYou));
+        settle(&m, BUSY, t0 + Duration::from_secs(1));
+        assert_eq!(m.type_checked(1, b"\x1b", working_only), Verdict::Type);
+        assert_eq!(m.type_checked(7, b"\x1b", working_only), Verdict::Skip(kaava_ipc::ReceiptReason::NoSession));
+        assert_eq!(sent_to_program(&input), "\x1b");
     }
 }

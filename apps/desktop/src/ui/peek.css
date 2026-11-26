@@ -1,0 +1,32 @@
+/* Peek and the preview grid (ui/Peek.tsx, their own chunk): the mini screen is a dark island
+   (k-dark) drawn by PeekScreen.ts, its colours the terminal palette's, set inline. */
+.pk-pop {
+  position: fixed; z-index: 45; display: flex; flex-direction: column; gap: var(--k-space-3);
+  background: var(--k-surface-3); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-lg);
+  box-shadow: var(--hl), var(--k-shadow-3); padding: var(--k-space-3) 0; color: var(--k-text-primary); overflow: hidden;
+}
+.pk-head { display: flex; align-items: baseline; gap: var(--k-space-3); min-width: 0; padding: 0 var(--k-space-5); font-size: var(--k-fs-sm); white-space: nowrap; }
+.pk-head .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pk-head .word { color: var(--k-text-secondary); }
+.pk-head .word.needs { color: var(--k-text-primary); font-weight: 600; }
+.pk-head .spy { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--k-text-muted); }
+.pk-box { position: relative; overflow: hidden; background: var(--k-surface-terminal); }
+.pk-screen {
+  position: absolute; left: 0; bottom: 0; transform-origin: 0 100%;
+  width: calc(var(--pk-cols) * 1ch); font: 11.5px/1.2 var(--k-font-mono); white-space: pre; contain: layout paint;
+}
+.pk-row { position: relative; height: 1.2em; }
+.pk-row > span { position: absolute; top: 0; height: 1.2em; overflow: hidden; }
+.pk-row > .pk-cursor { width: 1ch; opacity: 0.7; }
+.pk-foot { display: flex; align-items: center; gap: var(--k-space-5); padding: 0 var(--k-space-5); }
+.pk-foot .note { margin-left: auto; color: var(--k-text-muted); font-size: var(--k-fs-sm); }
+.pk-foot kbd { font: inherit; color: var(--k-text-muted); margin-left: var(--k-space-2); }
+/* The grid: a row of up to three tiles under the stage, 232 px tall, scrolling sideways. */
+.previews:empty { display: none; }
+.pk-grid { display: flex; gap: var(--k-space-5); height: 232px; margin-top: var(--k-space-5); overflow-x: auto; scrollbar-width: thin; }
+.pk-grid > .note { margin: auto; color: var(--k-text-muted); font-size: var(--k-fs-sm); }
+.pk-tile {
+  flex: 0 0 304px; display: flex; flex-direction: column; gap: var(--k-space-3); padding: var(--k-space-3) 0 0; text-align: left; cursor: pointer;
+  background: var(--k-surface-2); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-lg); color: var(--k-text-primary); overflow: hidden;
+}
+.pk-tile:hover { border-color: var(--k-border-strong); }

@@ -265,6 +265,9 @@ struct Args {
     switch_secs: Duration,
     /// Lines each hidden session writes before its load (`--fill-lines`).
     fill_lines: u64,
+    /// `flood`: a Peek open on each flood tab, at 4 fps, on this connection (`--peek`; the Spy
+    /// plan's gate A9).
+    peek: bool,
 }
 
 impl Default for Args {
@@ -293,6 +296,7 @@ impl Default for Args {
             switch_kibps: 384,
             switch_secs: Duration::from_secs(10),
             fill_lines: 0,
+            peek: false,
         }
     }
 }
@@ -301,7 +305,7 @@ const USAGE: &str = "usage: kaava-echo-bench [--scenario idle|flood|agents|all|s
   [--gap-ms N] [--consume-mibps X] [--frame-cost-us N] [--claude-like N] [--floods N] [--agents N]
   [--agents-claude-like N] [--agents-light N] [--settle-secs N] [--hold-secs N] [--seed N]
   [--switch-burst-kib N] [--switch-kibps N] [--switch-secs N] [--fill-lines N]
-  [--loadgen PATH] [--claude-mode claude-like|claude-signals] [--keep] [--trace] [--no-focus]";
+  [--loadgen PATH] [--claude-mode claude-like|claude-signals] [--keep] [--trace] [--no-focus] [--peek]";
 
 fn parse_args(argv: &[String]) -> Result<Args> {
     fn num<T: std::str::FromStr>(flag: &str, v: Option<&String>) -> Result<T> {
@@ -356,6 +360,7 @@ fn parse_args(argv: &[String]) -> Result<Args> {
             "--switch-kibps" => a.switch_kibps = num(flag, it.next())?,
             "--switch-secs" => a.switch_secs = Duration::from_secs(num(flag, it.next())?),
             "--fill-lines" => a.fill_lines = num(flag, it.next())?,
+            "--peek" => a.peek = true,
             other => bail!("unknown argument {other:?}"),
         }
     }
@@ -559,6 +564,10 @@ impl Bench {
                     ServerMsg::Review { .. } | ServerMsg::Reviewed { .. } | ServerMsg::ReviewMark { .. } => {}
                     // The collision radar (FEATURE_COLLISIONS).
                     ServerMsg::Collision { .. } | ServerMsg::CollisionCleared { .. } | ServerMsg::TouchedFiles { .. } => {}
+                    // Peek (FEATURE_PEEK).
+                    ServerMsg::Peek { .. } => {}
+                    // The composer (the controller plan, M1.1).
+                    ServerMsg::Receipt { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}
@@ -918,7 +927,15 @@ fn run(a: &Args) -> Result<bool> {
             Scenario::Flood => {
                 load(&mut b, a.claude_mode, a.claude_like)?;
                 load(&mut b, "flood", a.floods)?;
-                ("flood", format!("1 visible + {} claude-like + {} flood hidden, all on this connection", a.claude_like, a.floods), Gate::Budget)
+                // Gate A9: a Peek open on each flood tab (the last ones spawned), at its most.
+                if a.peek {
+                    let floods: Vec<SessionId> = b.sessions.iter().rev().take(a.floods).map(|s| s.id).collect();
+                    for id in floods {
+                        b.send(text_msg(&ClientMsg::PeekStart { session_id: id, fps: kaava_ipc::MAX_PEEK_FPS }))?;
+                    }
+                }
+                let peeked = if a.peek { ", each flood peeked at 4 fps" } else { "" };
+                ("flood", format!("1 visible + {} claude-like + {} flood hidden{peeked}, all on this connection", a.claude_like, a.floods), Gate::Budget)
             }
             Scenario::Agents => {
                 let idle = a.agents - 1 - a.agents_claude_like - a.agents_light;
@@ -1097,6 +1114,9 @@ mod tests {
         assert!(parse_args(&s(&["--agents", "6", "--agents-claude-like", "2", "--agents-light", "3"])).is_ok());
         assert!(parse_args(&s(&["--bogus"])).is_err());
         assert!(parse_args(&s(&["--no-focus"])).unwrap().no_focus);
+        // Gate A9's peek client: off unless asked for.
+        assert!(parse_args(&s(&["--peek"])).unwrap().peek);
+        assert!(!Args::default().peek);
         assert_eq!(parse_args(&s(&["--scenario", "agents", "--fill-lines", "10000"])).unwrap().fill_lines, 10_000);
         let a = parse_args(&s(&["--scenario", "switch", "--switch-kibps", "200", "--switch-burst-kib", "4096", "--switch-secs", "5"])).unwrap();
         assert_eq!((a.scenario, a.switch_kibps, a.switch_burst_kib, a.switch_secs), (Scenario::Switch, 200, 4096, Duration::from_secs(5)));

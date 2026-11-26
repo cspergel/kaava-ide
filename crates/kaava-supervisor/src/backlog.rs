@@ -542,6 +542,24 @@ impl Backlog {
         true
     }
 
+    /// As [`Self::send`], but in the place of a control message still queued that `same` matches,
+    /// if there is one: a newer picture of one thing (a Peek frame) never waits behind an older
+    /// one, and a client that reads slowly holds one at most.
+    pub fn send_replacing(&self, msg: ServerMsg, same: impl Fn(&ServerMsg) -> bool) -> bool {
+        let mut st = self.state.lock().unwrap();
+        if st.finished {
+            return false;
+        }
+        if let Some((_, queued)) = st.control.iter_mut().find(|(_, m)| same(m)) {
+            *queued = msg;
+            return true;
+        }
+        st.push_control(msg);
+        drop(st);
+        self.ready.notify_one();
+        true
+    }
+
     /// [`Self::open_at`] a replay that ends at stream offset 0 (tests that track no offsets).
     #[cfg(test)]
     pub(crate) fn open(&self, lane: &Arc<Lane>, info: SessionInfo, kitty_flags: u8, replay_frame: Vec<u8>) {
@@ -860,6 +878,26 @@ mod tests {
     }
 
     const EXITED_3: &str = r#"{"type":"exited","session_id":3,"exit_code":2}"#;
+
+    /// Peek's frames (the Spy plan, Task 6): a newer frame of a session takes the place of one
+    /// still queued, so a client that reads slowly holds one per session; another session's, and
+    /// every other message, queue as usual; once written, the next frame queues again.
+    #[test]
+    fn a_newer_peek_frame_replaces_one_still_queued() {
+        let peek = |id: SessionId, cols: u16| ServerMsg::Peek { session_id: id, screen: Box::new(kaava_ipc::PeekScreen { cols, rows: 1, alt: false, cursor: None, styles: vec![], lines: vec![vec![]] }) };
+        let same = |id: SessionId| move |q: &ServerMsg| matches!(q, ServerMsg::Peek { session_id, .. } if *session_id == id);
+        let b = Backlog::new(1024, 1);
+        assert!(b.send_replacing(peek(1, 10), same(1)));
+        b.send(ServerMsg::Activity { session_id: 9 });
+        assert!(b.send_replacing(peek(2, 20), same(2)));
+        assert!(b.send_replacing(peek(1, 11), same(1)));
+        let cols = |all: Vec<String>| all.iter().map(|m| m.split(r#""cols":"#).nth(1).map_or("-".to_owned(), |r| r[..2].to_owned())).collect::<Vec<_>>();
+        assert_eq!(cols(all(&b)), ["11", "-", "20"], "1's newer frame in its place, the others kept");
+        assert!(b.send_replacing(peek(1, 12), same(1)));
+        assert_eq!(cols(all(&b)), ["12"], "written: the next queues");
+        b.finish();
+        assert!(!b.send_replacing(peek(1, 13), same(1)), "a finished connection takes none");
+    }
 
     /// An empty scrollback still gets its replay frame (header only), so the client never has to
     /// guess whether the next frame is the replay or live output.

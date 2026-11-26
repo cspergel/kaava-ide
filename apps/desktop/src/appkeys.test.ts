@@ -33,6 +33,10 @@ function listed(code: string, m: (typeof MODS)[number], split: boolean): AppActi
   if (code === 'Tab' && exactly(true, false, false)) return 'nextTab';
   if (code === 'Tab' && exactly(true, true, false)) return 'prevTab';
   if (code === 'KeyJ' && exactly(true, true, false)) return 'attention';
+  // The controller plan, M1.3: the composer (either Enter key).
+  if ((code === 'Enter' || code === 'NumpadEnter') && exactly(true, true, false)) return 'compose';
+  // M1.4: Start, in the composer.
+  if (code === 'KeyS' && exactly(true, true, false)) return 'start';
   // Task 15: WT's splitPane keys, split or not ("plus" and "minus" are the main keyboard's).
   if (code === 'Equal' && exactly(false, true, true)) return 'splitSide';
   if (code === 'Minus' && exactly(false, true, true)) return 'splitStacked';
@@ -75,8 +79,10 @@ describe('the app keys, against every other key', () => {
     }
     expect(checked).toBeGreaterThan(40_000);
     // Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Shift+J (each split or not); the four Alt+Arrows while split;
-    // Alt+Shift+Plus and Alt+Shift+Minus, split or not; Alt+1 to Alt+4 while split.
-    expect(taken.size).toBe(3 + 3 + 4 + 4 + 4);
+    // Alt+Shift+Plus and Alt+Shift+Minus, split or not; Alt+1 to Alt+4 while split; Ctrl+Shift+Enter
+    // on either Enter, split or not (the composer, the controller plan's M1.3); Ctrl+Shift+S, split
+    // or not (Start, M1.4).
+    expect(taken.size).toBe(3 + 3 + 4 + 4 + 4 + 4 + 2);
   });
 
   it('Alt+Left is the PTY\'s until a split is open', () => {

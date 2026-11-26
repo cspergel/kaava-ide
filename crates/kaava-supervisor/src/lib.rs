@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod backlog;
+pub mod compose;
 pub mod conpty;
 pub mod dir_watch;
 pub mod dll_search;
@@ -7,6 +8,7 @@ pub mod engine;
 pub mod environment;
 pub mod git;
 pub mod instance;
+pub mod peek;
 pub mod programs;
 pub mod pty;
 pub mod radar;

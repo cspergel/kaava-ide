@@ -1,0 +1,23 @@
+{
+  "client": [
+    { "name": "peek_start", "json": { "type": "peek_start", "session_id": 3, "fps": 4 } },
+    { "name": "peek_start_tile", "json": { "type": "peek_start", "session_id": 4294967295, "fps": 2 } },
+    { "name": "peek_stop", "json": { "type": "peek_stop", "session_id": 3 } }
+  ],
+  "server": [
+    { "name": "peek", "json": { "type": "peek", "session_id": 3, "screen": {
+        "cols": 20, "rows": 3, "cursor": [5, 1],
+        "styles": [[null, null, 0], [1, null, 1], ["#0102ff", 255, 16], [null, 4, 0]],
+        "lines": [
+          [[0, 2, 0, "ab"], [2, 3, 1, "RED"], [6, 1, 2, "x"]],
+          [[0, 3, 0, "日é"], [3, 2, 3, "  "]],
+          []
+        ] } } },
+    { "name": "peek_alt", "json": { "type": "peek", "session_id": 4294967295, "screen": {
+        "cols": 1000, "rows": 1, "alt": true,
+        "styles": [[7, 0, 127]],
+        "lines": [[[999, 1, 0, "z"]]] } } },
+    { "name": "peek_blank", "json": { "type": "peek", "session_id": 1, "screen": {
+        "cols": 80, "rows": 2, "styles": [], "lines": [[], []] } } }
+  ]
+}

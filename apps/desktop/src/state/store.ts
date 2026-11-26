@@ -14,12 +14,14 @@ import type { ToolNow } from '../spy';
 import type { RepoState } from '../repo';
 import type { ReviewMark } from '../review';
 import { NO_COLLISIONS, type Collisions } from './collisions';
+import type { PeekUi } from '../peek';
 import { storedChoice, type Theme } from '../design/theme';
 import type { TerminalFont } from '../terminalFont';
 import type { TerminalColors, WtSchemes } from '../terminalColors';
 import type { Arrangement, PaneIndex } from '../split';
 import { Projects, type ProjectInfo, type ProjectKey } from './projects';
 import { StatusModel, publishThrottled, type SessionId, type StatusEvent, type StatusView } from './status';
+import { createComposer, type Composer } from './compose';
 
 export type Layout = 'agents' | 'focus';
 export const LAYOUTS: readonly Layout[] = ['focus', 'agents'];
@@ -194,6 +196,8 @@ export interface Actions {
   dismissCollision?(ids: readonly string[]): void;
   /** Show both: the two side by side, the second Watch only. */
   showBoth?(a: SessionId, b: SessionId): void;
+  /** Peek and the preview grid (peek.ts; the Spy plan, Task 6), when the app has them. */
+  peek?: PeekUi;
 }
 
 /** The review cards' state (main.ts writes it; the rail and the card's chunk read it). */
@@ -333,6 +337,8 @@ export interface Store {
   feed(event: StatusEvent): void;
   /** Publishes now (tests, and a layout switch that should show the latest at once). */
   publishNow(): void;
+  /** The composer (the controller plan, M1.3; state/compose.ts): summoned only. */
+  composer: Composer;
 }
 
 export function createStore(
@@ -363,12 +369,22 @@ export function createStore(
   const layout = signal<Layout>(opts.layout ?? 'agents');
   const narrow = signal(false);
   const repos = signal<ReadonlyMap<string, RepoState | null>>(new Map());
+  const shown = signal<SessionId | null>(null);
+  const split = signal<SplitView | null>(null);
+  const composer = createComposer({
+    sessions,
+    current,
+    shown,
+    states: computed(() => status.value.sessions),
+    watchOnly: (session) => split.peek()?.panes.some((p) => p.session === session && p.locked) ?? false,
+  });
   return {
+    composer,
     repos,
     repoFolder: signal<string | null>(null),
     repoOf: (folder) => (folder === null ? undefined : repos.value.get(folder)),
     sessions,
-    shown: signal<SessionId | null>(null),
+    shown,
     current,
     connection: signal('Starting…'),
     layout,
@@ -391,7 +407,7 @@ export function createStore(
     status,
     overlay: signal<Overlay | null>(null),
     brief: signal<{ session: SessionId; brief: BriefInfo } | null>(null),
-    split: signal<SplitView | null>(null),
+    split,
     children: signal<ReadonlyMap<SessionId, readonly ChildAgent[]>>(new Map()),
     spy: signal<ReadonlyMap<SessionId, SpyLead>>(new Map()),
     spyDetail: signal<{ session: SessionId; child: string; tools: readonly ToolNow[] } | null>(null),

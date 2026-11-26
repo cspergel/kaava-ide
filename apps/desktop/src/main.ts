@@ -55,6 +55,11 @@ import { BRANCH } from './ui/icons';
 import { FALLBACK_FONT, fontOptions, isTerminalFont, sameFont, type TerminalFont } from './terminalFont';
 import { CLAUDE_HINT_KEY, TERMINAL_COLORS_KEY, resolveColors, schemesOf, storedTerminalColors, type ResolvedColors, type TerminalColors } from './terminalColors';
 import { TOUR_SEEN, firstLaunch, loadTour, tourGate } from './tour/gate';
+// Peek and the preview grid (the Spy plan, Task 6).
+import { h, render } from 'preact';
+import { FEATURE_PEEK, PeekHub, PeekUi, bindTabPeek } from './peek';
+import { GridLayer, PeekLayer } from './ui/PeekLayer';
+import { rectOf } from './ui/Popover';
 
 /** What ensure_supervisor and find_supervisor return: the endpoint's port and token, nothing else. */
 interface Connection {
@@ -730,7 +735,18 @@ function createTab(info: SessionInfo): Tab {
   });
   tabsEl.appendChild(button);
   // The state glyph and word, kept by one signals effect on this same button.
-  const unbind = bindTabState(tabParts(button, info.program), store, id);
+  const unbindState = bindTabState(tabParts(button, info.program), store, id);
+  // Its Peek: a pointer resting on it, or Space (peek.ts).
+  // Not the tab shown, nor a restored one (no process, so no screen to peek: the supervisor would
+  // refuse it).
+  const unpeek = bindTabPeek(button, id, peekUi, () => {
+    const info = tabs.get(id)?.view.info;
+    return store.shown.peek() === id || !info || (info.restored !== undefined && !info.alive);
+  }, rectOf);
+  const unbind = (): void => {
+    unbindState();
+    unpeek();
+  };
   button.prepend(chip);
 
   const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false, project, activity: false, unbind, drewOutput: false, font: terminalFont, fittedTo: { w: -1, h: -1 }, colorsKey: colors.key, chip: chipNo, inset: '' };
@@ -1242,6 +1258,7 @@ function resume(tab: Tab, start: number, name: string): void {
  */
 document.addEventListener('visibilitychange', () => {
   syncRepos(); // minimized: the supervisor runs nothing for this window's watches
+  peekHub.setHidden(pageHidden()); // and peeks nothing
   for (const tab of shownTabs()) {
     if (!current(tab)) continue;
     const shown = { streaming: tab.view.isStreaming, paused: tab.view.isPaused, alive: tab.view.info.alive };
@@ -1378,6 +1395,11 @@ function appAction(action: AppAction): void {
     const dir = action.slice(4).toLowerCase() as Direction;
     const to = nearestPane(split, split.typing, dir);
     if (to !== null) typeInPane(to);
+    return;
+  }
+  if (action === 'compose' || action === 'start') {
+    store.composer.summon();
+    if (action === 'start') store.composer.startOpen.value = true;
     return;
   }
   if (action === 'attention') {
@@ -1699,8 +1721,10 @@ function onServer(m: ServerMsg): void {
       store.isolation.value = features.includes(FEATURE_WORKTREE);
       reviewFeatures();
       repoWatch.reset(features.includes(FEATURE_REPO));
+      store.composer.connect(send, features);
       syncRepos(); // the tabs a reconnect kept
       link = 'open';
+      peekHub.reset(features.includes(FEATURE_PEEK));
       setOffline(false);
       apply(policy.welcome(m.supervisor_version, socketToken ?? ''));
       if (features.includes(FEATURE_PERSIST)) {
@@ -1822,6 +1846,9 @@ function onServer(m: ServerMsg): void {
     case 'spy_detail':
       spyIn(m);
       break;
+    case 'peek':
+      peekHub.take(m);
+      break;
     case 'link': {
       const moved = repoWatch.noteLink(m.session_id, m.link.cwd);
       if (links.get(m.session_id) !== m.link.state) {
@@ -1846,6 +1873,10 @@ function onServer(m: ServerMsg): void {
     case 'reviewed':
     case 'review':
       takeReview(store, m, (e) => store.feed(e));
+      break;
+    // The composer (FEATURE_COMPOSE; the controller plan, M1.3).
+    case 'receipt':
+      store.composer.receipt(m);
       break;
     case 'flushed':
       if (flushAsked) {
@@ -1889,6 +1920,7 @@ async function connect(via: Via): Promise<void> {
   socketToken = token;
   features = []; // until this supervisor's welcome says otherwise
   repoWatch.reset(false);
+  store.composer.connect(null, []);
   watching = false;
   watchingLinks = false;
   watchingSpy = false;
@@ -1896,6 +1928,7 @@ async function connect(via: Via): Promise<void> {
   watchingCollisions = false;
   store.collisions.value = NO_COLLISIONS; // the supervisor sends them all again on `watch_collisions`
   reviewFeatures(); // none until the welcome: every card closes and its mark goes
+  peekHub.reset(false);
   ws.addEventListener('open', () => send(msg.hello(token)));
   ws.addEventListener('message', (ev) => {
     if (socket !== ws) return;
@@ -1922,6 +1955,7 @@ async function connect(via: Via): Promise<void> {
   });
   ws.addEventListener('close', () => {
     if (socket !== ws) return; // superseded, or already acted on
+    store.composer.connect(null, []); // nothing can be sent until a welcome says so again
     apply(policy.closed());
   });
 }
@@ -2103,6 +2137,48 @@ const actions: Actions = {
   },
 };
 
+// ---- Peek and the preview grid (the Spy plan, Task 6; peek.ts, ui/PeekLayer.tsx, ui/Peek.tsx) ----
+// The hub asks the supervisor for the screens the chrome shows, and nothing while none is shown or
+// the window is minimized. The popover is a layer of its own over the window; the grid sits under
+// the stage. Both load their chunk on first use.
+const peekHub = new PeekHub(send);
+const peekUi = new PeekUi(peekHub, document, {
+  read: () => {
+    try {
+      return localStorage.getItem('kaava.previews');
+    } catch {
+      return null;
+    }
+  },
+  write: (v) => {
+    try {
+      localStorage.setItem('kaava.previews', v);
+    } catch {
+      // not remembered: the grid is still on for this run
+    }
+  },
+});
+actions.peek = peekUi;
+{
+  // A Peek never covers the shown terminal while it needs you (any pane of a split).
+  const avoid = (): ReturnType<typeof rectOf> | null => {
+    const ids = store.split.peek()?.panes.map((p) => p.session) ?? [store.shown.peek()];
+    const needs = ids.some((id) => id !== null && store.status.peek().sessions.get(id)?.state === 'needsYou');
+    const el = document.getElementById('terminal');
+    return needs && el ? rectOf(el) : null;
+  };
+  const props = { store, actions, ui: peekUi, theme: () => colors.theme, avoid };
+  const layer = document.createElement('div');
+  layer.id = 'peek-layer';
+  document.body.append(layer);
+  render(h(PeekLayer, props), layer);
+  const grid = document.createElement('div');
+  grid.id = 'previews';
+  grid.className = 'previews';
+  document.querySelector('.work')?.append(grid);
+  render(h(GridLayer, props), grid);
+}
+
 // Under 960 px the sidebar collapses (DESIGN §3); the window's resize refits the terminal anyway.
 const narrowQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 959.98px)') : null;
 store.narrow.value = narrowQuery?.matches ?? false;
@@ -2205,6 +2281,10 @@ function spyIn(m: SpyServerMsg): void {
  * set, the card offers no Ask for changes, whatever the supervisor lists.
  */
 let openComposer: ((to: SessionId, resume: boolean) => void) | undefined;
+// The composer (the controller plan, M1.3) takes it: To the session, the field empty; an ended
+// tab resumed first (ResumeAgent, the card's "Resume and send"), its message held until the new tab
+// is linked and Idle.
+openComposer = (to, resume) => store.composer.askFor(to, resume ? () => actions.resume(to, false) : undefined);
 /** What this connection's supervisor offers the cards (none before its welcome). */
 function reviewFeatures(): void {
   const r = store.review;
