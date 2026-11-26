@@ -353,3 +353,5 @@ X1–X10, 4 rounds alternated; DESIGN §7c updated (Interrupt one, Hold, the evi
 7. **The banner's place:** a strip above the terminal, which makes it refit once on show and once on hide, or an overlay over the terminal's top rows. *Recommended: the strip.* Covering Claude's screen is worse than one resize.
 8. **"Pause one" becomes "Interrupt one" plus "Hold"** (the controller plan's M3.2, already decided). No process suspension. *Recommended: yes.*
 9. **Interrupt's confirmation:** confirm once per session, with "don't ask again". *Recommended: yes.*
+
+**Decided 2026-11-26** (the user: "whatever you think is best"): every question above takes its recommended answer. Anything that needs real Claude prompts (a recording, a checkpoint) still waits for the user's go, with the plugin's side cost stated first.

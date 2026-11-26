@@ -99,6 +99,9 @@ pub struct Timing {
     /// before, up to this many times its storm gap; a status that changed something, the storm's
     /// end, or the worktree becoming the shown one brings it back to 1.
     pub storm_backoff: u32,
+    /// The shown folder's worktree backs off at most this many times (2: a change in the tab in
+    /// view shows within about 4 s in a storm, not 8): the one being looked at stays fresher.
+    pub storm_backoff_shown: u32,
 }
 
 impl Default for Timing {
@@ -117,6 +120,7 @@ impl Default for Timing {
             storm_calm: Duration::from_secs(2),
             storm_gap: Duration::from_secs(2),
             storm_backoff: 4,
+            storm_backoff_shown: 2,
         }
     }
 }
@@ -564,7 +568,8 @@ impl Core {
                 let mut due = quiet.min(p.first + t.max_wait);
                 // A storm spaces statuses out, never a conflict's (a state file's change), and
                 // further while they come back unchanged.
-                let backoff = 2u32.saturating_pow(w.unchanged).clamp(1, t.storm_backoff.max(1));
+                let cap = if shown { t.storm_backoff_shown } else { t.storm_backoff };
+                let backoff = 2u32.saturating_pow(w.unchanged).clamp(1, cap.max(1));
                 let gap = match (storm && !p.fast, shown) {
                     (false, _) => t.min_gap,
                     (true, true) => t.storm_gap * backoff,
@@ -1037,6 +1042,8 @@ mod tests {
             storm_calm: Duration::from_millis(500),
             storm_gap: Duration::from_millis(300),
             storm_backoff: 4,
+            // As the others' in the older tests; the shown one's own cap has its own test.
+            storm_backoff_shown: 4,
         }
     }
 
@@ -1238,6 +1245,37 @@ mod tests {
         editor.join().unwrap();
         assert!(storm, "the storm ended: this test has no teeth");
         assert!(next - last < Duration::from_millis(1100), "{:?} between its statuses once shown: still backed off", next - last);
+    }
+
+    /// The shown folder's worktree backs off at most `storm_backoff_shown` (2) times: in a long
+    /// storm whose statuses all come back the same, its gap grows from 300 ms to 600 ms and no
+    /// further (with the others' cap of 4 it would reach 1.2 s).
+    #[test]
+    fn the_shown_worktree_backs_off_less() {
+        let git = Arc::new(FakeGit::default());
+        let rs: Vec<_> = (0..5).map(|_| repo(&git)).collect();
+        let h = hub(&git, Timing { storm_gap: Duration::from_millis(300), storm_backoff_shown: 2, ..fast() });
+        let b = backlog();
+        for r in &rs {
+            h.watch(&b, &path_of(r)).unwrap();
+        }
+        let shown = rs[0].path();
+        h.view(&b, Some(path_of(&rs[0]).as_str()), false);
+        until("five first statuses", || (git.count("status") == 5).then_some(()));
+        let roots: Vec<&Path> = rs.iter().map(|r| r.path()).collect();
+        let n0 = git.statuses_of(shown).len();
+        let (stop, editor) = edit_in_background(&roots);
+        // Six of its statuses in the storm: backed off as far as it goes after the second.
+        until_within("six of its statuses in the storm", Duration::from_secs(15), || (git.statuses_of(shown).len() >= n0 + 6).then_some(()));
+        let storm = h.core.lock().storm.on;
+        stop.store(true, Ordering::SeqCst);
+        editor.join().unwrap();
+        assert!(storm, "the storm ended: this test has no teeth");
+        let at = git.statuses_of(shown);
+        let gaps: Vec<Duration> = at[n0..n0 + 6].windows(2).map(|w| w[1] - w[0]).collect();
+        let widest = *gaps.iter().max().unwrap();
+        assert!(widest >= Duration::from_millis(500), "{gaps:?}: it never backed off, no teeth");
+        assert!(widest < Duration::from_millis(1000), "{gaps:?}: the shown worktree backed off past twice its storm gap");
     }
 
     /// The A1 lead: a tab in a folder that is in no repository (the user's profile, say) costs the

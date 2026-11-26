@@ -536,3 +536,5 @@ Each has a recommended answer; the plan follows it until told otherwise.
 10. **Remote channels (B4).** Build ntfy (self-hosted) and a webhook first, opt-in, Minimal content by default, after the OS notification? *Recommended: yes, but only when you ask;* not scheduled now. Telegram and email after.
 11. **Pro relay (B5).** Keep it as a design until you decide on Pro. *Recommended: yes.* If it is built, end-to-end with QR pairing, so the server sees only that a message was sent.
 12. **Remote Control.** Kaava never turns it on for you (no `--remote-control` added). If you use it, it is your Claude setting, and Kaava's notifications stay about the whole workspace. *Recommended: yes.*
+
+**Decided 2026-11-26** (the user: "whatever you think is best"): every question above takes its recommended answer. Anything that needs real Claude prompts (a recording, a checkpoint) still waits for the user's go, with the plugin's side cost stated first.

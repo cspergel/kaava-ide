@@ -347,3 +347,5 @@ U1–U12, 4 rounds alternated; "As built" notes.
 7. **API-price-equivalent cost** as the estimate's common unit for comparing agents, from a dated table (QF4). *Recommended: yes,* labelled as an estimate and never shown as a bill.
 8. **H-U1:** read field names (structure only) from your transcripts for the usage records and the limit-hit record. *Recommended: yes.* No content is copied.
 9. **Keep 8 days of usage counts** (numbers only) for the weekly view, cleared with Clear all. *Recommended: yes.*
+
+**Decided 2026-11-26** (the user: "whatever you think is best"): every question above takes its recommended answer. Anything that needs real Claude prompts (a recording, a checkpoint) still waits for the user's go, with the plugin's side cost stated first.

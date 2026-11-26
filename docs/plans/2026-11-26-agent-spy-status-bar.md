@@ -602,3 +602,7 @@ Each is decided provisionally above. Confirm or change it.
 9. **H1:** read field names (structure only) from your transcripts for three missing shapes. *Recommended: yes.* No content is copied.
 10. **H2:** turn on agent teams yourself for one recorded scratch run, so teammates can be built against real files. *Recommended: yes, when you want teammates;* the rest of this plan doesn't need it.
 11. **No new crate for the watcher** (D10). *Recommended: yes.* `notify` is the alternative, at a build-time and size cost to be measured.
+
+**Decided 2026-11-26** (the user: "whatever you think is best"):
+- **A1 budgets revised:** supervisor ≤ baseline **+ 0.4** points, UI ≤ **+ 0.7**, for the `spy` case: 8 sessions all busy at once, with a flood, is a stress figure, not typical use. The UI's share measured after e2cbc39 is about +0.6 (the next lever, a compositor layer for the rail, would likely cost the rail's ClearType text, a visible change, so it is not taken). The re-measure confirms or refutes it.
+- **Storm backoff kept**, with the shown folder's worktree capped at **2×** its storm gap (`storm_backoff_shown`: a change in the tab in view shows within about 4 s in a storm); the others keep 4×.
