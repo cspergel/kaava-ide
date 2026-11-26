@@ -13,6 +13,7 @@
 //! `%USERPROFILE%\.claude`. A test (`state::guard::test_mode`) is refused the user's real one.
 
 pub mod brief;
+pub mod clock;
 pub mod folder;
 pub mod link;
 pub mod locate;

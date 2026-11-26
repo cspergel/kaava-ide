@@ -17,6 +17,14 @@
 //!                                              claude-like frames (332 ms), past the supervisor's
 //!                                              300 ms settle: about 3 changes a second that reach
 //!                                              the UI
+//! kaava-loadgen claude-transcripts [secs] [--seed N]  claude-signals on the terminal, and on disk what a
+//!                                              working Claude Code writes (the Spy plan's gate A1): its
+//!                                              pid file, then in its transcript a tool call every 2 s
+//!                                              (each answered 1 s later) and a 300 KB api-request-blob
+//!                                              line every 10 s, two background subagents with a tool
+//!                                              call every 2 s each, and the plugin's noise (a new
+//!                                              agent-<hex>.jsonl in the same project folder every second).
+//!                                              Claude's folder is named by a sidecar <exe>.claude-dir
 //! kaava-loadgen light [secs] [--seed N]        status redraw once a second plus a line every 10 s
 //!                                              (an agent that is waiting or thinking)
 //! kaava-loadgen flood [secs] [--seed N]        coloured log lines as fast as the console accepts
@@ -56,6 +64,7 @@ enum Mode {
     ClaudeSignals,
     ClaudeStorm,
     ClaudeStormHeld,
+    ClaudeTranscripts,
     Light,
     Flood,
 }
@@ -67,6 +76,7 @@ impl Mode {
             "claude-signals" => Some(Self::ClaudeSignals),
             "claude-storm" => Some(Self::ClaudeStorm),
             "claude-storm-held" => Some(Self::ClaudeStormHeld),
+            "claude-transcripts" => Some(Self::ClaudeTranscripts),
             "light" => Some(Self::Light),
             "flood" => Some(Self::Flood),
             _ => None,
@@ -76,7 +86,7 @@ impl Mode {
     /// Time between frames; `None`: as fast as the console accepts.
     fn period(self) -> Option<Duration> {
         match self {
-            Self::ClaudeLike | Self::ClaudeSignals | Self::ClaudeStormHeld => Some(Duration::from_millis(83)),
+            Self::ClaudeLike | Self::ClaudeSignals | Self::ClaudeStormHeld | Self::ClaudeTranscripts => Some(Duration::from_millis(83)),
             Self::ClaudeStorm => Some(Duration::from_millis(100)),
             Self::Light => Some(Duration::from_millis(1000)),
             Self::Flood => None,
@@ -95,7 +105,7 @@ impl Mode {
     /// A status-mode session prints a finished line every this many frames.
     fn line_every(self) -> u64 {
         match self {
-            Self::ClaudeLike | Self::ClaudeSignals | Self::ClaudeStorm | Self::ClaudeStormHeld => 6,
+            Self::ClaudeLike | Self::ClaudeSignals | Self::ClaudeStorm | Self::ClaudeStormHeld | Self::ClaudeTranscripts => 6,
             Self::Light | Self::Flood => 10,
         }
     }
@@ -133,8 +143,8 @@ impl Gen {
                     (r >> 32) % 1000
                 );
             }
-            Mode::ClaudeLike | Mode::ClaudeSignals | Mode::ClaudeStorm | Mode::ClaudeStormHeld | Mode::Light => {
-                let signals = self.mode == Mode::ClaudeSignals;
+            Mode::ClaudeLike | Mode::ClaudeSignals | Mode::ClaudeStorm | Mode::ClaudeStormHeld | Mode::ClaudeTranscripts | Mode::Light => {
+                let signals = matches!(self.mode, Mode::ClaudeSignals | Mode::ClaudeTranscripts);
                 // A storm: the state of frame i is working, idle, needs you in turn (`storm_every`
                 // frames each); needs you leaves the cursor hidden at the end of its frames.
                 let every = self.mode.storm_every();
@@ -255,6 +265,16 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if args.mode == Mode::ClaudeTranscripts {
+        let sidecar = std::path::PathBuf::from(format!("{}.claude-dir", exe.display()));
+        match std::fs::read_to_string(&sidecar) {
+            Ok(dir) => transcripts::start(std::path::PathBuf::from(dir.trim()), args.seed),
+            Err(e) => {
+                eprintln!("kaava-loadgen: claude-transcripts needs {}: {e}", sidecar.display());
+                std::process::exit(2);
+            }
+        }
+    }
     let mut generator = Gen::new(args.mode, args.seed);
     let mut out = std::io::stdout().lock();
     let mut buf = Vec::with_capacity(512);
@@ -286,6 +306,111 @@ fn main() {
             if let Some(wait) = next.checked_duration_since(Instant::now()) {
                 std::thread::sleep(wait);
             }
+        }
+    }
+}
+
+/// `claude-transcripts`: what a working Claude Code writes to disk (see the module docs), on a
+/// thread of its own, made-up content only. Its records have the shapes of the Claude fixtures
+/// (`tests/fixtures/claude-sessions`).
+mod transcripts {
+    use std::{
+        io::Write,
+        path::{Path, PathBuf},
+        time::Duration,
+    };
+
+    use kaava_supervisor::{
+        agents::claude::{clock, folder},
+        session::new_key,
+    };
+
+    pub fn start(claude: PathBuf, seed: u64) {
+        let _ = std::thread::Builder::new().name("transcripts".into()).spawn(move || run(&claude, seed));
+    }
+
+    fn append(path: &Path, line: &str) {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = f.write_all(format!("{line}\n").as_bytes());
+        }
+    }
+
+    fn record(kind: &str, id: &str, cwd: &str, agent: Option<&str>, message: serde_json::Value) -> String {
+        let mut r = serde_json::json!({"parentUuid": null, "isSidechain": agent.is_some(), "type": kind, "uuid": new_key(), "timestamp": clock::now_iso(), "userType": "external", "entrypoint": "cli", "cwd": cwd, "sessionId": id, "version": "loadgen", "message": message});
+        if let Some(a) = agent {
+            r["agentId"] = serde_json::Value::String(a.into());
+        }
+        r.to_string()
+    }
+
+    fn call(tid: &str, n: u64) -> serde_json::Value {
+        let (name, input) = match n % 3 {
+            0 => ("Read", serde_json::json!({"file_path": format!("C:\\work\\src\\file_{}.ts", n % 97)})),
+            1 => ("Edit", serde_json::json!({"file_path": format!("C:\\work\\src\\file_{}.ts", n % 89), "old_string": "a", "new_string": "b"})),
+            _ => ("PowerShell", serde_json::json!({"command": "cargo test -p kaava-ipc", "description": "made up"})),
+        };
+        serde_json::json!({"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": name, "input": input}], "stop_reason": "tool_use"})
+    }
+
+    fn answer(tid: &str) -> serde_json::Value {
+        serde_json::json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "is_error": false, "content": "made-up output"}]})
+    }
+
+    fn run(claude: &Path, seed: u64) {
+        let pid = std::process::id();
+        let id = new_key();
+        let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        let proc_start = kaava_ipc::endpoint::process_started(pid).unwrap_or(0);
+        let sessions = claude.join("sessions");
+        let _ = std::fs::create_dir_all(&sessions);
+        let pid_file = format!("{{\"pid\":{pid},\"sessionId\":\"{id}\",\"cwd\":{},\"startedAt\":0,\"procStart\":\"{proc_start}\",\"version\":\"loadgen\",\"kind\":\"interactive\",\"entrypoint\":\"cli\",\"status\":\"busy\"}}", serde_json::to_string(&cwd).unwrap_or_default());
+        let tmp = sessions.join(format!("{pid}.json.tmp"));
+        if std::fs::write(&tmp, pid_file).is_err() || std::fs::rename(&tmp, sessions.join(format!("{pid}.json"))).is_err() {
+            return;
+        }
+        let project = claude.join("projects").join(folder::encode(&cwd));
+        let subagents = project.join(&id).join("subagents");
+        let _ = std::fs::create_dir_all(&subagents);
+        let lead = project.join(format!("{id}.jsonl"));
+        let agents = [format!("{:016x}", seed.wrapping_mul(31).wrapping_add(1)), format!("{:016x}", seed.wrapping_mul(31).wrapping_add(2))];
+        for a in &agents {
+            let tid = format!("toolu_{a}");
+            append(&lead, &record("assistant", &id, &cwd, None, serde_json::json!({"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "Agent", "input": {"description": "Made-up background work", "subagent_type": "general-purpose", "prompt": "made up"}}]})));
+            let mut r: serde_json::Value = serde_json::from_str(&record("user", &id, &cwd, None, answer(&tid))).unwrap_or_default();
+            r["toolUseResult"] = serde_json::json!({"isAsync": true, "status": "async_launched", "agentId": a, "description": "Made-up background work"});
+            append(&lead, &r.to_string());
+            let meta = serde_json::json!({"agentType": "general-purpose", "description": "Made-up background work", "toolUseId": tid, "spawnDepth": 1, "model": "loadgen"});
+            let (m, t) = (subagents.join(format!("agent-{a}.meta.json")), subagents.join(format!("agent-{a}.meta.json.tmp")));
+            if std::fs::write(&t, meta.to_string()).is_ok() {
+                let _ = std::fs::rename(&t, &m);
+            }
+        }
+        let blob = format!("{{\"type\":\"api-request-blob\",\"sessionId\":\"{id}\",\"blob\":\"{}\"}}", "x".repeat(300 * 1024));
+        let mut open: Option<String> = None;
+        let mut tick = 0u64;
+        loop {
+            // The lead: a call on even seconds, its answer on odd ones; a turn's blob every 10 s.
+            if tick.is_multiple_of(2) {
+                let tid = format!("toolu_lead_{tick}");
+                append(&lead, &record("assistant", &id, &cwd, None, call(&tid, tick / 2)));
+                open = Some(tid);
+            } else if let Some(tid) = open.take() {
+                append(&lead, &record("user", &id, &cwd, None, answer(&tid)));
+            }
+            if tick.is_multiple_of(10) {
+                append(&lead, &blob);
+            }
+            // Each subagent: a whole call every 2 s, the two a second apart.
+            let a = &agents[(tick % 2) as usize];
+            let tid = format!("toolu_{a}_{tick}");
+            let file = subagents.join(format!("agent-{a}.jsonl"));
+            append(&file, &record("assistant", &id, &cwd, Some(a), call(&tid, tick)));
+            append(&file, &record("user", &id, &cwd, Some(a), answer(&tid)));
+            // The plugin's noise: another program's transcript in the same folder.
+            let noise = project.join(format!("agent-{:07x}.jsonl", ((u64::from(pid) << 20) | tick) & 0xfff_ffff));
+            append(&noise, "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"sessionId\":\"00000000-0000-4000-8000-000000000000\"}");
+            std::thread::sleep(Duration::from_secs(1));
+            tick += 1;
         }
     }
 }

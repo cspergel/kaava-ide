@@ -11,7 +11,8 @@
 //                          [--layout focus|agents]   the preset to measure in, through the status
 //                          bar's switcher (a build without one is measured as it is)
 //       cases: g7 (K3, and K4 once projects exist), idle (K2), whole (K1, K8's supervisor),
-//       signals (K1 under live signals: Claude sessions run by a stand-in), typical (K9), splitc,
+//       signals (K1 under live signals: Claude sessions run by a stand-in), spy (the Spy's A1: signals'
+//       load, each stand-in writing a Claude Code's transcripts), typical (K9), splitc,
 //       splitf, split3c, split3f, split4c, split4f (two, three or four panes: SPLIT_CASES), shots (CDP screenshots of the page as it is, then after clicking each
 //       project row in turn, into --shots DIR). Every case also counts the DOM (K6) and reads the
 //       window's size.
@@ -460,7 +461,7 @@ async function drive(kase, out, f) {
       await shot('look-light-customize');
     }
     result.rows = rows;
-  } else if (kase === 'whole' || kase === 'typical' || kase === 'signals' || kase in SPLIT_CASES || kase === 'floodone') {
+  } else if (kase === 'whole' || kase === 'typical' || kase === 'signals' || kase === 'spy' || kase in SPLIT_CASES || kase === 'floodone') {
     if (kase === 'floodone') {
       // The split gate's one-tab case for splitf's sessions: the flood shown alone.
       await page.evaluate(`document.querySelectorAll('#tabs button.tab')[8].click(); 1`);
@@ -489,7 +490,7 @@ async function drive(kase, out, f) {
       M[`K3.${kase}`] = shows.length > 0 ? Math.max(...shows.map((s) => s.ms)) : Number.NaN;
       await sleep(Number(f['split-settle'] ?? 10) * 1000);
     }
-    const marks0 = kase === 'signals' ? await page.evaluate(MARK_COUNTS) : null;
+    const marks0 = kase === 'signals' || kase === 'spy' ? await page.evaluate(MARK_COUNTS) : null;
     // --profile FILE: the page's JavaScript CPU profile over the sample (a .cpuprofile, for DevTools).
     if (f.profile) {
       await page.call('Profiler.enable');
@@ -513,6 +514,7 @@ async function drive(kase, out, f) {
       result.processCpuPct = Object.fromEntries(Object.keys(t1).map((k) => [k, +((100 * (t1[k] - (t0[k] ?? 0))) / elapsed).toFixed(2)]));
       const sum = +Object.values(result.processCpuPct).reduce((a, x) => a + x, 0).toFixed(2);
       if (kase === 'signals') M['K1s.uiCdp'] = sum;
+      else if (kase === 'spy') M['A1.uiCdp'] = sum;
       else if (kase === 'whole') M['K1.uiCdp'] = sum;
       else if (kase in SPLIT_CASES || kase === 'floodone') M[`${kase}.uiCdp`] = sum;
       else M['K9.uiCdp'] = sum;
@@ -531,6 +533,14 @@ async function drive(kase, out, f) {
       M['K1s.rendersPerSecond'] = +(((marks1['kaava:render'] ?? 0) - (marks0['kaava:render'] ?? 0)) / seconds).toFixed(2);
       result.working = await page.evaluate(`document.querySelectorAll('#tabs button.tab[data-state="working"]').length`);
       result.claudeTabs = await page.evaluate(`[...document.querySelectorAll('#tabs button.tab .label')].filter((l) => /Claude/.test(l.textContent)).length`);
+    } else if (kase === 'spy') {
+      // The Spy's A1: signals' load with each stand-in writing a Claude Code's files, the supervisor
+      // spying on all 8 (each with 2 subagents). Compare with signals' K1s, the same load unspied.
+      const marks1 = await page.evaluate(MARK_COUNTS);
+      M['A1.ui'] = ui?.cpuPct;
+      M['A1.supervisor'] = sup?.cpuPct;
+      M['A1.rendersPerSecond'] = +(((marks1['kaava:render'] ?? 0) - (marks0['kaava:render'] ?? 0)) / seconds).toFixed(2);
+      result.children = await page.evaluate(`document.querySelectorAll('.kids li').length`);
     } else if (kase in SPLIT_CASES || kase === 'floodone') {
       M[`${kase}.ui`] = ui?.cpuPct;
       M[`${kase}.supervisor`] = sup?.cpuPct;
