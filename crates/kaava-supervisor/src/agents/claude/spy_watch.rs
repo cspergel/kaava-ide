@@ -391,6 +391,9 @@ pub type Report = Box<dyn Fn(SessionId, SpyState) + Send + Sync>;
 /// Told each file an edit call named (outside the watch's lock): the repo watcher's `touched`.
 pub type EditHook = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// Told each tab whose Spy state changed (after its watchers are): the review marks.
+pub type ChangeHook = Arc<dyn Fn(SessionId) + Send + Sync>;
+
 /// The thread that reads linked sessions' files as they change (see the module docs).
 pub struct SpyWatch {
     state: Mutex<State>,
@@ -767,6 +770,7 @@ pub struct SpyHub {
     listeners: Mutex<Vec<Arc<Backlog>>>,
     /// Each Claude tab's Claude folder and process start (Unix ms), from its spawn.
     tabs: Mutex<HashMap<SessionId, (PathBuf, Option<u64>)>>,
+    on_change: Mutex<Option<ChangeHook>>,
 }
 
 impl SpyHub {
@@ -778,7 +782,7 @@ impl SpyHub {
                     h.publish(id, state);
                 }
             }));
-            SpyHub { watch, last: Mutex::default(), listeners: Mutex::default(), tabs: Mutex::default() }
+            SpyHub { watch, last: Mutex::default(), listeners: Mutex::default(), tabs: Mutex::default(), on_change: Mutex::default() }
         })
     }
 
@@ -810,12 +814,23 @@ impl SpyHub {
         }
     }
 
+    /// From now on, `hook` is told each tab whose state changed (the review marks).
+    pub fn on_change(&self, hook: ChangeHook) {
+        *self.on_change.lock().unwrap() = Some(hook);
+    }
+
     fn publish(&self, id: SessionId, state: SpyState) {
         self.last.lock().unwrap().insert(id, state.clone());
-        let mut listeners = self.listeners.lock().unwrap();
-        listeners.retain(|b| !b.is_finished());
-        for b in listeners.iter() {
-            b.send(ServerMsg::Spy { session_id: id, spy: Box::new(state.clone()) });
+        {
+            let mut listeners = self.listeners.lock().unwrap();
+            listeners.retain(|b| !b.is_finished());
+            for b in listeners.iter() {
+                b.send(ServerMsg::Spy { session_id: id, spy: Box::new(state.clone()) });
+            }
+        }
+        let hook = self.on_change.lock().unwrap().clone();
+        if let Some(h) = hook {
+            h(id);
         }
     }
 

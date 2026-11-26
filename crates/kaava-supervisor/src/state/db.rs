@@ -41,7 +41,7 @@ use super::{
 pub const FILE: &str = "state.db";
 
 /// The schema's migrations, in order: step `i` takes `user_version` from `i` to `i + 1`.
-pub const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_init.sql")];
+pub const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_init.sql"), include_str!("migrations/0003_reviews.sql")];
 
 /// The schema version this code writes.
 pub const LATEST: u32 = MIGRATIONS.len() as u32;
@@ -372,8 +372,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut db, opened) = open(dir.path());
         assert_eq!(opened, Opened { created: true, version: LATEST, migrated_from: Some(0), ..Opened::default() });
-        assert_eq!(LATEST, 1);
-        assert_eq!(pragma::<u32>(&mut db, "user_version"), 1);
+        // 2: the review marks' migration (the review cards plan, Task 5).
+        assert_eq!(LATEST, 2);
+        assert_eq!(pragma::<u32>(&mut db, "user_version"), 2);
         assert_eq!(pragma::<String>(&mut db, "journal_mode"), "wal");
         assert_eq!(pragma::<i64>(&mut db, "secure_delete"), 1, "deleted rows must be zeroed");
         assert_eq!(pragma::<i64>(&mut db, "auto_vacuum"), 2, "incremental");
@@ -384,7 +385,8 @@ mod tests {
         let tables: Vec<String> =
             db.conn().prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         // sqlite_sequence: SQLite's own, for keys' AUTOINCREMENT (a key id is never reused).
-        assert_eq!(tables, ["agent_links", "keys", "layouts", "projects", "sessions", "settings", "snapshots", "sqlite_sequence", "tabs", "windows"]);
+        // reviews: the review marks' migration.
+        assert_eq!(tables, ["agent_links", "keys", "layouts", "projects", "reviews", "sessions", "settings", "snapshots", "sqlite_sequence", "tabs", "windows"]);
     }
 
     #[test]

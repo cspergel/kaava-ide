@@ -75,6 +75,37 @@ fn diff_index_honours_ignore_cr_at_eol_against_the_worktree() {
     assert_eq!(flags, [("crlf.txt", true), ("real.txt", false)], "stat-dirty and untracked files are no line changes");
 }
 
+/// Approve's `HEAD`, read from the git folder's files with no spawn (repo::GitFiles): a main
+/// checkout from a loose ref, then from `packed-refs`; a linked worktree's own `HEAD` (through
+/// its `.git` file and `commondir`); a detached `HEAD`; none outside a repository. Each against
+/// what git itself says. (That it spawns nothing is held by review_marks.rs's Approve test.)
+#[test]
+fn head_is_read_from_the_git_folder_without_git() {
+    use kaava_supervisor::repo::GitFiles;
+    let r = Repo::new(&[("a.rs", b"a\n")]);
+    std::fs::create_dir_all(r.path.join("src/deep")).unwrap();
+    let g = GitFiles::find(&r.path.join("src/deep")).expect("a repository, from a folder inside it");
+    assert_eq!(g.head().as_deref(), Some(r.head().as_str()), "a loose ref");
+    r.git(&["pack-refs", "--all"]);
+    assert!(!r.git_dir().join("refs/heads/main").exists(), "the ref is packed now");
+    assert_eq!(GitFiles::find(&r.path).unwrap().head().as_deref(), Some(r.head().as_str()), "from packed-refs");
+    let wt = r.worktree("kaava-s01");
+    r.write("b.rs", b"b\n");
+    r.commit("on main");
+    std::fs::write(wt.join("c.rs"), b"c\n").unwrap();
+    r.git_in(&wt, &["add", "-A"]);
+    r.git_in(&wt, &["commit", "-q", "-m", "in the worktree"]);
+    let w = GitFiles::find(&wt).expect("the linked worktree");
+    assert_ne!(w.git_dir, w.common);
+    assert_eq!(w.common, r.git_dir());
+    assert_eq!(w.head().as_deref(), Some(r.head_of(&wt).as_str()), "the worktree's own HEAD, not main's");
+    assert_ne!(w.head(), GitFiles::find(&r.path).unwrap().head());
+    let first = r.git(&["rev-list", "--max-parents=0", "HEAD"]).trim().to_owned();
+    r.git(&["checkout", "-q", "--detach", &first]);
+    assert_eq!(GitFiles::find(&r.path).unwrap().head().as_deref(), Some(first.as_str()), "detached");
+    assert_eq!(GitFiles::find(&scratch_git::root()), None, "outside a repository");
+}
+
 /// A commit count, a rename and a binary, as git prints them; a base git does not know is no
 /// answer (never a zero).
 #[test]

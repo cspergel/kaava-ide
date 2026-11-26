@@ -7,6 +7,7 @@ pub mod messages;
 pub mod paths;
 pub mod spy;
 pub mod repo;
+pub mod review;
 
 pub use endpoint::Endpoint;
 pub use frame::{decode_output, encode_output};
@@ -17,3 +18,5 @@ pub use messages::{
 // The Spy (its own block: the Spy plan, Task 4).
 pub use spy::{Child, ChildKind, ChildState, FEATURE_SPY, Folded, Lead, PlanCount, SpyState, ToolNow};
 pub use repo::{Check, CheckState, Checks, Dirty, FEATURE_REPO, MAX_WATCHED_REPOS, RepoOp, RepoState};
+// The review (its own block: the review cards plan, Tasks 3 and 5).
+pub use review::FEATURE_REVIEW;

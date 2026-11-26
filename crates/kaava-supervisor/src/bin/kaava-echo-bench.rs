@@ -556,6 +556,7 @@ impl Bench {
                     ServerMsg::Spy { .. } | ServerMsg::SpyDetail { .. } => {}
                     // Repo watching (FEATURE_REPO).
                     ServerMsg::Repo { .. } => {}
+                    ServerMsg::Reviewed { .. } | ServerMsg::ReviewMark { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

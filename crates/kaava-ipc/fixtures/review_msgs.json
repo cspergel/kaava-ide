@@ -1,0 +1,13 @@
+{
+  "client": [
+    { "name": "review_approve", "json": { "type": "review_approve", "session_id": 2 } },
+    { "name": "watch_reviews",  "json": { "type": "watch_reviews" } }
+  ],
+  "server": [
+    { "name": "reviewed",               "json": { "type": "reviewed", "session_id": 2, "at": 1764166200000 } },
+    { "name": "review_mark_reviewed",   "json": { "type": "review_mark", "session_id": 2, "reviewed_at": 1764166200000 } },
+    { "name": "review_mark_new_turn",   "json": { "type": "review_mark", "session_id": 2, "reviewed_at": 1764166200000, "unreviewed_since": 1764166500000 } },
+    { "name": "review_mark_never",      "json": { "type": "review_mark", "session_id": 3, "unreviewed_since": 1764160000000 } },
+    { "name": "review_mark_nothing",    "json": { "type": "review_mark", "session_id": 4 } }
+  ]
+}

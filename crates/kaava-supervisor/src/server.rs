@@ -163,9 +163,10 @@ pub fn new_token() -> String {
 /// there would wait for flags that never come.
 pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
     let kitty = matches!(host, Some(ConsoleHost::Bundled(_)));
-    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO]
+    // The review's marks are rows in `state.db`: offered only with it (the review cards plan, Task 5).
+    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW]
         .into_iter()
-        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || *f != FEATURE_PERSIST))
+        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW)))
         .map(String::from)
         .collect()
 }
@@ -262,6 +263,8 @@ struct Shared {
     features: Vec<String>,
     /// Repositories watched for clients ([`kaava_ipc::FEATURE_REPO`]): one watch per worktree.
     repos: Arc<crate::repo::watch::RepoHub>,
+    /// The review marks' watchers ([`kaava_ipc::FEATURE_REVIEW`]).
+    reviews: Arc<crate::review::marks::Hub>,
 }
 
 /// The repo hub, its status leaving Claude Code's worktrees out where the user said no to the
@@ -275,6 +278,19 @@ fn repo_hub(manager: &Arc<SessionManager>) -> Arc<crate::repo::watch::RepoHub> {
     manager.spy_on_edit(Arc::new(move |path: &str| {
         if let Some(r) = repos.upgrade() {
             r.touched(std::path::Path::new(path));
+        }
+    }));
+    hub
+}
+
+/// The review marks' hub (the review cards plan, Task 5): a Spy change of a reviewed session is
+/// checked against its checkpoint, weakly, so the hub goes with the server.
+fn review_hub(manager: &Arc<SessionManager>) -> Arc<crate::review::marks::Hub> {
+    let hub = Arc::new(crate::review::marks::Hub::default());
+    let (m, h) = (Arc::downgrade(manager), Arc::downgrade(&hub));
+    manager.spy_on_change(Arc::new(move |id| {
+        if let (Some(m), Some(h)) = (m.upgrade(), h.upgrade()) {
+            crate::review::spy_changed(&m, &h, id);
         }
     }));
     hub
@@ -303,7 +319,8 @@ pub async fn serve_with(
     // The host every session of this process gets (`main` has already loaded it).
     let features = features(crate::dll_search::load_conpty().ok(), manager.store().is_some());
     let repos = repo_hub(&manager);
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos });
+    let reviews = review_hub(&manager);
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -382,7 +399,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     // Single writer task: it alone sends, what the backlog holds, in the backlog's order.
     let writer = tokio::spawn(write_loop(Arc::clone(&backlog), sink));
     let (prepared_tx, mut prepared_rx) = unbounded_channel();
-    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_spy: false, preparing: HashMap::new(), prepared_tx };
+    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_spy: false, watching_reviews: false, preparing: HashMap::new(), prepared_tx };
     let mut check = tokio::time::interval(conn.shared.config.resync_check_every);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -446,6 +463,8 @@ struct Conn {
     watching_links: bool,
     /// `watch_spy` sent on this connection (the Spy plan, Task 4).
     watching_spy: bool,
+    /// `watch_reviews` sent on this connection (the review cards plan, Task 5).
+    watching_reviews: bool,
     /// Restored sessions whose saved screen is being opened off the runtime before they are
     /// attached (`true`: for a `resume`).
     preparing: HashMap<SessionId, bool>,
@@ -712,6 +731,38 @@ impl Conn {
             // on this thread.
             ClientMsg::WatchRepo { path } => self.shared.repos.watch(&self.backlog, &path).map_err(|e| anyhow!("watch_repo: {e}"))?,
             ClientMsg::UnwatchRepo { path } => self.shared.repos.unwatch(&self.backlog, &path),
+            // The review (FEATURE_REVIEW; review/): Approve writes one row and runs no git.
+            ClientMsg::ReviewApprove { session_id } => {
+                self.store()?;
+                let (manager, backlog, hub) = (Arc::clone(manager), Arc::clone(&self.backlog), Arc::clone(&self.shared.reviews));
+                tokio::spawn(async move {
+                    let at = crate::agents::claude::clock::now_ms();
+                    let hub2 = Arc::clone(&hub);
+                    let reply = tokio::task::spawn_blocking(move || crate::review::approve(&manager, &hub2, session_id, at)).await;
+                    match reply {
+                        // The reply first, then the mark to every watcher (this one too).
+                        Ok(Ok((m, mark))) => {
+                            backlog.send(m);
+                            hub.publish(session_id, mark);
+                        }
+                        Ok(Err(e)) => _ = backlog.send(ServerMsg::Error { message: format!("review_approve: {e:#}") }),
+                        Err(e) => _ = backlog.send(ServerMsg::Error { message: format!("review_approve failed: {e}") }),
+                    }
+                });
+            }
+            ClientMsg::WatchReviews if !self.watching_reviews => {
+                self.store()?;
+                self.watching_reviews = true;
+                let (manager, backlog, hub) = (Arc::clone(manager), Arc::clone(&self.backlog), Arc::clone(&self.shared.reviews));
+                tokio::spawn(async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let marks = crate::review::marks_all(&manager, &hub);
+                        hub.listen(&backlog, marks);
+                    })
+                    .await;
+                });
+            }
+            ClientMsg::WatchReviews => {}
             ClientMsg::RepoView { shown, minimized } => self.shared.repos.view(&self.backlog, shown.as_deref(), minimized),
             ClientMsg::Flush => {
                 self.store()?;
@@ -1010,8 +1061,9 @@ mod tests {
     #[test]
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo"]);
+        // `review` (its marks are rows in the database) with `persist`, and never without it (above).
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review"]);
     }
 
     #[test]

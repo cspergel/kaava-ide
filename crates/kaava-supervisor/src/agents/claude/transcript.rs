@@ -33,6 +33,35 @@ pub fn tail(path: &Path, max: u64) -> io::Result<Window> {
     Ok(Window { bytes, cut: from > 0, len })
 }
 
+/// How far [`first_time_after`] looks for a record with a time.
+pub const TIME_SCAN_MAX: u64 = 1 << 20;
+
+/// The transcript at `path`'s length now, and the time of its first whole record from byte
+/// `offset` on that has one (a record cut by `offset` is skipped; at most [`TIME_SCAN_MAX`] bytes
+/// are read): when what came after a review began (the review marks). Read-only, closed at once.
+pub fn first_time_after(path: &Path, offset: u64) -> io::Result<(u64, Option<u64>)> {
+    let mut f = File::open(path)?;
+    let len = f.metadata()?.len();
+    if offset >= len {
+        return Ok((len, None));
+    }
+    // One byte before `offset`, to tell whether it starts a line.
+    let from = offset.saturating_sub(1);
+    f.seek(SeekFrom::Start(from))?;
+    let mut bytes = Vec::new();
+    f.take(TIME_SCAN_MAX).read_to_end(&mut bytes)?;
+    let mut body: &[u8] = &bytes;
+    if offset > 0 {
+        body = if body.first() == Some(&b'\n') { &body[1..] } else { memchr::memchr(b'\n', body).map_or(&[][..], |i| &body[i + 1..]) };
+    }
+    let end = memchr::memrchr(b'\n', body).map_or(0, |i| i + 1);
+    let at = body[..end].split(|&b| b == b'\n').filter(|l| !l.is_empty()).find_map(|l| {
+        let v: serde_json::Value = serde_json::from_slice(l).ok()?;
+        v.get("timestamp").and_then(serde_json::Value::as_str).and_then(super::clock::parse)
+    });
+    Ok((len, at))
+}
+
 impl Window {
     /// Its whole records, in order: split on `\n` only; the partial first line of a cut window and
     /// a torn last line left out.
@@ -67,6 +96,32 @@ mod tests {
         let w = window(b"tial\":1}\n{\"whole\":2}\n", true);
         assert_eq!(w.records().collect::<Vec<_>>(), [&b"{\"whole\":2}"[..]]);
         assert_eq!(window(b"no newline at all", true).records().count(), 0);
+    }
+
+    /// The review marks' read: the first record with a time from an offset on; a record the
+    /// offset cuts is skipped, a record with no time passed over, past the end nothing.
+    #[test]
+    fn the_first_time_after_an_offset() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.jsonl");
+        let (a, b, c) = (r#"{"type":"user","timestamp":"2026-11-25T04:05:41.470Z"}"#, r#"{"type":"summary"}"#, r#"{"type":"assistant","timestamp":"2026-11-25T04:06:00.000Z"}"#);
+        let text = format!("{a}\n{b}\n{c}\n");
+        std::fs::write(&p, &text).unwrap();
+        let len = text.len() as u64;
+        let t = |s| super::super::clock::parse(s);
+        assert_eq!(first_time_after(&p, 0).unwrap(), (len, t("2026-11-25T04:05:41.470Z")));
+        let second = (a.len() + 1) as u64;
+        assert_eq!(first_time_after(&p, second).unwrap(), (len, t("2026-11-25T04:06:00.000Z")), "a record with no time is passed over");
+        assert_eq!(first_time_after(&p, 1).unwrap(), (len, t("2026-11-25T04:06:00.000Z")), "the record the offset cuts is skipped");
+        assert_eq!(first_time_after(&p, second - 1).unwrap(), (len, t("2026-11-25T04:06:00.000Z")), "the boundary: an offset on a newline cuts its record");
+        assert_eq!(first_time_after(&p, len).unwrap(), (len, None));
+        assert_eq!(first_time_after(&p, len + 10).unwrap(), (len, None), "a shorter file than the offset");
+        // A cut record that would still parse on its own (a line with leading spaces): skipped.
+        std::fs::write(&p, format!("  {a}\n{c}\n")).unwrap();
+        assert_eq!(first_time_after(&p, 1).unwrap().1, t("2026-11-25T04:06:00.000Z"), "the cut record was read");
+        std::fs::write(&p, format!("{a}\n{{\"torn\":")).unwrap();
+        assert_eq!(first_time_after(&p, (a.len() + 1) as u64).unwrap().1, None, "a torn last line is never read");
+        assert!(first_time_after(&dir.path().join("gone.jsonl"), 0).is_err());
     }
 
     #[test]

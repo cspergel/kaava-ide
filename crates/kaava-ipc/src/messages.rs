@@ -390,6 +390,16 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "is_false")]
         minimized: bool,
     },
+
+    // ---- The review ([`crate::FEATURE_REVIEW`]; crates/kaava-ipc/src/review.rs) ----
+    /// Optional ([`crate::FEATURE_REVIEW`]): the user reviewed session `session_id`'s work up to
+    /// now: Kaava's own mark (a checkpoint; the next review starts here). It runs no git and
+    /// touches no file but `state.db`; it never commits, merges or pushes. Answered by
+    /// [`ServerMsg::Reviewed`] (and a [`ServerMsg::ReviewMark`] to every watcher).
+    ReviewApprove { session_id: SessionId },
+    /// Optional ([`crate::FEATURE_REVIEW`]): from now on, [`ServerMsg::ReviewMark`] for every agent
+    /// session: at once for each known, then on each change. Once per connection.
+    WatchReviews,
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -567,4 +577,19 @@ pub enum ServerMsg {
     /// repository stands, at once and on each change; `null` when `path` is in no repository (or
     /// git is not installed).
     Repo { path: String, repo: Option<Box<crate::RepoState>> },
+
+    // ---- The review ([`crate::FEATURE_REVIEW`]; crates/kaava-ipc/src/review.rs) ----
+    /// The reply to [`ClientMsg::ReviewApprove`]: the checkpoint was written at `at`.
+    Reviewed { session_id: SessionId, at: u64 },
+    /// After [`ClientMsg::WatchReviews`]: where agent session `session_id`'s review stands.
+    /// `reviewed_at`: its last Approve (absent: never approved). `unreviewed_since`: present when
+    /// there is work no Approve covers, from when (the first record after the last Approve, or the
+    /// conversation's start); absent when everything seen is reviewed, or nothing is known.
+    ReviewMark {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reviewed_at: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unreviewed_since: Option<u64>,
+    },
 }

@@ -10,6 +10,7 @@ pub mod instance;
 pub mod programs;
 pub mod pty;
 pub mod repo;
+pub mod review;
 pub mod scrollback;
 pub mod server;
 pub mod session;

@@ -2461,6 +2461,29 @@ impl SessionManager {
         self.links.links.lock().unwrap().get(&id).cloned()
     }
 
+    // ---- The review (the review cards plan, Tasks 3 and 5) ----
+
+    /// What the review knows of session `id` from memory: its key, program, state, link and
+    /// folders. No file is read.
+    pub fn review_facts(&self, id: SessionId) -> Option<crate::review::Facts> {
+        let (conv, link_cwd, start) = self.resume_facts(id);
+        let sessions = self.sessions.lock().unwrap();
+        let info = &sessions.get(&id)?.info;
+        Some(crate::review::Facts { key: info.key.clone(), program: Some(info.program), alive: info.alive, conversation_id: conv, link_cwd, start_cwd: start })
+    }
+
+    /// The agent (Claude) sessions, live and ended, in id order.
+    pub fn agent_sessions(&self) -> Vec<SessionId> {
+        let mut ids: Vec<SessionId> = self.sessions.lock().unwrap().iter().filter(|(_, s)| s.info.program == Program::Claude).map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// From now on, `hook` is told each linked tab whose Spy state changed (the review marks).
+    pub fn spy_on_change(&self, hook: claude_agent::spy_watch::ChangeHook) {
+        self.links.spy.on_change(hook);
+    }
+
     /// Pid files read so far (tests).
     pub fn pid_file_reads(&self) -> u64 {
         self.links.watch.reads()
