@@ -1,0 +1,538 @@
+# Review cards and the session timeline: implementation plan
+
+> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task by task. Part A is planned to task level. Part B (remote notifications) is planned to scope: its local step is a task, and its hosted step is a design for a later decision.
+
+**Goal:** when an agent finishes, the user reviews its work where they already look: the Agents rail. The user asked "doesn't our side panel of agents kind of do that?" (2026-11-25), so there is **no separate inbox**. Clicking a **Done** or **ended** card in the rail expands it, in place, into a review:
+- **Asked:** what the agent was asked.
+- **Changes:** the files changed, with a diff summary (+/− per file), read through `git.rs`, read-only.
+- **Checks:** the tests and builds Kaava saw it run (the Spy plan's build/test facts).
+- **Risks:** conflicts, background work lost, files another agent also touched, and the other risks listed in §2.4.
+- **Actions:**
+  - **Approve** marks it reviewed;
+  - **Ask for changes** types the user's note into that agent, under the composer's safe-typing rules;
+  - **Open** shows its terminal.
+- **Timeline:** a strip to scrub through the session. It shows the supervisor's screen frames, the transcript's steps and the git state at points along the way.
+
+Part B adds **remote notifications** (phone or email) as an add-on, local-first, and a possible Pro/hosted step.
+
+The documents this builds on:
+- `docs/plans/2026-11-26-agent-spy-status-bar.md` ("the Spy plan"):
+  - the transcript tailer (Task 2), the Spy model and watch (Tasks 3–4);
+  - Peek's frame rows (Task 6, D5);
+  - the filtered watcher and the repo watcher (Tasks 9–10);
+  - build and test facts (Task 11), and its gates A1–A10 and R1–R10.
+- `docs/plans/2026-11-26-master-controller.md` ("the controller plan"): the send primitive and its safety rules MC2/MC3 (M1.1), receipts (M1.2), the composer (M1.3), and "Interrupt" in place of "Pause" (M3.2, decided).
+- `docs/plans/2026-11-27-collision-radar.md` ("the radar plan"): the per-file touch index, which gives "files also touched by another agent".
+- `docs/plans/2026-11-25-phase1-persistence-recovery.md` ("Phase 1"):
+  - `state.db`, day keys and sealing (Tasks 2–3);
+  - saving screens, with its 64 MiB cap (Task 7);
+  - Clear, the 7-day expiry and "don't save this tab's screen" (Task 9; policy P1–P7);
+  - the Claude link and Resume (Tasks 10–11);
+  - `git.rs` and the recovery brief (Task 12).
+- `docs/plans/2026-11-26-repo-safety-harness.md`: S1 (the `.git` tree is byte-identical), S1p/S1w (**never porcelain `git diff`**: it rewrites `.git/index`; `diff-index` doesn't), S6d (the line-ending-only detector), S9 (the shared-stash warning).
+- `docs/research/2026-11-24-repo-safety.md` (**RS**): the never list N1–N16, rec. 7 (detect line endings, never fix them), S9's "review packet", N16 (Kaava never commits, pushes or merges on its own).
+- `docs/research/2026-11-25-claude-sessions.md` (**C**): §3 record types, §6 resume, §7 the brief's rules.
+- `docs/research/2026-11-25-persistence-privacy.md` (**P**): §3.2 snapshot sizes (a Claude fullscreen screen stores in about 0.8 KB), P1–P7.
+- `docs/design/DESIGN.md`:
+  - §2 (the rail);
+  - §6 (Peek's dark island);
+  - §7 (the status vocabulary, the four alert surfaces, and "OS notifications off by default");
+  - §7c (collisions), §11 (the motion budget).
+- The user's notes: standout features (2026-11-25), open-source and Pro (open core; Pro is server-backed; a phone companion was parked because Remote Control covers single sessions), budgets (K7 per plan, lazy chunks), the priorities (speed and parity are gates).
+
+**The hard rules** (the user's, as in the plans above):
+- Kaava never writes under Claude's folder and never edits Claude's config (RS N7). Transcripts are read, never written, renamed or locked.
+- Kaava never runs a git command that writes, and never runs porcelain `git diff` (S1p). Every git call goes through `git.rs`. **Approve never commits, merges or pushes** (N16).
+- Kaava types into a terminal only under the controller plan's MC2 rules, and only what the user can see and edit first.
+- **Honest only** (DESIGN principle 9): counts of real things, with where each came from; "not seen" or "unknown" when Kaava doesn't know. "No tests seen" is never shown as "passed".
+- Nothing from a transcript is stored beyond the brief's capped items (Phase 1, D11). Everything copied from a screen is sealed (P1, P2).
+
+---
+
+# Part A: review cards and the timeline
+
+## 1. Decisions (provisional; each is a question at the end)
+
+- **RV1. A click on a Done or ended card expands it into its review, in place.** It doesn't switch the terminal, so the user can review without leaving what they're in. **Open** (or Enter on the expanded card) shows the terminal.
+  - Working, Needs-you and Idle cards keep the as-built click: open the terminal (the Spy plan's D6).
+  - A Done card carries a small "Review" chevron, so the difference is visible.
+  - One card is expanded at a time. Esc collapses it.
+- **RV2. The review covers a window:** from the session's last **Approve** (a checkpoint) to now, or from the conversation's start if it was never approved. A checkpoint stores:
+  - the session key and conversation id;
+  - the transcript offset;
+  - `HEAD`;
+  - the time.
+
+  No content. A new turn after an Approve makes the card Done again, with a review of the new window only.
+- **RV3. "Changes" says whose they are.** A shared copy is everyone's folder, so its git diff mixes this agent's edits with other agents', the user's and any formatter's. The review joins two sources and labels each:
+  - **"Edited by S02"**: files named in this session's (and its subagents') `Edit`, `Write`, `MultiEdit` and `NotebookEdit` calls in the window, each with git's +/− for it now.
+  - **"Also changed in this folder"**: files git shows changed since the window's base that no edit call of this session named. These are shell commands (a formatter, `sed`, codegen), another agent, or the user. They're shown with that wording, never claimed for the agent.
+  - In an **own copy** (`claude --worktree`, or a subagent's `worktreePath`), the worktree's diff against its base is the agent's. It is labelled "in its own copy · `worktree-…`".
+- **RV4. Diff stats come from plumbing only.**
+  - `diff-index --numstat --no-ext-diff --no-textconv <base> --` for the worktree against the base (the S1p fix, extended to `--numstat`).
+  - `log <base>..HEAD` for commits.
+  - The repo watcher's cached `status --porcelain=v2` for untracked files, shown with their size and never read for line counts.
+  - The base is:
+    - the checkpoint's `HEAD`;
+    - else the session's `spawn_head` (Phase 1, Task 12);
+    - else, for a worktree session, `worktree-state.originalHeadCommit` (C§3).
+- **RV5. Line-ending-only files are flagged, never fixed** (RS rec. 7). A file whose changes vanish under `--ignore-cr-at-eol` shows the chip "line endings only". Task 4 first proves that `diff-index` honours that flag without touching the index.
+- **RV6. Approve is Kaava's own mark.** It:
+  - acknowledges the Done alert (the status model's "seen");
+  - writes the checkpoint (RV2);
+  - turns the card calm: "✓ Reviewed 14:10".
+
+  It touches no git and no file. The Build Map may later show it as evidence ("reviewed in Kaava").
+- **RV7. Ask for changes is a composer send to one recipient.** The user's note goes through the controller plan's M1.1 primitive (MC2's checks, MC3's hold for a Working agent, MC5's receipt), unchanged and visible, with no template added.
+  - If the tab has **ended**, the button reads **Resume and send**. It runs Phase 1's Resume (its checks, a fresh tab), then holds the note until the new tab is linked and Idle, as the controller plan's MC7 does for a new tab.
+  - It never types into a shell tab.
+- **RV8. The timeline is captured on events, never on a clock while idle.** It has three tracks:
+  1. **Screen frames,** sealed in `state.db`.
+  2. **Transcript steps,** built in memory from the transcript when the timeline opens, and **never stored**.
+  3. **Git points,** small sealed rows written when the repo watcher reports a change in a session's worktree.
+
+  §2.5 has what is captured, when, its size and its expiry.
+- **RV9. A frame is the visible screen only,** in Peek's row-and-run form (the Spy plan's D5), compressed with zstd level 1 and sealed. It is not a full snapshot with scrollback.
+  - Under Claude's fullscreen renderer the screen *is* the frame: about 0.8 KB stored (P§3.2).
+  - Under the inline renderer, or in a shell, the scrollback is the bulk of a snapshot, and a frame leaves it out: about 1–2 KB.
+- **RV10. Frames follow the screens' privacy rules.** Sealed (P1), expired 7 days after capture (P3, by each frame's own time, so a session that has run for 9 days keeps only its last 7), cleared by Clear (P4), never captured for a tab whose screen isn't saved (P5) or under a restore mode other than *Tabs and screens*. By default **only agent tabs** (Claude) get a timeline. Shell tabs are an opt-in per project (question 6).
+- **RV11. The review reads at open, not continuously.** The review is assembled by the supervisor when a card expands, cached by (transcript length, `HEAD`, the watcher's change counter), and dropped when the card collapses. The only always-on cost is the frame and git-point capture of RV8.
+
+## 2. Design
+
+### 2.1 The expanded card
+
+The rail is 300 px wide (284 px under 1600 px). The review fits that width. Long lists cap and say how many more there are. A timeline frame opens beside the rail in a Peek-style popover (420 × 264, the dark island), so the rail never widens and the terminal never refits.
+
+```
+┌ ② S02 · Lint fixes ─────────────── ✓ Done 14:02 ┐
+│ Asked  "Fix the lint errors in src/reader and   │
+│         keep behaviour…"  · 2 more prompts ▸    │
+│ Changes  5 files  +142 −37   in the shared copy │
+│   Edited by S02                                  │
+│   src/reader/progress.ts        +88 −20         │
+│   src/reader/state.ts           +31 −9          │
+│   src/reader/index.ts           +4  −1  ⚠ also ③│
+│   Also changed in this folder (not by S02's edit │
+│   tools)                                         │
+│   package-lock.json             +19 −7          │
+│   1 new file, untracked · 4.2 KB                 │
+│ Checks  Tests 877 passed · pnpm test · 13:58    │
+│         stale: 1 edit after the run             │
+│ Risks   ◎ src/reader/index.ts also edited by ③  │
+│         ◇ 1 subagent lost when the session ended │
+│ Timeline ●──|─|─●──✓──◇──|──●──────●  [◀ ▶]     │
+│ [Approve]  [Ask for changes]  [Open]            │
+└──────────────────────────────────────────────────┘
+```
+
+- **Header:** the terminal chip, Claude's own title (the `ai-title`, labelled as Claude's in its tooltip), and the state with the time of the turn end, or "Ended 14:02 · exit 0".
+- **Asked:**
+  - the window's first and last prompts, each capped at 500 characters (the brief's cap) and shown at two lines with an expander;
+  - "N more prompts" when there are more.
+
+  Read from the transcript when the card opens, held in memory only (D11).
+- **Changes:** RV3's two groups. Each file shows +/− from `--numstat` (binary: "binary"; renames as `old → new`). At most 8 rows per group are shown, then "+N more" (at most 100 in memory). Chips:
+  - "line endings only" (RV5);
+  - "⚠ also ③", another session's chip (from the radar plan's touch index);
+  - "new".
+- **Checks:** the latest check per runner seen in the window for this session's worktree (the Spy plan's `checks`):
+  - its command, tab and time;
+  - "stale: N edits after the run" when edit calls or a dirty change came after it.
+
+  "No tests seen in this review" when none ran. Never "passed" without a run.
+- **Risks** (§2.4): each one line, with its glyph from the status vocabulary and its evidence in the tooltip. None means the line reads "None found", with what was checked in its tooltip.
+- **Actions:**
+  - **Approve** (A);
+  - **Ask for changes** (C), which opens the composer with `To:` set to this session and the field empty, and goes back to the card after the send;
+  - **Open** (Enter).
+
+  Keyboard: ↑/↓ moves between sections, ←/→ scrubs the timeline when it has focus.
+- **States of the card:**
+  - **Done:** unreviewed; the Review chevron.
+  - **Reviewed:** a calm ✓ and the time; collapsed to the normal card.
+  - **Changes asked:** Sent, then Delivered, then Working again, from the receipts.
+  - **Ended:** as Done, plus "Resume and send".
+
+### 2.2 The timeline strip
+
+- **One track** with event glyphs on real time, the window's span:
+  - ● a prompt;
+  - | a tool call (thin);
+  - ◐ a subagent start, ✓ / ◆ its end;
+  - ✓ / ◆ a test or build result;
+  - ◇ a commit;
+  - ◎ a Needs-you;
+  - the frame ticks under the track.
+- **Scrubbing** (drag, ←/→, Home/End) moves a cursor. The popover beside the rail shows:
+  - **the frame nearest before the cursor,** with its time;
+  - **the step at the cursor** ("Edit `src/reader/state.ts`", "Ran `pnpm test` · 877 passed", the prompt's first line), capped as the Spy plan's D4 says;
+  - **the git point nearest before it:** "HEAD `a1b2c3d` · 2 commits since start · 4 files changed", with its top files and +/−.
+- **Live while the agent works:** a new event appends to the strip. The popover never covers a terminal that needs input (the Spy plan's Peek rule): it opens over the rail's side of the stage, or not at all.
+- **Static drawing:** no animation. A cursor move redraws one popover; the strip itself redraws only when an event is added.
+
+### 2.3 Where each section's facts come from
+
+| Section | Source | Read when | Stored |
+|---|---|---|---|
+| Asked | the transcript's `user` records in the window (C§7's prompt filter) | card open | no (memory) |
+| Edited by | the Spy tailer's `ToolUse` events of the session and its children, in the window | live (the radar's index) and at open | no |
+| Diff stats | `git.rs`: `diff-index --numstat` (twice with RV5), `log`, the watcher's cached status | card open; cached | no |
+| Checks | the Spy plan's `checks` for the worktree, filtered by session and window | live | no (memory, as the Spy plan) |
+| Risks | §2.4 | card open | no |
+| Checkpoint | Approve | Approve | `reviews` (plain: ids, offsets, times) |
+| Frames | the engine's visible screen | RV8's events | `timeline_frames` (sealed) |
+| Steps | the transcript, a forward pass with the brief's prefilter | timeline open | no |
+| Git points | the repo watcher's `Repo` changes | each change, coalesced | `timeline_git` (sealed) |
+
+### 2.4 Risks, with their evidence
+
+| Risk | Evidence | Shown as |
+|---|---|---|
+| **Conflict or operation in progress** | the repo's `op` or `conflicted` (state files, no spawn) | ◎ "Merge conflict in 2 files" |
+| **Background work lost** | the brief's lost async `Agent` calls; the Spy's Lost children; an interrupted tool call (`toolDenialKind: "interrupted"`) | ◇ "1 subagent lost when the session ended", "1 tool call interrupted: outcome unknown" |
+| **Files another agent also touched** | the radar plan's touch index: the same file named by another session's edit calls (same folder), or changed in another worktree too (a later merge overlap) | ◎ "`index.ts` also edited by ③ in the shared copy" / ○ "also changed in ④'s own copy: merging both may conflict" |
+| **Edits outside its own copy** | an isolated session's edit call whose `file_path` is outside its worktree root | ◎ "edited the shared copy: `src/x.ts`" |
+| **Checks** | no run after its last edit; the last run failed; a run is stale | ○ "No tests seen after the last edit" / ◆ "Tests 2 failed" |
+| **Line endings only** | RV5 | ○ "3 files changed only in line endings" |
+| **Shared stash changed** | the line count of the common git dir's `logs/refs/stash`, read directly, at the window's start and now (S9) | ○ "the shared stash changed during this session (0 → 1)" |
+| **Uncommitted work in a shared copy** | Edited-by files still dirty | ○ "4 of its files are uncommitted in the shared copy" |
+| **A failed subagent** | the Spy's Failed children | ◆ "1 subagent failed" |
+
+Each risk names its evidence and its limits in the tooltip ("seen in both transcripts; Kaava can't tell whether the edits conflict"), as DESIGN §7c asks of warnings.
+
+### 2.5 What is captured, when, its size, sealing and expiry
+
+**Frames** (`timeline_frames`: session key, `seq`, `at`, `trigger`, `cols`, `rows`, sealed `Kind::Frame`):
+
+| Trigger | When | Notes |
+|---|---|---|
+| Turn end | the session settles Done or Idle after Working (the signals model's settled state, 300 ms hold) | the frame that matters most; never thinned |
+| Needs you | it settles Needs you | never thinned |
+| Prompt sent | 1 s after an Enter that followed printable input (the supervisor sees the user's bytes; the controller plan's draft tracker) | thinned second |
+| Working | at most one every **60 s** while Working, and only if the output counter moved since the last frame | rides the saver's deadline scan (Phase 1, Task 7's `Schedule`); no new thread, no new timer kind while idle; thinned first |
+| Exit | the session ends | never thinned |
+
+- **Cost per frame:**
+  - under the session lock: the visible grid copied, ≤ **0.5 ms** (the Spy plan's A8 budget for Peek's frame);
+  - off the lock, on the persistence thread: rows and runs built, zstd, GCM and the insert, ≤ **1 ms**.
+- **Size:** about 0.8 KB for a Claude fullscreen frame (P§3.2), up to about 2 KB for a busy 120 × 30 colour screen, at most about 8 KB for a 200 × 60 worst case.
+- **Budget:** a session that works for an hour without stopping makes ≤ 60 working frames, plus its events: **≤ 150 KB an hour**, typically ≤ 60 KB.
+- **Caps:** ≤ **4 MiB per session** and ≤ **32 MiB in all**, separate from Phase 1's 64 MiB of screens. Past a cap, thinning drops, oldest first:
+  1. working frames down to one per 5 minutes;
+  2. then prompt frames;
+  3. then whole ended sessions.
+
+  Turn-end, Needs-you and exit frames go last.
+
+**Git points** (`timeline_git`: session key, `at`, sealed `Kind::GitPoint`):
+- When the repo watcher sends a change for a worktree that holds a linked live session and either `HEAD` changed or the dirty counts changed. At most **one per 30 s per worktree**, and the last change in a quiet spell is always kept.
+- Each point holds: `HEAD`, the branch, the commit count since the base, the dirty counts, and the top 20 changed paths with +/−.
+  - The paths and counts come from **one** `diff-index --numstat`, run only at a **turn end** (at most one per worktree per 60 s, idle priority).
+  - Points between turn ends carry counts only, from the cached status.
+- About 0.3–2 KB each.
+
+**Transcript steps:** never stored. Built when the timeline opens, by a forward pass over the window's part of the transcript, through the brief's prefilter (`tool_use`, `tool_result`, `task-notification`, `compact_boundary`), held in memory while the card is open, ≤ 2 000 steps (older ones folded into counts). If the transcript is gone (Claude's 30-day cleanup, or moved and not found), the steps track says so, and the frames and git points still show.
+
+**Reviews** (`reviews`: session key, conversation id, transcript offset, `HEAD`, `at`): plain under P2 (ids, offsets, times). No note is stored: Ask for changes goes into the terminal, and Claude's transcript holds it.
+
+**Sealing and expiry:**
+- `Kind::Frame = 6` and `Kind::GitPoint = 7` are new kinds in `seal.rs`, under the same day keys.
+- Expiry runs with Phase 1's daily pass: frames and points older than 7 days by their own `at`. A session's rows go with the session.
+- Clear this tab and Clear all delete them, with `secure_delete`, `wal_checkpoint(TRUNCATE)` and `incremental_vacuum`, as Phase 1 Task 9 does.
+- Key rotation on Clear all covers them, because they're under the same keys.
+- **Customize → Saved screens** gains one line: "Timelines: kept 7 days, 3.1 MB" and a per-project "Keep timelines in <project>" toggle (default on for agent tabs).
+
+---
+
+## 3. Gates (V1–V12, on top of the Spy plan's A/R gates, the controller's C1–C4 and Phase 1's E gates)
+
+Measured in Task 0 (the baseline: the Spy plan's head with build/test facts) and again in Task 10, with Phase 1's harness: medians of 4 rounds, the baseline and new bins alternated. Points are % of one core.
+
+| # | Gate | Budget | How |
+|---|---|---|---|
+| V1 | **CPU, whole app,** the Spy plan's `spy` case (8 Claude stand-ins, a tool call every 2 s, turn ends every 60 s) with timelines on | supervisor ≤ baseline **+ 0.15** points; UI **+ 0.0** with no card open, ≤ **+ 0.2** with one card open and live | `ui-perf.ps1 -Case spy -Rounds 4`, alternated bins |
+| V2 | **Idle costs nothing.** 8 linked stand-ins at their prompt, 60 s; a card expanded and idle | **0** frames, **0** git points, **0** git spawns, **0** transcript reads; supervisor context switches/s ≤ baseline + 1; UI 0 frames (K2) | the timeline's counters (test hook); `idlewake` |
+| V3 | **Capture cost** | a frame under the lock ≤ **0.5 ms** p99; off the lock ≤ **1 ms** median; echo within G3 while capturing (idle p95 ≤ 1 ms, p99 ≤ 5; flood p95 ≤ 15, p99 ≤ 50) | `kaava-state-bench --timeline` (new mode); `kaava-echo-bench --scenario flood` with timelines on |
+| V4 | **Wakeups** | the number of supervisor wakeups with timelines on equals the number without, plus the frames taken (no wakeup without a frame); 0 timers armed for a session at its prompt | the saver's wakeup counter, a 10-virtual-minute test |
+| V5 | **Storage** | ≤ **150 KB** per working session-hour (A1's load, 1 h compressed to 6 virtual minutes); ≤ 4 MiB per session and ≤ 32 MiB in all, thinned in the stated order; E16's write volume still ≤ 400 MB an hour | the store's counters; the thinning test |
+| V6 | **Review latency** | card click → the review drawn: p95 ≤ **300 ms** cold (a 64 MiB transcript, the *large* fixture with 200 dirty files, 4 git spawns), ≤ **50 ms** cached; the card's shell appears at once (≤ 16 ms) with sections filling in | e2e with a UI mark (`kaava:review`) |
+| V7 | **Scrub latency** | a cursor move → the popover's frame and step shown: p95 ≤ **50 ms**; 0 git spawns while scrubbing (points are stored) | e2e |
+| V8 | **Read-only** | S1 (the `.git` tree byte-identical, `index` bytes and time included) across every review path and every capture, with stale files present (S1p's trap); the fake Claude folder unchanged (A5); no write call in the review module (S5s extended) | `harness.py run` with the review stand-in; `spy_readonly.rs` extended |
+| V9 | **Privacy** | a marker string in a screen, a prompt, a tool input and a file name: **0** plaintext occurrences (UTF-8 and UTF-16LE) in `state.db`, `-wal`, `-shm`, `supervisor.log`; after Clear and after expiry, also 0 occurrences of any 32-byte window of the cleared ciphertexts (E8 extended); no transcript text in any row beyond the brief's caps (E9 extended); P5 off → 0 frames | `state_privacy.rs`, `claude_brief.rs` extended |
+| V10 | **Honest review** (the matrix in Task 6) | **0** files claimed for the wrong group; **0** "passed" without a run; **0** risks without evidence; unknown shown as unknown | unit tests over fixtures and scratch repos |
+| V11 | **Ask for changes is safe** | the controller's C1 matrix through this button: **0** bytes typed into a refused case; an ended tab → Resume, then held until Idle, never typed into the old tab | e2e with the fake Claude |
+| V12 | **UI weight** | main bundle **+ ≤ 1.0 KB** gzip JS, **+ ≤ 0.5 KB** CSS (the chevron, the Reviewed state); lazy chunks: `review` ≤ **8 KB** gzip, `timeline` ≤ **6 KB**, each measured alone; an expanded card ≤ **250** DOM nodes, K6 held; K11 (tokens only, no infinite animation) | `vite build` sizes; a DOM count test |
+
+**The K7 cap for this plan** is V12's row, after the K7 reset the user decided (2026-11-25): its own budget, lazy chunks for everything on demand.
+
+---
+
+## 4. Protocol (additive; behind `welcome.features`)
+
+**`FEATURE_REVIEW = "review"`** (Tasks 3, 5):
+- `ClientMsg::ReviewOpen { session_id }` → `ServerMsg::Review { session_id, review }`, then again on each change while it stays open (at most 2 a second); `ClientMsg::ReviewClose { session_id }`.
+  - `review`: `window: { from_at, to_at, base, base_kind: checkpoint | spawn | worktree_origin }`, `asked: { first?, last?, more: u32 }`, `changes: { place: shared | own_copy, branch?, edited: [FileStat], also: [FileStat], untracked: [{ path, bytes }], more: u32 }`, `checks: [Check]` (the Spy plan's shape), `risks: [{ kind, text, evidence, files?, sessions? }]`, `state: done | ended | reviewed | changes_asked`.
+  - `FileStat`: `{ path, old_path?, added?, removed?, binary?, eol_only?, also_by?: [SessionId], new? }`.
+- `ClientMsg::ReviewApprove { session_id }` → `ServerMsg::Reviewed { session_id, at }`.
+- `ClientMsg::WatchReviews` → `ServerMsg::ReviewMark { session_id, reviewed_at?, unreviewed_since? }` for every agent session, at once and on each change. The rail uses this for the chevron and the Reviewed state without opening reviews.
+- Ask for changes uses the controller plan's `Compose { to: [session_id], text, hold: true }` and its `Receipt`. "Resume and send" sends `ResumeAgent` (Phase 1), then `Compose` to the new session once it is linked and Idle (MC7's path).
+
+**`FEATURE_TIMELINE = "timeline"`** (Tasks 2, 7):
+- `ClientMsg::TimelineOpen { session_id }` → `ServerMsg::Timeline { session_id, from_at, to_at, events: [{ at, kind, ref }] }`, then `ServerMsg::TimelineEvent` appends while open. Kinds: `frame`, `prompt`, `tool`, `child_start`, `child_end`, `check`, `commit`, `needs_you`, `turn_end`, `compact`, `git`. `ref` is opaque.
+- `ClientMsg::TimelineAt { session_id, frame?: ref, step?: ref, git?: ref }` → `ServerMsg::TimelineAt { session_id, frame?: PeekFrame, step?: { text, at }, git?: GitPoint }`. `PeekFrame` is the Spy plan's `Peek` body (`cols`, `rows`, `lines` with `runs`). `step.text` is capped (D4: 80 for a command, 500 for a prompt) and memory only.
+- `ClientMsg::TimelineClose { session_id }`.
+
+Every message goes into `crates/kaava-ipc/fixtures/*.json` with contract tests both ways, and a test that a v1-shaped client ignores them (the Kaava look's Task 2 pattern).
+
+**Schema (one migration, numbered after the Spy plan's and the controller plan's at merge time):** `reviews`, `timeline_frames`, `timeline_git`; settings `timeline_agents` (default on), `timeline_shells` (default off), per project in the existing project-defaults table.
+
+---
+
+## 5. Conventions for every task
+
+As in the Spy plan: paths relative to the repo root; PowerShell 5.1; tests earn their pass (seen failing first, a boundary and a failing case, mutation-checked, each task lists its mutants); existing tests keep their assertions; `$env:CARGO_TARGET_DIR = "$env:TEMP\kaava-review-target"`; `KAAVA_STATE_DIR` and `KAAVA_CLAUDE_CONFIG_DIR` point at scratch folders with `KAAVA_TEST=1`; never the user's `%LOCALAPPDATA%\Kaava`, `~/.claude`, running Kaava or `%TEMP%\kaava-test`; **no real Claude runs** (the fixtures and the fake Claude cover every test; the only exception is the hands-on round H-V2, by the user); scratch repos under `%TEMP%\kaava-repo-safety` through the harness's guards; commit per task with an "As built" note.
+
+---
+
+## 6. Tasks
+
+### Task 0: Baseline and harness
+**Files:** `crates/kaava-supervisor/tests/helpers/fake_claude.rs` (`turn` command: busy, a few tool calls, idle; `edit <path>` writes the file and the `Edit` record), `src/bin/kaava-state-bench.rs` (a `--timeline` mode), `scripts/ui-perf.ps1` (the `spy` case with turn ends), this plan ("Baseline").
+**Built:** the fake Claude's turns and edits; the bench mode; the baseline V1–V4, V12 at the branch point.
+**Mutants:** the `Edit` record written before the file; a turn that never settles. **0.75 h.**
+
+### Task 1: The frame builder and codec
+**Files:** `crates/kaava-supervisor/src/timeline/frame.rs`; reuses the Spy plan's `peek.rs` row builder (moved into a shared `screen_rows.rs` if Peek has merged; else built here and reused by Peek).
+**Built:** the visible grid copied under the lock; rows and runs outside it; zstd level 1; `seal(Kind::Frame)`; the reverse for `TimelineAt`. The alternate screen when the program is on it.
+**Tests:** a differential against `kaava-engine-dump`'s text for every snapshot fixture; SGR runs; wide glyphs; the round trip byte-exact; the lock time. **Mutants:** the frame built under the lock; the scrollback included (the size test fails); the frame stored plain (V9's grep). **0.75 h.**
+
+### Task 2: Capture, storage, thinning, expiry and Clear
+**Files:** `timeline/capture.rs`, `timeline/store.rs`, `state/migrations/000N_timeline.sql`, `state/expiry.rs`, `state/saver.rs` (the working-frame deadline in the existing scan), `seal.rs` (`Frame`, `GitPoint`), `server.rs`, `messages.rs` (`FEATURE_TIMELINE`, the events).
+**Built:** §2.5's triggers and caps. The git point from the repo watcher's `Repo` message, coalesced. The turn-end `diff-index --numstat` through `git.rs`. The thinning order. Expiry by `at`. Clear (one tab, all) with the checkpoint and vacuum. P5 and the restore mode respected **at write time** (the review fix of Phase 1: a frame taken before "don't save" and written after it is dropped).
+**Tests:** each trigger on a virtual clock; nothing captured at a prompt for 10 virtual minutes (V2, V4); a working session: one frame a minute, none when the screen didn't change; thinning keeps the turn-end frames; caps; expiry at 7 days by frame time on a live session; Clear; P5 off → 0 frames; the git point coalescing (10 changes in 10 s → 1 point, the last kept).
+**Mutants:** a timer armed while idle; working frames every second; the turn-end frame thinned first; expiry by session end instead of frame time; Clear keeping frames; P5 ignored; the numstat run on every change instead of at turn ends. **1.5 h.**
+
+### Task 3: The review assembler
+**Files:** `crates/kaava-supervisor/src/review/mod.rs` (pure: inputs in, `Review` out), `review/sources.rs` (gathers the transcript window, the touch index, the cached repo state and the checks), `agents/claude/` (the window's prompts: reuses `transcript.rs`'s reader and the brief's prompt filter).
+**Built:** RV2's window from the checkpoint; RV3's groups; RV4's base selection; §2.4's risks; the cache key (transcript length, `HEAD`, the watcher's change counter); one assembly at a time, on a below-normal thread; the card's shell answered first, sections as they're ready.
+**Tests:** see Task 6's matrix (the pure half is here). **Mutants:** the git diff claimed as the agent's in a shared copy; the base taken from spawn when a checkpoint exists; risks computed from the wrong session's index; the cache not invalidated by a commit. **1.75 h.**
+
+### Task 4: `git.rs` additions, and S1 for them
+**Files:** `crates/kaava-supervisor/src/git.rs` (`Call::DiffNumstat { base, ignore_cr: bool }` = `diff-index --no-color --no-ext-diff --no-textconv --numstat -M [--ignore-cr-at-eol] <base> --`; `Call::LogCount { base }` = `rev-list --count <base>..HEAD`), `scripts/repo-safety/rs_checks.py` (S1's read list gains both), the source tests.
+**Built:** both calls with the wrapper's flags; the stash reflog line count read directly from `<common git dir>/logs/refs/stash` (no spawn; a missing file is 0).
+**First step (a probe, as S1p was):** on the *small* fixture with stale files, run both calls and confirm that `.git` is byte-identical **and** that `--ignore-cr-at-eol` changes `diff-index --numstat`'s counts on v-eol's `planted-crlf` branch (S6d used `git diff base...head`, two commits; this is the worktree against a commit). If `diff-index` ignores the flag, RV5 uses `diff-tree --numstat --ignore-cr-at-eol <base> HEAD` for committed changes only, and says "line endings: committed changes only".
+**Tests:** the argv (through the seam); S1 with teeth; S1w (no porcelain `"diff"`); the flag's effect. **Mutants:** porcelain `diff --numstat` (S1 fails on the index); `--textconv` left on; the stash file written (no: opened read-only, a handle test). **0.75 h.**
+
+### Task 5: Approve and the review marks
+**Files:** `review/marks.rs`, the migration's `reviews` table, `server.rs`, `messages.rs` (`FEATURE_REVIEW`: `ReviewOpen`, `Review`, `ReviewClose`, `ReviewApprove`, `Reviewed`, `WatchReviews`, `ReviewMark`), fixtures, contract tests.
+**Built:** RV6; the mark per session; "unreviewed since" after a new turn; marks survive a relaunch (plain rows), and go with the session's rows.
+**Tests:** Approve writes one row and acknowledges the Done; a new turn → unreviewed with the new window; a relaunch keeps the mark; Approve on a session with no transcript works (window from spawn). **Mutants:** Approve running any git (a spawn counter); the window not moved by Approve; the mark lost on relaunch. **0.75 h.**
+
+### Task 6: The honest-review matrix
+Pure tests over `review/mod.rs` with fixtures and scratch repos (built by the harness's fixture code):
+
+| # | Case | Expected |
+|---|---|---|
+| H1 | Shared copy, S02 edits 2 files, S03 edits 1 other, a formatter rewrites a 4th | Edited by S02: 2; Also changed: 2 (S03's and the formatter's), never claimed |
+| H2 | Own copy (`--worktree`), the agent edits 3 files and runs `cargo fmt` | all 4 as the agent's, "in its own copy" |
+| H3 | A checkpoint at 14:00, edits before and after | only the edits after 14:00 |
+| H4 | A subagent's edit (its own transcript) | under the lead's Edited-by, marked with the child's name |
+| H5 | No test run in the window | "No tests seen in this review"; no risk "tests failed" |
+| H6 | A test run, then an edit | the check shown "stale: 1 edit after the run" and the risk "no tests seen after the last edit" |
+| H7 | A CRLF-only rewrite of 3 files plus 1 real edit | 3 flagged "line endings only" (or "committed changes only", per Task 4) |
+| H8 | A stash pushed in another worktree during the window | the stash risk with 0 → 1 |
+| H9 | An isolated session edits a file in the main checkout | "edited the shared copy" risk |
+| H10 | The transcript gone | Asked "not available (transcript removed)"; Changes from git only, all under "changed in this folder" |
+| H11 | A merge conflict | the conflict risk; Changes still listed |
+| H12 | 300 files changed | 8 shown per group, "+N more", 100 in memory |
+| H13 | A rename | `old → new` with its counts |
+| H14 | A binary file | "binary", no counts |
+
+**Mutants:** listed in Task 3. **Gate:** V10. **0.5 h** (on top of Task 3).
+
+### Task 7: The expanded card in the rail
+**Files:** `apps/desktop/src/ui/ReviewCard.tsx` (lazy chunk `review`), `ui/Rail.tsx` (the chevron and expansion; the main bundle), `state/review.ts` (pure: the protocol's `Review` to the card's view), `protocol.ts`, `main.ts`, `ui/shell.css` (only the chevron and the Reviewed state; the card's own styles in the chunk); tests `ReviewCard.test.tsx`, `review.test.ts`.
+**Built:** §2.1. RV1's click rule. Approve, Ask for changes (opens the composer with `To:` set; the controller plan's M1.3), Resume and send (RV7), Open. The receipts row under the actions while a note is in flight.
+**Tests:** a Done card's click expands without switching the terminal; a Working card's click still opens the terminal (D6 unchanged, its existing test untouched); Esc collapses and focus returns to the card; sections render per state; caps and "+N more"; Ask for changes on an ended tab shows Resume and send; no percentage anywhere; the K6 count.
+**Mutants:** the click switching the terminal; Approve sent twice; Ask for changes sent to a shell; a "passed" rendered from a missing check; every card re-rendered on one review update (a render counter). **1.75 h.**
+
+### Task 8: The timeline strip and the frame popover
+**Files:** `ui/Timeline.tsx` (lazy chunk `timeline`), `ui/Peek.tsx` (its screen renderer reused for frames; the Spy plan's Task 6), `state/timeline.ts`.
+**Built:** §2.2. Drag and keys; the popover beside the rail with the frame, the step and the git point; live appends; the "never over a terminal that needs you" rule; nothing drawn while minimized.
+**Tests:** a cursor move asks for one `TimelineAt` (debounced to one in flight); ←/→ step event by event; Home/End; the popover's placement rule; a live append redraws the strip once; reduced motion. **Mutants:** a request per pixel of drag; the popover over a Needs-you terminal; a timer while the strip is idle. **1.5 h.**
+
+### Task 9: The local OS notification (Part B, step 1)
+See Part B §B3. **0.75 h** (+ the new-crate question).
+
+### Task 10: Measure every gate, docs, hands-on
+V1–V12 with Task 0's harness, 4 rounds alternated; the repo-safety harness's S1 with the review stand-in (run only when the PC is idle); the "As built" notes; `docs/ROADMAP.md`; DESIGN §2, §7 and §13 updated (the review in the rail; the timeline).
+**The hands-on list (H-V2,** real Claude, the user's account, a release build with the scratch identifier):
+1. Let a Claude tab finish a small task in a repo; click its Done card: the review appears without switching; Asked, Changes, Checks and Risks match what happened.
+2. Have a second tab edit one of the same files: the review shows "also ③".
+3. Approve: the card goes calm; a new prompt makes it Done again with only the new turn.
+4. Ask for changes with a short note: it lands in that terminal (Delivered), and the card follows.
+5. Close a tab, then Ask for changes: Resume and send works.
+6. Scrub the timeline: frames, steps and git points line up with what you remember.
+7. Customize → Saved screens shows the timelines' size; Clear all empties them.
+
+**1.5 h** (+ about 1 h of measuring wall clock).
+
+---
+
+## 7. Size, order and parallel work
+
+Effort is in **agent hours** (the user's note, 2026-11-25; Phase 1's Tasks 0–9 took about 8 agent hours against a 14–16 day estimate).
+
+| Task | What | Agent hours | Depends on | Lane |
+|---|---|---|---|---|
+| 0 | baseline, fake Claude turns | 0.75 | the Spy plan's Task 0a | V-A |
+| 1 | frame builder and codec | 0.75 | (the Spy plan's Task 6 if merged) | V-A, from the start |
+| 2 | capture, storage, expiry, Clear | 1.5 | 1; the Spy plan's Task 10 for git points (frames first) | V-A |
+| 3 | review assembler | 1.75 | the Spy plan's Tasks 2–4, 11; the radar plan's touch index (X-Task 2) | V-B |
+| 4 | `git.rs` additions, S1 | 0.75 | — | V-B, from the start |
+| 5 | Approve, marks | 0.75 | — | V-B, from the start |
+| 6 | the honest-review matrix | 0.5 | 3, 4 | V-B |
+| 7 | the card | 1.75 | 3, 5; the controller's M1.1 and M1.3 for Ask for changes | V-C |
+| 8 | the timeline UI | 1.5 | 2, 7; the Spy plan's Task 6 (Peek's renderer) | V-C |
+| 9 | the local OS notification | 0.75 | 5 | any |
+| 10 | gates, docs, hands-on | 1.5 (+ ~1 h wall clock) | all | last |
+| | **Part A total** | **≈ 12.25** | | |
+
+- **Three parallel worktrees:** **V-A** (frames and capture: 0 → 1 → 2), **V-B** (the review's facts: 4, 5 at once, then 3 → 6), **V-C** (the UI: 7 → 8, starting when 3 and 5 have their protocol fixtures). With three agents, the elapsed time is about 5 agent hours before Task 10.
+- **What can start before the Spy plan lands:** Tasks 1, 4 and 5, and Task 0's fake-Claude commands.
+- **Merge friction:** `messages.rs`, the ipc fixtures and `server.rs` again (merge after the Spy plan's and the controller's protocol tasks); one migration, numbered at merge; `seal.rs`'s `Kind` gains two values (append only; never renumber).
+- **Order of value:** the card with Changes and Checks (Tasks 3, 4, 7) is the visible win and can ship without the timeline; the timeline (1, 2, 8) follows.
+
+**Human checkpoints:**
+- **H-V1:** the questions below (RV1–RV11), before Task 7.
+- **H-V2:** the hands-on round at Task 10.
+- **The new crate for OS notifications** (question 9), before Task 9.
+- Measuring windows: Task 0 and Task 10 need a quiet PC (about 1 h each); they serialize with every other plan's measuring.
+
+---
+
+## 8. Risks
+
+1. **Attribution is wrong in a shared copy.** A shell command's edits can't be tied to a session. *Mitigation:* RV3's two groups with honest words; nothing outside edit calls is claimed; an own copy is the clean case, and the radar's Isolate makes it one click.
+2. **Git reads write the index.** *Mitigation:* plumbing only (RV4), Task 4's probe before use, S1 with S1p's stale-file trap on every review path (V8).
+3. **Frames hold secrets** (a token printed in a terminal). *Mitigation:* sealed, expired, cleared, P5, agent tabs only by default; V9.
+4. **Storage creeps.** *Mitigation:* event triggers, one working frame a minute only when the screen changed, caps and thinning, the size in Customize; V5.
+5. **Typing the wrong thing into an agent.** *Mitigation:* the controller's rules unchanged (C1 through V11); the note is the user's own text, visible; the receipt.
+6. **Claude Code changes its transcript format.** *Mitigation:* the review's facts degrade to "not available", never a guess; fixtures pinned to 2.1.330, as the Spy plan says.
+7. **The rail is narrow.** *Mitigation:* caps and "+N more", the frame popover beside the rail; if the hands-on round finds it cramped, a "Review in pane" variant (a read-only review in a split pane) is the fallback, not a separate inbox.
+8. **Review latency on a huge repo.** *Mitigation:* the shell first, sections streamed, the cache; numstat at turn ends for the timeline only.
+
+## 9. Deferred
+
+| What | Why not now | Where |
+|---|---|---|
+| A full diff viewer (hunks, line comments sent back as a batch) | the Changes inspector and the Review Packet | with the Review Packet |
+| Merge or create a PR from the review | N16; the Review Packet's job, always a user click with a named confirmation | the Review Packet |
+| Reviewing a subagent on its own | its edits roll up into the lead's review (H4); subagents can't be addressed (the controller plan, MC6) | if the user asks |
+| Timelines for shell tabs by default | more screens with secrets kept; question 6 | opt-in per project now |
+| Scrubbing the transcript as text (a reader view) | content would be shown at length; the terminal and Claude's own `/resume` show it | later, if asked |
+| Reviews for other agent CLIs | the adapter seam; Claude first | the adapters step |
+
+---
+
+# Part B: remote notifications (an add-on)
+
+**What the user asked for (2026-11-25):** phone or email when an agent finishes or needs you, with the review summary. It needs something outside the PC, so it is framed as a likely **Pro / hosted** feature, opt-in only, with local-first options first.
+
+## B1. What already exists, and what Claude Code already does
+
+- **Kaava today:** the in-app toast, the bell, the pill and the attention queue (DESIGN §7). DESIGN §7 also specifies **OS notifications, off by default**, turned on in Customize → Notifications & alerts, and shown only when Kaava is in the background. That OS notification is **not built yet**: the toast is Kaava's own, inside the window.
+- **Claude Code's Remote Control** ([remote control](https://code.claude.com/docs/en/remote-control), accessed 2026-11-25; the page shows no date):
+  - It connects claude.ai/code or the Claude mobile app to a local session. Execution stays local; the connection is outbound HTTPS only.
+  - It starts with `claude --remote-control` (`--rc`), `/remote-control`, `claude remote-control` (server mode) or the `remoteControlAtStartup` setting.
+  - It works on Pro, Max, Ultra, Team and Enterprise. API keys, Bedrock, Vertex and a custom base URL are not supported.
+  - **Push notifications exist:** "Push when Claude decides" and "Push when actions required", turned on in `/config`.
+  - One remote session per interactive process. Server mode runs many (`--capacity`, default 32).
+  - **The session transcript is stored on Anthropic's servers while connected.**
+- **Claude Code's own local notifications** ([terminal config](https://code.claude.com/docs/en/terminal-config), accessed 2026-11-25): `preferredNotifChannel` (`auto` shows a desktop notification in Ghostty, Kitty or iTerm2, and mostly nothing elsewhere; or `terminal_bell`). Kaava already reads the bell (the signals' `bell`).
+- **What that means for Kaava:**
+  - Remote Control covers **one Claude session from the phone, including answering it**. For that, the user turns it on in Claude, and Kaava stays out of it. Kaava never adds `--remote-control`, because that would be a flag the user didn't choose.
+  - What Remote Control doesn't give is **one notification stream for the whole workspace**: every project and every tab, with Kaava's review summary (files, tests, risks) and its "needs you" model, which works for any agent adapter, not just Claude. That is the gap Part B fills. Kaava's notification is about the workspace; Claude's own is about one conversation.
+
+## B2. Principles (they hold for every channel)
+
+1. **Off by default; opt-in per channel**, each with its own switch in Customize → Notifications & alerts.
+2. **The user sees exactly what will leave the machine:** a live preview of the message for the selected content level, and **Send test**.
+3. **Content levels**, the lowest by default:
+   - **Minimal** (the default): "Kaava · DippMe · S02 Done", or "S03 needs you". No paths, no prompts, no titles.
+   - **Summary:** adds counts: "5 files · Tests 877 passed · 1 risk".
+   - **Detailed:** adds file names and the first risk's text. Opt-in, with a warning that file names can say what you're working on.
+
+   **Never sent at any level:** prompts, replies, screen text, diffs, commands, paths outside the repo, or Claude's title (it summarises the user's first prompt, P2).
+4. **Triggers:**
+   - Needs you after 60 s unanswered (the default; DESIGN's toast already covers the first minute);
+   - Done, and Failed;
+   - optionally only while Kaava is in the background, minimized, or the PC is idle for N minutes;
+   - quiet hours.
+5. **Coalescing:** at most one message per project per 2 minutes (repeats merged: "3 tabs done"), and at most 30 an hour in all.
+6. **Secrets** (a bot token, an ntfy access token, SMTP credentials) live in the roadmap's DPAPI-encrypted key store, never in `state.db` plain, a log or a project.
+7. **Failure is quiet:** at most 3 tries with backoff, never blocking anything, and an error line in Customize. No queue survives a relaunch.
+8. **Network is new for Kaava.** Today Kaava opens no outside connection. A channel that is turned on is the only code that may, through one module (`notify/egress.rs`), which a source test holds every other file to, as `git.rs` is held. Off means **0 outside connections** (gate N1).
+9. **Never through the user's Claude subscription,** and never via Remote Control's servers (the user's note: never resell or proxy model access).
+
+## B3. Step 1, local, no outside service: the Windows notification
+
+- A Windows app notification when Kaava is in the background: "S02 Done · 5 files · Tests passed", with **Review** (opens Kaava at the expanded card) and **Later**. It goes to the phone only if the user's own Windows phone link mirrors notifications; that is Windows' setting, not Kaava's.
+- **How:** WinRT `ToastNotificationManager` (or the Windows App SDK's `AppNotificationBuilder`, [app notifications](https://learn.microsoft.com/windows/apps/windows-app-sdk/notifications/app-notifications/), accessed 2026-11-25: local, no cloud; elevated apps can't show them, and Kaava runs asInvoker). That needs either the `tauri-plugin-notification` crate or the `windows` crate's WinRT bindings, so it is a **new dependency**, named with its build-time and size cost (question 9). The alternative with no new crate is `Shell_NotifyIconW` balloon tips through `windows-sys`, which look dated and don't support actions.
+- Respects Windows' own Focus Assist / Do not disturb.
+- **Task 9** of Part A: **0.75 h**. Gate: no notification while Kaava is in the foreground; the content level respected; a click opens the card; 0 outside connections.
+
+## B4. Step 2, local-first channels the user hosts or picks (opt-in, later)
+
+| Channel | What leaves the machine | E2E? | Notes |
+|---|---|---|---|
+| **ntfy, self-hosted** (or ntfy.sh, with explicit opt-in) | one HTTP POST per message to the user's own topic URL ([ntfy docs](https://docs.ntfy.sh/), accessed 2026-11-25: publish by PUT or POST; the server can be self-hosted) | **no** built-in end-to-end encryption in the docs; the E2E request ([ntfy#69](https://github.com/binwiederhier/ntfy/issues/69), opened 2021-12-29) appeared open when checked | best fit: the user owns the server; the phone app subscribes. Minimal content by default, because the server reads it |
+| **Telegram bot** | one Bot API `sendMessage` to the user's own bot and chat | **no**: Telegram says only "secret chats" are end-to-end; bot messages are cloud chats ([Telegram FAQ](https://telegram.org/faq), accessed 2026-11-25; that bots aren't E2E is inferred from it, no page says so outright) | common and easy; Telegram's servers read it; Minimal by default |
+| **Email (SMTP)** | the message, through the user's own SMTP account | depends on the provider (TLS in transit, readable at rest) | needs SMTP credentials in the key store; deliverability is the user's provider's problem |
+| **A webhook** (any URL the user enters) | one POST with a JSON body the preview shows | the user's choice | covers Slack, Discord, Home Assistant and the like without a Kaava integration each |
+
+Estimate: the egress module, the content levels and preview, ntfy and the webhook: **≈ 2.5 agent hours**; Telegram and SMTP: **≈ 1 h each**. Gates N1–N5 below. Not scheduled until the user asks (question 10).
+
+## B5. Step 3, Pro / hosted (design only; a decision for later)
+
+The case for a hosted service is the phone without self-hosting: a push to the Kaava phone page or app, with E2E so the service sees nothing.
+
+- **A sketch that keeps the content private:**
+  - A small phone web app (a PWA) is paired with the desktop by QR code. The QR carries a key, so the desktop and phone share a secret the server never sees.
+  - The desktop encrypts each message to the phone.
+  - **Web Push already encrypts its payloads to the browser's key** ([RFC 8291](https://www.rfc-editor.org/rfc/rfc8291), Message Encryption for Web Push), and senders identify themselves with VAPID ([RFC 8292](https://www.rfc-editor.org/rfc/rfc8292)). So the push service (Google, Mozilla, Apple) carries ciphertext only.
+  - iOS delivers Web Push to web apps added to the home screen, since iOS 16.4 ([WebKit blog](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/), 2023-02-16).
+  - Kaava's server would only host the static PWA and hold the push subscription; with the shared key, even a richer "Summary" level stays unreadable to it.
+- **What the server still learns:** that a message was sent, when, its size, and the subscription endpoint. That is stated in the opt-in text.
+- **Where it fits the user's open-core note:** the local app stays complete (steps 1–2 are free and local). The hosted relay is server-backed, so it is a natural Pro item, next to sync and team workspaces. Answering a "needs you" from the phone is **not** in scope: Remote Control does that per session, and a whole-workspace companion was parked (the user's note, 2026-11-24).
+- **Estimate:** ≈ 6–8 agent hours for a first version (the pairing, encryption, the PWA, the relay, the desktop side), plus hosting and a privacy page. Human checkpoints: the Pro decision, a domain, and hosting.
+
+## B6. Gates for any outside channel (N1–N5)
+
+| # | Gate | Budget |
+|---|---|---|
+| N1 | **No egress when off** | 0 connections to anything but 127.0.0.1 from the supervisor and the desktop, across the whole test suite and a 10-minute agents run (a socket counter in the test build, and `Get-NetTCPConnection` during the run); a source test: no HTTP client outside `notify/egress.rs` |
+| N2 | **Exactly the preview** | the bytes sent equal the preview's for each level (a golden test with a local echo server); no field beyond the level's list |
+| N3 | **Privacy** | a marker in a prompt, a screen, a title and a path: 0 occurrences in any payload at Minimal and Summary; tokens only in the key store (E8's grep extended to the key store's file being sealed) |
+| N4 | **Rate** | ≤ 1 message per project per 2 minutes, ≤ 30 an hour, coalesced; quiet hours respected |
+| N5 | **No cost when off** | 0 timers, 0 threads for notifications while every channel is off; the egress module not loaded |
+
+---
+
+## Questions for the user
+
+Each has a recommended answer; the plan follows it until told otherwise.
+
+1. **Click behaviour (RV1).** A click on a Done or ended card expands its review in place, without switching the terminal. Other cards keep opening their terminal. *Recommended: yes.* The alternative is that a click always opens the terminal and expands the review beside it, which switches you away from what you're in.
+2. **What a review covers (RV2).** Everything since your last Approve of that session, or since its conversation started. *Recommended: yes.* The alternative is the last turn only, which hides earlier unreviewed work.
+3. **Approve is Kaava's mark only (RV6).** It never commits, merges or pushes. *Recommended: yes.* Merging stays with the Review Packet, always a separate, confirmed click (N16).
+4. **"Changes" in a shared copy (RV3).** It shows "Edited by S02" (from its edit calls) and "Also changed in this folder" (not claimed for it). *Recommended: yes.* Claiming the whole folder diff would be wrong whenever two agents share a folder.
+5. **Ask for changes (RV7).** It types exactly your note, under the composer's rules, and offers "Resume and send" for an ended tab. *Recommended: yes.* Should Kaava offer an optional prefix such as "Review feedback:"? *Recommended: no;* your words only.
+6. **Timelines are kept for agent tabs only (RV10),** 7 days, sealed, cleared with Clear. *Recommended: yes, agent tabs on and shell tabs off,* with a per-project switch. Shell screens more often show secrets.
+7. **One working frame a minute** while an agent works (plus turn ends, Needs you, prompts and exit), ≤ 150 KB an hour per agent, with a 32 MiB cap overall. *Recommended: yes.* A frame every 30 s doubles storage for little gain; every 5 minutes misses steps.
+8. **Transcript steps are never stored (RV8):** they're rebuilt from Claude's transcript when you open the timeline, so a timeline whose transcript is gone shows frames and git only. *Recommended: yes* (Phase 1's D11).
+9. **A new crate for Windows notifications (B3):** `tauri-plugin-notification` or the `windows` crate's WinRT bindings, measured for build time and size before it's added; or no crate, with old-style balloon tips. *Recommended: the plugin, if it costs ≤ +10 s clean build and ≤ +1 MB;* otherwise ask again with the numbers.
+10. **Remote channels (B4).** Build ntfy (self-hosted) and a webhook first, opt-in, Minimal content by default, after the OS notification? *Recommended: yes, but only when you ask;* not scheduled now. Telegram and email after.
+11. **Pro relay (B5).** Keep it as a design until you decide on Pro. *Recommended: yes.* If it is built, end-to-end with QR pairing, so the server sees only that a message was sent.
+12. **Remote Control.** Kaava never turns it on for you (no `--remote-control` added). If you use it, it is your Claude setting, and Kaava's notifications stay about the whole workspace. *Recommended: yes.*

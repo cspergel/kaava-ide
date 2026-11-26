@@ -1,0 +1,355 @@
+# Collision radar with one-click isolation: implementation plan
+
+> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task by task.
+
+**Goal:** warn when two agents touch the same file, say which agents and on what evidence, and offer a way out in one click:
+- **move this one to its own worktree** (isolation through Claude Code's own `--worktree`, or a fresh isolated session handed a brief);
+- **interrupt it**, or **hold** Kaava's messages to it.
+
+This is the blueprint's collision radar, designed in DESIGN §7c (decided row 15) and deferred by the Spy plan until the Spy's file-touch data existed. It is one of the user's agreed standout features (2026-11-25).
+
+The documents this builds on:
+- `docs/plans/2026-11-26-agent-spy-status-bar.md` ("the Spy plan"):
+  - the tailer (Task 2), the Spy model and watch (Tasks 3–4), which already parse every `tool_use`;
+  - the filtered file watcher (Task 9), which names each changed file;
+  - the repo watcher (Task 10): dirty state, `HEAD`, the cached status.
+
+  Its "Deferred" table lists the collision banner as next: "needs the Spy's files-touched per session … and Isolate needs the worktree flow".
+- `docs/plans/2026-11-26-master-controller.md` ("the controller plan"):
+  - MC2's safe-typing checks and the send primitive (M1.1), used here for Esc and for a visible prompt;
+  - MC3's hold;
+  - M3.2's decision, accepted by the user: **Interrupt, not Pause** ("Claude has no pause; Esc is an interrupt").
+- `docs/plans/2026-11-25-phase1-persistence-recovery.md` ("Phase 1"): the link (Task 10), Resume and its checks (Task 11: never a second writer, Fork instead), the brief (Task 12).
+- `agents/claude/worktree.rs` (built 2026-11-25): "New isolated session" runs exactly `claude --worktree kaava-s<NN>-<slug>`, the only place `--worktree` is built; the preflight refuses a network, OneDrive or Dropbox folder and over-long roots (N13); Kaava runs no git there.
+- `docs/research/2026-11-25-claude-sessions.md` (**C**):
+  - §6: resume by id works from another folder; `--fork-session` writes a new file and leaves the original untouched;
+  - "Decisions", item 7: use the fork for "Isolate this session". `/cd` and `EnterWorktree` were **not tested**.
+- `docs/research/2026-11-24-repo-safety.md` (**RS**):
+  - rec. 1 (Claude owns its worktrees), rec. 2 (isolating a running session; carry edits as a patch; never `git stash`);
+  - §5 (two agents in one working tree overwrite each other);
+  - the never list N1–N16.
+- `docs/design/DESIGN.md` §7c (the banner, Isolate, "Pause one", Not now), §7 (Needs you), §7b (chips), §14 rows 15 and 17 (row 17: isolating a running session starts a fresh session in a new worktree handed a recovery brief; "revisit after the Claude Code sessions research").
+- `docs/plans/2026-11-27-review-cards-timeline.md` ("the review plan"): its "Files another agent also touched" risk reads this plan's index.
+
+**The hard rules** (the user's):
+- Kaava never writes under Claude's folder or its config (N7). The radar reads only what the Spy already reads.
+- Kaava starts `claude` only on a click, with the documented flags for that action only (`--worktree <name>`, `--resume <id>`, `--fork-session`), each built in its one module.
+- **This plan runs no mutating git command.** Worktrees are made by Claude Code (`--worktree`, or its own `EnterWorktree` tool). Uncommitted edits are carried by the agent, through a visible prompt, not by Kaava. A Kaava-made patch flow (`git diff --binary`, `git apply`) needs the wrapper's mutating API (S3b, N3, N11, S11), and is deferred.
+- Kaava types into a session only under MC2, and only text the user can see first.
+- **Honest only:** the banner says what was seen and what Kaava can't tell ("Kaava can't tell whether the edits conflict").
+
+---
+
+## 1. Decisions (provisional; each is a question at the end)
+
+- **CR1. Evidence levels.** Each collision is one of these, by its strongest evidence:
+
+  | Level | Evidence | Shown as |
+  |---|---|---|
+  | **L1 · Both edited** | two sessions in **the same worktree** each named the file in an `Edit`, `Write`, `MultiEdit` or `NotebookEdit` call (or a `file-history-delta.trackingPath`), lead or subagent, since the file was last clean | the banner, a **Needs you** item (DESIGN §7c) |
+  | **L2 · Changed under it** | a session edited the file, and then the file changed on disk at a moment no edit call of that session explains, while another session was working in that worktree | the banner, quieter wording ("changed by something else: maybe S03's command, a formatter, or you"); not a Needs-you item unless it repeats |
+  | **L3 · Merge overlap** | the same repository-relative path changed in **two different worktrees** of one repository (own copies, or an own copy and the shared copy) | no banner: a risk on both review cards ("merging both may conflict") and a line in the Changes detail |
+
+  Reads never collide: a `Read` or `Grep` of a file another agent edits raises nothing.
+- **CR2. "Since the file was last clean."** A pair expires when git shows the file clean again (committed or reverted, from the repo watcher's status), or when either session has ended for 10 minutes (an ended session can't write; what it left uncommitted becomes a note on the other's review card). An edit, a commit, then the other agent's edit is sequential work, not a collision. An edit, then the other agent's edit, with the file still dirty, is one, however long apart. (DESIGN §7c's sketch said "in the last 2 minutes"; dirty-since is closer to the real risk, an overwrite or a mixed commit. The banner still says how long ago each edit was.)
+- **CR3. A lead's own subagents count, at a lower level.** Two subagents of one lead editing one file at once is a real risk (parallel subagents are the common case), but the lead owns them. Shown as an L1 note on that lead's card ("within S01: Explore #2 and general-purpose #3 both edited `x.rs`"), not a banner and not Needs you. The offer is a visible prompt to the lead ("Ask S01 to give its subagents their own worktrees": the subagent front matter's `isolation: worktree`, from Claude Code's sub-agents doc as the controller plan §1.1 cites it), never a config edit.
+- **CR4. Path identity.** A file is keyed by (worktree root, its path relative to the root), compared as Windows does: case-insensitive (ordinal upper-case folding, as NTFS's default), `/` and `\` alike, `\\?\` and `.`/`..` removed, a relative path resolved against the record's own `cwd`. No file is opened to find its identity. A path outside every known worktree is still tracked by its full path, so two agents editing the same file outside a repo are caught too. Per-directory case sensitivity and junctions inside a worktree are named in the risks.
+- **CR5. The banner is DESIGN §7c's,** with one change: **"Pause one ▾" becomes "Interrupt one ▾"** (the controller plan's M3.2, decided). Actions:
+  - **Isolate this session:** CR7.
+  - **Interrupt one ▾:** Esc into the chosen session, only while it is Working. It is confirmed once per session, and the confirmation can be turned off.
+  - **Hold:** Kaava stops typing to it. The composer's sends are held, and the controller's playbook steps (M2) don't advance. The agent's current turn is not affected, and the banner says so.
+  - **Not now:** dismisses this collision. A new edit of the same file by either session warns again.
+- **CR6. No automatic action, ever.** The radar never interrupts, holds, isolates or messages by itself (question 3).
+- **CR7. "Isolate this session" is a ladder.** Kaava uses the best mechanism a recording has proven, and falls back to the next. Every rung keeps the conversation's history, and none runs a mutating git command from Kaava.
+  1. **Claude moves itself** (preferred, if H-X1 shows it works). Kaava types, through the composer and visibly, a prompt asking the session to enter a new worktree with Claude Code's own `EnterWorktree` tool, named `kaava-s<NN>-<slug>`, and to carry its own uncommitted edits to the listed files. The session stays alive, its Claude-owned guard applies, and "the transcript follows" (RS rec. 2, quoting the worktrees doc). Kaava confirms the move from the transcript's `worktree-state` record and the pid file's `cwd`.
+  2. **End, then resume in its own worktree with Claude's guard,** if H-X1 shows `claude --worktree <name> --resume <id>` is accepted and works:
+     - the session must be Idle;
+     - the user confirms;
+     - Kaava ends the old process as the user's own close would;
+     - Phase 1's Resume checks run (never a second writer);
+     - then `claude --worktree <name> --resume <id>` starts in a fresh tab, built in `worktree.rs` and `resume.rs` together;
+     - a visible first prompt tells it where it now is and which uncommitted files to carry.
+  3. **A fresh isolated session handed the brief** (DESIGN row 17's decided shape, always available, no recording needed):
+     - `claude --worktree <name>` (built today);
+     - once it is linked and Idle, a visible, editable first prompt made from the recovery brief: the last prompt, the files touched, the uncommitted files, and where the shared copy is;
+     - the old session is offered **Interrupt** and stays as it is, or is closed by the user.
+
+  **The fork rung is not used for a live session.** `--resume <id> --fork-session` from a new folder carries the history, but the original keeps running in the shared copy: two agents with one history, still colliding. It stays available after the original has ended (Phase 1's Fork instead).
+- **CR8. After a move, the radar keeps watching.** An isolated session's edit call naming a path outside its own worktree raises **"S03 edited the shared copy after it was isolated"** (an L1-strength alert). Conversation history holds the shared copy's absolute paths, so a moved agent may still use them. Claude's own guard (rungs 1 and 2) blocks this; rung 3 relies on the prompt and on this check.
+- **CR9. Kept in memory only.** The touch index and the collisions are rebuilt after a supervisor restart from the Spy's catch-up (the last 8 MiB of each linked transcript, and the meta files), plus the repo watcher's first status. Nothing is stored, so there is nothing to expire or clear. Dismissals are in memory too.
+
+## 2. Design
+
+### 2.1 The touch index
+
+Per worktree, a map from a file key (CR4) to its touches: `(session, child?, last_edit_at, edits: u16, via: edit_tool | disk_change)`. It is fed by:
+- **The Spy's events** (no new reads). Every `ToolUse` of an edit tool, lead or child, adds a touch. The tailer already parses these lines, because its prefilter holds `"tool_use"`. `file-history-delta` lines add `trackingPath`, relative to the record's `cwd`; `"trackingPath"` joins the prefilter.
+- **The filtered watcher's events** (Spy plan, Task 9): a changed path that is in the index for that worktree is checked:
+  - Was there an edit call for it by any session within ±2 s? If so, the change is that call's, and nothing more happens.
+  - If not, it is a disk change. When the file's toucher isn't the only working session there, the disk change makes an L2 candidate.
+
+  Paths not in the index cost one hash lookup.
+- **The repo watcher's status:** a file reported clean drops its touches (CR2). A `HEAD` change re-checks the touched files from the new status.
+
+**Bounds:**
+- at most 2 000 files per session (older clean ones dropped first) and 64 sessions per worktree;
+- the index for 20 sessions × 2 000 files is ≤ 4 MiB;
+- the check per Spy event is O(1).
+
+### 2.2 The collision model (pure)
+
+Inputs: the index, the sessions' states (Working, Idle, Needs you, ended), their worktrees and branches, dismissals. Outputs: collisions `{ id, level, worktree, files: [key], sessions: [{ session, child?, last_edit_at }], since, dirty }`.
+- Files colliding between the same pair are grouped into one collision with a file list, so ten files are one banner, not ten.
+- L3 compares the touched sets of different worktrees of one repository (their common git dir, from the repo watcher's `rev-parse`), by relative path.
+
+### 2.3 The banner, and where it shows
+
+```
+┌ terminal ③ S03 · Tests ───────────────────────────────────────────────────────┐
+│ ◎ Possible collision. ② S02 · Lint is also editing src/reader/progress.ts      │
+│   (and 2 more files) in the shared copy.                                       │
+│   Edited by both since it was last committed: S02 at 14:02, S03 at 14:05.      │
+│   Kaava can't tell whether the edits conflict.                                 │
+│   [Isolate this session]  [Interrupt one ▾]  [Hold ▾]  Not now                  │
+└────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- Inline at the top of the terminal panel (and in each affected pane when split), DESIGN §7c's attention tint and coral edge, **no motion**. It sits above the terminal in its own track, and the terminal refits once when it appears and once when it goes. That is a resize, but rare. The alternative is an overlay, which would cover the terminal's top rows (question 7).
+- Both tabs say "Collision"; both rail cards get a line ("Collision with ② · 3 files"); the pill counts it; the attention queue lists it first with **Show both** (which splits the two side by side, the second Watch only).
+- The file list (first 3, then "+N"), each file with who edited it when; the tooltip gives the evidence and the limits.
+- L2's wording: "`progress.ts` changed while S02 and S03 were working, and S02's edits don't explain it. Something else changed it: maybe S03's command, a formatter, or you."
+- An ended or Needs-you session in the pair: Interrupt is offered only for a Working one; for Needs you, the banner says "S03 is waiting for you: answer it first".
+
+### 2.4 The Isolate flow
+
+```
+Isolate S03?                                             (a popover, not a modal)
+  S03 moves into its own copy: .claude/worktrees/kaava-s03-tests
+  on branch worktree-kaava-s03-tests, from HEAD a1b2c3d.
+  How: S03 will be asked to move itself (EnterWorktree).        ← the rung in use
+  Its uncommitted edits in the shared copy:
+    src/reader/progress.ts   (also edited by S02: stays in the shared copy too)
+    src/reader/tests.ts      (only S03)
+  S03 will be asked to bring these over. Kaava changes no files itself.
+  The prompt it will get (editable):
+  ┌──────────────────────────────────────────────────────────────────────────┐
+  │ Please move into a new worktree named kaava-s03-tests with EnterWorktree,│
+  │ then copy your uncommitted changes to src/reader/progress.ts and         │
+  │ src/reader/tests.ts from <shared copy> into it, and from now on edit     │
+  │ only files inside the worktree.                                          │
+  └──────────────────────────────────────────────────────────────────────────┘
+                                         [Cancel]   [Isolate S03]
+```
+
+1. **Checks** (refusals named, none typed):
+   - the session is a linked Claude tab in a git repository;
+   - `worktree.rs`'s preflight passes (N13; no OneDrive, Dropbox or network folder);
+   - the session is not already isolated;
+   - for rungs 1 and 3, MC2 passes (a Working session's prompt is Held until its turn ends, MC3; Needs you is refused);
+   - for rung 2, the session is Idle and Phase 1's Resume checks pass.
+2. **The preview** (above): the rung, the name and branch, the uncommitted files from the index and the status, grouped "only this session" and "also another's", and the exact prompt, editable.
+3. **On confirm:**
+   - **rung 1:** the prompt is typed (MC1, with a receipt);
+   - **rung 2:** the old process ends, Resume runs, the prompt is held until the new tab is Idle;
+   - **rung 3:** a new tab starts, the brief prompt is held until it is Idle, and the old session is offered Interrupt.
+4. **Confirmed by evidence, never by assumption:**
+   - rung 1: the session's `worktree-state` record and its pid file's `cwd` show the new worktree;
+   - rungs 2 and 3: the new tab's link and `cwd`.
+
+   Within 2 minutes the chip turns "own copy · `worktree-kaava-s03-tests`" and the banner clears in both panes, and a toast names the branch. Without that evidence, the popover says "S03 hasn't moved yet: it may still be working on the request".
+5. **CR8's watch** starts.
+
+### 2.5 Interrupt and Hold
+
+- **Interrupt** sends `ESC` (one byte, `0x1b`) into the PTY through the controller plan's primitive. It is refused unless the session is a linked Claude tab, alive and settled **Working** (never Needs you: Esc there answers the dialog; never Idle: Esc at an idle prompt clears the user's draft). Claude stops the turn; the screen says "Interrupted". It is built once here, as the primitive for the controller's M3.2.
+- **Hold** is Kaava-side only: a flag on the session that MC3 already honours (held messages stay held) and that the playbook runner will (M2). The tab shows a "Held" chip with **Release**. It doesn't stop the agent: the banner and the chip both say "Kaava won't send it more messages; its current turn continues".
+- **Not built: suspending the process** (`NtSuspendProcess` or a job object). It would freeze the agent mid-stream, so its API request could time out and its child processes (a test run, a dev server) would hang or keep running unsuspended. A true pause would need Claude's support (question 8).
+
+---
+
+## 3. Gates (X1–X10)
+
+Measured in Task 0 (the baseline: the Spy plan's head with the repo watcher) and again in Task 9; medians of 4 rounds, bins alternated.
+
+| # | Gate | Budget | How |
+|---|---|---|---|
+| X1 | **CPU, whole app,** the Spy plan's `spy` case plus edits: 8 Claude stand-ins in 2 shared worktrees, each editing a file every 2 s from a pool of 50 (so collisions happen), with R2's build storm in one | supervisor ≤ baseline **+ 0.1** points; UI ≤ **+ 0.1** with banners shown and static | `ui-perf.ps1 -Case collide -Rounds 4` (new case) |
+| X2 | **Idle costs nothing** | 8 stand-ins at their prompt, 60 s, with an active collision banner: **0** radar wakeups, 0 timers, 0 git spawns; UI 0 frames (K2) | the radar's counters; `idlewake` |
+| X3 | **Latency** | the second session's `Edit` line written → the banner drawn: p95 ≤ **1 s** (the Spy's A3 500 ms + the model + one render); a file reported clean → the banner gone p95 ≤ **2.5 s** (R3's 2 s + render) | e2e with the fake Claude and a UI mark |
+| X4 | **The detection matrix** (Task 4) | **0 false L1** across the matrix; every L1 case found; L2 only where specified | unit tests; the e2e cases |
+| X5 | **Memory** | 20 sessions × 2 000 touched files: the index ≤ **4 MiB**; supervisor private bytes ≤ 130 MiB (G5) | `kaava-echo-bench --scenario agents` with the index filled |
+| X6 | **Read-only** | the radar opens no file (a handle counter: 0 handles from `radar/`); the Spy's A5 unchanged; S1 unchanged; no write call in `radar/` (S5s extended) | test build counters; `harness.py static` |
+| X7 | **Isolate is safe** | each refusal named, 0 bytes typed and 0 processes started for a refused case; rung 2 never starts a second writer (Phase 1's E13 checks run); the argv exactly `[claude, "--worktree", <name>]` (rung 3) or `[claude, "--worktree", <name>, "--resume", <id>]` (rung 2, only if H-X1 enables it); Kaava runs **0** mutating git commands (a spawn log: only the read-only allow-list) | `isolate.rs` tests; e2e with the fake Claude printing argv; the parity source test extended |
+| X8 | **Interrupt is safe** | Esc only into a Working linked Claude tab; **0** bytes into Needs you, Idle, a shell, Watch only, or a state flipping to Needs you between the check and the write (C1's race test) | `compose.rs` matrix extended |
+| X9 | **Honest words** | every banner names its evidence and its limit; L2 never says "S03 changed it"; no collision shown for an isolated pair (L3 only on review cards) | UI tests over the model's outputs |
+| X10 | **UI weight** | main bundle **+ ≤ 0.6 KB** gzip JS, **+ ≤ 0.4 KB** CSS (the tab word, the rail line, the trigger); lazy chunk `collision` (banner, Isolate popover) ≤ **5 KB** gzip, measured alone; K6, K11 held | `vite build` sizes |
+
+---
+
+## 4. Protocol (additive; behind `welcome.features`)
+
+**`FEATURE_COLLISIONS = "collisions"`** (Tasks 2–5):
+- `ClientMsg::WatchCollisions` → `ServerMsg::Collision { id, level: both_edited | changed_under | merge_overlap | within_lead, worktree, files: [{ path, by: [{ session_id, child?, at }] }], more: u32, since, dirty }` at once and on each change (at most 2 a second in all), and `ServerMsg::CollisionCleared { id, reason: clean | ended | dismissed | isolated }`.
+- `ClientMsg::CollisionDismiss { id }`.
+- `ClientMsg::TouchedFiles { session_id }` → `ServerMsg::TouchedFiles { session_id, files: [{ path, at, edits, dirty }] }`, for the review plan and the Isolate preview.
+
+**`FEATURE_INTERRUPT = "interrupt"`** (Task 6), shared with the controller plan's M3.2:
+- `ClientMsg::Interrupt { session_id }` → `ServerMsg::Interrupted { session_id }` or `ServerMsg::InterruptRefused { session_id, reason }`.
+- `ClientMsg::SetHold { session_id, on }` → the session's `held` in `SessionInfo` (sent only when true).
+
+**`FEATURE_ISOLATE = "isolate"`** (Task 7):
+- `ClientMsg::IsolateCheck { session_id }` → `ServerMsg::IsolatePlan { session_id, plan_id, rung: enter_worktree | resume_in_worktree | fresh_with_brief, name, branch, base, files: [{ path, also_by: [SessionId] }], prompt }` or `ServerMsg::IsolateRefused { session_id, reason }`.
+- `ClientMsg::Isolate { session_id, plan_id, prompt }` (the prompt as the user left it) → receipts as the controller's `Receipt`, then `ServerMsg::Isolated { session_id, new_session_id?, worktree, branch }` once the evidence shows it, or `ServerMsg::IsolatePending { session_id, reason }`.
+
+Every message gets fixtures, contract tests both ways, and the v1-client test.
+
+---
+
+## 5. Conventions
+
+As the review plan (§5): scratch state and Claude folders, `KAAVA_TEST=1`, `$env:CARGO_TARGET_DIR = "$env:TEMP\kaava-radar-target"`, tests that fail first and are mutation-checked, no real Claude except the recording H-X1 with the user's OK.
+
+---
+
+## 6. Tasks
+
+### Task 0: Baseline and the `collide` load
+**Files:** `fake_claude.rs` (`edit <path>`, `subedit <child> <path>`, `shell-write <path>`: writes the file with no edit record, as a formatter would), `kaava-loadgen` (`claude-collide`), `ui-perf.ps1` (`-Case collide`), this plan ("Baseline").
+**Built:** X1's load; the baseline X1, X2, X5, X10. **0.5 h.**
+
+### Task 1: The recording (H-X1, needs the user's OK)
+**What:** real Claude Code, in `%TEMP%\kaava-claude-tests\<a–l>` (the folders the user excluded from the episodic-memory plugin; see the cost warning below), in a throwaway repo, through Kaava's own spawn path. **Four short runs:**
+1. A session asked to call `EnterWorktree`: does it create `.claude/worktrees/<name>` and switch its `cwd`? What records does the transcript get (`worktree-state`)? Does the pid file's `cwd` follow? Does the guard then refuse an edit to the main checkout?
+2. `claude --worktree <name> --resume <id>`: accepted? Does the resumed session land in the new worktree with its history and Claude's guard?
+3. `claude --resume <id> --fork-session` started inside a worktree folder: which folder does it work in (confirming C§6's note)?
+4. After rung 1 or 2, an edit by absolute path into the shared copy: refused by Claude, or done?
+
+**Output:** a short appendix to `docs/research/2026-11-25-claude-sessions.md` ("Isolation shapes, 2026-11-2x"), cleaned fixtures (`isolate-enter-worktree.jsonl`, `isolate-resume-worktree.jsonl`), and the ladder's rungs enabled or not, by fact.
+**Cost warning (the user's own note):** each real prompt in a new folder can wake the user's episodic-memory plugin, which once spawned about 1 190 background sessions after 13 prompts. The excluded `%TEMP%\kaava-claude-tests` folders avoid this; the run says how many prompts it used (about 8).
+**1 h** (+ the user's OK; can wait: rung 3 needs no recording).
+
+### Task 2: Path keys and the touch index
+**Files:** `crates/kaava-supervisor/src/radar/path_key.rs`, `radar/index.rs`; modify `agents/claude/tail.rs` (`"trackingPath"` in the prefilter), `agents/claude/spy.rs` (edit touches out of `ToolUse` events, lead and children).
+**Built:** CR4's keys; §2.1's index from the Spy's events and the repo status; the bounds.
+**Tests:** keys: `C:\Repo\src\A.rs` = `c:/repo/src/a.rs` = `\\?\C:\Repo\src\..\src\A.rs`; a relative `file_path` against the record's `cwd`; a path in a linked worktree keyed to that worktree, not the main checkout; outside every repo by its full path. Index: lead and child edits; `trackingPath`; clean drops; 2 000-file fold; a `Read` adds nothing.
+**Mutants:** case-sensitive keys; the worktree of the main checkout used for a linked worktree's file; reads counted as touches; clean never dropping. **1 h.**
+
+### Task 3: Disk changes against the index (L2)
+**Files:** `radar/disk.rs`; modify `repo/watch.rs` (hands changed paths in the index to the radar; nothing else).
+**Built:** §2.1's ±2 s rule; L2 candidates; only while another session works in that worktree.
+**Tests:** the fake Claude's `edit` then the file's change → no L2 (explained); `shell-write` by S03 into S02's file → L2; a write under `target\` → never reaches the radar (the Spy plan's filter); the user's editor saving S02's file while S03 works → L2 with "or you".
+**Mutants:** the window ±0 (every edit becomes L2); L2 when the toucher works alone; paths outside the index checked against the index's file list (a cost counter). **0.75 h.**
+
+### Task 4: The collision model and its matrix
+**Files:** `radar/model.rs` (pure), `tests/radar_matrix.rs`.
+
+| # | Case | Expected |
+|---|---|---|
+| M1 | S02 and S03 in the shared copy edit `a.rs`, still dirty | L1, one collision |
+| M2 | S02 edits `a.rs`, commits it, S03 edits it | none (sequential) |
+| M3 | S02 and S03 edit 10 common files | one collision, 10 files |
+| M4 | S02 (own copy) and S03 (shared copy) edit `a.rs` | L3 only, no banner |
+| M5 | Two own copies edit `a.rs` | L3 only |
+| M6 | Two subagents of S01 edit `a.rs` | within-lead note on S01, no banner |
+| M7 | S01's subagent and S02 edit `a.rs` | L1, naming "S01 › Explore #2" |
+| M8 | S02 reads `a.rs`, S03 edits it | none |
+| M9 | S02 edits `a.rs` and ends; 11 minutes later S03 edits it, still dirty | no banner (S02 ended over 10 minutes ago and can no longer write); a note on S03's review: "also edited by S02 earlier, uncommitted" |
+| M9b | The same, S03's edit 3 minutes after S02 ended | L1 (S02's last edits may still be arriving, and the user may resume it) |
+| M10 | `a.rs` vs `A.rs` (case) | the same file |
+| M11 | Dismissed, then S02 edits `a.rs` again | warns again |
+| M12 | Dismissed, nothing new | stays dismissed |
+| M13 | S03 isolated, then edits `<shared>/a.rs` by absolute path | CR8's alert |
+| M14 | Supervisor restart mid-collision | rebuilt from the catch-up, same collision |
+| M15 | 64 sessions in one worktree | bounded, no panic |
+
+**Mutants:** the dirty rule dropped (M2 fails); L3 shown as a banner; within-lead as Needs you; dismissals never re-arming; M9's ended session still counted. **Gate:** X4. **1 h.**
+
+### Task 5: Wiring and the `collisions` messages
+**Files:** `radar/mod.rs` (owns the index and the model, on the Spy's thread), `server.rs`, `crates/kaava-ipc/src/messages.rs` (`FEATURE_COLLISIONS`), fixtures, contract tests; `tests/radar_e2e.rs`.
+**Built:** the model run on each index change, coalesced to 2 a second; the messages; `TouchedFiles`.
+**Tests:** e2e M1, M2, M13 with the fake Claude; X2 (an idle minute with a collision up: 0 wakeups); X3. **Mutants:** the model run per event without coalescing (a count); messages sent while nothing changed. **0.75 h.**
+
+### Task 6: Interrupt and Hold
+**Files:** `compose.rs` (the controller plan's M1.1; built here if M1.1 hasn't merged, as the smallest piece of it: the checks under the session lock and one write), `session.rs` (`held`), `messages.rs` (`FEATURE_INTERRUPT`), tests.
+**Built:** §2.5. **Tests:** X8's matrix. **Mutants:** Esc into Needs you; the check outside the lock; Hold blocking the agent's own output (it must not). **0.5 h.**
+
+### Task 7: Isolate
+**Files:** `crates/kaava-supervisor/src/radar/isolate.rs` (the checks, the rung choice, the prompt text, the evidence watch), `agents/claude/worktree.rs` (rung 2's argv, if enabled: `worktree.rs` builds `--worktree`, `resume.rs` builds `--resume`; the parity source test allows the pair only through `isolate.rs` calling both), `agents/claude/brief.rs` (rung 3's prompt from the brief), `messages.rs` (`FEATURE_ISOLATE`), tests.
+**Built:** §2.4. The rungs gated by a constant set from Task 1's facts (rung 3 always on). The prompt texts are data, editable in the preview. The evidence watch: `worktree-state` and `relocated` records (the Spy's tailer; `"worktreeSession"` and `"relocated"` in its prefilter), the pid file's `cwd`, the new tab's link. CR8 armed after the move.
+**Tests:** X7: each refusal; each rung's sequence with the fake Claude (it can emit a `worktree-state` record on request); a move never confirmed → pending, not "isolated"; the argv exactly; 0 mutating git commands (a spawn log); the brief prompt holds no transcript text beyond the brief's caps.
+**Mutants:** rung 2 without the Resume checks (a second writer); "isolated" shown on the receipt instead of the evidence; the prompt sent without the preview's edits; the old session closed without a click (rung 3). **2 h.**
+
+### Task 8: The banner, the tab word, the rail line, the queue
+**Files:** `apps/desktop/src/ui/Collision.tsx` and `ui/IsolatePopover.tsx` (lazy chunk `collision`), `state/collisions.ts` (pure), `state/status.ts` (a collision is a Needs-you item; precedence unchanged), `ui/Rail.tsx`, `ui/TerminalStrip.tsx`, `ui/Alerts.tsx` (Show both), `ui/shell.css` (tab word only), `protocol.ts`, `main.ts`; tests.
+**Built:** §2.3 and §2.4's popover; Interrupt one ▾ (only Working sessions listed); Hold ▾ with Release on the tab; Not now; Show both (a split, the second Watch only). The terminal refits once on show and once on hide (question 7).
+**Tests:** X9's words per level; the banner in both panes when split, only the typing pane takes keys (DESIGN §7b); no motion (K11's lint); the queue's order; Show both. **Mutants:** an L3 banner; "S03 changed it" for L2; Interrupt offered for Needs you; the banner animating. **1.25 h.**
+
+### Task 9: Gates, docs, hands-on
+X1–X10, 4 rounds alternated; DESIGN §7c updated (Interrupt one, Hold, the evidence levels, the ladder); `docs/ROADMAP.md`; "As built" notes.
+**Hands-on (H-X2):** two Claude tabs in one repo asked to edit the same file: the banner within a second, in both panes, naming the file and the other tab; Not now, then another edit: it warns again; a commit clears it; Isolate one: the preview, the prompt, the move, the chip, the banner gone; Interrupt one: Esc, "Interrupted"; Hold: the composer holds a message.
+**1.25 h** (+ ~1 h wall clock of measuring).
+
+---
+
+## 7. Size, order and parallel work
+
+| Task | What | Agent hours | Depends on | Lane |
+|---|---|---|---|---|
+| 0 | baseline, `collide` load | 0.5 | the Spy plan's Task 0a | X-A |
+| 1 | the isolation recording | 1 | **H-X1** | any time; only rungs 1–2 wait on it |
+| 2 | path keys, the touch index | 1 | the Spy plan's Tasks 2–4 | X-A |
+| 3 | disk changes (L2) | 0.75 | 2; the Spy plan's Tasks 9–10 | X-A |
+| 4 | the model and matrix | 1 | 2 | X-B (pure; from Task 2's types) |
+| 5 | wiring, messages | 0.75 | 3, 4 | X-A |
+| 6 | Interrupt, Hold | 0.5 | (the controller's M1.1, or builds its core) | X-C, from the start |
+| 7 | Isolate | 2 | 5, 6; Phase 1's Resume and brief (built); Task 1 for rungs 1–2 | X-C |
+| 8 | the UI | 1.25 | 5 (fixtures), 7 for the popover | X-B |
+| 9 | gates, docs, hands-on | 1.25 (+ ~1 h wall clock) | all | last |
+| | **Total** | **≈ 10** | | |
+
+- **Three parallel worktrees:** **X-A** (data: 0 → 2 → 3 → 5), **X-B** (model and UI: 4, then 8), **X-C** (actions: 6 → 7). With three agents, about 4.5 agent hours elapsed before Task 9.
+- **This plan runs in parallel with the quota forecaster** (they share nothing but `messages.rs`) and **feeds the review plan** (its Task 3 reads `TouchedFiles` and L3).
+- **Merge friction:** `messages.rs` and fixtures; `tail.rs`'s prefilter list (append only); `compose.rs` with the controller plan (whichever lands first owns the module; the other adds its arms).
+
+**Human checkpoints:**
+- **H-X1:** the recording (Task 1): about 8 real prompts in the excluded test folders. Rung 3 ships without it.
+- **H-Q:** the questions below, before Task 8.
+- **H-X2:** the hands-on round.
+- Measuring windows: Tasks 0 and 9 need a quiet PC (about 1 h each), serialized with the other plans' measuring.
+
+---
+
+## 8. Risks
+
+1. **False alarms erode trust.** *Mitigation:* L1 needs two edit calls on the same dirty file; L2 is worded as "something else" and not a Needs-you item; L3 is never a banner; within-lead is a note; X4's 0-false gate.
+2. **Missed collisions** from shell commands (a `sed` by both agents, a codegen step). *Mitigation:* L2 catches the second writer when the first had edited the file through its tools; the review plan's "Also changed in this folder" shows the rest. A pair of shell-only writers is not caught, and the docs say so.
+3. **Path identity on Windows** (case, 8.3 names, junctions, per-directory case sensitivity). *Mitigation:* CR4's keys; 8.3 names are rare in tool calls (Claude writes long paths); junctions inside a worktree are noted (RS N15 says Kaava never makes them).
+4. **Isolation by prompt depends on the agent's cooperation** (rungs 1 and 3). *Mitigation:* the preview shows the exact words; the evidence watch confirms the move; CR8 catches edits outside the worktree afterwards; rung 2 (Claude's guard) when H-X1 proves it.
+5. **Interrupting at the wrong moment** (a dialog appears as Esc is sent). *Mitigation:* the check and the write under the session lock; Working only; the settled state; C1's race test.
+6. **The terminal refits for the banner.** *Mitigation:* once per show and hide; question 7 offers an overlay instead.
+7. **Claude Code changes `EnterWorktree` or `--worktree`.** *Mitigation:* the ladder falls back to rung 3, which uses only the built `--worktree`; recordings pinned to a version.
+
+## 9. Deferred
+
+| What | Why | Where |
+|---|---|---|
+| Kaava carrying uncommitted edits itself (`git diff --binary HEAD` + `git apply` in the new worktree) | needs the mutating wrapper (S3b, N3, N11, S11) and a confirmed "Copies" flow; the agent can carry its own edits | with the repo-safety mutating work |
+| A true pause (suspending the process tree) | stalls API streams and child processes; needs Claude's support | not planned |
+| Collisions for shell tabs' own commands | no transcript, so no attribution; shell integration (OSC 133) gives commands, not files | not planned |
+| Semantic conflict prediction (would the edits conflict?) | needs the diffs of both sides at hunk level; the Review Packet | with the Review Packet |
+| Port collisions ("S02's dev server is using 1420", RS §5) | a different signal (`GetExtendedTcpTable`) | later, as a radar companion |
+| Other agent CLIs | the adapter seam | the adapters step |
+
+---
+
+## Questions for the user
+
+1. **Evidence levels (CR1):** a banner for "both edited" (L1) and "changed under it" (L2, quieter); merge overlaps between worktrees (L3) only on review cards. *Recommended: yes.*
+2. **When a pair counts (CR2):** both edited it while it stayed uncommitted, however long apart, instead of DESIGN's "within 2 minutes". *Recommended: yes.* A 2-minute window misses the slow overwrite, which is the common one.
+3. **Never automatic (CR6):** the radar warns and offers; it never interrupts, holds or isolates by itself. *Recommended: yes.*
+4. **Subagents of one lead (CR3):** a note on the lead's card, not a banner. *Recommended: yes.* The lead owns its subagents; Kaava offers a visible prompt asking it to isolate them.
+5. **Isolate's ladder (CR7):** Claude moves itself (`EnterWorktree`), or ends and resumes in its own worktree, or a fresh isolated session with the brief, whichever is proven. Kaava runs no mutating git, and the agent carries its own edits through a visible prompt. *Recommended: yes,* with rung 3 shipping first.
+6. **The recording H-X1:** about 8 real prompts in the excluded `%TEMP%\kaava-claude-tests` folders, to prove rungs 1 and 2. *Recommended: yes, when you want rungs 1–2;* rung 3 doesn't need it.
+7. **The banner's place:** a strip above the terminal, which makes it refit once on show and once on hide, or an overlay over the terminal's top rows. *Recommended: the strip.* Covering Claude's screen is worse than one resize.
+8. **"Pause one" becomes "Interrupt one" plus "Hold"** (the controller plan's M3.2, already decided). No process suspension. *Recommended: yes.*
+9. **Interrupt's confirmation:** confirm once per session, with "don't ask again". *Recommended: yes.*
