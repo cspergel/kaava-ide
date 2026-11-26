@@ -25,6 +25,9 @@ Test data for the session linker and the recovery brief, from `docs/research/202
 | `permission-denied.jsonl` | Manual mode: a `Write` waiting on permission, then denied (`tool_result` `is_error`, then "[Request interrupted by user for tool use]"). |
 | `truncated-mid-line.jsonl` | **Synthetic damage**: `clear-then-killed-mid-tool.jsonl` with its last record cut in half and no final newline. |
 | `plugin-sdk-noise.jsonl` | A transcript another program wrote into the same project folder (a plugin's Agent SDK, bundled Claude Code 2.0.77): no `entrypoint`, a different `version`, first record `queue-operation`. The linker must never pick it. Prompt and reply text replaced. |
+| `bash-result-ok.jsonl` | **Synthetic** (the Spy plan's Task 1: field names from a structure-only read of real transcripts, every value made up): two `Bash` calls and their results, `is_error: false`; the second's output spilled to `tool-results\` (a `<persisted-output>` content, `persistedOutputPath` and `persistedOutputSize`). |
+| `bash-result-failed.jsonl` | **Synthetic**: a `PowerShell` call failing (`is_error: true`, an `Exit code 101` line, `toolUseResult` a string), and a `Bash` call timed out (`interrupted`, `timedOutAfterMs`). No exit code field exists. |
+| `subagent-foreground.jsonl` | **Synthetic**: a foreground `Agent` call and its result (`status: "completed"`, `agentId`, totals); then a background one, launched, ended `killed` by a `queue-operation` `enqueue` and an `attachment` `queued_command` (how 2.1.330 mostly delivers a `<task-notification>`); then a prompt that only quotes a notification (not an end). Session `5a1d3c2e-0b7f-4c3a-9e21-6f4d8b2a1c90`. |
 | `pid-file-waiting.json` | `~/.claude/sessions/<pid>.json` of the P13 run while it waited on a permission prompt. Hash-like fields are `REDACTED`; `procStart` is illustrative (the real value is the process creation time as a FILETIME). |
 
 ## Project-folder names (for the encoder's tests)
