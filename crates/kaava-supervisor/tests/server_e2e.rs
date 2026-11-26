@@ -1876,7 +1876,9 @@ async fn the_usage_messages_are_served_while_the_usage_service_runs() {
     c.send(&ClientMsg::WatchUsage).await;
     c.expect(|m| matches!(m, ServerMsg::Usage { .. })).await;
     c.send(&ClientMsg::SetUsageSetting { key: "warn_pct".into(), value: "250".into() }).await;
-    assert!(c.expect_error().await.contains("warn_pct"));
+    // A usage update paced after the second watch may still be on its way: skip it, not the error.
+    let ServerMsg::Error { message } = c.expect(|m| matches!(m, ServerMsg::Error { .. })).await else { unreachable!() };
+    assert!(message.contains("warn_pct"), "{message}");
     c.send(&ClientMsg::SetUsageSetting { key: "warn_minutes_soon".into(), value: "45".into() }).await;
     c.expect(|m| matches!(m, ServerMsg::Usage { usage } if usage.settings.warn_minutes_soon == 45)).await;
     c.send(&ClientMsg::StatuslineSnippet).await;
