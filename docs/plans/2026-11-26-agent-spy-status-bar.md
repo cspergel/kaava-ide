@@ -167,7 +167,7 @@ fixtures, S1, B5's lock loop), so this task extended it instead: `scripts/repo-s
 `harness.py watch` run S1, B2, B3, B4 and B5 against the supervisor's own watcher
 (`kaava-repo-watch`, Task 10's hub alone). First run on *small* with 5 worktrees: S1, B2, B4, B5
 PASS; B3 failed on CPU (2.5 % of a core against 1 %: the watcher's side of 5 git spawns a second,
-about 4.5 ms each). After the storm cap (Task 10's "edit storm"): **B3 PASS at 0.63 %**, B4 PASS
+about 4.5 ms each). After the storm cap (Task 10's "edit storm"): B3 at 0.36-1.50 % over four runs (median 0.74 %, one of four over 1 %), B4 PASS
 with no storm begun. Numbers are in the harness plan's "With Kaava watching". R1 as specified (10 × *large*,
 10 minutes) is left to the measuring round.
 
