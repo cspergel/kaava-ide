@@ -14,7 +14,7 @@
 //
 // Keys: ←/→ move across columns, ↑/↓ within one, Enter (or a click) selects a card, Esc closes the
 // detail, then the board (the keyboard back to the terminal).
-import type { JSX } from 'preact';
+import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { boardView, changedCards, checkCommits, checkPlan, planChanges, type Board, type Card, type Plan } from '../state/buildmap';
 import { fill, PLAYBOOKS } from '../state/playbooks';
@@ -23,6 +23,7 @@ import { adoptCss } from './adopt-css';
 import css from './buildmap.css?inline';
 import { Chip } from './Chip';
 import { Icon } from './icons';
+import { MissionControl } from './MissionControl';
 import { clockTime } from './names';
 import { Glyph } from './StateBadge';
 
@@ -39,7 +40,7 @@ export function Board(props: Props): JSX.Element | null {
   adoptCss('buildmap', css);
   const open = props.store.plans.open.value;
   if (!open) return null;
-  return open.view === 'map' ? <BuildMap {...props} project={open.project} key={open.project} /> : null;
+  return open.view === 'map' ? <BuildMap {...props} project={open.project} key={open.project} /> : <MissionControl {...props} />;
 }
 
 export function close(props: Props): void {
@@ -48,7 +49,7 @@ export function close(props: Props): void {
 }
 
 /** The sheet's frame: its title, its ✕, Esc to close, and the keyboard into it on open. */
-export function Sheet({ label, children, onKey, ...props }: Props & { label: string; children: JSX.Element | JSX.Element[]; onKey?: (e: KeyboardEvent) => boolean }): JSX.Element {
+export function Sheet({ label, children, onKey, ...props }: Props & { label: string; children: ComponentChildren; onKey?: (e: KeyboardEvent) => boolean }): JSX.Element {
   const root = useRef<HTMLElement>(null);
   useEffect(() => root.current?.focus(), []);
   return (

@@ -39,6 +39,14 @@ export function Sidebar({ store, actions }: { store: Store; actions: Actions }):
           </li>
         ))}
       </ul>
+      {/* Mission Control (the controller plan, M1.7): the destination row, while the supervisor
+          reads plans. Existing button classes only: the main CSS gains nothing. */}
+      {store.plans.on.value && (
+        <button type="button" class="btn btn-ghost" data-mission="" title="Every project's build plan and attention, Needs you first" aria-pressed={store.plans.open.value?.view === 'mission'} onClick={() => store.plans.openMission()}>
+          <Icon name="grid" />
+          {!collapsed && 'Mission Control'}
+        </button>
+      )}
     </>
   );
 }

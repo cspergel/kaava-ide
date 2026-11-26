@@ -1,0 +1,68 @@
+// Mission Control (the controller plan, M1.7; §2.4): one calm page of every shown project with a
+// plan, its chip ("Phase 2/4 · 6/10"), its attention counts and its tabs' states, Needs you first;
+// a click opens that project's Build Map. In the Build Map's chunk (ui/BuildMap.tsx's `Board`
+// renders it), its styles there too. Static: it renders on its signals only, and nothing ticks.
+import type { JSX } from 'preact';
+import { chipFacts, chipWords } from '../plan';
+import type { RowState } from '../state/status';
+import { close, Sheet, type Props } from './BuildMap';
+import { Chip } from './Chip';
+import { Icon } from './icons';
+import { Glyph } from './StateBadge';
+
+/** How often it rendered (tests' counter). */
+export const missionCounters = { mission: 0 };
+
+/** Attention first: Needs you, then Failed, Done, Working, Idle. */
+const ORDER: readonly RowState[] = ['needsYou', 'failed', 'done', 'working', 'idle'];
+
+export function MissionControl(props: Props): JSX.Element {
+  missionCounters.mission++;
+  const { store } = props;
+  const plans = store.plans.byProject.value;
+  const rows = new Map(store.status.value.rows.map((r) => [r.project, r]));
+  const withPlan = store.projects.value.filter((p) => plans.get(p.key)?.plan);
+  const without = store.projects.value.length - withPlan.length;
+  // A stable sort: projects of the same attention keep the sidebar's order.
+  const sorted = [...withPlan].sort((a, b) => ORDER.indexOf(rows.get(a.key)?.state ?? 'idle') - ORDER.indexOf(rows.get(b.key)?.state ?? 'idle'));
+  return (
+    <Sheet {...props} label="Mission Control">
+      <header class="bm-head">
+        <h2>Mission Control</h2>
+        <button type="button" class="icon-btn" aria-label="Close Mission Control" onClick={() => close(props)}>
+          <Icon name="x" />
+        </button>
+      </header>
+      {sorted.length === 0 ? (
+        <p class="note">No project has a build plan yet (docs/BUILD-PLAN.md, kept by its lead agent).</p>
+      ) : (
+        <ul class="mc-list">
+          {sorted.map((p) => {
+            const row = rows.get(p.key);
+            const facts = chipFacts(plans.get(p.key)!.plan);
+            const tabs = store.sessions.value.filter((s) => s.project === p.key && s.alive);
+            return (
+              <li key={p.key}>
+                <button type="button" class="mc-row" data-project={p.key} onClick={() => store.plans.openMap(p.key)}>
+                  <Glyph state={row?.state ?? 'idle'} />
+                  <span class="mc-name">{p.name}</span>
+                  <span class="mc-chip">{facts ? chipWords(facts) : 'No phases'}</span>
+                  <span class="mc-counts">{row?.counts ?? 'Idle'}</span>
+                  <span class="mc-tabs">
+                    {tabs.map((s) => (
+                      <span key={s.id} class="mc-tab" title={store.status.value.sessions.get(s.id)?.label}>
+                        <Chip n={s.chip} />
+                        <Glyph state={store.status.value.sessions.get(s.id)?.state ?? 'idle'} />
+                      </span>
+                    ))}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {without > 0 && <p class="note">{`${without} project${without === 1 ? '' : 's'} without a plan`}</p>}
+    </Sheet>
+  );
+}
