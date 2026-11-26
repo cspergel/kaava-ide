@@ -307,11 +307,119 @@ As in the Spy plan: paths relative to the repo root; PowerShell 5.1; tests earn 
 **Built:** the visible grid copied under the lock; rows and runs outside it; zstd level 1; `seal(Kind::Frame)`; the reverse for `TimelineAt`. The alternate screen when the program is on it.
 **Tests:** a differential against `kaava-engine-dump`'s text for every snapshot fixture; SGR runs; wide glyphs; the round trip byte-exact; the lock time. **Mutants:** the frame built under the lock; the scrollback included (the size test fails); the frame stored plain (V9's grep). **0.75 h.**
 
+**As built (2026-11-26, lane V-A):** `crates/kaava-supervisor/src/timeline/frame.rs`. Peek has not merged, so the row builder is built here, for Peek to reuse.
+- **Under the lock,** `Grid::copy` clones the visible grid's cells and the cursor, nothing else: 48 µs median and 90 µs p99 at 120 × 30 in a debug build (V3's budget is 0.5 ms).
+- **Off the lock,** `Frame::build` makes the runs. A run is a first column, a width in cells, a style and its text. A wide glyph is one char over two cells, and a combining mark joins the char before it. A zero-width cell with content of its own (P7) is a run of its own, so every run's first char starts a cell. Default blank cells are left out, and a gap between runs is blank.
+- **A style** has fg and bg (default, an index or RGB) and seven attributes: bold, dim, italic, underline, inverse, strikethrough and hidden. Underline colours, links, blink and overline are not kept.
+- **The encoding** (`Frame::encode`, `ENCODING = 1`) is a style table, then each row's runs as varints. `decode` refuses anything cut short, out of range or left over.
+- **Sealing:** `frame::seal` / `frame::open` use zstd level 1, then `Kind::Frame` (6) for the row's id. `Kind::GitPoint` (7) is reserved in `seal.rs` too. The plain Debug output shows counts only, never text.
+- **Measured stored sizes** (encoded → sealed) at 120 × 30: `claude-like` 1 941 → **464 B**, `flood-tail` 2 022 → **426 B**, `torture` 3 341 → **866 B**. At the largest of the three, 60 working frames an hour plus 26 event frames is **74 KB an hour**, under the 150 KB budget. The test holds that arithmetic.
+- **Tests (11):**
+  - the differential: every fixture's visible screen against `canonical::dump`, cell by cell (text, width, colours, attributes);
+  - runs for SGR colours, wide glyphs and combining marks;
+  - a zero-width cell;
+  - the alternate screen and a hidden cursor;
+  - no scrollback (5 000 history lines: the top visible row is in, the row above it out);
+  - the byte-exact round trip;
+  - damaged input refused, with the boundary (a run ending at the last column decodes, one cell more is refused);
+  - no plaintext in a sealed frame (UTF-8 and UTF-16LE), and opening as another row, format or kind is Damaged;
+  - the hourly budget;
+  - Debug without text;
+  - the lock time.
+- **Mutants (9):** each was killed except where noted.
+  - scrollback included;
+  - stored plain;
+  - a wide glyph's second half kept;
+  - underline dropped;
+  - decode accepting a run one cell past its row;
+  - trailing blanks kept;
+  - a zero-width cell joined to the run before it (it survived at first; `a_zero_width_cell_keeps_its_column` was added and kills it);
+  - the cursor kept while hidden;
+  - bytes left over accepted.
+- **Not killed by a test:** "the frame built under the lock". The types keep it apart, since `Grid` holds cells and only the state thread calls `Frame::build`. Even with the build moved under the lock, the copy stays well inside 0.5 ms, so a timing test cannot tell the two apart.
+
 ### Task 2: Capture, storage, thinning, expiry and Clear
 **Files:** `timeline/capture.rs`, `timeline/store.rs`, `state/migrations/000N_timeline.sql`, `state/expiry.rs`, `state/saver.rs` (the working-frame deadline in the existing scan), `seal.rs` (`Frame`, `GitPoint`), `server.rs`, `messages.rs` (`FEATURE_TIMELINE`, the events).
 **Built:** §2.5's triggers and caps. The git point from the repo watcher's `Repo` message, coalesced. The turn-end `diff-index --numstat` through `git.rs`. The thinning order. Expiry by `at`. Clear (one tab, all) with the checkpoint and vacuum. P5 and the restore mode respected **at write time** (the review fix of Phase 1: a frame taken before "don't save" and written after it is dropped).
 **Tests:** each trigger on a virtual clock; nothing captured at a prompt for 10 virtual minutes (V2, V4); a working session: one frame a minute, none when the screen didn't change; thinning keeps the turn-end frames; caps; expiry at 7 days by frame time on a live session; Clear; P5 off → 0 frames; the git point coalescing (10 changes in 10 s → 1 point, the last kept).
 **Mutants:** a timer armed while idle; working frames every second; the turn-end frame thinned first; expiry by session end instead of frame time; Clear keeping frames; P5 ignored; the numstat run on every change instead of at turn ends. **1.5 h.**
+
+**As built (2026-11-26, lane V-A): frames only.** Git points, the turn-end `numstat`, and the `FEATURE_TIMELINE` protocol (`messages.rs`, `server.rs`) are not built yet. The migration creates `timeline_git`, and expiry and Clear already cover it, but nothing writes to it.
+- **The migration:** `state/migrations/0002_timeline.sql`, migration **2**, lane V-A's number. It is renumbered at the merge if V-B's `reviews` migration lands first.
+  - It adds `timeline_frames` (plain columns: the session, `seq`, `at`, `trigger`, `cols`, `rows`, `key_id`, `format`, `raw_len`; the sealed `data`), with an index on `at`.
+  - It adds `timeline_git` (the same shape, for later).
+  - It adds two `projects` columns: `timeline_agents` (default 1) and `timeline_shells` (default 0). These are the per-project switches; nothing sets them from a client yet.
+  - Both tables `ON DELETE CASCADE` from `sessions`.
+- **Capture** (`timeline/capture.rs`) is pure, on the caller's clock.
+  - The phase is read as the desktop reads it: a spinner title means working; otherwise a hidden cursor means Needs you; otherwise idle.
+  - Turn end (working → idle) and Needs you (a change into it) are taken at once.
+  - A prompt frame is taken 1 s after an Enter that followed printable input. Escape sequences such as arrows are not typing.
+  - A working frame's deadline is armed only by output while the session works, at the later of (the last frame, the start of work) + 60 s, and only if output moved since the last frame.
+- **Wiring** (`session.rs`):
+  - The captures live in `SaveTimers`' state, and their deadlines join the saver's own (`SaveState::next` / `deadline`). No new thread or timer.
+  - Settled signals (`pump_signals_for`, the 300 ms hold) feed the phase.
+  - `send_input` feeds the prompt; `SaveTimers::exited` takes the exit frame.
+  - Under the lock, `take_frame` only settles the engine and copies the grid. The state thread builds, seals and writes the frame.
+  - A tab keeps a timeline by its project's default for its kind (agent on, shell off), looked up in the spawn's existing `store.exec`. A continued shell (`reopen`) keeps none for now.
+  - `SessionManager::timeline_frames()` counts the frames taken.
+- **Store** (`timeline/store.rs`):
+  - At write time a frame is written only if all hold: the session's `save_screen` is on (P5), the restore mode is *Tabs and screens*, and its project keeps timelines for its kind of tab.
+  - Caps (`policy::TIMELINE_SESSION_CAP` 4 MiB, `TIMELINE_CAP` 32 MiB): over a cap, thinning brings the total down to 90 % of it, so it runs once in a while. The order is:
+    1. working frames within 5 min of the last kept one;
+    2. prompts;
+    3. (for the total only) whole ended sessions, first ended first;
+    4. then by age.
+  - Expiry runs in Phase 1's daily pass (`expiry::run`), by each frame's own `at`, after `min(7, retention_days)` days. The boundary is exclusive. The `min` exists so a frame never outlives its day key. Frames are not resealed: each expires before its key does (key deletion is retention + 1 day).
+  - Clear this tab (`expiry::clear_session`, also reached by "Don't save this tab's screen") and Clear all (inside its transaction, before the key rotation) delete them, then truncate the WAL as before.
+- **Storage against V5:** at the measured sizes (Task 1: 0.43–0.87 KB a frame), an hour of work is at most about **74 KB** (60 working frames plus events, at the largest fixture's size); a claude-like screen gives about 40 KB.
+- **Tests (18 new, all in `--lib`):**
+  - `capture` (9, the ninth: triggers round-trip as numbers):
+    - the phase rule;
+    - one frame a minute and the turn end;
+    - none without output;
+    - the 60 s boundary (1 ms early not due);
+    - 10 virtual minutes at a prompt arm nothing;
+    - Needs you and turn end only on the change;
+    - the prompt's 1 s boundary, Enter alone, arrows;
+    - a prompt moving the next working frame.
+  - `store` (6):
+    - round trip, seal and damage per plain column;
+    - write-time P5, restore mode, and per-project agent/shell;
+    - the session cap at its boundary and its order;
+    - the total cap taking an ended session first;
+    - expiry by frame time on a live session, at the 7-day boundary, with a shorter retention;
+    - Clear this tab, Clear all, and a removed session.
+  - `session` (3):
+    - a turn end, Needs you, prompt (on the saver's own thread, waited for at most 10 s) and exit, the turn-end frame holding the screen of that moment;
+    - a shell tab and an unsaved tab take nothing and arm nothing;
+    - 600 one-second redraws at a prompt arm nothing.
+- **Mutants (20; 19 killed):**
+  - capture:
+    - a deadline armed while idle;
+    - working frames every second;
+    - a turn end from Needs you → idle;
+    - the prompt frame at the Enter instead of a second later;
+    - no exit frame;
+    - the turn-end frame not taken at the trigger.
+  - P5 and settings:
+    - P5 ignored at write time;
+    - P5 ignored at capture time;
+    - the restore mode ignored;
+    - shell tabs on by default.
+  - thinning:
+    - every trigger treated as a working frame (turn ends thinned first);
+    - prompts before crowded working frames;
+    - ended sessions never first;
+    - thinning at exactly the cap.
+  - expiry:
+    - by session end instead of frame time;
+    - 1 ms late at the 7-day boundary;
+    - the 7 days not shortened by a shorter retention.
+  - Clear:
+    - Clear this tab keeping frames;
+    - Clear all keeping frames.
+  - **Survived (equivalent):** a working frame taken with no output since the last frame. Its check in `due` is redundant: the deadline is armed only by output after the last frame, and any frame disarms it. It is kept as a second guard.
+- **An existing test changed:** `db.rs`'s `a_new_file_is_at_the_latest_version_with_every_setting` now expects version 2 and the two new tables. Adding a migration has to change it.
 
 ### Task 3: The review assembler
 **Files:** `crates/kaava-supervisor/src/review/mod.rs` (pure: inputs in, `Review` out), `review/sources.rs` (gathers the transcript window, the touch index, the cached repo state and the checks), `agents/claude/` (the window's prompts: reuses `transcript.rs`'s reader and the brief's prompt filter).

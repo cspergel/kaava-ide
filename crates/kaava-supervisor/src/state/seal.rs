@@ -43,6 +43,12 @@ pub enum Kind {
     Cmdline = 3,
     Brief = 4,
     Label = 5,
+    // Append only: a kind's number is in every record sealed as it, so it is never reused or
+    // renumbered.
+    /// A timeline frame (src/timeline, the review plan's §2.5).
+    Frame = 6,
+    /// A timeline git point (the review plan's §2.5; not written yet).
+    GitPoint = 7,
 }
 
 /// A sealed record and the id of the key it is sealed under.

@@ -148,6 +148,10 @@ use crate::{
     signals::{Facts, Message, Settler, Teller},
     agents::claude::{self as claude_agent, link::Change as LinkChange, link::Link, watch::PidWatch},
     state::{OpenError, Store, records, restore, saver::Schedule, snapshots},
+    timeline::{
+        self,
+        capture::{Capture, Trigger},
+    },
     vt::{self, KittyFlags, Query, Scanner, VtEvent, XtermModes},
 };
 
@@ -607,6 +611,51 @@ struct SaveState {
     wakeups: u64,
     /// Screens taken (at a deadline, at an exit or at a flush).
     saves: u64,
+    /// The timeline's capture of each session that keeps one (agent tabs; shell tabs where their
+    /// project says): its deadlines ride this thread's (the review plan's §2.5).
+    timeline: HashMap<SessionId, Capture>,
+    /// Timeline frames taken (tests, and gates V2 and V4).
+    frames: u64,
+}
+
+impl SaveState {
+    /// Session `id`'s capture, if it keeps a timeline and its screen is saved now.
+    fn capture(&mut self, id: SessionId) -> Option<&mut Capture> {
+        if !self.on || self.off.contains(&id) {
+            return None;
+        }
+        self.timeline.get_mut(&id)
+    }
+
+    /// The earliest deadline: a screen to save or a timeline frame (`None`: nothing armed).
+    fn next(&self) -> Option<Instant> {
+        let frames = if self.on { self.timeline.iter().filter(|(id, _)| !self.off.contains(id)).filter_map(|(_, c)| c.deadline()).min() } else { None };
+        match (self.schedule.next(), frames) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Session `id`'s earliest deadline.
+    fn deadline(&self, id: SessionId) -> Option<Instant> {
+        let frame = if self.on && !self.off.contains(&id) { self.timeline.get(&id).and_then(Capture::deadline) } else { None };
+        match (self.schedule.deadline(id), frame) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// The timeline frames due at `now`, by session.
+    fn frames_due(&mut self, now: Instant) -> Vec<(SessionId, Trigger)> {
+        let ids: Vec<SessionId> = self.timeline.iter().filter(|(_, c)| c.deadline().is_some_and(|at| at <= now)).map(|(id, _)| *id).collect();
+        let mut due = Vec::new();
+        for id in ids {
+            while let Some(t) = self.capture(id).and_then(|c| c.due(now)) {
+                due.push((id, t));
+            }
+        }
+        due
+    }
 }
 
 impl SaveTimers {
@@ -615,11 +664,15 @@ impl SaveTimers {
         Self { sessions: Arc::downgrade(sessions), store, state: Mutex::new(state), wake: Condvar::new(), idle: Condvar::new() }
     }
 
-    /// A new session (`sessions` locked); `screen`: its screen is saved (its project's default).
-    fn added(&self, id: SessionId, screen: bool) {
+    /// A new session (`sessions` locked); `screen`: its screen is saved (its project's default);
+    /// `timeline`: it keeps a timeline (its project's default for its kind of tab).
+    fn added(&self, id: SessionId, screen: bool, timeline: bool) {
         let mut st = self.state.lock().unwrap();
         if !screen {
             st.off.insert(id);
+        }
+        if timeline {
+            st.timeline.insert(id, Capture::default());
         }
         let saves = st.on && screen;
         st.schedule.add(id, saves);
@@ -641,14 +694,61 @@ impl SaveTimers {
         let mut st = self.state.lock().unwrap();
         st.schedule.remove(id);
         st.off.remove(&id);
+        st.timeline.remove(&id);
     }
 
-    /// Output delivered (`sessions` locked): its deadline, armed if it is earlier than the one
-    /// the thread waits for.
-    fn output(self: &Arc<Self>, id: SessionId, now: Instant, heavy: bool) {
+    /// Output delivered up to stream offset `delivered` (`sessions` locked): its deadline, armed
+    /// if it is earlier than the one the thread waits for.
+    fn output(self: &Arc<Self>, id: SessionId, now: Instant, heavy: bool, delivered: u64) {
         let mut st = self.state.lock().unwrap();
         st.schedule.output(id, now, heavy);
+        if let Some(c) = st.capture(id) {
+            c.output(delivered, now);
+        }
         self.arm(st, id);
+    }
+
+    /// The user typed `bytes` into session `id` (`sessions` locked): a prompt's frame may come due.
+    fn input(self: &Arc<Self>, id: SessionId, bytes: &[u8], now: Instant) {
+        let mut st = self.state.lock().unwrap();
+        let Some(c) = st.capture(id) else { return };
+        c.input(bytes, now);
+        self.arm(st, id);
+    }
+
+    /// Session `s`'s signals settled at `now` (`sessions` locked): a turn end or a Needs you
+    /// takes its frame at once.
+    fn phase(&self, s: &mut Session, facts: &Facts, now: Instant) {
+        let phase = timeline::capture::phase(facts.title.as_deref(), facts.cursor_hidden);
+        let due = self.state.lock().unwrap().capture(s.info.session_id).and_then(|c| c.phase(phase, now));
+        if let Some(trigger) = due {
+            self.take_frame(s, trigger, now);
+        }
+    }
+
+    /// Takes session `s`'s timeline frame for `trigger` (`sessions` locked): only the visible
+    /// grid is copied here; the state thread builds, seals and writes it
+    /// (`timeline::store::store`), if it may be written then.
+    fn take_frame(&self, s: &mut Session, trigger: Trigger, now: Instant) {
+        let id = s.info.session_id;
+        if self.state.lock().unwrap().capture(id).is_none() {
+            return;
+        }
+        let grid = s.with_engine("timeline", |e| {
+            e.settle();
+            timeline::frame::Grid::copy(e)
+        });
+        {
+            let mut st = self.state.lock().unwrap();
+            if let Some(c) = st.capture(id) {
+                c.taken(s.delivered, now);
+            }
+            if grid.is_some() {
+                st.frames += 1;
+            }
+        }
+        let (Some(key), Some(grid)) = (s.info.key.clone(), grid) else { return };
+        self.store.submit(move |db| log_failure("a timeline frame", timeline::store::store(db, &key, trigger, &grid).map(|_| ())));
     }
 
     fn resized(self: &Arc<Self>, id: SessionId, now: Instant) {
@@ -658,7 +758,7 @@ impl SaveTimers {
     }
 
     fn arm(self: &Arc<Self>, mut st: std::sync::MutexGuard<'_, SaveState>, id: SessionId) {
-        let Some(at) = st.schedule.deadline(id) else { return };
+        let Some(at) = st.deadline(id) else { return };
         if st.stop || st.armed.is_some_and(|armed| armed <= at) {
             return;
         }
@@ -685,6 +785,8 @@ impl SaveTimers {
         if due {
             self.save(s, now);
         }
+        // Its timeline's last frame.
+        self.take_frame(s, Trigger::Exit, now);
         self.removed(id);
     }
 
@@ -707,14 +809,14 @@ impl SaveTimers {
 
     fn run(&self) {
         loop {
-            let ids: Vec<SessionId> = {
+            let (ids, frames) = {
                 let mut st = self.state.lock().unwrap();
                 loop {
                     if st.stop {
                         return;
                     }
                     let now = Instant::now();
-                    match st.schedule.next() {
+                    match st.next() {
                         Some(at) if at <= now => break,
                         Some(at) => {
                             st.armed = Some(at);
@@ -729,7 +831,8 @@ impl SaveTimers {
                     st.wakeups += 1;
                 }
                 st.armed = None;
-                st.schedule.due(Instant::now())
+                let now = Instant::now();
+                (st.schedule.due(now), st.frames_due(now))
             };
             let Some(sessions) = self.sessions.upgrade() else { return };
             let mut map = sessions.lock().unwrap();
@@ -739,6 +842,11 @@ impl SaveTimers {
                     Some(s) if s.info.alive => self.save(s, now),
                     // Gone, or ended (its exit saved it): nothing more to save.
                     _ => self.removed(id),
+                }
+            }
+            for (id, trigger) in frames {
+                if let Some(s) = map.get_mut(&id).filter(|s| s.info.alive) {
+                    self.take_frame(s, trigger, now);
                 }
             }
         }
@@ -765,7 +873,7 @@ impl SaveTimers {
         // told now and settles before this returns, so it does not wake for nothing later.
         {
             let mut st = self.state.lock().unwrap();
-            if st.armed.is_some() && st.schedule.next().is_none() {
+            if st.armed.is_some() && st.next().is_none() {
                 self.wake.notify_one();
                 let deadline = Instant::now() + Duration::from_secs(1);
                 while st.armed.is_some() && !st.stop && Instant::now() < deadline {
@@ -1176,6 +1284,9 @@ impl Session {
             return;
         }
         let (msg, next) = self.settler.poll(now);
+        if let (Some(m), Some(saver)) = (&msg, self.saver.clone()) {
+            saver.phase(self, &m.facts, now);
+        }
         if let Some(w) = &self.watchers
             && (msg.is_some() || shown || self.signals_held.is_some_and(|at| at <= now))
         {
@@ -1434,7 +1545,7 @@ impl Session {
         self.delivered += chunk.len() as u64;
         chunk.end = self.delivered;
         if let Some(saver) = &self.saver {
-            saver.output(self.info.session_id, now, self.heavy(now));
+            saver.output(self.info.session_id, now, self.heavy(now), self.delivered);
         }
         let replies = Bytes::from(replies);
         chunk.replies = replies.clone();
@@ -1975,6 +2086,11 @@ impl SessionManager {
         })
     }
 
+    /// Timeline frames taken so far (tests, and gates V2 and V4).
+    pub fn timeline_frames(&self) -> u64 {
+        self.saver.as_ref().map_or(0, |s| s.state.lock().unwrap().frames)
+    }
+
     /// The folder a restored session ran in (`reopen` starts its new shell there).
     pub fn restored_cwd(&self, id: SessionId) -> Option<String> {
         let map = self.sessions.lock().unwrap();
@@ -2053,7 +2169,9 @@ impl SessionManager {
             session.store = self.store.clone();
             session.saver = self.saver.clone();
             if let Some(saver) = &self.saver {
-                saver.added(id, save_screen != Some(false));
+                // A continued shell keeps no timeline (shell timelines are opt-in, and not yet
+                // looked up for a continued one).
+                saver.added(id, save_screen != Some(false), false);
             }
             map.insert(id, session);
         }
@@ -2219,12 +2337,14 @@ impl SessionManager {
         // Its stable key (`SessionInfo::key`): random, so neither the counter nor the run repeats it.
         let key = Some(new_key());
         // Whether its screen is saved: its project's default (P5), on without a state database.
-        let screen = match &self.store {
+        // And whether it keeps a timeline: its project's default for its kind of tab (agent tabs
+        // on, shell tabs off: RV10).
+        let (screen, keeps) = match &self.store {
             Some(store) => {
                 let cwd = spec.cwd.to_string_lossy().into_owned();
-                store.exec(move |db| records::project_saves(db, &cwd)).unwrap_or(true)
+                store.exec(move |db| Ok((records::project_saves(db, &cwd)?, timeline::store::project_keeps(db, &cwd, program)?))).unwrap_or((true, program == Program::Claude))
             }
-            None => true,
+            None => (true, false),
         };
         let info = SessionInfo { session_id: id, title: format!("S{id:02} · {label}"), program, alive: true, exit_code: None, cwd, key, restored: None, save_screen: None, worktree: worktree.clone() };
         {
@@ -2242,7 +2362,7 @@ impl SessionManager {
             session.store = self.store.clone();
             session.saver = self.saver.clone();
             if let Some(saver) = &self.saver {
-                saver.added(id, screen);
+                saver.added(id, screen, keeps);
             }
             if !screen {
                 session.info.save_screen = Some(false);
@@ -2797,7 +2917,12 @@ impl SessionManager {
         let map = self.sessions.lock().unwrap();
         let s = map.get(&id).ok_or_else(|| anyhow!("no session {id}"))?;
         match (&s.pty, &s.input) {
-            (Pty::Running(_), Some(input)) => input.send(data).map_err(|_| anyhow!("session {id} is not accepting input")),
+            (Pty::Running(_), Some(input)) => {
+                if let Some(saver) = &s.saver {
+                    saver.input(id, &data, Instant::now());
+                }
+                input.send(data).map_err(|_| anyhow!("session {id} is not accepting input"))
+            }
             (Pty::Running(_), None) => Err(anyhow!("session {id} is not accepting input")),
             (Pty::Starting { .. }, _) => Err(anyhow!("session {id} is still starting")),
             (Pty::Released, _) => Err(anyhow!("session {id} has exited")),
@@ -5174,5 +5299,116 @@ mod tests {
         backlog.close(&lane);
         assert!(m.restored_frame_needed(id), "the next attach looks the screen up again");
         assert!(!SessionManager::new(1 << 20).restored_frame_needed(id), "no state database, nothing to prepare");
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // The timeline (docs/plans/2026-11-27-review-cards-timeline.md, Task 2).
+
+    /// A manager with a state database and one live session `id` of `program` (no process) whose
+    /// row is written; `keeps`: it keeps a timeline.
+    fn timeline_session(id: SessionId, program: Program, keeps: bool) -> (SessionManager, Arc<crate::state::Store>, String, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::state::Store::open(dir.path()).unwrap());
+        let uuid = format!("00000000-0000-4000-8000-0000000000{id:02}");
+        let m = SessionManager::new(1 << 20).with_store(Arc::clone(&store)).unwrap();
+        let (u, run) = (uuid.clone(), m.run_id().to_owned());
+        store
+            .exec(move |db| {
+                let new = records::NewSession { uuid: u, run_id: run, program, cwd: r"C:\proj".into(), cols: 80, rows: 24, cmdline: "claude".into() };
+                records::session_spawned(db, &new)
+            })
+            .unwrap();
+        let mut s = Session::new(SessionInfo { program, key: Some(uuid.clone()), ..info(id) }, 80, 24, 1 << 20);
+        s.pty = Pty::Released;
+        s.store = Some(Arc::clone(&store));
+        s.saver = m.saver.clone();
+        m.saver.as_ref().unwrap().added(id, true, keeps);
+        m.sessions.lock().unwrap().insert(id, s);
+        (m, store, uuid, dir)
+    }
+
+    /// The triggers of session `uuid`'s stored frames, oldest first, once the state thread has
+    /// written everything handed to it.
+    fn stored_triggers(store: &crate::state::Store, uuid: &str) -> Vec<Trigger> {
+        let u = uuid.to_owned();
+        store.exec(move |db| Ok(timeline::store::list(db, &u)?.into_iter().map(|r| r.trigger).collect())).unwrap()
+    }
+
+    fn deliver_and_settle(m: &SessionManager, id: SessionId, bytes: &[u8], at: Instant) {
+        let mut map = m.sessions.lock().unwrap();
+        let s = map.get_mut(&id).unwrap();
+        s.deliver(Chunk::new(id, bytes), at);
+        s.pump_signals(at + crate::signals::HOLD + MS);
+    }
+
+    /// A turn: working (a spinner title), then idle (`✳`): one turn-end frame, of the screen as it
+    /// was then; a permission prompt (`✳`, the cursor hidden): one Needs-you frame; the user's
+    /// prompt: one frame a second after its Enter (on the saver's own thread, waited for at most
+    /// 10 s); the exit: one more.
+    #[test]
+    fn an_agent_tabs_turn_end_needs_you_prompt_and_exit_are_captured() {
+        let (m, store, uuid, _dir) = timeline_session(1, Program::Claude, true);
+        let t0 = Instant::now();
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2810} Fixing\x07\x1b[?25lreading src/a.rs\r\n".as_bytes(), t0);
+        assert_eq!(m.timeline_frames(), 0, "working is no turn end");
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2733} Fixing\x07\x1b[?25hDONE-MARK\r\n> ".as_bytes(), t0 + Duration::from_secs(1));
+        assert_eq!(m.timeline_frames(), 1);
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2810} Fixing\x07".as_bytes(), t0 + Duration::from_secs(2));
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2733} Fixing\x07\x1b[?25lAllow?".as_bytes(), t0 + Duration::from_secs(3));
+        assert_eq!(m.timeline_frames(), 2, "a Needs you");
+        m.saver.as_ref().unwrap().input(1, b"go on\r", Instant::now());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while m.timeline_frames() < 3 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(m.timeline_frames(), 3, "no prompt frame within 10 s");
+        {
+            let mut map = m.sessions.lock().unwrap();
+            let s = map.get_mut(&1).unwrap();
+            m.saver.as_ref().unwrap().exited(s, Instant::now());
+        }
+        assert_eq!(stored_triggers(&store, &uuid), [Trigger::TurnEnd, Trigger::NeedsYou, Trigger::Prompt, Trigger::Exit]);
+        let u = uuid.clone();
+        let first = store.exec(move |db| timeline::store::load(db, &u, 1).map_err(|e| anyhow!("{e:?}"))).unwrap().unwrap();
+        let text: String = first.lines.iter().flatten().map(|r| r.text.as_str()).collect();
+        assert!(text.contains("DONE-MARK") && !text.contains("Allow?"), "the turn end's frame is not the screen at the turn end: {text:?}");
+    }
+
+    /// V2: a shell tab (no timeline by default), and an agent tab whose screen is not saved (P5),
+    /// take no frame through the same events.
+    #[test]
+    fn a_shell_tab_and_an_unsaved_tab_take_no_frame() {
+        for (program, keeps, save) in [(Program::Shell, false, true), (Program::Claude, true, false)] {
+            let (m, store, uuid, _dir) = timeline_session(1, program, keeps);
+            if !save {
+                m.set_save_screen(1, false).unwrap();
+            }
+            let t0 = Instant::now();
+            deliver_and_settle(&m, 1, "\x1b]0;\u{2810} x\x07".as_bytes(), t0);
+            deliver_and_settle(&m, 1, "\x1b]0;\u{2733} x\x07".as_bytes(), t0 + Duration::from_secs(1));
+            m.saver.as_ref().unwrap().input(1, b"go\r", Instant::now());
+            {
+                let mut map = m.sessions.lock().unwrap();
+                m.saver.as_ref().unwrap().exited(map.get_mut(&1).unwrap(), Instant::now());
+            }
+            assert_eq!((m.timeline_frames(), stored_triggers(&store, &uuid).len()), (0, 0), "{program:?}");
+            assert_eq!(m.saver.as_ref().unwrap().state.lock().unwrap().next(), None, "{program:?}: a deadline armed");
+        }
+    }
+
+    /// V2 and V4: an agent tab at its prompt, its clock redrawn every second for 10 (virtual)
+    /// minutes: no frame, and no timeline deadline is ever armed.
+    #[test]
+    fn an_agent_at_its_prompt_arms_nothing_for_ten_minutes() {
+        let (m, _store, _uuid, _dir) = timeline_session(1, Program::Claude, true);
+        let t0 = Instant::now();
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2733} idle\x07".as_bytes(), t0);
+        let mut armed = 0;
+        for sec in 1..=600u64 {
+            deliver_and_settle(&m, 1, format!("\r{sec:04}").as_bytes(), t0 + Duration::from_secs(sec));
+            let st = m.saver.as_ref().unwrap().state.lock().unwrap();
+            armed += usize::from(st.timeline.get(&1).unwrap().deadline().is_some());
+        }
+        assert_eq!((m.timeline_frames(), armed), (0, 0));
     }
 }

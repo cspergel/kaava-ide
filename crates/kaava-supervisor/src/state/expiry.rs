@@ -99,8 +99,12 @@ pub fn run(db: &mut Db) -> Result<Expired> {
         out.keys = gone.len();
     }
 
+    // Timeline frames and git points, by their own time (they never outlive their keys: see
+    // `timeline::store::days`). Not sealed again: each expires before its key goes.
+    let frames = crate::timeline::store::expire(db)?;
+
     // 4. The space back, and no old frame left in the WAL.
-    if out != Expired::default() {
+    if out != Expired::default() || frames > 0 {
         truncate_wal(db)?;
         db.conn().execute_batch("PRAGMA incremental_vacuum;")?;
     }
@@ -199,14 +203,16 @@ fn reseal_under_today(db: &mut Db, old: &[i64]) -> Result<usize> {
     Ok(moved)
 }
 
-/// Clear this tab's saved screen (P4): its snapshot deleted (zeroed, `secure_delete`), then the
-/// WAL truncated, so no old frame keeps it.
+/// Clear this tab's saved screen (P4): its snapshot and its timeline deleted (zeroed,
+/// `secure_delete`), then the WAL truncated, so no old frame keeps them.
 pub fn clear_session(db: &mut Db, uuid: &str) -> Result<()> {
     db.conn().execute("DELETE FROM snapshots WHERE session_uuid = ?1", [uuid])?;
+    crate::timeline::store::clear_session(db, uuid)?;
     truncate_wal(db)
 }
 
-/// Clear saved screens, all of them (P4, the persistence research §4.4): every snapshot, sealed
+/// Clear saved screens, all of them (P4, the persistence research §4.4): every snapshot, timeline
+/// frame and git point, sealed
 /// title, command line and brief deleted; the user's tab labels sealed again under a new key; every
 /// other key deleted (so any copy left anywhere is unreadable); then the WAL truncated and the
 /// freed pages given back; and damaged files set aside at an open (`state.db.corrupt-*`), which
@@ -235,6 +241,8 @@ pub fn clear_all(db: &mut Db) -> Result<()> {
     let cleared = (|| -> Result<Option<(i64, super::seal::KeyBytes)>> {
         let c = db.conn();
         c.execute("DELETE FROM snapshots", [])?;
+        c.execute("DELETE FROM timeline_frames", [])?;
+        c.execute("DELETE FROM timeline_git", [])?;
         c.execute("UPDATE sessions SET title_sealed = NULL, cmdline_sealed = NULL", [])?;
         c.execute("UPDATE agent_links SET brief_sealed = NULL, brief_at = NULL", [])?;
         c.execute("DELETE FROM keys", [])?;
