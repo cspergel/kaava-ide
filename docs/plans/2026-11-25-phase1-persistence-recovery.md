@@ -1221,6 +1221,40 @@ Results: `%TEMP%\kaava-p1\perf-fin-*` (UI) and `%TEMP%\kaava-repo-safety\results
 
 Results: `%TEMP%\kaava-p1\perf-fin2-*` and `%TEMP%\kaava-repo-safety\results`.
 
+**The round on main `4a11aae`** (2026-11-26, 14:26-18:00 EST; the PC quiet, the user away)
+- **What landed since `24da598`:** the Spy's second A1 fix, review cards and timelines, the collision radar, the quota forecaster, the master controller M1, and Peek with its preview grid.
+- **The head** is `perftest-4a11aae` (it carries `kaava-statusline.exe`), built in a cargo target of its own, plus a copy of it with `spy-off.txt`.
+- **Baselines:** `9d5847a-hw` (E), `0b4b474-hw` (K, A and the idle check), `a3b83db-hw` and `4ac6539-hw` (K3).
+- **Load:** the head's tools for every bin; `tour_seen` set before each load.
+- **Foreground:** 108 UI runs and the visibility check, all counted. 0 ms in front, 0 ms on a monitor, no kill-switch, no input.
+- **Budgets:** the revised ones. A1 is supervisor ≤ +0.4 and UI ≤ +0.7. K3 is each case's median ≤ 60 ms and ≤ the older bins' median + 5 in the same series.
+
+| # | Gate | Budget | Baseline(s) | Head `4a11aae` | Verdict |
+|---|---|---|---|---|---|
+| E1 | `whole` vs 9d5847a-hw, 4 rounds | overhead, supervisor ≤ +0.3; UI ≤ +0.2 | overhead 6.57, supervisor 2.65, UI 3.87 (uiCdp 3.69) | overhead **7.55 (+0.98)**, supervisor **3.12 (+0.47)**, UI **4.30 (+0.43)**; uiCdp 3.69 (**+0.00**) | **FAIL.** Paired rounds, supervisor: +0.65, −0.26, +0.83, +0.36. The UI's own CPU (uiCdp) is unchanged, so the overhead and perf-sample UI rise is the supervisor's and the WebView2 processes' other than the page. Against 46188b9's +0.06 it is a regression since then |
+| E4 | `restore20`, 8 rounds | ≤ baseline + 150 ms; the open ≤ 20 ms | 624 ms (611-787); launch to page 291, page 332 | **742** ms (724-944): launch to page 291, page 446; open **6.2** ms | **PASS (+118).** Main JS at 179.75 KB did not move startup: the launch part is the baseline's, the page part as at 46188b9 (455) |
+| A1 | `spy` vs 0b4b474-hw, the head also with the Spy off | supervisor ≤ +0.4; UI ≤ +0.7 | supervisor 3.26, UI 4.55 (uiCdp 4.27) | supervisor **3.63 (+0.37)**, UI **5.95 (+1.40)** (uiCdp 6.37, +2.10). The Spy off: supervisor 3.24 (−0.02), UI 4.06 (−0.49) | supervisor **PASS**; **UI FAIL.** The Spy itself (on against off) is supervisor +0.39 and UI +1.89 (uiCdp +1.97). K6 under it: 965 |
+| A2 / E2 / idle | `idlewake` vs 0b4b474-hw (every feature on, nothing happening) | context switches ≤ baseline + 1; 0 wakeups from the new features | 0.06 a second | **0.68** a second (0.57-0.81) | within E2's +1, but **11 times the baseline**. The idle gates of the new features (radar X2, usage U2, the review V2 idle, controller C5, Peek closed) each say 0 wakeups, so something new wakes about once every 1.5 s. Not yet traced to a thread (see below) |
+| K2 | `idle`, 9 shells | ≤ +0.2; unfocused 0 frames, 0 recalcs | focused 0.99, unfocused 0.65 | focused **1.17 (+0.18)**, unfocused **0.16**; 0 frames, 0 recalcs, 0 layouts, 0 fits, 0 renders unfocused | **PASS**: the chrome draws nothing while idle |
+| K1 | `whole` vs 0b4b474-hw | UI ≤ +0.5; overhead ≤ +0.5 | UI 3.58, overhead 6.32 | UI **3.56 (−0.02)**, overhead **6.66 (+0.34)** | **PASS** |
+| K1 | `signals` | as above | UI 4.02, overhead 6.70 | UI **4.00 (−0.02)**, overhead **7.58 (+0.88)**; supervisor 2.93 → 3.39 | UI PASS; **overhead FAIL** |
+| K3 | split shows, 4 rounds | each median ≤ 60 and ≤ the older bins' + 5 | claude-like: a3b83db 58.4, 4ac6539 54.4; the flood: 46.4, 49.6 | claude-like **53.4**; the flood **48.0** | **PASS**, both |
+| 3/4 panes | 2 rounds; the proposed gates | CPU: one tab + 1 + 0.5 × (N − 2) by uiCdp; show ≤ 50 + 10 a pane after the first | `whole` uiCdp 3.97, `splitf` 26.02 | uiCdp: `split3c` 4.51 (+0.54 of 1.5), `split4c` 4.90 (+0.93 of 2.0), `split3f` 25.48, `split4f` 25.79. Shows: `split3c` 67.1, `split4c` 67.3, `split3f` **76.4**, `split4f` **84.9** | CPU **PASS**. Shows: claude-like PASS; **with the flood FAIL** (budgets 70 and 80), and 15 ms slower than at 46188b9 (60.9, 69.6) |
+| K4 | project switch, 4 rounds | ≤ 50 ms | | floodToFlood **37.0** (most 51.0), floodToClaude **23.6**, claudeToFlood **34.6** | **PASS** |
+| K6 | chrome DOM | ≤ 1 500 | 520 | **583**; 634 (split load), 965 (Spy load), 388 (K4 load) | **PASS** |
+| R1 / B2 | 11 checkouts of *large*, 600 s idle, `kaava-repo-watch` | ≤ 0.1 % of a core; 0 git spawns with no file change | | **0.0000 %** (0.000 s of CPU), 0 git spawns, 30 polls all skipped, 0 file wakes | **PASS** (fixture built and deleted) |
+| R2 / B3 | 5 checkouts of *small*, 1 edit a second each for 60 s with a build writing; 4 runs | the watcher ≤ 1 % of a core | 24da598: median 0.33 % | **0.406, 0.558, 0.330, 0.279 %** (median **0.37 %**); 37 statuses for 300 edits each run; 6.8-9.3 ms a status run | **PASS**, every run |
+| A9 | the echo bench's `flood` with a Peek at 4 fps on the flood tab (`--peek`) | idle p95 ≤ 1, p99 ≤ 5; flood p95 ≤ 15, p99 ≤ 50 ms | | idle **0.27 / 0.34**; flood **0.15 / 2.35** (max 5.27) ms; 0 resyncs | **PASS** |
+| K7 | `pnpm k7` | main JS ≤ 180 KB gzip; CSS ≤ 50 KB; each lazy chunk its plan's cap (6 KB unless set) | | main JS **179.75 / 180** KB (first load with jsxRuntime 185.47); CSS **45.51 / 50**; every chunk under its cap, the closest Collision 4.99 / 5.00 and Usage 5.43 / 6.00 | **PASS**, with 0.25 KB left on main JS |
+
+**Gates still unmeasured, and what each needs:**
+- **V1 (timelines' CPU), X1 (the radar under edits), U1 (usage records on every assistant line):** each is the `spy` case with more load. A `spy` variant needs the stand-in (`kaava-loadgen claude-transcripts`) to write usage records and file edits into 2 shared worktrees. That is more than 30 minutes of loadgen work, so it was not done tonight. The plain `spy` figures above bound them from below.
+- **V2/V4, X2, U2, C5 (the idle gates):** each counts its own wakeups and timers through a test hook. The harness sees only the supervisor's total, the 0.68 a second above. Tracing it needs per-thread counters with thread names (`GetThreadDescription`) in `idlewake`, which is about 30 minutes; not done.
+- **V3, U3, U8, X5:** benches or e2e tests of their own (`spy_bench`, the status-line command 100 times, the echo bench's agents scenario with an index): run with the plans' own tests, not the UI harness.
+- **X3, U7, C6, C7, V6, V7 (latencies):** UI marks the harness does not read yet.
+- **A8 (Peek's frames a second, the frame under the lock ≤ 0.5 ms):** the echo bench doesn't print Peek's frame counter; it needs that counter in its `--peek` output.
+- **The rest (V8-V11, X4, X6-X9, U4-U6, U9-U11, C1-C4, C8, C9):** the plans' unit and e2e tests.
+
 ---
 
 ## Size

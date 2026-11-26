@@ -547,6 +547,14 @@ a folder deleted is `GONE`; a missing folder refused. Mutants killed: the filter
 - **B3:** the watcher 0.25-0.36 % of a core over four runs (median 0.33 %), 30 statuses each: **PASS**.
 - **K6:** 844 with the Spy's rows. **K7:** main JS −0.9 KB gzip, CSS +1.3 KB. Both **PASS**.
 
+**Measured on main `4a11aae`** (the table is in the Phase 1 plan, "The round on main 4a11aae"):
+- **A1:** supervisor +0.37 (budget +0.4) **PASS**; UI +1.40 (budget +0.7) **FAIL**. The Spy itself is UI +1.89 (on against off).
+- **A2 idle:** 0.68 context switches a second against 0.06: within +1, but something new wakes while idle.
+- **A9 with a Peek on the flood tab:** PASS.
+- **B2:** 0 % of a core, 0 git spawns: **PASS**.
+- **B3:** median 0.37 % (0.28-0.56), every run under 1 %: **PASS**.
+- **K7:** main JS 179.75 / 180 KB: **PASS**.
+
 ---
 
 ## Size
