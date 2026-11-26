@@ -154,6 +154,8 @@ export interface Ctx {
   /** The event clock (state/plans.ts). */
   now: number;
   clock: (at: number) => string;
+  /** An owner tab's build and test runs seen, as evidence (state/buildmap-checks.ts). */
+  checks?: (session: SessionId) => string[];
 }
 
 /** The tab an owner names: "S02" (or "S2", "s02") is the project's terminal with chip 2. */
@@ -176,6 +178,7 @@ export function boardView(plan: Plan, ctx: Ctx): Board {
     const evidence: string[] = [];
     if (owner?.session !== undefined) evidence.push(`S${String(owner.chip).padStart(2, '0')} ${owner.now}`);
     else if (owner) evidence.push(`${owner.text}: not a tab of this project`);
+    if (owner?.session !== undefined && ctx.checks) evidence.push(...ctx.checks(owner.session));
     if (c && c.commits.length > 0) evidence.push(`${c.commits.length + c.more} commit${c.commits.length + c.more === 1 ? '' : 's'} name it`);
     let stale: string | undefined;
     if (t.state === 'working' && owner?.session !== undefined) {

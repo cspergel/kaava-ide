@@ -148,8 +148,9 @@ pub struct Hub {
 }
 
 /// What a review depends on: the transcript's length, `HEAD`, the index's write time, the stash,
-/// the touch index's latest edit, the mark and the checkpoint. A change of any builds it again.
-pub type CacheKey = (Option<u64>, Option<String>, Option<std::time::SystemTime>, Option<u64>, (usize, u64), (Option<Mark>, Option<u64>));
+/// the touch index's latest edit, the mark and the checkpoint, and the worktree's checks (a run's
+/// end, a stale mark). A change of any builds it again.
+pub type CacheKey = (Option<u64>, Option<String>, Option<std::time::SystemTime>, Option<u64>, (usize, u64), (Option<Mark>, Option<u64>), Vec<kaava_ipc::Check>);
 
 impl Hub {
     /// `backlog`'s card for session `id` is open.

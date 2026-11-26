@@ -23,6 +23,8 @@
 //! - **Prompts, for the composer's receipts** ([`Prompt`], [`Batch::prompts`]; the controller plan,
 //!   M1.2): each `user` record's own text and each `queue-operation` enqueue's, as a hash
 //!   ([`prompt_hash`]), never kept as text. Lines that may hold one pass [`PROMPT_NEEDLES`].
+//! - **Build and test runs** ([`Batch::checks`]; the Spy plan, Task 11): a shell call naming a
+//!   runner, and its end from its result ([`super::checks`]): counts and states, never the output.
 
 use std::{
     fs::File,
@@ -145,6 +147,16 @@ pub struct Batch {
     /// The bytes this read's whole lines span: from the start of the first to the end of the last
     /// (`None`: no whole line).
     pub usage_span: Option<(u64, u64)>,
+    /// The build and test runs its records start or end, in order (see [`super::checks`]).
+    pub checks: Vec<crate::checks::Run>,
+}
+
+/// Where a tail's records put the runs they start or end: its open shell calls, the batch's list,
+/// and the conversation's `tool-results` folder (for a spilled output's summary).
+struct RunSink<'a> {
+    open: &'a mut super::checks::Open,
+    out: &'a mut Vec<crate::checks::Run>,
+    spill: Option<&'a Path>,
 }
 
 /// One file, followed by offset (see the module docs).
@@ -167,12 +179,14 @@ pub struct Tail {
     pub bytes: u64,
     /// Lines given the usage-only parse (a test's counter).
     pub usage_parsed: u64,
+    /// Its shell calls naming a runner, awaiting their result.
+    open_checks: super::checks::Open,
 }
 
 impl Tail {
     /// The file at `path`, of conversation `session`, not read yet.
     pub fn new(path: PathBuf, session: &str) -> Self {
-        Self { path, session: session.to_owned(), offset: 0, carry: Vec::new(), skipping: false, identity: None, seen: None, cwd: None, reads: 0, parsed: 0, bytes: 0, usage_parsed: 0 }
+        Self { path, session: session.to_owned(), offset: 0, carry: Vec::new(), skipping: false, identity: None, seen: None, cwd: None, reads: 0, parsed: 0, bytes: 0, usage_parsed: 0, open_checks: super::checks::Open::default() }
     }
 
     pub fn path(&self) -> &Path {
@@ -217,6 +231,7 @@ impl Tail {
             self.carry.clear();
             self.skipping = false;
             self.cwd = None;
+            self.open_checks.clear();
             batch.restarted = true;
         }
         self.identity = identity;
@@ -293,8 +308,30 @@ impl Tail {
             return;
         }
         self.parsed += 1;
-        parse_line(line, &self.session, &mut out.events, &mut out.edits, &mut out.prompts, &mut self.cwd);
+        let spill = spill_dir(&self.path);
+        let mut sink = RunSink { open: &mut self.open_checks, out: &mut out.checks, spill: spill.as_deref() };
+        parse_line(line, &self.session, &mut out.events, &mut out.edits, &mut out.prompts, &mut self.cwd, Some(&mut sink));
     }
+}
+
+/// The conversation's `tool-results` folder, where a long output spills: `<id>\tool-results` beside
+/// the lead's `<id>.jsonl`, or above a subagent's `<id>\subagents\agent-<x>.jsonl`.
+fn spill_dir(transcript: &Path) -> Option<PathBuf> {
+    let parent = transcript.parent()?;
+    let conv = if parent.file_name().is_some_and(|n| n.eq_ignore_ascii_case("subagents")) { parent.parent()?.to_path_buf() } else { transcript.with_extension("") };
+    Some(conv.join("tool-results"))
+}
+
+/// The build and test runs in `bytes`' whole records (as a [`Tail`] reads them from the file's
+/// start), with `spill` as the conversation's `tool-results` folder: for tests.
+pub fn runs(bytes: &[u8], session: &str, spill: Option<&Path>) -> Vec<crate::checks::Run> {
+    let (mut events, mut edits, mut cwd, mut open, mut out) = (Vec::new(), Vec::new(), None, super::checks::Open::default(), Vec::new());
+    let end = memchr::memrchr(b'\n', bytes).map_or(0, |i| i + 1);
+    for line in bytes[..end].split(|&b| b == b'\n').filter(|l| !l.is_empty() && wanted(l)) {
+        let mut sink = RunSink { open: &mut open, out: &mut out, spill };
+        parse_line(line, session, &mut events, &mut edits, &mut Vec::new(), &mut cwd, Some(&mut sink));
+    }
+    out
 }
 
 /// Whether a line holds one of [`NEEDLES`] and is not an `api-request*` record (the system prompt,
@@ -345,7 +382,7 @@ pub fn file_edits(bytes: &[u8], session: &str) -> Vec<FileEdit> {
     let (mut events, mut edits, mut cwd) = (Vec::new(), Vec::new(), None);
     let end = memchr::memrchr(b'\n', bytes).map_or(0, |i| i + 1);
     for line in bytes[..end].split(|&b| b == b'\n').filter(|l| !l.is_empty() && wanted(l)) {
-        parse_line(line, session, &mut events, &mut edits, &mut Vec::new(), &mut cwd);
+        parse_line(line, session, &mut events, &mut edits, &mut Vec::new(), &mut cwd, None);
     }
     edits
 }
@@ -353,7 +390,7 @@ pub fn file_edits(bytes: &[u8], session: &str) -> Vec<FileEdit> {
 /// The record in `line`, of conversation `session`, as events (none if it is not JSON, or is
 /// another conversation's).
 pub fn parse_record(line: &[u8], session: &str, out: &mut Vec<Event>) {
-    parse_line(line, session, out, &mut Vec::new(), &mut Vec::new(), &mut None);
+    parse_line(line, session, out, &mut Vec::new(), &mut Vec::new(), &mut None, None);
 }
 
 /// The prompts in `bytes`' whole records (as [`events`] reads them), for tests.
@@ -361,15 +398,17 @@ pub fn prompts(bytes: &[u8], session: &str) -> Vec<Prompt> {
     let (mut events, mut edits, mut prompts, mut cwd) = (Vec::new(), Vec::new(), Vec::new(), None);
     let end = memchr::memrchr(b'\n', bytes).map_or(0, |i| i + 1);
     for line in bytes[..end].split(|&b| b == b'\n').filter(|l| !l.is_empty() && wanted(l)) {
-        parse_line(line, session, &mut events, &mut edits, &mut prompts, &mut cwd);
+        parse_line(line, session, &mut events, &mut edits, &mut prompts, &mut cwd, None);
     }
     prompts
 }
 
 /// [`parse_record`], and the files it says are written into `edits`; `cwd`: the last `cwd` the
-/// file's records gave, kept up to date.
-fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<FileEdit>, prompts: &mut Vec<Prompt>, cwd: &mut Option<String>) {
+/// file's records gave, kept up to date; `runs`: where its build and test runs go, if anywhere.
+#[allow(clippy::too_many_arguments)]
+fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<FileEdit>, prompts: &mut Vec<Prompt>, cwd: &mut Option<String>, mut runs: Option<&mut RunSink<'_>>) {
     let Ok(r) = serde_json::from_slice::<Value>(line) else { return };
+    let before = out.len();
     if r.get("sessionId").and_then(Value::as_str).is_some_and(|s| s != session) {
         return;
     }
@@ -395,6 +434,9 @@ fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<
                 {
                     edits.push(FileEdit { id: Some(id.clone()), path, cwd: cwd.clone(), sidechain, at });
                 }
+                if let Some(s) = runs.as_deref_mut() {
+                    s.open.tool_use(&id, &name, input, cwd.as_deref(), at, s.out);
+                }
                 out.push(Event::ToolUse { target: target(&name, input), id, name, sidechain, at, agent, todos });
             }
         }
@@ -411,6 +453,9 @@ fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<
                 let agent_id = tur.and_then(|t| text(t, "agentId"));
                 let async_agent = agent_id.clone().filter(|_| status.as_deref() == Some("async_launched"));
                 let agent = agent_id.filter(|_| status.as_deref() != Some("async_launched")).map(|a| (a, status.clone()));
+                if let Some(s) = runs.as_deref_mut() {
+                    s.open.tool_result(&id, c, &r, at, s.spill, s.out);
+                }
                 out.push(Event::ToolResult {
                     id,
                     is_error: c.get("is_error").and_then(Value::as_bool).unwrap_or(false),
@@ -454,6 +499,14 @@ fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<
             }
         }
         _ => {}
+    }
+    // A background run's end is a notification naming its call.
+    if let Some(s) = runs {
+        for e in &out[before..] {
+            if let Event::TaskNotification { tool_use_id, status, at, .. } = e {
+                s.open.notification(tool_use_id.as_deref(), status.as_deref(), *at, s.out);
+            }
+        }
     }
 }
 

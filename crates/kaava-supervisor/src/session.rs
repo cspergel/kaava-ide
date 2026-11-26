@@ -1946,6 +1946,8 @@ pub struct LinkHub {
     spy: Arc<claude_agent::spy_watch::SpyHub>,
     /// The collision radar (its plan): the files the Spy sees the agents edit.
     radar: Arc<crate::radar::Radar>,
+    /// The build and test runs the Spy sees the agents make (its plan, Task 11), per worktree.
+    checks: Arc<crate::checks::book::Book>,
     /// The quota forecaster's usage service (its plan, Task 5), once started
     /// ([`SessionManager::start_usage`]): told each link and each end.
     usage: std::sync::OnceLock<Arc<crate::usage::service::UsageHub>>,
@@ -2013,7 +2015,15 @@ impl LinkHub {
                     r.prompts(id, &prompts);
                 }
             }));
-            LinkHub { watch, spy, radar, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default() }
+            // The build and test runs the Spy reads (its plan, Task 11), into the checks' book.
+            let checks = crate::checks::book::Book::new();
+            let book = Arc::downgrade(&checks);
+            spy.on_checks(Arc::new(move |id, runs| {
+                if let Some(b) = book.upgrade() {
+                    b.record(id, &runs);
+                }
+            }));
+            LinkHub { watch, spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default() }
         })
     }
 
@@ -2155,6 +2165,7 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
                 links.watch.untrack(id);
                 links.spy.ended(id);
                 links.radar.ended(id);
+                links.checks.ended(id, claude_agent::clock::now_ms());
                 if let Some(u) = links.usage.get() {
                     u.ended(id);
                 }
@@ -3110,6 +3121,12 @@ impl SessionManager {
     /// The collision radar (its plan): the touch index, fed by the Spy and the repo watcher.
     pub fn radar(&self) -> &Arc<crate::radar::Radar> {
         &self.links.radar
+    }
+
+    /// The build and test runs the Spy saw (its plan, Task 11), per worktree: the status bar's and
+    /// the review's checks.
+    pub fn checks(&self) -> &Arc<crate::checks::book::Book> {
+        &self.links.checks
     }
 
     // ---- The quota forecaster (its plan, Task 5; usage/service.rs) ----
