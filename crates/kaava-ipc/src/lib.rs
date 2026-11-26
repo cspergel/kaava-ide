@@ -8,6 +8,7 @@ pub mod paths;
 pub mod spy;
 pub mod repo;
 pub mod review;
+pub mod radar;
 
 pub use endpoint::Endpoint;
 pub use frame::{decode_output, encode_output};
@@ -20,3 +21,5 @@ pub use spy::{Child, ChildKind, ChildState, FEATURE_SPY, Folded, Lead, PlanCount
 pub use repo::{Check, CheckState, Checks, Dirty, FEATURE_REPO, MAX_WATCHED_REPOS, RepoOp, RepoState};
 // The review (its own block: the review cards plan, Tasks 3 and 5).
 pub use review::FEATURE_REVIEW;
+// The collision radar (its own block: docs/plans/2026-11-27-collision-radar.md).
+pub use radar::TouchedFile;

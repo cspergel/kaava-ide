@@ -1699,6 +1699,8 @@ pub struct LinkHub {
     watch: Arc<PidWatch>,
     /// The Spy (its plan, Task 4): linked tabs' agents, read-only.
     spy: Arc<claude_agent::spy_watch::SpyHub>,
+    /// The collision radar (its plan): the files the Spy sees the agents edit.
+    radar: Arc<crate::radar::Radar>,
     links: Mutex<HashMap<SessionId, AgentLink>>,
     listeners: Mutex<Vec<Arc<Backlog>>>,
     sessions: Weak<Mutex<HashMap<SessionId, Session>>>,
@@ -1724,7 +1726,14 @@ impl LinkHub {
                     s.waiting(id, waiting);
                 }
             }));
-            LinkHub { watch, spy, links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default() }
+            let radar = Arc::new(crate::radar::Radar::new());
+            let feed = Arc::downgrade(&radar);
+            spy.on_touch(Arc::new(move |id, touches| {
+                if let Some(r) = feed.upgrade() {
+                    r.touched(id, &touches, claude_agent::clock::now_ms());
+                }
+            }));
+            LinkHub { watch, spy, radar, links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default() }
         })
     }
 
@@ -2628,6 +2637,11 @@ impl SessionManager {
         self.links.spy.detail(id, child)
     }
 
+    /// The collision radar (its plan): the touch index, fed by the Spy and the repo watcher.
+    pub fn radar(&self) -> &Arc<crate::radar::Radar> {
+        &self.links.radar
+    }
+
     /// Transcript and meta files the Spy has opened so far (tests: gate A2).
     pub fn spy_reads(&self) -> u64 {
         self.links.spy.reads()
@@ -2964,6 +2978,7 @@ impl SessionManager {
                     let removed = map.remove(&id);
                     self.watchers.forget(id);
                     self.links.spy.removed(id);
+                    self.links.radar.removed(id);
                     if let Some(Session { store: Some(store), info: SessionInfo { key: Some(key), .. }, .. }) = removed {
                         store.submit(move |db| log_failure("a removed session", records::session_removed(db, &key)));
                     }

@@ -68,6 +68,10 @@ impl Git for RealGit {
     }
 }
 
+/// Told each status's worktree root, common git folder, start (Unix ms) and output (`None`: it
+/// failed), outside the hub's lock: the collision radar's "clean" (its plan, CR2).
+pub type StatusHook = Arc<dyn Fn(&Path, &Path, u64, Option<&str>) + Send + Sync>;
+
 /// Whether Kaava's status leaves Claude Code's worktrees out for the repository at a root: the user
 /// said no to the `.gitignore` line (`session.rs`'s `worktrees_unignored`).
 pub type Hides = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
@@ -187,6 +191,7 @@ struct Core {
     hides: Hides,
     timing: Timing,
     stats: Stats,
+    on_status: Mutex<Option<StatusHook>>,
 }
 
 #[derive(Default)]
@@ -285,12 +290,17 @@ impl RepoHub {
     }
 
     pub fn with(git: Arc<dyn Git>, hides: Hides, timing: Timing) -> Self {
-        let core = Arc::new(Core { hub: Mutex::default(), cv: Condvar::new(), git, hides, timing, stats: Stats::default() });
+        let core = Arc::new(Core { hub: Mutex::default(), cv: Condvar::new(), git, hides, timing, stats: Stats::default(), on_status: Mutex::default() });
         Self { core, fs: Arc::new(FsWatcher::new()) }
     }
 
     pub fn stats(&self) -> &Stats {
         &self.core.stats
+    }
+
+    /// From now on, `hook` is told each status's output ([`StatusHook`]).
+    pub fn on_status(&self, hook: StatusHook) {
+        *self.core.on_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
     }
 
     /// The file watcher's own counters (events seen, kept, wakes, overflows).
@@ -804,9 +814,14 @@ impl Core {
     /// One status of worktree `key` (its slot taken), and who to tell.
     fn status(self: &Arc<Self>, key: &str, place: &Place) {
         let started = Instant::now();
+        let began = unix_ms(SystemTime::now());
         let before = times(place);
         self.stats.statuses.fetch_add(1, Ordering::Relaxed);
         let out = self.git.output(&place.root, &Call::Status, &[]);
+        let hook = self.on_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(hook) = hook {
+            hook(&place.root, &place.common, began, out.as_deref().map(String::from_utf8_lossy).as_deref());
+        }
         let hides = (self.hides)(&place.root);
         let state = out.map(|o| {
             let s = parse_status(&String::from_utf8_lossy(&o), |p| hides && worktree::hides(&place.root, p));

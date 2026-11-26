@@ -13,6 +13,9 @@
 //! - **The first read of a big file** reads only its last [`FIRST_READ_MAX`] bytes, from the first
 //!   `\n` in them (gate A6): what came before is the meta files' to tell (the plan's D1).
 //! - Records of another conversation (another `sessionId`) are never events (L18).
+//! - **Files written, for the collision radar** ([`FileEdit`], [`Batch::edits`]): each edit call's
+//!   file, whole (not capped as a [`Event::ToolUse`] target is), with its record's `cwd`; and each
+//!   `file-history-delta`'s `trackingPath` (Claude's backup of a file before it changes it).
 
 use std::{
     fs::File,
@@ -33,7 +36,10 @@ pub const LINE_MAX: usize = 16 << 20;
 pub const TARGET_CAP: usize = 80;
 
 /// A line is parsed only if it holds one of these.
-pub const NEEDLES: [&[u8]; 6] = [b"\"tool_use\"", b"\"tool_result\"", b"<task-notification>", b"\"compact_boundary\"", b"\"derived-from\"", b"\"TodoWrite\""];
+pub const NEEDLES: [&[u8]; 7] = [b"\"tool_use\"", b"\"tool_result\"", b"<task-notification>", b"\"compact_boundary\"", b"\"derived-from\"", b"\"TodoWrite\"", b"\"trackingPath\""];
+
+/// The tools whose calls write the file they name.
+pub const EDIT_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 
 /// What a record tells the Spy.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,10 +71,27 @@ pub struct Todos {
     pub total: u32,
 }
 
+/// A file a record says is written (the collision radar's touch, the radar plan's §2.1): an edit
+/// call's ([`EDIT_TOOLS`]), or a `file-history-delta`'s `trackingPath`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileEdit {
+    /// The edit call's id (its result names it); `None` for a `file-history-delta`, which has none.
+    pub id: Option<String>,
+    /// As recorded, whole: absolute, or relative to `cwd`.
+    pub path: String,
+    /// The record's own `cwd`, else the last one this file's records gave (a `file-history-delta`
+    /// has none of its own).
+    pub cwd: Option<String>,
+    pub sidechain: bool,
+    pub at: Option<u64>,
+}
+
 /// One read's events.
 #[derive(Debug, Default)]
 pub struct Batch {
     pub events: Vec<Event>,
+    /// The files its records say are written, in order (see [`FileEdit`]).
+    pub edits: Vec<FileEdit>,
     /// The file was read again from its start (it shrank, or is another file now): what was known
     /// of it before is to be forgotten.
     pub restarted: bool,
@@ -86,6 +109,8 @@ pub struct Tail {
     skipping: bool,
     identity: Option<(u32, u64)>,
     seen: Option<(u64, SystemTime)>,
+    /// The last `cwd` a parsed record gave (a `file-history-delta`'s relative path is to it).
+    cwd: Option<String>,
     /// Opens (each read is one), lines parsed as JSON, and bytes read: tests' counters.
     pub reads: u64,
     pub parsed: u64,
@@ -95,7 +120,7 @@ pub struct Tail {
 impl Tail {
     /// The file at `path`, of conversation `session`, not read yet.
     pub fn new(path: PathBuf, session: &str) -> Self {
-        Self { path, session: session.to_owned(), offset: 0, carry: Vec::new(), skipping: false, identity: None, seen: None, reads: 0, parsed: 0, bytes: 0 }
+        Self { path, session: session.to_owned(), offset: 0, carry: Vec::new(), skipping: false, identity: None, seen: None, cwd: None, reads: 0, parsed: 0, bytes: 0 }
     }
 
     pub fn path(&self) -> &Path {
@@ -134,6 +159,7 @@ impl Tail {
             self.offset = 0;
             self.carry.clear();
             self.skipping = false;
+            self.cwd = None;
             batch.restarted = true;
         }
         self.identity = identity;
@@ -150,13 +176,13 @@ impl Tail {
         // What was read to, at the time the file had when opened: a write since then shows as a change
         // (at worst one more read, of nothing).
         self.seen = Some((self.offset, meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
-        self.feed(&buf, &mut batch.events);
+        self.feed(&buf, &mut batch);
         Ok(batch)
     }
 
     /// Splits `bytes` (what follows the carried partial line) into lines and parses the ones that
     /// pass the prefilter.
-    fn feed(&mut self, mut bytes: &[u8], out: &mut Vec<Event>) {
+    fn feed(&mut self, mut bytes: &[u8], out: &mut Batch) {
         if self.skipping {
             match memchr::memchr(b'\n', bytes) {
                 Some(i) => {
@@ -193,12 +219,12 @@ impl Tail {
         }
     }
 
-    fn line(&mut self, line: &[u8], out: &mut Vec<Event>) {
+    fn line(&mut self, line: &[u8], out: &mut Batch) {
         if line.is_empty() || !wanted(line) {
             return;
         }
         self.parsed += 1;
-        parse_record(line, &self.session, out);
+        parse_line(line, &self.session, &mut out.events, &mut out.edits, &mut self.cwd);
     }
 }
 
@@ -244,12 +270,34 @@ fn text(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
+/// The files edited in `bytes`' whole records (as [`events`] reads them), for tests: each with the
+/// `cwd` it would be resolved against.
+pub fn file_edits(bytes: &[u8], session: &str) -> Vec<FileEdit> {
+    let (mut events, mut edits, mut cwd) = (Vec::new(), Vec::new(), None);
+    let end = memchr::memrchr(b'\n', bytes).map_or(0, |i| i + 1);
+    for line in bytes[..end].split(|&b| b == b'\n').filter(|l| !l.is_empty() && wanted(l)) {
+        parse_line(line, session, &mut events, &mut edits, &mut cwd);
+    }
+    edits
+}
+
 /// The record in `line`, of conversation `session`, as events (none if it is not JSON, or is
 /// another conversation's).
 pub fn parse_record(line: &[u8], session: &str, out: &mut Vec<Event>) {
+    parse_line(line, session, out, &mut Vec::new(), &mut None);
+}
+
+/// [`parse_record`], and the files it says are written into `edits`; `cwd`: the last `cwd` the
+/// file's records gave, kept up to date.
+fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<FileEdit>, cwd: &mut Option<String>) {
     let Ok(r) = serde_json::from_slice::<Value>(line) else { return };
     if r.get("sessionId").and_then(Value::as_str).is_some_and(|s| s != session) {
         return;
+    }
+    if let Some(c) = r.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty() && c.len() <= crate::radar::path_key::PATH_MAX)
+        && cwd.as_deref() != Some(c)
+    {
+        *cwd = Some(c.to_owned());
     }
     let at = r.get("timestamp").and_then(Value::as_str).and_then(clock::parse);
     let sidechain = r.get("isSidechain").and_then(Value::as_bool).unwrap_or(false);
@@ -263,6 +311,11 @@ pub fn parse_record(line: &[u8], session: &str, out: &mut Vec<Event>) {
                 let input = c.get("input").unwrap_or(&Value::Null);
                 let agent = matches!(name.as_str(), "Agent" | "Task").then(|| AgentCall { description: text(input, "description").map(|d| cap_line(&d)), subagent_type: text(input, "subagent_type").map(|d| cap_line(&d)) });
                 let todos = (name == "TodoWrite").then(|| todo_counts(input)).flatten();
+                if EDIT_TOOLS.contains(&name.as_str())
+                    && let Some(path) = edit_path(&name, input)
+                {
+                    edits.push(FileEdit { id: Some(id.clone()), path, cwd: cwd.clone(), sidechain, at });
+                }
                 out.push(Event::ToolUse { target: target(&name, input), id, name, sidechain, at, agent, todos });
             }
         }
@@ -294,6 +347,11 @@ pub fn parse_record(line: &[u8], session: &str, out: &mut Vec<Event>) {
             }
         }
         Some("system") if r.get("subtype").and_then(Value::as_str) == Some("compact_boundary") => out.push(Event::Compacted { at }),
+        Some("file-history-delta") => {
+            if let Some(path) = r.get("trackingPath").and_then(Value::as_str).filter(|p| !p.is_empty() && p.len() <= crate::radar::path_key::PATH_MAX) {
+                edits.push(FileEdit { id: None, path: path.to_owned(), cwd: cwd.clone(), sidechain, at });
+            }
+        }
         // How Claude Code 2.1.330 mostly hands a background task's end to the lead (Task 1's shapes): a
         // queued command, and its queue entry.
         Some("attachment") => {
@@ -358,6 +416,12 @@ fn target(name: &str, input: &Value) -> Option<String> {
         _ => &["file_path", "command", "description"],
     };
     keys.iter().find_map(|k| text(input, k)).map(|t| cap_line(&t)).filter(|t| !t.is_empty())
+}
+
+/// The file an edit call writes, whole: `file_path` (a notebook's `notebook_path` first).
+fn edit_path(name: &str, input: &Value) -> Option<String> {
+    let keys: &[&str] = if name == "NotebookEdit" { &["notebook_path", "file_path"] } else { &["file_path"] };
+    keys.iter().find_map(|k| input.get(*k).and_then(Value::as_str)).filter(|p| !p.is_empty() && p.len() <= crate::radar::path_key::PATH_MAX).map(str::to_owned)
 }
 
 /// `s`'s first line, capped at [`TARGET_CAP`] characters (the last one `…` when cut).
