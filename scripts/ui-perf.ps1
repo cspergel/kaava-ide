@@ -204,6 +204,10 @@ function Build-Bin {
   foreach ($f in 'kaava-echo-bench.exe', 'kaava-loadgen.exe') {
     Copy-Item -LiteralPath (Join-Path $target "release-supervisor\$f") -Destination $dest -Force
   }
+  # The quota forecaster's status-line command, next to the supervisor (where its snippet points);
+  # prepare-supervisor builds it with the supervisor's profile. An older tree has none.
+  $statusline = Join-Path $target 'release-supervisor\kaava-statusline.exe'
+  if (Test-Path -LiteralPath $statusline) { Copy-Item -LiteralPath $statusline -Destination $dest -Force }
   # The bin's bundle, as built (K7).
   node $driver bundle (Join-Path $desktopDir 'dist') --out (Join-Path $dest 'bundle.json') --bin $Label | Out-Null
   # A tree that is not a git checkout (an exported commit) says what it is in BASELINE.txt.
