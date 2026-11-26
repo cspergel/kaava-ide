@@ -91,6 +91,7 @@
 //   to be matched on.
 import { parseSpy, type SpyClientMsg, type SpyServerMsg } from './spy';
 import { parseRepoMsg, type RepoClientMsg, type RepoMsg } from './repo';
+import type { ReviewClientMsg, ReviewServerMsg } from './review';
 
 export type SessionId = number;
 export type Program = 'claude' | 'shell';
@@ -191,7 +192,9 @@ export type ClientMsg =
   // The Spy (spy.ts).
   | SpyClientMsg
   // Repo watching (FEATURE_REPO): repo.ts.
-  | RepoClientMsg;
+  | RepoClientMsg
+  // The review cards (FEATURE_REVIEW): review.ts.
+  | ReviewClientMsg;
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
@@ -215,7 +218,9 @@ export type ServerMsg =
   // The Spy (spy.ts).
   | SpyServerMsg
   // Repo watching (FEATURE_REPO): repo.ts.
-  | RepoMsg;
+  | RepoMsg
+  // The review cards (FEATURE_REVIEW): review.ts.
+  | ReviewServerMsg;
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
@@ -470,6 +475,14 @@ export function parseServerMsg(text: string): ServerMsg | null {
     // Repo watching (FEATURE_REPO): repo.ts.
     case 'repo':
       return parseRepoMsg(m);
+    // The review cards (FEATURE_REVIEW): review.ts. The envelope only: the card's chunk checks the
+    // review itself (state/review.ts `parseReview`).
+    case 'review_mark':
+      return isId(m.session_id) && (m.reviewed_at === undefined || isTime(m.reviewed_at)) && (m.unreviewed_since === undefined || isTime(m.unreviewed_since)) ? (m as ServerMsg) : null;
+    case 'reviewed':
+      return isId(m.session_id) && isTime(m.at) ? (m as ServerMsg) : null;
+    case 'review':
+      return isId(m.session_id) && isObj(m.review) ? (m as ServerMsg) : null;
     default:
       return null;
   }
