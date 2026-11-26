@@ -27,6 +27,9 @@ pub type SessionId = u32;
 pub type Report = Box<dyn Fn(SessionId, Change) + Send + Sync>;
 /// Whether a tab's terminal shows Claude at its prompt (the cursor shown, a title set).
 pub type AtPrompt = Box<dyn Fn(SessionId) -> bool + Send + Sync>;
+/// Told what each accepted read of a tab's pid file says it waits for (its `waitingFor` while its
+/// `status` is `waiting`), or nothing: the Spy's (outside the watch's lock).
+pub type OnStatus = Box<dyn Fn(SessionId, Option<String>) + Send + Sync>;
 
 /// A notification that never comes (a network path) is made up for this often.
 const FALLBACK: Duration = Duration::from_secs(30);
@@ -57,11 +60,17 @@ pub struct PidWatch {
     wake: Condvar,
     report: Report,
     at_prompt: AtPrompt,
+    on_status: std::sync::OnceLock<OnStatus>,
 }
 
 impl PidWatch {
     pub fn new(report: Report, at_prompt: AtPrompt) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::default(), wake: Condvar::new(), report, at_prompt })
+        Arc::new(Self { state: Mutex::default(), wake: Condvar::new(), report, at_prompt, on_status: std::sync::OnceLock::new() })
+    }
+
+    /// Tells `f` what each accepted read says the tab waits for (once; a second hook is ignored).
+    pub fn on_status(&self, f: OnStatus) {
+        let _ = self.on_status.set(f);
     }
 
     /// Follows tab `id`'s pid file in `claude`'s `sessions/` (its link `link`, pending or, for a
@@ -122,6 +131,7 @@ impl PidWatch {
             // A folder not watched (not there yet) is polled.
             let polled: Vec<PathBuf> = st.tracked.values().map(|t| t.dir.clone()).filter(|d| !st.watches.contains_key(d)).collect();
             let mut reports = Vec::new();
+            let mut statuses = Vec::new();
             let ids: Vec<SessionId> = st.tracked.keys().copied().collect();
             for id in ids {
                 let Some(t) = st.tracked.get(&id) else { continue };
@@ -140,16 +150,26 @@ impl PidWatch {
                 if read.is_some() {
                     t.seen = meta;
                 }
+                if let Some(Read::File(f)) = &read
+                    && pidfile::accepts(f, pid, t.link.proc_start())
+                {
+                    statuses.push((id, (f.status.as_deref() == Some("waiting")).then(|| f.waiting_for.clone()).flatten()));
+                }
                 if let Some(r) = read
                     && let Some(c) = t.link.read(r, now)
                 {
                     reports.push((id, c));
                 }
             }
-            if !reports.is_empty() {
+            if !reports.is_empty() || !statuses.is_empty() {
                 drop(st);
                 for (id, c) in reports {
                     (self.report)(id, c);
+                }
+                if let Some(f) = self.on_status.get() {
+                    for (id, w) in statuses {
+                        f(id, w);
+                    }
                 }
                 st = self.state.lock().unwrap();
                 continue;

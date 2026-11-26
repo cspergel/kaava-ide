@@ -55,6 +55,9 @@ fn expected(name: &str) -> ClientMsg {
         "spawn_isolated" => ClientMsg::SpawnIsolated { cwd: r"C:\work\App".into(), name: Some("Fix the lint".into()), cols: 120, rows: 40 },
         "spawn_isolated_unnamed" => ClientMsg::SpawnIsolated { cwd: r"C:\work\App".into(), name: None, cols: 120, rows: 40 },
         "ignore_worktrees" => ClientMsg::IgnoreWorktrees { path: r"C:\work\App".into(), add: true },
+        // The Spy (the Spy plan, Task 4).
+        "watch_spy" => ClientMsg::WatchSpy,
+        "spy_detail" => ClientMsg::SpyDetail { session_id: 3, child: "a8f8f27e2f359095d".into() },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
@@ -62,7 +65,7 @@ fn expected(name: &str) -> ClientMsg {
 #[test]
 fn client_messages_match_shared_fixture_in_both_directions() {
     let fx = fixture();
-    assert_eq!(fx.len(), 32, "every ClientMsg variant needs a fixture entry");
+    assert_eq!(fx.len(), 34, "every ClientMsg variant needs a fixture entry");
     for (name, json) in fx {
         let want = expected(&name);
         let parsed: ClientMsg =

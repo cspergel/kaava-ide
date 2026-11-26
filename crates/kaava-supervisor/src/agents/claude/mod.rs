@@ -5,6 +5,9 @@
 //! - [`link`]: the matcher, pure: what a tab's pid-file reads mean for its link;
 //! - [`watch`]: one change notification on `sessions/`, reading only Kaava's Claude children's files;
 //! - [`locate`]: a conversation's transcript, found by its id;
+//! - [`tail`], [`spy`], [`spy_watch`]: the Spy (its plan, `docs/plans/2026-11-26-agent-spy-status-bar.md`):
+//!   linked conversations' transcripts and subagents' meta files followed read-only, and what their
+//!   agents are doing sent to the UI;
 //! - [`worktree`]: isolated sessions, `claude --worktree <name>` (the one flag Kaava adds, for the
 //!   user's own "New isolated session").
 //!
@@ -21,6 +24,7 @@ pub mod pidfile;
 pub mod resume;
 // The Spy (the Spy plan, Tasks 2-4).
 pub mod spy;
+pub mod spy_watch;
 pub mod tail;
 pub mod transcript;
 pub mod watch;

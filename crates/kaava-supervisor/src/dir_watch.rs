@@ -22,7 +22,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Storage::FileSystem::{
-        FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FindCloseChangeNotification, FindFirstChangeNotificationW,
+        FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FindCloseChangeNotification, FindFirstChangeNotificationW,
         FindNextChangeNotification,
     },
     System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject},
@@ -35,10 +35,10 @@ struct Change(HANDLE);
 unsafe impl Send for Change {}
 
 impl Change {
-    fn open(dir: &Path) -> io::Result<Self> {
+    fn open(dir: &Path, filter: u32, subtree: bool) -> io::Result<Self> {
         let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: `wide` is NUL-terminated.
-        let h = unsafe { FindFirstChangeNotificationW(wide.as_ptr(), 0, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE) };
+        let h = unsafe { FindFirstChangeNotificationW(wide.as_ptr(), i32::from(subtree), filter) };
         if h == INVALID_HANDLE_VALUE || h.is_null() {
             return Err(io::Error::last_os_error());
         }
@@ -66,7 +66,25 @@ impl DirWatch {
     /// `degraded` from then on: a poll, as without a notification. An error if `dir` cannot be
     /// watched (it does not exist, say): then nothing runs.
     pub fn start(dir: &Path, fallback: Duration, degraded: Duration, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
-        let change = Change::open(dir)?;
+        Self::start_filtered(dir, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE, false, fallback, degraded, wake)
+    }
+
+    /// As [`Self::start`] over `dir` and every folder under it, also woken by a file's size changing
+    /// (an append): the Spy's, on a conversation's project folder. Its one handle is on `dir` itself,
+    /// so a folder under it can still be moved (Claude moves `<id>/` on a worktree's exit; a watch
+    /// inside it made that fail).
+    pub fn start_tree(dir: &Path, fallback: Duration, degraded: Duration, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
+        Self::start_filtered(dir, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE, true, fallback, degraded, wake)
+    }
+
+    /// As [`Self::start`], woken only when a folder in `dir` is made, renamed or removed (the Spy's,
+    /// on `projects/` while a conversation's project folder does not exist yet).
+    pub fn start_folders(dir: &Path, fallback: Duration, degraded: Duration, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
+        Self::start_filtered(dir, FILE_NOTIFY_CHANGE_DIR_NAME, false, fallback, degraded, wake)
+    }
+
+    fn start_filtered(dir: &Path, filter: u32, subtree: bool, fallback: Duration, degraded: Duration, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
+        let change = Change::open(dir, filter, subtree)?;
         // SAFETY: an unnamed manual-reset event, not signaled; checked, then owned.
         let stop = unsafe {
             let h = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());

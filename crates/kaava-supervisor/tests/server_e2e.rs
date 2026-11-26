@@ -152,7 +152,7 @@ async fn server_understands_every_message_of_the_shared_fixture() {
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { supervisor_version, features }) => {
             assert_eq!(supervisor_version, env!("CARGO_PKG_VERSION"));
-            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE, kaava_ipc::FEATURE_SNAPSHOT, kaava_ipc::FEATURE_SIGNALS, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE]);
+            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE, kaava_ipc::FEATURE_SNAPSHOT, kaava_ipc::FEATURE_SIGNALS, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY]);
         }
         other => panic!("expected welcome, got {other:?}"),
     }
@@ -216,6 +216,16 @@ async fn server_understands_every_message_of_the_shared_fixture() {
         Frame::Msg(ServerMsg::Sessions { .. }) => {}
         other => panic!("watch_links was answered: {other:?}"),
     }
+    // The Spy: watch_spy, with no Claude tab, is answered by nothing; a child nobody knows has no
+    // tool calls.
+    send(&mut c, &mut sent, "watch_spy", get("watch_spy")).await;
+    c.send(&ClientMsg::List).await;
+    match c.next().await {
+        Frame::Msg(ServerMsg::Sessions { .. }) => {}
+        other => panic!("watch_spy was answered: {other:?}"),
+    }
+    send(&mut c, &mut sent, "spy_detail", get("spy_detail")).await;
+    assert_eq!(c.expect(|m| matches!(m, ServerMsg::SpyDetail { .. })).await, ServerMsg::SpyDetail { session_id: 3, child: "a8f8f27e2f359095d".into(), tools: vec![] });
 
     // Isolated sessions: pointed at a missing folder, the spawn is refused before anything starts;
     // an answer about a repository never asked about is refused, and writes nothing.

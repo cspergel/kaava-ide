@@ -33,5 +33,7 @@
   { "name": "spawn_isolated", "json": { "type": "spawn_isolated", "cwd": "C:\\work\\App", "name": "Fix the lint", "cols": 120, "rows": 40 } },
   { "name": "spawn_isolated_unnamed", "json": { "type": "spawn_isolated", "cwd": "C:\\work\\App", "cols": 120, "rows": 40 } },
   { "name": "ignore_worktrees", "json": { "type": "ignore_worktrees", "path": "C:\\work\\App", "add": true } },
-  { "name": "brief",        "json": { "type": "brief", "session_id": 3 } }
+  { "name": "brief",        "json": { "type": "brief", "session_id": 3 } },
+  { "name": "watch_spy",    "json": { "type": "watch_spy" } },
+  { "name": "spy_detail",   "json": { "type": "spy_detail", "session_id": 3, "child": "a8f8f27e2f359095d" } }
 ]
