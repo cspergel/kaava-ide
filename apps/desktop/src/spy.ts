@@ -101,7 +101,7 @@ export const CHILD_WORD: Record<SpyChildState, string> = { working: 'Working', d
 /** A `spy`'s children as the rail keeps them; a child that did not change keeps its object (`prev`'s). */
 export function childrenOf(spy: SpyInfo, prev: readonly ChildAgent[] = []): readonly ChildAgent[] {
   const before = new Map(prev.map((c) => [c.id, c]));
-  return spy.children.map((c) => {
+  const list = spy.children.map((c) => {
     const next: ChildAgent = {
       id: c.id, name: c.name, role: c.kind, word: CHILD_WORD[c.state], state: c.state, tools: c.tools, since: c.started_at, depth: c.depth,
       ...(c.last_tool ? { detail: toolWords(c.last_tool) } : {}),
@@ -113,6 +113,8 @@ export function childrenOf(spy: SpyInfo, prev: readonly ChildAgent[] = []): read
     const old = before.get(c.id);
     return old && sameChild(old, next) ? old : next;
   });
+  // Nothing changed: the same list, so nothing that shows it renders again.
+  return list.length === prev.length && list.every((c, i) => c === prev[i]) ? prev : list;
 }
 
 function sameChild(a: ChildAgent, b: ChildAgent): boolean {

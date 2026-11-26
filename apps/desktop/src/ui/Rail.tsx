@@ -15,6 +15,7 @@
 // shows its terminal and opens its detail (SpyDetail, its own chunk) over the rail only.
 import { Component, type JSX } from 'preact';
 import { useState } from 'preact/hooks';
+import { useComputed } from '@preact/signals';
 import { CHILD_WORD, callsWords, leadLine } from '../spy';
 import { programLabel } from '../state/agents';
 import { chipColour } from '../state/chips';
@@ -42,8 +43,13 @@ function whereShown(store: Store, id: number): string | null {
   return at < 0 ? null : `Pane ${at + 1}`;
 }
 
-/** How often each child row rendered (a test's counter: a child that did not change is not rendered again). */
-export const railCounters = { kid: 0 };
+/**
+ * How often each child row and each terminal's card rendered (tests' counters: a child that did not
+ * change is not rendered again, and a terminal's Spy update renders its own card only).
+ */
+export const railCounters = { kid: 0, card: 0 };
+
+const NO_KIDS: readonly ChildAgent[] = [];
 
 /** A child's state as the shared vocabulary's glyph (DESIGN §7): lost is ended, unknown is idle. */
 const KID_GLYPH: Record<NonNullable<ChildAgent['state']>, SessionState> = { working: 'working', done: 'done', failed: 'failed', lost: 'ended', unknown: 'idle' };
@@ -136,7 +142,12 @@ function Kids({ facts, kids, lead, open }: { facts: SessionFacts; kids: readonly
   );
 }
 
-function SessionCard({ store, actions, facts, view, shown, kids }: Props & { facts: SessionFacts; view: SessionView | undefined; shown: boolean; kids: readonly ChildAgent[] }): JSX.Element {
+function SessionCard({ store, actions, facts, view, shown }: Props & { facts: SessionFacts; view: SessionView | undefined; shown: boolean }): JSX.Element {
+  railCounters.card++;
+  // Its own agents and lead, each a computed of its own: another terminal's Spy update (the maps
+  // change) leaves this card alone unless its own entry changed (main.ts keeps an unchanged one).
+  const kids = useComputed(() => store.children.value.get(facts.id) ?? NO_KIDS).value;
+  const lead = useComputed(() => store.spy.value.get(facts.id)).value;
   const state = view?.state ?? 'starting';
   const word = view?.word ?? 'Starting';
   const menuOpen = store.overlay.value?.kind === 'session' && store.overlay.value.session === facts.id;
@@ -147,7 +158,7 @@ function SessionCard({ store, actions, facts, view, shown, kids }: Props & { fac
   const where = whereShown(store, facts.id);
   // The Spy's line: what its own agent does now, and its subagents counted. `Waiting: …` only
   // while the terminal already says Needs you: it explains, it never raises one.
-  const spyLine = leadLine(store.spy.value.get(facts.id), state === 'needsYou');
+  const spyLine = leadLine(lead, state === 'needsYou');
   const open = (kid: ChildAgent, row: HTMLElement): void => {
     actions.activate(facts.id);
     const railEl = row.closest('.rail') ?? row;
@@ -193,7 +204,7 @@ function SessionCard({ store, actions, facts, view, shown, kids }: Props & { fac
           <Icon name="more" />
         </button>
       </div>
-      <Kids facts={facts} kids={kids} lead={store.spy.value.get(facts.id)} open={open} />
+      <Kids facts={facts} kids={kids} lead={lead} open={open} />
     </li>
   );
 }
@@ -205,7 +216,6 @@ export function Rail({ store, actions }: Props): JSX.Element {
   // Grouped by terminal, in chip order.
   const sessions = store.sessions.value.filter((s) => s.project === current && !s.orphan).sort((a, b) => a.chip - b.chip);
   const recent = current === null ? [] : (view.recent.get(current) ?? []);
-  const children = store.children.value;
   return (
     <>
       <h2>{name ? `Sessions in ${name}` : 'Sessions'}</h2>
@@ -215,7 +225,7 @@ export function Rail({ store, actions }: Props): JSX.Element {
         ) : (
           <ul class="cards" aria-label="Terminals and their agents">
             {sessions.map((s) => (
-              <SessionCard key={s.id} store={store} actions={actions} facts={s} view={view.sessions.get(s.id)} shown={store.shown.value === s.id} kids={children.get(s.id) ?? []} />
+              <SessionCard key={s.id} store={store} actions={actions} facts={s} view={view.sessions.get(s.id)} shown={store.shown.value === s.id} />
             ))}
           </ul>
         )}

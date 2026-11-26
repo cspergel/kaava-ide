@@ -7,15 +7,20 @@
 //!   nothing else (a `.tmp` is Claude mid-write; another program's `agent-<hex>.jsonl` in the
 //!   project folder is never a child, S11). Each file is read only when its size or write time
 //!   changed, by a [`Tail`] or one shared open of the meta file.
-//! - **When** ([`SpyWatch`]): one change notification ([`DirWatch`]) on the transcript's folder and
-//!   everything under it (its `subagents/` included), its only handle on that folder: never one
-//!   inside `<id>/`, which Claude moves on a worktree's exit (a watch there made the move fail). A
-//!   notification marks the sessions of that folder due
-//!   [`DEBOUNCE`] later, and no sooner than [`COALESCE`] after their last message: at most 4 a
-//!   second per session, and none while nothing changes. No timer runs while nothing changes,
-//!   but for a tab whose transcript is not there yet (no prompt yet, and no folder to watch),
-//!   looked at every [`LOOK`], and a launched subagent whose folder is not there yet, looked at
-//!   every [`DEBOUNCE`] for [`LOOK_FOR`].
+//! - **When** ([`SpyWatch`]): one watch per project folder, shared by every session in it
+//!   (`ReadDirectoryChangesW`, `repo::fs_watch`: it names what changed), its only handle on that
+//!   folder: never one inside `<id>/`, which Claude moves on a worktree's exit. Its filter
+//!   ([`classify`]) keeps only the tracked conversations' own files and drops the rest (the
+//!   plugin's transcripts, `tool-results/`, a `.tmp`) before anything wakes; it tells each session
+//!   what changed ([`hint`]), and the read takes only that part. A read comes [`DEBOUNCE`] after a
+//!   change, and no sooner than [`COALESCE`] after the last one, or [`MINOR_EVERY`] when only a
+//!   child's transcript changed.
+//! - **Messages:** a state change ([`significant`]: a child come or gone, its state, the folded
+//!   counts, the plan, what the session waits for) is sent at once, no sooner than [`COALESCE`]
+//!   after the last message; counts and calls at most once every [`MINOR_EVERY`]; nothing while
+//!   nothing changes (gate A1 measured the older 4-a-second rate as the cost). No timer runs while
+//!   nothing changes, but for a tab whose project folder is not there yet (watched through
+//!   `projects/` for new folders) or that has nothing to watch (looked at every [`LOOK`]).
 //! - **Follows the link:** a new conversation (`/clear`, `/resume`) starts a new [`Spy`] on the new
 //!   transcript; a transcript that moved (a worktree's exit) is found again by its id.
 //! - **At the process's end:** one last read, every unfinished child `lost`, the watches stopped.
@@ -35,12 +40,19 @@ use super::{
     spy::{MetaRead, Spy, parse_meta},
     tail::{Tail, open_shared},
 };
-use crate::{backlog::Backlog, dir_watch::DirWatch};
+use crate::{
+    backlog::Backlog,
+    dir_watch::DirWatch,
+    repo::fs_watch::{FsWatcher, GONE, OVERFLOW, WatchId},
+};
 
 /// From a notification to the read.
 pub const DEBOUNCE: Duration = Duration::from_millis(100);
-/// The least time between two messages of one session.
+/// The least time between two messages (or reads) of one session when its state changed.
 pub const COALESCE: Duration = Duration::from_millis(250);
+/// The least time between two messages (or reads) of one session when only counts and calls changed
+/// (a child's or the lead's call, a tool count): the A1 gate's load measured them as the cost.
+pub const MINOR_EVERY: Duration = Duration::from_secs(1);
 /// How often a tab with no transcript to watch yet is looked at.
 pub const LOOK: Duration = Duration::from_secs(2);
 /// How long a launched subagent's missing folder is looked for.
@@ -161,6 +173,20 @@ impl Reader {
 
     /// Reads whatever changed (see the module docs).
     pub fn refresh(&mut self) {
+        self.refresh_parts(true, true);
+    }
+
+    /// Reads what changed of the lead's transcript (`lead`) and of the subagents' folder (`subs`).
+    pub fn refresh_parts(&mut self, lead: bool, subs: bool) {
+        if lead {
+            self.refresh_lead();
+        }
+        if subs {
+            self.refresh_subs();
+        }
+    }
+
+    fn refresh_lead(&mut self) {
         if self.lead.as_ref().is_none_or(|t| !t.exists()) {
             if self.lead.is_some() {
                 self.searched = false; // moved: search by id
@@ -177,6 +203,9 @@ impl Reader {
             edited(&batch.events, &mut self.edits);
             self.spy.lead(&batch.events);
         }
+    }
+
+    fn refresh_subs(&mut self) {
         let Some(dir) = self.subagents() else { return };
         let Ok(entries) = std::fs::read_dir(&dir) else { return };
         for e in entries.flatten() {
@@ -251,13 +280,71 @@ pub fn child_file(name: &str) -> Option<(&str, ChildFile)> {
     (!id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then_some((id, kind))
 }
 
+/// What changed in a conversation's files, as the folder watch named it.
+pub mod hint {
+    /// The lead's transcript (or the conversation's folder: a move).
+    pub const LEAD: u32 = 1;
+    /// A subagent's meta file, or the `subagents/` folder itself.
+    pub const META: u32 = 2;
+    /// A subagent's own transcript.
+    pub const CHILD: u32 = 4;
+    /// Anything (a first read, an overflow, a look with no notification).
+    pub const ALL: u32 = LEAD | META | CHILD;
+}
+
+/// What a change at `rel` (a path under a project folder, `\`-separated, as Windows names it)
+/// means for the conversations `convs` there: the conversation and [`hint`] bits, or nothing (the
+/// plugin's transcripts, `tool-results/`, a `.tmp` Claude is still writing: dropped before they
+/// wake anything).
+pub fn classify(rel: &str, convs: &[String]) -> Option<(usize, u32)> {
+    let mut parts = rel.split('\\');
+    let first = parts.next()?;
+    let (second, third, more) = (parts.next(), parts.next(), parts.next());
+    if more.is_some() {
+        return None;
+    }
+    let lead = first.strip_suffix(".jsonl");
+    let conv = lead.unwrap_or(first);
+    let at = convs.iter().position(|c| c == conv)?;
+    let bits = match (lead.is_some(), second, third) {
+        (true, None, _) => hint::LEAD,
+        (false, None, _) => hint::LEAD | hint::META,
+        (false, Some("subagents"), None) => hint::META,
+        (false, Some("subagents"), Some(name)) => match child_file(name)?.1 {
+            ChildFile::Meta => hint::META,
+            ChildFile::Transcript => hint::CHILD,
+        },
+        _ => return None,
+    };
+    Some((at, bits))
+}
+
+/// Whether `new` says something `old` didn't in what the rail must show at once: a child come or
+/// gone, a child's state or place, the folded counts, the plan, what the session waits for. A tool
+/// count, a child's last call or the lead's call now is not: it waits for [`MINOR_EVERY`].
+pub fn significant(old: &SpyState, new: &SpyState) -> bool {
+    old.children.len() != new.children.len()
+        || old.children.iter().zip(&new.children).any(|(a, b)| a.id != b.id || a.state != b.state || a.depth != b.depth || a.parent != b.parent || a.name != b.name)
+        || old.folded != new.folded
+        || old.plan != new.plan
+        || old.lead.tool.as_ref().and_then(|t| t.waiting.as_ref()) != new.lead.tool.as_ref().and_then(|t| t.waiting.as_ref())
+}
+
 struct Tracked {
     reader: Reader,
+    /// Its `projects/` watch for new folders, while its own project folder is not there yet.
     watches: Vec<((PathBuf, Watch), DirWatch)>,
+    /// The project folder whose shared watch covers it.
+    tree: Option<PathBuf>,
     /// A notification came: read then.
     due: Option<Instant>,
+    /// What the notifications since the last read named ([`hint`]).
+    hint: u32,
     /// Looked at then with no notification (nothing to watch yet, or a subagent's folder awaited).
     poll_at: Option<Instant>,
+    /// A state held back (only minor changes, [`MINOR_EVERY`] not over): sent then.
+    send_at: Option<Instant>,
+    last_read: Option<Instant>,
     last_sent: Option<Instant>,
     sent: Option<SpyState>,
     /// The process ended (Unix ms): one last read, then it is dropped.
@@ -268,21 +355,34 @@ struct Tracked {
 
 impl Tracked {
     fn new(reader: Reader) -> Self {
-        Self { reader, watches: Vec::new(), due: Some(Instant::now()), poll_at: None, last_sent: None, sent: None, ending: None, look_until: None }
+        Self { reader, watches: Vec::new(), tree: None, due: Some(Instant::now()), hint: hint::ALL, poll_at: None, send_at: None, last_read: None, last_sent: None, sent: None, ending: None, look_until: None }
     }
 
     fn next(&self) -> Option<Instant> {
-        [self.due, self.poll_at].into_iter().flatten().min()
+        [self.due, self.poll_at, self.send_at].into_iter().flatten().min()
     }
+}
+
+/// A project folder's shared watch: the conversations it covers, and what each changed since the
+/// watch thread last said.
+#[derive(Default)]
+struct Folder {
+    convs: Vec<String>,
+    hits: Vec<(String, u32)>,
 }
 
 #[derive(Default)]
 struct State {
     tracked: HashMap<SessionId, Tracked>,
+    /// One watch per project folder, whatever the number of its sessions.
+    trees: HashMap<PathBuf, (WatchId, Arc<Mutex<Folder>>)>,
     started: bool,
     stop: bool,
     /// Files read by readers already dropped (a test's counter).
     reads_done: u64,
+    /// Reads (refreshes) and messages so far (tests' counters).
+    refreshes: u64,
+    sends: u64,
 }
 
 /// Told each session's new state (outside the watch's lock).
@@ -297,11 +397,14 @@ pub struct SpyWatch {
     wake: Condvar,
     report: Report,
     on_edit: Mutex<Option<EditHook>>,
+    /// The folder watches (`ReadDirectoryChangesW`, named changes), made on first use. Added and
+    /// removed only outside `state`'s lock: its thread takes that lock to tell a change.
+    fs: std::sync::OnceLock<Arc<FsWatcher>>,
 }
 
 impl SpyWatch {
     pub fn new(report: Report) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::default(), wake: Condvar::new(), report, on_edit: Mutex::default() })
+        Arc::new(Self { state: Mutex::default(), wake: Condvar::new(), report, on_edit: Mutex::default(), fs: std::sync::OnceLock::new() })
     }
 
     /// From now on, `hook` is told each file the sessions' edit calls name.
@@ -317,6 +420,7 @@ impl SpyWatch {
         match st.tracked.get_mut(&id) {
             Some(t) if t.reader.conversation() == conversation => {
                 t.reader.set_cwd(cwd);
+                t.hint = hint::ALL;
                 t.due.get_or_insert_with(Instant::now);
             }
             _ => {
@@ -341,13 +445,14 @@ impl SpyWatch {
     /// What tab `id`'s pid file says it waits for, or nothing.
     pub fn waiting(&self, id: SessionId, what: Option<String>) {
         let mut st = self.state.lock().unwrap();
-        if let Some(t) = st.tracked.get_mut(&id)
-            && t.reader.spy.waiting(what)
-        {
-            mark(t, Instant::now());
-        }
+        let woke = match st.tracked.get_mut(&id) {
+            Some(t) => t.reader.spy.waiting(what) && mark(t, Instant::now(), 0),
+            None => false,
+        };
         drop(st);
-        self.wake.notify_one();
+        if woke {
+            self.wake.notify_one();
+        }
     }
 
     /// Tab `id`'s process ended at `at` (Unix ms).
@@ -355,6 +460,7 @@ impl SpyWatch {
         let mut st = self.state.lock().unwrap();
         if let Some(t) = st.tracked.get_mut(&id) {
             t.ending = Some(at);
+            t.hint = hint::ALL;
             t.due = Some(Instant::now());
         }
         drop(st);
@@ -372,18 +478,36 @@ impl SpyWatch {
         st.reads_done + st.tracked.values().map(|t| t.reader.reads()).sum::<u64>()
     }
 
-    /// Change notifications armed now (a test's view: none once every tab has ended).
+    /// Reads (refreshes of a session's files) and messages so far (tests).
+    pub fn counts(&self) -> (u64, u64) {
+        let st = self.state.lock().unwrap();
+        (st.refreshes, st.sends)
+    }
+
+    /// Change notifications armed now: the shared folder watches and the new-folder ones (a test's
+    /// view: none once every tab has ended).
     pub fn watches(&self) -> usize {
-        self.state.lock().unwrap().tracked.values().map(|t| t.watches.len()).sum()
+        let st = self.state.lock().unwrap();
+        st.trees.len() + st.tracked.values().map(|t| t.watches.len()).sum::<usize>()
     }
 
     pub fn stop(&self) {
         let mut st = self.state.lock().unwrap();
         st.stop = true;
         let watches: Vec<_> = st.tracked.values_mut().flat_map(|t| std::mem::take(&mut t.watches)).collect();
+        let trees: Vec<WatchId> = st.trees.drain().map(|(_, (w, _))| w).collect();
         drop(st);
         drop(watches);
+        if let Some(fs) = self.fs.get() {
+            for w in trees {
+                fs.remove(w);
+            }
+        }
         self.wake.notify_one();
+    }
+
+    fn fs(&self) -> &Arc<FsWatcher> {
+        self.fs.get_or_init(|| Arc::new(FsWatcher::new()))
     }
 
     fn run(self: Arc<Self>) {
@@ -398,37 +522,63 @@ impl SpyWatch {
             let mut gone = Vec::new();
             let mut dropped: Vec<((PathBuf, Watch), DirWatch)> = Vec::new();
             let mut edits = Vec::new();
+            let mut refreshes = 0;
             for (&id, t) in st.tracked.iter_mut() {
                 if !t.next().is_some_and(|d| d <= now) {
                     continue;
                 }
-                t.due = None;
-                t.poll_at = None;
-                t.reader.refresh();
-                edits.extend(t.reader.take_edits());
-                if let Some(at) = t.ending {
-                    t.reader.spy.ended(at);
-                    gone.push(id);
-                }
-                dropped.extend(rewatch(&me, id, t));
-                // Looked at again with no notification: a subagent's folder awaited (for
-                // LOOK_FOR at most), or a tab with nothing to watch yet.
-                if t.ending.is_none() && t.watches.is_empty() && t.reader.expects_folder() {
-                    let until = *t.look_until.get_or_insert(now + LOOK_FOR);
-                    t.poll_at = (now < until).then_some(now + DEBOUNCE);
-                } else {
-                    t.look_until = None;
-                }
-                if t.ending.is_none() && t.watches.is_empty() && t.poll_at.is_none() {
-                    t.poll_at = Some(now + LOOK);
+                let read = t.due.is_some_and(|d| d <= now) || t.poll_at.is_some_and(|p| p <= now);
+                if read {
+                    let h = std::mem::take(&mut t.hint);
+                    t.due = None;
+                    t.poll_at = None;
+                    t.last_read = Some(now);
+                    refreshes += 1;
+                    // What the watch named, only: a lead's call reads the lead, a child's the
+                    // subagents' folder. Nothing named (a look, a fact): everything.
+                    let h = if h == 0 { hint::ALL } else { h };
+                    t.reader.refresh_parts(h & hint::LEAD != 0, h & (hint::META | hint::CHILD) != 0);
+                    edits.extend(t.reader.take_edits());
+                    if let Some(at) = t.ending {
+                        t.reader.spy.ended(at);
+                        gone.push(id);
+                    }
+                    dropped.extend(rewatch(&me, id, t));
+                    // Looked at again with no notification: a subagent's folder awaited (for
+                    // LOOK_FOR at most), or a tab with nothing to watch yet.
+                    let watched = t.tree.is_some() || !t.watches.is_empty();
+                    if t.ending.is_none() && !watched && t.reader.expects_folder() {
+                        let until = *t.look_until.get_or_insert(now + LOOK_FOR);
+                        t.poll_at = (now < until).then_some(now + DEBOUNCE);
+                    } else {
+                        t.look_until = None;
+                    }
+                    if t.ending.is_none() && !watched && t.poll_at.is_none() {
+                        t.poll_at = Some(now + LOOK);
+                    }
                 }
                 let state = t.reader.spy.state();
-                if t.sent.as_ref() != Some(&state) {
-                    t.sent = Some(state.clone());
-                    t.last_sent = Some(now);
-                    out.push((id, state));
+                if t.sent.as_ref() == Some(&state) {
+                    t.send_at = None;
+                    continue;
+                }
+                // A state change at once (no sooner than COALESCE after the last message); counts
+                // and calls at most once every MINOR_EVERY.
+                let urgent = t.ending.is_some() || t.sent.as_ref().is_none_or(|old| significant(old, &state));
+                // The last state of an ended session goes now: its entry is dropped in this pass.
+                let earliest = t.last_sent.filter(|_| t.ending.is_none()).map(|l| l + if urgent { COALESCE } else { MINOR_EVERY });
+                match earliest {
+                    Some(e) if e > now => t.send_at = Some(t.send_at.map_or(e, |s| s.min(e))),
+                    _ => {
+                        t.send_at = None;
+                        t.sent = Some(state.clone());
+                        t.last_sent = Some(now);
+                        out.push((id, state));
+                    }
                 }
             }
+            st.refreshes += refreshes;
+            st.sends += out.len() as u64;
             let mut ended = Vec::new();
             for id in gone {
                 if let Some(t) = st.tracked.remove(&id) {
@@ -436,11 +586,36 @@ impl SpyWatch {
                     ended.push(t);
                 }
             }
-            if !out.is_empty() || !dropped.is_empty() || !ended.is_empty() || !edits.is_empty() {
+            let (add, remove) = trees_wanted(&mut st);
+            if !out.is_empty() || !dropped.is_empty() || !ended.is_empty() || !edits.is_empty() || !add.is_empty() || !remove.is_empty() {
                 drop(st);
-                // Watches are dropped outside the lock: a watch's thread takes it to notify.
+                // Watches are dropped, added and removed outside the lock: a watch's thread takes it
+                // to notify.
                 drop(dropped);
                 drop(ended);
+                let fs = Arc::clone(self.fs());
+                for w in remove {
+                    fs.remove(w);
+                }
+                let mut added = Vec::new();
+                for (dir, folder) in add {
+                    let (f1, f2, me2, d2) = (Arc::clone(&folder), Arc::clone(&folder), me.clone(), dir.clone());
+                    let filter: crate::repo::fs_watch::Classify = Box::new(move |rel| {
+                        let mut f = f1.lock().unwrap();
+                        let Some((at, bits)) = classify(rel, &f.convs) else { return 0 };
+                        let conv = f.convs[at].clone();
+                        f.hits.push((conv, bits));
+                        bits
+                    });
+                    let on_change: crate::repo::fs_watch::OnChange = Box::new(move |bits| {
+                        let hits = std::mem::take(&mut f2.lock().unwrap().hits);
+                        notify(&me2, &d2, bits, &hits);
+                    });
+                    match fs.add(&dir, filter, on_change) {
+                        Ok(w) => added.push((dir, Some(w), folder)),
+                        Err(_) => added.push((dir, None, folder)),
+                    }
+                }
                 for (id, s) in out {
                     (self.report)(id, s);
                 }
@@ -451,6 +626,22 @@ impl SpyWatch {
                     }
                 }
                 st = self.state.lock().unwrap();
+                for (dir, w, folder) in added {
+                    let now = Instant::now();
+                    let Some(w) = w else {
+                        // Not watchable (gone since): looked at again in a while, not at once.
+                        for t in st.tracked.values_mut().filter(|t| t.tree.as_ref() == Some(&dir)) {
+                            t.tree = None;
+                            t.poll_at = Some(now + LOOK);
+                        }
+                        continue;
+                    };
+                    // Read once more: a change between the read and the watch's arming is not lost.
+                    for t in st.tracked.values_mut().filter(|t| t.tree.as_ref() == Some(&dir)) {
+                        mark(t, now, hint::ALL);
+                    }
+                    st.trees.insert(dir, (w, folder));
+                }
                 continue;
             }
             let now = Instant::now();
@@ -466,22 +657,56 @@ impl SpyWatch {
     }
 }
 
-/// A notification (or a fact) for `t`: read [`DEBOUNCE`] from now, and no sooner than
-/// [`COALESCE`] after its last message.
-fn mark(t: &mut Tracked, now: Instant) {
-    if t.due.is_none() {
-        let mut at = now + DEBOUNCE;
-        if let Some(last) = t.last_sent {
-            at = at.max(last + COALESCE);
+/// The shared folder watches the tracked sessions need now: the ones to add (with the
+/// conversations each covers) and to remove; the conversation lists of the ones kept, brought up to
+/// date (the watch's filter reads them).
+#[allow(clippy::type_complexity)]
+fn trees_wanted(st: &mut State) -> (Vec<(PathBuf, Arc<Mutex<Folder>>)>, Vec<WatchId>) {
+    let mut want: HashMap<PathBuf, Vec<String>> = HashMap::new();
+    for t in st.tracked.values().filter(|t| t.ending.is_none()) {
+        if let Some(dir) = &t.tree {
+            want.entry(dir.clone()).or_default().push(t.reader.conversation().to_owned());
         }
-        t.due = Some(at);
+    }
+    let gone: Vec<PathBuf> = st.trees.keys().filter(|d| !want.contains_key(*d)).cloned().collect();
+    let remove = gone.into_iter().filter_map(|d| st.trees.remove(&d)).map(|(w, _)| w).collect();
+    let mut add = Vec::new();
+    for (dir, convs) in want {
+        match st.trees.get(&dir) {
+            Some((_, folder)) => folder.lock().unwrap().convs = convs,
+            None => add.push((dir, Arc::new(Mutex::new(Folder { convs, hits: Vec::new() })))),
+        }
+    }
+    (add, remove)
+}
+
+/// A notification (or a fact) for `t`, naming `bits` ([`hint`]; 0: a fact, nothing to read but
+/// the state): read [`DEBOUNCE`] from now, and no sooner than [`COALESCE`] after the last read, or
+/// [`MINOR_EVERY`] when only a child's transcript changed (its calls and counts). Whether the watch
+/// thread must wake for it (a read newly due).
+fn mark(t: &mut Tracked, now: Instant, bits: u32) -> bool {
+    t.hint |= bits;
+    let pace = if t.hint & !hint::CHILD == 0 && t.hint != 0 { MINOR_EVERY } else { COALESCE };
+    let mut at = now + DEBOUNCE;
+    if let Some(last) = t.last_read {
+        at = at.max(last + pace);
+    }
+    match t.due {
+        Some(d) if d <= at => false,
+        _ => {
+            t.due = Some(at);
+            true
+        }
     }
 }
 
-/// The watches `t` needs now: its folders' (added as they appear), none once it is ending. The
-/// ones it no longer needs are returned, to be dropped outside the lock.
+/// `t`'s watches now: its project folder's shared watch (`t.tree`, made by the run loop), or, while
+/// that folder is not there yet, a watch on `projects/` for new folders. None once it is ending.
+/// The new-folder watches it no longer needs are returned, to be dropped outside the lock.
 fn rewatch(me: &Weak<SpyWatch>, id: SessionId, t: &mut Tracked) -> Vec<((PathBuf, Watch), DirWatch)> {
     let want = if t.ending.is_some() { Vec::new() } else { t.reader.folders() };
+    t.tree = want.iter().find(|(_, h)| *h == Watch::Tree).map(|(p, _)| p.clone());
+    let want: Vec<(PathBuf, Watch)> = want.into_iter().filter(|(_, h)| *h == Watch::NewFolders).collect();
     let (keep, stale): (Vec<_>, Vec<_>) = std::mem::take(&mut t.watches).into_iter().partition(|(p, _)| want.contains(p));
     t.watches = keep;
     for (dir, how) in want {
@@ -489,28 +714,46 @@ fn rewatch(me: &Weak<SpyWatch>, id: SessionId, t: &mut Tracked) -> Vec<((PathBuf
             continue;
         }
         let me = me.clone();
-        let wake = move || notify(&me, id);
-        let w = match how {
-            Watch::Tree => DirWatch::start_tree(&dir, FALLBACK, FALLBACK, wake),
-            Watch::NewFolders => DirWatch::start_folders(&dir, FALLBACK, FALLBACK, wake),
-        };
-        if let Ok(w) = w {
+        if let Ok(w) = DirWatch::start_folders(&dir, FALLBACK, FALLBACK, move || notify_one(&me, id)) {
             t.watches.push(((dir, how), w));
         }
     }
     stale
 }
 
-fn notify(me: &Weak<SpyWatch>, id: SessionId) {
-    if let Some(w) = me.upgrade() {
-        let mut st = w.state.lock().unwrap();
-        if let Some(t) = st.tracked.get_mut(&id) {
-            mark(t, Instant::now());
+/// The shared watch of project folder `dir` saw `hits` (each a conversation and what changed), or
+/// lost track (`bits` has [`OVERFLOW`] or [`GONE`]: every conversation there is read in full).
+fn notify(me: &Weak<SpyWatch>, dir: &Path, bits: u32, hits: &[(String, u32)]) {
+    let Some(w) = me.upgrade() else { return };
+    let mut st = w.state.lock().unwrap();
+    let now = Instant::now();
+    let mut woke = false;
+    let all = bits & (OVERFLOW | GONE) != 0;
+    for t in st.tracked.values_mut().filter(|t| t.tree.as_deref() == Some(dir)) {
+        let mine = hits.iter().filter(|(c, _)| c == t.reader.conversation()).fold(0, |a, (_, b)| a | b);
+        let named = if all { hint::ALL } else { mine };
+        if named != 0 {
+            woke |= mark(t, now, named);
         }
-        drop(st);
+    }
+    drop(st);
+    if woke {
         w.wake.notify_one();
     }
 }
+
+/// `projects/` saw a folder made: session `id` looks for its own again.
+fn notify_one(me: &Weak<SpyWatch>, id: SessionId) {
+    if let Some(w) = me.upgrade() {
+        let mut st = w.state.lock().unwrap();
+        let woke = st.tracked.get_mut(&id).is_some_and(|t| mark(t, Instant::now(), hint::ALL));
+        drop(st);
+        if woke {
+            w.wake.notify_one();
+        }
+    }
+}
+
 /// FILETIME ticks (100 ns since 1601) in Unix milliseconds.
 pub fn filetime_ms(ticks: u64) -> Option<u64> {
     ticks.checked_sub(116_444_736_000_000_000).map(|t| t / 10_000)
@@ -613,6 +856,8 @@ impl SpyHub {
 
 #[cfg(test)]
 mod tests {
+    use kaava_ipc::ChildState;
+
     use super::*;
 
     #[test]
@@ -659,17 +904,67 @@ mod tests {
     }
 
     #[test]
-    fn a_notification_is_read_after_the_debounce_and_after_the_coalescing() {
+    fn a_read_comes_after_the_debounce_and_its_pace() {
         let mut t = Tracked::new(Reader::new(Path::new("C:\\none"), "c", None, None));
-        t.due = None;
+        (t.due, t.hint) = (None, 0);
         let now = Instant::now();
-        mark(&mut t, now);
+        assert!(mark(&mut t, now, hint::LEAD));
         assert_eq!(t.due, Some(now + DEBOUNCE));
-        mark(&mut t, now + Duration::from_millis(50));
-        assert_eq!(t.due, Some(now + DEBOUNCE), "a second notification does not push it back");
-        t.due = None;
-        t.last_sent = Some(now);
-        mark(&mut t, now + Duration::from_millis(10));
-        assert_eq!(t.due, Some(now + COALESCE), "no sooner than 250 ms after the last message");
+        assert!(!mark(&mut t, now + Duration::from_millis(50), hint::LEAD), "a second notification wakes nothing");
+        assert_eq!(t.due, Some(now + DEBOUNCE), "and does not push it back");
+        // After a read: a lead's change no sooner than 250 ms after it; a child's only, 1 s.
+        (t.due, t.hint, t.last_read) = (None, 0, Some(now));
+        mark(&mut t, now + Duration::from_millis(10), hint::CHILD);
+        assert_eq!(t.due, Some(now + MINOR_EVERY), "a child's calls: once a second");
+        assert!(mark(&mut t, now + Duration::from_millis(20), hint::META), "a meta file brings it forward");
+        assert_eq!(t.due, Some(now + COALESCE));
+    }
+
+    /// The folder watch's filter: a tracked conversation's lead, meta files and subagent
+    /// transcripts, each its hint; anything else dropped before it wakes anything.
+    #[test]
+    fn the_filter_keeps_only_tracked_conversations_files() {
+        let convs = vec!["c1".to_owned(), "c2".to_owned()];
+        assert_eq!(classify("c1.jsonl", &convs), Some((0, hint::LEAD)));
+        assert_eq!(classify("c2\\subagents\\agent-a1.meta.json", &convs), Some((1, hint::META)));
+        assert_eq!(classify("c2\\subagents\\agent-a1.jsonl", &convs), Some((1, hint::CHILD)));
+        assert_eq!(classify("c2\\subagents", &convs), Some((1, hint::META)));
+        assert_eq!(classify("c1", &convs), Some((0, hint::LEAD | hint::META)), "the folder itself: a move");
+        for drop in ["agent-1a2b3c4.jsonl", "ff2a0f5f-7243-4497-aea1-9e06b7773326.jsonl", "c3.jsonl", "c1\\subagents\\agent-a1.meta.json.tmp", "c1\\tool-results\\toolu_1.txt", "c1\\subagents\\x\\y", "memory\\notes.md", "c1.jsonl.tmp"] {
+            assert_eq!(classify(drop, &convs), None, "{drop}");
+        }
+    }
+
+    fn state(children: &[(&str, ChildState, u32)]) -> SpyState {
+        SpyState {
+            children: children
+                .iter()
+                .map(|(id, st, tools)| kaava_ipc::Child { id: (*id).into(), kind: kaava_ipc::ChildKind::Subagent, name: format!("Job {id}"), agent_type: None, model: None, state: *st, started_at: 1, finished_at: None, tools: *tools, last_tool: None, depth: 1, parent: None, branch: None })
+                .collect(),
+            ..SpyState::default()
+        }
+    }
+
+    /// What is sent at once, and what waits a second.
+    #[test]
+    fn a_state_change_is_significant_and_a_count_is_not() {
+        let base = state(&[("a", ChildState::Working, 3)]);
+        assert!(!significant(&base, &state(&[("a", ChildState::Working, 4)])), "a tool count");
+        let mut call = base.clone();
+        call.children[0].last_tool = Some(ToolNow { name: "Read".into(), target: Some("x".into()), since: 1, waiting: None });
+        call.lead.tools = 9;
+        call.lead.tool = Some(ToolNow { name: "Bash".into(), target: Some("ls".into()), since: 1, waiting: None });
+        assert!(!significant(&base, &call), "calls");
+        assert!(significant(&base, &state(&[("a", ChildState::Done, 3)])), "a state");
+        assert!(significant(&base, &state(&[("a", ChildState::Working, 3), ("b", ChildState::Working, 0)])), "a new child");
+        let mut folded = base.clone();
+        folded.folded.done = 1;
+        assert!(significant(&base, &folded));
+        let mut waits = call.clone();
+        waits.lead.tool.as_mut().unwrap().waiting = Some("permission prompt".into());
+        assert!(significant(&call, &waits), "what it waits for");
+        let mut plan = base.clone();
+        plan.plan = Some(kaava_ipc::PlanCount { done: 1, total: 3 });
+        assert!(significant(&base, &plan));
     }
 }

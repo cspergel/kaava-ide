@@ -4,8 +4,9 @@
 // finished ones folded after the third, lost ones in one line, nested ones indented; the card's
 // own line (its tool now, "Subagents 2 of 3 done"); a child that did not change is not rendered
 // again; a row opens its detail over the rail only. From a real store and status model.
+import { batch } from '@preact/signals';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { childrenOf, leadOf, spyPlace, type SpyChild, type SpyInfo } from '../spy';
+import { childrenOf, leadOf, sameLead, spyPlace, type SpyChild, type SpyInfo } from '../spy';
 import { mount } from '../testing/render';
 import { waiting, working, world, type World } from '../testing/status-world';
 import { Rail, railCounters } from './Rail';
@@ -34,10 +35,14 @@ function info(children: SpyChild[], extra: Partial<SpyInfo> = {}): SpyInfo {
   return { lead: { tools: 0 }, children, folded: { done: 0, failed: 0, lost: 0 }, ...extra };
 }
 
-/** What main.ts does with a `spy` for session `id`. */
+/** What main.ts does with a `spy` for session `id` (an unchanged lead keeps its object). */
 function spy(w: World, id: number, s: SpyInfo): void {
-  w.store.children.value = new Map([...w.store.children.peek(), [id, childrenOf(s, w.store.children.peek().get(id))]]);
-  w.store.spy.value = new Map([...w.store.spy.peek(), [id, leadOf(s)]]);
+  const lead = leadOf(s);
+  const old = w.store.spy.peek().get(id);
+  batch(() => {
+    w.store.children.value = new Map([...w.store.children.peek(), [id, childrenOf(s, w.store.children.peek().get(id))]]);
+    w.store.spy.value = new Map([...w.store.spy.peek(), [id, old && sameLead(old, lead) ? old : lead]]);
+  });
 }
 
 const rows = (root: HTMLElement): HTMLElement[] => [...root.querySelectorAll<HTMLElement>('.kids li.kid')];
@@ -115,6 +120,24 @@ describe('the rail with the Spy', () => {
     spy(w, 1, info([kid('a', 'working'), kid('b', 'working', { tools: 4 }), kid('c', 'working')]));
     expect(railCounters.kid - before).toBe(1);
     expect(rows(root)[1].querySelector('.calls')!.textContent).toBe('4 tool calls');
+  });
+
+  // Gate A1: the rail's cost per Spy message. Another terminal's update, or one that changed
+  // nothing, renders no card; a terminal's own renders its own card only.
+  it("renders only the card whose terminal's Spy changed", () => {
+    const w = world({ Alpha: [1, 2, 3] });
+    const root = rail(w);
+    spy(w, 1, info([kid('a', 'working')]));
+    spy(w, 2, info([kid('b', 'working')], { lead: { tools: 2 } }));
+    expect(rows(root)).toHaveLength(2);
+    const cards = railCounters.card;
+    spy(w, 2, info([kid('b', 'working', { tools: 5 })], { lead: { tools: 3 } }));
+    expect(railCounters.card - cards, "session 2's update").toBe(1);
+    const again = railCounters.card;
+    spy(w, 1, info([kid('a', 'working')]));
+    spy(w, 2, info([kid('b', 'working', { tools: 5 })], { lead: { tools: 3 } }));
+    expect(railCounters.card - again, 'updates that changed nothing').toBe(0);
+    expect(cardOf(root, 2).parentElement!.querySelector('.calls')!.textContent).toBe('5 tool calls');
   });
 
   it('arms no timer: a start is a clock time, never a ticking duration', () => {
