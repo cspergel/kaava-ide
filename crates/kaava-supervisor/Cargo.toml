@@ -78,6 +78,9 @@ alacritty_terminal = { version = "=0.26.0", default-features = false }
 anyhow.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
+# The touch index's table of slot numbers (src/radar/index.rs, gate X5): `HashTable` keeps 4 bytes
+# a file where a map would keep its key too. Already in the lock (through another crate).
+hashbrown = { version = "=0.15.5", default-features = false }
 memchr = "2"
 # state.db (src/state): SQLite 3.50.2, compiled from the bundled source (Phase 1 plan, "New crates").
 rusqlite = { version = "=0.37.0", features = ["bundled"] }

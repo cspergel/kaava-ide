@@ -212,7 +212,7 @@ pub fn collisions(inp: &Inputs) -> Outcome {
     let mut by_rel: HashMap<(String, String), Vec<(usize, u64)>> = HashMap::new();
 
     for (key, e) in ix.entries() {
-        let sessions = sorted_sessions(&e.touches);
+        let sessions = sorted_sessions(e.touches);
         // L1: each pair of sessions on the file.
         for (i, &a) in sessions.iter().enumerate() {
             for &b in &sessions[i + 1..] {
@@ -246,7 +246,7 @@ pub fn collisions(inp: &Inputs) -> Outcome {
             }
         }
         // CR8: an isolated session's edits outside its own worktree, after it was isolated.
-        for t in &e.touches {
+        for t in e.touches {
             let f = facts(t.session);
             let (Some(since), Some(own)) = (f.isolated_since, f.root) else { continue };
             let same_repo = e.root().and_then(|r| ix.roots().get(r)).zip(ix.roots().get(own)).is_some_and(|(x, y)| x.repo == y.repo);
@@ -263,7 +263,7 @@ pub fn collisions(inp: &Inputs) -> Outcome {
         for (i, &(ra, ka)) in sides.iter().enumerate() {
             for &(rb, kb) in &sides[i + 1..] {
                 let (Some(ea), Some(eb)) = (ix.entry_by_id(ka), ix.entry_by_id(kb)) else { continue };
-                for ta in &ea.touches {
+                for ta in ea.touches {
                     for tb in eb.touches.iter().filter(|tb| tb.session != ta.session) {
                         // The lower session first: its worktree and its copy of the file are the
                         // collision's, the other's worktree its `other_worktree`.
