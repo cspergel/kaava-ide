@@ -13,6 +13,7 @@ Terminal-first AI development command center. Canonical product spec: `planning 
 ## Dev
     cargo test --workspace
     cd apps/desktop; pnpm install; pnpm test; pnpm tauri dev
+    cd apps/desktop; pnpm k7   # the bundle's sizes against K7's budgets; exits 1 over one (docs/plans/2026-11-24-kaava-look.md)
 
 Tests and agents never touch the user's own state: set `KAAVA_STATE_DIR` to a scratch folder and `KAAVA_TEST=1` for every test run and every supervisor or app they start. With `KAAVA_TEST=1` (and in any test build) the supervisor refuses `%LOCALAPPDATA%\Kaava`, and says so. The supervisor keeps its saved state in `state.db` in the state directory, which must be on a local disk.
 
