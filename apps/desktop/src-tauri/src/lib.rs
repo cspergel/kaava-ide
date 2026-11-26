@@ -241,14 +241,24 @@ fn harness_at(value: Option<&str>, identifier: &str) -> Option<(f64, f64)> {
 
 /// The harness's window: built visible and unfocused, which tao shows with `SW_SHOWNOACTIVATE`
 /// (a window built hidden and shown later is shown with `SW_SHOW`, which activates it);
-/// unfocusable, so tao keeps `WS_EX_NOACTIVATE` through every later style change; off the taskbar;
-/// at `at`.
-fn harness_window(config: &mut WindowConfig, at: (f64, f64)) {
+/// unfocusable, so tao keeps `WS_EX_NOACTIVATE` through every later style change; off the taskbar.
+/// Not its place: tao builds a window whose position is on no monitor at its default place
+/// (`position_on_monitor`), so [`open_main_window`] moves it past every monitor once built.
+fn harness_window(config: &mut WindowConfig) {
     config.visible = true;
     config.focus = false;
     config.focusable = false;
     config.skip_taskbar = true;
-    (config.x, config.y) = (Some(at.0), Some(at.1));
+}
+
+/// Where the harness's window is built (logical units, as the window config takes them): the
+/// bottom-right corner of the monitor that reaches furthest right (the lower one of a tie). tao
+/// builds a window at a position only if it is on a monitor, edges included (otherwise at its
+/// default place, on a monitor), and from that corner the whole window lies past every monitor.
+/// Monitors: `(x, y, width, height, scale)` in physical pixels.
+fn corner_past_monitors(monitors: &[(i32, i32, u32, u32, f64)]) -> Option<(f64, f64)> {
+    let &(x, y, w, h, scale) = monitors.iter().max_by_key(|&&(x, y, w, h, _)| (i64::from(x) + i64::from(w), i64::from(y) + i64::from(h)))?;
+    Some(((f64::from(x) + f64::from(w)) / scale, (f64::from(y) + f64::from(h)) / scale))
 }
 
 /// Shows the window, once: the first of `place_window` and the [`PLACE_WAIT`] fallback.
@@ -510,13 +520,21 @@ fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
     // Launched by the UI perf harness: shown at once, not activated, past every monitor, and never
     // placed or shown again (HARNESS_WINDOW). A normal launch never has it.
     let harness = harness_at(std::env::var(HARNESS_WINDOW).ok().as_deref(), &app.config().identifier);
-    if let Some(at) = harness {
-        harness_window(&mut config, at);
+    if harness.is_some() {
+        harness_window(&mut config);
+        let monitors: Vec<_> = app.available_monitors().unwrap_or_default().iter().map(|m| (m.position().x, m.position().y, m.size().width, m.size().height, m.scale_factor())).collect();
+        (config.x, config.y) = corner_past_monitors(&monitors).map_or((None, None), |(x, y)| (Some(x), Some(y)));
         app.state::<Placing>().shown.store(true, Ordering::SeqCst);
     }
     // Clipboard reads (right-click paste, `navigator.clipboard.readText`) without a prompt. No
     // general autofill (on by default in WebView2): it would offer suggestions on xterm.js's textarea.
     let window = WebviewWindowBuilder::from_config(app, &config)?.enable_clipboard_access().general_autofill_enabled(false).build()?;
+    // And then where the harness asked (SetWindowPos, never activating).
+    if let Some((x, y)) = harness
+        && let Err(e) = window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32))
+    {
+        eprintln!("could not move the harness's window away: {e}");
+    }
     // Both run on the window's thread, in this order.
     // Kaava draws its own title bar (`decorations: false`): Alt+Space still opens the system menu.
     #[cfg(windows)]
@@ -1074,12 +1092,27 @@ mod tests {
         let (_, normal) = config();
         let mut w = normal.clone();
         w.visible = false; // as open_main_window builds it
-        harness_window(&mut w, (5520.0, -8.0));
-        assert_eq!((w.visible, w.focus, w.focusable, w.skip_taskbar, w.x, w.y), (true, false, false, true, Some(5520.0), Some(-8.0)));
+        harness_window(&mut w);
+        // Its place is set apart (corner_past_monitors), from the monitors there are.
+        assert_eq!((w.visible, w.focus, w.focusable, w.skip_taskbar, w.x, w.y), (true, false, false, true, normal.x, normal.y));
         assert!(normal.focus && normal.focusable && !normal.skip_taskbar, "the user's launch: focused, focusable, on the taskbar");
         let mut rest = w.clone();
-        (rest.visible, rest.focus, rest.focusable, rest.skip_taskbar, rest.x, rest.y) = (normal.visible, normal.focus, normal.focusable, normal.skip_taskbar, normal.x, normal.y);
+        (rest.visible, rest.focus, rest.focusable, rest.skip_taskbar) = (normal.visible, normal.focus, normal.focusable, normal.skip_taskbar);
         assert_eq!(rest, normal, "only those fields change");
+    }
+
+    /// The harness's window is built at the bottom-right corner of the monitor that reaches
+    /// furthest right, in that monitor's logical units: tao keeps a position only if it is on a
+    /// monitor (its edges included), and from that corner the window lies past every monitor.
+    #[test]
+    fn the_harness_window_is_built_at_the_corner_past_every_monitor() {
+        // One 3440x1440 monitor at 125 %: its corner, in logical units.
+        assert_eq!(corner_past_monitors(&[(0, 0, 3440, 1440, 1.25)]), Some((2752.0, 1152.0)));
+        // Two side by side: the right one's corner, at its own scale.
+        assert_eq!(corner_past_monitors(&[(0, 0, 1920, 1080, 1.0), (1920, -200, 2560, 1440, 2.0)]), Some((2240.0, 620.0)));
+        // Right edges equal (one above the other): the lower one's corner.
+        assert_eq!(corner_past_monitors(&[(0, 1080, 1920, 1080, 1.0), (0, 0, 1920, 1080, 1.0)]), Some((1920.0, 2160.0)));
+        assert_eq!(corner_past_monitors(&[]), None);
     }
 
     #[test]

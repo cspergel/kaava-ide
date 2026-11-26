@@ -395,6 +395,18 @@ describe('the guard acts on its own window only (scripts/ui-perf.ps1)', () => {
     const describe = native.slice(native.indexOf('public static string Describe('));
     expect(describe.slice(0, describe.indexOf('\n}'))).not.toMatch(/ShowWindow|SetWindowPos|SetWindowLongPtr/);
   });
+  it('names each window of the run that comes onto a monitor, read-only, once per time it comes', () => {
+    expect(native).toContain('public static bool OnAMonitor(uint pid) { return WindowOnAMonitor(pid) != System.IntPtr.Zero; }');
+    const on = native.slice(native.indexOf('public static System.IntPtr WindowOnAMonitor('));
+    expect(on.slice(0, on.indexOf('\n}'))).not.toMatch(/ShowWindow|SetWindowPos|SetWindowLongPtr/);
+    const sample = script.slice(script.indexOf('function Add-GuardSample'), script.indexOf('function Step-Guard'));
+    expect(sample).toMatch(/if \(\$shown -and -not \$g\.WasShown\) \{ "  on a monitor at [^\n]*::Describe\(\$on, \$g\.Handle\)/);
+    expect(sample).toContain('$g.WasShown = $shown');
+    // A layered window never given its attributes is never drawn (the single-instance plugin's
+    // 18x18 helper, WS_VISIBLE | WS_EX_LAYERED): it is not on a monitor for anyone to see.
+    expect(on).toMatch(/if \(\(GetWindowLongPtr\(h, GWL_EXSTYLE\)\.ToInt64\(\) & WS_EX_LAYERED\) != 0 && !GetLayeredWindowAttributes\(h, out key, out alpha, out flags\)\) return true;/);
+    expect(sample).toMatch(/`t\$\(\[int\]\$shown\)"\)/);
+  });
   it('launches the desktop with KAAVA_HARNESS_WINDOW (off every monitor), the name lib.rs reads, set only around the launch', () => {
     const lib = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
     expect(lib).toContain('const HARNESS_WINDOW: &str = "KAAVA_HARNESS_WINDOW";');
