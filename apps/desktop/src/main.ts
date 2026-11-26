@@ -42,6 +42,7 @@ import { RECENT_KEY, loadRecent, pushRecent, type KeyValue, type ProjectKey } fr
 import type { SessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
 import { FEATURE_SPY, spyFeed, spyMsg, type SpyServerMsg } from './spy';
+import { FEATURE_COMPOSE, FEATURE_REVIEW, reviewMsg, takeReview } from './review';
 import { bindTabState, tabParts } from './ui/tabState';
 import { ARRANGEMENT_FOR, BOXES, arrange, boxInset, keyArrangement, nearestPane, openSplit, paneOf, removePaneAt, replacePane, setLocked, typeIn, watchOnly, type Arrangement, type Direction, type PaneIndex, type Split } from './split';
 import { chipColour, chipFor } from './state/chips';
@@ -300,6 +301,8 @@ const links = new Map<SessionId, 'pending' | 'linked' | 'not_linked'>();
 let watchingLinks = false;
 /** `watch_spy` sent on this connection (the Spy plan, Task 5). */
 let watchingSpy = false;
+/** `watch_reviews` sent on this connection (the review cards plan, Task 7). */
+let watchingReviews = false;
 /** Tabs a Resume came from: read-only, "Before · " in their name, until dismissed (D9). */
 const before = new Set<Tab>();
 const kittySupported = (): boolean => features.includes(FEATURE_KITTY);
@@ -1549,6 +1552,10 @@ function restore(sessions: SessionInfo[]): void {
     watchingSpy = true;
     send(spyMsg.watchSpy());
   }
+  if (features.includes(FEATURE_REVIEW) && !watchingReviews) {
+    watchingReviews = true;
+    send(reviewMsg.watch());
+  }
   for (const program of plan.spawn) spawn(program);
   schedulePrefetch();
 }
@@ -1678,6 +1685,7 @@ function onServer(m: ServerMsg): void {
     case 'welcome':
       features = m.features ?? [];
       store.isolation.value = features.includes(FEATURE_WORKTREE);
+      reviewFeatures();
       repoWatch.reset(features.includes(FEATURE_REPO));
       syncRepos(); // the tabs a reconnect kept
       link = 'open';
@@ -1813,6 +1821,12 @@ function onServer(m: ServerMsg): void {
     case 'repo':
       repoWatch.onRepo(m);
       break;
+    // The review cards (review.ts).
+    case 'review_mark':
+    case 'reviewed':
+    case 'review':
+      takeReview(store, m, (e) => store.feed(e));
+      break;
     case 'flushed':
       if (flushAsked) {
         flushAsked = false;
@@ -1858,6 +1872,8 @@ async function connect(via: Via): Promise<void> {
   watching = false;
   watchingLinks = false;
   watchingSpy = false;
+  watchingReviews = false;
+  reviewFeatures(); // none until the welcome: every card closes and its mark goes
   ws.addEventListener('open', () => send(msg.hello(token)));
   ws.addEventListener('message', (ev) => {
     if (socket !== ws) return;
@@ -2027,6 +2043,36 @@ const actions: Actions = {
     if (ok) send(msg.clearSaved());
   },
   feed: (event) => store.feed(event),
+  // The review cards (review.ts): one card open at a time; Approve once (the card guards it too).
+  // `review.on` only while this connection's supervisor offers them (`send` drops what a closed
+  // socket can't take).
+  reviewOpen: (id) => {
+    const r = store.review;
+    if (!r.on.peek()) return;
+    const was = r.open.peek();
+    if (was === id) return;
+    if (was !== null) send(reviewMsg.close(was));
+    r.current.value = null; // nothing is drawn from it while no card is open for it
+    r.open.value = id;
+    send(reviewMsg.open(id));
+  },
+  reviewClose: (id) => {
+    const r = store.review;
+    if (r.open.peek() !== id) return;
+    r.open.value = null;
+    r.current.value = null;
+    send(reviewMsg.close(id));
+  },
+  reviewApprove: (id) => {
+    const r = store.review;
+    if (!r.on.peek() || r.approving.peek() === id) return;
+    r.approving.value = id;
+    send(reviewMsg.approve(id));
+  },
+  askForChanges: (id, resume) => {
+    // Never a shell: the card offers it on agent tabs only, and the composer's own checks (MC2) hold.
+    if (store.review.ask.peek() && tabs.get(id)?.view.info.program === 'claude') openComposer?.(id, resume);
+  },
 };
 
 // Under 960 px the sidebar collapses (DESIGN §3); the window's resize refits the terminal anyway.
@@ -2118,4 +2164,28 @@ function spyIn(m: SpyServerMsg): void {
     return;
   }
   takeSpy(m.session_id, m.spy);
+}
+
+// ---- The review cards (the review cards plan, Task 7; review.ts): a Done or ended agent card ----
+// expands into its review in the rail. The supervisor assembles it (review_open), Approve is Kaava's
+// own mark (review_approve), and the marks (watch_reviews) turn reviewed cards calm.
+/**
+ * **"Ask for changes" plugs in here.** The master controller's composer (its M1.3) sets this to open
+ * the composer with `To:` the session and the field empty, and to go back to the card after the
+ * send; `resume` (the tab has ended): "Resume and send", ResumeAgent and then Compose once the new
+ * tab is linked and Idle (the controller plan's MC7). Then it calls `reviewFeatures()`. Until it is
+ * set, the card offers no Ask for changes, whatever the supervisor lists.
+ */
+let openComposer: ((to: SessionId, resume: boolean) => void) | undefined;
+/** What this connection's supervisor offers the cards (none before its welcome). */
+function reviewFeatures(): void {
+  const r = store.review;
+  const on = features.includes(FEATURE_REVIEW);
+  r.on.value = on;
+  r.ask.value = on && features.includes(FEATURE_COMPOSE) && openComposer !== undefined;
+  if (on) return;
+  r.open.value = null;
+  r.current.value = null;
+  r.approving.value = null;
+  r.marks.value = new Map();
 }

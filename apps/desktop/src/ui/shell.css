@@ -300,6 +300,10 @@
 .rail .card .row2 .topic, .rail .activity .what .name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rail .card .row1 .chip { align-self: center; }
 .rail .where { margin-left: auto; flex: none; font-size: var(--k-fs-xs); }
+/* The review cards (ReviewSlot.tsx): a Done card's Review chevron, a reviewed card's calm mark; the
+   expanded review's own styles come with its chunk (review.css). */
+.rail .where.rv { color: var(--k-status-done); font-weight: var(--k-fw-semibold); }
+.rail .where.rvd { color: var(--k-text-muted); }
 /* A terminal's agents (Store.children: the Claude link's), on its chip's line under its card. */
 .rail .kids { list-style: none; margin: var(--k-space-2) 0 0 var(--k-space-8); padding-left: var(--k-space-4); border-left: 2px solid var(--chip); font-size: var(--k-fs-sm); }
 .rail .kids .menu-row { height: 28px; gap: var(--k-space-3); }

@@ -1,0 +1,29 @@
+/* The expanded review card (ui/ReviewCard.tsx, its own chunk: added once, the first time a card
+   opens). Under its card in the rail, as wide as the rail; tokens only (K11), nothing animates. */
+.rail .review {
+  margin: var(--k-space-2) 0 0; padding: var(--k-space-5) var(--k-space-6) var(--k-space-6);
+  border: 1px solid var(--k-border-default); border-radius: var(--k-radius-lg); box-shadow: var(--k-shadow-raised);
+  background: var(--k-surface-1); font-size: var(--k-fs-sm); color: var(--k-text-secondary); display: grid; gap: var(--k-space-5);
+}
+.rail .review:focus { outline: none; }
+.rail .review:focus-visible, .rail .review [data-sec]:focus-visible { outline: 2px solid var(--k-focus); outline-offset: 2px; }
+.rail .review p { margin: 0; }
+.rail .review h4 { margin: 0 0 var(--k-space-2); display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--k-space-1) var(--k-space-4); font-size: var(--k-fs-xs); font-weight: var(--k-fw-semibold); color: var(--k-text-muted); letter-spacing: 0.02em; }
+.rail .review .rv-sum { color: var(--k-text-primary); font-variant-numeric: tabular-nums; }
+.rail .review .rv-window, .rail .review .rv-place, .rail .review .rv-gnote, .rail .review .rv-sub { color: var(--k-text-muted); font-size: var(--k-fs-xs); }
+.rail .review .rv-prompt { color: var(--k-text-primary); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.rail .review .rv-prompt.whole { display: block; }
+.rail .review .rv-line { display: flex; align-items: center; gap: var(--k-space-3); color: var(--k-text-muted); font-size: var(--k-fs-xs); overflow-wrap: anywhere; }
+.rail .review .rv-group + .rv-group { margin-top: var(--k-space-4); }
+.rail .review .rv-glabel { color: var(--k-text-secondary); font-size: var(--k-fs-xs); }
+.rail .review .rv-files, .rail .review .rv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--k-space-1); }
+.rail .review .rv-files li { display: flex; align-items: center; gap: var(--k-space-3); min-width: 0; }
+.rail .review .rv-path { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--k-text-primary); font-family: var(--k-font-mono); font-size: var(--k-fs-xs); }
+.rail .review .rv-n { flex: none; font-variant-numeric: tabular-nums; font-size: var(--k-fs-xs); }
+.rail .review .rv-chip { flex: none; display: inline-flex; align-items: center; gap: var(--k-space-1); padding: 0 var(--k-space-2); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-sm); font-size: var(--k-fs-xs); white-space: nowrap; }
+.rail .review .rv-chip.also, .rail .review .rv-chip.elsewhere { border-color: var(--k-status-attention); color: var(--k-status-attention); }
+.rail .review .rv-list li { display: grid; grid-template-columns: 10px minmax(0, 1fr); gap: var(--k-space-3); align-items: baseline; }
+.rail .review .rv-what { display: grid; min-width: 0; overflow-wrap: anywhere; color: var(--k-text-primary); }
+.rail .review .rv-stale { color: var(--k-status-attention); font-size: var(--k-fs-xs); }
+.rail .review .rv-more { height: auto; padding: 0 var(--k-space-2); font-size: var(--k-fs-xs); }
+.rail .review .rv-actions { display: flex; flex-wrap: wrap; gap: var(--k-space-3); }

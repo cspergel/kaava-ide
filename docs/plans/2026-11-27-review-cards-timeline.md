@@ -496,6 +496,64 @@ Pure tests over `review/mod.rs` with fixtures and scratch repos (built by the ha
 **Tests:** a Done card's click expands without switching the terminal; a Working card's click still opens the terminal (D6 unchanged, its existing test untouched); Esc collapses and focus returns to the card; sections render per state; caps and "+N more"; Ask for changes on an ended tab shows Resume and send; no percentage anywhere; the K6 count.
 **Mutants:** the click switching the terminal; Approve sent twice; Ask for changes sent to a shell; a "passed" rendered from a missing check; every card re-rendered on one review update (a render counter). **1.75 h.**
 
+**As built (lane V-C, 2026-11-26):** the card without the timeline strip (Task 8) and without the receipts row (it needs the controller's `Receipt`).
+- **Files:**
+  - `src/review.ts`: the protocol's own block (`FEATURE_REVIEW`, `reviewMsg`, the marks) and `takeReview`, the messages into the store. The envelopes are checked in `protocol.ts`'s switch.
+  - `state/review.ts` (the chunk): `parseReview` (the whole `Review`, refused whole on any value it doesn't know) and `reviewView`, which is pure.
+  - `ui/ReviewSlot.tsx` (main bundle): `reviewable` (RV1), the card's "Review ›" chevron and "✓ Reviewed 14:10", and the slot. The slot shows "Reading the review…" at once, then the chunk.
+  - `ui/ReviewCard.tsx` and `ui/review.css` (the `ReviewCard` chunk). Its styles are added once as a `<style>`, the tour's way (`?inline`).
+  - `Rail.tsx`: about 20 lines in `SessionCard`, computeds of its own for the mark and "open".
+  - `store.ts` gains `review` (`on`, `ask`, `marks`, `open`, `current`, `approving`) and four optional actions.
+  - `status.ts` gains the event `reviewed`: Approve sees the Done alert and its toast, as a show would (RV6).
+  - `main.ts`: `watch_reviews` once per connection, only with the feature; the actions; one card open at a time.
+- **RV1:** a click on a Done (unseen-turn) or ended Claude card expands it, unless its mark says reviewed. Every other card (a shell's, and any card while the supervisor doesn't list `review`) shows its terminal as before.
+- **Checks:** always empty on main, so the card says "No tests seen in this review". A check, when one comes, is shown as its runner, its state and its counts, never "passed" without a run.
+- **Ask for changes:** hidden until `store.review.ask`. main.ts sets that only when the supervisor lists `compose` **and** `openComposer` (main.ts, the review block) is set. **The controller's composer plugs in there:** it sets `openComposer(to, resume)` (`resume`: "Resume and send", MC7) and calls `reviewFeatures()`.
+- **Tests:**
+  - `review.test.ts` (18): the fixtures both ways, the boundaries, the view (RV3's groups, chips, own copy, unknowns, H5's "no pass without a run", risks with evidence), `takeReview`, and the status model's `reviewed`.
+  - `ui/ReviewCard.test.tsx` (18): RV1 per state, sections, the 8-row cap, unreadable, the keys, Approve once, Ask for changes and Resume and send, render counts, and K6 (≤ 250 nodes).
+  - `review.main.test.ts` (3): the real main.ts with a fake socket.
+  - The UI tests were seen failing first (15 of 18) against main's `Rail.tsx`.
+- **Mutants (29, 28 killed):**
+  - the click switching the terminal;
+  - Approve sent twice (the card's guard);
+  - a shell tab reviewable;
+  - "passed" from a missing check;
+  - every card re-rendered on a review update;
+  - a resent mark rendering its card;
+  - the open card rendered on every publish (it survived at first; the sessions-update step was added and kills it);
+  - the keyboard not given back (it survived while two places did it; now only the slot does);
+  - Approve not acknowledging the Done;
+  - `reviewed` keeping the toast;
+  - 9 rows a group;
+  - "Also changed" claimed;
+  - the folder's changes merged into "Edited by";
+  - a Working card reviewable;
+  - an ended card not reviewable;
+  - a reviewed card still asking;
+  - no "Resume and send";
+  - Ask shown without the composer;
+  - Ask offered on `compose` with no composer wired;
+  - `watch_reviews` without the feature;
+  - a review kept for a card not open;
+  - Approve before a review is shown;
+  - an unknown review state accepted;
+  - the open review not closed before another opens;
+  - the review left open when its card goes;
+  - a single prompt shown twice;
+  - a non-object review accepted.
+  - **Survived (covered by the other layer):** main.ts's own Approve guard removed. The card's guard still sends it once.
+- **K7 / V12** (`vite build`, gzip level 9, against 02e4618). The `ReviewCard` chunk measured alone:
+
+  | Measure | Value | Gate |
+  |---|---|---|
+  | Main JS | **+1.04 KB** gzip (172.83 → 173.87) | about 40 bytes over the +1.0 KB line |
+  | Main CSS | **+0.12 KB** (48.99 → 49.11 KB) | under the 50 KB line |
+  | `ReviewCard` chunk | **5.3 KB** gzip, styles included (`?inline`) | ≤ 8 KB |
+  | Expanded card with 300 files | **≤ 250** DOM nodes | the K6 test |
+
+- **Found on the way, not fixed here:** `vite.config.ts`'s `noPreload` helper (`load => load()`) drops the CSS that a lazy chunk imports. So `SpyDetail`'s `spy.css` and `RepoDetail`'s `repo-detail.css` are never loaded in a built app, though they work under `vite` dev and in tests. The review card uses the tour's `?inline` way instead.
+
 ### Task 8: The timeline strip and the frame popover
 **Files:** `ui/Timeline.tsx` (lazy chunk `timeline`), `ui/Peek.tsx` (its screen renderer reused for frames; the Spy plan's Task 6), `state/timeline.ts`.
 **Built:** §2.2. Drag and keys; the popover beside the rail with the frame, the step and the git point; live appends; the "never over a terminal that needs you" rule; nothing drawn while minimized.
