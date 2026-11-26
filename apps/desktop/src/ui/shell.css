@@ -303,6 +303,15 @@
 /* A terminal's agents (Store.children: the Claude link's), on its chip's line under its card. */
 .rail .kids { list-style: none; margin: var(--k-space-2) 0 0 var(--k-space-8); padding-left: var(--k-space-4); border-left: 2px solid var(--chip); font-size: var(--k-fs-sm); }
 .rail .kids .menu-row { height: 28px; gap: var(--k-space-3); }
+/* The Spy (its plan, Task 5): a child's row is its state, name, last call, count and start; nested ones indent. */
+.rail .kids .kid[data-state] .menu-row { height: auto; min-height: 28px; flex-direction: column; align-items: stretch; gap: 0; padding-block: var(--k-space-2); }
+.rail .kids .kid[data-depth="2"] { padding-left: var(--k-space-6); }
+.rail .kids .kid[data-depth="3"] { padding-left: calc(2 * var(--k-space-6)); }
+.rail .kids .l1, .rail .kids .l3 { display: flex; align-items: center; gap: var(--k-space-3); min-width: 0; }
+.rail .kids .name, .rail .kids .l2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail .kids .l2, .rail .kids .l3, .rail .kids .fold .menu-row { font-size: var(--k-fs-xs); color: var(--k-text-muted); }
+.rail .kids .l2 { color: var(--k-text-secondary); }
+.rail .card .row3 { grid-column: 2; display: block; font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
 .rail .kids .role, .rail .kids .word { color: var(--k-text-secondary); }
 .rail .card .row2 .topic::before { content: "· "; color: var(--k-text-muted); }
 .rail .card .more { position: absolute; top: var(--k-space-4); right: var(--k-space-4); width: 28px; height: 28px; opacity: 0; }

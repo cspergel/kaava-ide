@@ -28,6 +28,11 @@
              KAAVA_CLAUDE_PATH in the scratch supervisor's environment): Claude-like output with
              Claude Code's title and cursor signals, so the UI shows them Working and retitles
              each about once a second. K1 counts both cases
+    spy      the Spy's A1: signals' load with each Claude stand-in (kaava-loadgen copied as
+             claude-transcripts.exe) also writing what a working Claude Code writes: its pid file in a
+             scratch Claude folder (KAAVA_CLAUDE_CONFIG_DIR, named to the stand-in by a sidecar), a
+             tool call every 2 s, a 300 KB api-request-blob line every 10 s, two subagents, and the
+             plugin's noise; the supervisor links and spies on every one
     splitc   the split gate (Task 15): whole's load with two claude-like sessions side by side
     splitf   the same with a claude-like session and the flood side by side; each records the UI's
              CPU (to compare with whole's, the same sessions with one tab shown) and the show of
@@ -154,7 +159,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $env:PATH = (Join-
 # `-File` hands a comma list over as one string.
 $Case = @($Case | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Bin = @($Bin | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake') -notcontains $c) { throw "unknown case $c" } }
+foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'spy', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake') -notcontains $c) { throw "unknown case $c" } }
 
 function Build-Bin {
   if (-not $Label) {
@@ -509,6 +514,8 @@ $loads = @{
   whole   = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
   # The 8 as Claude sessions (the stand-in below), then the flood.
   signals = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 3 }
+  # The Spy's A1: signals' load, each Claude stand-in also writing a Claude Code's files.
+  spy     = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 5; StandIn = 'claude-transcripts'; ClaudeDir = $true }
   typical = @{ Spec = 'claude-like:8'; Sessions = 8; Wait = 3 }
   # The split gate (plan Task 15): whole's load, two panes on screen (two claude-like; one and the flood).
   splitc  = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
@@ -598,7 +605,16 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
   $outFile = Join-Path $run 'driver.out'
   try {
     $claude = if ($kase -eq 'signals') { Get-SignalsStandIn $binDir } elseif ($L.StandIn) { Get-SignalsStandIn $binDir $L.StandIn } else { $ClaudePath }
+    if ($L.ClaudeDir) {
+      # The stand-in's Claude folder: a scratch one, the supervisor told by KAAVA_CLAUDE_CONFIG_DIR and
+      # the stand-in by its sidecar (a session's environment is the user's own).
+      $claudeDir = Join-Path $run 'claude'
+      New-Item -ItemType Directory -Force $claudeDir | Out-Null
+      [IO.File]::WriteAllText("$claude.claude-dir", $claudeDir)
+      $env:KAAVA_CLAUDE_CONFIG_DIR = $claudeDir
+    }
     $sup = Start-ScratchSupervisor $binDir $state $claude
+    Remove-Item Env:KAAVA_CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
     $spec = $L.Spec -replace 'claude-like', $ClaudeMode
     if ($Cwds) { $env:UI_PERF_CWDS = $Cwds }
     if ($L.Folders) {
@@ -662,7 +678,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       $order = if ($round % 2 -eq 1) { 'A' } else { 'B' }
       $secs = if ($kase -eq 'idle') { $IdleSeconds } elseif ($L.Seconds) { $L.Seconds } else { $Seconds }
       $layoutArgs = if ($Layout) { @('--layout', $Layout) + $(if ($LayoutAtStart) { @('--layout-reload', '1') } else { @() }) } else { @() }
-      if ($Profile -and @('whole', 'signals', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'typical', 'storm', 'stormheld', 'stormq') -contains $kase) { $layoutArgs += @('--profile', (Join-Path $Out "$name.cpuprofile")) }
+      if ($Profile -and @('whole', 'signals', 'spy', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'typical', 'storm', 'stormheld', 'stormq') -contains $kase) { $layoutArgs += @('--profile', (Join-Path $Out "$name.cpuprofile")) }
       if ($kase -eq 'shots') { $layoutArgs += @('--shots', $(if ($Shots) { $Shots } else { Join-Path $run 'shots' }), '--shots-queue', '1', '--shots-look', '1') }
       $argv = @($driver, 'drive', $kase, (Join-Path $Out "$name.json"), '--port', "$Port", '--state', $state, '--desktop', "$($p.Id)", '--sessions', "$($L.Sessions)", '--order', $order, '--seconds', "$secs", '--bin', $label, '--round', "$round", '--repo', $repo, '--front', "$inFront", '--launched-at', "$launchedAt") + $layoutArgs
       # The driver runs beside the guard, which keeps polling until it exits.

@@ -134,6 +134,8 @@ fn expected(name: &str) -> ServerMsg {
             },
         },
         "worktree_ignore" => ServerMsg::WorktreeIgnore { path: r"C:\work\App".into() },
+        // The Spy (the Spy plan, Task 4).
+        "spy" | "spy_empty" | "spy_detail" => spy_expected(name),
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
@@ -288,4 +290,71 @@ fn signals_leave_out_what_is_unknown_and_a_bell_that_did_not_ring() {
         ServerMsg::Signals { session_id: 2, title: None, cursor_hidden: false, progress: None, bell: false }
     );
     assert_eq!(kaava_ipc::FEATURE_SIGNALS, "signals");
+}
+
+/// The Spy's fixture entries (the Spy plan, Task 4).
+fn spy_expected(name: &str) -> ServerMsg {
+    use kaava_ipc::{Child, ChildKind, ChildState, Folded, Lead, PlanCount, SpyState, ToolNow};
+    let tool = |name: &str, target: &str, since: u64| ToolNow { name: name.into(), target: Some(target.into()), since, waiting: None };
+    match name {
+        "spy" => ServerMsg::Spy {
+            session_id: 4,
+            spy: Box::new(SpyState {
+                lead: Lead { tool: Some(ToolNow { waiting: Some("permission prompt".into()), ..tool("PowerShell", "pnpm test", 1_795_579_544_076) }), tools: 14 },
+                children: vec![
+                    Child {
+                        id: "a8f8f27e2f359095d".into(),
+                        kind: ChildKind::Subagent,
+                        name: "Answer 2+2 in one word".into(),
+                        agent_type: Some("general-purpose".into()),
+                        model: Some("claude-opus-5-5".into()),
+                        state: ChildState::Working,
+                        started_at: 1_795_579_541_470,
+                        finished_at: None,
+                        tools: 3,
+                        last_tool: Some(tool("Edit", "src/reader/progress.ts", 1_795_579_550_000)),
+                        depth: 1,
+                        parent: None,
+                        branch: None,
+                    },
+                    Child {
+                        id: "b1".into(),
+                        kind: ChildKind::Subagent,
+                        name: "Look at the tests".into(),
+                        agent_type: None,
+                        model: None,
+                        state: ChildState::Done,
+                        started_at: 1_795_579_542_000,
+                        finished_at: Some(1_795_579_560_000),
+                        tools: 2,
+                        last_tool: None,
+                        depth: 2,
+                        parent: Some("a8f8f27e2f359095d".into()),
+                        branch: Some("worktree-agent-b1".into()),
+                    },
+                ],
+                folded: Folded { done: 3, failed: 0, lost: 2 },
+                plan: Some(PlanCount { done: 3, total: 7 }),
+            }),
+        },
+        "spy_empty" => ServerMsg::Spy { session_id: 5, spy: Box::default() },
+        "spy_detail" => ServerMsg::SpyDetail { session_id: 4, child: "a8f8f27e2f359095d".into(), tools: vec![tool("Read", r"C:\work\src\main.ts", 1_795_579_545_000), tool("Edit", "src/reader/progress.ts", 1_795_579_550_000)] },
+        other => panic!("no Spy entry {other}"),
+    }
+}
+
+/// A client of the protocol before the Spy (kaava-native's copy, say) never asks for `spy` and
+/// is never sent one; a child or tool it doesn't know reads as unknown, never a crash: each state
+/// and kind has its name, and an unknown one does not parse.
+#[test]
+fn the_spys_states_and_kinds_have_their_names() {
+    use kaava_ipc::{ChildKind, ChildState};
+    for (s, j) in [(ChildState::Working, "working"), (ChildState::Done, "done"), (ChildState::Failed, "failed"), (ChildState::Lost, "lost"), (ChildState::Unknown, "unknown")] {
+        assert_eq!(serde_json::to_value(s).unwrap(), j);
+    }
+    for (k, j) in [(ChildKind::Subagent, "subagent"), (ChildKind::Teammate, "teammate")] {
+        assert_eq!(serde_json::to_value(k).unwrap(), j);
+    }
+    assert!(serde_json::from_value::<ChildState>(serde_json::json!("percent")).is_err());
+    assert_eq!(kaava_ipc::FEATURE_SPY, "spy");
 }

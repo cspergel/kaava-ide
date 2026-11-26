@@ -257,3 +257,27 @@ Older layout (2.0.77, still written by SDK clients here): subagent records inlin
 - Claude Code docs: [sessions](https://code.claude.com/docs/en/sessions) (resume, `--continue` scope, what resume restores, concurrent resume, transcript location and folder rule, `CLAUDE_CODE_PROJECT_DIR_NAME`), [.claude directory](https://code.claude.com/docs/en/claude-directory) (`sessions/`, retention, subagent and tool-result folders), [agent view](https://code.claude.com/docs/en/agent-view) (`claude agents --json` fields), [agent teams](https://code.claude.com/docs/en/agent-teams) (teams and tasks on disk, resume limits), [worktrees](https://code.claude.com/docs/en/worktrees).
 - Claude Code 2.1.330's bundled source in `claude.exe`: the folder-name function, the `concurrentSessions` pid-file writer (`sessionId` rewritten on session switch, `cwd` on directory change, deleted on exit), the status map (`running` → `busy`, `requires_action` → `waiting`, `idle` → `idle`).
 - Earlier Kaava research: `docs/research/2026-11-24-claude-terminal-signals.md`, `docs/research/2026-11-24-repo-safety.md`.
+
+## Appendix: Spy shapes, 2026-11-26
+
+For the Spy plan's Task 1 (`docs/plans/2026-11-26-agent-spy-status-bar.md`, human checkpoint H1, approved): **structure only**, read-only, from the user's existing transcripts (4 154 `.jsonl` files up to 64 MiB, 23 larger skipped; versions 2.0.77 to 2.1.330) and 519 subagent meta files. Two throwaway scripts (in the session scratchpad, not committed) printed only key names, JSON types, counts and enum-like values (`^[a-z][a-z_]{0,23}$`); a key seen in fewer than 3 files was counted, not named. No content, path, prompt or output was copied; the fixtures below are synthetic, written from the field names with made-up values. No Claude run.
+
+**A finished shell call** (`Bash`, `PowerShell`; 31 143 results):
+- The `tool_result` block always has `type`, `tool_use_id`, `is_error` (a bool, never absent) and `content` (always a string).
+- **No exit code field anywhere.** `toolUseResult`, when an object (27 792), has `stdout`, `stderr`, `interrupted`, `isImage`, `noOutputExpected`, and sometimes `returnCodeInterpretation` (a string), `backgroundTaskId`, `timedOutAfterMs`, `persistedOutputPath` and `persistedOutputSize`; it is a **string** in 1 070 results and null in 2 281.
+- `is_error: true` on 1 149. The content holds an `Exit code N` line on 725 of those and on only 6 results with `is_error: false`. So: **failed = `is_error: true`**; the code, when wanted, is the content's `Exit code N` line; no signal means "finished", never "passed" (as the plan's Task 11 says).
+- **Long output spills** to `<session>/tool-results/<tool_use_id>.txt`: the content is then a `<persisted-output>` block naming the file (169), and `toolUseResult` has `persistedOutputPath` and `persistedOutputSize` (155).
+
+**A background task's end** (`<task-notification>`, 2 068 records):
+- Its tags: `task-id`, `summary` (always), `status` and `output-file` (1 928), `tool-use-id` (1 794), and sometimes `result`, `usage`, `note`, `event`, `worktree`.
+- **`status`: `completed` (1 823), `failed` (85), `killed` (20)**, or no status tag (140). The Spy reads `killed` as Failed (the task did not complete), no status as Done, anything else as Unknown.
+- **Where it is a real end:** a `user` record whose `message.content` starts with it (261, as in the 2026-11-25 fixture); an `attachment` with `attachment.type: "queued_command"` whose `attachment.prompt` starts with it (1 219, the usual way now); and the `queue-operation` `enqueue` before it (its `content` starts with it). Everywhere else it is only quoted: in tool inputs and outputs, text blocks, `api-request*` records (whose `type` key is always in the first 100 bytes) and `rendered` copies. The Spy reads only the three.
+- Background shells end the same way, so a notification alone never makes a child.
+
+**A foreground subagent's result** (9 of 233 `Agent` results; 186 were `async_launched`): `toolUseResult` has `status: "completed"`, `agentId`, `agentType`, `prompt`, `content` (blocks), `totalDurationMs`, `totalTokens`, `totalToolUseCount`, `usage`, `resolvedModel`, `canContinueAgent`; `isAsync` is null; the block has no `is_error` (2 errors had a string `toolUseResult`). The call's input may carry `run_in_background` (a bool or a string) and `isolation`.
+
+**Meta files:** `agentType`, `description`, `requestShape` (`background` 510, `foreground` 9), `requestNonInteractive`, `spawnDepth` always; `toolUseId` (516); `finished` is `true` (512) or absent (7), never `false`; `model` only when asked for (142), else `pickedEffortModel` (439); `parentAgentId` (41); `worktreePath`, `worktreeBranch` (34), `spawnedWithWorktree`, `inheritedWorktreePath`; `isFork` (18), `name` (3).
+
+**Task lists:** `TodoWrite` 2 calls in all (`todos[].status`: `pending`, `in_progress`, `completed`); **no `TaskCreate` or `TaskUpdate` call anywhere** (`TaskStop` 157, `TaskOutput` 2), so the Spy's plan comes from `TodoWrite` only, and the task tools wait for a recorded shape.
+
+**Fixtures** (`crates/kaava-supervisor/tests/fixtures/claude-sessions/`, synthetic): `bash-result-ok.jsonl`, `bash-result-failed.jsonl`, `subagent-foreground.jsonl`, listed in its README.

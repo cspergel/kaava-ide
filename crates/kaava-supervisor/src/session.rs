@@ -1586,6 +1586,8 @@ fn resume_mode(mode: kaava_ipc::ResumeMode) -> claude_agent::resume::Mode {
 /// crash keeps the last id); a moved folder updates the row it has.
 pub struct LinkHub {
     watch: Arc<PidWatch>,
+    /// The Spy (its plan, Task 4): linked tabs' agents, read-only.
+    spy: Arc<claude_agent::spy_watch::SpyHub>,
     links: Mutex<HashMap<SessionId, AgentLink>>,
     listeners: Mutex<Vec<Arc<Backlog>>>,
     sessions: Weak<Mutex<HashMap<SessionId, Session>>>,
@@ -1604,7 +1606,14 @@ impl LinkHub {
                 }),
                 Box::new(move |id| at_prompt(&map, id)),
             );
-            LinkHub { watch, links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default() }
+            let spy = claude_agent::spy_watch::SpyHub::new();
+            let waits = Arc::downgrade(&spy);
+            watch.on_status(Box::new(move |id, waiting| {
+                if let Some(s) = waits.upgrade() {
+                    s.waiting(id, waiting);
+                }
+            }));
+            LinkHub { watch, spy, links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default() }
         })
     }
 
@@ -1613,6 +1622,9 @@ impl LinkHub {
             LinkChange::Linked { id: conv, cwd, .. } => AgentLink { state: LinkState::Linked, conversation_id: Some(conv.clone()), cwd: cwd.clone() },
             LinkChange::NotLinked => AgentLink { state: LinkState::NotLinked, conversation_id: None, cwd: None },
         };
+        if let LinkChange::Linked { id: conv, cwd, .. } = &change {
+            self.spy.linked(id, conv, cwd.clone());
+        }
         if let LinkChange::Linked { id: conv, cwd, new_conversation } = change {
             let key = self.sessions.upgrade().and_then(|m| m.lock().unwrap().get(&id).and_then(|s| s.info.key.clone()));
             let store = self.store.lock().unwrap().clone();
@@ -1677,6 +1689,7 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
             // Its last link stays (L13); its pid file is no longer read.
             if let Some(links) = &s.links {
                 links.watch.untrack(id);
+                links.spy.ended(id);
             }
             if let (Some(store), Some(key)) = (&s.store, &s.info.key) {
                 let key = key.clone();
@@ -1780,6 +1793,7 @@ impl Drop for SessionManager {
         self.timers.stop();
         self.signal_timers.stop();
         self.links.watch.stop();
+        self.links.spy.stop();
         if let Some(saver) = &self.saver {
             saver.stop();
         }
@@ -2427,7 +2441,12 @@ impl SessionManager {
             Some((conv, cwd)) => (Link::linked(pid, proc_start, now, conv.clone(), cwd.clone()), AgentLink { state: LinkState::Linked, conversation_id: Some(conv), cwd }),
             None => (Link::new(pid, proc_start, now), AgentLink { state: LinkState::Pending, conversation_id: None, cwd: None }),
         };
-        self.links.set(id, view);
+        self.links.spy.claude_tab(id, &dir, proc_start);
+        self.links.set(id, view.clone());
+        // A Resume is linked from the start: its conversation is spied on at once.
+        if let (LinkState::Linked, Some(conv)) = (view.state, view.conversation_id.as_deref()) {
+            self.links.spy.linked(id, conv, view.cwd.clone());
+        }
         self.links.watch.track(id, &dir, link);
     }
 
@@ -2445,6 +2464,35 @@ impl SessionManager {
     /// Pid files read so far (tests).
     pub fn pid_file_reads(&self) -> u64 {
         self.links.watch.reads()
+    }
+
+    // ---- The Spy (the Spy plan, Task 4) ----
+
+    /// Every linked tab's Spy state goes to `backlog` from now on ([`kaava_ipc::ServerMsg::Spy`]),
+    /// after every one known now.
+    pub fn watch_spy(&self, backlog: &Arc<Backlog>) {
+        self.links.spy.listen(backlog);
+    }
+
+    /// From now on, `hook` is told each file a linked tab's edit calls name (the server wires the
+    /// repo watcher's `touched` here: repo safety §7, step 4).
+    pub fn spy_on_edit(&self, hook: claude_agent::spy_watch::EditHook) {
+        self.links.spy.on_edit(hook);
+    }
+
+    /// The answer to `spy_detail`: child `child`'s last tool calls in tab `id`'s conversation.
+    pub fn spy_detail(&self, id: SessionId, child: &str) -> kaava_ipc::ServerMsg {
+        self.links.spy.detail(id, child)
+    }
+
+    /// Transcript and meta files the Spy has opened so far (tests: gate A2).
+    pub fn spy_reads(&self) -> u64 {
+        self.links.spy.reads()
+    }
+
+    /// The Spy's change notifications armed now (tests: none once every Claude tab has ended).
+    pub fn spy_watches(&self) -> usize {
+        self.links.spy.watches()
     }
 
     /// Starts session `id`'s process (registered already, `Pty::Starting`) and stores its handles.
@@ -2767,6 +2815,7 @@ impl SessionManager {
                 Pty::Released => {
                     let removed = map.remove(&id);
                     self.watchers.forget(id);
+                    self.links.spy.removed(id);
                     if let Some(Session { store: Some(store), info: SessionInfo { key: Some(key), .. }, .. }) = removed {
                         store.submit(move |db| log_failure("a removed session", records::session_removed(db, &key)));
                     }

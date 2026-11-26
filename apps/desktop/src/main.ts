@@ -41,6 +41,8 @@ import { LAYOUT_KEY, WATCH_NOTICE_MS, counters, createStore, storedLayout, type 
 import { RECENT_KEY, loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/projects';
 import type { SessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
+import { FEATURE_SPY, childrenOf, leadOf, sameLead, spyMsg, type SpyServerMsg } from './spy';
+import { publishThrottled } from './state/status';
 import { bindTabState, tabParts } from './ui/tabState';
 import { ARRANGEMENT_FOR, BOXES, arrange, boxInset, keyArrangement, nearestPane, openSplit, paneOf, removePaneAt, replacePane, setLocked, typeIn, watchOnly, type Arrangement, type Direction, type PaneIndex, type Split } from './split';
 import { chipColour, chipFor } from './state/chips';
@@ -297,6 +299,8 @@ function resumedTab(from: SessionId, info: SessionInfo): void {
 const links = new Map<SessionId, 'pending' | 'linked' | 'not_linked'>();
 /** `watch_links` sent on this connection. */
 let watchingLinks = false;
+/** `watch_spy` sent on this connection (the Spy plan, Task 5). */
+let watchingSpy = false;
 /** Tabs a Resume came from: read-only, "Before · " in their name, until dismissed (D9). */
 const before = new Set<Tab>();
 const kittySupported = (): boolean => features.includes(FEATURE_KITTY);
@@ -1542,6 +1546,10 @@ function restore(sessions: SessionInfo[]): void {
     watchingLinks = true;
     send(msg.watchLinks());
   }
+  if (features.includes(FEATURE_SPY) && !watchingSpy) {
+    watchingSpy = true;
+    send(spyMsg.watchSpy());
+  }
   for (const program of plan.spawn) spawn(program);
   schedulePrefetch();
 }
@@ -1791,6 +1799,10 @@ function onServer(m: ServerMsg): void {
     case 'brief':
       store.brief.value = { session: m.session_id, brief: m.brief };
       break;
+    case 'spy':
+    case 'spy_detail':
+      spyIn(m);
+      break;
     case 'link': {
       const moved = repoWatch.noteLink(m.session_id, m.link.cwd);
       if (links.get(m.session_id) !== m.link.state) {
@@ -1846,6 +1858,7 @@ async function connect(via: Via): Promise<void> {
   repoWatch.reset(false);
   watching = false;
   watchingLinks = false;
+  watchingSpy = false;
   ws.addEventListener('open', () => send(msg.hello(token)));
   ws.addEventListener('message', (ev) => {
     if (socket !== ws) return;
@@ -1954,6 +1967,10 @@ const actions: Actions = {
   typeIn: (pane) => typeInPane(pane),
   lockPane,
   removePane: (pane) => leavePane(pane),
+  spyDetail: (session, child) => {
+    store.spyDetail.value = null;
+    if (link === 'open' && features.includes(FEATURE_SPY)) send(spyMsg.spyDetail(session, child));
+  },
   // The theme and the ambient light are CSS (tokens.css by `data-scheme`, shell.css by
   // `data-ambient`): nothing is refitted. The terminal's colours follow the theme with Match theme.
   setTheme: (theme: Theme) => {
@@ -2089,3 +2106,35 @@ terminalEl?.addEventListener('drop', (ev) => {
   actions.showIn(Number(ev.dataTransfer!.getData(TAB_DRAG)), at);
 });
 void connect('launch');
+
+// ---- The Spy (the Spy plan, Task 5): what each linked Claude tab's agents are doing. ----
+// The supervisor sends at most 4 a second per session; the store takes them at most 4 times a
+// second in all (one timer, armed only while messages come: K5). A child that did not change keeps
+// its object, so the rail does not render it again.
+const spyPending = new Map<SessionId, Extract<SpyServerMsg, { type: 'spy' }>['spy']>();
+const flushSpy = publishThrottled(() => {
+  if (spyPending.size === 0) return;
+  const kids = new Map(store.children.peek());
+  const leads = new Map(store.spy.peek());
+  for (const [id, spy] of spyPending) {
+    if (!tabs.has(id)) continue;
+    kids.set(id, childrenOf(spy, kids.get(id)));
+    const lead = leadOf(spy);
+    if (!sameLead(leads.get(id), lead)) leads.set(id, lead);
+  }
+  spyPending.clear();
+  // Tabs closed since: their agents go with them.
+  for (const id of [...kids.keys()]) if (!tabs.has(id)) kids.delete(id);
+  for (const id of [...leads.keys()]) if (!tabs.has(id)) leads.delete(id);
+  store.children.value = kids;
+  store.spy.value = leads;
+}, 250);
+
+function spyIn(m: SpyServerMsg): void {
+  if (m.type === 'spy_detail') {
+    store.spyDetail.value = { session: m.session_id, child: m.child, tools: m.tools };
+    return;
+  }
+  spyPending.set(m.session_id, m.spy);
+  flushSpy();
+}

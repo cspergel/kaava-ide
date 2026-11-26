@@ -89,6 +89,7 @@
 //   "already attached to session 3", "session 3 has exited", "session 3 is still starting",
 //   "supervisor is stopping", "bad message: …", "spawn failed: …". Only UNAUTHORIZED is meant
 //   to be matched on.
+import { parseSpy, type SpyClientMsg, type SpyServerMsg } from './spy';
 import { parseRepoMsg, type RepoClientMsg, type RepoMsg } from './repo';
 
 export type SessionId = number;
@@ -187,6 +188,8 @@ export type ClientMsg =
   | { type: 'reopen'; session_id: SessionId }
   | { type: 'spawn_isolated'; cwd: string; name?: string; cols: number; rows: number }
   | { type: 'ignore_worktrees'; path: string; add: boolean }
+  // The Spy (spy.ts).
+  | SpyClientMsg
   // Repo watching (FEATURE_REPO): repo.ts.
   | RepoClientMsg;
 
@@ -209,6 +212,8 @@ export type ServerMsg =
   | { type: 'resumed'; from: SessionId; session: SessionInfo }
   | { type: 'worktree_ignore'; path: string }
   | { type: 'brief'; session_id: SessionId; brief: BriefInfo }
+  // The Spy (spy.ts).
+  | SpyServerMsg
   // Repo watching (FEATURE_REPO): repo.ts.
   | RepoMsg;
 
@@ -442,6 +447,10 @@ export function parseServerMsg(text: string): ServerMsg | null {
         ? (m as ServerMsg)
         : null;
     }
+    // The Spy (spy.ts).
+    case 'spy':
+    case 'spy_detail':
+      return parseSpy(m);
     case 'state':
       return typeof m.restore_mode === 'string' && RESTORE_MODES.includes(m.restore_mode) &&
         isU32(m.retention_days) && (m.retention_days as number) >= 1 &&

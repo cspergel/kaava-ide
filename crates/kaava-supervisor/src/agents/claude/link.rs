@@ -67,6 +67,11 @@ impl Link {
         self.pid
     }
 
+    /// Its process's creation time (FILETIME ticks).
+    pub fn proc_start(&self) -> u64 {
+        self.proc_start
+    }
+
     /// One read of the tab's pid file, at `now`.
     pub fn read(&mut self, read: Read, now: Instant) -> Option<Change> {
         self.retry_at = None;

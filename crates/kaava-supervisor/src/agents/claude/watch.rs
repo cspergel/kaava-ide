@@ -27,6 +27,9 @@ pub type SessionId = u32;
 pub type Report = Box<dyn Fn(SessionId, Change) + Send + Sync>;
 /// Whether a tab's terminal shows Claude at its prompt (the cursor shown, a title set).
 pub type AtPrompt = Box<dyn Fn(SessionId) -> bool + Send + Sync>;
+/// Told what each accepted read of a tab's pid file says it waits for (its `waitingFor` while its
+/// `status` is `waiting`), or nothing: the Spy's (outside the watch's lock).
+pub type OnStatus = Box<dyn Fn(SessionId, Option<String>) + Send + Sync>;
 
 /// A notification that never comes (a network path) is made up for this often.
 const FALLBACK: Duration = Duration::from_secs(30);
@@ -57,11 +60,17 @@ pub struct PidWatch {
     wake: Condvar,
     report: Report,
     at_prompt: AtPrompt,
+    on_status: std::sync::OnceLock<OnStatus>,
 }
 
 impl PidWatch {
     pub fn new(report: Report, at_prompt: AtPrompt) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::default(), wake: Condvar::new(), report, at_prompt })
+        Arc::new(Self { state: Mutex::default(), wake: Condvar::new(), report, at_prompt, on_status: std::sync::OnceLock::new() })
+    }
+
+    /// Tells `f` what each accepted read says the tab waits for (once; a second hook is ignored).
+    pub fn on_status(&self, f: OnStatus) {
+        let _ = self.on_status.set(f);
     }
 
     /// Follows tab `id`'s pid file in `claude`'s `sessions/` (its link `link`, pending or, for a
@@ -90,12 +99,16 @@ impl PidWatch {
 
     /// Stops following tab `id` (its process ended); its folder's watch stops with its last tab.
     pub fn untrack(&self, id: SessionId) {
-        let mut st = self.state.lock().unwrap();
-        if let Some(t) = st.tracked.remove(&id)
-            && !st.tracked.values().any(|o| o.dir == t.dir)
-        {
-            st.watches.remove(&t.dir);
-        }
+        let gone = {
+            let mut st = self.state.lock().unwrap();
+            match st.tracked.remove(&id) {
+                Some(t) if !st.tracked.values().any(|o| o.dir == t.dir) => st.watches.remove(&t.dir),
+                _ => None,
+            }
+        };
+        // Dropped outside the lock: dropping a watch joins its thread, which may be waiting for the
+        // lock to deliver a notification (a deadlock, seen as l4's hang under load).
+        drop(gone);
     }
 
     /// Pid files read so far.
@@ -106,8 +119,10 @@ impl PidWatch {
     pub fn stop(&self) {
         let mut st = self.state.lock().unwrap();
         st.stop = true;
-        st.watches.clear();
+        let watches = std::mem::take(&mut st.watches);
         drop(st);
+        // Outside the lock, as in `untrack`.
+        drop(watches);
         self.wake.notify_one();
     }
 
@@ -122,6 +137,7 @@ impl PidWatch {
             // A folder not watched (not there yet) is polled.
             let polled: Vec<PathBuf> = st.tracked.values().map(|t| t.dir.clone()).filter(|d| !st.watches.contains_key(d)).collect();
             let mut reports = Vec::new();
+            let mut statuses = Vec::new();
             let ids: Vec<SessionId> = st.tracked.keys().copied().collect();
             for id in ids {
                 let Some(t) = st.tracked.get(&id) else { continue };
@@ -140,16 +156,26 @@ impl PidWatch {
                 if read.is_some() {
                     t.seen = meta;
                 }
+                if let Some(Read::File(f)) = &read
+                    && pidfile::accepts(f, pid, t.link.proc_start())
+                {
+                    statuses.push((id, (f.status.as_deref() == Some("waiting")).then(|| f.waiting_for.clone()).flatten()));
+                }
                 if let Some(r) = read
                     && let Some(c) = t.link.read(r, now)
                 {
                     reports.push((id, c));
                 }
             }
-            if !reports.is_empty() {
+            if !reports.is_empty() || !statuses.is_empty() {
                 drop(st);
                 for (id, c) in reports {
                     (self.report)(id, c);
+                }
+                if let Some(f) = self.on_status.get() {
+                    for (id, w) in statuses {
+                        f(id, w);
+                    }
                 }
                 st = self.state.lock().unwrap();
                 continue;
@@ -291,6 +317,42 @@ mod tests {
         assert!(matches!(next(&rx), (1, Change::Linked { .. })));
         w.untrack(1);
         w.stop();
+    }
+
+    /// Stopping (or untracking) while notifications pour in never hangs: a watch is dropped outside
+    /// the lock its thread takes to notify. Bounded: the stops run on a thread watched for 20 s.
+    #[test]
+    fn stopping_under_notifications_never_hangs() {
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for round in 0..40 {
+                let claude = tempfile::tempdir().unwrap();
+                let sessions = claude.path().join("sessions");
+                std::fs::create_dir(&sessions).unwrap();
+                let (w, _rx) = watch();
+                w.track(1, claude.path(), Link::new(100, START, Instant::now()));
+                let stop_writing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let writer = {
+                    let (stop, dir) = (stop_writing.clone(), sessions.clone());
+                    std::thread::spawn(move || {
+                        let mut i = 0u32;
+                        while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                            std::fs::write(dir.join(format!("{}.json", 1000 + i % 8)), b"{}").unwrap();
+                            i += 1;
+                        }
+                    })
+                };
+                std::thread::sleep(Duration::from_millis(5));
+                if round % 2 == 0 {
+                    w.untrack(1);
+                }
+                w.stop();
+                stop_writing.store(true, std::sync::atomic::Ordering::SeqCst);
+                writer.join().unwrap();
+            }
+            let _ = done_tx.send(());
+        });
+        done_rx.recv_timeout(Duration::from_secs(20)).expect("a stop under notifications hung (a watch dropped under the lock)");
     }
 
     #[test]

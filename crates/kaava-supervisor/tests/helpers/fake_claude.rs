@@ -14,6 +14,24 @@
 //!   later); `exit` (deletes its file, exits 0); `die` (exits 1, the file left behind).
 //! - **Sidecars** `<exe>.stale-first` (a stale file of another process first, L14) and
 //!   `<exe>.torn-first` (half a file first, L15).
+//!
+//! **The Spy's commands** (the Spy plan, Task 0a), each written in the shapes of Claude Code
+//! 2.1.330's own records (the fixtures `worktree-subagent-compact-relocated.jsonl`,
+//! `subagent.meta.json`, `subagent-sidechain.jsonl`), into the conversation's transcript
+//! `projects/<folder(cwd)>/<id>.jsonl` and its `<id>/subagents/`:
+//! - `agent <agent> <description…>`: the lead's `Agent` `tool_use`, its async result
+//!   (`status: "async_launched"`), then `agent-<agent>.meta.json` written to a `.tmp` and renamed
+//!   50 ms later (as Claude does), then the subagent's first record;
+//! - `subtool <agent> <name> <target…>`: a finished tool call in the subagent's transcript;
+//! - `finish <agent> [failed]`: the meta's `finished`, then, 50 ms later, the lead's
+//!   `<task-notification>` (status `completed` or `failed`);
+//! - `tool <name> <target…>` and `result [failed]`: a lead tool call, and the result of the last
+//!   one still open;
+//! - `blob`: a 300 KB `api-request-blob` line (the system prompt and tools of a turn);
+//! - `worktree-exit [<cwd>]`: as Claude's exit from a `--worktree` session with "Keep worktree":
+//!   the transcript and its folder moved to the main checkout's project folder (`<cwd>`, else
+//!   three folders up from a `.claude\worktrees\<name>` cwd, else the parent), `relocated` and
+//!   `worktree-state: null` appended, the pid file deleted, exit 0.
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
@@ -63,8 +81,93 @@ fn main() {
     println!("fake-claude ready {id}");
     std::io::stdout().flush().unwrap();
     let mut status = "idle".to_string();
+    let mut open_tools: Vec<String> = Vec::new();
+    let mut metas: std::collections::HashMap<String, serde_json::Value> = std::collections::HashMap::new();
+    let mut seq = 0u64;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let t = Transcript { claude: &claude, cwd: &cwd, id: &id };
+        match words.as_slice() {
+            ["agent", agent, desc @ ..] => {
+                let desc = desc.join(" ");
+                let tid = format!("toolu_{agent}");
+                t.lead(&assistant(&id, &cwd, false, None, &tool_use(&tid, "Agent", &serde_json::json!({"description": desc, "subagent_type": "general-purpose", "prompt": "[a made-up prompt]"}))));
+                t.lead(&tool_result_rec(&id, &cwd, false, None, &tid, false, Some(serde_json::json!({"isAsync": true, "status": "async_launched", "agentId": agent, "description": desc}))));
+                let meta = serde_json::json!({"agentType": "general-purpose", "isBuiltIn": true, "description": desc, "toolUseId": tid, "spawnDepth": 1, "requestShape": "background", "model": "claude-fake-1"});
+                t.meta(agent, &meta);
+                metas.insert(agent.to_string(), meta);
+                t.sub(agent, &user_rec(&id, &cwd, Some(agent), "[a made-up subagent prompt]"));
+                println!("fake-claude agent {agent}");
+                std::io::stdout().flush().unwrap();
+                continue;
+            }
+            ["subtool", agent, name, target @ ..] => {
+                seq += 1;
+                let tid = format!("toolu_{agent}_{seq}");
+                t.sub(agent, &assistant(&id, &cwd, true, Some(agent), &tool_use(&tid, name, &tool_input(name, &target.join(" ")))));
+                t.sub(agent, &tool_result_rec(&id, &cwd, true, Some(agent), &tid, false, None));
+                println!("fake-claude subtool {agent} {seq}");
+                std::io::stdout().flush().unwrap();
+                continue;
+            }
+            ["finish", agent, rest @ ..] => {
+                let failed = rest.first() == Some(&"failed");
+                let mut meta = metas.get(*agent).cloned().unwrap_or_else(|| serde_json::json!({"agentType": "general-purpose", "toolUseId": format!("toolu_{agent}"), "spawnDepth": 1}));
+                meta["finished"] = serde_json::Value::Bool(true);
+                t.meta(agent, &meta);
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                let status = if failed { "failed" } else { "completed" };
+                let note = format!("<task-notification>\n<task-id>{agent}</task-id>\n<tool-use-id>toolu_{agent}</tool-use-id>\n<status>{status}</status>\n<summary>[a made-up summary]</summary>\n</task-notification>");
+                t.lead(&user_rec(&id, &cwd, None, &note));
+                println!("fake-claude finished {agent}");
+                std::io::stdout().flush().unwrap();
+                continue;
+            }
+            ["tool", name, target @ ..] => {
+                seq += 1;
+                let tid = format!("toolu_lead_{seq}");
+                t.lead(&assistant(&id, &cwd, false, None, &tool_use(&tid, name, &tool_input(name, &target.join(" ")))));
+                open_tools.push(tid);
+                println!("fake-claude tool {seq}");
+                std::io::stdout().flush().unwrap();
+                continue;
+            }
+            ["result", rest @ ..] => {
+                if let Some(tid) = open_tools.pop() {
+                    t.lead(&tool_result_rec(&id, &cwd, false, None, &tid, rest.first() == Some(&"failed"), None));
+                }
+                println!("fake-claude result");
+                std::io::stdout().flush().unwrap();
+                continue;
+            }
+            ["blob"] => {
+                let rec = format!("{{\"type\":\"api-request-blob\",\"sessionId\":\"{id}\",\"blob\":\"{}\"}}", "x".repeat(300 * 1024));
+                t.lead(&rec);
+                println!("fake-claude blob");
+                std::io::stdout().flush().unwrap();
+                continue;
+            }
+            ["worktree-exit", dest @ ..] => {
+                let main = dest.first().map(|d| d.to_string()).unwrap_or_else(|| main_checkout(&cwd));
+                let from = t.dir();
+                let to = claude.join("projects").join(kaava_supervisor::agents::claude::folder::encode(&main));
+                std::fs::create_dir_all(&to).unwrap();
+                let name = format!("{id}.jsonl");
+                std::fs::rename(from.join(&name), to.join(&name)).unwrap();
+                if from.join(&id).is_dir() {
+                    std::fs::rename(from.join(&id), to.join(&id)).unwrap();
+                }
+                let mut f = std::fs::OpenOptions::new().append(true).open(to.join(&name)).unwrap();
+                writeln!(f, "{{\"type\":\"relocated\",\"sessionId\":\"{id}\",\"relocatedCwd\":{}}}", serde_json::to_string(&main).unwrap()).unwrap();
+                writeln!(f, "{{\"type\":\"worktree-state\",\"worktreeSession\":null,\"sessionId\":\"{id}\"}}").unwrap();
+                drop(f);
+                let _ = std::fs::remove_file(&file);
+                println!("fake-claude bye");
+                std::process::exit(0);
+            }
+            _ => {}
+        }
         match line.trim() {
             s @ ("busy" | "waiting" | "idle") => status = s.to_string(),
             "clear" => id = kaava_supervisor::session::new_key(),
@@ -105,4 +208,107 @@ fn write_atomic(path: &Path, bytes: &[u8]) {
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, bytes).unwrap();
     std::fs::rename(&tmp, path).unwrap();
+}
+
+/// Where conversation `id`'s records go (see the module docs).
+struct Transcript<'a> {
+    claude: &'a Path,
+    cwd: &'a str,
+    id: &'a str,
+}
+
+impl Transcript<'_> {
+    fn dir(&self) -> PathBuf {
+        self.claude.join("projects").join(kaava_supervisor::agents::claude::folder::encode(self.cwd))
+    }
+
+    fn subagents(&self) -> PathBuf {
+        self.dir().join(self.id).join("subagents")
+    }
+
+    /// One record appended to the lead's transcript.
+    fn lead(&self, record: &str) {
+        std::fs::create_dir_all(self.dir()).unwrap();
+        append(&self.dir().join(format!("{}.jsonl", self.id)), record);
+    }
+
+    /// One record appended to subagent `agent`'s transcript.
+    fn sub(&self, agent: &str, record: &str) {
+        std::fs::create_dir_all(self.subagents()).unwrap();
+        append(&self.subagents().join(format!("agent-{agent}.jsonl")), record);
+    }
+
+    /// Subagent `agent`'s meta file, as Claude writes it: to a `.tmp`, renamed 50 ms later.
+    fn meta(&self, agent: &str, meta: &serde_json::Value) {
+        std::fs::create_dir_all(self.subagents()).unwrap();
+        let path = self.subagents().join(format!("agent-{agent}.meta.json"));
+        let tmp = self.subagents().join(format!("agent-{agent}.meta.json.tmp"));
+        std::fs::write(&tmp, serde_json::to_vec(meta).unwrap()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::rename(&tmp, &path).unwrap();
+    }
+}
+
+fn append(path: &Path, record: &str) {
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+    f.write_all(format!("{record}\n").as_bytes()).unwrap();
+}
+
+/// Now as Claude stamps its records: `2026-11-25T04:05:44.076Z`.
+fn timestamp() -> String {
+    kaava_supervisor::agents::claude::clock::now_iso()
+}
+
+/// The envelope every conversation record has (`agent`: a subagent's, `isSidechain: true`).
+fn envelope(id: &str, cwd: &str, kind: &str, sidechain: bool, agent: Option<&str>) -> serde_json::Value {
+    let mut r = serde_json::json!({
+        "parentUuid": null, "isSidechain": sidechain, "type": kind, "uuid": kaava_supervisor::session::new_key(),
+        "timestamp": timestamp(), "userType": "external", "entrypoint": "cli", "cwd": cwd, "sessionId": id,
+        "version": "fake", "gitBranch": "HEAD",
+    });
+    if let Some(a) = agent {
+        r["agentId"] = serde_json::Value::String(a.to_owned());
+    }
+    r
+}
+
+fn assistant(id: &str, cwd: &str, sidechain: bool, agent: Option<&str>, block: &serde_json::Value) -> String {
+    let mut r = envelope(id, cwd, "assistant", sidechain, agent);
+    r["message"] = serde_json::json!({"role": "assistant", "content": [block], "model": "claude-fake-1", "stop_reason": "tool_use"});
+    r.to_string()
+}
+
+fn user_rec(id: &str, cwd: &str, agent: Option<&str>, text: &str) -> String {
+    let mut r = envelope(id, cwd, "user", agent.is_some(), agent);
+    r["message"] = serde_json::json!({"role": "user", "content": text});
+    r.to_string()
+}
+
+fn tool_use(tid: &str, name: &str, input: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"type": "tool_use", "id": tid, "name": name, "input": input})
+}
+
+/// A tool's input as Claude names its fields: a shell's `command`, a file tool's `file_path`.
+fn tool_input(name: &str, target: &str) -> serde_json::Value {
+    match name {
+        "Bash" | "PowerShell" => serde_json::json!({"command": target, "description": "[made up]"}),
+        "Grep" | "Glob" => serde_json::json!({"pattern": target}),
+        _ => serde_json::json!({"file_path": target}),
+    }
+}
+
+fn tool_result_rec(id: &str, cwd: &str, sidechain: bool, agent: Option<&str>, tid: &str, is_error: bool, tur: Option<serde_json::Value>) -> String {
+    let mut r = envelope(id, cwd, "user", sidechain, agent);
+    r["message"] = serde_json::json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "is_error": is_error, "content": "[made-up output]"}]});
+    r["toolUseResult"] = tur.unwrap_or_else(|| serde_json::json!({}));
+    r.to_string()
+}
+
+/// The main checkout of a `--worktree` session's folder (`<main>\.claude\worktrees\<name>`), else
+/// its parent.
+fn main_checkout(cwd: &str) -> String {
+    let p = Path::new(cwd);
+    let worktree = p.parent().and_then(|w| w.file_name()).is_some_and(|n| n == "worktrees") && p.parent().and_then(Path::parent).and_then(|c| c.file_name()).is_some_and(|n| n == ".claude");
+    let up = if worktree { p.parent().and_then(Path::parent).and_then(Path::parent) } else { p.parent() };
+    up.unwrap_or(p).to_string_lossy().into_owned()
 }

@@ -1219,6 +1219,30 @@ mod tests {
         }
     }
 
+    /// The Spy's hint (an `Edit` or `Write` call's file): a status of the worktree it is in, with no
+    /// file event at all; a file in no watched worktree, or in a folder that only starts with its
+    /// name, runs nothing.
+    #[test]
+    fn an_edit_call_asks_for_a_status_of_its_worktree() {
+        let git = Arc::new(FakeGit::default());
+        let r = repo(&git);
+        let h = hub(&git, fast());
+        let b = backlog();
+        h.watch(&b, &path_of(&r)).unwrap();
+        first_repo(&b);
+        let before = git.count("status");
+        let elsewhere = format!("{}-other\\src\\a.rs", path_of(&r));
+        h.touched(Path::new(&elsewhere));
+        h.touched(Path::new(r"C:\nowhere\a.rs"));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(git.count("status"), before, "a file outside the worktree ran a status");
+        set_status(&git, r.path(), 1);
+        h.touched(&r.path().join("src").join("never-written.rs"));
+        let m = first_repo(&b);
+        assert_eq!(m["repo"]["dirty"]["changed"], 1);
+        assert_eq!(git.count("status"), before + 1);
+    }
+
     /// Bad paths and too many folders are refused.
     #[test]
     fn bad_watches_are_refused() {

@@ -362,6 +362,14 @@ pub enum ClientMsg {
     IgnoreWorktrees { path: String, add: bool },
     /// Optional ([`FEATURE_AGENT_LINK`]): session `session_id`'s recovery brief. Answered by `brief`.
     Brief { session_id: SessionId },
+    // ---- The Spy (the Spy plan, Task 4) ----
+    /// Optional ([`crate::FEATURE_SPY`]): from now on, [`ServerMsg::Spy`] for every linked agent
+    /// session: at once for each known, then on each change, at most 4 a second per session, none
+    /// while nothing changes. Every message carries all that is known. No reply but those.
+    WatchSpy,
+    /// Optional ([`crate::FEATURE_SPY`]): child `child`'s last 8 tool calls (for its detail
+    /// popover), answered by [`ServerMsg::SpyDetail`]. Memory only.
+    SpyDetail { session_id: SessionId, child: String },
 
     // ---- Repo watching ([`crate::FEATURE_REPO`]; crates/kaava-ipc/src/repo.rs) ----
     /// Optional ([`crate::FEATURE_REPO`]): watch the repository of folder `path` (a tab's folder)
@@ -526,6 +534,13 @@ pub enum ServerMsg {
     Resumed { from: SessionId, session: SessionInfo },
     /// After [`ClientMsg::WatchLinks`]: a Claude tab's link changed (or, at once, is this).
     Link { session_id: SessionId, link: AgentLink },
+    // ---- The Spy (the Spy plan, Task 4) ----
+    /// After [`ClientMsg::WatchSpy`]: what session `session_id`'s agents are doing (its lead's tool
+    /// call, its children), all that is known (boxed: one of the larger messages).
+    Spy { session_id: SessionId, spy: Box<crate::SpyState> },
+    /// The reply to [`ClientMsg::SpyDetail`]: the child's last 8 tool calls, oldest first (none if
+    /// the child is not known).
+    SpyDetail { session_id: SessionId, child: String, tools: Vec<crate::ToolNow> },
     /// After the `spawned` of a [`ClientMsg::SpawnIsolated`]: the repository at `path` does not
     /// ignore Claude Code's worktrees (`.claude/worktrees/`), and the user was not asked about it
     /// yet. Ask once; the answer is [`ClientMsg::IgnoreWorktrees`].

@@ -2,7 +2,7 @@
 // actions; it never renders into #panes or #tabs (main.ts's), so it can never re-create an
 // xterm.js host, take focus from a terminal's textarea, or reflow a terminal.
 import { BriefPanel } from './Brief';
-import { render, type JSX } from 'preact';
+import { render, type ComponentType, type JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import type { Actions, Rect, Store } from '../state/store';
 import { launchers } from '../state/agents';
@@ -79,6 +79,22 @@ export function LazyRepoDetail(props: Props & { anchor: Rect; onClose: (reason: 
   return C ? <C {...props} /> : null;
 }
 
+/** SpyDetail's props (ui/SpyDetail.tsx). */
+type SpyDetailProps = Parameters<typeof import('./SpyDetail').SpyDetail>[0];
+
+/** A child agent's detail, from its own chunk, loaded the first time one opens (the Spy plan, Task 5). */
+function LazySpyDetail(props: SpyDetailProps): JSX.Element | null {
+  const [Detail, setDetail] = useState<ComponentType<SpyDetailProps> | null>(null);
+  useEffect(() => {
+    let live = true;
+    void import('./SpyDetail').then((m) => live && setDetail(() => m.SpyDetail));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return Detail ? <Detail {...props} /> : null;
+}
+
 /**
  * The overlay layer: the toast, and the one open popover. Closing one with Esc (or its close
  * button) gives the keyboard back to the terminal; a click outside leaves focus where it went.
@@ -101,6 +117,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       {o?.kind === 'pane' && <PaneMenu store={store} actions={actions} anchor={o.anchor} pane={o.pane} onClose={close} key={`pane-${o.pane}`} />}
       {o?.kind === 'tab' && <TabMenu store={store} actions={actions} anchor={o.anchor} session={o.session} onClose={close} key={`tab-${o.session}`} />}
       {o?.kind === 'picker' && <PanePicker store={store} actions={actions} anchor={o.anchor} pane={o.pane} onClose={close} key={`picker-${o.pane}`} />}
+      {o?.kind === 'spy' && <LazySpyDetail store={store} anchor={o.anchor} rail={o.rail} session={o.session} child={o.child} onClose={close} key={`spy-${o.session}-${o.child}`} />}
       {o?.kind === 'session' && <SessionMenu store={store} actions={actions} anchor={o.anchor} session={o.session} onClose={close} key="session" />}
       {o?.kind === 'repo' && <LazyRepoDetail store={store} actions={actions} anchor={o.anchor} onClose={close} key="repo" />}
       {o?.kind === 'pathbox' && (

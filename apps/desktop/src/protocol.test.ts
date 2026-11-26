@@ -3,6 +3,7 @@ import clientFixtures from '../../../crates/kaava-ipc/fixtures/client_msgs.json'
 import serverFixtures from '../../../crates/kaava-ipc/fixtures/server_msgs.json';
 import frameFixtures from '../../../crates/kaava-ipc/fixtures/output_frames.json';
 import { FEATURE_FOCUS, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, UNAUTHORIZED, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg } from './protocol';
+import { spyMsg } from './spy';
 
 // The fixtures are shared with crates/kaava-ipc/tests/{contract,server_contract}.rs, which check that
 // the Rust side parses and produces exactly the same JSON and frames.
@@ -47,6 +48,9 @@ const built: Record<string, ClientMsg> = {
   spawn_isolated: msg.spawnIsolated('C:\\work\\App', 'Fix the lint', 120, 40),
   spawn_isolated_unnamed: msg.spawnIsolated('C:\\work\\App', '', 120, 40),
   ignore_worktrees: msg.ignoreWorktrees('C:\\work\\App', true),
+  // The Spy (spy.ts).
+  watch_spy: spyMsg.watchSpy(),
+  spy_detail: spyMsg.spyDetail(3, 'a8f8f27e2f359095d'),
 };
 
 describe('client messages', () => {
@@ -85,7 +89,7 @@ describe('parseServerMsg', () => {
       expect(parsed, f.name).toEqual(f.json);
       tags.add(parsed!.type);
     }
-    expect([...tags].sort()).toEqual(['activity', 'attached', 'brief', 'cleared', 'error', 'exited', 'flushed', 'kitty', 'link', 'resume_ready', 'resume_refused', 'resumed', 'sessions', 'signals', 'spawned', 'state', 'welcome', 'worktree_ignore']);
+    expect([...tags].sort()).toEqual(['activity', 'attached', 'brief', 'cleared', 'error', 'exited', 'flushed', 'kitty', 'link', 'resume_ready', 'resume_refused', 'resumed', 'sessions', 'signals', 'spawned', 'spy', 'spy_detail', 'state', 'welcome', 'worktree_ignore']);
   });
   it("takes an isolated session's worktree, and rejects a mistyped one", () => {
     const m = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'spawned_isolated')!.json));
