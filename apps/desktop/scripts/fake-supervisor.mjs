@@ -54,6 +54,40 @@ export const SESSIONS = [
   { id: 10, dir: `${W}\\CertaCase`, program: 'shell', line: '' },
 ];
 
+/**
+ * Each project folder's repository, as the supervisor's watcher would say (FEATURE_REPO): fixed, so
+ * the status bar is the same from run to run. A folder not here is in no repository.
+ */
+const T0 = Date.UTC(2026, 10, 26, 13, 2);
+const clean = { changed: 0, staged: 0, modified: 0, untracked: 0, conflicted: 0 };
+export const REPOS = {
+  [`${W}\\StreamSnag`]: {
+    root: `${W}\\StreamSnag`, branch: 'main', head: '9e6ccc4', upstream: 'origin/main', ahead: 2, behind: 1, fetched_at: T0,
+    dirty: { changed: 3, staged: 1, modified: 2, untracked: 0, conflicted: 0 },
+    checks: {
+      build: { state: 'passed', runner: 'cargo build', command: 'cargo build --workspace', session_id: 3, at: T0 + 60_000, stale: false },
+      tests: { state: 'passed', runner: 'vitest', command: 'pnpm test', passed: 212, total: 212, session_id: 4, at: T0 + 120_000, stale: false },
+    },
+    checked_at: T0 + 180_000,
+  },
+  [`${W}\\Kaava`]: {
+    root: `${W}\\Kaava`, branch: 'main', head: '0b4b474', upstream: 'origin/main', ahead: 0, behind: 0, fetched_at: T0,
+    dirty: { changed: 2, staged: 0, modified: 1, untracked: 0, conflicted: 1 }, op: 'merge', checked_at: T0 + 180_000,
+  },
+  [`${W}\\DippMe`]: {
+    root: `${W}\\DippMe`, branch: 'worktree-kaava-s06-pick-a-migration', head: 'ab12cd3', dirty: clean,
+    checks: { tests: { state: 'running', runner: 'cargo test', command: 'cargo test --workspace', session_id: 6, at: T0 + 150_000, stale: false } },
+    checked_at: T0 + 180_000,
+  },
+  [`${W}\\Arcminute`]: {
+    root: `${W}\\Arcminute`, branch: 'perf/importer', head: '77c60b1', upstream: 'origin/perf/importer', ahead: 0, behind: 0,
+    dirty: { changed: 1, staged: 0, modified: 1, untracked: 0, conflicted: 0 },
+    checks: { tests: { state: 'failed', runner: 'pytest', command: 'pytest -q', passed: 40, failed: 2, session_id: 7, at: T0 + 90_000, stale: true } },
+    checked_at: T0 + 180_000,
+  },
+  [`${W}\\DotFlow`]: { root: `${W}\\DotFlow`, head: 'c2dc83a', dirty: clean, op: 'rebase', checked_at: T0 + 180_000 },
+};
+
 const info = (s, alive = true) => ({
   session_id: s.id, title: `S${String(s.id).padStart(2, '0')} · ${s.program === 'claude' ? 'Claude Code' : 'Shell'}`,
   program: s.program, alive, exit_code: null, cwd: s.dir,
@@ -126,7 +160,8 @@ function serve(socket) {
       if (f.opcode === 9) socket.write(frame(10, f.data));
       if (f.opcode !== 1) continue;
       const m = JSON.parse(f.data.toString('utf8'));
-      if (m.type === 'hello') sendJson({ type: 'welcome', supervisor_version: '0.0.1', features: ['focus', 'pause', 'snapshot', 'signals'] });
+      if (m.type === 'hello') sendJson({ type: 'welcome', supervisor_version: '0.0.1', features: ['focus', 'pause', 'snapshot', 'signals', 'repo'] });
+      else if (m.type === 'watch_repo') sendJson({ type: 'repo', path: m.path, repo: REPOS[m.path] ?? null });
       else if (m.type === 'list') sendJson({ type: 'sessions', sessions: SESSIONS.map((s) => info(s)) });
       else if (m.type === 'attach' || m.type === 'resume') screen(m.session_id);
       else if (m.type === 'watch_signals') {

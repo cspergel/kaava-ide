@@ -1,0 +1,12 @@
+/* RepoDetail (plan Task 12): loaded with its chunk on first use, not in the main bundle. */
+.repo-pop { width: 380px; display: grid; gap: var(--k-space-4); font-size: var(--k-fs-sm); }
+.rd { display: grid; grid-template-columns: auto 1fr; gap: var(--k-space-2) var(--k-space-5); margin: 0; }
+.rd dt { color: var(--k-text-muted); }
+.rd dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.repo-pop code { font-family: var(--k-font-mono); font-size: var(--k-fs-xs); }
+.rd-check { display: grid; gap: var(--k-space-2); padding-top: var(--k-space-3); border-top: 1px solid var(--k-border-subtle); }
+.rd-check.stale .rd-k { opacity: 0.6; }
+.rd-k { font-weight: var(--k-fw-medium); }
+.rd-v { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-2) var(--k-space-4); color: var(--k-text-secondary); }
+.rd-v .btn { margin-left: auto; }
+.rd-none { margin: 0; color: var(--k-text-muted); }

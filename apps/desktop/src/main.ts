@@ -35,6 +35,7 @@ import { migrate, parseLayout, type LayoutRecord, type ProjectLayout, type Split
 import { FULL_RESET, SessionView } from './session';
 import { SLICE_BYTES, sliceAtLineEnds } from './slices';
 import { visibilityStep } from './visibility';
+import { FEATURE_REPO, RepoWatch } from './repo';
 import { loseContexts, releaseAllBut, type WebglOps } from './webgl';
 import { LAYOUT_KEY, WATCH_NOTICE_MS, counters, createStore, storedLayout, type Actions, type Layout, type SessionFacts, type SplitPaneView } from './state/store';
 import { RECENT_KEY, loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/projects';
@@ -345,6 +346,14 @@ const policy = new ConnectionPolicy();
 const send = (m: ClientMsg): void => {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(m));
 };
+
+// Repo watching (FEATURE_REPO; repo.ts): the supervisor watches the tabs' folders; the status bar
+// shows the shown tab's. Synced whenever the tabs, the tab shown or the page's visibility change.
+const repoWatch = new RepoWatch(send, store);
+function syncRepos(): void {
+  const live = order.filter((t) => !t.orphan).map((t) => ({ id: t.view.info.session_id, cwd: t.view.info.cwd ?? null }));
+  repoWatch.sync(live, active && !active.orphan ? active.view.info.session_id : null, pageHidden());
+}
 const setStatus = (text: string): void => {
   statusEl.textContent = text;
   store.connection.value = text;
@@ -808,6 +817,7 @@ function syncSessions(): void {
       ...(t.view.info.restored?.screen === 'saved' && t.view.info.restored.saved_at != null ? { savedAt: t.view.info.restored.saved_at } : {}),
     }),
   );
+  syncRepos();
 }
 
 /** The tab row shows the current project's tabs only (the others are `hidden`). */
@@ -1004,6 +1014,7 @@ function enterProject(project: ProjectKey): void {
 
 /** The status model is told what is on screen: the tab shown, and the split's other panes beside it. */
 function feedShown(): void {
+  syncRepos();
   if (!active) return;
   const beside = shownTabs().filter((t) => t !== active).map((t) => t.view.info.session_id);
   store.feed({ type: 'shown', at: Date.now(), session: active.view.info.session_id, ...(beside.length ? { beside } : {}) });
@@ -1185,6 +1196,7 @@ function showNothing(project: ProjectKey): void {
   store.shown.value = null;
   store.feed({ type: 'visited', at: Date.now(), project });
   sendFocus();
+  syncRepos(); // no tab shown: no repository in the bar
 }
 
 /** A project row: its last shown tab (or its first), or the project with none shown. */
@@ -1214,6 +1226,7 @@ function resume(tab: Tab, start: number, name: string): void {
  * (visibility.ts), timed as `kaava:restore`: from the page shown to its catch-up drawn.
  */
 document.addEventListener('visibilitychange', () => {
+  syncRepos(); // minimized: the supervisor runs nothing for this window's watches
   for (const tab of shownTabs()) {
     if (!current(tab)) continue;
     const shown = { streaming: tab.view.isStreaming, paused: tab.view.isPaused, alive: tab.view.info.alive };
@@ -1656,6 +1669,8 @@ function onServer(m: ServerMsg): void {
     case 'welcome':
       features = m.features ?? [];
       store.isolation.value = features.includes(FEATURE_WORKTREE);
+      repoWatch.reset(features.includes(FEATURE_REPO));
+      syncRepos(); // the tabs a reconnect kept
       link = 'open';
       setOffline(false);
       apply(policy.welcome(m.supervisor_version, socketToken ?? ''));
@@ -1774,11 +1789,16 @@ function onServer(m: ServerMsg): void {
     case 'brief':
       store.brief.value = { session: m.session_id, brief: m.brief };
       break;
-    case 'link':
+    case 'link': {
+      const moved = repoWatch.noteLink(m.session_id, m.link.cwd);
       if (links.get(m.session_id) !== m.link.state) {
         links.set(m.session_id, m.link.state);
         syncSessions();
-      }
+      } else if (moved) syncRepos();
+      break;
+    }
+    case 'repo':
+      repoWatch.onRepo(m);
       break;
     case 'flushed':
       if (flushAsked) {
@@ -1821,6 +1841,7 @@ async function connect(via: Via): Promise<void> {
   socket = ws;
   socketToken = token;
   features = []; // until this supervisor's welcome says otherwise
+  repoWatch.reset(false);
   watching = false;
   watchingLinks = false;
   ws.addEventListener('open', () => send(msg.hello(token)));

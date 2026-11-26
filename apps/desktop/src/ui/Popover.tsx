@@ -20,6 +20,8 @@ export interface PopoverProps {
   class?: string;
   /** The `data-opens` value of its triggers: a click on one toggles, it is not "outside". */
   trigger: string;
+  /** Above its trigger instead of under it (the status bar's), no taller than the room above. */
+  up?: boolean;
   onClose: (reason: CloseReason) => void;
   children: ComponentChildren;
 }
@@ -33,13 +35,15 @@ const FOCUSABLE = '[data-autofocus], [role^="menuitem"], button:not([disabled]),
  * to 8 px from the window's other edge. No anchor: the bottom-right corner, above the status bar
  * (where the toast is).
  */
-export function place(anchor: Rect | null, align: 'start' | 'end', vw: number): Record<string, string> {
+export function place(anchor: Rect | null, align: 'start' | 'end', vw: number, up = false, vh = 0): Record<string, string> {
   if (!anchor) return { right: '17px', bottom: 'calc(var(--k-size-statusbar) + 17px)' };
   const x = `${Math.max(8, align === 'end' ? vw - anchor.right : anchor.left)}px`;
+  // Above: its bottom 6 px over the trigger, no taller than the room up to 8 px under the window's top.
+  if (up) return { bottom: `${vh - anchor.top + 6}px`, maxHeight: `${Math.max(0, anchor.top - 14)}px`, '--pop-x': x, [align === 'end' ? 'right' : 'left']: x };
   return { '--pop-y': `${anchor.bottom + 6}px`, '--pop-x': x, [align === 'end' ? 'right' : 'left']: x };
 }
 
-export function Popover({ anchor, align = 'start', role, label, class: cls, trigger, onClose, children }: PopoverProps): JSX.Element {
+export function Popover({ anchor, align = 'start', role, label, class: cls, trigger, up = false, onClose, children }: PopoverProps): JSX.Element {
   const ref = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -75,7 +79,7 @@ export function Popover({ anchor, align = 'start', role, label, class: cls, trig
     else items[next].scrollIntoView?.({ block: 'nearest' });
   };
   return (
-    <div ref={ref} class={`pop${cls ? ` ${cls}` : ''}`} role={role} aria-label={label} tabIndex={-1} style={place(anchor, align, innerWidth)} onKeyDown={keys}>
+    <div ref={ref} class={`pop${cls ? ` ${cls}` : ''}`} role={role} aria-label={label} tabIndex={-1} style={place(anchor, align, innerWidth, up, innerHeight)} onKeyDown={keys}>
       {children}
     </div>
   );

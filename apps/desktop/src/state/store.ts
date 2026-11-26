@@ -10,6 +10,7 @@
 // turned a title's spinner glyph (`titleOf`). Output frames never touch the store.
 import { computed, signal, type ReadonlySignal, type Signal } from '@preact/signals';
 import type { BriefInfo, Program, RestoreMode } from '../protocol';
+import type { RepoState } from '../repo';
 import { storedChoice, type Theme } from '../design/theme';
 import type { TerminalFont } from '../terminalFont';
 import type { TerminalColors, WtSchemes } from '../terminalColors';
@@ -177,7 +178,9 @@ export type Overlay =
   /** A right-click on a tab: Show in pane 1 to 4. */
   | { kind: 'tab'; anchor: Rect; session: SessionId }
   /** A pane header's picker: which of the project's terminals the pane shows. */
-  | { kind: 'picker'; anchor: Rect; pane: PaneIndex };
+  | { kind: 'picker'; anchor: Rect; pane: PaneIndex }
+  /** The status bar's repository facts: the shown tab's folder in detail (RepoDetail, read-only). */
+  | { kind: 'repo'; anchor: Rect };
 
 export const EMPTY_VIEW: StatusView = {
   current: null, sessions: new Map(), rows: [], pill: '', bell: 0,
@@ -235,6 +238,15 @@ export interface Store {
   /** The folders seen so far (main.ts adds each session's). */
   model: Projects;
   /**
+   * Each watched folder's repository (FEATURE_REPO; repo.ts writes it): null outside a repository,
+   * absent until the supervisor says.
+   */
+  repos: Signal<ReadonlyMap<string, RepoState | null>>;
+  /** The folder of the tab shown: the status bar follows it (plan D7). repo.ts writes it. */
+  repoFolder: Signal<string | null>;
+  /** `folder`'s repository: null outside one, undefined while unknown. */
+  repoOf(folder: string | null): RepoState | null | undefined;
+  /**
    * The title the session's program set (its signals), one signal per session, undefined until
    * one comes. The strip binds the shown session's to its one text node, so a title whose spinner
    * glyph turns (once a second per working agent) changes that text node and nothing else: such an
@@ -274,7 +286,11 @@ export function createStore(
   };
   const layout = signal<Layout>(opts.layout ?? 'agents');
   const narrow = signal(false);
+  const repos = signal<ReadonlyMap<string, RepoState | null>>(new Map());
   return {
+    repos,
+    repoFolder: signal<string | null>(null),
+    repoOf: (folder) => (folder === null ? undefined : repos.value.get(folder)),
     sessions,
     shown: signal<SessionId | null>(null),
     current,

@@ -3,7 +3,8 @@
 // xterm.js host, take focus from a terminal's textarea, or reflow a terminal.
 import { BriefPanel } from './Brief';
 import { render, type JSX } from 'preact';
-import type { Actions, Store } from '../state/store';
+import { useEffect, useState } from 'preact/hooks';
+import type { Actions, Rect, Store } from '../state/store';
 import { launchers } from '../state/agents';
 import { AttentionQueue, Toast } from './Alerts';
 import { CustomizeMenu } from './Customize';
@@ -58,6 +59,26 @@ export function ClaudeHint({ store, actions }: Props): JSX.Element | null {
   );
 }
 
+type RepoDetailComponent = typeof import('./RepoDetail').RepoDetail;
+let repoDetail: RepoDetailComponent | null = null;
+
+/** RepoDetail, from its own chunk (loaded on first use, then kept). */
+export function LazyRepoDetail(props: Props & { anchor: Rect; onClose: (reason: CloseReason) => void }): JSX.Element | null {
+  const [C, setC] = useState<RepoDetailComponent | null>(() => repoDetail);
+  useEffect(() => {
+    if (C) return;
+    let live = true;
+    void import('./RepoDetail').then((m) => {
+      repoDetail = m.RepoDetail;
+      if (live) setC(() => m.RepoDetail);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return C ? <C {...props} /> : null;
+}
+
 /**
  * The overlay layer: the toast, and the one open popover. Closing one with Esc (or its close
  * button) gives the keyboard back to the terminal; a click outside leaves focus where it went.
@@ -81,6 +102,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       {o?.kind === 'tab' && <TabMenu store={store} actions={actions} anchor={o.anchor} session={o.session} onClose={close} key={`tab-${o.session}`} />}
       {o?.kind === 'picker' && <PanePicker store={store} actions={actions} anchor={o.anchor} pane={o.pane} onClose={close} key={`picker-${o.pane}`} />}
       {o?.kind === 'session' && <SessionMenu store={store} actions={actions} anchor={o.anchor} session={o.session} onClose={close} key="session" />}
+      {o?.kind === 'repo' && <LazyRepoDetail store={store} actions={actions} anchor={o.anchor} onClose={close} key="repo" />}
       {o?.kind === 'pathbox' && (
         <Popover anchor={o.anchor} role="dialog" label="Open a folder" class="pathpop" trigger="pathbox" onClose={close} key="pathbox">
           <PathBox

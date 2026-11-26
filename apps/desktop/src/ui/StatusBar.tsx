@@ -2,8 +2,11 @@
 // only always-visible preset control: Focus · Agents, 24 px buttons, pressed = gold text and
 // outline. Switching is instant (no transition) and refits the shown terminal once (main.ts).
 import type { JSX } from 'preact';
+import type { RepoCheck, RepoState } from '../repo';
 import type { Actions, Layout, Store } from '../state/store';
 import { Icon } from './icons';
+import { clockTime } from './names';
+import { rectOf } from './Popover';
 
 interface Props {
   store: Store;
@@ -53,6 +56,98 @@ export function ConnectionStatus({ store }: Props): JSX.Element {
   );
 }
 
+/** One fact of the shown tab's repository, in words (the status bar's, and RepoDetail's). */
+export interface RepoFact {
+  key: 'branch' | 'sync' | 'changes' | 'op' | 'build' | 'tests';
+  text: string;
+  /** The status vocabulary's glyph class (StateBadge.tsx `GLYPH_CLASS`), when it has one. */
+  glyph?: 'st-done' | 'st-error' | 'st-working' | 'st-idle' | 'st-attention';
+  /** Shown in the attention colour (a conflict, an operation under way). */
+  attention?: boolean;
+  /** A run from before the worktree's latest changes: dimmed. */
+  stale?: boolean;
+}
+
+const OP_WORD = { merge: 'Merging', rebase: 'Rebasing', cherry_pick: 'Cherry-picking', revert: 'Reverting', am: 'Applying patches' } as const;
+const CHECK_GLYPH = { passed: 'st-done', failed: 'st-error', running: 'st-working', finished: 'st-idle' } as const;
+
+/** "Tests 877 passed", "Tests 2 failed", "Build passed", "Tests running": counts only where the runner printed them. */
+export function checkWords(what: 'Build' | 'Tests', c: RepoCheck): string {
+  if (c.state === 'passed' && c.passed !== undefined) return `${what} ${c.passed} passed`;
+  if (c.state === 'failed' && c.failed !== undefined) return `${what} ${c.failed} failed`;
+  return `${what} ${c.state}`;
+}
+
+/** "↑2 ↓1", "✓ in sync", "no upstream": against the upstream, as of the last fetch. */
+export function syncWords(r: RepoState): string {
+  if (r.upstream === undefined) return 'no upstream';
+  if (r.ahead === undefined || r.behind === undefined) return 'upstream gone';
+  if (r.ahead === 0 && r.behind === 0) return '✓ in sync';
+  return [r.ahead > 0 ? `↑${r.ahead}` : '', r.behind > 0 ? `↓${r.behind}` : ''].filter(Boolean).join(' ');
+}
+
+/** The facts the status bar shows, in order: branch, sync, changes, a conflict or operation, build, tests. */
+export function repoFacts(r: RepoState): RepoFact[] {
+  const out: RepoFact[] = [{ key: 'branch', text: r.branch ?? (r.head ? `detached at ${r.head}` : 'no commit yet') }];
+  out.push({ key: 'sync', text: syncWords(r) });
+  if (r.dirty.changed > 0) out.push({ key: 'changes', text: `${r.dirty.changed} changed` });
+  if (r.dirty.conflicted > 0) out.push({ key: 'op', text: 'Conflict', glyph: 'st-attention', attention: true });
+  else if (r.op) out.push({ key: 'op', text: OP_WORD[r.op], glyph: 'st-attention', attention: true });
+  for (const [key, what] of [['build', 'Build'], ['tests', 'Tests']] as const) {
+    const c = r.checks?.[key];
+    if (c) out.push({ key, text: checkWords(what, c), glyph: CHECK_GLYPH[c.state], stale: c.stale });
+  }
+  return out;
+}
+
+/** "As of the last fetch, 14:02. Kaava never fetches." */
+export function fetchWords(r: RepoState): string {
+  return `${r.fetched_at !== undefined ? `As of the last fetch, ${clockTime(r.fetched_at)}` : 'No fetch recorded'}. Kaava never fetches.`;
+}
+
+/**
+ * The shown tab's repository (plan Task 12; D7: its folder, not the project's): branch, sync,
+ * changes, a conflict or an operation, build and tests, one button that opens RepoDetail. Nothing
+ * outside a repository or while unknown. Fixed height, no motion: a running check's glyph is the
+ * static half circle, and no time ticks.
+ */
+export function RepoFacts({ store }: Props): JSX.Element | null {
+  const r = store.repoOf(store.repoFolder.value);
+  if (!r) return null;
+  const facts = repoFacts(r);
+  const open = store.overlay.value?.kind === 'repo';
+  const title = (f: RepoFact): string | undefined => {
+    if (f.key === 'branch') return r.branch ? `${r.branch}${r.head ? ` at ${r.head}` : ''}` : f.text;
+    if (f.key === 'sync') return r.upstream ? `Against ${r.upstream}. ${fetchWords(r)}` : 'This branch has no upstream to compare with.';
+    if (f.key === 'changes') return `${r.dirty.staged} staged · ${r.dirty.modified} modified · ${r.dirty.untracked} untracked`;
+    if (f.key === 'build' || f.key === 'tests') {
+      const c = r.checks![f.key]!;
+      return `${c.command} · ${clockTime(c.at)}${c.stale ? ' · before the latest changes' : ''}`;
+    }
+    return undefined;
+  };
+  return (
+    <button
+      type="button"
+      class="sb repo"
+      data-opens="repo"
+      aria-haspopup="dialog"
+      aria-expanded={open}
+      aria-label={`Repository: ${facts.map((f) => f.text + (f.stale ? ' (stale)' : '')).join(', ')}`}
+      onClick={(e) => (store.overlay.value = open ? null : { kind: 'repo', anchor: rectOf(e.currentTarget) })}
+    >
+      {facts.map((f) => (
+        <span key={f.key} class={`rf rf-${f.key}${f.attention ? ' attention' : ''}${f.stale ? ' stale' : ''}`} title={title(f)}>
+          {f.key === 'branch' && <Icon name="branch" />}
+          {f.glyph && <span class={`st ${f.glyph}`} aria-hidden="true" />}
+          <span class="t">{f.text}</span>
+          {f.stale && <span class="sw">stale</span>}
+        </span>
+      ))}
+    </button>
+  );
+}
+
 /** "9 sessions · 2 working": the current supervisor's live sessions, and how many are at work. */
 export function StatusBar(props: Props): JSX.Element {
   const live = props.store.sessions.value.filter((s) => s.alive).length;
@@ -64,6 +159,7 @@ export function StatusBar(props: Props): JSX.Element {
         {live === 1 ? '1 session' : `${live} sessions`}
         {working > 0 && ` · ${working} working`}
       </span>
+      <RepoFacts {...props} />
       <span class="sb-right">
         <LayoutSwitcher {...props} />
       </span>
