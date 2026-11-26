@@ -43,6 +43,8 @@ import type { SessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
 import { FEATURE_SPY, spyFeed, spyMsg, type SpyServerMsg } from './spy';
 import { FEATURE_COMPOSE, FEATURE_REVIEW, reviewMsg, takeReview } from './review';
+// The timeline (FEATURE_TIMELINE; the review cards plan, Task 8): its chunk's link.
+import { FEATURE_TIMELINE, timelineLink } from './timeline';
 import { bindTabState, tabParts } from './ui/tabState';
 import { ARRANGEMENT_FOR, BOXES, arrange, boxInset, keyArrangement, nearestPane, openSplit, paneOf, removePaneAt, replacePane, setLocked, typeIn, watchOnly, type Arrangement, type Direction, type PaneIndex, type Split } from './split';
 import { chipColour, chipFor } from './state/chips';
@@ -1713,6 +1715,7 @@ function onServer(m: ServerMsg): void {
       syncRepos(); // the tabs a reconnect kept
       link = 'open';
       peekHub.reset(features.includes(FEATURE_PEEK));
+      timelineLink.on = features.includes(FEATURE_TIMELINE);
       setOffline(false);
       apply(policy.welcome(m.supervisor_version, socketToken ?? ''));
       if (features.includes(FEATURE_PERSIST)) {
@@ -1853,6 +1856,12 @@ function onServer(m: ServerMsg): void {
     case 'reviewed':
     case 'review':
       takeReview(store, m, (e) => store.feed(e));
+      break;
+    // The timeline (timeline.ts): to the shown strip's chunk, or dropped.
+    case 'timeline':
+    case 'timeline_event':
+    case 'timeline_at':
+      timelineLink.sink?.(m);
       break;
     // The composer (FEATURE_COMPOSE; the controller plan, M1.3).
     case 'receipt':
@@ -2140,6 +2149,10 @@ actions.peek = peekUi;
     return needs && el ? rectOf(el) : null;
   };
   const props = { store, actions, ui: peekUi, theme: () => colors.theme, avoid };
+  // The timeline's popover is drawn as a Peek is: the same theme, the same terminal kept clear.
+  timelineLink.send = send;
+  timelineLink.theme = props.theme;
+  timelineLink.avoid = avoid;
   const layer = document.createElement('div');
   layer.id = 'peek-layer';
   document.body.append(layer);

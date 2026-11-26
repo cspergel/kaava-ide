@@ -95,6 +95,8 @@ import type { ReviewClientMsg, ReviewServerMsg } from './review';
 import { parsePeek, type PeekClientMsg, type PeekMsg } from './peek';
 // The composer (FEATURE_COMPOSE): compose.ts.
 import { parseReceipt, type ComposeClientMsg, type ReceiptMsg } from './compose';
+// The timeline (FEATURE_TIMELINE): timeline.ts.
+import { timelineEnvelope, type TimelineClientMsg, type TimelineServerMsg } from './timeline';
 
 export type SessionId = number;
 export type Program = 'claude' | 'shell';
@@ -201,7 +203,9 @@ export type ClientMsg =
   // Peek (FEATURE_PEEK): peek.ts.
   | PeekClientMsg
   // The composer (FEATURE_COMPOSE): compose.ts.
-  | ComposeClientMsg;
+  | ComposeClientMsg
+  // The timeline (FEATURE_TIMELINE): timeline.ts.
+  | TimelineClientMsg;
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
@@ -231,7 +235,9 @@ export type ServerMsg =
   // Peek (FEATURE_PEEK): peek.ts.
   | PeekMsg
   // The composer (FEATURE_COMPOSE): compose.ts.
-  | ReceiptMsg;
+  | ReceiptMsg
+  // The timeline (FEATURE_TIMELINE): timeline.ts.
+  | TimelineServerMsg;
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
@@ -500,6 +506,11 @@ export function parseServerMsg(text: string): ServerMsg | null {
     // The composer (FEATURE_COMPOSE): compose.ts.
     case 'receipt':
       return parseReceipt(m);
+    // The timeline (FEATURE_TIMELINE): timeline.ts. The envelope only: the chunk checks the rest.
+    case 'timeline':
+    case 'timeline_event':
+    case 'timeline_at':
+      return timelineEnvelope(m) ? (m as ServerMsg) : null;
     default:
       return null;
   }

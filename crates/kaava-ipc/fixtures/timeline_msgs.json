@@ -1,0 +1,38 @@
+{
+  "client": [
+    { "name": "timeline_open",       "json": { "type": "timeline_open", "session_id": 2 } },
+    { "name": "timeline_at_both",    "json": { "type": "timeline_at", "session_id": 2, "frame": 7, "git": 3 } },
+    { "name": "timeline_at_frame",   "json": { "type": "timeline_at", "session_id": 2, "frame": 1 } },
+    { "name": "timeline_close",      "json": { "type": "timeline_close", "session_id": 2 } }
+  ],
+  "server": [
+    { "name": "timeline", "json": { "type": "timeline", "session_id": 2, "events": [
+        { "at": 1764166200000, "kind": "prompt", "ref": 1 },
+        { "at": 1764166230000, "kind": "status", "ref": 1 },
+        { "at": 1764166260000, "kind": "frame", "ref": 2 },
+        { "at": 1764166290000, "kind": "commit", "ref": 2 },
+        { "at": 1764166300000, "kind": "needs_you", "ref": 3 },
+        { "at": 1764166400000, "kind": "turn_end", "ref": 4 },
+        { "at": 1764166500000, "kind": "exit", "ref": 5 }
+      ] } },
+    { "name": "timeline_empty", "json": { "type": "timeline", "session_id": 9, "events": [], "earlier": 12 } },
+    { "name": "timeline_event", "json": { "type": "timeline_event", "session_id": 2, "event": { "at": 1764166600000, "kind": "turn_end", "ref": 6 } } },
+    { "name": "timeline_at", "json": { "type": "timeline_at", "session_id": 2,
+        "frame": { "ref": 4, "at": 1764166400000, "kind": "turn_end", "screen": {
+          "cols": 20, "rows": 2, "cursor": [2, 1],
+          "styles": [[null, null, 0], [1, null, 1]],
+          "lines": [[[0, 4, 1, "done"]], [[0, 2, 0, "> "]]] } },
+        "git": { "ref": 2, "at": 1764166290000, "point": {
+          "head": "a1b2c3d", "branch": "main", "commits": 2,
+          "dirty": { "changed": 4, "staged": 0, "modified": 3, "untracked": 1, "conflicted": 0 },
+          "files": [
+            { "path": "src/reader/progress.ts", "added": 88, "removed": 20 },
+            { "path": "src/b.ts", "old_path": "src/a.ts", "added": 0, "removed": 0 },
+            { "path": "img/logo.png" }
+          ],
+          "more": 17 } } } },
+    { "name": "timeline_at_counts", "json": { "type": "timeline_at", "session_id": 2,
+        "git": { "ref": 1, "at": 1764166230000, "point": { "head": "9e6ccc4", "dirty": { "changed": 1, "staged": 0, "modified": 1, "untracked": 0, "conflicted": 0 } } } } },
+    { "name": "timeline_at_gone", "json": { "type": "timeline_at", "session_id": 2 } }
+  ]
+}

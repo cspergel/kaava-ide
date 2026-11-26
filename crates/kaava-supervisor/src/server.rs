@@ -164,9 +164,10 @@ pub fn new_token() -> String {
 pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
     let kitty = matches!(host, Some(ConsoleHost::Bundled(_)));
     // The review's marks are rows in `state.db`: offered only with it (the review cards plan, Task 5).
-    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE]
+    // So is the timeline (its frames and git points are rows there too).
+    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_TIMELINE]
         .into_iter()
-        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW)))
+        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE)))
         .map(String::from)
         .collect()
 }
@@ -265,6 +266,8 @@ struct Shared {
     repos: Arc<crate::repo::watch::RepoHub>,
     /// The review marks' watchers ([`kaava_ipc::FEATURE_REVIEW`]).
     reviews: Arc<crate::review::marks::Hub>,
+    /// The timelines shown, and the git points' capture ([`kaava_ipc::FEATURE_TIMELINE`]).
+    timeline: Arc<crate::timeline::hub::Hub>,
 }
 
 /// The repo hub, its status leaving Claude Code's worktrees out where the user said no to the
@@ -310,6 +313,28 @@ fn review_hub(manager: &Arc<SessionManager>) -> Arc<crate::review::marks::Hub> {
     hub
 }
 
+/// The timeline's hub (the review cards plan, §2.5 and §4): told the turn ends and the frames
+/// stored by the manager, and each worktree's changed status by the repo watcher, weakly, so it goes
+/// with the server.
+fn timeline_hub(manager: &Arc<SessionManager>, repos: &Arc<crate::repo::watch::RepoHub>) -> Arc<crate::timeline::hub::Hub> {
+    use crate::timeline::hub::{Host, Hub, RealGit, Timing};
+    let host: Arc<dyn Host> = Arc::clone(manager) as Arc<dyn Host>;
+    let hub = Arc::new(Hub::new(Arc::downgrade(&host), Arc::new(RealGit), Timing::default()));
+    let h = Arc::downgrade(&hub);
+    manager.timeline_on(Arc::new(move |note| {
+        if let Some(h) = h.upgrade() {
+            h.note(note);
+        }
+    }));
+    let h = Arc::downgrade(&hub);
+    repos.on_change(Arc::new(move |root: &std::path::Path, state: &kaava_ipc::RepoState| {
+        if let Some(h) = h.upgrade() {
+            h.repo_changed(root, state);
+        }
+    }));
+    hub
+}
+
 /// [`serve_with`] the default [`ServerConfig`].
 pub async fn serve(listener: TcpListener, token: Arc<str>, manager: Arc<SessionManager>, shutdown: Arc<Notify>) -> Result<()> {
     serve_with(listener, token, manager, shutdown, ServerConfig::default()).await
@@ -334,7 +359,8 @@ pub async fn serve_with(
     let features = features(crate::dll_search::load_conpty().ok(), manager.store().is_some());
     let repos = repo_hub(&manager);
     let reviews = review_hub(&manager);
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews });
+    let timeline = timeline_hub(&manager, &repos);
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -445,6 +471,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
         conn.detach(id);
     }
     conn.shared.repos.forget(&conn.backlog);
+    conn.shared.timeline.forget(&conn.backlog);
     conn.shared.manager.peek_forget(conn.peek_key());
     conn.backlog.finish(); // the writer sends what is left (control messages), then stops
     drop(conn);
@@ -814,6 +841,34 @@ impl Conn {
             ClientMsg::Compose { id, to, text, hold } => manager.compose(&id, &to, &text, hold, &self.backlog)?,
             ClientMsg::CancelHeld { id, session_id } => manager.cancel_held(&id, session_id),
             ClientMsg::SendHeld { id, session_id } => manager.send_held(&id, session_id),
+            // The timeline (FEATURE_TIMELINE; timeline/): read from `state.db`, off this thread.
+            ClientMsg::TimelineOpen { session_id } => {
+                self.store()?;
+                // Shown first, then listed: an event stored meanwhile comes twice, never not at all.
+                self.shared.timeline.open(&self.backlog, session_id);
+                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                tokio::spawn(async move {
+                    let reply = tokio::task::spawn_blocking(move || crate::timeline::listing(&manager, session_id)).await;
+                    backlog.send(match reply {
+                        Ok(Ok(m)) => m,
+                        Ok(Err(e)) => ServerMsg::Error { message: format!("timeline_open: {e:#}") },
+                        Err(e) => ServerMsg::Error { message: format!("timeline_open failed: {e}") },
+                    });
+                });
+            }
+            ClientMsg::TimelineAt { session_id, frame, git } => {
+                self.store()?;
+                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                tokio::spawn(async move {
+                    let reply = tokio::task::spawn_blocking(move || crate::timeline::at(&manager, session_id, frame, git)).await;
+                    backlog.send(match reply {
+                        Ok(Ok(m)) => m,
+                        Ok(Err(e)) => ServerMsg::Error { message: format!("timeline_at: {e:#}") },
+                        Err(e) => ServerMsg::Error { message: format!("timeline_at failed: {e}") },
+                    });
+                });
+            }
+            ClientMsg::TimelineClose { session_id } => self.shared.timeline.close(&self.backlog, session_id),
             ClientMsg::Flush => {
                 self.store()?;
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
@@ -1127,8 +1182,8 @@ mod tests {
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline"]);
     }
 
     #[test]

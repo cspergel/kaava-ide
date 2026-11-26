@@ -568,6 +568,8 @@ impl Bench {
                     ServerMsg::Peek { .. } => {}
                     // The composer (the controller plan, M1.1).
                     ServerMsg::Receipt { .. } => {}
+                    // The timeline (FEATURE_TIMELINE).
+                    ServerMsg::Timeline { .. } | ServerMsg::TimelineEvent { .. } | ServerMsg::TimelineAt { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

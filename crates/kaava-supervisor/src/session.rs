@@ -692,7 +692,14 @@ pub struct SaveTimers {
     wake: Condvar,
     /// Signalled when the thread has nothing armed and waits for work (`flush` waits for it).
     idle: Condvar,
+    /// Told each turn end and each frame stored (the timeline's hub: its live events and git
+    /// points; the review cards plan, §2.5).
+    timeline_note: std::sync::OnceLock<TimelineHook>,
 }
+
+/// Told what the timeline's capture saw ([`timeline::hub::Note`]): a turn end under the `sessions`
+/// lock (it must only hand the work on), a frame stored on the state thread.
+pub type TimelineHook = Arc<dyn Fn(timeline::hub::Note) + Send + Sync>;
 
 #[derive(Default)]
 struct SaveState {
@@ -759,7 +766,7 @@ impl SaveState {
 impl SaveTimers {
     fn new(sessions: &Sessions, store: Arc<Store>, on: bool) -> Self {
         let state = SaveState { on, ..SaveState::default() };
-        Self { sessions: Arc::downgrade(sessions), store, state: Mutex::new(state), wake: Condvar::new(), idle: Condvar::new() }
+        Self { sessions: Arc::downgrade(sessions), store, state: Mutex::new(state), wake: Condvar::new(), idle: Condvar::new(), timeline_note: std::sync::OnceLock::new() }
     }
 
     /// A new session (`sessions` locked); `screen`: its screen is saved (its project's default);
@@ -845,8 +852,20 @@ impl SaveTimers {
                 st.frames += 1;
             }
         }
+        let note = self.timeline_note.get().cloned();
+        if let (Some(n), Trigger::TurnEnd, true) = (&note, trigger, grid.is_some()) {
+            n(timeline::hub::Note::TurnEnd(id));
+        }
         let (Some(key), Some(grid)) = (s.info.key.clone(), grid) else { return };
-        self.store.submit(move |db| log_failure("a timeline frame", timeline::store::store(db, &key, trigger, &grid).map(|_| ())));
+        self.store.submit(move |db| {
+            let stored = timeline::store::store(db, &key, trigger, &grid);
+            if let (Ok(st), Some(n)) = (&stored, &note)
+                && st.written
+            {
+                n(timeline::hub::Note::Frame(id, timeline::store::FrameRow { seq: st.seq, at: st.at, trigger, cols: grid.cols(), rows: grid.rows() }));
+            }
+            log_failure("a timeline frame", stored.map(|_| ()));
+        });
     }
 
     fn resized(self: &Arc<Self>, id: SessionId, now: Instant) {
@@ -2327,6 +2346,34 @@ impl SessionManager {
         self.saver.as_ref().map_or(0, |s| s.state.lock().unwrap().frames)
     }
 
+    // ---- The timeline's hub (the review cards plan, §2.5 and §4; timeline::hub) ----
+
+    /// From now on, `hook` is told each turn end and each timeline frame stored (once; a second
+    /// hook is ignored). Nothing without a state database.
+    pub fn timeline_on(&self, hook: TimelineHook) {
+        if let Some(saver) = &self.saver {
+            let _ = saver.timeline_note.set(hook);
+        }
+    }
+
+    /// The live sessions that keep a timeline now (their screen saved, their project keeping
+    /// timelines for their kind of tab), with their worktree's root (from the git folder's files;
+    /// no spawn).
+    pub fn timeline_tabs(&self) -> Vec<timeline::hub::Tab> {
+        let Some(saver) = &self.saver else { return Vec::new() };
+        let ids: Vec<(SessionId, String)> = {
+            let sessions = self.sessions.lock().unwrap();
+            let mut st = saver.state.lock().unwrap();
+            sessions.values().filter(|s| s.info.alive).filter_map(|s| Some((s.info.session_id, s.info.key.clone()?))).filter(|(id, _)| st.capture(*id).is_some()).collect()
+        };
+        ids.into_iter()
+            .map(|(id, key)| {
+                let root = self.review_facts(id).and_then(|f| f.folder()).and_then(|f| crate::repo::GitFiles::find(&f)).map(|g| g.root);
+                timeline::hub::Tab { id, key, root }
+            })
+            .collect()
+    }
+
     // ---- Peek (the Spy plan, Task 6; crate::peek) ----
 
     /// Starts `sink`'s peek of session `id` at `fps` (or re-paces it), and sends it the screen now.
@@ -3469,6 +3516,20 @@ impl SessionManager {
             self.sessions.lock().unwrap().values().filter(|s| !s.is_starting() && (restored || s.info.restored.is_none())).map(|s| s.info.clone()).collect();
         v.sort_by_key(|s| s.session_id);
         v
+    }
+}
+
+/// The timeline's hub asks the manager (timeline::hub::Host).
+impl timeline::hub::Host for SessionManager {
+    fn tabs(&self) -> Vec<timeline::hub::Tab> {
+        self.timeline_tabs()
+    }
+    fn spawn_head(&self, key: &str) -> Option<String> {
+        let k = key.to_owned();
+        self.store.as_ref()?.exec(move |db| records::session_spawn_git_of(db, &k)).ok()?.0
+    }
+    fn store(&self) -> Option<Arc<Store>> {
+        self.store.clone()
     }
 }
 
@@ -5808,6 +5869,78 @@ mod tests {
             armed += usize::from(st.timeline.get(&1).unwrap().deadline().is_some());
         }
         assert_eq!((m.timeline_frames(), armed), (0, 0));
+    }
+
+    // ---- The timeline's hub and protocol (the review cards plan, §2.5 and §4) ----
+
+    /// The notes the hub is told, collected.
+    fn noted(m: &SessionManager) -> Arc<Mutex<Vec<timeline::hub::Note>>> {
+        let notes = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&notes);
+        m.timeline_on(Arc::new(move |n| into.lock().unwrap().push(n)));
+        notes
+    }
+
+    /// A turn end is told at once (the hub's git round), and each frame stored once it is (its live
+    /// event), with its seq, time and trigger; a Needs you is a frame only. At a prompt for 10
+    /// (virtual) minutes nothing is told (V2).
+    #[test]
+    fn the_hub_is_told_each_turn_end_and_each_frame_stored() {
+        use timeline::hub::Note;
+        let (m, store, uuid, _dir) = timeline_session(1, Program::Claude, true);
+        let notes = noted(&m);
+        let t0 = Instant::now();
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2733} idle\x07".as_bytes(), t0);
+        for sec in 1..=600u64 {
+            deliver_and_settle(&m, 1, format!("\r{sec:04}").as_bytes(), t0 + Duration::from_secs(sec));
+        }
+        assert!(notes.lock().unwrap().is_empty(), "told something at a prompt");
+        let t1 = t0 + Duration::from_secs(601);
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2810} Fixing\x07work\r\n".as_bytes(), t1);
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2733} Fixing\x07DONE\r\n> ".as_bytes(), t1 + Duration::from_secs(1));
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2810} Fixing\x07".as_bytes(), t1 + Duration::from_secs(2));
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2733} Fixing\x07\x1b[?25lAllow?".as_bytes(), t1 + Duration::from_secs(3));
+        stored_triggers(&store, &uuid); // the state thread has written (and told) both
+        let got = notes.lock().unwrap().clone();
+        assert_eq!(got.iter().filter(|n| matches!(n, Note::TurnEnd(1))).count(), 1, "{got:?}");
+        let frames: Vec<(i64, Trigger)> = got.iter().filter_map(|n| if let Note::Frame(1, r) = n { Some((r.seq, r.trigger)) } else { None }).collect();
+        assert_eq!(frames, [(1, Trigger::TurnEnd), (2, Trigger::NeedsYou)]);
+        assert!(matches!(got[0], Note::TurnEnd(1)), "the turn end is told before its frame is written: {got:?}");
+        // A frame that may not be written when it comes to be (the restore mode changed in the
+        // database only): its turn end is told, no frame is.
+        store.exec(|db| records::set_setting(db, "restore_mode", "tabs")).unwrap();
+        notes.lock().unwrap().clear();
+        let t2 = t1 + Duration::from_secs(4);
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2810} Fixing\x07\x1b[?25h".as_bytes(), t2);
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2733} Fixing\x07again\r\n> ".as_bytes(), t2 + Duration::from_secs(1));
+        assert_eq!(stored_triggers(&store, &uuid).len(), 2, "a frame written though it may not be");
+        let got = notes.lock().unwrap().clone();
+        assert_eq!(got, [Note::TurnEnd(1)], "a frame told that was never written");
+    }
+
+    /// `timeline_open`'s listing: the frames and the git points, oldest first, each kind naming its
+    /// track; `timeline_at`: a frame as Peek's screen and a point, each absent when gone.
+    #[test]
+    fn the_timeline_lists_frames_and_points_and_opens_one_of_each() {
+        let (m, store, uuid, _dir) = timeline_session(1, Program::Claude, true);
+        let t0 = Instant::now();
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2810} Fixing\x07work\r\n".as_bytes(), t0);
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2733} Fixing\x07FRAME-DONE\r\n> ".as_bytes(), t0 + Duration::from_secs(1));
+        stored_triggers(&store, &uuid);
+        let u = uuid.clone();
+        let point = kaava_ipc::GitPoint { head: Some("a1b2c3d".into()), ..kaava_ipc::GitPoint::default() };
+        let p = point.clone();
+        store.exec(move |db| timeline::points::store(db, &u, &p)).unwrap().unwrap();
+        let kaava_ipc::ServerMsg::Timeline { session_id: 1, events, earlier: 0 } = timeline::listing(&m, 1).unwrap() else { panic!("not a listing") };
+        assert_eq!(events.iter().map(|e| (e.kind, e.reference)).collect::<Vec<_>>(), [(kaava_ipc::TimelineKind::TurnEnd, 1), (kaava_ipc::TimelineKind::Status, 1)]);
+        assert!(events[0].at <= events[1].at);
+        let kaava_ipc::ServerMsg::TimelineAt { frame: Some(f), git: Some(g), .. } = timeline::at(&m, 1, Some(1), Some(1)).unwrap() else { panic!("not both") };
+        let text: String = f.screen.lines.iter().flatten().map(|r| r.3.as_str()).collect();
+        assert!(text.contains("FRAME-DONE"), "{text:?}");
+        assert_eq!((f.kind, f.reference, g.point), (kaava_ipc::TimelineKind::TurnEnd, 1, point));
+        assert_eq!(timeline::at(&m, 1, Some(2), Some(9)).unwrap(), kaava_ipc::ServerMsg::TimelineAt { session_id: 1, frame: None, git: None }, "a frame or point that is not there");
+        assert_eq!(timeline::at(&m, 1, None, None).unwrap(), kaava_ipc::ServerMsg::TimelineAt { session_id: 1, frame: None, git: None });
+        assert!(timeline::listing(&m, 7).is_err(), "an unknown session");
     }
 
     // ---------------------------------------------------------------------------------------------

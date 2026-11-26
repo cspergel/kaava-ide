@@ -450,6 +450,24 @@ pub enum ClientMsg {
     /// `session_id`: it no longer waits for the turn to end. It is typed at once if every check
     /// passes with Working allowed (`receipt` `sent`), else it stays held. Nothing if none is held.
     SendHeld { id: String, session_id: SessionId },
+    // ---- The timeline (the review cards plan, §4; [`crate::FEATURE_TIMELINE`]; timeline.rs) ----
+    /// Optional ([`crate::FEATURE_TIMELINE`]): session `session_id`'s timeline is shown (its review
+    /// card is open): [`ServerMsg::Timeline`] at once, then [`ServerMsg::TimelineEvent`] for each
+    /// frame or git point stored while it stays open, until `timeline_close`. Read from `state.db`:
+    /// no git run, no transcript read.
+    TimelineOpen { session_id: SessionId },
+    /// Optional ([`crate::FEATURE_TIMELINE`]): frame `frame` and git point `git` of session
+    /// `session_id` (the `ref`s of its events; either may be left out). Answered by
+    /// [`ServerMsg::TimelineAt`].
+    TimelineAt {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git: Option<u64>,
+    },
+    /// Optional ([`crate::FEATURE_TIMELINE`]): the timeline is no longer shown. No reply.
+    TimelineClose { session_id: SessionId },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -682,5 +700,25 @@ pub enum ServerMsg {
         state: crate::ReceiptState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<crate::ReceiptReason>,
+    },
+    // ---- The timeline (the review cards plan, §4; [`crate::FEATURE_TIMELINE`]; timeline.rs) ----
+    /// After [`ClientMsg::TimelineOpen`]: session `session_id`'s events, oldest first, at most
+    /// [`crate::MAX_TIMELINE_EVENTS`] (the newest), `earlier` counting those left out.
+    Timeline {
+        session_id: SessionId,
+        events: Vec<crate::TimelineEvent>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        earlier: u32,
+    },
+    /// While a timeline is open: an event stored since.
+    TimelineEvent { session_id: SessionId, event: crate::TimelineEvent },
+    /// The reply to [`ClientMsg::TimelineAt`]: the frame and the git point asked for, each absent
+    /// when it was not asked for or is gone (expired, cleared, unreadable).
+    TimelineAt {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<crate::TimelineFrame>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git: Option<crate::TimelineGit>,
     },
 }
