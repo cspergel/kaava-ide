@@ -19,6 +19,8 @@ pub mod link;
 pub mod locate;
 pub mod pidfile;
 pub mod resume;
+// The Spy (the Spy plan, Tasks 2-4).
+pub mod tail;
 pub mod transcript;
 pub mod watch;
 pub mod worktree;
