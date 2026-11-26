@@ -102,6 +102,8 @@ import { timelineEnvelope, type TimelineClientMsg, type TimelineServerMsg } from
 import { parseUsageMsg, type UsageClientMsg, type UsageServerMsg } from './usage';
 // The Build Map (FEATURE_PLAN): plan.ts.
 import { parsePlanMsg, type PlanClientMsg, type PlanServerMsg } from './plan';
+// The radar's actions (FEATURE_INTERRUPT): state/radarActions.ts.
+import { parseIsolateMsg, parseRadarActionMsg, type IsolateClientMsg, type IsolateServerMsg, type RadarActionClientMsg, type RadarActionServerMsg } from './state/radarActions';
 
 export type SessionId = number;
 export type Program = 'claude' | 'shell';
@@ -125,6 +127,8 @@ export interface SessionInfo {
   save_screen?: boolean;
   /** An isolated session's worktree (FEATURE_WORKTREE): Claude Code's, on its own branch. */
   worktree?: { name: string; branch: string };
+  /** Sent only as true (FEATURE_INTERRUPT): Kaava holds its messages (the radar's Hold) until released. */
+  held?: boolean;
 }
 
 /** What there is of a restored session's last screen. */
@@ -216,7 +220,11 @@ export type ClientMsg =
   // The quota forecaster (FEATURE_USAGE): usage.ts.
   | UsageClientMsg
   // The Build Map (FEATURE_PLAN): plan.ts.
-  | PlanClientMsg;
+  | PlanClientMsg
+  // The radar's actions (FEATURE_INTERRUPT): state/radarActions.ts.
+  | RadarActionClientMsg
+  // The radar's Isolate (FEATURE_ISOLATE): state/radarActions.ts.
+  | IsolateClientMsg;
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
@@ -254,7 +262,11 @@ export type ServerMsg =
   // The quota forecaster (FEATURE_USAGE): usage.ts.
   | UsageServerMsg
   // The Build Map (FEATURE_PLAN): plan.ts.
-  | PlanServerMsg;
+  | PlanServerMsg
+  // The radar's actions (FEATURE_INTERRUPT): state/radarActions.ts.
+  | RadarActionServerMsg
+  // The radar's Isolate (FEATURE_ISOLATE): state/radarActions.ts.
+  | IsolateServerMsg;
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
@@ -406,7 +418,7 @@ const isSession = (v: unknown): v is SessionInfo =>
   isObj(v) && isId(v.session_id) && typeof v.title === 'string' && (v.program === 'claude' || v.program === 'shell') &&
   typeof v.alive === 'boolean' && isExitCode(v.exit_code) && (v.cwd === undefined || typeof v.cwd === 'string') &&
   (v.key === undefined || isUuid(v.key)) && (v.restored === undefined || isRestored(v.restored)) &&
-  (v.save_screen === undefined || typeof v.save_screen === 'boolean') &&
+  (v.save_screen === undefined || typeof v.save_screen === 'boolean') && (v.held === undefined || typeof v.held === 'boolean') &&
   (v.worktree === undefined || (isObj(v.worktree) && typeof v.worktree.name === 'string' && typeof v.worktree.branch === 'string'));
 /** A placement as the supervisor sends one: whole numbers, a size of at least 1. */
 export const isPlacement = (v: unknown): v is WindowPlacement =>
@@ -541,6 +553,16 @@ export function parseServerMsg(text: string): ServerMsg | null {
     case 'plan':
     case 'plan_version':
       return parsePlanMsg(m);
+    // The radar's actions (FEATURE_INTERRUPT): state/radarActions.ts.
+    case 'interrupted':
+    case 'interrupt_refused':
+      return parseRadarActionMsg(m);
+    // The radar's Isolate (FEATURE_ISOLATE): state/radarActions.ts.
+    case 'isolate_plan':
+    case 'isolate_refused':
+    case 'isolated':
+    case 'isolate_pending':
+      return parseIsolateMsg(m);
     default:
       return null;
   }

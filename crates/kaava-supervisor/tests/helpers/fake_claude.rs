@@ -20,9 +20,13 @@
 //!   Code's is, and it turns bracketed paste on (`ESC[?2004h`), as Claude Code does. It prints every
 //!   byte it reads, in hex, 32 to a line: `fake-claude in 1b5b3230307e…`. A line is what comes
 //!   before a CR or LF; a paste's brackets are left out of it, so a pasted `busy` then Enter acts
-//!   as a typed one. A line that is no command is a prompt: `fake-claude prompt <text>`.
-//! - **Sidecars** `<exe>.stale-first` (a stale file of another process first, L14) and
-//!   `<exe>.torn-first` (half a file first, L15).
+//!   as a typed one. A line that is no command is a prompt: `fake-claude prompt <text>`. A lone ESC
+//!   ending a read is the Esc key (the radar plan, Task 6): while `busy` it stops the turn, as
+//!   Claude Code does (the idle screen, `fake-claude interrupted`); otherwise `fake-claude esc <state>`.
+//! - **Sidecars** `<exe>.stale-first` (a stale file of another process first, L14),
+//!   `<exe>.torn-first` (half a file first, L15), and `<exe>.worktree-enter` (with `--worktree
+//!   <name>`, it makes `.claude/worktrees/<name>` at the repository's root and works there, as
+//!   Claude Code does; the radar plan, Task 7).
 //!
 //! **The Spy's commands** (the Spy plan, Task 0a), each written in the shapes of Claude Code
 //! 2.1.330's own records (the fixtures `worktree-subagent-compact-relocated.jsonl`,
@@ -61,6 +65,17 @@ fn main() {
     };
     let pid = std::process::id();
     let proc_start = kaava_ipc::endpoint::process_started(pid).expect("its own creation time");
+    // Sidecar `<exe>.worktree-enter` (the radar plan, Task 7): with `--worktree <name>`, as Claude
+    // Code does, it makes `.claude/worktrees/<name>` at the repository's root and works in it.
+    if Path::new(&format!("{}.worktree-enter", exe.display())).exists()
+        && let Some(name) = args.iter().position(|a| a == "--worktree").and_then(|i| args.get(i + 1))
+    {
+        let here = std::env::current_dir().unwrap();
+        let root = here.ancestors().find(|d| d.join(".git").exists()).unwrap_or(&here).to_path_buf();
+        let wt = root.join(".claude").join("worktrees").join(name);
+        std::fs::create_dir_all(&wt).unwrap();
+        std::env::set_current_dir(&wt).unwrap();
+    }
     let cwd = std::env::current_dir().unwrap().to_string_lossy().into_owned();
     let mut env: Vec<(String, String)> = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())).collect();
     env.sort();
@@ -191,6 +206,18 @@ fn main() {
             _ => {}
         }
         match line.trim() {
+            // The Esc key (the radar plan, Task 6): as Claude Code, it stops a turn under way (the
+            // screen turns idle: `fake-claude interrupted`); anywhere else it is only seen.
+            ESC_KEY => {
+                if status != "busy" {
+                    println!("fake-claude esc {status}");
+                    std::io::stdout().flush().unwrap();
+                    continue;
+                }
+                status = "idle".to_string();
+                print!("{}", screen_of("idle"));
+                println!("fake-claude interrupted");
+            }
             s @ ("busy" | "waiting" | "idle") => {
                 status = s.to_string();
                 // The screen as Claude shows it (docs/research/2026-11-24-claude-terminal-signals.md):
@@ -382,6 +409,8 @@ fn raw_console_input() {
 
 const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
+/// The line a lone Esc key makes (a typed line is never exactly this: an ESC alone never joins one).
+const ESC_KEY: &str = "\u{1b}";
 
 /// The lines typed (or pasted) into it, each read printed in hex first (see the module docs). A
 /// CR or LF inside a paste is part of the line, as in Claude Code's prompt.
@@ -415,6 +444,13 @@ fn input_lines() -> impl Iterator<Item = String> {
                 if rest.starts_with(marker) {
                     pasting = !pasting;
                     i += marker.len();
+                    continue;
+                }
+                // A lone ESC that ends a read, outside a paste, is the Esc key (a terminal sends
+                // each key's bytes in one piece): its own line, the prompt's line kept.
+                if !pasting && rest == [0x1b] {
+                    ready.push_back(ESC_KEY.to_owned());
+                    i += 1;
                     continue;
                 }
                 if rest[0] == 0x1b && marker.starts_with(rest) {

@@ -140,9 +140,9 @@ describe('the usage popover', () => {
     pop.querySelector<HTMLButtonElement>('[data-usage-act="effort"]')!.click();
     expect(w.actions.lowerEffort).toHaveBeenCalledWith(2);
     w.store.usage.interrupt.value = true;
+    // The confirmation is main.ts's, the radar's (Q9: once per session; radarActions.main.test.ts):
+    // the button hands the interrupt to it.
     pop.querySelector<HTMLButtonElement>('[data-usage-act="interrupt"]')!.click();
-    expect(w.actions.usageSend, 'confirmed first').not.toHaveBeenCalled();
-    pop.querySelector<HTMLButtonElement>('[data-usage-act="interrupt-yes"]')!.click();
     expect(w.actions.usageSend).toHaveBeenLastCalledWith({ type: 'interrupt', session_id: 2 });
     pop.querySelector<HTMLButtonElement>('[data-usage-act="hold"]')!.click();
     expect(w.actions.usageSend).toHaveBeenLastCalledWith({ type: 'set_hold', session_id: 2, on: true });

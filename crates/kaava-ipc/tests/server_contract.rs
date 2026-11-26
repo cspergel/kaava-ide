@@ -9,7 +9,7 @@ fn entries(raw: &str) -> Vec<Value> {
 }
 
 fn info(session_id: u32, title: &str, program: Program, alive: bool, exit_code: Option<u32>) -> SessionInfo {
-    SessionInfo { session_id, title: title.into(), program, alive, exit_code, cwd: None, key: None, restored: None, save_screen: None, worktree: None }
+    SessionInfo { session_id, title: title.into(), program, alive, exit_code, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None }
 }
 
 const KEY_1: &str = "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab";
@@ -208,6 +208,11 @@ fn server_messages_match_shared_fixture_in_both_directions() {
     // So have the Build Map's (tests/plan_contract.rs checks them).
     let plan: Value = serde_json::from_str(include_str!("../fixtures/plan_msgs.json")).unwrap();
     for e in plan["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
+    // So have the radar's actions (tests/radar_actions_contract.rs).
+    let actions: Value = serde_json::from_str(include_str!("../fixtures/radar_actions_msgs.json")).unwrap();
+    for e in actions["server"].as_array().unwrap() {
         covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
     }
     assert_eq!(covered, all_server_tags(), "every ServerMsg variant needs an entry in fixtures/server_msgs.json");

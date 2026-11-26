@@ -52,6 +52,10 @@ import { loadUsage } from './ui/usage-lazy';
 import { effect } from '@preact/signals';
 import { FEATURE_COLLISIONS, NO_COLLISIONS, collisionFeed, collisionMsg, hasBanner, type Banner, type CollisionActions } from './state/collisions';
 import { CollisionStrips } from './ui/collisionStrip';
+// The radar's actions (its plan, Task 6): Interrupt and Hold.
+import { FEATURE_ISOLATE } from './state/collisions'; // FEATURE_INTERRUPT: the forecaster's import above (the same word)
+import { INTERRUPT_ASK_KEY, asksFirst, radarActionMsg, refusedWords } from './state/radarActions';
+import { signal } from '@preact/signals';
 import { clockTime } from './ui/names';
 import { bindTabState, tabParts } from './ui/tabState';
 import { ARRANGEMENT_FOR, BOXES, arrange, boxInset, keyArrangement, nearestPane, openSplit, paneOf, removePaneAt, replacePane, setLocked, typeIn, watchOnly, type Arrangement, type Direction, type PaneIndex, type Split } from './split';
@@ -66,6 +70,9 @@ import { h, render } from 'preact';
 import { FEATURE_PEEK, PeekHub, PeekUi, bindTabPeek } from './peek';
 import { GridLayer, PeekLayer } from './ui/PeekLayer';
 import { rectOf } from './ui/Popover';
+
+/** The radar's Hold (its plan, Task 6): the sessions Kaava holds (the supervisor's `held`, and the user's clicks since). */
+const heldTabs = signal<ReadonlySet<SessionId>>(new Set());
 
 /** What ensure_supervisor and find_supervisor return: the endpoint's port and token, nothing else. */
 interface Connection {
@@ -780,6 +787,7 @@ function createTab(info: SessionInfo): Tab {
   });
   syncSessions();
   syncStrips(); // a collision that came before its tab (nothing to do while there is none)
+  syncHeld(tab); // the radar's Hold (Task 6): a tab held before a reload says so
   return tab;
 }
 
@@ -1779,6 +1787,7 @@ function onServer(m: ServerMsg): void {
       const size = m.cols !== undefined && m.rows !== undefined && !m.catch_up ? { cols: m.cols, rows: m.rows } : undefined;
       const wasAlive = tab.view.info.alive;
       tab.view.onAttached(m.session, m.kitty_flags ?? 0, m.catch_up ?? false, size);
+      syncHeld(tab); // the radar's Hold (Task 6): the supervisor's word for it
       tab.button.classList.toggle('exited', !m.session.alive);
       if (wasAlive !== m.session.alive) syncSessions();
       // The PTY is at the snapshot's size: the fit once it is drawn says whether to change it
@@ -1899,6 +1908,22 @@ function onServer(m: ServerMsg): void {
     // The composer (FEATURE_COMPOSE; the controller plan, M1.3).
     case 'receipt':
       store.composer.receipt(m);
+      // Isolate's prompt (Task 7): its receipts to the popover too.
+      if (m.id.startsWith('isolate-')) bannerChunk?.isolateTake(m);
+      break;
+    // The radar's Isolate (FEATURE_ISOLATE; its plan, Task 7): the popover's.
+    case 'isolate_plan':
+    case 'isolate_refused':
+    case 'isolated':
+    case 'isolate_pending':
+      bannerChunk?.isolateTake(m);
+      break;
+    // The radar's Interrupt (FEATURE_INTERRUPT; its plan, Task 6): the screen says "Interrupted";
+    // a refusal says why, nothing having been typed.
+    case 'interrupted':
+      break;
+    case 'interrupt_refused':
+      bannerChunk?.showNote(refusedWords(sessionTitle(m.session_id), m.reason));
       break;
     // The quota forecaster (FEATURE_USAGE).
     // Its words come from the `usage` chunk, loaded with the first one (then kept), in order.
@@ -2187,7 +2212,9 @@ const actions: Actions = {
     send(reviewMsg.approve(id));
   },
   // The quota forecaster (usage.ts): each a click of the user's, never an action of Kaava's own.
-  usageSend: (m) => sendUsage(m.type === 'interrupt' || m.type === 'set_hold' ? FEATURE_INTERRUPT : FEATURE_USAGE, m),
+  // The forecaster's Interrupt and Hold go the radar's way (its plan, Task 6): Interrupt asks once
+  // per session (Q9), Hold shows the tab's Held chip. Both need FEATURE_INTERRUPT.
+  usageSend: (m) => (m.type === 'interrupt' ? askThenInterrupt(m.session_id) : m.type === 'set_hold' ? setHold(m.session_id, m.on) : sendUsage(FEATURE_USAGE, m)),
   lowerEffort: (id) => {
     // The composer to this one Claude tab with `/effort low` in the field, shown and editable: the
     // user sends it (or not). Kaava never types it.
@@ -2393,7 +2420,98 @@ const collisionActions: CollisionActions = {
     if (t) activate(t);
   },
   showBoth: (a, b) => showBoth(a, b),
+  // The radar's actions (Task 6; state/radarActions.ts). Each from a click only (CR6).
+  interrupt: (id) => askThenInterrupt(id),
+  hold: (id, on) => setHold(id, on),
+  // Isolate (Task 7): the popover in the banner's chunk; nothing starts before its own click.
+  isolate: (id) => openIsolatePopover(id),
 };
+
+/** Isolate this session (the radar plan, Task 7): the popover asks for the plan and shows it. */
+function openIsolatePopover(id: SessionId): void {
+  if (link !== 'open' || !features.includes(FEATURE_ISOLATE)) return;
+  const from = document.activeElement instanceof HTMLElement && document.activeElement.closest('.collision-strip') ? rectOf(document.activeElement) : null;
+  bannerChunk?.openIsolate(id, from, {
+    send: (m) => send(m),
+    name: sessionTitle,
+    interrupt: features.includes(FEATURE_INTERRUPT) ? (s) => askThenInterrupt(s) : undefined,
+    closeTab: (s) => {
+      const t = tabs.get(s);
+      if (t) closeTab(t);
+    },
+  });
+}
+
+// ---- The radar's Interrupt and Hold (its plan, Task 6; state/radarActions.ts) ----
+/** Sessions whose Interrupt the user confirmed once (Q9: asked once per session). */
+const interruptConfirmed = new Set<SessionId>();
+function interruptNoAsk(): boolean {
+  try {
+    return localStorage.getItem(INTERRUPT_ASK_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+/** Interrupt `id`: Esc, after the question the first time (unless the user said not to ask). */
+function askThenInterrupt(id: SessionId): void {
+  if (link !== 'open' || !features.includes(FEATURE_INTERRUPT)) return;
+  const go = (): void => send(radarActionMsg.interrupt(id));
+  if (!asksFirst(interruptConfirmed, interruptNoAsk(), id)) return go();
+  const from = document.activeElement instanceof HTMLElement && document.activeElement.closest('.collision-strip, .pop') ? rectOf(document.activeElement) : null;
+  // The question is in the banner's chunk: loaded now if nothing has collided yet (the forecaster's Interrupt).
+  if (!bannerChunk) {
+    void import('./ui/Collision').then((m) => {
+      bannerChunk ??= m;
+      askThenInterrupt(id);
+    });
+    return;
+  }
+  bannerChunk.askInterrupt(sessionTitle(id), from, (yes, noAsk) => {
+    if (!yes) return;
+    interruptConfirmed.add(id);
+    if (noAsk) {
+      try {
+        localStorage.setItem(INTERRUPT_ASK_KEY, '1');
+      } catch {
+        // storage off: asked again next time, nothing lost
+      }
+    }
+    go();
+  });
+}
+/** Hold (`on`) or Release session `id`'s messages: the supervisor's, and the tab's chip at once. */
+function setHold(id: SessionId, on: boolean): void {
+  if (link !== 'open' || !features.includes(FEATURE_INTERRUPT)) return;
+  send(radarActionMsg.setHold(id, on));
+  const t = tabs.get(id);
+  if (!t) return;
+  t.view.info.held = on ? true : undefined;
+  syncHeld(t);
+}
+/** Tab `t`'s Held chip, as its info says: "Held", whose click releases it. */
+function syncHeld(t: Tab): void {
+  const id = t.view.info.session_id;
+  const on = t.view.info.held === true;
+  const had = heldTabs.peek().has(id);
+  let chip = t.button.querySelector<HTMLElement>('.held');
+  if (on && !chip) {
+    chip = document.createElement('span');
+    chip.className = 'tword held';
+    chip.textContent = 'Held';
+    chip.title = "Held: Kaava won't send it more messages; its current turn continues. Click to release.";
+    chip.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setHold(id, false);
+    });
+    t.button.querySelector('.close')?.before(chip);
+  } else if (!on && chip) chip.remove();
+  if (on !== had) {
+    const next = new Set(heldTabs.peek());
+    if (on) next.add(id);
+    else next.delete(id);
+    heldTabs.value = next;
+  }
+}
 
 /** Show both (the queue's, the banner's): `a` and `b` side by side, `b` Watch only. */
 function showBoth(a: SessionId, b: SessionId): void {
@@ -2412,11 +2530,20 @@ const sessionTitle = (id: SessionId): string => store.sessions.peek().find((s) =
 let bannerChunk: typeof import('./ui/Collision') | null = null;
 let bannerLoading = false;
 function drawBanner(el: HTMLElement, b: Banner | null): void {
-  const env = { name: sessionTitle, time: clockTime, isWorking: (id: SessionId) => store.status.peek().sessions.get(id)?.state === 'working', features, actions: collisionActions };
+  const env = {
+    name: sessionTitle, time: clockTime, isWorking: (id: SessionId) => store.status.peek().sessions.get(id)?.state === 'working', features, actions: collisionActions,
+    isWaiting: (id: SessionId) => store.status.peek().sessions.get(id)?.state === 'needsYou',
+    isHeld: (id: SessionId) => heldTabs.peek().has(id),
+  };
   bannerChunk?.renderBanner(el, b && bannerChunk.propsFor(b, env));
 }
 
-const strips = new CollisionStrips<Tab>({ refit: fitTab, render: drawBanner });
+const strips = new CollisionStrips<Tab>({ refit: fitTab, render: drawBanner, extra: bannerExtra });
+/** What a banner shows beyond its model (Task 6): the pair's states and this one's Hold. */
+function bannerExtra(b: Banner): string {
+  const st = store.status.peek().sessions;
+  return [b.me, b.other ?? 0].map((s) => `${st.get(s)?.state ?? ''}`).join(',') + (heldTabs.peek().has(b.me) ? ',held' : '');
+}
 function* stripPanes(): Generator<readonly [Tab, { pane: HTMLElement; session: SessionId; shown: boolean }]> {
   for (const t of order) yield [t, { pane: t.pane, session: t.view.info.session_id, shown: isShown(t) }];
 }
@@ -2439,3 +2566,9 @@ effect(() => {
 // The Build Map (the controller plan, M1.6): each shown project's plan file watched while the
 // supervisor offers it (state/plans.ts `sync`; `connect` at each welcome and close).
 store.projects.subscribe((projects) => store.plans.sync(projects));
+// Task 6: a side turning Working or Needs you, or a Hold, redraws the banners up (never a refit).
+effect(() => {
+  void store.status.value;
+  void heldTabs.value;
+  if (strips.size > 0) syncStrips();
+});

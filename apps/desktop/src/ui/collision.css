@@ -35,3 +35,12 @@
 .coll-acts .btn { font-size: var(--k-fs-xs); padding: 0 var(--k-space-2); }
 /* L2: quieter. The same strip, no coral edge, the attention colour only on its mark. */
 .coll.lvl-changed_under { border-left-color: var(--k-border-default); background: var(--k-surface-terminal); }
+/* The radar's actions (Task 6): a Needs-you side's note in the row, and Interrupt's question. */
+.coll-note { color: var(--k-text-muted); overflow: hidden; text-overflow: ellipsis; }
+.coll-ask label { display: flex; gap: var(--k-space-2); align-items: center; }
+.coll-ask-acts { display: flex; justify-content: flex-end; gap: var(--k-space-2); padding: var(--k-space-2) var(--k-space-5) var(--k-space-4); }
+/* Isolate's popover (Task 7): the files, and the prompt the user may edit. */
+.iso-pop { width: 460px; }
+.iso-files { margin: 0; padding: 0 var(--k-space-5) 0 calc(var(--k-space-5) + 1em); font-size: var(--k-fs-xs); color: var(--k-text-secondary); max-height: 7em; overflow: auto; }
+.iso-files .hint { color: var(--k-text-muted); }
+.iso-prompt { box-sizing: border-box; margin: 0 var(--k-space-5); width: calc(100% - 2 * var(--k-space-5)); font: inherit; font-size: var(--k-fs-xs); resize: vertical; background: var(--k-surface-terminal); color: var(--k-text-primary); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); padding: var(--k-space-2); }

@@ -122,6 +122,26 @@ describe("main.ts's usage block", () => {
     expect(ws.usage(), 'nothing typed: the user sends it').toEqual(['watch_usage', 'watch_usage']);
   });
 
+  it("sends the forecaster's Interrupt through the radar's question, once per session, and its Hold as the radar's", async () => {
+    const ws = await start(['usage', 'interrupt', 'signals']);
+    ws.receive({ type: 'sessions', sessions: [claude(1), claude(2)] });
+    for (const id of [1, 2]) ws.receive({ type: 'signals', session_id: id, title: '✶ Claude Code', cursor_hidden: false });
+    ws.receive(USAGE);
+    (await segment()).click();
+    const act = (a: string): Promise<HTMLButtonElement> =>
+      vi.waitFor(() => document.querySelector<HTMLButtonElement>(`[data-usage-agent="2"] [data-usage-act="${a}"]`) ?? Promise.reject(new Error(`no ${a} yet`)), { timeout: 2000, interval: 5 });
+    (await act('interrupt')).click();
+    const ask = await vi.waitFor(() => document.querySelector<HTMLElement>('#overlays [role="dialog"][aria-label^="Interrupt"]') ?? Promise.reject(new Error('no question yet')), { timeout: 2000, interval: 5 });
+    expect(ws.usage(), 'asked first').toEqual(['watch_usage', 'watch_usage']);
+    [...ask.querySelectorAll('button')].find((b) => b.textContent === 'Interrupt')!.click();
+    expect(ws.sent.filter((m) => m.type === 'interrupt')).toEqual([{ type: 'interrupt', session_id: 2 }]);
+    (await act('interrupt')).click();
+    expect(ws.sent.filter((m) => m.type === 'interrupt').length, 'asked once per session').toBe(2);
+    (await act('hold')).click();
+    expect(ws.sent.filter((m) => m.type === 'set_hold')).toEqual([{ type: 'set_hold', session_id: 2, on: true }]);
+    await vi.waitFor(() => document.querySelector('.tab .held') ?? Promise.reject(new Error('no Held chip yet')), { timeout: 2000, interval: 5 });
+  });
+
   it('copies exactly the entry, and sets a ceiling', async () => {
     const writeText = vi.fn(async () => {});
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText, readText: vi.fn() } });

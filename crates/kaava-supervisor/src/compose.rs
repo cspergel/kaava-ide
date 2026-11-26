@@ -64,6 +64,8 @@ pub struct Recipient {
     pub draft: bool,
     /// The user pressed a key in it in the last [`RECENT_KEYS`].
     pub typing: bool,
+    /// Kaava holds its messages (Hold; the radar plan, Task 6): none is typed until it's released.
+    pub on_hold: bool,
 }
 
 /// What may be done with one recipient's copy of a message, now.
@@ -114,6 +116,11 @@ pub fn check(r: &Recipient, rule: Rule) -> Verdict {
     if r.bracketed_paste != Some(true) {
         return Verdict::Skip(R::NoBracketedPaste);
     }
+    // Hold (the radar plan, Task 6): a copy that may wait waits until it's released, "Send now"
+    // included; one that may not is skipped.
+    if r.on_hold {
+        return wait_or_skip(rule.wait || rule.held, R::OnHold);
+    }
     if r.settling {
         // Whatever it settles to is checked then: never typed while it may be turning Needs you.
         return Verdict::Hold(R::Settling);
@@ -130,6 +137,40 @@ pub fn check(r: &Recipient, rule: Rule) -> Verdict {
         return wait_or_skip(rule.held, R::Typing);
     }
     Verdict::Type
+}
+
+/// The key [`interrupt`] allows: Esc, one byte.
+pub const ESC: &[u8] = b"\x1b";
+
+/// **Interrupt's rule** (the radar plan, Task 6; X8), for
+/// [`crate::session::SessionManager::type_checked`] with [`ESC`]: a linked, running Claude tab
+/// whose state is settled **Working**, and nothing else. Never Needs you (Esc answers the dialog),
+/// never Idle (Esc at the prompt clears the user's draft), never while its state is still changing
+/// (it may be turning Needs you). Never held: it's typed now or refused. A draft or a recent key
+/// doesn't refuse it: the user asked for it with a click, and Esc while working stops the turn.
+/// Hold doesn't refuse it either: Hold is about Kaava's messages, and Interrupt is the user's own.
+pub fn interrupt(r: &Recipient) -> Verdict {
+    use ReceiptReason as R;
+    if r.program != Program::Claude {
+        return Verdict::Skip(R::NotClaude);
+    }
+    if r.ended {
+        return Verdict::Skip(R::Ended);
+    }
+    if r.link == Some(LinkState::NotLinked) {
+        return Verdict::Skip(R::NotLinked);
+    }
+    if !r.running || r.link != Some(LinkState::Linked) || r.phase.is_none() {
+        return Verdict::Skip(R::Starting);
+    }
+    if r.settling {
+        return Verdict::Skip(R::Settling);
+    }
+    match r.phase {
+        Some(Phase::Working) => Verdict::Type,
+        Some(Phase::NeedsYou) => Verdict::Skip(R::NeedsYou),
+        _ => Verdict::Skip(R::NotWorking),
+    }
 }
 
 /// The text starts (after any spaces) with `/`, `!` or `#`: Claude Code reads it as a slash
@@ -438,7 +479,56 @@ mod tests {
             settling: false,
             draft: false,
             typing: false,
+            on_hold: false,
         }
+    }
+
+    // ---- The radar's Interrupt and Hold (its plan, Task 6) ----
+
+    /// X8: Esc only into a settled Working, linked, running Claude tab; every other state refused,
+    /// each named.
+    #[test]
+    fn interrupt_types_only_into_a_settled_working_claude_tab() {
+        let working = Recipient { phase: Some(Phase::Working), ..ready() };
+        assert_eq!(interrupt(&working), Verdict::Type);
+        // A click is no key: a draft, a key just pressed, or Hold don't refuse it.
+        for (what, r) in [("a draft", Recipient { draft: true, ..working.clone() }), ("typing", Recipient { typing: true, ..working.clone() }), ("held", Recipient { on_hold: true, ..working.clone() }), ("no bracketed paste", Recipient { bracketed_paste: Some(false), ..working.clone() })] {
+            assert_eq!(interrupt(&r), Verdict::Type, "{what}");
+        }
+        let cases: Vec<(&str, Recipient, R)> = vec![
+            ("idle", ready(), R::NotWorking),
+            ("needs you", Recipient { phase: Some(Phase::NeedsYou), ..ready() }, R::NeedsYou),
+            ("settling, from working", Recipient { settling: true, ..working.clone() }, R::Settling),
+            ("settling, from idle", Recipient { settling: true, ..ready() }, R::Settling),
+            ("a shell, working", Recipient { program: Program::Shell, ..working.clone() }, R::NotClaude),
+            ("ended", Recipient { ended: true, ..working.clone() }, R::Ended),
+            ("not linked", Recipient { link: Some(LinkState::NotLinked), ..working.clone() }, R::NotLinked),
+            ("link pending", Recipient { link: Some(LinkState::Pending), ..working.clone() }, R::Starting),
+            ("no link yet", Recipient { link: None, ..working.clone() }, R::Starting),
+            ("not running", Recipient { running: false, ..working.clone() }, R::Starting),
+            ("no screen yet", Recipient { phase: None, ..ready() }, R::Starting),
+        ];
+        for (what, r, why) in cases {
+            assert_eq!(interrupt(&r), Verdict::Skip(why), "{what}");
+        }
+        assert_eq!(ESC, b"\x1b");
+    }
+
+    /// Hold: every copy that may wait waits (`on_hold`), "Send now" included; one that may not is
+    /// skipped; what never changes is still skipped for its own reason first.
+    #[test]
+    fn a_held_session_gets_no_message_until_released() {
+        let held = Recipient { on_hold: true, ..ready() };
+        assert_eq!(check(&held, ONE), Verdict::Hold(R::OnHold));
+        assert_eq!(check(&held, Rule { held: true, ..ONE }), Verdict::Hold(R::OnHold), "a waiting copy");
+        assert_eq!(check(&held, Rule { held: true, wait: false, ..ONE }), Verdict::Hold(R::OnHold), "Send now on a waiting copy");
+        assert_eq!(check(&held, Rule { wait: false, ..ONE }), Verdict::Skip(R::OnHold), "a copy that may not wait");
+        assert_eq!(check(&Recipient { phase: Some(Phase::Working), ..held.clone() }, ONE), Verdict::Hold(R::OnHold));
+        assert_eq!(check(&Recipient { program: Program::Shell, ..held.clone() }, ONE), Verdict::Skip(R::NotClaude));
+        assert_eq!(check(&Recipient { ended: true, ..held.clone() }, ONE), Verdict::Skip(R::Ended));
+        assert_eq!(check(&Recipient { bracketed_paste: Some(false), ..held.clone() }, ONE), Verdict::Skip(R::NoBracketedPaste));
+        // The boundary: released, the same recipient is typed into.
+        assert_eq!(check(&Recipient { on_hold: false, ..held }, ONE), Verdict::Type);
     }
 
     const ONE: Rule = Rule { many: false, command: false, wait: true, held: false };

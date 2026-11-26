@@ -17,13 +17,18 @@ export const MAX_RECIPIENTS = 64;
 export type ReceiptState = 'sent' | 'held' | 'skipped' | 'delivered' | 'started' | 'not_seen' | 'cancelled';
 export type ReceiptReason =
   | 'not_claude' | 'ended' | 'no_session' | 'not_linked' | 'starting' | 'no_bracketed_paste' | 'needs_you'
-  | 'working' | 'settling' | 'draft' | 'typing' | 'command_to_many' | 'already_holding' | 'watch_only' | 'client_gone';
+  | 'working' | 'settling' | 'draft' | 'typing' | 'command_to_many' | 'already_holding' | 'watch_only' | 'client_gone'
+  // The radar's Hold and Interrupt (FEATURE_INTERRUPT; state/radarActions.ts).
+  | 'on_hold' | 'not_working';
 
 const STATES: readonly string[] = ['sent', 'held', 'skipped', 'delivered', 'started', 'not_seen', 'cancelled'];
 const REASONS: readonly string[] = [
   'not_claude', 'ended', 'no_session', 'not_linked', 'starting', 'no_bracketed_paste', 'needs_you',
   'working', 'settling', 'draft', 'typing', 'command_to_many', 'already_holding', 'watch_only', 'client_gone',
+  'on_hold', 'not_working',
 ];
+/** One of the reasons the supervisor gives (a receipt's, an `interrupt_refused`'s). */
+export const isReceiptReason = (r: unknown): r is ReceiptReason => typeof r === 'string' && REASONS.includes(r);
 
 export interface ReceiptMsg {
   type: 'receipt';

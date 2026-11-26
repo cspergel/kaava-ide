@@ -26,6 +26,12 @@ export interface StripDeps<K> {
   refit(key: K): void;
   /** Draws `banner` into `el` (the lazy chunk; null: takes it away). */
   render(el: HTMLElement, banner: Banner | null): void;
+  /**
+   * What else the banner shows beyond its model (the radar plan, Task 6: who of the pair is
+   * Working or waiting, whether this one is held), as a key: a change redraws the strip, nothing
+   * else (never a refit).
+   */
+  extra?(banner: Banner): string;
 }
 
 /** The class a pane with a strip carries (its padding makes the strip's room). */
@@ -33,7 +39,7 @@ export const HAS_STRIP = 'has-collision';
 const sameBanner = (a: Banner, b: Banner): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 export class CollisionStrips<K> {
-  private readonly strips = new Map<K, { el: HTMLElement; pane: HTMLElement; banner: Banner }>();
+  private readonly strips = new Map<K, { el: HTMLElement; pane: HTMLElement; banner: Banner; extra: string }>();
 
   constructor(private readonly deps: StripDeps<K>) {}
 
@@ -48,16 +54,18 @@ export class CollisionStrips<K> {
     for (const [key, p] of panes()) {
       const banner = bannerFor(book, p.session);
       const had = this.strips.get(key);
+      const extra = banner && this.deps.extra ? this.deps.extra(banner) : '';
       if (banner && had) {
-        if (sameBanner(had.banner, banner)) continue;
+        if (sameBanner(had.banner, banner) && had.extra === extra) continue;
         had.banner = banner;
+        had.extra = extra;
         this.deps.render(had.el, banner);
       } else if (banner) {
         const el = document.createElement('div');
         el.className = 'collision-strip';
         p.pane.prepend(el);
         p.pane.classList.add(HAS_STRIP);
-        this.strips.set(key, { el, pane: p.pane, banner });
+        this.strips.set(key, { el, pane: p.pane, banner, extra });
         if (p.shown) this.deps.refit(key);
         this.deps.render(el, banner);
       } else if (had) {

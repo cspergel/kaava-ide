@@ -6,7 +6,6 @@
 // and, when the supervisor lists the radar's FEATURE_INTERRUPT, Interrupt (confirmed) and Hold.
 // Nothing here keeps time: opening it asked for the usage as of now (`watch_usage` again).
 import type { JSX } from 'preact';
-import { useState } from 'preact/hooks';
 import type { Actions, Rect, Store } from '../state/store';
 import { EST, FROM_CC } from '../state/usage';
 import { byShare, ceilingLine, levelLine, otherWords, paceLine, share } from './usage-words';
@@ -35,7 +34,6 @@ function WindowRow({ name, w, user }: { name: string; w: UsageWindow; user: bool
 }
 
 function AgentRow({ store, actions, s, warn }: { store: Store; actions: Actions; s: SessionUsage; warn: boolean }): JSX.Element {
-  const [confirm, setConfirm] = useState(false);
   const view = store.status.value.sessions.get(s.session_id);
   const facts = store.sessions.value.find((f) => f.id === s.session_id);
   const working = view?.state === 'working';
@@ -50,16 +48,12 @@ function AgentRow({ store, actions, s, warn }: { store: Store; actions: Actions;
       <span class="u-word">{view?.word ?? ''}</span>
       {(interrupt || effort) && (
         <span class="u-acts">
-          {interrupt &&
-            (confirm ? (
-              <button type="button" class="btn" data-usage-act="interrupt-yes" onClick={() => (setConfirm(false), actions.usageSend?.(usageMsg.interrupt(s.session_id)))}>
-                Interrupt it? Yes
-              </button>
-            ) : (
-              <button type="button" class="btn btn-quiet" data-usage-act="interrupt" onClick={() => setConfirm(true)}>
-                Interrupt
-              </button>
-            ))}
+          {/* The radar's Interrupt (main.ts): asked once per session, as from the banner (Q9). */}
+          {interrupt && (
+            <button type="button" class="btn btn-quiet" data-usage-act="interrupt" title="Esc into it: stops its current turn" onClick={() => actions.usageSend?.(usageMsg.interrupt(s.session_id))}>
+              Interrupt
+            </button>
+          )}
           {interrupt && (
             <button type="button" class="btn btn-quiet" data-usage-act="hold" title="Kaava won't send it more messages; its current turn continues" onClick={() => actions.usageSend?.(usageMsg.hold(s.session_id))}>
               Hold

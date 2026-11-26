@@ -15,6 +15,7 @@ pub mod timeline;
 pub mod usage;
 // The Build Map's plan (the controller plan, M1.5).
 pub mod plan;
+pub mod actions;
 
 pub use endpoint::Endpoint;
 pub use frame::{decode_output, encode_output};
@@ -39,3 +40,5 @@ pub use timeline::{FEATURE_TIMELINE, GIT_POINT_FILES, GitFile, GitPoint, MAX_TIM
 pub use usage::{CeilingFrom, FEATURE_USAGE, HitWindow, NoForecast, OtherKind, OtherUsage, SessionUsage, StatuslineSnippet, USAGE_SETTINGS, UsageCeiling, UsageExact, UsageForecast, UsageHit, UsageSettings, UsageSource, UsageState, UsageUnit, UsageWarn, UsageWindow};
 // The Build Map's plan (its own block: the controller plan, M1.5).
 pub use plan::FEATURE_PLAN;
+// The collision radar's actions (its own block: docs/plans/2026-11-27-collision-radar.md, Tasks 6-7).
+pub use actions::{FEATURE_INTERRUPT, FEATURE_ISOLATE, IsolateFile, IsolatePending, IsolateRefusal, IsolateRung};

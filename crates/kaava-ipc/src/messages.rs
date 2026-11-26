@@ -44,6 +44,10 @@ pub struct SessionInfo {
     /// `claude --worktree <name>`, working in its own copy. Absent for every other session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Worktree>,
+    /// Sent only as `true` ([`crate::FEATURE_INTERRUPT`]): Kaava holds its messages (Hold; the
+    /// radar plan, Task 6) until the user releases it. Absent: it doesn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<bool>,
 }
 
 /// An isolated session's worktree ([`SessionInfo::worktree`]), as Claude Code makes it:
@@ -492,6 +496,30 @@ pub enum ClientMsg {
     /// Optional ([`crate::FEATURE_PLAN`]): the version of folder `path`'s plan seen at `at` (one of
     /// [`ServerMsg::Plan`]'s `versions`). Answered by [`ServerMsg::PlanVersion`].
     PlanVersion { path: String, at: u64 },
+    // ---- The radar's actions (docs/plans/2026-11-27-collision-radar.md, Task 6; actions.rs) ----
+    /// Optional ([`crate::FEATURE_INTERRUPT`]): Esc (exactly one byte, `0x1b`) into session
+    /// `session_id`, only if it is a linked Claude tab, running and settled Working, checked under
+    /// its session's lock with the write. Answered by [`ServerMsg::Interrupted`] or
+    /// [`ServerMsg::InterruptRefused`]; nothing is typed for a refusal.
+    Interrupt { session_id: SessionId },
+    /// Optional ([`crate::FEATURE_INTERRUPT`]): Hold (`on`) or Release session `session_id`'s
+    /// messages: while held, every composer message to it waits in the supervisor (`on_hold`), and
+    /// a release checks a waiting one again at once. Its agent and the user's own keys are not
+    /// affected. No reply; [`SessionInfo::held`] carries it. An unknown session is an `error`.
+    SetHold { session_id: SessionId, on: bool },
+    // ---- The radar's Isolate (docs/plans/2026-11-27-collision-radar.md, Task 7; actions.rs) ----
+    /// Optional ([`crate::FEATURE_ISOLATE`]): the plan to isolate session `session_id` (the
+    /// preview): [`ServerMsg::IsolatePlan`], or [`ServerMsg::IsolateRefused`] with why. Starts
+    /// nothing and types nothing.
+    IsolateCheck { session_id: SessionId },
+    /// Optional ([`crate::FEATURE_ISOLATE`]): isolate session `session_id` by plan `plan_id` (the
+    /// latest `isolate_plan` for it), the new session's first message `prompt` exactly as the
+    /// user left it. Rung 3: `spawned` (a fresh `claude --worktree <name>`), `isolate_pending`, the
+    /// prompt's receipts (id `isolate-<plan_id>`: held until the new tab is linked and Idle), then
+    /// [`ServerMsg::Isolated`] once its link is seen in its worktree. Refused (`stale`) if the plan
+    /// isn't the latest or its name was taken since; nothing starts for a refusal. A prompt the
+    /// composer would refuse is an `error`.
+    Isolate { session_id: SessionId, plan_id: String, prompt: String },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -778,5 +806,48 @@ pub enum ServerMsg {
         at: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plan: Option<Box<crate::plan::BuildPlan>>,
+    },
+    // ---- The radar's actions (docs/plans/2026-11-27-collision-radar.md, Task 6; actions.rs) ----
+    /// The reply to [`ClientMsg::Interrupt`]: Esc was written into session `session_id`.
+    Interrupted { session_id: SessionId },
+    /// The reply to [`ClientMsg::Interrupt`]: nothing was written, and why (`not_working` for an
+    /// Idle tab, `needs_you`, `settling`, `not_claude`…).
+    InterruptRefused { session_id: SessionId, reason: crate::ReceiptReason },
+    // ---- The radar's Isolate (docs/plans/2026-11-27-collision-radar.md, Task 7; actions.rs) ----
+    /// The reply to [`ClientMsg::IsolateCheck`]: how session `session_id` would be isolated.
+    /// `name` and `branch`: Claude Code's worktree and branch; `base`: the commit it starts from
+    /// (absent if git can't say); `folder`: the worktree's folder; `shared`: where the session works
+    /// now; `files`: its uncommitted edits there; `prompt`: the new session's first message,
+    /// editable. `plan_id` names it for [`ClientMsg::Isolate`].
+    IsolatePlan {
+        session_id: SessionId,
+        plan_id: String,
+        rung: crate::IsolateRung,
+        name: String,
+        branch: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+        folder: String,
+        shared: String,
+        files: Vec<crate::IsolateFile>,
+        prompt: String,
+    },
+    /// The reply to [`ClientMsg::IsolateCheck`] or [`ClientMsg::Isolate`]: not isolated, and why
+    /// (`detail`: the checks' own words, when they have some). Nothing was started or typed.
+    IsolateRefused {
+        session_id: SessionId,
+        reason: crate::IsolateRefusal,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    /// After [`ClientMsg::Isolate`]: the evidence is in. Session `session_id`'s work goes on in
+    /// `new_session_id`, whose link names a folder inside its worktree `worktree`, on `branch`.
+    Isolated { session_id: SessionId, new_session_id: SessionId, worktree: String, branch: String },
+    /// After [`ClientMsg::Isolate`]: not confirmed yet, and why (sent when the reason changes).
+    IsolatePending {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_session_id: Option<SessionId>,
+        reason: crate::IsolatePending,
     },
 }
