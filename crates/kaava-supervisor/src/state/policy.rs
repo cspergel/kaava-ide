@@ -27,3 +27,14 @@ pub const DEFAULT_RESTORE_MODE: kaava_ipc::RestoreMode = kaava_ipc::RestoreMode:
 /// The most saved screens kept, in all (the persistence research §3.3): past it, the screens of the
 /// ended sessions that saved longest ago are dropped first; a live session's never.
 pub const SNAPSHOT_CAP: u64 = 64 << 20;
+
+/// RV10: a timeline frame is kept this many days after it was taken (by its own time), or the
+/// retention setting if that is shorter.
+pub const TIMELINE_DAYS: u32 = 7;
+
+/// §2.5: the most one session's timeline frames take; past it they are thinned
+/// (`timeline::store`).
+pub const TIMELINE_SESSION_CAP: u64 = 4 << 20;
+
+/// §2.5: the most every timeline frame takes, in all, apart from the screens' [`SNAPSHOT_CAP`].
+pub const TIMELINE_CAP: u64 = 32 << 20;
