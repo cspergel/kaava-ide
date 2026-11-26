@@ -258,7 +258,7 @@ function refusedResume(id: SessionId, reason: string, live?: SessionId, folder?:
     if (confirmed('This conversation is open in another terminal. Fork it into a new conversation instead?')) send(msg.resumeAgent(id, 'fork'));
   } else if (reason === 'folder_missing') {
     if (start && confirmed(`${folder ?? 'Its folder'} is gone. Resume in ${start}?`)) send(msg.resumeAgent(id, 'resume', start));
-  } else if (typeof window.alert === 'function') window.alert('Nothing to resume: this session never got a prompt.');
+  } else send(msg.brief(id)); // nothing to resume: the brief says what there is
 }
 
 /** A Resume's fresh tab (D13): right after the tab it came from, shown; that one is kept, read-only,
@@ -1654,6 +1654,9 @@ function onServer(m: ServerMsg): void {
     case 'resumed':
       resumedTab(m.from, m.session);
       break;
+    case 'brief':
+      store.brief.value = { session: m.session_id, brief: m.brief };
+      break;
     case 'link':
       if (links.get(m.session_id) !== m.link.state) {
         links.set(m.session_id, m.link.state);
@@ -1800,6 +1803,7 @@ const actions: Actions = {
     paintTheme();
   },
   resume: (id: SessionId, choose: boolean) => send(choose ? msg.resumeAgent(id, 'choose') : msg.resumeCheck(id)),
+  openBrief: (id: SessionId) => send(msg.brief(id)),
   setTerminalColors: (choice: TerminalColors) => {
     store.terminalColors.value = choice;
     remember(TERMINAL_COLORS_KEY, choice);

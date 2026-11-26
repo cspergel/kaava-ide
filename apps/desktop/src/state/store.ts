@@ -9,7 +9,7 @@
 // trailing; one timer, armed only while something changes), and not at all for an event that only
 // turned a title's spinner glyph (`titleOf`). Output frames never touch the store.
 import { computed, signal, type ReadonlySignal, type Signal } from '@preact/signals';
-import type { Program, RestoreMode } from '../protocol';
+import type { BriefInfo, Program, RestoreMode } from '../protocol';
 import { storedChoice, type Theme } from '../design/theme';
 import type { TerminalFont } from '../terminalFont';
 import type { TerminalColors, WtSchemes } from '../terminalColors';
@@ -110,6 +110,8 @@ export interface Actions {
   setSaveScreen(session: SessionId, on: boolean): void;
   /** Deletes a session's saved screen, or (none) every saved screen, after asking. */
   clearSaved(session?: SessionId): void;
+  /** Opens an ended Claude tab's recovery brief (Phase 1, Task 12). */
+  openBrief(session: SessionId): void;
   /** Resume a Claude tab's conversation in a fresh tab (`choose`: Claude's own picker). */
   resume(session: SessionId, choose: boolean): void;
   /** Customize → Terminal colours: Match theme, Always dark, or Windows Terminal's scheme (`kaava.terminalColors`). */
@@ -217,6 +219,8 @@ export interface Store {
   status: Signal<StatusView>;
   /** The open popover, if any (the chrome's own state: which surface is open). */
   overlay: Signal<Overlay | null>;
+  /** The recovery brief open, and whose. */
+  brief: Signal<{ session: SessionId; brief: BriefInfo } | null>;
   /** The split, or null (main.ts writes it). */
   split: Signal<SplitView | null>;
   /** Each terminal's subagents and teammates (the Claude link's to write, Task 10); empty until then. */
@@ -286,6 +290,7 @@ export function createStore(
     projects,
     status,
     overlay: signal<Overlay | null>(null),
+    brief: signal<{ session: SessionId; brief: BriefInfo } | null>(null),
     split: signal<SplitView | null>(null),
     children: signal<ReadonlyMap<SessionId, readonly ChildAgent[]>>(new Map()),
     model,

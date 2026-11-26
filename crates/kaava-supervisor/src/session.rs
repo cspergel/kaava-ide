@@ -1552,6 +1552,27 @@ fn partial_utf8_tail(bytes: &[u8]) -> usize {
 }
 
 /// The waiter thread's exit callback (runs once, after the output has drained).
+/// The calling thread at below-normal priority while it lives (a brief never competes with
+/// sessions' output); normal again after.
+struct BelowNormal;
+
+impl BelowNormal {
+    fn enter() -> Self {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        // SAFETY: the pseudo-handle of the calling thread.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+        BelowNormal
+    }
+}
+
+impl Drop for BelowNormal {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_NORMAL};
+        // SAFETY: as above.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL) };
+    }
+}
+
 fn resume_mode(mode: kaava_ipc::ResumeMode) -> claude_agent::resume::Mode {
     match mode {
         kaava_ipc::ResumeMode::Resume => claude_agent::resume::Mode::Resume,
@@ -2164,8 +2185,81 @@ impl SessionManager {
         let info = self.start_process(id, info, &spec, true)?;
         if program == Program::Claude {
             self.follow_link(id, &spec, known);
+            self.record_spawn_git(&info, &spec);
         }
         Ok(info)
+    }
+
+    /// A Claude tab's `HEAD` and branch at its start (Task 12), read on a thread of its own once the
+    /// spawn has returned, so the spawn is not slower; stored in its row.
+    fn record_spawn_git(&self, info: &SessionInfo, spec: &SpawnSpec) {
+        let (Some(store), Some(key)) = (self.store.clone(), info.key.clone()) else { return };
+        let cwd = spec.cwd.clone();
+        let _ = std::thread::Builder::new().name("spawn-git".into()).spawn(move || {
+            let (head, branch) = crate::git::head_and_branch(&cwd);
+            if head.is_some() || branch.is_some() {
+                store.submit(move |db| log_failure("a tab's git at its start", records::session_spawn_git(db, &key, head.as_deref(), branch.as_deref())));
+            }
+        });
+    }
+
+    /// Session `id`'s recovery brief (Task 12; C§7): its transcript's part, kept sealed and rebuilt
+    /// only when the transcript has grown, and git's part, read now. One brief at a time, below
+    /// normal priority. Read-only: the transcript and the repository are never written.
+    pub fn brief(&self, id: SessionId) -> Result<kaava_ipc::Brief> {
+        use crate::agents::claude::{brief, locate, transcript};
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _low = BelowNormal::enter();
+        let (conv, link_cwd, start) = self.resume_facts(id);
+        let key = self.sessions.lock().unwrap().get(&id).ok_or_else(|| anyhow!("no session {id}"))?.info.key.clone();
+        let found = conv.as_deref().zip(claude_agent::claude_dir(None)).and_then(|(c, dir)| locate::transcript(&dir, c, link_cwd.as_deref().or(start.as_deref())));
+        let mut b = match found {
+            Some(path) => {
+                let len = std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(-1);
+                let kept = match (&self.store, &key) {
+                    (Some(store), Some(k)) => {
+                        let k = k.clone();
+                        store.exec(move |db| records::brief_kept(db, &k)).ok().flatten()
+                    }
+                    _ => None,
+                };
+                match kept.filter(|(_, at)| *at == len).and_then(|(plain, _)| serde_json::from_slice::<kaava_ipc::Brief>(&plain).ok()) {
+                    Some(b) => b,
+                    None => {
+                        let w = transcript::tail(&path, transcript::MAX_BACK)?;
+                        let b = brief::build(&w, conv.as_deref().unwrap_or_default());
+                        if let (Some(store), Some(k)) = (&self.store, key.clone()) {
+                            let (plain, at) = (serde_json::to_vec(&b)?, path.to_string_lossy().into_owned());
+                            store.submit(move |db| log_failure("a brief", records::brief_keep(db, &k, &plain, &at, w.len as i64)));
+                        }
+                        b
+                    }
+                }
+            }
+            None => kaava_ipc::Brief { conversation_id: conv.clone(), saved: false, ..Default::default() },
+        };
+        // Git's part, now: from the folder the session last ran in.
+        let repo = link_cwd.or(start).map(std::path::PathBuf::from).filter(|p| p.is_dir());
+        if let Some(repo) = repo {
+            let (then_head, branch_then) = match (&self.store, key) {
+                (Some(store), Some(k)) => store.exec(move |db| records::session_spawn_git_of(db, &k)).unwrap_or((None, None)),
+                _ => (None, None),
+            };
+            let base = b.git_base.clone().or(then_head);
+            let (_, branch_now) = crate::git::head_and_branch(&repo);
+            let read = |call: crate::git::Call, max: usize| crate::git::read(&repo, &call).map(|mut l| {
+                l.truncate(max);
+                l
+            });
+            let log = base.as_ref().and_then(|base| read(crate::git::Call::Log { base: base.clone(), max: 20 }, 20)).unwrap_or_default();
+            let diff_stat = base.as_ref().and_then(|base| read(crate::git::Call::DiffStat { base: base.clone() }, 60)).unwrap_or_default();
+            let status = read(crate::git::Call::Status, 50).unwrap_or_default();
+            if branch_then.is_some() || branch_now.is_some() || !status.is_empty() {
+                b.git = Some(kaava_ipc::GitBrief { branch_then, branch_now, log, diff_stat, status });
+            }
+        }
+        Ok(b)
     }
 
     /// Whether session `id`'s conversation may be resumed (Task 11): `resume_ready` or

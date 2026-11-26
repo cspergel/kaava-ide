@@ -104,6 +104,27 @@ fn expected(name: &str) -> ServerMsg {
         "resume_refused" => ServerMsg::ResumeRefused { session_id: 4, reason: kaava_ipc::ResumeRefusal::LiveHere, live_session: Some(7), folder: None },
         "resume_refused_folder" => ServerMsg::ResumeRefused { session_id: 4, reason: kaava_ipc::ResumeRefusal::FolderMissing, live_session: None, folder: Some(r"C:\gone".into()) },
         "resumed" => ServerMsg::Resumed { from: 4, session: SessionInfo { session_id: 9, title: "S09 · Claude Code".into(), ..with_key(claude(), KEY_1) } },
+        "brief" => ServerMsg::Brief {
+            session_id: 4,
+            brief: Box::new(kaava_ipc::Brief {
+                conversation_id: Some("475f712f-ca6b-429a-b5e9-acf779222fa9".into()),
+                saved: true,
+                last_prompt: Some("Run the tests".into()),
+                in_flight: Some("PowerShell: ping -n 30 127.0.0.1 (interrupted: outcome unknown)".into()),
+                files: vec![r"C:\w\notes.txt".into()],
+                compacted: Some("compacted at 2026-11-25T04:07:21.085Z (manual)".into()),
+                unreadable: 1,
+                git: Some(kaava_ipc::GitBrief {
+                    branch_then: Some("main".into()),
+                    branch_now: Some("main".into()),
+                    log: vec!["abc1234 Fix it".into()],
+                    diff_stat: vec![" a.txt | 1 +".into()],
+                    status: vec!["1 .M N... 100644 100644 100644 aaa bbb a.txt".into()],
+                }),
+                ..Default::default()
+            }),
+        },
+        "brief_unsaved" => ServerMsg::Brief { session_id: 5, brief: Box::default() },
         "error_unauthorized" => ServerMsg::Error { message: "unauthorized".into() },
         "error" => ServerMsg::Error { message: "already attached to session 3".into() },
         other => panic!("fixture entry {other:?} has no expected value"),

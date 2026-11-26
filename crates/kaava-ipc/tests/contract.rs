@@ -49,6 +49,7 @@ fn expected(name: &str) -> ClientMsg {
         "reopen" => ClientMsg::Reopen { session_id: 3 },
         "watch_links" => ClientMsg::WatchLinks,
         "resume_check" => ClientMsg::ResumeCheck { session_id: 3 },
+        "brief" => ClientMsg::Brief { session_id: 3 },
         "resume_agent" => ClientMsg::ResumeAgent { session_id: 3, mode: kaava_ipc::ResumeMode::Resume, folder: None },
         "resume_agent_folder" => ClientMsg::ResumeAgent { session_id: 3, mode: kaava_ipc::ResumeMode::Fork, folder: Some("C:\\work".into()) },
         other => panic!("fixture entry {other:?} has no expected value"),
@@ -58,7 +59,7 @@ fn expected(name: &str) -> ClientMsg {
 #[test]
 fn client_messages_match_shared_fixture_in_both_directions() {
     let fx = fixture();
-    assert_eq!(fx.len(), 28, "every ClientMsg variant needs a fixture entry");
+    assert_eq!(fx.len(), 29, "every ClientMsg variant needs a fixture entry");
     for (name, json) in fx {
         let want = expected(&name);
         let parsed: ClientMsg =
