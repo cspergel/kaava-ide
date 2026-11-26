@@ -56,7 +56,7 @@ function world(projects: Record<string, number[]>): World {
   if (firstSession) feed({ type: 'shown', session: firstSession.id });
   else feed({ type: 'visited', project: first });
   const actions = {
-    activate: vi.fn(), spawn: vi.fn(), kill: vi.fn(), close: vi.fn(), openFolder: vi.fn(), pickFolder: vi.fn(async () => null), focusTerminal: vi.fn(), setLayout: vi.fn(), setTheme: vi.fn(), setAmbient: vi.fn(), setRestoreMode: vi.fn(), setSaveScreen: vi.fn(), clearSaved: vi.fn(), setTerminalColors: vi.fn(), resume: vi.fn(), openBrief: vi.fn(), dismissClaudeHint: vi.fn(), minimize: vi.fn(), toggleMaximize: vi.fn(), closeWindow: vi.fn(), setSplit: vi.fn(), showIn: vi.fn(), typeIn: vi.fn(), lockPane: vi.fn(), removePane: vi.fn(), feed: vi.fn(),
+    activate: vi.fn(), spawn: vi.fn(), kill: vi.fn(), close: vi.fn(), openFolder: vi.fn(), pickFolder: vi.fn(async () => null), focusTerminal: vi.fn(), setLayout: vi.fn(), setTheme: vi.fn(), setAmbient: vi.fn(), setRestoreMode: vi.fn(), setSaveScreen: vi.fn(), clearSaved: vi.fn(), setTerminalColors: vi.fn(), resume: vi.fn(), openBrief: vi.fn(), dismissClaudeHint: vi.fn(), minimize: vi.fn(), toggleMaximize: vi.fn(), closeWindow: vi.fn(), setSplit: vi.fn(), showIn: vi.fn(), typeIn: vi.fn(), lockPane: vi.fn(), removePane: vi.fn(), spyDetail: vi.fn(), feed: vi.fn(),
     openProject: vi.fn((project: string) => {
       store.current.value = project;
       feed({ type: 'visited', project });

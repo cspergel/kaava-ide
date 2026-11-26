@@ -10,6 +10,7 @@
 // turned a title's spinner glyph (`titleOf`). Output frames never touch the store.
 import { computed, signal, type ReadonlySignal, type Signal } from '@preact/signals';
 import type { BriefInfo, Program, RestoreMode } from '../protocol';
+import type { ToolNow } from '../spy';
 import { storedChoice, type Theme } from '../design/theme';
 import type { TerminalFont } from '../terminalFont';
 import type { TerminalColors, WtSchemes } from '../terminalColors';
@@ -72,8 +73,8 @@ export interface SessionFacts {
 
 /**
  * An agent working under a terminal's session: a Claude session's subagent or teammate, as the
- * read-only Claude link (Phase 1, Task 10) will tell them. The rail lists them under their
- * terminal's chip; until the link writes `Store.children`, there are none.
+ * Spy tells them (the Spy plan, Task 5: read-only, from Claude Code's own files). The rail lists
+ * them under their terminal's chip; until a `spy` comes, there are none.
  */
 export interface ChildAgent {
   id: string;
@@ -81,6 +82,31 @@ export interface ChildAgent {
   role: 'subagent' | 'teammate';
   /** What it is doing, in words ("Working", "Done"), if known. */
   word?: string;
+  /** Its state (the Spy's: working, done, failed, lost, unknown). */
+  state?: 'working' | 'done' | 'failed' | 'lost' | 'unknown';
+  /** Its last tool call in words ("Editing `src/a.ts`"). */
+  detail?: string;
+  /** Its tool calls so far. */
+  tools?: number;
+  /** When it started (ms since the epoch): shown as a clock time, never a ticking duration. */
+  since?: number;
+  /** 1 for the session's own, 2 for theirs. */
+  depth?: number;
+  agentType?: string;
+  model?: string;
+  branch?: string;
+  finishedAt?: number;
+}
+
+/** A terminal's own agent as the Spy tells it: its tool call now, and its subagents counted. */
+export interface SpyLead {
+  tool?: ToolNow;
+  tools: number;
+  /** Subagents done, of all it launched (the folded ones included). */
+  done: number;
+  total: number;
+  folded: { done: number; failed: number; lost: number };
+  plan?: { done: number; total: number };
 }
 
 /** What the chrome may ask for; main.ts carries each out. */
@@ -143,6 +169,8 @@ export interface Actions {
   removePane(pane: PaneIndex): void;
   /** For the status model's events the chrome causes (Mark all seen, Later, the toast's timer). */
   feed(event: StatusEvent): void;
+  /** Asks for a child agent's last tool calls (its detail popover; the Spy plan, Task 5). */
+  spyDetail(session: SessionId, child: string): void;
 }
 
 /** Where a popover hangs from: its trigger's box (getBoundingClientRect), or none (the toast's corner). */
@@ -174,6 +202,8 @@ export type Overlay =
   | { kind: 'split'; anchor: Rect }
   /** A split pane's ⋯: Watch only, Remove from split. */
   | { kind: 'pane'; anchor: Rect; pane: PaneIndex }
+  /** A child agent's detail (the Spy): over the rail only (`rail`, its box), never the terminal. */
+  | { kind: 'spy'; anchor: Rect; rail: Rect; session: SessionId; child: string }
   /** A right-click on a tab: Show in pane 1 to 4. */
   | { kind: 'tab'; anchor: Rect; session: SessionId }
   /** A pane header's picker: which of the project's terminals the pane shows. */
@@ -230,8 +260,12 @@ export interface Store {
   brief: Signal<{ session: SessionId; brief: BriefInfo } | null>;
   /** The split, or null (main.ts writes it). */
   split: Signal<SplitView | null>;
-  /** Each terminal's subagents and teammates (the Claude link's to write, Task 10); empty until then. */
+  /** Each terminal's subagents and teammates (the Spy's, main.ts writes them); empty until a `spy` comes. */
   children: Signal<ReadonlyMap<SessionId, readonly ChildAgent[]>>;
+  /** Each terminal's own agent, as the Spy tells it (its card's line). */
+  spy: Signal<ReadonlyMap<SessionId, SpyLead>>;
+  /** The child detail asked for, once it came (the popover's tool calls). */
+  spyDetail: Signal<{ session: SessionId; child: string; tools: readonly ToolNow[] } | null>;
   /** The folders seen so far (main.ts adds each session's). */
   model: Projects;
   /**
@@ -301,6 +335,8 @@ export function createStore(
     brief: signal<{ session: SessionId; brief: BriefInfo } | null>(null),
     split: signal<SplitView | null>(null),
     children: signal<ReadonlyMap<SessionId, readonly ChildAgent[]>>(new Map()),
+    spy: signal<ReadonlyMap<SessionId, SpyLead>>(new Map()),
+    spyDetail: signal<{ session: SessionId; child: string; tools: readonly ToolNow[] } | null>(null),
     model,
     titleOf,
     feed(event) {

@@ -1,0 +1,15 @@
+/* A child agent's detail (ui/SpyDetail.tsx, its own chunk): over the rail only, as wide as it. */
+.spypop { width: calc(var(--k-size-rail) - 16px); padding: var(--k-space-6); }
+.spypop .spy-head { display: flex; gap: var(--k-space-4); align-items: baseline; min-width: 0; }
+.spypop .spy-head b { min-width: 0; overflow-wrap: anywhere; }
+.spypop .spy-head .word { flex: none; color: var(--k-text-secondary); font-size: var(--k-fs-sm); }
+.spypop dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--k-space-1) var(--k-space-4); margin: var(--k-space-4) 0 0; font-size: var(--k-fs-sm); }
+.spypop dl div { display: contents; }
+.spypop dt { color: var(--k-text-muted); }
+.spypop dd { margin: 0; overflow-wrap: anywhere; }
+.spypop h3 { margin: var(--k-space-6) 0 var(--k-space-3); }
+.spypop .note { margin: 0; color: var(--k-text-muted); font-size: var(--k-fs-sm); }
+.spypop .spy-tools { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--k-space-3); font-size: var(--k-fs-sm); }
+.spypop .spy-tools li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--k-space-3); }
+.spypop time { color: var(--k-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.spypop .what { overflow-wrap: anywhere; }

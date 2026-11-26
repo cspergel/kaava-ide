@@ -152,6 +152,8 @@ Verification commands: **TS** `cd apps\desktop; pnpm test; if ($?) { pnpm typech
 
 **Gate:** none of its own. **Commit:** `perf(harness): transcript and peek load cases; the Spy baseline`.
 
+**As built (2026-11-26):** the fake Claude's commands as listed, in the fixtures' shapes (`tests/fake_claude_spy.rs`: the launch's keys are the fixture's, a meta file is never seen half written, the meta says `finished` before the notification, `worktree-exit` moves the file and its folder); its records' times come from `agents/claude/clock.rs`. `kaava-loadgen claude-transcripts` (a pid file in the scratch Claude folder named by a `<exe>.claude-dir` sidecar, a tool call every 2 s answered 1 s later, a 300 KB `api-request-blob` every 10 s, 2 subagents with a call every 2 s each, a plugin-noise file every second) and the `spy` case of `ui-perf.ps1` / `ui-perf.mjs` (signals' load, `KAAVA_CLAUDE_CONFIG_DIR` set for the scratch supervisor; measures `A1.ui`, `A1.supervisor`, `A1.uiCdp`, `A1.rendersPerSecond`). **Not done here:** the `peek` case (Task 6's, not tonight's lanes), and the baseline run itself: measuring is left to the one round scheduled for every lane.
+
 ### Task 0b: Repo safety's fixtures and benchmark scripts
 
 The repo-safety research proposed `scripts/repo-safety/` (RS "Automation"); it doesn't exist yet. This task builds what R1–R5 need.
@@ -172,6 +174,8 @@ Three shapes the fixtures don't hold: the result of a finished shell tool call (
 
 **Commit:** `docs(research): tool-result and task-notification shapes, structure only; synthetic fixtures`.
 
+**As built (2026-11-26):** the appendix "Spy shapes, 2026-11-26" and the three fixtures, as planned (H1 approved). What it found, in short: no exit code field anywhere (failed is `is_error: true`, the code an `Exit code N` line); long output spills to `tool-results\` (`persistedOutputPath`); notification statuses `completed`, `failed`, `killed`; current Claude Code mostly delivers a notification as an `attachment` `queued_command` (and its `queue-operation` `enqueue`), not a user record, so the tailer reads all three and nothing else; a background shell's end is a notification too, so a notification never makes a child; a foreground result names its `agentId` with `status: "completed"`; meta `finished` is true or absent, never false; `model` is mostly `pickedEffortModel`; no `TaskCreate` / `TaskUpdate` call exists in any transcript, so S15 is `TodoWrite` only.
+
 ### Task 2: The transcript tailer
 
 **Files:** create `crates/kaava-supervisor/src/agents/claude/tail.rs`; reuse the line splitter of Phase 1 Task 12's `transcript.rs` (on `phase1-brief`; move it into `tail.rs` if Task 12 has merged, else build here and let Task 12 reuse it).
@@ -187,6 +191,8 @@ Three shapes the fixtures don't hold: the result of a finished shell tool call (
 **Steps:** failing tests over every fixture (the right events, in order); U+2028 in a string; a torn last line held, then completed by the next append; a 64 MiB synthetic file's first read within 200 ms and at most 8 MiB read; the file moved mid-tail; a handle-count test. Mutants: universal-newline splitting; the torn line parsed; the handle kept open; no prefilter (a timing test fails); reading the whole file at first.
 
 **Gate:** A5 (the tailer's half), A6 (catch-up). **Commit:** `feat(supervisor): a read-only transcript tailer: offsets, \n only, no handle kept`.
+
+**As built (2026-11-26):** `agents/claude/tail.rs`. Phase 1's `transcript.rs` stays as it is (the brief reads a window, not by offset); the tailer shares its rule (split on `\n` only, a torn line never parsed). Every open is `File::open` (on Windows, Rust's default share mode is all three flags; `open_shared` documents it and a test renames, moves and deletes a file held open). A file's identity is its volume serial and file index (`GetFileInformationByHandle` on the read's own handle), so a moved transcript is read on and a replaced one read again. The prefilter's needles are quoted tokens (`"tool_use"` does not match `"tool_use_id"`). `Tail::parsed`, `reads` and `bytes` are the test counters (the prefilter mutant fails on `parsed`, not on a timing; the 200 ms timing is an `#[ignore]` release test). Tests: `tests/claude_tail.rs`.
 
 ### Task 3: The Spy model
 
@@ -218,6 +224,8 @@ Three shapes the fixtures don't hold: the result of a finished shell tool call (
 
 **Gate:** A4. **Commit:** `feat(supervisor): the Spy model: subagents and the lead's tool, from meta files and transcripts`.
 
+**As built (2026-11-26):** `agents/claude/spy.rs`, the matrix in `tests/claude_spy.rs` (S1-S15, plus a moved transcript followed, and D4/E9: nothing but names, first lines and descriptions is sent). S8's rule: a child not finished whose last write (file time or record time) is before this process's start is Lost. A failure wins over a finish (a meta's `finished` doesn't say how); a notification status Kaava doesn't know is Unknown. Children are listed as a tree (each after its parent), the oldest finished folded past 64; working ones are never folded. S6, S7, S11 and S12 run on scratch folders through the watch's `Reader` (no thread).
+
 ### Task 4: The Spy's watch and the `spy` messages
 
 **Files:** create `crates/kaava-supervisor/src/agents/claude/spy_watch.rs`; modify `session.rs`, `server.rs`, `crates/kaava-ipc/src/messages.rs` (`FEATURE_SPY`, `WatchSpy`, `Spy`, `SpyDetail`), fixtures and contract tests; `tests/claude_spy_e2e.rs`.
@@ -231,6 +239,8 @@ Three shapes the fixtures don't hold: the result of a finished shell tool call (
 **Steps:** failing e2e tests with the fake Claude: S1, S4, a `/clear` (S7), a worktree exit while watched; A2 (no read in 60 s idle); A3's latency. Mutants: every file re-read on each notification (the read counter); no coalescing (a message count); the watch not moved on `/clear`; watches left running after the session ends.
 
 **Gate:** A2, A3, A5. **Commit:** `feat(supervisor): watch linked sessions' transcripts and send the Spy, read-only`.
+
+**As built (2026-11-26):** `agents/claude/spy_watch.rs` (`Reader`, `SpyWatch`, `SpyHub`), `kaava-ipc/src/spy.rs` (the types, `FEATURE_SPY`), the arms in `messages.rs` in their own block, fixture entries `watch_spy`, `spy_detail` (client) and `spy`, `spy_empty`, `spy_detail` (server). **One recursive notification on the project folder** (`DirWatch::start_tree`, `FILE_NOTIFY_CHANGE_SIZE` added for appends), never one inside the conversation's `<id>/`: the first build watched `<id>/subagents/` itself, and the fake Claude's worktree exit then failed to move `<id>/` ("Access is denied"), exactly the A5 failure; the e2e and a mutant now hold it. While a project folder doesn't exist yet, `projects/` is watched for new folders only (`start_folders`). The pid-file watch tells the Spy what a tab waits for (`PidWatch::on_status`). Watches are dropped outside the Spy's lock (a watch's thread takes it to notify). Only a tab with nothing to watch (no `projects/` at all) is looked at, every 2 s; nothing else is timed. The e2e (`tests/claude_spy_e2e.rs`, in-process, the fake Claude) runs S1, S4, S7, a worktree's exit, A2 (4 s idle: 0 reads, 0 messages), A3 (printed) and the coalescing, then A5's tree check; A3 measured about 55 ms from the typed command to the `spy` message (debug build, one sample). `server_e2e`'s fixture test exercises `watch_spy` and `spy_detail`. The `features` lists in `server.rs`'s tests gained `"spy"` (the list is the one thing every new feature changes).
 
 ### Task 5: The rail shows the Spy
 
@@ -246,6 +256,8 @@ Three shapes the fixtures don't hold: the result of a finished shell tool call (
 **Steps:** failing tests: rows per state with glyph and word; folding; nesting; the card's line; no element re-rendered for a child that didn't change (a render counter); the popover's placement rule. Mutants: a percentage rendered; a live timer created (a fake-timer test); every child re-rendered per message; the popover over the terminal.
 
 **Gate:** K2, K5, K6, K7 (main bundle and the lazy chunk). **Commit:** `feat(desktop): subagents under their terminal in the rail, live, read-only`.
+
+**As built (2026-11-26):** `src/spy.ts` (parse, words, merge), `store.ts` (`ChildAgent` gains `state`, `detail`, `tools`, `since`, `depth` and the detail's facts; `spy` per session; `spyDetail`), `main.ts` (its own block: `watch_spy`, the messages taken at most 4 times a second in all, an unchanged child keeping its object), `ui/Rail.tsx` (rows as class components that skip an unchanged child; `N done` and `N lost when the session ended` folds; the card's line), `ui/SpyDetail.tsx` and `ui/spy.css` (a chunk of their own, loaded on the first open). A row's click shows its terminal **and** opens the detail (the rail test's "a child shows its terminal" kept); the detail sits inside the rail's box, whatever the terminal's state. Tests: `spy.test.ts`, `ui/RailSpy.test.tsx`. The rail test's assertion of the old note was turned into its absence; `protocol.test.ts`'s list of tags gained `spy` and `spy_detail`.
 
 ### Task 6: Peek and the preview grid
 

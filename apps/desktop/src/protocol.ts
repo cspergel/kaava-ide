@@ -89,6 +89,8 @@
 //   "already attached to session 3", "session 3 has exited", "session 3 is still starting",
 //   "supervisor is stopping", "bad message: …", "spawn failed: …". Only UNAUTHORIZED is meant
 //   to be matched on.
+import { parseSpy, type SpyClientMsg, type SpyServerMsg } from './spy';
+
 export type SessionId = number;
 export type Program = 'claude' | 'shell';
 
@@ -184,7 +186,9 @@ export type ClientMsg =
   | { type: 'clear_saved'; session_id?: SessionId }
   | { type: 'reopen'; session_id: SessionId }
   | { type: 'spawn_isolated'; cwd: string; name?: string; cols: number; rows: number }
-  | { type: 'ignore_worktrees'; path: string; add: boolean };
+  | { type: 'ignore_worktrees'; path: string; add: boolean }
+  // The Spy (spy.ts).
+  | SpyClientMsg;
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
@@ -204,7 +208,9 @@ export type ServerMsg =
   | { type: 'resume_refused'; session_id: SessionId; reason: ResumeRefusal; live_session?: SessionId; folder?: string }
   | { type: 'resumed'; from: SessionId; session: SessionInfo }
   | { type: 'worktree_ignore'; path: string }
-  | { type: 'brief'; session_id: SessionId; brief: BriefInfo };
+  | { type: 'brief'; session_id: SessionId; brief: BriefInfo }
+  // The Spy (spy.ts).
+  | SpyServerMsg;
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
@@ -436,6 +442,10 @@ export function parseServerMsg(text: string): ServerMsg | null {
         ? (m as ServerMsg)
         : null;
     }
+    // The Spy (spy.ts).
+    case 'spy':
+    case 'spy_detail':
+      return parseSpy(m);
     case 'state':
       return typeof m.restore_mode === 'string' && RESTORE_MODES.includes(m.restore_mode) &&
         isU32(m.retention_days) && (m.retention_days as number) >= 1 &&

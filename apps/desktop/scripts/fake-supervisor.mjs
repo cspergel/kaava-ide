@@ -4,7 +4,8 @@
 // so every screenshot is the same from run to run. Node's built-in modules only (no `ws`): the
 // handshake and the frames (RFC 6455) are done here, text and binary, client frames masked.
 //
-//   node scripts/fake-supervisor.mjs [--port N]   prints `port <N>` once it listens
+//   node scripts/fake-supervisor.mjs [--port N] [--spy]   prints `port <N>` once it listens; --spy also
+//   lists the Spy (the Spy plan, Task 5) and sends `SPY`: StreamSnag's agents, for its screenshots
 //
 // Not a supervisor: no process, no PTY, input is ignored; `resume` and `attach` answer with the
 // session's screen again. Shared across connections: the scenario is fixed.
@@ -59,6 +60,29 @@ const info = (s, alive = true) => ({
   program: s.program, alive, exit_code: null, cwd: s.dir,
 });
 const screenOf = (s) => (s.screen ? claudeScreen(...s.screen) : shellScreen(s.dir, s.line));
+
+/** The Spy's scenario (`--spy`): what StreamSnag's and Kaava's agents are doing. Times are fixed. */
+const T0 = Date.UTC(2026, 10, 26, 13, 2);
+const kid = (id, name, state, extra = {}) => ({ id, kind: 'subagent', name, state, started_at: T0, tools: 0, depth: 1, ...extra });
+const tool = (name, target, since = T0) => ({ name, target, since });
+export const SPY = {
+  1: {
+    lead: { tool: tool('PowerShell', 'pnpm test'), tools: 41 },
+    children: [
+      kid('a1', 'Map the offline reader', 'working', { agent_type: 'Explore', tools: 14, last_tool: tool('Read', 'src/reader/progress.ts') }),
+      kid('a2', 'Check the cache keys', 'working', { depth: 2, parent: 'a1', tools: 3, last_tool: tool('Grep', 'cacheKey') }),
+      kid('a3', 'Write the sync tests', 'working', { tools: 9, started_at: T0 + 60_000, last_tool: tool('Edit', 'src/sync/queue.test.ts'), branch: 'worktree-agent-a3' }),
+      kid('a4', 'Review the migration', 'failed', { tools: 6, finished_at: T0 + 240_000, last_tool: tool('Bash', 'cargo test -p sync') }),
+      kid('a5', 'Find the flaky test', 'done', { tools: 22, finished_at: T0 + 300_000 }),
+      kid('a6', 'Summarise the logs', 'done', { tools: 4, finished_at: T0 + 320_000 }),
+      kid('a7', 'Old exploration', 'lost', { tools: 2 }),
+    ],
+    folded: { done: 2, failed: 0, lost: 0 },
+  },
+  2: { lead: { tools: 12 }, children: [kid('b1', 'Run the linter', 'working', { tools: 5, last_tool: tool('Bash', 'pnpm lint') })], folded: { done: 0, failed: 0, lost: 0 } },
+  5: { lead: { tool: { ...tool('Write', 'hello.txt'), waiting: 'permission prompt' }, tools: 3 }, children: [], folded: { done: 0, failed: 0, lost: 0 } },
+};
+const SPY_ON = process.argv.includes('--spy');
 
 // ---- RFC 6455, the little the app needs ----
 
@@ -126,7 +150,13 @@ function serve(socket) {
       if (f.opcode === 9) socket.write(frame(10, f.data));
       if (f.opcode !== 1) continue;
       const m = JSON.parse(f.data.toString('utf8'));
-      if (m.type === 'hello') sendJson({ type: 'welcome', supervisor_version: '0.0.1', features: ['focus', 'pause', 'snapshot', 'signals'] });
+      if (m.type === 'hello') sendJson({ type: 'welcome', supervisor_version: '0.0.1', features: ['focus', 'pause', 'snapshot', 'signals', ...(SPY_ON ? ['spy'] : [])] });
+      else if (m.type === 'watch_spy') for (const [id, spy] of Object.entries(SPY)) sendJson({ type: 'spy', session_id: Number(id), spy });
+      else if (m.type === 'spy_detail') {
+        const k = SPY[m.session_id]?.children.find((c) => c.id === m.child);
+        const tools = k ? [tool('Read', 'src/reader/index.ts', T0 + 5_000), tool('Grep', 'progress', T0 + 9_000), k.last_tool ?? tool('Read', 'README.md')].filter(Boolean) : [];
+        sendJson({ type: 'spy_detail', session_id: m.session_id, child: m.child, tools });
+      }
       else if (m.type === 'list') sendJson({ type: 'sessions', sessions: SESSIONS.map((s) => info(s)) });
       else if (m.type === 'attach' || m.type === 'resume') screen(m.session_id);
       else if (m.type === 'watch_signals') {

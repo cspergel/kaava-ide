@@ -131,6 +131,7 @@ describe('the rail', () => {
     const root = rail(w);
     expect(cards(root)).toHaveLength(0);
     expect(root.textContent).toContain('No session in Gamma yet.');
-    expect(root.textContent).toContain('Subagents and teammates appear here');
+    // The Spy plan, Task 5: the note saying subagents would come later is gone (they do now).
+    expect(root.textContent).not.toContain('Subagents and teammates appear here');
   });
 });

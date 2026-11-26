@@ -7,13 +7,19 @@
 // hover or focus) its actions. Recent Activity is the status model's last 8 state changes of this
 // project: a timeline of clock times, glyphs and words.
 // The agents under a terminal (a Claude session's subagents and teammates) come from
-// `Store.children`, which the read-only Claude link (Phase 1, Task 10) will write; until then the
-// rail says so once, in muted text: nothing is guessed (principle 9).
-import type { JSX } from 'preact';
+// `Store.children`, which the Spy writes (the Spy plan, Task 5: read-only, from Claude Code's own
+// files): each a row with its state's glyph and word, its name, its last tool call, its tool-call
+// count and the clock time it started (never a ticking duration, D3). Finished ones fold after the
+// third into `N done`, lost ones into one line; nested ones indent a step. The terminal's card gains
+// one line: its own tool call now, and `Subagents 2 of 3 done` (a count, never a bar). A row's click
+// shows its terminal and opens its detail (SpyDetail, its own chunk) over the rail only.
+import { Component, type JSX } from 'preact';
+import { useState } from 'preact/hooks';
+import { CHILD_WORD, callsWords, leadLine } from '../spy';
 import { programLabel } from '../state/agents';
 import { chipColour } from '../state/chips';
-import { titleWords, type SessionView } from '../state/status';
-import type { Actions, ChildAgent, SessionFacts, Store } from '../state/store';
+import { titleWords, type SessionState, type SessionView } from '../state/status';
+import type { Actions, ChildAgent, SessionFacts, SpyLead, Store } from '../state/store';
 import { Chip } from './Chip';
 import { Icon } from './icons';
 import { clockTime, projectName } from './names';
@@ -36,6 +42,100 @@ function whereShown(store: Store, id: number): string | null {
   return at < 0 ? null : `Pane ${at + 1}`;
 }
 
+/** How often each child row rendered (a test's counter: a child that did not change is not rendered again). */
+export const railCounters = { kid: 0 };
+
+/** A child's state as the shared vocabulary's glyph (DESIGN §7): lost is ended, unknown is idle. */
+const KID_GLYPH: Record<NonNullable<ChildAgent['state']>, SessionState> = { working: 'working', done: 'done', failed: 'failed', lost: 'ended', unknown: 'idle' };
+
+interface KidProps {
+  kid: ChildAgent;
+  /** Opens its detail (and shows its terminal). */
+  open: (kid: ChildAgent, row: HTMLElement) => void;
+}
+
+/** One child's row; rendered again only when its own facts change (main.ts keeps an unchanged child's object). */
+class KidRow extends Component<KidProps> {
+  shouldComponentUpdate(next: KidProps): boolean {
+    return next.kid !== this.props.kid;
+  }
+
+  render({ kid, open }: KidProps): JSX.Element {
+    railCounters.kid++;
+    const word = kid.state ? CHILD_WORD[kid.state] : kid.word;
+    const role = kid.role === 'subagent' ? 'Subagent' : 'Teammate';
+    return (
+      <li class="kid" data-kid={kid.id} data-state={kid.state} data-depth={kid.depth && kid.depth > 1 ? Math.min(kid.depth, 3) : undefined}>
+        <button type="button" class="menu-row" data-opens="spy" aria-label={`${kid.name}: ${word ?? role}`} onClick={(e) => open(kid, e.currentTarget)}>
+          {kid.state ? <SpyRow kid={kid} word={word} /> : (
+            <>
+              <span class="name">{kid.name}</span> <span class="role">{role}</span>
+              {kid.word && <span class="word">{kid.word}</span>}
+            </>
+          )}
+        </button>
+      </li>
+    );
+  }
+}
+
+/** A Spy child's lines: its state and name; its last call; its count and start. */
+function SpyRow({ kid, word }: { kid: ChildAgent; word: string | undefined }): JSX.Element {
+  return (
+    <>
+      <span class="l1">
+        {kid.state && <Glyph state={KID_GLYPH[kid.state]} />}
+        {word && <span class="word">{word}</span>}
+        <span class="name">{kid.name}</span>
+      </span>
+      {kid.detail && <span class="l2 what">{kid.detail}</span>}
+      <span class="l3">
+        {kid.tools !== undefined && <span class="calls">{callsWords(kid.tools)}</span>}
+        {kid.since ? <span class="since">since {clockTime(kid.since)}</span> : null}
+      </span>
+    </>
+  );
+}
+
+/** How many finished children stay listed before the rest fold into "N done". */
+export const DONE_SHOWN = 3;
+
+/** A terminal's children: working, failed and unknown ones listed; done ones after the third folded; lost ones in one line. */
+function Kids({ facts, kids, lead, open }: { facts: SessionFacts; kids: readonly ChildAgent[]; lead: SpyLead | undefined; open: KidProps['open'] }): JSX.Element | null {
+  const [doneOpen, setDoneOpen] = useState(false);
+  const [lostOpen, setLostOpen] = useState(false);
+  const done = kids.filter((k) => k.state === 'done');
+  const lost = kids.filter((k) => k.state === 'lost');
+  // The oldest finished fold: the newest DONE_SHOWN stay.
+  const folded = new Set(doneOpen ? [] : done.slice(0, Math.max(0, done.length - DONE_SHOWN)).map((k) => k.id));
+  const listed = kids.filter((k) => k.state !== 'lost' && !folded.has(k.id));
+  const doneHidden = folded.size + (lead?.folded.done ?? 0);
+  const lostCount = lost.length + (lead?.folded.lost ?? 0);
+  if (kids.length === 0 && lostCount === 0 && doneHidden === 0) return null;
+  return (
+    <ul class="kids" aria-label={`Agents of terminal ${facts.chip}`}>
+      {listed.map((k) => (
+        <KidRow key={k.id} kid={k} open={open} />
+      ))}
+      {(doneHidden > 0 || (doneOpen && done.length > DONE_SHOWN)) && (
+        <li class="fold">
+          <button type="button" class="menu-row" aria-expanded={doneOpen} onClick={() => setDoneOpen(!doneOpen)}>
+            {doneOpen ? 'Fewer' : `${doneHidden} done`}
+          </button>
+        </li>
+      )}
+      {lostCount > 0 && (
+        <li class="fold">
+          <button type="button" class="menu-row" aria-expanded={lostOpen} onClick={() => setLostOpen(!lostOpen)}>
+            {`${lostCount} lost when the session ended`}
+          </button>
+        </li>
+      )}
+      {lostOpen && lost.map((k) => <KidRow key={k.id} kid={k} open={open} />)}
+    </ul>
+  );
+}
+
 function SessionCard({ store, actions, facts, view, shown, kids }: Props & { facts: SessionFacts; view: SessionView | undefined; shown: boolean; kids: readonly ChildAgent[] }): JSX.Element {
   const state = view?.state ?? 'starting';
   const word = view?.word ?? 'Starting';
@@ -45,6 +145,15 @@ function SessionCard({ store, actions, facts, view, shown, kids }: Props & { fac
   const topic = titleWords(view?.title);
   const line = topic && topic !== facts.title && topic !== kind ? topic : null;
   const where = whereShown(store, facts.id);
+  // The Spy's line: what its own agent does now, and its subagents counted. `Waiting: …` only
+  // while the terminal already says Needs you: it explains, it never raises one.
+  const spyLine = leadLine(store.spy.value.get(facts.id), state === 'needsYou');
+  const open = (kid: ChildAgent, row: HTMLElement): void => {
+    actions.activate(facts.id);
+    const railEl = row.closest('.rail') ?? row;
+    store.overlay.value = { kind: 'spy', anchor: rectOf(row), rail: rectOf(railEl), session: facts.id, child: kid.id };
+    actions.spyDetail(facts.id, kid.id);
+  };
   return (
     <li class={`term-g c${chipColour(facts.chip)}`}>
       <div class={`card${state === 'needsYou' ? ' needs' : ''}`} data-session-card={facts.id} aria-current={shown ? 'true' : undefined} aria-label={`${facts.title}: ${word}`}>
@@ -70,6 +179,7 @@ function SessionCard({ store, actions, facts, view, shown, kids }: Props & { fac
               </span>
             )}
           </span>
+          {spyLine && <span class="row3">{spyLine}</span>}
         </button>
         <button
           type="button"
@@ -83,18 +193,7 @@ function SessionCard({ store, actions, facts, view, shown, kids }: Props & { fac
           <Icon name="more" />
         </button>
       </div>
-      {kids.length > 0 && (
-        <ul class="kids" aria-label={`Agents of terminal ${facts.chip}`}>
-          {kids.map((k) => (
-            <li key={k.id}>
-              <button type="button" class="menu-row" onClick={() => actions.activate(facts.id)}>
-                <span class="name">{k.name}</span> <span class="role">{k.role === 'subagent' ? 'Subagent' : 'Teammate'}</span>
-                {k.word && <span class="word">{k.word}</span>}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+      <Kids facts={facts} kids={kids} lead={store.spy.value.get(facts.id)} open={open} />
     </li>
   );
 }
@@ -136,7 +235,6 @@ export function Rail({ store, actions }: Props): JSX.Element {
             ))}
           </ol>
         )}
-        <p class="note">Subagents and teammates appear here once Kaava can read Claude's session transcripts.</p>
       </div>
     </>
   );
