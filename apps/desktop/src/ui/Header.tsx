@@ -9,6 +9,7 @@ import { CustomizeButton, ThemeButton } from './Customize';
 import { Icon } from './icons';
 import { Popover, rectOf, type CloseReason } from './Popover';
 import { Glyph } from './StateBadge';
+import { chipFacts, chipWords } from '../plan';
 
 interface Props {
   store: Store;
@@ -76,10 +77,28 @@ export function Header(props: Props): JSX.Element {
         )}
       </div>
       <div class="header-right" data-tour="status">
+        <PlanChip {...props} />
         <StatusPill {...props} />
         <CustomizeButton {...props} />
       </div>
     </>
+  );
+}
+
+/**
+ * The Build Map's header chip (the controller plan, M1.6): the current project's phase and its
+ * tasks done, as counts ("Phase 2/4 · 6/10"); a click opens the map. Only when its plan names a
+ * phase; no new style (the main bundle's CSS is at its budget).
+ */
+export function PlanChip({ store }: Props): JSX.Element | null {
+  const key = store.current.value;
+  const msg = key === null ? undefined : store.plans.byProject.value.get(key);
+  const facts = chipFacts(msg?.plan);
+  if (key === null || !facts) return null;
+  return (
+    <button type="button" class="btn btn-ghost" data-plan-chip="" title={`Build Map: phase ${facts.phase} of ${facts.phases}, ${facts.name}; ${facts.done} of ${facts.tasks} tasks done`} onClick={() => store.plans.openMap(key)}>
+      {chipWords(facts)}
+    </button>
   );
 }
 

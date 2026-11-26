@@ -21,6 +21,8 @@ import type { Arrangement, PaneIndex } from '../split';
 import { Projects, type ProjectInfo, type ProjectKey } from './projects';
 import { StatusModel, publishThrottled, type SessionId, type StatusEvent, type StatusView } from './status';
 import { createComposer, type Composer } from './compose';
+// The Build Map (the controller plan, M1.6): its own block.
+import { createPlans, type Plans } from './plans';
 
 export type Layout = 'agents' | 'focus';
 export const LAYOUTS: readonly Layout[] = ['focus', 'agents'];
@@ -331,6 +333,8 @@ export interface Store {
   publishNow(): void;
   /** The composer (the controller plan, M1.3; state/compose.ts): summoned only. */
   composer: Composer;
+  /** The Build Map and Mission Control (the controller plan, M1.6, M1.7; state/plans.ts). */
+  plans: Plans;
 }
 
 export function createStore(
@@ -370,8 +374,10 @@ export function createStore(
     states: computed(() => status.value.sessions),
     watchOnly: (session) => split.peek()?.panes.some((p) => p.session === session && p.locked) ?? false,
   });
+  const plans = createPlans({ states: computed(() => status.value.sessions) });
   return {
     composer,
+    plans,
     repos,
     repoFolder: signal<string | null>(null),
     repoOf: (folder) => (folder === null ? undefined : repos.value.get(folder)),

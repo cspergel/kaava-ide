@@ -95,6 +95,8 @@ import type { ReviewClientMsg, ReviewServerMsg } from './review';
 import { parsePeek, type PeekClientMsg, type PeekMsg } from './peek';
 // The composer (FEATURE_COMPOSE): compose.ts.
 import { parseReceipt, type ComposeClientMsg, type ReceiptMsg } from './compose';
+// The Build Map (FEATURE_PLAN): plan.ts.
+import { parsePlanMsg, type PlanClientMsg, type PlanServerMsg } from './plan';
 
 export type SessionId = number;
 export type Program = 'claude' | 'shell';
@@ -201,7 +203,9 @@ export type ClientMsg =
   // Peek (FEATURE_PEEK): peek.ts.
   | PeekClientMsg
   // The composer (FEATURE_COMPOSE): compose.ts.
-  | ComposeClientMsg;
+  | ComposeClientMsg
+  // The Build Map (FEATURE_PLAN): plan.ts.
+  | PlanClientMsg;
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
@@ -231,7 +235,9 @@ export type ServerMsg =
   // Peek (FEATURE_PEEK): peek.ts.
   | PeekMsg
   // The composer (FEATURE_COMPOSE): compose.ts.
-  | ReceiptMsg;
+  | ReceiptMsg
+  // The Build Map (FEATURE_PLAN): plan.ts.
+  | PlanServerMsg;
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
@@ -500,6 +506,10 @@ export function parseServerMsg(text: string): ServerMsg | null {
     // The composer (FEATURE_COMPOSE): compose.ts.
     case 'receipt':
       return parseReceipt(m);
+    // The Build Map (FEATURE_PLAN): plan.ts. The envelope only: the board's chunk checks the plan.
+    case 'plan':
+    case 'plan_version':
+      return parsePlanMsg(m);
     default:
       return null;
   }

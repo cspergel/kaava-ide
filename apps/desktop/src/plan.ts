@@ -1,0 +1,86 @@
+// The Build Map's messages (FEATURE_PLAN; crates/kaava-ipc/src/plan.rs, the controller plan's
+// M1.5): the types, the envelope's parser, the builders, and the header chip's words. In a file of
+// its own so the other lanes' protocol additions don't collide (as compose.ts).
+//
+// Rules (crates/kaava-supervisor/src/plan_watch.rs):
+// - `watch_plan` (only if `welcome.features` lists FEATURE_PLAN) watches a project folder's plan
+//   file (`docs/BUILD-PLAN.md`, else `docs/BUILD-PLAN.json`), read-only; `plan` comes once it is
+//   read and again at each change. `plan.plan` is the last good plan: kept while `error` says why
+//   the file can't be read now. `versions`: the times of the versions kept, oldest first.
+// - `plan_version` asks for one of them; `plan_version` answers (no `plan`: not kept any more).
+// - The plan itself is checked whole by the Build Map's chunk (state/buildmap.ts `checkPlan`); the
+//   main bundle checks only the envelope, and reads the counts for the header chip.
+
+export const FEATURE_PLAN = 'plan';
+
+export type TaskState = 'not_started' | 'working' | 'needs_you' | 'in_review' | 'done' | 'failed' | 'unknown';
+
+export interface PlanMsg {
+  type: 'plan';
+  path: string;
+  file?: string;
+  /** Unchecked: state/buildmap.ts `checkPlan` reads it whole or not at all. */
+  plan?: Record<string, unknown>;
+  error?: { line?: number; message: string };
+  seen_at?: number;
+  versions: number[];
+  commits?: unknown[];
+}
+
+export interface PlanVersionMsg {
+  type: 'plan_version';
+  path: string;
+  at: number;
+  plan?: Record<string, unknown>;
+}
+
+export type PlanServerMsg = PlanMsg | PlanVersionMsg;
+
+export type PlanClientMsg = { type: 'watch_plan'; path: string } | { type: 'unwatch_plan'; path: string } | { type: 'plan_version'; path: string; at: number };
+
+export const planMsg = {
+  watch: (path: string): PlanClientMsg => ({ type: 'watch_plan', path }),
+  unwatch: (path: string): PlanClientMsg => ({ type: 'unwatch_plan', path }),
+  version: (path: string, at: number): PlanClientMsg => ({ type: 'plan_version', path, at }),
+};
+
+const isTime = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** A `plan` or `plan_version`, its envelope checked (null: not exactly one). */
+export function parsePlanMsg(m: Record<string, unknown>): PlanServerMsg | null {
+  if (typeof m.path !== 'string' || (m.plan !== undefined && !isObj(m.plan))) return null;
+  if (m.type === 'plan_version') return isTime(m.at) ? (m as unknown as PlanVersionMsg) : null;
+  const errorOk = m.error === undefined || (isObj(m.error) && typeof m.error.message === 'string' && (m.error.line === undefined || isTime(m.error.line)));
+  return Array.isArray(m.versions) && m.versions.every(isTime) && errorOk && (m.file === undefined || typeof m.file === 'string') &&
+    (m.seen_at === undefined || isTime(m.seen_at)) && (m.commits === undefined || Array.isArray(m.commits))
+    ? (m as unknown as PlanMsg)
+    : null;
+}
+
+/** The header chip's facts from a raw plan: the phase now (the first not all done) and its tasks. */
+export interface ChipFacts {
+  phase: number;
+  phases: number;
+  name: string;
+  done: number;
+  tasks: number;
+}
+
+/** Counts of real things only (DESIGN principle 9): none when the plan names no phase. */
+export function chipFacts(plan: Record<string, unknown> | undefined): ChipFacts | null {
+  const phases = Array.isArray(plan?.phases) ? (plan.phases as unknown[]).filter(isObj) : [];
+  const tasks = Array.isArray(plan?.tasks) ? (plan.tasks as unknown[]).filter(isObj) : [];
+  if (phases.length === 0) return null;
+  const of = (id: unknown) => tasks.filter((t) => t.phase === id);
+  let at = phases.findIndex((p) => {
+    const ts = of(p.id);
+    return ts.length === 0 || ts.some((t) => t.state !== 'done');
+  });
+  if (at < 0) at = phases.length - 1;
+  const ts = of(phases[at].id);
+  return { phase: at + 1, phases: phases.length, name: typeof phases[at].name === 'string' ? (phases[at].name as string) : '', done: ts.filter((t) => t.state === 'done').length, tasks: ts.length };
+}
+
+/** "Phase 2/4 · 6/10" (short: the header chip). */
+export const chipWords = (f: ChipFacts): string => `Phase ${f.phase}/${f.phases} · ${f.done}/${f.tasks}`;

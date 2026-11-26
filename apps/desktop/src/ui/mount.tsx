@@ -80,6 +80,31 @@ export function LazyRepoDetail(props: Props & { anchor: Rect; onClose: (reason: 
   return C ? <C {...props} /> : null;
 }
 
+type BoardComponent = typeof import('./BuildMap').Board;
+let board: BoardComponent | null = null;
+
+/**
+ * The Build Map and Mission Control (the controller plan, M1.6, M1.7), from their own chunk with
+ * its CSS, loaded the first time one opens (then kept). Nothing renders, and nothing is loaded,
+ * while neither is open.
+ */
+export function LazyBoard(props: Props): JSX.Element | null {
+  const wanted = props.store.plans.open.value !== null;
+  const [C, setC] = useState<BoardComponent | null>(() => board);
+  useEffect(() => {
+    if (C || !wanted) return;
+    let live = true;
+    void import('./BuildMap').then((m) => {
+      board = m.Board;
+      if (live) setC(() => m.Board);
+    });
+    return () => {
+      live = false;
+    };
+  }, [wanted]);
+  return C && wanted ? <C {...props} /> : null;
+}
+
 type ComposerComponent = typeof import('./Composer').Composer;
 let composer: ComposerComponent | null = null;
 
@@ -136,6 +161,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
     <>
       <Toast store={store} actions={actions} />
       <BriefPanel store={store} />
+      <LazyBoard store={store} actions={actions} />
       {o?.kind === 'queue' && <AttentionQueue store={store} actions={actions} overlay={o} onClose={close} key="queue" />}
       {o?.kind === 'projects' && <ProjectMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="projects" />}
       {o?.kind === 'new' && <NewSessionMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="new" />}

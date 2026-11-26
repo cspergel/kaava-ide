@@ -1710,6 +1710,7 @@ function onServer(m: ServerMsg): void {
       reviewFeatures();
       repoWatch.reset(features.includes(FEATURE_REPO));
       store.composer.connect(send, features);
+      store.plans.connect(send, features); // the Build Map (the controller plan, M1.6)
       syncRepos(); // the tabs a reconnect kept
       link = 'open';
       peekHub.reset(features.includes(FEATURE_PEEK));
@@ -1858,6 +1859,11 @@ function onServer(m: ServerMsg): void {
     case 'receipt':
       store.composer.receipt(m);
       break;
+    // The Build Map (FEATURE_PLAN; the controller plan, M1.6).
+    case 'plan':
+    case 'plan_version':
+      store.plans.take(m);
+      break;
     case 'flushed':
       if (flushAsked) {
         flushAsked = false;
@@ -1901,6 +1907,7 @@ async function connect(via: Via): Promise<void> {
   features = []; // until this supervisor's welcome says otherwise
   repoWatch.reset(false);
   store.composer.connect(null, []);
+  store.plans.connect(null, []);
   watching = false;
   watchingLinks = false;
   watchingSpy = false;
@@ -1934,6 +1941,7 @@ async function connect(via: Via): Promise<void> {
   ws.addEventListener('close', () => {
     if (socket !== ws) return; // superseded, or already acted on
     store.composer.connect(null, []); // nothing can be sent until a welcome says so again
+    store.plans.connect(null, []);
     apply(policy.closed());
   });
 }
@@ -2269,3 +2277,7 @@ function reviewFeatures(): void {
   r.approving.value = null;
   r.marks.value = new Map();
 }
+
+// The Build Map (the controller plan, M1.6): each shown project's plan file watched while the
+// supervisor offers it (state/plans.ts `sync`; `connect` at each welcome and close).
+store.projects.subscribe((projects) => store.plans.sync(projects));
