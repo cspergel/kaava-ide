@@ -21,6 +21,8 @@ pub mod folder;
 pub mod link;
 pub mod locate;
 pub mod pidfile;
+// The composer's receipts from the transcript (the controller plan, M1.2).
+pub mod receipts;
 pub mod resume;
 // The Spy (the Spy plan, Tasks 2-4).
 pub mod spy;

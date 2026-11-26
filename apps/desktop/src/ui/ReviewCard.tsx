@@ -14,6 +14,7 @@ import { Component, type JSX } from 'preact';
 import { useState } from 'preact/hooks';
 import { parseReview, reviewView, shortName, ROWS_SHOWN, type FileChip, type FileGroup, type Review, type ReviewView } from '../state/review';
 import type { SessionId } from '../protocol';
+import { receiptWords } from '../state/compose';
 import { Chip } from './Chip';
 import { clockTime } from './names';
 import type { SlotProps } from './ReviewSlot';
@@ -145,6 +146,7 @@ export class ReviewCard extends Component<SlotProps> {
             <p class="rv-window" title={v.base}>
               {v.window}
               {ended && <span>{facts.exitCode === null ? ' · Ended' : ` · Ended · exit ${facts.exitCode}`}</span>}
+              {got?.review?.state === 'changes_asked' && <span> · Changes asked</span>}
             </p>
             <Asked v={v} />
             <div class="rv-sec" data-sec="changes" tabIndex={-1}>
@@ -219,9 +221,35 @@ export class ReviewCard extends Component<SlotProps> {
             Open
           </button>
         </div>
+        <AskedReceipt store={store} id={facts.id} />
       </section>
     );
   }
+}
+
+/**
+ * The receipts row under the actions (Task 7; the controller plan's MC5): this card's note in
+ * flight, as the composer's receipts say it (Sent, Delivered, Started, Held with Cancel and Send
+ * now). Nothing when the composer's last message did not go to this tab.
+ */
+function AskedReceipt({ store, id }: { store: SlotProps['store']; id: SessionId }): JSX.Element | null {
+  const r = store.composer.sent.value?.receipts.get(id);
+  if (!r) return null;
+  return (
+    <p class="rv-receipt" aria-live="polite">
+      <span class={`w-${r.state}`}>Changes asked · {receiptWords(r)}</span>
+      {r.state === 'held' && (
+        <>
+          <button type="button" class="btn btn-ghost rv-more" onClick={() => store.composer.cancelHeld(id)}>
+            Cancel
+          </button>
+          <button type="button" class="btn rv-more" onClick={() => store.composer.sendNow(id)}>
+            Send now
+          </button>
+        </>
+      )}
+    </p>
+  );
 }
 
 /** A prompt is shown at two lines unless it is short; "More" shows it whole. */

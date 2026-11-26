@@ -178,8 +178,17 @@ pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources:
         (touched.len(), touched.iter().map(|t| t.at).max().unwrap_or(0)),
         (told, cp.as_ref().map(|c| c.at)),
     );
+    // "Changes asked" (Task 7; the controller plan's M1.2): Kaava typed a message into it since the
+    // checkpoint. Not in the cache key: applied to a cached review as to a new one.
+    let asked = manager.receipts().asked_since(id, cp.as_ref().map(|c| c.at));
+    let asked = |mut r: kaava_ipc::review::Review| {
+        if asked && matches!(r.state, ReviewState::Done | ReviewState::Ended) {
+            r.state = ReviewState::ChangesAsked;
+        }
+        r
+    };
     if let Some(r) = hub.cached(id, &key) {
-        return Ok(r);
+        return Ok(asked(r));
     }
     let since = cp.as_ref().map(|c| c.at);
     let read = transcript.as_deref().map(|p| sources::read_window(p, marks::window_offset(cp.as_ref(), &tnow), facts.conversation_id.as_deref().unwrap_or_default(), since));
@@ -222,5 +231,5 @@ pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources:
     };
     let r = assemble::assemble(&inputs);
     hub.cache(id, key, r.clone());
-    Ok(r)
+    Ok(asked(r))
 }

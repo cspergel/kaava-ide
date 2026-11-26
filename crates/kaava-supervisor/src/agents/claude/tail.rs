@@ -16,6 +16,9 @@
 //! - **Files written, for the collision radar** ([`FileEdit`], [`Batch::edits`]): each edit call's
 //!   file, whole (not capped as a [`Event::ToolUse`] target is), with its record's `cwd`; and each
 //!   `file-history-delta`'s `trackingPath` (Claude's backup of a file before it changes it).
+//! - **Prompts, for the composer's receipts** ([`Prompt`], [`Batch::prompts`]; the controller plan,
+//!   M1.2): each `user` record's own text and each `queue-operation` enqueue's, as a hash
+//!   ([`prompt_hash`]), never kept as text. Lines that may hold one pass [`PROMPT_NEEDLES`].
 
 use std::{
     fs::File,
@@ -37,6 +40,42 @@ pub const TARGET_CAP: usize = 80;
 
 /// A line is parsed only if it holds one of these.
 pub const NEEDLES: [&[u8]; 7] = [b"\"tool_use\"", b"\"tool_result\"", b"<task-notification>", b"\"compact_boundary\"", b"\"derived-from\"", b"\"TodoWrite\"", b"\"trackingPath\""];
+
+/// A line may hold a prompt (a `user` record's own text, a queued one) only if it holds one of
+/// these: a second list beside [`NEEDLES`], for the composer's receipts (compact JSON, as Claude
+/// writes it, and the spaced JSON of hand-edited fixtures).
+pub const PROMPT_NEEDLES: [&[u8]; 3] = [b"\"queue-operation\"", b"\"role\":\"user\"", b"\"role\": \"user\""];
+
+/// A prompt a transcript records (see the module docs): its text's [`prompt_hash`], its record's
+/// time, and whether it was queued (Claude was working: a `queue-operation` enqueue) rather than
+/// taken at once (a `user` record).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Prompt {
+    pub hash: u64,
+    pub at: Option<u64>,
+    pub queued: bool,
+}
+
+/// The hash a prompt's text is matched by (the composer's receipts): FNV-1a over the text with its
+/// line ends made `\n` (Kaava's paste types each as a CR; Claude records `\n`) and its ends
+/// trimmed. Stable across runs.
+pub fn prompt_hash(text: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |b: u8| {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+    let mut cr = false;
+    for &b in text.trim().as_bytes() {
+        match b {
+            b'\r' => eat(b'\n'),
+            b'\n' if cr => {}
+            _ => eat(b),
+        }
+        cr = b == b'\r';
+    }
+    h
+}
 
 /// The tools whose calls write the file they name.
 pub const EDIT_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
@@ -92,6 +131,8 @@ pub struct Batch {
     pub events: Vec<Event>,
     /// The files its records say are written, in order (see [`FileEdit`]).
     pub edits: Vec<FileEdit>,
+    /// The prompts its records hold, in order (see [`Prompt`]); a sidechain's are not.
+    pub prompts: Vec<Prompt>,
     /// The file was read again from its start (it shrank, or is another file now): what was known
     /// of it before is to be forgotten.
     pub restarted: bool,
@@ -224,7 +265,7 @@ impl Tail {
             return;
         }
         self.parsed += 1;
-        parse_line(line, &self.session, &mut out.events, &mut out.edits, &mut self.cwd);
+        parse_line(line, &self.session, &mut out.events, &mut out.edits, &mut out.prompts, &mut self.cwd);
     }
 }
 
@@ -234,7 +275,7 @@ impl Tail {
 /// Spy plan's Task 1).
 pub fn wanted(line: &[u8]) -> bool {
     let head = &line[..line.len().min(100)];
-    memchr::memmem::find(head, b"\"api-request").is_none() && NEEDLES.iter().any(|n| memchr::memmem::find(line, n).is_some())
+    memchr::memmem::find(head, b"\"api-request").is_none() && NEEDLES.iter().chain(PROMPT_NEEDLES.iter()).any(|n| memchr::memmem::find(line, n).is_some())
 }
 
 /// Opens `path` for reading, read-only, with every share flag (`FILE_SHARE_READ | FILE_SHARE_WRITE |
@@ -276,7 +317,7 @@ pub fn file_edits(bytes: &[u8], session: &str) -> Vec<FileEdit> {
     let (mut events, mut edits, mut cwd) = (Vec::new(), Vec::new(), None);
     let end = memchr::memrchr(b'\n', bytes).map_or(0, |i| i + 1);
     for line in bytes[..end].split(|&b| b == b'\n').filter(|l| !l.is_empty() && wanted(l)) {
-        parse_line(line, session, &mut events, &mut edits, &mut cwd);
+        parse_line(line, session, &mut events, &mut edits, &mut Vec::new(), &mut cwd);
     }
     edits
 }
@@ -284,12 +325,22 @@ pub fn file_edits(bytes: &[u8], session: &str) -> Vec<FileEdit> {
 /// The record in `line`, of conversation `session`, as events (none if it is not JSON, or is
 /// another conversation's).
 pub fn parse_record(line: &[u8], session: &str, out: &mut Vec<Event>) {
-    parse_line(line, session, out, &mut Vec::new(), &mut None);
+    parse_line(line, session, out, &mut Vec::new(), &mut Vec::new(), &mut None);
+}
+
+/// The prompts in `bytes`' whole records (as [`events`] reads them), for tests.
+pub fn prompts(bytes: &[u8], session: &str) -> Vec<Prompt> {
+    let (mut events, mut edits, mut prompts, mut cwd) = (Vec::new(), Vec::new(), Vec::new(), None);
+    let end = memchr::memrchr(b'\n', bytes).map_or(0, |i| i + 1);
+    for line in bytes[..end].split(|&b| b == b'\n').filter(|l| !l.is_empty() && wanted(l)) {
+        parse_line(line, session, &mut events, &mut edits, &mut prompts, &mut cwd);
+    }
+    prompts
 }
 
 /// [`parse_record`], and the files it says are written into `edits`; `cwd`: the last `cwd` the
 /// file's records gave, kept up to date.
-fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<FileEdit>, cwd: &mut Option<String>) {
+fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<FileEdit>, prompts: &mut Vec<Prompt>, cwd: &mut Option<String>) {
     let Ok(r) = serde_json::from_slice::<Value>(line) else { return };
     if r.get("sessionId").and_then(Value::as_str).is_some_and(|s| s != session) {
         return;
@@ -343,6 +394,11 @@ fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<
                 });
             }
             if !any && let Some(s) = content_text(&r) {
+                // The user's own prompt (not Claude's meta record: a command's caveat, a compact
+                // summary), for the composer's receipts.
+                if !sidechain && r.get("isMeta").and_then(Value::as_bool) != Some(true) && r.get("isCompactSummary").and_then(Value::as_bool) != Some(true) {
+                    prompts.push(Prompt { hash: prompt_hash(&s), at, queued: false });
+                }
                 notifications(&s, at, out);
             }
         }
@@ -363,6 +419,9 @@ fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<
         }
         Some("queue-operation") if r.get("operation").and_then(Value::as_str) == Some("enqueue") => {
             if let Some(c) = r.get("content").and_then(Value::as_str) {
+                if !sidechain {
+                    prompts.push(Prompt { hash: prompt_hash(c), at, queued: true });
+                }
                 notifications(c, at, out);
             }
         }

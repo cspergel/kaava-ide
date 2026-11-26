@@ -84,6 +84,8 @@ pub struct Reader {
     touches: Vec<Touched>,
     /// Edit calls with no result yet (their results are the radar's), oldest first.
     open_edits: std::collections::VecDeque<String>,
+    /// The lead's prompts since the last [`Self::take_prompts`]: the composer's receipts (M1.2).
+    prompts: Vec<super::tail::Prompt>,
 }
 
 /// The most edit calls awaiting a result a reader keeps (a result never written can't grow it).
@@ -134,7 +136,14 @@ impl Reader {
             edits: Vec::new(),
             touches: Vec::new(),
             open_edits: std::collections::VecDeque::new(),
+            prompts: Vec::new(),
         }
+    }
+
+    /// The prompts the lead's transcript recorded since the last call (a child's are its lead's
+    /// words to it, never the user's: not here).
+    pub fn take_prompts(&mut self) -> Vec<super::tail::Prompt> {
+        std::mem::take(&mut self.prompts)
     }
 
     /// The files edit calls named since the last call (see the field).
@@ -271,6 +280,7 @@ impl Reader {
             edited(&batch.events, &mut self.edits);
             self.spy.lead(&batch.events);
             self.touched(None, &batch);
+            self.prompts.extend_from_slice(&batch.prompts);
         }
     }
 
@@ -465,6 +475,9 @@ pub type EditHook = Arc<dyn Fn(&str) + Send + Sync>;
 pub type ChangeHook = Arc<dyn Fn(SessionId) + Send + Sync>;
 /// Told each session's [`Touched`] files, in order (outside the watch's lock): the collision radar's.
 pub type TouchHook = Arc<dyn Fn(SessionId, Vec<Touched>) + Send + Sync>;
+/// Told the prompts each session's lead transcript recorded, in order (outside the watch's lock):
+/// the composer's receipts (the controller plan, M1.2).
+pub type PromptHook = Arc<dyn Fn(SessionId, Vec<super::tail::Prompt>) + Send + Sync>;
 
 /// The thread that reads linked sessions' files as they change (see the module docs).
 pub struct SpyWatch {
@@ -473,6 +486,7 @@ pub struct SpyWatch {
     report: Report,
     on_edit: Mutex<Option<EditHook>>,
     on_touch: Mutex<Option<TouchHook>>,
+    on_prompt: Mutex<Option<PromptHook>>,
     /// The folder watches (`ReadDirectoryChangesW`, named changes), made on first use. Added and
     /// removed only outside `state`'s lock: its thread takes that lock to tell a change.
     fs: std::sync::OnceLock<Arc<FsWatcher>>,
@@ -480,7 +494,7 @@ pub struct SpyWatch {
 
 impl SpyWatch {
     pub fn new(report: Report) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::default(), wake: Condvar::new(), report, on_edit: Mutex::default(), on_touch: Mutex::default(), fs: std::sync::OnceLock::new() })
+        Arc::new(Self { state: Mutex::default(), wake: Condvar::new(), report, on_edit: Mutex::default(), on_touch: Mutex::default(), on_prompt: Mutex::default(), fs: std::sync::OnceLock::new() })
     }
 
     /// From now on, `hook` is told each file the sessions' edit calls name.
@@ -491,6 +505,11 @@ impl SpyWatch {
     /// From now on, `hook` is told the files each session's agents write ([`Touched`]).
     pub fn on_touch(&self, hook: TouchHook) {
         *self.on_touch.lock().unwrap() = Some(hook);
+    }
+
+    /// From now on, `hook` is told the prompts each session's lead transcript records.
+    pub fn on_prompt(&self, hook: PromptHook) {
+        *self.on_prompt.lock().unwrap() = Some(hook);
     }
 
     /// Spies on tab `id`'s conversation `conversation` from now on (a new conversation replaces
@@ -604,6 +623,7 @@ impl SpyWatch {
             let mut dropped: Vec<((PathBuf, Watch), DirWatch)> = Vec::new();
             let mut edits = Vec::new();
             let mut touches = Vec::new();
+            let mut prompts = Vec::new();
             let mut refreshes = 0;
             for (&id, t) in st.tracked.iter_mut() {
                 if !t.next().is_some_and(|d| d <= now) {
@@ -624,6 +644,10 @@ impl SpyWatch {
                     let touched = t.reader.take_touches();
                     if !touched.is_empty() {
                         touches.push((id, touched));
+                    }
+                    let said = t.reader.take_prompts();
+                    if !said.is_empty() {
+                        prompts.push((id, said));
                     }
                     if let Some(at) = t.ending {
                         t.reader.spy.ended(at);
@@ -673,7 +697,7 @@ impl SpyWatch {
                 }
             }
             let (add, remove) = trees_wanted(&mut st);
-            if !out.is_empty() || !dropped.is_empty() || !ended.is_empty() || !edits.is_empty() || !touches.is_empty() || !add.is_empty() || !remove.is_empty() {
+            if !out.is_empty() || !dropped.is_empty() || !ended.is_empty() || !edits.is_empty() || !touches.is_empty() || !prompts.is_empty() || !add.is_empty() || !remove.is_empty() {
                 drop(st);
                 // Watches are dropped, added and removed outside the lock: a watch's thread takes it
                 // to notify.
@@ -715,6 +739,12 @@ impl SpyWatch {
                 if let Some(hook) = hook {
                     for (id, t) in touches {
                         hook(id, t);
+                    }
+                }
+                let hook = self.on_prompt.lock().unwrap().clone();
+                if let Some(hook) = hook {
+                    for (id, p) in prompts {
+                        hook(id, p);
                     }
                 }
                 st = self.state.lock().unwrap();
@@ -899,6 +929,12 @@ impl SpyHub {
     /// From now on, `hook` is told the files each session's agents write (the collision radar's).
     pub fn on_touch(&self, hook: TouchHook) {
         self.watch.on_touch(hook);
+    }
+
+    /// From now on, `hook` is told the prompts each session's lead transcript records (the
+    /// composer's receipts).
+    pub fn on_prompt(&self, hook: PromptHook) {
+        self.watch.on_prompt(hook);
     }
 
     /// Tab `id`'s process ended.

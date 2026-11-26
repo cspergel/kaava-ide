@@ -1301,6 +1301,8 @@ struct Session {
 struct Held {
     id: String,
     bytes: Vec<u8>,
+    /// Its text's hash, for its transcript receipts (M1.2).
+    hash: u64,
     rule: Rule,
     sink: Arc<Backlog>,
     reason: kaava_ipc::ReceiptReason,
@@ -1422,6 +1424,10 @@ impl Session {
         // A held message is checked again whenever the settled state may have changed (MC3), after
         // the watchers are told of it (a client sees the Idle, then the message sent).
         self.retry_held(now);
+        // The receipts' Started (M1.2): the settled title, spinning or not.
+        if let Some(h) = &self.links {
+            h.receipts.phase(self.info.session_id, self.spinning());
+        }
         let next = match (next, self.signals_held) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -1459,6 +1465,21 @@ impl Session {
         }
     }
 
+    /// Message `id` (its text's hash `hash`) was just typed into it, `sessions` locked: its `sent`
+    /// receipt to `sink`, and its transcript receipts awaited (M1.2).
+    fn sent(&self, id: &str, hash: u64, sink: &Arc<Backlog>) {
+        let session = self.info.session_id;
+        receipt(sink, id, session, kaava_ipc::ReceiptState::Sent, None);
+        if let Some(h) = &self.links {
+            h.receipts.sent(id, session, hash, self.spinning(), sink);
+        }
+    }
+
+    /// Whether its settled title is a spinner (Claude working).
+    fn spinning(&self) -> bool {
+        timeline::capture::phase(self.settler.settled().0.title.as_deref(), false) == Some(timeline::capture::Phase::Working)
+    }
+
     /// Types `bytes` (Kaava's own write: never the user's draft) for its writer thread, `sessions`
     /// locked. False if it takes no input (it is starting or has ended). A paste then Enter counts
     /// as a prompt sent for its timeline, as one the user typed does.
@@ -1492,8 +1513,11 @@ impl Session {
             }
             Verdict::Type => {
                 let h = self.held.take().expect("held");
-                let (state, reason) = if self.type_now(&h.bytes, now) { (kaava_ipc::ReceiptState::Sent, None) } else { (kaava_ipc::ReceiptState::Skipped, Some(kaava_ipc::ReceiptReason::Ended)) };
-                receipt(&h.sink, &h.id, session, state, reason);
+                if self.type_now(&h.bytes, now) {
+                    self.sent(&h.id, h.hash, &h.sink);
+                } else {
+                    receipt(&h.sink, &h.id, session, kaava_ipc::ReceiptState::Skipped, Some(kaava_ipc::ReceiptReason::Ended));
+                }
             }
             Verdict::Skip(reason) => {
                 let h = self.held.take().expect("held");
@@ -1902,6 +1926,8 @@ pub struct LinkHub {
     spy: Arc<claude_agent::spy_watch::SpyHub>,
     /// The collision radar (its plan): the files the Spy sees the agents edit.
     radar: Arc<crate::radar::Radar>,
+    /// The composer's receipts from the transcript (the controller plan, M1.2), fed by the Spy.
+    receipts: Arc<claude_agent::receipts::Receipts>,
     links: Mutex<HashMap<SessionId, AgentLink>>,
     listeners: Mutex<Vec<Arc<Backlog>>>,
     sessions: Weak<Mutex<HashMap<SessionId, Session>>>,
@@ -1937,7 +1963,15 @@ impl LinkHub {
                     r.touched(id, &touches, claude_agent::clock::now_ms());
                 }
             }));
-            LinkHub { watch, spy, radar, links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default() }
+            // The composer's receipts (M1.2): the prompts the Spy reads, matched to what was typed.
+            let receipts = claude_agent::receipts::Receipts::new();
+            let said = Arc::downgrade(&receipts);
+            spy.on_prompt(Arc::new(move |id, prompts| {
+                if let Some(r) = said.upgrade() {
+                    r.prompts(id, &prompts);
+                }
+            }));
+            LinkHub { watch, spy, radar, receipts, links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default() }
         })
     }
 
@@ -2934,6 +2968,11 @@ impl SessionManager {
         &self.links.radar
     }
 
+    /// The composer's receipts from the transcript (the controller plan, M1.2).
+    pub fn receipts(&self) -> &Arc<claude_agent::receipts::Receipts> {
+        &self.links.receipts
+    }
+
     /// Transcript and meta files the Spy has opened so far (tests: gate A2).
     pub fn spy_reads(&self) -> u64 {
         self.links.spy.reads()
@@ -3267,6 +3306,7 @@ impl SessionManager {
         use kaava_ipc::{ReceiptReason, ReceiptState};
         let (to, bytes) = compose::message(id, to, text).map_err(|e| anyhow!(e))?;
         let rule = Rule { many: to.len() > 1, command: compose::is_command(text), wait, held: false };
+        let hash = claude_agent::tail::prompt_hash(text);
         for session in to {
             let now = Instant::now();
             let mut map = self.sessions.lock().unwrap();
@@ -3282,10 +3322,10 @@ impl SessionManager {
             #[cfg(test)]
             self.between();
             match verdict {
-                Verdict::Type if s.type_now(&bytes, now) => receipt(sink, id, session, ReceiptState::Sent, None),
+                Verdict::Type if s.type_now(&bytes, now) => s.sent(id, hash, sink),
                 Verdict::Type => receipt(sink, id, session, ReceiptState::Skipped, Some(ReceiptReason::Ended)),
                 Verdict::Hold(reason) => {
-                    s.held = Some(Held { id: id.to_owned(), bytes: bytes.clone(), rule: Rule { held: true, ..rule }, sink: Arc::clone(sink), reason });
+                    s.held = Some(Held { id: id.to_owned(), bytes: bytes.clone(), hash, rule: Rule { held: true, ..rule }, sink: Arc::clone(sink), reason });
                     receipt(sink, id, session, ReceiptState::Held, Some(reason));
                 }
                 Verdict::Skip(reason) => receipt(sink, id, session, ReceiptState::Skipped, Some(reason)),
@@ -6084,6 +6124,29 @@ mod tests {
         fire_signals(&m.sessions, &[1], t2 + 2 * crate::signals::HOLD);
         assert_eq!(sent_to_program(&input), "", "typed twice");
         assert_eq!(receipts(&b), ["m1 1 held working", "m2 1 skipped already_holding", "m1 1 held settling", "m1 1 held needs_you", "m1 1 held settling", "m1 1 sent"]);
+    }
+
+    /// M1.2 through the manager: a typed message is awaited by the receipts; the Spy's prompt
+    /// delivers it, and the tab's settled spinner after it starts it. A held one is awaited only
+    /// once typed. Never Delivered from the screen alone.
+    #[test]
+    fn a_typed_message_gets_its_transcript_receipts() {
+        use claude_agent::tail::{Prompt, prompt_hash};
+        let (m, _input, t0) = claude_tab(LinkState::Linked);
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        let start = claude_agent::clock::now_ms();
+        m.compose("m1", &[1], "fix it\nplease", true, &b).unwrap();
+        assert_eq!(m.receipts().pending(), 1);
+        settle(&m, BUSY, t0 + Duration::from_secs(1));
+        assert_eq!(receipts(&b), ["m1 1 sent"], "a receipt from the screen alone");
+        m.receipts().prompts(1, &[Prompt { hash: prompt_hash("fix it\nplease"), at: Some(start), queued: false }]);
+        assert_eq!(receipts(&b), ["m1 1 delivered", "m1 1 started"]);
+        assert!(m.receipts().asked_since(1, Some(start)));
+        m.compose("m2", &[1], "next", true, &b).unwrap();
+        assert_eq!(m.receipts().pending(), 0, "a held message awaited before it was typed");
+        settle(&m, AT_PROMPT, t0 + Duration::from_secs(2));
+        assert_eq!(m.receipts().pending(), 1);
+        assert_eq!(receipts(&b), ["m2 1 held working", "m2 1 held settling", "m2 1 sent"]);
     }
 
     /// "Send now": a held message goes into the Working tab at once (Claude queues it); a cancelled

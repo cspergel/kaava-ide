@@ -314,6 +314,50 @@ describe('Ask for changes (RV7), behind the composer', () => {
   });
 });
 
+// The receipts row and the "changes asked" state (Task 7's two waits on the controller's M1.2).
+describe('Changes asked: the receipts row', () => {
+  const sendTo = (w: World, id: number, state: 'sent' | 'held' | 'delivered' | 'started' | 'not_seen', reason?: 'working'): void => {
+    w.store.composer.sent.value = { id: 'm1', receipts: new Map([[id, reason ? { state, reason } : { state }]]) };
+  };
+
+  it("shows this card's note in flight, Sent then Delivered then Started, and nothing for another tab's", async () => {
+    const w = reviewWorld();
+    const root = rail(w);
+    const p = await expanded(w, root);
+    expect(p.querySelector('.rv-receipt')).toBeNull();
+    sendTo(w, 3, 'sent');
+    expect(p.querySelector('.rv-receipt')).toBeNull();
+    sendTo(w, 2, 'sent');
+    expect(p.querySelector('.rv-receipt')!.textContent).toBe('Changes asked · Sent');
+    sendTo(w, 2, 'delivered');
+    expect(p.querySelector('.rv-receipt')!.textContent).toBe('Changes asked · Delivered');
+    sendTo(w, 2, 'not_seen');
+    expect(p.querySelector('.rv-receipt')!.textContent).toBe('Changes asked · Sent · not seen in the transcript');
+  });
+
+  it('a held note can be cancelled or sent now from the card', async () => {
+    const w = reviewWorld();
+    const root = rail(w);
+    const p = await expanded(w, root);
+    const cancel = vi.spyOn(w.store.composer, 'cancelHeld').mockImplementation(() => {});
+    const now = vi.spyOn(w.store.composer, 'sendNow').mockImplementation(() => {});
+    sendTo(w, 2, 'held', 'working');
+    expect(p.querySelector('.rv-receipt')!.textContent).toContain('Held: working · sends when idle');
+    button(p, 'Cancel')!.click();
+    button(p, 'Send now')!.click();
+    expect([cancel.mock.calls, now.mock.calls]).toEqual([[[2]], [[2]]]);
+  });
+
+  it('says "Changes asked" when the review says so, and not otherwise', async () => {
+    const w = reviewWorld();
+    const root = rail(w);
+    const p = await expanded(w, root);
+    expect(p.querySelector('.rv-window')!.textContent).not.toContain('Changes asked');
+    giveReview(w, 2, { ...SHARED, state: 'changes_asked' });
+    expect(p.querySelector('.rv-window')!.textContent).toMatch(/ · Changes asked$/);
+  });
+});
+
 describe('render counts (the A1 lesson: no work for other cards)', () => {
   it("renders an open card again only for its own review; another card's mark renders that card only", async () => {
     const w = reviewWorld();
