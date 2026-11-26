@@ -92,6 +92,7 @@
 import { parseSpy, type SpyClientMsg, type SpyServerMsg } from './spy';
 import { parseRepoMsg, type RepoClientMsg, type RepoMsg } from './repo';
 import type { ReviewClientMsg, ReviewServerMsg } from './review';
+import { parseCollisionMsg, type CollisionClientMsg, type CollisionServerMsg } from './state/collisions';
 
 export type SessionId = number;
 export type Program = 'claude' | 'shell';
@@ -194,7 +195,9 @@ export type ClientMsg =
   // Repo watching (FEATURE_REPO): repo.ts.
   | RepoClientMsg
   // The review cards (FEATURE_REVIEW): review.ts.
-  | ReviewClientMsg;
+  | ReviewClientMsg
+  // The collision radar (FEATURE_COLLISIONS): state/collisions.ts.
+  | CollisionClientMsg;
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
@@ -220,7 +223,9 @@ export type ServerMsg =
   // Repo watching (FEATURE_REPO): repo.ts.
   | RepoMsg
   // The review cards (FEATURE_REVIEW): review.ts.
-  | ReviewServerMsg;
+  | ReviewServerMsg
+  // The collision radar (FEATURE_COLLISIONS): state/collisions.ts.
+  | CollisionServerMsg;
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
@@ -483,6 +488,11 @@ export function parseServerMsg(text: string): ServerMsg | null {
       return isId(m.session_id) && isTime(m.at) ? (m as ServerMsg) : null;
     case 'review':
       return isId(m.session_id) && isObj(m.review) ? (m as ServerMsg) : null;
+    // The collision radar (FEATURE_COLLISIONS): state/collisions.ts.
+    case 'collision':
+    case 'collision_cleared':
+    case 'touched_files':
+      return parseCollisionMsg(m);
     default:
       return null;
   }

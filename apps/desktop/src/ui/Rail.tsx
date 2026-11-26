@@ -29,6 +29,7 @@ import { clockTime, projectName } from './names';
 import { rectOf } from './Popover';
 import { Glyph } from './StateBadge';
 import { ReviewMarkWords, ReviewSlot, reviewable } from './ReviewSlot';
+import { RailCollision } from './RailCollision';
 
 interface Props {
   store: Store;
@@ -228,6 +229,8 @@ function SessionCard({ store, actions, facts, view, shown }: Props & { facts: Se
           <Icon name="more" />
         </button>
       </div>
+      {/* The collision radar's line (RailCollision.tsx): absent while it collides in nothing. */}
+      <RailCollision store={store} actions={actions} session={facts.id} />
       {expanded && <ReviewSlot store={store} actions={actions} facts={facts} back={openBtn} />}
       <Kids facts={facts} kids={kids} lead={lead} open={open} />
     </li>

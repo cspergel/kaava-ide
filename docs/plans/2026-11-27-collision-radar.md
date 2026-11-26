@@ -364,6 +364,39 @@ As the review plan (§5): scratch state and Claude folders, `KAAVA_TEST=1`, `$en
 **Built:** §2.3 and §2.4's popover; Interrupt one ▾ (only Working sessions listed); Hold ▾ with Release on the tab; Not now; Show both (a split, the second Watch only). The terminal refits once on show and once on hide (question 7).
 **Tests:** X9's words per level; the banner in both panes when split, only the typing pane takes keys (DESIGN §7b); no motion (K11's lint); the queue's order; Show both. **Mutants:** an L3 banner; "S03 changed it" for L2; Interrupt offered for Needs you; the banner animating. **1.25 h.**
 
+**As built (2026-11-26):** questions 1, 3 and 7 take their recommended answers: a strip above the terminal; L1 as a banner, L2 as a quieter one, L3 only on review cards; nothing automatic.
+- **`state/collisions.ts`** (main bundle, pure): the wire and the store, plus the banner model, the rail line, the queue items and `offered`.
+  - The wire: `parseCollisionMsg`, checked whole, and `collisionMsg`.
+  - The store: `applyCollision` returns the same map when nothing changed.
+  - **Pacing:** `collisionFeed` gathers a round for 50 ms into one store write, and writes at most once per 500 ms. No timer until a message comes (X2).
+  - **The banner model `bannerFor`:** an L1 and an L2 of one pair are merged into one banner, worded by the L1 ("It also changed on disk…"). Not now dismisses every id in it. Another pair the session collides in is counted ("Also in 1 other collision"). CR8's `edited_outside` is its own banner. L3 and `within_lead` are never a banner.
+- **`state/collisionWords.ts`** (lazy): the words, X9. Each banner names its evidence and its limit. L2 says "Something else changed it: maybe S03's command, a formatter, or you", never who.
+- **The strip** (`ui/collisionStrip.ts`, main): the pane gets `.has-collision`, whose padding is the strip's fixed height (88 px), and a `.collision-strip` child.
+  - The terminal is refitted once when the strip comes and once when it goes, only for a pane on screen. A hidden tab is fitted when shown, as before.
+  - An update redraws the strip only. A banner that says the same thing isn't drawn again.
+  - With no collision and no strip, a sync looks at no tab.
+- **The chunk `collision`** (`ui/Collision.tsx`, `ui/collision.css` as `?inline` through `adoptCss`) holds the banner, its words and the strip's track CSS. main.ts loads it the first time something collides, and before the first strip goes up, so the one refit has the CSS in. Actions shown: Open the other session, Show both, Not now.
+- **The tab word** (`tabState.ts`): "Collision" unless Needs you or Failed already speaks, plus `data-collision`.
+- **The rail line** (`ui/RailCollision.tsx`; Rail.tsx gains 3 lines): "Collision with ② · 2 files" opens the other session. L2 alone reads "Changed while ② worked". CR8 reads "Edited the shared copy". CR3's note on the lead reads "Within this session: 2 subagents edited x.rs". It's one line of fixed height.
+- **The queue and the pill** (`ui/QueueCollisions.tsx`; Alerts.tsx gains a few lines): a Collisions group first in Needs you, with Show both (a side split, the second pane Watch only) and Not now. The pill counts "1 collision". L2 isn't a Needs-you item (CR1). **`state/status.ts` is unchanged**: collisions are counted beside the status model, not inside it, so its precedence and the bell are as they were.
+- **Hooks not built** (`CollisionActions` in `state/collisions.ts`; filled in main.ts's `collisionActions`): each shows only when `offered` sees both its feature in `welcome.features` and its action given.
+  - `isolate(session)` belongs to Task 7, behind FEATURE_ISOLATE `"isolate"`. It opens `ui/IsolatePopover.tsx` (in the chunk), which sends `isolate_check`, then `isolate`.
+  - `interrupt(session)` and `hold(session, on)` belong to Task 6, behind FEATURE_INTERRUPT `"interrupt"`, on the controller's send primitive. The banner lists Interrupt only for the pair's Working sessions.
+- **Not built:**
+  - the Isolate popover (Task 7);
+  - the "Interrupt one ▾" menu and the Held chip on the tab (Task 6);
+  - "S03 is waiting for you: answer it first" for a Needs-you side, which belongs with Interrupt;
+  - keys in a non-typing pane's banner: its buttons take clicks like any chrome.
+- **Tests:**
+  - `state/collisions.test.ts`: the fixtures both ways, refusals, the book, the feed's pacing with a fake clock, merging, the words per level, the rail, the queue, `offered`.
+  - `ui/Collision.test.tsx`: the strip's refits (none while nothing collides, 1 on show, none for 10 updates, 1 on hide, none for a hidden pane), split panes, the banner's buttons and words, the rail, the queue, the pill, the tab word, and the CSS (a fixed height, one line each, no motion, the CSS as text in the chunk).
+  - `radar.main.test.ts`: main.ts with a fake socket. `watch_collisions` goes once and only with the feature. Nothing collides: no strip, no refit, and the chunk is never loaded. One collision: `counters.fit` +1. L2 and 4 updates: +0. Not now dismisses both ids. Cleared: +1.
+  - 22 mutants, all killed.
+- **K7 / X10** (`vite build`, against the merge base with no radar UI):
+  - CSS 49.46 kB (+0.36, budget +0.4; K7 50 KB held).
+  - The `collision` chunk 5.20 kB min, 2.18 kB gzip (budget 5 KB).
+  - Main JS 641.46 kB min, 178.78 kB gzip: **+9.4 kB min, +3.0 kB gzip, over X10's +0.6 KB.** The main-bundle part is the wire's check, the feed, the banner model, the rail line, the queue group, the strip host and the wiring. Moving the queue group and the rail line into the chunk too would cut it, at the cost of a load on first render.
+
 ### Task 9: Gates, docs, hands-on
 X1–X10, 4 rounds alternated; DESIGN §7c updated (Interrupt one, Hold, the evidence levels, the ladder); `docs/ROADMAP.md`; "As built" notes.
 **Hands-on (H-X2):** two Claude tabs in one repo asked to edit the same file: the banner within a second, in both panes, naming the file and the other tab; Not now, then another edit: it warns again; a commit clears it; Isolate one: the preview, the prompt, the move, the chip, the banner gone; Interrupt one: Esc, "Interrupted"; Hold: the composer holds a message.

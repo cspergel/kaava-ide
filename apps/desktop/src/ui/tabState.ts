@@ -7,6 +7,7 @@ import { effect } from '@preact/signals';
 import type { SessionId } from '../state/status';
 import type { Store } from '../state/store';
 import { GLYPH_CLASS, STATE_KIND, STATE_WORD } from './StateBadge';
+import { collides } from '../state/collisions';
 
 export interface TabParts {
   button: HTMLElement;
@@ -50,8 +51,11 @@ export function bindTabState(parts: TabParts, store: Store, id: SessionId): () =
     const state = v?.state ?? 'starting';
     const glyph = `st ${GLYPH_CLASS[v?.glyph ?? 'ring']}`;
     if (parts.glyph.className !== glyph) parts.glyph.className = glyph;
-    const word = state === 'needsYou' || state === 'failed' ? STATE_WORD[state] : '';
+    // A collision (the radar plan, Task 8) says "Collision" unless Needs you or Failed already speaks.
+    const colliding = collides(store.collisions.value, id);
+    const word = state === 'needsYou' || state === 'failed' ? STATE_WORD[state] : colliding ? 'Collision' : '';
     if (parts.word.textContent !== word) parts.word.textContent = word;
+    if ((parts.button.dataset.collision !== undefined) !== colliding) parts.button.toggleAttribute('data-collision', colliding);
     const kind = STATE_KIND[state];
     if (parts.button.dataset.state !== kind) parts.button.dataset.state = kind;
     // The accessible name carries the state in words for every state ("S01 · Claude: Working").

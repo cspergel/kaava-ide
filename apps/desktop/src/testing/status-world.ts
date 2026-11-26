@@ -69,6 +69,9 @@ export function world(projects: Record<string, number[]>): World {
       store.review.approving.value = id;
     }),
     askForChanges: vi.fn(),
+    // The collision radar (the messages sent and the split made are main.ts's).
+    dismissCollision: vi.fn(),
+    showBoth: vi.fn(),
     openProject: vi.fn((project: string) => {
       store.current.value = project;
       feed({ type: 'visited', project });

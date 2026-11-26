@@ -477,8 +477,11 @@
 .tab .tword { font-size: var(--k-fs-xs); font-weight: var(--k-fw-semibold); }
 .tab .tword:empty { display: none; }
 .tab[data-state="attention"]:not(.active) { background: var(--k-status-attention-row); border-color: var(--k-status-attention); }
-.tab[data-state="attention"] .tword { color: var(--k-status-attention); }
+.tab[data-state="attention"] .tword, .tab[data-collision] .tword { color: var(--k-status-attention); }
 .tab[data-state="error"] .tword { color: var(--k-status-error); }
+/* The collision radar (Task 8): a rail card's line, always one line (its words change, never its height). */
+.rail-coll { display: block; width: 100%; margin-top: var(--k-space-2); padding: var(--k-space-2) var(--k-space-4); border: 0; border-left: 3px solid var(--k-status-attention); background: var(--k-status-attention-tint); font-size: var(--k-fs-xs); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+p.rail-coll { background: none; }
 .tab.pulse::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none; opacity: 0; box-shadow: 0 0 0 2px var(--k-accent-base); animation: k-pulse var(--k-dur-pulse) ease-in-out 2; }
 @media (prefers-reduced-motion: reduce) { .tab.pulse::after { animation: none; } }
 
