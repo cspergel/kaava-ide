@@ -49,6 +49,8 @@ pub enum Kind {
     Frame = 6,
     /// A timeline git point (the review plan's §2.5; not written yet).
     GitPoint = 7,
+    /// A version of a project's plan file (the controller plan, M1.5).
+    PlanVersion = 8,
 }
 
 /// A sealed record and the id of the key it is sealed under.

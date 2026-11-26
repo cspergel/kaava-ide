@@ -11,6 +11,8 @@ pub mod review;
 pub mod radar;
 pub mod peek;
 pub mod compose;
+// The Build Map's plan (the controller plan, M1.5).
+pub mod plan;
 
 pub use endpoint::Endpoint;
 pub use frame::{decode_output, encode_output};
@@ -29,3 +31,5 @@ pub use radar::{ClearReason, CollisionBy, CollisionFile, CollisionLevel, FEATURE
 pub use peek::{FEATURE_PEEK, MAX_PEEK_FPS, MAX_PEEKS, PeekColour, PeekRun, PeekScreen, PeekStyle};
 // The composer (its own block: the controller plan, M1.1).
 pub use compose::{FEATURE_COMPOSE, MAX_COMPOSE_BYTES, MAX_COMPOSE_ID, MAX_RECIPIENTS, ReceiptReason, ReceiptState};
+// The Build Map's plan (its own block: the controller plan, M1.5).
+pub use plan::FEATURE_PLAN;

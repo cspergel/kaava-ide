@@ -41,6 +41,8 @@ def read_paths(base: str = "HEAD", base_branch: str = "main") -> list[tuple[str,
         ("diff-numstat-eol", ["diff-index", "--no-color", "--no-ext-diff", "--no-textconv", "--numstat", "-M", "-z",
                               "--ignore-cr-at-eol", base, "--"]),
         ("log-count", ["rev-list", "--count", f"{base}..HEAD", "--"]),
+        # The Build Map's task evidence (the controller plan, M1.5): the recent commits.
+        ("log-recent", ["log", "--no-color", "--format=%h %s", "-n500", "HEAD", "--"]),
         ("status", ["status", "--porcelain=v2", "--branch"]),
         ("worktree-list", ["worktree", "list", "--porcelain", "-z"]),
         ("ahead-behind", ["rev-list", "--left-right", "--count", f"{base_branch}...HEAD"]),
@@ -55,6 +57,7 @@ S1_CALLS = {
     "DiffStat": ["diff-stat"],
     "DiffNumstat": ["diff-numstat", "diff-numstat-eol"],
     "LogCount": ["log-count"],
+    "LogRecent": ["log-recent"],
     "Status": ["status"],
     "Where": ["git-dirs"],
 }

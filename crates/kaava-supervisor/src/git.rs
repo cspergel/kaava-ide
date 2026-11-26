@@ -59,6 +59,9 @@ pub enum Call {
     DiffNumstat { base: String, ignore_cr: bool },
     /// `rev-list --count <base>..HEAD`: how many commits since `base`.
     LogCount { base: String },
+    /// `log --format=%h %s -n <max> HEAD`: the recent commits, newest first (the Build Map's task
+    /// evidence: the controller plan, M1.5).
+    LogRecent { max: u32 },
     /// `status --porcelain=v2 --branch`.
     Status,
     /// `rev-parse --path-format=absolute --show-toplevel --git-dir --git-common-dir`: where the
@@ -97,6 +100,7 @@ impl Call {
                 a
             }
             Call::LogCount { base } if rev(base) => vec!["rev-list".into(), "--count".into(), format!("{base}..HEAD"), "--".into()],
+            Call::LogRecent { max } => vec!["log".into(), "--no-color".into(), "--format=%h %s".into(), format!("-n{max}"), "HEAD".into(), "--".into()],
             Call::Status => vec!["status".into(), "--porcelain=v2".into(), "--branch".into()],
             Call::Where => vec!["rev-parse".into(), "--path-format=absolute".into(), "--show-toplevel".into(), "--git-dir".into(), "--git-common-dir".into()],
             Call::CheckIgnore => vec!["check-ignore".into(), "--stdin".into(), "-z".into()],

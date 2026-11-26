@@ -48,6 +48,9 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0002_timeline.sql"),
     // Lane V-B's review marks (the review plan, Task 5).
     include_str!("migrations/0003_reviews.sql"),
+    // The controller's plan versions (its plan, M1.5): file 0005, the step after 0003 here; a lane
+    // that takes 0004 goes before it at the merge.
+    include_str!("migrations/0005_plan_versions.sql"),
 ];
 
 /// The schema version this code writes.
@@ -379,9 +382,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut db, opened) = open(dir.path());
         assert_eq!(opened, Opened { created: true, version: LATEST, migrated_from: Some(0), ..Opened::default() });
-        // 2: the timeline; 3: the review marks.
-        assert_eq!(LATEST, 3);
-        assert_eq!(pragma::<u32>(&mut db, "user_version"), 3);
+        // 2: the timeline; 3: the review marks; 4: the plan versions.
+        assert_eq!(LATEST, 4);
+        assert_eq!(pragma::<u32>(&mut db, "user_version"), 4);
         assert_eq!(pragma::<String>(&mut db, "journal_mode"), "wal");
         assert_eq!(pragma::<i64>(&mut db, "secure_delete"), 1, "deleted rows must be zeroed");
         assert_eq!(pragma::<i64>(&mut db, "auto_vacuum"), 2, "incremental");
@@ -392,7 +395,7 @@ mod tests {
         let tables: Vec<String> =
             db.conn().prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         // sqlite_sequence: SQLite's own, for keys' AUTOINCREMENT (a key id is never reused).
-        assert_eq!(tables, ["agent_links", "keys", "layouts", "projects", "reviews", "sessions", "settings", "snapshots", "sqlite_sequence", "tabs", "timeline_frames", "timeline_git", "windows"]);
+        assert_eq!(tables, ["agent_links", "keys", "layouts", "plan_versions", "projects", "reviews", "sessions", "settings", "snapshots", "sqlite_sequence", "tabs", "timeline_frames", "timeline_git", "windows"]);
     }
 
     #[test]

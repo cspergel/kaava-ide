@@ -450,6 +450,17 @@ pub enum ClientMsg {
     /// `session_id`: it no longer waits for the turn to end. It is typed at once if every check
     /// passes with Working allowed (`receipt` `sent`), else it stays held. Nothing if none is held.
     SendHeld { id: String, session_id: SessionId },
+    // ---- The Build Map's plan (the controller plan, M1.5; [`crate::FEATURE_PLAN`]; plan.rs) ----
+    /// Optional ([`crate::FEATURE_PLAN`]): watch the plan file of project folder `path`
+    /// (`docs/BUILD-PLAN.md`, else `docs/BUILD-PLAN.json`), read-only. Answered by
+    /// [`ServerMsg::Plan`] once it is read, and again at each change. At most
+    /// [`crate::plan::MAX_WATCHED_PLANS`] folders per connection (past that: an `error`).
+    WatchPlan { path: String },
+    /// Optional ([`crate::FEATURE_PLAN`]): no more `plan` for folder `path`. No reply.
+    UnwatchPlan { path: String },
+    /// Optional ([`crate::FEATURE_PLAN`]): the version of folder `path`'s plan seen at `at` (one of
+    /// [`ServerMsg::Plan`]'s `versions`). Answered by [`ServerMsg::PlanVersion`].
+    PlanVersion { path: String, at: u64 },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -682,5 +693,33 @@ pub enum ServerMsg {
         state: crate::ReceiptState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<crate::ReceiptReason>,
+    },
+    // ---- The Build Map's plan (the controller plan, M1.5; [`crate::FEATURE_PLAN`]; plan.rs) ----
+    /// After [`ClientMsg::WatchPlan`], and at each change: folder `path`'s plan. `file`: the plan
+    /// file found (none: no plan file). `plan`: the last good plan (kept while `error` says why the
+    /// file can't be read now; none before one ever read whole), seen at `seen_at` (Unix ms).
+    /// `versions`: the times of the versions kept, oldest first. `commits`: per task, the recent
+    /// commits whose subject names its id.
+    Plan {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<Box<crate::plan::BuildPlan>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<crate::plan::PlanError>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seen_at: Option<u64>,
+        versions: Vec<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        commits: Vec<crate::plan::TaskCommits>,
+    },
+    /// The reply to [`ClientMsg::PlanVersion`]: that version, opened (none: not kept, or not
+    /// readable any more).
+    PlanVersion {
+        path: String,
+        at: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<Box<crate::plan::BuildPlan>>,
     },
 }

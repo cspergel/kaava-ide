@@ -102,6 +102,11 @@ pub fn run(db: &mut Db) -> Result<Expired> {
     // Timeline frames and git points, by their own time (they never outlive their keys: see
     // `timeline::store::days`). Not sealed again: each expires before its key goes.
     let frames = crate::timeline::store::expire(db)?;
+    // The Build Map's plan versions, as the frames (the controller plan, M1.5).
+    let frames = frames + {
+        let cutoff = db.now_ms() - i64::from(crate::timeline::store::days(db)) * DAY_MS;
+        db.conn().execute("DELETE FROM plan_versions WHERE seen_at < ?1", [cutoff])?
+    };
 
     // 4. The space back, and no old frame left in the WAL.
     if out != Expired::default() || frames > 0 {
@@ -243,6 +248,7 @@ pub fn clear_all(db: &mut Db) -> Result<()> {
         c.execute("DELETE FROM snapshots", [])?;
         c.execute("DELETE FROM timeline_frames", [])?;
         c.execute("DELETE FROM timeline_git", [])?;
+        c.execute("DELETE FROM plan_versions", [])?;
         c.execute("UPDATE sessions SET title_sealed = NULL, cmdline_sealed = NULL", [])?;
         c.execute("UPDATE agent_links SET brief_sealed = NULL, brief_at = NULL", [])?;
         c.execute("DELETE FROM keys", [])?;

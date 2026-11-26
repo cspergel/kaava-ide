@@ -195,6 +195,11 @@ fn server_messages_match_shared_fixture_in_both_directions() {
     for e in compose["server"].as_array().unwrap() {
         covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
     }
+    // So have the Build Map's (tests/plan_contract.rs checks them).
+    let plan: Value = serde_json::from_str(include_str!("../fixtures/plan_msgs.json")).unwrap();
+    for e in plan["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
     assert_eq!(covered, all_server_tags(), "every ServerMsg variant needs an entry in fixtures/server_msgs.json");
 }
 

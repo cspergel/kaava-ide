@@ -164,7 +164,7 @@ pub fn new_token() -> String {
 pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
     let kitty = matches!(host, Some(ConsoleHost::Bundled(_)));
     // The review's marks are rows in `state.db`: offered only with it (the review cards plan, Task 5).
-    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE]
+    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_PLAN]
         .into_iter()
         .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW)))
         .map(String::from)
@@ -265,6 +265,8 @@ struct Shared {
     repos: Arc<crate::repo::watch::RepoHub>,
     /// The review marks' watchers ([`kaava_ipc::FEATURE_REVIEW`]).
     reviews: Arc<crate::review::marks::Hub>,
+    /// The Build Map's plan files watched ([`kaava_ipc::FEATURE_PLAN`]; the controller plan, M1.5).
+    plans: Arc<crate::plan_watch::PlanHub>,
 }
 
 /// The repo hub, its status leaving Claude Code's worktrees out where the user said no to the
@@ -334,7 +336,8 @@ pub async fn serve_with(
     let features = features(crate::dll_search::load_conpty().ok(), manager.store().is_some());
     let repos = repo_hub(&manager);
     let reviews = review_hub(&manager);
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews });
+    let plans = crate::plan_watch::PlanHub::new(manager.store().cloned(), Arc::new(crate::plan_watch::git_log));
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, plans });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -814,6 +817,14 @@ impl Conn {
             ClientMsg::Compose { id, to, text, hold } => manager.compose(&id, &to, &text, hold, &self.backlog)?,
             ClientMsg::CancelHeld { id, session_id } => manager.cancel_held(&id, session_id),
             ClientMsg::SendHeld { id, session_id } => manager.send_held(&id, session_id),
+            // The Build Map's plan (FEATURE_PLAN; plan_watch.rs): read on the hub's thread, never
+            // this one; a version is opened on the state thread.
+            ClientMsg::WatchPlan { path } => self.shared.plans.watch(&path, &self.backlog)?,
+            ClientMsg::UnwatchPlan { path } => self.shared.plans.unwatch(&path, &self.backlog),
+            ClientMsg::PlanVersion { path, at } => {
+                let (plans, backlog) = (Arc::clone(&self.shared.plans), Arc::clone(&self.backlog));
+                tokio::task::spawn_blocking(move || _ = backlog.send(plans.version(&path, at)));
+            }
             ClientMsg::Flush => {
                 self.store()?;
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
@@ -1116,9 +1127,9 @@ mod tests {
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose"]);
-        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose"]);
+        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan"]);
+        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan"]);
     }
 
     /// `persist` only while the state database is open: a client would otherwise ask for state
@@ -1127,8 +1138,8 @@ mod tests {
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "plan"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "plan"]);
     }
 
     #[test]

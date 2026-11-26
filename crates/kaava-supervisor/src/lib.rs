@@ -1,5 +1,7 @@
 pub mod agents;
 pub mod backlog;
+// The Build Map's plan file (the controller plan, M1.5).
+pub mod build_plan;
 pub mod compose;
 pub mod conpty;
 pub mod dir_watch;
@@ -9,6 +11,8 @@ pub mod environment;
 pub mod git;
 pub mod instance;
 pub mod peek;
+// The Build Map's plan files watched (the controller plan, M1.5).
+pub mod plan_watch;
 pub mod programs;
 pub mod pty;
 pub mod radar;

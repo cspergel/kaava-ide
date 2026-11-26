@@ -1,0 +1,39 @@
+{
+  "client": [
+    { "name": "watch_plan",   "json": { "type": "watch_plan", "path": "C:\\Work\\App" } },
+    { "name": "unwatch_plan", "json": { "type": "unwatch_plan", "path": "C:\\Work\\App" } },
+    { "name": "plan_version", "json": { "type": "plan_version", "path": "C:\\Work\\App", "at": 1795700000000 } }
+  ],
+  "server": [
+    { "name": "plan_full", "json": {
+      "type": "plan", "path": "C:\\Work\\App", "file": "docs/BUILD-PLAN.md",
+      "plan": {
+        "title": "Offline reading",
+        "phases": [{ "id": "1", "name": "Storage", "goal": "keep pages" }, { "id": "2", "name": "Reader" }],
+        "tasks": [
+          { "id": "1.1", "phase": "1", "name": "Schema", "state": "done" },
+          { "id": "1.2", "phase": "1", "name": "Cache", "does": "keeps pages", "fits": "after the schema", "state": "working", "owner": "S02", "after": ["1.1"] },
+          { "id": "2.1", "phase": "2", "name": "Resume", "state": "needs_you", "owner": "S03" },
+          { "id": "2.2", "phase": "2", "name": "Review", "state": "in_review" },
+          { "id": "2.3", "phase": "2", "name": "Fidelity", "state": "failed" },
+          { "id": "2.4", "phase": "2", "name": "Later", "state": "not_started", "after": ["2.1", "2.3"] },
+          { "id": "2.5", "phase": "2", "name": "Odd", "state": "unknown" }
+        ],
+        "revisions": [{ "at": "2026-11-26T14:02:00Z", "by": "S01", "summary": "2.5 added", "reason": "found in review" }],
+        "dropped": 1
+      },
+      "seen_at": 1795700000000,
+      "versions": [1795600000000, 1795700000000],
+      "commits": [{ "task": "1.1", "commits": [{ "hash": "abc1234", "subject": "feat: 1.1 the schema" }], "more": 2 }]
+    } },
+    { "name": "plan_error", "json": {
+      "type": "plan", "path": "C:\\Work\\App", "file": "docs/BUILD-PLAN.md",
+      "plan": { "phases": [], "tasks": [] },
+      "error": { "line": 12, "message": "the plan's JSON: expected `,` or `}` at line 12 column 3" },
+      "seen_at": 1795600000000, "versions": [1795600000000]
+    } },
+    { "name": "plan_none", "json": { "type": "plan", "path": "C:\\Work\\Empty", "versions": [] } },
+    { "name": "plan_version", "json": { "type": "plan_version", "path": "C:\\Work\\App", "at": 1795600000000, "plan": { "phases": [{ "id": "1", "name": "Storage" }], "tasks": [] } } },
+    { "name": "plan_version_gone", "json": { "type": "plan_version", "path": "C:\\Work\\App", "at": 1 } }
+  ]
+}

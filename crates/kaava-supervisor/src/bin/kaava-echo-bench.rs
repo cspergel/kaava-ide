@@ -568,6 +568,8 @@ impl Bench {
                     ServerMsg::Peek { .. } => {}
                     // The composer (the controller plan, M1.1).
                     ServerMsg::Receipt { .. } => {}
+                    // The Build Map's plan (the controller plan, M1.5).
+                    ServerMsg::Plan { .. } | ServerMsg::PlanVersion { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}
