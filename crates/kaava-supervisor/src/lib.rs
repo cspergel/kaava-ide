@@ -2,6 +2,8 @@ pub mod agents;
 pub mod backlog;
 // The Build Map's plan file (the controller plan, M1.5).
 pub mod build_plan;
+// Build and test facts from runs the tabs made (the Spy plan, Task 11).
+pub mod checks;
 pub mod compose;
 pub mod conpty;
 pub mod dir_watch;

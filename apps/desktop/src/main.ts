@@ -11,7 +11,7 @@
 // changes the DOM; the chrome never renders into #panes or the tab buttons, which stay this file's.
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { getCurrentWindow, type Window as AppWindow } from '@tauri-apps/api/window';
+import { getCurrentWindow, type AppWindow } from './appwindow';
 import { Terminal, type ITerminalOptions } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
@@ -51,10 +51,12 @@ import { suggestLowerEffort } from './state/usage-signals';
 import { loadUsage } from './ui/usage-lazy';
 import { effect } from '@preact/signals';
 import { FEATURE_COLLISIONS, NO_COLLISIONS, collisionFeed, collisionMsg, hasBanner, type Banner, type CollisionActions } from './state/collisions';
-import { CollisionStrips } from './ui/collisionStrip';
+import type { CollisionStrips } from './ui/collisionStrip';
+import { loadRadar } from './ui/radar-lazy';
+import { loadAlertsCss } from './ui/alerts-lazy';
 // The radar's actions (its plan, Task 6): Interrupt and Hold.
 import { FEATURE_ISOLATE } from './state/collisions'; // FEATURE_INTERRUPT: the forecaster's import above (the same word)
-import { INTERRUPT_ASK_KEY, asksFirst, radarActionMsg, refusedWords } from './state/radarActions';
+import { INTERRUPT_ASK_KEY, asksFirst, radarActionMsg } from './state/radarActions';
 import { signal } from '@preact/signals';
 import { clockTime } from './ui/names';
 import { bindTabState, tabParts } from './ui/tabState';
@@ -895,7 +897,7 @@ function fitTab(tab: Tab): void {
 const paneResized = (tab: Tab): boolean => tab.pane.clientWidth !== tab.fittedTo.w || tab.pane.clientHeight !== tab.fittedTo.h;
 
 function removeTab(tab: Tab): void {
-  strips.forget(tab);
+  strips?.forget(tab);
   tab.unbind();
   before.delete(tab);
   webglOps.release(tab);
@@ -1922,9 +1924,12 @@ function onServer(m: ServerMsg): void {
     // a refusal says why, nothing having been typed.
     case 'interrupted':
       break;
-    case 'interrupt_refused':
-      bannerChunk?.showNote(refusedWords(sessionTitle(m.session_id), m.reason));
+    case 'interrupt_refused': {
+      // Its words are the radar's views' (in with the banner's chunk, which says them).
+      const banner = bannerChunk;
+      if (banner) void import('./state/collisionViews').then((v) => banner.showNote(v.refusedWords(sessionTitle(m.session_id), m.reason)));
       break;
+    }
     // The quota forecaster (FEATURE_USAGE).
     // Its words come from the `usage` chunk, loaded with the first one (then kept), in order.
     case 'usage':
@@ -2309,6 +2314,10 @@ darkQuery?.addEventListener?.('change', (e) => {
 window.addEventListener('focus', () => store.feed({ type: 'windowFocus', at: Date.now(), focused: true }));
 window.addEventListener('blur', () => store.feed({ type: 'windowFocus', at: Date.now(), focused: false }));
 mountChrome(store, actions);
+// The one chunk preloaded (K7): the alerts' CSS (ui/alerts-css.ts: the toast's and the attention
+// queue's), once, in the first idle time after startup. A toast must rise styled, and alerts are
+// common; every other lazy chunk loads when its feature is first used.
+whenIdle(() => void loadAlertsCss());
 // The window or the chrome's grid changed the panes' size: each terminal on screen whose pane is
 // not the size it was fitted at is fitted, once per size (a layout switch has fitted it already).
 new ResizeObserver(() => {
@@ -2527,8 +2536,10 @@ const sessionTitle = (id: SessionId): string => store.sessions.peek().find((s) =
 
 // The banner's chunk (its words, its look, the strip's track): loaded the first time something
 // collides, and before the first strip goes up, so the strip's one refit happens with its CSS in.
+// The strips' placer is the radar's chunk's (ui/RadarLines.tsx), loaded with the first collision.
 let bannerChunk: typeof import('./ui/Collision') | null = null;
 let bannerLoading = false;
+let strips: CollisionStrips<Tab> | null = null;
 function drawBanner(el: HTMLElement, b: Banner | null): void {
   const env = {
     name: sessionTitle, time: clockTime, isWorking: (id: SessionId) => store.status.peek().sessions.get(id)?.state === 'working', features, actions: collisionActions,
@@ -2538,7 +2549,6 @@ function drawBanner(el: HTMLElement, b: Banner | null): void {
   bannerChunk?.renderBanner(el, b && bannerChunk.propsFor(b, env));
 }
 
-const strips = new CollisionStrips<Tab>({ refit: fitTab, render: drawBanner, extra: bannerExtra });
 /** What a banner shows beyond its model (Task 6): the pair's states and this one's Hold. */
 function bannerExtra(b: Banner): string {
   const st = store.status.peek().sessions;
@@ -2549,17 +2559,20 @@ function* stripPanes(): Generator<readonly [Tab, { pane: HTMLElement; session: S
 }
 function syncStrips(): void {
   const book = store.collisions.peek();
-  if (bannerChunk) return strips.sync(book, stripPanes);
-  // Nothing to show yet (a strip can only be up once the chunk is in): nothing at all to do.
+  if (bannerChunk && strips) return strips.sync(book, stripPanes);
+  // Nothing to show yet (a strip can only be up once both chunks are in): nothing at all to do.
   if (bannerLoading || !hasBanner(book)) return;
   bannerLoading = true;
-  void import('./ui/Collision').then((m) => {
-    bannerChunk = m;
+  void Promise.all([import('./ui/Collision'), loadRadar()]).then(([m, radar]) => {
+    bannerChunk ??= m;
+    strips = new radar.CollisionStrips<Tab>({ refit: fitTab, render: drawBanner, extra: bannerExtra });
     syncStrips();
   });
 }
 effect(() => {
-  void store.collisions.value;
+  // The rail's line, the queue's group and the pill's count: the radar's chunk, from the first
+  // collision on (an L3 too: no banner, so no banner's chunk, but the chunk is small).
+  if (store.collisions.value.size > 0) void loadRadar();
   syncStrips();
 });
 
@@ -2570,5 +2583,5 @@ store.projects.subscribe((projects) => store.plans.sync(projects));
 effect(() => {
   void store.status.value;
   void heldTabs.value;
-  if (strips.size > 0) syncStrips();
+  if (strips && strips.size > 0) syncStrips();
 });

@@ -410,60 +410,10 @@
 .pathpop { width: 340px; padding: 0; }
 .pathpop .pathbox { margin: 0; border: 0; background: transparent; }
 
-/* ============ the attention queue ============ */
+/* The attention queue: its frame (the rest of its CSS is queue.css, in the alerts' CSS chunk). */
 .queue { width: var(--k-size-peek-w); padding: 0; display: flex; flex-direction: column; max-height: min(640px, calc(100vh - var(--pop-y, 0px) - 8px), calc(100vh - var(--k-size-topbar) - var(--k-size-statusbar) - 24px)); }
-.q-head { display: flex; align-items: center; gap: var(--k-space-2); padding: var(--k-space-4) var(--k-space-4) 0 var(--k-space-7); border-bottom: 1px solid var(--k-border-subtle); }
-.q-head h4 { margin: 0 var(--k-space-6) 0 0; font-size: var(--k-fs-md); font-weight: var(--k-fw-semibold); padding-bottom: var(--k-space-4); }
-.q-tabs { display: flex; flex: 1; }
-.q-tab { height: 34px; padding: 0 var(--k-space-5); border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--k-text-secondary); font-weight: var(--k-fw-medium); font-size: var(--k-fs-sm); cursor: pointer; }
-.q-tab:hover { color: var(--k-text-primary); }
-.q-tab[aria-selected="true"] { color: var(--k-text-primary); border-bottom-color: var(--k-accent-base); }
-.q-tab .n { color: var(--k-text-muted); font-variant-numeric: tabular-nums; }
-.q-close { width: 28px; height: 28px; margin-bottom: var(--k-space-3); }
-.q-body { overflow-y: auto; min-height: 0; padding: var(--k-space-3); }
-.q-group { margin: 0; padding: var(--k-space-4) var(--k-space-5) var(--k-space-1); }
-.q-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--k-space-1); }
-.q-item { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: var(--k-space-2) var(--k-space-6); align-items: center; padding: var(--k-space-5); border-radius: var(--k-radius-md); }
-.q-item:hover { background: var(--k-surface-hover); }
-.q-item .st { justify-self: center; }
-.q-item .t { font-weight: var(--k-fw-semibold); font-size: var(--k-fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.q-item .t span { color: var(--k-text-muted); font-weight: var(--k-fw-regular); }
-.q-item .d { grid-column: 2 / -1; color: var(--k-text-secondary); font-size: var(--k-fs-sm); }
-.q-item time { font-size: var(--k-fs-xs); color: var(--k-text-muted); font-variant-numeric: tabular-nums; }
-.q-item .acts { grid-column: 2 / -1; display: flex; gap: var(--k-space-3); margin-top: var(--k-space-3); }
-.q-item .acts .btn { height: 28px; font-size: var(--k-fs-sm); padding: 0 var(--k-space-5); }
-/* An empty list: the words, centred. */
-.q-empty { margin: 0; padding: var(--k-space-8) var(--k-space-6); text-align: center; color: var(--k-text-secondary); font-size: var(--k-fs-sm); }
-.q-foot { display: flex; align-items: center; justify-content: flex-end; padding: var(--k-space-4) var(--k-space-6); border-top: 1px solid var(--k-border-subtle); }
-.q-foot .btn { height: 28px; color: var(--k-text-accent); font-size: var(--k-fs-sm); }
-.q-foot .q-hint { margin-right: auto; color: var(--k-text-muted); font-size: var(--k-fs-xs); }
-.q-foot kbd, .menu kbd { font-family: var(--k-font-mono); font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
-
-/* ============ the toast: bottom right, as wide as the rail; rises once; never takes focus ============ */
-.toast {
-  position: fixed; z-index: 30; right: 17px; bottom: calc(var(--k-size-statusbar) + 17px);
-  width: calc(var(--k-size-rail) - 26px);
-  display: grid; grid-template-columns: 34px minmax(0, 1fr); align-items: start; gap: 0 var(--k-space-6);
-  padding: var(--k-space-6) var(--k-space-5) var(--k-space-5) var(--k-space-6); border-radius: var(--k-radius-lg);
-  background: var(--k-surface-3); border: 1px solid var(--k-border-default); box-shadow: var(--hl), var(--k-shadow-3); color: var(--k-text-primary);
-  animation: k-rise var(--k-dur-base) var(--k-ease-out);
-}
-@media (max-width: 1599.98px) { .toast { width: calc(284px - 26px); } }
-/* In Focus there is no rail: the toast sits bottom right over the stage (DESIGN §3). */
-.app[data-layout="focus"] ~ #overlays .toast { width: 340px; right: 28px; bottom: calc(var(--k-size-statusbar) + 26px); }
-.toast-ico { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; }
-.toast-ico .i { width: 18px; height: 18px; stroke-width: 1.75; }
-.toast-ico.needsYou { background: var(--k-status-attention); color: var(--k-status-on-attention); }
-.toast-ico.failed { background: var(--k-status-error-row); }
-.toast-ico.done { background: var(--k-status-done-row); color: var(--k-status-done); }
-.toast .tx { padding-top: 1px; min-width: 0; }
-.toast b { display: block; font-weight: var(--k-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.toast small { display: block; color: var(--k-text-secondary); font-size: var(--k-fs-sm); margin-top: var(--k-space-1); }
-.toast .acts { grid-column: 2 / -1; display: flex; align-items: center; gap: var(--k-space-3); margin-top: var(--k-space-5); }
-.toast .acts .btn { height: 28px; font-size: var(--k-fs-sm); padding: 0 var(--k-space-6); }
-.toast .more { margin-left: auto; margin-right: var(--k-space-3); font-size: var(--k-fs-xs); color: var(--k-text-muted); }
-@keyframes k-rise { from { opacity: 0; transform: translateY(8px); } }
-@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+/* The keys a menu names (the queue's own: queue.css). */
+.menu kbd { font-family: var(--k-font-mono); font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
 
 /* ============ the terminal strip (46 px, in the terminal panel's colours) ============ */
 .strip {
@@ -482,9 +432,6 @@
 .tab[data-state="attention"]:not(.active) { background: var(--k-status-attention-row); border-color: var(--k-status-attention); }
 .tab[data-state="attention"] .tword, .tab[data-collision] .tword { color: var(--k-status-attention); }
 .tab[data-state="error"] .tword { color: var(--k-status-error); }
-/* The collision radar (Task 8): a rail card's line, always one line (its words change, never its height). */
-.rail-coll { display: block; width: 100%; margin-top: var(--k-space-2); padding: var(--k-space-2) var(--k-space-4); border: 0; border-left: 3px solid var(--k-status-attention); background: var(--k-status-attention-tint); font-size: var(--k-fs-xs); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-p.rail-coll { background: none; }
 .tab.pulse::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none; opacity: 0; box-shadow: 0 0 0 2px var(--k-accent-base); animation: k-pulse var(--k-dur-pulse) ease-in-out 2; }
 @media (prefers-reduced-motion: reduce) { .tab.pulse::after { animation: none; } }
 
@@ -586,9 +533,6 @@ p.rail-coll { background: none; }
 .sb.conn .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--k-status-done); }
 .sb.conn.conn-busy .dot { background: var(--k-status-attention); }
 .sb.conn.conn-down .dot { background: var(--k-status-error); }
-
-/* The toast's title wraps to two lines instead of cutting the session's name. */
-.toast b { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
 /* Under 1600 px the tab row's Split shows its icon only, as the prototype's tab-row buttons do. */
 @media (max-width: 1599.98px) { .split-btn .t, .split-btn .i-sm { display: none; } .split-btn { width: 34px; padding: 0; justify-content: center; } }

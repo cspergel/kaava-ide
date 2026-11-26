@@ -507,7 +507,7 @@ Pure tests over `review/mod.rs` with fixtures and scratch repos (built by the ha
   - `status.ts` gains the event `reviewed`: Approve sees the Done alert and its toast, as a show would (RV6).
   - `main.ts`: `watch_reviews` once per connection, only with the feature; the actions; one card open at a time.
 - **RV1:** a click on a Done (unseen-turn) or ended Claude card expands it, unless its mark says reviewed. Every other card (a shell's, and any card while the supervisor doesn't list `review`) shows its terminal as before.
-- **Checks:** always empty on main, so the card says "No tests seen in this review". A check, when one comes, is shown as its runner, its state and its counts, never "passed" without a run.
+- **Checks:** always empty on main, so the card says "No tests seen in this review". A check, when one comes, is shown as its runner, its state and its counts, never "passed" without a run. *Update (2026-11-26):* the Spy plan's Task 11 fills them (its As built): the session's latest run of each runner in its worktree, in the window.
 - **Ask for changes:** hidden until `store.review.ask`. main.ts sets that only when the supervisor lists `compose` **and** `openComposer` (main.ts, the review block) is set. **The controller's composer plugs in there:** it sets `openComposer(to, resume)` (`resume`: "Resume and send", MC7) and calls `reviewFeatures()`.
 - **Tests:**
   - `review.test.ts` (18): the fixtures both ways, the boundaries, the view (RV3's groups, chips, own copy, unknowns, H5's "no pass without a run", risks with evidence), `takeReview`, and the status model's `reviewed`.

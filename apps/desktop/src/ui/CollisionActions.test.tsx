@@ -5,7 +5,8 @@
 // (Q9) with "Don't ask again"; and the strip redrawn, never refitted, when the pair's states change.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { bannerWords } from '../state/collisionWords';
-import { NO_COLLISIONS, applyCollision, bannerFor, offered, type Collision, type Collisions, type CollisionServerMsg } from '../state/collisions';
+import { NO_COLLISIONS, applyCollision, type Collision, type Collisions, type CollisionServerMsg } from '../state/collisions';
+import { bannerFor, offered } from '../state/collisionViews';
 import { byRole, mount } from '../testing/render';
 import { CollisionBanner, HOLD_WORDS, askInterrupt, propsFor, type BannerProps } from './Collision';
 import { CollisionStrips } from './collisionStrip';

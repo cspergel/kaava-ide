@@ -7,6 +7,7 @@
     "dev": "node scripts/prepare-supervisor.mjs && vite",
     "build": "node scripts/prepare-supervisor.mjs && tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
+    "k7": "node scripts/k7.mjs",
     "test": "vitest run",
     "tauri": "tauri"
   },

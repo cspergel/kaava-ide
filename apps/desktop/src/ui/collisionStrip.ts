@@ -1,7 +1,7 @@
 // The collision banner's place (the radar plan, Task 8; question 7's decided answer): a strip above
-// the terminal, in the pane's own track. This is the main bundle's part, and it's small: it
-// decides, per tab, whether its pane has a strip, and hands the banner to the lazy chunk
-// (ui/Collision.tsx) to draw.
+// the terminal, in the pane's own track. It's in the radar's lazy chunk (ui/RadarLines.tsx), loaded
+// with the first collision: it decides, per tab, whether its pane has a strip, and hands the banner
+// to the banner's chunk (ui/Collision.tsx) to draw.
 //
 // - The terminal refits exactly once when a strip appears and once when it goes (the pane's
 //   padding grows by the strip's fixed height: styles.css `.pane.has-collision`), and only for a
@@ -10,7 +10,8 @@
 //   refits the terminal, and a banner that says the same thing isn't drawn again.
 // - With no collision and no strip up, a sync does nothing at all: no tab is looked at and the
 //   chunk isn't loaded (X2).
-import { bannerFor, type Banner, type Collisions } from '../state/collisions';
+import type { Banner, Collisions } from '../state/collisions';
+import { bannerFor } from '../state/collisionViews';
 import type { SessionId } from '../state/status';
 
 /** A tab's pane as the strips see it. */

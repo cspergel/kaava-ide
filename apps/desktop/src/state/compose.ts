@@ -15,58 +15,19 @@
 import { computed, effect, signal, type ReadonlySignal, type Signal } from '@preact/signals';
 import { composeMsg, FEATURE_COMPOSE, MAX_RECIPIENTS, type ComposeClientMsg, type ReceiptMsg, type ReceiptReason, type ReceiptState } from '../compose';
 import type { SessionFacts } from './store';
-import type { SessionState, SessionView } from './status';
+import type { SessionView } from './status';
 
 export type Mode = 'ask' | 'plan' | 'delegate' | 'review';
-export const MODES: readonly Mode[] = ['ask', 'plan', 'delegate', 'review'];
-export const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', plan: 'Plan first', delegate: 'Delegate', review: 'Review' };
-
-/** Each Mode's words, before and after the user's (MC4; the user's to change). */
-export const TEMPLATES: Record<Mode, { before: string; after: string }> = {
-  ask: { before: '', after: '' },
-  plan: { before: 'Plan this first and wait for my go-ahead before editing: ', after: '' },
-  delegate: { before: 'Split this into tasks and use subagents; keep `docs/BUILD-PLAN.md` current: ', after: '' },
-  review: { before: 'Review ', after: " for correctness, security and tests; don't edit." },
-};
-
-/** `text` with Mode `from`'s template swapped for `to`'s (see the module notes). */
-export function applyMode(text: string, from: Mode, to: Mode): string {
-  const f = TEMPLATES[from];
-  const t = TEMPLATES[to];
-  const intact = text.startsWith(f.before) && text.endsWith(f.after) && text.length >= f.before.length + f.after.length;
-  const words = intact ? text.slice(f.before.length, text.length - f.after.length) : text;
-  return t.before + words + t.after;
-}
+// The Modes' words and templates, the groups' and the receipts' words, and the field's own logic
+// (Mode, To, Send) are state/composeLogic.ts's: only the lazy chunks use them (K7).
 
 /** The groups To: offers. */
 export type Group = 'all' | 'idle' | 'working';
-export const GROUP_LABEL: Record<Group, string> = { all: 'All Claude tabs', idle: 'All idle', working: 'All working' };
 
 /** One recipient's receipt, as the receipt row shows it. */
 export interface Receipt {
   state: ReceiptState;
   reason?: ReceiptReason;
-}
-
-/** The receipt row's words for a state and reason ("Held: working · sends when idle"). */
-export function receiptWords(r: Receipt): string {
-  const why: Record<ReceiptReason, string> = {
-    not_claude: 'not a Claude tab', ended: 'ended', no_session: 'gone', not_linked: 'not linked to a conversation',
-    starting: 'still starting', no_bracketed_paste: "can't take a paste", needs_you: 'needs you first', working: 'working',
-    settling: 'changing state', draft: 'you have a draft there', typing: 'you were typing there', command_to_many: 'a command goes to one tab only',
-    already_holding: 'another message waits for it', watch_only: 'Watch only', client_gone: 'the window closed',
-    on_hold: 'on hold · Release on its tab', not_working: 'not working',
-  };
-  const reason = r.reason ? why[r.reason] : '';
-  switch (r.state) {
-    case 'sent': return 'Sent';
-    case 'delivered': return 'Delivered';
-    case 'started': return 'Started';
-    case 'not_seen': return 'Sent · not seen in the transcript';
-    case 'cancelled': return 'Cancelled';
-    case 'held': return r.reason === 'working' ? 'Held: working · sends when idle' : `Held: ${reason} · sends when it can`;
-    case 'skipped': return `Skipped: ${reason}`;
-  }
 }
 
 /** A receipt that will not change again. */
@@ -129,7 +90,7 @@ export interface Composer {
   connect(send: ((m: ComposeClientMsg) => void) | null, features: readonly string[]): void;
 }
 
-interface Sources {
+export interface Sources {
   sessions: ReadonlySignal<readonly SessionFacts[]>;
   current: ReadonlySignal<string | null>;
   shown: ReadonlySignal<number | null>;
@@ -144,16 +105,9 @@ export function claudeTabs(s: Pick<Sources, 'sessions' | 'current'>): SessionFac
   return s.sessions.value.filter((f) => f.program === 'claude' && f.alive && !f.before && f.project === s.current.value).sort((a, b) => a.chip - b.chip);
 }
 
-/** The tabs of group `g`, by the status model's states. */
-export function groupTabs(src: Sources, g: Group): number[] {
-  const want: Partial<Record<Group, SessionState>> = { idle: 'idle', working: 'working' };
-  return claudeTabs(src)
-    .filter((f) => g === 'all' || src.states.value.get(f.id)?.state === want[g])
-    .map((f) => f.id);
-}
-
 let counter = 0;
-const newId = (): string => `m${Date.now().toString(36)}-${(counter++).toString(36)}`;
+/** A new message's id. */
+export const newId = (): string => `m${Date.now().toString(36)}-${(counter++).toString(36)}`;
 
 export function createComposer(src: Sources): Composer {
   const open = signal(false);
@@ -179,13 +133,17 @@ export function createComposer(src: Sources): Composer {
     group.value = null;
   });
   let send: ((m: ComposeClientMsg) => void) | null = null;
-  const words = computed(() => applyMode(text.value, mode.value, 'ask').trim());
+  // The field's logic, once a lazy chunk has given it (it is only ever called from them).
+  const core: ComposeCore = {
+    c: undefined as unknown as Composer,
+    src,
+    get send() {
+      return send;
+    },
+  };
   const blocked = computed<string | null>(() => {
-    if (!ready.value) return 'The supervisor can’t take messages';
-    if (awaitingTab.value) return 'The new Claude tab is starting…';
-    if (to.value.length === 0) return 'Pick who it goes to';
-    if (words.value.length === 0) return 'Nothing to send yet';
-    return null;
+    const logic = composeLogic.value;
+    return logic ? logic.blocked(core) : 'The composer is loading';
   });
   const setReceipt = (session: number, r: Receipt): void => {
     const s = sent.peek();
@@ -241,46 +199,20 @@ export function createComposer(src: Sources): Composer {
       startOpen.value = false;
     },
     setMode(m) {
-      text.value = applyMode(text.peek(), mode.peek(), m);
-      mode.value = m;
+      composeLogic.peek()?.setMode(core, m);
     },
     add(session) {
-      if (to.peek().includes(session) || to.peek().length >= MAX_RECIPIENTS) return;
-      if (!claudeTabs(src).some((f) => f.id === session)) return; // only Claude tabs, never a shell
-      to.value = [...to.peek(), session];
-      group.value = null;
-      confirming.value = false;
+      composeLogic.peek()?.add(core, session);
     },
     remove(session) {
-      to.value = to.peek().filter((s) => s !== session);
-      group.value = null;
-      confirming.value = false;
+      composeLogic.peek()?.remove(core, session);
     },
-    groupOf: (g) => groupTabs(src, g),
+    groupOf: (g) => composeLogic.peek()?.groupOf(core, g) ?? [],
     pick(g) {
-      to.value = groupTabs(src, g);
-      group.value = g;
-      confirming.value = false;
+      composeLogic.peek()?.pick(core, g);
     },
     submit() {
-      if (blocked.peek() !== null || !send) return false;
-      const recipients = to.peek();
-      if (recipients.length > 1 && group.peek() === null && !confirming.peek()) {
-        confirming.value = true;
-        return false;
-      }
-      confirming.value = false;
-      const id = newId();
-      const receipts = new Map<number, Receipt>();
-      const typed: number[] = [];
-      for (const r of recipients) {
-        if (src.watchOnly(r)) receipts.set(r, { state: 'skipped', reason: 'watch_only' });
-        else typed.push(r);
-      }
-      sent.value = { id, receipts };
-      if (typed.length > 0) send(composeMsg.compose(id, typed, text.peek(), true));
-      text.value = applyMode('', 'ask', mode.peek());
-      return true;
+      return composeLogic.peek()?.submit(core) ?? false;
     },
     cancelHeld(session) {
       const s = sent.peek();
@@ -299,5 +231,31 @@ export function createComposer(src: Sources): Composer {
       ready.value = fn !== null && features.includes(FEATURE_COMPOSE);
     },
   };
+  core.c = c;
   return c;
 }
+
+/** What the composer hands its field's logic: itself, its sources, and how to send (null: it can't). */
+export interface ComposeCore {
+  c: Composer;
+  src: Sources;
+  readonly send: ((m: ComposeClientMsg) => void) | null;
+}
+
+/** The field's logic (state/composeLogic.ts): called only from the lazy chunks that import it. */
+export interface ComposeLogic {
+  blocked(core: ComposeCore): string | null;
+  setMode(core: ComposeCore, m: Mode): void;
+  add(core: ComposeCore, session: number): void;
+  remove(core: ComposeCore, session: number): void;
+  groupOf(core: ComposeCore, g: Group): number[];
+  pick(core: ComposeCore, g: Group): void;
+  submit(core: ComposeCore): boolean;
+}
+
+/** The field's logic, once state/composeLogic.ts has been evaluated (a signal: `blocked` follows it). */
+const composeLogic = signal<ComposeLogic | null>(null);
+/** state/composeLogic.ts gives its logic here as it is evaluated. */
+export const giveComposeLogic = (logic: ComposeLogic): void => {
+  composeLogic.value = logic;
+};

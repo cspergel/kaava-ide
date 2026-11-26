@@ -1413,6 +1413,36 @@ The owner's list after step 1, one commit each, in this order.
 - **The claude-like show into a split pane:** head 58.3, a3b83db 57.4, 4ac6539 59.3 ms. Each bin's runs fall into two groups, about 42-47 and 57-61 ms, so it is over 50 for all three alike; the K3 fix did not make the head worse.
 - **The flood:** the head 50.4 against 48.5 and 48.0. With the tour open (`-FirstLaunch`), the head's flood show is 48.9: the tour fix holds.
 
+### K7 after the bundle trim (the bundle-trim lane, 2026-11-26)
+
+**How it is measured now:** `pnpm k7` (`apps/desktop/scripts/k7.mjs`) builds into a temporary folder and prints every size, gzip level 9, in KB of 1 000 bytes, and exits 1 if one is over its budget. `src/k7.test.ts` runs the same build (about 0.5 s) in `pnpm test`. It holds the same budgets, and it checks which modules stay out of the main bundle. The budgets are: main JS (`index-*.js` alone, as the lanes measured it) ≤ 180 KB; main CSS ≤ 50 KB; each lazy chunk measured alone under its plan's cap (Collision 5, Usage 6, ReviewCard 8, Timeline 6, BuildMap 12, Start 3), or 6 KB where its plan set none. Vite's own reporter reads about 1 % higher than gzip level 9.
+
+| Measure | Before (`c92b746`) | After |
+|---|---|---|
+| Main JS (`index`) | 184.97 KB | **179.22 KB** |
+| First load (`index` + Preact's `jsxRuntime`, 5.72) | 190.68 KB | 184.93 KB |
+| Main CSS | 49.98 KB | **45.51 KB** |
+| `Collision` | 4.97 | 4.99 |
+| `Composer` | 2.62 | 2.64 |
+| `ReviewCard` / `Timeline` / `BuildMap` / `Usage` | 5.78 / 4.04 / 5.55 / 5.41 | 5.79 / 4.04 / 5.55 / 5.43 |
+| `Peek` / `SpyDetail` / `RepoDetail` / `Tour` / `Start` / `playbooks` | 3.47 / 1.06 / 1.32 / 3.27 / 0.46 / 0.60 | unchanged (`Start` 0.47) |
+| New: `RadarLines` / `collisionViews` / `composeLogic` / `alerts-css` | — | 1.77 / 1.25 / 1.45 / 1.46 |
+
+**What moved:**
+- **Tauri's `Window` class** (`@tauri-apps/api/window`, with `dpi` and `image`): −3.0 KB. `src/appwindow.ts` makes main.ts's six calls on the same commands (`plugin:window|…`, and the event plugin's `listen` aimed at this window), under the same permissions.
+- **The radar's lines** go to the `RadarLines` chunk: the rail card's line, the queue's Collisions group, the pill's count and the strips' placer (`collisionStrip.ts`). `state/collisionViews.ts` (the `collisionViews` chunk, shared with the banner's) takes what they show: `bannerFor`, `railLineFor`, `queueItems`, `offered`, `fileName`, and Interrupt's `refusedWords`. main.ts loads the chunk with the first collision; until then the rail, the queue and the pill draw nothing of the radar. The tab's word (`collides`) and the paced book (`collisionFeed`) stay in main. The line's CSS (`radar.css`) goes with the chunk. This saved 1.5 KB of JS and 0.3 KB of CSS.
+- **The composer's words and field logic** go to `state/composeLogic.ts`: the templates, `applyMode`, the receipts' and groups' words, and Mode, To and Send. Only the lazy chunks import the module, and evaluating it gives every composer its logic. `state/compose.ts` keeps the signals and what main calls: summon, Ask for changes, a Start chip, the receipts, Cancel and Send now. This saved 0.9 KB.
+- **The toast's and the attention queue's CSS** go to the `alerts-css` chunk (CSS only; `toast.css`, `queue.css`): −2.1 KB of CSS. The toast's two-line title (the polish pass's override) is merged into `.toast b`. The queue's frame rule stays in `shell.css` (`Popover.test.tsx` holds its caps). Their JS stays in main: the tests open them synchronously, and the toast's region is a live region that must be in the page.
+- **No modulepreload polyfill** (`build.modulePreload.polyfill: false`): WebView2 preloads modules itself. This saved 0.3 KB.
+
+**Preloaded on idle:** only `alerts-css`. main.ts requests it once, in the first idle time after startup. The toast and the queue also request it as they show. Every other chunk loads on first use. `src/lazy.main.test.ts` checks this: the radar's chunk is absent until a collision; the composer's logic until Message team; `alerts-css` until the idle time or the first toast. No new timer was added.
+
+**Mutants (9, all killed):** RailCollision statically in main; Tauri's `Window` back in main; the radar loaded at startup; `alerts-css` loaded at once and not on idle; `alerts-css` never preloaded; the toast never asking for its CSS; the rail ignoring the loaded chunk; the composer's logic never given; `blocked` coalescing a null (not blocked) into "loading".
+
+**Not done, for a later lane:**
+- Customize, the split menus, the brief and the queue's JS (about 3 KB gzip together). main-level tests open them synchronously, so they stay in main unless those tests wait.
+- WebGL's addon (about 30 KB gzip). It is the first paint's renderer.
+
 ---
 
 ## Size

@@ -29,7 +29,7 @@ import { clockTime, projectName } from './names';
 import { rectOf } from './Popover';
 import { Glyph } from './StateBadge';
 import { ReviewMarkWords, ReviewSlot, reviewable } from './ReviewSlot';
-import { RailCollision } from './RailCollision';
+import { radarChunk } from './radar-lazy';
 // Peek (the Spy plan, Task 6): the card's Peek button and Space.
 import { PeekButton, peekKey } from './PeekLayer';
 
@@ -157,6 +157,7 @@ function SessionCard({ store, actions, facts, view, shown }: Props & { facts: Se
   const state = view?.state ?? 'starting';
   const word = view?.word ?? 'Starting';
   const menuOpen = store.overlay.value?.kind === 'session' && store.overlay.value.session === facts.id;
+  const radar = radarChunk.value;
   const kind = programLabel(facts.program);
   // The topic the agent set (its title in words), if it is not the supervisor's own title.
   const topic = titleWords(view?.title);
@@ -248,8 +249,8 @@ function SessionCard({ store, actions, facts, view, shown }: Props & { facts: Se
         </button>
         <PeekButton actions={actions} facts={facts} />
       </div>
-      {/* The collision radar's line (RailCollision.tsx): absent while it collides in nothing. */}
-      <RailCollision store={store} actions={actions} session={facts.id} />
+      {/* The collision radar's line (RailCollision.tsx, in the radar's lazy chunk): absent while it collides in nothing. */}
+      {radar && <radar.RailCollision store={store} actions={actions} session={facts.id} />}
       {expanded && <ReviewSlot store={store} actions={actions} facts={facts} back={openBtn} />}
       <Kids facts={facts} kids={kids} lead={lead} open={open} />
     </li>

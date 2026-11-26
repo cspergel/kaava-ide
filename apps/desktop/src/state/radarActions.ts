@@ -39,21 +39,8 @@ export function parseRadarActionMsg(m: Record<string, unknown>): RadarActionServ
   }
 }
 
-/** Why Interrupt didn't type, in words (the toast's). */
-export function refusedWords(name: string, reason: ReceiptReason): string {
-  switch (reason) {
-    case 'not_working':
-      return `${name} isn't working: nothing to interrupt, and Esc at its prompt would clear what's typed there.`;
-    case 'needs_you':
-      return `${name} is waiting for you: answer it first. Esc there would answer its question.`;
-    case 'settling':
-      return `${name} is changing state: try again in a moment.`;
-    case 'ended':
-      return `${name} has ended.`;
-    default:
-      return `${name} can't take an Esc now: nothing was sent.`;
-  }
-}
+// Why Interrupt didn't type, in words: state/collisionViews.ts `refusedWords` (only the banner's
+// chunk says it).
 
 // ---- Q9: Interrupt is confirmed once per session, and the user can turn the question off. ----
 

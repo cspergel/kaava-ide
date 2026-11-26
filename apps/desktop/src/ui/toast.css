@@ -1,0 +1,27 @@
+/* The toast (ui/Alerts.tsx and the forecaster's ui/UsageToast.tsx): bottom right, as wide as the rail;
+   rises once; never takes focus. The alerts' CSS chunk's (ui/alerts-css.ts), never in the main CSS (K7). */
+.toast {
+  position: fixed; z-index: 30; right: 17px; bottom: calc(var(--k-size-statusbar) + 17px);
+  width: calc(var(--k-size-rail) - 26px);
+  display: grid; grid-template-columns: 34px minmax(0, 1fr); align-items: start; gap: 0 var(--k-space-6);
+  padding: var(--k-space-6) var(--k-space-5) var(--k-space-5) var(--k-space-6); border-radius: var(--k-radius-lg);
+  background: var(--k-surface-3); border: 1px solid var(--k-border-default); box-shadow: var(--hl), var(--k-shadow-3); color: var(--k-text-primary);
+  animation: k-rise var(--k-dur-base) var(--k-ease-out);
+}
+@media (max-width: 1599.98px) { .toast { width: calc(284px - 26px); } }
+/* In Focus there is no rail: the toast sits bottom right over the stage (DESIGN §3). */
+.app[data-layout="focus"] ~ #overlays .toast { width: 340px; right: 28px; bottom: calc(var(--k-size-statusbar) + 26px); }
+.toast-ico { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; }
+.toast-ico .i { width: 18px; height: 18px; stroke-width: 1.75; }
+.toast-ico.needsYou { background: var(--k-status-attention); color: var(--k-status-on-attention); }
+.toast-ico.failed { background: var(--k-status-error-row); }
+.toast-ico.done { background: var(--k-status-done-row); color: var(--k-status-done); }
+.toast .tx { padding-top: 1px; min-width: 0; }
+/* The title wraps to two lines instead of cutting the session's name (the polish pass). */
+.toast b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-weight: var(--k-fw-semibold); white-space: normal; overflow: hidden; text-overflow: ellipsis; }
+.toast small { display: block; color: var(--k-text-secondary); font-size: var(--k-fs-sm); margin-top: var(--k-space-1); }
+.toast .acts { grid-column: 2 / -1; display: flex; align-items: center; gap: var(--k-space-3); margin-top: var(--k-space-5); }
+.toast .acts .btn { height: 28px; font-size: var(--k-fs-sm); padding: 0 var(--k-space-6); }
+.toast .more { margin-left: auto; margin-right: var(--k-space-3); font-size: var(--k-fs-xs); color: var(--k-text-muted); }
+@keyframes k-rise { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }

@@ -140,6 +140,25 @@ fn a_review_of_a_real_session_follows_its_repository() {
     let other = Index(id + 1, index.1.clone());
     let r = review::review(&m, &hub, &other, id, AT + 6).unwrap();
     assert!(r.changes.edited.is_empty() && r.changes.untracked.iter().any(|u| u.path == "mine.rs"), "another session's touches claimed");
+    // The Spy plan's Task 11: a test run this session made in the window is its review's check
+    // (a cached review is built again for it); another session's is not.
+    assert!(r.checks.is_empty(), "no run seen: none");
+    use kaava_supervisor::checks::{Kind, Outcome, Run};
+    let run = |call: &str, at: u64, state| Run {
+        call: call.into(),
+        kind: Kind::Tests,
+        runner: "cargo test".into(),
+        command: "cargo test".into(),
+        cwd: Some(repo.path.to_string_lossy().into_owned()),
+        started: Some(at),
+        ended: Some(at + 1),
+        outcome: Outcome { state, passed: Some(2), failed: Some(1), total: None },
+    };
+    m.checks().record(id, &[run("t1", AT + 7, kaava_ipc::CheckState::Failed)]);
+    m.checks().record(id + 1, &[run("t2", AT + 8, kaava_ipc::CheckState::Passed)]);
+    let r = review::review(&m, &hub, &other, id, AT + 9).unwrap();
+    assert_eq!(r.checks.iter().map(|c| (c.check.session_id, c.check.state, c.check.failed)).collect::<Vec<_>>(), [(id, kaava_ipc::CheckState::Failed, Some(1))]);
+    assert!(r.risks.iter().any(|k| k.kind == kaava_ipc::review::RiskKind::ChecksFailed), "{:?}", r.risks);
     m.kill_all();
 }
 
@@ -311,7 +330,12 @@ async fn a_tab_is_unreviewed_then_reviewed_then_unreviewed_after_a_new_turn_and_
     assert_eq!(review.window.base_kind, Some(kaava_ipc::review::BaseKind::Checkpoint));
     assert_eq!((review.asked.first.as_deref(), review.asked.missing), (None, None), "the prompt came before the Approve");
     assert_eq!(review.changes.place, kaava_ipc::review::Place::Shared);
-    assert!(review.changes.edited.is_empty() && review.checks.is_empty(), "{review:?}");
+    assert!(review.changes.edited.is_empty(), "{review:?}");
+    // The Spy plan's Task 11 (this assertion said `checks.is_empty()` while checks were never
+    // filled): the fake's `cargo test` after the Approve is this review's check, passed from its
+    // exit (`is_error: false`), with no counts (its output prints no summary).
+    let seen: Vec<_> = review.checks.iter().map(|c| (c.check.session_id, c.check.runner.as_str(), c.check.state, c.check.passed, c.edits_after)).collect();
+    assert_eq!(seen, [(id, "cargo test", kaava_ipc::CheckState::Passed, None, 0)], "{review:?}");
     r.send(&ClientMsg::ReviewClose { session_id: id }).await;
 
     // A `/clear`: a new conversation in the tab. The old Approve covers nothing of it: the window

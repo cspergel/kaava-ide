@@ -20,6 +20,9 @@
 //! 4. **What:** one `status --porcelain=v2 --branch` (git.rs: `--no-optional-locks`, no
 //!    housekeeping), the state files read directly (a merge, a rebase…), `FETCH_HEAD`'s time.
 //!    A `repo` message goes to each folder's watchers only when something but the time changed.
+//!    Its build and test facts come from the checks' book ([`RepoHub::use_checks`]: runs the tabs
+//!    made, never one Kaava ran); a run seen sends the cached state again with them
+//!    ([`RepoHub::checks_changed`], no git), and a change notice makes earlier runs stale.
 //! 5. **The safety poll,** for a missed event: 60 s for the folder a client shows, 5 min for the
 //!    others, none for a client that is minimized. It spawns nothing unless `HEAD`'s or the index's
 //!    time moved since the last status.
@@ -204,6 +207,8 @@ struct Core {
     on_status: Mutex<Option<StatusHook>>,
     on_path: std::sync::OnceLock<PathHook>,
     on_change: std::sync::OnceLock<ChangeHook>,
+    /// The build and test runs seen (the Spy plan, Task 11).
+    checks: std::sync::OnceLock<Arc<crate::checks::book::Book>>,
 }
 
 #[derive(Default)]
@@ -302,7 +307,7 @@ impl RepoHub {
     }
 
     pub fn with(git: Arc<dyn Git>, hides: Hides, timing: Timing) -> Self {
-        let core = Arc::new(Core { hub: Mutex::default(), cv: Condvar::new(), git, hides, timing, stats: Stats::default(), on_status: Mutex::default(), on_path: std::sync::OnceLock::new(), on_change: std::sync::OnceLock::new() });
+        let core = Arc::new(Core { hub: Mutex::default(), cv: Condvar::new(), git, hides, timing, stats: Stats::default(), on_status: Mutex::default(), on_path: std::sync::OnceLock::new(), on_change: std::sync::OnceLock::new(), checks: std::sync::OnceLock::new() });
         Self { core, fs: Arc::new(FsWatcher::new()) }
     }
 
@@ -325,6 +330,29 @@ impl RepoHub {
     /// second hook is ignored).
     pub fn on_change(&self, hook: ChangeHook) {
         let _ = self.core.on_change.set(hook);
+    }
+
+    /// From now on, each state's build and test facts come from `book`, and each worktree change
+    /// notice is told to it (its runs before go stale). Set once (a second book is ignored).
+    pub fn use_checks(&self, book: Arc<crate::checks::book::Book>) {
+        let _ = self.core.checks.set(book);
+    }
+
+    /// The runs seen in the worktree at `root` changed: its cached state is sent again with them,
+    /// if they differ (no git run).
+    pub fn checks_changed(&self, root: &Path) {
+        let Some(book) = self.core.checks.get() else { return };
+        let key = fold(root);
+        let mut h = self.core.lock();
+        let Some(w) = h.wts.get_mut(&key) else { return };
+        let Some(Some(state)) = w.result.as_mut() else { return };
+        let checks = book.checks(&w.place.root);
+        if state.checks == checks {
+            return;
+        }
+        state.checks = checks;
+        let state = Some(state.clone());
+        self.core.send(&mut h, &key, &state);
     }
 
     /// The file watcher's own counters (events seen, kept, wakes, overflows).
@@ -880,7 +908,7 @@ impl Core {
                 fetched_at: fetched_at(&place.git_dir, &place.common),
                 dirty: s.dirty,
                 op: op(&place.git_dir),
-                checks: Default::default(),
+                checks: self.checks.get().map(|b| b.checks(&place.root)).unwrap_or_default(),
                 checked_at: unix_ms(SystemTime::now()),
             }
         });
@@ -912,6 +940,13 @@ impl Core {
     /// A change notice from a watch of worktree `key` (on the watch thread). `tree`: the watch is
     /// one of the root's tree, at this path, and holds folders the others watch (not recursive).
     fn event(&self, key: &str, tree: Option<(&str, bool)>, bits: u32) {
+        // A worktree file changed: the runs that ended before are stale (the status this notice
+        // runs sends it).
+        if bits & (super::WORKTREE | OVERFLOW) != 0
+            && let Some(book) = self.checks.get()
+        {
+            book.changed(key, unix_ms(SystemTime::now()));
+        }
         let mut h = self.lock();
         if let (Some((path, container)), Some(w)) = (tree, h.wts.get_mut(key)) {
             if bits & GONE != 0 {
@@ -1856,5 +1891,58 @@ mod tests {
         assert_eq!(common, r.path().join(".git"));
         assert_eq!(out.as_deref(), Some("# branch.head main\n1 .M N... 100644 100644 100644 a b src/a.rs\n"));
         assert!(before <= began && began + 50 <= told, "began {began}, told {told}: the start is taken before git runs");
+    }
+
+    /// The Spy plan's Task 11: a run seen in a watched worktree is sent at once with its cached
+    /// state (no git); a worktree file written after it runs a status that says it is stale; a run
+    /// in a folder no one watches sends nothing.
+    #[test]
+    fn a_run_seen_is_sent_with_the_cached_state_and_goes_stale_after_a_change() {
+        use crate::checks::{Kind, Outcome, Run, book::Book};
+        let git = Arc::new(FakeGit::default());
+        let r = repo(&git);
+        let h = Arc::new(hub(&git, fast()));
+        let book = Book::new();
+        h.use_checks(Arc::clone(&book));
+        let hw = Arc::downgrade(&h);
+        book.on_change(Arc::new(move |root: &Path| {
+            if let Some(h) = hw.upgrade() {
+                h.checks_changed(root);
+            }
+        }));
+        let b = backlog();
+        h.watch(&b, &path_of(&r)).unwrap();
+        assert!(first_repo(&b)["repo"].get("checks").is_none(), "no run seen: no checks");
+        until("the first status's end", || (git.count("status") == 1 && !h.core.lock().wts.values().any(|w| w.busy)).then_some(()));
+        let ended = unix_ms(SystemTime::now()) - 10_000;
+        let run = |cwd: &Path| Run {
+            call: "toolu_A".into(),
+            kind: Kind::Tests,
+            runner: "cargo test".into(),
+            command: "cargo test".into(),
+            cwd: Some(cwd.to_string_lossy().into_owned()),
+            started: Some(ended - 5_000),
+            ended: Some(ended),
+            outcome: Outcome { state: crate::checks::CheckState::Passed, passed: Some(3), failed: Some(0), total: None },
+        };
+        book.record(4, &[run(&r.path().join("src"))]);
+        let m = until("the run's message", || repos(&b).into_iter().next());
+        let t = &m["repo"]["checks"]["tests"];
+        assert_eq!((t["state"].as_str(), t["passed"].as_u64(), t["session_id"].as_u64(), t["stale"].as_bool()), (Some("passed"), Some(3), Some(4), Some(false)), "{m}");
+        assert_eq!(git.count("status"), 1, "sent from the cache: no git run");
+        // The same run again: nothing new to send.
+        book.record(4, &[run(&r.path().join("src"))]);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(repos(&b).is_empty(), "an unchanged check sent again");
+        // A worktree file written after it: the status that change runs says stale.
+        std::fs::write(r.path().join("src").join("a.rs"), "fn a() {}").unwrap();
+        let m = until("the stale status", || repos(&b).into_iter().find(|m| m["repo"]["checks"]["tests"]["stale"] == true));
+        assert_eq!(m["repo"]["checks"]["tests"]["state"], "passed", "stale, still what it was");
+        // A run in a repository no one watches: nothing sent.
+        let other = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(other.path().join(".git")).unwrap();
+        book.record(4, &[run(other.path())]);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(repos(&b).is_empty());
     }
 }
