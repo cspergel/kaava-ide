@@ -199,7 +199,9 @@ export type ClientMsg =
   // The review cards (FEATURE_REVIEW): review.ts.
   | ReviewClientMsg
   // Peek (FEATURE_PEEK): peek.ts.
-  | PeekClientMsg;
+  | PeekClientMsg
+  // The composer (FEATURE_COMPOSE): compose.ts.
+  | ComposeClientMsg;
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
@@ -227,7 +229,9 @@ export type ServerMsg =
   // The review cards (FEATURE_REVIEW): review.ts.
   | ReviewServerMsg
   // Peek (FEATURE_PEEK): peek.ts.
-  | PeekMsg;
+  | PeekMsg
+  // The composer (FEATURE_COMPOSE): compose.ts.
+  | ReceiptMsg;
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
