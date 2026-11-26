@@ -245,6 +245,17 @@ As the review plan (§5): scratch state and Claude folders, `KAAVA_TEST=1`, `$en
   - `also_by`: other sessions in the same folder, ended ones included;
   - `also_elsewhere`: the same repository-relative path in another worktree of the repository.
 - **X5 is not met at its worst case.** 20 sessions × 2 000 distinct files is about **6.5 MiB** by the index's own estimate (`heap_bytes`), against the 4 MiB budget. The weight is the table's power-of-two buckets plus a heap path and a touch list per file. The test holds it under 7 MiB. Two ways to meet 4 MiB: a per-session cap of about 1 200 files, or a string arena with inline touches (about 1 h).
+
+  **As built, X5 (2026-11-26): met, with the 2 000-file cap kept.** 20 × 2 000 files now hold **3.77 MiB** (3 951 699 bytes, counted by an allocator), down from 6.54 MiB (6 860 858 bytes) counted the same way.
+  - **Layout** (`radar/index.rs`): the files are a dense list of 56-byte slots. Each slot holds the first touch inline (more go on the heap), its root as a `u32`, and its path as an offset into one shared string of `\0`-ended paths.
+  - **The table** is `hashbrown::HashTable<u32>`: 5 bytes a bucket, slot numbers only. Hashbrown 0.15.5 was already in the lock. A file's id is still the hash of its folded full path, but it isn't stored: it's computed again from the slot (root's fold, then the path folded char by char, FNV-1a with a splitmix finaliser), so no full path is built for a lookup.
+  - **Disk notes** live in a side map, keyed by the file's id.
+  - **Growth:** the slots and the paths grow by an eighth, not by doubling. A removed slot takes the last one's place, and its table entry is re-pointed. The paths are rewritten once 64 KiB, and half of them, are paths of files gone.
+  - **The view `Entry<'_>`** keeps the old fields (`root`, `touches`, `disk`, `path()`), so callers changed by three lines: two `for t in e.touches` in `model.rs` and one `e.disk` in a `disk.rs` test.
+  - **Tests:**
+    - `tests/radar_memory.rs` counts the real bytes at the worst case (≤ 4 MiB, with the estimate within 10 %) and the cost per file at 1, 5, 13 and 40 sessions.
+    - `index.rs`'s X5 test is tightened to 4 MiB.
+    - A churn test, 40 rounds of 1 000 files edited and then committed, checks that the paths are given back and every kept file is still found and spelled as before.
 - **Tests:** `radar/path_key.rs` (CR4's spellings, `..` at the root, `cwd` resolution, the innermost worktree), `radar/status.rs`, `radar/index.rs` (lead and child, keyed to its own worktree, the clean rule's edges, the file history after a clean status, failed edits, the 2 000-file fold, 64 touchers, forget and remove, `touched_files`, X5), `tests/radar_touch.rs` (the fixture's `Write` and `file-history-delta`; only edit tools write; the Reader's touches, a child's own `cwd`, a restart; the radar fed end to end).
 
 ### Task 3: Disk changes against the index (L2)
