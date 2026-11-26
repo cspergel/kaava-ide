@@ -374,6 +374,36 @@ describe('the guard acts on its own window only (scripts/ui-perf.ps1)', () => {
     expect(step).toMatch(/if \(\$still\) \{[\s\S]*?Stop-Process -Id \$g\.Pid -Force/);
     expect(script.match(/Stop-Process -Id ([^ ]+)/g)?.every((m) => /\$(g\.Pid|p\.Id|sup\.Id|dp\.Id)/.test(m)), 'only processes the run started').toBe(true);
   });
+  it('stops checking a window once its desktop has exited or the window is no longer the run\'s (no reports about a dead window)', () => {
+    const step = script.slice(script.indexOf('function Step-Guard'), script.indexOf('function Watch-Guard'));
+    const recheck = step.slice(step.indexOf('} elseif ('));
+    expect(recheck).toMatch(/^\} elseif \(-not \$g\.Gone -and /);
+    const gone = recheck.indexOf('if ($g.P.HasExited -or -not [UiPerf.User32]::OwnedBy($g.Handle, $g.Pid)) {');
+    expect(gone).toBeGreaterThan(0);
+    expect(recheck.slice(gone)).toMatch(/^[^\n]*\{\n\s+\$g\.Gone = \$true/);
+    // The moves and the style check come only after it, in its else.
+    const otherwise = recheck.indexOf('} else {', gone);
+    expect(otherwise).toBeGreaterThan(gone);
+    for (const later of ['came back on screen', '::MoveAway(', '::MakeToolWindow(']) expect([later, recheck.indexOf(later) > otherwise]).toEqual([later, true]);
+    expect(script).toMatch(/Killed = \$false\n\s+# [^\n]*\n\s+Gone = \$false/);
+  });
+  it('deactivating never shows a window that was hidden, and a window found in front is described (read-only) in the log', () => {
+    const deactivate = native.slice(native.indexOf('public static int Deactivate('), native.indexOf('const int GWL_EXSTYLE'));
+    expect(deactivate).toMatch(/bool wasShown = IsWindowVisible\(ours\);\n\s+ShowWindow\(ours, 0\);[^\n]*\n\s+if \(wasShown\) ShowWindow\(ours, 4\);/);
+    const step = script.slice(script.indexOf('function Step-Guard'), script.indexOf('function Watch-Guard'));
+    expect(step).toMatch(/if \(\$front\) \{\n\s+"  in front at [^\n]*\[UiPerf\.User32\]::Describe\(\$fg, \$g\.Handle\)/);
+    const describe = native.slice(native.indexOf('public static string Describe('));
+    expect(describe.slice(0, describe.indexOf('\n}'))).not.toMatch(/ShowWindow|SetWindowPos|SetWindowLongPtr/);
+  });
+  it('launches the desktop with KAAVA_HARNESS_WINDOW (off every monitor), the name lib.rs reads, set only around the launch', () => {
+    const lib = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+    expect(lib).toContain('const HARNESS_WINDOW: &str = "KAAVA_HARNESS_WINDOW";');
+    const set = script.indexOf('$env:KAAVA_HARNESS_WINDOW = "$(Get-AwayX),$(Get-AwayY)"');
+    const launch = script.indexOf("$p = Start-Process -FilePath (Join-Path $binDir 'kaava-desktop.exe') -PassThru");
+    const unset = script.indexOf('Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER, Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, Env:KAAVA_HARNESS_WINDOW');
+    expect([set > 0, launch > set, unset > launch]).toEqual([true, true, true]);
+    expect(script.match(/\$env:KAAVA_HARNESS_WINDOW =/g)).toHaveLength(1);
+  });
   it('each poll takes every new window of the run (hidden ones too) off the monitors and out of the taskbar, and logs whether one is on a monitor', () => {
     const step = script.slice(script.indexOf('function Step-Guard'), script.indexOf('function Watch-Guard'));
     expect(step).toContain('::TameNew($g.Pid, (Get-AwayX), (Get-AwayY))');

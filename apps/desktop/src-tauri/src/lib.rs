@@ -215,6 +215,42 @@ struct Placing {
     tracker: Mutex<placement::Tracker>,
 }
 
+/// Set by the UI perf harness (scripts/ui-perf.ps1) for the desktop it launches: `<x>,<y>`, a
+/// place past every monitor. The window is then built already shown there without being activated,
+/// unfocusable and off the taskbar ([`harness_window`]), and never placed or shown again: a
+/// measured window can never take the foreground or appear on a monitor, even before the harness's
+/// guard first sees it. Honoured only by the harness's own build ([`HARNESS_IDENTIFIER`]): never by
+/// the user's Kaava or the user's test copy (`ai.kaava.desktop.g7test`), and not when unset, as in
+/// every normal launch.
+const HARNESS_WINDOW: &str = "KAAVA_HARNESS_WINDOW";
+
+/// The harness's identifier (ui-perf.ps1 `-Identifier`'s default): the only build that honours
+/// [`HARNESS_WINDOW`].
+const HARNESS_IDENTIFIER: &str = "ai.kaava.desktop.perftest";
+
+/// Where [`HARNESS_WINDOW`] puts the window: two finite numbers `x,y`, for the harness's identifier
+/// only; otherwise `None` (the normal launch).
+fn harness_at(value: Option<&str>, identifier: &str) -> Option<(f64, f64)> {
+    if identifier != HARNESS_IDENTIFIER {
+        return None;
+    }
+    let (x, y) = value?.split_once(',')?;
+    let (x, y) = (x.trim().parse::<f64>().ok()?, y.trim().parse::<f64>().ok()?);
+    (x.is_finite() && y.is_finite()).then_some((x, y))
+}
+
+/// The harness's window: built visible and unfocused, which tao shows with `SW_SHOWNOACTIVATE`
+/// (a window built hidden and shown later is shown with `SW_SHOW`, which activates it);
+/// unfocusable, so tao keeps `WS_EX_NOACTIVATE` through every later style change; off the taskbar;
+/// at `at`.
+fn harness_window(config: &mut WindowConfig, at: (f64, f64)) {
+    config.visible = true;
+    config.focus = false;
+    config.focusable = false;
+    config.skip_taskbar = true;
+    (config.x, config.y) = (Some(at.0), Some(at.1));
+}
+
 /// Shows the window, once: the first of `place_window` and the [`PLACE_WAIT`] fallback.
 fn show_once(window: &tauri::WebviewWindow) {
     let placing = window.state::<Placing>();
@@ -471,6 +507,13 @@ fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
     // Built hidden: shown once, already where it was last (`place_window`), so it never flashes at
     // its default place first.
     config.visible = false;
+    // Launched by the UI perf harness: shown at once, not activated, past every monitor, and never
+    // placed or shown again (HARNESS_WINDOW). A normal launch never has it.
+    let harness = harness_at(std::env::var(HARNESS_WINDOW).ok().as_deref(), &app.config().identifier);
+    if let Some(at) = harness {
+        harness_window(&mut config, at);
+        app.state::<Placing>().shown.store(true, Ordering::SeqCst);
+    }
     // Clipboard reads (right-click paste, `navigator.clipboard.readText`) without a prompt. No
     // general autofill (on by default in WebView2): it would offer suggestions on xterm.js's textarea.
     let window = WebviewWindowBuilder::from_config(app, &config)?.enable_clipboard_access().general_autofill_enabled(false).build()?;
@@ -1001,6 +1044,42 @@ mod tests {
         assert!(!opens_system_menu(0, 0x20, false), "a plain Space");
         assert!(!opens_system_menu(1, 0x20, false), "a key up");
         assert!(!opens_system_menu(3, 0x20, false), "a system key up");
+    }
+
+    /// The harness's launch (`KAAVA_HARNESS_WINDOW=<x>,<y>`): only two finite numbers, and only for
+    /// the harness's own identifier; without it (the user's launch) nothing changes.
+    #[test]
+    fn the_harness_window_is_read_only_from_two_numbers_and_only_for_the_harness_identifier() {
+        const SCRATCH: &str = "ai.kaava.desktop.perftest";
+        assert_eq!(SCRATCH, HARNESS_IDENTIFIER);
+        assert_eq!(harness_at(Some("5520,-8"), SCRATCH), Some((5520.0, -8.0)));
+        assert_eq!(harness_at(Some(" 5520 , 0 "), SCRATCH), Some((5520.0, 0.0)));
+        for other in ["ai.kaava.desktop", "ai.kaava.desktop.g7test", "ai.kaava.desktop.perftest2", "ai.kaava.desktop.perftes", "AI.KAAVA.DESKTOP.PERFTEST", ""] {
+            assert_eq!(harness_at(Some("5520,0"), other), None, "{other:?} ignores it");
+        }
+        let (config, _) = config();
+        assert_eq!(harness_at(Some("5520,0"), &config.identifier), None, "the user's own Kaava (tauri.conf.json) ignores it");
+        for bad in ["", "1", "1,2,3", "x,1", "1,", "NaN,0", "inf,0", "0,-inf"] {
+            assert_eq!(harness_at(Some(bad), SCRATCH), None, "{bad:?}");
+        }
+        assert_eq!(harness_at(None, SCRATCH), None, "not launched by the harness");
+    }
+
+    /// Under the harness the window is built already shown without being activated (tao shows a
+    /// window built visible and unfocused with SW_SHOWNOACTIVATE), unfocusable (tao then keeps
+    /// WS_EX_NOACTIVATE through every later style change), off the taskbar and at the harness's
+    /// place past every monitor; nothing else of the window changes.
+    #[test]
+    fn the_harness_window_is_shown_without_activation_off_every_monitor() {
+        let (_, normal) = config();
+        let mut w = normal.clone();
+        w.visible = false; // as open_main_window builds it
+        harness_window(&mut w, (5520.0, -8.0));
+        assert_eq!((w.visible, w.focus, w.focusable, w.skip_taskbar, w.x, w.y), (true, false, false, true, Some(5520.0), Some(-8.0)));
+        assert!(normal.focus && normal.focusable && !normal.skip_taskbar, "the user's launch: focused, focusable, on the taskbar");
+        let mut rest = w.clone();
+        (rest.visible, rest.focus, rest.focusable, rest.skip_taskbar, rest.x, rest.y) = (normal.visible, normal.focus, normal.focusable, normal.skip_taskbar, normal.x, normal.y);
+        assert_eq!(rest, normal, "only those fields change");
     }
 
     #[test]

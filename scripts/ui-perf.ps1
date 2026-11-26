@@ -221,6 +221,7 @@ Add-Type -Namespace UiPerf -Name User32 -ErrorAction SilentlyContinue -MemberDef
 [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern System.IntPtr SetWindowLongPtr(System.IntPtr h, int i, System.IntPtr v);
 [DllImport("user32.dll")] static extern bool IsWindowVisible(System.IntPtr h);
 [DllImport("user32.dll")] static extern System.IntPtr MonitorFromRect(ref RECT r, uint flags);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(System.IntPtr h, System.Text.StringBuilder s, int n);
 public delegate bool EnumWindowsProc(System.IntPtr h, System.IntPtr l);
 [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc f, System.IntPtr l);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, out RECT r);
@@ -268,8 +269,9 @@ static bool Away(uint ourPid) { System.IntPtr h; return ForegroundPid(out h) != 
 /// guard then stops the run's desktop).
 public static int Deactivate(System.IntPtr ours, uint ourPid) {
   if (!OwnedBy(ours, ourPid)) return -1;
+  bool wasShown = IsWindowVisible(ours);
   ShowWindow(ours, 0); // SW_HIDE: no longer active
-  ShowWindow(ours, 4); // SW_SHOWNOACTIVATE: shown where it was (off screen), not activated
+  if (wasShown) ShowWindow(ours, 4); // SW_SHOWNOACTIVATE: shown where it was (off screen), not activated; a hidden one stays hidden
   return Away(ourPid) ? 1 : -1;
 }
 
@@ -337,6 +339,19 @@ public static bool MoveAway(System.IntPtr ours, uint ourPid, int x, int y) {
 
 /// Whether any visible top-level window of process `pid` overlaps a monitor (a window the user
 /// could see or click), read-only.
+/// What window `h` is, read-only, for the log when one of the run's windows is found in front:
+/// its handle and class, whether it is the run's main window `main`, shown or hidden, its extended
+/// style (WS_EX_NOACTIVATE 0x08000000, WS_EX_TOOLWINDOW 0x80, WS_EX_APPWINDOW 0x40000) and its rectangle.
+public static string Describe(System.IntPtr h, System.IntPtr main) {
+  var cls = new System.Text.StringBuilder(256);
+  GetClassName(h, cls, cls.Capacity);
+  RECT r;
+  GetWindowRect(h, out r);
+  return string.Format("window 0x{0:x} class {1} ({2}), {3}, ex-style 0x{4:x}, at {5},{6} {7}x{8}", h.ToInt64(), cls,
+    h == main ? "the main window" : "not the main window", IsWindowVisible(h) ? "shown" : "hidden",
+    GetWindowLongPtr(h, GWL_EXSTYLE).ToInt64(), r.L, r.T, r.R - r.L, r.B - r.T);
+}
+
 public static bool OnAMonitor(uint pid) {
   bool seen = false;
   EnumWindows(delegate (System.IntPtr h, System.IntPtr l) {
@@ -386,6 +401,8 @@ function New-Guard($p) {
     Steps = @{ 1 = 0; -1 = 0 }
     # The guard stopped the desktop: it could not be taken out of the front.
     Killed = $false
+    # The window is gone (its desktop exited, or the handle is no longer the run's): no more checks of it.
+    Gone = $false
   }
 }
 
@@ -411,6 +428,7 @@ function Step-Guard($g, [string]$phase) {
   # every monitor and out of the taskbar.
   [void][UiPerf.User32]::TameNew($g.Pid, (Get-AwayX), (Get-AwayY))
   if ($front) {
+    "  in front at $([int]($g.Clock.Elapsed.TotalMilliseconds)) ms ($phase): $([UiPerf.User32]::Describe($fg, $g.Handle))"
     $step = [UiPerf.User32]::Deactivate($fg, $g.Pid)
     $g.Steps[$step]++
     $fg2 = [IntPtr]::Zero
@@ -433,16 +451,21 @@ function Step-Guard($g, [string]$phase) {
       [void][UiPerf.User32]::MakeToolWindow($g.Handle, $g.Pid)
       $g.AwayAt = $g.Clock.Elapsed.TotalMilliseconds
     }
-  } elseif ($g.Clock.Elapsed.TotalMilliseconds - $g.AwayAt -ge 1000) {
+  } elseif (-not $g.Gone -and $g.Clock.Elapsed.TotalMilliseconds - $g.AwayAt -ge 1000) {
     $g.AwayAt = $g.Clock.Elapsed.TotalMilliseconds
-    $r = New-Object UiPerf.User32+RECT
-    [void][UiPerf.User32]::GetWindowRect($g.Handle, [ref]$r)
-    $x = Get-AwayX
-    if ([UiPerf.User32]::IsIconic($g.Handle) -or $r.L -lt $x) {
-      [void][UiPerf.User32]::MoveAway($g.Handle, $g.Pid, $x, (Get-AwayY))
-      "  the window came back on screen or minimized at $([int]($g.AwayAt / 1000)) s: moved away again"
+    if ($g.P.HasExited -or -not [UiPerf.User32]::OwnedBy($g.Handle, $g.Pid)) {
+      $g.Gone = $true
+      "  the window is gone at $([int]($g.AwayAt / 1000)) s (its desktop exited): no more checks of it"
+    } else {
+      $r = New-Object UiPerf.User32+RECT
+      [void][UiPerf.User32]::GetWindowRect($g.Handle, [ref]$r)
+      $x = Get-AwayX
+      if ([UiPerf.User32]::IsIconic($g.Handle) -or $r.L -lt $x) {
+        [void][UiPerf.User32]::MoveAway($g.Handle, $g.Pid, $x, (Get-AwayY))
+        "  the window came back on screen or minimized at $([int]($g.AwayAt / 1000)) s: moved away again"
+      }
+      if ([UiPerf.User32]::MakeToolWindow($g.Handle, $g.Pid)) { "  the window had lost its tool-window style at $([int]($g.AwayAt / 1000)) s: made a tool window again" }
     }
-    if ([UiPerf.User32]::MakeToolWindow($g.Handle, $g.Pid)) { "  the window had lost its tool-window style at $([int]($g.AwayAt / 1000)) s: made a tool window again" }
   }
 }
 
@@ -572,12 +595,15 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
     # then pauses the tab shown, as when minimized. The window is kept off screen, so occlusion is
     # turned off: the page stays visible.
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port --disable-features=CalculateNativeWinOcclusion"
+    # The desktop builds its window already shown, not activated, not focusable, off the taskbar and
+    # past every monitor (lib.rs HARNESS_WINDOW; a bin older than it ignores this and the guard does it).
+    $env:KAAVA_HARNESS_WINDOW = "$(Get-AwayX),$(Get-AwayY)"
     # The startup case's reference: the wall clock just before the launch (ui-perf-lib startupMs).
     $launchedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $p = Start-Process -FilePath (Join-Path $binDir 'kaava-desktop.exe') -PassThru
     [void]$script:OurPids.Add([uint32]$p.Id)
     $g = New-Guard $p
-    Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER, Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+    Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER, Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, Env:KAAVA_HARNESS_WINDOW
     Watch-Guard $g 'launch' 20000 { $g.Handle -ne [IntPtr]::Zero }
     if ($g.Handle -eq [IntPtr]::Zero) { throw 'the desktop window never appeared' }
     Watch-Guard $g 'settle' ($Settle * 1000) $null
