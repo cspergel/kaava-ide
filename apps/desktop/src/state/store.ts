@@ -12,6 +12,7 @@ import { computed, signal, type ReadonlySignal, type Signal } from '@preact/sign
 import type { BriefInfo, Program, RestoreMode } from '../protocol';
 import type { ToolNow } from '../spy';
 import type { RepoState } from '../repo';
+import type { PeekUi } from '../peek';
 import { storedChoice, type Theme } from '../design/theme';
 import type { TerminalFont } from '../terminalFont';
 import type { TerminalColors, WtSchemes } from '../terminalColors';
@@ -174,6 +175,8 @@ export interface Actions {
   spyDetail(session: SessionId, child: string): void;
   /** Customize → Show the tour: the first-run tour from stop 1, whether or not it was seen (src/tour). */
   showTour?(): void;
+  /** Peek and the preview grid (peek.ts; the Spy plan, Task 6), when the app has them. */
+  peek?: PeekUi;
 }
 
 /** Where a popover hangs from: its trigger's box (getBoundingClientRect), or none (the toast's corner). */

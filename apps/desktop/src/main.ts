@@ -50,6 +50,11 @@ import { BRANCH } from './ui/icons';
 import { FALLBACK_FONT, fontOptions, isTerminalFont, sameFont, type TerminalFont } from './terminalFont';
 import { CLAUDE_HINT_KEY, TERMINAL_COLORS_KEY, resolveColors, schemesOf, storedTerminalColors, type ResolvedColors, type TerminalColors } from './terminalColors';
 import { TOUR_SEEN, firstLaunch, loadTour, tourGate } from './tour/gate';
+// Peek and the preview grid (the Spy plan, Task 6).
+import { h, render } from 'preact';
+import { FEATURE_PEEK, PeekHub, PeekUi, bindTabPeek } from './peek';
+import { GridLayer, PeekLayer } from './ui/PeekLayer';
+import { rectOf } from './ui/Popover';
 
 /** What ensure_supervisor and find_supervisor return: the endpoint's port and token, nothing else. */
 interface Connection {
@@ -721,7 +726,13 @@ function createTab(info: SessionInfo): Tab {
   });
   tabsEl.appendChild(button);
   // The state glyph and word, kept by one signals effect on this same button.
-  const unbind = bindTabState(tabParts(button, info.program), store, id);
+  const unbindState = bindTabState(tabParts(button, info.program), store, id);
+  // Its Peek: a pointer resting on it, or Space (peek.ts).
+  const unpeek = bindTabPeek(button, id, peekUi, () => store.shown.peek() === id, rectOf);
+  const unbind = (): void => {
+    unbindState();
+    unpeek();
+  };
   button.prepend(chip);
 
   const tab: Tab = { view, term, fit, pane, button, webgl: null, resize, orphan: false, project, activity: false, unbind, drewOutput: false, font: terminalFont, fittedTo: { w: -1, h: -1 }, colorsKey: colors.key, chip: chipNo, inset: '' };
@@ -1231,6 +1242,7 @@ function resume(tab: Tab, start: number, name: string): void {
  */
 document.addEventListener('visibilitychange', () => {
   syncRepos(); // minimized: the supervisor runs nothing for this window's watches
+  peekHub.setHidden(pageHidden()); // and peeks nothing
   for (const tab of shownTabs()) {
     if (!current(tab)) continue;
     const shown = { streaming: tab.view.isStreaming, paused: tab.view.isPaused, alive: tab.view.info.alive };
@@ -1681,6 +1693,7 @@ function onServer(m: ServerMsg): void {
       repoWatch.reset(features.includes(FEATURE_REPO));
       syncRepos(); // the tabs a reconnect kept
       link = 'open';
+      peekHub.reset(features.includes(FEATURE_PEEK));
       setOffline(false);
       apply(policy.welcome(m.supervisor_version, socketToken ?? ''));
       if (features.includes(FEATURE_PERSIST)) {
@@ -1802,6 +1815,9 @@ function onServer(m: ServerMsg): void {
     case 'spy_detail':
       spyIn(m);
       break;
+    case 'peek':
+      peekHub.take(m);
+      break;
     case 'link': {
       const moved = repoWatch.noteLink(m.session_id, m.link.cwd);
       if (links.get(m.session_id) !== m.link.state) {
@@ -1858,6 +1874,7 @@ async function connect(via: Via): Promise<void> {
   watching = false;
   watchingLinks = false;
   watchingSpy = false;
+  peekHub.reset(false);
   ws.addEventListener('open', () => send(msg.hello(token)));
   ws.addEventListener('message', (ev) => {
     if (socket !== ws) return;
@@ -2028,6 +2045,48 @@ const actions: Actions = {
   },
   feed: (event) => store.feed(event),
 };
+
+// ---- Peek and the preview grid (the Spy plan, Task 6; peek.ts, ui/PeekLayer.tsx, ui/Peek.tsx) ----
+// The hub asks the supervisor for the screens the chrome shows, and nothing while none is shown or
+// the window is minimized. The popover is a layer of its own over the window; the grid sits under
+// the stage. Both load their chunk on first use.
+const peekHub = new PeekHub(send);
+const peekUi = new PeekUi(peekHub, document, {
+  read: () => {
+    try {
+      return localStorage.getItem('kaava.previews');
+    } catch {
+      return null;
+    }
+  },
+  write: (v) => {
+    try {
+      localStorage.setItem('kaava.previews', v);
+    } catch {
+      // not remembered: the grid is still on for this run
+    }
+  },
+});
+actions.peek = peekUi;
+{
+  // A Peek never covers the shown terminal while it needs you (any pane of a split).
+  const avoid = (): ReturnType<typeof rectOf> | null => {
+    const ids = store.split.peek()?.panes.map((p) => p.session) ?? [store.shown.peek()];
+    const needs = ids.some((id) => id !== null && store.status.peek().sessions.get(id)?.state === 'needsYou');
+    const el = document.getElementById('terminal');
+    return needs && el ? rectOf(el) : null;
+  };
+  const props = { store, actions, ui: peekUi, theme: () => colors.theme, avoid };
+  const layer = document.createElement('div');
+  layer.id = 'peek-layer';
+  document.body.append(layer);
+  render(h(PeekLayer, props), layer);
+  const grid = document.createElement('div');
+  grid.id = 'previews';
+  grid.className = 'previews';
+  document.querySelector('.work')?.append(grid);
+  render(h(GridLayer, props), grid);
+}
 
 // Under 960 px the sidebar collapses (DESIGN §3); the window's resize refits the terminal anyway.
 const narrowQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 959.98px)') : null;

@@ -390,6 +390,17 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "is_false")]
         minimized: bool,
     },
+
+    // ---- Peek ([`crate::FEATURE_PEEK`]; crates/kaava-ipc/src/peek.rs; the Spy plan, Task 6) ----
+    /// Optional ([`crate::FEATURE_PEEK`]): send this connection [`ServerMsg::Peek`] for session
+    /// `session_id`: one at once, then one whenever its output moved since the last, at most `fps`
+    /// a second (1 to [`crate::MAX_PEEK_FPS`]), none while it is quiet, until `peek_stop`. A second
+    /// start of the same session changes its `fps` (and sends one at once). At most
+    /// [`crate::MAX_PEEKS`] sessions per connection: a start past that is an `error`.
+    PeekStart { session_id: SessionId, fps: u8 },
+    /// Optional ([`crate::FEATURE_PEEK`]): no more `peek` for session `session_id` (a frame already
+    /// on its way may still arrive). No reply.
+    PeekStop { session_id: SessionId },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -567,4 +578,9 @@ pub enum ServerMsg {
     /// repository stands, at once and on each change; `null` when `path` is in no repository (or
     /// git is not installed).
     Repo { path: String, repo: Option<Box<crate::RepoState>> },
+
+    // ---- Peek ([`crate::FEATURE_PEEK`]; crates/kaava-ipc/src/peek.rs; the Spy plan, Task 6) ----
+    /// After [`ClientMsg::PeekStart`]: session `session_id`'s visible screen now (boxed: one of the
+    /// larger messages). A newer one replaces an older one still queued toward the client.
+    Peek { session_id: SessionId, screen: Box<crate::PeekScreen> },
 }

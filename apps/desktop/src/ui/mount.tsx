@@ -16,6 +16,7 @@ import { StatusBar } from './StatusBar';
 import { NewSessionButton, NewSessionMenu, SessionMenu, TerminalStrip } from './TerminalStrip';
 import { PaneHeads } from './PaneHeads';
 import { PaneMenu, PanePicker, SplitButton, SplitMenu, TabMenu } from './SplitMenu';
+import { PreviewsButton } from './PeekLayer';
 import './shell.css';
 
 interface Props {
@@ -148,6 +149,7 @@ export function mountChrome(store: Store, actions: Actions, doc: Document = docu
   at(
     '#tab-actions',
     <>
+      <PreviewsButton {...props} />
       <SplitButton {...props} />
       <NewSessionButton {...props} />
     </>,

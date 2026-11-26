@@ -7,6 +7,7 @@ pub mod engine;
 pub mod environment;
 pub mod git;
 pub mod instance;
+pub mod peek;
 pub mod programs;
 pub mod pty;
 pub mod repo;

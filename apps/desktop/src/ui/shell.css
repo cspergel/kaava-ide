@@ -318,6 +318,9 @@
 .rail .card .row2 .topic::before { content: "· "; color: var(--k-text-muted); }
 .rail .card .more { position: absolute; top: var(--k-space-4); right: var(--k-space-4); width: 28px; height: 28px; opacity: 0; }
 .rail .card:hover .more, .rail .card:focus-within .more, .rail .card .more[aria-expanded="true"] { opacity: 1; }
+/* Peek (the Spy plan, Task 6): its button beside the card's ⋯, shown as ⋯ is. */
+.rail .card .peek-btn { position: absolute; top: var(--k-space-4); right: calc(var(--k-space-4) + 30px); width: 28px; height: 28px; opacity: 0; }
+.rail .card:hover .peek-btn, .rail .card:focus-within .peek-btn, .rail .card .peek-btn[aria-expanded="true"] { opacity: 1; }
 /* Recent activity: an aligned timeline, the time, the glyph and the words; a word never wraps alone. */
 .rail .activity { display: grid; gap: var(--k-space-4); }
 .rail .activity li { display: grid; grid-template-columns: auto 10px minmax(0, 1fr); gap: var(--k-space-4); align-items: center; }

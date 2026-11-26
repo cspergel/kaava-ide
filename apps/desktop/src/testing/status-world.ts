@@ -9,7 +9,7 @@ export type Ev = StatusEvent extends infer E ? (E extends unknown ? Omit<E, 'at'
 
 export interface World {
   store: Store;
-  actions: Actions & Record<keyof Actions, ReturnType<typeof vi.fn>>;
+  actions: Actions & Record<Exclude<keyof Actions, 'peek'>, ReturnType<typeof vi.fn>>;
   key: (name: string) => string;
   /** Applies events, each stamped with the clock's time, and publishes. */
   feed: (...events: Ev[]) => void;

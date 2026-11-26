@@ -26,6 +26,8 @@ import { Icon } from './icons';
 import { clockTime, projectName } from './names';
 import { rectOf } from './Popover';
 import { Glyph } from './StateBadge';
+// Peek (the Spy plan, Task 6): the card's Peek button and Space.
+import { PeekButton, peekKey } from './PeekLayer';
 
 interface Props {
   store: Store;
@@ -169,7 +171,7 @@ function SessionCard({ store, actions, facts, view, shown }: Props & { facts: Se
     <li class={`term-g c${chipColour(facts.chip)}`}>
       <div class={`card${state === 'needsYou' ? ' needs' : ''}`} data-session-card={facts.id} aria-current={shown ? 'true' : undefined} aria-label={`${facts.title}: ${word}`}>
         {/* The whole card shows its terminal (click, Enter or Space); ⋯ shows on hover or focus. */}
-        <button type="button" class="card-open" aria-label={`Open ${facts.title}`} onClick={() => actions.activate(facts.id)}>
+        <button type="button" class="card-open" aria-label={`Open ${facts.title}`} onClick={() => actions.activate(facts.id)} onKeyDown={(e) => peekKey(e, actions, facts)}>
           <span class="ava" aria-hidden="true">
             <Icon name={agentIcon(facts.program)} />
             <Glyph state={state} class="ava-st" />
@@ -208,6 +210,7 @@ function SessionCard({ store, actions, facts, view, shown }: Props & { facts: Se
         >
           <Icon name="more" />
         </button>
+        <PeekButton actions={actions} facts={facts} />
       </div>
       <Kids facts={facts} kids={kids} lead={lead} open={open} />
     </li>

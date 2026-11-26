@@ -143,6 +143,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 pub use crate::backlog::{Backlog, Lane};
 use crate::{
     engine::Engine,
+    peek,
     pty::{self, PtyHandles, SpawnSpec},
     scrollback::Scrollback,
     signals::{Facts, Message, Settler, Teller},
@@ -574,6 +575,102 @@ impl SignalTimers {
             let Some(sessions) = self.sessions.upgrade() else { return };
             fire_signals(&sessions, &ids, Instant::now());
         }
+    }
+
+    fn stop(&self) {
+        self.state.lock().unwrap().stop = true;
+        self.wake.notify_one();
+    }
+}
+
+/// Peek's deadlines ([`crate::peek`]) for every session of a manager, and the thread that sends
+/// their frames: one, started at the first deadline armed. It waits only for armed deadlines, and
+/// with none (no peek open, or every peeked session quiet) for nothing: no timer, no wakeup. A
+/// frame's grid is copied under the `sessions` lock; its runs are built and sent off it.
+struct PeekTimers {
+    sessions: Weak<Mutex<HashMap<SessionId, Session>>>,
+    state: Mutex<PeekState>,
+    wake: Condvar,
+    /// Tests: no thread; they fire due frames themselves ([`Self::fire`]).
+    manual: bool,
+    /// Frames sent (tests, and gate A8's counter).
+    frames: AtomicU64,
+}
+
+#[derive(Default)]
+struct PeekState {
+    book: peek::Book,
+    started: bool,
+    stop: bool,
+}
+
+impl PeekTimers {
+    fn new(sessions: &Sessions, manual: bool) -> Self {
+        Self { sessions: Arc::downgrade(sessions), state: Mutex::default(), wake: Condvar::new(), manual, frames: AtomicU64::new(0) }
+    }
+
+    /// Session `id`'s output is at `delivered` (`sessions` locked): its peeks behind it are due a
+    /// frame, the thread started if it has not been.
+    fn output(self: &Arc<Self>, id: SessionId, delivered: u64, now: Instant) {
+        let mut st = self.state.lock().unwrap();
+        if st.stop || st.book.output(id, delivered, now).is_none() {
+            return;
+        }
+        if !st.started && !self.manual {
+            let timers = Arc::clone(self);
+            if std::thread::Builder::new().name("peek".into()).spawn(move || timers.run()).is_err() {
+                return;
+            }
+            st.started = true;
+        }
+        drop(st);
+        self.wake.notify_one();
+    }
+
+    fn run(&self) {
+        loop {
+            {
+                let mut st = self.state.lock().unwrap();
+                loop {
+                    if st.stop {
+                        return;
+                    }
+                    let now = Instant::now();
+                    match st.book.next_due() {
+                        Some(at) if at <= now => break,
+                        Some(at) => st = self.wake.wait_timeout(st, at - now).unwrap().0,
+                        None => st = self.wake.wait(st).unwrap(),
+                    }
+                }
+            }
+            let Some(sessions) = self.sessions.upgrade() else { return };
+            self.fire(&sessions, Instant::now());
+        }
+    }
+
+    /// Sends every frame due at `now`: the grids copied under the `sessions` lock, the frames
+    /// built and sent after it is let go. How many were sent.
+    fn fire(&self, sessions: &Sessions, now: Instant) -> usize {
+        let due = {
+            let mut map = sessions.lock().unwrap();
+            let mut st = self.state.lock().unwrap();
+            st.book.take_due(now, |id| {
+                let s = map.get_mut(&id)?;
+                let grid = s.with_engine("peek", |e| {
+                    e.settle();
+                    timeline::frame::Grid::copy(e)
+                })?;
+                Some((s.delivered, grid))
+            })
+        };
+        let mut sent = 0;
+        for (sink, id, grid) in due {
+            if sink.send(id, &grid) {
+                sent += 1;
+            }
+        }
+        self.frames.fetch_add(sent as u64, Ordering::Relaxed);
+        sent
     }
 
     fn stop(&self) {
@@ -1189,6 +1286,9 @@ struct Session {
     links: Option<Arc<LinkHub>>,
     /// A Claude tab's process id (Resume's live check tells Kaava's own writers by it).
     child_pid: Option<u32>,
+    /// Its peeks' timers, only while a client peeks it ([`SessionManager::peek_start`]): with none,
+    /// its output costs Peek nothing.
+    peek: Option<Arc<PeekTimers>>,
 }
 
 /// Debug builds: `KAAVA_ENGINE_FAIL=1` makes every session's engine fail at its first use, to see
@@ -1233,6 +1333,7 @@ impl Session {
             restored_ready: false,
             links: None,
             child_pid: None,
+            peek: None,
         }
     }
 
@@ -1546,6 +1647,9 @@ impl Session {
         chunk.end = self.delivered;
         if let Some(saver) = &self.saver {
             saver.output(self.info.session_id, now, self.heavy(now), self.delivered);
+        }
+        if let Some(peeks) = &self.peek {
+            peeks.output(self.info.session_id, self.delivered, now);
         }
         let replies = Bytes::from(replies);
         chunk.replies = replies.clone();
@@ -1897,12 +2001,15 @@ pub struct SessionManager {
     worktree_unignored: Mutex<std::collections::HashSet<String>>,
     scrollback_cap: usize,
     policy: HiddenPolicy,
+    /// Clients' peeks of sessions' screens (the Spy plan, Task 6).
+    peeks: Arc<PeekTimers>,
 }
 
 impl Drop for SessionManager {
     fn drop(&mut self) {
         self.timers.stop();
         self.signal_timers.stop();
+        self.peeks.stop();
         self.links.watch.stop();
         self.links.spy.stop();
         if let Some(saver) = &self.saver {
@@ -1921,6 +2028,7 @@ impl SessionManager {
         let sessions: Sessions = Arc::default();
         Self {
             signal_timers: Arc::new(SignalTimers::new(&sessions, false)),
+            peeks: Arc::new(PeekTimers::new(&sessions, false)),
             links: LinkHub::new(&sessions),
             watchers: Arc::default(),
             sessions,
@@ -2089,6 +2197,68 @@ impl SessionManager {
     /// Timeline frames taken so far (tests, and gates V2 and V4).
     pub fn timeline_frames(&self) -> u64 {
         self.saver.as_ref().map_or(0, |s| s.state.lock().unwrap().frames)
+    }
+
+    // ---- Peek (the Spy plan, Task 6; crate::peek) ----
+
+    /// Starts `sink`'s peek of session `id` at `fps` (or re-paces it), and sends it the screen now.
+    /// Refused past [`kaava_ipc::MAX_PEEKS`] for the connection, for an `fps` outside 1 to
+    /// [`kaava_ipc::MAX_PEEK_FPS`], and for a session that has no screen (none, or a restored one).
+    pub fn peek_start(&self, sink: peek::Sink, id: SessionId, fps: u8) -> Result<()> {
+        let grid = {
+            let mut map = self.sessions.lock().unwrap();
+            let s = map.get_mut(&id).ok_or_else(|| anyhow!("no session {id}"))?;
+            let grid = s
+                .with_engine("peek", |e| {
+                    e.settle();
+                    timeline::frame::Grid::copy(e)
+                })
+                .ok_or_else(|| anyhow!("session {id} has no screen to peek"))?;
+            self.peeks.state.lock().unwrap().book.start(sink.clone(), id, fps, s.delivered, Instant::now()).map_err(|e| anyhow!("{e}"))?;
+            s.peek = Some(Arc::clone(&self.peeks));
+            grid
+        };
+        if sink.send(id, &grid) {
+            self.peeks.frames.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Stops connection `conn`'s peek of session `id` (nothing if there is none).
+    pub fn peek_stop(&self, conn: usize, id: SessionId) {
+        let mut map = self.sessions.lock().unwrap();
+        if !self.peeks.state.lock().unwrap().book.stop(conn, id)
+            && let Some(s) = map.get_mut(&id)
+        {
+            s.peek = None;
+        }
+    }
+
+    /// Stops every peek of connection `conn` (it has closed).
+    pub fn peek_forget(&self, conn: usize) {
+        let mut map = self.sessions.lock().unwrap();
+        let free = self.peeks.state.lock().unwrap().book.forget(conn);
+        for id in free {
+            if let Some(s) = map.get_mut(&id) {
+                s.peek = None;
+            }
+        }
+    }
+
+    /// Peek frames sent so far (tests, and gate A8's counter).
+    pub fn peek_frames(&self) -> u64 {
+        self.peeks.frames.load(Ordering::Relaxed)
+    }
+
+    /// Peeks open, and how many have a deadline armed (tests: none armed while quiet or closed).
+    pub fn peeks(&self) -> (usize, usize) {
+        let st = self.peeks.state.lock().unwrap();
+        (st.book.len(), st.book.armed())
+    }
+
+    /// Whether Peek's thread was ever started (tests: never, while no peek saw output).
+    pub fn peek_thread_started(&self) -> bool {
+        self.peeks.state.lock().unwrap().started
     }
 
     /// The folder a restored session ran in (`reopen` starts its new shell there).
@@ -5387,5 +5557,173 @@ mod tests {
             armed += usize::from(st.timeline.get(&1).unwrap().deadline().is_some());
         }
         assert_eq!((m.timeline_frames(), armed), (0, 0));
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Peek (the Spy plan, Task 6; crate::peek).
+
+    /// A manager whose Peek fires only when a test says (no thread), with one live session `id`
+    /// (no process) of `cols` x `rows`.
+    fn peek_session(id: SessionId, cols: u16, rows: u16) -> SessionManager {
+        let mut m = SessionManager::new(1 << 20);
+        m.peeks = Arc::new(PeekTimers::new(&m.sessions, true));
+        let mut s = Session::new(info(id), cols, rows, 1 << 20);
+        s.pty = Pty::Released;
+        m.sessions.lock().unwrap().insert(id, s);
+        m
+    }
+
+    /// What a test sink was sent, each with whether the `sessions` lock was free then.
+    type PeekGot = Arc<Mutex<Vec<(kaava_ipc::ServerMsg, bool)>>>;
+
+    /// A sink that keeps what it is sent, and whether the `sessions` lock was free each time.
+    fn peek_sink(m: &SessionManager, conn: usize) -> (peek::Sink, PeekGot) {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let (g, sessions) = (Arc::clone(&got), Arc::downgrade(&m.sessions));
+        let sink = peek::Sink::new(conn, move |msg| {
+            let free = sessions.upgrade().is_some_and(|s| s.try_lock().is_ok());
+            g.lock().unwrap().push((msg, free));
+            true
+        });
+        (sink, got)
+    }
+
+    fn peek_texts(got: &Mutex<Vec<(kaava_ipc::ServerMsg, bool)>>) -> Vec<String> {
+        got.lock()
+            .unwrap()
+            .iter()
+            .map(|(m, _)| match m {
+                kaava_ipc::ServerMsg::Peek { screen, .. } => screen.lines.iter().map(|l| l.iter().map(|r| r.3.as_str()).collect::<String>()).collect::<Vec<_>>().join("|"),
+                other => panic!("not a peek: {other:?}"),
+            })
+            .collect()
+    }
+
+    /// No peek open: output arms nothing, starts no thread and sends nothing; the session holds no
+    /// Peek timer (the cost of Peek when no preview is open is one `None` check per chunk).
+    #[test]
+    fn with_no_peek_open_output_costs_peek_nothing() {
+        let m = SessionManager::new(1 << 20);
+        let mut s = Session::new(info(1), 20, 3, 1 << 20);
+        s.pty = Pty::Released;
+        m.sessions.lock().unwrap().insert(1, s);
+        let t0 = Instant::now();
+        for i in 0..200u64 {
+            deliver_at(&m.sessions, 1, format!("line {i}\r\n").as_bytes(), t0 + Duration::from_millis(i));
+        }
+        assert_eq!((m.peeks(), m.peek_frames(), m.peek_thread_started()), ((0, 0), 0, false));
+        assert!(m.sessions.lock().unwrap()[&1].peek.is_none());
+    }
+
+    /// The screen at once; nothing while quiet; the next frame only after output, and only once a
+    /// quarter second has passed at 4 fps; built and sent with the `sessions` lock free.
+    #[test]
+    fn a_peek_sends_the_screen_at_once_then_on_output_paced() {
+        let m = peek_session(1, 20, 3);
+        deliver_at(&m.sessions, 1, b"hello", Instant::now());
+        let (sink, got) = peek_sink(&m, 1);
+        m.peek_start(sink, 1, 4).unwrap();
+        let t0 = Instant::now();
+        assert_eq!(peek_texts(&got), ["hello||"]);
+        assert_eq!(m.peeks(), (1, 0), "quiet: nothing armed");
+        assert_eq!(m.peeks.fire(&m.sessions, t0 + Duration::from_secs(5)), 0);
+        deliver_at(&m.sessions, 1, b" world", t0 + Duration::from_millis(10));
+        assert_eq!(m.peeks(), (1, 1));
+        assert_eq!(m.peeks.fire(&m.sessions, t0 + Duration::from_millis(200)), 0, "not yet due");
+        assert_eq!(m.peeks.fire(&m.sessions, t0 + Duration::from_millis(260)), 1);
+        assert_eq!(peek_texts(&got)[1], "hello world||");
+        assert!(got.lock().unwrap().iter().all(|(_, free)| *free), "a frame built or sent under the sessions lock");
+        assert_eq!(m.peeks(), (1, 0));
+        assert_eq!(m.peek_frames(), 2);
+    }
+
+    /// A stop disarms the deadline and takes the timer off the session; output after it sends
+    /// nothing. Another connection's peek of the same session keeps it peeked.
+    #[test]
+    fn peek_stop_disarms_and_frees_the_session() {
+        let m = peek_session(1, 20, 3);
+        let ((a, got_a), (b, got_b)) = (peek_sink(&m, 1), peek_sink(&m, 2));
+        m.peek_start(a, 1, 4).unwrap();
+        m.peek_start(b, 1, 2).unwrap();
+        let t0 = Instant::now();
+        deliver_at(&m.sessions, 1, b"x", t0);
+        assert_eq!(m.peeks(), (2, 2));
+        m.peek_stop(1, 1);
+        assert_eq!(m.peeks(), (1, 1));
+        assert!(m.sessions.lock().unwrap()[&1].peek.is_some(), "still peeked by connection 2");
+        m.peek_forget(2);
+        assert_eq!(m.peeks(), (0, 0));
+        assert!(m.sessions.lock().unwrap()[&1].peek.is_none());
+        m.peek_start(peek_sink(&m, 3).0, 1, 4).unwrap();
+        m.peek_stop(3, 1);
+        assert!(m.sessions.lock().unwrap()[&1].peek.is_none(), "the last stop takes the timer off the session");
+        deliver_at(&m.sessions, 1, b"y", t0 + Duration::from_millis(1));
+        assert_eq!(m.peeks.fire(&m.sessions, t0 + Duration::from_secs(5)), 0);
+        assert_eq!((got_a.lock().unwrap().len(), got_b.lock().unwrap().len()), (1, 1), "the first frames only");
+    }
+
+    /// The alternate screen is the picture while the program is on it, and the main one after.
+    #[test]
+    fn a_peek_shows_the_alternate_screen_while_the_program_is_on_it() {
+        let m = peek_session(1, 20, 2);
+        deliver_at(&m.sessions, 1, b"main", Instant::now());
+        let (sink, got) = peek_sink(&m, 1);
+        m.peek_start(sink, 1, 4).unwrap();
+        let t0 = Instant::now();
+        deliver_at(&m.sessions, 1, b"\x1b[?1049h\x1b[Halt", t0);
+        m.peeks.fire(&m.sessions, t0 + Duration::from_secs(1));
+        deliver_at(&m.sessions, 1, b"\x1b[?1049l", t0 + Duration::from_secs(2));
+        m.peeks.fire(&m.sessions, t0 + Duration::from_secs(3));
+        assert_eq!(peek_texts(&got), ["main|", "alt|", "main|"]);
+        let alts: Vec<bool> = got.lock().unwrap().iter().map(|(m, _)| matches!(m, kaava_ipc::ServerMsg::Peek { screen, .. } if screen.alt)).collect();
+        assert_eq!(alts, [false, true, false]);
+    }
+
+    /// Refused: no session, a 5th session on one connection, an fps of 0; none of them opens one.
+    #[test]
+    fn a_peek_past_the_limits_is_refused() {
+        let m = peek_session(1, 20, 2);
+        for id in 2..=5 {
+            let mut s = Session::new(info(id), 20, 2, 1 << 20);
+            s.pty = Pty::Released;
+            m.sessions.lock().unwrap().insert(id, s);
+        }
+        let (sink, got) = peek_sink(&m, 1);
+        assert!(m.peek_start(sink.clone(), 9, 4).unwrap_err().to_string().contains("no session 9"));
+        for id in 1..=4 {
+            m.peek_start(sink.clone(), id, 4).unwrap();
+        }
+        assert!(m.peek_start(sink.clone(), 5, 4).unwrap_err().to_string().contains("at most 4"));
+        assert!(m.sessions.lock().unwrap()[&5].peek.is_none());
+        assert!(m.peek_start(peek_sink(&m, 2).0, 5, 0).is_err());
+        assert_eq!((m.peeks().0, got.lock().unwrap().len()), (4, 4));
+    }
+
+    /// The real thread: a peek of a session that keeps writing gets frames by itself, at most 4 a
+    /// second; once stopped, none (waits bounded: 2 s of output, then 0.5 s of silence).
+    #[test]
+    fn the_peek_thread_paces_a_live_session_and_goes_quiet_when_stopped() {
+        let mut m = peek_session(1, 40, 3);
+        m.peeks = Arc::new(PeekTimers::new(&m.sessions, false));
+        let (sink, got) = peek_sink(&m, 1);
+        m.peek_start(sink, 1, 4).unwrap();
+        let start = Instant::now();
+        let mut i = 0u64;
+        while start.elapsed() < Duration::from_secs(2) {
+            deliver_at(&m.sessions, 1, format!("\r{i:08}").as_bytes(), Instant::now());
+            i += 1;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let n = got.lock().unwrap().len();
+        assert!((5..=10).contains(&n), "{n} frames in 2 s at 4 fps (the first at the start)");
+        m.peek_stop(1, 1);
+        std::thread::sleep(Duration::from_millis(100));
+        let after = got.lock().unwrap().len();
+        for _ in 0..50 {
+            deliver_at(&m.sessions, 1, b"more", Instant::now());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(got.lock().unwrap().len(), after, "a frame after peek_stop");
+        assert_eq!(m.peeks(), (0, 0));
     }
 }
