@@ -249,6 +249,24 @@ Fixtures: the four planned, plus `sdk-background-usage-2.0.77.jsonl` (the older 
 **Tests:** U5, U8, U10's whitelist; `--then` differential (output and exit code identical, stdin identical); a malformed stdin writes nothing and still runs `--then`; a missing `rate_limits` keeps the last sample until its `resets_at`; the folder written in a scratch dir in tests (`--dir`).
 **Mutants:** the whole JSON written (the schema test fails); `cwd` kept; `--then`'s output altered (a trailing newline added); a window kept past `resets_at`; the snippet written into settings (a write-call grep). **1.5 h.**
 
+**As built (2026-11-26):**
+- **`crates/kaava-statusline`** (serde and `serde_json` only). Its library is the whitelist as typed structs (`Sample`, with `deny_unknown_fields`, so a file with any other key is refused on read); its binary is the command.
+  - Writes go through a temporary file and a rename, one file per session (`<session_id>.json`). The id must be `[A-Za-z0-9_-]{1,128}` and not a Windows device name.
+  - A value of the wrong type is left out, never guessed. Input over 1 MiB, or not JSON, writes nothing.
+  - `--tee` copies stdin to stdout byte for byte. `--then <program> <args>…` runs the program directly (no shell), feeds it the same stdin from a thread, inherits stdout and stderr, and exits with its code (32 bits whole; 127 if it can't start). `--dir` is for tests.
+- **How the user's own status line is kept** (`usage/snippet.rs`, read-only). Claude Code 2.1.330's own rules, read from its bundled code, decide the form: a status line runs through Git Bash when Git Bash is found (`CLAUDE_CODE_GIT_BASH_PATH`, then `C:\Program Files\Git\bin`, then `(x86)`, then beside the git on `PATH`), else through PowerShell (`-Command`).
+  - **Git Bash:** `kaava-statusline --tee | <theirs>`, so their command runs in Claude's own shell exactly as before. A list or a comment (`;` `&` `|` `#` or a newline) is wrapped as `{ <theirs>⏎}`. A first word ending in `.sh` gets the `bash ` Claude would have added. The exe path takes forward slashes, and single quotes when it has a space, with no backslash anywhere.
+  - **PowerShell:** `kaava-statusline --then <theirs>`, for a plain command only (PowerShell parses its words as before). A pipeline, a script block, a redirection, a `.ps1` run by name, or quotes of both kinds is refused with a note, never guessed.
+  - Their other `statusLine` keys (`padding`, `refreshInterval`) are kept. A status line that already runs `kaava-statusline` is shown as it is. Unreadable settings offer nothing. With no status line, the shim runs alone, and the note says the line will be empty.
+- **The reader** (`usage/statusline.rs`): `Exact` keeps one account-wide series per window (5-hour, weekly, spend), from every session's samples.
+  - A window is dropped at its `resets_at`. A sample without a window keeps that window's last point until its reset. Resets within 5 minutes of each other count as one window.
+  - `points()` gives the last 15 minutes of the current window plus its latest point, however old ("as of").
+  - `scan()` reads a file only when its size or write time changed, and only a file named after its session. `sweep()` deletes samples not written for 24 h and temporaries older than an hour. `watch()` is the folder's change notification (wiring is Task 5).
+- **Bundling:** `prepare-supervisor.mjs` builds `kaava-statusline` (its exe only, not the test stand-in) with the supervisor's profile, and a release build installs it beside the desktop exe.
+- **S5s** now also scans `usage/snippet.rs`, and a unit test greps the module for write calls.
+- **Tests:** the shim's 6 integration tests (fed recorded-shape JSON from the docs' field list, with a marker in every non-whitelisted field; a `--then` differential against a stand-in command) and 6 unit tests; 17 supervisor unit tests; 2 vitest cases. **34 mutants, all killed** (one survived at first, a misnamed file, and its test was fixed).
+- **Not done here:** U8's timing (Task 8 measures it). A cancelled run's child under `--then` is not tied to the shim with a job object: if Claude Code kills the shim, their command finishes on its own.
+
 ### Task 4: The model and the forecast
 **Files:** `usage/model.rs` (pure), `usage/prices.rs` (the pinned, dated price table; unknown models → raw tokens), `tests/usage_model.rs`.
 **Built:** §2.5 and QF3–QF6. Window start estimates. Paces over 5 and 15 minutes. The forecast with its range and "before the reset". Learned and user ceilings. Exact-mode weight fitting (least squares of percentage steps on per-model cost-equivalent steps, used only for the split, and only with ≥ 5 steps). Warnings. Shares for the suggestions.
