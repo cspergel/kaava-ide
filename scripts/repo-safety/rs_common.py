@@ -207,7 +207,7 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def tree_snapshot(root: Path) -> dict[str, tuple]:
+def tree_snapshot(root: Path, hashes: bool = True) -> dict[str, tuple]:
     """Every entry under `root` (not following reparse points): relative path -> (kind, size,
     mtime_ns, sha256 for files). Directories carry their mtime too, so a created-then-deleted
     `index.lock` still shows up as a changed `.git` mtime."""
@@ -220,7 +220,9 @@ def tree_snapshot(root: Path) -> dict[str, tuple]:
         d = stack.pop()
         with os.scandir(d) as it:
             for e in it:
-                st = e.stat(follow_symlinks=False)
+                # os.lstat, not DirEntry.stat: on Windows the latter returns the directory listing's
+                # copy of the times, which NTFS updates lazily (an idle .git showed changed dirs).
+                st = os.lstat(e.path)
                 rel = os.path.relpath(e.path, root).replace("\\", "/")
                 if st.st_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT:
                     snap[rel] = ("reparse", 0, st.st_mtime_ns, "")
@@ -228,7 +230,7 @@ def tree_snapshot(root: Path) -> dict[str, tuple]:
                     snap[rel] = ("dir", 0, st.st_mtime_ns, "")
                     stack.append(Path(e.path))
                 else:
-                    snap[rel] = ("file", st.st_size, st.st_mtime_ns, sha256_file(Path(e.path)))
+                    snap[rel] = ("file", st.st_size, st.st_mtime_ns, sha256_file(Path(e.path)) if hashes else "")
     return snap
 
 

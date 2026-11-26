@@ -360,13 +360,16 @@ WRAPPER_FLAGS = ["--no-optional-locks", "gc.auto=0", "maintenance.auto=false", "
 def wrapper_flags(wrapper: str = DEFAULT_WRAPPER, root: Path = REPO) -> Result:
     p = root / wrapper
     crit = ("The wrapper's non-test code holds every flag of rec. 3 (" + ", ".join(WRAPPER_FLAGS) +
-            ") and gives git a null stdin (Stdio::null)")
+            "), gives git a null stdin (Stdio::null), and uses no porcelain \"diff\" (S1p)")
     if not p.exists():
         return Result("S1w", "Wrapper adds the read flags (N2, static)", "SKIP", crit,
                       needs=f"{wrapper} (Phase 1 Task 12, unmerged branch); --git-wrapper picks another path")
     code, lits = rust_scan(p.read_text(encoding="utf-8", errors="replace"))
     joined = "\n".join(t for _, t in lits)
     missing = [f for f in WRAPPER_FLAGS if f not in joined]
+    if any(t.strip() == "diff" for _, t in lits):
+        # Porcelain diff rewrites the index despite --no-optional-locks (S1p): plumbing only.
+        missing.append('no porcelain "diff" (use "diff-index")')
     if "Stdio::null" not in code and "Stdio::null" not in code.replace(" ", ""):
         missing.append("Stdio::null")
     return Result("S1w", "Wrapper adds the read flags (N2, static)", "PASS" if not missing else "FAIL", crit,

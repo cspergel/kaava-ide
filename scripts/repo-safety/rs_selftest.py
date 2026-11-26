@@ -81,6 +81,9 @@ class ScanATree(unittest.TestCase):
 
     def test_wrapper_flags(self):
         self.assertEqual(rs_static.wrapper_flags(root=self.root).status, "PASS")
+        text = (self.src / "git.rs").read_text(encoding="utf-8")
+        (self.src / "git.rs").write_text(text.replace('"--exec-path"', '"--exec-path", "diff"'), encoding="utf-8")
+        self.assertEqual(rs_static.wrapper_flags(root=self.root).status, "FAIL", "porcelain diff allowed")
         (self.src / "git.rs").write_text('fn spawn() { Command::new("git").arg("status"); }\n', encoding="utf-8")
         self.assertEqual(rs_static.wrapper_flags(root=self.root).status, "FAIL")
         self.assertEqual(rs_static.wrapper_flags("crates/none/src/git.rs", root=self.root).status, "SKIP")

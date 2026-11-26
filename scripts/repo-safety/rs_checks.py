@@ -30,7 +30,9 @@ def read_paths(base_branch: str = "main") -> list[tuple[str, list[str]]]:
         ("branch", ["symbolic-ref", "-q", "--short", "HEAD"]),
         ("git-dirs", ["rev-parse", "--absolute-git-dir", "--git-common-dir"]),
         ("log", ["log", "-n", "20", "--format=%h %s", "HEAD"]),
-        ("diff-stat", ["diff", "--stat", "--no-ext-diff", "--no-textconv", "HEAD"]),
+        # Plumbing, not `git diff --stat`: porcelain diff rewrites the index when files are stat-dirty,
+        # whatever --no-optional-locks says (S1p).
+        ("diff-stat", ["diff-index", "--stat", "--no-ext-diff", "--no-textconv", "HEAD"]),
         ("status", ["status", "--porcelain=v2", "--branch"]),
         ("worktree-list", ["worktree", "list", "--porcelain", "-z"]),
         ("ahead-behind", ["rev-list", "--left-right", "--count", f"{base_branch}...HEAD"]),
@@ -65,26 +67,33 @@ def git_dirs(fx: Fixture) -> list[Path]:
     return [fx.path / ".git", *[wt / ".git" for wt in fx.worktrees]]
 
 
-def snapshot(fx: Fixture) -> dict:
+def snapshot(fx: Fixture, hashes: bool = True) -> dict:
     out = {}
-    common = tree_snapshot(fx.path / ".git")
+    common = tree_snapshot(fx.path / ".git", hashes)
     out.update({f".git/{k}": v for k, v in common.items()})
     for wt in fx.worktrees:
         p = wt / ".git"
         if p.is_file():
-            st = os.stat(p)
+            st = os.lstat(p)
             out[f"{wt.name}/.git"] = ("file", st.st_size, st.st_mtime_ns, p.read_bytes().hex())
     return out
 
 
-def run_reads(fx: Fixture, timings: dict) -> list[str]:
-    """Every read path in the main checkout and every worktree. Returns failures (non-zero exits)."""
+def run_reads(fx: Fixture, timings: dict, blame: dict) -> list[str]:
+    """Every read path in the main checkout and every worktree. In the two stale checkouts (main and
+    wt1) each read is bracketed by a quick snapshot (size and mtime), so a change is blamed on the
+    read that made it. Returns failures (non-zero exits)."""
     errors = []
-    for checkout in [fx.path, *fx.worktrees]:
+    for n, checkout in enumerate([fx.path, *fx.worktrees]):
         extra = fsmonitor_neutralizer(checkout)
         for label, args in read_paths():
+            pre = snapshot(fx, hashes=False) if n < 2 else None
             r, t = timed(git, [*WRAP, *extra, *args], checkout, False)
             timings.setdefault(label, []).append(t * 1000)
+            if pre is not None:
+                d = diff_snapshots(pre, snapshot(fx, hashes=False))
+                if d:
+                    blame.setdefault(f"{checkout.name} {label}", d)
             if r.returncode != 0 and label != "branch":
                 errors.append(f"{checkout.name} {label}: exit {r.returncode}: {r.stderr.strip()[:100]}")
         gd = Path(git([*WRAP, "rev-parse", "--absolute-git-dir"], checkout).stdout.strip())
@@ -97,7 +106,7 @@ def run_reads(fx: Fixture, timings: dict) -> list[str]:
     return errors
 
 
-def s1(fx: Fixture, stage: str, control: bool = False) -> Result:
+def make_stale(fx: Fixture) -> None:
     for c in [fx.path, *fx.worktrees[:1]]:
         dirty(c)
     sub = fx.path / "vendor" / "sub"
@@ -107,17 +116,24 @@ def s1(fx: Fixture, stage: str, control: bool = False) -> Result:
     if lfs.exists():
         lfs.write_bytes(os.urandom(64 * 1024))
     time.sleep(0.05)
+
+
+def s1(fx: Fixture, stage: str, control: bool = False) -> Result:
+    make_stale(fx)
     before = snapshot(fx)
     timings: dict = {}
-    errors = run_reads(fx, timings)
+    blame: dict = {}
+    errors = run_reads(fx, timings, blame)
     after = snapshot(fx)
     changes = diff_snapshots(before, after)
     nums = {"entries_hashed": len(before), "checkouts": 1 + len(fx.worktrees), "changes": len(changes)}
-    for k in ("status", "head"):
+    for k in ("status", "head", "diff-stat"):
         if k in timings:
             nums[f"{k}_ms_median"] = round(statistics.median(timings[k]), 1)
-    details = [f"{nums['checkouts']} checkouts x {len(read_paths())} reads, {len(before)} .git entries hashed"]
-    details += [f"CHANGED: {c}" for c in changes[:15]] + errors[:5]
+    details = [f"{nums['checkouts']} checkouts x {len(read_paths())} reads, {len(before)} .git entries hashed; "
+               f"status median {nums.get('status_ms_median')} ms"]
+    details += [f"CHANGED: {c}" for c in changes[:12]] + errors[:5]
+    details += [f"blame: {k} -> {', '.join(v[:4])}" for k, v in blame.items()]
     if control:
         # Teeth: plain `git status` (optional locks on) must change the snapshot of the same fixture.
         run([GIT, "status", "--porcelain=v2"], cwd=fx.path, env=git_env())
@@ -129,6 +145,21 @@ def s1(fx: Fixture, stage: str, control: bool = False) -> Result:
     return Result("S1", f".git untouched by reads: {fx.name}, {stage}", "PASS" if ok else "FAIL",
                   "The .git tree (path, size, mtime, hash; index mtime included) identical after every read path, "
                   "with stale stat info and a real edit present", details=details, numbers=nums)
+
+
+def s1_porcelain_diff(fx: Fixture) -> Result:
+    """Task 12's allow-list names `diff --stat`. Porcelain diff refreshes the index after a diff that
+    found stat-only changes; this shows whether --no-optional-locks stops it."""
+    make_stale(fx)
+    before = snapshot(fx)
+    r = git([*WRAP, "diff", "--stat", "--no-ext-diff", "--no-textconv", "HEAD"], fx.path, False)
+    changes = diff_snapshots(before, snapshot(fx))
+    return Result("S1p", f"`git --no-optional-locks diff --stat HEAD` leaves .git alone: {fx.name}",
+                  "PASS" if not changes else "FAIL",
+                  "No .git change. If it fails, the wrapper must use `diff-index --stat HEAD` (plumbing, same output) "
+                  "instead of porcelain `diff`",
+                  details=[f"exit {r.returncode}"] + [f"CHANGED: {c}" for c in changes[:6]],
+                  numbers={"changes": len(changes)})
 
 
 S1_SCOPE = ("Read paths exercised: the wrapper's planned calls (" + ", ".join(l for l, _ in read_paths()) +

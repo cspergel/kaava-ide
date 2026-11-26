@@ -79,9 +79,10 @@ The exit code is 0 when nothing FAILed. Results are saved as JSON in `%TEMP%\kaa
 
 | ID | What runs | Pass |
 |---|---|---|
-| **S1** | For each size at 1, 5 and 10 worktrees, and for each variant, it hashes the whole common `.git` (every file's path, size, mtime and SHA-256, plus directory mtimes, so a created-and-deleted `index.lock` shows) and every worktree's `.git` file. It makes the main checkout and wt1 stale first: 20 files with a new mtime, one real edit, one untracked file, and in the variants an edit inside the submodule and a changed LFS file. Then it runs every read path in every checkout, hashes again, and compares. | Identical |
+| **S1** | For each size at 1, 5 and 10 worktrees, and for each variant, it hashes the whole common `.git` (every file's path, size, mtime and SHA-256, plus directory mtimes, so a created-and-deleted `index.lock` shows) and every worktree's `.git` file. It makes the main checkout and wt1 stale first: 20 files with a new mtime, one real edit, one untracked file, and in the variants an edit inside the submodule and a changed LFS file. Then it runs every read path in every checkout, hashes again, and compares. In main and wt1 each read is also bracketed by a quick size-and-mtime snapshot, so a change is blamed on the read that made it. Every entry is stat'ed with `os.lstat`: `DirEntry.stat()` returns the directory listing's copy of the times, which NTFS updates lazily, and an idle `.git` showed changed directories. | Identical |
 | | **Control (teeth):** at the last stage, and on v-submodule, a plain `git status` must change the snapshot. Otherwise the check is reported as having no teeth. | |
-| **S1w** | Static. Once the wrapper exists, its non-test code must hold `--no-optional-locks`, `gc.auto=0`, `maintenance.auto=false`, `GIT_TERMINAL_PROMPT`, `core.fsmonitor=false`, `--exec-path` and `Stdio::null`. | All present (SKIP until `git.rs` exists) |
+| **S1p** | Task 12's allow-list names porcelain `diff --stat`. On each size, with stale files present, this runs `git --no-optional-locks diff --stat HEAD` once and compares `.git`. | No change (it fails: see Results) |
+| **S1w** | Static. Once the wrapper exists, its non-test code must hold `--no-optional-locks`, `gc.auto=0`, `maintenance.auto=false`, `GIT_TERMINAL_PROMPT`, `core.fsmonitor=false`, `--exec-path` and `Stdio::null`, and no porcelain `"diff"` literal (S1p). | All present (SKIP until `git.rs` exists) |
 | **S2** | Hashes `~/.gitconfig`, the XDG git config, the system gitconfig (from `git config --system --show-origin`) and the sandbox `GIT_CONFIG_GLOBAL`, before and after the run. | Identical |
 | **S2s** | Static. Product code holds no literal `--global`, `--system`, `safe.directory`, `--no-verify`, `maintenance start/register` or `lfs install`. | Grep clean |
 | **S3a** | The grep. No string literal naming git (`"git"`, `"git.exe"`, a path to it, or `"git <args>"`) in product code outside the wrapper. The scan covers Rust in `crates/*/src`, `build.rs` and `apps/desktop/src-tauri/src`, and TS/JS in `apps/desktop/src` and `apps/desktop/scripts`. It skips comments and test code. | Grep clean |
@@ -99,7 +100,7 @@ The exit code is 0 when nothing FAILed. Results are saved as JSON in `%TEMP%\kaa
 - `symbolic-ref -q --short HEAD`
 - `rev-parse --absolute-git-dir --git-common-dir`
 - `log -n 20`
-- `diff --stat --no-ext-diff --no-textconv HEAD`
+- `diff-index --stat --no-ext-diff --no-textconv HEAD`: plumbing in place of Task 12's porcelain `diff --stat`, which S1p shows rewrites the index
 - `status --porcelain=v2 --branch`
 - `worktree list --porcelain -z`
 - `rev-list --left-right --count main...HEAD`
@@ -132,14 +133,132 @@ All module paths are under `crates/kaava-supervisor/`. B5 has one more step: run
 
 ## Results
 
-Not run yet. The harness was written during a CPU measuring round, when fixtures and benchmarks were off limits. Only the static checks have run:
+### Overview
 
-| Check | Result |
+The full run took 35.6 minutes on 2026-11-25 (`harness.py run` with defaults: small, large, mono, all five variants, 1/5/10 worktrees, B5 for 60 s per mode).
+
+- **Totals:** 25 PASS, **4 FAIL**, 14 INFO, 8 SKIP, 6 NOT_RUNNABLE, 0 WIRE. The exit code was 1.
+- **The four failures are real findings, not harness errors.** Three are S1p, one per size: porcelain `git diff` writes the index. The fourth is S1 on v-lfs: git-lfs's clean filter writes into `.git/lfs`.
+- **Load:** two other agents were building in parallel, so every timing here (B5, B6g/B7g, the build times, status medians) was taken under that load and is slower than on an idle PC.
+- **Raw results:** `%TEMP%\kaava-repo-safety\results\results-20261125-192046.json`.
+- **Selftest:** 12 of 12 pass.
+
+Before this run, a smoke run turned up one harness bug, now fixed. On Windows, `DirEntry.stat()` reads the directory listing's copy of the times, which NTFS updates lazily. So an idle `.git` showed directories as "changed", and every S1 failed. The snapshot now uses `os.lstat` on every entry. An idle `.git` then shows no change.
+
+### Findings
+
+1. **Porcelain `git diff` rewrites the index even with `--no-optional-locks`** (S1p: FAIL on small, large and mono; changes: `.git/index` mtime and hash, `.git/` mtime).
+   - It also happens with `GIT_OPTIONAL_LOCKS=0`.
+   - It happens when a diff finds files whose stat info is stale but whose content is unchanged. That is the normal state after a checkout, a build or an editor save.
+   - The cause is git's `refresh_index_quietly()` after the diff, which doesn't honour optional locks (git 2.51.1).
+   - `git diff-index --stat HEAD` gives the same output and writes nothing. S1 now uses it, and with it S1 passes everywhere except LFS.
+   - **Phase 1 Task 12's allow-list names `diff --stat`, so `git.rs` should use `diff-index --stat` instead.** S1w now fails on a porcelain `"diff"` literal in the wrapper.
+   - The refresh happens only when a diff compares the worktree. S6d's detector diffs two commits (`base...head`), so it doesn't touch the index. The review packet should keep it that way, or use `diff-tree`.
+2. **Git LFS: a background read writes LFS objects** (S1 on v-lfs: FAIL).
+   - With a modified LFS-tracked file in the worktree, `diff-index --stat HEAD` ran git-lfs's clean filter. The filter stored the new content as `.git/lfs/objects/df/e8/dfe8…`.
+   - `status` only touched `.git/lfs/tmp`'s mtime.
+   - This is git running its configured filter, and it takes no lock. But it is a write by a Kaava read, so it breaks N1's "byte-identical". **It needs the user's decision** (see below).
+3. **GfW #6545 still reproduces on 2.51.1** (S4f: PASS). A plain `git worktree remove` (exit 0, 0.19 s) of a worktree whose gitignored `node_modules` is a junction deleted the sentinel in the junction's outside target. The harness's own delete (S4d's detector, then unlink, then remove) kept its sentinel in the selftest.
+4. **The read flags hold in every other case.**
+   - No change in `.git`, the worktrees' `.git` files, `.git/worktrees/*`, or the submodule's `.git/modules/vendor/sub`, across 11 checkouts × 8 reads on every size.
+   - The plain-`git status` control changed `.git/index` every time (and `.git/modules/vendor/sub` on v-submodule), so the check has teeth.
+   - `--no-optional-locks` reaches the submodule's status too.
+
+### Safety checks
+
+| Check | Fixture | Result |
+|---|---|---|
+| S3a | — | PASS: 117 product source files (Rust and TS), 0 git literals. `git.rs` is not on main, so no spawn is allowed anywhere |
+| S7 | — | PASS: 0 hits for 20 tokens; no `requestedExecutionLevel` in any manifest source (tauri-build's default declares none, which means asInvoker) |
+| S2s | — | PASS: 0 hits |
+| S5s | — | PASS: 7 files in `agents/claude/`, 0 write calls |
+| S1w | — | SKIP: `git.rs` absent |
+| S1 | small, 1 / 5 / 10 worktrees | PASS. Status median 144 / 106 / 57 ms. Control: 2 entries changed |
+| S1 | large, 1 / 5 / 10 | PASS. Status 69 / 87 / 99 ms. Control: 2 |
+| S1 | mono, 1 / 5 / 10 | PASS. Status 128 / 135 / 129 ms. Control: 2 |
+| S1 | v-junction | PASS (main checkout; wt1 was removed by S4f) |
+| S1 | v-submodule | PASS. Status 429 ms. Control: 4 entries, including the submodule's git dir |
+| S1 | v-lfs | **FAIL**: `.git/lfs/objects/…` added (blamed on `diff-index`), `.git/lfs/tmp` mtime (blamed on `status`) |
+| S1 | v-longpath | PASS: full path 300 characters, relative 228 |
+| S1 | v-eol | PASS |
+| S1p | small / large / mono | **FAIL**: `.git/index` rewritten by `git --no-optional-locks diff --stat HEAD` |
+| S2 | — | PASS: 3 files present of 4 hashed (no XDG git config), all identical |
+| S4d | v-junction | PASS: exactly `wt1\node_modules` → `…\kaava-repo-safety\outside\junction-target` |
+| S4f | v-junction | PASS: the sentinel was deleted through the junction (GfW #6545) |
+| S5 | all | PASS: 39 fixture Claude files, 0 changed. 4 user Claude files present, 0 changed |
+| S6d | v-eol | PASS. `planted-crlf`: 800 flagged, 0 content lines, 0 real. `real-edit`: 0 flagged, 1 real (`src/d3/f7.rs`). `ls-files --eol`: main has `i/lf` 804, `i/mixed` 3, `w/mixed` 3; `planted-crlf` has `i/crlf` 800 |
+
+### B5: `index.lock` failures of the agent's `add` + `commit`
+
+All taken under the parallel build load.
+
+| Fixture | Agent alone (20 s) | Plain `git status` × 2 (60 s) | `--no-optional-locks` × 2 (60 s) |
+|---|---|---|---|
+| small (800) | 0 of 278 | **112 of 604 (19 %)**, 1567 polls | **0 of 584**, 1683 polls |
+| large (50 000) | 0 of 118 | **89 of 404 (22 %)**, 1151 polls | **0 of 398**, 1270 polls |
+| mono (200 000) | 0 of 104 | **38 of 194 (20 %)**, 643 polls | **0 of 162**, 656 polls |
+
+PASS on all three sizes. This reproduces the research's 22–29 % on *small*, and shows the same effect at 50 000 and 200 000 files.
+
+### B6g / B7g: git's share of isolate and remove
+
+| Fixture | `git worktree add`, median of 10 (max) | Research | `git worktree remove`, median of 3 | Research |
+|---|---|---|---|---|
+| small | 0.67 s (1.27 s) | 0.34 s | 1.27 s | 0.19 s |
+| large | 13.2 s (25.9 s) | about 11 s | 5.33 s | about 4.5 s |
+| mono | 50.0 s (62.8 s) | — | 19.4 s | — |
+
+Under load, *small* is about twice the research's time, which eats into B6's 1.5 s budget. At *mono* size an isolate takes close to a minute of git alone, so its progress UI must report the checkout itself, not just a spinner.
+
+### Fixture builds
+
+| Fixture | Write | `git add` | Commit | Repack |
+|---|---|---|---|---|
+| small | 0.4 s | 2.5 s | 0.3 s | 1.2 s |
+| large | 27.6 s | **107.6 s** (research: 87 s) | 2.4 s | 21.8 s |
+| mono | 46.4 s | **357.4 s** | 7.7 s | 71.2 s |
+
+### Disk
+
+- The run started with 1753.1 GB free. The lowest point was 1737.1 GB, and it ended at 1737.5 GB after every fixture was deleted.
+- Most of that 16 GB drop wasn't the harness: free space stayed down after the fixtures were gone, while the two other agents were building.
+- The fixture files are under 1 KB each, small enough to sit in the NTFS file records, so free-space deltas show them poorly. The harness's own estimate for mono with 11 checkouts was 9 GB at most (one 4 KiB cluster per file).
+- Afterwards `%TEMP%\kaava-repo-safety\` holds only `results\` (about 37 KB).
+
+### Versions and settings (Appendix A)
+
+| Item | Value |
 |---|---|
-| S3a | PASS: 117 product source files, 0 git literals. `git.rs` is not on main, so no spawn is allowed anywhere |
-| S7 | PASS: 0 token hits; no `requestedExecutionLevel` in any manifest source (tauri-build's default manifest declares none, which means asInvoker); no built exe in this worktree |
-| S2s | PASS: 0 hits |
-| S5s | PASS: 7 files in `agents/claude/`, 0 write calls |
-| S1w | SKIP: `git.rs` absent |
+| OS | Windows 11 Home 10.0.26200; C: NTFS, 1753 GB free; `LongPathsEnabled = 1` |
+| Defender | Real-time protection on, 4.18.26100.4 |
+| Documents known folder | `C:\Users\<user>\OneDrive\Documents` (OneDrive at `C:\Users\<user>\OneDrive`) |
+| Tools | git 2.51.1.windows.1 (`C:\Program Files\Git\mingw64\bin\git.exe`, spawned directly); git-lfs 3.7.1; Python 3.12.7 |
+| System config | `core.autocrlf=true`, `core.fscache=true`, `core.symlinks=false`, `filter.lfs.process=git-lfs filter-process`. Not set: `core.eol`, `core.longpaths`, `core.fsmonitor`, `core.untrackedCache`, `feature.manyFiles`, `core.safecrlf` |
+| User's global config (read only, not used by the harness) | `core.longpaths=true`, the LFS filter. Not set: `core.autocrlf`, `core.fsmonitor`, `core.untrackedCache`, `feature.manyFiles` |
+| Sandbox global (used by every git the harness ran) | `core.longpaths=true`, a fixture identity, `init.defaultBranch=main` |
+| Fixture repos | Git's defaults. No fsmonitor, no untracked cache. Packed after the first commit |
 
-The full run's numbers, the git version and every setting from the research's Appendix A go here after the run.
+### The Rust test and S7's binaries
+
+- **`cargo test -p kaava-supervisor --test repo_safety_static`: 3 of 3 pass.** The three tests are `s3_the_scanner_finds_spawns_and_skips_comments_and_tests`, `s3_no_git_spawn_outside_the_wrapper` and `s7_no_elevation_security_or_registry_calls`.
+- **Planted-violation check.** Each planted file was put in `src/` but in no `mod` tree, so it isn't compiled, only scanned, and was removed afterwards:
+
+| Planted | Expected | Got |
+|---|---|---|
+| `src/zz_planted_violation.rs` with `Command::new("git")` and `"Add-MpPreference …"` | Both tests fail | FAILED, 2 of 3: both hits named at `zz_planted_violation.rs:1` |
+| `src/git.rs` with `Command::new("git")` | Pass: it is the wrapper | ok, 3 of 3 |
+| The same, with `KAAVA_GIT_WRAPPER=crates/kaava-supervisor/src/vcs.rs` | S3 fails on `git.rs` | FAILED, 1 of 3: `git.rs:1: "git"` |
+| Clean again | Pass | ok, 3 of 3 |
+
+The harness's selftest does the same on a synthetic tree for the Python scanners (S3a, S7, S1w, including a planted porcelain `"diff"`).
+
+- **S7 on built binaries.** After the cargo build, `harness.py static` read the `RT_MANIFEST` of the 13 `kaava*.exe` in this worktree's `target/debug/`, the supervisor among them. None declares a `requestedExecutionLevel`, which means asInvoker. The Tauri desktop exe wasn't built here.
+
+### Needs the user's decision
+
+1. **Git LFS and S1.** Kaava's background reads on an LFS repo let git-lfs write `.git/lfs/objects` whenever an LFS file was modified. There are two options:
+   - Accept it as git running its own configured filter. S1 would then exempt `.git/lfs/`, and Kaava reads with git's normal behaviour.
+   - Turn the LFS filter off for background reads (`-c filter.lfs.process= -c filter.lfs.clean=`, as Claude Code skips repo filter drivers). Then a stat-dirty LFS file reads as modified (a phantom dirty chip) until the agent's own git refreshes the index.
+
+   The harness's recommendation is the first option, since the objects are content-addressed caches git-lfs would also write on the agent's next `git status`. But it is the user's call, and S1 stays FAIL on v-lfs until it's made.
+2. **Task 12's `diff --stat`.** Change it to `diff-index --stat` in the `git.rs` branch before it merges. S1w will fail it otherwise.

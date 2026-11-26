@@ -44,7 +44,8 @@ def static_results(wrapper: str) -> list[Result]:
 def cmd_list(_args) -> int:
     rows = [
         ("S1", "PASS/FAIL", rs_checks.S1_SCOPE),
-        ("S1w", "static", "the wrapper's flags, once git.rs exists"),
+        ("S1p", "PASS/FAIL", "porcelain `git --no-optional-locks diff --stat` leaves .git alone (it doesn't: use diff-index)"),
+        ("S1w", "static", "the wrapper's flags and no porcelain diff, once git.rs exists"),
         ("S2", "PASS/FAIL", "hash bracket of the global/system/sandbox git config; S2s: static half"),
         ("S3a", "static", "git spawned only by the wrapper module"),
         ("S4d/S4f", "PASS/FAIL", "reparse-point detector; the junction fixture reproduces GfW #6545"),
@@ -180,6 +181,7 @@ class Run:
                 fxm.add_worktrees(fx, n)
                 self.note_disk()
                 self.add(rs_checks.s1(fx, f"{n} worktree{'s' if n != 1 else ''}", control=i == len(stages) - 1))
+            self.add(rs_checks.s1_porcelain_diff(fx))
             if not self.args.no_b5:
                 self.add(rs_bench.b5(fx, self.args.b5_seconds))
             # git's share of remove: the last worktrees are untouched (S1 dirties only wt1).
