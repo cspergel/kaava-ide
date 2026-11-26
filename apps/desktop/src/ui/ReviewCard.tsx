@@ -11,7 +11,7 @@
 // Ask for changes: a status publish that re-renders the rail passes it by (shouldComponentUpdate),
 // and another card's review or mark never reaches it.
 import { Component, type JSX } from 'preact';
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { parseReview, reviewView, shortName, ROWS_SHOWN, type FileChip, type FileGroup, type Review, type ReviewView } from '../state/review';
 import type { SessionId } from '../protocol';
 import { Chip } from './Chip';
@@ -19,6 +19,8 @@ import { clockTime } from './names';
 import type { SlotProps } from './ReviewSlot';
 import { Glyph } from './StateBadge';
 import css from './review.css?inline';
+// The timeline strip (the review cards plan, Task 8): its own chunk, loaded by an open card.
+import { timelineLink } from '../timeline';
 
 /** How often a review card rendered (tests' counter: only its own messages render it). */
 export const reviewCounters = { card: 0 };
@@ -205,6 +207,7 @@ export class ReviewCard extends Component<SlotProps> {
             </div>
           </>
         )}
+        {timelineLink.on && <TimelineSlot facts={facts} />}
         <div class="rv-actions" data-sec="actions">
           <button type="button" class="btn btn-quiet" disabled={!shown || approving} title="Kaava's own mark: it commits, merges and pushes nothing" onClick={() => this.approve(shown)}>
             {approving ? 'Approving…' : 'Approve'}
@@ -301,4 +304,24 @@ function Group({ g }: { g: FileGroup }): JSX.Element {
       )}
     </div>
   );
+}
+
+type StripComponent = typeof import('./Timeline').TimelineStrip;
+let strip: StripComponent | null = null;
+
+/** The timeline strip under the review, from its own chunk (`Timeline`), loaded on the first open. */
+function TimelineSlot({ facts }: { facts: SlotProps['facts'] }): JSX.Element | null {
+  const [Strip, setStrip] = useState<StripComponent | null>(() => strip);
+  useEffect(() => {
+    if (Strip) return;
+    let live = true;
+    void import('./Timeline').then((m) => {
+      strip = m.TimelineStrip;
+      if (live) setStrip(() => m.TimelineStrip);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return Strip ? <Strip facts={facts} /> : null;
 }

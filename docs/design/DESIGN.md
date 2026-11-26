@@ -66,6 +66,14 @@ Kaava window
 - **The mockups' permanent composer is dropped.** The team message field is summoned (§3).
 - **The layout presets moved** from the sidebar to a compact switcher in the status bar. The sidebar only lists projects and destinations.
 
+**The status bar's "usage"** (the quota forecaster, `docs/plans/2026-11-27-quota-forecaster.md`; built 2026-11-26, before its gates). One fixed-width segment that truncates and never changes the bar's height:
+- **Exact limits on** (Claude Code's own numbers, through the status-line command the user adds to their own settings): "5h 62% · resets 16:40", plus "hit ~15:20 est." when a hit is projected before the reset. "From Claude Code" is in its tooltip and accessible name (the width is fixed).
+- **Otherwise an estimate**, "est." inline: "5h ≈ $18.40 est. · 22 k tok/min", or "pace: idle". With no ceiling, no forecast; the popover says why.
+- **The attention colour** when a hit is projected within 60 minutes (and at a hit), with no motion and no toast; one toast per window at 20 minutes or 90 %, folded into the bell as Done is. A forecast names a clock time, never a countdown.
+- **A click opens the usage popover** (a lazy chunk): both windows with their source, the pace and the forecast's range, the last 15 minutes by agent (est.) with "Other Claude Code activity on this PC", and the note that claude.ai and other devices share the limit. While a warning is up, each Working agent offers **Lower effort…** (the composer opens to it with `/effort low` in the field; the user sends it or not), and **Interrupt** and **Hold** once the radar's `interrupt` feature exists. Kaava never acts by itself.
+- **Each agent card** gains one quiet line, "≈ 310 k tok this window · 12 k/min est." ("context 78%" from Claude Code when exact limits are on), and "Limit reached · resets 16:40" after a hit.
+- **Customize → Usage…** shows the status-line line to add, with Copy, the user's own status line it keeps, the ceilings and the warning thresholds. Kaava never writes Claude's settings.
+
 ---
 
 ## 3. The S01 layout
@@ -590,7 +598,7 @@ Diffs, file names and the Peek screens use `font.mono` at their own fixed sizes 
 ## 13. Out of scope for now
 
 - Providers other than Claude: Gemini, Codex and DeepSeek sessions, the Agent Mesh cross-provider UI, provider logos. Identity colours and role glyphs are ready for them.
-- Mission Control, the full Agent Room, Usage Hub and Review Packet screens. They are reachable as destinations, but their design comes later.
+- Mission Control, the full Agent Room, Usage Hub and Review Packet screens. They are reachable as destinations, but their design comes later. (The usage segment, its popover and Customize → Usage are designed in §2; the Usage Hub's history and charts are not.)
 - The Strategy Studio visual graph editor. Studio is the compact list editor described here.
 - Pop out, multi-monitor and pinned floating panels. Only Tab, Split and Float are designed.
 - Sound design, OS notification wording, the mobile companion.

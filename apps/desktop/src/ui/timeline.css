@@ -1,0 +1,21 @@
+/* The timeline strip on the expanded review card, and its frame popover (ui/Timeline.tsx, its own
+   chunk: added once, the first time a timeline shows). Tokens only (K11); nothing animates (the
+   cursor jumps, the popover appears): reduced motion needs nothing more. The popover is Peek's
+   (peek.css: .pk-pop, .pk-head, .pk-box), in a layer of its own over the window. */
+.rail .review .tl-strip {
+  position: relative; height: 22px; margin: 0 var(--k-space-3); cursor: pointer; touch-action: none;
+  border-bottom: 1px solid var(--k-border-default); font-size: var(--k-fs-xs); color: var(--k-text-muted);
+}
+.rail .review .tl-strip:focus { outline: none; }
+.rail .review .tl-strip:focus-visible { outline: 2px solid var(--k-focus); outline-offset: 2px; }
+.rail .review .tl-g { position: absolute; bottom: 2px; transform: translateX(-50%); line-height: 1; pointer-events: none; }
+.rail .review .tl-g.turn_end, .rail .review .tl-g.prompt { color: var(--k-text-primary); }
+.rail .review .tl-g.needs_you { color: var(--k-status-attention); }
+.rail .review .tl-g.commit { color: var(--k-text-secondary); }
+.rail .review .tl-cursor { position: absolute; top: 0; bottom: -1px; width: 2px; transform: translateX(-50%); background: var(--k-focus); pointer-events: none; }
+.tl-pop { pointer-events: none; }
+.tl-pop .tl-none { margin: auto; color: var(--k-text-muted); font-size: var(--k-fs-sm); }
+.tl-pop .tl-git { display: grid; gap: var(--k-space-1); padding: 0 var(--k-space-5); font-size: var(--k-fs-xs); color: var(--k-text-secondary); min-width: 0; }
+.tl-pop .tl-git p { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tl-pop .tl-file { font-family: var(--k-font-mono); color: var(--k-text-primary); }
+.tl-pop .tl-file.note { font-family: inherit; color: var(--k-text-muted); }

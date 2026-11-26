@@ -1,0 +1,620 @@
+//! The timelines shown to clients, and the git points' capture (the review cards plan, §2.5 and
+//! §4; [`kaava_ipc::FEATURE_TIMELINE`]).
+//!
+//! - **Shown:** a connection whose card shows a session's timeline gets each frame and git point
+//!   stored for it from then on ([`Hub::publish`]); nothing is sent, read or armed for a timeline
+//!   no one shows.
+//! - **Git points between turn ends** ([`Hub::repo_changed`]): the repo watcher's status of a
+//!   worktree changed, and a live session that keeps a timeline works in it: a point with `HEAD`,
+//!   the branch and the dirty counts from that status (no git run), if they differ from the
+//!   session's last point. At most one per [`Timing::point_gap`] per session; the last change of
+//!   a busy spell is written at the gap's end (one wait at a time, [`points::Gate`]).
+//! - **At a turn end** ([`Hub::turn_end`]): one point with the files changed since the session
+//!   started and the commits since, from `diff-index --numstat` (twice: `git::diff_numstat`) and
+//!   `rev-list --count` through `git.rs`, below normal priority, on a thread of its own, at most
+//!   one round per [`Timing::numstat_gap`] per worktree (the turn ends of a busy minute share
+//!   the round at its end). A session with no start commit (`spawn_head`) gets no git run.
+//!
+//! No thread, wait or timer exists while nothing changes: a wait is started only by a change, and
+//! ends at its gap.
+
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use kaava_ipc::{GitPoint, RepoState, ServerMsg, SessionId, TimelineEvent, TimelineKind};
+
+use super::{
+    capture::Trigger,
+    points::{self, Gate, Offer},
+    store::FrameRow,
+};
+use crate::{backlog::Backlog, git::NumStat, state::Store};
+
+/// A live session that keeps a timeline, as the hub needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tab {
+    pub id: SessionId,
+    /// Its rows' key.
+    pub key: String,
+    /// Its worktree's root (none outside a repository).
+    pub root: Option<PathBuf>,
+}
+
+/// What the hub asks of the supervisor (the session manager; tests' own).
+pub trait Host: Send + Sync {
+    /// The live sessions that keep a timeline now. Never called on the state thread.
+    fn tabs(&self) -> Vec<Tab>;
+    /// The commit session `key` was spawned at (Phase 1, Task 12), a full object id.
+    fn spawn_head(&self, key: &str) -> Option<String>;
+    fn store(&self) -> Option<Arc<Store>>;
+}
+
+/// The git reads a turn end's point makes (the real ones: [`RealGit`]).
+pub trait GitRead: Send + Sync {
+    /// `HEAD`, a full object id, and the branch, from the git folder's files (no spawn).
+    fn head(&self, root: &Path) -> (Option<String>, Option<String>);
+    /// `git::diff_numstat` against `base`.
+    fn numstat(&self, root: &Path, base: &str) -> Option<Vec<NumStat>>;
+    /// `git::log_count` since `base`.
+    fn commits(&self, root: &Path, base: &str) -> Option<u32>;
+}
+
+/// The reads through `git.rs` (read-only plumbing) and the git folder's files.
+pub struct RealGit;
+
+impl GitRead for RealGit {
+    fn head(&self, root: &Path) -> (Option<String>, Option<String>) {
+        crate::repo::GitFiles::find(root).map_or((None, None), |g| (g.head(), g.branch()))
+    }
+    fn numstat(&self, root: &Path, base: &str) -> Option<Vec<NumStat>> {
+        crate::git::diff_numstat(root, base)
+    }
+    fn commits(&self, root: &Path, base: &str) -> Option<u32> {
+        crate::git::log_count(root, base)
+    }
+}
+
+/// The gaps (§2.5's: a point per 30 s, a numstat round per 60 s).
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    pub point_gap: Duration,
+    pub numstat_gap: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self { point_gap: Duration::from_secs(30), numstat_gap: Duration::from_secs(60) }
+    }
+}
+
+/// Counters (tests).
+#[derive(Debug, Default)]
+pub struct Stats {
+    /// Points handed to the state thread.
+    pub points: AtomicU64,
+    /// Turn-end rounds of git reads run, per session.
+    pub numstats: AtomicU64,
+    /// Waits started (each one thread, to its gap's end).
+    pub waits: AtomicU64,
+}
+
+/// What the session manager tells the hub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Note {
+    /// Session `id`'s turn ended (told under the `sessions` lock: the hub only starts a thread).
+    TurnEnd(SessionId),
+    /// A frame of session `id` was stored (told on the state thread).
+    Frame(SessionId, FrameRow),
+}
+
+#[derive(Default)]
+struct Inner {
+    /// The connections showing each session's timeline.
+    open: HashMap<SessionId, Vec<Arc<Backlog>>>,
+    /// The latest status of each worktree, by its root in lower case.
+    roots: HashMap<String, RepoState>,
+    /// Each session's gate for points between turn ends.
+    counts: HashMap<SessionId, Gate>,
+    /// Each session's last point (one that says nothing new is not written).
+    last: HashMap<SessionId, GitPoint>,
+    /// Each worktree's gate for turn-end rounds, and the sessions waiting for the next.
+    rounds: HashMap<String, (Gate, BTreeSet<SessionId>)>,
+}
+
+pub struct Hub {
+    host: Weak<dyn Host>,
+    git: Arc<dyn GitRead>,
+    timing: Timing,
+    epoch: Instant,
+    inner: Mutex<Inner>,
+    stats: Stats,
+}
+
+/// A root as a key: Windows paths compare without case.
+fn root_key(root: &Path) -> String {
+    root.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+fn short(head: Option<String>) -> Option<String> {
+    head.map(|h| h.chars().take(7).collect())
+}
+
+/// The strip's kind of a frame taken for `trigger`.
+pub fn kind_of(trigger: Trigger) -> TimelineKind {
+    match trigger {
+        Trigger::TurnEnd => TimelineKind::TurnEnd,
+        Trigger::NeedsYou => TimelineKind::NeedsYou,
+        Trigger::Prompt => TimelineKind::Prompt,
+        Trigger::Working => TimelineKind::Frame,
+        Trigger::Exit => TimelineKind::Exit,
+    }
+}
+
+/// Whether two points say the same of the worktree's status (`HEAD`, the branch, the counts).
+fn same_status(a: &GitPoint, b: &GitPoint) -> bool {
+    a.head == b.head && a.branch == b.branch && a.dirty == b.dirty
+}
+
+impl Hub {
+    pub fn new(host: Weak<dyn Host>, git: Arc<dyn GitRead>, timing: Timing) -> Self {
+        Self { host, git, timing, epoch: Instant::now(), inner: Mutex::default(), stats: Stats::default() }
+    }
+
+    pub fn stats(&self) -> &Stats {
+        &self.stats
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn now(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
+    }
+
+    // ---- Shown ----
+
+    /// `backlog` shows session `id`'s timeline.
+    pub fn open(&self, backlog: &Arc<Backlog>, id: SessionId) {
+        let mut inner = self.lock();
+        let l = inner.open.entry(id).or_default();
+        if !l.iter().any(|b| Arc::ptr_eq(b, backlog)) {
+            l.push(Arc::clone(backlog));
+        }
+    }
+
+    /// `backlog` no longer shows it.
+    pub fn close(&self, backlog: &Arc<Backlog>, id: SessionId) {
+        let mut inner = self.lock();
+        if let Some(l) = inner.open.get_mut(&id) {
+            l.retain(|b| !Arc::ptr_eq(b, backlog) && !b.is_finished());
+            if l.is_empty() {
+                inner.open.remove(&id);
+            }
+        }
+    }
+
+    /// `backlog`'s connection ended: it shows nothing.
+    pub fn forget(&self, backlog: &Arc<Backlog>) {
+        let mut inner = self.lock();
+        inner.open.retain(|_, l| {
+            l.retain(|b| !Arc::ptr_eq(b, backlog) && !b.is_finished());
+            !l.is_empty()
+        });
+    }
+
+    /// How many sessions' timelines are shown (tests).
+    pub fn shown(&self) -> usize {
+        self.lock().open.len()
+    }
+
+    /// `event` was stored for session `id`: to each connection that shows its timeline.
+    pub fn publish(&self, id: SessionId, event: TimelineEvent) {
+        let to: Vec<Arc<Backlog>> = {
+            let mut inner = self.lock();
+            let Some(l) = inner.open.get_mut(&id) else { return };
+            l.retain(|b| !b.is_finished());
+            l.clone()
+        };
+        for b in to {
+            b.send(ServerMsg::TimelineEvent { session_id: id, event });
+        }
+    }
+
+    /// What the session manager tells ([`Note`]).
+    pub fn note(self: &Arc<Self>, note: Note) {
+        match note {
+            Note::TurnEnd(id) => self.turn_end(id),
+            Note::Frame(id, row) => self.publish(id, TimelineEvent { at: row.at.max(0) as u64, kind: kind_of(row.trigger), reference: row.seq.max(0) as u64 }),
+        }
+    }
+
+    // ---- Git points ----
+
+    /// The repo watcher's status of the worktree at `root` changed (on its thread): a counts point
+    /// for each live session there that keeps a timeline, gated (see the module docs).
+    pub fn repo_changed(self: &Arc<Self>, root: &Path, state: &RepoState) {
+        let key = root_key(root);
+        self.lock().roots.insert(key.clone(), state.clone());
+        let Some(host) = self.host.upgrade() else { return };
+        let tabs: Vec<Tab> = host.tabs().into_iter().filter(|t| t.root.as_deref().map(root_key).as_deref() == Some(key.as_str())).collect();
+        for tab in tabs {
+            self.offer_counts(&host, tab, &key);
+        }
+    }
+
+    fn counts_point(&self, inner: &Inner, key: &str) -> Option<GitPoint> {
+        let s = inner.roots.get(key)?;
+        Some(GitPoint { head: s.head.clone(), branch: s.branch.clone(), dirty: Some(s.dirty), ..GitPoint::default() })
+    }
+
+    fn offer_counts(self: &Arc<Self>, host: &Arc<dyn Host>, tab: Tab, key: &str) {
+        let gap = self.timing.point_gap.as_millis() as u64;
+        let now = self.now();
+        let mut inner = self.lock();
+        let Some(p) = self.counts_point(&inner, key) else { return };
+        if inner.last.get(&tab.id).is_some_and(|l| same_status(l, &p)) {
+            return;
+        }
+        match inner.counts.entry(tab.id).or_default().offer(now, gap) {
+            Offer::Now => {
+                inner.last.insert(tab.id, p.clone());
+                drop(inner);
+                self.write(host, &tab, p);
+            }
+            Offer::Later(at) => {
+                drop(inner);
+                let key = key.to_owned();
+                self.after(Duration::from_millis(at.saturating_sub(now)), move |hub| {
+                    let Some(host) = hub.host.upgrade() else { return };
+                    let mut inner = hub.lock();
+                    let now = hub.now();
+                    if !inner.counts.get_mut(&tab.id).is_some_and(|g| g.fire(now)) {
+                        return;
+                    }
+                    // The latest status: the last change of the spell.
+                    let Some(p) = hub.counts_point(&inner, &key) else { return };
+                    if inner.last.get(&tab.id).is_some_and(|l| same_status(l, &p)) {
+                        return;
+                    }
+                    inner.last.insert(tab.id, p.clone());
+                    drop(inner);
+                    hub.write(&host, &tab, p);
+                });
+            }
+            Offer::Joined => {}
+        }
+    }
+
+    /// Session `id`'s turn ended (under the `sessions` lock): its round of git reads, on a thread
+    /// of its own (see the module docs).
+    pub fn turn_end(self: &Arc<Self>, id: SessionId) {
+        self.after(Duration::ZERO, move |hub| hub.round_for(id));
+    }
+
+    fn round_for(self: &Arc<Self>, id: SessionId) {
+        let Some(host) = self.host.upgrade() else { return };
+        let Some(tab) = host.tabs().into_iter().find(|t| t.id == id) else { return };
+        let Some(root) = tab.root.clone() else { return };
+        let key = root_key(&root);
+        let gap = self.timing.numstat_gap.as_millis() as u64;
+        let now = self.now();
+        let offer = {
+            let mut inner = self.lock();
+            let (gate, waiting) = inner.rounds.entry(key.clone()).or_default();
+            let o = gate.offer(now, gap);
+            if o != Offer::Now {
+                waiting.insert(id);
+            }
+            o
+        };
+        match offer {
+            Offer::Now => self.round(&host, &[tab]),
+            Offer::Later(at) => {
+                std::thread::sleep(Duration::from_millis(at.saturating_sub(now)));
+                let ids = {
+                    let mut inner = self.lock();
+                    let now = self.now();
+                    let Some((gate, waiting)) = inner.rounds.get_mut(&key) else { return };
+                    if !gate.fire(now) {
+                        return;
+                    }
+                    std::mem::take(waiting)
+                };
+                let tabs: Vec<Tab> = host.tabs().into_iter().filter(|t| ids.contains(&t.id) && t.root.as_deref().map(root_key).as_deref() == Some(key.as_str())).collect();
+                self.round(&host, &tabs);
+            }
+            Offer::Joined => {}
+        }
+    }
+
+    /// One turn-end point per tab: the files and commits since its start, below normal priority.
+    fn round(self: &Arc<Self>, host: &Arc<dyn Host>, tabs: &[Tab]) {
+        let _low = crate::session::BelowNormal::enter();
+        for tab in tabs {
+            let Some(root) = tab.root.as_deref() else { continue };
+            self.stats.numstats.fetch_add(1, Ordering::Relaxed);
+            let (head, branch) = self.git.head(root);
+            let dirty = self.lock().roots.get(&root_key(root)).map(|s| s.dirty);
+            let mut p = GitPoint { head: short(head), branch, dirty, ..GitPoint::default() };
+            if let Some(base) = host.spawn_head(&tab.key) {
+                if let Some(stats) = self.git.numstat(root, &base) {
+                    let (files, more) = points::files_of(stats);
+                    (p.files, p.more) = (Some(files), more);
+                }
+                p.commits = self.git.commits(root, &base);
+            }
+            {
+                let mut inner = self.lock();
+                if inner.last.get(&tab.id) == Some(&p) {
+                    continue;
+                }
+                inner.last.insert(tab.id, p.clone());
+            }
+            self.write(host, tab, p);
+        }
+    }
+
+    /// Hands `p` to the state thread for session `tab`; once stored, it goes to the connections
+    /// that show its timeline (`commit` when its `HEAD` differs from the point before's).
+    fn write(self: &Arc<Self>, host: &Arc<dyn Host>, tab: &Tab, p: GitPoint) {
+        let Some(store) = host.store() else { return };
+        self.stats.points.fetch_add(1, Ordering::Relaxed);
+        let (id, key) = (tab.id, tab.key.clone());
+        let me = Arc::downgrade(self);
+        store.submit(move |db| {
+            let stored = match points::store(db, &key, &p) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("state.db: could not record a timeline git point: {e:#}");
+                    return;
+                }
+            };
+            let Some((seq, at)) = stored else { return };
+            let before = if seq > 1 { points::load(db, &key, seq - 1).ok().flatten() } else { None };
+            let kind = if before.is_some_and(|(_, b)| b.head != p.head) { TimelineKind::Commit } else { TimelineKind::Status };
+            if let Some(hub) = me.upgrade() {
+                hub.publish(id, TimelineEvent { at: at.max(0) as u64, kind, reference: seq as u64 });
+            }
+        });
+    }
+
+    /// Runs `f` on a thread of its own after `wait` (the only waits the hub makes: each started by
+    /// a change, ended at its gap).
+    fn after(self: &Arc<Self>, wait: Duration, f: impl FnOnce(&Arc<Hub>) + Send + 'static) {
+        self.stats.waits.fetch_add(1, Ordering::Relaxed);
+        let weak = Arc::downgrade(self);
+        let _ = std::thread::Builder::new().name("kaava-timeline-git".into()).spawn(move || {
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+            }
+            if let Some(hub) = weak.upgrade() {
+                f(&hub);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU32;
+
+    use kaava_ipc::Dirty;
+
+    use super::*;
+    use crate::state::records;
+
+    const A: &str = "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab";
+    const B: &str = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+    const BASE: &str = "9e6ccc40afb8c4db6689d563e9679e47f21c10cf";
+    const HEAD: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+
+    struct FakeHost {
+        tabs: Mutex<Vec<Tab>>,
+        heads: HashMap<String, String>,
+        store: Arc<Store>,
+    }
+
+    impl Host for FakeHost {
+        fn tabs(&self) -> Vec<Tab> {
+            self.tabs.lock().unwrap().clone()
+        }
+        fn spawn_head(&self, key: &str) -> Option<String> {
+            self.heads.get(key).cloned()
+        }
+        fn store(&self) -> Option<Arc<Store>> {
+            Some(Arc::clone(&self.store))
+        }
+    }
+
+    /// Counts its reads; a numstat of two files.
+    #[derive(Default)]
+    struct FakeGit {
+        numstats: AtomicU32,
+        commits: AtomicU32,
+        heads: AtomicU32,
+    }
+
+    impl GitRead for FakeGit {
+        fn head(&self, _: &Path) -> (Option<String>, Option<String>) {
+            self.heads.fetch_add(1, Ordering::SeqCst);
+            (Some(HEAD.into()), Some("main".into()))
+        }
+        fn numstat(&self, _: &Path, base: &str) -> Option<Vec<NumStat>> {
+            assert_eq!(base, BASE, "the numstat ran against another base than the session's start");
+            self.numstats.fetch_add(1, Ordering::SeqCst);
+            Some(vec![NumStat { path: "src/small.ts".into(), added: Some(1), removed: Some(0), ..NumStat::default() }, NumStat { path: "src/big.ts".into(), added: Some(40), removed: Some(2), ..NumStat::default() }])
+        }
+        fn commits(&self, _: &Path, _: &str) -> Option<u32> {
+            self.commits.fetch_add(1, Ordering::SeqCst);
+            Some(2)
+        }
+    }
+
+    struct World {
+        hub: Arc<Hub>,
+        host: Arc<FakeHost>,
+        git: Arc<FakeGit>,
+        _dir: tempfile::TempDir,
+    }
+
+    const ROOT: &str = r"C:\proj";
+
+    /// Two live agent tabs, A and B, both in `C:\proj`; A started at [`BASE`] (B's start unknown).
+    fn world(timing: Timing) -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        for u in [A, B] {
+            store
+                .exec(move |db| {
+                    let s = records::NewSession { uuid: u.into(), run_id: "run".into(), program: kaava_ipc::Program::Claude, cwd: ROOT.into(), cols: 80, rows: 24, cmdline: "claude".into() };
+                    records::session_spawned(db, &s)
+                })
+                .unwrap();
+        }
+        let tabs = vec![Tab { id: 1, key: A.into(), root: Some(ROOT.into()) }, Tab { id: 2, key: B.into(), root: Some(r"C:\PROJ\".into()) }];
+        let host = Arc::new(FakeHost { tabs: Mutex::new(tabs), heads: HashMap::from([(A.to_owned(), BASE.to_owned())]), store });
+        let git = Arc::new(FakeGit::default());
+        let dyn_host: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+        let hub = Arc::new(Hub::new(Arc::downgrade(&dyn_host), Arc::clone(&git) as Arc<dyn GitRead>, timing));
+        World { hub, host, git, _dir: dir }
+    }
+
+    fn status(changed: u32, head: &str) -> RepoState {
+        RepoState { root: ROOT.into(), head: Some(head.into()), branch: Some("main".into()), dirty: Dirty { changed, modified: changed, ..Dirty::default() }, ..RepoState::default() }
+    }
+
+    /// Session `uuid`'s stored points, once the state thread has written what it was handed.
+    fn stored(w: &World, uuid: &str) -> Vec<GitPoint> {
+        let u = uuid.to_owned();
+        w.host.store.exec(move |db| Ok(points::list(db, &u)?.into_iter().map(|r| points::load(db, &u, r.seq).unwrap().unwrap().1).collect())).unwrap()
+    }
+
+    /// Waits (at most 10 s) until `done`.
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "not within 10 s: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn quick() -> Timing {
+        Timing { point_gap: Duration::from_millis(300), numstat_gap: Duration::from_millis(300) }
+    }
+
+    /// Between turn ends: a point per session at the first change, none for a status that says
+    /// nothing new, and the changes of a busy spell carried by one point at the gap's end, with the
+    /// last change's counts. No git read for any of them.
+    #[test]
+    fn a_busy_spell_of_changes_is_one_point_and_the_last_is_kept() {
+        let w = world(quick());
+        let root = Path::new(ROOT);
+        w.hub.repo_changed(root, &status(1, "9e6ccc4"));
+        until("the first point", || stored(&w, A).len() == 1 && stored(&w, B).len() == 1);
+        for _ in 0..20 {
+            w.hub.repo_changed(root, &status(1, "9e6ccc4"));
+        }
+        assert_eq!(w.hub.stats().waits.load(Ordering::SeqCst), 0, "a wait started for a status that said nothing new");
+        for n in 2..=11 {
+            w.hub.repo_changed(root, &status(n, "9e6ccc4"));
+        }
+        assert_eq!(stored(&w, A).len(), 1, "a change within the gap was written at once");
+        assert_eq!(w.hub.stats().waits.load(Ordering::SeqCst), 2, "one wait per session for the whole spell");
+        until("the spell's point", || stored(&w, A).len() == 2 && stored(&w, B).len() == 2);
+        for u in [A, B] {
+            let last = stored(&w, u).pop().unwrap();
+            assert_eq!(last.dirty.unwrap().changed, 11, "the spell's last change was not the one kept");
+            assert_eq!((last.files, last.commits), (None, None), "a point between turn ends claims files");
+        }
+        // Another worktree's change: nothing for these sessions.
+        w.hub.repo_changed(Path::new(r"C:\other"), &status(99, "9e6ccc4"));
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(stored(&w, A).len(), 2);
+        assert_eq!(w.git.numstats.load(Ordering::SeqCst) + w.git.commits.load(Ordering::SeqCst) + w.git.heads.load(Ordering::SeqCst), 0, "git was read between turn ends");
+    }
+
+    /// A turn end: one round of reads at once, with the files (the most lines first) and the
+    /// commits since the session's start; the turn ends within the gap share one round at its end;
+    /// a session whose start is unknown gets no numstat.
+    #[test]
+    fn a_turn_end_reads_once_per_gap_per_worktree() {
+        let w = world(quick());
+        w.hub.repo_changed(Path::new(ROOT), &status(3, "a1b2c3d"));
+        until("the counts points", || stored(&w, A).len() == 1);
+        w.hub.turn_end(1);
+        until("the turn end's point", || stored(&w, A).len() == 2);
+        assert_eq!(w.git.numstats.load(Ordering::SeqCst), 1);
+        let p = stored(&w, A).pop().unwrap();
+        assert_eq!(p.head.as_deref(), Some("a1b2c3d"));
+        assert_eq!(p.commits, Some(2));
+        assert_eq!(p.dirty.unwrap().changed, 3, "the counts are the watcher's");
+        assert_eq!(p.files.unwrap().iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["src/big.ts", "src/small.ts"]);
+        // Within the gap: A again and B, one round at its end; B (no start known) runs no numstat.
+        w.hub.turn_end(1);
+        w.hub.turn_end(2);
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(w.hub.stats().numstats.load(Ordering::SeqCst), 1, "a round within the gap ran at once");
+        until("the gap's round", || w.hub.stats().numstats.load(Ordering::SeqCst) == 3);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(w.git.numstats.load(Ordering::SeqCst), 2, "a numstat for a session with no start");
+        let b = stored(&w, B);
+        assert_eq!(b.last().unwrap().files, None, "files for a session whose start is unknown");
+        assert_eq!(stored(&w, A).len(), 2, "A's second turn end said nothing new and was written");
+    }
+
+    fn told(b: &Backlog) -> Vec<serde_json::Value> {
+        b.take_control().iter().map(|t| serde_json::from_str::<serde_json::Value>(t).unwrap()).filter(|v| v["type"] == "timeline_event").collect()
+    }
+
+    /// A shown timeline gets each event stored for it (a frame, a point, a commit), and only its
+    /// own; closed, or its connection gone, it gets none.
+    #[test]
+    fn a_shown_timeline_gets_its_events_and_a_closed_one_none() {
+        let w = world(Timing { point_gap: Duration::ZERO, numstat_gap: Duration::ZERO });
+        let b = Arc::new(Backlog::new(1 << 20, 1 << 19));
+        w.hub.note(Note::Frame(1, FrameRow { seq: 4, at: 1000, trigger: Trigger::TurnEnd, cols: 80, rows: 24 }));
+        assert!(told(&b).is_empty());
+        w.hub.open(&b, 1);
+        w.hub.open(&b, 1);
+        w.hub.note(Note::Frame(1, FrameRow { seq: 5, at: 2000, trigger: Trigger::NeedsYou, cols: 80, rows: 24 }));
+        w.hub.note(Note::Frame(2, FrameRow { seq: 1, at: 2000, trigger: Trigger::Prompt, cols: 80, rows: 24 }));
+        assert_eq!(told(&b), [serde_json::json!({"type": "timeline_event", "session_id": 1, "event": {"at": 2000, "kind": "needs_you", "ref": 5}})], "opened twice, or another session's");
+        w.hub.repo_changed(Path::new(ROOT), &status(1, "9e6ccc4"));
+        until("the point's event", || stored(&w, A).len() == 1);
+        let e = told(&b);
+        assert_eq!((e.len(), e[0]["event"]["kind"].clone(), e[0]["event"]["ref"].clone()), (1, serde_json::json!("status"), serde_json::json!(1)));
+        w.hub.repo_changed(Path::new(ROOT), &status(1, "a1b2c3d"));
+        until("the commit's point", || stored(&w, A).len() == 2);
+        assert_eq!(told(&b)[0]["event"]["kind"], "commit", "HEAD moved: a commit");
+        w.hub.close(&b, 1);
+        assert_eq!(w.hub.shown(), 0);
+        w.hub.note(Note::Frame(1, FrameRow { seq: 6, at: 3000, trigger: Trigger::TurnEnd, cols: 80, rows: 24 }));
+        assert!(told(&b).is_empty(), "a closed timeline was sent an event");
+        w.hub.open(&b, 1);
+        w.hub.open(&b, 2);
+        w.hub.forget(&b);
+        assert_eq!(w.hub.shown(), 0, "a gone connection still shows timelines");
+    }
+
+    /// Nothing told: no thread, no wait, no point, no read (V2).
+    #[test]
+    fn an_idle_hub_does_nothing() {
+        let w = world(Timing::default());
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!((w.hub.stats().waits.load(Ordering::SeqCst), w.hub.stats().points.load(Ordering::SeqCst), w.hub.stats().numstats.load(Ordering::SeqCst)), (0, 0, 0));
+        // A session outside every repository: a turn end starts its thread, which reads nothing.
+        w.host.tabs.lock().unwrap()[0].root = None;
+        w.hub.turn_end(1);
+        until("the turn end's thread", || w.hub.stats().waits.load(Ordering::SeqCst) == 1);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(w.git.heads.load(Ordering::SeqCst), 0, "a read for a session outside a repository");
+    }
+}

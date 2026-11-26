@@ -1855,3 +1855,35 @@ async fn a_huge_size_is_clamped_an_empty_one_refused_and_every_session_lives_on(
     assert!(srv.manager.is_alive(other) && srv.manager.is_alive(big));
     assert_eq!(srv.manager.list().len(), 3, "a session was spawned at an empty size");
 }
+
+/// The quota forecaster (its plan, Task 5): `usage` is listed only while its service runs, and its
+/// three messages are served: a `usage` at once (and again on a second `watch_usage`), a setting
+/// out of range refused as an error with the connection kept, the status-line line.
+#[tokio::test]
+async fn the_usage_messages_are_served_while_the_usage_service_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("claude").join("projects")).unwrap();
+    let manager = SessionManager::new(SCROLLBACK);
+    manager.start_usage(kaava_supervisor::usage::service::Config::system(Some(dir.path().join("claude")), Some(dir.path().join("statusline")), None));
+    let srv = start_with_manager(TOKEN, ServerConfig::default(), manager).await;
+    let mut c = Client::connect_raw(srv.port).await;
+    c.send(&ClientMsg::Hello { token: TOKEN.into() }).await;
+    let ServerMsg::Welcome { features, .. } = c.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await else { unreachable!() };
+    assert_eq!(features.last().map(String::as_str), Some(kaava_ipc::FEATURE_USAGE), "appended after the last entry: {features:?}");
+    c.send(&ClientMsg::WatchUsage).await;
+    let ServerMsg::Usage { usage } = c.expect(|m| matches!(m, ServerMsg::Usage { .. })).await else { unreachable!() };
+    assert_eq!((usage.five_hour.level_tokens, usage.exact.on), (0, false), "nothing on this PC yet");
+    c.send(&ClientMsg::WatchUsage).await;
+    c.expect(|m| matches!(m, ServerMsg::Usage { .. })).await;
+    c.send(&ClientMsg::SetUsageSetting { key: "warn_pct".into(), value: "250".into() }).await;
+    // A usage update paced after the second watch may still be on its way: skip it, not the error.
+    let ServerMsg::Error { message } = c.expect(|m| matches!(m, ServerMsg::Error { .. })).await else { unreachable!() };
+    assert!(message.contains("warn_pct"), "{message}");
+    c.send(&ClientMsg::SetUsageSetting { key: "warn_minutes_soon".into(), value: "45".into() }).await;
+    c.expect(|m| matches!(m, ServerMsg::Usage { usage } if usage.settings.warn_minutes_soon == 45)).await;
+    c.send(&ClientMsg::StatuslineSnippet).await;
+    let ServerMsg::StatuslineSnippet { snippet } = c.expect(|m| matches!(m, ServerMsg::StatuslineSnippet { .. })).await else { unreachable!() };
+    assert!(snippet.installed_path.ends_with("kaava-statusline.exe"), "{snippet:?}");
+    assert!(!snippet.installed_path.contains('\\'), "forward slashes, as Claude's shell takes them");
+    srv.manager.usage().unwrap().stop();
+}

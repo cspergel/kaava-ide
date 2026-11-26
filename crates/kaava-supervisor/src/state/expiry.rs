@@ -243,6 +243,8 @@ pub fn clear_all(db: &mut Db) -> Result<()> {
         c.execute("DELETE FROM snapshots", [])?;
         c.execute("DELETE FROM timeline_frames", [])?;
         c.execute("DELETE FROM timeline_git", [])?;
+        // The quota forecaster's usage counts (its plan, §4: Clear all clears these too).
+        crate::usage::buckets::clear(c)?;
         c.execute("UPDATE sessions SET title_sealed = NULL, cmdline_sealed = NULL", [])?;
         c.execute("UPDATE agent_links SET brief_sealed = NULL, brief_at = NULL", [])?;
         c.execute("DELETE FROM keys", [])?;

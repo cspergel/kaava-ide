@@ -22,6 +22,9 @@ import type { Arrangement, PaneIndex } from '../split';
 import { Projects, type ProjectInfo, type ProjectKey } from './projects';
 import { StatusModel, publishThrottled, type SessionId, type StatusEvent, type StatusView } from './status';
 import { createComposer, type Composer } from './compose';
+// The quota forecaster (FEATURE_USAGE; state/usage.ts).
+import { createUsageSignals, type UsageSignals } from './usage-signals';
+import type { UsageClientMsg } from '../usage';
 
 export type Layout = 'agents' | 'focus';
 export const LAYOUTS: readonly Layout[] = ['focus', 'agents'];
@@ -198,6 +201,17 @@ export interface Actions {
   showBoth?(a: SessionId, b: SessionId): void;
   /** Peek and the preview grid (peek.ts; the Spy plan, Task 6), when the app has them. */
   peek?: PeekUi;
+  // ---- The quota forecaster (FEATURE_USAGE; usage.ts, state/usage.ts). Optional, as above. ----
+  /**
+   * A usage message (usage.ts `usageMsg`), sent only to a supervisor that lists its feature: the
+   * popover opened (`watch_usage` again, so its reset and idle facts are as of now, no timer here),
+   * a setting, the sheet's snippet; the radar plan's Interrupt and Hold (FEATURE_INTERRUPT).
+   */
+  usageSend?(m: UsageClientMsg): void;
+  /** Lower effort…: the composer to this one tab with `/effort low` in the field, shown and editable; nothing is sent. */
+  lowerEffort?(session: SessionId): void;
+  /** Puts `text` on the clipboard, exactly. */
+  copyText?(text: string): void;
 }
 
 /** The review cards' state (main.ts writes it; the rail and the card's chunk read it). */
@@ -252,7 +266,11 @@ export type Overlay =
   /** A pane header's picker: which of the project's terminals the pane shows. */
   | { kind: 'picker'; anchor: Rect; pane: PaneIndex }
   /** The status bar's repository facts: the shown tab's folder in detail (RepoDetail, read-only). */
-  | { kind: 'repo'; anchor: Rect };
+  | { kind: 'repo'; anchor: Rect }
+  /** The status bar's usage segment: the usage in detail (UsageDetail, the `usage` chunk). */
+  | { kind: 'usage'; anchor: Rect | null }
+  /** Customize → Usage: exact limits, ceilings and thresholds (StatuslineSheet, the `usage` chunk). */
+  | { kind: 'usageSheet'; anchor: Rect | null };
 
 export const EMPTY_VIEW: StatusView = {
   current: null, sessions: new Map(), rows: [], pill: '', bell: 0,
@@ -339,6 +357,8 @@ export interface Store {
   publishNow(): void;
   /** The composer (the controller plan, M1.3; state/compose.ts): summoned only. */
   composer: Composer;
+  /** The quota forecaster's state (FEATURE_USAGE; main.ts writes it). */
+  usage: UsageSignals;
 }
 
 export function createStore(
@@ -380,6 +400,7 @@ export function createStore(
   });
   return {
     composer,
+    usage: createUsageSignals(signal),
     repos,
     repoFolder: signal<string | null>(null),
     repoOf: (folder) => (folder === null ? undefined : repos.value.get(folder)),

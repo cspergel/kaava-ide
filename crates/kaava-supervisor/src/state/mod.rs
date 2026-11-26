@@ -224,6 +224,13 @@ fn expire(db: &mut Db) {
         Ok(Err(e)) => eprintln!("state.db expiry failed: {e:#}"),
         Err(_) => eprintln!("state.db expiry panicked"),
     }
+    // The quota forecaster's usage counts: 8 days (its plan, QF8). Plain rows, no keys needed.
+    if !db.read_only() {
+        let now = db.now_ms();
+        if let Err(e) = crate::usage::buckets::expire(db, now) {
+            eprintln!("state.db usage expiry failed: {e:#}");
+        }
+    }
 }
 
 /// The state thread runs below normal priority: saving must never compete with sessions' output.
