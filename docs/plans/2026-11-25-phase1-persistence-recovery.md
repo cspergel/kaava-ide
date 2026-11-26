@@ -1200,6 +1200,27 @@ Two findings came out of the setup:
 
 Results: `%TEMP%\kaava-p1\perf-fin-*` (UI) and `%TEMP%\kaava-repo-safety\results` (B2, B3).
 
+**The re-measure on main `24da598`** (2026-11-26, 05:00-06:20 EST; quiet, the same guard and rules)
+- **What changed since `46188b9`:**
+  - the Spy's cost fix (`a243ea3`);
+  - the tour no longer re-reads the layout (`edf3a6c`);
+  - the harness sets `tour_seen` before each load (`e83415e`; `-FirstLaunch` leaves the tour open);
+  - B3's storm backoff and the root watched as a tree (`409aaa1`).
+- **The head** is `perftest-24da598`, in a cargo target of its own. There is also a copy of it with `spy-off.txt`: its supervisor's Claude folder is an empty one, so the Spy and the link see nothing while the stand-ins write as before.
+- **Baselines:** as in the round above.
+- **Foreground:** 40 UI runs and the visibility check, all counted. 0 ms in front, 0 ms on a monitor, no kill-switch.
+
+| # | Gate | Budget | Baselines | Head `24da598` | Verdict |
+|---|---|---|---|---|---|
+| K3 | a tab shown into a split pane, Agents, tour seen, 4 rounds | ≤ 50 ms | claude-like: a3b83db 57.4, 4ac6539 59.3; the flood: 48.5, 48.0 | claude-like **58.3**; the flood **50.4** | **FAIL** for all three bins on the claude-like show, and the head is level with both. Each bin's runs fall into two groups, about 42-47 or 57-61 ms (head 41.9, 59.5, 59.4, 57.2). Last night all four of the head's runs fell low, 43.4-51.8 ms. The flood: the head 0.4 ms over, and 2 ms behind the older bins |
+| K3, the tour open | `splitf`, the head alone, `-FirstLaunch`, 4 rounds | ≤ 50 ms | the head with the tour seen: 50.4 | **48.9** (44.9-53.5) | the tour fix holds: an open tour costs the show nothing |
+| A1 | the `spy` case, 0b4b474-hw → head, 4 rounds, the head also with the Spy off | supervisor ≤ +0.3; UI ≤ +0.2 | supervisor 3.02, UI 4.99 (uiCdp 4.88) | supervisor **3.67 (+0.65)**, UI **6.37 (+1.38)** (uiCdp 6.09). The Spy off: supervisor 3.33 (+0.31), UI 4.76 (−0.23) | **FAIL**, both, though the supervisor is better than at 46188b9 (+0.81). The Spy itself is supervisor **+0.34** and UI **+1.61** (on against off). The rest of the supervisor's +0.31 is the head's other work under this load. The case's sessions run in a folder that is not a repository, so the status bar is not in this figure |
+| R2 / B3 | 5 checkouts of *small*, 1 edit a second each for 60 s with a build writing; 4 runs | the watcher ≤ 1 % of a core | 46188b9: median 1.41 % | **0.330, 0.330, 0.355, 0.254 %** (median **0.33 %**); 30 statuses for 300 edits in each run; the build alone: 2 events seen, 0 kept, 0 % | **PASS**, every run. 5.2-7.3 ms of the watcher's CPU per status run. The harness doesn't report CreateProcess spikes as such |
+| K6 | chrome DOM | ≤ 1 500 | | **570** (the split load), **844** (the Spy load, with its rail rows) | **PASS** |
+| K7 | bundle against 0b4b474 | main JS ≤ +5 KB gzip, CSS ≤ +1.5 KB; a lazy chunk ≤ 6 KB | 173 447 / 47 602 | main JS 627 908 bytes, **172 570 gzip (−0.9 KB)**; CSS **48 902 (+1.3 KB)**; chunks SpyDetail 0.70 + 0.38 KB, RepoDetail 0.99 + 0.35, Tour 3.27, jsxRuntime 5.72 | **PASS** |
+
+Results: `%TEMP%\kaava-p1\perf-fin2-*` and `%TEMP%\kaava-repo-safety\results`.
+
 ---
 
 ## Size

@@ -1409,6 +1409,10 @@ The owner's list after step 1, one commit each, in this order.
 - K6 548 PASS.
 - K7 against the new baseline `0b4b474`: main JS −0.9 KB gzip, CSS +1.3 KB.
 
+**K3 re-measured on main `24da598`:**
+- **The claude-like show into a split pane:** head 58.3, a3b83db 57.4, 4ac6539 59.3 ms. Each bin's runs fall into two groups, about 42-47 and 57-61 ms, so it is over 50 for all three alike; the K3 fix did not make the head worse.
+- **The flood:** the head 50.4 against 48.5 and 48.0. With the tour open (`-FirstLaunch`), the head's flood show is 48.9: the tour fix holds.
+
 ---
 
 ## Size

@@ -513,6 +513,11 @@ a folder deleted is `GONE`; a missing folder refused. Mutants killed: the filter
 - **K7** against 0b4b474: main JS −0.9 KB gzip, CSS +1.3 KB; the SpyDetail chunk 1.1 KB, RepoDetail 1.3, Tour 3.2, and the chunks' shared jsxRuntime 5.7 KB gzip: **PASS**.
 - **Not measured:** A3-A10, R3-R10 (their tests and benches), K5, K11.
 
+**Re-measured on main `24da598`** (after the Spy's cost fix and B3's backoff; the table is in the Phase 1 plan, "The re-measure on main 24da598"):
+- **A1:** supervisor +0.65, UI +1.38: **FAIL**. The Spy itself, on against off on the same bin, is supervisor +0.34 and UI +1.61.
+- **B3:** the watcher 0.25-0.36 % of a core over four runs (median 0.33 %), 30 statuses each: **PASS**.
+- **K6:** 844 with the Spy's rows. **K7:** main JS −0.9 KB gzip, CSS +1.3 KB. Both **PASS**.
+
 ---
 
 ## Size
