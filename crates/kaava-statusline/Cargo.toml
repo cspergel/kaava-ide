@@ -1,0 +1,25 @@
+[package]
+name = "kaava-statusline"
+version.workspace = true
+edition.workspace = true
+
+# The opt-in status-line command (the quota forecaster plan, §2.3 and Task 3): Claude Code runs it,
+# it writes a whitelist of numbers from its stdin for Kaava, and it keeps the user's own status line
+# as it was (`--tee`, `--then`). Its library half is the sample's type, which the supervisor reads.
+[[bin]]
+name = "kaava-statusline"
+path = "src/main.rs"
+
+# A stand-in for the user's own status-line command, for the tests' differential (`--then`).
+[[bin]]
+name = "kaava-statusline-test-standin"
+path = "tests/helpers/standin.rs"
+test = false
+doc = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
