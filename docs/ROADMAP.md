@@ -67,9 +67,50 @@ Order agreed with the user. **R** marks a research step that must finish before 
 - **R: project model.** How Paradev/Superset, VS Code workspaces and Zed model projects, worktrees and tasks. Keep it light, then design binders.
 - **Project binders, tabs and splits, layout restore.** Layout restore includes the window's size and position: the hands-on test found these aren't remembered across a relaunch. Two-pane split exists (the Kaava look); three and four panes and the arrangement saved per project come here. *Built since:* the window's size and position (Phase 1 Task 5), the tabs and layout (Task 6), three- and four-pane splits, and each project's own split and preset; binders are still to come.
 
-- **Quota and limit forecaster** (a standout feature, agreed 2026-11-25; `docs/plans/2026-11-27-quota-forecaster.md`). Honest sources only: Claude Code's own 5-hour and weekly percentages through a status-line command the user adds to their own settings (Kaava shows the line with Copy and never writes it), and token-rate estimates from this PC's transcripts, labelled "est." everywhere. A forecast names a clock time, and only against a ceiling Kaava can stand behind.
-  - **Status (2026-11-26):** built, before its gates: the usage shapes (Task 1), the status-line command and its reader (Task 3), the model (Task 4), the usage reader (Task 2: each message once, subagents with their parent, background SDK sessions apart, through the Spy's tail for linked tabs and one `projects/` watch for the rest), the `usage` messages (Task 5), and the status-bar segment, card line, popover and Customize → Usage sheet (Task 6). Interrupt and Hold show only once the radar's `interrupt` feature exists; Lower effort… opens the composer with `/effort low`, never types it.
-  - **Still open:** the baseline and the gates (Tasks 0 and 8, U1–U12), measured in a quiet window; the hands-on round H-U2 with real Claude.
+## 4. After Phase 1: seeing and steering many agents (built 2026-11-26)
+Built on main, before their gates and hands-on rounds. Each plan's "As built" notes have the details and the deviations. The hands-on list for all of them is `docs/hands-on/features-2026-11-26.md`.
+- **Agent Spy, Peek and the status bar** (`docs/plans/2026-11-26-agent-spy-status-bar.md`). Built:
+  - the Spy: subagents under their tab in the rail, read-only from Claude's transcripts (Tasks 0a–5);
+  - Peek and the preview grid (Task 6);
+  - the filtered watcher, the repo watcher and the status bar's git facts (Tasks 9, 10, 12).
+
+  **In progress:** Task 11, build and test facts from the runs tabs made. Until it lands, the status bar shows no Build or Tests and review cards show no checks. **Not built:** teammates (Task 7, waits for a recorded agent-team run, H2) and shell-integration marks (Task 8, optional). **Gates:** A1's CPU still failed at the re-measure on main 24da598 (supervisor +0.65, UI +1.38, against the revised +0.4 and +0.7). B3 passed there. Task 13's other gates are not measured.
+- **First-run tour** (`docs/plans/2026-11-26-first-run-orientation.md`): five callouts on a first launch only, reopened from Customize (O1–O3). Still open: O4's gates and its hands-on check.
+- **Review cards and the session timeline** (`docs/plans/2026-11-27-review-cards-timeline.md`, Part A). Built:
+  - a Done or ended card expands in the rail into Asked, Changes, Checks and Risks;
+  - Approve (Kaava's own mark: no git);
+  - Ask for changes and Resume and send, through the composer;
+  - the timeline strip with sealed screen frames and git points.
+
+  Not built: the transcript steps track. Task 9, the Windows notification, waits on the new-crate decision. Part B (remote notifications) is a design, not scheduled.
+- **Collision radar** (`docs/plans/2026-11-27-collision-radar.md`). Built:
+  - the touch index, at 3.77 MiB for 20 × 2 000 files (X5 met);
+  - disk changes against it (L2), the model and its matrix, and the `collisions` messages;
+  - the banner, the tab word, the rail line and the queue group;
+  - **Interrupt one** (one Esc into a Working tab) and **Hold**;
+  - **Isolate this session**, rung 3 only: a fresh `claude --worktree` session handed a brief.
+- **Quota and limit forecaster** (`docs/plans/2026-11-27-quota-forecaster.md`). Honest sources only: Claude Code's own 5-hour and weekly percentages, through a status-line command the user adds to their own settings (Kaava shows the line with Copy and never writes it); and token-rate estimates from this PC's transcripts, labelled "est." everywhere. Built: Tasks 1–7 (the shapes, the reader, the status-line command, the model, the messages, the status-bar segment, the card line, the popover and Customize → Usage, the docs). Not built: Exact-mode weight fitting.
+- **Master controller, M1** (`docs/plans/2026-11-26-master-controller.md`). Built (M1.0–M1.7):
+  - the send primitive, with its safe-typing checks under the session lock;
+  - receipts from the transcript;
+  - the composer, with Message team and Ctrl+Shift+Enter;
+  - the Start chips;
+  - the plan file reader for `docs/BUILD-PLAN.md`;
+  - the Build Map board with its header chip, and Mission Control.
+
+## What remains
+- **The hands-on rounds,** each with real Claude and the user's OK:
+  - Phase 1's (`docs/hands-on/phase1.md`);
+  - the Spy's H3, the tour's O4 and the forecaster's H-U2;
+  - **H-V2** (review cards), **H-X2** (the radar, including whether Interrupt's lone Esc works under ConPTY with the real Claude) and **H-M1** (the controller). The steps are in `docs/hands-on/features-2026-11-26.md`.
+- **The quiet measuring round:** each plan's baseline and gates (the Spy's Task 13 remainder, the review plan's V1–V12, the radar's X1–X10, the forecaster's U1–U12, the controller's C1–C10), on a quiet PC, serialized.
+- **Review cards: the local OS notification** (Task 9). It needs a crate decision: `tauri-plugin-notification` or the `windows` crate's WinRT bindings, measured first.
+- **Collision radar: Isolate's rungs 1–2** (Claude moves itself; end, then resume in its own worktree). They need the recording **H-X1** (about 8 real prompts in the excluded test folders).
+- **Master controller, M2 and M3,** as scoped in its plan. M2 is detailed after H-M1.
+- **Project binders** (see Phase 1's "R: project model").
+- **Multi-provider adapters** (the next section).
+- **Launch prep:** parked.
+- **kaava-native** (below).
 
 ## Later: every major agent CLI and model provider (a goal from 2026-11-24)
 The user's words: "we should be able to work with all major providers and distributors of models easily." Claude comes first. Every phase keeps the door open:
