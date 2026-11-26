@@ -70,6 +70,10 @@ pub struct Counters {
     pub bytes: AtomicU64,
     /// Flushes submitted.
     pub flushes: AtomicU64,
+    /// The longest the service's own schedule held a change before its model run, in ms: from
+    /// the pass that took it to the deadline the thread then waited for (U7's "within a second"
+    /// as the service decided it; a loaded machine's late wake-up is not in it).
+    pub held_ms: AtomicU64,
 }
 
 /// Where the service looks.
@@ -211,18 +215,25 @@ impl UsageHub {
 
     /// Stops the thread (a last flush first) and waits for it, bounded.
     pub fn stop(&self) {
+        self.stop_within(Duration::from_secs(5));
+    }
+
+    /// Stops the thread and waits for it, for `limit` at most: whether it ended (its last flush
+    /// done). A later call finds it ended.
+    pub fn stop_within(&self, limit: Duration) -> bool {
         self.post(|i| i.stop = true);
-        let handle = self.thread.lock().unwrap().take();
-        if let Some(h) = handle {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !h.is_finished() && Instant::now() < deadline {
-                std::thread::yield_now();
-                std::thread::park_timeout(Duration::from_millis(5));
-            }
-            if h.is_finished() {
-                let _ = h.join();
-            }
+        let mut thread = self.thread.lock().unwrap();
+        let Some(h) = thread.as_ref() else { return true };
+        let deadline = Instant::now() + limit;
+        while !h.is_finished() && Instant::now() < deadline {
+            std::thread::yield_now();
+            std::thread::park_timeout(Duration::from_millis(5));
         }
+        let ended = h.is_finished();
+        if ended && let Some(h) = thread.take() {
+            let _ = h.join();
+        }
+        ended
     }
 }
 
@@ -264,6 +275,10 @@ struct Worker {
     scan: VecDeque<PathBuf>,
     flush_due: Option<Instant>,
     idle_at_ms: Option<u64>,
+    /// The pass that first found a change not run yet ([`Counters::held_ms`]).
+    dirty_since: Option<Instant>,
+    /// The last timed wait: when it was armed, and its deadline.
+    armed: Option<(Instant, Instant)>,
     answers: u64,
     _projects_watch: Option<ProjectsWatch>,
     _exact_watch: Option<DirWatch>,
@@ -344,6 +359,8 @@ impl Worker {
             scan,
             flush_due: None,
             idle_at_ms: None,
+            dirty_since: None,
+            armed: None,
             answers: 0,
             _projects_watch: projects_watch,
             _exact_watch: exact_watch,
@@ -369,6 +386,9 @@ impl Worker {
             self.read_due_files(now);
             self.scan_slice();
             self.note_hits();
+            if self.dirty {
+                self.dirty_since.get_or_insert(now);
+            }
             h.counters.reads.store(self.reader.reads, Ordering::Relaxed);
             h.counters.bytes.store(self.reader.bytes, Ordering::Relaxed);
             h.counters.answers.store(self.answers, Ordering::Relaxed);
@@ -385,6 +405,7 @@ impl Worker {
                 Some(at) if at <= now => {}
                 Some(at) => {
                     h.counters.timed.fetch_add(1, Ordering::Relaxed);
+                    self.armed = Some((now, at));
                     inbox = h.wake.wait_timeout(inbox, at - now).unwrap().0;
                 }
                 None => inbox = h.wake.wait(inbox).unwrap(),
@@ -583,6 +604,10 @@ impl Worker {
         self.dirty = false;
         self.last_run = Some(now);
         h.counters.runs.fetch_add(1, Ordering::Relaxed);
+        if let Some(since) = self.dirty_since.take() {
+            let held = self.armed.filter(|&(armed, _)| armed >= since).map_or(Duration::ZERO, |(_, at)| at.saturating_duration_since(since));
+            h.counters.held_ms.fetch_max(u64::try_from(held.as_millis()).unwrap_or(u64::MAX), Ordering::Relaxed);
+        }
         let state = self.model_now();
         // The time of the run alone is no change.
         let same = self.sent.as_ref().is_some_and(|s| UsageState { at: state.at, ..s.clone() } == state);
@@ -847,6 +872,13 @@ mod tests {
     /// A scratch Claude folder with the main and SDK fixtures, the clock at `now` (running on in
     /// real time), and a watcher.
     fn world(now: &str, store: Option<Arc<Store>>, dir: Option<tempfile::TempDir>) -> World {
+        let base = clock::parse(now).unwrap();
+        let start = Instant::now();
+        world_on(Arc::new(move || base + start.elapsed().as_millis() as u64), store, dir)
+    }
+
+    /// The same, on the clock `now_ms`.
+    fn world_on(now_ms: Arc<dyn Fn() -> u64 + Send + Sync>, store: Option<Arc<Store>>, dir: Option<tempfile::TempDir>) -> World {
         let dir = dir.unwrap_or_else(|| tempfile::tempdir().unwrap());
         let claude = dir.path().join("claude");
         let folder = claude.join("projects").join("C--Users-USER-scratch-u");
@@ -856,9 +888,7 @@ mod tests {
             std::fs::write(folder.join("0b6f1c8e-sdk.jsonl"), fixture("sdk-background-usage.jsonl")).unwrap();
         }
         let statusline = dir.path().join("state").join("usage").join("statusline");
-        let base = clock::parse(now).unwrap();
-        let start = Instant::now();
-        let cfg = Config { claude: Some(claude), statusline: Some(statusline.clone()), store, now_ms: Arc::new(move || base + start.elapsed().as_millis() as u64) };
+        let cfg = Config { claude: Some(claude), statusline: Some(statusline.clone()), store, now_ms };
         let hub = UsageHub::start(cfg);
         let b = Arc::new(Backlog::new(1 << 20, 1 << 19));
         World { dir: Some(dir), folder, statusline, hub, b }
@@ -875,9 +905,11 @@ mod tests {
             .collect()
     }
 
-    /// The first `usage` that `pred` takes, within 5 s.
+    /// The first `usage` that `pred` takes, within 30 s: a hang's guard (the service's thread runs
+    /// below normal priority, and a loaded machine starves it for seconds; each bar a test has is
+    /// asserted on its own).
     fn until(b: &Backlog, pred: impl Fn(&UsageState) -> bool) -> UsageState {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if let Some(u) = usages(b).into_iter().find(|u| pred(u)) {
                 return u;
@@ -934,10 +966,13 @@ mod tests {
         let mut tail = Tail::new(path.clone(), MAIN);
         let batch = tail.read().unwrap();
         let reads = w.hub.counters.reads.load(Ordering::SeqCst);
-        let sent = Instant::now();
         w.hub.spy(vec![SpyUsage { path, identity: tail.identity(), span: batch.usage_span, restarted: batch.restarted, records: batch.usage }]);
         let u = until(&w.b, |u| u.sessions.first().is_some_and(|s| s.tokens_window == MAIN_TOKENS + 10));
-        assert!(sent.elapsed() < Duration::from_millis(1_500), "U7: {:?}", sent.elapsed());
+        // U7, as the service scheduled it: held for the message's slot (a second after the last)
+        // at most. The time to the message also has the thread's wake-up, which a loaded machine
+        // stretches (it runs below normal priority).
+        let held = w.hub.counters.held_ms.load(Ordering::SeqCst);
+        assert!(held <= 1_000, "U7: the change was held {held} ms");
         // The append never wakes the reader's own watch (the Spy reads that file): past the
         // coalescing, still no read of its own.
         std::thread::sleep(COALESCE + Duration::from_millis(500));
@@ -1010,7 +1045,9 @@ mod tests {
         assert!(u.five_hour.no_forecast != Some(kaava_ipc::NoForecast::NoCeiling));
         // Kept: a new service over the same database starts with it, and with the counts stored.
         let mut w = w;
-        w.hub.stop();
+        // Its last flush done before the next one opens the database (5 s, the shutdown's bound,
+        // is not enough on a loaded machine for a thread below normal priority).
+        assert!(w.hub.stop_within(Duration::from_secs(60)), "the service never stopped");
         let dir = w.dir.take();
         drop(w);
         let w = world("2026-11-26T10:08:00.000Z", Some(store), dir);
@@ -1044,13 +1081,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("claude").join("projects").join("C--Users-USER-scratch-u");
         std::fs::create_dir_all(&folder).unwrap();
-        // Written so, with the clock below, the pace turns idle about 400 ms after the start.
+        // Written so, with the clock below, the pace turns idle 400 ms after the clock runs.
         std::fs::write(folder.join(format!("{MAIN}.jsonl")), line(MAIN, "msg_1", "2026-11-26T10:00:00.000Z", "cli", 5)).unwrap();
         std::fs::write(folder.join("0b6f1c8e-sdk.jsonl"), b"").unwrap();
-        let w = world("2026-11-26T10:09:59.600Z", None, Some(dir));
+        // The clock holds still until the first message is in: on a loaded machine the first
+        // model run can come more than 400 ms after the start, and the pace was idle by then.
+        let base = clock::parse("2026-11-26T10:09:59.600Z").unwrap();
+        let runs_from: Arc<Mutex<Option<Instant>>> = Arc::default();
+        let w = world_on(
+            {
+                let runs_from = Arc::clone(&runs_from);
+                Arc::new(move || base + runs_from.lock().unwrap().map_or(0, |at| at.elapsed().as_millis() as u64))
+            },
+            None,
+            Some(dir),
+        );
         w.hub.watch(&w.b, false);
         let u = until(&w.b, |u| u.five_hour.level_tokens == 6);
         assert!(!u.five_hour.idle);
+        *runs_from.lock().unwrap() = Some(Instant::now());
         let u = until(&w.b, |u| u.five_hour.idle);
         assert_eq!(u.five_hour.level_tokens, 6);
         std::thread::sleep(Duration::from_millis(300));

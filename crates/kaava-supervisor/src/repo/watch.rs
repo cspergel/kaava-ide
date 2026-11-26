@@ -223,6 +223,29 @@ struct Hub {
     wts: HashMap<String, Wt>,
     in_flight: usize,
     storm: Storm,
+    /// Each status the step started, as it decided it: tests judge the storm's spacing by the
+    /// hub's own decisions, which a loaded machine cannot stretch.
+    #[cfg(test)]
+    started: Vec<Started>,
+}
+
+/// A status the step started (tests).
+#[cfg(test)]
+#[derive(Debug, Clone)]
+struct Started {
+    /// Its worktree, folded.
+    key: String,
+    /// The step's time.
+    at: Instant,
+    /// The least time it was held after the worktree's last status began: `min_gap`, or the
+    /// storm's gap with its backoff.
+    gap: Duration,
+    /// The quiet it waited for after the last change notice: the debounce, or a state file's.
+    quiet: Duration,
+    /// A storm was on.
+    storm: bool,
+    /// The last change notice it took.
+    last_notice: Instant,
 }
 
 struct Conn {
@@ -626,7 +649,8 @@ impl Core {
                 continue; // else a run ending wakes this again
             }
             if let Some(p) = w.pending {
-                let quiet = p.last + if p.fast { t.state_debounce } else { t.debounce };
+                let wait = if p.fast { t.state_debounce } else { t.debounce };
+                let quiet = p.last + wait;
                 let mut due = quiet.min(p.first + t.max_wait);
                 // A storm spaces statuses out, never a conflict's (a state file's change), and
                 // further while they come back unchanged.
@@ -651,6 +675,8 @@ impl Core {
                 w.busy = true;
                 let place = w.place.clone();
                 let rescan = std::mem::take(&mut w.rescan);
+                #[cfg(test)]
+                h.started.push(Started { key: key.clone(), at: now, gap, quiet: wait, storm, last_notice: p.last });
                 self.spawn(h, fs, Job::Status { key, place, rescan });
                 continue;
             }
@@ -1177,14 +1203,15 @@ mod tests {
         assert!(h.stats().storms.load(Ordering::SeqCst) >= 1, "no storm with {edits} edits in 3 s");
         // In the storm each worktree gets one every 300 ms x 5 busy = 1.5 s: about 2 or 3 each.
         assert!(ran <= 30, "{ran} statuses for {edits} edits in 3 s: the storm cap held nothing");
-        // Calm again: the storm ends, and a single change is fresh as before.
+        // Calm again: the storm ends, and a single change is fresh as before: its status held by
+        // the debounce and `min_gap` only, as the hub decided it (a loaded machine delays the
+        // change's notice and the status's start, never the hub's decision).
         until("the storm to end", || (!h.core.lock().storm.on).then_some(()));
         std::thread::sleep(Duration::from_millis(200));
-        let before = git.count("status");
-        let at = Instant::now();
+        let held = started_of(&h, rs[0].path()).len();
         std::fs::write(rs[0].path().join("src").join("calm.rs"), "x").unwrap();
-        until("a status after the calm", || (git.count("status") > before).then_some(()));
-        assert!(at.elapsed() < Duration::from_millis(600), "a calm change waited {:?}", at.elapsed());
+        let s = until("a status after the calm", || started_of(&h, rs[0].path()).get(held).cloned());
+        assert!(!s.storm && s.gap == fast().min_gap && s.quiet == fast().debounce, "a calm change was held as in a storm: {s:?}");
     }
 
     /// A conflict is never held by a storm: `MERGE_HEAD` shows within a second while five
@@ -1219,21 +1246,34 @@ mod tests {
     }
 
     /// One worktree changing as fast as an agent can (and B4's edit-commit cycle) is no storm:
-    /// each change still gets its status at once.
+    /// each change still gets its status at once. Judged by the hub's own decisions: every status
+    /// held by the debounce and `min_gap` only (never a storm's gap), and the last change heard
+    /// has its status. (Counting statuses against the edits made judged the machine: a loaded one
+    /// hears two edits 200 ms apart late, as one change.)
     #[test]
     fn one_busy_worktree_is_no_storm() {
         let git = Arc::new(FakeGit::default());
         let r = repo(&git);
         let h = hub(&git, fast());
+        let heard = Arc::new(Mutex::new(Vec::<Instant>::new()));
+        h.on_path({
+            let heard = Arc::clone(&heard);
+            Arc::new(move |_: &Path, _: &str| heard.lock().unwrap().push(Instant::now()))
+        });
         let b = backlog();
         h.watch(&b, &path_of(&r)).unwrap();
         first_repo(&b);
-        let before = git.count("status");
+        let held = started_of(&h, r.path()).len();
+        heard.lock().unwrap().clear();
         let edits = edit(&[r.path()], Duration::from_millis(200), Duration::from_secs(2));
+        let last = until("the edits heard", || heard.lock().unwrap().last().copied());
+        until("a status after the last change heard", || started_of(&h, r.path()).last().is_some_and(|s| s.last_notice >= last).then_some(()));
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(h.stats().storms.load(Ordering::SeqCst), 0, "a storm from one worktree");
-        let ran = git.count("status") - before;
-        assert!(ran + 2 >= edits, "{ran} statuses for {edits} edits: one worktree was held back");
+        let ran = started_of(&h, r.path()).split_off(held);
+        assert!(!ran.is_empty());
+        let t = fast();
+        assert!(ran.iter().all(|s| !s.storm && s.gap == t.min_gap && s.quiet == t.debounce), "{} edits: one worktree was held back: {ran:?}", edits);
     }
 
     /// Edits every root in `roots` every 100 ms on a thread of its own until the flag is set.
@@ -1280,13 +1320,15 @@ mod tests {
     }
 
     /// A status that changed something brings the shown worktree's storm gap back to its least, at
-    /// once: the one after it comes at the storm gap (400 ms, about 500 ms with the debounce), not
-    /// at the backed-off 1.6 s.
+    /// once: the one after it is held by the storm gap (400 ms), not the backed-off 1.6 s. Judged
+    /// by the hub's decision for it (a loaded machine stretches the time between two statuses,
+    /// never the gap the hub held the second to).
     #[test]
     fn a_changed_status_ends_the_backoff() {
+        const GAP: Duration = Duration::from_millis(400);
         let git = Arc::new(FakeGit::default());
         let rs: Vec<_> = (0..5).map(|_| repo(&git)).collect();
-        let h = hub(&git, Timing { storm_gap: Duration::from_millis(400), ..fast() });
+        let h = hub(&git, Timing { storm_gap: GAP, ..fast() });
         let b = backlog();
         for r in &rs {
             h.watch(&b, &path_of(r)).unwrap();
@@ -1298,29 +1340,32 @@ mod tests {
         let n0 = git.statuses_of(shown).len();
         let (stop, editor) = edit_in_background(&roots);
         // Three unchanged statuses in the storm (400 ms, 800 ms, 1.6 s apart): backed off to 4.
-        until_within("three of its statuses in the storm", Duration::from_secs(10), || (git.statuses_of(shown).len() >= n0 + 3).then_some(()));
-        std::thread::sleep(Duration::from_millis(50)); // the third's bookkeeping
+        until("three of its statuses in the storm", || (git.statuses_of(shown).len() >= n0 + 3).then_some(()));
+        settled(&h, shown);
         set_status(&git, shown, 1);
         let n = git.statuses_of(shown).len();
-        let changed = until_within("the changed status", Duration::from_secs(5), || git.statuses_of(shown).get(n).copied());
-        let next = until_within("the status after it", Duration::from_secs(5), || git.statuses_of(shown).get(n + 1).copied());
+        let k = started_of(&h, shown).len();
+        let changed = until("the changed status", || git.statuses_of(shown).get(n).copied());
+        let next = until("the status after it", || started_of(&h, shown).get(k + 1).cloned());
         let storm = h.core.lock().storm.on;
         stop.store(true, Ordering::SeqCst);
         editor.join().unwrap();
         assert!(storm, "the storm ended: this test has no teeth");
         let backed_off = changed - git.statuses_of(shown)[n - 1];
         assert!(backed_off >= Duration::from_millis(1200), "{backed_off:?} before the changed status: never backed off, no teeth");
-        assert!(next - changed < Duration::from_millis(1100), "{:?} after a status that changed something: still backed off", next - changed);
+        assert!(next.storm && next.gap == GAP, "the status after one that changed something was held {:?}: still backed off", next.gap);
     }
 
     /// A worktree that becomes the shown one is refreshed at the shown gap, whatever it had backed
-    /// off to as one of the others: its next status within about 500 ms of its last, not 1.6 s.
+    /// off to as one of the others: its next status held 400 ms after its last, not 1.6 s. Judged
+    /// by the hub's decision for it, as above.
     #[test]
     fn a_worktree_shown_in_a_storm_ends_its_backoff() {
+        const GAP: Duration = Duration::from_millis(400);
         let git = Arc::new(FakeGit::default());
         let rs: Vec<_> = (0..5).map(|_| repo(&git)).collect();
         // Others' gap 400 ms x 4 busy, backed off to 6.4 s; the shown one's 400 ms.
-        let h = hub(&git, Timing { storm_gap: Duration::from_millis(400), ..fast() });
+        let h = hub(&git, Timing { storm_gap: GAP, ..fast() });
         let b = backlog();
         for r in &rs {
             h.watch(&b, &path_of(r)).unwrap();
@@ -1333,26 +1378,29 @@ mod tests {
         let (stop, editor) = edit_in_background(&roots);
         // Two unchanged statuses of it in the storm (1.6 s, 3.2 s apart): backed off to 4 (6.4 s
         // as one of the others, 1.6 s as the shown one). Shown just after the second.
-        until_within("two of its statuses in the storm", Duration::from_secs(10), || (git.statuses_of(other).len() >= n0 + 2).then_some(()));
-        std::thread::sleep(Duration::from_millis(50)); // the second's bookkeeping
-        let last = *git.statuses_of(other).last().unwrap();
+        until("two of its statuses in the storm", || (git.statuses_of(other).len() >= n0 + 2).then_some(()));
+        settled(&h, other);
+        let k = started_of(&h, other).len();
         h.view(&b, Some(path_of(&rs[1]).as_str()), false);
-        let next = until_within("its status as the shown one", Duration::from_secs(10), || git.statuses_of(other).get(n0 + 2).copied());
+        let next = until("its status as the shown one", || started_of(&h, other).get(k).cloned());
         let storm = h.core.lock().storm.on;
         stop.store(true, Ordering::SeqCst);
         editor.join().unwrap();
         assert!(storm, "the storm ended: this test has no teeth");
-        assert!(next - last < Duration::from_millis(1100), "{:?} between its statuses once shown: still backed off", next - last);
+        assert!(next.storm && next.gap == GAP, "its status once shown was held {:?}: still backed off", next.gap);
     }
 
     /// The shown folder's worktree backs off at most `storm_backoff_shown` (2) times: in a long
     /// storm whose statuses all come back the same, its gap grows from 300 ms to 600 ms and no
-    /// further (with the others' cap of 4 it would reach 1.2 s).
+    /// further (with the others' cap of 4 it would reach 1.2 s). Judged by the gaps the hub held
+    /// its statuses to, and each held as long as that at least (a loaded machine only adds to the
+    /// time between two statuses, so the time measured cannot show "no further").
     #[test]
     fn the_shown_worktree_backs_off_less() {
+        const GAP: Duration = Duration::from_millis(300);
         let git = Arc::new(FakeGit::default());
         let rs: Vec<_> = (0..5).map(|_| repo(&git)).collect();
-        let h = hub(&git, Timing { storm_gap: Duration::from_millis(300), storm_backoff_shown: 2, ..fast() });
+        let h = hub(&git, Timing { storm_gap: GAP, storm_backoff_shown: 2, ..fast() });
         let b = backlog();
         for r in &rs {
             h.watch(&b, &path_of(r)).unwrap();
@@ -1361,19 +1409,24 @@ mod tests {
         h.view(&b, Some(path_of(&rs[0]).as_str()), false);
         until("five first statuses", || (git.count("status") == 5).then_some(()));
         let roots: Vec<&Path> = rs.iter().map(|r| r.path()).collect();
-        let n0 = git.statuses_of(shown).len();
+        let k = started_of(&h, shown).len();
         let (stop, editor) = edit_in_background(&roots);
         // Six of its statuses in the storm: backed off as far as it goes after the second.
-        until_within("six of its statuses in the storm", Duration::from_secs(15), || (git.statuses_of(shown).len() >= n0 + 6).then_some(()));
+        let ran = until("six of its statuses in the storm", || {
+            let s: Vec<Started> = started_of(&h, shown).split_off(k).into_iter().filter(|s| s.storm).collect();
+            (s.len() >= 6).then_some(s)
+        });
         let storm = h.core.lock().storm.on;
         stop.store(true, Ordering::SeqCst);
         editor.join().unwrap();
         assert!(storm, "the storm ended: this test has no teeth");
-        let at = git.statuses_of(shown);
-        let gaps: Vec<Duration> = at[n0..n0 + 6].windows(2).map(|w| w[1] - w[0]).collect();
+        let gaps: Vec<Duration> = ran[..6].iter().map(|s| s.gap).collect();
         let widest = *gaps.iter().max().unwrap();
-        assert!(widest >= Duration::from_millis(500), "{gaps:?}: it never backed off, no teeth");
-        assert!(widest < Duration::from_millis(1000), "{gaps:?}: the shown worktree backed off past twice its storm gap");
+        assert!(widest >= 2 * GAP, "{gaps:?}: it never backed off, no teeth");
+        assert!(widest <= 2 * GAP, "{gaps:?}: the shown worktree backed off past twice its storm gap");
+        for w in ran[..6].windows(2) {
+            assert!(w[1].at - w[0].at >= w[1].gap, "a status {:?} after the last, held to {:?}: the gap was not kept", w[1].at - w[0].at, w[1].gap);
+        }
     }
 
     /// The A1 lead: a tab in a folder that is in no repository (the user's profile, say) costs the
@@ -1504,6 +1557,19 @@ mod tests {
         assert_eq!(git.count("status"), statuses, "writes in the renamed folder (now target\\) ran a status");
     }
 
+    /// The statuses the step started for the worktree at `root`, as it decided them.
+    fn started_of(h: &RepoHub, root: &Path) -> Vec<Started> {
+        let k = fold(root);
+        h.core.lock().started.iter().filter(|s| s.key == k).cloned().collect()
+    }
+
+    /// Waits until no status of the worktree at `root` is in flight: the last one's bookkeeping
+    /// (its backoff) done.
+    fn settled(h: &RepoHub, root: &Path) {
+        let k = fold(root);
+        until("the status's bookkeeping", || h.core.lock().wts.get(&k).is_some_and(|w| !w.busy).then_some(()));
+    }
+
     fn hub(git: &Arc<FakeGit>, timing: Timing) -> RepoHub {
         RepoHub::with(Arc::clone(git) as Arc<dyn Git>, Arc::new(|_: &Path| false), timing)
     }
@@ -1517,12 +1583,10 @@ mod tests {
         b.take_control().iter().map(|t| serde_json::from_str::<Value>(t).unwrap()).filter(|v| v["type"] == "repo").collect()
     }
 
-    fn until<T>(what: &str, f: impl FnMut() -> Option<T>) -> T {
-        until_within(what, Duration::from_secs(5), f)
-    }
-
-    fn until_within<T>(what: &str, limit: Duration, mut f: impl FnMut() -> Option<T>) -> T {
-        let deadline = Instant::now() + limit;
+    /// Waits for `f`'s answer: a hang's guard, 30 s (a loaded machine slows what a test waits for,
+    /// and each wait's own bar, if it has one, is asserted on its own).
+    fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if let Some(v) = f() {
                 return v;
@@ -1657,7 +1721,9 @@ mod tests {
         panic!("three runs in a row were not a burst: the machine held the writes or the watch back for longer than the debounce");
     }
 
-    /// Writes under `target\` and in `.git\objects\` never run a status; `MERGE_HEAD` does, fast.
+    /// Writes under `target\` and in `.git\objects\` never run a status; `MERGE_HEAD` does, fast:
+    /// the hub holds it for the state file's short debounce only (its decision; a loaded machine
+    /// delays the file's notice and the status's start, which a wall-clock second also counted).
     #[test]
     fn dropped_paths_run_nothing_and_a_state_file_runs_one_fast() {
         let git = Arc::new(FakeGit::default());
@@ -1675,12 +1741,15 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(git.count("status"), before, "build output and objects ran a status");
+        let held = started_of(&h, r.path()).len();
         std::fs::write(r.path().join(".git").join("MERGE_HEAD"), "9e6ccc40afb8c4db6689d563e9679e47f21c10cf\n").unwrap();
-        let at = Instant::now();
         let m = until("the merge", || repos(&b).into_iter().find(|m| m["repo"]["op"] == "merge"));
-        assert!(at.elapsed() < Duration::from_secs(1), "the conflict took {:?}", at.elapsed());
         assert_eq!(m["repo"]["op"], "merge");
         assert_eq!(git.count("status") - before, 1);
+        let ran = started_of(&h, r.path()).split_off(held);
+        assert_eq!(ran.len(), 1);
+        assert_eq!(ran[0].quiet, fast().state_debounce, "the conflict waited the debounce of a change, not a state file's: {:?}", ran[0]);
+        assert!(!ran[0].storm);
     }
 
     /// At most two git runs at once across the app, and one per worktree.

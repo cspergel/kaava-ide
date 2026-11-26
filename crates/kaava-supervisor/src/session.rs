@@ -3183,6 +3183,12 @@ impl SessionManager {
         self.links.spy.reads()
     }
 
+    /// Tab `id`'s last Spy messages, each with how long it waited in the supervisor (tests: A3,
+    /// see `SpyWatch::waits`).
+    pub fn spy_waits(&self, id: SessionId) -> Vec<(Duration, kaava_ipc::SpyState)> {
+        self.links.spy.waits(id)
+    }
+
     /// The Spy's change notifications armed now (tests: none once every Claude tab has ended).
     pub fn spy_watches(&self) -> usize {
         self.links.spy.watches()

@@ -473,11 +473,22 @@ struct Tracked {
     ending: Option<u64>,
     /// A launched subagent's folder is looked for until then.
     look_until: Option<Instant>,
+    /// The first change notice (or the link) since the last read, and the first one in the state
+    /// read but not sent yet (for a look with no notice, the read before it): what the next
+    /// message has waited in the supervisor since.
+    noticed: Option<Instant>,
+    unsent_since: Option<Instant>,
+    /// Its last [`WAITS_KEPT`] messages, each with how long it waited in the supervisor: from the
+    /// first change notice in it to the pass that sent it ([`SpyWatch::waits`]).
+    waits: std::collections::VecDeque<(Duration, SpyState)>,
 }
+
+/// Messages kept per session with their waits (tests: A3 judged by the supervisor's own clock).
+const WAITS_KEPT: usize = 8;
 
 impl Tracked {
     fn new(reader: Reader) -> Self {
-        Self { reader, watches: Vec::new(), tree: None, due: Some(Instant::now()), hint: hint::ALL, poll_at: None, send_at: None, last_read: None, last_sent: None, sent: None, ending: None, look_until: None }
+        Self { reader, watches: Vec::new(), tree: None, due: Some(Instant::now()), hint: hint::ALL, poll_at: None, send_at: None, last_read: None, last_sent: None, sent: None, ending: None, look_until: None, noticed: Some(Instant::now()), unsent_since: None, waits: Default::default() }
     }
 
     fn next(&self) -> Option<Instant> {
@@ -582,6 +593,7 @@ impl SpyWatch {
                 t.reader.set_cwd(cwd);
                 t.hint = hint::ALL;
                 t.due.get_or_insert_with(Instant::now);
+                t.noticed.get_or_insert_with(Instant::now);
             }
             _ => {
                 old = st.tracked.insert(id, Tracked::new(Reader::new(claude, conversation, cwd, process_start)));
@@ -636,6 +648,14 @@ impl SpyWatch {
     pub fn reads(&self) -> u64 {
         let st = self.state.lock().unwrap();
         st.reads_done + st.tracked.values().map(|t| t.reader.reads()).sum::<u64>()
+    }
+
+    /// Tab `id`'s last messages, each with how long it waited in the supervisor: from the first
+    /// change notice in it (the watch's thread told of the files, or the tab's link; for a look
+    /// with no notice, the read before it) to the pass that sent it. The files' writes reaching the notice, and the
+    /// message reaching a client, are not in it.
+    pub fn waits(&self, id: SessionId) -> Vec<(Duration, SpyState)> {
+        self.state.lock().unwrap().tracked.get(&id).map(|t| t.waits.iter().cloned().collect()).unwrap_or_default()
     }
 
     /// Reads (refreshes of a session's files) and messages so far (tests).
@@ -696,6 +716,11 @@ impl SpyWatch {
                     let h = std::mem::take(&mut t.hint);
                     t.due = None;
                     t.poll_at = None;
+                    // A look with no notice (a subagent's folder awaited) found what changed since
+                    // the read before it, at the latest.
+                    if let Some(n) = t.noticed.take().or(t.last_read) {
+                        t.unsent_since.get_or_insert(n);
+                    }
                     t.last_read = Some(now);
                     refreshes += 1;
                     // What the watch named, only: a lead's call reads the lead, a child's the
@@ -737,6 +762,7 @@ impl SpyWatch {
                 let state = t.reader.spy.state();
                 if t.sent.as_ref() == Some(&state) {
                     t.send_at = None;
+                    t.unsent_since = None;
                     continue;
                 }
                 // A state change at once (no sooner than COALESCE after the last message); counts
@@ -750,6 +776,11 @@ impl SpyWatch {
                         t.send_at = None;
                         t.sent = Some(state.clone());
                         t.last_sent = Some(now);
+                        let waited = t.unsent_since.take().map_or(Duration::ZERO, |n| now.saturating_duration_since(n));
+                        if t.waits.len() == WAITS_KEPT {
+                            t.waits.pop_front();
+                        }
+                        t.waits.push_back((waited, state.clone()));
                         out.push((id, state));
                     }
                 }
@@ -887,6 +918,7 @@ fn trees_wanted(st: &mut State) -> (Vec<(PathBuf, Arc<Mutex<Folder>>)>, Vec<Watc
 /// thread must wake for it (a read newly due).
 fn mark(t: &mut Tracked, now: Instant, bits: u32) -> bool {
     t.hint |= bits;
+    t.noticed.get_or_insert(now);
     let pace = if t.hint & !hint::CHILD == 0 && t.hint != 0 { MINOR_EVERY } else { COALESCE };
     let mut at = now + DEBOUNCE;
     if let Some(last) = t.last_read {
@@ -1077,6 +1109,11 @@ impl SpyHub {
 
     pub fn reads(&self) -> u64 {
         self.watch.reads()
+    }
+
+    /// See [`SpyWatch::waits`].
+    pub fn waits(&self, id: SessionId) -> Vec<(Duration, SpyState)> {
+        self.watch.waits(id)
     }
 
     pub fn watches(&self) -> usize {
