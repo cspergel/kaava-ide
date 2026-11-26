@@ -11,8 +11,9 @@
 //!   built-in daemon for status polling; a brief runs git a few times, so it is simply off);
 //!   `GIT_TERMINAL_PROMPT=0` and a null stdin, so git never waits for an answer;
 //! - is one of an allow-list ([`Call`]): `rev-parse HEAD`, `symbolic-ref`, `log`, `diff-index
-//!   --stat` (no external diff, no textconv), `status --porcelain=v2`, and for the repo watcher
-//!   (`repo/`) `rev-parse` of where a folder's repository is and `check-ignore --stdin`. A revision
+//!   --stat` and `diff-index --numstat` (no external diff, no textconv), `rev-list --count`,
+//!   `status --porcelain=v2`, and for the repo watcher (`repo/`) `rev-parse` of where a folder's
+//!   repository is and `check-ignore --stdin`. A revision
 //!   it is given must be a full hex object id, so nothing reaches git as an option. Nothing that
 //!   writes is in it: no `fetch`, `pull`, `gc`, `maintenance`, `stash` or `config` (a test holds
 //!   every call's subcommand to [`SUBCOMMANDS`]).
@@ -22,6 +23,12 @@
 //! `.git/index` afterwards, `--no-optional-locks` and `GIT_OPTIONAL_LOCKS=0` notwithstanding
 //! (git 2.51.1; the repo-safety harness's S1p, docs/plans/2026-11-26-repo-safety-harness.md).
 //! Plumbing `diff-index` prints the same `--stat` and writes nothing.
+//!
+//! The review (the review cards plan, Task 4) adds `diff-index --numstat`, twice (once with
+//! `--ignore-cr-at-eol`, for the "line endings only" chip: [`diff_numstat`]), `rev-list --count`
+//! for the commits since a base, and the shared stash's reflog line count, read from the file
+//! itself with no spawn ([`stash_count`]). The repo-safety harness's S1 runs each of them on stale
+//! fixtures, and its static S1c fails on a [`Call`] that S1 does not run with the same flags.
 
 use std::{
     ffi::OsString,
@@ -46,6 +53,12 @@ pub enum Call {
     Log { base: String, max: u32 },
     /// `diff-index --stat <base>`: what changed since `base`, the worktree included.
     DiffStat { base: String },
+    /// `diff-index --numstat -M -z [--ignore-cr-at-eol] <base> --`: per file, the lines added and
+    /// removed since `base`, the worktree included, renames found. `ignore_cr`: a line that
+    /// differs only by a CR at its end is no change (the "line endings only" chip, RV5).
+    DiffNumstat { base: String, ignore_cr: bool },
+    /// `rev-list --count <base>..HEAD`: how many commits since `base`.
+    LogCount { base: String },
     /// `status --porcelain=v2 --branch`.
     Status,
     /// `rev-parse --path-format=absolute --show-toplevel --git-dir --git-common-dir`: where the
@@ -58,7 +71,7 @@ pub enum Call {
 }
 
 /// Every subcommand a [`Call`] may run (the allow-list, held by a test).
-pub const SUBCOMMANDS: [&str; 6] = ["rev-parse", "symbolic-ref", "log", "diff-index", "status", "check-ignore"];
+pub const SUBCOMMANDS: [&str; 7] = ["rev-parse", "symbolic-ref", "log", "diff-index", "status", "check-ignore", "rev-list"];
 
 /// The flags every call gets, before its subcommand.
 pub const SAFE: [&str; 7] = ["--no-optional-locks", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.fsmonitor=false"];
@@ -75,10 +88,19 @@ impl Call {
             Call::Branch => vec!["symbolic-ref".into(), "--short".into(), "-q".into(), "HEAD".into()],
             Call::Log { base, max } if rev(base) => vec!["log".into(), "--no-color".into(), "--format=%h %s".into(), format!("-n{max}"), format!("{base}..HEAD"), "--".into()],
             Call::DiffStat { base } if rev(base) => vec!["diff-index".into(), "--no-color".into(), "--no-ext-diff".into(), "--no-textconv".into(), "--stat".into(), base.clone(), "--".into()],
+            Call::DiffNumstat { base, ignore_cr } if rev(base) => {
+                let mut a: Vec<String> = vec!["diff-index".into(), "--no-color".into(), "--no-ext-diff".into(), "--no-textconv".into(), "--numstat".into(), "-M".into(), "-z".into()];
+                if *ignore_cr {
+                    a.push("--ignore-cr-at-eol".into());
+                }
+                a.extend([base.clone(), "--".into()]);
+                a
+            }
+            Call::LogCount { base } if rev(base) => vec!["rev-list".into(), "--count".into(), format!("{base}..HEAD"), "--".into()],
             Call::Status => vec!["status".into(), "--porcelain=v2".into(), "--branch".into()],
             Call::Where => vec!["rev-parse".into(), "--path-format=absolute".into(), "--show-toplevel".into(), "--git-dir".into(), "--git-common-dir".into()],
             Call::CheckIgnore => vec!["check-ignore".into(), "--stdin".into(), "-z".into()],
-            Call::Log { .. } | Call::DiffStat { .. } => return None,
+            Call::Log { .. } | Call::DiffStat { .. } | Call::DiffNumstat { .. } | Call::LogCount { .. } => return None,
         })
     }
 
@@ -160,6 +182,100 @@ pub fn head_and_branch(repo: &Path) -> (Option<String>, Option<String>) {
     (first(&Call::Head), first(&Call::Branch))
 }
 
+/// One file's line counts since a base (`diff-index --numstat`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NumStat {
+    /// Its path now, relative to the worktree's root, `/`-separated as git prints it.
+    pub path: String,
+    /// A rename's old path.
+    pub old_path: Option<String>,
+    /// Lines added and removed; both `None` for a binary file (git prints `-`).
+    pub added: Option<u32>,
+    pub removed: Option<u32>,
+    /// Its whole change is line endings: it has lines changed, and none under
+    /// `--ignore-cr-at-eol` (RV5: flagged, never fixed).
+    pub eol_only: bool,
+}
+
+impl NumStat {
+    pub fn binary(&self) -> bool {
+        self.added.is_none() && self.removed.is_none()
+    }
+
+    fn lines(&self) -> u64 {
+        u64::from(self.added.unwrap_or(0)) + u64::from(self.removed.unwrap_or(0))
+    }
+}
+
+/// Parses `diff-index --numstat -z`: `added\tremoved\tpath\0` per file, or for a rename
+/// `added\tremoved\t\0old\0new\0`. A record that is neither is skipped, never guessed.
+pub fn parse_numstat(out: &[u8]) -> Vec<NumStat> {
+    let mut fields = out.split(|&b| b == 0).map(|f| String::from_utf8_lossy(f).into_owned());
+    let mut stats = Vec::new();
+    while let Some(head) = fields.next() {
+        let mut parts = head.splitn(3, '\t');
+        let (Some(a), Some(r), Some(path)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let count = |s: &str| if s == "-" { Ok(None) } else { s.parse::<u32>().map(Some) };
+        let (Ok(added), Ok(removed)) = (count(a), count(r)) else { continue };
+        if added.is_none() != removed.is_none() {
+            continue;
+        }
+        let (path, old_path) = if path.is_empty() {
+            // A rename: its old path and its new one follow, a field each.
+            let (Some(old), Some(new)) = (fields.next(), fields.next()) else { break };
+            (new, Some(old))
+        } else {
+            (path.to_owned(), None)
+        };
+        if !path.is_empty() {
+            stats.push(NumStat { path, old_path, added, removed, eol_only: false });
+        }
+    }
+    stats
+}
+
+/// What changed in `repo` since `base` (a full object id), the worktree included, per file:
+/// `diff-index --numstat` twice, the second with `--ignore-cr-at-eol`, to flag the files changed
+/// only in their line endings ([`join_eol`]). `None`: git said nothing (no git, not a repository,
+/// a bad base).
+pub fn diff_numstat(repo: &Path, base: &str) -> Option<Vec<NumStat>> {
+    let raw = parse_numstat(&output(repo, &Call::DiffNumstat { base: base.to_owned(), ignore_cr: false }, &[])?);
+    let ignoring = parse_numstat(&output(repo, &Call::DiffNumstat { base: base.to_owned(), ignore_cr: true }, &[])?);
+    Some(join_eol(raw, &ignoring))
+}
+
+/// [`diff_numstat`]'s join: `raw`'s files with a line changed, binary or renamed (a file with no
+/// line changed, its stat info only or its mode, is left out), each flagged `eol_only` when it
+/// has lines changed and `ignoring` (the same diff with `--ignore-cr-at-eol`) changes none.
+pub fn join_eol(raw: Vec<NumStat>, ignoring: &[NumStat]) -> Vec<NumStat> {
+    let ign: std::collections::HashMap<&str, u64> = ignoring.iter().map(|s| (s.path.as_str(), s.lines())).collect();
+    raw.into_iter()
+        .filter(|s| s.binary() || s.lines() > 0 || s.old_path.is_some())
+        .map(|mut s| {
+            s.eol_only = s.lines() > 0 && ign.get(s.path.as_str()).copied().unwrap_or(0) == 0;
+            s
+        })
+        .collect()
+}
+
+/// How many commits `HEAD` is past `base` (a full object id) in `repo`.
+pub fn log_count(repo: &Path, base: &str) -> Option<u32> {
+    read(repo, &Call::LogCount { base: base.to_owned() })?.first()?.trim().parse().ok()
+}
+
+/// The shared stash's size: the line count of `<common git dir>/logs/refs/stash`, read from the
+/// file with no spawn (repo safety S9). Opened read-only and closed at once; a missing or
+/// unreadable file is 0.
+pub fn stash_count(common: &Path) -> u64 {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(common.join("logs").join("refs").join("stash")) else { return 0 };
+    let mut bytes = Vec::new();
+    if f.read_to_end(&mut bytes).is_err() {
+        return 0;
+    }
+    bytes.split(|&b| b == b'\n').filter(|l| !l.iter().all(u8::is_ascii_whitespace)).count() as u64
+}
+
 /// The arguments of `command`, for tests.
 pub fn argv(c: &Command) -> Vec<OsString> {
     c.get_args().map(OsString::from).collect()
@@ -171,8 +287,19 @@ mod tests {
 
     const SHA: &str = "9e6ccc40afb8c4db6689d563e9679e47f21c10cf";
 
-    fn all() -> [Call; 7] {
-        [Call::Head, Call::Branch, Call::Log { base: SHA.into(), max: 20 }, Call::DiffStat { base: SHA.into() }, Call::Status, Call::Where, Call::CheckIgnore]
+    fn all() -> [Call; 10] {
+        [
+            Call::Head,
+            Call::Branch,
+            Call::Log { base: SHA.into(), max: 20 },
+            Call::DiffStat { base: SHA.into() },
+            Call::Status,
+            Call::Where,
+            Call::CheckIgnore,
+            Call::DiffNumstat { base: SHA.into(), ignore_cr: false },
+            Call::DiffNumstat { base: SHA.into(), ignore_cr: true },
+            Call::LogCount { base: SHA.into() },
+        ]
     }
 
     fn args_of(call: &Call) -> Vec<String> {
@@ -237,5 +364,119 @@ mod tests {
             assert!(command(Path::new("git"), Path::new("."), &Call::Log { base: bad.into(), max: 20 }).is_none(), "{bad}");
             assert!(command(Path::new("git"), Path::new("."), &Call::DiffStat { base: bad.into() }).is_none(), "{bad}");
         }
+    }
+
+    // ---- The review's calls (the review cards plan, Task 4) ----
+
+    /// The review's two reads, exactly: plumbing `diff-index --numstat` with renames and NUL
+    /// separators, `--ignore-cr-at-eol` only when asked, never textconv or an external diff; and
+    /// `rev-list --count` of the range from the base.
+    #[test]
+    fn the_review_calls_are_plumbing_with_their_flags() {
+        let base = |cr| args_of(&Call::DiffNumstat { base: SHA.into(), ignore_cr: cr });
+        assert_eq!(&base(false)[9..], ["diff-index", "--no-color", "--no-ext-diff", "--no-textconv", "--numstat", "-M", "-z", SHA, "--"]);
+        assert_eq!(&base(true)[9..], ["diff-index", "--no-color", "--no-ext-diff", "--no-textconv", "--numstat", "-M", "-z", "--ignore-cr-at-eol", SHA, "--"]);
+        assert_eq!(&args_of(&Call::LogCount { base: SHA.into() })[9..], ["rev-list", "--count", &format!("{SHA}..HEAD"), "--"]);
+        for argv in [base(false), base(true)] {
+            assert!(!argv.iter().any(|a| a == "diff" || a == "--textconv" || a == "--ext-diff" || a == "--cached"), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn the_review_calls_refuse_a_revision_that_is_not_an_object_id() {
+        for bad in ["--output=C:\\x", "HEAD~1", "main", &SHA[..39], &format!("{SHA}..HEAD"), ""] {
+            for cr in [false, true] {
+                assert!(command(Path::new("git"), Path::new("."), &Call::DiffNumstat { base: bad.into(), ignore_cr: cr }).is_none(), "{bad}");
+            }
+            assert!(command(Path::new("git"), Path::new("."), &Call::LogCount { base: bad.into() }).is_none(), "{bad}");
+        }
+        let sha256 = "a".repeat(64);
+        assert!(command(Path::new("git"), Path::new("."), &Call::LogCount { base: sha256 }).is_some(), "a SHA-256 object id is one");
+    }
+
+    fn stat(path: &str, a: Option<u32>, r: Option<u32>) -> NumStat {
+        NumStat { path: path.into(), added: a, removed: r, ..NumStat::default() }
+    }
+
+    #[test]
+    fn numstat_records_are_files_binaries_and_renames() {
+        let out = b"3\t1\tsrc/a.rs\x00-\t-\timg/logo.png\x000\t0\t\x00old name.rs\x00new\tname \xc3\xa9.rs\x0012\t0\tlast.txt\x00";
+        let s = parse_numstat(out);
+        assert_eq!(s.len(), 4, "{s:?}");
+        assert_eq!(s[0], stat("src/a.rs", Some(3), Some(1)));
+        assert_eq!(s[1], stat("img/logo.png", None, None));
+        assert!(s[1].binary() && !s[0].binary());
+        assert_eq!(s[2], NumStat { old_path: Some("old name.rs".into()), ..stat("new\tname é.rs", Some(0), Some(0)) }, "a rename; a tab in a name is the name's");
+        assert_eq!(s[3], stat("last.txt", Some(12), Some(0)));
+    }
+
+    /// Nothing, and records that are not numstat records: skipped, never guessed.
+    #[test]
+    fn a_record_that_is_not_one_is_skipped() {
+        assert!(parse_numstat(b"").is_empty());
+        assert!(parse_numstat(b"\0").is_empty());
+        let s = parse_numstat(b"x\t1\tbad.rs\x00-\t4\thalf.bin\x001\t2\x00no-path\x005\t5\tok.rs\x00");
+        assert_eq!(s, [stat("ok.rs", Some(5), Some(5))]);
+        assert!(parse_numstat(b"1\t1\t\0only-old\0").is_empty(), "a rename cut short");
+        assert_eq!(parse_numstat(b"4294967295\t0\tmax.rs\0"), [stat("max.rs", Some(u32::MAX), Some(0))]);
+        assert!(parse_numstat(b"4294967296\t0\tover.rs\0").is_empty());
+    }
+
+    /// RV5: a file whose lines all vanish under `--ignore-cr-at-eol` is flagged, never one with a
+    /// real line left; a binary is never flagged; a file with no line changed (stat info only)
+    /// is left out.
+    #[test]
+    fn a_file_changed_only_in_line_endings_is_flagged() {
+        let raw = vec![stat("crlf.rs", Some(50), Some(50)), stat("real.rs", Some(1), Some(1)), stat("touched.rs", Some(0), Some(0)), stat("logo.png", None, None), stat("gone-under-cr.rs", Some(2), Some(2))];
+        let ign = [stat("crlf.rs", Some(0), Some(0)), stat("real.rs", Some(1), Some(1)), stat("logo.png", None, None)];
+        let j = join_eol(raw, &ign);
+        let flags: Vec<(&str, bool)> = j.iter().map(|s| (s.path.as_str(), s.eol_only)).collect();
+        assert_eq!(flags, [("crlf.rs", true), ("real.rs", false), ("logo.png", false), ("gone-under-cr.rs", true)]);
+        // A pure rename (no line changed) is kept, unflagged.
+        let j = join_eol(vec![NumStat { old_path: Some("a.rs".into()), ..stat("b.rs", Some(0), Some(0)) }], &[]);
+        assert_eq!((j.len(), j[0].eol_only), (1, false));
+        // The boundary: one line left under the flag is a real change.
+        let j = join_eol(vec![stat("one.rs", Some(9), Some(9))], &[stat("one.rs", Some(1), Some(0))]);
+        assert!(!j[0].eol_only);
+    }
+
+    fn stash_dir() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("logs").join("refs")).unwrap();
+        d
+    }
+
+    #[test]
+    fn the_stash_is_counted_from_its_reflog() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(stash_count(d.path()), 0, "no reflog: no stash");
+        let d = stash_dir();
+        let log = d.path().join("logs").join("refs").join("stash");
+        std::fs::write(&log, "").unwrap();
+        assert_eq!(stash_count(d.path()), 0);
+        std::fs::write(&log, "0000 1111 t <t> 1 +0000\tWIP on main: a\n").unwrap();
+        assert_eq!(stash_count(d.path()), 1);
+        std::fs::write(&log, "a\nb\nc\n\n").unwrap();
+        assert_eq!(stash_count(d.path()), 3, "a blank line is no entry");
+        std::fs::write(&log, "a\nb").unwrap();
+        assert_eq!(stash_count(d.path()), 2, "a last line without its newline counts");
+    }
+
+    /// The reflog is opened read-only: it reads a read-only file (an open for writing would fail)
+    /// and leaves its bytes and time as they were.
+    #[test]
+    fn the_stash_reflog_is_only_read() {
+        let d = stash_dir();
+        let log = d.path().join("logs").join("refs").join("stash");
+        std::fs::write(&log, "a\nb\n").unwrap();
+        let mut p = std::fs::metadata(&log).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&log, p.clone()).unwrap();
+        let before = (std::fs::read(&log).unwrap(), std::fs::metadata(&log).unwrap().modified().unwrap());
+        assert_eq!(stash_count(d.path()), 2);
+        assert_eq!((std::fs::read(&log).unwrap(), std::fs::metadata(&log).unwrap().modified().unwrap()), before);
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(false);
+        std::fs::set_permissions(&log, p).unwrap();
     }
 }

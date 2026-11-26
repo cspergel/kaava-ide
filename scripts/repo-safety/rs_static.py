@@ -390,3 +390,67 @@ def wrapper_flags(wrapper: str = DEFAULT_WRAPPER, root: Path = REPO) -> Result:
         missing.append("Stdio::null")
     return Result("S1w", "Wrapper adds the read flags (N2, static)", "PASS" if not missing else "FAIL", crit,
                   details=[f"missing: {', '.join(missing)}"] if missing else [f"{wrapper}: all present"])
+
+
+def wrapper_calls(src: str) -> tuple[list[str], dict[str, tuple[list[str], list[str]]]]:
+    """The wrapper's `Call` variants, and each one's literal arguments in `Call::args` (format
+    strings, which hold a revision, left out), from its non-test code: (always given, given only
+    under an `if` in the arm)."""
+    code, _ = rust_scan(src)
+    enum = re.search(r"pub enum Call \{(.*?)\n\}", code, re.S)
+    variants = re.findall(r"(?m)^    (\w+)\b", enum.group(1)) if enum else []
+    body = re.search(r"fn args\(&self\)(.*?)\n    fn ", code, re.S)
+    arms: dict[str, tuple[list[str], list[str]]] = {}
+    lits = lambda text: [t for t in re.findall(r'"([^"]*)"', text) if "{" not in t]  # noqa: E731
+    if body:
+        starts = list(re.finditer(r"Call::(\w+)\b[^=]*?=>", body.group(1)))
+        for i, m in enumerate(starts):
+            end = starts[i + 1].start() if i + 1 < len(starts) else len(body.group(1))
+            arm = body.group(1)[m.end():end]
+            cond_blocks = re.findall(r"\bif\b[^{]*\{([^}]*)\}", arm)
+            always, cond = arms.setdefault(m.group(1), ([], []))
+            always.extend(lits(re.sub(r"\bif\b[^{]*\{[^}]*\}", "", arm)))
+            cond.extend(t for b in cond_blocks for t in lits(b))
+    return variants, arms
+
+
+def s1_coverage(wrapper: str = DEFAULT_WRAPPER, root: Path = REPO) -> Result:
+    """S1c: every git call the wrapper may make is one S1 runs, with the same arguments. A `Call`
+    added to git.rs without its S1 read path (rs_checks.read_paths and S1_CALLS), or with a flag
+    S1 does not pass, fails here before any fixture is built."""
+    import rs_checks  # the read paths live with S1
+    crit = ("Every `Call` variant in the wrapper maps to S1 read paths (rs_checks.S1_CALLS) whose arguments include "
+            "every literal argument of its arm in `Call::args`, or is exempt with what covers it (S1_EXEMPT)")
+    p = root / wrapper
+    if not p.exists():
+        return Result("S1c", "S1 runs every git call the wrapper makes (static)", "SKIP", crit, needs=wrapper)
+    variants, arms = wrapper_calls(p.read_text(encoding="utf-8", errors="replace"))
+    paths = dict(rs_checks.read_paths("BASE"))
+    problems, covered = [], []
+    if not variants:
+        problems.append("no `pub enum Call` found: the check looks at nothing")
+    for v in variants:
+        if v in rs_checks.S1_EXEMPT:
+            covered.append(f"{v}: exempt ({rs_checks.S1_EXEMPT[v]})")
+            continue
+        labels = rs_checks.S1_CALLS.get(v)
+        if not labels:
+            problems.append(f"Call::{v} has no S1 read path (add it to rs_checks.read_paths and S1_CALLS)")
+            continue
+        unknown = [lb for lb in labels if lb not in paths]
+        if unknown:
+            problems.append(f"Call::{v}: S1_CALLS names read paths that do not exist: {', '.join(unknown)}")
+            continue
+        always, cond = arms.get(v, ([], []))
+        # An argument always given must be in each of its read paths; one given only under an `if`
+        # (a flag) in at least one of them.
+        missing = [f"{a} (in {lb})" for lb in labels for a in always if a not in paths[lb]]
+        missing += [a for a in cond if not any(a in paths[lb] for lb in labels)]
+        if not always:
+            problems.append(f"Call::{v}: no arguments found in Call::args")
+        elif missing:
+            problems.append(f"Call::{v}: S1 runs it without {', '.join(missing)}")
+        else:
+            covered.append(f"{v} -> {', '.join(labels)}")
+    return Result("S1c", "S1 runs every git call the wrapper makes (static)", "PASS" if not problems else "FAIL", crit,
+                  details=problems + covered, numbers={"calls": len(variants), "problems": len(problems)})

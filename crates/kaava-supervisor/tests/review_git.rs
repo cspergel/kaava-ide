@@ -1,0 +1,98 @@
+//! The review's git reads (the review cards plan, Task 4) against real scratch repositories: S1
+//! with teeth (the git folder byte-identical after `diff-index --numstat`, both ways, and
+//! `rev-list --count`, with stale stat info present: S1p's trap; and porcelain `git diff` on the
+//! same repository does change it, so the check can fail), and the effect of
+//! `--ignore-cr-at-eol` on `diff-index`, the worktree against a commit (RV5's probe).
+mod scratch_git;
+
+use kaava_supervisor::git;
+use scratch_git::{Repo, changes, snapshot};
+
+fn lf(n: usize, tag: &str) -> Vec<u8> {
+    (0..n).map(|i| format!("{tag} line {i}\n")).collect::<String>().into_bytes()
+}
+
+fn crlf(n: usize, tag: &str) -> Vec<u8> {
+    (0..n).map(|i| format!("{tag} line {i}\r\n")).collect::<String>().into_bytes()
+}
+
+/// The base commit, then: `crlf.txt` committed again with CRLF endings (its only change), a real
+/// edit of `real.txt` in the worktree, ten files stat-dirty with the same bytes, an untracked file.
+fn review_repo() -> (Repo, String) {
+    let names: Vec<String> = (0..10).map(|i| format!("src/f{i}.rs")).collect();
+    let mut files: Vec<(String, Vec<u8>)> = names.iter().map(|n| (n.clone(), lf(5, n))).collect();
+    files.push(("crlf.txt".into(), lf(20, "crlf")));
+    files.push(("real.txt".into(), lf(10, "real")));
+    let refs: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let r = Repo::new(&refs);
+    let base = r.head();
+    r.write("crlf.txt", &crlf(20, "crlf"));
+    r.commit_raw("CRLF from a git with core.autocrlf=false");
+    let mut real = lf(10, "real");
+    real.extend_from_slice(b"one more\n");
+    r.write("real.txt", &real);
+    r.write("untracked.txt", b"new\n");
+    r.touch(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    (r, base)
+}
+
+/// S1 for the review's reads: nothing in `.git` changes (no index refresh, no lock taken and let
+/// go), though ten files are stat-dirty. The control, porcelain `git diff --numstat` with
+/// `--no-optional-locks`, rewrites the index of the same repository (S1p), so the check has teeth.
+#[test]
+fn the_review_reads_leave_the_git_folder_alone() {
+    let (r, base) = review_repo();
+    let before = snapshot(&r.git_dir());
+    let stats = git::diff_numstat(&r.path, &base).expect("git answered");
+    let count = git::log_count(&r.path, &base);
+    let stash = git::stash_count(&r.git_dir());
+    let after = snapshot(&r.git_dir());
+    assert_eq!(changes(&before, &after), Vec::<String>::new(), "a review read wrote to .git");
+    assert_eq!(count, Some(1));
+    assert_eq!(stash, 0);
+    assert!(!stats.is_empty());
+    // Teeth: the porcelain diff Kaava never runs changes the same folder.
+    r.git(&["--no-optional-locks", "diff", "--numstat", &base]);
+    let control = changes(&after, &snapshot(&r.git_dir()));
+    assert!(control.iter().any(|c| c.contains("index")), "porcelain diff left .git alone: the check has no teeth here ({control:?})");
+}
+
+/// RV5's probe: `diff-index --numstat` honours `--ignore-cr-at-eol` for the worktree against a
+/// commit: the CRLF-only file has all its lines changed without it and none with it, the real
+/// edit keeps its line, and the stat-dirty files (no line changed) are left out.
+#[test]
+fn diff_index_honours_ignore_cr_at_eol_against_the_worktree() {
+    let (r, base) = review_repo();
+    let raw = git::parse_numstat(&git::output(&r.path, &git::Call::DiffNumstat { base: base.clone(), ignore_cr: false }, &[]).unwrap());
+    let ign = git::parse_numstat(&git::output(&r.path, &git::Call::DiffNumstat { base: base.clone(), ignore_cr: true }, &[]).unwrap());
+    let of = |v: &[git::NumStat], p: &str| v.iter().find(|s| s.path == p).map(|s| (s.added, s.removed));
+    assert_eq!(of(&raw, "crlf.txt"), Some((Some(20), Some(20))), "{raw:?}");
+    assert_eq!(of(&ign, "crlf.txt").unwrap_or((Some(0), Some(0))), (Some(0), Some(0)), "{ign:?}");
+    assert_eq!(of(&raw, "real.txt"), Some((Some(1), Some(0))));
+    assert_eq!(of(&ign, "real.txt"), Some((Some(1), Some(0))));
+    let joined = git::diff_numstat(&r.path, &base).unwrap();
+    let flags: Vec<(&str, bool)> = joined.iter().map(|s| (s.path.as_str(), s.eol_only)).collect();
+    assert_eq!(flags, [("crlf.txt", true), ("real.txt", false)], "stat-dirty and untracked files are no line changes");
+}
+
+/// A commit count, a rename and a binary, as git prints them; a base git does not know is no
+/// answer (never a zero).
+#[test]
+fn counts_renames_binaries_and_an_unknown_base() {
+    let r = Repo::new(&[("old.rs", &lf(30, "same")), ("logo.png", b"\x89PNG\r\n\x1a\n\0\0\0\x01")]);
+    let base = r.head();
+    assert_eq!(git::log_count(&r.path, &base), Some(0), "the boundary: no commit since");
+    r.git(&["mv", "old.rs", "new.rs"]);
+    r.write("logo.png", b"\x89PNG\r\n\x1a\n\0\0\0\x02\0");
+    r.commit("rename and a new logo");
+    r.git(&["commit", "-q", "--allow-empty", "-m", "empty"]);
+    assert_eq!(git::log_count(&r.path, &base), Some(2));
+    let s = git::diff_numstat(&r.path, &base).unwrap();
+    let rename = s.iter().find(|s| s.path == "new.rs").expect("the rename");
+    assert_eq!((rename.old_path.as_deref(), rename.added, rename.removed), (Some("old.rs"), Some(0), Some(0)));
+    let logo = s.iter().find(|s| s.path == "logo.png").expect("the binary");
+    assert!(logo.binary() && !logo.eol_only);
+    let unknown = "0123456789abcdef0123456789abcdef01234567";
+    assert_eq!(git::log_count(&r.path, unknown), None);
+    assert_eq!(git::diff_numstat(&r.path, unknown), None);
+}
