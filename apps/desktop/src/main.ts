@@ -11,7 +11,7 @@
 // changes the DOM; the chrome never renders into #panes or the tab buttons, which stay this file's.
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { getCurrentWindow, type Window as AppWindow } from '@tauri-apps/api/window';
+import { getCurrentWindow, type AppWindow } from './appwindow';
 import { Terminal, type ITerminalOptions } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
