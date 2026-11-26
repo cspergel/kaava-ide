@@ -556,6 +556,8 @@ impl Bench {
                     ServerMsg::Spy { .. } | ServerMsg::SpyDetail { .. } => {}
                     // Repo watching (FEATURE_REPO).
                     ServerMsg::Repo { .. } => {}
+                    // The composer (the controller plan, M1.1).
+                    ServerMsg::Receipt { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

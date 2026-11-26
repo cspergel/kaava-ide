@@ -142,6 +142,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 pub use crate::backlog::{Backlog, Lane};
 use crate::{
+    compose::{self, Draft, Recipient, Rule, Verdict},
     engine::Engine,
     pty::{self, PtyHandles, SpawnSpec},
     scrollback::Scrollback,
@@ -1189,6 +1190,29 @@ struct Session {
     links: Option<Arc<LinkHub>>,
     /// A Claude tab's process id (Resume's live check tells Kaava's own writers by it).
     child_pid: Option<u32>,
+    /// What the user has typed into its prompt and not sent (the composer's checks: compose.rs).
+    draft: Draft,
+    /// A composer message waiting to be typed into it (MC3: one at most).
+    held: Option<Held>,
+}
+
+/// A composer message waiting in the supervisor for its recipient (the controller plan's MC3): its
+/// id, the bytes to type, how it may be typed, where its receipts go, and why it waits.
+struct Held {
+    id: String,
+    bytes: Vec<u8>,
+    rule: Rule,
+    sink: Arc<Backlog>,
+    reason: kaava_ipc::ReceiptReason,
+}
+
+/// Tests: what runs between a composer check and its write (C1's race test).
+#[cfg(test)]
+type BetweenHook = Box<dyn Fn(&Sessions) + Send>;
+
+/// Sends message `id`'s receipt for session `session` to `sink`.
+fn receipt(sink: &Backlog, id: &str, session: SessionId, state: kaava_ipc::ReceiptState, reason: Option<kaava_ipc::ReceiptReason>) {
+    sink.send(kaava_ipc::ServerMsg::Receipt { id: id.to_owned(), session_id: session, state, reason });
 }
 
 /// Debug builds: `KAAVA_ENGINE_FAIL=1` makes every session's engine fail at its first use, to see
@@ -1233,6 +1257,8 @@ impl Session {
             restored_ready: false,
             links: None,
             child_pid: None,
+            draft: Draft::default(),
+            held: None,
         }
     }
 
@@ -1292,6 +1318,9 @@ impl Session {
         {
             self.signals_held = w.send(self.info.session_id, msg.as_ref(), now);
         }
+        // A held message is checked again whenever the settled state may have changed (MC3), after
+        // the watchers are told of it (a client sees the Idle, then the message sent).
+        self.retry_held(now);
         let next = match (next, self.signals_held) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -1301,6 +1330,74 @@ impl Session {
             && timers.arm(next, self.info.session_id)
         {
             self.signals_armed = Some(next);
+        }
+    }
+
+    // ---- The composer (the controller plan, M1.1; compose.rs) ----
+
+    /// What the composer's checks read of it at `now` (`sessions` locked). Its engine is settled
+    /// first (lines held back unparsed are parsed), so its modes are read as of all its output.
+    fn recipient(&mut self, now: Instant) -> Recipient {
+        let id = self.info.session_id;
+        let bracketed_paste = self.with_engine("compose", |e| {
+            e.settle();
+            e.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE)
+        });
+        let (facts, settling) = self.settler.settled();
+        Recipient {
+            program: self.info.program,
+            ended: !self.info.alive,
+            running: self.info.alive && self.input.is_some(),
+            // Lock order: `sessions`, then the hub's `links` (nothing takes them the other way).
+            link: self.links.as_ref().and_then(|h| h.links.lock().unwrap().get(&id).map(|l| l.state)),
+            bracketed_paste,
+            phase: timeline::capture::phase(facts.title.as_deref(), facts.cursor_hidden),
+            settling,
+            draft: self.draft.dirty(),
+            typing: self.draft.typing(now),
+        }
+    }
+
+    /// Types `bytes` (Kaava's own write: never the user's draft) for its writer thread, `sessions`
+    /// locked. False if it takes no input (it is starting or has ended). A paste then Enter counts
+    /// as a prompt sent for its timeline, as one the user typed does.
+    fn type_now(&mut self, bytes: &[u8], now: Instant) -> bool {
+        let Some(input) = &self.input else { return false };
+        if input.send(bytes.to_vec()).is_err() {
+            return false;
+        }
+        if let Some(saver) = &self.saver {
+            saver.input(self.info.session_id, bytes, now);
+        }
+        true
+    }
+
+    /// Checks its held message again (`sessions` locked): typed if it passes now, kept (its receipt
+    /// sent again only when the reason it waits changes), or skipped for good. Dropped without a
+    /// word if the connection it came from has gone: nobody would see it typed.
+    fn retry_held(&mut self, now: Instant) {
+        let Some(h) = &self.held else { return };
+        let (session, rule) = (self.info.session_id, h.rule);
+        if h.sink.is_finished() {
+            self.held = None;
+            return;
+        }
+        match compose::check(&self.recipient(now), rule) {
+            Verdict::Hold(reason) => {
+                if let Some(h) = self.held.as_mut().filter(|h| h.reason != reason) {
+                    h.reason = reason;
+                    receipt(&h.sink, &h.id, session, kaava_ipc::ReceiptState::Held, Some(reason));
+                }
+            }
+            Verdict::Type => {
+                let h = self.held.take().expect("held");
+                let (state, reason) = if self.type_now(&h.bytes, now) { (kaava_ipc::ReceiptState::Sent, None) } else { (kaava_ipc::ReceiptState::Skipped, Some(kaava_ipc::ReceiptReason::Ended)) };
+                receipt(&h.sink, &h.id, session, state, reason);
+            }
+            Verdict::Skip(reason) => {
+                let h = self.held.take().expect("held");
+                receipt(&h.sink, &h.id, session, kaava_ipc::ReceiptState::Skipped, Some(reason));
+            }
         }
     }
 
@@ -1744,6 +1841,13 @@ impl LinkHub {
             }
         }
         self.set(id, link);
+        // A message held for a tab still starting (MC7's new tab) is checked again once it links
+        // (or never will). `links` is not held here (see `Session::recipient`'s lock order).
+        if let Some(map) = self.sessions.upgrade()
+            && let Some(s) = map.lock().unwrap().get_mut(&id)
+        {
+            s.retry_held(Instant::now());
+        }
     }
 
     fn set(&self, id: SessionId, link: AgentLink) {
@@ -1805,6 +1909,10 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
             if let (Some(store), Some(key)) = (&s.store, &s.info.key) {
                 let key = key.clone();
                 store.submit(move |db| log_failure("a session's exit", records::session_exited(db, &key, code)));
+            }
+            // A message held for it will never be typed.
+            if let Some(h) = s.held.take() {
+                receipt(&h.sink, &h.id, id, kaava_ipc::ReceiptState::Skipped, Some(kaava_ipc::ReceiptReason::Ended));
             }
             s.broadcast(Event::Exited(id, code));
             // Dropping the senders ends every subscriber's channel: `Exited` is the last event.
@@ -1897,6 +2005,9 @@ pub struct SessionManager {
     worktree_unignored: Mutex<std::collections::HashSet<String>>,
     scrollback_cap: usize,
     policy: HiddenPolicy,
+    /// Tests: run between a composer check and its write, `sessions` locked (C1's race test).
+    #[cfg(test)]
+    between: Mutex<Option<BetweenHook>>,
 }
 
 impl Drop for SessionManager {
@@ -1935,6 +2046,8 @@ impl SessionManager {
             worktree_unignored: Mutex::default(),
             scrollback_cap,
             policy,
+            #[cfg(test)]
+            between: Mutex::default(),
         }
     }
 
@@ -2891,8 +3004,10 @@ impl SessionManager {
     /// delayed). Errors are those known up front (no such session, still starting, exited); a
     /// write that fails later means the console is gone, and `Exited` follows.
     pub fn send_input(&self, id: SessionId, data: Vec<u8>) -> Result<()> {
-        let map = self.sessions.lock().unwrap();
-        let s = map.get(&id).ok_or_else(|| anyhow!("no session {id}"))?;
+        let mut map = self.sessions.lock().unwrap();
+        let s = map.get_mut(&id).ok_or_else(|| anyhow!("no session {id}"))?;
+        // What the user types is their draft (compose.rs); Kaava's own writes never come here.
+        s.draft.input(&data, Instant::now());
         match (&s.pty, &s.input) {
             (Pty::Running(_), Some(input)) => {
                 if let Some(saver) = &s.saver {
@@ -2903,6 +3018,95 @@ impl SessionManager {
             (Pty::Running(_), None) => Err(anyhow!("session {id} is not accepting input")),
             (Pty::Starting { .. }, _) => Err(anyhow!("session {id} is still starting")),
             (Pty::Released, _) => Err(anyhow!("session {id} has exited")),
+        }
+    }
+
+    // ---- The send primitive (the controller plan, M1.1; compose.rs) ----
+
+    /// **The send primitive.** Writes `bytes` into session `id`'s terminal if, and only if, `rule`
+    /// says [`Verdict::Type`] of it, the check and the write made in one hold of the `sessions`
+    /// lock: nothing the session's output says can change between them (C1). Kaava's own write:
+    /// never counted as the user's draft. Gives the verdict (an unknown session:
+    /// `Skip(NoSession)`; one that takes no input after all: `Skip(Ended)`). The composer's paste is
+    /// [`Self::compose`]; another feature that types (the radar's Interrupt, an Esc) brings its
+    /// own rule over the same [`Recipient`].
+    pub fn type_checked(&self, id: SessionId, bytes: &[u8], rule: impl FnOnce(&Recipient) -> Verdict) -> Verdict {
+        let now = Instant::now();
+        let mut map = self.sessions.lock().unwrap();
+        let Some(s) = map.get_mut(&id) else { return Verdict::Skip(kaava_ipc::ReceiptReason::NoSession) };
+        let verdict = rule(&s.recipient(now));
+        if verdict == Verdict::Type && !s.type_now(bytes, now) {
+            return Verdict::Skip(kaava_ipc::ReceiptReason::Ended);
+        }
+        verdict
+    }
+
+    /// The composer's send ([`kaava_ipc::ClientMsg::Compose`]; MC1-MC3): `text` into each session
+    /// of `to`, as [`compose::paste`] makes it, each recipient checked by [`compose::check`] and
+    /// written in the same lock hold. `wait`: a Working recipient's copy is held (MC3) and typed
+    /// at its next settled Idle, after every check again. One receipt per recipient goes to
+    /// `sink` now, and more as a held copy moves on. A bad message (see [`compose::message`]) is an
+    /// error, and nothing is typed anywhere.
+    pub fn compose(&self, id: &str, to: &[SessionId], text: &str, wait: bool, sink: &Arc<Backlog>) -> Result<()> {
+        use kaava_ipc::{ReceiptReason, ReceiptState};
+        let (to, bytes) = compose::message(id, to, text).map_err(|e| anyhow!(e))?;
+        let rule = Rule { many: to.len() > 1, command: compose::is_command(text), wait, held: false };
+        for session in to {
+            let now = Instant::now();
+            let mut map = self.sessions.lock().unwrap();
+            let Some(s) = map.get_mut(&session) else {
+                receipt(sink, id, session, ReceiptState::Skipped, Some(ReceiptReason::NoSession));
+                continue;
+            };
+            if s.held.is_some() {
+                receipt(sink, id, session, ReceiptState::Skipped, Some(ReceiptReason::AlreadyHolding));
+                continue;
+            }
+            let verdict = compose::check(&s.recipient(now), rule);
+            #[cfg(test)]
+            self.between();
+            match verdict {
+                Verdict::Type if s.type_now(&bytes, now) => receipt(sink, id, session, ReceiptState::Sent, None),
+                Verdict::Type => receipt(sink, id, session, ReceiptState::Skipped, Some(ReceiptReason::Ended)),
+                Verdict::Hold(reason) => {
+                    s.held = Some(Held { id: id.to_owned(), bytes: bytes.clone(), rule: Rule { held: true, ..rule }, sink: Arc::clone(sink), reason });
+                    receipt(sink, id, session, ReceiptState::Held, Some(reason));
+                }
+                Verdict::Skip(reason) => receipt(sink, id, session, ReceiptState::Skipped, Some(reason)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Cancels message `id`'s copy held for session `session` ([`kaava_ipc::ClientMsg::CancelHeld`]):
+    /// its receipt `cancelled`. Nothing if no such copy is held.
+    pub fn cancel_held(&self, id: &str, session: SessionId) {
+        let mut map = self.sessions.lock().unwrap();
+        if let Some(s) = map.get_mut(&session)
+            && s.held.as_ref().is_some_and(|h| h.id == id)
+        {
+            let h = s.held.take().expect("held");
+            receipt(&h.sink, id, session, kaava_ipc::ReceiptState::Cancelled, None);
+        }
+    }
+
+    /// "Send now" for message `id`'s copy held for session `session`
+    /// ([`kaava_ipc::ClientMsg::SendHeld`]): it no longer waits for a turn to end, and is checked
+    /// again at once. Nothing if no such copy is held.
+    pub fn send_held(&self, id: &str, session: SessionId) {
+        let mut map = self.sessions.lock().unwrap();
+        if let Some(s) = map.get_mut(&session)
+            && let Some(h) = s.held.as_mut().filter(|h| h.id == id)
+        {
+            h.rule.wait = false;
+            s.retry_held(Instant::now());
+        }
+    }
+
+    #[cfg(test)]
+    fn between(&self) {
+        if let Some(f) = self.between.lock().unwrap().as_ref() {
+            f(&self.sessions);
         }
     }
 
@@ -5387,5 +5591,186 @@ mod tests {
             armed += usize::from(st.timeline.get(&1).unwrap().deadline().is_some());
         }
         assert_eq!((m.timeline_frames(), armed), (0, 0));
+    }
+
+    // ---- The send primitive (the controller plan, M1.1; compose.rs) ----
+
+    /// Claude's screens: at its prompt (bracketed paste on), working, and waiting on the user.
+    const AT_PROMPT: &str = "\x1b]2;\u{2733} Claude Code\x07\x1b[?25h\x1b[?2004h";
+    const BUSY: &str = "\x1b]2;\u{2736} Claude Code\x07\x1b[?25h";
+    const WAITING: &str = "\x1b]2;\u{2733} Claude Code\x07\x1b[?25l";
+
+    /// Session 1, a Claude tab with link `link`, at its prompt (settled at `t0` + HOLD), and the
+    /// receiver of what its writer is given.
+    fn claude_tab(link: LinkState) -> (SessionManager, mpsc::Receiver<Vec<u8>>, Instant) {
+        let (m, input) = manager_with_input(1 << 20);
+        {
+            let mut map = m.sessions.lock().unwrap();
+            let s = map.get_mut(&1).unwrap();
+            s.info.program = Program::Claude;
+            s.links = Some(Arc::clone(&m.links));
+        }
+        m.links.links.lock().unwrap().insert(1, AgentLink { state: link, conversation_id: None, cwd: None });
+        let t0 = Instant::now();
+        settle(&m, AT_PROMPT, t0);
+        (m, input, t0)
+    }
+
+    /// Output delivered at `at`, settled (its signals held for HOLD).
+    fn settle(m: &SessionManager, screen: &str, at: Instant) {
+        deliver_at(&m.sessions, 1, screen.as_bytes(), at);
+        fire_signals(&m.sessions, &[1], at + crate::signals::HOLD);
+    }
+
+    /// The receipts sent so far, as "id session state [reason]".
+    fn receipts(b: &Backlog) -> Vec<String> {
+        b.write(usize::MAX)
+            .into_iter()
+            .filter_map(|t| {
+                let v: serde_json::Value = serde_json::from_str(&t).ok()?;
+                (v["type"] == "receipt").then(|| format!("{} {} {}{}", v["id"].as_str().unwrap(), v["session_id"], v["state"].as_str().unwrap(), v["reason"].as_str().map(|r| format!(" {r}")).unwrap_or_default()))
+            })
+            .collect()
+    }
+
+    const PASTE_HI: &str = "\x1b[200~hi\x1b[201~\r";
+
+    /// C2 and C1's Idle case: an idle linked Claude tab gets exactly the paste and its Enter, once;
+    /// Kaava's own paste is no draft, so a second message goes too. A bad message types nothing.
+    #[test]
+    fn a_message_is_typed_exactly_once_into_an_idle_claude_tab() {
+        let (m, input, _) = claude_tab(LinkState::Linked);
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        m.compose("m1", &[1], "hi", true, &b).unwrap();
+        assert_eq!(sent_to_program(&input), PASTE_HI);
+        m.compose("m2", &[1, 1], "again", true, &b).unwrap();
+        assert_eq!(sent_to_program(&input), "\x1b[200~again\x1b[201~\r", "Kaava's own paste was taken for the user's draft");
+        assert_eq!(receipts(&b), ["m1 1 sent", "m2 1 sent"]);
+        assert!(m.compose("bad id", &[1], "hi", true, &b).unwrap_err().to_string().contains("bad message id"));
+        assert!(m.compose("m3", &[1], "a\x1b[201~b", true, &b).is_err());
+        assert_eq!((sent_to_program(&input), receipts(&b)), (String::new(), vec![]), "a refused message typed something");
+    }
+
+    /// C1: a draft, a key just pressed, Needs you, a shell, an unknown session, a slash command to
+    /// many: 0 bytes, each named.
+    #[test]
+    fn a_refused_recipient_gets_no_byte() {
+        let (m, input, t0) = claude_tab(LinkState::Linked);
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        let _ = m.send_input(1, b"half a prompt".to_vec()); // the user's draft (no process here: not written)
+        m.compose("draft", &[1], "hi", true, &b).unwrap();
+        let _ = m.send_input(1, b"\r".to_vec()); // sent: no draft now, but a key just now
+        m.compose("typing", &[1], "hi", true, &b).unwrap();
+        m.sessions.lock().unwrap().get_mut(&1).unwrap().draft = Draft::default();
+        settle(&m, WAITING, t0 + Duration::from_secs(1));
+        m.compose("needs", &[1], "hi", true, &b).unwrap();
+        m.compose("unknown", &[9], "hi", true, &b).unwrap();
+        settle(&m, AT_PROMPT, t0 + Duration::from_secs(2));
+        m.compose("many", &[1, 9], "/clear", true, &b).unwrap();
+        settle(&m, "\x1b[?2004l", t0 + Duration::from_secs(3)); // its program turned bracketed paste off
+        m.compose("nopaste", &[1], "hi", true, &b).unwrap();
+        m.sessions.lock().unwrap().get_mut(&1).unwrap().info.program = Program::Shell;
+        m.compose("shell", &[1], "hi", true, &b).unwrap();
+        assert_eq!(sent_to_program(&input), "", "a byte typed into a refused recipient");
+        assert_eq!(
+            receipts(&b),
+            ["draft 1 skipped draft", "typing 1 skipped typing", "needs 1 skipped needs_you", "unknown 9 skipped no_session", "many 1 skipped command_to_many", "many 9 skipped no_session", "nopaste 1 skipped no_bracketed_paste", "shell 1 skipped not_claude"]
+        );
+    }
+
+    /// C3: a Working tab's message waits, and is typed when it settles Idle (not before), after
+    /// every check again; while it waits, a Needs you keeps it waiting; one message per tab.
+    #[test]
+    fn a_held_message_is_typed_at_the_settled_idle_and_never_into_needs_you() {
+        let (m, input, t0) = claude_tab(LinkState::Linked);
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        settle(&m, BUSY, t0 + Duration::from_secs(1));
+        m.compose("m1", &[1], "hi", true, &b).unwrap();
+        m.compose("m2", &[1], "too", true, &b).unwrap();
+        let t1 = t0 + Duration::from_secs(2);
+        settle(&m, WAITING, t1);
+        assert_eq!(sent_to_program(&input), "", "typed while working, or into Needs you");
+        let t2 = t1 + Duration::from_secs(1);
+        deliver_at(&m.sessions, 1, AT_PROMPT.as_bytes(), t2);
+        fire_signals(&m.sessions, &[1], t2 + crate::signals::HOLD - MS);
+        assert_eq!(sent_to_program(&input), "", "typed before Idle had settled");
+        fire_signals(&m.sessions, &[1], t2 + crate::signals::HOLD);
+        assert_eq!(sent_to_program(&input), PASTE_HI);
+        fire_signals(&m.sessions, &[1], t2 + 2 * crate::signals::HOLD);
+        assert_eq!(sent_to_program(&input), "", "typed twice");
+        assert_eq!(receipts(&b), ["m1 1 held working", "m2 1 skipped already_holding", "m1 1 held settling", "m1 1 held needs_you", "m1 1 held settling", "m1 1 sent"]);
+    }
+
+    /// "Send now": a held message goes into the Working tab at once (Claude queues it); a cancelled
+    /// one never goes; an end skips it.
+    #[test]
+    fn a_held_message_can_be_sent_now_cancelled_or_ended() {
+        let (m, input, t0) = claude_tab(LinkState::Linked);
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        settle(&m, BUSY, t0 + Duration::from_secs(1));
+        m.compose("now", &[1], "hi", true, &b).unwrap();
+        m.send_held("other", 1);
+        assert_eq!(sent_to_program(&input), "", "another message's Send now sent this one");
+        m.send_held("now", 1);
+        assert_eq!(sent_to_program(&input), PASTE_HI);
+        m.compose("cancel", &[1], "hi", true, &b).unwrap();
+        m.cancel_held("cancel", 1);
+        settle(&m, AT_PROMPT, t0 + Duration::from_secs(2));
+        assert_eq!(sent_to_program(&input), "", "a cancelled message was typed");
+        settle(&m, BUSY, t0 + Duration::from_secs(3));
+        m.compose("ends", &[1], "hi", true, &b).unwrap();
+        record_exit(&m.sessions, 1, Some(0));
+        assert_eq!(receipts(&b), ["now 1 held working", "now 1 sent", "cancel 1 held working", "cancel 1 cancelled", "ends 1 held working", "ends 1 skipped ended"]);
+        m.compose("after", &[1], "hi", true, &b).unwrap();
+        assert_eq!((sent_to_program(&input), receipts(&b)), (String::new(), vec!["after 1 skipped ended".to_string()]));
+    }
+
+    /// MC7's new tab: a message for a tab still starting waits for its link, and is typed once it
+    /// is linked at its prompt; one that may not wait is skipped.
+    #[test]
+    fn a_message_for_a_starting_tab_waits_for_its_link() {
+        let (m, input, _) = claude_tab(LinkState::Pending);
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        m.compose("now", &[1], "hi", false, &b).unwrap();
+        m.compose("wait", &[1], "hi", true, &b).unwrap();
+        assert_eq!(sent_to_program(&input), "");
+        m.links.changed(1, LinkChange::Linked { id: "c0ffee00-0000-4000-8000-000000000000".into(), cwd: None, new_conversation: true });
+        assert_eq!(sent_to_program(&input), PASTE_HI);
+        assert_eq!(receipts(&b), ["now 1 skipped starting", "wait 1 held starting", "wait 1 sent"]);
+    }
+
+    /// C1's race: the check and the write are one hold of the `sessions` lock, so a state that
+    /// turns Needs you between them can't be typed into: nothing else gets the lock between them.
+    #[test]
+    fn nothing_changes_between_the_check_and_the_write() {
+        let (m, input, t0) = claude_tab(LinkState::Linked);
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        let flipped = Arc::new(AtomicBool::new(false));
+        let f = Arc::clone(&flipped);
+        *m.between.lock().unwrap() = Some(Box::new(move |sessions: &Sessions| {
+            // Another thread's output (a permission dialog) wants the lock now.
+            if let Ok(mut map) = sessions.try_lock() {
+                let s = map.get_mut(&1).unwrap();
+                s.deliver(Chunk::new(1, WAITING.as_bytes()), t0 + Duration::from_secs(1));
+                s.pump_signals(t0 + Duration::from_secs(2));
+                f.store(true, Ordering::SeqCst);
+            }
+        }));
+        m.compose("m1", &[1], "hi", true, &b).unwrap();
+        assert!(!flipped.load(Ordering::SeqCst), "the state changed between the check and the write");
+        assert_eq!(sent_to_program(&input), PASTE_HI);
+    }
+
+    /// The send primitive for other features: their own rule over the same facts, checked and
+    /// written in one hold.
+    #[test]
+    fn type_checked_writes_only_on_its_rules_type() {
+        let (m, input, t0) = claude_tab(LinkState::Linked);
+        let working_only = |r: &Recipient| if r.phase == Some(timeline::capture::Phase::Working) { Verdict::Type } else { Verdict::Skip(kaava_ipc::ReceiptReason::NeedsYou) };
+        assert_eq!(m.type_checked(1, b"\x1b", working_only), Verdict::Skip(kaava_ipc::ReceiptReason::NeedsYou));
+        settle(&m, BUSY, t0 + Duration::from_secs(1));
+        assert_eq!(m.type_checked(1, b"\x1b", working_only), Verdict::Type);
+        assert_eq!(m.type_checked(7, b"\x1b", working_only), Verdict::Skip(kaava_ipc::ReceiptReason::NoSession));
+        assert_eq!(sent_to_program(&input), "\x1b");
     }
 }

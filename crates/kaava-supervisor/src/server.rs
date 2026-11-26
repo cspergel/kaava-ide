@@ -163,7 +163,7 @@ pub fn new_token() -> String {
 /// there would wait for flags that never come.
 pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
     let kitty = matches!(host, Some(ConsoleHost::Bundled(_)));
-    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO]
+    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_COMPOSE]
         .into_iter()
         .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || *f != FEATURE_PERSIST))
         .map(String::from)
@@ -713,6 +713,11 @@ impl Conn {
             ClientMsg::WatchRepo { path } => self.shared.repos.watch(&self.backlog, &path).map_err(|e| anyhow!("watch_repo: {e}"))?,
             ClientMsg::UnwatchRepo { path } => self.shared.repos.unwatch(&self.backlog, &path),
             ClientMsg::RepoView { shown, minimized } => self.shared.repos.view(&self.backlog, shown.as_deref(), minimized),
+            // The composer (the controller plan, M1.1; compose.rs): checked and typed under each
+            // recipient's lock, receipts to this connection.
+            ClientMsg::Compose { id, to, text, hold } => manager.compose(&id, &to, &text, hold, &self.backlog)?,
+            ClientMsg::CancelHeld { id, session_id } => manager.cancel_held(&id, session_id),
+            ClientMsg::SendHeld { id, session_id } => manager.send_held(&id, session_id),
             ClientMsg::Flush => {
                 self.store()?;
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
@@ -1000,9 +1005,9 @@ mod tests {
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo"]);
-        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo"]);
+        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "compose"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "compose"]);
+        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "compose"]);
     }
 
     /// `persist` only while the state database is open: a client would otherwise ask for state
@@ -1010,8 +1015,8 @@ mod tests {
     #[test]
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "compose"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "compose"]);
     }
 
     #[test]

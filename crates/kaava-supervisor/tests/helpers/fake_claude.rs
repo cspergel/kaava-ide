@@ -12,7 +12,8 @@
 //! - **On stdin lines:** `busy`, `waiting`, `idle` (the status, in the pid file and on the screen
 //!   as Claude shows it: `busy` a spinner title, `waiting` the idle title with the cursor hidden,
 //!   `idle` the idle title with the cursor shown); `draft` (it pretends its prompt holds text the
-//!   user typed: `fake-claude draft`); `clear` (a new id); `prompt` (a transcript in the encoded
+//!   user typed: `fake-claude draft`); `later <ms> <busy|waiting|idle>` (that state's screen `ms`
+//!   from now, then `fake-claude later <state>`: a change with no key typed then); `clear` (a new id); `prompt` (a transcript in the encoded
 //!   project folder); `torn` (half a file, then the whole one 300 ms later); `exit` (deletes its
 //!   file, exits 0); `die` (exits 1, the file left behind).
 //! - **Input echo** (the controller plan, M1.0): its console input is raw and in VT mode, as Claude
@@ -149,6 +150,19 @@ fn main() {
                 std::io::stdout().flush().unwrap();
                 continue;
             }
+            // `later <ms> <busy|waiting|idle>`: that state's screen `ms` from now (the pid file is
+            // left as it is), so a test can change the state without typing a key then.
+            ["later", ms, state @ ("busy" | "waiting" | "idle")] => {
+                let (ms, screen): (u64, &'static str) = (ms.parse().unwrap_or(0), screen_of(state));
+                let state = state.to_string();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                    print!("{screen}");
+                    println!("fake-claude later {state}");
+                    std::io::stdout().flush().unwrap();
+                });
+                continue;
+            }
             ["blob"] => {
                 let rec = format!("{{\"type\":\"api-request-blob\",\"sessionId\":\"{id}\",\"blob\":\"{}\"}}", "x".repeat(300 * 1024));
                 t.lead(&rec);
@@ -182,11 +196,7 @@ fn main() {
                 // The screen as Claude shows it (docs/research/2026-11-24-claude-terminal-signals.md):
                 // working while the title starts with a spinner glyph; otherwise waiting on the
                 // user while the cursor is hidden; otherwise idle.
-                print!("{}", match s {
-                    "busy" => "\x1b]2;\u{2736} Claude Code\x07\x1b[?25h",
-                    "waiting" => "\x1b]2;\u{2733} Claude Code\x07\x1b[?25l",
-                    _ => "\x1b]2;\u{2733} Claude Code\x07\x1b[?25h",
-                });
+                print!("{}", screen_of(s));
             }
             "draft" => {
                 println!("fake-claude draft");
@@ -221,6 +231,16 @@ fn main() {
         write(&id, &status);
         println!("fake-claude now {id} {status}");
         std::io::stdout().flush().unwrap();
+    }
+}
+
+/// A state's screen, as Claude shows it: `busy` a spinner title; `waiting` the idle title with the
+/// cursor hidden; `idle` (anything else) the idle title with the cursor shown.
+fn screen_of(state: &str) -> &'static str {
+    match state {
+        "busy" => "\x1b]2;\u{2736} Claude Code\x07\x1b[?25h",
+        "waiting" => "\x1b]2;\u{2733} Claude Code\x07\x1b[?25l",
+        _ => "\x1b]2;\u{2733} Claude Code\x07\x1b[?25h",
     }
 }
 
