@@ -79,6 +79,15 @@ pub struct Timing {
     pub poll_other: Duration,
     pub linger: Duration,
     pub max_in_flight: usize,
+    /// An edit storm (see [`Storm`]): more than `storm_triggers` status triggers across the app
+    /// within `storm_window` begins one; `storm_calm` with no trigger anywhere ends it.
+    pub storm_window: Duration,
+    pub storm_triggers: usize,
+    pub storm_calm: Duration,
+    /// In a storm, between two statuses of the shown folder's worktree; another busy worktree's
+    /// gap is this times the number of busy worktrees not shown, so the storm's statuses stay
+    /// near one every `storm_gap` app-wide on top of the shown one's.
+    pub storm_gap: Duration,
 }
 
 impl Default for Timing {
@@ -92,8 +101,28 @@ impl Default for Timing {
             poll_other: Duration::from_secs(300),
             linger: Duration::from_secs(30),
             max_in_flight: 2,
+            storm_window: Duration::from_secs(2),
+            storm_triggers: 4,
+            storm_calm: Duration::from_secs(2),
+            storm_gap: Duration::from_secs(2),
         }
     }
+}
+
+/// An edit storm. Each status costs the supervisor a git spawn (about 4.5 ms of its own CPU on
+/// this PC, git's aside: B3), so while many worktrees change at once their statuses are spaced
+/// out: the shown folder's worktree one every `storm_gap` (2 s), each other busy one every
+/// `storm_gap` × the number of them. A storm is app-wide: more than `storm_triggers` (4) status
+/// triggers within `storm_window` (2 s), counted across worktrees. One worktree changing as fast
+/// as it can stays under it (its statuses are at most 2 a second), and so does an agent's
+/// edit-commit cycle in one worktree (B4's): its freshness is untouched. A state file's change (a
+/// conflict) is never held by a storm. It ends after `storm_calm` (2 s) with no trigger anywhere.
+#[derive(Debug, Default)]
+struct Storm {
+    /// When each recent status trigger came (a worktree's change notice with no status already
+    /// pending), across worktrees.
+    triggers: std::collections::VecDeque<Instant>,
+    on: bool,
 }
 
 /// What the hub did, for tests and the harness (B2, B3).
@@ -115,6 +144,8 @@ pub struct Stats {
     /// Watches started and stopped.
     pub started: AtomicU64,
     pub stopped: AtomicU64,
+    /// Edit storms begun.
+    pub storms: AtomicU64,
 }
 
 /// Repositories watched for clients (see the module docs). Dropping it stops its thread and every
@@ -144,6 +175,7 @@ struct Hub {
     /// By worktree root, folded.
     wts: HashMap<String, Wt>,
     in_flight: usize,
+    storm: Storm,
 }
 
 struct Conn {
@@ -183,6 +215,8 @@ struct Wt {
     last_check: Instant,
     /// No one watches it since then.
     idle_since: Option<Instant>,
+    /// Its last status trigger (a change notice with no status pending).
+    last_trigger: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -292,7 +326,7 @@ impl RepoHub {
         let mut h = self.core.lock();
         let hit = h.wts.iter().filter(|(k, _)| p == **k || p.starts_with(&format!("{k}\\"))).max_by_key(|(k, _)| k.len()).map(|(k, _)| k.clone());
         if let Some(k) = hit {
-            note(&mut h, &k, super::WORKTREE);
+            note(&mut h, &k, super::WORKTREE, self.core.timing.min_gap);
             self.core.cv.notify_all();
         }
     }
@@ -315,7 +349,8 @@ impl Drop for RepoHub {
         };
         self.core.cv.notify_all();
         if let Some(t) = thread {
-            let _ = t.join();
+            // Bounded, as every wait here: the hub's thread only ever waits on its condvar.
+            super::fs_watch::join_within(t, Duration::from_secs(5));
         }
         let ids: Vec<WatchId> = self.core.lock().wts.values_mut().flat_map(|w| std::mem::take(&mut w.watches)).collect();
         for id in ids {
@@ -335,10 +370,17 @@ fn forget_unwatched_folders(h: &mut Hub) {
     h.folders.retain(|k, f| watched.contains(k) || matches!(f, Folder::In(_) | Folder::Resolving(true)));
 }
 
-/// A change notice for worktree `key`.
-fn note(h: &mut Hub, key: &str, bits: u32) {
+/// A change notice for worktree `key`. It is a status trigger (for the storm) when it comes at
+/// least `every` after the worktree's last one, whether or not a status is pending: a storm's held
+/// statuses must not hide that the changes go on. One worktree is then at most one trigger per
+/// `every` (the gap between its statuses), never a storm alone.
+fn note(h: &mut Hub, key: &str, bits: u32, every: Duration) {
     if let Some(w) = h.wts.get_mut(key) {
         let now = Instant::now();
+        if w.last_trigger.is_none_or(|at| now.saturating_duration_since(at) >= every) {
+            w.last_trigger = Some(now);
+            h.storm.triggers.push_back(now);
+        }
         let p = w.pending.get_or_insert(Pending { first: now, last: now, fast: false });
         p.last = now;
         p.fast |= bits & (STATE | OVERFLOW | GONE) != 0;
@@ -413,6 +455,30 @@ impl Core {
         }
 
         let audience = Self::audience(h);
+        // The storm: begun by many triggers in a window, ended by a calm with none.
+        let triggers = &mut h.storm.triggers;
+        while triggers.front().is_some_and(|&at| now.saturating_duration_since(at) > t.storm_window.max(t.storm_calm)) {
+            triggers.pop_front();
+        }
+        let in_window = triggers.iter().filter(|&&at| now.saturating_duration_since(at) < t.storm_window).count();
+        let last = triggers.back().copied();
+        if !h.storm.on && in_window > t.storm_triggers {
+            h.storm.on = true;
+            self.stats.storms.fetch_add(1, Ordering::Relaxed);
+        } else if h.storm.on && last.is_none_or(|at| now.saturating_duration_since(at) >= t.storm_calm) {
+            h.storm.on = false;
+        }
+        if h.storm.on {
+            soon(last.map_or(now, |at| at + t.storm_calm)); // to end it on time
+        }
+        let storm = h.storm.on;
+        // Busy worktrees not shown: those that triggered within the window.
+        let busy_others = h
+            .wts
+            .iter()
+            .filter(|(k, w)| !audience.get(*k).is_some_and(|a| a.1) && w.last_trigger.is_some_and(|at| now.saturating_duration_since(at) <= t.storm_window))
+            .count()
+            .max(1) as u32;
         let keys: Vec<String> = h.wts.keys().cloned().collect();
         let mut gone = Vec::new();
         for key in keys {
@@ -446,8 +512,14 @@ impl Core {
             if let Some(p) = w.pending {
                 let quiet = p.last + if p.fast { t.state_debounce } else { t.debounce };
                 let mut due = quiet.min(p.first + t.max_wait);
+                // A storm spaces statuses out, never a conflict's (a state file's change).
+                let gap = match (storm && !p.fast, shown) {
+                    (false, _) => t.min_gap,
+                    (true, true) => t.storm_gap,
+                    (true, false) => t.storm_gap * busy_others,
+                };
                 if let Some(last) = w.last_run {
-                    due = due.max(last + t.min_gap);
+                    due = due.max(last + gap);
                 }
                 if now < due {
                     soon(due);
@@ -642,7 +714,7 @@ impl Core {
 
     /// A change notice from a watch of worktree `key` (on the watch thread).
     fn event(&self, key: &str, bits: u32) {
-        note(&mut self.lock(), key, bits);
+        note(&mut self.lock(), key, bits, self.timing.min_gap);
         self.cv.notify_all();
     }
 }
@@ -670,6 +742,7 @@ impl Wt {
             times: (None, None),
             last_check: Instant::now(),
             idle_since: None,
+            last_trigger: None,
         }
     }
 }
@@ -782,7 +855,102 @@ mod tests {
             poll_other: Duration::from_millis(600),
             linger: Duration::from_millis(300),
             max_in_flight: 2,
+            storm_window: Duration::from_millis(500),
+            storm_triggers: 4,
+            storm_calm: Duration::from_millis(500),
+            storm_gap: Duration::from_millis(300),
         }
+    }
+
+    /// Writes a file in each of `roots` every `every` for `total`; returns how many.
+    fn edit(roots: &[&Path], every: Duration, total: Duration) -> usize {
+        let (end, mut n) = (Instant::now() + total, 0);
+        while Instant::now() < end {
+            for r in roots {
+                std::fs::write(r.join("src").join("storm.rs"), format!("// {n}\n")).unwrap();
+                n += 1;
+            }
+            std::thread::sleep(every);
+        }
+        n
+    }
+
+    /// Many worktrees changing at once: a storm, and their statuses spaced out (B3's CPU). Without
+    /// the cap each edit here would run a status (min_gap 100 ms): about 100 in 3 s.
+    #[test]
+    fn an_edit_storm_spaces_statuses_out() {
+        let git = Arc::new(FakeGit::default());
+        let rs: Vec<_> = (0..5).map(|_| repo(&git)).collect();
+        let h = hub(&git, fast());
+        let b = backlog();
+        for r in &rs {
+            h.watch(&b, &path_of(r)).unwrap();
+        }
+        until("five first statuses", || (git.count("status") == 5).then_some(()));
+        let before = git.count("status");
+        let roots: Vec<&Path> = rs.iter().map(|r| r.path()).collect();
+        let edits = edit(&roots, Duration::from_millis(150), Duration::from_secs(3));
+        let ran = git.count("status") - before;
+        assert!(h.stats().storms.load(Ordering::SeqCst) >= 1, "no storm with {edits} edits in 3 s");
+        // In the storm each worktree gets one every 300 ms x 5 busy = 1.5 s: about 2 or 3 each.
+        assert!(ran <= 30, "{ran} statuses for {edits} edits in 3 s: the storm cap held nothing");
+        // Calm again: the storm ends, and a single change is fresh as before.
+        until("the storm to end", || (!h.core.lock().storm.on).then_some(()));
+        std::thread::sleep(Duration::from_millis(200));
+        let before = git.count("status");
+        let at = Instant::now();
+        std::fs::write(rs[0].path().join("src").join("calm.rs"), "x").unwrap();
+        until("a status after the calm", || (git.count("status") > before).then_some(()));
+        assert!(at.elapsed() < Duration::from_millis(600), "a calm change waited {:?}", at.elapsed());
+    }
+
+    /// A conflict is never held by a storm: `MERGE_HEAD` shows within a second while five
+    /// worktrees storm.
+    #[test]
+    fn a_conflict_is_never_held_by_a_storm() {
+        let git = Arc::new(FakeGit::default());
+        let rs: Vec<_> = (0..5).map(|_| repo(&git)).collect();
+        let h = hub(&git, Timing { storm_gap: Duration::from_secs(2), ..fast() });
+        let b = backlog();
+        for r in &rs {
+            h.watch(&b, &path_of(r)).unwrap();
+        }
+        until("five first statuses", || (git.count("status") == 5).then_some(()));
+        repos(&b);
+        let roots: Vec<&Path> = rs.iter().map(|r| r.path()).collect();
+        edit(&roots, Duration::from_millis(100), Duration::from_millis(800));
+        assert!(h.core.lock().storm.on, "no storm: this test has no teeth");
+        let stormer = std::thread::spawn({
+            let roots: Vec<PathBuf> = roots.iter().map(|r| r.to_path_buf()).collect();
+            move || {
+                let refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
+                edit(&refs, Duration::from_millis(100), Duration::from_millis(1500));
+            }
+        });
+        std::fs::write(rs[2].path().join(".git").join("MERGE_HEAD"), "9e6ccc40afb8c4db6689d563e9679e47f21c10cf\n").unwrap();
+        let at = Instant::now();
+        let p = path_of(&rs[2]);
+        until("the merge", || repos(&b).into_iter().find(|m| m["path"] == p.as_str() && m["repo"]["op"] == "merge"));
+        assert!(at.elapsed() < Duration::from_secs(1), "the conflict waited {:?} in the storm", at.elapsed());
+        stormer.join().unwrap();
+    }
+
+    /// One worktree changing as fast as an agent can (and B4's edit-commit cycle) is no storm:
+    /// each change still gets its status at once.
+    #[test]
+    fn one_busy_worktree_is_no_storm() {
+        let git = Arc::new(FakeGit::default());
+        let r = repo(&git);
+        let h = hub(&git, fast());
+        let b = backlog();
+        h.watch(&b, &path_of(&r)).unwrap();
+        first_repo(&b);
+        let before = git.count("status");
+        let edits = edit(&[r.path()], Duration::from_millis(200), Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(h.stats().storms.load(Ordering::SeqCst), 0, "a storm from one worktree");
+        let ran = git.count("status") - before;
+        assert!(ran + 2 >= edits, "{ran} statuses for {edits} edits: one worktree was held back");
     }
 
     fn hub(git: &Arc<FakeGit>, timing: Timing) -> RepoHub {

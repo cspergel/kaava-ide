@@ -133,13 +133,13 @@ impl FsWatcher {
         threads[thread].command(Cmd::Add(id, Box::new(watch), tx));
         threads[thread].count += 1;
         drop(threads);
-        match rx.recv() {
+        match rx.recv_timeout(ANSWER) {
             Ok(Ok(())) => Ok(WatchId { thread, id }),
             Ok(Err(e)) => {
                 self.threads.lock().unwrap()[thread].count -= 1;
                 Err(e)
             }
-            Err(_) => Err(io::Error::other("the watch thread stopped")),
+            Err(_) => Err(io::Error::other("the watch thread did not answer")),
         }
     }
 
@@ -152,7 +152,7 @@ impl FsWatcher {
             let Some(w) = threads.get_mut(id.thread) else { return };
             w.command(Cmd::Remove(id.id, tx));
         }
-        if rx.recv().unwrap_or(false) {
+        if rx.recv_timeout(ANSWER).unwrap_or(false) {
             self.threads.lock().unwrap()[id.thread].count -= 1;
         }
     }
@@ -163,13 +163,31 @@ impl Drop for FsWatcher {
         let threads = std::mem::take(&mut *self.threads.lock().unwrap());
         for mut w in threads {
             w.command(Cmd::Stop);
-            if let Some(t) = w.thread.take() {
-                let _ = t.join();
+            let Some(t) = w.thread.take() else { continue };
+            // Bounded: a thread that does not stop is left (with its event) rather than waited
+            // for forever.
+            if join_within(t, ANSWER) {
+                // SAFETY: the event the thread used; it has returned.
+                unsafe { CloseHandle(w.control.0) };
             }
-            // SAFETY: the event the thread used; it has returned.
-            unsafe { CloseHandle(w.control.0) };
         }
     }
+}
+
+/// How long a caller waits for a watch thread's answer (an add, a remove, a stop).
+const ANSWER: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Joins `t` if it ends within `limit`; false (and `t` left running) if not.
+pub(crate) fn join_within(t: JoinHandle<()>, limit: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + limit;
+    while !t.is_finished() {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let _ = t.join();
+    true
 }
 
 /// A kernel handle, moved to the watch thread.

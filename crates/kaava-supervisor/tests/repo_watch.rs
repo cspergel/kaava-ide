@@ -177,7 +177,9 @@ async fn a_linked_worktree_has_its_own_state() {
     c.send(&ClientMsg::WatchRepo { path: path_str(&wt) }).await;
     // Both first states, in whichever order they come.
     let (mut main, mut st) = (None, None);
+    let deadline = Instant::now() + common::T;
     while main.is_none() || st.is_none() {
+        assert!(Instant::now() < deadline, "timed out waiting for both first states");
         let ServerMsg::Repo { path, repo } = c.expect(|m| matches!(m, ServerMsg::Repo { .. })).await else { unreachable!() };
         if path == path_str(&r) {
             main = repo;
@@ -226,7 +228,9 @@ async fn outside_a_repository_is_null_and_only_watchers_are_told() {
     // The quiet client: a list answered, and nothing repo-shaped before it.
     quiet.send(&ClientMsg::List).await;
     let mut seen = Vec::new();
+    let deadline = Instant::now() + common::T;
     loop {
+        assert!(Instant::now() < deadline, "timed out waiting for the list");
         match quiet.next().await {
             common::Frame::Msg(ServerMsg::Sessions { .. }) => break,
             common::Frame::Msg(m) => seen.push(m),
@@ -247,7 +251,9 @@ async fn the_server_understands_every_repo_message_of_the_fixture() {
     }
     // A list answered after them, and nothing but `repo` messages before it (no error).
     c.send(&ClientMsg::List).await;
+    let deadline = Instant::now() + common::T;
     loop {
+        assert!(Instant::now() < deadline, "timed out waiting for the list");
         match c.next().await {
             common::Frame::Msg(ServerMsg::Sessions { .. }) => break,
             common::Frame::Msg(ServerMsg::Repo { .. }) => {}

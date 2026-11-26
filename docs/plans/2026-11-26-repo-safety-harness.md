@@ -56,8 +56,8 @@ the gate series: B2 ran 5 minutes of the 10, on *small*, not 10 × *large*):**
 |---|---|
 | S1 (watch) | PASS: 6 checkouts, 12 statuses (4 after the second touch), 24 git spawns, 170 file events (113 kept); `.git` identical, no `index.lock`; control: plain `git status` changed 2 entries |
 | B2 | PASS: 300 s idle, 0.000 s of CPU, 0 git spawns, 10 safety polls all skipped with no spawn, 0 file wakes |
-| B3 | **FAIL on CPU only**: 300 edits in 60 s with the stand-in build writing, 304 statuses (bound 610), peak 2 git runs, **2.5 % of a core**. The build alone (1 490 events a second): 0 kept, 0 statuses, 0.31 % (1.6 % before the watch threads paced their reads at 100 a second). The rest is about 4.5 ms of the watcher's own CPU per status run, starting git and reading its output, at 5 statuses a second (git's own CPU, in its process, is not counted). The debug build measured 11.5 %. The 1 % budget can't hold 5 spawns a second at this cost; it needs a decision (count the spawn as git's, or allow fewer statuses during a storm) |
-| B4 | PASS: write p95 510 ms (20), commit p95 717 ms (20), conflict p95 457 ms (5) |
+| B3 | First **FAIL on CPU only**: 304 statuses for 300 edits in 60 s (bound 610), **2.5 % of a core**: the build alone (1 490 events a second) 0.31 % (1.6 % before the watch threads paced their reads at 100 a second), the rest about 4.5 ms of the watcher's own CPU per status run (starting git, reading its output) at 5 a second. Decided (coordinator): fewer statuses in an edit storm, the 1 % kept. With the storm cap: **PASS, 0.63 %**, 67 statuses for 300 edits, the build alone 0.31 % |
+| B4 | PASS: write p95 510 ms (20), commit p95 717 ms (20), conflict p95 457 ms (5); with the storm cap: 516, 765 and 549 ms, and no storm begun |
 | B5 (watch) | PASS: 0 `index.lock` failures of 1 076 agent ops in 60 s while the watcher ran 296 statuses |
 
 `run` options:

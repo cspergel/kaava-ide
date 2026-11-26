@@ -38,7 +38,7 @@ fn stats(hub: &RepoHub) -> Value {
     json!({
         "statuses": n(&s.statuses), "resolves": n(&s.resolves), "ignores": n(&s.ignores),
         "polls": n(&s.polls), "polls_skipped": n(&s.polls_skipped), "sent": n(&s.sent),
-        "peak_in_flight": n(&s.peak_in_flight), "started": n(&s.started), "stopped": n(&s.stopped),
+        "peak_in_flight": n(&s.peak_in_flight), "started": n(&s.started), "stopped": n(&s.stopped), "storms": n(&s.storms),
         "git_spawns": git::spawns(),
         "events": n(&c.events), "kept": n(&c.kept), "wakes": n(&c.wakes), "overflows": n(&c.overflows),
         "worktrees": hub.worktrees(),

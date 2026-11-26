@@ -293,7 +293,7 @@ def b3(fx: Fixture, exe: Path, seconds: float) -> Result:
     pct = 100 * (c1 - c0) / (t1 - t0)
     nums = {"worktrees": len(wts), "seconds": seconds, "edits": edits, "statuses": statuses, "status_bound": bound,
             "statuses_per_worktree_per_s": round(statuses / len(wts) / (t1 - t0), 3), "cpu_pct_of_core": round(pct, 3),
-            "build_only": build_only, "peak_in_flight": s2["peak_in_flight"], "overflows": s2["overflows"]}
+            "build_only": build_only, "peak_in_flight": s2["peak_in_flight"], "overflows": s2["overflows"], "storms": s2["storms"]}
     ok = (statuses <= bound and pct <= 1.0 and build_only["kept"] == 0 and build_only["statuses"] == 0
           and not missing)
     details = [f"{len(wts)} checkouts, {edits} edits in {seconds:.0f} s with a build writing: {statuses} statuses "
@@ -306,7 +306,7 @@ def b3(fx: Fixture, exe: Path, seconds: float) -> Result:
     per_status = (pct - build_only["cpu_pct_of_core"]) / 100 * (t1 - t0) / max(1, statuses) * 1000
     nums["watcher_cpu_ms_per_status"] = round(per_status, 2)
     details.append(f"of which the build's events {build_only['cpu_pct_of_core']} %, and about {per_status:.1f} ms of the "
-                   f"watcher's CPU per status run (starting git and reading its output)")
+                   f"watcher's CPU per status run (starting git and reading its output); edit storms begun: {s2['storms']}")
     details += [f"no first message for: {m}" for m in missing[:5]]
     return Result("B3", f"Cost of Kaava's watching under activity: {fx.name}", "PASS" if ok else "FAIL", B3_CRIT,
                   details=details, numbers=nums)
@@ -372,15 +372,18 @@ def b4(fx: Fixture, exe: Path, trials: int) -> Result:
             git(["merge", "--abort"], repo)
             n = w.seen()
             last = state(n, lambda r: r.get("op") is None, f"abort {i}") or last
+        storms = w.stats()["storms"]
     finally:
         w.quit()
     p = {k: p95(v) for k, v in lat.items()}
-    ok = not misses and all(v is not None for v in p.values()) and p["write"] <= 2000 and p["commit"] <= 2000 and p["conflict"] <= 1000
+    ok = storms == 0 and not misses and all(v is not None for v in p.values()) and p["write"] <= 2000 and p["commit"] <= 2000 and p["conflict"] <= 1000
     nums = {f"{k}_p95_ms": (round(v) if v is not None else None) for k, v in p.items()}
     nums.update({f"{k}_n": len(v) for k, v in lat.items()})
     nums["misses"] = misses
+    nums["storms"] = storms
+    details_storm = f"edit storms begun: {storms} (one worktree's edit-commit cycle must never start one)"
     details = [f"{k}: p95 {nums[f'{k}_p95_ms']} ms over {len(v)} (max {round(max(v)) if v else None} ms)" for k, v in lat.items()]
-    details += [f"no message within 10 s: {m}" for m in misses[:5]]
+    details += [details_storm] + [f"no message within 10 s: {m}" for m in misses[:5]]
     return Result("B4", f"Freshness of Kaava's watching: {fx.name}", "PASS" if ok else "FAIL", B4_CRIT,
                   details=details, numbers=nums)
 

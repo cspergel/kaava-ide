@@ -166,9 +166,9 @@ The repo-safety research proposed `scripts/repo-safety/` (RS "Automation"); it d
 fixtures, S1, B5's lock loop), so this task extended it instead: `scripts/repo-safety/rs_watch.py` and
 `harness.py watch` run S1, B2, B3, B4 and B5 against the supervisor's own watcher
 (`kaava-repo-watch`, Task 10's hub alone). First run on *small* with 5 worktrees: S1, B2, B4, B5
-PASS; **B3 FAIL on CPU** (2.5 % of a core against 1 %: the watcher's side of 5 git spawns a second,
-about 4.5 ms each; the filtering of a build's 1 490 events a second is 0.31 %). Numbers and the
-decision B3 needs are in the harness plan's "With Kaava watching". R1 as specified (10 × *large*,
+PASS; B3 failed on CPU (2.5 % of a core against 1 %: the watcher's side of 5 git spawns a second,
+about 4.5 ms each). After the storm cap (Task 10's "edit storm"): **B3 PASS at 0.63 %**, B4 PASS
+with no storm begun. Numbers are in the harness plan's "With Kaava watching". R1 as specified (10 × *large*,
 10 minutes) is left to the measuring round.
 
 ### Task 1: Read the shapes Kaava doesn't have fixtures for (research, structure only)
@@ -362,6 +362,13 @@ a folder deleted is `GONE`; a missing folder refused. Mutants killed: the filter
   minimized client (its changes kept, caught up when shown); a worktree's watch stops 30 s after
   its last watcher leaves. A `repo` message only when something but `checked_at` changed. `watch`
   never runs git: a known folder is answered from the cache, an unknown one queued.
+- **The edit storm** (the coordinator's decision on B3, 2026-11-26): a storm is app-wide, more than
+  4 status triggers within 2 s across worktrees (a trigger is a worktree's change notice at least
+  500 ms after its last one, so one worktree alone, at most 4 a window, never starts one, and
+  neither does an edit-commit cycle: B4's single worktree changes faster than each of B3's five,
+  so a per-worktree rule could not tell them apart); it ends after 2 s with no trigger. In a storm
+  the shown folder's worktree gets a status every 2 s, each other busy one every 2 s × their number;
+  a state file's change (a conflict) is never held. Every wait in the watcher is bounded (5 s).
 - `?` lines for Claude Code's worktrees are left out where the user said no to the ignore rule
   (`worktree::hides`, through `SessionManager::worktrees_unignored`). `RepoHub::touched(path)` is the
   Spy's hook for an `Edit`/`Write` (not wired: the Spy lane's).
