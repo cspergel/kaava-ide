@@ -277,6 +277,13 @@ fn repo_hub(manager: &Arc<SessionManager>) -> Arc<crate::repo::watch::RepoHub> {
             r.touched(std::path::Path::new(path));
         }
     }));
+    // Each status tells the collision radar which files are clean again (its plan, CR2).
+    let radar = Arc::downgrade(manager.radar());
+    hub.on_status(Arc::new(move |root: &std::path::Path, common: &std::path::Path, started: u64, out: Option<&str>| {
+        if let Some(r) = radar.upgrade() {
+            r.status(&root.to_string_lossy(), &common.to_string_lossy(), started, out);
+        }
+    }));
     hub
 }
 
