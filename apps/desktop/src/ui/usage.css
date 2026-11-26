@@ -1,0 +1,22 @@
+/* The usage popover and Customize → Usage (the quota forecaster): loaded with the `usage` chunk on first use, not in the main bundle. */
+.usage-pop { width: 420px; display: grid; gap: var(--k-space-4); font-size: var(--k-fs-sm); }
+.usage-pop .u-title { font-weight: var(--k-fw-semibold); }
+.usage-pop .u-win { display: grid; grid-template-columns: auto 1fr; gap: var(--k-space-2) var(--k-space-5); margin: 0; }
+.usage-pop dt { color: var(--k-text-muted); }
+.usage-pop dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.usage-pop .u-src { color: var(--k-text-muted); font-size: var(--k-fs-xs); }
+.usage-pop .attention { color: var(--k-status-attention); }
+.usage-pop .u-sec { padding-top: var(--k-space-3); border-top: 1px solid var(--k-border-subtle); color: var(--k-text-secondary); font-size: var(--k-fs-xs); }
+.usage-pop .u-agents { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--k-space-2); }
+.usage-pop .u-agent { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-2) var(--k-space-4); }
+.usage-pop .u-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-pop .u-share { font-variant-numeric: tabular-nums; }
+.usage-pop .u-word { color: var(--k-text-muted); }
+.usage-pop .u-acts { display: flex; gap: var(--k-space-2); width: 100%; justify-content: flex-end; }
+.usage-pop .u-foot, .usage-pop .u-note { margin: 0; color: var(--k-text-secondary); }
+.usage-pop code, .usage-pop pre { font-family: var(--k-font-mono); font-size: var(--k-fs-xs); }
+.usage-pop .u-snip { display: grid; grid-template-columns: 1fr auto; gap: var(--k-space-3); align-items: start; }
+.usage-pop pre { margin: 0; padding: var(--k-space-3); white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--k-border-default); border-radius: var(--k-radius-sm); background: var(--k-bg-canvas); user-select: text; }
+.usage-pop .u-fields { display: grid; gap: var(--k-space-2); }
+.usage-pop .u-field { display: grid; grid-template-columns: 1fr 96px; gap: var(--k-space-4); align-items: center; }
+.usage-pop input { font: inherit; padding: 2px var(--k-space-3); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-sm); background: var(--k-bg-canvas); color: var(--k-text-primary); }

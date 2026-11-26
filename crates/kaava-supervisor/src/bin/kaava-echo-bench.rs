@@ -570,6 +570,8 @@ impl Bench {
                     ServerMsg::Receipt { .. } => {}
                     // The timeline (FEATURE_TIMELINE).
                     ServerMsg::Timeline { .. } | ServerMsg::TimelineEvent { .. } | ServerMsg::TimelineAt { .. } => {}
+                    // The quota forecaster.
+                    ServerMsg::Usage { .. } | ServerMsg::StatuslineSnippet { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

@@ -490,6 +490,11 @@ p.rail-coll { background: none; }
 
 /* ============ status bar: counts and the layout switcher ============ */
 .sb-right { margin-left: auto; display: flex; align-items: center; }
+/* The usage segment (the quota forecaster): fixed width, truncating, no motion. */
+.sb.usage { width: 248px; flex: none; overflow: hidden; border: 0; background: none; cursor: pointer; }
+.sb.usage .t { overflow: hidden; text-overflow: ellipsis; }
+.sb.usage:hover { background: var(--k-surface-hover); }
+.sb.usage.attention, .rail .card .row3.limit { color: var(--k-status-attention); }
 .sb-layout { display: inline-flex; align-items: center; gap: var(--k-space-3); }
 .sb-layout .lbl { color: var(--k-text-muted); }
 /* A sunken well; the pressed preset sits in it lit gold. */

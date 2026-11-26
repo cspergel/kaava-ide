@@ -356,7 +356,11 @@ pub async fn serve_with(
     })?;
     let unauthenticated = Arc::new(Semaphore::new(config.max_unauthenticated));
     // The host every session of this process gets (`main` has already loaded it).
-    let features = features(crate::dll_search::load_conpty().ok(), manager.store().is_some());
+    let mut features = features(crate::dll_search::load_conpty().ok(), manager.store().is_some());
+    // The quota forecaster (its plan, Task 5): only while its service runs.
+    if manager.usage().is_some() {
+        features.push(kaava_ipc::FEATURE_USAGE.into());
+    }
     let repos = repo_hub(&manager);
     let reviews = review_hub(&manager);
     let timeline = timeline_hub(&manager, &repos);
@@ -439,7 +443,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     // Single writer task: it alone sends, what the backlog holds, in the backlog's order.
     let writer = tokio::spawn(write_loop(Arc::clone(&backlog), sink));
     let (prepared_tx, mut prepared_rx) = unbounded_channel();
-    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_spy: false, watching_reviews: false, watching_collisions: false, preparing: HashMap::new(), prepared_tx };
+    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_spy: false, watching_reviews: false, watching_collisions: false, watching_usage: false, preparing: HashMap::new(), prepared_tx };
     let mut check = tokio::time::interval(conn.shared.config.resync_check_every);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -509,6 +513,8 @@ struct Conn {
     watching_reviews: bool,
     /// It sent `watch_collisions` (the collision radar).
     watching_collisions: bool,
+    /// It sent `watch_usage` (the quota forecaster): a later one is answered, not watched again.
+    watching_usage: bool,
     /// Restored sessions whose saved screen is being opened off the runtime before they are
     /// attached (`true`: for a `resume`).
     preparing: HashMap<SessionId, bool>,
@@ -869,6 +875,27 @@ impl Conn {
                 });
             }
             ClientMsg::TimelineClose { session_id } => self.shared.timeline.close(&self.backlog, session_id),
+            // The quota forecaster (its plan, Task 5; usage/service.rs): a model run as of now, then
+            // each change; a setting checked; the status-line line, read-only.
+            ClientMsg::WatchUsage => {
+                let Some(u) = manager.usage() else { bail!("usage is not available") };
+                u.watch(&self.backlog, self.watching_usage);
+                self.watching_usage = true;
+            }
+            ClientMsg::SetUsageSetting { key, value } => {
+                let Some(u) = manager.usage() else { bail!("usage is not available") };
+                u.set(&key, &value).map_err(|e| anyhow!(e))?;
+            }
+            ClientMsg::StatuslineSnippet => {
+                let backlog = Arc::clone(&self.backlog);
+                tokio::spawn(async move {
+                    let reply = match tokio::task::spawn_blocking(crate::usage::service::snippet_now).await {
+                        Ok(m) => m,
+                        Err(e) => ServerMsg::Error { message: format!("statusline_snippet failed: {e}") },
+                    };
+                    backlog.send(reply);
+                });
+            }
             ClientMsg::Flush => {
                 self.store()?;
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));

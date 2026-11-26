@@ -98,6 +98,8 @@ import { parsePeek, type PeekClientMsg, type PeekMsg } from './peek';
 import { parseReceipt, type ComposeClientMsg, type ReceiptMsg } from './compose';
 // The timeline (FEATURE_TIMELINE): timeline.ts.
 import { timelineEnvelope, type TimelineClientMsg, type TimelineServerMsg } from './timeline';
+// The quota forecaster (FEATURE_USAGE): usage.ts.
+import { parseUsageMsg, type UsageClientMsg, type UsageServerMsg } from './usage';
 
 export type SessionId = number;
 export type Program = 'claude' | 'shell';
@@ -208,7 +210,9 @@ export type ClientMsg =
   // The composer (FEATURE_COMPOSE): compose.ts.
   | ComposeClientMsg
   // The timeline (FEATURE_TIMELINE): timeline.ts.
-  | TimelineClientMsg;
+  | TimelineClientMsg
+  // The quota forecaster (FEATURE_USAGE): usage.ts.
+  | UsageClientMsg;
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
@@ -242,7 +246,9 @@ export type ServerMsg =
   // The composer (FEATURE_COMPOSE): compose.ts.
   | ReceiptMsg
   // The timeline (FEATURE_TIMELINE): timeline.ts.
-  | TimelineServerMsg;
+  | TimelineServerMsg
+  // The quota forecaster (FEATURE_USAGE): usage.ts.
+  | UsageServerMsg;
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
@@ -521,6 +527,10 @@ export function parseServerMsg(text: string): ServerMsg | null {
     case 'timeline_event':
     case 'timeline_at':
       return timelineEnvelope(m) ? (m as ServerMsg) : null;
+    // The quota forecaster (FEATURE_USAGE): usage.ts.
+    case 'usage':
+    case 'statusline_snippet':
+      return parseUsageMsg(m);
     default:
       return null;
   }
