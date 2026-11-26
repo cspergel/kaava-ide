@@ -7,6 +7,8 @@
 //!   Spy's tail for linked tabs and its own reads for the rest; [`record`] its usage-only parse,
 //!   [`dedupe`] its one count per message, [`attrib`] who used it, [`buckets`] its rows in
 //!   `state.db`.
+//! - [`service`]: the reader, the samples and the model on one thread, and the `usage` messages
+//!   (Task 5).
 
 pub mod attrib;
 pub mod buckets;
@@ -15,5 +17,6 @@ pub mod model;
 pub mod prices;
 pub mod reader;
 pub mod record;
+pub mod service;
 pub mod snippet;
 pub mod statusline;

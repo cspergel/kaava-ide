@@ -450,6 +450,19 @@ pub enum ClientMsg {
     /// `session_id`: it no longer waits for the turn to end. It is typed at once if every check
     /// passes with Working allowed (`receipt` `sent`), else it stays held. Nothing if none is held.
     SendHeld { id: String, session_id: SessionId },
+    // ---- The quota forecaster ([`crate::FEATURE_USAGE`]; crates/kaava-ipc/src/usage.rs) ----
+    /// Optional ([`crate::FEATURE_USAGE`]): from now on, [`ServerMsg::Usage`] on each change (at
+    /// most one a second, none while nothing changes), and one at once, the model run now. Sent
+    /// again (when the usage popover opens), it is answered by a fresh `usage` as of then.
+    WatchUsage,
+    /// Optional ([`crate::FEATURE_USAGE`]): one setting of [`crate::USAGE_SETTINGS`] (`value` ""
+    /// clears a ceiling). Answered by a `usage` to every watcher; a key not listed, or a value out
+    /// of range, is an `error`.
+    SetUsageSetting { key: String, value: String },
+    /// Optional ([`crate::FEATURE_USAGE`]): the status-line line the user may add to their own
+    /// Claude settings, answered by [`ServerMsg::StatuslineSnippet`]. Kaava reads the settings to
+    /// show the user's own status line in it, and never writes them.
+    StatuslineSnippet,
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -683,4 +696,10 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<crate::ReceiptReason>,
     },
+    // ---- The quota forecaster ([`crate::FEATURE_USAGE`]; crates/kaava-ipc/src/usage.rs) ----
+    /// After [`ClientMsg::WatchUsage`]: Claude Code's usage on this PC and its limits (boxed: one of
+    /// the larger messages).
+    Usage { usage: Box<crate::UsageState> },
+    /// The reply to [`ClientMsg::StatuslineSnippet`].
+    StatuslineSnippet { snippet: Box<crate::StatuslineSnippet> },
 }

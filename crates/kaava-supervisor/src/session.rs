@@ -1902,6 +1902,9 @@ pub struct LinkHub {
     spy: Arc<claude_agent::spy_watch::SpyHub>,
     /// The collision radar (its plan): the files the Spy sees the agents edit.
     radar: Arc<crate::radar::Radar>,
+    /// The quota forecaster's usage service (its plan, Task 5), once started
+    /// ([`SessionManager::start_usage`]): told each link and each end.
+    usage: std::sync::OnceLock<Arc<crate::usage::service::UsageHub>>,
     links: Mutex<HashMap<SessionId, AgentLink>>,
     listeners: Mutex<Vec<Arc<Backlog>>>,
     sessions: Weak<Mutex<HashMap<SessionId, Session>>>,
@@ -1937,7 +1940,7 @@ impl LinkHub {
                     r.touched(id, &touches, claude_agent::clock::now_ms());
                 }
             }));
-            LinkHub { watch, spy, radar, links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default() }
+            LinkHub { watch, spy, radar, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default() }
         })
     }
 
@@ -1949,6 +1952,9 @@ impl LinkHub {
         if let LinkChange::Linked { id: conv, cwd, .. } = &change {
             self.spy.linked(id, conv, cwd.clone());
             self.radar.linked(id, cwd.as_deref());
+            if let Some(u) = self.usage.get() {
+                u.linked(id, conv);
+            }
         }
         if let LinkChange::Linked { id: conv, cwd, new_conversation } = change {
             let key = self.sessions.upgrade().and_then(|m| m.lock().unwrap().get(&id).and_then(|s| s.info.key.clone()));
@@ -2023,6 +2029,9 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
                 links.watch.untrack(id);
                 links.spy.ended(id);
                 links.radar.ended(id);
+                if let Some(u) = links.usage.get() {
+                    u.ended(id);
+                }
             }
             if let (Some(store), Some(key)) = (&s.store, &s.info.key) {
                 let key = key.clone();
@@ -2138,6 +2147,9 @@ impl Drop for SessionManager {
         self.links.watch.stop();
         self.links.spy.stop();
         self.links.radar.stop();
+        if let Some(u) = self.links.usage.get() {
+            u.stop();
+        }
         if let Some(saver) = &self.saver {
             saver.stop();
         }
@@ -2867,6 +2879,9 @@ impl SessionManager {
         if let (LinkState::Linked, Some(conv)) = (view.state, view.conversation_id.as_deref()) {
             self.links.spy.linked(id, conv, view.cwd.clone());
             self.links.radar.linked(id, view.cwd.as_deref());
+            if let Some(u) = self.links.usage.get() {
+                u.linked(id, conv);
+            }
         }
         self.links.watch.track(id, &dir, link);
     }
@@ -2932,6 +2947,35 @@ impl SessionManager {
     /// The collision radar (its plan): the touch index, fed by the Spy and the repo watcher.
     pub fn radar(&self) -> &Arc<crate::radar::Radar> {
         &self.links.radar
+    }
+
+    // ---- The quota forecaster (its plan, Task 5; usage/service.rs) ----
+
+    /// Starts the usage service with `cfg` (once; a later call does nothing): the Spy's tail hands
+    /// it linked tabs' usage, and every link and end tells it whose usage is whose.
+    pub fn start_usage(&self, cfg: crate::usage::service::Config) {
+        if self.links.usage.get().is_some() {
+            return;
+        }
+        let hub = crate::usage::service::UsageHub::start(cfg);
+        let weak = Arc::downgrade(&hub);
+        self.links.spy.on_usage(Arc::new(move |batches| {
+            if let Some(h) = weak.upgrade() {
+                h.spy(batches);
+            }
+        }));
+        // The tabs linked already (none, when it starts with the supervisor).
+        for (id, link) in self.links.links.lock().unwrap().iter() {
+            if let (LinkState::Linked, Some(conv)) = (link.state, link.conversation_id.as_deref()) {
+                hub.linked(*id, conv);
+            }
+        }
+        let _ = self.links.usage.set(hub);
+    }
+
+    /// The usage service, once started.
+    pub fn usage(&self) -> Option<&Arc<crate::usage::service::UsageHub>> {
+        self.links.usage.get()
     }
 
     /// Transcript and meta files the Spy has opened so far (tests: gate A2).

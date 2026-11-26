@@ -128,6 +128,13 @@ async fn run(state_dir: &Path) -> Result<()> {
         None => SessionManager::new(RAW_RING),
     };
     let manager = Arc::new(manager);
+    // The quota forecaster's usage service (its plan, Task 5): this PC's transcripts, read-only,
+    // and the opt-in status line's samples in Kaava's own folder.
+    manager.start_usage(kaava_supervisor::usage::service::Config::system(
+        kaava_supervisor::agents::claude::claude_dir(None),
+        Some(kaava_supervisor::usage::statusline::dir(state_dir)),
+        store.clone(),
+    ));
     // The endpoint keeper runs alongside `serve` in this task and is dropped when `serve` returns
     // (never mid-write: its writes do not await), so it cannot bring the file back after removal.
     let result = tokio::select! {
