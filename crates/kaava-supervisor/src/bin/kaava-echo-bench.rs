@@ -566,6 +566,8 @@ impl Bench {
                     ServerMsg::Collision { .. } | ServerMsg::CollisionCleared { .. } | ServerMsg::TouchedFiles { .. } => {}
                     // Peek (FEATURE_PEEK).
                     ServerMsg::Peek { .. } => {}
+                    // The composer (the controller plan, M1.1).
+                    ServerMsg::Receipt { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

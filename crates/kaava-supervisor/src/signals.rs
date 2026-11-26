@@ -131,6 +131,12 @@ impl Settler {
         (msg, next)
     }
 
+    /// The facts that have held for [`HOLD`] as of the last [`Self::poll`], and whether a change
+    /// since has not settled yet (the composer's checks: compose.rs).
+    pub fn settled(&self) -> (&Facts, bool) {
+        (&self.settled, self.changed_at.is_some())
+    }
+
     /// What clients that watch have been told (a new watcher is sent this first); `None` before
     /// any message.
     pub fn sent(&self) -> Option<&Facts> {

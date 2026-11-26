@@ -93,6 +93,8 @@ import { parseSpy, type SpyClientMsg, type SpyServerMsg } from './spy';
 import { parseRepoMsg, type RepoClientMsg, type RepoMsg } from './repo';
 import type { ReviewClientMsg, ReviewServerMsg } from './review';
 import { parsePeek, type PeekClientMsg, type PeekMsg } from './peek';
+// The composer (FEATURE_COMPOSE): compose.ts.
+import { parseReceipt, type ComposeClientMsg, type ReceiptMsg } from './compose';
 
 export type SessionId = number;
 export type Program = 'claude' | 'shell';
@@ -491,6 +493,9 @@ export function parseServerMsg(text: string): ServerMsg | null {
     // Peek (FEATURE_PEEK): peek.ts.
     case 'peek':
       return parsePeek(m);
+    // The composer (FEATURE_COMPOSE): compose.ts.
+    case 'receipt':
+      return parseReceipt(m);
     default:
       return null;
   }

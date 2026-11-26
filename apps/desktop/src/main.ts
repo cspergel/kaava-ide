@@ -1389,6 +1389,11 @@ function appAction(action: AppAction): void {
     if (to !== null) typeInPane(to);
     return;
   }
+  if (action === 'compose' || action === 'start') {
+    store.composer.summon();
+    if (action === 'start') store.composer.startOpen.value = true;
+    return;
+  }
   if (action === 'attention') {
     const bell = document.querySelector('#topbar .bell');
     const r = bell?.getBoundingClientRect();
@@ -1704,6 +1709,7 @@ function onServer(m: ServerMsg): void {
       store.isolation.value = features.includes(FEATURE_WORKTREE);
       reviewFeatures();
       repoWatch.reset(features.includes(FEATURE_REPO));
+      store.composer.connect(send, features);
       syncRepos(); // the tabs a reconnect kept
       link = 'open';
       peekHub.reset(features.includes(FEATURE_PEEK));
@@ -1848,6 +1854,10 @@ function onServer(m: ServerMsg): void {
     case 'review':
       takeReview(store, m, (e) => store.feed(e));
       break;
+    // The composer (FEATURE_COMPOSE; the controller plan, M1.3).
+    case 'receipt':
+      store.composer.receipt(m);
+      break;
     case 'flushed':
       if (flushAsked) {
         flushAsked = false;
@@ -1890,6 +1900,7 @@ async function connect(via: Via): Promise<void> {
   socketToken = token;
   features = []; // until this supervisor's welcome says otherwise
   repoWatch.reset(false);
+  store.composer.connect(null, []);
   watching = false;
   watchingLinks = false;
   watchingSpy = false;
@@ -1922,6 +1933,7 @@ async function connect(via: Via): Promise<void> {
   });
   ws.addEventListener('close', () => {
     if (socket !== ws) return; // superseded, or already acted on
+    store.composer.connect(null, []); // nothing can be sent until a welcome says so again
     apply(policy.closed());
   });
 }
@@ -2241,6 +2253,10 @@ function spyIn(m: SpyServerMsg): void {
  * set, the card offers no Ask for changes, whatever the supervisor lists.
  */
 let openComposer: ((to: SessionId, resume: boolean) => void) | undefined;
+// The composer (the controller plan, M1.3) takes it: To the session, the field empty; an ended
+// tab resumed first (ResumeAgent, the card's "Resume and send"), its message held until the new tab
+// is linked and Idle.
+openComposer = (to, resume) => store.composer.askFor(to, resume ? () => actions.resume(to, false) : undefined);
 /** What this connection's supervisor offers the cards (none before its welcome). */
 function reviewFeatures(): void {
   const r = store.review;

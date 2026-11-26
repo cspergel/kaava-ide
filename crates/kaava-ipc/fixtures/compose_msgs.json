@@ -1,0 +1,15 @@
+{
+  "client": [
+    { "name": "compose",        "json": { "type": "compose", "id": "m1", "to": [1, 3], "text": "Plan this first and wait for my go-ahead before editing: add offline reading", "hold": true } },
+    { "name": "compose_now",    "json": { "type": "compose", "id": "card-7.review", "to": [2], "text": "/effort low", "hold": false } },
+    { "name": "cancel_held",    "json": { "type": "cancel_held", "id": "m1", "session_id": 3 } },
+    { "name": "send_held",      "json": { "type": "send_held", "id": "m1", "session_id": 3 } }
+  ],
+  "server": [
+    { "name": "receipt_sent",      "json": { "type": "receipt", "id": "m1", "session_id": 1, "state": "sent" } },
+    { "name": "receipt_held",      "json": { "type": "receipt", "id": "m1", "session_id": 3, "state": "held", "reason": "working" } },
+    { "name": "receipt_skipped",   "json": { "type": "receipt", "id": "m1", "session_id": 2, "state": "skipped", "reason": "needs_you" } },
+    { "name": "receipt_cancelled", "json": { "type": "receipt", "id": "m1", "session_id": 3, "state": "cancelled" } },
+    { "name": "receipt_delivered", "json": { "type": "receipt", "id": "card-7.review", "session_id": 4294967295, "state": "delivered" } }
+  ]
+}

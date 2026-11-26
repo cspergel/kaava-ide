@@ -119,8 +119,9 @@ describe("main.ts's review block", () => {
     expect(p.textContent).toContain('Edited by S02');
     // Shown terminal unchanged: no focus message for another tab.
     expect(ws.sent.filter((m) => m.type === 'focus').length).toBe(focus);
-    // `compose` listed, but no composer wired yet: no Ask for changes.
-    expect([...p.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Approve', 'Open']);
+    // `compose` listed and the composer wired (the controller plan, M1.3): an ended tab's card
+    // offers Resume and send.
+    expect([...p.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Approve', 'Resume and send', 'Open']);
     const approve = [...p.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Approve')!;
     approve.click();
     approve.click();
@@ -128,6 +129,24 @@ describe("main.ts's review block", () => {
     ws.receive({ type: 'reviewed', session_id: 2, at: 1764166200000 });
     await vi.waitFor(() => (document.querySelector('#rail section.review') === null ? true : Promise.reject(new Error('still open'))), { timeout: 2000, interval: 5 });
     expect((await card(2)).querySelector('.rvd')?.textContent).toMatch(/^✓ Reviewed /);
+  });
+
+  it('offers no Ask for changes from a supervisor without compose; with it, Resume and send resumes the tab first and sends nothing', async () => {
+    const ws = await start(['review', 'focus']);
+    ws.receive({ type: 'sessions', sessions: [claude(1), claude(2, false)] });
+    (await reviewable(2)).click();
+    ws.receive({ ...SHARED, session_id: 2 });
+    expect([...(await review()).querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Approve', 'Open']);
+  });
+
+  it('Resume and send resumes the ended tab (its Resume check) and types nothing', async () => {
+    const ws = await start(['review', 'compose', 'focus']);
+    ws.receive({ type: 'sessions', sessions: [claude(1), claude(2, false)] });
+    (await reviewable(2)).click();
+    ws.receive({ ...SHARED, session_id: 2 });
+    const resume = [...(await review()).querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Resume and send')!;
+    resume.click();
+    expect(ws.sent.filter((m) => m.type === 'resume_check' || m.type === 'compose')).toEqual([{ type: 'resume_check', session_id: 2 }]);
   });
 
   it('closes the review on a second click, and closes the one open before opening another', async () => {
