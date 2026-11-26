@@ -1,0 +1,10 @@
+{
+  "client": [
+    { "name": "timeline_keeps",          "json": { "type": "timeline_keeps", "path": "C:\\Work\\App" } },
+    { "name": "set_timeline_keeps",      "json": { "type": "set_timeline_keeps", "path": "C:\\Work\\App", "agents": false, "shells": true } }
+  ],
+  "server": [
+    { "name": "timeline_keeps",          "json": { "type": "timeline_keeps", "path": "C:\\Work\\App", "agents": true, "shells": false, "bytes": 3250585, "days": 7 } },
+    { "name": "timeline_keeps_set",      "json": { "type": "timeline_keeps", "path": "C:\\Work\\App", "agents": false, "shells": true, "bytes": 0, "days": 3 } }
+  ]
+}

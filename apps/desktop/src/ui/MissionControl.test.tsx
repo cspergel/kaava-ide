@@ -63,6 +63,23 @@ describe('Mission Control', () => {
     expect(w.store.plans.open.value).toEqual({ view: 'map', project: w.key('Beta') });
   });
 
+  it('offers each project read without a plan, whose click opens its empty state; one not read yet is not offered', async () => {
+    const { w, root } = setup();
+    const NONE = fixtures.server.find((e) => e.name === 'plan_none')!.json as unknown as PlanMsg;
+    give(w, 'Alpha', FULL);
+    give(w, 'Gamma', NONE);
+    w.store.plans.openMission();
+    const s = await loaded(root);
+    expect(s.textContent).toContain('2 projects without a plan'); // Beta: not read yet, counted
+    const none = [...s.querySelectorAll<HTMLButtonElement>('.mc-none')];
+    expect(none.map((b) => b.querySelector('.mc-name')!.textContent)).toEqual(['Gamma']);
+    expect(none[0].textContent).toContain('No plan · Create');
+    expect([...s.querySelectorAll('.mc-row')].map((r) => r.querySelector('.mc-name')!.textContent)).toEqual(['Alpha']);
+    none[0].click();
+    await vi.waitFor(() => (sheet(root)?.getAttribute('aria-label') === 'Build Map · Gamma' ? true : Promise.reject(new Error('not the map'))), { timeout: 5000, interval: 5 });
+    expect(sheet(root)!.textContent).toContain('Create a build plan');
+  });
+
   it('says when no project has a plan; Esc closes it and gives the keyboard back', async () => {
     const { w, root } = setup();
     w.store.plans.openMission();

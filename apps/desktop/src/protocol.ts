@@ -97,7 +97,7 @@ import { parsePeek, type PeekClientMsg, type PeekMsg } from './peek';
 // The composer (FEATURE_COMPOSE): compose.ts.
 import { parseReceipt, type ComposeClientMsg, type ReceiptMsg } from './compose';
 // The timeline (FEATURE_TIMELINE): timeline.ts.
-import { timelineEnvelope, type TimelineClientMsg, type TimelineServerMsg } from './timeline';
+import { timelineEnvelope, type TimelineClientMsg, type TimelineKeepsMsg, type TimelineServerMsg } from './timeline';
 // The quota forecaster (FEATURE_USAGE): usage.ts.
 import { parseUsageMsg, type UsageClientMsg, type UsageServerMsg } from './usage';
 // The Build Map (FEATURE_PLAN): plan.ts.
@@ -259,6 +259,7 @@ export type ServerMsg =
   | ReceiptMsg
   // The timeline (FEATURE_TIMELINE): timeline.ts.
   | TimelineServerMsg
+  | TimelineKeepsMsg
   // The quota forecaster (FEATURE_USAGE): usage.ts.
   | UsageServerMsg
   // The Build Map (FEATURE_PLAN): plan.ts.
@@ -544,6 +545,7 @@ export function parseServerMsg(text: string): ServerMsg | null {
     case 'timeline':
     case 'timeline_event':
     case 'timeline_at':
+    case 'timeline_keeps':
       return timelineEnvelope(m) ? (m as ServerMsg) : null;
     // The quota forecaster (FEATURE_USAGE): usage.ts.
     case 'usage':

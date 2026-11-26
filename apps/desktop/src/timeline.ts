@@ -24,7 +24,18 @@ export type TimelineServerMsg =
 export type TimelineClientMsg =
   | { type: 'timeline_open'; session_id: SessionId }
   | { type: 'timeline_at'; session_id: SessionId; frame?: number; git?: number }
-  | { type: 'timeline_close'; session_id: SessionId };
+  | { type: 'timeline_close'; session_id: SessionId }
+  | { type: 'timeline_keeps'; path: string }
+  | { type: 'set_timeline_keeps'; path: string; agents: boolean; shells: boolean };
+
+/**
+ * Customize's line (`timeline_keeps`, `set_timeline_keeps`; RV10): folder `path`'s switches and
+ * what every timeline takes. The envelope only here; ui/TimelineKeeps.tsx (its chunk) checks the rest.
+ */
+export type TimelineKeepsMsg = { type: 'timeline_keeps'; path: string; agents: unknown; shells: unknown; bytes: unknown; days: unknown };
+
+/** The Customize chunk's sink while its line is shown (main.ts hands it `timeline_keeps`). */
+export const keepsLink: { sink: ((m: TimelineKeepsMsg) => void) | null } = { sink: null };
 
 export const timelineMsg = {
   open: (session_id: SessionId): TimelineClientMsg => ({ type: 'timeline_open', session_id }),
@@ -47,6 +58,7 @@ export const timelineLink: {
 
 /** The envelope of a timeline message (protocol.ts): its session, and its body's shape only. */
 export function timelineEnvelope(m: Record<string, unknown>): boolean {
+  if (m.type === 'timeline_keeps') return typeof m.path === 'string';
   const id = Number.isInteger(m.session_id) && (m.session_id as number) >= 0 && (m.session_id as number) <= 0xffff_ffff;
   const obj = (v: unknown): boolean => typeof v === 'object' && v !== null && !Array.isArray(v);
   if (!id) return false;

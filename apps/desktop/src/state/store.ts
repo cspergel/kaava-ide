@@ -311,6 +311,8 @@ export interface Store {
   terminalLight: Signal<boolean>;
   /** The hint about Claude Code's own colours was dismissed (`kaava.claudeHint`). */
   claudeHintDismissed: Signal<boolean>;
+  /** Customize → Windows notifications (`kaava.osNotify`, off by default; osNotify.ts). */
+  osNotify: Signal<boolean>;
   /** The window is narrower than 960 px: the sidebar collapses (DESIGN §3). main.ts follows matchMedia. */
   narrow: Signal<boolean>;
   /** The sidebar shows icons only: in Focus, or in a narrow window. */
@@ -427,6 +429,7 @@ export function createStore(
     wtSchemes: signal<WtSchemes | null>(null),
     terminalLight: signal(false),
     claudeHintDismissed: signal(opts.claudeHintDismissed ?? false),
+    osNotify: signal(false),
     narrow,
     collapsed: computed(() => layout.value === 'focus' || narrow.value),
     recent: signal<readonly string[]>(opts.recent ?? []),

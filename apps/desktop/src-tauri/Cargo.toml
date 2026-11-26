@@ -20,6 +20,9 @@ tauri = { version = "2", features = [] }
 tauri-plugin-single-instance = "2"
 # Links open in the default browser (scope: http and https only, capabilities/default.json).
 tauri-plugin-opener = "2"
+# The Windows notification (docs/plans/2026-11-27-review-cards-timeline.md, Task 9; question 9: the
+# plugin, measured within its +10 s clean build and +1 MB lines: about +6 to +9 s and +0.80 MiB).
+tauri-plugin-notification = "2"
 
 [target.'cfg(windows)'.dependencies]
 # The WebView2 bindings Tauri itself uses (keep in step with tauri's own webview2-com / windows-core).

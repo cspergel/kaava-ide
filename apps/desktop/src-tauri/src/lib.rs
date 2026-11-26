@@ -306,6 +306,38 @@ async fn end_session_flushed() {
     FLUSHED.done();
 }
 
+/// The tab a click on a Kaava notification opens: a click on its body (`tap`) gives the session id
+/// it was shown with (the page shows it as the notification's id); anything else, none.
+fn opened(action: &str, id: Option<i32>) -> Option<u32> {
+    if action != "tap" {
+        return None;
+    }
+    id.and_then(|id| u32::try_from(id).ok())
+}
+
+/// The Windows notification (docs/plans/2026-11-27-review-cards-timeline.md, Task 9; Part B §B3)
+/// is shown by `tauri-plugin-notification` (a WinRT toast): the page calls the plugin's `notify`
+/// (`notification:allow-notify`, nothing else of the plugin) with the session id as the
+/// notification's id, and decides when (Done or Needs you, its window not focused) and the words
+/// (Minimal: no prompt, title or path). This registers the click handler: with it, the plugin
+/// follows each one shown for its click.
+/// A click on a Kaava notification brings the window up (as a second launch does) and tells the
+/// page which tab (`kaava://notify-open`, the session id). Only a click: a dismissal says nothing.
+fn notify_clicks(app: &AppHandle) {
+    use tauri_plugin_notification::NotificationExt;
+    let handle = app.clone();
+    let registered = app.notification().on_action(move |a| {
+        let Some(session) = opened(a.action_id(), a.notification().map(|n| n.id())) else { return };
+        focus_main_window(&handle);
+        if let Some(window) = handle.get_webview_window(MAIN_WINDOW) {
+            let _ = window.emit("kaava://notify-open", session);
+        }
+    });
+    if let Err(e) = registered {
+        eprintln!("could not follow notification clicks: {e}");
+    }
+}
+
 /// The page's answer to where the window goes (Phase 1 plan, Task 5): the placement the supervisor
 /// kept (`state.window`), or none. The window was built hidden; it is put there, fitted to the
 /// monitors there are now (`placement::fit`), maximized if it was, and only then shown. Once shown
@@ -466,9 +498,14 @@ pub fn run() {
         // First: a second Kaava focuses this window and exits before it builds anything.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| focus_main_window(app)))
         .plugin(tauri_plugin_opener::init())
+        // The Windows notification (notify_clicks; the review cards plan, Task 9).
+        .plugin(tauri_plugin_notification::init())
         .manage(Placing::default())
         .invoke_handler(tauri::generate_handler![ensure_supervisor, find_supervisor, caret_blink, terminal_font, system_menu, pick_folder, place_window, end_session_flushed])
-        .setup(|app| Ok(open_main_window(app.handle())?))
+        .setup(|app| {
+            notify_clicks(app.handle());
+            Ok(open_main_window(app.handle())?)
+        })
         .build(tauri::generate_context!());
     let app = match app {
         Ok(app) => app,
@@ -879,6 +916,18 @@ mod tests {
     use super::*;
     use kaava_supervisor::server::ALLOWED_ORIGINS;
 
+    /// Only a click on the notification's body opens a tab: the one it was shown for.
+    #[test]
+    fn a_click_opens_the_tab_it_was_shown_for_and_nothing_else_does() {
+        assert_eq!(opened("tap", Some(2)), Some(2));
+        assert_eq!(opened("tap", Some(0)), Some(0));
+        assert_eq!(opened("tap", Some(i32::MAX)), Some(i32::MAX as u32));
+        assert_eq!(opened("tap", Some(-1)), None);
+        assert_eq!(opened("tap", None), None);
+        assert_eq!(opened("later", Some(2)), None);
+        assert_eq!(opened("dismiss", Some(2)), None);
+    }
+
     /// The page reads the font's fields where they always were, and the scheme beside them.
     #[test]
     fn terminal_font_replies_the_font_as_before_and_the_scheme_of_the_same_profile() {
@@ -1048,6 +1097,15 @@ mod tests {
         let mut own: Vec<&str> = capability["permissions"].as_array().unwrap().iter().filter_map(|p| p.as_str()).filter(|p| p.starts_with("allow-")).collect();
         own.sort_unstable();
         assert_eq!(own, ["allow-caret-blink", "allow-end-session-flushed", "allow-ensure-supervisor", "allow-find-supervisor", "allow-pick-folder", "allow-place-window", "allow-system-menu", "allow-terminal-font"]);
+    }
+
+    /// Of the notification plugin, the page may only show a notification (the Windows notification,
+    /// the review cards plan's Task 9): no permission prompt, listener, channel or removal.
+    #[test]
+    fn the_page_may_only_show_a_notification_of_the_plugins_commands() {
+        let capability: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        let plugin: Vec<&str> = capability["permissions"].as_array().unwrap().iter().filter_map(|p| p.as_str()).filter(|p| p.starts_with("notification:")).collect();
+        assert_eq!(plugin, ["notification:allow-notify"]);
     }
 
     /// Alt+Space opens the window's system menu, as in Windows Terminal (its `openSystemMenu`):

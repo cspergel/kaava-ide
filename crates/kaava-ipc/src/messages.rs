@@ -520,6 +520,16 @@ pub enum ClientMsg {
     /// isn't the latest or its name was taken since; nothing starts for a refusal. A prompt the
     /// composer would refuse is an `error`.
     Isolate { session_id: SessionId, plan_id: String, prompt: String },
+    // ---- The timelines' switches (the review cards plan, RV10; [`crate::FEATURE_TIMELINE`]) ----
+    /// Optional ([`crate::FEATURE_TIMELINE`]): what the timelines take now, how long they are kept,
+    /// and whether the project of folder `path` keeps them for its agent tabs and its shell tabs.
+    /// Answered by [`ServerMsg::TimelineKeeps`]. A folder at most [`crate::MAX_KEEPS_PATH`] bytes.
+    TimelineKeeps { path: String },
+    /// Optional ([`crate::FEATURE_TIMELINE`]): the project of folder `path` keeps timelines for its
+    /// agent tabs (`agents`) and its shell tabs (`shells`). Answered by
+    /// [`ServerMsg::TimelineKeeps`]. A frame is written only if its project keeps it when it is
+    /// written: off holds for its live tabs at once; on, for the tabs started after.
+    SetTimelineKeeps { path: String, agents: bool, shells: bool },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -850,4 +860,11 @@ pub enum ServerMsg {
         new_session_id: Option<SessionId>,
         reason: crate::IsolatePending,
     },
+    // ---- The timelines' switches (the review cards plan, RV10; [`crate::FEATURE_TIMELINE`]) ----
+    /// The reply to [`ClientMsg::TimelineKeeps`] and [`ClientMsg::SetTimelineKeeps`]: folder
+    /// `path` (as the client sent it) keeps timelines for its agent tabs (`agents`; on unless it
+    /// was turned off) and its shell tabs (`shells`; off unless it was turned on); every timeline's
+    /// frames and git points take `bytes` (sealed, as stored) and are kept `days` after each was
+    /// taken.
+    TimelineKeeps { path: String, agents: bool, shells: bool, bytes: u64, days: u32 },
 }

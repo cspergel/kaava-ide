@@ -191,3 +191,71 @@ async fn a_shown_timeline_gets_its_frames_and_git_points_live_and_lists_them() {
     }
     w.stop(child);
 }
+
+/// Customize's line for folder `path` (`set`: switched first): its switches, the size, the days.
+async fn keeps(c: &mut Client, path: &str, set: Option<(bool, bool)>) -> (bool, bool, u64, u32) {
+    c.send(&match set {
+        Some((agents, shells)) => ClientMsg::SetTimelineKeeps { path: path.into(), agents, shells },
+        None => ClientMsg::TimelineKeeps { path: path.into() },
+    })
+    .await;
+    let ServerMsg::TimelineKeeps { agents, shells, bytes, days, .. } = c.expect(|m| matches!(m, ServerMsg::TimelineKeeps { path: p, .. } if p == path)).await else { unreachable!() };
+    (agents, shells, bytes, days)
+}
+
+/// A turn of the fake Claude: working, then idle (a turn end: a frame, when it may be written).
+async fn turn(c: &mut Client, id: SessionId) {
+    c.input(id, "busy\r").await;
+    std::thread::sleep(Duration::from_millis(800)); // the signals settle (300 ms) as working
+    c.input(id, "idle\r").await;
+}
+
+/// The timelines' switches over the wire (RV10; Customize → Saved screens): agent tabs on and
+/// shell tabs off by default; set, read back, and kept for another connection; the size grows with
+/// a frame written, and stays when a live tab's project is switched off (the write-time check); a
+/// bad folder is an error.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_switches_are_set_and_read_and_a_live_tab_switched_off_writes_no_frame() {
+    let w = World::new();
+    let _stop = StopOnDrop(w.state.clone());
+    let repo = Repo::new(&[("a.rs", b"fn a() {}\n")]);
+    let work = repo.path.to_string_lossy().into_owned();
+    let (child, ep) = w.start();
+    let mut c = connect(&ep).await;
+    c.send(&ClientMsg::LoadState { client: "desktop".into() }).await;
+    assert_eq!(keeps(&mut c, &work, None).await, (true, false, 0, 7), "the defaults, nothing stored");
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(work.clone()), cols: 100, rows: 30 }).await;
+    let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    let id = session.session_id;
+    c.attach(id).await;
+    c.output_until(id, "fake-claude ready ").await;
+
+    turn(&mut c, id).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if keeps(&mut c, &work, None).await.2 > 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no frame stored within 10 s of a turn end");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // The turn end's git point may follow its frame: the size once both are in.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let stored = keeps(&mut c, &work, None).await.2;
+
+    assert_eq!(keeps(&mut c, &work, Some((false, true))).await, (false, true, stored, 7));
+    turn(&mut c, id).await;
+    tokio::time::sleep(Duration::from_secs(3)).await; // a turn end's frame is stored within a second
+    assert_eq!(keeps(&mut c, &work, None).await.2, stored, "a frame was written for a tab its project keeps none for");
+
+    let mut other = connect(&ep).await;
+    assert_eq!(keeps(&mut other, &work, None).await, (false, true, stored, 7), "kept for another connection");
+    other.send(&ClientMsg::SetTimelineKeeps { path: String::new(), agents: true, shells: true }).await;
+    let err = tokio::time::timeout(Duration::from_secs(10), other.expect_error()).await.expect("no error within 10 s");
+    assert!(err.contains("bad project folder"), "{err}");
+
+    for x in [other, c] {
+        x.close().await;
+    }
+    w.stop(child);
+}

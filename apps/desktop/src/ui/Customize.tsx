@@ -5,6 +5,7 @@
 // (Focus · Agents), and, with a supervisor that keeps state, Show the tour (src/tour) and When
 // Kaava starts (Nothing · Tabs · Tabs and screens). Its other rows wait for what they control.
 import type { JSX } from 'preact';
+import { useEffect, useState } from 'preact/hooks';
 import type { RestoreMode } from '../protocol';
 import { flippedTheme, shownTheme, type Theme } from '../design/theme';
 import { fontLabel } from '../terminalFont';
@@ -12,6 +13,7 @@ import type { TerminalColors } from '../terminalColors';
 import type { Actions, Layout, Rect, Store } from '../state/store';
 import { Icon, type IconName } from './icons';
 import { Popover, rectOf, type CloseReason } from './Popover';
+import { timelineLink } from '../timeline';
 
 interface Props {
   store: Store;
@@ -171,12 +173,39 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
             ))}
           </div>
           <div class="menu-note">Saved screens are kept for {store.retentionDays.value ?? 7} days after a tab ends.</div>
+          {timelineLink.on && <LazyKeeps store={store} />}
           <button type="button" role="menuitem" class="menu-row" data-clear-saved onClick={() => actions.clearSaved()}>
             <span class="lbl">Clear saved screens…</span>
           </button>
           <div class="menu-note">Kaava’s saved screens are encrypted. Claude Code keeps its own transcripts.</div>
+          {/* The Windows notification (the review cards plan, Task 9): off unless turned on here. */}
+          <div class="menu-sep" />
+          <button type="button" role="menuitemcheckbox" class="menu-row" data-os-notify="" aria-checked={store.osNotify.value} onClick={() => (store.osNotify.value = !store.osNotify.peek())}>
+            <Icon name="bell" />
+            <span class="lbl">Windows notifications</span>
+            <span class="hint">{store.osNotify.value ? 'Done and Needs you, in the background' : 'Off'}</span>
+            <Check on={store.osNotify.value} />
+          </button>
         </>
       )}
     </Popover>
   );
+}
+
+type KeepsComponent = typeof import('./TimelineKeeps').TimelineKeeps;
+let keeps: KeepsComponent | null = null;
+
+/** Saved screens' timelines line (the review cards plan, RV10), from its chunk the first time it shows. */
+function LazyKeeps(props: { store: Store }): JSX.Element | null {
+  const [C, setC] = useState<KeepsComponent | null>(() => keeps);
+  useEffect(() => {
+    let live = true;
+    if (!C)
+      void import('./TimelineKeeps').then((m) => {
+        keeps = m.TimelineKeeps;
+        if (live) setC(() => m.TimelineKeeps);
+      });
+    return () => void (live = false);
+  }, []);
+  return C ? <C {...props} /> : null;
 }

@@ -948,6 +948,10 @@ impl Conn {
                     }
                 });
             }
+            // The timelines' switches (the review cards plan, RV10; timeline/): read and set on the
+            // state thread; the frame writer checks them again at each write.
+            ClientMsg::TimelineKeeps { path } => self.timeline_keeps(path, None)?,
+            ClientMsg::SetTimelineKeeps { path, agents, shells } => self.timeline_keeps(path, Some((agents, shells)))?,
             ClientMsg::Flush => {
                 self.store()?;
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
@@ -982,6 +986,21 @@ impl Conn {
     /// The state database, for a persistence message: an error if it is not open.
     fn store(&self) -> Result<&Arc<crate::state::Store>> {
         self.shared.manager.store().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))
+    }
+
+    /// `timeline_keeps` (`set`: `set_timeline_keeps` first): answered with the project's switches
+    /// and the timelines' size, from the state thread.
+    fn timeline_keeps(&self, path: String, set: Option<(bool, bool)>) -> Result<()> {
+        let store = Arc::clone(self.store()?);
+        let backlog = Arc::clone(&self.backlog);
+        tokio::spawn(async move {
+            let reply = match store.exec_async(move |db| crate::timeline::keeps(db, path, set)).await {
+                Ok(m) => m,
+                Err(e) => ServerMsg::Error { message: format!("timeline_keeps: {e:#}") },
+            };
+            backlog.send(reply);
+        });
+        Ok(())
     }
 
     /// The client no longer shows the session (attaching it, hidden, if it is not attached): see

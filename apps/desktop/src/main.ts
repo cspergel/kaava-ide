@@ -44,7 +44,7 @@ import { mountChrome } from './ui/mount';
 import { FEATURE_SPY, spyFeed, spyMsg, type SpyServerMsg } from './spy';
 import { FEATURE_COMPOSE, FEATURE_REVIEW, reviewMsg, takeReview } from './review';
 // The timeline (FEATURE_TIMELINE; the review cards plan, Task 8): its chunk's link.
-import { FEATURE_TIMELINE, timelineLink } from './timeline';
+import { FEATURE_TIMELINE, keepsLink, timelineLink } from './timeline';
 // The quota forecaster (FEATURE_USAGE; usage.ts, state/usage.ts).
 import { FEATURE_INTERRUPT, FEATURE_USAGE } from './usage';
 import { suggestLowerEffort } from './state/usage-signals';
@@ -236,6 +236,36 @@ const flushScreens = (): void => {
   send(msg.flush());
 };
 appWindow?.listen('kaava://flush', flushScreens).catch(warnWindow);
+/**
+ * The Windows notification (the review cards plan, Task 9; osNotify.ts): off unless Customize turns
+ * it on (`kaava.osNotify`); its chunk loads, and runs, only while on. Shown by the notification
+ * plugin, the session id as its id; a click brings the window up (lib.rs) and opens that tab.
+ */
+const OS_NOTIFY_KEY = 'kaava.osNotify';
+try {
+  store.osNotify.value = localStorage.getItem(OS_NOTIFY_KEY) === 'on';
+} catch {
+  /* storage unavailable: off */
+}
+let notifyStop: (() => void) | null = null;
+effect(() => {
+  const on = store.osNotify.value;
+  remember(OS_NOTIFY_KEY, on ? 'on' : 'off');
+  if (!on) return void (notifyStop?.(), (notifyStop = null));
+  void import('./osNotify').then((m) => {
+    if (!store.osNotify.peek() || notifyStop) return;
+    notifyStop = m.startNotify({
+      status: store.status,
+      sessions: store.sessions,
+      projects: store.projects,
+      focused: () => document.hasFocus(),
+      now: Date.now,
+      show: (n) => void invoke('plugin:notification|notify', { options: { id: n.session_id, title: n.title, body: n.body } }).catch(warnWindow),
+      effect,
+    });
+  });
+});
+appWindow?.listen<number>('kaava://notify-open', (e) => actions.activate(e.payload)).catch(warnWindow);
 
 /** Stores a preference; storage that throws leaves it for this run. */
 function remember(key: string, value: string): void {
@@ -1906,6 +1936,10 @@ function onServer(m: ServerMsg): void {
     case 'timeline_event':
     case 'timeline_at':
       timelineLink.sink?.(m);
+      break;
+    // Customize's timelines line (RV10): to its chunk while it is shown, or dropped.
+    case 'timeline_keeps':
+      keepsLink.sink?.(m);
       break;
     // The composer (FEATURE_COMPOSE; the controller plan, M1.3).
     case 'receipt':
