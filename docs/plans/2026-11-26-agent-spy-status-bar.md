@@ -383,6 +383,23 @@ a folder deleted is `GONE`; a missing folder refused. Mutants killed: the filter
   so a per-worktree rule could not tell them apart); it ends after 2 s with no trigger. In a storm
   the shown folder's worktree gets a status every 2 s, each other busy one every 2 s × their number;
   a state file's change (a conflict) is never held. Every wait in the watcher is bounded (5 s).
+- **B3's CPU fix** (2026-11-26, branch `b3-watch-cpu`): the watcher's CPU in B3 is almost all
+  `CreateProcess` in the parent's kernel: about 16 M cycles a spawn, and about 1 spawn in 50 takes
+  1.2 G cycles (250 ms) instead, for `git.exe` and for `hostname.exe` alike (a probe of 600
+  spawns). 67 spawns a run then cost about 0.3 s plus 1-2 of those 250 ms spikes: the runs'
+  spread (0.36-1.75 % over eight runs) is how many spikes each drew, not something that
+  accumulates (in time order last night's four were 1.27, 1.55, 0.94, 1.75). Two cuts:
+  - **Fewer spawns in a storm:** each worktree's storm gap doubles while its statuses come back
+    unchanged, up to 4× (the shown one 2, 4, 8 s; each other one 8, 16, 32 s with four busy); a
+    status that changed something, the storm's end or the worktree becoming the shown one resets
+    it. Outside a storm nothing changed (B4's single worktree never starts one). The test's storm:
+    39 statuses in 4 s before, 14 after.
+  - **The build never queued:** the root is watched as a tree (`repo::tree`): its own entries,
+    each top-level folder that can matter whole, `.git` whole, `.claude` without its `worktrees`.
+    `target\`, `node_modules\`, ignored top-level folders and Claude Code's worktrees inside a
+    main checkout (B3's build runs in one) are never queued: 400 writes there, 0 events (804
+    before). A top-level folder made or renamed later is listed again before the status its
+    change runs. Past 64 top-level folders, one recursive watch as before.
 - `?` lines for Claude Code's worktrees are left out where the user said no to the ignore rule
   (`worktree::hides`, through `SessionManager::worktrees_unignored`).
 - **The Spy's hint** (wired after the Spy merged, 2026-11-26): the Spy's reader collects the files

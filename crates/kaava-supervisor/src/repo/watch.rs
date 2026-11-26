@@ -3,13 +3,20 @@
 //!
 //! 1. **Where:** a folder's repository from one `rev-parse` (git.rs `Call::Where`), cached; a folder
 //!    in none gets `repo: null` and no watch.
-//! 2. **Watch:** a recursive [`FsWatcher`] on the worktree (its `.git` folder inside it, for a main
-//!    checkout) and, for a linked worktree, one on the common git folder, each with its
-//!    [`Filter`]: build output, ignored top-level folders and the git folder's objects never wake
-//!    anything. The ignored folders come from one `check-ignore --stdin` when the watch starts.
+//! 2. **Watch:** [`FsWatcher`] watches of the worktree's tree ([`super::tree`]: its root's own
+//!    entries, each top-level folder that can matter whole, its `.git` folder for a main
+//!    checkout, `.claude` without Claude Code's worktrees in it), so build output, ignored
+//!    top-level folders and nested worktrees are never even queued; past 64 top-level folders, one
+//!    recursive watch of the root. For a linked worktree, one more on the common git folder. All
+//!    through the root's [`Filter`] (the git folder's objects, a deeper `node_modules`… dropped
+//!    before they wake anything). The ignored folders come from one `check-ignore --stdin` when
+//!    the watch starts; a top-level folder made or renamed later is watched (or not) once the
+//!    status its change runs has listed the root again.
 //! 3. **When:** a change notice arms a debounce (400 ms after the last event, 1 s after the first at
 //!    most, 100 ms for a state file: a conflict shows within a second); at most one status in
-//!    flight per worktree, two in all, and 500 ms between two of one worktree's.
+//!    flight per worktree, two in all, and 500 ms between two of one worktree's. In an edit storm
+//!    (many worktrees changing at once) more than that, and more again while their statuses come
+//!    back unchanged: each status is a process spawn, the watcher's main cost ([`Storm`]).
 //! 4. **What:** one `status --porcelain=v2 --branch` (git.rs: `--no-optional-locks`, no
 //!    housekeeping), the state files read directly (a merge, a rebase…), `FETCH_HEAD`'s time.
 //!    A `repo` message goes to each folder's watchers only when something but the time changed.
@@ -37,7 +44,7 @@ use kaava_ipc::{MAX_WATCHED_REPOS, RepoState, ServerMsg};
 
 use super::{
     Filter, Place, STATE, fetched_at, fold,
-    fs_watch::{Counters, FsWatcher, GONE, OVERFLOW, WatchId},
+    fs_watch::{Classify, Counters, FsWatcher, GONE, OVERFLOW, OnChange, Options, WatchId},
     mtime, op, parse_status, unix_ms,
 };
 use crate::{
@@ -88,6 +95,10 @@ pub struct Timing {
     /// gap is this times the number of busy worktrees not shown, so the storm's statuses stay
     /// near one every `storm_gap` app-wide on top of the shown one's.
     pub storm_gap: Duration,
+    /// In a storm, a worktree's gap doubles with each status that came back the same as the one
+    /// before, up to this many times its storm gap; a status that changed something, the storm's
+    /// end, or the worktree becoming the shown one brings it back to 1.
+    pub storm_backoff: u32,
 }
 
 impl Default for Timing {
@@ -105,14 +116,20 @@ impl Default for Timing {
             storm_triggers: 4,
             storm_calm: Duration::from_secs(2),
             storm_gap: Duration::from_secs(2),
+            storm_backoff: 4,
         }
     }
 }
 
-/// An edit storm. Each status costs the supervisor a git spawn (about 4.5 ms of its own CPU on
-/// this PC, git's aside: B3), so while many worktrees change at once their statuses are spaced
-/// out: the shown folder's worktree one every `storm_gap` (2 s), each other busy one every
-/// `storm_gap` × the number of them. A storm is app-wide: more than `storm_triggers` (4) status
+/// An edit storm. Each status costs the supervisor a git spawn, and on this PC that is almost all
+/// of B3's watcher CPU: `CreateProcess` alone takes about 16 M cycles of the parent's kernel time
+/// (3-5 ms), and about 1 spawn in 50 takes 1.2 G cycles (250 ms) instead, for git and for
+/// `hostname.exe` alike (the system's process-creation path, not git's). So while many worktrees
+/// change at once their statuses are spaced out: the shown folder's worktree one every
+/// `storm_gap` (2 s), each other busy one every `storm_gap` × the number of them, and each gap
+/// doubles, up to `storm_backoff` (4) times, while a worktree's statuses come back unchanged (an
+/// agent rewriting the same files): one that changed something, the storm's end, or the worktree
+/// becoming the shown one resets it. A storm is app-wide: more than `storm_triggers` (4) status
 /// triggers within `storm_window` (2 s), counted across worktrees. One worktree changing as fast
 /// as it can stays under it (its statuses are at most 2 a second), and so does an agent's
 /// edit-commit cycle in one worktree (B4's): its freshness is untouched. A state file's change (a
@@ -146,6 +163,10 @@ pub struct Stats {
     pub stopped: AtomicU64,
     /// Edit storms begun.
     pub storms: AtomicU64,
+    /// Times the hub's thread woke and looked at what is due.
+    pub steps: AtomicU64,
+    /// Times a worktree's tree was listed again (a folder of it came or went).
+    pub rescans: AtomicU64,
 }
 
 /// Repositories watched for clients (see the module docs). Dropping it stops its thread and every
@@ -201,7 +222,16 @@ struct Wt {
     place: Place,
     /// Its watch runs (and so its filter is known).
     started: bool,
+    /// Its watches but the root's tree: the common git folder's, or the root's one recursive watch.
     watches: Vec<WatchId>,
+    /// The root's tree ([`super::tree`]): each watch by its path relative to the root, with the
+    /// filter they share; empty when the root has one recursive watch.
+    tree: Vec<(String, WatchId)>,
+    root_filter: Option<Filter>,
+    /// A folder of the tree may have come or gone: list them again before the next status.
+    rescan: bool,
+    /// The tree's watches whose folder went away (GONE), by path.
+    dead: Vec<String>,
     /// The last status: `None` before the first, `Some(None)` when it failed.
     result: Option<Option<RepoState>>,
     /// Events not yet taken by a status.
@@ -217,6 +247,10 @@ struct Wt {
     idle_since: Option<Instant>,
     /// Its last status trigger (a change notice with no status pending).
     last_trigger: Option<Instant>,
+    /// Its statuses in a row that came back the same as the one before (the storm's backoff).
+    unchanged: u32,
+    /// It was the shown folder's worktree at the last step.
+    was_shown: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -230,8 +264,15 @@ struct Pending {
 enum Job {
     Resolve { key: String, path: String },
     Start { key: String, place: Place },
-    Status { key: String, place: Place },
+    /// `rescan`: list the root's tree again first.
+    Status { key: String, place: Place, rescan: bool },
 }
+
+/// A tree watch's buffer: a folder's own entries are few; a top-level folder's whole tree takes
+/// a few hundred records a pace before it overflows (and an overflow runs a status, as it should);
+/// the git folder keeps the default (a checkout writes many objects at once).
+const CONTAINER_BUFFER: usize = 8 * 1024;
+const FOLDER_BUFFER: usize = 32 * 1024;
 
 impl RepoHub {
     /// With the real git and the default clock.
@@ -352,7 +393,7 @@ impl Drop for RepoHub {
             // Bounded, as every wait here: the hub's thread only ever waits on its condvar.
             super::fs_watch::join_within(t, Duration::from_secs(5));
         }
-        let ids: Vec<WatchId> = self.core.lock().wts.values_mut().flat_map(|w| std::mem::take(&mut w.watches)).collect();
+        let ids: Vec<WatchId> = self.core.lock().wts.values_mut().flat_map(Wt::take_watches).collect();
         for id in ids {
             self.fs.remove(id);
         }
@@ -462,11 +503,16 @@ impl Core {
         }
         let in_window = triggers.iter().filter(|&&at| now.saturating_duration_since(at) < t.storm_window).count();
         let last = triggers.back().copied();
+        let was = h.storm.on;
         if !h.storm.on && in_window > t.storm_triggers {
             h.storm.on = true;
             self.stats.storms.fetch_add(1, Ordering::Relaxed);
         } else if h.storm.on && last.is_none_or(|at| now.saturating_duration_since(at) >= t.storm_calm) {
             h.storm.on = false;
+        }
+        if h.storm.on != was {
+            // Each storm's backoff starts from its own statuses.
+            h.wts.values_mut().for_each(|w| w.unchanged = 0);
         }
         if h.storm.on {
             soon(last.map_or(now, |at| at + t.storm_calm)); // to end it on time
@@ -496,6 +542,10 @@ impl Core {
                 continue;
             }
             w.idle_since = None;
+            if shown && !w.was_shown {
+                w.unchanged = 0; // shown now: its storm gap as short as it goes
+            }
+            w.was_shown = shown;
             if !active || w.busy {
                 continue; // minimized: nothing runs, its changes wait
             }
@@ -512,11 +562,13 @@ impl Core {
             if let Some(p) = w.pending {
                 let quiet = p.last + if p.fast { t.state_debounce } else { t.debounce };
                 let mut due = quiet.min(p.first + t.max_wait);
-                // A storm spaces statuses out, never a conflict's (a state file's change).
+                // A storm spaces statuses out, never a conflict's (a state file's change), and
+                // further while they come back unchanged.
+                let backoff = 2u32.saturating_pow(w.unchanged).clamp(1, t.storm_backoff.max(1));
                 let gap = match (storm && !p.fast, shown) {
                     (false, _) => t.min_gap,
-                    (true, true) => t.storm_gap,
-                    (true, false) => t.storm_gap * busy_others,
+                    (true, true) => t.storm_gap * backoff,
+                    (true, false) => t.storm_gap * busy_others * backoff,
                 };
                 if let Some(last) = w.last_run {
                     due = due.max(last + gap);
@@ -531,7 +583,8 @@ impl Core {
                 w.pending = None;
                 w.busy = true;
                 let place = w.place.clone();
-                self.spawn(h, fs, Job::Status { key, place });
+                let rescan = std::mem::take(&mut w.rescan);
+                self.spawn(h, fs, Job::Status { key, place, rescan });
                 continue;
             }
             // The safety poll: a file time read, a spawn only if it moved.
@@ -552,10 +605,10 @@ impl Core {
             }
         }
         for key in gone {
-            if let Some(w) = h.wts.remove(&key) {
+            if let Some(mut w) = h.wts.remove(&key) {
                 // Removed by the caller once the hub is unlocked: a watch thread may be waiting
                 // for the hub in a callback, and a remove waits for that thread.
-                stale.extend(w.watches);
+                stale.extend(w.take_watches());
                 self.stats.stopped.fetch_add(1, Ordering::Relaxed);
             }
             h.folders.retain(|_, f| *f != Folder::In(key.clone()));
@@ -598,13 +651,27 @@ impl Core {
                 self.cv.notify_all();
             }
             Job::Start { key, place } => {
-                let filters = self.filters(&place);
+                let (root_filter, common) = self.filters(&place);
                 let mut ids = Vec::new();
-                for (dir, filter) in filters {
-                    let core = Arc::clone(self);
-                    let k = key.clone();
-                    let added = fs.add(&dir, Box::new(move |rel: &str| filter.classify(rel)), Box::new(move |bits| core.event(&k, bits)));
-                    if let Ok(id) = added {
+                let mut tree = Vec::new();
+                match super::tree(&root_filter, |rel| list_dirs(&place.root.join(rel))) {
+                    Some(specs) => {
+                        for (rel, recursive) in specs {
+                            if let Ok(id) = self.add_tree_watch(fs, &key, &place.root, &rel, recursive, &root_filter) {
+                                tree.push((rel, id));
+                            }
+                        }
+                    }
+                    None => {
+                        let (core, k, f) = (Arc::clone(self), key.clone(), root_filter.clone());
+                        if let Ok(id) = fs.add(&place.root, Box::new(move |rel: &str| f.classify(rel)), Box::new(move |bits| core.event(&k, None, bits))) {
+                            ids.push(id);
+                        }
+                    }
+                }
+                if let Some((dir, filter)) = common {
+                    let (core, k) = (Arc::clone(self), key.clone());
+                    if let Ok(id) = fs.add(&dir, Box::new(move |rel: &str| filter.classify(rel)), Box::new(move |bits| core.event(&k, None, bits))) {
                         ids.push(id);
                     }
                 }
@@ -613,6 +680,8 @@ impl Core {
                     let mut h = self.lock();
                     if let Some(w) = h.wts.get_mut(&key) {
                         w.watches = std::mem::take(&mut ids);
+                        w.root_filter = (!tree.is_empty()).then_some(root_filter);
+                        w.tree = std::mem::take(&mut tree);
                         w.started = true;
                         true
                     } else {
@@ -621,7 +690,7 @@ impl Core {
                     }
                 };
                 if !kept {
-                    for id in ids {
+                    for id in ids.into_iter().chain(tree.into_iter().map(|(_, id)| id)) {
                         fs.remove(id);
                     }
                     self.cv.notify_all();
@@ -630,23 +699,82 @@ impl Core {
                 // Its first status, at once (in the same slot).
                 self.status(&key, &place);
             }
-            Job::Status { key, place } => self.status(&key, &place),
+            Job::Status { key, place, rescan } => {
+                if rescan {
+                    self.rescan(fs, &key, &place);
+                }
+                self.status(&key, &place);
+            }
         }
     }
 
-    /// The watches a worktree needs: its folder (with its git folder when that is inside it), and
-    /// the common git folder for one whose own is elsewhere (a linked worktree).
-    fn filters(&self, place: &Place) -> Vec<(PathBuf, Filter)> {
+    /// The root's filter, and the common git folder's watch for a worktree whose own is elsewhere
+    /// (a linked worktree).
+    fn filters(&self, place: &Place) -> (Filter, Option<(PathBuf, Filter)>) {
         let ignored_top = self.ignored_top(&place.root);
         let git_inside = place.git_dir_in(&place.root);
-        let mut out = vec![(place.root.clone(), Filter { git_inside: git_inside.clone(), ignored_top, ..Default::default() })];
-        if git_inside.is_none() {
-            match place.git_dir_in(&place.common) {
-                Some(own) => out.push((place.common.clone(), Filter { git_only: true, common_own: Some(own), ..Default::default() })),
-                None => out.push((place.git_dir.clone(), Filter { git_only: true, common_own: Some(String::new()), ..Default::default() })),
+        let root = Filter { git_inside: git_inside.clone(), ignored_top, ..Default::default() };
+        let common = git_inside.is_none().then(|| match place.git_dir_in(&place.common) {
+            Some(own) => (place.common.clone(), Filter { git_only: true, common_own: Some(own), ..Default::default() }),
+            None => (place.git_dir.clone(), Filter { git_only: true, common_own: Some(String::new()), ..Default::default() }),
+        });
+        (root, common)
+    }
+
+    /// One watch of the root's tree: `rel` (relative to `root`), its events classified as the
+    /// root's would be.
+    fn add_tree_watch(self: &Arc<Self>, fs: &Arc<FsWatcher>, key: &str, root: &Path, rel: &str, recursive: bool, filter: &Filter) -> std::io::Result<WatchId> {
+        let (f, prefix) = (filter.clone(), rel.to_owned());
+        let classify: Classify = Box::new(move |p: &str| if prefix.is_empty() { f.classify(p) } else { f.classify(&format!("{prefix}\\{p}")) });
+        let (core, k, path) = (Arc::clone(self), key.to_owned(), rel.to_owned());
+        let on_change: OnChange = Box::new(move |bits| core.event(&k, Some((&path, !recursive)), bits));
+        let buffer = match (recursive, filter.git_inside.as_deref().is_some_and(|g| rel.eq_ignore_ascii_case(g))) {
+            (false, _) => CONTAINER_BUFFER,
+            (true, false) => FOLDER_BUFFER,
+            (true, true) => super::fs_watch::BUFFER,
+        };
+        fs.add_with(&root.join(rel), Options { recursive, buffer: Some(buffer) }, classify, on_change)
+    }
+
+    /// Lists the root's tree again (a folder of it came or went): watches the folders that are new
+    /// and the ones whose watch died, and stops those whose folder is gone. Before the status, so
+    /// what changed in a new folder before its watch began is in that status, and what changes
+    /// after is seen.
+    fn rescan(self: &Arc<Self>, fs: &Arc<FsWatcher>, key: &str, place: &Place) {
+        let (filter, have, dead) = {
+            let mut h = self.lock();
+            let Some(w) = h.wts.get_mut(key) else { return };
+            let Some(f) = w.root_filter.clone() else { return };
+            (f, w.tree.clone(), std::mem::take(&mut w.dead))
+        };
+        self.stats.rescans.fetch_add(1, Ordering::Relaxed);
+        // A listing that fails now (or has grown past the most): what is watched stays.
+        let Some(want) = super::tree(&filter, |rel| list_dirs(&place.root.join(rel))) else { return };
+        let is_dead = |rel: &str| dead.iter().any(|d| d.eq_ignore_ascii_case(rel));
+        let wanted = |rel: &str| want.iter().any(|(r, _)| r.eq_ignore_ascii_case(rel));
+        let stop: Vec<(String, WatchId)> = have.iter().filter(|(r, _)| !wanted(r) || is_dead(r)).cloned().collect();
+        let mut added = Vec::new();
+        for (rel, recursive) in want.iter().filter(|(r, _)| is_dead(r) || !have.iter().any(|(h, _)| h.eq_ignore_ascii_case(r))) {
+            if let Ok(id) = self.add_tree_watch(fs, key, &place.root, rel, *recursive, &filter) {
+                added.push((rel.clone(), id));
             }
         }
-        out
+        for (_, id) in &stop {
+            fs.remove(*id);
+        }
+        let mut h = self.lock();
+        match h.wts.get_mut(key) {
+            Some(w) => {
+                w.tree.retain(|(_, id)| !stop.iter().any(|(_, s)| s == id));
+                w.tree.extend(added);
+            }
+            None => {
+                drop(h);
+                for (_, id) in added {
+                    fs.remove(id);
+                }
+            }
+        }
     }
 
     /// The worktree's top-level folders its repository ignores (one `check-ignore`), lower case.
@@ -700,6 +828,7 @@ impl Core {
                 w.last_check = Instant::now();
                 w.times = before;
                 let same = matches!((&w.result, &state), (Some(Some(a)), Some(b)) if same_but_time(a, b)) || matches!((&w.result, &state), (Some(None), None));
+                w.unchanged = if same { w.unchanged.saturating_add(1) } else { 0 };
                 w.result = Some(state.clone());
                 !same
             }
@@ -712,9 +841,18 @@ impl Core {
         self.cv.notify_all();
     }
 
-    /// A change notice from a watch of worktree `key` (on the watch thread).
-    fn event(&self, key: &str, bits: u32) {
-        note(&mut self.lock(), key, bits, self.timing.min_gap);
+    /// A change notice from a watch of worktree `key` (on the watch thread). `tree`: the watch is
+    /// one of the root's tree, at this path, and holds folders the others watch (not recursive).
+    fn event(&self, key: &str, tree: Option<(&str, bool)>, bits: u32) {
+        let mut h = self.lock();
+        if let (Some((path, container)), Some(w)) = (tree, h.wts.get_mut(key)) {
+            if bits & GONE != 0 {
+                w.dead.push(path.to_owned());
+            }
+            w.rescan |= container || bits & GONE != 0;
+        }
+        note(&mut h, key, bits, self.timing.min_gap);
+        drop(h);
         self.cv.notify_all();
     }
 }
@@ -735,6 +873,10 @@ impl Wt {
             place,
             started: false,
             watches: Vec::new(),
+            tree: Vec::new(),
+            root_filter: None,
+            rescan: false,
+            dead: Vec::new(),
             result: None,
             pending: None,
             busy: false,
@@ -743,8 +885,31 @@ impl Wt {
             last_check: Instant::now(),
             idle_since: None,
             last_trigger: None,
+            unchanged: 0,
+            was_shown: false,
         }
     }
+
+    /// Every watch of it, taken (to remove once the hub is unlocked).
+    fn take_watches(&mut self) -> Vec<WatchId> {
+        let mut ids = std::mem::take(&mut self.watches);
+        ids.extend(std::mem::take(&mut self.tree).into_iter().map(|(_, id)| id));
+        ids
+    }
+}
+
+/// The folders in `dir` (not the links to one: Windows' recursive watch never follows them
+/// either), at most one more than [`super::TREE_MAX`]; `None` if it cannot be listed.
+fn list_dirs(dir: &Path) -> Option<Vec<String>> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    Some(
+        entries
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .take(super::TREE_MAX + 1)
+            .collect(),
+    )
 }
 
 fn run(core: &Arc<Core>, fs: &Arc<FsWatcher>) {
@@ -755,6 +920,7 @@ fn run(core: &Arc<Core>, fs: &Arc<FsWatcher>) {
             return;
         }
         let now = Instant::now();
+        core.stats.steps.fetch_add(1, Ordering::Relaxed);
         let next = core.step(&mut h, fs, now, &mut stale);
         if !stale.is_empty() {
             drop(h);
@@ -786,6 +952,8 @@ mod tests {
         places: Mutex<HashMap<String, String>>,
         statuses: Mutex<HashMap<String, String>>,
         calls: Mutex<Vec<String>>,
+        /// Each status's worktree (folded) and when it ran.
+        statuses_at: Mutex<Vec<(String, Instant)>>,
         delay: Mutex<Duration>,
         running: AtomicUsize,
         peak: AtomicUsize,
@@ -806,6 +974,9 @@ mod tests {
             };
             self.calls.lock().unwrap().push(name.to_owned());
             let k = fold(repo);
+            if matches!(call, Call::Status) {
+                self.statuses_at.lock().unwrap().push((k.clone(), Instant::now()));
+            }
             match call {
                 Call::Where => self.places.lock().unwrap().get(&k).map(|s| s.clone().into_bytes()),
                 Call::CheckIgnore => Some(Vec::new()),
@@ -818,6 +989,12 @@ mod tests {
     impl FakeGit {
         fn count(&self, name: &str) -> usize {
             self.calls.lock().unwrap().iter().filter(|c| *c == name).count()
+        }
+
+        /// When the statuses of the worktree at `root` ran.
+        fn statuses_of(&self, root: &Path) -> Vec<Instant> {
+            let k = fold(root);
+            self.statuses_at.lock().unwrap().iter().filter(|(r, _)| *r == k).map(|(_, at)| *at).collect()
         }
     }
 
@@ -859,6 +1036,7 @@ mod tests {
             storm_triggers: 4,
             storm_calm: Duration::from_millis(500),
             storm_gap: Duration::from_millis(300),
+            storm_backoff: 4,
         }
     }
 
@@ -953,6 +1131,243 @@ mod tests {
         assert!(ran + 2 >= edits, "{ran} statuses for {edits} edits: one worktree was held back");
     }
 
+    /// Edits every root in `roots` every 100 ms on a thread of its own until the flag is set.
+    fn edit_in_background(roots: &[&Path]) -> (Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<()>) {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let roots: Vec<PathBuf> = roots.iter().map(|r| r.to_path_buf()).collect();
+        let s = Arc::clone(&stop);
+        let t = std::thread::spawn(move || {
+            let refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
+            // Bounded: 20 s at most, whatever the test does.
+            let end = Instant::now() + Duration::from_secs(20);
+            while !s.load(Ordering::SeqCst) && Instant::now() < end {
+                edit(&refs, Duration::from_millis(100), Duration::from_millis(100));
+            }
+        });
+        (stop, t)
+    }
+
+    /// B3's cost: each status is a git spawn, and in a storm whose statuses all come back the same
+    /// (agents rewriting the same files) each worktree's gap doubles, up to 4 times. Five worktrees
+    /// for 4 s, the first shown, storm gap 200 ms: without the backoff the shown one runs about 20
+    /// statuses (one every 200 ms) and each other about 5 (800 ms), 40 in all; with it about 7 and
+    /// 3, about 19. The shown one is still refreshed, and every other one at least once.
+    #[test]
+    fn unchanged_statuses_in_a_storm_back_off() {
+        let git = Arc::new(FakeGit::default());
+        let rs: Vec<_> = (0..5).map(|_| repo(&git)).collect();
+        let h = hub(&git, Timing { storm_gap: Duration::from_millis(200), ..fast() });
+        let b = backlog();
+        for r in &rs {
+            h.watch(&b, &path_of(r)).unwrap();
+        }
+        h.view(&b, Some(path_of(&rs[0]).as_str()), false);
+        until("five first statuses", || (git.count("status") == 5).then_some(()));
+        let before: Vec<usize> = rs.iter().map(|r| git.statuses_of(r.path()).len()).collect();
+        let roots: Vec<&Path> = rs.iter().map(|r| r.path()).collect();
+        edit(&roots, Duration::from_millis(100), Duration::from_secs(4));
+        assert!(h.stats().storms.load(Ordering::SeqCst) >= 1, "no storm: this test has no teeth");
+        let ran: Vec<usize> = rs.iter().zip(&before).map(|(r, b)| git.statuses_of(r.path()).len() - b).collect();
+        let total: usize = ran.iter().sum();
+        assert!(total <= 28, "{total} statuses in 4 s of a storm that changed nothing ({ran:?}): no backoff");
+        assert!(ran[0] >= 3, "the shown worktree was refreshed {} times in 4 s of a storm", ran[0]);
+        assert!(ran[1..].iter().all(|&n| n >= 1), "a busy worktree got no status in 4 s: {ran:?}");
+    }
+
+    /// A status that changed something brings the shown worktree's storm gap back to its least, at
+    /// once: the one after it comes at the storm gap (400 ms, about 500 ms with the debounce), not
+    /// at the backed-off 1.6 s.
+    #[test]
+    fn a_changed_status_ends_the_backoff() {
+        let git = Arc::new(FakeGit::default());
+        let rs: Vec<_> = (0..5).map(|_| repo(&git)).collect();
+        let h = hub(&git, Timing { storm_gap: Duration::from_millis(400), ..fast() });
+        let b = backlog();
+        for r in &rs {
+            h.watch(&b, &path_of(r)).unwrap();
+        }
+        let shown = rs[0].path();
+        h.view(&b, Some(path_of(&rs[0]).as_str()), false);
+        until("five first statuses", || (git.count("status") == 5).then_some(()));
+        let roots: Vec<&Path> = rs.iter().map(|r| r.path()).collect();
+        let n0 = git.statuses_of(shown).len();
+        let (stop, editor) = edit_in_background(&roots);
+        // Three unchanged statuses in the storm (400 ms, 800 ms, 1.6 s apart): backed off to 4.
+        until_within("three of its statuses in the storm", Duration::from_secs(10), || (git.statuses_of(shown).len() >= n0 + 3).then_some(()));
+        std::thread::sleep(Duration::from_millis(50)); // the third's bookkeeping
+        set_status(&git, shown, 1);
+        let n = git.statuses_of(shown).len();
+        let changed = until_within("the changed status", Duration::from_secs(5), || git.statuses_of(shown).get(n).copied());
+        let next = until_within("the status after it", Duration::from_secs(5), || git.statuses_of(shown).get(n + 1).copied());
+        let storm = h.core.lock().storm.on;
+        stop.store(true, Ordering::SeqCst);
+        editor.join().unwrap();
+        assert!(storm, "the storm ended: this test has no teeth");
+        let backed_off = changed - git.statuses_of(shown)[n - 1];
+        assert!(backed_off >= Duration::from_millis(1200), "{backed_off:?} before the changed status: never backed off, no teeth");
+        assert!(next - changed < Duration::from_millis(1100), "{:?} after a status that changed something: still backed off", next - changed);
+    }
+
+    /// A worktree that becomes the shown one is refreshed at the shown gap, whatever it had backed
+    /// off to as one of the others: its next status within about 500 ms of its last, not 1.6 s.
+    #[test]
+    fn a_worktree_shown_in_a_storm_ends_its_backoff() {
+        let git = Arc::new(FakeGit::default());
+        let rs: Vec<_> = (0..5).map(|_| repo(&git)).collect();
+        // Others' gap 400 ms x 4 busy, backed off to 6.4 s; the shown one's 400 ms.
+        let h = hub(&git, Timing { storm_gap: Duration::from_millis(400), ..fast() });
+        let b = backlog();
+        for r in &rs {
+            h.watch(&b, &path_of(r)).unwrap();
+        }
+        h.view(&b, Some(path_of(&rs[0]).as_str()), false);
+        until("five first statuses", || (git.count("status") == 5).then_some(()));
+        let roots: Vec<&Path> = rs.iter().map(|r| r.path()).collect();
+        let other = rs[1].path();
+        let n0 = git.statuses_of(other).len();
+        let (stop, editor) = edit_in_background(&roots);
+        // Two unchanged statuses of it in the storm (1.6 s, 3.2 s apart): backed off to 4 (6.4 s
+        // as one of the others, 1.6 s as the shown one). Shown just after the second.
+        until_within("two of its statuses in the storm", Duration::from_secs(10), || (git.statuses_of(other).len() >= n0 + 2).then_some(()));
+        std::thread::sleep(Duration::from_millis(50)); // the second's bookkeeping
+        let last = *git.statuses_of(other).last().unwrap();
+        h.view(&b, Some(path_of(&rs[1]).as_str()), false);
+        let next = until_within("its status as the shown one", Duration::from_secs(10), || git.statuses_of(other).get(n0 + 2).copied());
+        let storm = h.core.lock().storm.on;
+        stop.store(true, Ordering::SeqCst);
+        editor.join().unwrap();
+        assert!(storm, "the storm ended: this test has no teeth");
+        assert!(next - last < Duration::from_millis(1100), "{:?} between its statuses once shown: still backed off", next - last);
+    }
+
+    /// The A1 lead: a tab in a folder that is in no repository (the user's profile, say) costs the
+    /// watcher one `rev-parse`, and then nothing at all, however busy the folder: no watch, no file
+    /// event, no wake of the hub's thread, no git run, and the Spy's edit hints for files in it run
+    /// nothing either.
+    #[test]
+    fn a_busy_folder_in_no_repository_costs_nothing() {
+        let git = Arc::new(FakeGit::default());
+        let d = tempfile::tempdir().unwrap();
+        let h = hub(&git, fast());
+        let b = backlog();
+        h.watch(&b, &path_of(&d)).unwrap();
+        h.view(&b, Some(path_of(&d).as_str()), false);
+        assert!(first_repo(&b)["repo"].is_null());
+        std::thread::sleep(Duration::from_millis(100)); // the resolve's own wakes
+        let steps = h.stats().steps.load(Ordering::SeqCst);
+        let calls = git.calls.lock().unwrap().len();
+        for i in 0..500 {
+            let f = d.path().join(format!("busy-{}.jsonl", i % 50));
+            std::fs::write(&f, format!("{i}\n")).unwrap();
+            h.touched(&f);
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(h.worktrees(), 0);
+        assert_eq!(h.counters().events.load(Ordering::SeqCst), 0, "a file event from a folder in no repository");
+        assert_eq!(h.counters().wakes.load(Ordering::SeqCst), 0);
+        assert_eq!(git.calls.lock().unwrap().len(), calls, "a git run for a folder in no repository");
+        assert_eq!(git.count("where"), 1);
+        assert_eq!(h.stats().steps.load(Ordering::SeqCst), steps, "the hub woke for writes in a folder in no repository");
+    }
+
+    /// B3's build and Claude Code's worktrees inside a main checkout: writes under `target\`,
+    /// `node_modules\` and `.claude\worktrees\<x>\` are never queued for the watcher (not one file
+    /// event, where one recursive watch of the root got every one of them to drop), while a write
+    /// in `src\`, in `.claude\` itself and in another folder of `.claude\` each run a status.
+    #[test]
+    fn a_build_and_nested_worktrees_queue_no_events() {
+        let git = Arc::new(FakeGit::default());
+        let r = repo(&git);
+        let p = r.path();
+        let busy = [p.join("target").join("debug"), p.join("node_modules").join(".pnpm").join("pkg"), p.join(".claude").join("worktrees").join("wt1").join("target"), p.join(".claude").join("worktrees").join("wt1").join("src")];
+        for d in &busy {
+            std::fs::create_dir_all(d).unwrap();
+            for i in 0..20 {
+                std::fs::write(d.join(format!("o{i}.bin")), "x").unwrap();
+            }
+        }
+        std::fs::create_dir_all(p.join(".claude").join("commands")).unwrap();
+        std::fs::write(p.join(".claude").join("settings.json"), "{}").unwrap();
+        let h = hub(&git, fast());
+        let b = backlog();
+        h.watch(&b, &path_of(&r)).unwrap();
+        first_repo(&b);
+        std::thread::sleep(Duration::from_millis(200)); // the first status's tail
+        let (events, statuses) = (h.counters().events.load(Ordering::SeqCst), git.count("status"));
+        for i in 0..400 {
+            std::fs::write(busy[i % 4].join(format!("o{}.bin", i % 20)), format!("{i}")).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let seen = h.counters().events.load(Ordering::SeqCst) - events;
+        assert_eq!(seen, 0, "{seen} file events for 400 writes under target\\, node_modules\\ and .claude\\worktrees\\");
+        assert_eq!(git.count("status"), statuses);
+        for (i, f) in [p.join("src").join("a.rs"), p.join(".claude").join("settings.json"), p.join(".claude").join("commands").join("go.md")].iter().enumerate() {
+            std::fs::write(f, "y").unwrap();
+            until(&format!("a status for {}", f.display()), || (git.count("status") > statuses + i).then_some(()));
+        }
+    }
+
+    /// A top-level folder made after the watch began is watched once the status its making ran
+    /// has listed the root again: a later rewrite of a file in it (which changes no folder's time)
+    /// still runs a status. One the filter drops (a `target\` made by a first build) is not: its
+    /// files queue nothing.
+    #[test]
+    fn a_folder_made_after_the_watch_began_is_watched() {
+        let git = Arc::new(FakeGit::default());
+        let r = repo(&git);
+        let p = r.path();
+        let h = hub(&git, fast());
+        let b = backlog();
+        h.watch(&b, &path_of(&r)).unwrap();
+        first_repo(&b);
+        let statuses = git.count("status");
+        std::fs::create_dir(p.join("newdir")).unwrap();
+        std::fs::write(p.join("newdir").join("a.rs"), "1").unwrap();
+        until("the new folder's status", || (git.count("status") > statuses && h.stats().rescans.load(Ordering::SeqCst) >= 1).then_some(()));
+        std::thread::sleep(Duration::from_millis(300)); // past its gap, and the folder's own records
+        let statuses = git.count("status");
+        // Written in place (no truncation, which Windows reports as a change of the folder too).
+        std::io::Write::write_all(&mut std::fs::OpenOptions::new().write(true).open(p.join("newdir").join("a.rs")).unwrap(), b"2").unwrap();
+        until("a status for the rewrite in the new folder", || (git.count("status") > statuses).then_some(()));
+        std::thread::sleep(Duration::from_millis(300));
+        // A first build: `target\` made, then filled and refilled.
+        let (events, statuses) = (h.counters().events.load(Ordering::SeqCst), git.count("status"));
+        let t = p.join("target").join("debug");
+        std::fs::create_dir_all(&t).unwrap();
+        for i in 0..200 {
+            std::fs::write(t.join(format!("o{}.rlib", i % 20)), format!("{i}")).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let seen = h.counters().events.load(Ordering::SeqCst) - events;
+        assert!(seen <= 2, "{seen} file events for a build in a target\\ made after the watch began");
+        assert_eq!(git.count("status"), statuses, "a build in a new target\\ ran a status");
+    }
+
+    /// A watched top-level folder renamed to one the filter drops (`src` to `target`): its watch,
+    /// which follows the folder, is stopped, so writes there run no status.
+    #[test]
+    fn a_folder_renamed_to_a_dropped_name_is_no_longer_watched() {
+        let git = Arc::new(FakeGit::default());
+        let r = repo(&git);
+        let p = r.path();
+        std::fs::write(p.join("src").join("a.rs"), "1").unwrap();
+        let h = hub(&git, fast());
+        let b = backlog();
+        h.watch(&b, &path_of(&r)).unwrap();
+        first_repo(&b);
+        let statuses = git.count("status");
+        std::fs::rename(p.join("src"), p.join("target")).unwrap();
+        until("the rename's status", || (git.count("status") > statuses && h.stats().rescans.load(Ordering::SeqCst) >= 1).then_some(()));
+        std::thread::sleep(Duration::from_millis(400));
+        let statuses = git.count("status");
+        for i in 0..50 {
+            std::fs::write(p.join("target").join("a.rs"), format!("{i}")).unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(git.count("status"), statuses, "writes in the renamed folder (now target\\) ran a status");
+    }
+
     fn hub(git: &Arc<FakeGit>, timing: Timing) -> RepoHub {
         RepoHub::with(Arc::clone(git) as Arc<dyn Git>, Arc::new(|_: &Path| false), timing)
     }
@@ -966,8 +1381,12 @@ mod tests {
         b.take_control().iter().map(|t| serde_json::from_str::<Value>(t).unwrap()).filter(|v| v["type"] == "repo").collect()
     }
 
-    fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
-        let deadline = Instant::now() + Duration::from_secs(5);
+    fn until<T>(what: &str, f: impl FnMut() -> Option<T>) -> T {
+        until_within(what, Duration::from_secs(5), f)
+    }
+
+    fn until_within<T>(what: &str, limit: Duration, mut f: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + limit;
         loop {
             if let Some(v) = f() {
                 return v;
@@ -1137,7 +1556,7 @@ mod tests {
         assert_eq!(h.stats().polls.load(Ordering::SeqCst), h.stats().polls_skipped.load(Ordering::SeqCst));
         assert_eq!(git.calls.lock().unwrap().len(), calls, "a git run with nothing changed");
         // A missed event: HEAD's time moved with no notice (its watches stopped to make sure).
-        let ids: Vec<WatchId> = h.core.lock().wts.values_mut().flat_map(|w| std::mem::take(&mut w.watches)).collect();
+        let ids: Vec<WatchId> = h.core.lock().wts.values_mut().flat_map(Wt::take_watches).collect();
         for id in ids {
             h.fs.remove(id);
         }

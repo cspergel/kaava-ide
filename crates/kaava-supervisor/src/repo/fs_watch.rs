@@ -3,8 +3,9 @@
 //! notification only says that something changed: a `cargo build` writing thousands of files into
 //! `target\` would wake it thousands of times.
 //!
-//! - `ReadDirectoryChangesW` with overlapped I/O on each watched folder, recursive, into a buffer
-//!   of its own (64 KiB by default: the most a network folder takes).
+//! - `ReadDirectoryChangesW` with overlapped I/O on each watched folder, recursive (or, with
+//!   [`Options`], only the folder's own entries), into a buffer of its own (64 KiB by default: the
+//!   most a network folder takes). What a watch does not cover Windows never queues for it.
 //! - One thread waits on up to [`PER_THREAD`] watches (`WaitForMultipleObjects` takes 64 handles,
 //!   one is the thread's own control event); more watches start another thread.
 //! - Each event's path, relative to the watched folder, goes through the watch's `classify` before
@@ -65,6 +66,23 @@ pub type Classify = Box<dyn Fn(&str) -> u32 + Send>;
 /// Called on the watch thread with the union of a read's kept bits (never 0).
 pub type OnChange = Box<dyn Fn(u32) + Send>;
 
+/// How one watch reads (see [`FsWatcher::add_with`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    /// Everything under the folder (the default), or only its own entries: its files, and its
+    /// subfolders' names and times, not what is in them.
+    pub recursive: bool,
+    /// This watch's buffer, in bytes (clamped as [`FsWatcher::with_buffer`]'s); `None`: the
+    /// watcher's own.
+    pub buffer: Option<usize>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { recursive: true, buffer: None }
+    }
+}
+
 /// What the watches saw, for tests and the harness: every event Windows sent, the events a filter
 /// kept, the `on_change` calls, and the overflows.
 #[derive(Debug, Default)]
@@ -118,6 +136,11 @@ impl FsWatcher {
     /// Watches `dir` and everything under it. The first read is armed before it returns, so a
     /// change made after it is seen. An error if `dir` cannot be opened (it does not exist, say).
     pub fn add(&self, dir: &Path, classify: Classify, on_change: OnChange) -> io::Result<WatchId> {
+        self.add_with(dir, Options::default(), classify, on_change)
+    }
+
+    /// [`add`](Self::add), with this watch's own [`Options`].
+    pub fn add_with(&self, dir: &Path, opts: Options, classify: Classify, on_change: OnChange) -> io::Result<WatchId> {
         let handle = open_dir(dir)?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let mut threads = self.threads.lock().unwrap();
@@ -129,7 +152,8 @@ impl FsWatcher {
             }
         };
         let (tx, rx) = mpsc::channel();
-        let watch = Watch::new(handle, self.buffer, classify, on_change)?;
+        let bytes = opts.buffer.map_or(self.buffer, |b| b.clamp(64, BUFFER));
+        let watch = Watch::new(handle, bytes, opts.recursive, classify, on_change)?;
         threads[thread].command(Cmd::Add(id, Box::new(watch), tx));
         threads[thread].count += 1;
         drop(threads);
@@ -228,6 +252,8 @@ struct Watch {
     ov: Box<OVERLAPPED>,
     /// `u32`s: the records are DWORD-aligned.
     buf: Box<[u32]>,
+    /// Its whole tree, or only its own entries.
+    recursive: bool,
     classify: Classify,
     on_change: OnChange,
     /// Its read is pending (armed and not completed or cancelled).
@@ -241,7 +267,7 @@ struct Watch {
 unsafe impl Send for Watch {}
 
 impl Watch {
-    fn new(dir: Handle, bytes: usize, classify: Classify, on_change: OnChange) -> io::Result<Self> {
+    fn new(dir: Handle, bytes: usize, recursive: bool, classify: Classify, on_change: OnChange) -> io::Result<Self> {
         let event = match new_event() {
             Ok(e) => e,
             Err(e) => {
@@ -251,7 +277,7 @@ impl Watch {
             }
         };
         let ov = Box::new(OVERLAPPED { hEvent: event.0, ..Default::default() });
-        Ok(Self { dir: dir.0, ov, buf: vec![0u32; bytes / 4].into_boxed_slice(), classify, on_change, pending: false, dead: false })
+        Ok(Self { dir: dir.0, ov, buf: vec![0u32; bytes / 4].into_boxed_slice(), recursive, classify, on_change, pending: false, dead: false })
     }
 
     /// Arms the next read. False if it cannot be (the folder is gone).
@@ -262,7 +288,7 @@ impl Watch {
         // SAFETY: the buffer and the OVERLAPPED are boxed and live until the read has completed or
         // been cancelled and waited for (`close`).
         let ok = unsafe {
-            ReadDirectoryChangesW(self.dir, self.buf.as_mut_ptr().cast(), (self.buf.len() * 4) as u32, 1, filter, std::ptr::null_mut(), &mut *self.ov, None)
+            ReadDirectoryChangesW(self.dir, self.buf.as_mut_ptr().cast(), (self.buf.len() * 4) as u32, i32::from(self.recursive), filter, std::ptr::null_mut(), &mut *self.ov, None)
         };
         // SAFETY: reads the calling thread's last error.
         self.pending = ok != 0 || unsafe { GetLastError() } == ERROR_IO_PENDING;
@@ -551,6 +577,36 @@ mod tests {
         assert!(seen.lock().unwrap().iter().any(|p| p == ".git\\refs"), "{:?}", seen.lock().unwrap());
     }
 
+    /// A watch of a folder's own entries gets its files and its subfolders' names, never a record
+    /// from inside a subfolder: a folder's 300 writes reach no filter at all.
+    #[test]
+    fn a_watch_of_its_own_entries_never_sees_inside_a_subfolder() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("target").join("debug");
+        std::fs::create_dir_all(&sub).unwrap();
+        for i in 0..30 {
+            std::fs::write(sub.join(format!("o{i}.rlib")), b"x").unwrap();
+        }
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let s = Arc::clone(&seen);
+        let w = FsWatcher::new();
+        let opts = Options { recursive: false, buffer: Some(4096) };
+        let classify: Classify = Box::new(move |p: &str| {
+            s.lock().unwrap().push(p.to_owned());
+            1
+        });
+        let _id = w.add_with(dir.path(), opts, classify, Box::new(|_: u32| {})).unwrap();
+        for i in 0..300 {
+            std::fs::write(sub.join(format!("o{}.rlib", i % 30)), format!("{i}")).unwrap();
+        }
+        std::fs::write(dir.path().join("README.md"), b"x").unwrap();
+        until("the top-level file's event", || seen.lock().unwrap().iter().any(|p| p == "README.md"));
+        std::thread::sleep(Duration::from_millis(200));
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().all(|p| !p.contains('\\')), "a record from inside a subfolder: {seen:?}");
+        assert!(seen.len() <= 6, "{} records for one top-level write: {seen:?}", seen.len());
+    }
+
     /// A burst that overflows a tiny buffer wakes it with OVERFLOW (R9): never silently lost.
     #[test]
     fn an_overflow_wakes_it_as_everything_changed() {
@@ -643,6 +699,9 @@ mod tests {
         let w = FsWatcher::new();
         let (_id, bits, _wakes) = watch(&w, &dir);
         std::fs::remove_dir(&dir).unwrap();
+        // Its name is free at once, while the watch still holds the handle: a folder deleted and
+        // made again (a checkout) is never refused.
+        std::fs::create_dir(&dir).expect("the deleted folder's name is still held");
         until("GONE", || bits.load(Ordering::SeqCst) & GONE != 0);
     }
 
