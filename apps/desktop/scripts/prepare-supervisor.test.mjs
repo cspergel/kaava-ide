@@ -8,6 +8,8 @@ import {
   buildArgs,
   builtExe,
   installSupervisor,
+  STATUSLINE_INSTALLED,
+  statuslineBuildArgs,
   lockedExe,
   missingConpty,
   samePath,
@@ -262,5 +264,35 @@ describe('supervisorProfile', () => {
     expect(supervisorProfile({}, ['--release'])).toBe('release');
     expect(supervisorProfile({ ...TAURI, TAURI_ENV_DEBUG: 'true' }, ['--release'])).toBe('release');
     expect(supervisorProfile(TAURI, ['--debug'])).toBe('debug');
+  });
+});
+
+describe('the status-line command (kaava-statusline)', () => {
+  it('builds its own exe, not its test stand-in, with the supervisor profile for a release', () => {
+    expect(statuslineBuildArgs(true)).toEqual(['build', '-p', 'kaava-statusline', '--bin', 'kaava-statusline', '--profile', 'release-supervisor']);
+    expect(statuslineBuildArgs(false)).toEqual(['build', '-p', 'kaava-statusline', '--bin', 'kaava-statusline']);
+  });
+
+  it('is installed beside the desktop exe by the same copy, alone', () => {
+    const files = new Map([
+      ['C:\\from\\kaava-statusline.exe', Buffer.from('new')],
+      ['C:\\from\\kaava-supervisor.exe', Buffer.from('sup')],
+    ]);
+    const copies = [];
+    const fs = {
+      makeDir: () => {},
+      readFile: (p) => {
+        if (!files.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        return files.get(p);
+      },
+      removeFile: (p) => files.delete(p),
+      copyFile: (s, d) => {
+        copies.push(d);
+        files.set(d, files.get(s));
+      },
+    };
+    expect(installSupervisor('C:\\from', 'C:\\to', fs, STATUSLINE_INSTALLED)).toEqual({ ok: true, copied: ['kaava-statusline.exe'] });
+    expect(copies).toEqual(['C:\\to\\kaava-statusline.exe']);
+    expect(installSupervisor('C:\\from', 'C:\\to', fs, STATUSLINE_INSTALLED)).toEqual({ ok: true, copied: [] });
   });
 });

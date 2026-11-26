@@ -2150,6 +2150,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kaava-statusline"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "kaava-supervisor"
 version = "0.0.1"
 dependencies = [
@@ -2158,6 +2167,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "kaava-ipc",
+ "kaava-statusline",
  "memchr",
  "rusqlite",
  "serde_json",

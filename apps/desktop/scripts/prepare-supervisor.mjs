@@ -24,6 +24,8 @@ import {
   builtExe,
   installSupervisor,
   missingConpty,
+  STATUSLINE_INSTALLED,
+  statuslineBuildArgs,
   stopWarning,
   supervisorExe,
   supervisorProfile,
@@ -107,6 +109,31 @@ function install() {
   return r;
 }
 
+/**
+ * Builds the status-line command (crates/kaava-statusline) for the same profile and, for a release
+ * build, installs it beside the desktop exe. Nothing of Kaava's runs it (Claude Code runs it,
+ * briefly, only for a user who added it to their own settings), so a failure is reported and fails
+ * the script: run it again.
+ */
+function prepareStatusline() {
+  const r = spawnSync('cargo', [...statuslineBuildArgs(release), ...(process.stderr.isTTY ? ['--color', 'always'] : [])], { cwd: root, stdio: 'inherit' });
+  if (r.error || r.status !== 0) {
+    console.error('prepare-supervisor: could not build kaava-statusline (see above).');
+    return false;
+  }
+  if (!release) return true;
+  const fs = {
+    readFile: (p) => readFileSync(p),
+    makeDir: (p) => mkdirSync(p, { recursive: true }),
+    removeFile: (p) => unlinkSync(p),
+    copyFile: (s, d) => copyFileSync(s, d),
+  };
+  const i = installSupervisor(path.dirname(built), path.dirname(exe), fs, STATUSLINE_INSTALLED);
+  if (i.ok && i.copied.length > 0) console.error(`prepare-supervisor: installed ${i.copied.join(', ')} in ${path.dirname(exe)}`);
+  if (!i.ok) console.error(`prepare-supervisor: could not install ${i.file}: ${i.error}`);
+  return i.ok;
+}
+
 /** Exits: 0 if the supervisor and its bundled ConPTY are in place. */
 function finish(ok) {
   if (!ok) process.exit(1);
@@ -121,7 +148,7 @@ function finish(ok) {
 console.error(`prepare-supervisor: building the ${release ? 'release' : 'debug'} kaava-supervisor (${built})`);
 const first = build();
 const installed = first.ok ? install() : null;
-if (installed?.ok) finish(true);
+if (installed?.ok) finish(prepareStatusline());
 if (installed && !installed.locked) process.exit(1);
 
 const ep = readEndpoint();
@@ -135,4 +162,4 @@ console.error(`\n${stopWarning(step.pid, await countSessions(ep))}\n`);
 // The exe that is locked is the one the supervisor runs (afterLockedExe checked).
 const stopped = spawnSync(installed ? installed.file : built, ['stop'], { stdio: 'inherit' });
 if (stopped.status !== 0) process.exit(stopped.status ?? 1);
-finish(build().ok && install().ok);
+finish(build().ok && install().ok && prepareStatusline());

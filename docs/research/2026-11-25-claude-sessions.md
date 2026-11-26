@@ -281,3 +281,56 @@ For the Spy plan's Task 1 (`docs/plans/2026-11-26-agent-spy-status-bar.md`, huma
 **Task lists:** `TodoWrite` 2 calls in all (`todos[].status`: `pending`, `in_progress`, `completed`); **no `TaskCreate` or `TaskUpdate` call anywhere** (`TaskStop` 157, `TaskOutput` 2), so the Spy's plan comes from `TodoWrite` only, and the task tools wait for a recorded shape.
 
 **Fixtures** (`crates/kaava-supervisor/tests/fixtures/claude-sessions/`, synthetic): `bash-result-ok.jsonl`, `bash-result-failed.jsonl`, `subagent-foreground.jsonl`, listed in its README.
+
+## Appendix: Usage shapes, 2026-11-26
+
+For the quota forecaster's Task 1 (`docs/plans/2026-11-27-quota-forecaster.md`, human checkpoint H-U1, approved): **structure only**, read-only, from the user's existing transcripts: 4 166 `.jsonl` files up to 64 MiB (23 larger skipped).
+
+**Method.** Three throwaway scripts (in the session scratchpad, not committed) opened each file for reading only, with every share flag, and closed it after one read. They printed only:
+- key names, JSON types and counts (a key seen in fewer than 3 files was counted, not named);
+- the values of a fixed list of enum keys (`type`, `subtype`, `error`, `status`, `stop_reason`, `entrypoint`, `service_tier`, `speed`, `inference_geo`, and the rate-limit info's `rateLimitType`, `overageStatus` and `overageDisabledReason`), only when they matched `^[a-z][a-z_]{0,31}$`;
+- version strings, model ids matching `^claude-[a-z0-9-]+$` or `<synthetic>`, HTTP status codes, and the digit count of one timestamp field.
+
+Whether two records' `usage` were equal was computed inside the script; only the count was printed. **No message text, path, project name, id, token count or other value was copied**, and no API-error message text was read at all. No Claude run. The fixtures are synthetic.
+
+**Versions seen:** 2.0.77 (a plugin's bundled SDK), 2.1.306, 2.1.311, 2.1.318, 2.1.322, 2.1.325, 2.1.326, 2.1.330.
+
+**The usage record** is an `assistant` record's `message.usage` (101 493 records in 3 078 files; no other record type has one):
+- **Always:** `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` (ints); `cache_creation` with `ephemeral_5m_input_tokens` and `ephemeral_1h_input_tokens` (ints); `service_tier` (`standard`), `speed` (`standard`), `inference_geo` (`global`; `not_available` on 2.0.77).
+- **2.1.x adds:** `server_tool_use` (`web_search_requests`, `web_fetch_requests`); `iterations` (an array of `{type: "message", input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, cache_creation}`); `output_tokens_details.thinking_tokens`; and `fallback_credit` (always null here; its meaning can't be told from structure).
+- **`message.model`:** `claude-opus-5-5` (88 191), `claude-fable-5-2` (10 459), `claude-haiku-4-5-20251001` (1 628), `claude-opus-4-5-20251101` (1 129), `claude-haiku-5-5` (67), `claude-sonnet-5-5` (17), `<synthetic>` (2). The 4.5 models carry a date suffix, so a price table must match ids with it.
+- The record also has `requestId` and, on 2.1.x, `apiBlockIndex` (an int; by its name, the content block's index).
+
+**One message, several records.** Records per `message.id` within a file: 1 (12 477 messages), 2 (24 908), 3 (7 635), 4 (1 975), 5 to 8 (1 354), 9 or more (71).
+- **Every group has one `requestId`** (48 420 of 48 420).
+- The `usage` is **identical across a group** in 35 676 multi-record groups. It differs in 267, and then **only in `output_tokens`** (and in `output_tokens_details`, `iterations` and `server_tool_use` in 88 of them). There it **grows record by record: the last record has the largest count** in all 267.
+- So a message is counted once, by `message.id` (with `requestId`), with its largest `output_tokens`. Summing every record would count most messages 2 to 9 times.
+- `requestId` is on 101 487 of 101 493 usage records. It is missing on 4 (2.0.77) and on 2 `<synthetic>` messages (2.1.330, zero usage).
+
+**Subagents' usage** lives in their own files, `<session>/subagents/agent-<id>.jsonl`: 80 986 usage records in 519 files, more than the main files' 18 524.
+- The same `usage` shape, with `isSidechain: true`, `agentId`, `entrypoint: "cli"`, the parent's `sessionId`, and `attributionAgent` (a string; its meaning can't be told from structure).
+- In 2.0.77's layout they are inline in the same file (`isSidechain: true` with `agentId`: 1 820 of its 2 755 usage records).
+
+**Background (SDK) use:** `entrypoint` on usage records is `cli` (96 755), `sdk-ts` (1 678, 2.1.325), `sdk-cli` (305, 2.1.325 to 2.1.330), or absent (2 755, all 2.0.77). SDK records also carry `madeBy` (a string; meaning not checked).
+
+**A limit hit.** `isApiErrorMessage: true` is on 5 records, in 2.1.322 to 2.1.326 files (none in 2.1.330's yet):
+- Each is an `assistant` record with **`error`**: `rate_limit` (2), `authentication_failed` (2) or `server_error` (1).
+- Its `message`: `model` `<synthetic>`, `stop_reason` `stop_sequence`, one `text` block, `usage` all zero (with `service_tier`, `speed`, `inference_geo`, `iterations` and `output_tokens_details` null). `requestId` is on 2 of 5.
+- `isSidechain: true` on 3: **a subagent can hit the limit** (1 of the 2 rate limits was in a subagent file).
+- **`error: "rate_limit"` records** also have:
+  - `apiErrorStatus: 429`, `apiError` (a string, not read), `apiErrorType` (`rate_limit_error`, or absent);
+  - **`apiErrorParams.rate_limit_info`**: `status` (`rejected`), **`rateLimitType`** (`seven_day_overage_included` in both), **`resetsAt`** (an int of 10 digits: **Unix epoch seconds**), `isUsingOverage` (bool), `overageStatus` (`rejected`), `overageDisabledReason` (`out_of_credits`);
+  - in one of them, also **`quotaLimits`**, with the same keys plus `unifiedRateLimitFallbackAvailable` (bool) and `upgradePaths` (strings).
+- **The marker is a field, not wording:** `isApiErrorMessage: true` with `error: "rate_limit"`. The window is in `rateLimitType` and the reset time in `resetsAt`, so nothing has to be read from the message text.
+- **Not known from structure:** only weekly hits were found (`seven_day_overage_included`), so **the 5-hour window's `rateLimitType` name is unconfirmed** (`five_hour` would be a guess). What the `overage*` fields mean isn't clear either.
+
+**`cost-state`** (140 records, 74 files): `sessionId`, `startTime`, `totalCostUSD`, `totalAPIDuration`, `totalAPIDurationWithoutRetries`, `totalDuration`, `totalToolDuration`, `totalLinesAdded`, `totalLinesRemoved`, `hasUnknownModelCost` (bool), and `modelUsage`, keyed by model id: `{inputTokens, outputTokens, cacheReadInputTokens, cacheCreationInputTokens, cacheCreationEphemeral5mInputTokens, cacheCreationEphemeral1hInputTokens, thinkingTokens, webSearchRequests, costUSD}`. They look like a session's running totals (the `/cost` figures). The forecaster doesn't need them: it counts per message.
+
+**`system` / `api_retry`:** none found.
+
+**What follows for the plan:**
+- **Task 2's dedupe:** by `message.id` and `requestId`, within a session and its subagents' files, keeping the largest `output_tokens` among a message's records.
+- **QF5's learned ceiling has a real source:** a hit names its window and its reset. A weekly hit is never taken as a 5-hour ceiling. Until a 5-hour hit has been seen, a hit teaches a 5-hour ceiling only if its `rateLimitType` names that window plainly. Otherwise the hit still shows ("Limit reached · resets …"), but teaches no ceiling.
+- **Same unit:** the status line's `resets_at` and the hit's `resetsAt` are both epoch seconds.
+
+**Fixtures** (`crates/kaava-supervisor/tests/fixtures/claude-sessions/`, synthetic, in compact JSON as Claude Code writes it): `usage-split-records.jsonl`, `usage-subagent.jsonl`, `limit-hit.jsonl`, `sdk-background-usage.jsonl`, `sdk-background-usage-2.0.77.jsonl`. Their expected totals are in the README there.
