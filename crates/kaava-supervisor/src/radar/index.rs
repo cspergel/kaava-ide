@@ -87,6 +87,11 @@ impl Entry {
     pub fn path(&self) -> &str {
         &self.path
     }
+
+    /// Its worktree's index in [`TouchIndex::roots`], if known.
+    pub fn root(&self) -> Option<usize> {
+        self.root.map(|r| r as usize)
+    }
 }
 
 /// A status's time and changed files, per worktree.

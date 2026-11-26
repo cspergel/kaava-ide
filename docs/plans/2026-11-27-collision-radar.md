@@ -277,6 +277,23 @@ As the review plan (§5): scratch state and Claude folders, `KAAVA_TEST=1`, `$en
 
 **Mutants:** the dirty rule dropped (M2 fails); L3 shown as a banner; within-lead as Needs you; dismissals never re-arming; M9's ended session still counted. **Gate:** X4. **1 h.**
 
+**As built (2026-11-26):**
+- **The model** (`radar/model.rs`, pure): `collisions(&Inputs { index, sessions, dismissed, now }) -> Outcome { shown, hidden }`.
+- **A fifth level, `edited_outside`,** is CR8's alert, as its own collision of one session. The protocol's level list gains it.
+- **Groups:** one collision per (level, folder, pair of sessions); within-lead and edited-outside have one session.
+  - Ids are stable: `<level>-<a>-<b>-<hash of the folded root>`, so the catch-up after a restart rebuilds the same id (M14).
+  - An L1 and an L2 for the same pair are two collisions, not one with mixed evidence. The UI may merge them.
+  - 64 sessions on one file would be 2 016 pairs: at most 128 collisions are shown (M15).
+- **Hidden, with the reason** (`Hidden::Ended | Isolated | Dismissed`), so Task 5 can say why a collision cleared:
+  - a pair with a session that ended over 10 minutes ago (exactly 10 minutes still counts);
+  - a pair whose isolated side's edits there all came before its isolation;
+  - a dismissed collision, until any of its edits is newer than the one it was dismissed at.
+- **Within-lead** needs two distinct subagents. The lead and one of its own subagents is the lead's own work, and raises nothing.
+- **L3 needs one repository:** the same common git folder, two worktrees, two sessions. `other_worktree` names the second worktree.
+- **CR8 needs the repository too:** a file in another worktree of the session's own repository, edited at or after `isolated_since`. A path outside every worktree is not the shared copy.
+- **`since`** is the second side's first edit of a file, the earliest over the collision's files. **`latest`** is the last edit in it (what a dismissal holds against). **`dirty`** means every listed file is changed per the last status. At most 20 files are listed; `more` counts the rest.
+- **Tests:** `tests/radar_matrix.rs`, M1–M15, with boundaries. No L2 cases here: they need Task 3's disk notes, and its tests cover them.
+
 ### Task 5: Wiring and the `collisions` messages
 **Files:** `radar/mod.rs` (owns the index and the model, on the Spy's thread), `server.rs`, `crates/kaava-ipc/src/messages.rs` (`FEATURE_COLLISIONS`), fixtures, contract tests; `tests/radar_e2e.rs`.
 **Built:** the model run on each index change, coalesced to 2 a second; the messages; `TouchedFiles`.

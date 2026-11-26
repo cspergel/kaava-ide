@@ -6,10 +6,12 @@
 //! - [`path_key`]: a file's identity (CR4), from its path alone.
 //! - [`status`]: a status's changed files.
 //! - [`index`]: the touch index (§2.1).
+//! - [`model`]: the collisions, from the index and the sessions (§2.2), pure.
 //!
 //! [`Radar`] owns the index, fed from the Spy's thread and the repo watcher's.
 
 pub mod index;
+pub mod model;
 pub mod path_key;
 pub mod status;
 
