@@ -60,8 +60,12 @@ Order agreed with the user. **R** marks a research step that must finish before 
 - **Session recovery (user priority):**
   - one-click Resume of the exact Claude conversation with its screen;
   - a recovery brief when resume isn't possible: transcript tail, git diff and branch, last output.
+- **Status (2026-11-25):** Tasks 0–12 are built and on main. Task 13 has measured the gates: the plan's "Gates measured in Task 13" has the table.
+  - The supervisor was killed 40 times under load (E5), and every test suite was run again.
+  - Still open: the hands-on round (`docs/hands-on/phase1.md`), and one combined K-series round of the look's gates on the final main.
+  - Built alongside: each project's own split and preset, three- and four-pane splits, and New isolated session (Claude Code's own `claude --worktree`).
 - **R: project model.** How Paradev/Superset, VS Code workspaces and Zed model projects, worktrees and tasks. Keep it light, then design binders.
-- **Project binders, tabs and splits, layout restore.** Layout restore includes the window's size and position: the hands-on test found these aren't remembered across a relaunch. Two-pane split exists (the Kaava look); three and four panes and the arrangement saved per project come here.
+- **Project binders, tabs and splits, layout restore.** Layout restore includes the window's size and position: the hands-on test found these aren't remembered across a relaunch. Two-pane split exists (the Kaava look); three and four panes and the arrangement saved per project come here. *Built since:* the window's size and position (Phase 1 Task 5), the tabs and layout (Task 6), three- and four-pane splits, and each project's own split and preset; binders are still to come.
 
 ## Later: every major agent CLI and model provider (a goal from 2026-11-24)
 The user's words: "we should be able to work with all major providers and distributors of models easily." Claude comes first. Every phase keeps the door open:

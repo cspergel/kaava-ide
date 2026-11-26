@@ -221,6 +221,7 @@ Add-Type -Namespace UiPerf -Name User32 -ErrorAction SilentlyContinue -MemberDef
 [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern System.IntPtr SetWindowLongPtr(System.IntPtr h, int i, System.IntPtr v);
 [DllImport("user32.dll")] static extern bool IsWindowVisible(System.IntPtr h);
 [DllImport("user32.dll")] static extern System.IntPtr MonitorFromRect(ref RECT r, uint flags);
+[DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(System.IntPtr h, out uint key, out byte alpha, out uint flags);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(System.IntPtr h, System.Text.StringBuilder s, int n);
 public delegate bool EnumWindowsProc(System.IntPtr h, System.IntPtr l);
 [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc f, System.IntPtr l);
@@ -352,20 +353,32 @@ public static string Describe(System.IntPtr h, System.IntPtr main) {
     GetWindowLongPtr(h, GWL_EXSTYLE).ToInt64(), r.L, r.T, r.R - r.L, r.B - r.T);
 }
 
-public static bool OnAMonitor(uint pid) {
-  bool seen = false;
+const long WS_EX_LAYERED = 0x80000;
+
+/// The first visible top-level window of process `pid` that is on a monitor, or zero (read-only).
+/// A layered window whose attributes were never set is never drawn (Windows shows a layered window
+/// only once SetLayeredWindowAttributes or UpdateLayeredWindow has been called for it): the
+/// single-instance plugin's 18x18 helper window, WS_VISIBLE and WS_EX_LAYERED at 0,0, is one, and is
+/// not counted. (GetLayeredWindowAttributes also fails for a window drawn with UpdateLayeredWindow;
+/// no window of Kaava's is.)
+public static System.IntPtr WindowOnAMonitor(uint pid) {
+  System.IntPtr seen = System.IntPtr.Zero;
   EnumWindows(delegate (System.IntPtr h, System.IntPtr l) {
     uint owner;
     GetWindowThreadProcessId(h, out owner);
     if (owner != pid || !IsWindowVisible(h)) return true;
+    uint key, flags; byte alpha;
+    if ((GetWindowLongPtr(h, GWL_EXSTYLE).ToInt64() & WS_EX_LAYERED) != 0 && !GetLayeredWindowAttributes(h, out key, out alpha, out flags)) return true;
     RECT r;
     GetWindowRect(h, out r);
     if (r.R <= r.L || r.B <= r.T) return true;
-    if (MonitorFromRect(ref r, 0) != System.IntPtr.Zero) { seen = true; return false; } // MONITOR_DEFAULTTONULL
+    if (MonitorFromRect(ref r, 0) != System.IntPtr.Zero) { seen = h; return false; } // MONITOR_DEFAULTTONULL
     return true;
   }, System.IntPtr.Zero);
   return seen;
 }
+
+public static bool OnAMonitor(uint pid) { return WindowOnAMonitor(pid) != System.IntPtr.Zero; }
 '@
 # Physical pixels, as the window itself uses (per-monitor aware v2).
 [void][UiPerf.User32]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))
@@ -403,6 +416,8 @@ function New-Guard($p) {
     Killed = $false
     # The window is gone (its desktop exited, or the handle is no longer the run's): no more checks of it.
     Gone = $false
+    # One of the run's windows was on a monitor at the last sample (the log names each new one).
+    WasShown = $false
   }
 }
 
@@ -415,7 +430,11 @@ function Get-AwayX { [UiPerf.User32]::GetSystemMetrics(76) + [UiPerf.User32]::Ge
 function Get-AwayY { [UiPerf.User32]::GetSystemMetrics(77) }
 
 function Add-GuardSample($g, [string]$phase, [bool]$front) {
-  $shown = [UiPerf.User32]::OnAMonitor($g.Pid)
+  $on = [UiPerf.User32]::WindowOnAMonitor($g.Pid)
+  $shown = $on -ne [IntPtr]::Zero
+  # Each time one of the run's windows comes onto a monitor, the log says which (read-only).
+  if ($shown -and -not $g.WasShown) { "  on a monitor at $([int]($g.Clock.Elapsed.TotalMilliseconds)) ms ($phase): $([UiPerf.User32]::Describe($on, $g.Handle))" }
+  $g.WasShown = $shown
   $g.Samples.Add(('{0:F1}' -f $g.Clock.Elapsed.TotalMilliseconds) + "`t$phase`t$([int]$front)`t$([UiPerf.User32]::LastInputTick())`t$([int]$shown)")
 }
 
