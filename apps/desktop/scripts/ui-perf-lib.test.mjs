@@ -579,7 +579,7 @@ describe('the driver commands', () => {
   const src = readFileSync(new URL('./ui-perf.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   it('are one chain: a command runs alone, then the script ends (a second `if` made `load` fall through to the usage and fail every run)', () => {
     expect(src.match(/^if \(cmd === /gm)).toHaveLength(1);
-    for (const cmd of ['load', 'setting', 'drive', 'bundle']) expect([cmd, new RegExp(`^(if|else if) \(cmd === '${cmd}'`, 'm').test(src)]).toEqual([cmd, true]);
+    for (const cmd of ['load', 'setting', 'drive', 'bundle']) expect([cmd, new RegExp(`^(if|else if) \\(cmd === '${cmd}'`, 'm').test(src)]).toEqual([cmd, true]);
   });
   it('an unknown command is the usage', () => {
     const r = spawnSync(process.execPath, [fileURLToPath(new URL('./ui-perf.mjs', import.meta.url)), 'nonsense'], { encoding: 'utf8', timeout: 20_000 });
