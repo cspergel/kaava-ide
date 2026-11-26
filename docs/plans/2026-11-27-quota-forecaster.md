@@ -228,6 +228,15 @@ For the limit record, the **marker** that identifies it is written down as a fix
 **Output:** an appendix to `docs/research/2026-11-25-claude-sessions.md` ("Usage shapes, 2026-11-2x") and synthetic fixtures: `usage-split-records.jsonl`, `usage-subagent.jsonl`, `limit-hit.jsonl`, `sdk-background-usage.jsonl`. If no limit record is found, QF5's learned ceiling waits for one, and the user-entered ceiling works alone.
 **0.5 h** (+ the user's OK).
 
+**As built (2026-11-26):** the appendix "Usage shapes, 2026-11-26" in `docs/research/2026-11-25-claude-sessions.md`. Versions 2.0.77 and 2.1.306 to 2.1.330.
+- **Shared `message.id`:** a message is written as 1 to 9+ records, all with one `requestId`. Their `usage` is identical, except that `output_tokens` grows in about 0.7 % of groups, with the last record the largest.
+- **`requestId`:** present on all but 6 usage records (2.0.77 and `<synthetic>`).
+- **Subagents' usage:** in their own `subagents/agent-*.jsonl` files, with the parent's `sessionId` (inline in 2.0.77).
+- **A limit hit:** `isApiErrorMessage: true` with `error: "rate_limit"`, and its window and reset as fields: `apiErrorParams.rate_limit_info.rateLimitType` and `.resetsAt` (epoch seconds). Only weekly hits were found, so the 5-hour window's `rateLimitType` name is unconfirmed.
+- **`cost-state`:** per-session running totals by model. Not used.
+
+Fixtures: the four planned, plus `sdk-background-usage-2.0.77.jsonl` (the older SDK layout, which has no `entrypoint`), with their expected totals in the fixtures README. Nothing from the user's files is in them.
+
 ### Task 2: The usage reader
 **Files:** `crates/kaava-supervisor/src/usage/reader.rs`, `usage/dedupe.rs`, `usage/buckets.rs`, `usage/attrib.rs`; modify `agents/claude/tail.rs` (`"usage"` in the prefilter; the usage-only parse), `state/migrations/000N_usage.sql`, `state/expiry.rs`.
 **Built:** §2.4: the live path through the Spy's tail; the recursive watch on `projects/`; the first scan, newest first; dedupe; attribution (Kaava tab by the link; other terminal by a pid file not Kaava's; background by `entrypoint`); buckets with their offsets in one transaction; limit-hit marks; 8-day expiry.
