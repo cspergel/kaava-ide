@@ -862,10 +862,21 @@ impl Drop for OutputTimeline {
     }
 }
 
-async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + T;
+/// Waits until `done`. A guard against a hang, not a budget: it gives up once the server's
+/// sessions have written nothing for `T` (what these waits are for is a session's output or what
+/// it causes), or after `10 * T` in all. A loaded machine (many of these tests at once, each with
+/// its floods) slows the output down without stopping it, and 30 s of a slowed flood was not
+/// always enough.
+async fn wait_until(srv: &Server, what: &str, mut done: impl FnMut() -> bool) {
+    let written = || srv.manager.list().iter().filter_map(|s| srv.manager.output_bytes(s.session_id)).sum::<u64>();
+    let started = Instant::now();
+    let (mut seen, mut moved) = (written(), Instant::now());
     while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting until {what}");
+        let now = written();
+        if now != seen {
+            (seen, moved) = (now, Instant::now());
+        }
+        assert!(moved.elapsed() < T && started.elapsed() < 10 * T, "timed out waiting until {what} ({:?} without output, {:?} in all)", moved.elapsed(), started.elapsed());
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -891,7 +902,7 @@ async fn a_stalled_client_is_bounded_then_resynced_and_other_clients_are_unaffec
 
     // From here on `slow` sends but does not read.
     slow.input(id, &format!("& '{FLOOD}'\r")).await;
-    wait_until("the stalled client is overrun", || slow_backlog.overruns() > 0).await;
+    wait_until(&srv, "the stalled client is overrun", || slow_backlog.overruns() > 0).await;
     tokio::time::sleep(Duration::from_secs(1)).await; // the flood goes on; nothing more may queue
     // Live output is held to the cap; a resync's snapshot may sit on top of it.
     let peak = slow_backlog.peak();
@@ -942,7 +953,7 @@ async fn a_stalled_client_is_bounded_then_resynced_and_other_clients_are_unaffec
     assert!(screen(&[&replay[..], live].concat()) == screen(stream), "after the last resync the terminal is not the stream's");
 
     assert_eq!((fast_resyncs, fast_backlog.overruns()), (0, 0), "the client that kept up was disturbed");
-    wait_until("every queued byte is released", || slow_backlog.queued() == 0 && fast_backlog.queued() == 0).await;
+    wait_until(&srv, "every queued byte is released", || slow_backlog.queued() == 0 && fast_backlog.queued() == 0).await;
 }
 
 /// A client that says which tab it shows falls behind a hidden flood: the flood is overrun, not
@@ -967,7 +978,7 @@ async fn a_hidden_flood_is_resynced_once_shown_not_while_it_floods() {
     // From here until the overrun the client does not read.
     c.input(flood, &format!("& '{FLOOD}'\r")).await;
     let timeline = OutputTimeline::start(&srv.manager, flood);
-    wait_until("the hidden flood is overrun", || backlog.overruns() > 0).await;
+    wait_until(&srv, "the hidden flood is overrun", || backlog.overruns() > 0).await;
     let overrun_at = Instant::now() - Duration::from_millis(20); // `wait_until` polls every 20 ms
 
     // Reading again, for a while: the flood goes on, and its tab must not be reset meanwhile. The
@@ -1001,7 +1012,7 @@ async fn a_hidden_flood_is_resynced_once_shown_not_while_it_floods() {
     assert_eq!(others, Vec::<SessionId>::new(), "another session was resynced");
     if let Some(overruns) = quiet_resync {
         // It streams again since: overrun once more (the client does not read), so that it waits.
-        wait_until("the flood is overrun again", || backlog.overruns() > overruns).await;
+        wait_until(&srv, "the flood is overrun again", || backlog.overruns() > overruns).await;
     }
 
     // Shown: resynced at once.
@@ -1034,8 +1045,8 @@ async fn a_busy_tab_shown_after_an_overrun_streams_after_one_replay_behind_a_slo
     // what the client reads. The client does not read until the session is overrun and its
     // scrollback is full.
     c.input(busy, &format!("& '{FLOOD}' --kibps 512\r")).await;
-    wait_until("the hidden busy session is overrun", || backlog.overruns() > 0).await;
-    wait_until("its scrollback is full", || srv.manager.output_bytes(busy).unwrap() > 2 * SCROLLBACK as u64).await;
+    wait_until(&srv, "the hidden busy session is overrun", || backlog.overruns() > 0).await;
+    wait_until(&srv, "its scrollback is full", || srv.manager.output_bytes(busy).unwrap() > 2 * SCROLLBACK as u64).await;
     let overruns = backlog.overruns();
 
     // Shown, and read at 1 MiB/s from here on.
@@ -1100,7 +1111,7 @@ async fn a_hidden_session_is_judged_quiet_only_over_a_whole_check_window() {
     // every 100 ms: over any 250 ms window, several times what a quiet session may write.
     c.input(busy, &format!("& '{FLOOD}' --burst-kib 3072 --pause-ms 100 --pulse-kib 128 --every-ms 100\r")).await;
     let timeline = OutputTimeline::start(&srv.manager, busy);
-    wait_until("the hidden session is overrun", || backlog.overruns() > 0).await;
+    wait_until(&srv, "the hidden session is overrun", || backlog.overruns() > 0).await;
     let overrun_at = Instant::now() - Duration::from_millis(20); // `wait_until` polls every 20 ms
     let mut first_resync = None;
     let until = tokio::time::Instant::now() + Duration::from_secs(3);
@@ -1313,11 +1324,18 @@ impl Rng {
 /// Reads `c` into `view` until session `id` has written `bytes` more than `since`: the program
 /// typed into the shell is running. On a loaded machine the shell can take a second or more to
 /// start it, and a test that only waited a fixed time would flick a tab that had nothing to show.
+/// It gives up once the session has written nothing for `T` (before the program starts, or a
+/// hang), or after `10 * T` in all, not after `T` of output that a loaded machine slowed down.
 async fn read_until_written(view: &mut View, c: &mut Client, srv: &Server, id: SessionId, since: u64, bytes: u64) {
-    let deadline = Instant::now() + T;
-    while srv.manager.output_bytes(id).unwrap() < since + bytes {
-        assert!(Instant::now() < deadline, "timed out waiting for {bytes} bytes of output");
+    let started = Instant::now();
+    let (mut seen, mut moved) = (srv.manager.output_bytes(id).unwrap(), Instant::now());
+    while seen < since + bytes {
+        assert!(moved.elapsed() < T && started.elapsed() < 10 * T, "timed out waiting for {bytes} bytes of output ({} so far)", seen - since);
         view.read_for(c, Duration::from_millis(20)).await;
+        let now = srv.manager.output_bytes(id).unwrap();
+        if now != seen {
+            (seen, moved) = (now, Instant::now());
+        }
     }
 }
 
@@ -1484,7 +1502,7 @@ async fn held_through_a_burst(srv: &Server, policy: &HiddenPolicy) -> bool {
     let started = Instant::now();
     ctl.input(id, &format!("& '{FLOOD}' --burst-kib 4096 --pause-ms 1500 --pulse-kib 2 --every-ms 100\r")).await;
     // The burst (4 MiB as fast as the console takes it), then quiet: still held.
-    wait_until("the burst has been written", || srv.manager.output_bytes(id).unwrap() > 4 << 20).await;
+    wait_until(srv, "the burst has been written", || srv.manager.output_bytes(id).unwrap() > 4 << 20).await;
     view.read_for(&mut tab, Duration::from_millis(500)).await;
     if view.replays > 1 || view.catch_ups > 0 {
         // Back (with a snapshot, or a catch-up if it was held only briefly) before the pause had
@@ -1534,7 +1552,7 @@ async fn a_resume_past_the_ring_is_a_snapshot() {
     view.read_for(&mut tab, Duration::from_millis(200)).await;
     tab.send(&ClientMsg::Pause { session_id: id }).await;
     let at = srv.manager.output_bytes(id).unwrap();
-    wait_until("the scrollback has wrapped past the pause", || srv.manager.output_bytes(id).unwrap() > at + 2 * SCROLLBACK as u64).await;
+    wait_until(&srv, "the scrollback has wrapped past the pause", || srv.manager.output_bytes(id).unwrap() > at + 2 * SCROLLBACK as u64).await;
     tab.send(&ClientMsg::Resume { session_id: id }).await;
     view.read_for(&mut tab, Duration::from_millis(300)).await;
     ctl.send(&ClientMsg::Kill { session_id: id }).await;
@@ -1619,8 +1637,16 @@ async fn a_quiet_hidden_tab_streams_on_and_one_restored_hidden_is_replayed_at_it
     tokio::time::sleep(Duration::from_millis(200)).await;
     ctl.input(id, "echo kaava-two\r").await;
     view.frames = 0;
-    view.read_for(&mut tab, Duration::from_millis(800)).await;
-    hidden.read_for(&mut restored, Duration::from_millis(100)).await;
+    // Read until the second echo is in, not for a fixed 800 ms and 100 ms (a loaded machine's
+    // shell can take longer to echo); then a moment more, for anything that should not come.
+    for (c, v) in [(&mut tab, &mut view), (&mut restored, &mut hidden)] {
+        let deadline = Instant::now() + T;
+        while !String::from_utf8_lossy(&v.bytes).contains("kaava-two") {
+            assert!(Instant::now() < deadline, "no kaava-two: {}", String::from_utf8_lossy(&v.bytes));
+            v.read_for(c, Duration::from_millis(50)).await;
+        }
+    }
+    view.read_for(&mut tab, Duration::from_millis(100)).await;
     assert!(view.frames > 0 && view.activity == 1, "{} frames, {} activity notices for a quiet hidden tab", view.frames, view.activity);
     assert!(String::from_utf8_lossy(&view.bytes).contains("kaava-two"));
     assert_eq!(srv.manager.answered_bytes(id), Some(answered), "the supervisor answered for a client that streams");
@@ -1745,7 +1771,7 @@ async fn a_hidden_tabs_cpr_is_answered_within_100_ms() {
     // helper sends then is left to it, unanswered (on a loaded machine a poll held across one made
     // this test fail with `cpr timeout`).
     let raw = || String::from_utf8_lossy(&srv.manager.raw_scrollback(id).unwrap()).into_owned();
-    wait_until("the helper to finish", || raw().contains("kaava-done")).await;
+    wait_until(&srv, "the helper to finish", || raw().contains("kaava-done")).await;
     let text = raw();
     assert!(!text.contains("cpr timeout"), "a reply timed out: {text}");
     let delays: Vec<u64> = text
@@ -1793,11 +1819,11 @@ async fn attach_sends_a_snapshot_that_rebuilds_the_modes_after_the_ring_wrapped(
         found
     };
     ctl.input(id, &format!("& '{FLOOD}' 32000; Write-Output ('kaava-' + 'flooded')\r")).await;
-    wait_until("the flood is over", || raw_has("kaava-flooded")).await;
+    wait_until(&srv, "the flood is over", || raw_has("kaava-flooded")).await;
     assert!(srv.manager.output_bytes(id).unwrap() > 2 * SCROLLBACK as u64);
     ctl.send(&ClientMsg::Resize { session_id: id, cols: 90, rows: 25 }).await;
     ctl.input(id, "Write-Output ('kaava-' + 'resized')\r").await;
-    wait_until("the shell answers after the resize", || raw_has("kaava-resized")).await;
+    wait_until(&srv, "the shell answers after the resize", || raw_has("kaava-resized")).await;
     let wrapped = srv.manager.attach(id).unwrap();
     let raw = String::from_utf8_lossy(wrapped.snapshot()).into_owned();
     srv.manager.detach(id, wrapped.subscriber);
