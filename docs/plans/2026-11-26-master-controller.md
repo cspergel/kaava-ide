@@ -221,6 +221,8 @@ Summoned only (DESIGN row 2): **Message team** in the terminal strip, **Ctrl+Shi
 
 ---
 
+**The user's model preference (2026-11-25):** for workflows, Strategy Studio presets, playbooks and the composer's modes, use **Opus at different effort levels**, not Haiku. For example: low for quick checks and reviews, medium for most building, high or max for planning and hard debugging. A step's model and effort apply in one of two ways: the preset starts its tab with Claude's own model and effort flags, an explicit user choice like `--worktree`; or the composer types `/model` and `/effort` into the session. Kaava never edits Claude's config.
+
 ## Part 3: Phased plan
 
 ### Gates (C1–C10, on top of the Spy plan's and Phase 1's)
