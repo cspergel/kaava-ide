@@ -410,6 +410,7 @@ Fixtures: the four planned, plus `sdk-background-usage-2.0.77.jsonl` (the older 
 - **Tests (29):** `usage.test.ts` (4: the shared fixture both ways, refusals), `state/usage.test.ts` (10), `ui/Usage.test.tsx` (12, including a fake-timer test: 0 timers with the popover open once Preact's effects flush), `usage.main.test.ts` (3: main.ts's wiring with a fake socket).
 - **Mutants:** 33 by hand, 32 killed. The one survivor is main.ts's second `interrupt` check on sending: the UI never shows the button without the feature (that check is killed), so the second can't be reached.
 - **K7** (`vite build` alone): main JS 645.15 → 648.05 KB, **+0.88 KB gzip** (180.27 → 181.15; budget +1.2). Main CSS 49.35 → **49.64 KB** (+0.29; budget +0.5, and under the 50 KB cap). The `usage` chunk is 15.08 KB, **5.48 KB gzip** (budget 6).
+  - **After merging main** (the radar UI's strip and rail line): main CSS came to 50 002 bytes. The segment's rule then dropped `font` and `color`, which the global `button` rule already sets, and it is **49 975 bytes**, 25 under the cap. Main JS is 657.48 KB, 184.15 KB gzip.
 
 ### Task 7: Docs and the price table's upkeep
 `docs/ROADMAP.md`; DESIGN §2 ("usage" in the status bar) and §13; the price table's README (its source page and date, and the rule to update it with each new model, plus a test that fails when a model seen in the fixtures has no row). **0.25 h.**

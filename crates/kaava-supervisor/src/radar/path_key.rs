@@ -125,14 +125,20 @@ fn drive_relative(p: &str) -> Option<(&str, &str)> {
 /// case is one character (ordinal, culture-free), else kept.
 pub fn fold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        let mut up = c.to_uppercase();
-        match (up.next(), up.next()) {
-            (Some(u), None) => out.push(u),
-            _ => out.push(c),
-        }
-    }
+    out.extend(s.chars().map(fold_char));
     out
+}
+
+/// One character folded as [`fold`] folds it.
+pub fn fold_char(c: char) -> char {
+    if c.is_ascii() {
+        return c.to_ascii_uppercase();
+    }
+    let mut up = c.to_uppercase();
+    match (up.next(), up.next()) {
+        (Some(u), None) => u,
+        _ => c,
+    }
 }
 
 /// A file's key: its absolute path as spelled ([`absolute`]) and as compared ([`fold`]).

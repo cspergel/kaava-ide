@@ -2166,6 +2166,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "futures-util",
+ "hashbrown 0.15.5",
  "kaava-ipc",
  "kaava-statusline",
  "memchr",

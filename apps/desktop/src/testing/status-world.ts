@@ -71,6 +71,9 @@ export function world(projects: Record<string, number[]>): World {
     askForChanges: vi.fn(),
     // The quota forecaster's (the messages sent are main.ts's).
     usageSend: vi.fn(), lowerEffort: vi.fn(), copyText: vi.fn(),
+    // The collision radar (the messages sent and the split made are main.ts's).
+    dismissCollision: vi.fn(),
+    showBoth: vi.fn(),
     openProject: vi.fn((project: string) => {
       store.current.value = project;
       feed({ type: 'visited', project });

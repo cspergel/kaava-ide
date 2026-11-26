@@ -1,0 +1,37 @@
+/* The collision banner (ui/Collision.tsx, the lazy chunk `collision`; DESIGN §7c): the attention
+   tint with a coral edge, no motion. It fills its strip (`.collision-strip`, styles.css), whose
+   height is fixed: every line is one line, cut short with an ellipsis (the whole text is in the
+   tooltip), so what it says never moves the terminal under it. */
+
+/* The strip's track (question 7: above the terminal, not over it), at a fixed height. The pane's
+   padding makes its room, and the terminal is refitted once when it comes and once when it goes
+   (ui/collisionStrip.ts). It's here, in the chunk, because main.ts loads the chunk (and so this)
+   before it puts up the first strip. */
+.panes { --collision-h: 88px; }
+.pane.has-collision { padding-top: calc(var(--k-space-3) + var(--collision-h) + var(--k-space-2)); }
+.collision-strip { position: absolute; top: var(--k-space-3); left: var(--k-space-5); right: var(--k-space-2); height: var(--collision-h); overflow: hidden; contain: strict; }
+
+.coll {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: repeat(4, 1fr);
+  column-gap: var(--k-space-2);
+  height: 100%;
+  padding: var(--k-space-1) var(--k-space-3);
+  border-left: 3px solid var(--k-status-attention);
+  border-radius: var(--k-radius-md);
+  background: var(--k-status-attention-tint), var(--k-surface-terminal);
+  color: var(--k-text-secondary);
+  font-size: var(--k-fs-xs);
+  line-height: var(--k-lh-ui);
+  overflow: hidden;
+}
+.coll-mark { grid-row: 1; color: var(--k-status-attention); }
+.coll-line { grid-column: 2; margin: 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; align-self: center; }
+.coll-line b { color: var(--k-text-primary); font-weight: 600; }
+.coll-limit { font-style: italic; }
+.coll-acts { grid-column: 2; display: flex; gap: var(--k-space-2); align-items: center; white-space: nowrap; overflow: hidden; min-width: 0; }
+.coll-acts .btn { font-size: var(--k-fs-xs); padding: 0 var(--k-space-2); }
+/* L2: quieter. The same strip, no coral edge, the attention colour only on its mark. */
+.coll.lvl-changed_under { border-left-color: var(--k-border-default); background: var(--k-surface-terminal); }
