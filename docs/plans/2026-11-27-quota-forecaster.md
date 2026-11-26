@@ -243,6 +243,39 @@ Fixtures: the four planned, plus `sdk-background-usage-2.0.77.jsonl` (the older 
 **Tests:** U4's totals over the fixtures and the synthetic split set; a torn last line; a file moved mid-tail (re-read by identity); the plugin's SDK records attributed "background"; an other-terminal session attributed by its pid file; a relaunch reads only the new bytes; a kill between writes (no double count).
 **Mutants:** no dedupe (U4 fails); dedupe across sessions by `message.id` alone, when two sessions could share an id after a fork (C§6 copies `uuid`s: dedupe is per session and its fork parent, by `requestId` too); the offset written in a separate transaction; output taken from the first record when a later one has a larger count (take the largest of a message's records); background counted as a Kaava tab. **1.75 h.**
 
+**As built (2026-11-26):** `usage/record.rs`, `dedupe.rs`, `reader.rs`, `attrib.rs`, `buckets.rs`; `tail.rs`, `spy_watch.rs`; migration `0006_usage.sql` (numbered 0006 so the lanes alongside keep 0004 and 0005; applied fourth until they land); `tests/usage_reader.rs`.
+- **The parse** (`record.rs`): a line holding `"usage"` (or a fork's `"derived-from"`), never an `api-request*` one, is read into structs that name only the ids, the model, the time, `entrypoint`, `isSidechain` and the four token counts (cache writes by lifetime when they add up, else all at the 5-minute rate). Serde skips everything else. A limit hit is `isApiErrorMessage` with `error: "rate_limit"`, its window and reset from `apiErrorParams.rate_limit_info` (that key is snake case; Task 1's fields inside it are camel case). Any other API error is nothing.
+- **One count per message** (`dedupe.rs`): by `message.id` and `requestId`, within a conversation and its fork family (a `derived-from` with `via: "fork"` joins the two sets, in either reading order), the last 4 096 messages per family. A later record with a larger `output_tokens` adds only the difference.
+- **The live path is the Spy's tail:** its prefilter gains the usage parse, and each read says the bytes its whole lines span. `spy_watch.rs` hands both to an `on_usage` hook, sent even with no record so the reader's offset follows. The reader counts those records with no read of its own. Only when its offset is behind where the batch starts (the tail's first read of a file over 8 MiB takes its end) does it read the file once itself.
+- **Every other transcript** (`reader.rs`): read from its offset, by file identity (volume serial and file index, so a move keeps its place; a file that shrank starts over and counts nothing twice). A torn last line is left for the next read. Chunks of 8 MiB; a line over 16 MiB is skipped.
+- **The one `projects/` watch** (`ProjectsWatch`, the Spy plan's `fs_watch.rs`, recursive). Its filter keeps only `<folder>\*.jsonl` and `<folder>\<conv>\subagents\agent-*.jsonl`, and drops the conversations the Spy reads (a shared set the service keeps). So the Spy's own files never wake it. Its one handle is on `projects/`. **It is not a second watch on any folder the Spy watches,** but it does cover them from above (see the open doubt in Task 5's note).
+- **The first scan** (`scan_list`): every transcript written in the last 8 days, newest first, read in slices of 16 between the live inputs.
+- **Attribution** (`attrib.rs`), applied when the model runs, never stored with the counts:
+  - a conversation linked to an open tab is that tab's, its subagents' records too (they carry its `sessionId`);
+  - one that was a Kaava tab's (kept in `usage_kaava`) is an ended tab's;
+  - an `sdk-*` or absent `entrypoint` is background (QF2);
+  - anything else is another terminal.
+  - **Deviation:** "another terminal by a pid file not Kaava's" was not built. A CLI session no tab ever linked is another terminal, which is the same set without the pid-file read.
+- **The rows** (`buckets.rs`): per minute, conversation, model and entry point. One transaction per flush holds the counts, each file's offset and its last 32 message keys (session, ids, output; plain ids under P2), and the hits with the window's level then. So a crash never double-counts, and a message split across the stored offset still counts once after a restart. In memory only the last day's events are kept. 8 days in the daily expiry pass; Clear all deletes them. S5s now also scans `reader.rs`, `record.rs`, `dedupe.rs` and `attrib.rs` for write calls.
+- **Tests:**
+  - `tests/usage_reader.rs` (11): the fixtures' README totals, with the subagent under its parent and the SDK sessions apart; 10 000 messages split over 1 to 4 records, appended in random pieces with reads between, equal to the expected totals; a torn line; a move; a relaunch reading only the new bytes; a crash between the writes; the Spy's tail path (including a torn line across two tail reads, and a 9 MiB file); a fork in both orders; old events kept in buckets only; the watch's filter; the first scan's order and bound.
+  - 13 unit tests in the modules.
+  - Seen failing: the limit-hit parse, against the fixture (the `rate_limit_info` key).
+- **Mutants (17, all killed):**
+  - the five planned: no dedupe; dedupe by `message.id` alone across conversations; offsets in a transaction of their own; the first record's output; background as a Kaava tab;
+  - the tail's cut first read taken as all;
+  - a torn line's bytes taken as read;
+  - files by path rather than identity;
+  - a restart forgetting the keys;
+  - a fork's parent ignored;
+  - the watch waking on the Spy's files;
+  - the scan oldest first, or without its 8-day bound;
+  - every API error as a hit;
+  - the tail's span from the read's start rather than its first whole line (killed once the test read a line in two halves);
+  - old events kept in memory;
+  - expiry deleting its boundary minute.
+- **Not done here:** U3's 2 GB first-scan timing and U1's CPU (Task 8 measures them).
+
 ### Task 3: Exact limits: the status-line command and its reader
 **Files:** create `crates/kaava-statusline/` (a bin crate: `main.rs`, about 150 lines; `serde_json` only), its tests; `crates/kaava-supervisor/src/usage/statusline.rs` (the folder watch, the reader, the series); `apps/desktop/src-tauri` bundling (the exe next to the app).
 **Built:** §2.3. The whitelist as a typed struct (a field not in it can't be written). Atomic writes. `--tee` (stdin copied to stdout byte for byte) and `--then`, with stdin passed through, stdout and the exit code passed back, and no shell added by Kaava (the command string is run as Claude would run it: the docs say through Git Bash when it exists, else PowerShell; the shim uses the same rule). The snippet builder (reads `statusLine.command` from the user's settings, read-only, and quotes it).
@@ -310,13 +343,81 @@ Fixtures: the four planned, plus `sdk-background-usage-2.0.77.jsonl` (the older 
 **Built:** the model run on input changes, at most twice a second; the messages, at most one a second; the settings; the snippet message.
 **Tests:** U2 (60 s idle, 0 runs); U7's latencies. **Mutants:** a message per usage line (a count); a model run on a timer. **0.75 h.**
 
+**As built (2026-11-26):** `usage/service.rs`, `session.rs` (`start_usage`, `usage()`), `server.rs`, `main.rs`; the protocol in `crates/kaava-ipc/src/usage.rs`, `messages.rs` (own blocks, after the composer's), the fixture `fixtures/usage_msgs.json` and `tests/usage_contract.rs`.
+- **The protocol** (`FEATURE_USAGE = "usage"`, listed in `welcome.features` last, and only while the service runs: the `features` list itself is unchanged):
+  - `ClientMsg::WatchUsage`: a `usage` at once, then on each change. Sent again (the popover's opening), it is answered at once, as of then.
+  - `SetUsageSetting { key, value }`: `ceiling_5h_usd`, `ceiling_5h_tokens` ("" clears), `warn_minutes_soon`, `warn_minutes_imminent` (1 to 600), `warn_pct` (1 to 100). Anything else is an `error`. They are kept as `usage.*` rows in `settings`, off the client's allow-list.
+  - `StatuslineSnippet` gets `ServerMsg::StatuslineSnippet { snippet: { entry?, command?, existing_command?, installed_path, already, note? } }`.
+  - `ServerMsg::Usage { usage: { at, five_hour, seven_day?, sessions, other, share_unit, exact: { on, last_sample_at? }, settings } }`. A window is §4's, with the hit as `hit: { at, window, resets_at? }` and `unpriced_models`. `sessions` are open tabs by id. An ended tab's usage is in `other`, with the kind `ended_tab` beside `other_terminal` and `background`.
+  - **Deviations from §4:** no `ceiling_7d`, since the weekly forecast is deferred (§9). The settings are echoed in every `usage`, so the sheet needs no request of its own.
+- **The service:** one thread, below normal priority. Its inputs are the Spy's batches, the `projects/` watch's names, the status-line folder's watch, links, ends, settings and watches. The model runs on a change only, at most every 500 ms. A message goes only when what it says changed, at most one a second. With no store, the counts stay in memory. With one, they flush at most once a minute, in one transaction on the state thread, and once more at stop. Status-line samples a day old are swept at start.
+- **No timer while idle.** The wait has no deadline unless something is due: a coalesced read, a held message, a flush, the scan's next slice. There is one one-shot: the moment the pace turns idle (10 minutes after the last usage), so the meter stops showing a pace. Nothing repeats, and once idle nothing is armed. A reset or a window's end is not timed: it is computed at the next event or when the popover opens (`watch_usage` again).
+- **Tests:** in `service.rs` (7), because the backlog's test reader belongs to the crate (the plan named `tests/usage_e2e.rs`):
+  - U2 over 1.5 s idle: 0 runs, 0 reads, 0 timed waits, 0 messages;
+  - a second `watch_usage` answered;
+  - a linked tab's usage through the Spy within U7's second, with no read of its own even past the coalescing; then ended, as other activity;
+  - another terminal's file read within 3 s;
+  - 20 lines in a second making at most one message a second;
+  - settings checked at their boundaries, applied, and kept across a restart over the same `state.db`, whose stored offsets mean 0 bytes read again;
+  - a status-line sample passed through exactly (U5);
+  - the idle one-shot, then nothing.
+
+  Also `server_e2e.rs`'s `the_usage_messages_are_served_while_the_usage_service_runs`, plus the contract test both ways and its refusals.
+- **Mutants (12, all killed):**
+  - the two planned: a message per usage line (no pacing); a model run every second;
+  - a second `watch_usage` not answered;
+  - no idle one-shot;
+  - Claude Code's percentage rounded;
+  - a link not told;
+  - an ended tab left open;
+  - a setting not checked (killed by both test files);
+  - a setting not kept;
+  - a linked conversation not kept from the reader's own watch;
+  - `usage` listed without its service;
+  - the Spy's batches dropped.
+- **Not done here:** U2's full 60 s and U7's p95 (Task 8). Exact-mode weight fitting is still Task 4's open item.
+- **Open doubt (the watch):** the reader's `projects/` watch is one recursive watch above the project folders the Spy watches, and its filter drops their files. So nothing is read twice, but Windows queues their changes for two watches. Folding the Spy's per-folder watches into this one would need the Spy to route through it.
+
 ### Task 6: The status-bar segment, the card line, the popover and the sheet
 **Files:** `apps/desktop/src/ui/StatusBar.tsx` (the segment), `ui/Rail.tsx` (the card line), `ui/UsageDetail.tsx` and `ui/StatuslineSheet.tsx` (lazy chunk `usage`), `state/usage.ts` (pure), `state/status.ts` (QF6's toast and the hit line, through the existing toast rules), `ui/Customize.tsx` (Usage: exact limits, ceilings, thresholds), `protocol.ts`, `main.ts`; tests.
 **Built:** §2.2. Interrupt and Hold (the radar plan's messages), Lower effort… (the composer with `/effort low` to one recipient). The sheet with the exact snippet and Copy, and what it costs (U8's measured numbers).
 **Tests:** U6's labels in every state; the attention colour at `soon`; one toast per window at `imminent`; the hit line; no countdown and no timer; Copy puts exactly the snippet on the clipboard; the segment's fixed width. **Mutants:** "est." dropped from a number; a toast every update; a countdown; Lower effort… sent without the field shown. **1.75 h.**
 
+**As built (2026-11-26):**
+- **Files:**
+  - `apps/desktop/src/usage.ts` (the messages and builders) and `usage-check.ts` (the strict check);
+  - `state/usage-signals.ts` and `state/usage.ts` (pure: the words, the toast's once-per-window rule);
+  - the `usage` chunk: `ui/Usage.tsx` (its entry), `ui/UsageDetail.tsx` (the popover), `ui/StatuslineSheet.tsx` (Customize → Usage…), `ui/UsageToast.tsx`, `ui/usage-words.ts`, `ui/usage.css` (`?inline`, adopted), `ui/usage-lazy.ts`;
+  - changed: `StatusBar.tsx` (the segment), `Rail.tsx` (the card line and the hit line), `Customize.tsx`, `mount.tsx`, `store.ts`, `protocol.ts`, `main.ts`, `shell.css` (the segment and card lines only).
+- **The main bundle stays small:** it only checks that `usage` and `snippet` are objects. The chunk, loaded with the first `usage`, checks every field, drops a message with an unknown word, and hands back ready-made words (`store.usage.view`), as the review card's chunk does.
+- **The segment:**
+  - Exact: "5h 62% · resets 16:40 · hit ~15:20 est.". "From Claude Code" is in its tooltip and accessible name: the segment's width is fixed (248 px), so the words don't fit inline. That is the plan's own §2.2 sketch.
+  - Estimate: "5h ≈ $18.40 est. · 22 k tok/min", or "pace: idle".
+  - After a hit: "Limit reached · resets …".
+  - The attention colour at `soon`, `imminent` and `hit`, with no motion.
+  - Clicking it sends `watch_usage` again and opens the popover.
+- **The card line:** "≈ 310 k tok this window · 12 k/min est.", "· context 78% from Claude Code" when known, and the hit line in the attention colour.
+- **The toast:** once per window at `imminent`. It goes through the toast region and folds after the shared delay by one timer, armed only while it is up. `state/status.ts` is untouched, because its queue items are session-bound and shared with other lanes.
+- **The suggestions** show only while `warn` isn't `none`:
+  - **Lower effort…** opens the composer to that one Claude tab with `/effort low` in the field. It sends nothing; it is offered only while the supervisor lists `compose`.
+  - **Interrupt** (confirmed) and **Hold** appear only when `welcome.features` lists `interrupt` and the tab is Working. They send the radar plan's `interrupt` and `set_hold`. No such feature exists yet, so neither shows today.
+- **Customize → Usage…** (only with the feature) shows:
+  - the snippet's entry, with Copy (exactly the entry);
+  - the user's own command, or the refusal note;
+  - "Kaava never writes Claude's settings";
+  - its cost: "not measured yet (gate U8)";
+  - the five settings, each sent on change.
+- **Tests (29):** `usage.test.ts` (4: the shared fixture both ways, refusals), `state/usage.test.ts` (10), `ui/Usage.test.tsx` (12, including a fake-timer test: 0 timers with the popover open once Preact's effects flush), `usage.main.test.ts` (3: main.ts's wiring with a fake socket).
+- **Mutants:** 33 by hand, 32 killed. The one survivor is main.ts's second `interrupt` check on sending: the UI never shows the button without the feature (that check is killed), so the second can't be reached.
+- **K7** (`vite build` alone): main JS 645.15 → 648.05 KB, **+0.88 KB gzip** (180.27 → 181.15; budget +1.2). Main CSS 49.35 → **49.64 KB** (+0.29; budget +0.5, and under the 50 KB cap). The `usage` chunk is 15.08 KB, **5.48 KB gzip** (budget 6).
+
 ### Task 7: Docs and the price table's upkeep
 `docs/ROADMAP.md`; DESIGN §2 ("usage" in the status bar) and §13; the price table's README (its source page and date, and the rule to update it with each new model, plus a test that fails when a model seen in the fixtures has no row). **0.25 h.**
+
+**As built (2026-11-26):**
+- `docs/ROADMAP.md`: the forecaster's entry and status.
+- DESIGN §2: the usage segment, its popover, the card line and Customize → Usage. §13: the Usage Hub's history stays out of scope.
+- `crates/kaava-supervisor/src/usage/README.md`: the modules, and the price table's source, date, update rule and upkeep test (`prices::tests::every_model_in_the_usage_fixtures_has_a_row`, Task 4's).
 
 ### Task 8: Gates and hands-on
 U1–U12, 4 rounds alternated; "As built" notes.
