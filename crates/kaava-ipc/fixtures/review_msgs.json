@@ -1,13 +1,50 @@
 {
   "client": [
     { "name": "review_approve", "json": { "type": "review_approve", "session_id": 2 } },
-    { "name": "watch_reviews",  "json": { "type": "watch_reviews" } }
+    { "name": "watch_reviews",  "json": { "type": "watch_reviews" } },
+    { "name": "review_open",    "json": { "type": "review_open", "session_id": 2 } },
+    { "name": "review_close",   "json": { "type": "review_close", "session_id": 2 } }
   ],
   "server": [
     { "name": "reviewed",               "json": { "type": "reviewed", "session_id": 2, "at": 1764166200000 } },
     { "name": "review_mark_reviewed",   "json": { "type": "review_mark", "session_id": 2, "reviewed_at": 1764166200000 } },
     { "name": "review_mark_new_turn",   "json": { "type": "review_mark", "session_id": 2, "reviewed_at": 1764166200000, "unreviewed_since": 1764166500000 } },
     { "name": "review_mark_never",      "json": { "type": "review_mark", "session_id": 3, "unreviewed_since": 1764160000000 } },
-    { "name": "review_mark_nothing",    "json": { "type": "review_mark", "session_id": 4 } }
+    { "name": "review_mark_nothing",    "json": { "type": "review_mark", "session_id": 4 } },
+    { "name": "review_shared", "json": { "type": "review", "session_id": 2, "review": {
+        "window": { "from_at": 1764166200000, "to_at": 1764166800000, "base": "9e6ccc40afb8c4db6689d563e9679e47f21c10cf", "base_kind": "checkpoint" },
+        "asked": { "first": "Fix the lint errors in src/reader", "last": "and keep behaviour", "more": 2 },
+        "changes": {
+          "place": "shared",
+          "branch": "main",
+          "edited": [
+            { "path": "src/reader/progress.ts", "added": 88, "removed": 20 },
+            { "path": "src/reader/index.ts", "added": 4, "removed": 1, "also_by": [3] },
+            { "path": "src/reader/sub.ts", "added": 9, "removed": 0, "child": "Lint the reader" },
+            { "path": "src/reader/new.ts", "new": true }
+          ],
+          "also": [
+            { "path": "package-lock.json", "added": 19, "removed": 7 },
+            { "path": "docs/a.md", "added": 3, "removed": 3, "eol_only": true },
+            { "path": "img/logo.png", "binary": true },
+            { "path": "src/b.ts", "old_path": "src/a.ts", "added": 0, "removed": 0 }
+          ],
+          "untracked": [ { "path": "notes.txt", "bytes": 4300 }, { "path": "dir/" } ],
+          "more": 3,
+          "commits": 1
+        },
+        "checks": [
+          { "state": "failed", "runner": "vitest", "command": "pnpm test", "passed": 875, "failed": 2, "total": 877, "session_id": 2, "at": 1764166500000, "stale": false, "edits_after": 1 }
+        ],
+        "risks": [
+          { "kind": "also_edited", "text": "src/reader/index.ts also edited by another session in this folder", "evidence": "seen in both sessions' edit calls; Kaava can't tell whether the edits conflict", "files": ["src/reader/index.ts"], "sessions": [3] },
+          { "kind": "no_checks_after_edit", "text": "No tests seen after the last edit (1 edit after the run)", "evidence": "edit calls later than the last test run" }
+        ],
+        "state": "done" } } },
+    { "name": "review_unknown", "json": { "type": "review", "session_id": 5, "review": {
+        "window": { "to_at": 1764166800000 },
+        "asked": { "missing": "transcript_removed" },
+        "changes": { "place": "own_copy", "unknown": "no_base" },
+        "state": "ended" } } }
   ]
 }

@@ -1665,10 +1665,10 @@ fn partial_utf8_tail(bytes: &[u8]) -> usize {
 /// The waiter thread's exit callback (runs once, after the output has drained).
 /// The calling thread at below-normal priority while it lives (a brief never competes with
 /// sessions' output); normal again after.
-struct BelowNormal;
+pub(crate) struct BelowNormal;
 
 impl BelowNormal {
-    fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
         // SAFETY: the pseudo-handle of the calling thread.
         unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
@@ -2598,7 +2598,7 @@ impl SessionManager {
         let (conv, link_cwd, start) = self.resume_facts(id);
         let sessions = self.sessions.lock().unwrap();
         let info = &sessions.get(&id)?.info;
-        Some(crate::review::Facts { key: info.key.clone(), program: Some(info.program), alive: info.alive, conversation_id: conv, link_cwd, start_cwd: start })
+        Some(crate::review::Facts { key: info.key.clone(), program: Some(info.program), alive: info.alive, conversation_id: conv, link_cwd, start_cwd: start, isolated: info.worktree.as_ref().map(|w| w.branch.clone()) })
     }
 
     /// The agent (Claude) sessions, live and ended, in id order.

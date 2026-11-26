@@ -757,6 +757,21 @@ impl Conn {
                     }
                 });
             }
+            // The card opened: its review now, then again on each change while open (review/).
+            ClientMsg::ReviewOpen { session_id } => {
+                self.shared.reviews.open(&self.backlog, session_id);
+                let (manager, backlog, hub) = (Arc::clone(manager), Arc::clone(&self.backlog), Arc::clone(&self.shared.reviews));
+                tokio::spawn(async move {
+                    let now = crate::agents::claude::clock::now_ms();
+                    let reply = tokio::task::spawn_blocking(move || crate::review::review(&manager, &hub, manager.radar().as_ref(), session_id, now)).await;
+                    backlog.send(match reply {
+                        Ok(Ok(review)) => ServerMsg::Review { session_id, review: Box::new(review) },
+                        Ok(Err(e)) => ServerMsg::Error { message: format!("review_open: {e:#}") },
+                        Err(e) => ServerMsg::Error { message: format!("review_open failed: {e}") },
+                    });
+                });
+            }
+            ClientMsg::ReviewClose { session_id } => self.shared.reviews.close(&self.backlog, session_id),
             ClientMsg::WatchReviews if !self.watching_reviews => {
                 self.store()?;
                 self.watching_reviews = true;

@@ -28,6 +28,10 @@ use scratch_git::Repo;
 
 const AT: u64 = 1_764_166_200_000;
 
+/// git.rs's spawn counter is the process's: the tests that read it, or run git through git.rs,
+/// take turns.
+static GIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn wait(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let end = Instant::now() + limit;
     while Instant::now() < end {
@@ -41,6 +45,7 @@ fn wait(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
 
 #[test]
 fn approve_writes_one_row_runs_no_git_and_survives_a_relaunch() {
+    let _git = GIT.lock().unwrap_or_else(|e| e.into_inner());
     let repo = Repo::new(&[("a.rs", b"fn a() {}\n")]);
     repo.write("b.rs", b"x\n");
     repo.commit("second");
@@ -81,6 +86,61 @@ fn approve_writes_one_row_runs_no_git_and_survives_a_relaunch() {
     assert_eq!((cp.at, cp.head.as_deref()), (AT + 1000, Some(head.as_str())));
     let all = store.exec(marks::latest_all).unwrap();
     assert_eq!(all.get(&key).map(|c| c.at), Some(AT + 1000));
+}
+
+/// The review of a real session (Task 3), in process: before any Approve there is no base (a shell
+/// tab records no `HEAD` at spawn) and git is not asked; after it, the base is the checkpoint's;
+/// an untracked file no edit call named is listed, never claimed; a commit since is seen (the
+/// cache is keyed on `HEAD`), and the same state again is the cached review.
+#[test]
+fn a_review_of_a_real_session_follows_its_repository() {
+    let _git = GIT.lock().unwrap_or_else(|e| e.into_inner());
+    use kaava_ipc::review::{BaseKind, ChangesUnknown, Missing};
+    let repo = Repo::new(&[("a.rs", b"fn a() {}\n")]);
+    let dir = tempfile::tempdir().unwrap();
+    common::bundled_conpty();
+    let store = Arc::new(Store::open(dir.path()).unwrap());
+    let m = SessionManager::new(1 << 20).with_store(Arc::clone(&store)).unwrap();
+    let spec = SpawnSpec { program: "cmd.exe".into(), args: vec!["/c".into(), "ping -n 30 127.0.0.1 >nul".into()], cwd: repo.path.clone(), cols: 80, rows: 24, env: None, restored: None };
+    let id = m.spawn(Program::Shell, spec).unwrap().session_id;
+    let hub = marks::Hub::default();
+    let none = review::sources::NoTouches;
+    let r = review::review(&m, &hub, &none, id, AT).unwrap();
+    assert_eq!((r.asked.missing, r.changes.unknown, r.window.base_kind), (Some(Missing::NotLinked), Some(ChangesUnknown::NoBase), None));
+    review::approve(&m, &hub, id, AT).unwrap();
+    repo.write("stray.txt", b"12345");
+    let r = review::review(&m, &hub, &none, id, AT + 1).unwrap();
+    assert_eq!((r.window.base.as_deref(), r.window.base_kind), (Some(repo.head().as_str()), Some(BaseKind::Checkpoint)));
+    assert_eq!(r.changes.untracked.iter().map(|u| (u.path.as_str(), u.bytes)).collect::<Vec<_>>(), [("stray.txt", Some(5))]);
+    assert!(r.changes.edited.is_empty(), "no edit call named it");
+    assert_eq!(r.changes.commits, Some(0));
+    repo.commit("the stray file, committed");
+    let r = review::review(&m, &hub, &none, id, AT + 2).unwrap();
+    assert_eq!(r.changes.commits, Some(1), "a commit since: the cache was not invalidated");
+    assert_eq!(r.changes.also.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["stray.txt"]);
+    let spawns = git::spawns();
+    let again = review::review(&m, &hub, &none, id, AT + 3).unwrap();
+    assert_eq!((again, git::spawns()), (r, spawns), "nothing changed: the cached review, no git");
+    // The radar's index names a new file as this session's: claimed, as new, with who else
+    // edited it; another session's entry in the index is not this one's.
+    struct Index(SessionId, String);
+    impl review::sources::Touches for Index {
+        fn touched_files(&self, s: SessionId) -> Vec<kaava_ipc::TouchedFile> {
+            if s != self.0 {
+                return Vec::new();
+            }
+            vec![kaava_ipc::TouchedFile { path: self.1.clone(), at: AT + 4, edits: 2, dirty: Some(true), also_by: vec![s + 7], also_elsewhere: vec![] }]
+        }
+    }
+    repo.write("mine.rs", b"fn mine() {}\n");
+    let index = Index(id, repo.path.join("mine.rs").to_string_lossy().into_owned());
+    let r = review::review(&m, &hub, &index, id, AT + 5).unwrap();
+    let mine = r.changes.edited.iter().find(|f| f.path == "mine.rs").expect("the index's file is this session's");
+    assert!(mine.new && mine.also_by == [id + 7]);
+    let other = Index(id + 1, index.1.clone());
+    let r = review::review(&m, &hub, &other, id, AT + 6).unwrap();
+    assert!(r.changes.edited.is_empty() && r.changes.untracked.iter().any(|u| u.path == "mine.rs"), "another session's touches claimed");
+    m.kill_all();
 }
 
 /// Approve on a session Kaava does not know, or with nothing saved, is refused (never a mark of
@@ -218,7 +278,7 @@ async fn a_tab_is_unreviewed_then_reviewed_then_unreviewed_after_a_new_turn_and_
     c.send(&ClientMsg::SaveLayout { client: "desktop".into(), tabs: vec![tab], layout: serde_json::json!({"preset": "focus"}) }).await;
     c.attach(id).await;
     c.output_until(id, "fake-claude ready ").await;
-    lw.expect(|m| matches!(m, ServerMsg::Link { session_id, link } if *session_id == id && link.state == LinkState::Linked)).await;
+    let ServerMsg::Link { link: first, .. } = lw.expect(|m| matches!(m, ServerMsg::Link { session_id, link } if *session_id == id && link.state == LinkState::Linked)).await else { unreachable!() };
     say(&mut c, id, "prompt", "fake-claude now ").await;
     say(&mut c, id, "tool Edit src/a.rs", "fake-claude tool").await;
     say(&mut c, id, "result", "fake-claude result").await;
@@ -241,6 +301,30 @@ async fn a_tab_is_unreviewed_then_reviewed_then_unreviewed_after_a_new_turn_and_
     let (reviewed, since) = mark(&mut r, id, |_, u| u.is_some()).await;
     assert_eq!(reviewed, Some(at));
     assert!(since.is_some_and(|s| s + 5_000 >= at), "the new turn's time, not the conversation's start: {since:?} vs {at}");
+
+    // The card opens: its review covers the window since the Approve: no prompt in it, the base
+    // the Approve's HEAD, the tab in its shared folder; nothing claimed (the fake's edit calls
+    // name a file it never wrote).
+    r.send(&ClientMsg::ReviewOpen { session_id: id }).await;
+    let ServerMsg::Review { review, .. } = r.expect(|m| matches!(m, ServerMsg::Review { session_id, .. } if *session_id == id)).await else { unreachable!() };
+    assert_eq!((review.window.from_at, review.window.base.as_deref()), (Some(at), Some(repo.head().as_str())));
+    assert_eq!(review.window.base_kind, Some(kaava_ipc::review::BaseKind::Checkpoint));
+    assert_eq!((review.asked.first.as_deref(), review.asked.missing), (None, None), "the prompt came before the Approve");
+    assert_eq!(review.changes.place, kaava_ipc::review::Place::Shared);
+    assert!(review.changes.edited.is_empty() && review.checks.is_empty(), "{review:?}");
+    r.send(&ClientMsg::ReviewClose { session_id: id }).await;
+
+    // A `/clear`: a new conversation in the tab. The old Approve covers nothing of it: the window
+    // is the new conversation's, its base the tab's HEAD at spawn.
+    say(&mut c, id, "clear", "fake-claude now ").await;
+    lw.expect(|m| matches!(m, ServerMsg::Link { session_id, link } if *session_id == id && link.state == LinkState::Linked && link.conversation_id.is_some() && link.conversation_id != first.conversation_id)).await;
+    say(&mut c, id, "prompt", "fake-claude now ").await;
+    r.send(&ClientMsg::ReviewOpen { session_id: id }).await;
+    let ServerMsg::Review { review, .. } = r.expect(|m| matches!(m, ServerMsg::Review { session_id, .. } if *session_id == id)).await else { unreachable!() };
+    assert_eq!(review.window.base_kind, Some(kaava_ipc::review::BaseKind::Spawn), "the old conversation's checkpoint was used: {review:?}");
+    assert_ne!(review.window.from_at, Some(at));
+    assert_eq!(review.asked.first.as_deref(), Some("hello"), "the new conversation's prompt");
+    r.send(&ClientMsg::ReviewClose { session_id: id }).await;
 
     for x in [r, sw, lw, c] {
         x.close().await;

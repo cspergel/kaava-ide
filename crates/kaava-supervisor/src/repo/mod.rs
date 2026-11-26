@@ -318,6 +318,12 @@ impl GitFiles {
         None
     }
 
+    /// The branch checked out, from `HEAD` (none when detached).
+    pub fn branch(&self) -> Option<String> {
+        let head = std::fs::read_to_string(self.git_dir.join("HEAD")).ok()?;
+        head.trim().strip_prefix("ref:").map(str::trim).and_then(|r| r.strip_prefix("refs/heads/")).map(str::to_owned)
+    }
+
     /// The commit checked out, a full object id, from `HEAD` and the refs it names (loose, then
     /// `packed-refs`). `None` before the first commit, or for anything that is not an object id.
     pub fn head(&self) -> Option<String> {

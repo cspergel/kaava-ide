@@ -392,6 +392,12 @@ pub enum ClientMsg {
     },
 
     // ---- The review ([`crate::FEATURE_REVIEW`]; crates/kaava-ipc/src/review.rs) ----
+    /// Optional ([`crate::FEATURE_REVIEW`]): session `session_id`'s card is open: its review,
+    /// [`ServerMsg::Review`], at once and again on each change while it stays open (at most 2 a
+    /// second), until `review_close`. Read-only: git through `git.rs`, the transcript read.
+    ReviewOpen { session_id: SessionId },
+    /// Optional ([`crate::FEATURE_REVIEW`]): the card closed. No reply.
+    ReviewClose { session_id: SessionId },
     /// Optional ([`crate::FEATURE_REVIEW`]): the user reviewed session `session_id`'s work up to
     /// now: Kaava's own mark (a checkpoint; the next review starts here). It runs no git and
     /// touches no file but `state.db`; it never commits, merges or pushes. Answered by
@@ -579,6 +585,8 @@ pub enum ServerMsg {
     Repo { path: String, repo: Option<Box<crate::RepoState>> },
 
     // ---- The review ([`crate::FEATURE_REVIEW`]; crates/kaava-ipc/src/review.rs) ----
+    /// After [`ClientMsg::ReviewOpen`]: session `session_id`'s review.
+    Review { session_id: SessionId, review: Box<crate::review::Review> },
     /// The reply to [`ClientMsg::ReviewApprove`]: the checkpoint was written at `at`.
     Reviewed { session_id: SessionId, at: u64 },
     /// After [`ClientMsg::WatchReviews`]: where agent session `session_id`'s review stands.

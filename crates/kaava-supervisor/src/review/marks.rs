@@ -137,9 +137,88 @@ pub struct Hub {
     listeners: Mutex<Vec<Arc<Backlog>>>,
     told: Mutex<HashMap<SessionId, Mark>>,
     checkpoints: Mutex<HashMap<SessionId, Checkpoint>>,
+    /// Open cards (Task 3): the connections each session's review goes to.
+    open: Mutex<HashMap<SessionId, Vec<Arc<Backlog>>>>,
+    /// Each session's last review, by its cache key (RV11).
+    cache: Mutex<HashMap<SessionId, (CacheKey, kaava_ipc::review::Review)>>,
+    /// The shared stash's size at each session's window start, as first seen (memory only).
+    stash_start: Mutex<HashMap<SessionId, u64>>,
+    /// Sessions whose open review is to be built again (coalesced), and when each was last sent.
+    pending: Mutex<HashMap<SessionId, std::time::Instant>>,
 }
 
+/// What a review depends on: the transcript's length, `HEAD`, the index's write time, the stash,
+/// the touch index's latest edit, the mark and the checkpoint. A change of any builds it again.
+pub type CacheKey = (Option<u64>, Option<String>, Option<std::time::SystemTime>, Option<u64>, (usize, u64), (Option<Mark>, Option<u64>));
+
 impl Hub {
+    /// `backlog`'s card for session `id` is open.
+    pub fn open(&self, backlog: &Arc<Backlog>, id: SessionId) {
+        let mut open = self.open.lock().unwrap();
+        let l = open.entry(id).or_default();
+        if !l.iter().any(|b| Arc::ptr_eq(b, backlog)) {
+            l.push(Arc::clone(backlog));
+        }
+    }
+
+    /// `backlog`'s card for session `id` closed: its review is dropped once no card shows it.
+    pub fn close(&self, backlog: &Arc<Backlog>, id: SessionId) {
+        let mut open = self.open.lock().unwrap();
+        if let Some(l) = open.get_mut(&id) {
+            l.retain(|b| !Arc::ptr_eq(b, backlog) && !b.is_finished());
+            if l.is_empty() {
+                open.remove(&id);
+                self.cache.lock().unwrap().remove(&id);
+            }
+        }
+    }
+
+    /// The connections whose card for session `id` is open.
+    pub fn open_for(&self, id: SessionId) -> Vec<Arc<Backlog>> {
+        let mut open = self.open.lock().unwrap();
+        let Some(l) = open.get_mut(&id) else { return Vec::new() };
+        l.retain(|b| !b.is_finished());
+        l.clone()
+    }
+
+    pub fn cached(&self, id: SessionId, key: &CacheKey) -> Option<kaava_ipc::review::Review> {
+        self.cache.lock().unwrap().get(&id).filter(|(k, _)| k == key).map(|(_, r)| r.clone())
+    }
+
+    /// Session `id`'s last review built, whatever its key.
+    pub fn last(&self, id: SessionId) -> Option<kaava_ipc::review::Review> {
+        self.cache.lock().unwrap().get(&id).map(|(_, r)| r.clone())
+    }
+
+    pub fn cache(&self, id: SessionId, key: CacheKey, review: kaava_ipc::review::Review) {
+        self.cache.lock().unwrap().insert(id, (key, review));
+    }
+
+    /// The stash's size at session `id`'s window start: as recorded (Approve), else `now`, which is
+    /// recorded as the start (the first time Kaava looked).
+    pub fn stash_start(&self, id: SessionId, now: u64) -> u64 {
+        *self.stash_start.lock().unwrap().entry(id).or_insert(now)
+    }
+
+    pub fn set_stash_start(&self, id: SessionId, n: u64) {
+        self.stash_start.lock().unwrap().insert(id, n);
+    }
+
+    /// Whether session `id`'s open review may be built again now (`true`), or is already waiting
+    /// (`false`); `wait` is how long to wait first, so that two go out at least `gap` apart.
+    pub fn schedule(&self, id: SessionId, gap: std::time::Duration) -> Option<std::time::Duration> {
+        let mut p = self.pending.lock().unwrap();
+        let now = std::time::Instant::now();
+        match p.get(&id) {
+            Some(at) if *at > now => None,
+            last => {
+                let at = last.map_or(now, |l| (*l + gap).max(now));
+                p.insert(id, at);
+                Some(at - now)
+            }
+        }
+    }
+
     /// `backlog` is told every mark in `marks` now, and every change from now on.
     pub fn listen(&self, backlog: &Arc<Backlog>, marks: Vec<(SessionId, Mark)>) {
         let mut told = self.told.lock().unwrap();
@@ -186,6 +265,9 @@ impl Hub {
     pub fn removed(&self, id: SessionId) {
         self.told.lock().unwrap().remove(&id);
         self.checkpoints.lock().unwrap().remove(&id);
+        self.open.lock().unwrap().remove(&id);
+        self.cache.lock().unwrap().remove(&id);
+        self.stash_start.lock().unwrap().remove(&id);
     }
 }
 
