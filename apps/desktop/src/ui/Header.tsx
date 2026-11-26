@@ -87,16 +87,26 @@ export function Header(props: Props): JSX.Element {
 
 /**
  * The Build Map's header chip (the controller plan, M1.6): the current project's phase and its
- * tasks done, as counts ("Phase 2/4 · 6/10"); a click opens the map. Only when its plan names a
- * phase; no new style (the main bundle's CSS is at its budget).
+ * tasks done, as counts ("Phase 2/4 · 6/10"); a click opens the map. When its plan names a phase;
+ * and, once the supervisor has read that the project has no plan yet, "No plan · Create", which
+ * opens the map's empty state (its Create a build plan). No new style (the main bundle's CSS is at
+ * its budget), and nothing of its own runs: it renders on the plan messages only.
  */
 export function PlanChip({ store }: Props): JSX.Element | null {
   const key = store.current.value;
   const msg = key === null ? undefined : store.plans.byProject.value.get(key);
   const facts = chipFacts(msg?.plan);
-  if (key === null || !facts) return null;
+  if (key === null || !msg || (msg.plan && !facts)) return null;
+  const open = () => store.plans.openMap(key);
+  if (!facts) {
+    return (
+      <button type="button" class="btn btn-ghost" data-plan-chip="none" title="No build plan in this project yet: open the Build Map to create one" onClick={open}>
+        {msg.error ? 'Plan unreadable' : 'No plan · Create'}
+      </button>
+    );
+  }
   return (
-    <button type="button" class="btn btn-ghost" data-plan-chip="" title={`Build Map: phase ${facts.phase} of ${facts.phases}, ${facts.name}; ${facts.done} of ${facts.tasks} tasks done`} onClick={() => store.plans.openMap(key)}>
+    <button type="button" class="btn btn-ghost" data-plan-chip="" title={`Build Map: phase ${facts.phase} of ${facts.phases}, ${facts.name}; ${facts.done} of ${facts.tasks} tasks done`} onClick={open}>
       {chipWords(facts)}
     </button>
   );

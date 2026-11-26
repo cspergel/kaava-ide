@@ -1,7 +1,9 @@
 // Mission Control (the controller plan, M1.7; §2.4): one calm page of every shown project with a
 // plan, its chip ("Phase 2/4 · 6/10"), its attention counts and its tabs' states, Needs you first;
-// a click opens that project's Build Map. In the Build Map's chunk (ui/BuildMap.tsx's `Board`
-// renders it), its styles there too. Static: it renders on its signals only, and nothing ticks.
+// a click opens that project's Build Map. Under them, each project read and found without a plan,
+// whose click opens its Build Map's empty state (Create a build plan). In the Build Map's chunk
+// (ui/BuildMap.tsx's `Board` renders it), its styles there too. Static: it renders on its signals
+// only, and nothing ticks.
 import type { JSX } from 'preact';
 import { chipFacts, chipWords } from '../plan';
 import type { RowState } from '../state/status';
@@ -22,6 +24,9 @@ export function MissionControl(props: Props): JSX.Element {
   const plans = store.plans.byProject.value;
   const rows = new Map(store.status.value.rows.map((r) => [r.project, r]));
   const withPlan = store.projects.value.filter((p) => plans.get(p.key)?.plan);
+  // Read and found without a plan: each a way in to its Build Map's empty state (Create a build
+  // plan). A project not read yet (no folder, or its `plan` not come) is counted, not offered.
+  const noPlan = store.projects.value.filter((p) => plans.has(p.key) && !plans.get(p.key)!.plan);
   const without = store.projects.value.length - withPlan.length;
   // A stable sort: projects of the same attention keep the sidebar's order.
   const sorted = [...withPlan].sort((a, b) => ORDER.indexOf(rows.get(a.key)?.state ?? 'idle') - ORDER.indexOf(rows.get(b.key)?.state ?? 'idle'));
@@ -63,6 +68,18 @@ export function MissionControl(props: Props): JSX.Element {
         </ul>
       )}
       {without > 0 && <p class="note">{`${without} project${without === 1 ? '' : 's'} without a plan`}</p>}
+      {noPlan.length > 0 && (
+        <ul class="mc-list">
+          {noPlan.map((p) => (
+            <li key={p.key}>
+              <button type="button" class="mc-none" data-project={p.key} onClick={() => store.plans.openMap(p.key)}>
+                <span class="mc-name">{p.name}</span>
+                <span class="mc-counts">No plan · Create</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </Sheet>
   );
 }

@@ -39,6 +39,7 @@
 .bm-empty { display: grid; gap: var(--k-space-4); justify-items: start; }
 .mc-list { display: grid; gap: var(--k-space-2); }
 .mc-row { display: flex; align-items: center; gap: var(--k-space-4); width: 100%; padding: var(--k-space-3) var(--k-space-4); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); background: var(--k-surface-2); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.mc-none { display: flex; align-items: center; gap: var(--k-space-4); width: 100%; padding: var(--k-space-2) var(--k-space-4); border: 1px dashed var(--k-border-default); border-radius: var(--k-radius-md); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .mc-name { color: var(--k-text-primary); font-weight: var(--k-fw-semibold); }
 .mc-chip { font-variant-numeric: tabular-nums; }
 .mc-tabs { display: flex; gap: var(--k-space-2); margin-left: auto; }

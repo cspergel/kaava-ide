@@ -58,6 +58,54 @@ describe('the header chip', () => {
   });
 });
 
+describe("the header chip without a plan (the hands-on guide's gap: a way in to Create a build plan)", () => {
+  const NONE = fixtures.server.find((e) => e.name === 'plan_none')!.json as unknown as PlanMsg;
+
+  it('says "No plan · Create" once the supervisor has read none, and opens the empty state', async () => {
+    const { w, root } = setup();
+    const send = vi.fn();
+    w.store.composer.connect(send, ['compose']);
+    expect(root.querySelector('[data-plan-chip]')).toBeNull(); // not read yet: nothing to say
+    give(w, NONE);
+    const chip = root.querySelector<HTMLButtonElement>('[data-plan-chip]')!;
+    expect(chip.textContent).toBe('No plan · Create');
+    chip.click();
+    const s = await loaded(root);
+    expect(s.getAttribute('aria-label')).toBe('Build Map · App');
+    const create = [...s.querySelectorAll('button')].find((b) => b.textContent === 'Create a build plan')!;
+    expect(create.disabled).toBe(false);
+    create.click();
+    expect(w.store.composer.mode.value).toBe('delegate');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('says the file is unreadable when no plan was ever read whole; a plan read gives the counts back', () => {
+    const { w, root } = setup();
+    give(w, { ...NONE, file: 'docs/BUILD-PLAN.md', error: { line: 3, message: 'expected value' } });
+    expect(root.querySelector('[data-plan-chip]')!.textContent).toBe('Plan unreadable');
+    give(w, FULL);
+    expect(root.querySelector('[data-plan-chip]')!.textContent).toBe('Phase 1/2 · 1/2');
+    // A plan read whole that names no phase: no counts to show, and it is no "No plan" either.
+    give(w, { ...NONE, plan: { phases: [], tasks: [] } });
+    expect(root.querySelector('[data-plan-chip]')).toBeNull();
+  });
+
+  it('is only for the project shown, and gone when the supervisor reads no plans', () => {
+    const w = world({ App: [1], Other: [2] });
+    w.store.plans.connect(vi.fn(), ['plan']);
+    w.store.plans.sync(w.store.projects.value);
+    const m = mount(<Header store={w.store} actions={w.actions} />);
+    unmounts.push(m.unmount);
+    w.store.plans.take({ ...NONE, path: 'C:\\Work\\Other' });
+    w.store.current.value = w.key('App');
+    expect(m.root.querySelector('[data-plan-chip]')).toBeNull();
+    w.store.current.value = w.key('Other');
+    expect(m.root.querySelector('[data-plan-chip]')!.textContent).toBe('No plan · Create');
+    w.store.plans.connect(vi.fn(), []);
+    expect(m.root.querySelector('[data-plan-chip]')).toBeNull();
+  });
+});
+
 describe('the board', () => {
   it('shows each phase and its cards, the evidence and the owner, and no percentage anywhere', async () => {
     const { w, root, key: k } = setup();
