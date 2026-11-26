@@ -622,7 +622,7 @@ function summary(dir) {
 
 const f = flags(rest);
 if (cmd === 'load') await load(...f._);
-if (cmd === 'setting') {
+else if (cmd === 'setting') {
   // A setting of the scratch supervisor (ui-perf.ps1 -RestoreMode): set_setting, then a list as a
   // fence (the supervisor handles a connection's messages in order).
   const [state, key, value] = f._;

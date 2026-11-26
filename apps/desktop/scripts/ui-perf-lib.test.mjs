@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
@@ -428,7 +430,10 @@ describe('the guard acts on its own window only (scripts/ui-perf.ps1)', () => {
   });
   it('keeps the scratch supervisor\'s output in its state folder (its open line is E4\'s), and sets -RestoreMode before the load', () => {
     expect(script).toMatch(/kaava-supervisor\.exe'\) -ArgumentList 'run' -PassThru -WindowStyle Hidden -RedirectStandardError \(Join-Path \$state 'supervisor\.err'\) -RedirectStandardOutput \(Join-Path \$state 'supervisor\.out'\)/);
-    const set = script.indexOf("if ($RestoreMode) { node $driver setting $state restore_mode $RestoreMode | Out-Null }");
+    const set = script.indexOf("if ($mode) { node $driver setting $state restore_mode $mode | Out-Null }");
+    // A bin folder's restore-mode.txt overrides it for that bin, so one series can alternate a bin
+    // with itself in another mode (a copy of the folder, its own label).
+    expect(script).toContain("$mode = $RestoreMode; $modeFile = Join-Path $binDir 'restore-mode.txt'; if (Test-Path $modeFile) { $mode = (Get-Content -LiteralPath $modeFile -Raw).Trim() }");
     const load = script.indexOf('$ids = node $driver load $state');
     expect([set > 0, load > set]).toEqual([true, true]);
     expect(script).toMatch(/\[ValidateSet\('', 'nothing', 'tabs', 'tabs_and_screens'\)\]\[string\]\$RestoreMode = ''/);
@@ -567,5 +572,17 @@ describe('summarize and the guard', () => {
       { bin: 'a', round: 3, measures: { x: 3 } },
     ];
     expect(summarize(runs).a.x).toEqual({ median: 2, min: 1, max: 3, n: 2 });
+  });
+});
+
+describe('the driver commands', () => {
+  const src = readFileSync(new URL('./ui-perf.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  it('are one chain: a command runs alone, then the script ends (a second `if` made `load` fall through to the usage and fail every run)', () => {
+    expect(src.match(/^if \(cmd === /gm)).toHaveLength(1);
+    for (const cmd of ['load', 'setting', 'drive', 'bundle']) expect([cmd, new RegExp(`^(if|else if) \(cmd === '${cmd}'`, 'm').test(src)]).toEqual([cmd, true]);
+  });
+  it('an unknown command is the usage', () => {
+    const r = spawnSync(process.execPath, [fileURLToPath(new URL('./ui-perf.mjs', import.meta.url)), 'nonsense'], { encoding: 'utf8', timeout: 20_000 });
+    expect(r.stderr).toContain('usage:');
   });
 });

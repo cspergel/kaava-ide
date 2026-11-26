@@ -625,7 +625,9 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
     }
     # -RestoreMode: the scratch supervisor's restore mode before any session starts (Tabs: no screens
     # saved, to measure the saver's share). A bin without persistence ignores it.
-    if ($RestoreMode) { node $driver setting $state restore_mode $RestoreMode | Out-Null }
+    # A bin folder's restore-mode.txt overrides it for that bin (a copy of a bin in another mode).
+    $mode = $RestoreMode; $modeFile = Join-Path $binDir 'restore-mode.txt'; if (Test-Path $modeFile) { $mode = (Get-Content -LiteralPath $modeFile -Raw).Trim() }
+    if ($mode) { node $driver setting $state restore_mode $mode | Out-Null }
     $ids = node $driver load $state (Get-ToolDir $binDir) $spec '160x45' $run
     Remove-Item Env:UI_PERF_CWDS, Env:KAAVA_CLAUDE_PATH -ErrorAction SilentlyContinue
     if ($LASTEXITCODE -ne 0) { throw "the load failed" }
