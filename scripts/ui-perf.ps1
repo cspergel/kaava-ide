@@ -132,6 +132,8 @@ param(
   # The harness's scratch folder under %TEMP% (bins, runs) and, with -target, its cargo target:
   # each piece of work its own, so two never build into or measure from the same one.
   [string]$Scratch = 'kaava-look',
+  # The scratch supervisor's restore mode, set before the load (empty: its default, Tabs and screens).
+  [ValidateSet('', 'nothing', 'tabs', 'tabs_and_screens')][string]$RestoreMode = '',
   # startup: the scratch state folder starts as a copy of this one (a prepared state.db).
   [string]$StartupState = '',
   # idlewake: how long the supervisor's context switches are counted, and how often sampled.
@@ -560,7 +562,8 @@ function Get-SignalsStandIn([string]$binDir, [string]$mode = 'claude-signals') {
 function Start-ScratchSupervisor([string]$binDir, [string]$state, [string]$claude = $ClaudePath) {
   $env:KAAVA_STATE_DIR = $state
   if ($claude) { $env:KAAVA_CLAUDE_PATH = $claude }
-  $sup = Start-Process -FilePath (Join-Path $binDir 'kaava-supervisor.exe') -ArgumentList 'run' -PassThru -WindowStyle Hidden
+  # Its output in the state folder: its open line is E4's open, migrate and unwrap time.
+  $sup = Start-Process -FilePath (Join-Path $binDir 'kaava-supervisor.exe') -ArgumentList 'run' -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $state 'supervisor.err') -RedirectStandardOutput (Join-Path $state 'supervisor.out')
   $t = [Diagnostics.Stopwatch]::StartNew()
   while (-not (Test-Path (Join-Path $state 'supervisor.json')) -and $t.Elapsed.TotalSeconds -lt 20) { Start-Sleep -Milliseconds 100 }
   if (-not (Test-Path (Join-Path $state 'supervisor.json'))) { throw "the scratch supervisor did not start ($state)" }
@@ -604,6 +607,9 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       New-Item -ItemType Directory -Force $folders | Out-Null
       $env:UI_PERF_CWDS = $folders -join ';'
     }
+    # -RestoreMode: the scratch supervisor's restore mode before any session starts (Tabs: no screens
+    # saved, to measure the saver's share). A bin without persistence ignores it.
+    if ($RestoreMode) { node $driver setting $state restore_mode $RestoreMode | Out-Null }
     $ids = node $driver load $state (Get-ToolDir $binDir) $spec '160x45' $run
     Remove-Item Env:UI_PERF_CWDS, Env:KAAVA_CLAUDE_PATH -ErrorAction SilentlyContinue
     if ($LASTEXITCODE -ne 0) { throw "the load failed" }
