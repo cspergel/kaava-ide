@@ -1117,6 +1117,21 @@ Also: the clean release-supervisor builds for the crates' cost ("New crates"). N
 | E17 supervisor private bytes, the echo bench's `agents` scenario (20 sessions), most seen, 2 rounds | 14.9 / 14.2 MiB | 14.7 / 14.6 MiB | ≤ 130 MiB | **PASS** |
 | E17 bundle: JS gzip / CSS | 163.396 / 45.0 KB | 173.447 / 47.6 KB | +10 KB / +2 KB | **FAIL by 51 bytes / 0.6 KB.** The figure is main's whole growth since 9d5847a, not Phase 1's alone. Tasks 10, 11 and 12 add 0.26 + 0.65 + 0.79 KB gzip and 0.10 KB of CSS. Task 9's round measured +4.5 KB for Tasks 0-9, together with main's work merged by then. Since then main has added the multi-pane layouts, polish 2 and 3, and the per-project layouts. Under the per-plan reset (the user's decision), K7's new baseline is **0b4b474: JS 628 842 bytes, 173 447 gzip; CSS 47 602** |
 
+**Looking into E1 and E4** (the same night, while other lanes built: counters and short runs, no gate series, so CPU figures carry the build load's noise):
+- **E4.**
+  - **No process the restore did not need.** During a `restore20` launch the head started 21 `powershell.exe` and 21 `OpenConsole.exe` (the shells continued, plus the startup case's own) and 6 WebView2 processes. No `git.exe`: Task 12's git runs only at a Claude tab's spawn and for a brief, and lane B's worktree code only for "New isolated session".
+  - **`4ac6539` against `0b4b474`, 3 alternated `startup` runs each with `restore20`:** 759 / 734 / 776 ms against 760 / 740 / 1947 ms. That is the same, but for one run whose page part took 1546 ms.
+  - **In the series,** three of the head's four runs had a slow launch-to-page part (497, 493, 583 ms, against about 300 elsewhere), and two a slower page part.
+  - So no change since `4ac6539` explains it. What remains is a slow start now and then, in both parts. It is not yet known whether that comes from the restore or from the machine.
+  - **The harness now measures the parts:** `E4.preMs` (launch to page), `E4.pageMs` (page to mark), and `E4.openMs`, the supervisor's own open, migrate and key unwrap. That last one is gated at 20 ms and was not measured before; it comes from the supervisor's open line, which now says how long the open took.
+  - **Proposed:** E4 over 8 rounds in the quiet round, with the parts.
+- **E1's supervisor.**
+  - **Nothing on the output path has changed since `4ac6539`.** `server.rs` gained the isolated-session and brief messages only, `session.rs` gained the spawn-time git and the worktree, and no dependency moved.
+  - **The supervisor alone** (whole's load, no UI, 60 s after 25 s): base 2.29 / 2.44, `4ac6539` 2.11 / 2.44, head 2.29 / 2.68, and head with Tabs (no screens saved) 2.86 / 2.21. No difference beyond the noise. I/O: the saver's 2.5-3 writes and about 5 KiB a second; reads alike.
+  - **With the UI** (`whole`, 2 rounds, three bins): base 2.93, `4ac6539` 2.65, head 3.15.
+  - So the steady +0.44 of the quiet series is Phase 1 as a whole against no persistence, Tasks 0-11, rather than anything since. Task 9 measured +0.21 for Tasks 0-9, and the look's round +0.04 for Tasks 10-11.
+  - **Proposed:** in the quiet round, the head with `-RestoreMode tabs` beside the head and the baseline. The difference is the screen saver's share, and what is left over is the persist and link traffic.
+
 Two findings came out of the setup:
 - **tao ignores a window position on no monitor.** The harness's window was built at its default place (256,256) for about 80 ms. It is now built at the corner past the rightmost monitor.
 - **A shared cargo target can mix trees.** Cargo keys a workspace crate's build without its absolute path, so two trees of the same crates can reuse each other's builds. 008bf9a's supervisor was compiled against 0b4b474's `kaava-ipc` and failed. The Kaava look's bins were checked: `a3b83db` and `f21c653` took 008bf9a's supervisor and engine, but those three commits have the same `crates` and `vendor`. `4ac6539` compiled its own workspace crates and took the vendored engine, which is unchanged. So the earlier comparisons stand.
