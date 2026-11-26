@@ -21,6 +21,8 @@ import {
   cdpOwnedBy,
   parseLoadSpec,
   startupMs,
+  startupParts,
+  supervisorOpenMs,
   summarize,
   switchRate,
   verdict,
@@ -100,6 +102,23 @@ describe('startupMs', () => {
     expect(() => startupMs({ launchedAt: 10, timeOrigin: 5, markStartTime: 1 })).toThrow(/before the launch/);
     expect(() => startupMs({ launchedAt: 10, timeOrigin: 5 })).toThrow(/markStartTime/);
     expect(() => startupMs({ launchedAt: Number.NaN, timeOrigin: 5, markStartTime: 1 })).toThrow(/launchedAt/);
+  });
+  it('splits it into the launch to the page (the window, WebView2) and the page to the mark, which add up to it', () => {
+    const o = { launchedAt: 1_764_000_000_000, timeOrigin: 1_764_000_000_400.4, markStartTime: 900.26 };
+    expect(startupParts(o)).toEqual({ preMs: 400.4, pageMs: 900.3 });
+    const { preMs, pageMs } = startupParts(o);
+    expect(+(preMs + pageMs).toFixed(1)).toBe(startupMs(o));
+    expect(() => startupParts({ launchedAt: 10, timeOrigin: 5, markStartTime: 1 })).toThrow(/before the launch/);
+  });
+});
+
+describe('supervisorOpenMs (E4: the supervisor opens its state, migrates and unwraps its keys in 20 ms)', () => {
+  it('reads the time from the supervisor\'s open line, and nothing from a log without one', () => {
+    expect(supervisorOpenMs('kaava-supervisor 0.0.1\nstate.db open: schema 1, checked after an unclean end, in 12.5 ms\nlistening')).toBe(12.5);
+    expect(supervisorOpenMs('state.db open: schema 1, new, in 3 ms')).toBe(3);
+    expect(supervisorOpenMs('state.db open: schema 1')).toBeNull();
+    expect(supervisorOpenMs('state.db could not be opened (busy); running with nothing saved')).toBeNull();
+    expect(supervisorOpenMs('')).toBeNull();
   });
 });
 
@@ -406,6 +425,13 @@ describe('the guard acts on its own window only (scripts/ui-perf.ps1)', () => {
     // 18x18 helper, WS_VISIBLE | WS_EX_LAYERED): it is not on a monitor for anyone to see.
     expect(on).toMatch(/if \(\(GetWindowLongPtr\(h, GWL_EXSTYLE\)\.ToInt64\(\) & WS_EX_LAYERED\) != 0 && !GetLayeredWindowAttributes\(h, out key, out alpha, out flags\)\) return true;/);
     expect(sample).toMatch(/`t\$\(\[int\]\$shown\)"\)/);
+  });
+  it('keeps the scratch supervisor\'s output in its state folder (its open line is E4\'s), and sets -RestoreMode before the load', () => {
+    expect(script).toMatch(/kaava-supervisor\.exe'\) -ArgumentList 'run' -PassThru -WindowStyle Hidden -RedirectStandardError \(Join-Path \$state 'supervisor\.err'\) -RedirectStandardOutput \(Join-Path \$state 'supervisor\.out'\)/);
+    const set = script.indexOf("if ($RestoreMode) { node $driver setting $state restore_mode $RestoreMode | Out-Null }");
+    const load = script.indexOf('$ids = node $driver load $state');
+    expect([set > 0, load > set]).toEqual([true, true]);
+    expect(script).toMatch(/\[ValidateSet\('', 'nothing', 'tabs', 'tabs_and_screens'\)\]\[string\]\$RestoreMode = ''/);
   });
   it('launches the desktop with KAAVA_HARNESS_WINDOW (off every monitor), the name lib.rs reads, set only around the launch', () => {
     const lib = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
