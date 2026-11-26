@@ -170,6 +170,11 @@ function SessionCard({ store, actions, facts, view, shown }: Props & { facts: Se
   const expanded = useComputed(() => store.review.open.value === facts.id).value;
   const reviewOn = store.review.on.value;
   const canReview = reviewable(reviewOn, facts, state, mark);
+  // Its usage this window (the quota forecaster; words made by the `usage` chunk): a computed of its
+  // own, and an unchanged card's words keep their object, so another card's update leaves it alone.
+  const usage = useComputed(() => (facts.program === 'claude' ? store.usage.view.value?.cards.get(facts.id) : undefined)).value;
+  const usageLine = usage?.line;
+  const usageHit = usage?.hit;
   const openBtn = useRef<HTMLButtonElement>(null);
   const onCard = (): void => (expanded ? actions.reviewClose?.(facts.id) : canReview && actions.reviewOpen ? actions.reviewOpen(facts.id) : actions.activate(facts.id));
   const open = (kid: ChildAgent, row: HTMLElement): void => {
@@ -216,6 +221,16 @@ function SessionCard({ store, actions, facts, view, shown }: Props & { facts: Se
           {lead && (
             <span class="row3" title={spyLine ?? undefined}>
               {spyLine}
+            </span>
+          )}
+          {usageHit && (
+            <span class="row3 limit" data-usage-hit>
+              {usageHit}
+            </span>
+          )}
+          {usageLine && (
+            <span class="row3" data-usage title={usageLine}>
+              {usageLine}
             </span>
           )}
         </button>

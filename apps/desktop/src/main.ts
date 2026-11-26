@@ -43,6 +43,10 @@ import type { SessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
 import { FEATURE_SPY, spyFeed, spyMsg, type SpyServerMsg } from './spy';
 import { FEATURE_COMPOSE, FEATURE_REVIEW, reviewMsg, takeReview } from './review';
+// The quota forecaster (FEATURE_USAGE; usage.ts, state/usage.ts).
+import { FEATURE_INTERRUPT, FEATURE_USAGE } from './usage';
+import { suggestLowerEffort } from './state/usage-signals';
+import { loadUsage } from './ui/usage-lazy';
 import { bindTabState, tabParts } from './ui/tabState';
 import { ARRANGEMENT_FOR, BOXES, arrange, boxInset, keyArrangement, nearestPane, openSplit, paneOf, removePaneAt, replacePane, setLocked, typeIn, watchOnly, type Arrangement, type Direction, type PaneIndex, type Split } from './split';
 import { chipColour, chipFor } from './state/chips';
@@ -308,6 +312,8 @@ let watchingLinks = false;
 let watchingSpy = false;
 /** `watch_reviews` sent on this connection (the review cards plan, Task 7). */
 let watchingReviews = false;
+/** `watch_usage` sent on this connection (the quota forecaster). */
+let watchingUsage = false;
 /** Tabs a Resume came from: read-only, "Before · " in their name, until dismissed (D9). */
 const before = new Set<Tab>();
 const kittySupported = (): boolean => features.includes(FEATURE_KITTY);
@@ -1578,6 +1584,11 @@ function restore(sessions: SessionInfo[]): void {
     watchingReviews = true;
     send(reviewMsg.watch());
   }
+  // The quota forecaster: a `usage` at once, then on each change (none while nothing changes).
+  if (features.includes(FEATURE_USAGE) && !watchingUsage) {
+    watchingUsage = true;
+    send({ type: 'watch_usage' });
+  }
   for (const program of plan.spawn) spawn(program);
   schedulePrefetch();
 }
@@ -1710,6 +1721,7 @@ function onServer(m: ServerMsg): void {
       reviewFeatures();
       repoWatch.reset(features.includes(FEATURE_REPO));
       store.composer.connect(send, features);
+      usageFeatures();
       syncRepos(); // the tabs a reconnect kept
       link = 'open';
       peekHub.reset(features.includes(FEATURE_PEEK));
@@ -1858,6 +1870,12 @@ function onServer(m: ServerMsg): void {
     case 'receipt':
       store.composer.receipt(m);
       break;
+    // The quota forecaster (FEATURE_USAGE).
+    // Its words come from the `usage` chunk, loaded with the first one (then kept), in order.
+    case 'usage':
+    case 'statusline_snippet':
+      if (store.usage.on.peek()) void loadUsage().then((c) => store.usage.on.peek() && (m.type === 'usage' ? c.take(store.usage, m.usage) : c.takeSnippet(store.usage, m.snippet)));
+      break;
     case 'flushed':
       if (flushAsked) {
         flushAsked = false;
@@ -1905,6 +1923,8 @@ async function connect(via: Via): Promise<void> {
   watchingLinks = false;
   watchingSpy = false;
   watchingReviews = false;
+  watchingUsage = false;
+  usageFeatures(); // none until the welcome
   reviewFeatures(); // none until the welcome: every card closes and its mark goes
   peekHub.reset(false);
   ws.addEventListener('open', () => send(msg.hello(token)));
@@ -1957,6 +1977,24 @@ const tour = tourGate(
   () => (send(msg.setSetting(TOUR_SEEN, '1')), link === 'open'),
   (fn) => whenIdle(() => tabsEl.isConnected && fn()),
 );
+
+/** What this connection's supervisor offers the usage meter (none before its welcome). */
+function usageFeatures(): void {
+  const u = store.usage;
+  u.on.value = features.includes(FEATURE_USAGE);
+  u.interrupt.value = features.includes(FEATURE_INTERRUPT);
+  if (!u.on.peek()) {
+    u.state.value = null;
+    u.view.value = null;
+    u.snippet.value = null;
+    u.toast.value = null;
+  }
+}
+
+/** Sends a usage message, only to a supervisor that lists `feature`, while the link is open. */
+const sendUsage = (feature: string, m: ClientMsg): void => {
+  if (link === 'open' && features.includes(feature)) send(m);
+};
 
 const actions: Actions = {
   showTour: () => tour.run(),
@@ -2103,6 +2141,15 @@ const actions: Actions = {
     r.approving.value = id;
     send(reviewMsg.approve(id));
   },
+  // The quota forecaster (usage.ts): each a click of the user's, never an action of Kaava's own.
+  usageSend: (m) => sendUsage(m.type === 'interrupt' || m.type === 'set_hold' ? FEATURE_INTERRUPT : FEATURE_USAGE, m),
+  lowerEffort: (id) => {
+    // The composer to this one Claude tab with `/effort low` in the field, shown and editable: the
+    // user sends it (or not). Kaava never types it.
+    if (!features.includes(FEATURE_COMPOSE) || tabs.get(id)?.view.info.program !== 'claude') return;
+    suggestLowerEffort(store.composer, id);
+  },
+  copyText: (text) => void navigator.clipboard.writeText(text).catch((err: unknown) => console.warn('could not copy', err)),
   askForChanges: (id, resume) => {
     // Never a shell: the card offers it on agent tabs only, and the composer's own checks (MC2) hold.
     if (store.review.ask.peek() && tabs.get(id)?.view.info.program === 'claude') openComposer?.(id, resume);

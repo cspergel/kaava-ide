@@ -69,6 +69,8 @@ export function world(projects: Record<string, number[]>): World {
       store.review.approving.value = id;
     }),
     askForChanges: vi.fn(),
+    // The quota forecaster's (the messages sent are main.ts's).
+    usageSend: vi.fn(), lowerEffort: vi.fn(), copyText: vi.fn(),
     openProject: vi.fn((project: string) => {
       store.current.value = project;
       feed({ type: 'visited', project });

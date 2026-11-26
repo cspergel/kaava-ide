@@ -148,6 +148,42 @@ export function RepoFacts({ store }: Props): JSX.Element | null {
   );
 }
 
+/**
+ * The usage segment (the quota forecaster's §2.2; its words are the `usage` chunk's, state/usage.ts): "5h 62% · resets 16:40" (Claude Code's own) or
+ * "5h ≈ $18.40 est. · 22 k tok/min" (Kaava's), "hit ~15:20 est." when a hit is projected before the
+ * reset. Fixed width, truncating, the bar's own height; the attention colour at soon, imminent and
+ * a hit, with no motion. Opening it asks for the usage as of now (`watch_usage` again): nothing
+ * here keeps time.
+ */
+export function UsageSegment({ store, actions }: Props): JSX.Element | null {
+  const v = store.usage.view.value;
+  if (!store.usage.on.value || !v) return null;
+  const s = v.segment;
+  const open = store.overlay.value?.kind === 'usage';
+  return (
+    <button
+      type="button"
+      class={`sb usage${s.attention ? ' attention' : ''}`}
+      data-opens="usage"
+      data-source={s.source}
+      aria-haspopup="dialog"
+      aria-expanded={open}
+      aria-label={`Usage: ${s.label}`}
+      title={s.label}
+      onClick={(e) => {
+        if (open) {
+          store.overlay.value = null;
+          return;
+        }
+        store.overlay.value = { kind: 'usage', anchor: rectOf(e.currentTarget) };
+        actions.usageSend?.({ type: 'watch_usage' });
+      }}
+    >
+      <span class="t">{s.text}</span>
+    </button>
+  );
+}
+
 /** "9 sessions · 2 working": the current supervisor's live sessions, and how many are at work. */
 export function StatusBar(props: Props): JSX.Element {
   const live = props.store.sessions.value.filter((s) => s.alive).length;
@@ -161,6 +197,7 @@ export function StatusBar(props: Props): JSX.Element {
       </span>
       <RepoFacts {...props} />
       <span class="sb-right">
+        <UsageSegment {...props} />
         <LayoutSwitcher {...props} />
       </span>
     </>
