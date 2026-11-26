@@ -34,7 +34,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { G7_ORDERS, K4_LOAD, K4_ORDER, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePortOwners, startupMs, startupParts, summarize, supervisorOpenMs, switchRate } from './ui-perf-lib.mjs';
+import { G7_ORDERS, K4_LOAD, K4_ORDER, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePortOwners, startupMs, startupParts, summarize, supervisorOpenMs, switchMeasures, switchRate } from './ui-perf-lib.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const [cmd, ...rest] = process.argv.slice(2);
@@ -688,9 +688,10 @@ else if (cmd === 'bundle' || cmd === 'echo') {
 else if (cmd === 'switches') {
   const samples = readFileSync(f._[0], 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim()).map((l) => JSON.parse(l));
   const rate = switchRate(samples);
-  const run = { case: 'idlewake', bin: f.bin ?? 'bin', round: Number(f.round ?? 1), at: new Date().toISOString(), switches: rate, measures: { 'E2.supervisorSwitchesPerSec': rate.perSecond } };
+  const run = { case: 'idlewake', bin: f.bin ?? 'bin', round: Number(f.round ?? 1), at: new Date().toISOString(), switches: rate, measures: switchMeasures(rate) };
   if (f.out) writeFileSync(f.out, JSON.stringify(run, null, 2));
-  console.log(JSON.stringify(run.measures));
+  // The total, then each thread name that switched (most first; xN: N threads of that name).
+  console.log(JSON.stringify({ perSecond: rate.perSecond, byThread: rate.byThread.filter((g) => g.switches > 0).map((g) => `${g.name}${g.threads > 1 ? ` x${g.threads}` : ''} ${g.perSecond}`) }));
 }
 else if (cmd === 'guard') {
   const g = guardRun(parseGuardLog(readFileSync(f._[0], 'utf8')), { maxFrontMs: Number(f['max-front-ms'] ?? 200) });

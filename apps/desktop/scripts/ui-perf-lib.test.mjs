@@ -26,6 +26,7 @@ import {
   startupParts,
   supervisorOpenMs,
   summarize,
+  switchMeasures,
   switchRate,
   verdict,
 } from './ui-perf-lib.mjs';
@@ -128,7 +129,28 @@ describe('switchRate', () => {
   const s = (t, threads) => ({ t, threads });
   it('counts each thread between the samples it is in, a second', () => {
     const r = switchRate([s(0, { 10: 100, 11: 5 }), s(30, { 10: 130, 11: 5 }), s(60, { 10: 160, 11: 35 })]);
-    expect(r).toEqual({ perSecond: 1.5, switches: 90, seconds: 60 });
+    expect({ perSecond: r.perSecond, switches: r.switches, seconds: r.seconds }).toEqual({ perSecond: 1.5, switches: 90, seconds: 60 });
+  });
+  it('splits the count by thread name, threads of one name summed, most first', () => {
+    const n = (t, threads, names) => ({ t, threads, names });
+    const names = { 10: 'pty-reader', 11: 'pty-reader', 12: 'usage', 13: 'radar' };
+    const r = switchRate([n(0, { 10: 0, 11: 0, 12: 0, 13: 4 }, names), n(10, { 10: 3, 11: 2, 12: 20, 13: 4 }, names), n(20, { 10: 4, 11: 2, 12: 30, 13: 4 }, names)]);
+    expect(r.switches).toBe(36);
+    expect(r.byThread).toEqual([
+      { name: 'usage', threads: 1, switches: 30, perSecond: 1.5 },
+      { name: 'pty-reader', threads: 2, switches: 6, perSecond: 0.3 },
+      { name: 'radar', threads: 1, switches: 0, perSecond: 0 },
+    ]);
+    // The per-thread rates add up to the total.
+    expect(r.byThread.reduce((a, g) => a + g.switches, 0)).toBe(r.switches);
+  });
+  it('a thread no sample names is its id; a name seen in any sample is kept', () => {
+    const r = switchRate([{ t: 0, threads: { 7: 0, 8: 0 } }, { t: 5, threads: { 7: 5, 8: 1 }, names: { 8: '?ntdll.dll' } }]);
+    expect(r.byThread.map((g) => g.name)).toEqual(['tid 7', '?ntdll.dll']);
+  });
+  it("switchMeasures: the total and each thread name's rate, for the summary's medians", () => {
+    const r = switchRate([{ t: 0, threads: { 1: 0, 2: 0 }, names: { 1: 'usage', 2: 'radar' } }, { t: 10, threads: { 1: 7, 2: 0 } }]);
+    expect(switchMeasures(r)).toEqual({ 'E2.supervisorSwitchesPerSec': 0.7, 'E2.thread.usage': 0.7, 'E2.thread.radar': 0 });
   });
   it('a thread that starts or ends between samples counts while it is seen', () => {
     const r = switchRate([s(0, { 10: 100 }), s(10, { 10: 110, 12: 3 }), s(20, { 12: 8 })]);
