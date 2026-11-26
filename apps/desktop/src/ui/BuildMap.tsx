@@ -17,6 +17,7 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { boardView, changedCards, checkCommits, checkPlan, planChanges, type Board, type Card, type Plan } from '../state/buildmap';
+import { checkEvidence } from '../state/buildmap-checks';
 import { fill, PLAYBOOKS } from '../state/playbooks';
 import type { Actions, Store } from '../state/store';
 import { adoptCss } from './adopt-css';
@@ -107,6 +108,7 @@ function BuildMap(props: Props & { project: string }): JSX.Element {
         commits: checkCommits(msg?.commits),
         now: plans.now.value,
         clock: clockTime,
+        checks: (id) => checkEvidence(store.repos.value, id),
       })
     : null;
   const changed = plan ? changedCards(older, plan) : new Set<string>();

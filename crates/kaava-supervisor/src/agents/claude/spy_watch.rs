@@ -29,6 +29,8 @@
 //!   ([`SpyWatch::on_touch`]): no read of its own, the same records.
 //! - **Their usage** (the quota forecaster's), lead and children, goes to the usage reader
 //!   ([`SpyWatch::on_usage`]): the same reads, the usage-only parse of the tail.
+//! - **Their build and test runs** (the Spy plan, Task 11), lead and children, go to the checks'
+//!   book ([`SpyWatch::on_checks`]): the same reads, counts and states only.
 
 use std::{
     collections::HashMap,
@@ -90,6 +92,9 @@ pub struct Reader {
     usage: Vec<crate::usage::reader::SpyUsage>,
     /// The lead's prompts since the last [`Self::take_prompts`]: the composer's receipts (M1.2).
     prompts: Vec<super::tail::Prompt>,
+    /// The build and test runs the lead and the children started or ended since the last
+    /// [`Self::take_runs`], each with a folder (the record's, else the tab's).
+    runs: Vec<crate::checks::Run>,
 }
 
 /// The most edit calls awaiting a result a reader keeps (a result never written can't grow it).
@@ -142,6 +147,21 @@ impl Reader {
             open_edits: std::collections::VecDeque::new(),
             usage: Vec::new(),
             prompts: Vec::new(),
+            runs: Vec::new(),
+        }
+    }
+
+    /// The build and test runs read since the last call (see the field).
+    pub fn take_runs(&mut self) -> Vec<crate::checks::Run> {
+        std::mem::take(&mut self.runs)
+    }
+
+    fn ran(&mut self, runs: Vec<crate::checks::Run>) {
+        for mut r in runs {
+            if r.cwd.is_none() {
+                r.cwd.clone_from(&self.cwd);
+            }
+            self.runs.push(r);
         }
     }
 
@@ -297,6 +317,7 @@ impl Reader {
                 self.spy.lead_restarted();
             }
             edited(&batch.events, &mut self.edits);
+            self.ran(std::mem::take(&mut batch.checks));
             self.spy.lead(&batch.events);
             self.touched(None, &batch);
             self.prompts.extend_from_slice(&batch.prompts);
@@ -333,6 +354,7 @@ impl Reader {
                             self.spy.child_restarted(agent);
                         }
                         edited(&batch.events, &mut self.edits);
+                        self.ran(std::mem::take(&mut batch.checks));
                         self.spy.child(agent, &batch.events, at);
                         self.touched(Some(agent), &batch);
                     }
@@ -501,6 +523,9 @@ pub type UsageHook = Arc<dyn Fn(Vec<crate::usage::reader::SpyUsage>) + Send + Sy
 /// Told the prompts each session's lead transcript recorded, in order (outside the watch's lock):
 /// the composer's receipts (the controller plan, M1.2).
 pub type PromptHook = Arc<dyn Fn(SessionId, Vec<super::tail::Prompt>) + Send + Sync>;
+/// Told the build and test runs each session's agents started or ended, in order (outside the
+/// watch's lock): the checks' book (the Spy plan, Task 11).
+pub type CheckHook = Arc<dyn Fn(SessionId, Vec<crate::checks::Run>) + Send + Sync>;
 
 /// The thread that reads linked sessions' files as they change (see the module docs).
 pub struct SpyWatch {
@@ -511,6 +536,7 @@ pub struct SpyWatch {
     on_touch: Mutex<Option<TouchHook>>,
     on_usage: Mutex<Option<UsageHook>>,
     on_prompt: Mutex<Option<PromptHook>>,
+    on_checks: Mutex<Option<CheckHook>>,
     /// The folder watches (`ReadDirectoryChangesW`, named changes), made on first use. Added and
     /// removed only outside `state`'s lock: its thread takes that lock to tell a change.
     fs: std::sync::OnceLock<Arc<FsWatcher>>,
@@ -518,7 +544,7 @@ pub struct SpyWatch {
 
 impl SpyWatch {
     pub fn new(report: Report) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::default(), wake: Condvar::new(), report, on_edit: Mutex::default(), on_touch: Mutex::default(), on_usage: Mutex::default(), on_prompt: Mutex::default(), fs: std::sync::OnceLock::new() })
+        Arc::new(Self { state: Mutex::default(), wake: Condvar::new(), report, on_edit: Mutex::default(), on_touch: Mutex::default(), on_usage: Mutex::default(), on_prompt: Mutex::default(), on_checks: Mutex::default(), fs: std::sync::OnceLock::new() })
     }
 
     /// From now on, `hook` is told each file the sessions' edit calls name.
@@ -539,6 +565,11 @@ impl SpyWatch {
     /// From now on, `hook` is told the prompts each session's lead transcript records.
     pub fn on_prompt(&self, hook: PromptHook) {
         *self.on_prompt.lock().unwrap() = Some(hook);
+    }
+
+    /// From now on, `hook` is told the build and test runs each session's agents start or end.
+    pub fn on_checks(&self, hook: CheckHook) {
+        *self.on_checks.lock().unwrap() = Some(hook);
     }
 
     /// Spies on tab `id`'s conversation `conversation` from now on (a new conversation replaces
@@ -654,6 +685,7 @@ impl SpyWatch {
             let mut touches = Vec::new();
             let mut usage = Vec::new();
             let mut prompts = Vec::new();
+            let mut runs = Vec::new();
             let mut refreshes = 0;
             for (&id, t) in st.tracked.iter_mut() {
                 if !t.next().is_some_and(|d| d <= now) {
@@ -679,6 +711,10 @@ impl SpyWatch {
                     let said = t.reader.take_prompts();
                     if !said.is_empty() {
                         prompts.push((id, said));
+                    }
+                    let ran = t.reader.take_runs();
+                    if !ran.is_empty() {
+                        runs.push((id, ran));
                     }
                     if let Some(at) = t.ending {
                         t.reader.spy.ended(at);
@@ -728,7 +764,7 @@ impl SpyWatch {
                 }
             }
             let (add, remove) = trees_wanted(&mut st);
-            if !out.is_empty() || !dropped.is_empty() || !ended.is_empty() || !edits.is_empty() || !touches.is_empty() || !usage.is_empty() || !prompts.is_empty() || !add.is_empty() || !remove.is_empty() {
+            if !out.is_empty() || !dropped.is_empty() || !ended.is_empty() || !edits.is_empty() || !touches.is_empty() || !usage.is_empty() || !prompts.is_empty() || !runs.is_empty() || !add.is_empty() || !remove.is_empty() {
                 drop(st);
                 // Watches are dropped, added and removed outside the lock: a watch's thread takes it
                 // to notify.
@@ -782,6 +818,12 @@ impl SpyWatch {
                 if let Some(hook) = hook {
                     for (id, p) in prompts {
                         hook(id, p);
+                    }
+                }
+                let hook = self.on_checks.lock().unwrap().clone();
+                if let Some(hook) = hook {
+                    for (id, r) in runs {
+                        hook(id, r);
                     }
                 }
                 st = self.state.lock().unwrap();
@@ -977,6 +1019,11 @@ impl SpyHub {
     /// composer's receipts).
     pub fn on_prompt(&self, hook: PromptHook) {
         self.watch.on_prompt(hook);
+    }
+
+    /// From now on, `hook` is told the build and test runs each tab's agents start or end.
+    pub fn on_checks(&self, hook: CheckHook) {
+        self.watch.on_checks(hook);
     }
 
     /// Tab `id`'s process ended.

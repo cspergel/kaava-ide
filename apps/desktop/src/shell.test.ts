@@ -456,26 +456,38 @@ describe('the UI cost under live signals: a spinner-only retitle', () => {
 
     const counters = (globalThis as { kaavaCounters?: { render: number } }).kaavaCounters!;
     const { options } = await import('preact');
+    // What each message's own handling renders and changes: Preact renders at once here
+    // (`startApp`), so a render a retitle causes happens inside `receive`, and a signal's text
+    // binding is written two microtasks later (@preact/signals defers DOM text to them). Counted
+    // only until then: between the messages, a timer the app armed before (a loaded machine
+    // stretches the loop past some) may render something else. A publish, the one deferred effect
+    // a retitle could have, is counted over the whole loop.
     let renders = 0;
+    let handling = false;
     const diffed = options.diffed;
     options.diffed = (vnode) => {
-      if (typeof vnode.type === 'function') renders++;
+      if (handling && typeof vnode.type === 'function') renders++;
       diffed?.(vnode);
     };
-    const seen: MutationRecord[] = [];
-    const changes = new MutationObserver((records) => seen.push(...records));
+    const records: MutationRecord[] = [];
+    // Delivered while a message is handled: its own (what came before is taken and dropped first).
+    const changes = new MutationObserver((r) => handling && records.push(...r));
     changes.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
     const published = counters.render;
     try {
       const N = 20;
       for (let i = 1; i <= N; i++) {
         const glyph = i % 2 ? '◑' : '◐';
+        changes.takeRecords(); // whatever came between the messages
+        handling = true;
         // The shown session, one hidden in the same project, and one in the other project.
         for (const id of [1, 2, 3]) ws.receive({ type: 'signals', session_id: id, title: `${glyph} Fix the build`, cursor_hidden: false });
+        await new Promise<void>((r) => queueMicrotask(() => queueMicrotask(r))); // after the text bindings' own two
+        handling = false;
+        records.push(...changes.takeRecords());
         await new Promise((r) => setTimeout(r, 0)); // each in a task of its own, as the socket's messages come
       }
       await quiet();
-      const records = [...seen, ...changes.takeRecords()];
       expect(counters.render - published, 'no publish').toBe(0);
       expect(renders, 'no component rendered').toBe(0);
       expect(tt.textContent, 'the strip shows the latest title').toBe('Alpha — ◐ Fix the build');
@@ -484,8 +496,10 @@ describe('the UI cost under live signals: a spinner-only retitle', () => {
       expect(outside.map((r) => `${r.type} ${(r.target as Element).id ?? ''} ${r.target.nodeName}`), 'nothing but the strip title text').toEqual([]);
 
       // A state change (Working to Idle: the turn ended, on screen) still publishes, once.
+      handling = true; // its publish may come at the throttle's end: counted through the quiet too
       ws.receive({ type: 'signals', session_id: 1, title: '✳ Fix the build', cursor_hidden: false });
       await quiet();
+      handling = false;
       expect(counters.render - published).toBe(1);
       expect(tabButtons()[0].dataset.state).toBe('idle');
       expect(tt.textContent).toBe('Alpha — ✳ Fix the build');

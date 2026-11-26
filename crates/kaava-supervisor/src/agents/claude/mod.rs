@@ -16,6 +16,8 @@
 //! `%USERPROFILE%\.claude`. A test (`state::guard::test_mode`) is refused the user's real one.
 
 pub mod brief;
+// Build and test runs in the transcript (the Spy plan, Task 11).
+pub mod checks;
 pub mod clock;
 pub mod folder;
 pub mod link;

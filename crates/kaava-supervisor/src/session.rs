@@ -1271,6 +1271,12 @@ struct Session {
     owed: Vec<u8>,
     /// Every reply byte the supervisor has answered the program with.
     answered: u64,
+    /// When the oldest output not delivered yet came from the reader (held by the coalescer, or
+    /// an incomplete character): what a query in it has waited in the supervisor since.
+    undelivered_since: Option<Instant>,
+    /// The replies the supervisor sent as their output was delivered (no client streamed it), and
+    /// the longest any of them had waited in the supervisor ([`SessionManager::reply_waits`]).
+    reply_waits: (u64, Duration),
     /// When hidden attachments stream (see the module docs).
     policy: HiddenPolicy,
     meter: Meter,
@@ -1361,6 +1367,8 @@ impl Session {
             flags: 0,
             owed: Vec::new(),
             answered: 0,
+            undelivered_since: None,
+            reply_waits: (0, Duration::ZERO),
             policy: HiddenPolicy::default(),
             meter: Meter::default(),
             started: Instant::now(),
@@ -1795,7 +1803,13 @@ impl Session {
         let replies = Bytes::from(replies);
         chunk.replies = replies.clone();
         self.broadcast(Event::Output(self.info.session_id, chunk));
+        let since = self.undelivered_since.take().unwrap_or(now);
         if !self.subscribers.values().any(Subscriber::is_live) {
+            if !replies.is_empty() {
+                // The real clock, not `now`: whatever ran since that was decided counts too.
+                let (n, longest) = self.reply_waits;
+                self.reply_waits = (n + 1, longest.max(Instant::now().saturating_duration_since(since)));
+            }
             self.answer(&replies);
         }
     }
@@ -1861,6 +1875,7 @@ fn record_output_with(sessions: &Sessions, timers: &Arc<Timers>, id: SessionId, 
         && s.info.alive
     {
         s.produced += bytes.len() as u64;
+        s.undelivered_since.get_or_insert(now);
         // Output frames end on whole characters (see the module docs): an incomplete UTF-8
         // sequence at the end of a read waits for the rest, in the next one.
         let joined;
@@ -1946,6 +1961,8 @@ pub struct LinkHub {
     spy: Arc<claude_agent::spy_watch::SpyHub>,
     /// The collision radar (its plan): the files the Spy sees the agents edit.
     radar: Arc<crate::radar::Radar>,
+    /// The build and test runs the Spy sees the agents make (its plan, Task 11), per worktree.
+    checks: Arc<crate::checks::book::Book>,
     /// The quota forecaster's usage service (its plan, Task 5), once started
     /// ([`SessionManager::start_usage`]): told each link and each end.
     usage: std::sync::OnceLock<Arc<crate::usage::service::UsageHub>>,
@@ -2013,7 +2030,15 @@ impl LinkHub {
                     r.prompts(id, &prompts);
                 }
             }));
-            LinkHub { watch, spy, radar, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default() }
+            // The build and test runs the Spy reads (its plan, Task 11), into the checks' book.
+            let checks = crate::checks::book::Book::new();
+            let book = Arc::downgrade(&checks);
+            spy.on_checks(Arc::new(move |id, runs| {
+                if let Some(b) = book.upgrade() {
+                    b.record(id, &runs);
+                }
+            }));
+            LinkHub { watch, spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default() }
         })
     }
 
@@ -2155,6 +2180,7 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
                 links.watch.untrack(id);
                 links.spy.ended(id);
                 links.radar.ended(id);
+                links.checks.ended(id, claude_agent::clock::now_ms());
                 if let Some(u) = links.usage.get() {
                     u.ended(id);
                 }
@@ -3112,6 +3138,12 @@ impl SessionManager {
         &self.links.radar
     }
 
+    /// The build and test runs the Spy saw (its plan, Task 11), per worktree: the status bar's and
+    /// the review's checks.
+    pub fn checks(&self) -> &Arc<crate::checks::book::Book> {
+        &self.links.checks
+    }
+
     // ---- The quota forecaster (its plan, Task 5; usage/service.rs) ----
 
     /// Starts the usage service with `cfg` (once; a later call does nothing): the Spy's tail hands
@@ -3398,6 +3430,15 @@ impl SessionManager {
     /// session). For tests and diagnostics: who answered what.
     pub fn answered_bytes(&self, id: SessionId) -> Option<u64> {
         self.sessions.lock().unwrap().get(&id).map(|s| s.answered)
+    }
+
+    /// The replies the supervisor has sent session `id`'s program as their output was delivered
+    /// (no client streamed it), and the longest any of them waited in the supervisor: from the
+    /// reader handing over the first byte not yet delivered to the reply's leaving for the
+    /// program's input (`None`: no such session). For tests and diagnostics: how long the
+    /// supervisor itself took to answer, apart from ConPTY's transit and the program's own wait.
+    pub fn reply_waits(&self, id: SessionId) -> Option<(u64, Duration)> {
+        self.sessions.lock().unwrap().get(&id).map(|s| s.reply_waits)
     }
 
     /// Every output byte session `id` has produced so far (`None`: no such session).

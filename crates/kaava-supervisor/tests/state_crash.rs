@@ -1,7 +1,8 @@
 //! Gate E5, first half: `state.db` survives being killed in the middle of its writes. 40 runs of
 //! `kaava-test-state-writer` on one state folder, each ended by `TerminateProcess` (on this test's
-//! own child handle) at a random 150-550 ms. After each: `integrity_check` is ok, and the two rows
-//! of every transaction agree (a torn transaction would leave a slot whose rows disagree).
+//! own child handle) at a random 150-550 ms after it says it is ready to write. After each:
+//! `integrity_check` is ok, and the two rows of every transaction agree (a torn transaction would
+//! leave a slot whose rows disagree).
 use std::{
     path::Path,
     process::{Command, Stdio},
@@ -64,7 +65,26 @@ fn killed_mid_write_forty_times_the_file_is_never_damaged_or_torn() {
         x ^= x >> 7;
         x ^= x << 17;
         let after = Duration::from_millis(150 + x % 401);
-        let mut child = Command::new(WRITER).arg(dir.path()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut child = Command::new(WRITER).arg(dir.path()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        // The kill's moment is counted from the writer's `ready` (its store open, about to write),
+        // not from the spawn: on a loaded machine starting the process and opening the file can
+        // take most of 550 ms, and a kill then lands before the first transaction.
+        let ready = {
+            let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                let _ = tx.send(std::io::BufRead::read_line(&mut out, &mut line).map(|_| line));
+                // Kept open (and drained) until the writer is gone, so it never fails on a closed pipe.
+                let _ = std::io::copy(&mut out, &mut std::io::sink());
+            });
+            rx.recv_timeout(Duration::from_secs(60))
+        };
+        if !matches!(&ready, Ok(Ok(line)) if line.trim() == "ready") {
+            let _ = child.kill();
+            let out = child.wait_with_output().unwrap();
+            panic!("run {run}: the writer never said ready ({ready:?}): {}", String::from_utf8_lossy(&out.stderr));
+        }
         let started = Instant::now();
         while started.elapsed() < after {
             if let Some(status) = child.try_wait().unwrap() {

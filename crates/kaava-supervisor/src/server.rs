@@ -285,6 +285,15 @@ fn repo_hub(manager: &Arc<SessionManager>) -> Arc<crate::repo::watch::RepoHub> {
             r.touched(std::path::Path::new(path));
         }
     }));
+    // The build and test runs the Spy saw (its plan, Task 11): in each state, and sent again when
+    // one starts or ends.
+    hub.use_checks(Arc::clone(manager.checks()));
+    let repos = Arc::downgrade(&hub);
+    manager.checks().on_change(Arc::new(move |root: &std::path::Path| {
+        if let Some(r) = repos.upgrade() {
+            r.checks_changed(root);
+        }
+    }));
     // Each status tells the collision radar which files are clean again (its plan, CR2).
     let radar = Arc::downgrade(manager.radar());
     hub.on_status(Arc::new(move |root: &std::path::Path, common: &std::path::Path, started: u64, out: Option<&str>| {

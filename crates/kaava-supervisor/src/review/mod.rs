@@ -170,6 +170,9 @@ pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources:
     let stash_now = files.as_ref().map(|g| crate::git::stash_count(&g.common));
     let touched = touches.touched_files(id);
     let told = hub.told(id);
+    // The Spy's build and test facts (its plan, Task 11): each session's latest run of each
+    // runner in this worktree; the assembler keeps this session's, in the window.
+    let checks = files.as_ref().map(|g| manager.checks().latest(&g.root)).unwrap_or_default();
     let key: marks::CacheKey = (
         tnow.len,
         head,
@@ -177,6 +180,7 @@ pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources:
         stash_now,
         (touched.len(), touched.iter().map(|t| t.at).max().unwrap_or(0)),
         (told, cp.as_ref().map(|c| c.at)),
+        checks.clone(),
     );
     // "Changes asked" (Task 7; the controller plan's M1.2): Kaava typed a message into it since the
     // checkpoint. Not in the cache key: applied to a cached review as to a new one.
@@ -222,8 +226,7 @@ pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources:
         edits: window_read.edits,
         touched,
         git,
-        // The Spy's build and test facts (its plan, Task 11) are not built yet: none seen.
-        checks: Vec::new(),
+        checks,
         lost: window_read.lost,
         interrupted: window_read.interrupted,
         failed_children: window_read.failed_children,

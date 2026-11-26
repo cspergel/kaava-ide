@@ -20,6 +20,9 @@
 //! 4. **What:** one `status --porcelain=v2 --branch` (git.rs: `--no-optional-locks`, no
 //!    housekeeping), the state files read directly (a merge, a rebase…), `FETCH_HEAD`'s time.
 //!    A `repo` message goes to each folder's watchers only when something but the time changed.
+//!    Its build and test facts come from the checks' book ([`RepoHub::use_checks`]: runs the tabs
+//!    made, never one Kaava ran); a run seen sends the cached state again with them
+//!    ([`RepoHub::checks_changed`], no git), and a change notice makes earlier runs stale.
 //! 5. **The safety poll,** for a missed event: 60 s for the folder a client shows, 5 min for the
 //!    others, none for a client that is minimized. It spawns nothing unless `HEAD`'s or the index's
 //!    time moved since the last status.
@@ -204,6 +207,8 @@ struct Core {
     on_status: Mutex<Option<StatusHook>>,
     on_path: std::sync::OnceLock<PathHook>,
     on_change: std::sync::OnceLock<ChangeHook>,
+    /// The build and test runs seen (the Spy plan, Task 11).
+    checks: std::sync::OnceLock<Arc<crate::checks::book::Book>>,
 }
 
 #[derive(Default)]
@@ -302,7 +307,7 @@ impl RepoHub {
     }
 
     pub fn with(git: Arc<dyn Git>, hides: Hides, timing: Timing) -> Self {
-        let core = Arc::new(Core { hub: Mutex::default(), cv: Condvar::new(), git, hides, timing, stats: Stats::default(), on_status: Mutex::default(), on_path: std::sync::OnceLock::new(), on_change: std::sync::OnceLock::new() });
+        let core = Arc::new(Core { hub: Mutex::default(), cv: Condvar::new(), git, hides, timing, stats: Stats::default(), on_status: Mutex::default(), on_path: std::sync::OnceLock::new(), on_change: std::sync::OnceLock::new(), checks: std::sync::OnceLock::new() });
         Self { core, fs: Arc::new(FsWatcher::new()) }
     }
 
@@ -325,6 +330,29 @@ impl RepoHub {
     /// second hook is ignored).
     pub fn on_change(&self, hook: ChangeHook) {
         let _ = self.core.on_change.set(hook);
+    }
+
+    /// From now on, each state's build and test facts come from `book`, and each worktree change
+    /// notice is told to it (its runs before go stale). Set once (a second book is ignored).
+    pub fn use_checks(&self, book: Arc<crate::checks::book::Book>) {
+        let _ = self.core.checks.set(book);
+    }
+
+    /// The runs seen in the worktree at `root` changed: its cached state is sent again with them,
+    /// if they differ (no git run).
+    pub fn checks_changed(&self, root: &Path) {
+        let Some(book) = self.core.checks.get() else { return };
+        let key = fold(root);
+        let mut h = self.core.lock();
+        let Some(w) = h.wts.get_mut(&key) else { return };
+        let Some(Some(state)) = w.result.as_mut() else { return };
+        let checks = book.checks(&w.place.root);
+        if state.checks == checks {
+            return;
+        }
+        state.checks = checks;
+        let state = Some(state.clone());
+        self.core.send(&mut h, &key, &state);
     }
 
     /// The file watcher's own counters (events seen, kept, wakes, overflows).
@@ -880,7 +908,7 @@ impl Core {
                 fetched_at: fetched_at(&place.git_dir, &place.common),
                 dirty: s.dirty,
                 op: op(&place.git_dir),
-                checks: Default::default(),
+                checks: self.checks.get().map(|b| b.checks(&place.root)).unwrap_or_default(),
                 checked_at: unix_ms(SystemTime::now()),
             }
         });
@@ -912,6 +940,13 @@ impl Core {
     /// A change notice from a watch of worktree `key` (on the watch thread). `tree`: the watch is
     /// one of the root's tree, at this path, and holds folders the others watch (not recursive).
     fn event(&self, key: &str, tree: Option<(&str, bool)>, bits: u32) {
+        // A worktree file changed: the runs that ended before are stale (the status this notice
+        // runs sends it).
+        if bits & (super::WORKTREE | OVERFLOW) != 0
+            && let Some(book) = self.checks.get()
+        {
+            book.changed(key, unix_ms(SystemTime::now()));
+        }
         let mut h = self.lock();
         if let (Some((path, container)), Some(w)) = (tree, h.wts.get_mut(key)) {
             if bits & GONE != 0 {
@@ -1541,20 +1576,27 @@ mod tests {
     }
 
     /// R7: a second client's watch of a known folder is answered at once from the cache, with no
-    /// git run, even while git hangs; `watch` itself never runs git.
+    /// git run, even while git hangs; `watch` itself never runs git. "At once" is judged against
+    /// the hang (each git run takes 3 s here): a watch that waited for git would return after it,
+    /// with its run counted; a loaded machine can make the call itself take more than a moment.
     #[test]
     fn a_known_folder_is_answered_from_the_cache_without_git() {
+        const HANG: Duration = Duration::from_secs(3);
         let git = Arc::new(FakeGit::default());
         let r = repo(&git);
         let h = hub(&git, fast());
-        h.watch(&backlog(), &path_of(&r)).unwrap();
-        until("the first status", || (git.count("status") == 1).then_some(()));
-        *git.delay.lock().unwrap() = Duration::from_secs(3);
+        // The first client's message, not the status's run: the fake counts a run as it returns,
+        // before the hub has kept its result (and the second watch raced it on a loaded machine).
+        let first = backlog();
+        h.watch(&first, &path_of(&r)).unwrap();
+        first_repo(&first);
+        assert_eq!(git.count("status"), 1);
+        *git.delay.lock().unwrap() = HANG;
         let calls = git.calls.lock().unwrap().len();
         let b2 = backlog();
         let at = Instant::now();
         h.watch(&b2, &path_of(&r)).unwrap();
-        assert!(at.elapsed() < Duration::from_millis(100), "watch took {:?}", at.elapsed());
+        assert!(at.elapsed() < HANG, "watch took {:?}: it waited for git", at.elapsed());
         let m = repos(&b2);
         assert_eq!(m.len(), 1, "answered at once from the cache");
         assert_eq!(m[0]["repo"]["branch"], "main");
@@ -1563,35 +1605,56 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         let at = Instant::now();
         h.watch(&b2, &path_of(&other)).unwrap();
-        assert!(at.elapsed() < Duration::from_millis(100), "watch of an unknown folder took {:?}", at.elapsed());
+        assert!(at.elapsed() < HANG, "watch of an unknown folder took {:?}: it waited for git", at.elapsed());
+        assert_eq!(git.calls.lock().unwrap().len(), calls, "watch of an unknown folder returned after a git run");
     }
 
     /// Ten writes in 100 ms: one status (the debounce), and the new counts sent once.
+    ///
+    /// A burst is judged as the hub heard it (the path hook, on the watch thread, as each change
+    /// comes): a loaded machine can hold the watch thread back between two of the changes for
+    /// longer than the debounce, and then two statuses are the debounce working. Such a run is
+    /// tried again, with new counts, at most three times.
     #[test]
     fn a_burst_of_writes_is_one_status() {
+        const DEBOUNCE: Duration = Duration::from_millis(300);
         let git = Arc::new(FakeGit::default());
         let r = repo(&git);
-        // A debounce long enough that a loaded test machine's 10 ms sleeps never outlast it.
-        let h = hub(&git, Timing { debounce: Duration::from_millis(300), max_wait: Duration::from_secs(3), ..fast() });
+        // A debounce long enough that a loaded test machine's 10 ms sleeps seldom outlast it.
+        let h = hub(&git, Timing { debounce: DEBOUNCE, max_wait: Duration::from_secs(3), ..fast() });
+        let heard = Arc::new(Mutex::new(Vec::<Instant>::new()));
+        h.on_path({
+            let heard = Arc::clone(&heard);
+            Arc::new(move |_: &Path, _: &str| heard.lock().unwrap().push(Instant::now()))
+        });
         let b = backlog();
         h.watch(&b, &path_of(&r)).unwrap();
         first_repo(&b);
-        let before = git.count("status");
-        set_status(&git, r.path(), 3);
-        let mut gap = Duration::ZERO;
-        let mut last = Instant::now();
-        for i in 0..10 {
-            std::fs::write(r.path().join("src").join(format!("f{i}.rs")), "x").unwrap();
-            gap = gap.max(last.elapsed());
-            last = Instant::now();
-            std::thread::sleep(Duration::from_millis(10));
+        let widest = |at: &[Instant]| at.windows(2).map(|w| w[1] - w[0]).max().unwrap_or_default();
+        for run in 0..3 {
+            let before = git.count("status");
+            let changed = 3 + run;
+            set_status(&git, r.path(), changed);
+            heard.lock().unwrap().clear();
+            let mut wrote = Vec::new();
+            for i in 0..10 {
+                std::fs::write(r.path().join("src").join(format!("f{run}-{i}.rs")), "x").unwrap();
+                wrote.push(Instant::now());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let m = first_repo(&b);
+            assert_eq!(m["repo"]["dirty"]["changed"], changed);
+            std::thread::sleep(Duration::from_millis(700));
+            let (gap, heard_gap) = (widest(&wrote), widest(&heard.lock().unwrap()));
+            if gap < DEBOUNCE && heard_gap < DEBOUNCE {
+                assert_eq!(git.count("status") - before, 1, "ten writes in 100 ms ran more than one status");
+                assert!(repos(&b).is_empty(), "sent again with nothing new");
+                return;
+            }
+            println!("the writes were {gap:?} apart, heard {heard_gap:?} apart: not a burst on this machine now; again");
+            repos(&b);
         }
-        let m = first_repo(&b);
-        assert_eq!(m["repo"]["dirty"]["changed"], 3);
-        std::thread::sleep(Duration::from_millis(700));
-        assert!(gap < Duration::from_millis(300), "the writes were {gap:?} apart: not a burst");
-        assert_eq!(git.count("status") - before, 1, "ten writes in 100 ms ran more than one status");
-        assert!(repos(&b).is_empty(), "sent again with nothing new");
+        panic!("three runs in a row were not a burst: the machine held the writes or the watch back for longer than the debounce");
     }
 
     /// Writes under `target\` and in `.git\objects\` never run a status; `MERGE_HEAD` does, fast.
@@ -1828,5 +1891,58 @@ mod tests {
         assert_eq!(common, r.path().join(".git"));
         assert_eq!(out.as_deref(), Some("# branch.head main\n1 .M N... 100644 100644 100644 a b src/a.rs\n"));
         assert!(before <= began && began + 50 <= told, "began {began}, told {told}: the start is taken before git runs");
+    }
+
+    /// The Spy plan's Task 11: a run seen in a watched worktree is sent at once with its cached
+    /// state (no git); a worktree file written after it runs a status that says it is stale; a run
+    /// in a folder no one watches sends nothing.
+    #[test]
+    fn a_run_seen_is_sent_with_the_cached_state_and_goes_stale_after_a_change() {
+        use crate::checks::{Kind, Outcome, Run, book::Book};
+        let git = Arc::new(FakeGit::default());
+        let r = repo(&git);
+        let h = Arc::new(hub(&git, fast()));
+        let book = Book::new();
+        h.use_checks(Arc::clone(&book));
+        let hw = Arc::downgrade(&h);
+        book.on_change(Arc::new(move |root: &Path| {
+            if let Some(h) = hw.upgrade() {
+                h.checks_changed(root);
+            }
+        }));
+        let b = backlog();
+        h.watch(&b, &path_of(&r)).unwrap();
+        assert!(first_repo(&b)["repo"].get("checks").is_none(), "no run seen: no checks");
+        until("the first status's end", || (git.count("status") == 1 && !h.core.lock().wts.values().any(|w| w.busy)).then_some(()));
+        let ended = unix_ms(SystemTime::now()) - 10_000;
+        let run = |cwd: &Path| Run {
+            call: "toolu_A".into(),
+            kind: Kind::Tests,
+            runner: "cargo test".into(),
+            command: "cargo test".into(),
+            cwd: Some(cwd.to_string_lossy().into_owned()),
+            started: Some(ended - 5_000),
+            ended: Some(ended),
+            outcome: Outcome { state: crate::checks::CheckState::Passed, passed: Some(3), failed: Some(0), total: None },
+        };
+        book.record(4, &[run(&r.path().join("src"))]);
+        let m = until("the run's message", || repos(&b).into_iter().next());
+        let t = &m["repo"]["checks"]["tests"];
+        assert_eq!((t["state"].as_str(), t["passed"].as_u64(), t["session_id"].as_u64(), t["stale"].as_bool()), (Some("passed"), Some(3), Some(4), Some(false)), "{m}");
+        assert_eq!(git.count("status"), 1, "sent from the cache: no git run");
+        // The same run again: nothing new to send.
+        book.record(4, &[run(&r.path().join("src"))]);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(repos(&b).is_empty(), "an unchanged check sent again");
+        // A worktree file written after it: the status that change runs says stale.
+        std::fs::write(r.path().join("src").join("a.rs"), "fn a() {}").unwrap();
+        let m = until("the stale status", || repos(&b).into_iter().find(|m| m["repo"]["checks"]["tests"]["stale"] == true));
+        assert_eq!(m["repo"]["checks"]["tests"]["state"], "passed", "stale, still what it was");
+        // A run in a repository no one watches: nothing sent.
+        let other = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(other.path().join(".git")).unwrap();
+        book.record(4, &[run(other.path())]);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(repos(&b).is_empty());
     }
 }
