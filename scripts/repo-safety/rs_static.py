@@ -350,8 +350,11 @@ CLAUDE_MODULE = "crates/kaava-supervisor/src/agents/claude"
 RADAR_MODULE = "crates/kaava-supervisor/src/radar"
 # Other code that reads Claude's files and must never write them: the quota forecaster's settings
 # reader, which shows the user's status line inside the one to add, and never writes the file
-# (docs/plans/2026-11-27-quota-forecaster.md, U9).
-S5_EXTRA = ["crates/kaava-supervisor/src/usage/snippet.rs"]
+# (docs/plans/2026-11-27-quota-forecaster.md, U9); and its usage reader, which reads every transcript
+# on this PC and must never write one (Task 2).
+S5_EXTRA = ["crates/kaava-supervisor/src/usage/snippet.rs", "crates/kaava-supervisor/src/usage/reader.rs",
+            "crates/kaava-supervisor/src/usage/record.rs", "crates/kaava-supervisor/src/usage/dedupe.rs",
+            "crates/kaava-supervisor/src/usage/attrib.rs"]
 
 
 def s5_static(root: Path = REPO) -> Result:
