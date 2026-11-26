@@ -286,6 +286,25 @@ Fixtures: the four planned, plus `sdk-background-usage-2.0.77.jsonl` (the older 
 
 **Mutants:** a forecast from one sample; a percentage computed against no ceiling; the range dropped; background left out of the shares; F2 forecast after the reset. **1.5 h.**
 
+**As built (2026-11-26):** `usage/model.rs` (pure), `usage/prices.rs`, `tests/usage_model.rs`.
+- **Inputs, for Task 2's reader to feed:**
+  - `UsageEvent` `{at_ms, session, attribution, model, tokens}`, one per API message, already deduplicated. `Tokens` has five kinds, with cache writes split 5 m / 1 h as the transcripts give them. `Attribution` is `KaavaTab`, `OtherTerminal` or `Background`.
+  - `LimitHit` `{at_ms, session, window, resets_at_s}`, where `HitWindow::from_type` reads `rateLimitType`.
+  - `ExactPoint` and `SessionExact` come from `statusline.rs`.
+  - The test file reads Task 1's fixtures into these inputs, and their totals match the README's.
+- **Outputs:** §2.5's shape. `Window` has `source`, the levels, `resets_at`, `start_est`, `ceiling`, the paces with their `unit`, `forecast {at, from, to, before_reset}`, a `no_forecast` reason, `warn`, the hit (time, window, reset) and `unpriced_models`. There are also `SessionUsage`, `OtherUsage`, and `suggestions` by 15-minute share.
+- **Decisions made here:**
+  - **F2 against QF6:** at 90 % used, the warning yields to a pace that shows the reset coming first. With no pace known, 90 % still warns `imminent`.
+  - **A hit of any window is `hit`**, because no message gets through either way. A weekly hit holds until its `resetsAt`. Any other hit (including a 5-hour one, whose `rateLimitType` name is unconfirmed) holds within its window.
+  - **The Exact hit time** is counted from the last sample's time, not from now.
+  - **Unpriced models:** a model missing from the price table is counted in tokens, and the window lists it. A dollar ceiling then gives no forecast (`Unpriced`); a token ceiling still forecasts. Shares switch to tokens. A zero-usage `<synthetic>` message costs nothing and makes nothing unpriced.
+  - **The weekly window** is Claude Code's level, reset and hit only (its forecast is deferred, §9).
+- **Prices:** dated 2026-11-26, from the pricing page. Ids are matched without a `[1m]` or date suffix, and Haiku 5.5's long-prompt price applies above 100 000 prompt tokens. A test fails when a model in the fixtures has no row (Task 7's upkeep test).
+- **Not done:**
+  - Exact-mode weight fitting (least squares of percentage steps). It needs Task 2's per-model live cost steps, so the split uses the price table's dollars until then.
+  - QF5's "smoothed by the token pace": the Exact pace is the samples' slope alone.
+- **Tests:** F1 to F10 plus the range, sample-count, card-line, weekly and fixture cases (17), and 4 price tests, all seen failing against stubs first. **30 mutants, all killed** (the five planned, and 25 more: boundaries of 60 min, idle, stale, the window end and Haiku's 100 000; a rounded start or level; a learned ceiling over the user's; dollar forecasts and shares with an unpriced model; a hit ignored or held past its reset; the price table's suffix rules).
+
 ### Task 5: Wiring and the `usage` messages
 **Files:** `usage/mod.rs`, `server.rs`, `crates/kaava-ipc/src/messages.rs` (`FEATURE_USAGE`), fixtures, contract tests; `tests/usage_e2e.rs`.
 **Built:** the model run on input changes, at most twice a second; the messages, at most one a second; the settings; the snippet message.
