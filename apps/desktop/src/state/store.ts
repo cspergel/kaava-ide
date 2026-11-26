@@ -144,6 +144,8 @@ export interface Actions {
   removePane(pane: PaneIndex): void;
   /** For the status model's events the chrome causes (Mark all seen, Later, the toast's timer). */
   feed(event: StatusEvent): void;
+  /** Customize → Show the tour: the first-run tour from stop 1, whether or not it was seen (src/tour). */
+  showTour?(): void;
 }
 
 /** Where a popover hangs from: its trigger's box (getBoundingClientRect), or none (the toast's corner). */

@@ -160,6 +160,27 @@ The tour touches only chrome files that the Spy and master-controller plans also
 - **Tours for later surfaces** (the composer, the Build Map, Peek). Each can add a stop to the same model when it ships, and the tour stays at five stops or fewer by replacing, not adding.
 - **Localization.** All UI text is English today.
 
+## As built (O1–O3, 2026-11-25)
+
+Built in `apps/desktop/src/tour/` (`model.ts`, `Tour.tsx`, `tour.css`, `gate.ts`), with the anchors, the Customize row and the supervisor's `tour_seen` setting. Decisions made while building, kept by the coordinator:
+
+1. **"A project" for stop 1 is a folder the user opened** (`store.recent` not empty). A first launch spawns Claude in the home folder, which already shows in the sidebar, so "no project yet" can't mean an empty sidebar.
+2. **The pause line has no Resume button.** It reads "Paused while S02 needs you" with Skip tour, and the tour resumes by itself once no shown session needs you. A Resume while one still does would have nothing safe to do.
+3. **On a first launch the tour waits and retries each second** while a session needs you, rather than not opening at all. Otherwise Claude's first-run trust prompt would keep it from ever showing.
+4. **Stop 3 points at the header's right side,** where the pill sits, not at the pill. The pill draws nothing while every session is idle.
+
+Also as built:
+
+- **What counts as a first launch:** nothing saved at all in the State reply (no tabs, window, layout or setting, `tour_seen` included).
+- **Moving aside under Needs you:** each side is tried lined up with its target, then moved along that side clear of the stage (for example over the rail).
+- **Where the Customize row shows:** only with a supervisor that keeps state, the only kind that can remember the tour was seen.
+- **The callout's materials:** it reuses the menus' `.pop` class. Its rise is a CSS keyframe that replays because each stop is a new callout.
+
+**Bytes** (tsc and `vite build`, gzip level 9, against main 0f89b93):
+
+- **Main bundle:** +341 B JS and 0 CSS, about 34 B over the 0.3 KB budget. Vite's preload helper would have added about 0.7 KB more. It is replaced by a plain call in `vite.config.ts` (`kaava:no-preload`), which is safe because the app's one dynamic import has nothing to preload.
+- **Chunk:** 3207 B gzip JS (6965 raw), CSS included. That is about 0.7 KB over the 2.5 KB estimate. The words are about 440 B and the CSS about 450 B; the rest is placement, keys and focus.
+
 ## Questions for the user
 
 **Decided 2026-11-25:** the user accepted every recommended answer below ("Sure to your questions", in reply to "recommended ok"). Treat each recommendation as the decision.

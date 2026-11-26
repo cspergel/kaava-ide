@@ -2,8 +2,8 @@
 // Customize has only rows that work today: Appearance (Theme: Dark · Light · Auto; Ambient light;
 // the terminal font read from Windows Terminal, said, not chosen; Terminal colours: Match theme ·
 // Always dark · Windows Terminal's scheme, with where the scheme came from), Layout & panels
-// (Focus · Agents), and, with a supervisor that keeps state, When Kaava starts (Nothing · Tabs ·
-// Tabs and screens). Its other rows wait for what they control.
+// (Focus · Agents), and, with a supervisor that keeps state, Show the tour (src/tour) and When
+// Kaava starts (Nothing · Tabs · Tabs and screens). Its other rows wait for what they control.
 import type { JSX } from 'preact';
 import type { RestoreMode } from '../protocol';
 import { flippedTheme, shownTheme, type Theme } from '../design/theme';
@@ -36,6 +36,7 @@ export function CustomizeButton({ store }: Props): JSX.Element {
       type="button"
       class="btn btn-quiet customize"
       data-opens="customize"
+      data-tour="customize"
       aria-haspopup="menu"
       aria-expanded={open}
       onClick={(e) => (store.overlay.value = open ? null : { kind: 'customize', anchor: rectOf(e.currentTarget) })}
@@ -132,6 +133,12 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
           </button>
         ))}
       </div>
+      {/* With a supervisor that keeps state: the one that remembers the tour was seen. */}
+      {actions.showTour && restoreMode !== null && (
+        <button type="button" role="menuitem" class="menu-row" onClick={() => (onClose('done'), actions.showTour?.())}>
+          Show the tour
+        </button>
+      )}
       {restoreMode !== null && (
         <>
           <div class="menu-sep" />

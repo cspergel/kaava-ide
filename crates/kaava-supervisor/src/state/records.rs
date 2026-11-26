@@ -425,8 +425,9 @@ pub(crate) fn save_layout_with(db: &mut Db, client: &str, tabs: &[TabRecord], la
     Ok(())
 }
 
-/// The settings a client may set, and what each may hold.
-const SETTINGS: &[&str] = &["restore_mode", "retention_days", "theme", "ambient", "terminal_colours", "recent_folders"];
+/// The settings a client may set, and what each may hold. `tour_seen`: the first-run tour was
+/// dismissed (the desktop's src/tour), so it never opens by itself again.
+const SETTINGS: &[&str] = &["restore_mode", "retention_days", "theme", "ambient", "terminal_colours", "recent_folders", "tour_seen"];
 
 /// Refuses a setting off the allow-list, or a value it may not hold.
 pub fn check_setting(key: &str, value: &str) -> Result<()> {
@@ -546,7 +547,7 @@ pub fn load_state(db: &mut Db, client: &str) -> Result<SavedState> {
     let layout: Option<String> = c.query_row("SELECT json FROM layouts WHERE client = ?1 AND project_path = ''", [client], |r| r.get(0)).optional()?;
     let layout = layout.and_then(|j| serde_json::from_str(&j).ok());
     let settings = {
-        let mut stmt = c.prepare("SELECT key, value FROM settings WHERE key IN ('theme', 'ambient', 'terminal_colours', 'recent_folders') ORDER BY key")?;
+        let mut stmt = c.prepare("SELECT key, value FROM settings WHERE key IN ('theme', 'ambient', 'terminal_colours', 'recent_folders', 'tour_seen') ORDER BY key")?;
         stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<BTreeMap<_, _>>>()?
     };
     Ok(SavedState { restore_mode, retention_days, window, tabs, layout, settings })
@@ -727,6 +728,22 @@ mod tests {
         }
         let keys: Vec<String> = db.conn().prepare("SELECT key FROM settings ORDER BY key").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         assert_eq!(keys, ["recent_folders", "restore_mode", "retention_days", "theme"]);
+    }
+
+    #[test]
+    fn tour_seen_is_allowed_kept_and_given_back_with_the_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _) = open(dir.path());
+        assert!(load_state(&mut db, "desktop").unwrap().settings.is_empty(), "a new database says nothing of the tour");
+        for bad in ["", "1\n", &"1".repeat(65)] {
+            assert!(set_setting(&mut db, "tour_seen", bad).is_err(), "{bad:?}");
+        }
+        assert!(set_setting(&mut db, "Tour_seen", "1").is_err());
+        set_setting(&mut db, "tour_seen", "1").unwrap();
+        set_setting(&mut db, "tour_seen", "1").unwrap();
+        let settings = load_state(&mut db, "desktop").unwrap().settings;
+        assert_eq!(settings.get("tour_seen").map(String::as_str), Some("1"));
+        assert_eq!(settings.len(), 1, "one row, however often it is written");
     }
 
     #[test]
