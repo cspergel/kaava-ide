@@ -178,6 +178,14 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
             <span class="lbl">Clear saved screens…</span>
           </button>
           <div class="menu-note">Kaava’s saved screens are encrypted. Claude Code keeps its own transcripts.</div>
+          {/* The Windows notification (the review cards plan, Task 9): off unless turned on here. */}
+          <div class="menu-sep" />
+          <button type="button" role="menuitemcheckbox" class="menu-row" data-os-notify="" aria-checked={store.osNotify.value} onClick={() => (store.osNotify.value = !store.osNotify.peek())}>
+            <Icon name="bell" />
+            <span class="lbl">Windows notifications</span>
+            <span class="hint">{store.osNotify.value ? 'Done and Needs you, in the background' : 'Off'}</span>
+            <Check on={store.osNotify.value} />
+          </button>
         </>
       )}
     </Popover>
