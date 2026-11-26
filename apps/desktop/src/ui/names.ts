@@ -21,7 +21,12 @@ export function alertLine(store: Store, item: QueueItem): string {
   return topic ?? 'Working';
 }
 
-/** A clock time ("14:05"): it never ticks, so nothing re-renders while a list is open. */
+let clock: Intl.DateTimeFormat | undefined;
+/**
+ * A clock time ("14:05"): it never ticks, so nothing re-renders while a list is open. One formatter
+ * for every call: `toLocaleTimeString` with options builds one each time (about 40 µs against 1), and a
+ * collision banner's tooltip names a time per file and session (gate A1: 7 ms a second).
+ */
 export function clockTime(at: number): string {
-  return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return (clock ??= new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' })).format(at);
 }
