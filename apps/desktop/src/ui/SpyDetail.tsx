@@ -7,7 +7,11 @@ import { CHILD_WORD, spyPlace, toolWords } from '../spy';
 import type { Rect, Store } from '../state/store';
 import { clockTime } from './names';
 import { Popover, type CloseReason } from './Popover';
-import './spy.css';
+import { adoptCss } from './adopt-css';
+import css from './spy.css?inline';
+
+// A lazy chunk: its CSS as text, added once (./adopt-css.ts; a plain CSS import is dropped from the build).
+adoptCss('spy', css);
 
 /** The popover's width and its tallest. */
 export const SPY_W = 284;
