@@ -310,6 +310,34 @@ As the review plan (§5): scratch state and Claude folders, `KAAVA_TEST=1`, `$en
 **Built:** the model run on each index change, coalesced to 2 a second; the messages; `TouchedFiles`.
 **Tests:** e2e M1, M2, M13 with the fake Claude; X2 (an idle minute with a collision up: 0 wakeups); X3. **Mutants:** the model run per event without coalescing (a count); messages sent while nothing changed. **0.75 h.**
 
+**As built (2026-11-26):**
+- **Protocol**, additive, behind `welcome.features` `"collisions"`. The types live in `kaava-ipc/src/radar.rs`; the variants sit in their own blocks at the end of both enums in `messages.rs`.
+  - `ClientMsg::WatchCollisions` (once per connection), `CollisionDismiss { id }`, `TouchedFiles { session_id }`.
+  - `ServerMsg::Collision { id, level, sessions, worktree, other_worktree?, files: [{ path, by: [{ session_id, child?, at }] }], more, since, dirty }`. Two fields more than §4: `sessions`, and `other_worktree` for L3. `level` is one of `both_edited | changed_under | merge_overlap | within_lead | edited_outside`; the last is CR8's.
+  - `ServerMsg::CollisionCleared { id, reason: clean | ended | dismissed | isolated }`.
+  - `ServerMsg::TouchedFiles { session_id, files }`.
+  - Fixtures: `fixtures/radar_msgs.json`, with contract tests both ways in `tests/radar_contract.rs`. `server_contract.rs`'s every-variant check reads that file too, as it does the repo one. The welcome feature lists in `server_e2e.rs` and in `server.rs`'s two feature tests gain `"collisions"`. Those are the only existing assertions extended.
+- **`radar/mod.rs`:** the `Radar` holds the index, the disk queue, the sessions' facts, the dismissals and what each listener was sent, behind one lock. Its feeds only update that state and wake its thread. The thread:
+  - runs the model at most every 500 ms;
+  - judges disk changes when due, and re-runs the model when an ended session's 10 minutes are up;
+  - sends only what changed: a collision new or different, or a `collision_cleared` with the model's reason (`clean` when it is simply gone);
+  - arms no timer while nothing is due (X2).
+  - **Ids** hold for a pair whatever the folder, so a root learned after its files keeps the id. A test covers it, `a_root_learned_later_keeps_the_collisions_id`. L3's id also names its worktree.
+- **Wiring** (`session.rs`, `agents/claude/watch.rs`, `server.rs`):
+  - the Spy's touches;
+  - the pid file's `status` (`OnStatus` now passes it, beside `waitingFor`);
+  - the link's `cwd`;
+  - the tab's start (isolated when started with `--worktree`), its end and its removal;
+  - the repo watcher's statuses and paths;
+  - the radar's thread stops with the session manager.
+- **Read-only (X6):** S5s now scans `src/radar/` too.
+- **Tests:**
+  - `tests/radar_e2e.rs`, the fake Claude in two tabs: M1 with X3's latency (one debug sample, about 0.1 s), `touched_files`, X2 (4 s idle: no run, no wake, no message), a status that changes nothing sends nothing, dismiss then warn again, the coalescing (at most 2 runs a second), and M2. The repo status there is handed to the radar directly, as the hub's hook would: no git repository is made.
+  - The hub's `on_status` hook has its own test, with the fake git.
+  - In the e2e, the fake's `busy` reaches the radar's facts through the pid watch.
+  - The radar's own tests (`radar/mod.rs`): M13 (an isolated tab, its link in its worktree, an edit of the shared copy), an ended session's pair cleared as `ended` after 10 minutes and not before, an L2 judged by the thread, a burst of 50 edits in 300 ms running the model at most twice, a closed tab's collision cleared.
+  - Not run with the fake Claude: M13 needs a real `--worktree` spawn, which needs a git repository.
+
 ### Task 6: Interrupt and Hold
 **Files:** `compose.rs` (the controller plan's M1.1; built here if M1.1 hasn't merged, as the smallest piece of it: the checks under the session lock and one write), `session.rs` (`held`), `messages.rs` (`FEATURE_INTERRUPT`), tests.
 **Built:** §2.5. **Tests:** X8's matrix. **Mutants:** Esc into Needs you; the check outside the lock; Hold blocking the agent's own output (it must not). **0.5 h.**

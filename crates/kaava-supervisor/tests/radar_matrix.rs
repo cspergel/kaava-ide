@@ -283,6 +283,21 @@ fn m14_a_restart_rebuilds_the_same_collision() {
     assert_eq!(a.shown.len(), 1);
 }
 
+/// A worktree's root learned after its files (the first status comes after the Spy's catch-up):
+/// the same collision, its id unchanged, now naming the worktree.
+#[test]
+fn a_root_learned_later_keeps_the_collisions_id() {
+    let mut w = World::new();
+    w.edit(2, None, r"D:\Late\a.rs", 1_000);
+    w.edit(3, None, r"D:\Late\a.rs", 2_000);
+    let before = w.run(10_000).shown.remove(0);
+    assert_eq!(before.worktree, "", "no root known yet");
+    w.ix.add_root(r"D:\Late", r"D:\Late\.git");
+    let after = w.run(10_000).shown.remove(0);
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.worktree, r"D:\Late");
+}
+
 /// M15: 64 sessions on one file: bounded, no panic.
 #[test]
 fn m15_64_sessions_in_one_worktree() {

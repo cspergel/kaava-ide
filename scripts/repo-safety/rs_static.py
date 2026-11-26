@@ -345,6 +345,9 @@ def enclosing_fn(code: str, pos: int) -> str:
     found = list(re.finditer(r"\bfn\s+(\w+)", code[:pos]))
     return found[-1].group(1) if found else ""
 CLAUDE_MODULE = "crates/kaava-supervisor/src/agents/claude"
+# The collision radar reads only what the Spy and the repo watcher hand it (its plan, X6): no write
+# call there either.
+RADAR_MODULE = "crates/kaava-supervisor/src/radar"
 
 
 def s5_static(root: Path = REPO) -> Result:
@@ -353,18 +356,19 @@ def s5_static(root: Path = REPO) -> Result:
         return Result("S5s", "Claude link module never writes (static half of S5)", "SKIP",
                       "No filesystem write call in the Claude link module's non-test code", needs=f"{CLAUDE_MODULE}/")
     hits, allowed = [], []
-    for p in sorted(d.rglob("*.rs")):
+    files = sorted(d.rglob("*.rs")) + sorted((root / RADAR_MODULE).rglob("*.rs"))
+    for p in files:
         code, _ = rust_scan(p.read_text(encoding="utf-8", errors="replace"))
         for t in S5_WRITES:
             for m in re.finditer(re.escape(t), code):
                 where = f"{p.relative_to(root).as_posix()}:{code.count(chr(10), 0, m.start()) + 1}: {t}"
                 fn = enclosing_fn(code, m.start())
                 (allowed if (p.name, fn) in S5_ALLOWED else hits).append(f"{where} (in fn {fn})")
-    details = [f"{len(list(d.rglob('*.rs')))} files scanned"] + hits[:20]
+    details = [f"{len(files)} files scanned (with {RADAR_MODULE}/)"] + hits[:20]
     details += [f"allowed (the user's .gitignore decision): {a}" for a in allowed]
     return Result("S5s", "Claude modules write nothing but the consented .gitignore rule (static half of S5)",
                   "PASS" if not hits else "FAIL",
-                  f"No filesystem write call ({', '.join(S5_WRITES)}) in {CLAUDE_MODULE}/ outside #[cfg(test)], except "
+                  f"No filesystem write call ({', '.join(S5_WRITES)}) in {CLAUDE_MODULE}/ or {RADAR_MODULE}/ outside #[cfg(test)], except "
                   f"{', '.join(f'{a}::{b}' for a, b in sorted(S5_ALLOWED))}",
                   details=details, numbers={"hits": len(hits), "allowed": len(allowed)})
 

@@ -556,6 +556,8 @@ impl Bench {
                     ServerMsg::Spy { .. } | ServerMsg::SpyDetail { .. } => {}
                     // Repo watching (FEATURE_REPO).
                     ServerMsg::Repo { .. } => {}
+                    // The collision radar (FEATURE_COLLISIONS).
+                    ServerMsg::Collision { .. } | ServerMsg::CollisionCleared { .. } | ServerMsg::TouchedFiles { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

@@ -9,7 +9,11 @@
 //! - [`disk`]: disk changes no edit call explains (L2).
 //! - [`model`]: the collisions, from the index and the sessions (§2.2), pure.
 //!
-//! [`Radar`] owns the index, fed from the Spy's thread and the repo watcher's.
+//! [`Radar`] owns them all, behind one lock. Its feeds (the Spy's thread, the repo watcher's
+//! threads, the session manager) only update it and wake its thread, which runs the model at most
+//! [`RUN_EVERY`] (2 a second), judges disk changes when due, and sends the `collisions` messages
+//! (only what changed) to the connections that watch them. No timer runs while nothing is due: an
+//! idle radar with a collision up never wakes (gate X2).
 
 pub mod disk;
 pub mod index;
@@ -17,116 +21,169 @@ pub mod model;
 pub mod path_key;
 pub mod status;
 
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Condvar, Mutex, MutexGuard, Weak},
+    time::{Duration, Instant},
+};
 
-use kaava_ipc::{SessionId, TouchedFile};
+use kaava_ipc::{ClearReason, CollisionBy, CollisionFile, CollisionLevel, ServerMsg, SessionId, TouchedFile};
 
-use crate::agents::claude::spy_watch::Touched;
+use crate::{agents::claude::spy_watch::Touched, backlog::Backlog};
 use disk::Disk;
 use index::TouchIndex;
-use model::{Activity, Facts};
+use model::{Activity, Collision, Facts, Hidden, Inputs, Level};
 use path_key::{PathKey, absolute, fold};
 use status::DirtySet;
 
-/// What the radar knows of a session (made into [`Facts`] when asked: its folder's root is looked
-/// up then, as roots are learned later than links).
+/// The least time between two runs of the model (and so two rounds of messages).
+pub const RUN_EVERY: Duration = Duration::from_millis(500);
+
+/// What the radar knows of a session (see [`Facts`], made from it at each run: its folder's root is
+/// looked up then, as roots are learned later than links).
 #[derive(Debug, Clone, Default)]
 struct Session {
-    /// Its folder, as Claude last recorded it, made absolute and folded.
+    /// Its folder, as Claude last recorded it, folded.
     cwd: Option<String>,
     activity: Option<Activity>,
     isolated_since: Option<u64>,
 }
 
 #[derive(Default)]
-struct Inner {
+struct State {
     index: TouchIndex,
     disk: Disk,
     sessions: HashMap<SessionId, Session>,
+    /// Dismissed collisions: the latest edit each was dismissed at.
+    dismissed: HashMap<String, u64>,
+    /// What each listener was last sent, by id.
+    sent: HashMap<String, Collision>,
+    listeners: Vec<Arc<Backlog>>,
+    /// Something changed since the last run.
+    changed: bool,
+    last_run: Option<Instant>,
+    /// When sessions' ends make their pairs expire (Unix ms).
+    expiries: std::collections::BTreeSet<u64>,
+    started: bool,
+    stop: bool,
+    /// Runs of the model, wakes of the thread, messages sent (tests' counters, gate X2).
+    runs: u64,
+    wakes: u64,
+    messages: u64,
 }
 
-/// The radar's state, shared by its feeds (see the module docs).
-#[derive(Default)]
+/// The radar (see the module docs).
 pub struct Radar {
-    inner: Mutex<Inner>,
+    state: Mutex<State>,
+    wake: Condvar,
+    /// The wall clock (Unix ms): the real one, or a test's.
+    clock: Box<dyn Fn() -> u64 + Send + Sync>,
+}
+
+impl Default for Radar {
+    fn default() -> Self {
+        Self { state: Mutex::default(), wake: Condvar::new(), clock: Box::new(crate::agents::claude::clock::now_ms) }
+    }
 }
 
 impl Radar {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    /// With the wall clock `clock` (tests).
+    pub fn with_clock(clock: Box<dyn Fn() -> u64 + Send + Sync>) -> Arc<Self> {
+        Arc::new(Self { clock, ..Self::default() })
     }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A change: the model is to run again (no sooner than [`RUN_EVERY`] after the last run).
+    fn changed(self: &Arc<Self>, mut st: MutexGuard<'_, State>) {
+        st.changed = true;
+        self.ensure_thread(&mut st);
+        drop(st);
+        self.wake.notify_one();
+    }
+
+    fn ensure_thread(self: &Arc<Self>, st: &mut State) {
+        if st.started || st.stop {
+            return;
+        }
+        st.started = true;
+        let me = Arc::downgrade(self);
+        if std::thread::Builder::new().name("radar".into()).spawn(move || run(&me)).is_err() {
+            st.started = false;
+        }
+    }
+
+    // ---- Feeds ----
 
     /// Session `session`'s agents' written files, from the Spy, in order. A path that can't be made
     /// absolute (a relative one with no `cwd`) is not a file the radar can name: left out. A record
     /// with no time takes `now` (Unix ms).
-    pub fn touched(&self, session: SessionId, touches: &[Touched], now: u64) {
-        let ix = &mut self.lock().index;
+    pub fn touched(self: &Arc<Self>, session: SessionId, touches: &[Touched], now: u64) {
+        let mut st = self.lock();
         for t in touches {
             match t {
                 Touched::Edit { child, id, path, cwd, at } => {
                     if let Some(key) = PathKey::new(path, cwd.as_deref()) {
-                        ix.edit_called(session, child.as_deref(), id.as_deref(), &key, at.unwrap_or(now));
+                        st.index.edit_called(session, child.as_deref(), id.as_deref(), &key, at.unwrap_or(now));
                     }
                 }
-                Touched::Done { child, id, at, failed } => ix.edit_done(session, child.as_deref(), id, at.unwrap_or(now), *failed),
-                Touched::Restarted { child } => ix.forget(session, child.as_deref()),
+                Touched::Done { child, id, at, failed } => st.index.edit_done(session, child.as_deref(), id, at.unwrap_or(now), *failed),
+                Touched::Restarted { child } => st.index.forget(session, child.as_deref()),
             }
         }
+        self.changed(st);
     }
 
     /// The repo watcher's status of the worktree at `root` (of the repository whose common git
     /// folder is `common`), begun at `started` (Unix ms): its output, or `None` if it failed.
-    pub fn status(&self, root: &str, common: &str, started: u64, out: Option<&str>) {
+    pub fn status(self: &Arc<Self>, root: &str, common: &str, started: u64, out: Option<&str>) {
         let dirty = out.map(DirtySet::parse);
-        self.lock().index.status(root, common, started, dirty);
+        let mut st = self.lock();
+        st.index.status(root, common, started, dirty);
+        self.changed(st);
     }
 
-    /// The repo watcher saw `rel` (relative to the worktree at `root`) change at `now` (Unix ms):
-    /// one hash lookup, and a judgement [`disk::SETTLE`] later if it is a touched file. Whether it
-    /// is one.
-    pub fn disk_changed(&self, root: &str, rel: &str, now: u64) -> bool {
+    /// The repo watcher saw `rel` (relative to the worktree at `root`) change: one hash lookup, and
+    /// a judgement [`disk::SETTLE`] later if it is a touched file.
+    pub fn disk_changed(self: &Arc<Self>, root: &str, rel: &str) {
+        let now = (self.clock)();
         let mut st = self.lock();
         let facts = facts(&st);
-        let Inner { index, disk, .. } = &mut *st;
-        disk.changed(index, &format!("{}\\{rel}", root.trim_end_matches('\\')), now, &facts)
+        let State { index, disk, .. } = &mut *st;
+        if disk.changed(index, &format!("{}\\{rel}", root.trim_end_matches('\\')), now, &facts) {
+            self.changed(st);
+        }
     }
 
-    /// Judges the disk changes due by `now` (Unix ms). Whether any made an L2 candidate.
-    pub fn settle(&self, now: u64) -> bool {
-        let mut st = self.lock();
-        let Inner { index, disk, .. } = &mut *st;
-        disk.settle(index, now)
-    }
-
-    /// When the next disk change is due to be judged (Unix ms).
-    pub fn next_judgement(&self) -> Option<u64> {
-        self.lock().disk.next()
-    }
-
-    /// Claude tab `session` started at `now`; `isolated`: as `claude --worktree` (its own copy from
-    /// then on).
-    pub fn claude_tab(&self, session: SessionId, isolated: bool, now: u64) {
+    /// Claude tab `session` started; `isolated`: as `claude --worktree` (its own copy from now on).
+    pub fn claude_tab(self: &Arc<Self>, session: SessionId, isolated: bool) {
+        let now = (self.clock)();
         let mut st = self.lock();
         let s = st.sessions.entry(session).or_default();
         s.activity = Some(Activity::Idle);
         s.isolated_since = isolated.then_some(now);
+        self.changed(st);
     }
 
     /// Tab `session`'s folder, as Claude last recorded it.
-    pub fn linked(&self, session: SessionId, cwd: Option<&str>) {
+    pub fn linked(self: &Arc<Self>, session: SessionId, cwd: Option<&str>) {
+        let mut st = self.lock();
         let cwd = cwd.and_then(|c| absolute(c, None)).map(|c| fold(&c));
-        if cwd.is_some() {
-            self.lock().sessions.entry(session).or_default().cwd = cwd;
+        let s = st.sessions.entry(session).or_default();
+        if cwd.is_some() && s.cwd != cwd {
+            s.cwd = cwd;
+            self.changed(st);
         }
     }
 
-    /// Tab `session`'s pid file's `status` (`busy`, `idle`, `waiting`). Whether that changed what
-    /// the radar knew.
-    pub fn activity(&self, session: SessionId, status: Option<&str>) -> bool {
+    /// Tab `session`'s pid file's `status` (`busy`, `idle`, `waiting`).
+    pub fn activity(self: &Arc<Self>, session: SessionId, status: Option<&str>) {
         let a = match status {
             Some("busy") => Activity::Working,
             Some("waiting") => Activity::NeedsYou,
@@ -135,22 +192,49 @@ impl Radar {
         let mut st = self.lock();
         let s = st.sessions.entry(session).or_default();
         if matches!(s.activity, Some(Activity::Ended(_))) || s.activity == Some(a) {
-            return false;
+            return;
         }
         s.activity = Some(a);
-        true
+        self.changed(st);
     }
 
-    /// Tab `session`'s process ended at `now` (Unix ms).
-    pub fn ended(&self, session: SessionId, now: u64) {
-        self.lock().sessions.entry(session).or_default().activity = Some(Activity::Ended(now));
+    /// Tab `session`'s process ended.
+    pub fn ended(self: &Arc<Self>, session: SessionId) {
+        let now = (self.clock)();
+        let mut st = self.lock();
+        st.sessions.entry(session).or_default().activity = Some(Activity::Ended(now));
+        st.expiries.insert(now + model::ENDED_GRACE + 1);
+        self.changed(st);
     }
 
     /// Session `session`'s tab is gone: its touches with it.
-    pub fn removed(&self, session: SessionId) {
+    pub fn removed(self: &Arc<Self>, session: SessionId) {
         let mut st = self.lock();
         st.index.remove_session(session);
         st.sessions.remove(&session);
+        self.changed(st);
+    }
+
+    // ---- Clients ----
+
+    /// Every collision shown now goes to `backlog`, and every change from now on.
+    pub fn listen(&self, backlog: &Arc<Backlog>) {
+        let mut st = self.lock();
+        let mut now: Vec<&Collision> = st.sent.values().collect();
+        now.sort_by(|a, b| (a.level, a.since, &a.id).cmp(&(b.level, b.since, &b.id)));
+        for c in now {
+            backlog.send(message(c));
+        }
+        st.listeners.push(Arc::clone(backlog));
+    }
+
+    /// The user dismissed collision `id` (Not now): hidden until either side edits one of its files
+    /// again. An id not shown is ignored.
+    pub fn dismiss(self: &Arc<Self>, id: &str) {
+        let mut st = self.lock();
+        let Some(latest) = st.sent.get(id).map(|c| c.latest) else { return };
+        st.dismissed.insert(id.to_owned(), latest);
+        self.changed(st);
     }
 
     /// The files session `session`'s agents edited since each was last clean, the latest first
@@ -163,10 +247,27 @@ impl Radar {
     pub fn with_index<R>(&self, f: impl FnOnce(&TouchIndex) -> R) -> R {
         f(&self.lock().index)
     }
+
+    /// What the radar knows session `session` is doing (tests).
+    pub fn activity_of(&self, session: SessionId) -> Option<Activity> {
+        self.lock().sessions.get(&session).and_then(|s| s.activity)
+    }
+
+    /// Runs of the model, wakes of its thread, and messages sent (tests, gate X2).
+    pub fn counts(&self) -> (u64, u64, u64) {
+        let st = self.lock();
+        (st.runs, st.wakes, st.messages)
+    }
+
+    /// Stops its thread.
+    pub fn stop(&self) {
+        self.lock().stop = true;
+        self.wake.notify_one();
+    }
 }
 
 /// The sessions' facts now, their folders' roots looked up in the index.
-fn facts(st: &Inner) -> HashMap<SessionId, Facts> {
+fn facts(st: &State) -> HashMap<SessionId, Facts> {
     st.sessions
         .iter()
         .map(|(id, s)| {
@@ -174,4 +275,275 @@ fn facts(st: &Inner) -> HashMap<SessionId, Facts> {
             (*id, Facts { activity: s.activity.unwrap_or(Activity::Idle), root, isolated_since: s.isolated_since })
         })
         .collect()
+}
+
+/// The radar's thread (see the module docs).
+fn run(me: &Weak<Radar>) {
+    loop {
+        let Some(radar) = me.upgrade() else { return };
+        let mut st = radar.lock();
+        if st.stop {
+            return;
+        }
+        let now = (radar.clock)();
+        let wall = Instant::now();
+        // Disk changes due: judged now (a disk note is a change).
+        if st.disk.next().is_some_and(|d| d <= now) {
+            let State { index, disk, .. } = &mut *st;
+            if disk.settle(index, now) {
+                st.changed = true;
+            }
+        }
+        while st.expiries.first().is_some_and(|&e| e <= now) {
+            st.expiries.pop_first();
+            st.changed = true;
+        }
+        let due_run = st.changed && st.last_run.is_none_or(|l| wall >= l + RUN_EVERY);
+        let mut out: Vec<(Vec<Arc<Backlog>>, Vec<ServerMsg>)> = Vec::new();
+        if due_run {
+            st.changed = false;
+            st.last_run = Some(wall);
+            st.runs += 1;
+            let msgs = run_model(&mut st, now);
+            if !msgs.is_empty() {
+                st.listeners.retain(|b| !b.is_finished());
+                st.messages += msgs.len() as u64;
+                out.push((st.listeners.clone(), msgs));
+            }
+        }
+        // When next: a run held back, a judgement, an expiry. Nothing: wait for a feed.
+        let mut next: Option<Duration> = None;
+        let mut soon = |d: Duration| next = Some(next.map_or(d, |n: Duration| n.min(d)));
+        if st.changed {
+            soon(st.last_run.map_or(Duration::ZERO, |l| (l + RUN_EVERY).saturating_duration_since(wall)));
+        }
+        if let Some(d) = st.disk.next() {
+            soon(Duration::from_millis(d.saturating_sub(now)));
+        }
+        if let Some(&e) = st.expiries.first() {
+            soon(Duration::from_millis(e.saturating_sub(now)));
+        }
+        drop(st);
+        for (listeners, msgs) in out {
+            for b in &listeners {
+                for m in &msgs {
+                    b.send(m.clone());
+                }
+            }
+        }
+        let st = radar.lock();
+        if st.stop {
+            return;
+        }
+        // A feed's change since the unlock is not missed: it set `changed` under the lock.
+        let pending = st.changed && next.is_none();
+        let st = match next {
+            _ if pending => st,
+            Some(d) if d.is_zero() => st,
+            Some(d) => radar.wake.wait_timeout(st, d).map(|r| r.0).unwrap_or_else(|e| e.into_inner().0),
+            None => radar.wake.wait(st).unwrap_or_else(|e| e.into_inner()),
+        };
+        let mut st = st;
+        st.wakes += 1;
+        drop(st);
+        drop(radar); // the thread holds the radar only while it works
+    }
+}
+
+/// Runs the model, and the messages its outcome makes: each collision new or changed since it was
+/// last sent, and each one gone, with why.
+fn run_model(st: &mut State, now: u64) -> Vec<ServerMsg> {
+    let facts = facts(st);
+    let o = model::collisions(&Inputs { index: &st.index, sessions: &facts, dismissed: &st.dismissed, now });
+    let mut msgs = Vec::new();
+    let mut shown: HashMap<String, Collision> = HashMap::with_capacity(o.shown.len());
+    for c in o.shown {
+        if st.sent.get(&c.id) != Some(&c) {
+            msgs.push(message(&c));
+        }
+        shown.insert(c.id.clone(), c);
+    }
+    let hidden: HashMap<&str, Hidden> = o.hidden.iter().map(|(id, h)| (id.as_str(), *h)).collect();
+    let mut gone: Vec<&String> = st.sent.keys().filter(|id| !shown.contains_key(*id)).collect();
+    gone.sort();
+    for id in gone {
+        let reason = match hidden.get(id.as_str()) {
+            Some(Hidden::Ended) => ClearReason::Ended,
+            Some(Hidden::Isolated) => ClearReason::Isolated,
+            Some(Hidden::Dismissed) => ClearReason::Dismissed,
+            None => ClearReason::Clean,
+        };
+        msgs.push(ServerMsg::CollisionCleared { id: id.clone(), reason });
+    }
+    // A dismissal of a collision there is no more is forgotten.
+    st.dismissed.retain(|id, _| shown.contains_key(id) || hidden.contains_key(id.as_str()));
+    st.sent = shown;
+    msgs
+}
+
+/// The wire's level.
+fn level(l: Level) -> CollisionLevel {
+    match l {
+        Level::BothEdited => CollisionLevel::BothEdited,
+        Level::ChangedUnder => CollisionLevel::ChangedUnder,
+        Level::MergeOverlap => CollisionLevel::MergeOverlap,
+        Level::WithinLead => CollisionLevel::WithinLead,
+        Level::EditedOutside => CollisionLevel::EditedOutside,
+    }
+}
+
+/// Collision `c` as sent.
+fn message(c: &Collision) -> ServerMsg {
+    ServerMsg::Collision {
+        id: c.id.clone(),
+        level: level(c.level),
+        sessions: c.sessions.clone(),
+        worktree: c.worktree.clone(),
+        other_worktree: c.other_worktree.clone(),
+        files: c.files.iter().map(|f| CollisionFile { path: f.path.clone(), by: f.by.iter().map(|b| CollisionBy { session_id: b.session, child: b.child.clone(), at: b.at }).collect() }).collect(),
+        more: c.more,
+        since: c.since,
+        dirty: c.dirty,
+    }
+}
+
+/// The radar's own thread and messages, fed directly (no supervisor, no process): M13's alert for
+/// an isolated session, an ended session's pairs cleared 10 minutes after its end, an L2 judged
+/// when due, a closed tab's collision cleared. Every wait is bounded.
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    const GIT: &str = r"C:\Repo\.git";
+
+    fn edit(path: &str, id: &str, at: u64) -> [Touched; 2] {
+        [Touched::Edit { child: None, id: Some(id.into()), path: path.into(), cwd: None, at: Some(at) }, Touched::Done { child: None, id: id.into(), at: Some(at + 100), failed: false }]
+    }
+
+    /// The radar's messages to `b`, waiting up to 3 s for one that `pred` accepts.
+    fn until(b: &Backlog, pred: impl Fn(&ServerMsg) -> bool) -> ServerMsg {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            for t in b.take_control() {
+                let m: ServerMsg = serde_json::from_str(&t).unwrap();
+                if pred(&m) {
+                    return m;
+                }
+            }
+            assert!(Instant::now() < deadline, "timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn world() -> (Arc<Radar>, Arc<AtomicU64>, Arc<Backlog>) {
+        let now = Arc::new(AtomicU64::new(1_000_000));
+        let clock = Arc::clone(&now);
+        let radar = Radar::with_clock(Box::new(move || clock.load(Ordering::SeqCst)));
+        radar.status(r"C:\Repo", GIT, 0, Some("# branch.head main\n"));
+        radar.status(r"C:\Repo\.claude\worktrees\kaava-s03", GIT, 0, Some("# branch.head worktree-kaava-s03\n"));
+        let b = Arc::new(Backlog::new(1 << 20, 1 << 19));
+        radar.listen(&b);
+        (radar, now, b)
+    }
+
+    /// M13: an isolated session edits the shared copy by its absolute path: CR8's alert.
+    #[test]
+    fn m13_an_isolated_session_editing_the_shared_copy_is_an_alert() {
+        let (radar, _, b) = world();
+        radar.claude_tab(3, true);
+        radar.linked(3, Some(r"C:\Repo\.claude\worktrees\kaava-s03"));
+        radar.touched(3, &edit(r"C:\Repo\.claude\worktrees\kaava-s03\src\a.rs", "t1", 1_000_100), 0);
+        radar.touched(3, &edit(r"C:\Repo\src\a.rs", "t2", 1_000_200), 0);
+        let m = until(&b, |m| matches!(m, ServerMsg::Collision { .. }));
+        let ServerMsg::Collision { level, sessions, worktree, files, .. } = m else { unreachable!() };
+        assert_eq!((level, sessions.as_slice(), worktree.as_str(), files[0].path.as_str()), (CollisionLevel::EditedOutside, &[3][..], r"C:\Repo", r"C:\Repo\src\a.rs"));
+        radar.stop();
+    }
+
+    /// An ended session's pair clears 10 minutes after its end, with why.
+    #[test]
+    fn an_ended_sessions_pair_clears_after_ten_minutes() {
+        let (radar, now, b) = world();
+        for s in [2, 3] {
+            radar.claude_tab(s, false);
+            radar.linked(s, Some(r"C:\Repo"));
+        }
+        radar.touched(2, &edit(r"C:\Repo\a.rs", "t1", 1_000_000), 0);
+        radar.touched(3, &edit(r"C:\Repo\a.rs", "t2", 1_000_000), 0);
+        let ServerMsg::Collision { id, .. } = until(&b, |m| matches!(m, ServerMsg::Collision { .. })) else { unreachable!() };
+        radar.ended(2);
+        assert_eq!(radar.lock().expiries.first(), Some(&(1_000_000 + model::ENDED_GRACE + 1)), "a run is due when its 10 minutes are up");
+        now.fetch_add(9 * 60_000, Ordering::SeqCst);
+        radar.activity(3, Some("busy")); // a poke: the model runs at the new time
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(b.take_control().iter().all(|t| !t.contains("collision_cleared")), "cleared before the 10 minutes");
+        now.fetch_add(2 * 60_000, Ordering::SeqCst);
+        radar.activity(3, Some("idle"));
+        let m = until(&b, |m| matches!(m, ServerMsg::CollisionCleared { .. }));
+        assert_eq!(m, ServerMsg::CollisionCleared { id, reason: ClearReason::Ended });
+        radar.stop();
+    }
+
+    /// L2 live: a touched file changes with no edit call to explain it while another session
+    /// works: judged when due, by the radar's own thread.
+    #[test]
+    fn a_disk_change_is_judged_by_the_thread_when_due() {
+        let (radar, now, b) = world();
+        for s in [2, 3] {
+            radar.claude_tab(s, false);
+            radar.linked(s, Some(r"C:\Repo"));
+        }
+        radar.activity(3, Some("busy"));
+        radar.touched(2, &edit(r"C:\Repo\src\a.rs", "t1", 900_000), 0);
+        radar.disk_changed(r"C:\Repo", r"src\a.rs");
+        radar.disk_changed(r"C:\Repo", r"src\untouched.rs");
+        assert_eq!(radar.lock().disk.len(), 1, "an untouched path is no change");
+        // Due SETTLE later: the fake clock moves past it, and a poke wakes the thread to judge it.
+        now.fetch_add(3_000, Ordering::SeqCst);
+        radar.activity(2, Some("idle"));
+        let m = until(&b, |m| matches!(m, ServerMsg::Collision { .. }));
+        let ServerMsg::Collision { level, sessions, .. } = m else { unreachable!() };
+        assert_eq!((level, sessions.as_slice()), (CollisionLevel::ChangedUnder, &[2, 3][..]));
+        radar.stop();
+    }
+
+    /// The coalescing: 50 edits in 300 ms run the model twice at most (at once, then no sooner
+    /// than RUN_EVERY after), and the last state is the one sent.
+    #[test]
+    fn a_burst_of_edits_runs_the_model_at_most_every_500_ms() {
+        let (radar, _, b) = world();
+        let start = Instant::now();
+        for i in 0..50u64 {
+            radar.touched(2 + (i % 2) as u32, &edit(&format!(r"C:\Repo\f{}.rs", i / 2), &format!("t{i}"), 1_000_000 + i), 0);
+            // 6 ms apart (spun: a sleep on Windows takes 15 ms at least).
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_millis(6) {
+                std::hint::spin_loop();
+            }
+        }
+        let (ran, took) = (radar.counts().0, start.elapsed());
+        // One at once, then one per RUN_EVERY at most (and one more in flight); without the
+        // coalescing about one per edit.
+        let most = (took.as_millis() / RUN_EVERY.as_millis()) as u64 + 2;
+        assert!(ran >= 1 && ran <= most, "{ran} runs in {took:?}");
+        assert!(most < 25, "the burst took {took:?}: too long for this test to have teeth");
+        let m = until(&b, |m| matches!(m, ServerMsg::Collision { files, more, .. } if files.len() as u32 + more == 25));
+        assert!(matches!(m, ServerMsg::Collision { .. }));
+        radar.stop();
+    }
+
+    /// A closed tab takes its collisions with it (`clean`: nothing of it is left to collide).
+    #[test]
+    fn a_closed_tabs_collision_clears() {
+        let (radar, _, b) = world();
+        radar.touched(2, &edit(r"C:\Repo\a.rs", "t1", 1_000_000), 0);
+        radar.touched(3, &edit(r"C:\Repo\a.rs", "t2", 1_000_000), 0);
+        let ServerMsg::Collision { id, .. } = until(&b, |m| matches!(m, ServerMsg::Collision { .. })) else { unreachable!() };
+        radar.removed(2);
+        let m = until(&b, |m| matches!(m, ServerMsg::CollisionCleared { .. }));
+        assert_eq!(m, ServerMsg::CollisionCleared { id, reason: ClearReason::Clean });
+        radar.stop();
+    }
 }

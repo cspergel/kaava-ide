@@ -1787,4 +1787,31 @@ mod tests {
         let heard = heard.lock().unwrap();
         assert!(heard.iter().all(|(_, rel)| !rel.starts_with("target") && !rel.starts_with(".git")), "{heard:?}");
     }
+
+    /// The collision radar's status hook (its plan, CR2): each status's root, common git folder,
+    /// start time and output, the start taken before git ran.
+    #[test]
+    fn the_status_hook_hears_each_status_and_when_it_began() {
+        let git = Arc::new(FakeGit::default());
+        let r = repo(&git);
+        git.statuses.lock().unwrap().insert(fold(r.path()), "# branch.head main\n1 .M N... 100644 100644 100644 a b src/a.rs\n".into());
+        *git.delay.lock().unwrap() = Duration::from_millis(50);
+        let h = hub(&git, fast());
+        type Heard = Vec<(PathBuf, PathBuf, u64, Option<String>, u64)>;
+        let heard: Arc<Mutex<Heard>> = Arc::default();
+        let into = Arc::clone(&heard);
+        h.on_status(Arc::new(move |root: &Path, common: &Path, began: u64, out: Option<&str>| {
+            into.lock().unwrap().push((root.to_path_buf(), common.to_path_buf(), began, out.map(str::to_owned), unix_ms(SystemTime::now())));
+        }));
+        let b = backlog();
+        let before = unix_ms(SystemTime::now());
+        h.watch(&b, &path_of(&r)).unwrap();
+        first_repo(&b);
+        until("the hook to hear the status", || (!heard.lock().unwrap().is_empty()).then_some(()));
+        let (root, common, began, out, told) = heard.lock().unwrap()[0].clone();
+        assert_eq!(root, PathBuf::from(path_of(&r)));
+        assert_eq!(common, r.path().join(".git"));
+        assert_eq!(out.as_deref(), Some("# branch.head main\n1 .M N... 100644 100644 100644 a b src/a.rs\n"));
+        assert!(before <= began && began + 50 <= told, "began {began}, told {told}: the start is taken before git runs");
+    }
 }

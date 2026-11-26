@@ -19,4 +19,4 @@ pub use messages::{
 pub use spy::{Child, ChildKind, ChildState, FEATURE_SPY, Folded, Lead, PlanCount, SpyState, ToolNow};
 pub use repo::{Check, CheckState, Checks, Dirty, FEATURE_REPO, MAX_WATCHED_REPOS, RepoOp, RepoState};
 // The collision radar (its own block: docs/plans/2026-11-27-collision-radar.md).
-pub use radar::TouchedFile;
+pub use radar::{ClearReason, CollisionBy, CollisionFile, CollisionLevel, FEATURE_COLLISIONS, TouchedFile};

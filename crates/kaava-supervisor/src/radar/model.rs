@@ -121,7 +121,8 @@ pub struct File {
 /// A collision (see the module docs).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Collision {
-    /// Stable for the same level, sessions and folder (the same after a restart, M14).
+    /// Stable for the same level and sessions (and, for a merge overlap, worktree): the same after a
+    /// restart (M14), and when a worktree's root is learned after its files.
     pub id: String,
     pub level: Level,
     /// The sessions, lowest id first (one for within-lead and edited-outside).
@@ -163,13 +164,16 @@ pub struct Outcome {
 #[derive(Default)]
 struct Group {
     files: Vec<(u64, Vec<By>, u64)>, // key, by, since
+    /// Its files' worktree (the lowest index, when they are in several).
+    root: Option<usize>,
     other_root: Option<usize>,
     /// Whether any file of it is live (no expired or pre-isolation side).
     live: bool,
     ended: bool,
 }
 
-/// The key of a group: level, scope (a root, or a repository for L3), sessions.
+/// The key of a group: level, the worktree (L3's only: a pair's other collisions hold whatever the
+/// folder, so a root learned later never changes an id), sessions.
 type GroupKey = (Level, Option<usize>, SessionId, SessionId);
 
 fn hash_of(s: &str) -> u64 {
@@ -191,7 +195,12 @@ pub fn collisions(inp: &Inputs) -> Outcome {
     let by = |t: &Touch| By { session: t.session, child: ix.child_name(t.child).map(str::to_owned), at: t.last_at };
     let mut groups: BTreeMap<GroupKey, Group> = BTreeMap::new();
     let mut add = |key: GroupKey, file: u64, agents: Vec<By>, since: u64, live: bool, ended: bool, other: Option<usize>| {
-        let g = groups.entry(key).or_default();
+        let (level, root, a, b) = key;
+        let g = groups.entry(if level == Level::MergeOverlap { key } else { (level, None, a, b) }).or_default();
+        g.root = match (g.root, root) {
+            (Some(x), Some(y)) => Some(x.min(y)),
+            (x, y) => x.or(y),
+        };
         g.files.push((file, agents, since));
         g.live |= live;
         g.ended |= ended;
@@ -268,8 +277,11 @@ pub fn collisions(inp: &Inputs) -> Outcome {
 
     let mut out = Outcome::default();
     for ((level, root, a, b), g) in groups {
-        let scope = root.and_then(|r| ix.roots().get(r));
-        let id = format!("{}-{a}-{b}-{:016x}", level.name(), hash_of(scope.map_or("", |r| r.folded.as_str())));
+        let scope = g.root.and_then(|r| ix.roots().get(r));
+        let id = match root.and_then(|r| ix.roots().get(r)) {
+            Some(r) => format!("{}-{a}-{b}-{:016x}", level.name(), hash_of(&r.folded)),
+            None => format!("{}-{a}-{b}", level.name()),
+        };
         if !g.live {
             out.hidden.push((id, if g.ended { Hidden::Ended } else { Hidden::Isolated }));
             continue;
