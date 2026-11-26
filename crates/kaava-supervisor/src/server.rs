@@ -569,6 +569,17 @@ impl Conn {
                     backlog.send(reply.unwrap_or_else(|e| ServerMsg::Error { message: format!("resume check failed: {e}") }));
                 });
             }
+            ClientMsg::Brief { session_id } => {
+                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                tokio::spawn(async move {
+                    let reply = tokio::task::spawn_blocking(move || manager.brief(session_id)).await;
+                    backlog.send(match reply {
+                        Ok(Ok(brief)) => ServerMsg::Brief { session_id, brief: Box::new(brief) },
+                        Ok(Err(e)) => ServerMsg::Error { message: format!("brief: {e:#}") },
+                        Err(e) => ServerMsg::Error { message: format!("brief failed: {e}") },
+                    });
+                });
+            }
             ClientMsg::ResumeAgent { session_id, mode, folder } => {
                 let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));

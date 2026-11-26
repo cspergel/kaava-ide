@@ -129,6 +129,10 @@ Notes:
 - **E1's `signals` case gains pid files.** `kaava-loadgen`'s `claude-signals` mode (the Claude stand-in) writes a pid file with a status change about once a second when started with a sidecar naming a scratch Claude folder (Task 10). E1 therefore includes the watcher's cost.
 - **E5 cannot test a power cut.** WAL with `synchronous=NORMAL` may roll back the last transaction after one (P§2.1). That costs at most what the next save would have written.
 - **E16's write volume:** a busy shell with full history writes about 160 KB a save (P§3.4). The agents load's 8 claude-like sessions are scrolling output, not Claude's fullscreen frame, so this load is the heavy case: about 155 MB an hour, twice that with the WAL. If E16 fails, a session whose last save was over 100 KB backs off to 120 s (P§3.4).
+- **E1 and E2 on main `4ac6539` (Tasks 10-11; measured by the Kaava look's round of 2026-11-25, its plan has the tables).** E1's figures are against `008bf9a`, the bin before Tasks 10-11, with polish 2 and 3 and the multi-pane layouts between them.
+  - **E1 `whole`, 8 alternated rounds:** overhead −0.71, supervisor +0.04, UI −0.49: **PASS**. The first 4 rounds alone had overhead +0.66 and supervisor +0.34, and the next 4 −0.90 and −0.38. That is the noise this budget sits in.
+  - **E1 `signals`, with pid files:** overhead −0.80, supervisor **+0.20**, UI −0.85: **PASS**.
+  - **E2:** supervisor context switches 0.05 a second against 0.08 (`idlewake`), so the link and watch threads add no wakeups; UI as K2: **PASS**. The saver's counters wait for Task 7.
 
 ---
 
@@ -986,6 +990,55 @@ Also: the clean release-supervisor builds for the crates' cost ("New crates"). N
 **Verification:** Rust; TS.
 
 **Commit:** `feat: the recovery brief (transcript tail, tool in flight, files touched, git since spawn), read-only`.
+
+**As built (Task 12):**
+- **`git.rs`** is the only module that starts git.
+  - It runs the real `git.exe` (from `git --exec-path`), never through a shell, with no console window (`CREATE_NO_WINDOW`).
+  - Every call gets `--no-optional-locks` and `GIT_OPTIONAL_LOCKS=0`, `-c gc.auto=0`, `-c maintenance.auto=false`, `GIT_TERMINAL_PROMPT=0` and a null stdin.
+  - It also gets `-c core.fsmonitor=false` on **every** call, not only when the repo sets a hook path. A brief runs git a handful of times, so the built-in daemon's speed doesn't matter, and no repo-configured program ever runs.
+  - `diff` also gets `--no-ext-diff --no-textconv`.
+  - The allow-list is an enum (`Call`): `rev-parse --verify HEAD`, `symbolic-ref --short`, `log`, `diff --stat`, `status --porcelain=v2 --branch`. A revision must be a full object id, so nothing reaches git as an option.
+  - The parity guard (`parity_claude.rs`) also fails on a git process started outside `git.rs`. It now reads each file up to its `#[cfg(test)] mod` only: it used to stop at the first `#[cfg(test)]` attribute anywhere, and so missed most of `session.rs`.
+- **At a Claude spawn,** `HEAD` and the branch are read on a thread of its own after the spawn has returned, and written to the row. No test can see the spawn not waiting, so no mutant covers it.
+- **The brief:**
+  - `transcript.rs` reads the last 64 MiB, splits on `\n` only, and never parses a torn last line or a cut window's partial first line.
+  - `brief.rs` builds the items from it, pure.
+  - The forward pass parses only lines holding a needle (`tool_use`, `trackingPath`, `compact_boundary`, `worktreeSession`, `task-notification`, `toolDenialKind`, `async_launched`). The backward pass parses only lines naming `"user"` or `"assistant"`, and stops once it has both items.
+  - The plan's 4 MiB steps are one read of up to 64 MiB: 0.16 s in release for a 64 MiB file.
+- **Kept sealed** (`agent_links.brief_sealed`, `Kind::Brief`): the transcript part only, with the transcript's path and length, rebuilt only when the length changes. The git part is read at each request and never stored.
+- **The protocol:** `brief { session_id }` and `brief { session_id, brief }` (boxed in `ServerMsg`: it is the largest message). Empty items are left out on the wire.
+- **The desktop:** Brief on an ended Claude tab's strip; the panel (`Brief.tsx`) shows only the sections with something in them, and says when no conversation was saved. A Resume refused with `no_transcript` opens the brief, in place of Task 11's alert.
+- **The fixture `truncated-mid-line.jsonl`** cuts the `tool_use` record itself, so the plan's "the same in-flight call" can't be found. The test checks the call is not guessed: in flight none, nothing counted unreadable, the last prompt found.
+- **Not built:** the Spy's live index (as planned); todos; the brief opening by itself for a tab that is not linked (it opens on `no_transcript`).
+- **JS:** +2.43 KB minified, **+0.79 KB gzip**. **CSS:** +0.49 KB minified, +0.10 KB gzip (the panel's four rules).
+- **Tests:** `claude_brief.rs`:
+  - every fixture case; the caps at 500 and 501 characters;
+  - tool results, notifications and reminders not prompts;
+  - a torn tool call neither parsed nor counted; U+2028; E9 over six fixtures;
+  - 64 MiB within 200 ms (release, ignored by default).
+
+  `transcript.rs`, `brief.rs` and `git.rs` unit tests. `claude_link_e2e.rs`: in a scratch repository, a commit and an edit after the spawn in the log, diffstat and status; the branch at the start and now; `index.lock` never seen (polled every millisecond) and the index's write time unchanged; the brief kept sealed and not rebuilt with the transcript unchanged. `server_e2e.rs` and the contract tests; `brief.test.ts`.
+- **Mutants: 18 of 18 killed.** Seven survived the first run and were killed once their tests could tell:
+  - universal newlines;
+  - the torn line parsed;
+  - the text cap removed;
+  - tool results kept as prompts;
+  - a task notification as a prompt;
+  - `--no-optional-locks` dropped (the test had compared the flags with the constant itself);
+  - git started outside `git.rs` (the guard's scan).
+
+  The other eleven were killed at once:
+  - U+2028 splitting a record;
+  - a sidechain's result counted;
+  - a finished subagent counted lost;
+  - another session's records read;
+  - `GIT_OPTIONAL_LOCKS` dropped;
+  - a revision not checked;
+  - the brief rebuilt on every request;
+  - the brief stored plain;
+  - TS: the status header shown;
+  - TS: an empty section shown;
+  - TS: a bad brief kept.
 
 ---
 

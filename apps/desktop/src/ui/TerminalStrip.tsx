@@ -53,6 +53,11 @@ export function TerminalStrip({ store, actions }: Props): JSX.Element {
           {facts.before ? 'Dismiss' : facts.link === 'linked' ? 'Resume' : 'Choose conversation…'}
         </button>
       )}
+      {facts?.program === 'claude' && !facts.alive && (
+        <button type="button" class="btn btn-ghost brief-open" onClick={() => actions.openBrief(facts.id)}>
+          Brief
+        </button>
+      )}
       {facts?.savedAt !== undefined && <span class="role saved">Saved {savedLabel(facts.savedAt)}</span>}
       {facts && (
         <button

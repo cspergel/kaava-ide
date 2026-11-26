@@ -205,6 +205,10 @@ async fn server_understands_every_message_of_the_shared_fixture() {
         let r = c.expect(|m| matches!(m, ServerMsg::ResumeRefused { .. } | ServerMsg::ResumeReady { .. } | ServerMsg::Resumed { .. } | ServerMsg::Error { .. })).await;
         assert!(matches!(r, ServerMsg::ResumeRefused { session_id: 3, .. }), "{name}: {r:?}");
     }
+    // A brief of a session there is not: said so.
+    send(&mut c, &mut sent, "brief", get("brief")).await;
+    let err = c.expect_error().await;
+    assert!(err.contains("no session 3"), "{err}");
     // watch_links, with no Claude tab: nothing to tell, and nothing answers it.
     send(&mut c, &mut sent, "watch_links", get("watch_links")).await;
     c.send(&ClientMsg::List).await;

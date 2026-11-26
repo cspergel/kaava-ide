@@ -1,6 +1,6 @@
 // The status model (status.ts): session states and project alerts, by DESIGN.md §7 and §7a.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DELAY_TOAST_COLLAPSE } from '../design/tokens';
+import { DELAY_ARRIVAL_GAP, DELAY_TOAST_COLLAPSE } from '../design/tokens';
 import { CLAUDE, type AgentAdapter } from './agents';
 import { StatusModel, countsLine, publishThrottled, spinnerOnly, type Phase, type ProjectRowView, type StatusEvent } from './status';
 
@@ -470,11 +470,50 @@ describe('arrival', () => {
     r.phase(2, 'waiting');
     expect(r.view().rows.find((x) => x.project === 'b')?.arrival).toBe('pulse');
     expect(r.view().rows.find((x) => x.project === 'b')?.arrival).toBeNull();
-    r.do({ type: 'exited', session: 3, code: 0 });
+    // (Past the arrival gap: one motion per project per DELAY_ARRIVAL_GAP, tested below.)
+    r.do({ type: 'exited', session: 3, code: 0, at: r.now + DELAY_ARRIVAL_GAP });
     expect(r.row('b').arrival).toBe('highlight');
     // An event that raises nothing new (a title) sets no arrival.
     r.do({ type: 'signals', session: 3, signals: { title: 'x' } });
     expect(r.row('b').arrival).toBeNull();
+  });
+
+  it('comes at most once per project per DELAY_ARRIVAL_GAP: a storm of state changes moves a row once, then it stays steady', () => {
+    const r = twoProjects();
+    r.view();
+    r.do({ type: 'signals', session: 2, signals: { marker: 'waiting' }, at: 10_000 });
+    expect(r.row('b').arrival).toBe('pulse');
+    // Session 3 finishes and session 2 asks again within the gap: no motion, though both are new.
+    r.do({ type: 'signals', session: 3, signals: { marker: 'working' }, at: 10_100 });
+    r.do({ type: 'signals', session: 3, signals: { marker: 'idle' }, at: 10_200 });
+    expect(r.view().rows.find((x) => x.project === 'b')).toMatchObject({ state: 'needsYou', arrival: null });
+    r.do({ type: 'signals', session: 2, signals: { marker: 'working' }, at: 10_300 });
+    r.do({ type: 'signals', session: 2, signals: { marker: 'waiting' }, at: 10_000 + DELAY_ARRIVAL_GAP - 1 });
+    expect(r.row('b').arrival, 'one millisecond short of the gap').toBeNull();
+    r.do({ type: 'signals', session: 2, signals: { marker: 'working' }, at: 13_100 });
+    r.do({ type: 'signals', session: 2, signals: { marker: 'waiting' }, at: 10_000 + DELAY_ARRIVAL_GAP });
+    expect(r.row('b').arrival, 'at exactly the gap').toBe('pulse');
+    // Another project is not held back by this one's.
+    const two = twoProjects().spawn(4, 'c');
+    two.do({ type: 'signals', session: 2, signals: { marker: 'waiting' }, at: 20_000 });
+    two.do({ type: 'signals', session: 4, signals: { marker: 'waiting' }, at: 20_001 });
+    const rows = two.view().rows;
+    expect([rows.find((x) => x.project === 'b')?.arrival, rows.find((x) => x.project === 'c')?.arrival]).toEqual(['pulse', 'pulse']);
+  });
+
+  it("the current project's tab pulse comes at most once per DELAY_ARRIVAL_GAP too", () => {
+    const r = twoProjects().spawn(5, 'a');
+    r.view();
+    r.do({ type: 'signals', session: 5, signals: { marker: 'waiting' }, at: 50_000 });
+    expect(r.view().sessions.get(5)?.pulse).toBe(true);
+    r.do({ type: 'signals', session: 5, signals: { marker: 'working' }, at: 50_100 });
+    r.do({ type: 'signals', session: 5, signals: { marker: 'idle' }, at: 50_200 });
+    r.do({ type: 'signals', session: 1, signals: { marker: 'waiting' }, at: 50_300 });
+    const v = r.view();
+    expect([v.sessions.get(5)?.pulse, v.sessions.get(1)?.pulse]).toEqual([false, false]);
+    r.do({ type: 'signals', session: 1, signals: { marker: 'working' }, at: 51_000 });
+    r.do({ type: 'signals', session: 1, signals: { marker: 'waiting' }, at: 50_000 + DELAY_ARRIVAL_GAP });
+    expect(r.view().sessions.get(1)?.pulse).toBe(true);
   });
 
   it('the tab pulse is cleared by the next publish too', () => {

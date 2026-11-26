@@ -20,7 +20,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import './design/tokens.css';
 import './styles.css';
-import { storedAmbient, storedTheme, type Theme } from './design/theme';
+import { shownTheme, storedAmbient, storedTheme, type Theme } from './design/theme';
 import { FEATURE_AGENT_LINK, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type SignalsMsg, type StateMsg, type TabRecord, type WindowPlacement } from './protocol';
 import { PlacementSaver, Placer } from './placement';
 import { pasteText, rightClickAction } from './clipboard';
@@ -105,13 +105,12 @@ const PREFETCH_TIMEOUT_MS = 5000;
 /** A refit of the hidden tabs is queued for idle time (after a layout switch). */
 let refitQueued = false;
 
-// The theme before anything is drawn: dark unless `kaava.theme` says light or auto (design/theme.ts),
+// The theme: dark unless `kaava.theme` says light or auto (design/theme.ts; on <html> by paintTheme),
 // and the sidebar's ambient light, on unless `kaava.ambient` says off.
 const THEME_KEY = 'kaava.theme';
 const AMBIENT_KEY = 'kaava.ambient';
 const startTheme = storedTheme(() => localStorage.getItem(THEME_KEY));
 const startAmbient = storedAmbient(() => localStorage.getItem(AMBIENT_KEY));
-document.documentElement.dataset.theme = startTheme;
 document.documentElement.dataset.ambient = startAmbient ? 'on' : 'off';
 // The terminal's colours (Customize → Terminal colours, terminalColors.ts): Match theme unless
 // `kaava.terminalColors` says otherwise; resolved for the theme at start, before anything is drawn.
@@ -268,7 +267,7 @@ function refusedResume(id: SessionId, reason: string, live?: SessionId, folder?:
     if (confirmed('This conversation is open in another terminal. Fork it into a new conversation instead?')) send(msg.resumeAgent(id, 'fork'));
   } else if (reason === 'folder_missing') {
     if (start && confirmed(`${folder ?? 'Its folder'} is gone. Resume in ${start}?`)) send(msg.resumeAgent(id, 'resume', start));
-  } else if (typeof window.alert === 'function') window.alert('Nothing to resume: this session never got a prompt.');
+  } else send(msg.brief(id)); // nothing to resume: the brief says what there is
 }
 
 /** A Resume's fresh tab (D13): right after the tab it came from, shown; that one is kept, read-only,
@@ -438,6 +437,14 @@ function applyColors(): void {
   TERMINAL_OPTIONS.theme = next.theme;
   paintPanel();
   for (const t of shownTabs()) giveColors(t);
+}
+
+/** <html data-theme> (the choice) and data-scheme (what it shows; Auto by Windows), then the terminal's colours. */
+function paintTheme(): void {
+  const html = document.documentElement.dataset;
+  html.theme = store.theme.peek();
+  html.scheme = shownTheme(store.theme.peek(), store.osDark.peek());
+  applyColors();
 }
 
 const readTerminalFont = (): void => {
@@ -1760,6 +1767,9 @@ function onServer(m: ServerMsg): void {
       });
       break;
     }
+    case 'brief':
+      store.brief.value = { session: m.session_id, brief: m.brief };
+      break;
     case 'link':
       if (links.get(m.session_id) !== m.link.state) {
         links.set(m.session_id, m.link.state);
@@ -1903,16 +1913,16 @@ const actions: Actions = {
   typeIn: (pane) => typeInPane(pane),
   lockPane,
   removePane: (pane) => leavePane(pane),
-  // The theme and the ambient light are CSS (tokens.css by `data-theme`, shell.css by
+  // The theme and the ambient light are CSS (tokens.css by `data-scheme`, shell.css by
   // `data-ambient`): nothing is refitted. The terminal's colours follow the theme with Match theme.
   setTheme: (theme: Theme) => {
     store.theme.value = theme;
-    document.documentElement.dataset.theme = theme;
     remember(THEME_KEY, theme); // the paint cache
     if (keepsState() && link === 'open') send(msg.setSetting('theme', theme));
-    applyColors();
+    paintTheme();
   },
   resume: (id: SessionId, choose: boolean) => send(choose ? msg.resumeAgent(id, 'choose') : msg.resumeCheck(id)),
+  openBrief: (id: SessionId) => send(msg.brief(id)),
   setTerminalColors: (choice: TerminalColors) => {
     store.terminalColors.value = choice;
     remember(TERMINAL_COLORS_KEY, choice);
@@ -1988,9 +1998,11 @@ document.querySelector('#topbar')?.addEventListener('contextmenu', (ev) => {
 });
 store.osDark.value = darkQuery?.matches ?? true;
 paintPanel();
+// The theme on <html> (tokens.css reads the one shown: Auto resolved here), before anything is drawn.
+paintTheme();
 darkQuery?.addEventListener?.('change', (e) => {
   store.osDark.value = e.matches;
-  applyColors();
+  paintTheme();
 });
 window.addEventListener('focus', () => store.feed({ type: 'windowFocus', at: Date.now(), focused: true }));
 window.addEventListener('blur', () => store.feed({ type: 'windowFocus', at: Date.now(), focused: false }));

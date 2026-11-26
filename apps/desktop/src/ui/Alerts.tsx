@@ -4,6 +4,7 @@
 // rises once, and the toast's one timer is armed only while a Done or Failed toast is up.
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
+import { DELAY_ARRIVAL_GAP, DUR_PULSE } from '../design/tokens';
 import type { QueueItem, StatusView } from '../state/status';
 import type { Actions, Overlay, QueueTab, Store } from '../state/store';
 import { Icon } from './icons';
@@ -35,13 +36,16 @@ function toggleQueue(store: Store, el: Element): void {
 /**
  * "3 need you · 1 failed · 2 done · 11 working": non-zero counts only, in precedence order, across
  * projects. Absent when all are zero. Clicking it opens the queue. A new Needs you plays the ring
- * on its glyph twice (a new element each time, so the animation runs once per arrival).
+ * on its glyph twice (a new element each time, so the animation runs once per arrival), at most
+ * once per motion.delay.arrivalGap.
  */
 export function StatusPill({ store }: Props): JSX.Element | null {
   const v = store.status.value;
-  const arrivals = useRef({ seen: v.bell, n: 0 });
-  if (v.bell > arrivals.current.seen) arrivals.current.n++;
-  arrivals.current.seen = v.bell;
+  const a = useRef({ seen: v.bell, at: -DELAY_ARRIVAL_GAP }).current;
+  // At most one ring per DELAY_ARRIVAL_GAP, however many arrive (a storm never keeps it ringing);
+  // the ring's class only while it plays (twice DUR_PULSE), so a glyph that comes back later is still.
+  if (v.bell > a.seen && Date.now() - a.at >= DELAY_ARRIVAL_GAP) a.at = Date.now();
+  a.seen = v.bell;
   const parts = counts(v);
   if (parts.length === 0) return null;
   return (
@@ -49,7 +53,7 @@ export function StatusPill({ store }: Props): JSX.Element | null {
       {parts.map((c, i) => (
         <span class="grp" key={c.state}>
           {i > 0 && <span class="dot-sep"> · </span>}
-          {c.state === 'needsYou' ? <Glyph key={arrivals.current.n} state="needsYou" class={arrivals.current.n > 0 ? 'arrive' : undefined} /> : <Glyph state={c.state} />}
+          {c.state === 'needsYou' ? <Glyph key={a.at} state="needsYou" class={Date.now() - a.at < 2 * DUR_PULSE ? 'arrive' : undefined} /> : <Glyph state={c.state} />}
           {`${c.n} ${c.words}`}
         </span>
       ))}
@@ -97,7 +101,9 @@ export function Toast({ store, actions }: Props): JSX.Element {
   return (
     <div class="toast-region" role="status" aria-live="polite">
       {t && (
-        <div class={`toast ${t.item.kind}`} key={`${t.item.session}:${t.item.kind}:${t.item.at}`}>
+        // One element while a toast is up: it rises when it appears, and a new toast in its place
+        // (a storm of them included) changes its words without rising again.
+        <div class={`toast ${t.item.kind}`}>
           <span class={`toast-ico ${t.item.kind}`} aria-hidden="true">
             {t.item.kind === 'needsYou' ? <Icon name="bell" /> : t.item.kind === 'done' ? <Icon name="check" /> : <Glyph state="failed" />}
           </span>

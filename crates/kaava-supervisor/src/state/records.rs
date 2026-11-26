@@ -121,6 +121,45 @@ pub fn session_reopen_undone(db: &mut Db, uuid: &str, before: &RowBefore) -> Res
     Ok(())
 }
 
+/// A Claude tab's repository at its start (Task 12): `HEAD` and the branch, for the brief's git
+/// part.
+pub fn session_spawn_git(db: &mut Db, uuid: &str, head: Option<&str>, branch: Option<&str>) -> Result<()> {
+    db.conn().execute("UPDATE sessions SET spawn_head = ?2, spawn_branch = ?3 WHERE uuid = ?1", params![uuid, head, branch]).context("record a tab's git at its start")?;
+    Ok(())
+}
+
+/// A session's `HEAD` and branch at its start.
+pub fn session_spawn_git_of(db: &mut Db, uuid: &str) -> Result<(Option<String>, Option<String>)> {
+    Ok(db.conn().query_row("SELECT spawn_head, spawn_branch FROM sessions WHERE uuid = ?1", [uuid], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.unwrap_or((None, None)))
+}
+
+/// The brief kept for session `uuid`'s latest conversation (Task 12): its plaintext (opened), and
+/// the transcript length it was built from. `None` if there is none, or it will not open.
+pub fn brief_kept(db: &mut Db, uuid: &str) -> Result<Option<(Vec<u8>, i64)>> {
+    let row: Option<(Option<Vec<u8>>, Option<i64>)> = db
+        .conn()
+        .query_row("SELECT brief_sealed, transcript_offset FROM agent_links WHERE session_uuid = ?1 ORDER BY seq DESC LIMIT 1", [uuid], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((Some(sealed), Some(offset))) = row else { return Ok(None) };
+    let opened = super::Sealed::from_column(&sealed).ok().and_then(|s| db.open_sealed(&s, Kind::Brief, expiry::COLUMN_FORMAT, uuid).ok());
+    Ok(opened.map(|plain| (plain, offset)))
+}
+
+/// Keeps session `uuid`'s brief, sealed (P2), on its latest conversation's row, with the transcript
+/// it was built from and that transcript's length.
+pub fn brief_keep(db: &mut Db, uuid: &str, plain: &[u8], transcript: &str, len: i64) -> Result<()> {
+    let sealed = db.seal(Kind::Brief, expiry::COLUMN_FORMAT, uuid, plain)?.to_column();
+    let now = db.now_ms();
+    db.conn()
+        .execute(
+            "UPDATE agent_links SET brief_sealed = ?2, brief_at = ?3, transcript_path = ?4, transcript_offset = ?5
+             WHERE session_uuid = ?1 AND seq = (SELECT max(seq) FROM agent_links WHERE session_uuid = ?1)",
+            params![uuid, sealed, now, transcript, len],
+        )
+        .context("keep a brief")?;
+    Ok(())
+}
+
 /// A tab resumed from session `from` (D13): its row says so.
 pub fn session_resumed_from(db: &mut Db, uuid: &str, from: &str) -> Result<()> {
     db.conn().execute("UPDATE sessions SET resumed_from = ?2 WHERE uuid = ?1", params![uuid, from]).context("record a resumed tab")?;

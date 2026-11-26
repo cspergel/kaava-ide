@@ -41,6 +41,7 @@ const built: Record<string, ClientMsg> = {
   reopen: msg.reopen(3),
   watch_links: msg.watchLinks(),
   resume_check: msg.resumeCheck(3),
+  brief: msg.brief(3),
   resume_agent: msg.resumeAgent(3, 'resume'),
   resume_agent_folder: msg.resumeAgent(3, 'fork', 'C:\\work'),
   spawn_isolated: msg.spawnIsolated('C:\\work\\App', 'Fix the lint', 120, 40),
@@ -84,7 +85,7 @@ describe('parseServerMsg', () => {
       expect(parsed, f.name).toEqual(f.json);
       tags.add(parsed!.type);
     }
-    expect([...tags].sort()).toEqual(['activity', 'attached', 'cleared', 'error', 'exited', 'flushed', 'kitty', 'link', 'resume_ready', 'resume_refused', 'resumed', 'sessions', 'signals', 'spawned', 'state', 'welcome', 'worktree_ignore']);
+    expect([...tags].sort()).toEqual(['activity', 'attached', 'brief', 'cleared', 'error', 'exited', 'flushed', 'kitty', 'link', 'resume_ready', 'resume_refused', 'resumed', 'sessions', 'signals', 'spawned', 'state', 'welcome', 'worktree_ignore']);
   });
   it("takes an isolated session's worktree, and rejects a mistyped one", () => {
     const m = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'spawned_isolated')!.json));

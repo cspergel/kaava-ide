@@ -9,6 +9,6 @@ pub mod paths;
 pub use endpoint::Endpoint;
 pub use frame::{decode_output, encode_output};
 pub use messages::{
-    AgentLink, ClientMsg, FEATURE_AGENT_LINK, FEATURE_FOCUS, FEATURE_KITTY, LinkState, ResumeMode, ResumeRefusal, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, MAX_LAYOUT_BYTES, Program, Progress, RestoreMode, Restored, SavedScreen,
+    AgentLink, Brief, ClientMsg, GitBrief, FEATURE_AGENT_LINK, FEATURE_FOCUS, FEATURE_KITTY, LinkState, ResumeMode, ResumeRefusal, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, MAX_LAYOUT_BYTES, Program, Progress, RestoreMode, Restored, SavedScreen,
     ServerMsg, SessionId, SessionInfo, TabRecord, WindowPlacement, Worktree,
 };

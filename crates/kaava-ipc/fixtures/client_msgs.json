@@ -32,5 +32,6 @@
   { "name": "resume_agent_folder", "json": { "type": "resume_agent", "session_id": 3, "mode": "fork", "folder": "C:\\work" } },
   { "name": "spawn_isolated", "json": { "type": "spawn_isolated", "cwd": "C:\\work\\App", "name": "Fix the lint", "cols": 120, "rows": 40 } },
   { "name": "spawn_isolated_unnamed", "json": { "type": "spawn_isolated", "cwd": "C:\\work\\App", "cols": 120, "rows": 40 } },
-  { "name": "ignore_worktrees", "json": { "type": "ignore_worktrees", "path": "C:\\work\\App", "add": true } }
+  { "name": "ignore_worktrees", "json": { "type": "ignore_worktrees", "path": "C:\\work\\App", "add": true } },
+  { "name": "brief",        "json": { "type": "brief", "session_id": 3 } }
 ]

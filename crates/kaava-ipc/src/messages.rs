@@ -92,6 +92,73 @@ pub struct AgentLink {
     pub cwd: Option<String>,
 }
 
+/// The recovery brief of a Claude tab (Phase 1 plan, Task 12; C§7): what its conversation was doing
+/// when it ended, read from its transcript (capped: nothing else of the transcript is kept, D11),
+/// and what git says changed since the tab started. Every item is left out when it can't be found,
+/// never guessed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Brief {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    /// A transcript was found (false: no conversation was saved; the git part and the screen are
+    /// all there is).
+    #[serde(default)]
+    pub saved: bool,
+    /// The last thing the user asked (500 characters at most).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_prompt: Option<String>,
+    /// The last text Claude wrote (500 characters at most).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reply: Option<String>,
+    /// The tool call it was in when it ended: its name and command or file (200 characters at
+    /// most), "interrupted: outcome unknown".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_flight: Option<String>,
+    /// Files its Write, Edit, MultiEdit and NotebookEdit calls touched (100 at most). Shell commands'
+    /// changes are git's to tell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// The files are from this time on (the transcript was longer than was read).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_since: Option<String>,
+    /// Background work launched and never finished ("was still running, lost").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lost: Vec<String>,
+    /// "compacted at <time> (<trigger>)".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacted: Option<String>,
+    /// Lines of the transcript that could not be read.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unreadable: u32,
+    /// The commit a `--worktree` session started from (its git base).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitBrief>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// The git part of a brief: read-only, at the time it is asked for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitBrief {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_then: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_now: Option<String>,
+    /// `log <base>..HEAD`: 20 subjects at most.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log: Vec<String>,
+    /// `diff --stat <base>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diff_stat: Vec<String>,
+    /// `status --porcelain=v2`: 50 lines at most.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub status: Vec<String>,
+}
+
 /// What a Resume runs (Phase 1 plan, Task 11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -292,6 +359,8 @@ pub enum ClientMsg {
     /// at `path`: `add` puts `.claude/worktrees/` in its `.gitignore`; no means never asked again
     /// for it (and its `?? .claude/` is left out of Kaava's own status). No reply.
     IgnoreWorktrees { path: String, add: bool },
+    /// Optional ([`FEATURE_AGENT_LINK`]): session `session_id`'s recovery brief. Answered by `brief`.
+    Brief { session_id: SessionId },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -430,6 +499,8 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         folder: Option<String>,
     },
+    /// The reply to [`ClientMsg::Brief`] (boxed: the largest message by far).
+    Brief { session_id: SessionId, brief: Box<Brief> },
     /// The reply to [`ClientMsg::ResumeAgent`]: the fresh tab, resumed from session `from`.
     Resumed { from: SessionId, session: SessionInfo },
     /// After [`ClientMsg::WatchLinks`]: a Claude tab's link changed (or, at once, is this).

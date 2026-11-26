@@ -31,17 +31,6 @@ function appUses(): Set<string> {
   return names;
 }
 const uses = appUses();
-/** docs/design/tokens.css with only the declarations of `keep` (each on its own line, or in a one-line block). */
-const only = (css: string, keep: Set<string>): string =>
-  css
-    .split('\n')
-    .filter((line) => {
-      const d = /^\s+(--k-[a-z0-9-]+): .*;$/.exec(line);
-      return !d || keep.has(d[1]);
-    })
-    .map((line) => line.replace(/(--k-[a-z0-9-]+): [^;]*; ?/g, (decl, name: string) => (keep.has(name) ? decl : '')))
-    .join('\n');
-
 type Node = { [k: string]: unknown };
 /** Every `$value` leaf under `node`, with its path; `$`-keys skipped (the generator's `leaves`). */
 function leaves(node: unknown, at: string[] = []): Array<[string[], string]> {
@@ -94,9 +83,19 @@ const declared = (css: string, name: string, value: string): number => css.split
 const themes = (json.themes ?? {}) as Record<string, unknown>;
 
 describe("the app's tokens.css", () => {
-  it('is docs/design/tokens.css with only the variables the app names', () => {
+  it("has the docs copy's declarations of the names the app uses, each theme once: dark on :root and the dark islands, light on data-scheme=light and the light islands", () => {
     expect(uses.size).toBeGreaterThan(50);
-    expect(appCss).toBe(only(fullCss, uses));
+    const want = (block: Map<string, string>) => new Map([...block].filter(([k]) => k === 'color-scheme' || uses.has(k)));
+    expect(declarations(appCss, ':root')).toEqual(new Map([...want(declarations(fullCss, ':root'))]));
+    expect(declarations(appCss, ':root[data-scheme="light"] .k-dark')).toEqual(want(declarations(fullCss, ':root[data-theme="light"] .k-dark')));
+    const light = want(declarations(fullCss, ':root[data-theme="light"]'));
+    expect(declarations(appCss, ':root[data-scheme="light"]')).toEqual(light);
+    expect(declarations(appCss, '.k-light')).toEqual(light);
+    expect(light.size).toBeGreaterThan(40);
+    // Each light value once: no second copy under a prefers-color-scheme query (main.ts resolves Auto).
+    expect(appCss).not.toContain('prefers-color-scheme');
+    expect(appCss).not.toContain('data-theme');
+    for (const [name, v] of light) if (name !== 'color-scheme' && declarations(fullCss, ':root').get(name) !== v) expect([name, declared(appCss, name, v)]).toEqual([name, 1]);
   });
 
   it('emits no token the app does not name, and every one it names', () => {

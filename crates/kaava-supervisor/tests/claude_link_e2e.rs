@@ -348,3 +348,98 @@ async fn e13_resume_runs_exactly_claude_resume_id_in_its_folder() {
     c.close().await;
     w.stop(child);
 }
+
+/// git, run by the test itself in its own scratch repository (the supervisor's git is read-only).
+fn git(repo: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").arg("-C").arg(repo).args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The brief's kept row: its sealed bytes and when it was kept.
+fn kept_brief(w: &World, key: &str) -> (Option<Vec<u8>>, Option<i64>) {
+    let db = rusqlite::Connection::open(w.state.join("state.db")).unwrap();
+    db.query_row("SELECT brief_sealed, brief_at FROM agent_links WHERE session_uuid = ?1 ORDER BY seq DESC LIMIT 1", [key], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+}
+
+/// Task 12 (E9, E14): an ended Claude tab's brief, in a scratch repository: what changed since the
+/// tab started (a commit, an edit) in its log, diffstat and status; its last prompt; kept sealed
+/// and built again only when the transcript has grown; and `index.lock` never taken.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_brief_tells_what_changed_since_the_start_and_takes_no_lock() {
+    let w = World::new(&[]);
+    let _stop = StopOnDrop(w.state.clone());
+    let repo = w.claude.parent().unwrap().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "t@example.invalid"]);
+    git(&repo, &["config", "user.name", "t"]);
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git(&repo, &["add", "a.txt"]);
+    git(&repo, &["commit", "-q", "-m", "first commit"]);
+    let (child, ep) = w.start();
+    let mut c = connect(&ep).await;
+    c.send(&ClientMsg::LoadState { client: "desktop".into() }).await;
+    let mut lw = watcher(&ep).await;
+    let (id, key) = spawn_claude(&mut c, &repo).await;
+    fake_id(&mut c, id).await;
+    link(&mut lw, id, LinkState::Linked).await;
+    // The spawn's HEAD is read off the spawn path: let it land before the repository moves on.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    std::fs::write(repo.join("b.txt"), "two\n").unwrap();
+    git(&repo, &["add", "b.txt"]);
+    git(&repo, &["commit", "-q", "-m", "second commit after the spawn"]);
+    std::fs::write(repo.join("a.txt"), "one\nedited\n").unwrap();
+    c.input(id, "prompt\r").await;
+    c.output_until(id, "fake-claude now ").await;
+    c.input(id, "die\r").await;
+    c.expect(|m| matches!(m, ServerMsg::Exited { session_id, .. } if *session_id == id)).await;
+
+    let index_mtime = std::fs::metadata(repo.join(".git/index")).unwrap().modified().unwrap();
+    let lock = repo.join(".git/index.lock");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watch = {
+        let (stop, seen, lock) = (stop.clone(), seen.clone(), lock.clone());
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                if lock.exists() {
+                    seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
+    };
+    c.send(&ClientMsg::Brief { session_id: id }).await;
+    let ServerMsg::Brief { brief: b, .. } = c.expect(|m| matches!(m, ServerMsg::Brief { .. })).await else { unreachable!() };
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    watch.join().unwrap();
+    assert!(!seen.load(std::sync::atomic::Ordering::SeqCst), "index.lock appeared while the brief ran");
+    assert_eq!(std::fs::metadata(repo.join(".git/index")).unwrap().modified().unwrap(), index_mtime, "the index was refreshed");
+
+    assert!(b.saved, "{b:?}");
+    assert_eq!(b.last_prompt.as_deref(), Some("hello"));
+    let g = b.git.clone().expect("a git part");
+    assert_eq!((g.branch_then.as_deref(), g.branch_now.as_deref()), (Some("main"), Some("main")));
+    assert_eq!(g.log.len(), 1, "{:?}", g.log);
+    assert!(g.log[0].ends_with(" second commit after the spawn"), "{:?}", g.log);
+    assert!(g.diff_stat.iter().any(|l| l.contains("a.txt")) && g.diff_stat.iter().any(|l| l.contains("b.txt")), "{:?}", g.diff_stat);
+    assert!(g.status.iter().any(|l| l.ends_with(" a.txt")), "{:?}", g.status);
+
+    // Kept sealed, and not built again while the transcript has not grown.
+    let _ = c.send(&ClientMsg::LoadState { client: "desktop".into() }).await;
+    c.expect(|m| matches!(m, ServerMsg::State { .. })).await;
+    let (sealed, at) = kept_brief(&w, &key);
+    let sealed = sealed.expect("kept");
+    assert!(!sealed.windows(11).any(|x| x == b"last_prompt"), "the brief is kept in the clear");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    c.send(&ClientMsg::Brief { session_id: id }).await;
+    let ServerMsg::Brief { brief: again, .. } = c.expect(|m| matches!(m, ServerMsg::Brief { .. })).await else { unreachable!() };
+    assert_eq!(again.last_prompt, b.last_prompt);
+    c.send(&ClientMsg::LoadState { client: "desktop".into() }).await;
+    c.expect(|m| matches!(m, ServerMsg::State { .. })).await;
+    assert_eq!(kept_brief(&w, &key).1, at, "built and kept again with the transcript unchanged");
+    lw.close().await;
+    c.close().await;
+    w.stop(child);
+}

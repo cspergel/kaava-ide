@@ -3,7 +3,7 @@
 //! session's) in `agents/claude/worktree.rs` only, and `--continue` and
 //! `--session-id` are in no code at all (comments may name them). A Claude tab otherwise runs
 //! with no argument and the user's own environment (`claude_link_e2e.rs` checks the argv and the
-//! environment's hash live).
+//! environment's hash live). And git is run from `git.rs` only (Task 12).
 use std::path::{Path, PathBuf};
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -17,9 +17,9 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The code of a source file: its lines without comments, and without its `#[cfg(test)]` module.
-/// Only a test *module* ends the scan: a `#[cfg(test)]` helper fn or field higher up (session.rs
-/// has some) must not hide the rest of the file.
+/// The code of a source file: its lines without comments, and without its `#[cfg(test)] mod`.
+/// A `#[cfg(test)]` on anything else is code all the same: a test-only helper fn or field higher
+/// up (session.rs has some) must not hide the rest of the file.
 fn code(text: &str) -> Vec<String> {
     let body = text.split("#[cfg(test)]\nmod ").next().unwrap_or(text);
     body.lines().map(|l| l.split("//").next().unwrap_or("").to_owned()).collect()
@@ -49,6 +49,10 @@ fn resume_flags_are_built_in_one_place_and_continue_nowhere() {
                     found.push(format!("{rel}:{}: {flag}", n + 1));
                 }
             }
+            // Task 12: git runs only from git.rs, read-only.
+            if rel != "git.rs" && (line.contains("Command::new(\"git") || line.contains("git.exe")) {
+                found.push(format!("{rel}:{}: a git process outside git.rs", n + 1));
+            }
         }
     }
     assert!(found.is_empty(), "{found:#?}");
@@ -56,12 +60,14 @@ fn resume_flags_are_built_in_one_place_and_continue_nowhere() {
     assert!(code(&resume).iter().any(|l| l.contains("--fork-session")), "the guard looks at nothing");
     let worktree = std::fs::read_to_string(src.join("agents/claude/worktree.rs")).unwrap();
     assert!(code(&worktree).iter().any(|l| l.contains("\"--worktree\"")), "the guard looks at nothing");
+    let git = std::fs::read_to_string(src.join("git.rs")).unwrap();
+    assert!(code(&git).iter().any(|l| l.contains("Command::new(\"git")), "the guard looks at nothing");
 }
 
 #[test]
 fn the_scan_sees_code_and_skips_comments_and_tests() {
-    let lines = code("let a = \"--continue\"; // --session-id\n/// --resume\n#[cfg(test)]\nmod t { \"--fork-session\" }");
-    assert_eq!(lines.iter().filter(|l| l.contains("--continue")).count(), 1);
+    let lines = code("let a = \"--continue\"; // --session-id\n/// --resume\n#[cfg(test)]\nfn helper() { \"--continue\" }\n#[cfg(test)]\nmod t { \"--fork-session\" }");
+    assert_eq!(lines.iter().filter(|l| l.contains("--continue")).count(), 2, "a test-only function before the tests module is still read");
     assert!(!lines.iter().any(|l| l.contains("--session-id") || l.contains("--resume") || l.contains("--fork-session")));
     // A test-only helper above the code does not end the scan.
     let lines = code("#[cfg(test)]\nfn helper() {}\nlet b = \"--worktree\";\n#[cfg(test)]\nmod tests {}");
