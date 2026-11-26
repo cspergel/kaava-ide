@@ -5,9 +5,9 @@
 // only", the lock toggle and ⋯ (Watch only, Remove from split). DESIGN's second line holds the
 // checkout chip, not built, so the row is one (the owner's review). The typing pane has the gold
 // frame. A Watch-only pane pressed says so for 2.5 s. Each cell sits in its box of the
-// arrangement (split.ts BOXES, as `--x --y --w --h`), as main.ts places its pane.
+// arrangement (split.ts `boxInset`), as main.ts places its pane.
 import type { JSX } from 'preact';
-import { BOXES, type PaneIndex } from '../split';
+import { BOXES, boxInset, type PaneIndex } from '../split';
 import { titleWords } from '../state/status';
 import type { Actions, SplitView, Store } from '../state/store';
 import { Chip } from './Chip';
@@ -20,9 +20,6 @@ interface Props {
   store: Store;
   actions: Actions;
 }
-
-/** A pane's box as the custom properties styles.css and shell.css place it by. */
-const boxStyle = (box: readonly number[]): Record<string, string> => Object.fromEntries(box.map((v, i) => [`--${'xywh'[i]}`, String(v)]));
 
 function PaneHead({ store, actions, split, pane }: Props & { split: SplitView; pane: PaneIndex }): JSX.Element {
   const { session, locked } = split.panes[pane];
@@ -40,7 +37,7 @@ function PaneHead({ store, actions, split, pane }: Props & { split: SplitView; p
     <section
       class={`cell cell-${'abcd'[pane]}${typing ? ' typing' : ''}${locked ? ' watch' : ''}`}
       data-pane={pane}
-      style={boxStyle(BOXES[split.arrangement][pane])}
+      style={{ inset: boxInset(BOXES[split.arrangement][pane]) }}
       aria-label={label}
     >
       <div class="pane-head" onMouseDown={(e) => !typing && !(e.target as Element).closest('button') && actions.typeIn(pane)}>

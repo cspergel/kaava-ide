@@ -45,16 +45,10 @@ button { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--k-focus); outline-offset: 2px; }
 
 /* The split (plan Task 15 and the multi-pane layouts; #paneheads draws each pane's header and
-   frame over these). Each pane, and its header's cell, sits in its box of the arrangement: a 6 x 2
-   grid, `--x --y --w --h` (split.ts BOXES, set by main.ts and PaneHeads), with a gutter between
-   boxes; the pane below its 58 px header (`--t`). */
+   frame over these). Each pane, and its header's cell, sits in its box of the arrangement: its
+   inset, set inline by main.ts and PaneHeads (split.ts `boxInset`), the pane below its header. */
 .panes[data-split] { background: transparent; }
-.panes[data-split] .pane.active, .cells .cell {
-  --g: calc(100% + var(--k-size-gutter));
-  left: calc(var(--x) * var(--g) / 6); right: calc((6 - var(--x) - var(--w)) * var(--g) / 6);
-  top: calc(var(--y) * var(--g) / 2 + var(--t, 0px)); bottom: calc((2 - var(--y) - var(--h)) * var(--g) / 2);
-}
-.panes[data-split] .pane.active { --t: var(--k-size-pane-head); background: var(--k-surface-terminal); border-radius: 0 0 var(--k-radius-xl) var(--k-radius-xl); }
+.panes[data-split] .pane.active { background: var(--k-surface-terminal); border-radius: 0 0 var(--k-radius-xl) var(--k-radius-xl); }
 /* A tab dragged over a pane: where it would be shown. */
 .pane.drop { outline: 2px dashed var(--k-accent-base); outline-offset: -2px; }
 /* The pane that does not type: its screen at fx.paneDim (a static compositor opacity, no frames). */

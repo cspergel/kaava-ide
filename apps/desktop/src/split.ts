@@ -26,6 +26,17 @@ export const BOXES: Record<Arrangement, ReadonlyArray<readonly [number, number, 
   grid: [[0, 0, 3, 1], [3, 0, 3, 1], [0, 1, 3, 1], [3, 1, 3, 1]],
 };
 
+/**
+ * A pane's box as its CSS `inset` (top right bottom left): its share of the stage on the 6 x 2
+ * grid, with a gutter between boxes, and `below` added to its top (a pane sits under its header).
+ * An inset rather than custom properties: those are inherited, so changing them restyles every
+ * element inside the pane (the terminal's too) on each show, where an inset restyles the pane alone.
+ */
+export function boxInset([x, y, w, h]: readonly number[], below?: string): string {
+  const at = (n: number, of: number, plus?: string): string => (n || plus ? `calc(${n} * (100% + var(--k-size-gutter)) / ${of}${plus ? ` + ${plus}` : ''})` : '0');
+  return `${at(y, 2, below)} ${at(6 - x - w, 6)} ${at(2 - y - h, 2)} ${at(x, 6)}`;
+}
+
 /** How many panes an arrangement has. */
 export const paneCount = (a: Arrangement): number => BOXES[a].length;
 
