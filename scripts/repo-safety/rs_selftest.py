@@ -152,3 +152,19 @@ class Detector(unittest.TestCase):
             self.assertEqual(rs_checks.line_ending_only(Path("."), "main", "x"), (["a.rs"], ["b.rs"], 0))
         finally:
             rs_checks.numstat = orig
+
+
+class WatchHelpers(unittest.TestCase):
+    """rs_watch.py's pure parts: the p95 (nearest rank) and the watcher's place."""
+
+    def test_p95_is_the_nearest_rank(self):
+        import rs_watch
+        self.assertIsNone(rs_watch.p95([]))
+        self.assertEqual(rs_watch.p95([5]), 5)
+        self.assertEqual(rs_watch.p95(list(range(1, 21))), 19)
+        self.assertEqual(rs_watch.p95(list(range(1, 101))), 95)
+        self.assertEqual(rs_watch.p95([3, 1, 2]), 3)
+
+    def test_an_explicit_watcher_must_exist(self):
+        import rs_watch
+        self.assertIsNone(rs_watch.find_watcher(str(SCRATCH / "no-such" / "kaava-repo-watch.exe")))

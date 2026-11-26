@@ -23,6 +23,43 @@ python -I scripts/repo-safety/harness.py clean      # delete leftover fixtures (
 cargo test -p kaava-supervisor --test repo_safety_static
 ```
 
+### With Kaava watching (`watch`; the Spy and status bar plan, Task 0b)
+
+```
+cargo build -p kaava-supervisor --bin kaava-repo-watch
+python -I scripts/repo-safety/harness.py watch                 # small, 5 worktrees: S1, B2, B3, B5, B4
+python -I scripts/repo-safety/harness.py watch --fixtures large --worktrees 10 --only b2   # R1 as specified
+```
+
+`watch` runs S1, B2, B3, B4 and B5 against the supervisor's own repo watcher, not stand-ins:
+`kaava-repo-watch` (crates/kaava-supervisor/src/bin) is the same hub (`repo/watch.rs`) and the same
+git calls (`git.rs`) with no WebSocket and no sessions. It prints a JSON line per `repo` message it
+sends and its counters on `stats` (status runs, git spawns, file events seen and kept, wakes,
+overflows). `rs_watch.py` drives it.
+
+| ID | What runs | Pass |
+|---|---|---|
+| S1 (watch) | `make_stale`, the `.git` snapshot, then the watcher on every checkout until each has its first status; the main checkout and wt1 touched again (stale stat info), their statuses run; the watcher stopped, the snapshot compared. A thread polls every git folder for `index.lock` every millisecond meanwhile. Control: plain `git status` must change the snapshot | identical, no `index.lock`, and at least one status after the touch |
+| B2 | the watcher on every checkout, settled, then `--b2-seconds` (600) idle: its process CPU (`process_cpu_s`) and its git spawns | ≤ 0.1 % of a core; ≤ 1 spawn per worktree per 5 min, and 0 (no file time changed) |
+| B3 | 5 checkouts. First a stand-in build alone for 10 s (`build_writer`: 400 files a second under `target\` and `node_modules\` in one of them); then `edit_storm` (1 edit a second in each) for `--b3-seconds` (60) with the build still writing | the build alone: 0 kept events, 0 statuses; the storm: statuses ≤ 5 × (2 a second + 2), the watcher ≤ 1 % of a core |
+| B4 | the main checkout only. `--b4-trials` (20) rounds of a new untracked file and a commit, then 5 conflicted merges and their aborts; each latency from just before the change began to the message with it | p95 ≤ 2 s (write, commit), ≤ 1 s (conflict) |
+| B5 (watch) | the watcher on every checkout while `lock_loop`'s agent (add + commit) runs alone for `--b5-seconds` (60) | 0 `index.lock` failures, and the watcher ran statuses meanwhile |
+
+`watch` options: `--fixtures` (default `small`), `--worktrees` (default `5`), `--only s1,b2,b3,b4,b5`,
+`--b2-seconds`, `--b3-seconds`, `--b4-trials`, `--b5-seconds`, `--watcher <exe>` (default: the cargo
+target folders, `CARGO_TARGET_DIR` first), `--keep`. In `run`, B2, B3 and B4 are SKIP and point here.
+
+**First results (2026-11-26, small, 5 worktrees, the watcher's release build, a smoke run, not
+the gate series: B2 ran 5 minutes of the 10, on *small*, not 10 × *large*):**
+
+| Check | Result |
+|---|---|
+| S1 (watch) | PASS: 6 checkouts, 12 statuses (4 after the second touch), 24 git spawns, 170 file events (113 kept); `.git` identical, no `index.lock`; control: plain `git status` changed 2 entries |
+| B2 | PASS: 300 s idle, 0.000 s of CPU, 0 git spawns, 10 safety polls all skipped with no spawn, 0 file wakes |
+| B3 | **FAIL on CPU only**: 300 edits in 60 s with the stand-in build writing, 304 statuses (bound 610), peak 2 git runs, **2.5 % of a core**. The build alone (1 490 events a second): 0 kept, 0 statuses, 0.31 % (1.6 % before the watch threads paced their reads at 100 a second). The rest is about 4.5 ms of the watcher's own CPU per status run, starting git and reading its output, at 5 statuses a second (git's own CPU, in its process, is not counted). The debug build measured 11.5 %. The 1 % budget can't hold 5 spawns a second at this cost; it needs a decision (count the spawn as git's, or allow fewer statuses during a storm) |
+| B4 | PASS: write p95 510 ms (20), commit p95 717 ms (20), conflict p95 457 ms (5) |
+| B5 (watch) | PASS: 0 `index.lock` failures of 1 076 agent ops in 60 s while the watcher ran 296 statuses |
+
 `run` options:
 
 | Option | Default | Effect |

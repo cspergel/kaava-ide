@@ -6,6 +6,8 @@ safety checks"; results and how to run: docs/plans/2026-11-26-repo-safety-harnes
     python -I scripts/repo-safety/harness.py selftest    the harness's own tests (scanners, junction-safe delete)
     python -I scripts/repo-safety/harness.py run         build the fixtures, run everything that runs today, delete the fixtures
     python -I scripts/repo-safety/harness.py clean       delete the fixtures, junction-safe (results are kept)
+    python -I scripts/repo-safety/harness.py watch       S1, B2, B3, B4, B5 against Kaava's own repo watcher
+                                                         (kaava-repo-watch; rs_watch.py has the options)
 
 `run` options: --fixtures small,large,mono (mono only if the disk allows), --variants
 junction,submodule,lfs,longpath,eol, --worktrees 1,5,10, --b5-seconds 60, --no-b5, --keep,
@@ -30,6 +32,7 @@ import rs_bench  # noqa: E402
 import rs_checks  # noqa: E402
 import rs_fixtures as fxm  # noqa: E402
 import rs_static  # noqa: E402
+import rs_watch  # noqa: E402
 from rs_common import (FIXTURES, SANDBOX, SCRATCH, Result, check_scratch_root, disk_free_bytes,  # noqa: E402
                        ensure_sandbox, environment, hash_files, print_result, safe_rmtree, save_results)
 
@@ -54,6 +57,11 @@ def cmd_list(_args) -> int:
         ("S7", "static", "no elevation, security or registry calls; manifests asInvoker"),
         ("B5", "PASS/FAIL", "index.lock failures: plain polling vs --no-optional-locks (git itself)"),
         ("B6g/B7g", "INFO", "git's share of isolate and remove"),
+        ("S1 (watch)", "PASS/FAIL", "`watch`: " + rs_watch.S1W_CRIT),
+        ("B2", "PASS/FAIL", "`watch`: idle, " + rs_watch.B2_CRIT),
+        ("B3", "PASS/FAIL", "`watch`: storm, " + rs_watch.B3_CRIT),
+        ("B4", "PASS/FAIL", "`watch`: freshness, " + rs_watch.B4_CRIT),
+        ("B5 (watch)", "PASS/FAIL", "`watch`: " + rs_watch.B5W_CRIT),
     ]
     for r in rows:
         print(f"{r[0]:<9} {r[1]:<10} {r[2]}")
@@ -225,9 +233,68 @@ class Run:
         return 1 if fails else 0
 
 
+WATCH_CHECKS = ["s1", "b2", "b3", "b4", "b5"]
+
+
+def cmd_watch(args) -> int:
+    """S1, B2-B5 with Kaava's own watcher (rs_watch.py), each size built, checked and deleted."""
+    check_scratch_root()
+    ensure_sandbox()
+    exe = rs_watch.find_watcher(args.watcher)
+    results: list[Result] = []
+
+    def add(r: Result) -> None:
+        results.append(r)
+        print_result(r)
+
+    if exe is None:
+        add(Result("W", "Kaava's repo watcher", "SKIP", "kaava-repo-watch runs the checks",
+                   needs="cargo build -p kaava-supervisor --bin kaava-repo-watch (or --watcher <exe>)"))
+        return 0
+    env = environment()
+    print(f"watcher {exe.name}; git: {env['git']}; scratch {SCRATCH}; {env['disk_free_gb']} GB free", flush=True)
+    only = args.only or WATCH_CHECKS
+    n = max(args.worktrees) if args.worktrees else 5
+    try:
+        for s in args.fixtures:
+            est = fxm.estimate_bytes(s, n + 1)
+            if est > args.max_gb * GB or disk_free_bytes(SCRATCH) - est < 20 * GB:
+                add(Result("FX", f"Fixture {s}", "SKIP", f"estimated {est / GB:.1f} GB", needs="disk"))
+                continue
+            print(f"--- fixture {s} with {n} worktrees", flush=True)
+            fx = fxm.build_base(f"w-{s}", s)
+            try:
+                fxm.add_worktrees(fx, n)
+                if "s1" in only:
+                    add(rs_watch.s1_watched(fx, exe))
+                if "b2" in only:
+                    add(rs_watch.b2(fx, exe, args.b2_seconds))
+                if "b3" in only:
+                    add(rs_watch.b3(fx, exe, args.b3_seconds))
+                if "b5" in only:
+                    add(rs_watch.b5_watched(fx, exe, args.b5_seconds))
+                if "b4" in only:  # last: it commits and merges in the main checkout
+                    add(rs_watch.b4(fx, exe, args.b4_trials))
+            finally:
+                if not args.keep:
+                    safe_rmtree(fx.path)
+    finally:
+        if not args.keep:
+            safe_rmtree(FIXTURES)
+    out = save_results(results, env, {"args": vars(args), "watcher": exe.name})
+    counts = {s: sum(1 for r in results if r.status == s) for s in ("PASS", "FAIL", "SKIP", "INFO")}
+    print(f"\n{counts}; results {out}", flush=True)
+    return 1 if any(r.status == "FAIL" for r in results) else 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["list", "static", "selftest", "run", "clean"])
+    ap.add_argument("command", choices=["list", "static", "selftest", "run", "clean", "watch"])
+    ap.add_argument("--watcher", help="watch: the kaava-repo-watch exe (default: the cargo target folders)")
+    ap.add_argument("--only", type=lambda s: [x for x in s.split(",") if x], help="watch: some of s1,b2,b3,b4,b5")
+    ap.add_argument("--b2-seconds", type=float, default=600)
+    ap.add_argument("--b3-seconds", type=float, default=60)
+    ap.add_argument("--b4-trials", type=int, default=20)
     ap.add_argument("--git-wrapper", default=rs_static.DEFAULT_WRAPPER)
     ap.add_argument("--fixtures", default="small,large,mono", type=lambda s: [x for x in s.split(",") if x])
     ap.add_argument("--variants", default=",".join(fxm.VARIANTS), type=lambda s: [x for x in s.split(",") if x])
@@ -238,11 +305,18 @@ def main() -> int:
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--max-gb", type=float, default=15)
     args = ap.parse_args()
+    if args.command == "watch" and "--fixtures" not in sys.argv:
+        args.fixtures = ["small"]
+    if args.command == "watch" and "--worktrees" not in sys.argv:
+        args.worktrees = [5]
     for s in args.fixtures:
         if s not in fxm.SIZES:
             ap.error(f"unknown fixture {s}")
+    for c in args.only or []:
+        if c not in WATCH_CHECKS:
+            ap.error(f"unknown watch check {c}")
     return {"list": cmd_list, "static": cmd_static, "selftest": cmd_selftest, "clean": cmd_clean,
-            "run": lambda a: Run(a).go()}[args.command](args)
+            "run": lambda a: Run(a).go(), "watch": cmd_watch}[args.command](args)
 
 
 if __name__ == "__main__":

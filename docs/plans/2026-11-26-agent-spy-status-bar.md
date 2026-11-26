@@ -162,6 +162,15 @@ The repo-safety research proposed `scripts/repo-safety/` (RS "Automation"); it d
 
 **Gate:** none of its own. **Commit:** `test(repo-safety): fixtures, the lock loop and the .git hash, from the research`.
 
+**As built (2026-11-26):** the harness already existed (`docs/plans/2026-11-26-repo-safety-harness.md`:
+fixtures, S1, B5's lock loop), so this task extended it instead: `scripts/repo-safety/rs_watch.py` and
+`harness.py watch` run S1, B2, B3, B4 and B5 against the supervisor's own watcher
+(`kaava-repo-watch`, Task 10's hub alone). First run on *small* with 5 worktrees: S1, B2, B4, B5
+PASS; **B3 FAIL on CPU** (2.5 % of a core against 1 %: the watcher's side of 5 git spawns a second,
+about 4.5 ms each; the filtering of a build's 1 490 events a second is 0.31 %). Numbers and the
+decision B3 needs are in the harness plan's "With Kaava watching". R1 as specified (10 × *large*,
+10 minutes) is left to the measuring round.
+
 ### Task 1: Read the shapes Kaava doesn't have fixtures for (research, structure only)
 
 Three shapes the fixtures don't hold: the result of a finished shell tool call (`Bash` or `PowerShell`: is there an exit code field, is `is_error` set on a non-zero exit, and where does long output spill to); the `<task-notification>`'s status values (completed, failed, killed?); and a foreground (not background) subagent's result.
@@ -291,6 +300,21 @@ Windows Terminal reads OSC 133 (FinalTerm) prompt and command marks when a user'
 
 **Gate:** R9; R2's filter counter. **Commit:** `feat(supervisor): a filtered recursive file watcher (ReadDirectoryChangesW)`.
 
+**As built (2026-11-26):** `src/repo/fs_watch.rs`, about 330 lines on `windows-sys` (no new crate). A
+pool of threads, each waiting on its control event and up to 63 watches; the folder opened with
+every share flag and closed before `remove` returns; the filter gets the event's relative path
+(`\`-separated, decoded into a reused buffer) and returns bits or 0; `on_change` gets one union per
+completed read; each thread takes at most 100 reads a second (a build's writes come in batches:
+0.31 % of a core for 1 490 dropped events a second, 1.6 % unpaced). 0 bytes and
+`ERROR_NOTIFY_ENUM_DIR` are `OVERFLOW`; a folder gone or a read that
+cannot be re-armed is `GONE`, once. Counters: events seen, kept, wakes, overflows. Tests (10): a
+build under `target\` (300 writes) reaches the filter and wakes nothing; one write in `src\` wakes
+it within 2 s and then never again; relative paths; the overflow of a 256-byte buffer; 63 watches on
+one thread, the 64th starts a second; a removed watch's handle closed (an exclusive open of the
+folder fails while the watch exists and succeeds after `remove`); renames and deletes never blocked;
+a folder deleted is `GONE`; a missing folder refused. Mutants killed: the filter after the wake
+(every event kept), the overflow ignored.
+
 ### Task 10: The repo watcher and the `repo` messages
 
 **Depends on** Phase 1 Task 12 (`git.rs`) being merged, and Task 9.
@@ -308,6 +332,53 @@ Windows Terminal reads OSC 133 (FinalTerm) prompt and command marks when a user'
 **Steps:** failing tests against scratch repos: each `op`; dirty counts for staged, modified, untracked and conflicted; ahead/behind with an upstream; "no upstream"; a linked worktree's own git dir; the debounce (10 writes in 100 ms → one status); the in-flight caps; the poll skipped when nothing changed (spawn counter 0); minimized → no poll; `index.lock` never created by Kaava during a status (watched by a second watcher). Mutants: `--no-optional-locks` dropped (R4 and S1 fail); the poll not skipped; status run on the project-switch path; `fetch` allowed.
 
 **Gate:** R1, R3, R4, R5, R6, R7, R10. **Commit:** `feat(supervisor): repo state per worktree, event-driven, read-only`.
+
+**As built (2026-11-26):**
+- `src/repo/mod.rs` (the filters, `status --porcelain=v2 --branch` parsed, the state files, where
+  a folder's repository is), `src/repo/watch.rs` (the hub), `src/bin/kaava-repo-watch.rs` (the hub
+  alone, for the harness: Task 0b). `git.rs` gains `Call::Where` (`rev-parse --path-format=absolute
+  --show-toplevel --git-dir --git-common-dir`) and `Call::CheckIgnore` (`check-ignore --stdin -z`,
+  the only call with a stdin; its exit 1 is "none ignored"), a spawn counter, and a table test that
+  every call's subcommand is in `SUBCOMMANDS` and none names `fetch`, `pull`, `gc`, `stash`,
+  `config` or another writer (R6). `Call` is a closed enum, so nothing else can be asked for.
+- **Protocol** (`crates/kaava-ipc/src/repo.rs`, its own fixture file `fixtures/repo_msgs.json` and
+  `tests/repo_contract.rs`, so the shared fixture files' counts are untouched): `watch_repo`,
+  `unwatch_repo`, `repo_view { shown?, minimized? }` (one message for "which folder is shown" and
+  "the window is minimized", in place of a fourth message), `repo { path, repo | null }`. The state
+  adds `dirty.changed` (paths listed: a file staged and modified is one, the bar's "3 changed") and
+  `op: am` (`rebase-apply/applying`) to the plan's shape; `checks` is defined (Task 11's) and never
+  sent yet.
+- **Watches:** a main checkout is one recursive watch (its `.git` classified in it); a linked
+  worktree two (its folder, and the common git folder filtered to its own `worktrees\<id>\` and the
+  shared refs). Dropped before any wake: `objects\`, `logs\`, locks, hooks, `lfs\`, other worktrees'
+  folders, `node_modules`, `target`, `.next`, `.venv`, `__pycache__` at any depth, the top-level
+  folders `check-ignore` names, and `.claude\worktrees\*\` inside a main checkout. **Deviation:**
+  `dist` and `build` are not in the any-depth list: they are dropped only where the repository
+  ignores them (a tracked `build\` is common, and its edits must not be lost).
+- **When:** debounce 400 ms after the last event (100 ms for a state file), 1 s after the first at
+  most, 500 ms between the starts of two statuses of one worktree; at most one git run per worktree
+  and two in all (resolves included); the safety poll at 60 s for a shown folder and 5 min for the
+  others, a file-time compare that spawns nothing unless `HEAD` or `index` moved; nothing for a
+  minimized client (its changes kept, caught up when shown); a worktree's watch stops 30 s after
+  its last watcher leaves. A `repo` message only when something but `checked_at` changed. `watch`
+  never runs git: a known folder is answered from the cache, an unknown one queued.
+- `?` lines for Claude Code's worktrees are left out where the user said no to the ignore rule
+  (`worktree::hides`, through `SessionManager::worktrees_unignored`). `RepoHub::touched(path)` is the
+  Spy's hook for an `Edit`/`Write` (not wired: the Spy lane's).
+- **Tests:** `repo::tests` (9: the filters, the status parser, the state files, the place),
+  `repo::watch::tests` (11, a stand-in git and real file events: the first watch, outside a
+  repository, R7's cache with git hanging, ten writes one status, dropped paths run nothing and
+  `MERGE_HEAD` runs one within 1 s, two in flight at most, the poll spawns nothing, minimized runs
+  nothing and catches up within 1 s, one watch shared and stopped after the linger, hides, refusals),
+  `tests/repo_watch.rs` (5, a real supervisor and real git: every fact of the bar as a repository
+  moves through untracked, staged, committed, ahead of an upstream, a conflicted merge and its abort;
+  a linked worktree's own state; null outside a repository and nothing for a client that never asks;
+  every fixture message understood; and N1/N2: five rounds of stale stat info and a real edit while
+  watched, `index.lock` never seen and `.git`, the index's bytes included, unchanged).
+- **Mutants killed:** the `.git` interior not dropped; heavy folders not dropped; no debounce; no
+  in-flight cap; the poll never skipped; a minimized client still run; git on the watch path; hides
+  ignored; a status that runs `fetch`; `--no-optional-locks` and `GIT_OPTIONAL_LOCKS` both dropped
+  (the e2e test sees the index rewritten).
 
 ### Task 11: Build and test facts
 
@@ -340,6 +411,36 @@ Windows Terminal reads OSC 133 (FinalTerm) prompt and command marks when a user'
 **Steps:** failing tests: each state's words; stale dimming; no fact for a folder outside a repo; the shown tab switch changes the facts without a request (the cache); a long branch name truncated with its full name in the title. Mutants: a percentage or a fraction while running; a spinner animation (K11's lint); the bar's height changing.
 
 **Gate:** R7, K2, K5, K7, K11. **Commit:** `feat(desktop): branch, sync, changes, conflicts, build and tests in the status bar`.
+
+**As built (2026-11-26):**
+- `src/repo.ts` (the messages, their parser, and `RepoWatch`: the folders to watch, sent as deltas),
+  `ui/StatusBar.tsx` (`RepoFacts`, `repoFacts` and the words), `ui/RepoDetail.tsx` with
+  `ui/repo-detail.css` (a chunk of their own, loaded on first open), `state/store.ts` (`repos`,
+  `repoFolder`, `repoOf`), `ui/Popover.tsx` (`up`: above its trigger), and main.ts glue in one
+  block (`syncRepos` after the tabs, the tab shown, a link's folder or the page's visibility change).
+- **Deviation:** the UI watches the folders of every open tab (64 at most, the shown one first), not
+  only the current project's: a project switch then always finds its facts in the supervisor's
+  cache (R7), and an idle watch costs nothing (B2).
+- The bar: branch (detached: "detached at ab12cd3"; truncated at 180 px with the full name in its
+  title), sync ("✓ in sync", "↑2 ↓1", "no upstream", "upstream gone"; its title "As of the last
+  fetch, 14:02. Kaava never fetches."), "3 changed", "Conflict" or the operation ("Rebasing"…) in
+  the attention colour, Build and Tests with the status glyphs (running: the static half circle),
+  dimmed with "stale". One button, its 24 px track, no motion; nothing outside a repository or while
+  unknown. **Not built:** a conflict as a Needs-you item when no agent works there (needs the Spy).
+- **Tests:** `repo.test.ts` (9: the fixture both ways, malformed states refused, the deltas, the
+  view, D7's linked folder, the 64 cap, a supervisor without the feature), `ui/RepoFacts.test.tsx`
+  (8), `repobar.test.ts` (4, the real main.ts with the fake socket). **Mutants killed (14 of 14):**
+  a fraction or a percentage while running, stale never dimmed, a spinner class, the bar's height,
+  an animation, watches re-sent on every sync, minimized not told, the start folder over the linked
+  one, an unwatched folder's message kept, a malformed state parsed, no 64 cap, the bar following
+  the first tab instead of the shown one, the bar shown outside a repository.
+- **Bytes** (`tsc --noEmit` and `vite build`, against 0b4b474): main JS 175.40 → 178.13 KB gzip
+  (**+2.73 KB**), main CSS 47.60 → 48.16 KB (**+0.56 KB**, +0.09 KB gzip); the RepoDetail chunk
+  0.97 KB gzip JS and 0.34 KB gzip CSS, loaded on first open.
+- Screenshots (headless Edge, the comparison bundle and the fake supervisor's repo scenario): the
+  bar with ahead/behind and checks, a conflict, no upstream with tests running, failed and stale,
+  detached and rebasing, outside a repository (nothing), RepoDetail open, light, and 800 px wide
+  (the layout switcher stays whole).
 
 ### Task 13: Measure every gate, the docs and the hands-on list
 

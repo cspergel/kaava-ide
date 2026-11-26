@@ -149,8 +149,14 @@ SPECS = [
 ]
 
 
+# Run by `harness.py watch` against the supervisor's own watcher (rs_watch.py), not by `run`.
+WATCHED = {"B2", "B3", "B4"}
+
+
 def not_runnable() -> list[Result]:
-    return [Result(i, t, "NOT_RUNNABLE", f"{how}. Pass: {crit}", needs=needs) for i, t, how, crit, needs in SPECS]
+    return [Result(i, t, "SKIP" if i in WATCHED else "NOT_RUNNABLE", f"{how}. Pass: {crit}",
+                   needs="`harness.py watch` runs it against Kaava's watcher (kaava-repo-watch)" if i in WATCHED else needs)
+            for i, t, how, crit, needs in SPECS]
 
 
 def process_cpu_s(pid: int) -> float:
