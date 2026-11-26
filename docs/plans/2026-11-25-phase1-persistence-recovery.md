@@ -1169,6 +1169,37 @@ Two findings came out of the setup:
   - the round was stopped there and started again with the rebuilt bins.
 - **Each bin in a cargo target of its own** (`%TEMP%\kaava-t13-<commit>-target`). Cargo keys a workspace crate's build without its absolute path. So two trees of the same crates sharing a target can reuse each other's builds when the older tree's files are older than the build: 008bf9a's supervisor was compiled against 0b4b474's `kaava-ipc` and failed. Bins built into one shared target from several trees, such as the Kaava look's `kaava-look-target`, may hold another tree's workspace crates.
 
+**The final quiet round, main `46188b9`** (2026-11-26, 00:08-03:44 EST; every other lane finished, the user asleep):
+- **Phase 1 complete,** with the tour, the Agent Spy, the status bar (repo watcher and storm cap) and the Spy's edits feeding the repo watcher.
+- **Bins,** each built in a cargo target of its own:
+  - `perftest-46188b9`, and a copy of it with `restore-mode.txt` = `tabs`, so one series alternates the head with itself saving no screens;
+  - the baselines from Task 13: `9d5847a-hw` for the E-gates, `0b4b474-hw` for the K and A gates (the new K7 baseline), and `a3b83db-hw` and `4ac6539-hw` for K3.
+- **Load:** the head's tools for every bin.
+- **The harness:** `final-gates-46188b9`. It fixes the driver's `load`: 5f9c4ac had broken every run on main.
+- **The foreground:**
+  - 120 UI runs: all counted, 0 ms in front, 0 ms on a monitor, no kill-switch, no input.
+  - The visibility check first: 0 and 0.
+- **Not changed:** the screen saver's cadence (see E1).
+
+| # | Gate | Budget | Before | Head `46188b9` | Verdict |
+|---|---|---|---|---|---|
+| E1 | `whole`, 9d5847a-hw → head, 4 rounds, each bin alternated with the head saving no screens | supervisor, overhead ≤ +0.3; UI ≤ +0.2 | supervisor 2.93, overhead 6.71, UI 3.60 | supervisor **2.99 (+0.06)**, overhead **6.76 (+0.05)**, UI **3.72 (+0.12)**. The head with Tabs (no screens saved): 2.91 / 6.38 / 3.46 | **PASS.** The screen saver costs about **0.08** points. Task 13's +0.44 does not come back, so the 2-minute cadence the user allowed is not needed and was not made |
+| E4 | launch to first output, `restore20` (21 tabs), 8 rounds | ≤ baseline + 150 ms; the supervisor's open ≤ 20 ms | 629 ms (611-918), no restore; launch to page 297, page 329 | **746** ms (736-795): launch to page **299**, page **455**; the supervisor's open, migrate and key unwrap **5.6** ms (4.5-5.9) | **PASS (+117).** The restore costs the page about 126 ms; the launch part is the baseline's. The head was steady in all 8 runs; the baseline had three slow launches (527, 546, 399 ms), the variance that failed Task 13's 4 rounds |
+| K1 | `whole`, 0b4b474-hw → head, Agents | UI ≤ +0.5; overhead ≤ +0.5 | UI 4.07, overhead 7.18 | UI **3.76 (−0.31)**, overhead **6.74 (−0.44)** | **PASS** |
+| K1 | `signals` | as above | UI 4.43, overhead 7.58 | UI **4.29 (−0.14)**, overhead **7.78 (+0.20)** | **PASS** |
+| K2 | idle, 9 shells | ≤ +0.2; unfocused 0 frames, 0 recalcs | focused 1.38, unfocused 0.08 | focused **1.09**, unfocused **0.10 (+0.02)**; 0 frames, 0 recalcs unfocused | **PASS** |
+| A1 | the `spy` case: signals plus transcripts | supervisor ≤ +0.3; UI ≤ +0.2 | supervisor 2.96, UI 4.62 (uiCdp 4.57) | supervisor **3.77 (+0.81)**, UI **6.00 (+1.38)** (uiCdp 5.99, +1.42) | **FAIL**, both. The Spy's own cost under its load; its agent is fixing it (the coordinator) |
+| A2 | `idlewake`, 9 shells, 60 s | context switches ≤ baseline + 1; 0 transcript reads, 0 spy messages | 0.06 a second | **0.05** a second | switches **PASS**; the read and message counters are the Spy's test hook, not read by the harness |
+| R1 / B2 | idle cost of watching: 11 checkouts of *large* (50 000 files), 600 s, `kaava-repo-watch` | ≤ 0.1 % of a core; ≤ 1 git spawn per worktree per 5 min, 0 with no file change | — | **0.0026 %** (0.016 s of CPU), **0** git spawns, 30 safety polls all skipped, 0 file wakes | **PASS** (the fixture built and deleted; 1.7 TB free) |
+| R2 / B3 | cost under activity: 5 checkouts of *small*, 1 edit a second each for 60 s with a build writing; 4 runs | watcher ≤ 1 % of a core; ≤ 1 status per worktree per 500 ms; the build alone wakes nothing | — | the watcher **0.94, 1.27, 1.55, 1.75 %** (median **1.41 %**); 67 statuses for 300 edits each run (bound 610); the build alone 0 kept events, 0 statuses, 0-0.47 % | statuses and the build **PASS**; **CPU FAIL** (one run of four under 1 %) |
+| K3 | a tab shown into a split pane, Agents, 4 rounds | ≤ 50 ms | claude-like: a3b83db 56.2, 4ac6539 58.6; the flood: 45.5, 44.7 | claude-like **48.0**; the flood **52.5** | claude-like **PASS** (the K3 fix, 777c60b, 10 ms better than both); **the flood FAIL**, about 7 ms slower than both |
+| 3/4 panes | the proposed gates. CPU: N panes ≤ one tab + 1 + 0.5 × (N − 2) by uiCdp. Show: ≤ 50 + 10 ms a pane after the first | | `whole` uiCdp 4.25; `splitf` 25.84 (the K3 series) | uiCdp: `split3c` 4.56 (+0.31 of 1.5), `split4c` 5.12 (+0.87 of 2.0), `split3f` 25.30, `split4f` 25.77 (≤ `splitf` + 0.5 and + 1.0). Shows: `splitc` 48.5, `split3c` 55.4, `split4c` 53.5, `split3f` 60.9, `split4f` 69.6 | **PASS**, all. With the flood, the shows are 21 and 17 ms better than in the 4ac6539 round (82.0, 86.6) |
+| K4 | project switch, per-project layouts, 4 rounds | ≤ 50 ms | — | floodToFlood **36.2**, floodToClaude **23.4**, claudeToFlood **34.4**; 3 of 56 switches over 50 (the most 57.6) | medians **PASS** |
+| K6 | chrome DOM | ≤ 1 500 | 534 | **548** (most 858); 366 in the K4 load | **PASS** |
+| K7 | bundle against 0b4b474 (173 447 bytes JS gzip, 47 602 CSS) | the Spy plan: main JS ≤ +5 KB gzip, CSS ≤ +1.5 KB; a lazy chunk ≤ 6 KB gzip | | main JS 627 817 bytes, **172 523 gzip (−0.9 KB)**; CSS **48 902 (+1.3 KB)**; chunks: SpyDetail 0.70 + 0.38 KB, RepoDetail 0.99 + 0.35, Tour 3.22, jsxRuntime 5.72 (the lazy chunks' shared runtime) | **PASS** |
+
+Results: `%TEMP%\kaava-p1\perf-fin-*` (UI) and `%TEMP%\kaava-repo-safety\results` (B2, B3).
+
 ---
 
 ## Size

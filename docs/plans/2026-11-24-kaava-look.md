@@ -1400,6 +1400,15 @@ The owner's list after step 1, one commit each, in this order.
   - **A harness bug it showed:** after the kill, the once-a-second re-check went on reporting "came back on screen or minimized" for the dead window (169 lines) until the run's timeout. It did nothing, since `MoveAway` refuses a window that is not the run's, but it should stop once the desktop is stopped.
 - Results: `%TEMP%\kaava-look\perf-r4-k12e2`, `perf-r4-split2`, `perf-r4-split34`, `perf-r4-idle2`, `perf-r4-whole2`, `perf-r4-vis` (the visibility check).
 
+**The look's gates on main `46188b9`** (the final quiet round, 2026-11-26; the table is in the Phase 1 plan, "The final quiet round"):
+- K1 against `0b4b474` PASS: `whole` UI −0.31, overhead −0.44; `signals` UI −0.14, overhead +0.20.
+- K2 PASS.
+- K3 into a split pane: claude-like 48.0 ms PASS (the K3 fix: 56.2 and 58.6 ms at a3b83db and 4ac6539); the flood 52.5 ms FAIL.
+- The 3/4-pane gates proposed in the 4ac6539 round: all PASS. uiCdp +0.31 and +0.87 against 1.5 and 2.0; shows 48.5-69.6 ms against 60-80.
+- K4 PASS by its medians: 36.2, 23.4 and 34.4 ms; 3 of 56 switches over 50.
+- K6 548 PASS.
+- K7 against the new baseline `0b4b474`: main JS −0.9 KB gzip, CSS +1.3 KB.
+
 ---
 
 ## Size

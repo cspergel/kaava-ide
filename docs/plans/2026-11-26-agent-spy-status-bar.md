@@ -485,6 +485,15 @@ a folder deleted is `GONE`; a missing folder refused. Mutants killed: the filter
 
 **Commit:** `docs: the Spy, Peek and the status bar as built, gates measured`.
 
+**Measured in the final quiet round** (main `46188b9`, 2026-11-26; the full table is in `docs/plans/2026-11-25-phase1-persistence-recovery.md`, "The final quiet round"):
+- **A1** (`spy`, 0b4b474-hw → head, 4 rounds): supervisor 2.96 → 3.77 (**+0.81**), UI 4.62 → 6.00 (**+1.38**): **FAIL**, both; the Spy's agent is on it.
+- **A2:** context switches 0.06 → 0.05 a second, **PASS**; its read and message counters are the test hook's.
+- **R1 / B2** (11 checkouts of *large*, 600 s): 0.0026 % of a core, 0 git spawns: **PASS**.
+- **R2 / B3** (4 runs): 67 statuses for 300 edits each time and the build waking nothing, **PASS**; the watcher's CPU 0.94-1.75 %, median **1.41 %**, **FAIL** against 1 %.
+- **K2** PASS; **K6** 548 chrome nodes (most 858), PASS.
+- **K7** against 0b4b474: main JS −0.9 KB gzip, CSS +1.3 KB; the SpyDetail chunk 1.1 KB, RepoDetail 1.3, Tour 3.2, and the chunks' shared jsxRuntime 5.7 KB gzip: **PASS**.
+- **Not measured:** A3-A10, R3-R10 (their tests and benches), K5, K11.
+
 ---
 
 ## Size
