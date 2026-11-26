@@ -99,12 +99,16 @@ impl PidWatch {
 
     /// Stops following tab `id` (its process ended); its folder's watch stops with its last tab.
     pub fn untrack(&self, id: SessionId) {
-        let mut st = self.state.lock().unwrap();
-        if let Some(t) = st.tracked.remove(&id)
-            && !st.tracked.values().any(|o| o.dir == t.dir)
-        {
-            st.watches.remove(&t.dir);
-        }
+        let gone = {
+            let mut st = self.state.lock().unwrap();
+            match st.tracked.remove(&id) {
+                Some(t) if !st.tracked.values().any(|o| o.dir == t.dir) => st.watches.remove(&t.dir),
+                _ => None,
+            }
+        };
+        // Dropped outside the lock: dropping a watch joins its thread, which may be waiting for the
+        // lock to deliver a notification (a deadlock, seen as l4's hang under load).
+        drop(gone);
     }
 
     /// Pid files read so far.
@@ -115,8 +119,10 @@ impl PidWatch {
     pub fn stop(&self) {
         let mut st = self.state.lock().unwrap();
         st.stop = true;
-        st.watches.clear();
+        let watches = std::mem::take(&mut st.watches);
         drop(st);
+        // Outside the lock, as in `untrack`.
+        drop(watches);
         self.wake.notify_one();
     }
 
@@ -311,6 +317,42 @@ mod tests {
         assert!(matches!(next(&rx), (1, Change::Linked { .. })));
         w.untrack(1);
         w.stop();
+    }
+
+    /// Stopping (or untracking) while notifications pour in never hangs: a watch is dropped outside
+    /// the lock its thread takes to notify. Bounded: the stops run on a thread watched for 20 s.
+    #[test]
+    fn stopping_under_notifications_never_hangs() {
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for round in 0..40 {
+                let claude = tempfile::tempdir().unwrap();
+                let sessions = claude.path().join("sessions");
+                std::fs::create_dir(&sessions).unwrap();
+                let (w, _rx) = watch();
+                w.track(1, claude.path(), Link::new(100, START, Instant::now()));
+                let stop_writing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let writer = {
+                    let (stop, dir) = (stop_writing.clone(), sessions.clone());
+                    std::thread::spawn(move || {
+                        let mut i = 0u32;
+                        while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                            std::fs::write(dir.join(format!("{}.json", 1000 + i % 8)), b"{}").unwrap();
+                            i += 1;
+                        }
+                    })
+                };
+                std::thread::sleep(Duration::from_millis(5));
+                if round % 2 == 0 {
+                    w.untrack(1);
+                }
+                w.stop();
+                stop_writing.store(true, std::sync::atomic::Ordering::SeqCst);
+                writer.join().unwrap();
+            }
+            let _ = done_tx.send(());
+        });
+        done_rx.recv_timeout(Duration::from_secs(20)).expect("a stop under notifications hung (a watch dropped under the lock)");
     }
 
     #[test]
