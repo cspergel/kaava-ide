@@ -190,7 +190,12 @@ function SessionCard({ store, actions, facts, view, shown }: Props & { facts: Se
               </span>
             )}
           </span>
-          {spyLine && <span class="row3">{spyLine}</span>}
+          {/* Kept (empty) while the Spy knows the session, so a call that ends never changes the card's height. */}
+          {lead && (
+            <span class="row3" title={spyLine ?? undefined}>
+              {spyLine}
+            </span>
+          )}
         </button>
         <button
           type="button"

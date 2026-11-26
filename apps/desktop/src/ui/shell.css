@@ -311,7 +311,9 @@
 .rail .kids .name, .rail .kids .l2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rail .kids .l2, .rail .kids .l3, .rail .kids .fold .menu-row { font-size: var(--k-fs-xs); color: var(--k-text-muted); }
 .rail .kids .l2 { color: var(--k-text-secondary); }
-.rail .card .row3 { grid-column: 2; display: block; font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
+/* The Spy's line is one line (its plan): a call that comes and goes never changes the card's height,
+   which moved every card under it and repainted the whole rail on each Spy update (gate A1). */
+.rail .card .row3 { grid-column: 2; display: block; min-width: 0; min-height: 1lh; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
 .rail .kids .role, .rail .kids .word { color: var(--k-text-secondary); }
 .rail .card .row2 .topic::before { content: "· "; color: var(--k-text-muted); }
 .rail .card .more { position: absolute; top: var(--k-space-4); right: var(--k-space-4); width: 28px; height: 28px; opacity: 0; }

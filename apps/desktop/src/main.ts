@@ -41,9 +41,7 @@ import { LAYOUT_KEY, WATCH_NOTICE_MS, counters, createStore, storedLayout, type 
 import { RECENT_KEY, loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/projects';
 import type { SessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
-import { FEATURE_SPY, childrenOf, leadOf, sameLead, spyMsg, type SpyServerMsg } from './spy';
-import { publishThrottled } from './state/status';
-import { batch } from '@preact/signals';
+import { FEATURE_SPY, spyFeed, spyMsg, type SpyServerMsg } from './spy';
 import { bindTabState, tabParts } from './ui/tabState';
 import { ARRANGEMENT_FOR, BOXES, arrange, boxInset, keyArrangement, nearestPane, openSplit, paneOf, removePaneAt, replacePane, setLocked, typeIn, watchOnly, type Arrangement, type Direction, type PaneIndex, type Split } from './split';
 import { chipColour, chipFor } from './state/chips';
@@ -2109,36 +2107,15 @@ terminalEl?.addEventListener('drop', (ev) => {
 void connect('launch');
 
 // ---- The Spy (the Spy plan, Task 5): what each linked Claude tab's agents are doing. ----
-// The supervisor sends at most 4 a second per session; the store takes them at most 4 times a
-// second in all (one timer, armed only while messages come: K5). A child that did not change keeps
+// spyFeed paces the store's updates: a state change within 250 ms, counts and calls once a second
+// for every session together (each update repaints the rail). A child that did not change keeps
 // its object, so the rail does not render it again.
-const spyPending = new Map<SessionId, Extract<SpyServerMsg, { type: 'spy' }>['spy']>();
-const flushSpy = publishThrottled(() => {
-  if (spyPending.size === 0) return;
-  const kids = new Map(store.children.peek());
-  const leads = new Map(store.spy.peek());
-  for (const [id, spy] of spyPending) {
-    if (!tabs.has(id)) continue;
-    kids.set(id, childrenOf(spy, kids.get(id)));
-    const lead = leadOf(spy);
-    if (!sameLead(leads.get(id), lead)) leads.set(id, lead);
-  }
-  spyPending.clear();
-  // Tabs closed since: their agents go with them.
-  for (const id of [...kids.keys()]) if (!tabs.has(id)) kids.delete(id);
-  for (const id of [...leads.keys()]) if (!tabs.has(id)) leads.delete(id);
-  // One batch: a card that reads both renders once.
-  batch(() => {
-    store.children.value = kids;
-    store.spy.value = leads;
-  });
-}, 250);
+const takeSpy = spyFeed(store, (id) => tabs.has(id));
 
 function spyIn(m: SpyServerMsg): void {
   if (m.type === 'spy_detail') {
     store.spyDetail.value = { session: m.session_id, child: m.child, tools: m.tools };
     return;
   }
-  spyPending.set(m.session_id, m.spy);
-  flushSpy();
+  takeSpy(m.session_id, m.spy);
 }

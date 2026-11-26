@@ -126,6 +126,17 @@ describe('the app CSS', () => {
     );
     expect(found).toEqual([]);
   });
+  // Gate A1: the card's Spy line changes about once a second. As one line of a fixed height, it
+  // never changes the card's height; when it wrapped, every card under it moved and the whole rail
+  // was laid out and repainted (its gradients and glyphs) on each Spy update.
+  it("keeps the rail card's Spy line to one line of its own height", () => {
+    const decls = files.flatMap((f) => parseCss(readFileSync(f, 'utf8'))).filter((r) => selectors(r.selector).includes('.rail .card .row3')).flatMap((r) => r.decls);
+    const value = (prop: string): string | undefined => decls.filter((d) => d.prop === prop).at(-1)?.value;
+    expect(value('white-space')).toBe('nowrap');
+    expect(value('overflow')).toBe('hidden');
+    expect(value('text-overflow')).toBe('ellipsis');
+    expect(value('min-height')).toBe('1lh');
+  });
   for (const f of files) {
     it(`${path.relative(src, f)} passes the lint`, () => {
       expect(lintCss(readFileSync(f, 'utf8'))).toEqual([]);

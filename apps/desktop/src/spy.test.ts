@@ -1,10 +1,12 @@
 // The Spy on the wire and in words (the Spy plan, Tasks 4 and 5): the shared fixture's `spy`
 // messages parse, a malformed one never does (no half-understood state), a call reads in words, a
 // child that did not change keeps its object, and the card's line is honest.
+import { effect } from '@preact/signals';
 import { describe, expect, it } from 'vitest';
 import serverFixtures from '../../../crates/kaava-ipc/fixtures/server_msgs.json';
 import { parseServerMsg } from './protocol';
-import { CHILD_WORD, callsWords, childrenOf, leadLine, leadOf, parseSpy, toolWords, type SpyInfo } from './spy';
+import { createStore } from './state/store';
+import { CHILD_WORD, callsWords, childrenOf, leadLine, leadOf, parseSpy, spyFeed, spySignificant, toolWords, type SpyInfo, type SpyTimers } from './spy';
 
 const fixture = (name: string) => serverFixtures.find((f) => f.name === name)!.json as Record<string, unknown>;
 
@@ -75,5 +77,135 @@ describe('the Spy in words', () => {
     expect(leadLine(leadOf((fixture('spy_empty') as { spy: SpyInfo }).spy), false)).toBeNull();
     expect(leadLine(undefined, true)).toBeNull();
     for (const t of [leadLine(lead, false), leadLine(lead, true)]) expect(t).not.toMatch(/%/);
+  });
+});
+
+// Gate A1: each update of the store re-lays out and repaints the rail. The supervisor sends each
+// working session's counts once a second at its own moment, so 8 sessions paced at 250 ms updated
+// the rail about 4 times a second; counts and calls now go together, once a second, while a state
+// change still shows within 250 ms.
+describe('the Spy into the store (spyFeed)', () => {
+  /** A clock of its own, and the store's updates counted. */
+  function feedWorld() {
+    let now = 0;
+    const due: Array<{ at: number; fn: () => void; id: number }> = [];
+    let ids = 0;
+    const timers: SpyTimers = {
+      now: () => now,
+      set: (fn, ms) => {
+        const id = ++ids;
+        due.push({ at: now + ms, fn, id });
+        return id;
+      },
+      clear: (h) => {
+        const i = due.findIndex((d) => d.id === h);
+        if (i >= 0) due.splice(i, 1);
+      },
+    };
+    const store = createStore();
+    const open = new Set<number>([1, 2, 3, 4, 5, 6, 7, 8]);
+    const take = spyFeed(store, (id) => open.has(id), timers);
+    let updates = 0;
+    const stop = effect(() => {
+      void store.children.value;
+      updates++;
+    });
+    updates = 0;
+    /** The clock moved on to `t`, each timer due by then run in order. */
+    const to = (t: number): void => {
+      for (;;) {
+        due.sort((a, b) => a.at - b.at);
+        const next = due[0];
+        if (!next || next.at > t) break;
+        due.shift();
+        now = next.at;
+        next.fn();
+      }
+      now = t;
+    };
+    return { store, take, to, open, updates: () => updates, stop };
+  }
+
+  const working = (tools: number): SpyInfo => ({
+    lead: { tools, ...(tools % 2 === 0 ? { tool: { name: 'Bash', target: 'cargo test', since: tools } } : {}) },
+    children: [
+      { id: 'a', kind: 'subagent', name: 'Job a', state: 'working', started_at: 1, tools, depth: 1, last_tool: { name: 'Read', target: `f${tools}`, since: tools } },
+      { id: 'b', kind: 'subagent', name: 'Job b', state: 'working', started_at: 1, tools, depth: 1 },
+    ],
+    folded: { done: 0, failed: 0, lost: 0 },
+  });
+
+  it("updates the store about once a second for 8 working sessions' counts, each sent at its own moment", () => {
+    const w = feedWorld();
+    // Each session's first spy, then one a second: session i at (i - 1) × 125 ms into each second.
+    for (let s = 0; s < 10; s++)
+      for (let i = 1; i <= 8; i++) {
+        w.to(s * 1000 + (i - 1) * 125);
+        w.take(i, working(s + 1));
+      }
+    w.to(11_000);
+    // The 8 firsts are new (at once, then at 250 ms paces: 4 in their first second); then one a
+    // second. A 250 ms pace for everything made about 40.
+    expect(w.updates()).toBeLessThanOrEqual(14);
+    expect(w.updates()).toBeGreaterThanOrEqual(9);
+    // Nothing lost: every session's last counts are in the store.
+    for (let i = 1; i <= 8; i++) expect(w.store.children.peek().get(i)?.[0].tools).toBe(10);
+    w.stop();
+  });
+
+  it('shows a state change within 250 ms, counts within the second, and the first after a quiet spell at once', () => {
+    const w = feedWorld();
+    w.take(1, working(1));
+    expect(w.updates()).toBe(1);
+    w.to(100);
+    w.take(1, working(2));
+    // Counts wait for the second.
+    w.to(999);
+    expect(w.store.children.peek().get(1)?.[0].tools).toBe(1);
+    w.to(1000);
+    expect(w.store.children.peek().get(1)?.[0].tools).toBe(2);
+    // A child done: within 250 ms of the last update, not a second.
+    w.to(1100);
+    const done = working(3);
+    done.children[0].state = 'done';
+    w.take(1, done);
+    w.to(1249);
+    expect(w.store.children.peek().get(1)?.[0].state).toBe('working');
+    w.to(1250);
+    expect(w.store.children.peek().get(1)?.[0].state).toBe('done');
+    // Quiet for over a second: the next goes at once.
+    w.to(5000);
+    w.take(1, { ...done, lead: { tools: 9 } });
+    expect(w.store.spy.peek().get(1)?.tools).toBe(9);
+    // A closed tab's agents go with it.
+    w.open.delete(1);
+    w.to(9000);
+    w.take(2, working(1));
+    expect(w.store.children.peek().has(1)).toBe(false);
+    expect(w.store.spy.peek().has(1)).toBe(false);
+    w.stop();
+  });
+
+  it('hurries for what the supervisor hurries for, and not for counts or calls', () => {
+    const base = working(1);
+    expect(spySignificant(undefined, base)).toBe(true);
+    expect(spySignificant(base, working(2))).toBe(false);
+    expect(spySignificant(base, working(3))).toBe(false);
+    const change = (f: (s: SpyInfo) => void): boolean => {
+      const s = JSON.parse(JSON.stringify(base)) as SpyInfo;
+      f(s);
+      return spySignificant(base, s);
+    };
+    expect(change((s) => (s.children[1].state = 'failed'))).toBe(true);
+    expect(change((s) => s.children.pop())).toBe(true);
+    expect(change((s) => (s.children[0].id = 'z'))).toBe(true);
+    expect(change((s) => (s.children[0].depth = 2))).toBe(true);
+    expect(change((s) => (s.children[0].parent = 'b'))).toBe(true);
+    expect(change((s) => (s.children[0].name = 'Renamed'))).toBe(true);
+    expect(change((s) => (s.folded.done = 1))).toBe(true);
+    expect(change((s) => (s.plan = { done: 0, total: 3 }))).toBe(true);
+    expect(change((s) => (s.lead.tool = { name: 'Bash', since: 1, waiting: 'permission prompt' }))).toBe(true);
+    expect(change((s) => (s.children[0].tools = 99))).toBe(false);
+    expect(change((s) => (s.children[0].last_tool = { name: 'Edit', since: 5 }))).toBe(false);
   });
 });

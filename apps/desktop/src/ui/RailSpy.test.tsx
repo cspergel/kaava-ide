@@ -111,6 +111,21 @@ describe('the rail with the Spy', () => {
     expect(cardOf(root, 1).textContent).toContain('Working');
   });
 
+  // Gate A1: a call that ends must not take the line away (the card would change height, and every
+  // card under it move, on each of the session's calls).
+  it("keeps the card's Spy line, empty, while the session has no call now and no subagents", () => {
+    const w = world({ Alpha: [1] });
+    const root = rail(w);
+    expect(cardOf(root, 1).querySelector('.row3')).toBeNull();
+    spy(w, 1, info([], { lead: { tool: { name: 'Bash', target: 'ls', since: T0 }, tools: 1 } }));
+    const row = cardOf(root, 1).querySelector<HTMLElement>('.row3');
+    expect(row?.textContent).toBe('Running `ls`');
+    expect(row?.title).toBe('Running `ls`');
+    spy(w, 1, info([], { lead: { tools: 1 } }));
+    expect(cardOf(root, 1).querySelector('.row3')).toBe(row);
+    expect(row!.textContent).toBe('');
+  });
+
   it('a child that did not change is not rendered again', () => {
     const w = world({ Alpha: [1] });
     const root = rail(w);
