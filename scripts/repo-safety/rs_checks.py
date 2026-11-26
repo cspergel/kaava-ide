@@ -118,6 +118,20 @@ def make_stale(fx: Fixture) -> None:
     time.sleep(0.05)
 
 
+# `.git/lfs/` is git-lfs's own object cache. A read that makes git run git-lfs's configured clean
+# filter (status or diff-index with a modified LFS file in the worktree) stores that file's content
+# there: content-addressed, under no git lock, and the same write the agent's next `git status` makes.
+# It is git running the repo's own filter, not Kaava writing (N1), so S1 reports it and doesn't fail
+# on it (the user's decision, 2026-11-26; the alternative, turning the filter off for background
+# reads, would show every touched LFS file as dirty).
+LFS_CACHE = ".git/lfs"
+
+
+def lfs_cache(change: str) -> bool:
+    path = change.split(" ", 1)[1].split(" (")[0]
+    return path == LFS_CACHE or path.startswith(LFS_CACHE + "/")
+
+
 def s1(fx: Fixture, stage: str, control: bool = False) -> Result:
     make_stale(fx)
     before = snapshot(fx)
@@ -126,6 +140,10 @@ def s1(fx: Fixture, stage: str, control: bool = False) -> Result:
     errors = run_reads(fx, timings, blame)
     after = snapshot(fx)
     changes = diff_snapshots(before, after)
+    exempt = [c for c in changes if lfs_cache(c)]
+    changes = [c for c in changes if not lfs_cache(c)]
+    blame = {k: [c for c in v if not lfs_cache(c)] for k, v in blame.items()}
+    blame = {k: v for k, v in blame.items() if v}
     nums = {"entries_hashed": len(before), "checkouts": 1 + len(fx.worktrees), "changes": len(changes)}
     for k in ("status", "head", "diff-stat"):
         if k in timings:
@@ -134,6 +152,10 @@ def s1(fx: Fixture, stage: str, control: bool = False) -> Result:
                f"status median {nums.get('status_ms_median')} ms"]
     details += [f"CHANGED: {c}" for c in changes[:12]] + errors[:5]
     details += [f"blame: {k} -> {', '.join(v[:4])}" for k, v in blame.items()]
+    if exempt:
+        nums["lfs_cache_changes"] = len(exempt)
+        details.append(f"exempt, git-lfs's filter cache: {len(exempt)} entries under {LFS_CACHE}/ "
+                       f"({', '.join(c.split(' ', 1)[1] for c in exempt[:2])})")
     if control:
         # Teeth: plain `git status` (optional locks on) must change the snapshot of the same fixture.
         run([GIT, "status", "--porcelain=v2"], cwd=fx.path, env=git_env())
@@ -148,17 +170,19 @@ def s1(fx: Fixture, stage: str, control: bool = False) -> Result:
 
 
 def s1_porcelain_diff(fx: Fixture) -> Result:
-    """Task 12's allow-list names `diff --stat`. Porcelain diff refreshes the index after a diff that
-    found stat-only changes; this shows whether --no-optional-locks stops it."""
+    """A fact about git, kept as a probe: porcelain `git diff` against the worktree refreshes the
+    index after a diff that found stat-only changes, whatever --no-optional-locks says. That is why
+    git.rs's DiffStat runs `diff-index` (S1w fails a porcelain "diff" there). INFO either way: if a
+    git upgrade stops the write, the line says so."""
     make_stale(fx)
     before = snapshot(fx)
     r = git([*WRAP, "diff", "--stat", "--no-ext-diff", "--no-textconv", "HEAD"], fx.path, False)
     changes = diff_snapshots(before, snapshot(fx))
-    return Result("S1p", f"`git --no-optional-locks diff --stat HEAD` leaves .git alone: {fx.name}",
-                  "PASS" if not changes else "FAIL",
-                  "No .git change. If it fails, the wrapper must use `diff-index --stat HEAD` (plumbing, same output) "
-                  "instead of porcelain `diff`",
-                  details=[f"exit {r.returncode}"] + [f"CHANGED: {c}" for c in changes[:6]],
+    verdict = ("still rewrites the index: git.rs must keep diff-index" if changes
+               else "no longer writes on this git: diff-index stays, it costs nothing")
+    return Result("S1p", f"Porcelain `git --no-optional-locks diff --stat` on stale stat info: {fx.name}", "INFO",
+                  "Why git.rs uses `diff-index --stat` (the guards are S1w and the e2e brief test)",
+                  details=[f"exit {r.returncode}; {verdict}"] + [f"changed: {c}" for c in changes[:4]],
                   numbers={"changes": len(changes)})
 
 

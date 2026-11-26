@@ -163,15 +163,16 @@ fn raw_string_start(b: &[char], i: usize) -> Option<(usize, usize)> {
     (b.get(j) == Some(&'"')).then_some((hashes, j + 1))
 }
 
-/// Whether a string literal names the git program.
+/// Whether a string literal names the git program: `git.exe` in any case, the bare word only in lower
+/// case (as code spells a program), so a label such as "Git" is not a spawn.
 fn names_git(lit: &str) -> bool {
-    let t = lit.trim().to_ascii_lowercase();
-    if t.ends_with("\\git.exe") || t.ends_with("/git.exe") {
+    let t = lit.trim();
+    if t.to_ascii_lowercase().ends_with("\\git.exe") || t.to_ascii_lowercase().ends_with("/git.exe") {
         return true;
     }
     let first = t.split_whitespace().next().unwrap_or("");
     let base = first.rsplit(['\\', '/']).next().unwrap_or("");
-    base == "git" || base == "git.exe"
+    base == "git" || base.eq_ignore_ascii_case("git.exe")
 }
 
 fn is_wrapper(rel: &str, wrapper: &str) -> bool {
@@ -189,7 +190,7 @@ fn s3_the_scanner_finds_spawns_and_skips_comments_and_tests() {
         hits,
         vec![(1, "git".into()), (4, r"C:\Program Files\Git\mingw64\bin\git.exe".into()), (4, "git status".into())]
     );
-    for no in [".git", "gitdir:", "git-lfs", "a git repository", "MERGE_HEAD", "digit", ""] {
+    for no in [".git", "gitdir:", "git-lfs", "a git repository", "MERGE_HEAD", "digit", "", "Git", "Git status"] {
         assert!(!names_git(no), "{no}");
     }
     assert!(is_wrapper("crates/kaava-supervisor/src/git/status.rs", "crates/kaava-supervisor/src/git.rs"));

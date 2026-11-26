@@ -10,6 +10,7 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -64,13 +65,34 @@ def print_result(r: Result) -> None:
         print(f"               needs: {r.needs}", flush=True)
 
 
+def redact(value):
+    """`value` with the user's profile folder and name replaced by `<user>`: results get pasted into
+    docs and reports, and the paths they hold (scratch, known folders, git errors) name the user."""
+    import getpass
+
+    if isinstance(value, dict):
+        return {k: redact(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact(v) for v in value]
+    if not isinstance(value, str):
+        return value
+    home = str(Path.home())
+    for spelling in {home, home.replace("\\", "/")}:
+        value = re.sub(re.escape(spelling), lambda m: m.group(0).replace(Path.home().name, "<user>"), value, flags=re.I)
+    try:
+        user = getpass.getuser()
+    except Exception:  # noqa: BLE001
+        return value
+    return re.sub(re.escape(user), "<user>", value, flags=re.I) if len(user) >= 3 else value
+
+
 def save_results(results: list[Result], env: dict, extra: dict | None = None) -> Path:
     RESULTS.mkdir(parents=True, exist_ok=True)
     out = RESULTS / time.strftime("results-%Y%m%d-%H%M%S.json")
     payload = {"environment": env, "results": [asdict(r) for r in results]}
     if extra:
         payload.update(extra)
-    out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    out.write_text(json.dumps(redact(payload), indent=2), encoding="utf-8")
     return out
 
 

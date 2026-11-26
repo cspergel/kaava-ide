@@ -182,12 +182,13 @@ def scanned(root: Path = REPO):
 
 def names_git(lit: str) -> bool:
     """A string literal that names the git program: `git`, `git.exe`, a path ending in one, or a
-    command line starting with one (`git status`)."""
+    command line starting with one (`git status`). `git.exe` in any case; the bare word only in lower
+    case, as code spells a program, so a label such as "Git" is not a spawn."""
     first = lit.strip().split()[0] if lit.strip() else ""
     if lit.strip().lower().endswith(("\\git.exe", "/git.exe")):
         return True
-    base = re.split(r"[\\/]", first)[-1].lower()
-    return base in ("git", "git.exe")
+    base = re.split(r"[\\/]", first)[-1]
+    return base == "git" or base.lower() == "git.exe"
 
 
 def is_wrapper(rel: str, wrapper: str) -> bool:
@@ -333,7 +334,16 @@ def s2_static(root: Path = REPO) -> Result:
 
 
 S5_WRITES = ["fs::write", "File::create", "OpenOptions", "fs::rename", "remove_file", "remove_dir", "create_dir",
-             "set_permissions", "fs::copy", "hard_link", "symlink"]
+             "set_permissions", "fs::copy", "hard_link", "symlink_dir", "symlink_file", "fs::symlink"]
+# The module's one sanctioned write: `.claude/worktrees/` appended to the repository's `.gitignore`,
+# only after the user says yes (the repo-safety research's "Needs the user's decision", item 1, which
+# the user decided; agents/claude/worktree.rs). Any other write fails S5s.
+S5_ALLOWED = {("worktree.rs", "add_ignore")}
+
+
+def enclosing_fn(code: str, pos: int) -> str:
+    found = list(re.finditer(r"\bfn\s+(\w+)", code[:pos]))
+    return found[-1].group(1) if found else ""
 CLAUDE_MODULE = "crates/kaava-supervisor/src/agents/claude"
 
 
@@ -342,15 +352,21 @@ def s5_static(root: Path = REPO) -> Result:
     if not d.exists():
         return Result("S5s", "Claude link module never writes (static half of S5)", "SKIP",
                       "No filesystem write call in the Claude link module's non-test code", needs=f"{CLAUDE_MODULE}/")
-    hits = []
+    hits, allowed = [], []
     for p in sorted(d.rglob("*.rs")):
         code, _ = rust_scan(p.read_text(encoding="utf-8", errors="replace"))
         for t in S5_WRITES:
             for m in re.finditer(re.escape(t), code):
-                hits.append(f"{p.relative_to(root).as_posix()}:{code.count(chr(10), 0, m.start()) + 1}: {t}")
-    return Result("S5s", "Claude link module never writes (static half of S5)", "PASS" if not hits else "FAIL",
-                  f"No filesystem write call ({', '.join(S5_WRITES)}) in {CLAUDE_MODULE}/ outside #[cfg(test)]",
-                  details=[f"{len(list(d.rglob('*.rs')))} files scanned"] + hits[:20], numbers={"hits": len(hits)})
+                where = f"{p.relative_to(root).as_posix()}:{code.count(chr(10), 0, m.start()) + 1}: {t}"
+                fn = enclosing_fn(code, m.start())
+                (allowed if (p.name, fn) in S5_ALLOWED else hits).append(f"{where} (in fn {fn})")
+    details = [f"{len(list(d.rglob('*.rs')))} files scanned"] + hits[:20]
+    details += [f"allowed (the user's .gitignore decision): {a}" for a in allowed]
+    return Result("S5s", "Claude modules write nothing but the consented .gitignore rule (static half of S5)",
+                  "PASS" if not hits else "FAIL",
+                  f"No filesystem write call ({', '.join(S5_WRITES)}) in {CLAUDE_MODULE}/ outside #[cfg(test)], except "
+                  f"{', '.join(f'{a}::{b}' for a, b in sorted(S5_ALLOWED))}",
+                  details=details, numbers={"hits": len(hits), "allowed": len(allowed)})
 
 
 WRAPPER_FLAGS = ["--no-optional-locks", "gc.auto=0", "maintenance.auto=false", "GIT_TERMINAL_PROMPT",

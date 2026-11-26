@@ -32,9 +32,9 @@ class Lexers(unittest.TestCase):
         self.assertEqual([ln for ln, t in lits if rs_static.names_git(t)], [1, 3])
 
     def test_names_git(self):
-        for yes in ("git", "GIT.EXE", "git status", r"C:\Program Files\Git\cmd\git.exe", "/usr/bin/git"):
+        for yes in ("git", "GIT.EXE", "Git.exe", "git status", r"C:\Program Files\Git\cmd\git.exe", "/usr/bin/git"):
             self.assertTrue(rs_static.names_git(yes), yes)
-        for no in (".git", "gitdir:", "git-lfs", "a git repository", "MERGE_HEAD", "", "digit"):
+        for no in (".git", "gitdir:", "git-lfs", "a git repository", "MERGE_HEAD", "", "digit", "Git", "Git status"):
             self.assertFalse(rs_static.names_git(no), no)
 
     def test_wrapper_match(self):
@@ -121,6 +121,25 @@ class JunctionSafeDelete(unittest.TestCase):
     def test_refuses_outside_scratch(self):
         with self.assertRaises(SystemExit):
             safe_rmtree(Path(os.environ["TEMP"]) / "kaava-test")
+
+
+class Redaction(unittest.TestCase):
+    def test_profile_path_and_name_become_placeholders(self):
+        import getpass
+
+        from rs_common import redact
+        home = str(Path.home())
+        got = redact({"a": [home + "\\AppData\\x", home.replace("\\", "/") + "/y"], "n": 3,
+                      "u": f"user {getpass.getuser().upper()}"})
+        self.assertNotIn(Path.home().name.lower(), str(got).lower())
+        self.assertIn("<user>", got["a"][0])
+        self.assertEqual(got["n"], 3)
+
+    def test_lfs_cache_is_exempt_and_nothing_else(self):
+        self.assertTrue(rs_checks.lfs_cache("added .git/lfs/objects/b4"))
+        self.assertTrue(rs_checks.lfs_cache("changed .git/lfs (mtime)"))
+        self.assertFalse(rs_checks.lfs_cache("changed .git/index (mtime, hash)"))
+        self.assertFalse(rs_checks.lfs_cache("added .git/lfsx"))
 
 
 class Detector(unittest.TestCase):
