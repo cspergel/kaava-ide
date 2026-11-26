@@ -91,6 +91,8 @@
 //   to be matched on.
 import { parseSpy, type SpyClientMsg, type SpyServerMsg } from './spy';
 import { parseRepoMsg, type RepoClientMsg, type RepoMsg } from './repo';
+// The composer (FEATURE_COMPOSE): compose.ts.
+import { parseReceipt, type ComposeClientMsg, type ReceiptMsg } from './compose';
 
 export type SessionId = number;
 export type Program = 'claude' | 'shell';
@@ -191,7 +193,9 @@ export type ClientMsg =
   // The Spy (spy.ts).
   | SpyClientMsg
   // Repo watching (FEATURE_REPO): repo.ts.
-  | RepoClientMsg;
+  | RepoClientMsg
+  // The composer (FEATURE_COMPOSE): compose.ts.
+  | ComposeClientMsg;
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
@@ -215,7 +219,9 @@ export type ServerMsg =
   // The Spy (spy.ts).
   | SpyServerMsg
   // Repo watching (FEATURE_REPO): repo.ts.
-  | RepoMsg;
+  | RepoMsg
+  // The composer (FEATURE_COMPOSE): compose.ts.
+  | ReceiptMsg;
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
@@ -470,6 +476,9 @@ export function parseServerMsg(text: string): ServerMsg | null {
     // Repo watching (FEATURE_REPO): repo.ts.
     case 'repo':
       return parseRepoMsg(m);
+    // The composer (FEATURE_COMPOSE): compose.ts.
+    case 'receipt':
+      return parseReceipt(m);
     default:
       return null;
   }

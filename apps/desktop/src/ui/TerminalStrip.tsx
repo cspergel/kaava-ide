@@ -59,6 +59,18 @@ export function TerminalStrip({ store, actions }: Props): JSX.Element {
         </button>
       )}
       {facts?.savedAt !== undefined && <span class="role saved">Saved {savedLabel(facts.savedAt)}</span>}
+      {/* The composer (the controller plan, M1.3): summoned only; while open it owns input. */}
+      {store.composer.open.value ? (
+        <span class="role" role="status">
+          Typing goes to the team · Esc returns here
+        </span>
+      ) : (
+        store.composer.ready.value && (
+          <button type="button" class="btn btn-ghost message-team" title="Message team (Ctrl+Shift+Enter)" onClick={() => store.composer.summon()}>
+            Message team
+          </button>
+        )
+      )}
       {facts && (
         <button
           type="button"

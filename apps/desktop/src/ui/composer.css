@@ -1,0 +1,30 @@
+/* The composer (ui/Composer.tsx; the controller plan, M1.3): in the composer's own chunk, injected
+   the first time it is summoned, so the app's own CSS has none of it (K7). It sits under the stage,
+   never over a terminal (DESIGN §3). While open it owns input: the gold frame of the panel that
+   types. Tokens only (K11); static, no animation. */
+.composer { display: grid; gap: var(--k-space-3); margin-top: var(--k-space-5); }
+.cmp-field {
+  display: grid; gap: var(--k-space-3); padding: var(--k-space-4) var(--k-space-5); border-radius: var(--k-radius-lg);
+  background: var(--k-surface-2); border: 1px solid var(--k-border-accent); box-shadow: var(--k-shadow-active-panel);
+}
+.cmp-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-3); min-width: 0; }
+.cmp-lbl { color: var(--k-text-muted); font-size: var(--k-fs-xs); }
+.cmp-sep { width: 1px; align-self: stretch; background: var(--k-border-subtle); }
+.cmp-to { display: inline-flex; align-items: center; gap: var(--k-space-2); height: 26px; padding: 0 var(--k-space-1) 0 var(--k-space-3); border-radius: var(--k-radius-pill); background: var(--k-surface-3); border: 1px solid var(--k-border-default); font-size: var(--k-fs-xs); }
+.cmp-to .icon-btn, .cmp-head .icon-btn { width: 22px; height: 22px; }
+.cmp-head select { height: 26px; border-radius: var(--k-radius-sm); background: var(--k-surface-3); color: var(--k-text-primary); border: 1px solid var(--k-border-default); font: inherit; font-size: var(--k-fs-xs); }
+.cmp-head .grow { flex: 1; }
+.cmp-field textarea {
+  width: 100%; min-height: 44px; max-height: 160px; resize: vertical; box-sizing: border-box; padding: var(--k-space-3) var(--k-space-4);
+  border-radius: var(--k-radius-md); background: var(--k-surface-1); color: var(--k-text-primary); border: 1px solid var(--k-border-subtle);
+  font: inherit; font-size: var(--k-fs-sm); line-height: var(--k-lh-ui);
+}
+.cmp-field textarea:focus-visible, .cmp-head select:focus-visible { outline: 2px solid var(--k-focus); outline-offset: 1px; }
+.cmp-note { margin: 0; color: var(--k-text-secondary); font-size: var(--k-fs-xs); }
+.cmp-note.ask { color: var(--k-text-accent); }
+.cmp-receipts { list-style: none; margin: 0; padding: var(--k-space-3) var(--k-space-5); display: flex; flex-wrap: wrap; gap: var(--k-space-2) var(--k-space-8); border-radius: var(--k-radius-md); background: var(--k-surface-1); border: 1px solid var(--k-border-subtle); font-size: var(--k-fs-xs); }
+.cmp-receipts li { display: inline-flex; align-items: center; gap: var(--k-space-3); color: var(--k-text-secondary); }
+.cmp-receipts .w-skipped { color: var(--k-status-attention); }
+.cmp-receipts .w-sent, .cmp-receipts .w-delivered, .cmp-receipts .w-started { color: var(--k-status-done); }
+.cmp-receipts .btn { height: 22px; padding: 0 var(--k-space-4); font-size: var(--k-fs-xs); }
+.cmp-receipts .end { margin-left: auto; }
