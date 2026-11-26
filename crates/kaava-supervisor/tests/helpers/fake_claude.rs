@@ -23,8 +23,10 @@
 //!   as a typed one. A line that is no command is a prompt: `fake-claude prompt <text>`. A lone ESC
 //!   ending a read is the Esc key (the radar plan, Task 6): while `busy` it stops the turn, as
 //!   Claude Code does (the idle screen, `fake-claude interrupted`); otherwise `fake-claude esc <state>`.
-//! - **Sidecars** `<exe>.stale-first` (a stale file of another process first, L14) and
-//!   `<exe>.torn-first` (half a file first, L15).
+//! - **Sidecars** `<exe>.stale-first` (a stale file of another process first, L14),
+//!   `<exe>.torn-first` (half a file first, L15), and `<exe>.worktree-enter` (with `--worktree
+//!   <name>`, it makes `.claude/worktrees/<name>` at the repository's root and works there, as
+//!   Claude Code does; the radar plan, Task 7).
 //!
 //! **The Spy's commands** (the Spy plan, Task 0a), each written in the shapes of Claude Code
 //! 2.1.330's own records (the fixtures `worktree-subagent-compact-relocated.jsonl`,
@@ -63,6 +65,17 @@ fn main() {
     };
     let pid = std::process::id();
     let proc_start = kaava_ipc::endpoint::process_started(pid).expect("its own creation time");
+    // Sidecar `<exe>.worktree-enter` (the radar plan, Task 7): with `--worktree <name>`, as Claude
+    // Code does, it makes `.claude/worktrees/<name>` at the repository's root and works in it.
+    if Path::new(&format!("{}.worktree-enter", exe.display())).exists()
+        && let Some(name) = args.iter().position(|a| a == "--worktree").and_then(|i| args.get(i + 1))
+    {
+        let here = std::env::current_dir().unwrap();
+        let root = here.ancestors().find(|d| d.join(".git").exists()).unwrap_or(&here).to_path_buf();
+        let wt = root.join(".claude").join("worktrees").join(name);
+        std::fs::create_dir_all(&wt).unwrap();
+        std::env::set_current_dir(&wt).unwrap();
+    }
     let cwd = std::env::current_dir().unwrap().to_string_lossy().into_owned();
     let mut env: Vec<(String, String)> = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())).collect();
     env.sort();

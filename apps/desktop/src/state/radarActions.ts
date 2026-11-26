@@ -64,3 +64,77 @@ export const INTERRUPT_ASK_KEY = 'kaava.interrupt.noAsk';
 export function asksFirst(confirmed: ReadonlySet<SessionId>, noAsk: boolean, session: SessionId): boolean {
   return !noAsk && !confirmed.has(session);
 }
+
+// ---- Isolate (the radar plan, Task 7; CR7), only if `welcome.features` lists FEATURE_ISOLATE ----
+// `isolate_check` asks for the plan (`isolate_plan`, or `isolate_refused`); `isolate` (from the
+// popover's click only) starts it with the prompt as the user left it. Then the prompt's receipts
+// (id `isolate-<plan_id>`), `isolate_pending` while the evidence isn't in, and `isolated` once the
+// new tab's link is seen in its worktree. Kaava changes no file and runs no mutating git.
+
+export type IsolateRung = 'enter_worktree' | 'resume_in_worktree' | 'fresh_with_brief';
+const RUNGS: readonly string[] = ['enter_worktree', 'resume_in_worktree', 'fresh_with_brief'];
+export type IsolateRefusal = 'no_session' | 'not_claude' | 'ended' | 'not_linked' | 'isolated' | 'not_a_repo' | 'network' | 'synced' | 'too_long' | 'no_name' | 'stale' | 'no_rung';
+const REFUSALS: readonly string[] = ['no_session', 'not_claude', 'ended', 'not_linked', 'isolated', 'not_a_repo', 'network', 'synced', 'too_long', 'no_name', 'stale', 'no_rung'];
+export type IsolatePending = 'starting' | 'not_linked' | 'elsewhere' | 'ended';
+const PENDINGS: readonly string[] = ['starting', 'not_linked', 'elsewhere', 'ended'];
+
+export interface IsolateFile {
+  path: string;
+  also_by?: SessionId[];
+}
+
+export interface IsolatePlanMsg {
+  type: 'isolate_plan';
+  session_id: SessionId;
+  plan_id: string;
+  rung: IsolateRung;
+  name: string;
+  branch: string;
+  /** The commit it starts from (absent when git can't say). */
+  base?: string;
+  /** The worktree's folder, as Claude Code will make it. */
+  folder: string;
+  /** The shared copy: where the session works now. */
+  shared: string;
+  files: IsolateFile[];
+  prompt: string;
+}
+
+export type IsolateServerMsg =
+  | IsolatePlanMsg
+  | { type: 'isolate_refused'; session_id: SessionId; reason: IsolateRefusal; detail?: string }
+  | { type: 'isolated'; session_id: SessionId; new_session_id: SessionId; worktree: string; branch: string }
+  | { type: 'isolate_pending'; session_id: SessionId; new_session_id?: SessionId; reason: IsolatePending };
+
+export type IsolateClientMsg =
+  | { type: 'isolate_check'; session_id: SessionId }
+  | { type: 'isolate'; session_id: SessionId; plan_id: string; prompt: string };
+
+export const isolateMsg = {
+  check: (session_id: SessionId): IsolateClientMsg => ({ type: 'isolate_check', session_id }),
+  isolate: (session_id: SessionId, plan_id: string, prompt: string): IsolateClientMsg => ({ type: 'isolate', session_id, plan_id, prompt }),
+};
+
+const isText = (v: unknown): v is string => typeof v === 'string';
+const isIsoFile = (v: unknown): boolean =>
+  typeof v === 'object' && v !== null && isText((v as IsolateFile).path) && ((v as IsolateFile).also_by === undefined || (Array.isArray((v as IsolateFile).also_by) && (v as IsolateFile).also_by!.every(isId)));
+
+/** An `isolate_plan`, `isolate_refused`, `isolated` or `isolate_pending`, checked whole (null: not exactly one). */
+export function parseIsolateMsg(m: Record<string, unknown>): IsolateServerMsg | null {
+  const ok = ((): boolean => {
+    switch (m.type) {
+      case 'isolate_plan':
+        return isId(m.session_id) && isText(m.plan_id) && m.plan_id.length > 0 && isText(m.rung) && RUNGS.includes(m.rung) && isText(m.name) && isText(m.branch) &&
+          (m.base === undefined || isText(m.base)) && isText(m.folder) && isText(m.shared) && Array.isArray(m.files) && m.files.every(isIsoFile) && isText(m.prompt);
+      case 'isolate_refused':
+        return isId(m.session_id) && isText(m.reason) && REFUSALS.includes(m.reason) && (m.detail === undefined || isText(m.detail));
+      case 'isolated':
+        return isId(m.session_id) && isId(m.new_session_id) && isText(m.worktree) && isText(m.branch);
+      case 'isolate_pending':
+        return isId(m.session_id) && (m.new_session_id === undefined || isId(m.new_session_id)) && isText(m.reason) && PENDINGS.includes(m.reason);
+      default:
+        return false;
+    }
+  })();
+  return ok ? (m as unknown as IsolateServerMsg) : null;
+}

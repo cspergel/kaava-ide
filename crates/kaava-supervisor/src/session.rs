@@ -1907,6 +1907,25 @@ pub struct LinkHub {
     listeners: Mutex<Vec<Arc<Backlog>>>,
     sessions: Weak<Mutex<HashMap<SessionId, Session>>>,
     store: Mutex<Option<Arc<Store>>>,
+    /// Isolate's new tabs, watched for the evidence of the move (the radar plan, Task 7).
+    isolations: Mutex<Vec<IsolateWatch>>,
+}
+
+/// Isolate's plan for a session, as last sent ([`SessionManager::isolate_check`]).
+#[derive(Debug, Clone)]
+struct IsolatePlanned {
+    plan_id: String,
+    name: String,
+}
+
+/// An Isolate's new tab `new`, for session `from`, watched until its link is seen in `folder`.
+struct IsolateWatch {
+    from: SessionId,
+    new: SessionId,
+    folder: std::path::PathBuf,
+    branch: String,
+    sink: Arc<Backlog>,
+    last: Option<kaava_ipc::IsolatePending>,
 }
 
 impl LinkHub {
@@ -1938,7 +1957,7 @@ impl LinkHub {
                     r.touched(id, &touches, claude_agent::clock::now_ms());
                 }
             }));
-            LinkHub { watch, spy, radar, links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default() }
+            LinkHub { watch, spy, radar, links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default() }
         })
     }
 
@@ -1958,7 +1977,9 @@ impl LinkHub {
                 store.submit(move |db| log_failure("a Claude tab's link", records::link_seen(db, &key, &conv, cwd.as_deref(), new_conversation)));
             }
         }
-        self.set(id, link);
+        self.set(id, link.clone());
+        // An Isolate's new tab: its link is the evidence (the radar plan, Task 7).
+        self.isolation_seen(id, &link);
         // A message held for a tab still starting (MC7's new tab) is checked again once it links
         // (or never will). `links` is not held here (see `Session::recipient`'s lock order).
         if let Some(map) = self.sessions.upgrade()
@@ -1975,6 +1996,57 @@ impl LinkHub {
         for b in listeners.iter() {
             b.send(kaava_ipc::ServerMsg::Link { session_id: id, link: link.clone() });
         }
+    }
+
+    // ---- Isolate's evidence (the radar plan, Task 7; radar/isolate.rs `evidence`) ----
+
+    /// Watches Isolate's new tab `w.new` for the move's evidence (and looks at its link now: it may
+    /// have linked already).
+    fn watch_isolation(&self, w: IsolateWatch) {
+        let new = w.new;
+        self.isolations.lock().unwrap().push(w);
+        let link = self.links.lock().unwrap().get(&new).cloned();
+        if let Some(link) = link {
+            self.isolation_seen(new, &link);
+        }
+    }
+
+    /// Tab `id`'s link changed: for an Isolate's new tab, `isolated` once it's inside its worktree,
+    /// else `isolate_pending` when the reason changes. A tab that will never link is let go.
+    fn isolation_seen(&self, id: SessionId, link: &AgentLink) {
+        use crate::radar::isolate::{Evidence, evidence};
+        let mut ws = self.isolations.lock().unwrap();
+        ws.retain_mut(|w| {
+            if w.sink.is_finished() {
+                return false;
+            }
+            if w.new != id {
+                return true;
+            }
+            match evidence(link.state, link.cwd.as_deref(), &w.folder) {
+                Evidence::Isolated => {
+                    w.sink.send(kaava_ipc::ServerMsg::Isolated { session_id: w.from, new_session_id: w.new, worktree: w.folder.to_string_lossy().into_owned(), branch: w.branch.clone() });
+                    false
+                }
+                Evidence::Pending(why) => {
+                    if w.last != Some(why) {
+                        w.last = Some(why);
+                        w.sink.send(kaava_ipc::ServerMsg::IsolatePending { session_id: w.from, new_session_id: Some(w.new), reason: why });
+                    }
+                    why != kaava_ipc::IsolatePending::NotLinked
+                }
+            }
+        });
+    }
+
+    /// Tab `id` ended: an Isolate's new tab not seen in its worktree is pending `ended`, and let go.
+    fn isolation_ended(&self, id: SessionId) {
+        self.isolations.lock().unwrap().retain(|w| {
+            if w.new == id {
+                w.sink.send(kaava_ipc::ServerMsg::IsolatePending { session_id: w.from, new_session_id: Some(w.new), reason: kaava_ipc::IsolatePending::Ended });
+            }
+            w.new != id
+        });
     }
 
     fn listen(&self, backlog: &Arc<Backlog>) {
@@ -2024,6 +2096,7 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
                 links.watch.untrack(id);
                 links.spy.ended(id);
                 links.radar.ended(id);
+                links.isolation_ended(id);
             }
             if let (Some(store), Some(key)) = (&s.store, &s.info.key) {
                 let key = key.clone();
@@ -2126,6 +2199,9 @@ pub struct SessionManager {
     policy: HiddenPolicy,
     /// Clients' peeks of sessions' screens (the Spy plan, Task 6).
     peeks: Arc<PeekTimers>,
+    /// Isolate's latest plan per session (the radar plan, Task 7), and the plans' counter.
+    isolate_plans: Mutex<HashMap<SessionId, IsolatePlanned>>,
+    isolate_seq: std::sync::atomic::AtomicU64,
     /// Tests: run between a composer check and its write, `sessions` locked (C1's race test).
     #[cfg(test)]
     between: Mutex<Option<BetweenHook>>,
@@ -2170,6 +2246,8 @@ impl SessionManager {
             worktree_unignored: Mutex::default(),
             scrollback_cap,
             policy,
+            isolate_plans: Mutex::default(),
+            isolate_seq: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             between: Mutex::default(),
         }
@@ -2577,7 +2655,7 @@ impl SessionManager {
     /// its `.gitignore` does not cover Claude Code's worktrees, and its user has not said no.
     pub fn spawn_isolated(&self, spec: SpawnSpec, words: &str) -> Result<(SessionInfo, Option<String>)> {
         let root = claude_agent::worktree::repo_root(&spec.cwd);
-        let info = self.spawn_linked(Program::Claude, spec, None, Some(words))?;
+        let info = self.spawn_linked(Program::Claude, spec, None, Some((None, words)))?;
         let ask = root.filter(|r| !claude_agent::worktree::ignored(r)).map(|r| r.to_string_lossy().into_owned()).filter(|r| {
             let key = r.to_lowercase();
             let declined = self.worktree_unignored.lock().unwrap().contains(&key);
@@ -2615,15 +2693,16 @@ impl SessionManager {
     }
 
     /// As [`Self::spawn`]; a Claude tab whose conversation is `known` (a Resume) is linked to it from
-    /// the start (L7); `isolate` (the user's words): an isolated session ([`Self::spawn_isolated`]).
-    fn spawn_linked(&self, program: Program, mut spec: SpawnSpec, known: Option<(String, Option<String>)>, isolate: Option<&str>) -> Result<SessionInfo> {
+    /// the start (L7); `isolate` (the user's words): an isolated session ([`Self::spawn_isolated`]),
+    /// its worktree named for this session, or for the session given (Isolate's: the radar plan, Task 7).
+    fn spawn_linked(&self, program: Program, mut spec: SpawnSpec, known: Option<(String, Option<String>)>, isolate: Option<(Option<SessionId>, &str)>) -> Result<SessionInfo> {
         (spec.cols, spec.rows) = session_size(spec.cols, spec.rows)?;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         // An isolated session: its worktree checked and named for this id, and the one flag Kaava
         // adds (worktree.rs `args`, exactly `--worktree <name>`).
         let worktree = match isolate {
-            Some(words) => {
-                let plan = claude_agent::worktree::plan(&spec.cwd, id, words, spec.env.as_ref()).map_err(|r| anyhow!("{r}"))?;
+            Some((named, words)) => {
+                let plan = claude_agent::worktree::plan(&spec.cwd, named.unwrap_or(id), words, spec.env.as_ref()).map_err(|r| anyhow!("{r}"))?;
                 spec.args = claude_agent::worktree::args(&plan.name);
                 Some(claude_agent::worktree::info(&plan.name))
             }
@@ -3349,6 +3428,130 @@ impl SessionManager {
     /// Whether Kaava holds session `id`'s messages (the controller's playbook runner reads it, M2).
     pub fn is_held(&self, id: SessionId) -> bool {
         self.sessions.lock().unwrap().get(&id).is_some_and(|s| s.info.held == Some(true))
+    }
+
+    // ---- The radar's Isolate (docs/plans/2026-11-27-collision-radar.md, Task 7; radar/isolate.rs) ----
+
+    /// What Isolate's checks read of session `id`, and the folder it works in (its link's, else its
+    /// start folder). `None`: no such session.
+    fn isolate_facts(&self, id: SessionId) -> Option<(crate::radar::isolate::Facts, Option<String>, (u16, u16))> {
+        let link = self.link_of(id);
+        let mut map = self.sessions.lock().unwrap();
+        let s = map.get_mut(&id)?;
+        let (facts, _) = s.settler.settled();
+        let idle = timeline::capture::phase(facts.title.as_deref(), facts.cursor_hidden) == Some(timeline::capture::Phase::Idle);
+        let size = s.with_engine("isolate", |e| (e.term().columns() as u16, e.term().screen_lines() as u16)).unwrap_or(s.restored_size);
+        let folder = link.as_ref().and_then(|l| l.cwd.clone()).or_else(|| s.info.cwd.clone());
+        let f = crate::radar::isolate::Facts {
+            program: s.info.program,
+            alive: s.info.alive,
+            link: link.as_ref().map(|l| l.state),
+            conversation: link.and_then(|l| l.conversation_id),
+            isolated: s.info.worktree.is_some(),
+            idle,
+        };
+        Some((f, folder, size))
+    }
+
+    /// **Isolate's preview** ([`kaava_ipc::ClientMsg::IsolateCheck`]): the checks, the rung, the
+    /// worktree's name and branch, the uncommitted files, and the prompt (rung 3's, from the brief),
+    /// as `isolate_plan`; or `isolate_refused` with why. Starts nothing, types nothing, writes
+    /// nothing; reads the transcript (the brief) and runs only git's read-only allow-list.
+    pub fn isolate_check(&self, id: SessionId) -> kaava_ipc::ServerMsg {
+        use crate::radar::isolate;
+        use kaava_ipc::{IsolateRefusal as R, ServerMsg};
+        let refuse = |reason, detail: Option<String>| ServerMsg::IsolateRefused { session_id: id, reason, detail };
+        let Some((facts, folder, _)) = self.isolate_facts(id) else { return refuse(R::NoSession, None) };
+        if let Err(r) = isolate::check(&facts) {
+            return refuse(r, None);
+        }
+        let Some(folder) = folder else { return refuse(R::NotARepo, None) };
+        let plan = match claude_agent::worktree::plan(std::path::Path::new(&folder), id, "", None) {
+            Ok(p) => p,
+            Err(e) => return refuse(isolate::refused(&e), Some(e.to_string())),
+        };
+        let Some(rung) = isolate::choose(isolate::RUNGS, &facts) else { return refuse(R::NoRung, None) };
+        // The files it left uncommitted (unknown counts as uncommitted: the status may be late).
+        let files: Vec<kaava_ipc::IsolateFile> =
+            self.links.radar.touched_files(id).into_iter().filter(|f| f.dirty != Some(false)).map(|f| kaava_ipc::IsolateFile { path: f.path, also_by: f.also_by }).collect();
+        let brief = self.brief(id).ok();
+        let (base, _) = crate::git::head_and_branch(&plan.root);
+        let branch = claude_agent::worktree::branch(&plan.name);
+        let (from, name_of) = (format!("S{id:02}"), |s: SessionId| format!("S{s:02}"));
+        let prompt = isolate::prompt(&isolate::PromptFacts {
+            from: &from,
+            shared: &folder,
+            name: &plan.name,
+            branch: &branch,
+            last_prompt: brief.as_ref().and_then(|b| b.last_prompt.as_deref()),
+            files: &files,
+            name_of: &name_of,
+        });
+        let plan_id = format!("{id}-{}", self.isolate_seq.fetch_add(1, Ordering::SeqCst));
+        let worktree = claude_agent::worktree::folder(&plan.root, &plan.name).to_string_lossy().into_owned();
+        self.isolate_plans.lock().unwrap().insert(id, IsolatePlanned { plan_id: plan_id.clone(), name: plan.name.clone() });
+        ServerMsg::IsolatePlan { session_id: id, plan_id, rung, name: plan.name, branch, base, folder: worktree, shared: folder, files, prompt }
+    }
+
+    /// **Isolate** ([`kaava_ipc::ClientMsg::Isolate`]), rung 3, on the user's click in the
+    /// preview: the checks again, then a fresh `claude --worktree <name>` in the session's folder
+    /// (`worktree.rs` builds the flag; nothing else is added), whose first message is `prompt`
+    /// exactly as the user left it, held by the composer until the new tab is linked and Idle
+    /// (MC7, then MC2). To `sink`: `spawned`, `isolate_pending` (`starting`), the prompt's receipts
+    /// (id `isolate-<plan id>`), then `isolated` once the new tab's link is seen in its worktree
+    /// (or `isolate_pending` with why not). The old session is left exactly as it is. A plan that
+    /// isn't the latest, or whose name was taken since, is refused `stale`; a refusal starts nothing.
+    pub fn isolate(&self, id: SessionId, plan_id: &str, prompt: &str, sink: &Arc<Backlog>) -> Result<()> {
+        use crate::radar::isolate;
+        use kaava_ipc::{IsolateRefusal as R, ServerMsg};
+        let refuse = |reason, detail: Option<String>| _ = sink.send(ServerMsg::IsolateRefused { session_id: id, reason, detail });
+        let planned = self.isolate_plans.lock().unwrap().get(&id).cloned();
+        let Some(planned) = planned.filter(|p| p.plan_id == plan_id) else {
+            refuse(R::Stale, None);
+            return Ok(());
+        };
+        // The prompt as the user left it, checked as the composer will (nothing starts for a bad one).
+        compose::paste(prompt).map_err(|e| anyhow!("isolate: {e}"))?;
+        let Some((facts, folder, (cols, rows))) = self.isolate_facts(id) else {
+            refuse(R::NoSession, None);
+            return Ok(());
+        };
+        if let Err(r) = isolate::check(&facts) {
+            refuse(r, None);
+            return Ok(());
+        }
+        let Some(folder) = folder else {
+            refuse(R::NotARepo, None);
+            return Ok(());
+        };
+        let spec = crate::programs::spawn_spec(Program::Claude, Some(folder.clone()), cols.max(20), rows.max(5)).map_err(|e| anyhow!(e))?;
+        match claude_agent::worktree::plan(std::path::Path::new(&folder), id, "", spec.env.as_ref()) {
+            Ok(p) if p.name == planned.name => {}
+            Ok(_) => {
+                refuse(R::Stale, None);
+                return Ok(());
+            }
+            Err(e) => {
+                refuse(isolate::refused(&e), Some(e.to_string()));
+                return Ok(());
+            }
+        }
+        self.isolate_plans.lock().unwrap().remove(&id);
+        let root = claude_agent::worktree::repo_root(std::path::Path::new(&folder)).unwrap_or_default();
+        let info = self.spawn_linked(Program::Claude, spec, None, Some((Some(id), "")))?;
+        let new = info.session_id;
+        let worktree = info.worktree.clone().unwrap_or_else(|| claude_agent::worktree::info(&planned.name));
+        sink.send(ServerMsg::Spawned { session: info });
+        sink.send(ServerMsg::IsolatePending { session_id: id, new_session_id: Some(new), reason: kaava_ipc::IsolatePending::Starting });
+        self.links.watch_isolation(IsolateWatch {
+            from: id,
+            new,
+            folder: claude_agent::worktree::folder(&root, &worktree.name),
+            branch: worktree.branch,
+            sink: Arc::clone(sink),
+            last: Some(kaava_ipc::IsolatePending::Starting),
+        });
+        self.compose(&format!("isolate-{plan_id}"), &[new], prompt, true, sink)
     }
 
     #[cfg(test)]

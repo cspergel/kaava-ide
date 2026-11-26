@@ -31,4 +31,4 @@ pub use peek::{FEATURE_PEEK, MAX_PEEK_FPS, MAX_PEEKS, PeekColour, PeekRun, PeekS
 // The composer (its own block: the controller plan, M1.1).
 pub use compose::{FEATURE_COMPOSE, MAX_COMPOSE_BYTES, MAX_COMPOSE_ID, MAX_RECIPIENTS, ReceiptReason, ReceiptState};
 // The collision radar's actions (its own block: docs/plans/2026-11-27-collision-radar.md, Tasks 6-7).
-pub use actions::FEATURE_INTERRUPT;
+pub use actions::{FEATURE_INTERRUPT, FEATURE_ISOLATE, IsolateFile, IsolatePending, IsolateRefusal, IsolateRung};

@@ -168,11 +168,34 @@ describe("main.ts's Interrupt and Hold", () => {
     expect(ws.acts()).toEqual([]);
   });
 
+  it('Isolate (Task 7): the banner opens the popover, which asks for the plan; only its own click sends `isolate`', async () => {
+    const ws = await colliding(['collisions', 'interrupt', 'isolate', 'signals']);
+    const iso = (): string[] => ws.sent.filter((m) => String(m.type).startsWith('isolate')).map((m) => `${m.type} ${m.session_id}${m.plan_id ? ` ${m.plan_id}` : ''}`);
+    await settle(600);
+    expect(iso()).toEqual([]);
+    (await until(() => button(strip()!, 'Isolate this session'), 'Isolate button')).click();
+    expect(iso()).toEqual(['isolate_check 2']);
+    const plan = (await import('../../../crates/kaava-ipc/fixtures/radar_actions_msgs.json')).default.server.find((f) => f.name === 'isolate_plan')!.json;
+    ws.receive({ ...plan, session_id: 2, plan_id: '2-0' });
+    const pop = await until(() => document.querySelector<HTMLElement>('#overlays .iso-pop'), 'Isolate popover');
+    await until(() => button(pop, 'Isolate S02 · Claude'), 'Isolate S02 button');
+    expect(iso()).toEqual(['isolate_check 2']);
+    button(pop, 'Isolate S02 · Claude')!.click();
+    expect(iso()).toEqual(['isolate_check 2', 'isolate 2 2-0']);
+    expect(ws.sent.at(-1)!.prompt).toBe(plan.prompt);
+    // Its prompt's receipts reach the popover; `isolated` only from the evidence.
+    ws.receive({ type: 'receipt', id: 'isolate-2-0', session_id: 5, state: 'sent' });
+    await until(() => /Its prompt was sent/.test(document.querySelector('#overlays .iso-pop')?.textContent ?? ''), 'receipt shown');
+    ws.receive({ type: 'isolated', session_id: 2, new_session_id: 5, worktree: 'C:\\x', branch: 'worktree-kaava-s02' });
+    await until(() => /own copy on worktree-kaava-s02/.test(document.querySelector('#overlays .iso-pop')?.textContent ?? ''), 'isolated shown');
+  });
+
   it('offers neither without the `interrupt` feature', async () => {
     const ws = await colliding(['collisions', 'signals']);
     await settle(600);
     expect(button(strip()!, 'Interrupt S03 · Claude')).toBeUndefined();
     expect(button(strip()!, 'Hold')).toBeUndefined();
+    expect(button(strip()!, 'Isolate this session')).toBeUndefined();
     expect(ws.acts()).toEqual([]);
   });
 });

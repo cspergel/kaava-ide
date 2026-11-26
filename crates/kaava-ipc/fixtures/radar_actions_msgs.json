@@ -2,12 +2,20 @@
   "client": [
     { "name": "interrupt",        "json": { "type": "interrupt", "session_id": 3 } },
     { "name": "set_hold",         "json": { "type": "set_hold", "session_id": 3, "on": true } },
-    { "name": "release",          "json": { "type": "set_hold", "session_id": 4294967295, "on": false } }
+    { "name": "release",          "json": { "type": "set_hold", "session_id": 4294967295, "on": false } },
+    { "name": "isolate_check",    "json": { "type": "isolate_check", "session_id": 3 } },
+    { "name": "isolate",          "json": { "type": "isolate", "session_id": 3, "plan_id": "3-0", "prompt": "You're continuing the work of another Claude Code session (S03).\nEdit only files inside your worktree." } }
   ],
   "server": [
     { "name": "interrupted",      "json": { "type": "interrupted", "session_id": 3 } },
     { "name": "interrupt_refused", "json": { "type": "interrupt_refused", "session_id": 2, "reason": "not_working" } },
     { "name": "receipt_on_hold",  "json": { "type": "receipt", "id": "m1", "session_id": 3, "state": "held", "reason": "on_hold" } },
-    { "name": "spawned_held",     "json": { "type": "spawned", "session": { "session_id": 3, "title": "S03 · Claude Code", "program": "claude", "alive": true, "exit_code": null, "held": true } } }
+    { "name": "spawned_held",     "json": { "type": "spawned", "session": { "session_id": 3, "title": "S03 · Claude Code", "program": "claude", "alive": true, "exit_code": null, "held": true } } },
+    { "name": "isolate_plan",     "json": { "type": "isolate_plan", "session_id": 3, "plan_id": "3-0", "rung": "fresh_with_brief", "name": "kaava-s03", "branch": "worktree-kaava-s03", "base": "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0", "folder": "C:\\Work\\App\\.claude\\worktrees\\kaava-s03", "shared": "C:\\Work\\App", "files": [ { "path": "C:\\Work\\App\\src\\reader\\progress.ts", "also_by": [2] }, { "path": "C:\\Work\\App\\src\\reader\\tests.ts" } ], "prompt": "You're continuing the work of another Claude Code session (S03)." } },
+    { "name": "isolate_plan_bare", "json": { "type": "isolate_plan", "session_id": 4, "plan_id": "4-1", "rung": "fresh_with_brief", "name": "kaava-s04", "branch": "worktree-kaava-s04", "folder": "C:\\Work\\App\\.claude\\worktrees\\kaava-s04", "shared": "C:\\Work\\App", "files": [], "prompt": "Pick up the request from here." } },
+    { "name": "isolate_refused",  "json": { "type": "isolate_refused", "session_id": 3, "reason": "synced", "detail": "not isolated: the repository is in a folder OneDrive syncs, which breaks worktrees" } },
+    { "name": "isolate_refused_stale", "json": { "type": "isolate_refused", "session_id": 3, "reason": "stale" } },
+    { "name": "isolated",         "json": { "type": "isolated", "session_id": 3, "new_session_id": 5, "worktree": "C:\\Work\\App\\.claude\\worktrees\\kaava-s03", "branch": "worktree-kaava-s03" } },
+    { "name": "isolate_pending",  "json": { "type": "isolate_pending", "session_id": 3, "new_session_id": 5, "reason": "elsewhere" } }
   ]
 }

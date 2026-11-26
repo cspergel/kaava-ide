@@ -21,6 +21,8 @@ import { bannerWords, type BannerWords, type Namer } from '../state/collisionWor
 import type { SessionId } from '../state/status';
 import { adoptCss } from './adopt-css';
 import css from './collision.css?inline';
+// The Isolate popover (Task 7) lives in this chunk too.
+export { isolateTake, openIsolate } from './IsolatePopover';
 
 // A lazy chunk: its CSS as text, added once (./adopt-css.ts; a plain CSS import is dropped from the build).
 adoptCss('collision', css);

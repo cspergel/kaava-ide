@@ -47,7 +47,7 @@ import { effect } from '@preact/signals';
 import { FEATURE_COLLISIONS, NO_COLLISIONS, collisionFeed, collisionMsg, hasBanner, type Banner, type CollisionActions } from './state/collisions';
 import { CollisionStrips } from './ui/collisionStrip';
 // The radar's actions (its plan, Task 6): Interrupt and Hold.
-import { FEATURE_INTERRUPT } from './state/collisions';
+import { FEATURE_INTERRUPT, FEATURE_ISOLATE } from './state/collisions';
 import { INTERRUPT_ASK_KEY, asksFirst, radarActionMsg, refusedWords } from './state/radarActions';
 import { signal } from '@preact/signals';
 import { clockTime } from './ui/names';
@@ -1886,6 +1886,15 @@ function onServer(m: ServerMsg): void {
     // The composer (FEATURE_COMPOSE; the controller plan, M1.3).
     case 'receipt':
       store.composer.receipt(m);
+      // Isolate's prompt (Task 7): its receipts to the popover too.
+      if (m.id.startsWith('isolate-')) bannerChunk?.isolateTake(m);
+      break;
+    // The radar's Isolate (FEATURE_ISOLATE; its plan, Task 7): the popover's.
+    case 'isolate_plan':
+    case 'isolate_refused':
+    case 'isolated':
+    case 'isolate_pending':
+      bannerChunk?.isolateTake(m);
       break;
     // The radar's Interrupt (FEATURE_INTERRUPT; its plan, Task 6): the screen says "Interrupted";
     // a refusal says why, nothing having been typed.
@@ -2344,7 +2353,24 @@ const collisionActions: CollisionActions = {
   // The radar's actions (Task 6; state/radarActions.ts). Each from a click only (CR6).
   interrupt: (id) => askThenInterrupt(id),
   hold: (id, on) => setHold(id, on),
+  // Isolate (Task 7): the popover in the banner's chunk; nothing starts before its own click.
+  isolate: (id) => openIsolatePopover(id),
 };
+
+/** Isolate this session (the radar plan, Task 7): the popover asks for the plan and shows it. */
+function openIsolatePopover(id: SessionId): void {
+  if (link !== 'open' || !features.includes(FEATURE_ISOLATE)) return;
+  const from = document.activeElement instanceof HTMLElement && document.activeElement.closest('.collision-strip') ? rectOf(document.activeElement) : null;
+  bannerChunk?.openIsolate(id, from, {
+    send: (m) => send(m),
+    name: sessionTitle,
+    interrupt: features.includes(FEATURE_INTERRUPT) ? (s) => askThenInterrupt(s) : undefined,
+    closeTab: (s) => {
+      const t = tabs.get(s);
+      if (t) closeTab(t);
+    },
+  });
+}
 
 // ---- The radar's Interrupt and Hold (its plan, Task 6; state/radarActions.ts) ----
 /** Sessions whose Interrupt the user confirmed once (Q9: asked once per session). */

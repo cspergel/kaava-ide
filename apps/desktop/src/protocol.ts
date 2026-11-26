@@ -97,7 +97,7 @@ import { parsePeek, type PeekClientMsg, type PeekMsg } from './peek';
 // The composer (FEATURE_COMPOSE): compose.ts.
 import { parseReceipt, type ComposeClientMsg, type ReceiptMsg } from './compose';
 // The radar's actions (FEATURE_INTERRUPT): state/radarActions.ts.
-import { parseRadarActionMsg, type RadarActionClientMsg, type RadarActionServerMsg } from './state/radarActions';
+import { parseIsolateMsg, parseRadarActionMsg, type IsolateClientMsg, type IsolateServerMsg, type RadarActionClientMsg, type RadarActionServerMsg } from './state/radarActions';
 
 export type SessionId = number;
 export type Program = 'claude' | 'shell';
@@ -210,7 +210,9 @@ export type ClientMsg =
   // The composer (FEATURE_COMPOSE): compose.ts.
   | ComposeClientMsg
   // The radar's actions (FEATURE_INTERRUPT): state/radarActions.ts.
-  | RadarActionClientMsg;
+  | RadarActionClientMsg
+  // The radar's Isolate (FEATURE_ISOLATE): state/radarActions.ts.
+  | IsolateClientMsg;
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
@@ -244,7 +246,9 @@ export type ServerMsg =
   // The composer (FEATURE_COMPOSE): compose.ts.
   | ReceiptMsg
   // The radar's actions (FEATURE_INTERRUPT): state/radarActions.ts.
-  | RadarActionServerMsg;
+  | RadarActionServerMsg
+  // The radar's Isolate (FEATURE_ISOLATE): state/radarActions.ts.
+  | IsolateServerMsg;
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
@@ -522,6 +526,12 @@ export function parseServerMsg(text: string): ServerMsg | null {
     case 'interrupted':
     case 'interrupt_refused':
       return parseRadarActionMsg(m);
+    // The radar's Isolate (FEATURE_ISOLATE): state/radarActions.ts.
+    case 'isolate_plan':
+    case 'isolate_refused':
+    case 'isolated':
+    case 'isolate_pending':
+      return parseIsolateMsg(m);
     default:
       return null;
   }

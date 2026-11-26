@@ -17,6 +17,7 @@
 
 pub mod disk;
 pub mod index;
+pub mod isolate;
 pub mod model;
 pub mod path_key;
 pub mod status;
