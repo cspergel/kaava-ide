@@ -12,7 +12,7 @@
 //   tabs?") and the second sends; a group picked as such sends at once. A recipient in a Watch-only
 //   pane is skipped here, never sent to the supervisor. Nothing is ever sent but by the user's
 //   Enter or click (the plan's hard rule).
-import { computed, signal, type ReadonlySignal, type Signal } from '@preact/signals';
+import { computed, effect, signal, type ReadonlySignal, type Signal } from '@preact/signals';
 import { composeMsg, FEATURE_COMPOSE, MAX_RECIPIENTS, type ComposeClientMsg, type ReceiptMsg, type ReceiptReason, type ReceiptState } from '../compose';
 import type { SessionFacts } from './store';
 import type { SessionState, SessionView } from './status';
@@ -100,6 +100,23 @@ export interface Composer {
   sendNow(session: number): void;
   /** A receipt from the supervisor. */
   receipt(m: ReceiptMsg): void;
+  /** Start (M1.4) is open over the field. */
+  startOpen: Signal<boolean>;
+  /** Where the field's caret goes after a Start chip filled it (null: where it is). */
+  caret: Signal<number | null>;
+  /** A new Claude tab was asked for this message and has not appeared yet (MC7). */
+  awaitingTab: Signal<boolean>;
+  /**
+   * A Start chip (M1.4): the field takes its text (`caret`: where the user's words go) and Mode,
+   * To the project's lead tab (the Claude tab with the lowest chip). Nothing is sent.
+   */
+  play(p: { mode: Mode; text: string; caret: number }): void;
+  /**
+   * "Start a new Claude tab for this" (MC7): `spawn` starts a plain Claude tab (the user's click),
+   * and To becomes that tab once it appears. Its message, when the user sends it, is held by the
+   * supervisor until the tab is linked and Idle.
+   */
+  newTab(spawn: () => void): void;
   /** main.ts: how to send, and the welcome's features (both again at each reconnect). */
   connect(send: ((m: ComposeClientMsg) => void) | null, features: readonly string[]): void;
 }
@@ -139,10 +156,25 @@ export function createComposer(src: Sources): Composer {
   const confirming = signal(false);
   const sent = signal<{ id: string; receipts: ReadonlyMap<number, Receipt> } | null>(null);
   const ready = signal(false);
+  const startOpen = signal(false);
+  const caret = signal<number | null>(null);
+  const awaitingTab = signal(false);
+  /** The Claude tabs there were when a new one was asked for. */
+  let before = new Set<number>();
+  // The new tab, once it appears: the message's one recipient. Runs only while one is awaited.
+  effect(() => {
+    if (!awaitingTab.value) return;
+    const fresh = claudeTabs(src).find((f) => !before.has(f.id));
+    if (!fresh) return;
+    awaitingTab.value = false;
+    to.value = [fresh.id];
+    group.value = null;
+  });
   let send: ((m: ComposeClientMsg) => void) | null = null;
   const words = computed(() => applyMode(text.value, mode.value, 'ask').trim());
   const blocked = computed<string | null>(() => {
     if (!ready.value) return 'The supervisor can’t take messages';
+    if (awaitingTab.value) return 'The new Claude tab is starting…';
     if (to.value.length === 0) return 'Pick who it goes to';
     if (words.value.length === 0) return 'Nothing to send yet';
     return null;
@@ -155,7 +187,25 @@ export function createComposer(src: Sources): Composer {
     sent.value = { id: s.id, receipts };
   };
   const c: Composer = {
-    open, to, group, mode, text, confirming, sent, ready, blocked,
+    open, to, group, mode, text, confirming, sent, ready, blocked, startOpen, caret, awaitingTab,
+    play(p) {
+      const lead = claudeTabs(src)[0];
+      to.value = lead ? [lead.id] : [];
+      group.value = null;
+      mode.value = p.mode;
+      text.value = p.text;
+      caret.value = p.caret;
+      confirming.value = false;
+      startOpen.value = false;
+    },
+    newTab(spawn) {
+      before = new Set(src.sessions.peek().map((f) => f.id));
+      to.value = [];
+      group.value = null;
+      awaitingTab.value = true;
+      startOpen.value = false;
+      spawn();
+    },
     summon(initial) {
       if (initial) {
         to.value = initial.slice(0, MAX_RECIPIENTS);
@@ -172,6 +222,7 @@ export function createComposer(src: Sources): Composer {
     close() {
       open.value = false;
       confirming.value = false;
+      startOpen.value = false;
     },
     setMode(m) {
       text.value = applyMode(text.peek(), mode.peek(), m);

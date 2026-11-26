@@ -1369,8 +1369,9 @@ function appAction(action: AppAction): void {
     if (to !== null) typeInPane(to);
     return;
   }
-  if (action === 'compose') {
+  if (action === 'compose' || action === 'start') {
     store.composer.summon();
+    if (action === 'start') store.composer.startOpen.value = true;
     return;
   }
   if (action === 'attention') {

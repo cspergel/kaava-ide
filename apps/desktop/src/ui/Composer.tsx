@@ -13,7 +13,7 @@
 // - The receipt row: each recipient's chip, name and receipt; a held one can be cancelled or sent
 //   now. It stays, the field closed, until the field is summoned again or it is dismissed.
 import type { JSX } from 'preact';
-import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { chipColour } from '../state/chips';
 import { GROUP_LABEL, MODE_LABEL, MODES, claudeTabs, receiptWords, type Group, type Mode } from '../state/compose';
 import type { Actions, Rect, Store } from '../state/store';
@@ -84,16 +84,52 @@ export function ToPicker({ store, anchor, onClose }: { store: Store; anchor: Rec
   );
 }
 
+type StartComponent = typeof import('./Start').Start;
+let start: StartComponent | null = null;
+
+/** Start's popover, from its own chunk (M1.4), loaded the first time it opens. */
+function LazyStart(props: Parameters<StartComponent>[0]): JSX.Element | null {
+  const [S, setS] = useState<StartComponent | null>(() => start);
+  useEffect(() => {
+    if (S) return;
+    let live = true;
+    void import('./Start').then((m) => {
+      start = m.Start;
+      if (live) setS(() => m.Start);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return S ? <S {...props} /> : null;
+}
+
 export function Composer({ store, actions }: Props): JSX.Element | null {
   const c = store.composer;
   const area = useRef<HTMLTextAreaElement>(null);
+  const startBtn = useRef<HTMLButtonElement>(null);
   const [picker, setPicker] = useState<Rect | null>(null);
   style(document);
   const open = c.open.value;
-  // The keyboard to the field each time it is summoned.
+  const to = c.to.value;
+  // The keyboard to the field each time it is summoned, and when the new tab it waited for
+  // appears (its tab took the keyboard as it opened).
   useLayoutEffect(() => {
     if (open) area.current?.focus();
-  }, [open]);
+  }, [open, to]);
+  // Start hangs from its button, once the button is on the page (Ctrl+Shift+S opens both at once).
+  const startOpen = c.startOpen.value;
+  const [startAt, setStartAt] = useState<Rect | null>(null);
+  useLayoutEffect(() => setStartAt(startOpen && open && startBtn.current ? rectOf(startBtn.current) : null), [startOpen, open]);
+  // A Start chip's text: the caret where the user's words go.
+  const caret = c.caret.value;
+  useLayoutEffect(() => {
+    const a = area.current;
+    if (caret === null || !a) return;
+    a.focus();
+    a.setSelectionRange(caret, caret);
+    c.caret.value = null;
+  }, [caret]);
   const back = (): void => {
     c.close();
     actions.focusTerminal();
@@ -119,6 +155,10 @@ export function Composer({ store, actions }: Props): JSX.Element | null {
       {open && (
         <div class="cmp-field" role="group" aria-label="Message team">
           <div class="cmp-head">
+            <button type="button" class="btn btn-ghost" ref={startBtn} data-opens="start" aria-haspopup="menu" aria-expanded={startOpen} onClick={() => (c.startOpen.value = !c.startOpen.peek())}>
+              Start ▾
+            </button>
+            <span class="cmp-sep" />
             <span class="cmp-lbl">To:</span>
             {c.to.value.map((id) => {
               const w = who(store, id);
@@ -171,6 +211,17 @@ export function Composer({ store, actions }: Props): JSX.Element | null {
             </p>
           ) : (
             blocked !== null && c.text.value.trim() !== '' && <p class="cmp-note">{blocked}</p>
+          )}
+          {startAt && (
+            <LazyStart
+              store={store}
+              actions={actions}
+              anchor={startAt}
+              onClose={(r) => {
+                c.startOpen.value = false;
+                if (r !== 'outside') area.current?.focus();
+              }}
+            />
           )}
           {picker && (
             <ToPicker

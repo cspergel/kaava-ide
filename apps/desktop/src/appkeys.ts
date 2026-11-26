@@ -18,6 +18,8 @@ export type AppAction =
   | 'attention'
   /** Ctrl+Shift+Enter: the composer, "Message team" (the controller plan, M1.3; DESIGN §3). */
   | 'compose'
+  /** Ctrl+Shift+S: Start, the one-step playbooks, in the composer (the controller plan, M1.4; DESIGN §5). */
+  | 'start'
   /** Alt+Shift+Plus / Alt+Shift+Minus: a split side by side / stacked (WT's splitPane, Task 15). */
   | 'splitSide'
   | 'splitStacked'
@@ -40,6 +42,7 @@ export interface AppKeyContext {
 const VK_TAB = 0x09;
 const VK_J = 0x4a;
 const VK_RETURN = 0x0d;
+const VK_S = 0x53;
 /** The `=`/`+` and `-`/`_` keys (VK_OEM_PLUS, VK_OEM_MINUS): WT's "plus" and "minus". */
 const VK_OEM_PLUS = 0xbb;
 const VK_OEM_MINUS = 0xbd;
@@ -59,6 +62,7 @@ export function appKey(ev: KeyLike, ctx: AppKeyContext): AppAction | null {
   if (ev.keyCode === VK_TAB && m === 'CS') return 'prevTab';
   if (ev.keyCode === VK_J && m === 'CS') return 'attention';
   if (ev.keyCode === VK_RETURN && m === 'CS') return 'compose';
+  if (ev.keyCode === VK_S && m === 'CS') return 'start';
   if (ev.keyCode === VK_OEM_PLUS && m === 'SA') return 'splitSide';
   if (ev.keyCode === VK_OEM_MINUS && m === 'SA') return 'splitStacked';
   if (ctx.split && m === 'A') return ARROWS[ev.keyCode] ?? (ev.keyCode >= 0x31 && ev.keyCode <= 0x34 ? (`inPane${ev.keyCode - 0x30}` as AppAction) : null);
