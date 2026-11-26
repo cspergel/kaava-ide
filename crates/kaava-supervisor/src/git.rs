@@ -11,8 +11,11 @@
 //!   built-in daemon for status polling; a brief runs git a few times, so it is simply off);
 //!   `GIT_TERMINAL_PROMPT=0` and a null stdin, so git never waits for an answer;
 //! - is one of an allow-list ([`Call`]): `rev-parse HEAD`, `symbolic-ref`, `log`, `diff-index
-//!   --stat` (no external diff, no textconv), `status --porcelain=v2`. A revision it is given must
-//!   be a full hex object id, so nothing reaches git as an option.
+//!   --stat` (no external diff, no textconv), `status --porcelain=v2`, and for the repo watcher
+//!   (`repo/`) `rev-parse` of where a folder's repository is and `check-ignore --stdin`. A revision
+//!   it is given must be a full hex object id, so nothing reaches git as an option. Nothing that
+//!   writes is in it: no `fetch`, `pull`, `gc`, `maintenance`, `stash` or `config` (a test holds
+//!   every call's subcommand to [`SUBCOMMANDS`]).
 //!
 //! Never porcelain `git diff` against the worktree: when it finds files whose stat info is stale
 //! but whose content is unchanged (after a checkout, a build, an editor's save), it rewrites
@@ -22,10 +25,14 @@
 
 use std::{
     ffi::OsString,
+    io::Write,
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 /// A read Kaava may make.
@@ -41,7 +48,17 @@ pub enum Call {
     DiffStat { base: String },
     /// `status --porcelain=v2 --branch`.
     Status,
+    /// `rev-parse --path-format=absolute --show-toplevel --git-dir --git-common-dir`: where the
+    /// repository of a folder is (its worktree's root, that worktree's own git folder, and the
+    /// common one), a line each. Fails outside a worktree.
+    Where,
+    /// `check-ignore --stdin -z`: which of the paths written to it (NUL-separated) the repository
+    /// ignores, NUL-separated. It exits 1 when it ignores none.
+    CheckIgnore,
 }
+
+/// Every subcommand a [`Call`] may run (the allow-list, held by a test).
+pub const SUBCOMMANDS: [&str; 6] = ["rev-parse", "symbolic-ref", "log", "diff-index", "status", "check-ignore"];
 
 /// The flags every call gets, before its subcommand.
 pub const SAFE: [&str; 7] = ["--no-optional-locks", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.fsmonitor=false"];
@@ -59,9 +76,30 @@ impl Call {
             Call::Log { base, max } if rev(base) => vec!["log".into(), "--no-color".into(), "--format=%h %s".into(), format!("-n{max}"), format!("{base}..HEAD"), "--".into()],
             Call::DiffStat { base } if rev(base) => vec!["diff-index".into(), "--no-color".into(), "--no-ext-diff".into(), "--no-textconv".into(), "--stat".into(), base.clone(), "--".into()],
             Call::Status => vec!["status".into(), "--porcelain=v2".into(), "--branch".into()],
+            Call::Where => vec!["rev-parse".into(), "--path-format=absolute".into(), "--show-toplevel".into(), "--git-dir".into(), "--git-common-dir".into()],
+            Call::CheckIgnore => vec!["check-ignore".into(), "--stdin".into(), "-z".into()],
             Call::Log { .. } | Call::DiffStat { .. } => return None,
         })
     }
+
+    /// It reads a list from its standard input (every other call gets a null one).
+    fn takes_input(&self) -> bool {
+        matches!(self, Call::CheckIgnore)
+    }
+
+    /// Whether exit code `code` is an answer: 0, and for `check-ignore` also 1 ("none ignored").
+    fn answered(&self, code: Option<i32>) -> bool {
+        code == Some(0) || (matches!(self, Call::CheckIgnore) && code == Some(1))
+    }
+}
+
+/// Git processes [`output`] has started in this process: the repo watcher's spawn counter (B2,
+/// "at most one per worktree per 5 minutes").
+static SPAWNS: AtomicU64 = AtomicU64::new(0);
+
+/// How many git processes this process has run through [`output`] (and so [`read`]).
+pub fn spawns() -> u64 {
+    SPAWNS.load(Ordering::Relaxed)
 }
 
 /// The command for `call` in the repository at `repo` (the seam the tests look at), with `git` the
@@ -71,7 +109,7 @@ pub fn command(git: &Path, repo: &Path, call: &Call) -> Option<Command> {
     let mut c = Command::new(git);
     c.args(SAFE).arg("-C").arg(repo).args(args);
     c.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0");
-    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    c.stdin(if call.takes_input() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null());
     c.creation_flags(CREATE_NO_WINDOW);
     Some(c)
 }
@@ -95,10 +133,25 @@ pub fn git_exe() -> Option<&'static Path> {
     .as_deref()
 }
 
+/// Runs `call` in `repo`, with `input` on its standard input for a call that takes one (a few KiB
+/// at most: it is written whole before the output is read): its output, or `None` (no git, not a
+/// repository, an error).
+pub fn output(repo: &Path, call: &Call, input: &[u8]) -> Option<Vec<u8>> {
+    let mut cmd = command(git_exe()?, repo, call)?;
+    SPAWNS.fetch_add(1, Ordering::Relaxed);
+    let mut child = cmd.spawn().ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // A failed write (git ended early) leaves the answer to its exit code.
+        let _ = stdin.write_all(input);
+    }
+    let out = child.wait_with_output().ok()?;
+    call.answered(out.status.code()).then_some(out.stdout)
+}
+
 /// Runs `call` in `repo`: its output's lines, or `None` (no git, not a repository, an error).
 pub fn read(repo: &Path, call: &Call) -> Option<Vec<String>> {
-    let out = command(git_exe()?, repo, call)?.output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().map(str::to_owned).collect())
+    let out = output(repo, call, &[])?;
+    Some(String::from_utf8_lossy(&out).lines().map(str::to_owned).collect())
 }
 
 /// The commit and the branch checked out in `repo` (`None` each if there is none).
@@ -118,9 +171,46 @@ mod tests {
 
     const SHA: &str = "9e6ccc40afb8c4db6689d563e9679e47f21c10cf";
 
+    fn all() -> [Call; 7] {
+        [Call::Head, Call::Branch, Call::Log { base: SHA.into(), max: 20 }, Call::DiffStat { base: SHA.into() }, Call::Status, Call::Where, Call::CheckIgnore]
+    }
+
+    fn args_of(call: &Call) -> Vec<String> {
+        let c = command(Path::new(r"C:\git.exe"), Path::new(r"C:\repo"), call).expect("allowed");
+        argv(&c).into_iter().map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+
+    /// The allow-list (R6; repo-safety S3): every call's subcommand is one of [`SUBCOMMANDS`], and
+    /// no argument of any call names a subcommand that writes.
+    #[test]
+    fn no_call_runs_a_subcommand_that_writes() {
+        const WRITES: [&str; 14] = ["fetch", "pull", "push", "gc", "maintenance", "stash", "config", "commit", "checkout", "reset", "worktree", "update-index", "add", "diff"];
+        for call in all() {
+            let argv = args_of(&call);
+            assert!(SUBCOMMANDS.contains(&argv[9].as_str()), "{call:?}: {argv:?}");
+            for w in WRITES {
+                assert!(!argv.iter().any(|a| a == w), "{call:?} runs {w}: {argv:?}");
+            }
+        }
+    }
+
+    /// Only `check-ignore` reads its standard input (every other call gets a null one), and only its
+    /// "none ignored" (exit 1) is an answer besides 0.
+    #[test]
+    fn only_check_ignore_takes_input_and_may_exit_one() {
+        for call in all() {
+            assert_eq!(call.takes_input(), call == Call::CheckIgnore, "{call:?}");
+            assert!(call.answered(Some(0)), "{call:?}");
+            assert_eq!(call.answered(Some(1)), call == Call::CheckIgnore, "{call:?}");
+            assert!(!call.answered(Some(128)) && !call.answered(None), "{call:?}");
+        }
+        assert_eq!(&args_of(&Call::Where)[9..], ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"]);
+        assert_eq!(&args_of(&Call::CheckIgnore)[9..], ["check-ignore", "--stdin", "-z"]);
+    }
+
     #[test]
     fn every_call_gets_the_safe_flags_and_no_prompt() {
-        for call in [Call::Head, Call::Branch, Call::Log { base: SHA.into(), max: 20 }, Call::DiffStat { base: SHA.into() }, Call::Status] {
+        for call in all() {
             let c = command(Path::new(r"C:\git.exe"), Path::new(r"C:\repo"), &call).expect("allowed");
             let argv: Vec<String> = argv(&c).into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
             assert_eq!(&argv[..7], ["--no-optional-locks", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.fsmonitor=false"], "{call:?}");

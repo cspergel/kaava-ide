@@ -361,6 +361,26 @@ pub enum ClientMsg {
     IgnoreWorktrees { path: String, add: bool },
     /// Optional ([`FEATURE_AGENT_LINK`]): session `session_id`'s recovery brief. Answered by `brief`.
     Brief { session_id: SessionId },
+
+    // ---- Repo watching ([`crate::FEATURE_REPO`]; crates/kaava-ipc/src/repo.rs) ----
+    /// Optional ([`crate::FEATURE_REPO`]): watch the repository of folder `path` (a tab's folder)
+    /// for this connection: [`ServerMsg::Repo`] at once (from what the supervisor already knows,
+    /// when it does: never a git run on this path) and on each change, until `unwatch_repo`. One
+    /// watch per worktree is shared by every folder in it and every client. At most
+    /// [`crate::MAX_WATCHED_REPOS`] folders per connection. No other reply.
+    WatchRepo { path: String },
+    /// Optional ([`crate::FEATURE_REPO`]): stop watching folder `path` for this connection. No reply.
+    UnwatchRepo { path: String },
+    /// Optional ([`crate::FEATURE_REPO`]): what this client shows. `shown`: the folder of the tab
+    /// shown, whose repository is checked most often (its safety poll: 60 s; others 5 min).
+    /// `minimized`: the window is minimized or hidden: no status runs and no polls for its
+    /// watches until it is shown again, then a catch-up. No reply.
+    RepoView {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shown: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        minimized: bool,
+    },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -525,4 +545,10 @@ pub enum ServerMsg {
         #[serde(default)]
         settings: BTreeMap<String, String>,
     },
+
+    // ---- Repo watching ([`crate::FEATURE_REPO`]; crates/kaava-ipc/src/repo.rs) ----
+    /// After [`ClientMsg::WatchRepo`] of `path` (spelled as the client sent it): where its
+    /// repository stands, at once and on each change; `null` when `path` is in no repository (or
+    /// git is not installed).
+    Repo { path: String, repo: Option<Box<crate::RepoState>> },
 }

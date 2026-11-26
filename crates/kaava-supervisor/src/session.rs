@@ -2156,6 +2156,13 @@ impl SessionManager {
         Ok((info, ask))
     }
 
+    /// Whether the user said no to the ignore rule for the repository at `root`: Kaava's own status
+    /// (the repo watcher, `repo/`) then leaves Claude Code's worktrees out (`worktree::hides`).
+    pub fn worktrees_unignored(&self, root: &std::path::Path) -> bool {
+        let key = crate::repo::fold(root);
+        self.worktree_unignored.lock().unwrap().iter().any(|k| crate::repo::fold(std::path::Path::new(k)) == key)
+    }
+
     /// The user's answer about the repository at `path`, one Kaava asked about this run: `add` puts
     /// `.claude/worktrees/` in its `.gitignore`; a no is kept (in the state database), and it is
     /// never asked again. Kaava writes nothing in a repository it did not ask about.

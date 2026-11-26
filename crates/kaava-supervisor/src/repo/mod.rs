@@ -1,5 +1,376 @@
 //! Where each watched folder's repository stands, for the status bar (the Spy and status bar plan,
-//! Tasks 9 and 10). [`fs_watch`]: recursive change notices, each event's path filtered before it
-//! wakes anything.
+//! Task 10; repo safety §7, step by step), read-only:
+//! - [`fs_watch`]: recursive change notices, each event's path filtered before it wakes anything;
+//! - this module: the filters (which paths matter, and as what), the state files read without a
+//!   spawn (a merge, a rebase…), and `status --porcelain=v2 --branch` parsed into counts;
+//! - [`watch`]: the hub: one watch per worktree, shared by every tab and client, debounced, at most
+//!   one status in flight per worktree and two in all, and a safety poll that spawns nothing while
+//!   no file time changed.
+//!
+//! Every git call goes through `git.rs` (`--no-optional-locks`, no housekeeping, no prompt). Kaava
+//! never fetches: "behind" is as of the last fetch someone else ran (`FETCH_HEAD`'s time).
 
 pub mod fs_watch;
+pub mod watch;
+
+use std::{
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use kaava_ipc::{Dirty, RepoOp};
+
+/// A change in the worktree's own files (anything not dropped).
+pub const WORKTREE: u32 = 1;
+/// `HEAD` moved (a commit, a checkout, a reset).
+pub const HEAD: u32 = 1 << 1;
+/// The index was written (an add, a commit).
+pub const INDEX: u32 = 1 << 2;
+/// A ref, `packed-refs` or the config (an upstream set) changed.
+pub const REFS: u32 = 1 << 3;
+/// A merge, rebase, cherry-pick or revert began or ended: the state files.
+pub const STATE: u32 = 1 << 4;
+/// Someone fetched.
+pub const FETCH: u32 = 1 << 5;
+
+/// Folders whose events never matter at any depth: build and install output, which no one tracks.
+/// (`dist`, `build` and the like are dropped only where the repository says it ignores them, at
+/// its top level: a tracked `build\` folder is common.)
+pub const HEAVY: [&str; 5] = ["node_modules", "target", ".next", ".venv", "__pycache__"];
+
+/// The bits for a path inside a git folder (relative to it, `\`-separated): its own pseudo refs,
+/// index and state files, its refs and config; `None` for everything else (`objects\`, `logs\`,
+/// `hooks\`, `lfs\`, lock files, `COMMIT_EDITMSG`…). `own` also takes `worktrees\<id>\…`
+/// for the linked worktree `id`; `shared` takes the refs, `packed-refs` and the config.
+fn git_path(rel: &str, own: bool, shared: bool) -> u32 {
+    let first = rel.split('\\').next().unwrap_or("");
+    let (own_bits, shared_bits) = match first {
+        "HEAD" => (HEAD, 0),
+        "index" => (INDEX, 0),
+        "MERGE_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "rebase-merge" | "rebase-apply" => (STATE, 0),
+        "FETCH_HEAD" => (FETCH, FETCH),
+        "refs" | "packed-refs" | "config" => (0, REFS),
+        _ => (0, 0),
+    };
+    (if own { own_bits } else { 0 }) | (if shared { shared_bits } else { 0 })
+}
+
+/// A watch's filter, built once when the watch starts (see [`Filter::classify`]).
+#[derive(Debug, Clone, Default)]
+pub struct Filter {
+    /// The worktree's own git folder, when it is inside the watched folder (`.git` in a main
+    /// checkout), relative to it and `\`-separated.
+    pub git_inside: Option<String>,
+    /// For a watch on a common git folder (a linked worktree's, outside its worktree): the
+    /// worktree's own folder inside it (`worktrees\<id>`), or "" when the common folder is its own.
+    pub common_own: Option<String>,
+    /// The worktree's top-level folders its repository ignores (`git check-ignore`), lower case.
+    pub ignored_top: Vec<String>,
+    /// This is a watch on a git folder, not on a worktree.
+    pub git_only: bool,
+}
+
+impl Filter {
+    /// The bits of an event at `rel` (relative to the watched folder, `\`-separated), or 0 to drop
+    /// it.
+    pub fn classify(&self, rel: &str) -> u32 {
+        if self.git_only {
+            let own = self.common_own.as_deref().unwrap_or("");
+            if own.is_empty() {
+                return git_path(rel, true, true);
+            }
+            return match rel.strip_prefix(own).and_then(|r| r.strip_prefix('\\')) {
+                Some(inner) => git_path(inner, true, false),
+                // Another linked worktree's folder, or the main checkout's own pseudo refs.
+                None if rel.starts_with("worktrees\\") || rel == "worktrees" => 0,
+                None => git_path(rel, false, true),
+            };
+        }
+        if let Some(inner) = self.git_inside.as_deref().and_then(|g| rel.strip_prefix(g)) {
+            if inner.is_empty() {
+                return 0; // the git folder itself (its time)
+            }
+            if let Some(inner) = inner.strip_prefix('\\') {
+                return git_path(inner, true, true);
+            }
+        }
+        let mut parts = rel.split('\\');
+        let first = parts.next().unwrap_or("");
+        if first.eq_ignore_ascii_case(".git") {
+            return 0; // a linked worktree's `.git` file, or a git folder kept elsewhere
+        }
+        if rel.split('\\').any(|c| HEAVY.iter().any(|h| c.eq_ignore_ascii_case(h))) {
+            return 0;
+        }
+        if self.ignored_top.iter().any(|t| first.eq_ignore_ascii_case(t)) {
+            return 0;
+        }
+        // Claude Code's worktrees inside the repository are worktrees of their own (watched as
+        // such): their files never change this one's status (`?? .claude/` at most, its folder).
+        if first.eq_ignore_ascii_case(".claude") && parts.next().is_some_and(|p| p.eq_ignore_ascii_case("worktrees")) && parts.next().is_some() {
+            return 0;
+        }
+        WORKTREE
+    }
+}
+
+/// What `status --porcelain=v2 --branch` says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Status {
+    /// `# branch.oid`: absent before the first commit.
+    pub oid: Option<String>,
+    /// `# branch.head`: absent when detached.
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: Option<u32>,
+    pub behind: Option<u32>,
+    pub dirty: Dirty,
+}
+
+/// Parses `status --porcelain=v2 --branch` (not `-z`). `hide(path)`: an untracked path Kaava's
+/// own status leaves out (Claude Code's worktrees, where the user said no to the ignore rule).
+pub fn parse_status(out: &str, hide: impl Fn(&str) -> bool) -> Status {
+    let mut s = Status::default();
+    for line in out.lines() {
+        if let Some(h) = line.strip_prefix("# ") {
+            let (key, value) = h.split_once(' ').unwrap_or((h, ""));
+            match key {
+                "branch.oid" if value != "(initial)" => s.oid = Some(value.to_owned()),
+                "branch.head" if value != "(detached)" => s.branch = Some(value.to_owned()),
+                "branch.upstream" => s.upstream = Some(value.to_owned()),
+                "branch.ab" => {
+                    let mut it = value.split(' ');
+                    s.ahead = it.next().and_then(|a| a.strip_prefix('+')).and_then(|a| a.parse().ok());
+                    s.behind = it.next().and_then(|b| b.strip_prefix('-')).and_then(|b| b.parse().ok());
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let mut f = line.splitn(3, ' ');
+        let kind = f.next().unwrap_or("");
+        match kind {
+            "1" | "2" => {
+                let xy = f.next().unwrap_or("..").as_bytes();
+                s.dirty.changed += 1;
+                if xy.first().is_some_and(|&x| x != b'.') {
+                    s.dirty.staged += 1;
+                }
+                if xy.get(1).is_some_and(|&y| y != b'.') {
+                    s.dirty.modified += 1;
+                }
+            }
+            "u" => {
+                s.dirty.changed += 1;
+                s.dirty.conflicted += 1;
+            }
+            "?" => {
+                let path = line.get(2..).unwrap_or("").trim_matches('"');
+                if !hide(path) {
+                    s.dirty.changed += 1;
+                    s.dirty.untracked += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    s
+}
+
+/// The operation in progress in a worktree whose own git folder is `git_dir`, from its state files
+/// alone (no spawn). A rebase first: one stops on a cherry-pick of its own.
+pub fn op(git_dir: &Path) -> Option<RepoOp> {
+    let has = |n: &str| git_dir.join(n).symlink_metadata().is_ok();
+    if has("rebase-merge") {
+        return Some(RepoOp::Rebase);
+    }
+    if has("rebase-apply") {
+        return Some(if has("rebase-apply\\applying") { RepoOp::Am } else { RepoOp::Rebase });
+    }
+    [("MERGE_HEAD", RepoOp::Merge), ("CHERRY_PICK_HEAD", RepoOp::CherryPick), ("REVERT_HEAD", RepoOp::Revert)].into_iter().find(|(n, _)| has(n)).map(|(_, o)| o)
+}
+
+/// A file's write time.
+pub fn mtime(p: &Path) -> Option<SystemTime> {
+    p.metadata().and_then(|m| m.modified()).ok()
+}
+
+/// Unix ms.
+pub fn unix_ms(t: SystemTime) -> u64 {
+    t.duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// The last fetch's time: `FETCH_HEAD` in the worktree's own git folder or the common one (a fetch
+/// anywhere updates the remote refs every worktree compares with), the later.
+pub fn fetched_at(git_dir: &Path, common: &Path) -> Option<u64> {
+    [mtime(&git_dir.join("FETCH_HEAD")), mtime(&common.join("FETCH_HEAD"))].into_iter().flatten().max().map(unix_ms)
+}
+
+/// Where a folder's repository is (`git rev-parse --path-format=absolute --show-toplevel --git-dir
+/// --git-common-dir`, its three lines, `/`-separated as git prints them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub root: PathBuf,
+    pub git_dir: PathBuf,
+    pub common: PathBuf,
+}
+
+impl Place {
+    pub fn parse(out: &str) -> Option<Self> {
+        let mut l = out.lines().map(|l| PathBuf::from(l.trim().replace('/', "\\"))).filter(|p| !p.as_os_str().is_empty());
+        let (root, git_dir, common) = (l.next()?, l.next()?, l.next()?);
+        Some(Self { root, git_dir, common })
+    }
+
+    /// The worktree's own git folder relative to `base`, `\`-separated ("" if it is `base`), if it
+    /// is inside it.
+    pub fn git_dir_in(&self, base: &Path) -> Option<String> {
+        let (g, b) = (fold(&self.git_dir), fold(base));
+        if g == b {
+            return Some(String::new());
+        }
+        let rest = g.strip_prefix(&b)?.strip_prefix('\\')?;
+        // Its own spelling (case as git printed it); `None` where lower case changed a length.
+        let own = self.git_dir.to_string_lossy().replace('/', "\\");
+        own.get(own.len().checked_sub(rest.len())?..).map(str::to_owned)
+    }
+}
+
+/// A path as a key: `\`-separated, lower case, no trailing `\`.
+pub fn fold(p: &Path) -> String {
+    p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn main_checkout() -> Filter {
+        Filter { git_inside: Some(".git".into()), ignored_top: vec!["dist".into()], ..Default::default() }
+    }
+
+    #[test]
+    fn a_main_checkout_keeps_its_files_and_its_git_folders_state() {
+        let f = main_checkout();
+        assert_eq!(f.classify("src\\main.rs"), WORKTREE);
+        assert_eq!(f.classify("README.md"), WORKTREE);
+        assert_eq!(f.classify(".git\\HEAD"), HEAD);
+        assert_eq!(f.classify(".git\\index"), INDEX);
+        assert_eq!(f.classify(".git\\MERGE_HEAD"), STATE);
+        assert_eq!(f.classify(".git\\CHERRY_PICK_HEAD"), STATE);
+        assert_eq!(f.classify(".git\\REVERT_HEAD"), STATE);
+        assert_eq!(f.classify(".git\\rebase-merge"), STATE);
+        assert_eq!(f.classify(".git\\rebase-apply\\next"), STATE);
+        assert_eq!(f.classify(".git\\refs\\heads\\main"), REFS);
+        assert_eq!(f.classify(".git\\packed-refs"), REFS);
+        assert_eq!(f.classify(".git\\config"), REFS);
+        assert_eq!(f.classify(".git\\FETCH_HEAD"), FETCH);
+    }
+
+    /// Everything else in `.git\` is dropped: objects, logs, locks, hooks, LFS, other worktrees'.
+    #[test]
+    fn the_rest_of_the_git_folder_is_dropped() {
+        let f = main_checkout();
+        for p in [".git", ".git\\objects\\ab\\cdef", ".git\\objects\\pack\\x.pack", ".git\\logs\\HEAD", ".git\\index.lock", ".git\\HEAD.lock", ".git\\COMMIT_EDITMSG", ".git\\ORIG_HEAD", ".git\\hooks\\pre-commit", ".git\\lfs\\tmp\\x", ".git\\worktrees\\wt1\\HEAD", ".git\\worktrees\\wt1\\index"] {
+            assert_eq!(f.classify(p), 0, "{p}");
+        }
+    }
+
+    /// Build and install output at any depth, the top-level folders the repository ignores, and
+    /// Claude Code's worktrees inside it are dropped; a tracked `build\` that is not ignored is not.
+    #[test]
+    fn heavy_and_ignored_folders_are_dropped() {
+        let f = main_checkout();
+        for p in ["target\\debug\\x.rlib", "node_modules\\.pnpm\\x", "apps\\desktop\\node_modules\\x", "crates\\a\\target\\x", "Target\\x", "dist\\index.js", "DIST\\a", "py\\__pycache__\\m.pyc", ".claude\\worktrees\\kaava-s01\\src\\a.rs"] {
+            assert_eq!(f.classify(p), 0, "{p}");
+        }
+        for p in ["build\\x.rs", "src\\dist.rs", "distribution\\a", ".claude", ".claude\\worktrees", ".claude\\settings.json", "targets\\a"] {
+            assert_eq!(f.classify(p), WORKTREE, "{p}");
+        }
+    }
+
+    /// A linked worktree: its root watch keeps its files and drops its `.git` file; its common
+    /// folder's watch keeps its own `worktrees\<id>\` state and the shared refs, nothing else.
+    #[test]
+    fn a_linked_worktree_reads_its_own_folder_in_the_common_one() {
+        let root = Filter::default();
+        assert_eq!(root.classify("src\\a.rs"), WORKTREE);
+        assert_eq!(root.classify(".git"), 0);
+        let common = Filter { git_only: true, common_own: Some("worktrees\\wt1".into()), ..Default::default() };
+        assert_eq!(common.classify("worktrees\\wt1\\HEAD"), HEAD);
+        assert_eq!(common.classify("worktrees\\wt1\\index"), INDEX);
+        assert_eq!(common.classify("worktrees\\wt1\\MERGE_HEAD"), STATE);
+        assert_eq!(common.classify("worktrees\\wt1\\FETCH_HEAD"), FETCH);
+        assert_eq!(common.classify("worktrees\\wt1\\refs\\x"), 0, "a worktree's own folder holds no shared refs");
+        assert_eq!(common.classify("worktrees\\wt10\\HEAD"), 0, "another worktree's");
+        assert_eq!(common.classify("worktrees\\wt2\\index"), 0);
+        assert_eq!(common.classify("HEAD"), 0, "the main checkout's");
+        assert_eq!(common.classify("index"), 0);
+        assert_eq!(common.classify("MERGE_HEAD"), 0);
+        assert_eq!(common.classify("refs\\heads\\main"), REFS);
+        assert_eq!(common.classify("packed-refs"), REFS);
+        assert_eq!(common.classify("FETCH_HEAD"), FETCH);
+        assert_eq!(common.classify("objects\\ab\\cd"), 0);
+    }
+
+    #[test]
+    fn a_status_is_counted() {
+        let out = "# branch.oid 9e6ccc40afb8c4db6689d563e9679e47f21c10cf\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -1\n\
+                   1 M. N... 100644 100644 100644 a b src/staged.rs\n1 .M N... 100644 100644 100644 a b src/edited.rs\n1 MM N... 100644 100644 100644 a b both.rs\n\
+                   2 R. N... 100644 100644 100644 a b R100 new.rs\told.rs\nu UU N... 100644 100644 100644 100644 a b c conflict.rs\n? notes.txt\n? .claude/\n";
+        let s = parse_status(out, |p| p == ".claude/");
+        assert_eq!(s.oid.as_deref(), Some("9e6ccc40afb8c4db6689d563e9679e47f21c10cf"));
+        assert_eq!(s.branch.as_deref(), Some("main"));
+        assert_eq!(s.upstream.as_deref(), Some("origin/main"));
+        assert_eq!((s.ahead, s.behind), (Some(2), Some(1)));
+        assert_eq!(s.dirty, Dirty { changed: 6, staged: 3, modified: 2, untracked: 1, conflicted: 1 });
+    }
+
+    /// Detached, no commit yet, no upstream: each left out, never guessed.
+    #[test]
+    fn what_a_status_does_not_say_is_left_out() {
+        let s = parse_status("# branch.oid (initial)\n# branch.head (detached)\n", |_| false);
+        assert_eq!(s, Status::default());
+        let s = parse_status("# branch.oid 9e6ccc40afb8c4db6689d563e9679e47f21c10cf\n# branch.head worktree-kaava-s01\n", |_| false);
+        assert_eq!((s.branch.as_deref(), s.upstream, s.ahead, s.behind), (Some("worktree-kaava-s01"), None, None, None));
+        // An upstream that is gone: no `branch.ab` line.
+        let s = parse_status("# branch.head main\n# branch.upstream origin/gone\n", |_| false);
+        assert_eq!((s.ahead, s.behind), (None, None));
+        let s = parse_status("# branch.ab +0 -0\n", |_| false);
+        assert_eq!((s.ahead, s.behind), (Some(0), Some(0)));
+    }
+
+    #[test]
+    fn the_operation_comes_from_the_state_files() {
+        let d = tempfile::tempdir().unwrap();
+        let g = d.path();
+        assert_eq!(op(g), None);
+        std::fs::write(g.join("MERGE_HEAD"), "x").unwrap();
+        assert_eq!(op(g), Some(RepoOp::Merge));
+        std::fs::remove_file(g.join("MERGE_HEAD")).unwrap();
+        std::fs::write(g.join("CHERRY_PICK_HEAD"), "x").unwrap();
+        assert_eq!(op(g), Some(RepoOp::CherryPick));
+        std::fs::create_dir(g.join("rebase-merge")).unwrap();
+        assert_eq!(op(g), Some(RepoOp::Rebase), "a rebase's own cherry-pick is the rebase");
+        std::fs::remove_dir(g.join("rebase-merge")).unwrap();
+        std::fs::remove_file(g.join("CHERRY_PICK_HEAD")).unwrap();
+        std::fs::write(g.join("REVERT_HEAD"), "x").unwrap();
+        assert_eq!(op(g), Some(RepoOp::Revert));
+        std::fs::remove_file(g.join("REVERT_HEAD")).unwrap();
+        std::fs::create_dir(g.join("rebase-apply")).unwrap();
+        assert_eq!(op(g), Some(RepoOp::Rebase));
+        std::fs::write(g.join("rebase-apply").join("applying"), "").unwrap();
+        assert_eq!(op(g), Some(RepoOp::Am));
+    }
+
+    #[test]
+    fn a_place_is_three_lines() {
+        let p = Place::parse("C:/work/App\nC:/work/App/.git/worktrees/wt1\nC:/work/App/.git\n").unwrap();
+        assert_eq!(p.root, PathBuf::from(r"C:\work\App"));
+        assert_eq!(p.git_dir_in(Path::new(r"C:\work\app\.git")).as_deref(), Some(r"worktrees\wt1"));
+        assert_eq!(p.git_dir_in(Path::new(r"C:\work\App")).as_deref(), Some(r".git\worktrees\wt1"));
+        assert_eq!(p.git_dir_in(Path::new(r"C:\work\App\.claude\worktrees\wt1")), None);
+        assert_eq!(p.git_dir_in(Path::new(r"C:\work\App\.gi")), None, "a prefix that is no folder");
+        assert!(Place::parse("C:/work/App\n").is_none());
+    }
+}

@@ -1,0 +1,37 @@
+{
+  "client": [
+    { "name": "watch_repo",          "json": { "type": "watch_repo", "path": "C:\\work\\App" } },
+    { "name": "unwatch_repo",        "json": { "type": "unwatch_repo", "path": "C:\\work\\App\\.claude\\worktrees\\kaava-s02" } },
+    { "name": "repo_view",           "json": { "type": "repo_view", "shown": "C:\\work\\App" } },
+    { "name": "repo_view_minimized", "json": { "type": "repo_view", "shown": "C:\\work\\App", "minimized": true } },
+    { "name": "repo_view_none",      "json": { "type": "repo_view" } }
+  ],
+  "server": [
+    { "name": "repo_in_sync", "json": { "type": "repo", "path": "C:\\work\\App\\src", "repo": {
+        "root": "C:\\work\\App", "branch": "main", "head": "9e6ccc4", "upstream": "origin/main", "ahead": 0, "behind": 0,
+        "fetched_at": 1764100000000, "dirty": { "changed": 0, "staged": 0, "modified": 0, "untracked": 0, "conflicted": 0 },
+        "checked_at": 1764100005000 } } },
+    { "name": "repo_conflict", "json": { "type": "repo", "path": "C:\\work\\App", "repo": {
+        "root": "C:\\work\\App", "branch": "main", "head": "9e6ccc4", "upstream": "origin/main", "ahead": 2, "behind": 1,
+        "dirty": { "changed": 4, "staged": 1, "modified": 2, "untracked": 1, "conflicted": 1 }, "op": "merge",
+        "checked_at": 1764100005000 } } },
+    { "name": "repo_detached", "json": { "type": "repo", "path": "C:\\work\\App\\.claude\\worktrees\\kaava-s02", "repo": {
+        "root": "C:\\work\\App\\.claude\\worktrees\\kaava-s02", "head": "ab12cd3",
+        "dirty": { "changed": 0, "staged": 0, "modified": 0, "untracked": 0, "conflicted": 0 }, "op": "rebase",
+        "checked_at": 4294967296000 } } },
+    { "name": "repo_checks", "json": { "type": "repo", "path": "C:\\work\\App", "repo": {
+        "root": "C:\\work\\App", "branch": "worktree-kaava-s02-fix-the-lint", "head": "9e6ccc4",
+        "dirty": { "changed": 3, "staged": 0, "modified": 3, "untracked": 0, "conflicted": 0 },
+        "checks": {
+          "build": { "state": "passed", "runner": "cargo build", "command": "cargo build -p kaava-supervisor", "session_id": 2, "at": 1764100000000, "stale": true },
+          "tests": { "state": "failed", "runner": "vitest", "command": "pnpm test", "passed": 875, "failed": 2, "total": 877, "session_id": 1, "at": 1764100001000, "stale": false }
+        },
+        "checked_at": 1764100005000 } } },
+    { "name": "repo_running", "json": { "type": "repo", "path": "C:\\work\\App", "repo": {
+        "root": "C:\\work\\App", "branch": "main", "head": "9e6ccc4",
+        "dirty": { "changed": 0, "staged": 0, "modified": 0, "untracked": 0, "conflicted": 0 },
+        "checks": { "tests": { "state": "running", "runner": "cargo test", "command": "cargo test --workspace", "session_id": 4294967295, "at": 0, "stale": false } },
+        "checked_at": 1764100005000 } } },
+    { "name": "repo_outside", "json": { "type": "repo", "path": "C:\\Users\\me\\notes", "repo": null } }
+  ]
+}
