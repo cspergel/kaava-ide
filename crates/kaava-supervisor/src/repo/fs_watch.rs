@@ -75,11 +75,15 @@ pub struct Options {
     /// This watch's buffer, in bytes (clamped as [`FsWatcher::with_buffer`]'s); `None`: the
     /// watcher's own.
     pub buffer: Option<usize>,
+    /// Only a folder's names changing (`FILE_NOTIFY_CHANGE_DIR_NAME`: a folder created, deleted or
+    /// renamed), not files: a watch that waits for a folder to appear is then not woken by every
+    /// write of the files beside it (Windows filters before anything wakes).
+    pub folders_only: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { recursive: true, buffer: None }
+        Self { recursive: true, buffer: None, folders_only: false }
     }
 }
 
@@ -153,7 +157,7 @@ impl FsWatcher {
         };
         let (tx, rx) = mpsc::channel();
         let bytes = opts.buffer.map_or(self.buffer, |b| b.clamp(64, BUFFER));
-        let watch = Watch::new(handle, bytes, opts.recursive, classify, on_change)?;
+        let watch = Watch::new(handle, bytes, opts.recursive, opts.folders_only, classify, on_change)?;
         threads[thread].command(Cmd::Add(id, Box::new(watch), tx));
         threads[thread].count += 1;
         drop(threads);
@@ -254,6 +258,7 @@ struct Watch {
     buf: Box<[u32]>,
     /// Its whole tree, or only its own entries.
     recursive: bool,
+    folders_only: bool,
     classify: Classify,
     on_change: OnChange,
     /// Its read is pending (armed and not completed or cancelled).
@@ -267,7 +272,7 @@ struct Watch {
 unsafe impl Send for Watch {}
 
 impl Watch {
-    fn new(dir: Handle, bytes: usize, recursive: bool, classify: Classify, on_change: OnChange) -> io::Result<Self> {
+    fn new(dir: Handle, bytes: usize, recursive: bool, folders_only: bool, classify: Classify, on_change: OnChange) -> io::Result<Self> {
         let event = match new_event() {
             Ok(e) => e,
             Err(e) => {
@@ -277,14 +282,14 @@ impl Watch {
             }
         };
         let ov = Box::new(OVERLAPPED { hEvent: event.0, ..Default::default() });
-        Ok(Self { dir: dir.0, ov, buf: vec![0u32; bytes / 4].into_boxed_slice(), recursive, classify, on_change, pending: false, dead: false })
+        Ok(Self { dir: dir.0, ov, buf: vec![0u32; bytes / 4].into_boxed_slice(), recursive, folders_only, classify, on_change, pending: false, dead: false })
     }
 
     /// Arms the next read. False if it cannot be (the folder is gone).
     fn arm(&mut self) -> bool {
         // SAFETY: the event belongs to this watch.
         unsafe { ResetEvent(self.ov.hEvent) };
-        let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE;
+        let filter = if self.folders_only { FILE_NOTIFY_CHANGE_DIR_NAME } else { FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE };
         // SAFETY: the buffer and the OVERLAPPED are boxed and live until the read has completed or
         // been cancelled and waited for (`close`).
         let ok = unsafe {
@@ -590,7 +595,7 @@ mod tests {
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let s = Arc::clone(&seen);
         let w = FsWatcher::new();
-        let opts = Options { recursive: false, buffer: Some(4096) };
+        let opts = Options { recursive: false, buffer: Some(4096), ..Options::default() };
         let classify: Classify = Box::new(move |p: &str| {
             s.lock().unwrap().push(p.to_owned());
             1

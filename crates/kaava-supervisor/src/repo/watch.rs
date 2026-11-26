@@ -847,7 +847,7 @@ impl Core {
             (true, false) => FOLDER_BUFFER,
             (true, true) => super::fs_watch::BUFFER,
         };
-        fs.add_with(&root.join(rel), Options { recursive, buffer: Some(buffer) }, classify, on_change)
+        fs.add_with(&root.join(rel), Options { recursive, buffer: Some(buffer), ..Options::default() }, classify, on_change)
     }
 
     /// Lists the root's tree again (a folder of it came or went): watches the folders that are new
