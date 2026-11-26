@@ -307,6 +307,37 @@ As in the Spy plan: paths relative to the repo root; PowerShell 5.1; tests earn 
 **Built:** the visible grid copied under the lock; rows and runs outside it; zstd level 1; `seal(Kind::Frame)`; the reverse for `TimelineAt`. The alternate screen when the program is on it.
 **Tests:** a differential against `kaava-engine-dump`'s text for every snapshot fixture; SGR runs; wide glyphs; the round trip byte-exact; the lock time. **Mutants:** the frame built under the lock; the scrollback included (the size test fails); the frame stored plain (V9's grep). **0.75 h.**
 
+**As built (2026-11-26, lane V-A):** `crates/kaava-supervisor/src/timeline/frame.rs`. Peek has not merged, so the row builder is built here, for Peek to reuse.
+- **Under the lock,** `Grid::copy` clones the visible grid's cells and the cursor, nothing else: 48 µs median and 90 µs p99 at 120 × 30 in a debug build (V3's budget is 0.5 ms).
+- **Off the lock,** `Frame::build` makes the runs. A run is a first column, a width in cells, a style and its text. A wide glyph is one char over two cells, and a combining mark joins the char before it. A zero-width cell with content of its own (P7) is a run of its own, so every run's first char starts a cell. Default blank cells are left out, and a gap between runs is blank.
+- **A style** has fg and bg (default, an index or RGB) and seven attributes: bold, dim, italic, underline, inverse, strikethrough and hidden. Underline colours, links, blink and overline are not kept.
+- **The encoding** (`Frame::encode`, `ENCODING = 1`) is a style table, then each row's runs as varints. `decode` refuses anything cut short, out of range or left over.
+- **Sealing:** `frame::seal` / `frame::open` use zstd level 1, then `Kind::Frame` (6) for the row's id. `Kind::GitPoint` (7) is reserved in `seal.rs` too. The plain Debug output shows counts only, never text.
+- **Measured stored sizes** (encoded → sealed) at 120 × 30: `claude-like` 1 941 → **464 B**, `flood-tail` 2 022 → **426 B**, `torture` 3 341 → **866 B**. At the largest of the three, 60 working frames an hour plus 26 event frames is **74 KB an hour**, under the 150 KB budget. The test holds that arithmetic.
+- **Tests (11):**
+  - the differential: every fixture's visible screen against `canonical::dump`, cell by cell (text, width, colours, attributes);
+  - runs for SGR colours, wide glyphs and combining marks;
+  - a zero-width cell;
+  - the alternate screen and a hidden cursor;
+  - no scrollback (5 000 history lines: the top visible row is in, the row above it out);
+  - the byte-exact round trip;
+  - damaged input refused, with the boundary (a run ending at the last column decodes, one cell more is refused);
+  - no plaintext in a sealed frame (UTF-8 and UTF-16LE), and opening as another row, format or kind is Damaged;
+  - the hourly budget;
+  - Debug without text;
+  - the lock time.
+- **Mutants (9):** each was killed except where noted.
+  - scrollback included;
+  - stored plain;
+  - a wide glyph's second half kept;
+  - underline dropped;
+  - decode accepting a run one cell past its row;
+  - trailing blanks kept;
+  - a zero-width cell joined to the run before it (it survived at first; `a_zero_width_cell_keeps_its_column` was added and kills it);
+  - the cursor kept while hidden;
+  - bytes left over accepted.
+- **Not killed by a test:** "the frame built under the lock". The types keep it apart, since `Grid` holds cells and only the state thread calls `Frame::build`. Even with the build moved under the lock, the copy stays well inside 0.5 ms, so a timing test cannot tell the two apart.
+
 ### Task 2: Capture, storage, thinning, expiry and Clear
 **Files:** `timeline/capture.rs`, `timeline/store.rs`, `state/migrations/000N_timeline.sql`, `state/expiry.rs`, `state/saver.rs` (the working-frame deadline in the existing scan), `seal.rs` (`Frame`, `GitPoint`), `server.rs`, `messages.rs` (`FEATURE_TIMELINE`, the events).
 **Built:** §2.5's triggers and caps. The git point from the repo watcher's `Repo` message, coalesced. The turn-end `diff-index --numstat` through `git.rs`. The thinning order. Expiry by `at`. Clear (one tab, all) with the checkpoint and vacuum. P5 and the restore mode respected **at write time** (the review fix of Phase 1: a frame taken before "don't save" and written after it is dropped).
