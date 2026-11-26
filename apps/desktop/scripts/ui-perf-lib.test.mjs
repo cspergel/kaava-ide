@@ -436,6 +436,10 @@ describe('the guard acts on its own window only (scripts/ui-perf.ps1)', () => {
     expect(script).toContain("$mode = $RestoreMode; $modeFile = Join-Path $binDir 'restore-mode.txt'; if (Test-Path $modeFile) { $mode = (Get-Content -LiteralPath $modeFile -Raw).Trim() }");
     const load = script.indexOf('$ids = node $driver load $state');
     expect([set > 0, load > set]).toEqual([true, true]);
+    // The tour seen before the load unless -FirstLaunch (the head alone has a tour: K3's flood show).
+    const tour = script.indexOf("if (-not $FirstLaunch) { node $driver setting $state tour_seen 1 | Out-Null }");
+    expect([tour > 0, load > tour]).toEqual([true, true]);
+    expect(script).toMatch(/\[switch\]\$FirstLaunch,/);
     expect(script).toMatch(/\[ValidateSet\('', 'nothing', 'tabs', 'tabs_and_screens'\)\]\[string\]\$RestoreMode = ''/);
   });
   it('launches the desktop with KAAVA_HARNESS_WINDOW (off every monitor), the name lib.rs reads, set only around the launch', () => {

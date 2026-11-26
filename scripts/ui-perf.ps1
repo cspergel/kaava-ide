@@ -139,6 +139,9 @@ param(
   [string]$Scratch = 'kaava-look',
   # The scratch supervisor's restore mode, set before the load (empty: its default, Tabs and screens).
   [ValidateSet('', 'nothing', 'tabs', 'tabs_and_screens')][string]$RestoreMode = '',
+  # Measure a first launch: the first-run tour left open. By default every run marks the tour seen
+  # (tour_seen) before the load, so the head and an older bin without a tour are measured alike.
+  [switch]$FirstLaunch,
   # startup: the scratch state folder starts as a copy of this one (a prepared state.db).
   [string]$StartupState = '',
   # idlewake: how long the supervisor's context switches are counted, and how often sampled.
@@ -628,6 +631,9 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
     # A bin folder's restore-mode.txt overrides it for that bin (a copy of a bin in another mode).
     $mode = $RestoreMode; $modeFile = Join-Path $binDir 'restore-mode.txt'; if (Test-Path $modeFile) { $mode = (Get-Content -LiteralPath $modeFile -Raw).Trim() }
     if ($mode) { node $driver setting $state restore_mode $mode | Out-Null }
+    # The tour seen, as after anyone's first launch (-FirstLaunch: left open). A supervisor without the
+    # setting answers with an error, which the driver accepts.
+    if (-not $FirstLaunch) { node $driver setting $state tour_seen 1 | Out-Null }
     $ids = node $driver load $state (Get-ToolDir $binDir) $spec '160x45' $run
     Remove-Item Env:UI_PERF_CWDS, Env:KAAVA_CLAUDE_PATH -ErrorAction SilentlyContinue
     if ($LASTEXITCODE -ne 0) { throw "the load failed" }
