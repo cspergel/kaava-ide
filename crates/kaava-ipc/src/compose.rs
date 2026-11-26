@@ -86,4 +86,9 @@ pub enum ReceiptReason {
     WatchOnly,
     /// The connection that sent it has gone. Skipped.
     ClientGone,
+    /// Kaava holds its messages ([`crate::ClientMsg::SetHold`]; the radar plan, Task 6): it waits
+    /// until released. Held; skipped for a message that may not wait.
+    OnHold,
+    /// Interrupt only: it isn't Working (Esc at an idle prompt would clear the user's draft).
+    NotWorking,
 }

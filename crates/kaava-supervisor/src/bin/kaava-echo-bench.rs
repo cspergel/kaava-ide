@@ -568,6 +568,8 @@ impl Bench {
                     ServerMsg::Peek { .. } => {}
                     // The composer (the controller plan, M1.1).
                     ServerMsg::Receipt { .. } => {}
+                    // The radar's actions (its plan, Task 6).
+                    ServerMsg::Interrupted { .. } | ServerMsg::InterruptRefused { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

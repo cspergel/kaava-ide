@@ -1,0 +1,13 @@
+{
+  "client": [
+    { "name": "interrupt",        "json": { "type": "interrupt", "session_id": 3 } },
+    { "name": "set_hold",         "json": { "type": "set_hold", "session_id": 3, "on": true } },
+    { "name": "release",          "json": { "type": "set_hold", "session_id": 4294967295, "on": false } }
+  ],
+  "server": [
+    { "name": "interrupted",      "json": { "type": "interrupted", "session_id": 3 } },
+    { "name": "interrupt_refused", "json": { "type": "interrupt_refused", "session_id": 2, "reason": "not_working" } },
+    { "name": "receipt_on_hold",  "json": { "type": "receipt", "id": "m1", "session_id": 3, "state": "held", "reason": "on_hold" } },
+    { "name": "spawned_held",     "json": { "type": "spawned", "session": { "session_id": 3, "title": "S03 · Claude Code", "program": "claude", "alive": true, "exit_code": null, "held": true } } }
+  ]
+}

@@ -1456,6 +1456,7 @@ impl Session {
             settling,
             draft: self.draft.dirty(),
             typing: self.draft.typing(now),
+            on_hold: self.info.held == Some(true),
         }
     }
 
@@ -2233,6 +2234,7 @@ impl SessionManager {
                     }),
                     save_screen: (!r.save_screen).then_some(false),
                     worktree,
+                    held: None,
                 };
                 if let Some((conv, cwd)) = last_links.get(info.key.as_deref().unwrap_or_default()) {
                     let link = AgentLink { state: LinkState::Linked, conversation_id: Some(conv.clone()), cwd: cwd.clone() };
@@ -2448,6 +2450,7 @@ impl SessionManager {
             restored: None,
             save_screen,
             worktree: None,
+            held: None,
         };
         {
             let mut map = self.sessions.lock().unwrap();
@@ -2644,7 +2647,7 @@ impl SessionManager {
             }
             None => (true, false),
         };
-        let info = SessionInfo { session_id: id, title: format!("S{id:02} · {label}"), program, alive: true, exit_code: None, cwd, key, restored: None, save_screen: None, worktree: worktree.clone() };
+        let info = SessionInfo { session_id: id, title: format!("S{id:02} · {label}"), program, alive: true, exit_code: None, cwd, key, restored: None, save_screen: None, worktree: worktree.clone(), held: None };
         {
             let mut map = self.sessions.lock().unwrap();
             // Checked under the lock `kill_all` sets it with, so `kill_all` sees every session
@@ -3251,6 +3254,8 @@ impl SessionManager {
         let mut map = self.sessions.lock().unwrap();
         let Some(s) = map.get_mut(&id) else { return Verdict::Skip(kaava_ipc::ReceiptReason::NoSession) };
         let verdict = rule(&s.recipient(now));
+        #[cfg(test)]
+        self.between();
         if verdict == Verdict::Type && !s.type_now(bytes, now) {
             return Verdict::Skip(kaava_ipc::ReceiptReason::Ended);
         }
@@ -3317,6 +3322,33 @@ impl SessionManager {
             h.rule.wait = false;
             s.retry_held(Instant::now());
         }
+    }
+
+    // ---- The radar's Interrupt and Hold (docs/plans/2026-11-27-collision-radar.md, Task 6) ----
+
+    /// **Interrupt** ([`kaava_ipc::ClientMsg::Interrupt`]): Esc, exactly one byte, into session
+    /// `id` through the send primitive, under [`compose::interrupt`]'s rule (settled Working only),
+    /// checked and written in one hold of the lock. The verdict: `Type` (written) or `Skip(why)`.
+    /// Never automatic: only a client's message calls it (CR6).
+    pub fn interrupt(&self, id: SessionId) -> Verdict {
+        self.type_checked(id, compose::ESC, compose::interrupt)
+    }
+
+    /// **Hold** ([`kaava_ipc::ClientMsg::SetHold`]): while `on`, no composer message is typed into
+    /// session `id` (each that may wait waits, `on_hold`); off, a waiting one is checked again at
+    /// once. Kaava-side only: the program's output, its turn and the user's own keys are untouched.
+    /// It shows in the session's info (`held`, sent only when true). Memory only.
+    pub fn set_hold(&self, id: SessionId, on: bool) -> Result<()> {
+        let mut map = self.sessions.lock().unwrap();
+        let s = map.get_mut(&id).ok_or_else(|| anyhow!("no session {id}"))?;
+        s.info.held = on.then_some(true);
+        s.retry_held(Instant::now());
+        Ok(())
+    }
+
+    /// Whether Kaava holds session `id`'s messages (the controller's playbook runner reads it, M2).
+    pub fn is_held(&self, id: SessionId) -> bool {
+        self.sessions.lock().unwrap().get(&id).is_some_and(|s| s.info.held == Some(true))
     }
 
     #[cfg(test)]
@@ -3484,7 +3516,7 @@ mod tests {
     use crate::signals::spinner_only;
 
     fn info(id: SessionId) -> SessionInfo {
-        SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None }
+        SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None }
     }
 
     /// Sessions with no process (only `alive` matters to these tests), each with `subscribers`.
@@ -6157,5 +6189,91 @@ mod tests {
         assert_eq!(m.type_checked(1, b"\x1b", working_only), Verdict::Type);
         assert_eq!(m.type_checked(7, b"\x1b", working_only), Verdict::Skip(kaava_ipc::ReceiptReason::NoSession));
         assert_eq!(sent_to_program(&input), "\x1b");
+    }
+
+    // ---- The radar's Interrupt and Hold (docs/plans/2026-11-27-collision-radar.md, Task 6) ----
+
+    /// X8: Esc, exactly one byte, into a settled Working tab; nothing into Idle, Needs you, a state
+    /// still settling, a shell, or an unknown session.
+    #[test]
+    fn interrupt_writes_one_esc_into_a_working_tab_and_nothing_else_anywhere() {
+        use kaava_ipc::ReceiptReason as R;
+        let (m, input, t0) = claude_tab(LinkState::Linked);
+        assert_eq!(m.interrupt(1), Verdict::Skip(R::NotWorking), "idle");
+        settle(&m, WAITING, t0 + Duration::from_secs(1));
+        assert_eq!(m.interrupt(1), Verdict::Skip(R::NeedsYou));
+        deliver_at(&m.sessions, 1, BUSY.as_bytes(), t0 + Duration::from_secs(2));
+        assert_eq!(m.interrupt(1), Verdict::Skip(R::Settling), "Working not settled yet");
+        assert_eq!(sent_to_program(&input), "", "Esc typed into a state that isn't settled Working");
+        fire_signals(&m.sessions, &[1], t0 + Duration::from_secs(2) + crate::signals::HOLD);
+        assert_eq!(m.interrupt(1), Verdict::Type);
+        assert_eq!(sent_to_program(&input), "\x1b", "not exactly one Esc");
+        assert_eq!(m.interrupt(9), Verdict::Skip(R::NoSession));
+        m.sessions.lock().unwrap().get_mut(&1).unwrap().info.program = Program::Shell;
+        assert_eq!(m.interrupt(1), Verdict::Skip(R::NotClaude));
+        assert_eq!(sent_to_program(&input), "");
+    }
+
+    /// C1's race for Interrupt: the Working check and the Esc are one hold of the lock, so a
+    /// permission dialog drawn between them can't get in (and so can't be answered by the Esc).
+    #[test]
+    fn interrupt_checks_and_writes_in_one_hold_of_the_lock() {
+        let (m, input, t0) = claude_tab(LinkState::Linked);
+        settle(&m, BUSY, t0 + Duration::from_secs(1));
+        let flipped = Arc::new(AtomicBool::new(false));
+        let f = Arc::clone(&flipped);
+        *m.between.lock().unwrap() = Some(Box::new(move |sessions: &Sessions| {
+            if let Ok(mut map) = sessions.try_lock() {
+                let s = map.get_mut(&1).unwrap();
+                s.deliver(Chunk::new(1, WAITING.as_bytes()), t0 + Duration::from_secs(2));
+                s.pump_signals(t0 + Duration::from_secs(3));
+                f.store(true, Ordering::SeqCst);
+            }
+        }));
+        assert_eq!(m.interrupt(1), Verdict::Type);
+        assert!(!flipped.load(Ordering::SeqCst), "the state changed between the check and the Esc");
+        assert_eq!(sent_to_program(&input), "\x1b");
+    }
+
+    /// Hold: a message to a held tab waits (`on_hold`) even at its idle prompt, and Send now keeps
+    /// it waiting; Release types it at once, exactly once. Interrupt is not held.
+    #[test]
+    fn a_held_tab_gets_no_message_until_released() {
+        let (m, input, t0) = claude_tab(LinkState::Linked);
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        m.set_hold(1, true).unwrap();
+        assert!(m.is_held(1) && m.list()[0].held == Some(true));
+        m.compose("now", &[1], "hi", false, &b).unwrap();
+        m.compose("m1", &[1], "hi", true, &b).unwrap();
+        m.send_held("m1", 1);
+        settle(&m, AT_PROMPT, t0 + Duration::from_secs(1));
+        assert_eq!(sent_to_program(&input), "", "typed into a held tab");
+        settle(&m, BUSY, t0 + Duration::from_secs(2));
+        assert_eq!(m.interrupt(1), Verdict::Type, "Interrupt is the user's own click, not a message");
+        assert_eq!(sent_to_program(&input), "\x1b");
+        settle(&m, AT_PROMPT, t0 + Duration::from_secs(3));
+        assert_eq!(sent_to_program(&input), "", "typed into a held tab at its settled Idle");
+        m.set_hold(1, false).unwrap();
+        assert_eq!(sent_to_program(&input), PASTE_HI);
+        assert!(!m.is_held(1) && m.list()[0].held.is_none());
+        settle(&m, BUSY, t0 + Duration::from_secs(4));
+        settle(&m, AT_PROMPT, t0 + Duration::from_secs(5));
+        assert_eq!(sent_to_program(&input), "", "typed twice");
+        assert_eq!(receipts(&b), ["now 1 skipped on_hold", "m1 1 held on_hold", "m1 1 sent"]);
+        assert!(m.set_hold(9, true).unwrap_err().to_string().contains("no session 9"));
+    }
+
+    /// Hold is Kaava's only: the program's output still reaches its attachments, and the user's own
+    /// keys still reach the program.
+    #[test]
+    fn hold_never_blocks_the_agents_output_or_the_users_keys() {
+        let (m, input, t0) = claude_tab(LinkState::Linked);
+        let mut att = m.attach(1).unwrap();
+        m.set_hold(1, true).unwrap();
+        deliver_at(&m.sessions, 1, b"agent output", t0 + Duration::from_secs(1));
+        assert_eq!(drain(&mut att.events), vec![out(1, "agent output")], "the agent's output was held");
+        // (The user's own keys under Hold are checked live, in tests/radar_actions_e2e.rs: this
+        // harness has no writer thread for them.)
+        assert_eq!(sent_to_program(&input), "");
     }
 }

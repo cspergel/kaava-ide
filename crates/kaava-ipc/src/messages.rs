@@ -44,6 +44,10 @@ pub struct SessionInfo {
     /// `claude --worktree <name>`, working in its own copy. Absent for every other session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Worktree>,
+    /// Sent only as `true` ([`crate::FEATURE_INTERRUPT`]): Kaava holds its messages (Hold; the
+    /// radar plan, Task 6) until the user releases it. Absent: it doesn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<bool>,
 }
 
 /// An isolated session's worktree ([`SessionInfo::worktree`]), as Claude Code makes it:
@@ -450,6 +454,17 @@ pub enum ClientMsg {
     /// `session_id`: it no longer waits for the turn to end. It is typed at once if every check
     /// passes with Working allowed (`receipt` `sent`), else it stays held. Nothing if none is held.
     SendHeld { id: String, session_id: SessionId },
+    // ---- The radar's actions (docs/plans/2026-11-27-collision-radar.md, Task 6; actions.rs) ----
+    /// Optional ([`crate::FEATURE_INTERRUPT`]): Esc (exactly one byte, `0x1b`) into session
+    /// `session_id`, only if it is a linked Claude tab, running and settled Working, checked under
+    /// its session's lock with the write. Answered by [`ServerMsg::Interrupted`] or
+    /// [`ServerMsg::InterruptRefused`]; nothing is typed for a refusal.
+    Interrupt { session_id: SessionId },
+    /// Optional ([`crate::FEATURE_INTERRUPT`]): Hold (`on`) or Release session `session_id`'s
+    /// messages: while held, every composer message to it waits in the supervisor (`on_hold`), and
+    /// a release checks a waiting one again at once. Its agent and the user's own keys are not
+    /// affected. No reply; [`SessionInfo::held`] carries it. An unknown session is an `error`.
+    SetHold { session_id: SessionId, on: bool },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -683,4 +698,10 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<crate::ReceiptReason>,
     },
+    // ---- The radar's actions (docs/plans/2026-11-27-collision-radar.md, Task 6; actions.rs) ----
+    /// The reply to [`ClientMsg::Interrupt`]: Esc was written into session `session_id`.
+    Interrupted { session_id: SessionId },
+    /// The reply to [`ClientMsg::Interrupt`]: nothing was written, and why (`not_working` for an
+    /// Idle tab, `needs_you`, `settling`, `not_claude`…).
+    InterruptRefused { session_id: SessionId, reason: crate::ReceiptReason },
 }

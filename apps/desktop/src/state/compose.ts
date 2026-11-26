@@ -55,6 +55,7 @@ export function receiptWords(r: Receipt): string {
     starting: 'still starting', no_bracketed_paste: "can't take a paste", needs_you: 'needs you first', working: 'working',
     settling: 'changing state', draft: 'you have a draft there', typing: 'you were typing there', command_to_many: 'a command goes to one tab only',
     already_holding: 'another message waits for it', watch_only: 'Watch only', client_gone: 'the window closed',
+    on_hold: 'on hold · Release on its tab', not_working: 'not working',
   };
   const reason = r.reason ? why[r.reason] : '';
   switch (r.state) {

@@ -96,6 +96,8 @@ import { parseCollisionMsg, type CollisionClientMsg, type CollisionServerMsg } f
 import { parsePeek, type PeekClientMsg, type PeekMsg } from './peek';
 // The composer (FEATURE_COMPOSE): compose.ts.
 import { parseReceipt, type ComposeClientMsg, type ReceiptMsg } from './compose';
+// The radar's actions (FEATURE_INTERRUPT): state/radarActions.ts.
+import { parseRadarActionMsg, type RadarActionClientMsg, type RadarActionServerMsg } from './state/radarActions';
 
 export type SessionId = number;
 export type Program = 'claude' | 'shell';
@@ -119,6 +121,8 @@ export interface SessionInfo {
   save_screen?: boolean;
   /** An isolated session's worktree (FEATURE_WORKTREE): Claude Code's, on its own branch. */
   worktree?: { name: string; branch: string };
+  /** Sent only as true (FEATURE_INTERRUPT): Kaava holds its messages (the radar's Hold) until released. */
+  held?: boolean;
 }
 
 /** What there is of a restored session's last screen. */
@@ -204,7 +208,9 @@ export type ClientMsg =
   // Peek (FEATURE_PEEK): peek.ts.
   | PeekClientMsg
   // The composer (FEATURE_COMPOSE): compose.ts.
-  | ComposeClientMsg;
+  | ComposeClientMsg
+  // The radar's actions (FEATURE_INTERRUPT): state/radarActions.ts.
+  | RadarActionClientMsg;
 
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
@@ -236,7 +242,9 @@ export type ServerMsg =
   // Peek (FEATURE_PEEK): peek.ts.
   | PeekMsg
   // The composer (FEATURE_COMPOSE): compose.ts.
-  | ReceiptMsg;
+  | ReceiptMsg
+  // The radar's actions (FEATURE_INTERRUPT): state/radarActions.ts.
+  | RadarActionServerMsg;
 
 /** What a session's output says about it (FEATURE_SIGNALS; see the rules above). */
 export interface SignalsMsg {
@@ -388,7 +396,7 @@ const isSession = (v: unknown): v is SessionInfo =>
   isObj(v) && isId(v.session_id) && typeof v.title === 'string' && (v.program === 'claude' || v.program === 'shell') &&
   typeof v.alive === 'boolean' && isExitCode(v.exit_code) && (v.cwd === undefined || typeof v.cwd === 'string') &&
   (v.key === undefined || isUuid(v.key)) && (v.restored === undefined || isRestored(v.restored)) &&
-  (v.save_screen === undefined || typeof v.save_screen === 'boolean') &&
+  (v.save_screen === undefined || typeof v.save_screen === 'boolean') && (v.held === undefined || typeof v.held === 'boolean') &&
   (v.worktree === undefined || (isObj(v.worktree) && typeof v.worktree.name === 'string' && typeof v.worktree.branch === 'string'));
 /** A placement as the supervisor sends one: whole numbers, a size of at least 1. */
 export const isPlacement = (v: unknown): v is WindowPlacement =>
@@ -510,6 +518,10 @@ export function parseServerMsg(text: string): ServerMsg | null {
     // The composer (FEATURE_COMPOSE): compose.ts.
     case 'receipt':
       return parseReceipt(m);
+    // The radar's actions (FEATURE_INTERRUPT): state/radarActions.ts.
+    case 'interrupted':
+    case 'interrupt_refused':
+      return parseRadarActionMsg(m);
     default:
       return null;
   }

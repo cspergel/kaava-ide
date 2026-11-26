@@ -35,3 +35,7 @@
 .coll-acts .btn { font-size: var(--k-fs-xs); padding: 0 var(--k-space-2); }
 /* L2: quieter. The same strip, no coral edge, the attention colour only on its mark. */
 .coll.lvl-changed_under { border-left-color: var(--k-border-default); background: var(--k-surface-terminal); }
+/* The radar's actions (Task 6): a Needs-you side's note in the row, and Interrupt's question. */
+.coll-note { color: var(--k-text-muted); overflow: hidden; text-overflow: ellipsis; }
+.coll-ask label { display: flex; gap: var(--k-space-2); align-items: center; }
+.coll-ask-acts { display: flex; justify-content: flex-end; gap: var(--k-space-2); padding: var(--k-space-2) var(--k-space-5) var(--k-space-4); }
