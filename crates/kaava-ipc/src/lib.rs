@@ -22,4 +22,4 @@ pub use repo::{Check, CheckState, Checks, Dirty, FEATURE_REPO, MAX_WATCHED_REPOS
 // The review (its own block: the review cards plan, Tasks 3 and 5).
 pub use review::FEATURE_REVIEW;
 // The collision radar (its own block: docs/plans/2026-11-27-collision-radar.md).
-pub use radar::TouchedFile;
+pub use radar::{ClearReason, CollisionBy, CollisionFile, CollisionLevel, FEATURE_COLLISIONS, TouchedFile};

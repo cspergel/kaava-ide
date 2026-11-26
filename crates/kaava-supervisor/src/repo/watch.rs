@@ -72,6 +72,11 @@ impl Git for RealGit {
 /// failed), outside the hub's lock: the collision radar's "clean" (its plan, CR2).
 pub type StatusHook = Arc<dyn Fn(&Path, &Path, u64, Option<&str>) + Send + Sync>;
 
+/// Told each changed path the root's filter keeps as the worktree's own (a [`super::WORKTREE`]
+/// change: never one under `target\`, `node_modules\`, an ignored folder or the git folder), with its
+/// worktree's root, on the watch's thread: the collision radar's disk changes (its plan, Task 3).
+pub type PathHook = Arc<dyn Fn(&Path, &str) + Send + Sync>;
+
 /// Whether Kaava's status leaves Claude Code's worktrees out for the repository at a root: the user
 /// said no to the `.gitignore` line (`session.rs`'s `worktrees_unignored`).
 pub type Hides = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
@@ -192,6 +197,7 @@ struct Core {
     timing: Timing,
     stats: Stats,
     on_status: Mutex<Option<StatusHook>>,
+    on_path: std::sync::OnceLock<PathHook>,
 }
 
 #[derive(Default)]
@@ -290,7 +296,7 @@ impl RepoHub {
     }
 
     pub fn with(git: Arc<dyn Git>, hides: Hides, timing: Timing) -> Self {
-        let core = Arc::new(Core { hub: Mutex::default(), cv: Condvar::new(), git, hides, timing, stats: Stats::default(), on_status: Mutex::default() });
+        let core = Arc::new(Core { hub: Mutex::default(), cv: Condvar::new(), git, hides, timing, stats: Stats::default(), on_status: Mutex::default(), on_path: std::sync::OnceLock::new() });
         Self { core, fs: Arc::new(FsWatcher::new()) }
     }
 
@@ -301,6 +307,12 @@ impl RepoHub {
     /// From now on, `hook` is told each status's output ([`StatusHook`]).
     pub fn on_status(&self, hook: StatusHook) {
         *self.core.on_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+    }
+
+    /// From now on, `hook` is told each changed path of the worktrees' own files ([`PathHook`]).
+    /// Set once (a second hook is ignored), before the first watch starts.
+    pub fn on_path(&self, hook: PathHook) {
+        let _ = self.core.on_path.set(hook);
     }
 
     /// The file watcher's own counters (events seen, kept, wakes, overflows).
@@ -679,7 +691,9 @@ impl Core {
                     }
                     None => {
                         let (core, k, f) = (Arc::clone(self), key.clone(), root_filter.clone());
-                        if let Ok(id) = fs.add(&place.root, Box::new(move |rel: &str| f.classify(rel)), Box::new(move |bits| core.event(&k, None, bits))) {
+                        let (seen, root) = (Arc::clone(self), place.root.clone());
+                        let classify: Classify = Box::new(move |rel: &str| seen.kept(&root, rel, f.classify(rel)));
+                        if let Ok(id) = fs.add(&place.root, classify, Box::new(move |bits| core.event(&k, None, bits))) {
                             ids.push(id);
                         }
                     }
@@ -723,6 +737,17 @@ impl Core {
         }
     }
 
+    /// A root watch's event at `rel` (relative to `root`) classified as `bits`: a worktree file's
+    /// change is told to the path hook. `bits`, as they were.
+    fn kept(&self, root: &Path, rel: &str, bits: u32) -> u32 {
+        if bits & super::WORKTREE != 0
+            && let Some(h) = self.on_path.get()
+        {
+            h(root, rel);
+        }
+        bits
+    }
+
     /// The root's filter, and the common git folder's watch for a worktree whose own is elsewhere
     /// (a linked worktree).
     fn filters(&self, place: &Place) -> (Filter, Option<(PathBuf, Filter)>) {
@@ -739,8 +764,16 @@ impl Core {
     /// One watch of the root's tree: `rel` (relative to `root`), its events classified as the
     /// root's would be.
     fn add_tree_watch(self: &Arc<Self>, fs: &Arc<FsWatcher>, key: &str, root: &Path, rel: &str, recursive: bool, filter: &Filter) -> std::io::Result<WatchId> {
-        let (f, prefix) = (filter.clone(), rel.to_owned());
-        let classify: Classify = Box::new(move |p: &str| if prefix.is_empty() { f.classify(p) } else { f.classify(&format!("{prefix}\\{p}")) });
+        let (f, prefix, seen, top) = (filter.clone(), rel.to_owned(), Arc::clone(self), root.to_path_buf());
+        let classify: Classify = Box::new(move |p: &str| {
+            if prefix.is_empty() {
+                seen.kept(&top, p, f.classify(p))
+            } else {
+                let full = format!("{prefix}\\{p}");
+                let bits = f.classify(&full);
+                seen.kept(&top, &full, bits)
+            }
+        });
         let (core, k, path) = (Arc::clone(self), key.to_owned(), rel.to_owned());
         let on_change: OnChange = Box::new(move |bits| core.event(&k, Some((&path, !recursive)), bits));
         let buffer = match (recursive, filter.git_inside.as_deref().is_some_and(|g| rel.eq_ignore_ascii_case(g))) {
@@ -1728,5 +1761,57 @@ mod tests {
         }
         assert!(h.watch(&b, "C:\\one-too-many").is_err());
         h.watch(&b, "C:\\nowhere-0").unwrap(); // the same again: fine
+    }
+
+    /// The collision radar's path hook (its plan, Task 3): a worktree file's change, with the root
+    /// and the path relative to it; never a write under `target\` or in the git folder.
+    #[test]
+    fn the_path_hook_hears_the_worktrees_own_files_only() {
+        let git = Arc::new(FakeGit::default());
+        let r = repo(&git);
+        std::fs::create_dir(r.path().join("target")).unwrap();
+        let h = hub(&git, fast());
+        let heard: Arc<Mutex<Vec<(PathBuf, String)>>> = Arc::default();
+        let into = Arc::clone(&heard);
+        h.on_path(Arc::new(move |root: &Path, rel: &str| into.lock().unwrap().push((root.to_path_buf(), rel.to_owned()))));
+        let b = backlog();
+        h.watch(&b, &path_of(&r)).unwrap();
+        first_repo(&b);
+        std::fs::write(r.path().join("target").join("x.rlib"), "x").unwrap();
+        std::fs::write(r.path().join(".git").join("index"), "j").unwrap();
+        std::fs::write(r.path().join("src").join("a.rs"), "fn a() {}").unwrap();
+        let root = PathBuf::from(path_of(&r));
+        until("the hook to hear src\\a.rs", || heard.lock().unwrap().iter().any(|(p, rel)| *p == root && rel == r"src\a.rs").then_some(()));
+        // What came after it (a's own notices) has come; the others never do.
+        std::thread::sleep(Duration::from_millis(200));
+        let heard = heard.lock().unwrap();
+        assert!(heard.iter().all(|(_, rel)| !rel.starts_with("target") && !rel.starts_with(".git")), "{heard:?}");
+    }
+
+    /// The collision radar's status hook (its plan, CR2): each status's root, common git folder,
+    /// start time and output, the start taken before git ran.
+    #[test]
+    fn the_status_hook_hears_each_status_and_when_it_began() {
+        let git = Arc::new(FakeGit::default());
+        let r = repo(&git);
+        git.statuses.lock().unwrap().insert(fold(r.path()), "# branch.head main\n1 .M N... 100644 100644 100644 a b src/a.rs\n".into());
+        *git.delay.lock().unwrap() = Duration::from_millis(50);
+        let h = hub(&git, fast());
+        type Heard = Vec<(PathBuf, PathBuf, u64, Option<String>, u64)>;
+        let heard: Arc<Mutex<Heard>> = Arc::default();
+        let into = Arc::clone(&heard);
+        h.on_status(Arc::new(move |root: &Path, common: &Path, began: u64, out: Option<&str>| {
+            into.lock().unwrap().push((root.to_path_buf(), common.to_path_buf(), began, out.map(str::to_owned), unix_ms(SystemTime::now())));
+        }));
+        let b = backlog();
+        let before = unix_ms(SystemTime::now());
+        h.watch(&b, &path_of(&r)).unwrap();
+        first_repo(&b);
+        until("the hook to hear the status", || (!heard.lock().unwrap().is_empty()).then_some(()));
+        let (root, common, began, out, told) = heard.lock().unwrap()[0].clone();
+        assert_eq!(root, PathBuf::from(path_of(&r)));
+        assert_eq!(common, r.path().join(".git"));
+        assert_eq!(out.as_deref(), Some("# branch.head main\n1 .M N... 100644 100644 100644 a b src/a.rs\n"));
+        assert!(before <= began && began + 50 <= told, "began {began}, told {told}: the start is taken before git runs");
     }
 }

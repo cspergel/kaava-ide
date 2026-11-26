@@ -406,6 +406,18 @@ pub enum ClientMsg {
     /// Optional ([`crate::FEATURE_REVIEW`]): from now on, [`ServerMsg::ReviewMark`] for every agent
     /// session: at once for each known, then on each change. Once per connection.
     WatchReviews,
+    // ---- The collision radar ([`crate::FEATURE_COLLISIONS`]; crates/kaava-ipc/src/radar.rs) ----
+    /// Optional ([`crate::FEATURE_COLLISIONS`]): from now on, [`ServerMsg::Collision`] for each
+    /// collision new or changed (at once for every one shown now) and
+    /// [`ServerMsg::CollisionCleared`] for each one gone, at most 2 rounds a second in all, none
+    /// while nothing changes. Once per connection; no other reply.
+    WatchCollisions,
+    /// Optional ([`crate::FEATURE_COLLISIONS`]): dismisses collision `id` (Not now): cleared
+    /// (`dismissed`) until either side edits one of its files again. An id not shown is ignored.
+    CollisionDismiss { id: String },
+    /// Optional ([`crate::FEATURE_COLLISIONS`]): the files session `session_id`'s agents edited
+    /// since each was last clean, answered by [`ServerMsg::TouchedFiles`]. Memory only.
+    TouchedFiles { session_id: SessionId },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -600,4 +612,28 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unreviewed_since: Option<u64>,
     },
+    // ---- The collision radar ([`crate::FEATURE_COLLISIONS`]; crates/kaava-ipc/src/radar.rs) ----
+    /// After [`ClientMsg::WatchCollisions`]: a collision, new or changed (all that is known of it).
+    /// `sessions`: the sides, lowest id first (one for `within_lead` and `edited_outside`);
+    /// `worktree`: the folder's worktree root ("" outside every repository); `other_worktree`: the
+    /// second worktree of a `merge_overlap`; `files`: the latest edited first, 20 at most, `more`
+    /// counting the rest; `since`: when it began (Unix ms); `dirty`: the repo watcher's last status
+    /// lists every file as changed. Kaava can't tell whether the edits conflict.
+    Collision {
+        id: String,
+        level: crate::CollisionLevel,
+        sessions: Vec<SessionId>,
+        worktree: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        other_worktree: Option<String>,
+        files: Vec<crate::CollisionFile>,
+        more: u32,
+        since: u64,
+        dirty: bool,
+    },
+    /// After [`ClientMsg::WatchCollisions`]: collision `id` is gone, and why.
+    CollisionCleared { id: String, reason: crate::ClearReason },
+    /// The reply to [`ClientMsg::TouchedFiles`]: the latest edited first (none for a session the
+    /// radar knows nothing of).
+    TouchedFiles { session_id: SessionId, files: Vec<crate::TouchedFile> },
 }

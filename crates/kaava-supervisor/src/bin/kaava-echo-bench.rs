@@ -557,6 +557,8 @@ impl Bench {
                     // Repo watching (FEATURE_REPO).
                     ServerMsg::Repo { .. } => {}
                     ServerMsg::Review { .. } | ServerMsg::Reviewed { .. } | ServerMsg::ReviewMark { .. } => {}
+                    // The collision radar (FEATURE_COLLISIONS).
+                    ServerMsg::Collision { .. } | ServerMsg::CollisionCleared { .. } | ServerMsg::TouchedFiles { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

@@ -1720,13 +1720,16 @@ impl LinkHub {
                 Box::new(move |id| at_prompt(&map, id)),
             );
             let spy = claude_agent::spy_watch::SpyHub::new();
-            let waits = Arc::downgrade(&spy);
-            watch.on_status(Box::new(move |id, waiting| {
+            let radar = crate::radar::Radar::new();
+            let (waits, busy) = (Arc::downgrade(&spy), Arc::downgrade(&radar));
+            watch.on_status(Box::new(move |id, waiting, status| {
                 if let Some(s) = waits.upgrade() {
                     s.waiting(id, waiting);
                 }
+                if let Some(r) = busy.upgrade() {
+                    r.activity(id, status.as_deref());
+                }
             }));
-            let radar = Arc::new(crate::radar::Radar::new());
             let feed = Arc::downgrade(&radar);
             spy.on_touch(Arc::new(move |id, touches| {
                 if let Some(r) = feed.upgrade() {
@@ -1744,6 +1747,7 @@ impl LinkHub {
         };
         if let LinkChange::Linked { id: conv, cwd, .. } = &change {
             self.spy.linked(id, conv, cwd.clone());
+            self.radar.linked(id, cwd.as_deref());
         }
         if let LinkChange::Linked { id: conv, cwd, new_conversation } = change {
             let key = self.sessions.upgrade().and_then(|m| m.lock().unwrap().get(&id).and_then(|s| s.info.key.clone()));
@@ -1810,6 +1814,7 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
             if let Some(links) = &s.links {
                 links.watch.untrack(id);
                 links.spy.ended(id);
+                links.radar.ended(id);
             }
             if let (Some(store), Some(key)) = (&s.store, &s.info.key) {
                 let key = key.clone();
@@ -1914,6 +1919,7 @@ impl Drop for SessionManager {
         self.signal_timers.stop();
         self.links.watch.stop();
         self.links.spy.stop();
+        self.links.radar.stop();
         if let Some(saver) = &self.saver {
             saver.stop();
         }
@@ -2559,9 +2565,9 @@ impl SessionManager {
             let Some(child) = h.child() else { return };
             s.links = Some(Arc::clone(&self.links));
             s.child_pid = Some(child.0);
-            (child, s.info.key.clone())
+            (child, s.info.key.clone(), s.info.worktree.is_some())
         };
-        let ((pid, proc_start), key) = child;
+        let ((pid, proc_start), key, isolated) = child;
         if let (Some(store), Some(key)) = (&self.store, key) {
             store.submit(move |db| log_failure("a Claude tab's process", records::session_child(db, &key, pid, proc_start)));
         }
@@ -2571,10 +2577,13 @@ impl SessionManager {
             None => (Link::new(pid, proc_start, now), AgentLink { state: LinkState::Pending, conversation_id: None, cwd: None }),
         };
         self.links.spy.claude_tab(id, &dir, proc_start);
+        // The radar: an isolated session (`--worktree`) is in its own copy from its start.
+        self.links.radar.claude_tab(id, isolated);
         self.links.set(id, view.clone());
         // A Resume is linked from the start: its conversation is spied on at once.
         if let (LinkState::Linked, Some(conv)) = (view.state, view.conversation_id.as_deref()) {
             self.links.spy.linked(id, conv, view.cwd.clone());
+            self.links.radar.linked(id, view.cwd.as_deref());
         }
         self.links.watch.track(id, &dir, link);
     }

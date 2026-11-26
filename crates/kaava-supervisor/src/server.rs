@@ -164,7 +164,7 @@ pub fn new_token() -> String {
 pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
     let kitty = matches!(host, Some(ConsoleHost::Bundled(_)));
     // The review's marks are rows in `state.db`: offered only with it (the review cards plan, Task 5).
-    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW]
+    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW, kaava_ipc::FEATURE_COLLISIONS]
         .into_iter()
         .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW)))
         .map(String::from)
@@ -287,6 +287,13 @@ fn repo_hub(manager: &Arc<SessionManager>) -> Arc<crate::repo::watch::RepoHub> {
             r.status(&root.to_string_lossy(), &common.to_string_lossy(), started, out);
         }
     }));
+    // And each worktree file's change, for the disk changes no edit call explains (L2).
+    let radar = Arc::downgrade(manager.radar());
+    hub.on_path(Arc::new(move |root: &std::path::Path, rel: &str| {
+        if let Some(r) = radar.upgrade() {
+            r.disk_changed(&root.to_string_lossy(), rel);
+        }
+    }));
     hub
 }
 
@@ -406,7 +413,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     // Single writer task: it alone sends, what the backlog holds, in the backlog's order.
     let writer = tokio::spawn(write_loop(Arc::clone(&backlog), sink));
     let (prepared_tx, mut prepared_rx) = unbounded_channel();
-    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_spy: false, watching_reviews: false, preparing: HashMap::new(), prepared_tx };
+    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_spy: false, watching_reviews: false, watching_collisions: false, preparing: HashMap::new(), prepared_tx };
     let mut check = tokio::time::interval(conn.shared.config.resync_check_every);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -472,6 +479,8 @@ struct Conn {
     watching_spy: bool,
     /// `watch_reviews` sent on this connection (the review cards plan, Task 5).
     watching_reviews: bool,
+    /// It sent `watch_collisions` (the collision radar).
+    watching_collisions: bool,
     /// Restored sessions whose saved screen is being opened off the runtime before they are
     /// attached (`true`: for a `resume`).
     preparing: HashMap<SessionId, bool>,
@@ -618,6 +627,16 @@ impl Conn {
             ClientMsg::WatchSpy => {}
             ClientMsg::SpyDetail { session_id, child } => {
                 self.backlog.send(manager.spy_detail(session_id, &child));
+            }
+            // The collision radar (its plan, Task 5): once per connection, as `watch_spy`.
+            ClientMsg::WatchCollisions if !self.watching_collisions => {
+                self.watching_collisions = true;
+                manager.radar().listen(&self.backlog);
+            }
+            ClientMsg::WatchCollisions => {}
+            ClientMsg::CollisionDismiss { id } => manager.radar().dismiss(&id),
+            ClientMsg::TouchedFiles { session_id } => {
+                self.backlog.send(ServerMsg::TouchedFiles { session_id, files: manager.radar().touched_files(session_id) });
             }
             ClientMsg::ResumeCheck { session_id } => {
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
@@ -1073,9 +1092,9 @@ mod tests {
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo"]);
-        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo"]);
+        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions"]);
+        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions"]);
     }
 
     /// `persist` only while the state database is open: a client would otherwise ask for state
@@ -1084,8 +1103,8 @@ mod tests {
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions"]);
     }
 
     #[test]
