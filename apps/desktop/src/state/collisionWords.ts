@@ -2,7 +2,8 @@
 // (ui/Collision.tsx) reads this, so the words stay out of the main bundle (X10).
 // Each banner names its evidence and its limit. L2 says the file changed and whose edits don't
 // explain it, never who changed it. Times are clock times, never a ticking duration.
-import { fileName, type Banner, type CollisionFile } from './collisions';
+import type { Banner, CollisionFile } from './collisions';
+import { fileName } from './collisionViews';
 import type { SessionId } from './status';
 
 /** What the banner's words are made of: a session's name, a clock time. */

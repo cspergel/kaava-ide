@@ -1,0 +1,4 @@
+/* The collision radar's rail line (ui/RadarLines.tsx, its lazy chunk: added with it, never in the
+   main CSS). Always one line: its words change, never its height. */
+.rail-coll { display: block; width: 100%; margin-top: var(--k-space-2); padding: var(--k-space-2) var(--k-space-4); border: 0; border-left: 3px solid var(--k-status-attention); background: var(--k-status-attention-tint); font-size: var(--k-fs-xs); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+p.rail-coll { background: none; }

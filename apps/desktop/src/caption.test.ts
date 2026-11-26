@@ -27,7 +27,7 @@ const win = vi.hoisted(() => {
   };
   return w;
 });
-vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => win }));
+vi.mock('./appwindow', () => ({ getCurrentWindow: () => win }));
 
 const button = (label: string): HTMLButtonElement => {
   const b = [...document.querySelectorAll<HTMLButtonElement>('#topbar .caption button')].find((el) => el.getAttribute('aria-label') === label);

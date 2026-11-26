@@ -6,19 +6,16 @@ import {
   COLLISION_GATHER_MS,
   NO_COLLISIONS,
   applyCollision,
-  bannerFor,
   collides,
   collisionFeed,
   collisionMsg,
-  offered,
   parseCollisionMsg,
-  queueItems,
-  railLineFor,
   type Collision,
   type CollisionActions,
   type Collisions,
   type CollisionServerMsg,
 } from './collisions';
+import { bannerFor, offered, queueItems, railLineFor } from './collisionViews';
 import { bannerWords, type Namer } from './collisionWords';
 
 type Book = Extract<CollisionServerMsg, { type: 'collision' | 'collision_cleared' }>;

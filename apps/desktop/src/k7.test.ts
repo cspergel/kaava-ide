@@ -1,0 +1,57 @@
+// K7, the bundle gate, on the built app (scripts/k7.mjs: `vite build` into a temporary folder, about
+// 2 s, then gzip level 9): the main JS and CSS under their budgets, each lazy chunk under its plan's
+// cap, and the code that runs only after a first use kept out of the main bundle (the bundle-trim
+// lane, 2026-11-26). `pnpm k7` prints the same sizes.
+import { beforeAll, describe, expect, it } from 'vitest';
+import { BUDGETS, measure, overBudget, type Measure } from '../scripts/k7.mjs';
+
+let m: Measure;
+beforeAll(async () => {
+  m = await measure();
+}, 60_000);
+
+describe('K7: the built bundle', () => {
+  it('keeps the main JS, the main CSS and every lazy chunk under its budget', () => {
+    expect(m.mainJs, `main JS ${m.mainJs} bytes gzip`).toBeLessThanOrEqual(BUDGETS.mainJs);
+    expect(m.mainCss, `main CSS ${m.mainCss} bytes`).toBeLessThanOrEqual(BUDGETS.mainCss);
+    expect(overBudget(m)).toEqual([]);
+  });
+
+  it('loads Preact with the main bundle, and nothing else before it', () => {
+    expect(m.statics.index).toEqual(['jsxRuntime']);
+  });
+
+  // What runs only after a first use, each in a lazy chunk (the main bundle imports it dynamically).
+  const lazy: Array<[string, string]> = [
+    ['src/ui/RailCollision.tsx', "the radar's rail line"],
+    ['src/ui/QueueCollisions.tsx', "the radar's queue group and pill count"],
+    ['src/ui/collisionStrip.ts', "the radar's strips"],
+    ['src/state/collisionViews.ts', "the radar's banner, line and queue models"],
+    ['src/ui/Collision.tsx', 'the banner'],
+    ['src/ui/IsolatePopover.tsx', 'Isolate'],
+    ['src/state/composeLogic.ts', "the composer's words and Send"],
+    ['src/ui/Composer.tsx', 'the composer'],
+    ['src/ui/Timeline.tsx', 'the timeline'],
+    ['src/state/timeline.ts', "the timeline's model"],
+    ['src/ui/BuildMap.tsx', 'the Build Map'],
+    ['src/state/buildmap.ts', "the Build Map's model"],
+    ['src/state/usage.ts', 'the usage meter model'],
+    ['src/ui/ReviewCard.tsx', 'the review card'],
+    ['src/ui/alerts-css.ts', "the toast's and the queue's CSS"],
+  ];
+  it.each(lazy)('keeps %s (%s) out of the main bundle', (id) => {
+    expect(m.modules.index).not.toContain(id);
+    expect(Object.values(m.modules).some((mods) => mods.includes(id)), `${id} is built`).toBe(true);
+  });
+
+  it("keeps Tauri's window class out of the main bundle (src/appwindow.ts makes its six calls)", () => {
+    expect(m.modules.index.filter((id) => /@tauri-apps[\\/]api[\\/](window|dpi|image)\.js$/.test(id))).toEqual([]);
+    expect(m.modules.index).toContain('src/appwindow.ts');
+  });
+
+  it("keeps the toast's, the queue's and the radar line's CSS out of the main CSS (the queue's frame stays)", () => {
+    for (const sel of ['.toast{', '.toast-ico{', '.q-item{', '.q-head{', '.rail-coll{']) expect(m.mainCssText, sel).not.toContain(sel);
+    expect(m.mainCssText).toContain('.queue{');
+    expect(m.chunks['alerts-css'].gzip).toBeGreaterThan(1000);
+  });
+});

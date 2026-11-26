@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ComposeClientMsg } from '../compose';
 import { fill, PLAYBOOKS } from '../state/playbooks';
-import { TEMPLATES } from '../state/compose';
+import { TEMPLATES } from '../state/composeLogic';
 import { byRole, mount } from '../testing/render';
 import { world } from '../testing/status-world';
 import { Composer } from './Composer';

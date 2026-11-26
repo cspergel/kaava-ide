@@ -1,12 +1,13 @@
 // A rail card's collision line (the radar plan, Task 8; DESIGN §7c): "Collision with ② · 3 files",
 // which shows the other session when clicked. CR8's alert: "Edited the shared copy · 1 file". CR3's
 // note on a lead: "Within this session: 2 subagents edited x.rs" (words only, never Needs you). It's
-// one line of fixed height (shell.css `.rail-coll`): an update changes its words, never the card's
+// one line of fixed height (radar.css `.rail-coll`): an update changes its words, never the card's
 // height (the Spy's A1 lesson). It's absent while the session collides in nothing, and reads only
 // its own computed until then, so another card's collision leaves this one alone.
 import type { JSX } from 'preact';
 import { useComputed } from '@preact/signals';
-import { railLineFor, type RailLine } from '../state/collisions';
+import type { RailLine } from '../state/collisions';
+import { railLineFor } from '../state/collisionViews';
 import type { Actions, Store } from '../state/store';
 import { Chip } from './Chip';
 

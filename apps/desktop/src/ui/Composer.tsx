@@ -15,7 +15,8 @@
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { chipColour } from '../state/chips';
-import { GROUP_LABEL, MODE_LABEL, MODES, claudeTabs, receiptWords, type Group, type Mode } from '../state/compose';
+import { claudeTabs, type Group, type Mode } from '../state/compose';
+import { GROUP_LABEL, MODE_LABEL, MODES, receiptWords } from '../state/composeLogic';
 import type { Actions, Rect, Store } from '../state/store';
 import { Icon } from './icons';
 import { Popover, rectOf, type CloseReason } from './Popover';

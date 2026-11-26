@@ -20,7 +20,9 @@ export default defineConfig(({ mode }) => ({
   clearScreen: false,
   plugins: [noPreload],
   server: { port: 1420, strictPort: true },
-  build: { target: 'es2022' },
+  // No modulepreload polyfill: WebView2 (Chromium) preloads modules itself, and the polyfill's
+  // 0.5 KB gzip ran in the main bundle at every start for nothing (K7; scripts/k7.mjs).
+  build: { target: 'es2022', modulePreload: { polyfill: false } },
   // The chrome's TSX (src/ui): Vite's own transform, the automatic runtime from Preact. No plugin.
   oxc: { jsx: { runtime: 'automatic', importSource: 'preact' } },
   // Only under `--mode compare`: the app's own build never sees the shim.

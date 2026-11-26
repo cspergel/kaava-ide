@@ -11,7 +11,10 @@ import { Icon } from './icons';
 import { alertLine, clockTime, projectName, sessionName } from './names';
 import { Popover, rectOf, type CloseReason } from './Popover';
 import { Glyph } from './StateBadge';
-import { PillCollisions, QueueCollisions, queueCollisions } from './QueueCollisions';
+// The radar's queue group and pill count: its lazy chunk's (ui/RadarLines.tsx), drawn once it is in.
+import { radarChunk } from './radar-lazy';
+// The toast's and the queue's CSS: a lazy chunk's (ui/alerts-css.ts), preloaded on idle.
+import { loadAlertsCss } from './alerts-lazy';
 
 interface Props {
   store: Store;
@@ -48,11 +51,12 @@ export function StatusPill({ store }: Props): JSX.Element | null {
   if (v.bell > a.seen && Date.now() - a.at >= DELAY_ARRIVAL_GAP) a.at = Date.now();
   a.seen = v.bell;
   const parts = counts(v);
-  const collisions = queueCollisions(store).length;
+  const radar = radarChunk.value;
+  const collisions = radar ? radar.queueCollisions(store).length : 0;
   if (parts.length === 0 && collisions === 0) return null;
   return (
     <button type="button" class="pill" data-opens="queue" aria-label={`Attention: ${v.pill}`} aria-haspopup="dialog" onClick={(e) => toggleQueue(store, e.currentTarget)}>
-      <PillCollisions n={collisions} />
+      {radar && <radar.PillCollisions n={collisions} />}
       {parts.map((c, i) => (
         <span class="grp" key={c.state}>
           {(i > 0 || collisions > 0) && <span class="dot-sep"> · </span>}
@@ -96,6 +100,10 @@ const TOAST_WORD = { needsYou: 'needs you', failed: 'failed', done: 'finished' }
  */
 export function Toast({ store, actions }: Props): JSX.Element {
   const t = store.status.value.toast;
+  // Its CSS (toast.css) is a lazy chunk's: in by now (preloaded on idle), else asked for here.
+  useLayoutEffect(() => {
+    if (t) void loadAlertsCss();
+  }, [t !== null]);
   useLayoutEffect(() => {
     if (!t || t.until === null) return;
     const timer = setTimeout(() => actions.feed({ type: 'toastTimeout', at: Date.now() }), Math.max(0, t.until - Date.now()));
@@ -147,8 +155,11 @@ const TABS: Array<{ tab: QueueTab; label: string }> = [
  */
 export function AttentionQueue({ store, actions, overlay, onClose }: Props & { overlay: Extract<Overlay, { kind: 'queue' }>; onClose: (reason: CloseReason) => void }): JSX.Element {
   const [tab, setTab] = useState<QueueTab>(overlay.tab);
+  // Its CSS (queue.css) is a lazy chunk's: in by now (preloaded on idle), else asked for here.
+  useLayoutEffect(() => void loadAlertsCss(), []);
   const q = store.status.value.queue;
-  const colls = queueCollisions(store).length;
+  const radar = radarChunk.value;
+  const colls = radar ? radar.queueCollisions(store).length : 0;
   const n: Record<QueueTab, number> = { needsYou: q.needsYou.length + colls, finished: q.failed.length + q.finished.length, working: q.working.length };
   const groups: Array<[string, QueueItem[]]> =
     tab === 'needsYou'
@@ -192,7 +203,7 @@ export function AttentionQueue({ store, actions, overlay, onClose }: Props & { o
         </button>
       </div>
       <div class="q-body" role="tabpanel">
-        {tab === 'needsYou' && <QueueCollisions store={store} actions={actions} done={() => onClose('done')} />}
+        {tab === 'needsYou' && radar && <radar.QueueCollisions store={store} actions={actions} done={() => onClose('done')} />}
         {shown.length === 0 && !(tab === 'needsYou' && colls > 0) && <p class="q-empty">{tab === 'working' ? 'No agent is working.' : 'Nothing needs you.'}</p>}
         {shown.map(([title, items]) => (
           <section key={title} aria-label={title}>

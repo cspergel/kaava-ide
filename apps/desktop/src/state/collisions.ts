@@ -170,9 +170,7 @@ export function collisionFeed(read: () => Collisions, write: (c: Collisions) => 
 // ---- What each surface shows. ----
 
 /** The levels that are a banner (CR1): L1, L2 and CR8's alert. */
-const BANNER: ReadonlySet<CollisionLevel> = new Set(['both_edited', 'changed_under', 'edited_outside']);
-/** Which of a pair's collisions words the banner: the strongest evidence first. */
-const RANK: Record<CollisionLevel, number> = { both_edited: 0, edited_outside: 1, changed_under: 2, within_lead: 3, merge_overlap: 4 };
+export const BANNER: ReadonlySet<CollisionLevel> = new Set(['both_edited', 'changed_under', 'edited_outside']);
 
 /** One session's banner: its strongest pair's collisions, merged. */
 export interface Banner {
@@ -195,54 +193,11 @@ export interface Banner {
   others: number;
 }
 
-/** The pair's key, as `me` sees it: the other session, or `me` for one-session levels. */
-const otherOf = (c: Collision, me: SessionId): SessionId | null => c.sessions.find((s) => s !== me) ?? null;
-
-/** Session `me`'s banner, or null (none of its collisions is a banner's). */
-export function bannerFor(book: Collisions, me: SessionId): Banner | null {
-  if (book.size === 0) return null;
-  const pairs = new Map<string, Collision[]>();
-  for (const c of book.values()) {
-    if (!BANNER.has(c.level) || !c.sessions.includes(me)) continue;
-    const key = c.level === 'edited_outside' ? `self` : `with-${otherOf(c, me)}`;
-    const list = pairs.get(key);
-    if (list) list.push(c);
-    else pairs.set(key, [c]);
-  }
-  if (pairs.size === 0) return null;
-  const groups = [...pairs.values()].map((g) => g.sort((a, b) => RANK[a.level] - RANK[b.level] || a.id.localeCompare(b.id)));
-  const latest = (g: Collision[]): number => Math.max(...g.flatMap((c) => c.files.flatMap((f) => f.by.map((b) => b.at))), 0);
-  groups.sort((a, b) => RANK[a[0].level] - RANK[b[0].level] || latest(b) - latest(a) || a[0].id.localeCompare(b[0].id));
-  const g = groups[0];
-  const head = g[0];
-  const files: CollisionFile[] = [];
-  const seen = new Set<string>();
-  for (const c of g) for (const f of c.files) if (!seen.has(f.path.toUpperCase())) {
-    seen.add(f.path.toUpperCase());
-    files.push(f);
-  }
-  return {
-    ids: g.map((c) => c.id),
-    level: head.level as Banner['level'],
-    me,
-    other: head.level === 'edited_outside' ? null : otherOf(head, me),
-    files,
-    more: g.reduce((n, c) => n + c.more, 0),
-    worktree: head.worktree,
-    dirty: g.every((c) => c.dirty),
-    alsoChangedUnder: head.level === 'both_edited' && g.some((c) => c.level === 'changed_under'),
-    others: groups.length - 1,
-  };
-}
-
 /** Whether any session has a banner (main.ts loads the banner's chunk only then). */
 export const hasBanner = (book: Collisions): boolean => book.size > 0 && [...book.values()].some((c) => BANNER.has(c.level));
 
 /** Whether session `me`'s tab says "Collision" (it has a banner). */
 export const collides = (book: Collisions, me: SessionId): boolean => book.size > 0 && [...book.values()].some((c) => BANNER.has(c.level) && c.sessions.includes(me));
-
-/** The last part of a path ("progress.ts"), either separator. */
-export const fileName = (path: string): string => path.slice(Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/')) + 1) || path;
 
 /** A rail card's line (DESIGN §7c), or null: the other's chip and the file count, so it never wraps. */
 export interface RailLine {
@@ -256,15 +211,6 @@ export interface RailLine {
   file: string;
 }
 
-/** Session `me`'s rail line: its banner's pair, else CR3's within-lead note. L3 is the review card's. */
-export function railLineFor(book: Collisions, me: SessionId): RailLine | null {
-  if (book.size === 0) return null;
-  const b = bannerFor(book, me);
-  if (b) return { kind: b.level === 'edited_outside' ? 'outside' : 'with', level: b.level, other: b.other, files: b.files.length + b.more, file: b.files[0] ? fileName(b.files[0].path) : '' };
-  const within = [...book.values()].find((c) => c.level === 'within_lead' && c.sessions[0] === me);
-  return within ? { kind: 'within', level: 'within_lead', other: null, files: within.files.length + within.more, file: within.files[0] ? fileName(within.files[0].path) : '' } : null;
-}
-
 /** A queue item: one per pair, L1 and CR8 only (L2 is not a Needs-you item, CR1). */
 export interface CollisionItem {
   ids: string[];
@@ -273,26 +219,6 @@ export interface CollisionItem {
   files: number;
   file: string;
   at: number;
-}
-
-/** The attention queue's collisions, the latest first (it lists them before Needs you). */
-export function queueItems(book: Collisions): CollisionItem[] {
-  if (book.size === 0) return [];
-  const byPair = new Map<string, CollisionItem>();
-  for (const c of book.values()) {
-    if (c.level !== 'both_edited' && c.level !== 'edited_outside') continue;
-    const key = `${c.level === 'edited_outside' ? 'o' : 'p'}:${[...c.sessions].sort((a, b) => a - b).join('-')}`;
-    const at = Math.max(c.since, ...c.files.flatMap((f) => f.by.map((b) => b.at)));
-    const item = byPair.get(key);
-    if (item) {
-      item.ids.push(c.id);
-      item.files += c.files.length + c.more;
-      item.at = Math.max(item.at, at);
-    } else {
-      byPair.set(key, { ids: [c.id], level: c.level, sessions: [...c.sessions].sort((a, b) => a - b), files: c.files.length + c.more, file: c.files[0] ? fileName(c.files[0].path) : '', at });
-    }
-  }
-  return [...byPair.values()].sort((a, b) => b.at - a.at || a.ids[0].localeCompare(b.ids[0]));
 }
 
 /** The actions a banner offers (main.ts gives them). Optional ones are hidden until they exist. */
@@ -315,13 +241,4 @@ export interface CollisionActions {
    */
   interrupt?(session: SessionId): void;
   hold?(session: SessionId, on: boolean): void;
-}
-
-/** Which of the optional actions the banner shows: each needs its feature and its action. */
-export function offered(features: readonly string[], a: CollisionActions): { isolate: boolean; interrupt: boolean; hold: boolean } {
-  return {
-    isolate: features.includes(FEATURE_ISOLATE) && typeof a.isolate === 'function',
-    interrupt: features.includes(FEATURE_INTERRUPT) && typeof a.interrupt === 'function',
-    hold: features.includes(FEATURE_INTERRUPT) && typeof a.hold === 'function',
-  };
 }
