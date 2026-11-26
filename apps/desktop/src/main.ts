@@ -44,7 +44,7 @@ import { mountChrome } from './ui/mount';
 import { FEATURE_SPY, spyFeed, spyMsg, type SpyServerMsg } from './spy';
 import { FEATURE_COMPOSE, FEATURE_REVIEW, reviewMsg, takeReview } from './review';
 // The timeline (FEATURE_TIMELINE; the review cards plan, Task 8): its chunk's link.
-import { FEATURE_TIMELINE, timelineLink } from './timeline';
+import { FEATURE_TIMELINE, keepsLink, timelineLink } from './timeline';
 // The quota forecaster (FEATURE_USAGE; usage.ts, state/usage.ts).
 import { FEATURE_INTERRUPT, FEATURE_USAGE } from './usage';
 import { suggestLowerEffort } from './state/usage-signals';
@@ -1906,6 +1906,10 @@ function onServer(m: ServerMsg): void {
     case 'timeline_event':
     case 'timeline_at':
       timelineLink.sink?.(m);
+      break;
+    // Customize's timelines line (RV10): to its chunk while it is shown, or dropped.
+    case 'timeline_keeps':
+      keepsLink.sink?.(m);
       break;
     // The composer (FEATURE_COMPOSE; the controller plan, M1.3).
     case 'receipt':

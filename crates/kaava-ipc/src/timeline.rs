@@ -10,6 +10,9 @@
 //! - [`crate::ClientMsg::TimelineAt`] → [`crate::ServerMsg::TimelineAt`]: the frame and the git
 //!   point asked for (each absent when not asked, or gone: expired, cleared, unreadable).
 //! - [`crate::ClientMsg::TimelineClose`]: no more live events. No reply.
+//! - [`crate::ClientMsg::TimelineKeeps`] and [`crate::ClientMsg::SetTimelineKeeps`] →
+//!   [`crate::ServerMsg::TimelineKeeps`]: a project's switches (RV10: agent tabs on, shell tabs
+//!   off, by default) and what every timeline takes (Customize → Saved screens).
 //!
 //! A frame is drawn by Peek's renderer: it comes as a [`crate::PeekScreen`]. The transcript's steps
 //! (tool calls, subagents, checks) are not on the strip yet: their kinds are added when they are.
@@ -23,6 +26,10 @@ use crate::{Dirty, PeekScreen};
 /// [`crate::ClientMsg::TimelineClose`]. Offered only with the state database (the timeline is its
 /// rows).
 pub const FEATURE_TIMELINE: &str = "timeline";
+
+/// The longest project folder [`crate::ClientMsg::TimelineKeeps`] and
+/// [`crate::ClientMsg::SetTimelineKeeps`] take, in bytes (past that, or empty: an `error`).
+pub const MAX_KEEPS_PATH: usize = 4096;
 
 /// The most events one [`crate::ServerMsg::Timeline`] lists: the newest, `earlier` counting the
 /// rest.

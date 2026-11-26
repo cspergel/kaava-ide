@@ -71,6 +71,12 @@ pub fn project_keeps(db: &mut Db, cwd: &str, program: kaava_ipc::Program) -> Res
     Ok(set.unwrap_or(program == kaava_ipc::Program::Claude))
 }
 
+/// Whether the project of folder `path` keeps timelines for its agent tabs and its shell tabs, as
+/// [`project_keeps`] reads each (Customize's switches).
+pub fn keeps(db: &mut Db, path: &str) -> Result<(bool, bool)> {
+    Ok((project_keeps(db, path, kaava_ipc::Program::Claude)?, project_keeps(db, path, kaava_ipc::Program::Shell)?))
+}
+
 /// The project of folder `path` keeps timelines for agent tabs (`agents`) and shell tabs (`shells`).
 pub fn set_project_keeps(db: &mut Db, path: &str, agents: bool, shells: bool) -> Result<()> {
     let now = db.now_ms();
@@ -363,6 +369,46 @@ mod tests {
         assert!(project_keeps(&mut db, r"C:\other", kaava_ipc::Program::Claude).unwrap());
         assert!(!project_keeps(&mut db, r"C:\other", kaava_ipc::Program::Shell).unwrap());
         assert!(!store(&mut db, "00000000-0000-4000-8000-00000000000f", Trigger::Working, &g).unwrap().written, "an unknown session");
+    }
+
+    /// Customize's line (`timeline_keeps`, `set_timeline_keeps`): the defaults (agent tabs on,
+    /// shell tabs off), the switches set and read back for that folder only, the size as stored,
+    /// the days as kept, a bad folder refused; and the write-time check obeys the switch at once.
+    #[test]
+    fn the_switches_are_read_and_set_with_the_size_and_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _) = open(dir.path());
+        let line = |db: &mut Db, path: &str, set: Option<(bool, bool)>| match crate::timeline::keeps(db, path.into(), set).unwrap() {
+            kaava_ipc::ServerMsg::TimelineKeeps { path: p, agents, shells, bytes, days } => (p, agents, shells, bytes, days),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(line(&mut db, r"C:\proj", None), (r"C:\proj".into(), true, false, 0, policy::TIMELINE_DAYS));
+        session(&mut db, A, kaava_ipc::Program::Claude);
+        let first = store(&mut db, A, Trigger::Working, &grid("screen")).unwrap();
+        assert!(first.written);
+        let stored: i64 = db.conn().query_row("SELECT sum(length(data)) FROM timeline_frames", [], |r| r.get(0)).unwrap();
+        assert_eq!(first.stored as i64, stored);
+        assert_eq!(line(&mut db, r"C:\proj", None).3, stored as u64, "the size as stored");
+        assert_eq!(line(&mut db, r"C:\proj", Some((false, true))), (r"C:\proj".into(), false, true, stored as u64, policy::TIMELINE_DAYS));
+        assert!(!store(&mut db, A, Trigger::Working, &grid("later")).unwrap().written, "a live agent tab, switched off: not written");
+        assert!(!line(&mut db, r"C:\proj", None).1, "kept");
+        assert_eq!(line(&mut db, r"C:\other", None), (r"C:\other".into(), true, false, stored as u64, policy::TIMELINE_DAYS), "another folder keeps its defaults");
+        assert!(line(&mut db, r"C:\proj", Some((true, false))).1);
+        assert!(store(&mut db, A, Trigger::Working, &grid("again")).unwrap().written, "switched on again");
+        // The days: the timeline's own, or the retention setting when it is shorter.
+        for (retention, days) in [("3", 3), ("6", 6), ("7", 7), ("30", 7)] {
+            records::set_setting(&mut db, "retention_days", retention).unwrap();
+            assert_eq!(line(&mut db, r"C:\proj", None).4, days, "retention {retention}");
+        }
+        // The folder: none, or longer than MAX_KEEPS_PATH, is refused; at it, taken.
+        let projects = |db: &mut Db| -> i64 { db.conn().query_row("SELECT count(*) FROM projects", [], |r| r.get(0)).unwrap() };
+        let long = "C".repeat(kaava_ipc::MAX_KEEPS_PATH);
+        assert!(!line(&mut db, &long, Some((false, false))).1, "a folder of MAX_KEEPS_PATH bytes");
+        let before = projects(&mut db);
+        for bad in [String::new(), format!("{long}x")] {
+            assert!(crate::timeline::keeps(&mut db, bad.clone(), Some((false, false))).is_err(), "{} bytes", bad.len());
+        }
+        assert_eq!(projects(&mut db), before, "a refused set wrote nothing");
     }
 
     /// A frame row of `len` random bytes (thinning reads only sizes, times and triggers).

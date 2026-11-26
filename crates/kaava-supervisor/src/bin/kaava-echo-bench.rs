@@ -578,6 +578,8 @@ impl Bench {
                     ServerMsg::Interrupted { .. } | ServerMsg::InterruptRefused { .. } => {}
                     // The radar's Isolate (its plan, Task 7).
                     ServerMsg::IsolatePlan { .. } | ServerMsg::IsolateRefused { .. } | ServerMsg::Isolated { .. } | ServerMsg::IsolatePending { .. } => {}
+                    // The timelines' switches (the review cards plan, RV10).
+                    ServerMsg::TimelineKeeps { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

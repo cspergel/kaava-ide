@@ -40,6 +40,21 @@ pub fn listing(manager: &SessionManager, id: SessionId) -> Result<ServerMsg> {
     Ok(ServerMsg::Timeline { session_id: id, events, earlier: earlier as u32 })
 }
 
+/// Customize's line for the project of folder `path` ([`ServerMsg::TimelineKeeps`]): its switches
+/// (`set`: first set to these), what every timeline takes and how long it is kept. On the state
+/// thread; a frame is written only if its project keeps it then ([`store::store`]).
+pub fn keeps(db: &mut crate::state::Db, path: String, set: Option<(bool, bool)>) -> Result<ServerMsg> {
+    if path.is_empty() || path.len() > kaava_ipc::MAX_KEEPS_PATH {
+        return Err(anyhow!("bad project folder"));
+    }
+    if let Some((agents, shells)) = set {
+        store::set_project_keeps(db, &path, agents, shells)?;
+    }
+    let (agents, shells) = store::keeps(db, &path)?;
+    let bytes = store::bytes(db)?.max(0) as u64;
+    Ok(ServerMsg::TimelineKeeps { path, agents, shells, bytes, days: store::days(db) })
+}
+
 /// Session `id`'s frame `frame` (as Peek's screen) and point `git` ([`ServerMsg::TimelineAt`]):
 /// each absent when not asked for, gone or unreadable.
 pub fn at(manager: &SessionManager, id: SessionId, frame: Option<u64>, git: Option<u64>) -> Result<ServerMsg> {
