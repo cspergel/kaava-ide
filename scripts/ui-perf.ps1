@@ -134,6 +134,9 @@ param(
   [string]$Shots = '',
   # whole, signals, typical: save the page's JavaScript CPU profile over each sample (<run>.cpuprofile).
   [switch]$Profile,
+  # The same cases: a CDP trace of the page for 5 s after each sample (<run>.trace.json: style,
+  # layout, paint and their invalidations, the compositor's and GPU's work), and its running animations.
+  [switch]$Trace,
   # The harness's scratch folder under %TEMP% (bins, runs) and, with -target, its cargo target:
   # each piece of work its own, so two never build into or measure from the same one.
   [string]$Scratch = 'kaava-look',
@@ -688,6 +691,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       $secs = if ($kase -eq 'idle') { $IdleSeconds } elseif ($L.Seconds) { $L.Seconds } else { $Seconds }
       $layoutArgs = if ($Layout) { @('--layout', $Layout) + $(if ($LayoutAtStart) { @('--layout-reload', '1') } else { @() }) } else { @() }
       if ($Profile -and @('whole', 'signals', 'spy', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'typical', 'storm', 'stormheld', 'stormq') -contains $kase) { $layoutArgs += @('--profile', (Join-Path $Out "$name.cpuprofile")) }
+      if ($Trace -and @('whole', 'signals', 'spy', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'typical', 'storm', 'stormheld', 'stormq') -contains $kase) { $layoutArgs += @('--trace', (Join-Path $Out "$name.trace.json")) }
       if ($kase -eq 'shots') { $layoutArgs += @('--shots', $(if ($Shots) { $Shots } else { Join-Path $run 'shots' }), '--shots-queue', '1', '--shots-look', '1') }
       $argv = @($driver, 'drive', $kase, (Join-Path $Out "$name.json"), '--port', "$Port", '--state', $state, '--desktop', "$($p.Id)", '--sessions', "$($L.Sessions)", '--order', $order, '--seconds', "$secs", '--bin', $label, '--round', "$round", '--repo', $repo, '--front', "$inFront", '--launched-at', "$launchedAt") + $layoutArgs
       # The driver runs beside the guard, which keeps polling until it exits.

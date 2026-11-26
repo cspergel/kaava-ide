@@ -9,6 +9,7 @@
 //   node ui-perf.mjs drive <case> <out.json> --port N --state DIR --desktop PID --sessions N
 //                          [--order A|B] [--seconds S] [--repo DIR] [--bin LABEL --round N]
 //                          [--profile FILE]          whole, signals, typical: the page's CPU profile over the sample
+//                          [--trace FILE]            the same cases: a CDP trace after the sample (trace())
 //                          [--layout focus|agents]   the preset to measure in, through the status
 //                          bar's switcher (a build without one is measured as it is)
 //       cases: g7 (K3, and K4 once projects exist), idle (K2), whole (K1, K8's supervisor),
@@ -145,13 +146,15 @@ async function cdp(port, desktopPid) {
   await new Promise((ok) => ws.addEventListener('open', ok));
   let id = 0;
   const pending = new Map();
+  const listeners = new Map();
   ws.addEventListener('message', (ev) => {
     const m = JSON.parse(ev.data);
     if (pending.has(m.id)) {
       pending.get(m.id)(m);
       pending.delete(m.id);
-    }
+    } else if (m.method) for (const fn of listeners.get(m.method) ?? []) fn(m.params);
   });
+  const on = (method, fn) => listeners.set(method, [...(listeners.get(method) ?? []), fn]);
   const call = (method, params = {}) =>
     new Promise((ok, fail) => {
       const n = ++id;
@@ -163,7 +166,7 @@ async function cdp(port, desktopPid) {
     if (r.exceptionDetails) throw new Error(`evaluate: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
     return r.result.value;
   };
-  return { call, evaluate, close: () => ws.close() };
+  return { call, evaluate, on, close: () => ws.close() };
 }
 
 /**
@@ -266,6 +269,15 @@ const MARK_COUNTS = `(() => {
   return c;
 })()`;
 
+/** Counts the rail cards' size changes from now (their first observation not counted). */
+const CARD_RESIZES = `(() => {
+  const c = { n: 0, seen: new WeakSet() };
+  window.__uiPerfCardResizes = c;
+  const o = new ResizeObserver((es) => { for (const e of es) { if (c.seen.has(e.target)) c.n++; else c.seen.add(e.target); } });
+  for (const el of document.querySelectorAll('.rail [data-session-card]')) o.observe(el);
+  return 0;
+})()`;
+
 async function window10s(page, seconds) {
   await page.evaluate(RAF_COUNTER);
   const marks0 = await page.evaluate(MARK_COUNTS);
@@ -277,6 +289,27 @@ async function window10s(page, seconds) {
   const marks = {};
   for (const k of new Set([...Object.keys(marks0), ...Object.keys(marks1)])) marks[k] = (marks1[k] ?? 0) - (marks0[k] ?? 0);
   return { raf, marks, ...metricDeltas(m0, m1, METRICS) };
+}
+
+/**
+ * --trace FILE: a CDP trace of the page over `seconds` (after the sample, so it never weighs on
+ * it): the renderer's tasks, style, layout, paint and its invalidations with their JS stacks, the
+ * compositor's and GPU's work (a .json for DevTools' Performance panel or a script). Also the
+ * page's running CSS and Web animations then (document.getAnimations()), one per entry.
+ */
+const TRACE_CATEGORIES = ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.invalidationTracking', 'disabled-by-default-devtools.timeline.stack', 'blink', 'cc', 'gpu', 'viz', 'toplevel', 'v8.execute'];
+const ANIMATIONS = `document.getAnimations().map((a) => ({ name: a.animationName ?? a.constructor.name, state: a.playState, iterations: a.effect?.getTiming().iterations ?? null, target: a.effect?.target ? (a.effect.target.id || a.effect.target.className || a.effect.target.tagName) + '' : null }))`;
+
+async function trace(page, file, seconds) {
+  const events = [];
+  page.on('Tracing.dataCollected', (p) => events.push(...p.value));
+  const done = new Promise((ok) => page.on('Tracing.tracingComplete', ok));
+  await page.call('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: TRACE_CATEGORIES, recordMode: 'recordContinuously' } });
+  await sleep(seconds * 1000);
+  await page.call('Tracing.end');
+  await done;
+  writeFileSync(file, JSON.stringify({ traceEvents: events }));
+  return { events: events.length, animations: await page.evaluate(ANIMATIONS) };
 }
 
 async function drive(kase, out, f) {
@@ -396,6 +429,7 @@ async function drive(kase, out, f) {
     const marks1 = await page.evaluate(MARK_COUNTS);
     const states = await page.evaluate('window.__uiPerfStates');
     if (f.profile) writeFileSync(f.profile, JSON.stringify((await page.call('Profiler.stop')).profile));
+    if (f.trace) result.trace = await trace(page, f.trace, Number(f['trace-seconds'] ?? 5));
     result.sample = s;
     if (t0 && t1) M[`K5.${kase}.uiCdp`] = +Object.keys(t1).reduce((a, k) => a + (100 * (t1[k] - (t0[k] ?? 0))) / elapsed, 0).toFixed(2);
     M[`K5.${kase}.ui`] = group(s, 'UI')?.cpuPct;
@@ -504,6 +538,9 @@ async function drive(kase, out, f) {
       await sleep(Number(f['split-settle'] ?? 10) * 1000);
     }
     const marks0 = kase === 'signals' || kase === 'spy' ? await page.evaluate(MARK_COUNTS) : null;
+    // spy: how often a rail card changed its size over the sample (each change moves every card
+    // under it, so the rail is laid out and repainted whole), from a ResizeObserver on the cards.
+    if (kase === 'spy') await page.evaluate(CARD_RESIZES);
     // --profile FILE: the page's JavaScript CPU profile over the sample (a .cpuprofile, for DevTools).
     if (f.profile) {
       await page.call('Profiler.enable');
@@ -533,6 +570,7 @@ async function drive(kase, out, f) {
       else M['K9.uiCdp'] = sum;
     }
     if (f.profile) writeFileSync(f.profile, JSON.stringify((await page.call('Profiler.stop')).profile));
+    if (f.trace) result.trace = await trace(page, f.trace, Number(f['trace-seconds'] ?? 5));
     const ui = group(s, 'UI');
     const sup = group(s, 'Supervisor');
     result.sample = s;
@@ -554,6 +592,7 @@ async function drive(kase, out, f) {
       M['A1.supervisor'] = sup?.cpuPct;
       M['A1.rendersPerSecond'] = +(((marks1['kaava:render'] ?? 0) - (marks0['kaava:render'] ?? 0)) / seconds).toFixed(2);
       result.children = await page.evaluate(`document.querySelectorAll('.kids li').length`);
+      result.cardResizesPerSecond = +((await page.evaluate('window.__uiPerfCardResizes?.n ?? null')) / seconds).toFixed(2);
     } else if (kase in SPLIT_CASES || kase === 'floodone') {
       M[`${kase}.ui`] = ui?.cpuPct;
       M[`${kase}.supervisor`] = sup?.cpuPct;
