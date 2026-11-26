@@ -615,6 +615,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       New-Item -ItemType Directory -Force $claudeDir | Out-Null
       [IO.File]::WriteAllText("$claude.claude-dir", $claudeDir)
       $env:KAAVA_CLAUDE_CONFIG_DIR = $claudeDir
+      if (Test-Path (Join-Path $binDir 'spy-off.txt')) { $empty = Join-Path $run 'claude-empty'; New-Item -ItemType Directory -Force $empty | Out-Null; $env:KAAVA_CLAUDE_CONFIG_DIR = $empty }
     }
     $sup = Start-ScratchSupervisor $binDir $state $claude
     Remove-Item Env:KAAVA_CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue

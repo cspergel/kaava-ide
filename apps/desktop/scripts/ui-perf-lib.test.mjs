@@ -442,6 +442,11 @@ describe('the guard acts on its own window only (scripts/ui-perf.ps1)', () => {
     expect(script).toMatch(/\[switch\]\$FirstLaunch,/);
     expect(script).toMatch(/\[ValidateSet\('', 'nothing', 'tabs', 'tabs_and_screens'\)\]\[string\]\$RestoreMode = ''/);
   });
+  it('a bin folder spy-off.txt points that bin supervisor at an empty Claude folder (the Spy and the link see nothing), the stand-in still writing its own', () => {
+    const at = script.indexOf('$env:KAAVA_CLAUDE_CONFIG_DIR = $claudeDir');
+    const off = script.indexOf("if (Test-Path (Join-Path $binDir 'spy-off.txt')) { $empty = Join-Path $run 'claude-empty'; New-Item -ItemType Directory -Force $empty | Out-Null; $env:KAAVA_CLAUDE_CONFIG_DIR = $empty }");
+    expect([at > 0, off > at, script.indexOf('$sup = Start-ScratchSupervisor') > off]).toEqual([true, true, true]);
+  });
   it('launches the desktop with KAAVA_HARNESS_WINDOW (off every monitor), the name lib.rs reads, set only around the launch', () => {
     const lib = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
     expect(lib).toContain('const HARNESS_WINDOW: &str = "KAAVA_HARNESS_WINDOW";');
