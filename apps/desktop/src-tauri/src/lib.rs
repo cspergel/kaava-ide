@@ -219,17 +219,19 @@ struct Placing {
 /// place past every monitor. The window is then built already shown there without being activated,
 /// unfocusable and off the taskbar ([`harness_window`]), and never placed or shown again: a
 /// measured window can never take the foreground or appear on a monitor, even before the harness's
-/// guard first sees it. Ignored by the user's own Kaava (its identifier) and when unset, as in
+/// guard first sees it. Honoured only by the harness's own build ([`HARNESS_IDENTIFIER`]): never by
+/// the user's Kaava or the user's test copy (`ai.kaava.desktop.g7test`), and not when unset, as in
 /// every normal launch.
 const HARNESS_WINDOW: &str = "KAAVA_HARNESS_WINDOW";
 
-/// The user's own Kaava (tauri.conf.json's identifier): [`HARNESS_WINDOW`] never applies to it.
-const USER_IDENTIFIER: &str = "ai.kaava.desktop";
+/// The harness's identifier (ui-perf.ps1 `-Identifier`'s default): the only build that honours
+/// [`HARNESS_WINDOW`].
+const HARNESS_IDENTIFIER: &str = "ai.kaava.desktop.perftest";
 
-/// Where [`HARNESS_WINDOW`] puts the window: two finite numbers `x,y`, for any identifier but the
-/// user's own; otherwise `None` (the normal launch).
+/// Where [`HARNESS_WINDOW`] puts the window: two finite numbers `x,y`, for the harness's identifier
+/// only; otherwise `None` (the normal launch).
 fn harness_at(value: Option<&str>, identifier: &str) -> Option<(f64, f64)> {
-    if identifier == USER_IDENTIFIER {
+    if identifier != HARNESS_IDENTIFIER {
         return None;
     }
     let (x, y) = value?.split_once(',')?;
@@ -1044,14 +1046,19 @@ mod tests {
         assert!(!opens_system_menu(3, 0x20, false), "a system key up");
     }
 
-    /// The harness's launch (`KAAVA_HARNESS_WINDOW=<x>,<y>`): only two finite numbers, and never
-    /// for the user's own identifier; without it (the user's launch) nothing changes.
+    /// The harness's launch (`KAAVA_HARNESS_WINDOW=<x>,<y>`): only two finite numbers, and only for
+    /// the harness's own identifier; without it (the user's launch) nothing changes.
     #[test]
-    fn the_harness_window_is_read_only_from_two_numbers_and_never_for_the_users_identifier() {
+    fn the_harness_window_is_read_only_from_two_numbers_and_only_for_the_harness_identifier() {
         const SCRATCH: &str = "ai.kaava.desktop.perftest";
+        assert_eq!(SCRATCH, HARNESS_IDENTIFIER);
         assert_eq!(harness_at(Some("5520,-8"), SCRATCH), Some((5520.0, -8.0)));
         assert_eq!(harness_at(Some(" 5520 , 0 "), SCRATCH), Some((5520.0, 0.0)));
-        assert_eq!(harness_at(Some("5520,0"), "ai.kaava.desktop"), None, "the user's own Kaava ignores it");
+        for other in ["ai.kaava.desktop", "ai.kaava.desktop.g7test", "ai.kaava.desktop.perftest2", "ai.kaava.desktop.perftes", "AI.KAAVA.DESKTOP.PERFTEST", ""] {
+            assert_eq!(harness_at(Some("5520,0"), other), None, "{other:?} ignores it");
+        }
+        let (config, _) = config();
+        assert_eq!(harness_at(Some("5520,0"), &config.identifier), None, "the user's own Kaava (tauri.conf.json) ignores it");
         for bad in ["", "1", "1,2,3", "x,1", "1,", "NaN,0", "inf,0", "0,-inf"] {
             assert_eq!(harness_at(Some(bad), SCRATCH), None, "{bad:?}");
         }
