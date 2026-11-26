@@ -568,6 +568,10 @@ impl Bench {
                     ServerMsg::Peek { .. } => {}
                     // The composer (the controller plan, M1.1).
                     ServerMsg::Receipt { .. } => {}
+                    // The timeline (FEATURE_TIMELINE).
+                    ServerMsg::Timeline { .. } | ServerMsg::TimelineEvent { .. } | ServerMsg::TimelineAt { .. } => {}
+                    // The quota forecaster.
+                    ServerMsg::Usage { .. } | ServerMsg::StatuslineSnippet { .. } => {}
                     // The Build Map's plan (the controller plan, M1.5).
                     ServerMsg::Plan { .. } | ServerMsg::PlanVersion { .. } => {}
                 },

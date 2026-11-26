@@ -194,6 +194,11 @@ impl Exact {
     pub fn any(&self) -> bool {
         !self.sessions.is_empty()
     }
+
+    /// When the latest sample read was written (Unix ms).
+    pub fn last_sample_at(&self) -> Option<u64> {
+        self.sessions.values().map(|s| s.at_ms).max()
+    }
 }
 
 /// Deletes the sample files in `dir` (Kaava's own) not written for [`KEEP`], and temporaries a

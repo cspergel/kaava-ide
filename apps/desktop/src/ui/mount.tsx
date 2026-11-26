@@ -17,6 +17,7 @@ import { NewSessionButton, NewSessionMenu, SessionMenu, TerminalStrip } from './
 import { PaneHeads } from './PaneHeads';
 import { PaneMenu, PanePicker, SplitButton, SplitMenu, TabMenu } from './SplitMenu';
 import { PreviewsButton } from './PeekLayer';
+import { loadUsage, usageChunk, type UsageChunk } from './usage-lazy';
 import './shell.css';
 
 interface Props {
@@ -131,6 +132,25 @@ export function LazyComposer(props: Props): JSX.Element | null {
   return C && wanted ? <C {...props} /> : null;
 }
 
+/**
+ * The quota forecaster's popover or its Customize → Usage sheet, from the `usage` chunk (with its
+ * CSS), loaded the first time either opens (then kept).
+ */
+export function LazyUsage(props: Props & { anchor: Rect | null; sheet: boolean; onClose: (reason: CloseReason) => void }): JSX.Element | null {
+  const [m, setM] = useState<UsageChunk | null>(() => usageChunk);
+  useEffect(() => {
+    if (m) return;
+    let live = true;
+    void loadUsage().then((c) => live && setM(() => c));
+    return () => {
+      live = false;
+    };
+  }, []);
+  if (!m) return null;
+  const { sheet, ...rest } = props;
+  return sheet ? <m.StatuslineSheet {...rest} /> : <m.UsageDetail {...rest} />;
+}
+
 /** SpyDetail's props (ui/SpyDetail.tsx). */
 type SpyDetailProps = Parameters<typeof import('./SpyDetail').SpyDetail>[0];
 
@@ -160,6 +180,8 @@ export function Overlays({ store, actions }: Props): JSX.Element {
   return (
     <>
       <Toast store={store} actions={actions} />
+      {/* The usage toast (QF6), from the chunk that raised it: only while no session's toast is up. */}
+      {usageChunk && store.usage.toast.value && !store.status.value.toast && <usageChunk.UsageToast store={store} actions={actions} />}
       <BriefPanel store={store} />
       <LazyBoard store={store} actions={actions} />
       {o?.kind === 'queue' && <AttentionQueue store={store} actions={actions} overlay={o} onClose={close} key="queue" />}
@@ -173,6 +195,8 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       {o?.kind === 'spy' && <LazySpyDetail store={store} anchor={o.anchor} rail={o.rail} session={o.session} child={o.child} onClose={close} key={`spy-${o.session}-${o.child}`} />}
       {o?.kind === 'session' && <SessionMenu store={store} actions={actions} anchor={o.anchor} session={o.session} onClose={close} key="session" />}
       {o?.kind === 'repo' && <LazyRepoDetail store={store} actions={actions} anchor={o.anchor} onClose={close} key="repo" />}
+      {o?.kind === 'usage' && <LazyUsage store={store} actions={actions} anchor={o.anchor} sheet={false} onClose={close} key="usage" />}
+      {o?.kind === 'usageSheet' && <LazyUsage store={store} actions={actions} anchor={o.anchor} sheet onClose={close} key="usage-sheet" />}
       {o?.kind === 'pathbox' && (
         <Popover anchor={o.anchor} role="dialog" label="Open a folder" class="pathpop" trigger="pathbox" onClose={close} key="pathbox">
           <PathBox

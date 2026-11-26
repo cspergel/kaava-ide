@@ -45,6 +45,9 @@ pub struct Stored {
     pub stored: usize,
     /// Frames the caps thinned.
     pub thinned: usize,
+    /// Its seq and time (the timeline's live event; 0 when not written).
+    pub seq: i64,
+    pub at: i64,
 }
 
 /// A frame's plain columns.
@@ -80,7 +83,7 @@ pub fn set_project_keeps(db: &mut Db, path: &str, agents: bool, shells: bool) ->
 }
 
 /// Whether session `uuid`'s frames may be written now (see the module docs).
-fn may_write(db: &mut Db, uuid: &str) -> Result<bool> {
+pub(crate) fn may_write(db: &mut Db, uuid: &str) -> Result<bool> {
     let row: Option<(bool, String, Option<String>)> =
         db.conn().query_row("SELECT save_screen, program, cwd FROM sessions WHERE uuid = ?1", [uuid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
     let Some((saves, program, cwd)) = row else { return Ok(false) };
@@ -112,7 +115,7 @@ pub fn store(db: &mut Db, uuid: &str, trigger: Trigger, grid: &Grid) -> Result<S
         )
         .context("save a timeline frame")?;
     let thinned = thin(db, uuid, policy::TIMELINE_SESSION_CAP, policy::TIMELINE_CAP)?;
-    Ok(Stored { written: true, raw: sealed.raw, stored: sealed.sealed.record.len(), thinned })
+    Ok(Stored { written: true, raw: sealed.raw, stored: sealed.sealed.record.len(), thinned, seq, at })
 }
 
 /// Session `uuid`'s frames, oldest first.
@@ -127,6 +130,15 @@ pub fn list(db: &mut Db, uuid: &str) -> Result<Vec<FrameRow>> {
         }
     }
     Ok(out)
+}
+
+/// Session `uuid`'s frame `seq`'s plain columns (`None`: there is none).
+pub fn row(db: &mut Db, uuid: &str, seq: i64) -> Result<Option<FrameRow>> {
+    let r = db
+        .conn()
+        .query_row("SELECT at, trigger, cols, rows FROM timeline_frames WHERE session_uuid = ?1 AND seq = ?2", params![uuid, seq], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u8>(1)?, r.get::<_, u16>(2)?, r.get::<_, u16>(3)?)))
+        .optional()?;
+    Ok(r.and_then(|(at, trigger, cols, rows)| Some(FrameRow { seq, at, trigger: Trigger::of(trigger)?, cols, rows })))
 }
 
 /// Session `uuid`'s frame `seq`: `Ok(None)` if there is none, an [`OpenError`] if it will not open.

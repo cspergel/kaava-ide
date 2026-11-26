@@ -88,6 +88,8 @@ rusqlite = { version = "=0.37.0", features = ["bundled"] }
 # plan, "New crates"). No legacy decoders.
 zstd = { version = "=0.13.3", default-features = false }
 serde_json.workspace = true
+# The usage reader's usage-only parse (src/usage/record.rs): serde skips what it doesn't name.
+serde.workspace = true
 socket2.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true

@@ -559,6 +559,75 @@ Pure tests over `review/mod.rs` with fixtures and scratch repos (built by the ha
 **Built:** §2.2. Drag and keys; the popover beside the rail with the frame, the step and the git point; live appends; the "never over a terminal that needs you" rule; nothing drawn while minimized.
 **Tests:** a cursor move asks for one `TimelineAt` (debounced to one in flight); ←/→ step event by event; Home/End; the popover's placement rule; a live append redraws the strip once; reduced motion. **Mutants:** a request per pixel of drag; the popover over a Needs-you terminal; a timer while the strip is idle. **1.5 h.**
 
+**As built (lane V-T, 2026-11-26): the rest of Task 2 (git points, the turn-end numstat, the protocol) and Task 8.**
+- **Git points** (`timeline/points.rs`): `timeline_git` rows (no migration: 0002 made the table), sealed as `Kind::GitPoint` for `{uuid}|git|{seq}|{at}`, their JSON zstd-1 compressed first. Written only under the frames' write-time rule (`store::may_write`: P5, the restore mode, the project's switch). Expiry and Clear were already the frames'. Listing opens each point to mark a moved `HEAD` as a commit (points are few).
+- **Capture** (`timeline/hub.rs`, the server's `timeline_hub`):
+  - **Between turn ends:** the repo watcher's new `on_change` hook (a status that differs from the last). Each live session that keeps a timeline in that worktree (its root from the git folder's files) gets a counts point (`HEAD`, branch, dirty counts; no git run), unless it says nothing new. At most one per 30 s per session; the last change of a spell is written at the gap's end. One wait thread per spell, started by the change.
+  - **At a turn end:** `SaveTimers::take_frame` tells the hub, which starts a below-normal thread. One round per worktree per 60 s, and the turn ends of a busy minute share the round at its end. Each round runs `git::diff_numstat` (the two `diff-index --numstat`) and `git::log_count` against the session's `spawn_head`, then writes the point: the top 20 files by lines, `more`, and the commits since the start. With no `spawn_head` there is no git run, only counts.
+  - The points depend on the repo watcher. A worktree that no client watches gets only the turn ends' points.
+- **Protocol** (`kaava-ipc/src/timeline.rs`, its own block in `messages.rs`; `"timeline"` last in `features()`, offered only with `persist`): `timeline_open` → `timeline { events, earlier? }` (oldest first, at most 4 000), then `timeline_event` live while it stays open (shown first, then listed: an event can come twice, never not at all); `timeline_at { frame?, git? }` → `timeline_at { frame?: { ref, at, kind, screen: PeekScreen }, git?: { ref, at, point } }` (absent: not asked, gone or unreadable); `timeline_close`. Kinds: `turn_end`, `needs_you`, `prompt`, `frame` (working), `exit` (frames), `commit`, `status` (points). The plan's `git` kind is named **`status`**: S3a's grep refuses a `"git"` literal in the desktop's code. Transcript steps (`tool`, `child_*`, `check`, `compact`) are not built; their kinds are added when they are. Fixtures `timeline_msgs.json`, `tests/timeline_contract.rs`.
+- **Task 8, the UI:** `src/timeline.ts` (main bundle: the messages, the envelope, `timelineLink`), `state/timeline.ts` and `ui/Timeline.tsx` + `ui/timeline.css` (the `Timeline` chunk, its CSS `?inline` + `adoptCss`), loaded by the open review card (`TimelineSlot` in `ReviewCard.tsx`).
+  - **The strip:** a slider of at most 40 glyph slots on real time, each showing its most telling event. ←/→ step one event, Home/End go to the ends, and a drag picks the nearest event.
+  - **The popover:** Peek's 420 × 264 dark island, placed by `peekPlace` from the card and never over a needs-you terminal (it is then not shown). It is a layer on `body`, because the rail's `contain: strict` would clip it. It shows the frame at or before the cursor through `ScreenView` and the git point at or before it. Esc closes it first.
+  - **Requests:** one `timeline_at` in flight (`AtQueue`), only the latest place asked for next, and answers kept (32 per track).
+  - **Cost:** a live event redraws the strip once. No timer, no animation. Collapsed, it sends `timeline_close` and removes its layer.
+- **Tests:**
+  - `timeline_contract.rs` (6): the fixtures both ways, bad values rejected, the kinds' tracks, an older client.
+  - `points` (4): sealed and listed with commits, no plaintext (UTF-8, UTF-16LE), damage; the write-time rule; files capped, most lines first; the gate at its boundary.
+  - `hub` (4): a busy spell is one point carrying its last change, no git read between turn ends; one numstat round per worktree per gap, none without a start; live events to shown timelines only; idle does nothing.
+  - `session` (2): the turn end and each stored frame told, a frame refused at write time not told, nothing at a prompt for 10 minutes; the listing and `timeline_at` (a frame as Peek's screen, gone ones absent).
+  - `timeline_e2e.rs` (1): the real supervisor, the fake Claude and a scratch repository: live counts point, turn-end frame, then the numstat point with `a.rs`, `.git` byte-identical, listed, closed.
+  - Desktop `timeline.test.ts` (7) and `ui/Timeline.test.tsx` (9). Among them, with no card open the timeline's timers equal those of a desktop without the feature, with no message and no sink; open and still, it sets no timer either.
+  - Existing assertions changed: `server.rs`'s feature lists with `persist` gained `"timeline"`, and `server_contract.rs`'s coverage set reads the new fixture file.
+- **Mutants (31, all killed; one only after a test was added):**
+  - supervisor:
+    - the gate's boundary;
+    - a fire not restarting the gap;
+    - a status that says nothing new offered;
+    - a spell keeping its first change;
+    - a round per session;
+    - close keeping the connection;
+    - a moved `HEAD` not a commit;
+    - the first point a commit;
+    - `may_write` skipped;
+    - every frame a turn end;
+    - `timeline` without the database;
+    - a numstat with no start;
+    - the listing without points;
+    - a refused frame told (survived until the write-time case was added to the session test);
+    - the watcher's change never told (e2e);
+    - `ref`'s wire name;
+    - an unknown kind taken.
+  - desktop:
+    - no request-in-flight guard;
+    - the latest place not asked;
+    - no dedupe;
+    - the needs-you box ignored;
+    - the sink kept after collapse;
+    - no slot cap;
+    - → past the end;
+    - an unknown kind accepted;
+    - Esc reaching the card;
+    - a repeated event redrawing;
+    - a git kind accepted as a frame;
+    - the point looked up on the frames' track;
+    - a poll while open;
+    - a message while no card is open.
+- **K7** (`vite build`, gzip level 9, against 7056192):
+
+  | Measure | Before | After |
+  |---|---|---|
+  | Main JS | 178.33 KB | **178.57 KB (+0.24 KB)** |
+  | Main CSS | 49.35 KB | 49.35 KB (the strip's CSS is in its chunk) |
+  | `Timeline` chunk | — | **4.03 KB** (≤ 6 KB) |
+  | `ReviewCard` chunk | 5.34 KB | 5.60 KB |
+
+- **Not built here:**
+  - the transcript steps track;
+  - thinning or a cap for git points (they are small and rate-held; only frames are thinned);
+  - re-opening a shown timeline after a reconnect (the strip keeps what it had);
+  - holding back live redraws while the window is minimized.
+
 ### Task 9: The local OS notification (Part B, step 1)
 See Part B §B3. **0.75 h** (+ the new-crate question).
 

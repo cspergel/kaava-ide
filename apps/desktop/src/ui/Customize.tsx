@@ -133,6 +133,22 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
           </button>
         ))}
       </div>
+      {/* The quota forecaster (FEATURE_USAGE): exact limits, your limit and the warnings. */}
+      {store.usage.on.value && (
+        <button
+          type="button"
+          role="menuitem"
+          class="menu-row"
+          data-opens="usage-sheet"
+          onClick={(e) => {
+            store.overlay.value = { kind: 'usageSheet', anchor: rectOf(e.currentTarget) };
+            actions.usageSend?.({ type: 'statusline_snippet' });
+          }}
+        >
+          <span class="lbl">Usage…</span>
+          <span class="hint">{store.usage.state.value?.exact.on ? 'Exact limits on' : 'Exact limits off'}</span>
+        </button>
+      )}
       {/* With a supervisor that keeps state: the one that remembers the tour was seen. */}
       {actions.showTour && restoreMode !== null && (
         <button type="button" role="menuitem" class="menu-row" onClick={() => (onClose('done'), actions.showTour?.())}>

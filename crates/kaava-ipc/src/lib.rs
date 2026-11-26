@@ -11,6 +11,8 @@ pub mod review;
 pub mod radar;
 pub mod peek;
 pub mod compose;
+pub mod timeline;
+pub mod usage;
 // The Build Map's plan (the controller plan, M1.5).
 pub mod plan;
 
@@ -31,5 +33,9 @@ pub use radar::{ClearReason, CollisionBy, CollisionFile, CollisionLevel, FEATURE
 pub use peek::{FEATURE_PEEK, MAX_PEEK_FPS, MAX_PEEKS, PeekColour, PeekRun, PeekScreen, PeekStyle};
 // The composer (its own block: the controller plan, M1.1).
 pub use compose::{FEATURE_COMPOSE, MAX_COMPOSE_BYTES, MAX_COMPOSE_ID, MAX_RECIPIENTS, ReceiptReason, ReceiptState};
+// The timeline (its own block: the review cards plan, §4).
+pub use timeline::{FEATURE_TIMELINE, GIT_POINT_FILES, GitFile, GitPoint, MAX_TIMELINE_EVENTS, TimelineEvent, TimelineFrame, TimelineGit, TimelineKind};
+// The quota forecaster (its own block: docs/plans/2026-11-27-quota-forecaster.md).
+pub use usage::{CeilingFrom, FEATURE_USAGE, HitWindow, NoForecast, OtherKind, OtherUsage, SessionUsage, StatuslineSnippet, USAGE_SETTINGS, UsageCeiling, UsageExact, UsageForecast, UsageHit, UsageSettings, UsageSource, UsageState, UsageUnit, UsageWarn, UsageWindow};
 // The Build Map's plan (its own block: the controller plan, M1.5).
 pub use plan::FEATURE_PLAN;

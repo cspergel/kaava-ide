@@ -48,9 +48,11 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0002_timeline.sql"),
     // Lane V-B's review marks (the review plan, Task 5).
     include_str!("migrations/0003_reviews.sql"),
-    // The controller's plan versions (its plan, M1.5): file 0005, the step after 0003 here; a lane
-    // that takes 0004 goes before it at the merge.
+    // The controller's plan versions (its plan, M1.5): file 0005, step 4.
     include_str!("migrations/0005_plan_versions.sql"),
+    // The quota forecaster's usage counts (its plan, Task 2): file 0006, step 5. The files are
+    // applied in their numbers' order (0004 was never taken; neither had shipped when ordered).
+    include_str!("migrations/0006_usage.sql"),
 ];
 
 /// The schema version this code writes.
@@ -382,9 +384,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut db, opened) = open(dir.path());
         assert_eq!(opened, Opened { created: true, version: LATEST, migrated_from: Some(0), ..Opened::default() });
-        // 2: the timeline; 3: the review marks; 4: the plan versions.
-        assert_eq!(LATEST, 4);
-        assert_eq!(pragma::<u32>(&mut db, "user_version"), 4);
+        // 2: the timeline; 3: the review marks; 4: the plan versions (0005); 5: the usage counts (0006).
+        assert_eq!(LATEST, 5);
+        assert_eq!(pragma::<u32>(&mut db, "user_version"), 5);
         assert_eq!(pragma::<String>(&mut db, "journal_mode"), "wal");
         assert_eq!(pragma::<i64>(&mut db, "secure_delete"), 1, "deleted rows must be zeroed");
         assert_eq!(pragma::<i64>(&mut db, "auto_vacuum"), 2, "incremental");
@@ -395,7 +397,7 @@ mod tests {
         let tables: Vec<String> =
             db.conn().prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         // sqlite_sequence: SQLite's own, for keys' AUTOINCREMENT (a key id is never reused).
-        assert_eq!(tables, ["agent_links", "keys", "layouts", "plan_versions", "projects", "reviews", "sessions", "settings", "snapshots", "sqlite_sequence", "tabs", "timeline_frames", "timeline_git", "windows"]);
+        assert_eq!(tables, ["agent_links", "keys", "layouts", "plan_versions", "projects", "reviews", "sessions", "settings", "snapshots", "sqlite_sequence", "tabs", "timeline_frames", "timeline_git", "usage_buckets", "usage_events", "usage_files", "usage_kaava", "windows"]);
     }
 
     #[test]

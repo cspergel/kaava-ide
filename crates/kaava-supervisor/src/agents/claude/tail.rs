@@ -16,6 +16,10 @@
 //! - **Files written, for the collision radar** ([`FileEdit`], [`Batch::edits`]): each edit call's
 //!   file, whole (not capped as a [`Event::ToolUse`] target is), with its record's `cwd`; and each
 //!   `file-history-delta`'s `trackingPath` (Claude's backup of a file before it changes it).
+//! - **Usage, for the quota forecaster** ([`Batch::usage`]): a line holding `"usage"` (or a fork's
+//!   `"derived-from"`) is also given `usage::record`'s usage-only parse (ids, model, the token
+//!   counts; nothing else is kept), and the bytes its whole lines span are said
+//!   ([`Batch::usage_span`]), so the usage reader counts them without reading them again.
 //! - **Prompts, for the composer's receipts** ([`Prompt`], [`Batch::prompts`]; the controller plan,
 //!   M1.2): each `user` record's own text and each `queue-operation` enqueue's, as a hash
 //!   ([`prompt_hash`]), never kept as text. Lines that may hold one pass [`PROMPT_NEEDLES`].
@@ -136,6 +140,11 @@ pub struct Batch {
     /// The file was read again from its start (it shrank, or is another file now): what was known
     /// of it before is to be forgotten.
     pub restarted: bool,
+    /// The usage records of its lines (the quota forecaster's), in order.
+    pub usage: Vec<crate::usage::record::Record>,
+    /// The bytes this read's whole lines span: from the start of the first to the end of the last
+    /// (`None`: no whole line).
+    pub usage_span: Option<(u64, u64)>,
 }
 
 /// One file, followed by offset (see the module docs).
@@ -156,12 +165,14 @@ pub struct Tail {
     pub reads: u64,
     pub parsed: u64,
     pub bytes: u64,
+    /// Lines given the usage-only parse (a test's counter).
+    pub usage_parsed: u64,
 }
 
 impl Tail {
     /// The file at `path`, of conversation `session`, not read yet.
     pub fn new(path: PathBuf, session: &str) -> Self {
-        Self { path, session: session.to_owned(), offset: 0, carry: Vec::new(), skipping: false, identity: None, seen: None, cwd: None, reads: 0, parsed: 0, bytes: 0 }
+        Self { path, session: session.to_owned(), offset: 0, carry: Vec::new(), skipping: false, identity: None, seen: None, cwd: None, reads: 0, parsed: 0, bytes: 0, usage_parsed: 0 }
     }
 
     pub fn path(&self) -> &Path {
@@ -179,6 +190,11 @@ impl Tail {
     pub fn changed(&self) -> bool {
         let now = std::fs::metadata(&self.path).ok().map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
         now.is_some() && now != self.seen
+    }
+
+    /// The file's volume serial number and file index at its last read.
+    pub fn identity(&self) -> Option<(u32, u64)> {
+        self.identity
     }
 
     /// The file exists.
@@ -208,6 +224,7 @@ impl Tail {
             self.offset = len - FIRST_READ_MAX;
             self.skipping = true;
         }
+        let base = self.offset;
         f.seek(SeekFrom::Start(self.offset))?;
         let mut buf = Vec::with_capacity(usize::try_from(len.saturating_sub(self.offset)).unwrap_or(0).min(FIRST_READ_MAX as usize + 1));
         f.read_to_end(&mut buf)?;
@@ -217,18 +234,19 @@ impl Tail {
         // What was read to, at the time the file had when opened: a write since then shows as a change
         // (at worst one more read, of nothing).
         self.seen = Some((self.offset, meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
-        self.feed(&buf, &mut batch);
+        self.feed(&buf, &mut batch, base);
         Ok(batch)
     }
 
     /// Splits `bytes` (what follows the carried partial line) into lines and parses the ones that
     /// pass the prefilter.
-    fn feed(&mut self, mut bytes: &[u8], out: &mut Batch) {
+    fn feed(&mut self, mut bytes: &[u8], out: &mut Batch, mut base: u64) {
         if self.skipping {
             match memchr::memchr(b'\n', bytes) {
                 Some(i) => {
                     self.skipping = false;
                     bytes = &bytes[i + 1..];
+                    base += i as u64 + 1;
                 }
                 None => return,
             }
@@ -237,6 +255,7 @@ impl Tail {
             self.hold(bytes);
             return;
         };
+        out.usage_span = Some((base - self.carry.len() as u64, base + last as u64 + 1));
         let (whole, rest) = (&bytes[..last], &bytes[last + 1..]);
         let mut lines = whole.split(|&b| b == b'\n');
         if !self.carry.is_empty() {
@@ -261,7 +280,16 @@ impl Tail {
     }
 
     fn line(&mut self, line: &[u8], out: &mut Batch) {
-        if line.is_empty() || !wanted(line) {
+        if line.is_empty() {
+            return;
+        }
+        if crate::usage::record::wanted(line) {
+            self.usage_parsed += 1;
+            if let Some(r) = crate::usage::record::parse(line) {
+                out.usage.push(r);
+            }
+        }
+        if !wanted(line) {
             return;
         }
         self.parsed += 1;
@@ -287,7 +315,7 @@ pub fn open_shared(path: &Path) -> io::Result<File> {
 }
 
 /// The file's volume serial number and file index: the same across a rename or a move on one volume.
-fn file_identity(f: &File) -> Option<(u32, u64)> {
+pub(crate) fn file_identity(f: &File) -> Option<(u32, u64)> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
     // SAFETY: an open handle and a zeroed out-parameter of the right type.

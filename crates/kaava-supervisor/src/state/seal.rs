@@ -47,7 +47,7 @@ pub enum Kind {
     // renumbered.
     /// A timeline frame (src/timeline, the review plan's §2.5).
     Frame = 6,
-    /// A timeline git point (the review plan's §2.5; not written yet).
+    /// A timeline git point (the review plan's §2.5; timeline::points).
     GitPoint = 7,
     /// A version of a project's plan file (the controller plan, M1.5).
     PlanVersion = 8,

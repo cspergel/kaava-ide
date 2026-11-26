@@ -1,0 +1,58 @@
+{
+  "client": [
+    { "name": "watch_usage",          "json": { "type": "watch_usage" } },
+    { "name": "set_usage_ceiling",    "json": { "type": "set_usage_setting", "key": "ceiling_5h_usd", "value": "18.5" } },
+    { "name": "clear_usage_ceiling",  "json": { "type": "set_usage_setting", "key": "ceiling_5h_tokens", "value": "" } },
+    { "name": "statusline_snippet",   "json": { "type": "statusline_snippet" } }
+  ],
+  "server": [
+    { "name": "usage_estimate_no_ceiling", "json": { "type": "usage", "usage": {
+      "at": 1795702440000,
+      "five_hour": { "source": "estimate", "level_cost_eq": 18.4, "level_tokens": 3100000, "resets_at": 1795712040000, "start_est": 1795694040000, "unit": "pct", "tokens_per_min_15m": 22000.0, "idle": false, "no_forecast": "no_ceiling", "warn": "none" },
+      "sessions": [
+        { "session_id": 1, "tokens_window": 310000, "cost_eq_window": 4.25, "pace_15m": 12000.0, "share_15m": 0.48 },
+        { "session_id": 3, "tokens_window": 120000, "cost_eq_window": 1.5, "pace_15m": 0.0, "share_15m": 0.0 }
+      ],
+      "other": { "tokens_window": 900000, "cost_eq_window": 3.1, "share_15m": 0.52, "kinds": ["background"] },
+      "share_unit": "cost_eq",
+      "exact": { "on": false },
+      "settings": { "warn_minutes_soon": 60, "warn_minutes_imminent": 20, "warn_pct": 90.0 }
+    } } },
+    { "name": "usage_exact_soon", "json": { "type": "usage", "usage": {
+      "at": 1795702440000,
+      "five_hour": { "source": "claude_code", "level_pct": 62.0, "as_of": 1795702400000, "level_cost_eq": 18.4, "level_tokens": 3100000, "resets_at": 1795710000000, "start_est": 1795692000000, "unit": "pct", "pace_5m": 0.9, "pace_15m": 0.8, "tokens_per_min_15m": 22000.0, "idle": false, "forecast": { "at": 1795705200000, "from": 1795704300000, "to": 1795705200000, "before_reset": true }, "warn": "soon" },
+      "seven_day": { "source": "claude_code", "level_pct": 41.0, "as_of": 1795702400000, "level_cost_eq": 0.0, "level_tokens": 0, "resets_at": 1796029200000, "unit": "pct", "tokens_per_min_15m": 0.0, "idle": false, "warn": "none" },
+      "sessions": [
+        { "session_id": 2, "tokens_window": 310000, "cost_eq_window": 4.25, "pace_15m": 12000.0, "share_15m": 1.0, "context_pct": 78.0, "cost_usd_cc": 3.91 }
+      ],
+      "other": { "tokens_window": 0, "cost_eq_window": 0.0, "share_15m": 0.0, "kinds": [] },
+      "share_unit": "cost_eq",
+      "exact": { "on": true, "last_sample_at": 1795702400000 },
+      "settings": { "ceiling_5h_tokens": 4000000, "warn_minutes_soon": 45, "warn_minutes_imminent": 15, "warn_pct": 85.0 }
+    } } },
+    { "name": "usage_learned_hit", "json": { "type": "usage", "usage": {
+      "at": 1795702440000,
+      "five_hour": { "source": "estimate", "level_cost_eq": 30.0, "level_tokens": 5000000, "resets_at": 1795712040000, "start_est": 1795694040000, "ceiling": { "cost_eq": 30.0, "tokens": 5000000, "from": "learned", "learned_at": 1795100000000 }, "unit": "cost_eq", "pace_5m": 0.0, "pace_15m": 0.1, "tokens_per_min_15m": 400.0, "idle": false, "forecast": { "at": 1795702440000, "from": 1795702440000, "to": 1795702440000, "before_reset": true }, "warn": "hit", "hit": { "at": 1795702402000, "window": "seven_day", "resets_at": 1796029200000 }, "unpriced_models": ["claude-new-9"] },
+      "sessions": [
+        { "session_id": 4294967295, "tokens_window": 42310, "cost_eq_window": 0.27, "pace_15m": 0.0, "share_15m": 0.0, "limit_hit_at": 1795702402000 }
+      ],
+      "other": { "tokens_window": 1, "cost_eq_window": 0.0, "share_15m": 0.0, "kinds": ["other_terminal", "background", "ended_tab"] },
+      "share_unit": "tokens",
+      "exact": { "on": false, "last_sample_at": 1795600000000 },
+      "settings": { "ceiling_5h_usd": 18.5, "warn_minutes_soon": 60, "warn_minutes_imminent": 20, "warn_pct": 90.0 }
+    } } },
+    { "name": "statusline_snippet", "json": { "type": "statusline_snippet", "snippet": {
+      "entry": "\"statusLine\": {\"type\":\"command\",\"command\":\"'C:/Program Files/Kaava/kaava-statusline.exe' --tee | bash ~/.claude/line.sh\"}",
+      "command": "'C:/Program Files/Kaava/kaava-statusline.exe' --tee | bash ~/.claude/line.sh",
+      "existing_command": "~/.claude/line.sh",
+      "installed_path": "C:/Program Files/Kaava/kaava-statusline.exe",
+      "already": false
+    } } },
+    { "name": "statusline_snippet_refused", "json": { "type": "statusline_snippet", "snippet": {
+      "existing_command": "Get-Date | Out-String",
+      "installed_path": "C:/Kaava/kaava-statusline.exe",
+      "already": false,
+      "note": "Your status line uses PowerShell syntax that Kaava can't chain without changing it."
+    } } }
+  ]
+}

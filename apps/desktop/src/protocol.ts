@@ -96,6 +96,10 @@ import { parseCollisionMsg, type CollisionClientMsg, type CollisionServerMsg } f
 import { parsePeek, type PeekClientMsg, type PeekMsg } from './peek';
 // The composer (FEATURE_COMPOSE): compose.ts.
 import { parseReceipt, type ComposeClientMsg, type ReceiptMsg } from './compose';
+// The timeline (FEATURE_TIMELINE): timeline.ts.
+import { timelineEnvelope, type TimelineClientMsg, type TimelineServerMsg } from './timeline';
+// The quota forecaster (FEATURE_USAGE): usage.ts.
+import { parseUsageMsg, type UsageClientMsg, type UsageServerMsg } from './usage';
 // The Build Map (FEATURE_PLAN): plan.ts.
 import { parsePlanMsg, type PlanClientMsg, type PlanServerMsg } from './plan';
 
@@ -207,6 +211,10 @@ export type ClientMsg =
   | PeekClientMsg
   // The composer (FEATURE_COMPOSE): compose.ts.
   | ComposeClientMsg
+  // The timeline (FEATURE_TIMELINE): timeline.ts.
+  | TimelineClientMsg
+  // The quota forecaster (FEATURE_USAGE): usage.ts.
+  | UsageClientMsg
   // The Build Map (FEATURE_PLAN): plan.ts.
   | PlanClientMsg;
 
@@ -241,6 +249,10 @@ export type ServerMsg =
   | PeekMsg
   // The composer (FEATURE_COMPOSE): compose.ts.
   | ReceiptMsg
+  // The timeline (FEATURE_TIMELINE): timeline.ts.
+  | TimelineServerMsg
+  // The quota forecaster (FEATURE_USAGE): usage.ts.
+  | UsageServerMsg
   // The Build Map (FEATURE_PLAN): plan.ts.
   | PlanServerMsg;
 
@@ -516,6 +528,15 @@ export function parseServerMsg(text: string): ServerMsg | null {
     // The composer (FEATURE_COMPOSE): compose.ts.
     case 'receipt':
       return parseReceipt(m);
+    // The timeline (FEATURE_TIMELINE): timeline.ts. The envelope only: the chunk checks the rest.
+    case 'timeline':
+    case 'timeline_event':
+    case 'timeline_at':
+      return timelineEnvelope(m) ? (m as ServerMsg) : null;
+    // The quota forecaster (FEATURE_USAGE): usage.ts.
+    case 'usage':
+    case 'statusline_snippet':
+      return parseUsageMsg(m);
     // The Build Map (FEATURE_PLAN): plan.ts. The envelope only: the board's chunk checks the plan.
     case 'plan':
     case 'plan_version':

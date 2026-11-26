@@ -195,6 +195,16 @@ fn server_messages_match_shared_fixture_in_both_directions() {
     for e in compose["server"].as_array().unwrap() {
         covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
     }
+    // So have the timeline's (tests/timeline_contract.rs checks them).
+    let timeline: Value = serde_json::from_str(include_str!("../fixtures/timeline_msgs.json")).unwrap();
+    for e in timeline["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
+    // So have the quota forecaster's (tests/usage_contract.rs checks them).
+    let usage: Value = serde_json::from_str(include_str!("../fixtures/usage_msgs.json")).unwrap();
+    for e in usage["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
     // So have the Build Map's (tests/plan_contract.rs checks them).
     let plan: Value = serde_json::from_str(include_str!("../fixtures/plan_msgs.json")).unwrap();
     for e in plan["server"].as_array().unwrap() {

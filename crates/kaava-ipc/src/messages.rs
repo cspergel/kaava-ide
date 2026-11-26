@@ -450,6 +450,37 @@ pub enum ClientMsg {
     /// `session_id`: it no longer waits for the turn to end. It is typed at once if every check
     /// passes with Working allowed (`receipt` `sent`), else it stays held. Nothing if none is held.
     SendHeld { id: String, session_id: SessionId },
+    // ---- The timeline (the review cards plan, §4; [`crate::FEATURE_TIMELINE`]; timeline.rs) ----
+    /// Optional ([`crate::FEATURE_TIMELINE`]): session `session_id`'s timeline is shown (its review
+    /// card is open): [`ServerMsg::Timeline`] at once, then [`ServerMsg::TimelineEvent`] for each
+    /// frame or git point stored while it stays open, until `timeline_close`. Read from `state.db`:
+    /// no git run, no transcript read.
+    TimelineOpen { session_id: SessionId },
+    /// Optional ([`crate::FEATURE_TIMELINE`]): frame `frame` and git point `git` of session
+    /// `session_id` (the `ref`s of its events; either may be left out). Answered by
+    /// [`ServerMsg::TimelineAt`].
+    TimelineAt {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git: Option<u64>,
+    },
+    /// Optional ([`crate::FEATURE_TIMELINE`]): the timeline is no longer shown. No reply.
+    TimelineClose { session_id: SessionId },
+    // ---- The quota forecaster ([`crate::FEATURE_USAGE`]; crates/kaava-ipc/src/usage.rs) ----
+    /// Optional ([`crate::FEATURE_USAGE`]): from now on, [`ServerMsg::Usage`] on each change (at
+    /// most one a second, none while nothing changes), and one at once, the model run now. Sent
+    /// again (when the usage popover opens), it is answered by a fresh `usage` as of then.
+    WatchUsage,
+    /// Optional ([`crate::FEATURE_USAGE`]): one setting of [`crate::USAGE_SETTINGS`] (`value` ""
+    /// clears a ceiling). Answered by a `usage` to every watcher; a key not listed, or a value out
+    /// of range, is an `error`.
+    SetUsageSetting { key: String, value: String },
+    /// Optional ([`crate::FEATURE_USAGE`]): the status-line line the user may add to their own
+    /// Claude settings, answered by [`ServerMsg::StatuslineSnippet`]. Kaava reads the settings to
+    /// show the user's own status line in it, and never writes them.
+    StatuslineSnippet,
     // ---- The Build Map's plan (the controller plan, M1.5; [`crate::FEATURE_PLAN`]; plan.rs) ----
     /// Optional ([`crate::FEATURE_PLAN`]): watch the plan file of project folder `path`
     /// (`docs/BUILD-PLAN.md`, else `docs/BUILD-PLAN.json`), read-only. Answered by
@@ -694,6 +725,32 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<crate::ReceiptReason>,
     },
+    // ---- The timeline (the review cards plan, §4; [`crate::FEATURE_TIMELINE`]; timeline.rs) ----
+    /// After [`ClientMsg::TimelineOpen`]: session `session_id`'s events, oldest first, at most
+    /// [`crate::MAX_TIMELINE_EVENTS`] (the newest), `earlier` counting those left out.
+    Timeline {
+        session_id: SessionId,
+        events: Vec<crate::TimelineEvent>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        earlier: u32,
+    },
+    /// While a timeline is open: an event stored since.
+    TimelineEvent { session_id: SessionId, event: crate::TimelineEvent },
+    /// The reply to [`ClientMsg::TimelineAt`]: the frame and the git point asked for, each absent
+    /// when it was not asked for or is gone (expired, cleared, unreadable).
+    TimelineAt {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<crate::TimelineFrame>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git: Option<crate::TimelineGit>,
+    },
+    // ---- The quota forecaster ([`crate::FEATURE_USAGE`]; crates/kaava-ipc/src/usage.rs) ----
+    /// After [`ClientMsg::WatchUsage`]: Claude Code's usage on this PC and its limits (boxed: one of
+    /// the larger messages).
+    Usage { usage: Box<crate::UsageState> },
+    /// The reply to [`ClientMsg::StatuslineSnippet`].
+    StatuslineSnippet { snippet: Box<crate::StatuslineSnippet> },
     // ---- The Build Map's plan (the controller plan, M1.5; [`crate::FEATURE_PLAN`]; plan.rs) ----
     /// After [`ClientMsg::WatchPlan`], and at each change: folder `path`'s plan. `file`: the plan
     /// file found (none: no plan file). `plan`: the last good plan (kept while `error` says why the

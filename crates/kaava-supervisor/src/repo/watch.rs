@@ -77,6 +77,11 @@ pub type StatusHook = Arc<dyn Fn(&Path, &Path, u64, Option<&str>) + Send + Sync>
 /// worktree's root, on the watch's thread: the collision radar's disk changes (its plan, Task 3).
 pub type PathHook = Arc<dyn Fn(&Path, &str) + Send + Sync>;
 
+/// Told each worktree's status that differs from its last (what its watchers are sent), with its
+/// root, outside the hub's lock, on the status's thread: the timeline's git points (the review
+/// cards plan, §2.5).
+pub type ChangeHook = Arc<dyn Fn(&Path, &RepoState) + Send + Sync>;
+
 /// Whether Kaava's status leaves Claude Code's worktrees out for the repository at a root: the user
 /// said no to the `.gitignore` line (`session.rs`'s `worktrees_unignored`).
 pub type Hides = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
@@ -198,6 +203,7 @@ struct Core {
     stats: Stats,
     on_status: Mutex<Option<StatusHook>>,
     on_path: std::sync::OnceLock<PathHook>,
+    on_change: std::sync::OnceLock<ChangeHook>,
 }
 
 #[derive(Default)]
@@ -296,7 +302,7 @@ impl RepoHub {
     }
 
     pub fn with(git: Arc<dyn Git>, hides: Hides, timing: Timing) -> Self {
-        let core = Arc::new(Core { hub: Mutex::default(), cv: Condvar::new(), git, hides, timing, stats: Stats::default(), on_status: Mutex::default(), on_path: std::sync::OnceLock::new() });
+        let core = Arc::new(Core { hub: Mutex::default(), cv: Condvar::new(), git, hides, timing, stats: Stats::default(), on_status: Mutex::default(), on_path: std::sync::OnceLock::new(), on_change: std::sync::OnceLock::new() });
         Self { core, fs: Arc::new(FsWatcher::new()) }
     }
 
@@ -313,6 +319,12 @@ impl RepoHub {
     /// Set once (a second hook is ignored), before the first watch starts.
     pub fn on_path(&self, hook: PathHook) {
         let _ = self.core.on_path.set(hook);
+    }
+
+    /// From now on, `hook` is told each worktree's changed status ([`ChangeHook`]). Set once (a
+    /// second hook is ignored).
+    pub fn on_change(&self, hook: ChangeHook) {
+        let _ = self.core.on_change.set(hook);
     }
 
     /// The file watcher's own counters (events seen, kept, wakes, overflows).
@@ -892,6 +904,9 @@ impl Core {
         }
         drop(h);
         self.cv.notify_all();
+        if let (true, Some(s), Some(hook)) = (changed, &state, self.on_change.get()) {
+            hook(&place.root, s);
+        }
     }
 
     /// A change notice from a watch of worktree `key` (on the watch thread). `tree`: the watch is

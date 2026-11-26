@@ -43,6 +43,12 @@ import type { SessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
 import { FEATURE_SPY, spyFeed, spyMsg, type SpyServerMsg } from './spy';
 import { FEATURE_COMPOSE, FEATURE_REVIEW, reviewMsg, takeReview } from './review';
+// The timeline (FEATURE_TIMELINE; the review cards plan, Task 8): its chunk's link.
+import { FEATURE_TIMELINE, timelineLink } from './timeline';
+// The quota forecaster (FEATURE_USAGE; usage.ts, state/usage.ts).
+import { FEATURE_INTERRUPT, FEATURE_USAGE } from './usage';
+import { suggestLowerEffort } from './state/usage-signals';
+import { loadUsage } from './ui/usage-lazy';
 import { effect } from '@preact/signals';
 import { FEATURE_COLLISIONS, NO_COLLISIONS, collisionFeed, collisionMsg, hasBanner, type Banner, type CollisionActions } from './state/collisions';
 import { CollisionStrips } from './ui/collisionStrip';
@@ -312,6 +318,8 @@ let watchingLinks = false;
 let watchingSpy = false;
 /** `watch_reviews` sent on this connection (the review cards plan, Task 7). */
 let watchingReviews = false;
+/** `watch_usage` sent on this connection (the quota forecaster). */
+let watchingUsage = false;
 /** `watch_collisions` sent on this connection (the radar plan, Task 8). */
 let watchingCollisions = false;
 /** Tabs a Resume came from: read-only, "Before · " in their name, until dismissed (D9). */
@@ -1590,6 +1598,11 @@ function restore(sessions: SessionInfo[]): void {
     watchingReviews = true;
     send(reviewMsg.watch());
   }
+  // The quota forecaster: a `usage` at once, then on each change (none while nothing changes).
+  if (features.includes(FEATURE_USAGE) && !watchingUsage) {
+    watchingUsage = true;
+    send({ type: 'watch_usage' });
+  }
   for (const program of plan.spawn) spawn(program);
   schedulePrefetch();
 }
@@ -1722,10 +1735,12 @@ function onServer(m: ServerMsg): void {
       reviewFeatures();
       repoWatch.reset(features.includes(FEATURE_REPO));
       store.composer.connect(send, features);
+      usageFeatures();
       store.plans.connect(send, features); // the Build Map (the controller plan, M1.6)
       syncRepos(); // the tabs a reconnect kept
       link = 'open';
       peekHub.reset(features.includes(FEATURE_PEEK));
+      timelineLink.on = features.includes(FEATURE_TIMELINE);
       setOffline(false);
       apply(policy.welcome(m.supervisor_version, socketToken ?? ''));
       if (features.includes(FEATURE_PERSIST)) {
@@ -1875,9 +1890,21 @@ function onServer(m: ServerMsg): void {
     case 'review':
       takeReview(store, m, (e) => store.feed(e));
       break;
+    // The timeline (timeline.ts): to the shown strip's chunk, or dropped.
+    case 'timeline':
+    case 'timeline_event':
+    case 'timeline_at':
+      timelineLink.sink?.(m);
+      break;
     // The composer (FEATURE_COMPOSE; the controller plan, M1.3).
     case 'receipt':
       store.composer.receipt(m);
+      break;
+    // The quota forecaster (FEATURE_USAGE).
+    // Its words come from the `usage` chunk, loaded with the first one (then kept), in order.
+    case 'usage':
+    case 'statusline_snippet':
+      if (store.usage.on.peek()) void loadUsage().then((c) => store.usage.on.peek() && (m.type === 'usage' ? c.take(store.usage, m.usage) : c.takeSnippet(store.usage, m.snippet)));
       break;
     // The Build Map (FEATURE_PLAN; the controller plan, M1.6).
     case 'plan':
@@ -1932,6 +1959,8 @@ async function connect(via: Via): Promise<void> {
   watchingLinks = false;
   watchingSpy = false;
   watchingReviews = false;
+  watchingUsage = false;
+  usageFeatures(); // none until the welcome
   watchingCollisions = false;
   store.collisions.value = NO_COLLISIONS; // the supervisor sends them all again on `watch_collisions`
   reviewFeatures(); // none until the welcome: every card closes and its mark goes
@@ -1987,6 +2016,24 @@ const tour = tourGate(
   () => (send(msg.setSetting(TOUR_SEEN, '1')), link === 'open'),
   (fn) => whenIdle(() => tabsEl.isConnected && fn()),
 );
+
+/** What this connection's supervisor offers the usage meter (none before its welcome). */
+function usageFeatures(): void {
+  const u = store.usage;
+  u.on.value = features.includes(FEATURE_USAGE);
+  u.interrupt.value = features.includes(FEATURE_INTERRUPT);
+  if (!u.on.peek()) {
+    u.state.value = null;
+    u.view.value = null;
+    u.snippet.value = null;
+    u.toast.value = null;
+  }
+}
+
+/** Sends a usage message, only to a supervisor that lists `feature`, while the link is open. */
+const sendUsage = (feature: string, m: ClientMsg): void => {
+  if (link === 'open' && features.includes(feature)) send(m);
+};
 
 const actions: Actions = {
   showTour: () => tour.run(),
@@ -2139,6 +2186,15 @@ const actions: Actions = {
     r.approving.value = id;
     send(reviewMsg.approve(id));
   },
+  // The quota forecaster (usage.ts): each a click of the user's, never an action of Kaava's own.
+  usageSend: (m) => sendUsage(m.type === 'interrupt' || m.type === 'set_hold' ? FEATURE_INTERRUPT : FEATURE_USAGE, m),
+  lowerEffort: (id) => {
+    // The composer to this one Claude tab with `/effort low` in the field, shown and editable: the
+    // user sends it (or not). Kaava never types it.
+    if (!features.includes(FEATURE_COMPOSE) || tabs.get(id)?.view.info.program !== 'claude') return;
+    suggestLowerEffort(store.composer, id);
+  },
+  copyText: (text) => void navigator.clipboard.writeText(text).catch((err: unknown) => console.warn('could not copy', err)),
   askForChanges: (id, resume) => {
     // Never a shell: the card offers it on agent tabs only, and the composer's own checks (MC2) hold.
     if (store.review.ask.peek() && tabs.get(id)?.view.info.program === 'claude') openComposer?.(id, resume);
@@ -2176,6 +2232,10 @@ actions.peek = peekUi;
     return needs && el ? rectOf(el) : null;
   };
   const props = { store, actions, ui: peekUi, theme: () => colors.theme, avoid };
+  // The timeline's popover is drawn as a Peek is: the same theme, the same terminal kept clear.
+  timelineLink.send = send;
+  timelineLink.theme = props.theme;
+  timelineLink.avoid = avoid;
   const layer = document.createElement('div');
   layer.id = 'peek-layer';
   document.body.append(layer);
