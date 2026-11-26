@@ -12,10 +12,7 @@ use kaava_supervisor::{
     pty::{self, CLOSE_GRACE, SpawnSpec},
     session::{Attachment, Event, SessionManager},
 };
-use tokio::{
-    sync::mpsc::error::TryRecvError,
-    time::{timeout, timeout_at},
-};
+use tokio::time::{timeout, timeout_at};
 
 const T: Duration = Duration::from_secs(30);
 
@@ -199,17 +196,27 @@ async fn attachments_taken_mid_stream_see_the_whole_stream_exactly_once_and_befo
         .expect("spawn");
     let id = info.session_id;
 
+    // An attachment each time the stream has grown by `STEP` since the last one, and one once it
+    // is over: spread over the whole stream however fast this machine floods. (One every 2 ms, as
+    // this took them, was thousands on a loaded machine, each a copy of the scrollback under the
+    // sessions lock the reader needs too: the flood slowed down, which took more of them.)
+    const STEP: u64 = 4 << 10;
     let mut atts = Vec::new();
+    let mut attached_at = None;
     let deadline = Instant::now() + T;
     loop {
-        let a = m.attach(id).expect("attach");
-        let alive = a.info.alive;
-        atts.push(a);
-        if !alive {
-            break;
+        let produced = m.output_bytes(id).expect("the session");
+        if attached_at.is_none_or(|at| produced >= at + STEP) || !m.is_alive(id) {
+            let a = m.attach(id).expect("attach");
+            let alive = a.info.alive;
+            atts.push(a);
+            if !alive {
+                break;
+            }
+            attached_at = Some(produced);
         }
         assert!(Instant::now() < deadline, "flood did not finish");
-        std::thread::sleep(Duration::from_millis(2)); // pacing between attaches, not an assertion
+        std::thread::sleep(Duration::from_millis(2)); // pacing between looks, not an assertion
     }
     let mid_stream = atts.iter().filter(|a| a.info.alive && !a.snapshot().is_empty()).count();
     assert!(mid_stream >= 5, "only {mid_stream} attachments landed mid-stream; the test did not exercise the race");
@@ -236,14 +243,14 @@ async fn attachments_taken_mid_stream_see_the_whole_stream_exactly_once_and_befo
         streams.push((a.subscriber, bytes));
     }
 
-    // Anything still arriving now would be output delivered after the exit event.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Anything still arriving now would be output delivered after the exit event; each channel
+    // must close instead (waited for, not assumed closed after a fixed sleep).
     for a in &mut atts {
-        assert!(
-            matches!(a.events.try_recv(), Err(TryRecvError::Disconnected)),
-            "event after Exited, or channel still open, for subscriber {}",
-            a.subscriber
-        );
+        match timeout_at(tokio::time::Instant::now() + T, a.events.recv()).await {
+            Ok(None) => {}
+            Ok(Some(ev)) => panic!("event after Exited for subscriber {}: {ev:?}", a.subscriber),
+            Err(_) => panic!("channel still open after Exited for subscriber {}", a.subscriber),
+        }
     }
 
     let full = m.attach(id).expect("attach after exit").snapshot().to_vec();
@@ -560,28 +567,42 @@ fn a_new_sessions_first_cursor_query_is_its_programs_and_goes_to_the_terminal() 
 /// The reads a flood comes back in. The console writes once per line the program writes; read as
 /// they came, that was a read per line (61 000 a second under the loadgen flood), and never more
 /// than the old 4 KiB pipe held. Paced, the lines collect in the 128 KiB pipe between reads.
+///
+/// What a paced read holds is what the flood wrote in the pacer's interval (2 ms, `READ_INTERVAL`
+/// in src/pty.rs), so the bar is set by the flood's own rate as this run saw it: half of an
+/// interval's worth (the reads after each wait for output come unpaced, `FLOOD_AFTER` of them),
+/// at most the 6 KiB it was when this only ran on a quiet machine. A loaded machine lets the
+/// console write less, so less collects between reads; it ran 200 000 lines in 41 s once, about
+/// 650 bytes an interval. A reader that read each line as it came gets a line or two a read (66
+/// bytes and up) at any rate, under either bar.
 #[test]
 fn a_flood_comes_back_in_large_reads() {
     kaava_supervisor::dll_search::use_conpty_from(env!("KAAVA_CONPTY_VENDOR_DIR"));
-    let (tx, rx) = std::sync::mpsc::channel::<usize>();
+    const LINES: usize = 100_000;
+    const READ_INTERVAL: Duration = Duration::from_millis(2);
+    let (tx, rx) = std::sync::mpsc::channel::<(Instant, usize)>();
     let (exit_tx, exit_rx) = std::sync::mpsc::channel();
     let on_output = move |b: &[u8]| {
-        let _ = tx.send(b.len());
+        let _ = tx.send((Instant::now(), b.len()));
     };
     let on_exit = move |c| {
         let _ = exit_tx.send(c);
     };
-    let h = pty::spawn(&spec(env!("CARGO_BIN_EXE_kaava-test-flood"), &["200000"]), on_output, on_exit).expect("spawn");
-    assert_eq!(exit_rx.recv_timeout(Duration::from_secs(120)).expect("the flood did not end"), Some(0));
+    let h = pty::spawn(&spec(env!("CARGO_BIN_EXE_kaava-test-flood"), &[&LINES.to_string()]), on_output, on_exit).expect("spawn");
+    assert_eq!(exit_rx.recv_timeout(Duration::from_secs(300)).expect("the flood did not end"), Some(0));
     drop(h);
-    let reads: Vec<usize> = rx.iter().collect();
-    let total: usize = reads.iter().sum();
+    let reads: Vec<(Instant, usize)> = rx.iter().collect();
+    let total: usize = reads.iter().map(|r| r.1).sum();
     // Every line is at least 66 bytes ("kaava-flood 0000000001 ...\r\n"), so this was all of it.
-    assert!(total >= 200_000 * 66, "only {total} bytes");
+    assert!(total >= LINES * 66, "only {total} bytes");
     let average = total / reads.len();
-    println!("{} reads, {total} bytes, {average} bytes a read", reads.len());
-    // Above anything the old 4 KiB pipe could give (one line more than its quota at most).
-    assert!(average >= 6 * 1024, "{} reads of {average} bytes on average for {total} bytes", reads.len());
+    let took = reads.last().unwrap().0 - reads[0].0;
+    let per_interval = total as f64 * READ_INTERVAL.as_secs_f64() / took.as_secs_f64().max(1e-3);
+    let bar = (6 * 1024).min((per_interval / 2.0) as usize);
+    println!("{} reads, {total} bytes in {took:?} ({per_interval:.0} bytes per interval), {average} bytes a read, bar {bar}", reads.len());
+    // Above anything the old 4 KiB pipe could give (one line more than its quota at most), when
+    // the flood is that fast.
+    assert!(average >= bar, "{} reads of {average} bytes on average for {total} bytes in {took:?}: under {bar}", reads.len());
 }
 
 /// Nothing of the supervisor's reaches a session's program but its console: an inheritable handle

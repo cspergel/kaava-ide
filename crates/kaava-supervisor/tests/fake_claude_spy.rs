@@ -121,6 +121,81 @@ fn fixture_launch() -> (Value, Value) {
     (call, result)
 }
 
+/// Every change Windows reports under `dir` (its whole tree) from the moment `watch_tree` returns
+/// until [`TreeChanges::stop`], as (action, path relative to `dir`): what a poll can miss (a file
+/// that exists for a moment while the machine is loaded), the system queues for this watch.
+struct TreeChanges {
+    dir: PathBuf,
+    thread: Option<std::thread::JoinHandle<Vec<(u32, String)>>>,
+}
+
+/// `FILE_ACTION_ADDED`, `_MODIFIED`, `_RENAMED_OLD_NAME`, `_RENAMED_NEW_NAME`.
+const ADDED: u32 = 1;
+const MODIFIED: u32 = 3;
+const RENAMED_FROM: u32 = 4;
+const RENAMED_TO: u32 = 5;
+const STOP: &str = "kaava-watch-stop";
+
+fn watch_tree(dir: &Path) -> TreeChanges {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
+        ReadDirectoryChangesW,
+    };
+    let handle = std::fs::OpenOptions::new().access_mode(FILE_LIST_DIRECTORY).share_mode(7).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(dir).unwrap();
+    let (armed_tx, armed) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let mut buf = vec![0u32; 16 * 1024];
+        let mut seen = Vec::new();
+        loop {
+            let mut n = 0u32;
+            let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE;
+            // SAFETY: a directory handle opened for listing, a u32-aligned buffer of the size given,
+            // a synchronous call (no OVERLAPPED).
+            let ok = unsafe { ReadDirectoryChangesW(handle.as_raw_handle(), buf.as_mut_ptr().cast(), (buf.len() * 4) as u32, 1, filter, &mut n, std::ptr::null_mut(), None) };
+            assert!(ok != 0 && n > 0, "the change buffer overflowed or the watch failed: {}", std::io::Error::last_os_error());
+            let all: Vec<u8> = buf.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let bytes = &all[..n as usize];
+            let mut at = 0;
+            loop {
+                let word = |k: usize| u32::from_le_bytes(bytes[at + k..at + k + 4].try_into().unwrap());
+                let (next, action, len) = (word(0) as usize, word(4), word(8) as usize);
+                let name: Vec<u16> = bytes[at + 12..at + 12 + len].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                let name = String::from_utf16_lossy(&name);
+                if name == STOP {
+                    return seen;
+                }
+                if name.starts_with("kaava-watch-armed") {
+                    let _ = armed_tx.send(());
+                } else {
+                    seen.push((action, name));
+                }
+                if next == 0 {
+                    break;
+                }
+                at += next;
+            }
+        }
+    });
+    // Armed once a change made from here is seen: until then, write markers.
+    for i in 0.. {
+        std::fs::write(dir.join(format!("kaava-watch-armed-{i}")), "").unwrap();
+        if armed.recv_timeout(Duration::from_millis(50)).is_ok() {
+            break;
+        }
+        assert!(i < 200, "the watch never saw a change");
+    }
+    TreeChanges { dir: dir.to_owned(), thread: Some(thread) }
+}
+
+impl TreeChanges {
+    /// Everything seen until now (a marker written and seen ends the watch).
+    fn stop(mut self) -> Vec<(u32, String)> {
+        std::fs::write(self.dir.join(STOP), "").unwrap();
+        self.thread.take().unwrap().join().unwrap()
+    }
+}
+
 /// `agent`: the lead's `Agent` call and its async result in the fixture's shapes, then a meta file
 /// with the fixture's fields that is never seen half written (a `.tmp` first, renamed), then the
 /// subagent's own first record.
@@ -129,15 +204,16 @@ fn agent_writes_the_launch_in_claudes_shapes_and_the_meta_whole() {
     let mut f = Fake::start("work");
     let subagents = f.subagents();
     let meta = subagents.join("agent-a1.meta.json");
+    // The `.tmp` exists for 50 ms: a poll on a loaded machine can sleep through all of it, so the
+    // file system's own record of the changes says how the meta came to be. A poll still reads
+    // the meta file under its own name meanwhile, and must never find it half written.
+    let changes = watch_tree(&f.claude); // the project's folder is made as it is first written
     let stop = Arc::new(AtomicBool::new(false));
-    let (saw_tmp, torn) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let torn = Arc::new(AtomicBool::new(false));
     let poll = {
-        let (stop, saw_tmp, torn, meta, tmp) = (stop.clone(), saw_tmp.clone(), torn.clone(), meta.clone(), subagents.join("agent-a1.meta.json.tmp"));
+        let (stop, torn, meta) = (stop.clone(), torn.clone(), meta.clone());
         std::thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
-                if tmp.exists() {
-                    saw_tmp.store(true, Ordering::SeqCst);
-                }
                 if let Ok(bytes) = std::fs::read(&meta)
                     && serde_json::from_slice::<Value>(&bytes).is_err()
                 {
@@ -150,7 +226,13 @@ fn agent_writes_the_launch_in_claudes_shapes_and_the_meta_whole() {
     f.send("agent a1 Explore the reader", "fake-claude agent a1");
     stop.store(true, Ordering::SeqCst);
     poll.join().unwrap();
-    assert!(saw_tmp.load(Ordering::SeqCst), "the meta file was written in place, not through a .tmp");
+    let seen = changes.stop();
+    let rel = |p: &Path| p.strip_prefix(&f.claude).unwrap().to_string_lossy().into_owned();
+    let (tmp_name, meta_name) = (rel(&subagents.join("agent-a1.meta.json.tmp")), rel(&meta));
+    let of = |name: &str| seen.iter().filter(|(_, n)| n == name).map(|(a, _)| *a).collect::<Vec<_>>();
+    let renamed = seen.windows(2).any(|w| w[0] == (RENAMED_FROM, tmp_name.clone()) && w[1] == (RENAMED_TO, meta_name.clone()));
+    assert!(of(&tmp_name).contains(&ADDED) && renamed, "the meta file was written in place, not through a .tmp: {seen:?}");
+    assert!(!of(&meta_name).iter().any(|a| [ADDED, MODIFIED].contains(a)), "the meta file was written under its own name: {seen:?}");
     assert!(!torn.load(Ordering::SeqCst), "a half-written meta file was seen under its own name");
 
     let (fx_call, fx_result) = fixture_launch();

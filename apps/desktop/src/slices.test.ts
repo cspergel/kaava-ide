@@ -5,10 +5,18 @@ import { SLICE_BYTES, sliceAtLineEnds } from './slices';
 const { Terminal } = headless;
 const enc = new TextEncoder();
 
-/** What a terminal holds after `parts` are written one by one: every row, wrapped or not, and the cursor. */
+/**
+ * What a terminal holds after `parts` are written one by one: every row, wrapped or not, and the
+ * cursor. Each part is a write of its own (xterm.js parses each on its own, in order); only the
+ * last one is waited for, not each in turn: a wait per write is a timer turn per write, which a
+ * loaded machine made take longer than the test's 5 s.
+ */
 async function drawn(parts: Uint8Array[]): Promise<string[]> {
   const t = new Terminal({ cols: 30, rows: 5, scrollback: 1000, allowProposedApi: true });
-  for (const p of parts) await new Promise<void>((done) => t.write(p, done));
+  await new Promise<void>((done) => {
+    parts.forEach((p, i) => t.write(p, i === parts.length - 1 ? done : undefined));
+    if (parts.length === 0) done();
+  });
   const b = t.buffer.active;
   const rows: string[] = [];
   for (let y = 0; y < b.length; y++) {

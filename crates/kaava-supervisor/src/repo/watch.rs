@@ -1541,20 +1541,27 @@ mod tests {
     }
 
     /// R7: a second client's watch of a known folder is answered at once from the cache, with no
-    /// git run, even while git hangs; `watch` itself never runs git.
+    /// git run, even while git hangs; `watch` itself never runs git. "At once" is judged against
+    /// the hang (each git run takes 3 s here): a watch that waited for git would return after it,
+    /// with its run counted; a loaded machine can make the call itself take more than a moment.
     #[test]
     fn a_known_folder_is_answered_from_the_cache_without_git() {
+        const HANG: Duration = Duration::from_secs(3);
         let git = Arc::new(FakeGit::default());
         let r = repo(&git);
         let h = hub(&git, fast());
-        h.watch(&backlog(), &path_of(&r)).unwrap();
-        until("the first status", || (git.count("status") == 1).then_some(()));
-        *git.delay.lock().unwrap() = Duration::from_secs(3);
+        // The first client's message, not the status's run: the fake counts a run as it returns,
+        // before the hub has kept its result (and the second watch raced it on a loaded machine).
+        let first = backlog();
+        h.watch(&first, &path_of(&r)).unwrap();
+        first_repo(&first);
+        assert_eq!(git.count("status"), 1);
+        *git.delay.lock().unwrap() = HANG;
         let calls = git.calls.lock().unwrap().len();
         let b2 = backlog();
         let at = Instant::now();
         h.watch(&b2, &path_of(&r)).unwrap();
-        assert!(at.elapsed() < Duration::from_millis(100), "watch took {:?}", at.elapsed());
+        assert!(at.elapsed() < HANG, "watch took {:?}: it waited for git", at.elapsed());
         let m = repos(&b2);
         assert_eq!(m.len(), 1, "answered at once from the cache");
         assert_eq!(m[0]["repo"]["branch"], "main");
@@ -1563,35 +1570,56 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         let at = Instant::now();
         h.watch(&b2, &path_of(&other)).unwrap();
-        assert!(at.elapsed() < Duration::from_millis(100), "watch of an unknown folder took {:?}", at.elapsed());
+        assert!(at.elapsed() < HANG, "watch of an unknown folder took {:?}: it waited for git", at.elapsed());
+        assert_eq!(git.calls.lock().unwrap().len(), calls, "watch of an unknown folder returned after a git run");
     }
 
     /// Ten writes in 100 ms: one status (the debounce), and the new counts sent once.
+    ///
+    /// A burst is judged as the hub heard it (the path hook, on the watch thread, as each change
+    /// comes): a loaded machine can hold the watch thread back between two of the changes for
+    /// longer than the debounce, and then two statuses are the debounce working. Such a run is
+    /// tried again, with new counts, at most three times.
     #[test]
     fn a_burst_of_writes_is_one_status() {
+        const DEBOUNCE: Duration = Duration::from_millis(300);
         let git = Arc::new(FakeGit::default());
         let r = repo(&git);
-        // A debounce long enough that a loaded test machine's 10 ms sleeps never outlast it.
-        let h = hub(&git, Timing { debounce: Duration::from_millis(300), max_wait: Duration::from_secs(3), ..fast() });
+        // A debounce long enough that a loaded test machine's 10 ms sleeps seldom outlast it.
+        let h = hub(&git, Timing { debounce: DEBOUNCE, max_wait: Duration::from_secs(3), ..fast() });
+        let heard = Arc::new(Mutex::new(Vec::<Instant>::new()));
+        h.on_path({
+            let heard = Arc::clone(&heard);
+            Arc::new(move |_: &Path, _: &str| heard.lock().unwrap().push(Instant::now()))
+        });
         let b = backlog();
         h.watch(&b, &path_of(&r)).unwrap();
         first_repo(&b);
-        let before = git.count("status");
-        set_status(&git, r.path(), 3);
-        let mut gap = Duration::ZERO;
-        let mut last = Instant::now();
-        for i in 0..10 {
-            std::fs::write(r.path().join("src").join(format!("f{i}.rs")), "x").unwrap();
-            gap = gap.max(last.elapsed());
-            last = Instant::now();
-            std::thread::sleep(Duration::from_millis(10));
+        let widest = |at: &[Instant]| at.windows(2).map(|w| w[1] - w[0]).max().unwrap_or_default();
+        for run in 0..3 {
+            let before = git.count("status");
+            let changed = 3 + run;
+            set_status(&git, r.path(), changed);
+            heard.lock().unwrap().clear();
+            let mut wrote = Vec::new();
+            for i in 0..10 {
+                std::fs::write(r.path().join("src").join(format!("f{run}-{i}.rs")), "x").unwrap();
+                wrote.push(Instant::now());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let m = first_repo(&b);
+            assert_eq!(m["repo"]["dirty"]["changed"], changed);
+            std::thread::sleep(Duration::from_millis(700));
+            let (gap, heard_gap) = (widest(&wrote), widest(&heard.lock().unwrap()));
+            if gap < DEBOUNCE && heard_gap < DEBOUNCE {
+                assert_eq!(git.count("status") - before, 1, "ten writes in 100 ms ran more than one status");
+                assert!(repos(&b).is_empty(), "sent again with nothing new");
+                return;
+            }
+            println!("the writes were {gap:?} apart, heard {heard_gap:?} apart: not a burst on this machine now; again");
+            repos(&b);
         }
-        let m = first_repo(&b);
-        assert_eq!(m["repo"]["dirty"]["changed"], 3);
-        std::thread::sleep(Duration::from_millis(700));
-        assert!(gap < Duration::from_millis(300), "the writes were {gap:?} apart: not a burst");
-        assert_eq!(git.count("status") - before, 1, "ten writes in 100 ms ran more than one status");
-        assert!(repos(&b).is_empty(), "sent again with nothing new");
+        panic!("three runs in a row were not a burst: the machine held the writes or the watch back for longer than the debounce");
     }
 
     /// Writes under `target\` and in `.git\objects\` never run a status; `MERGE_HEAD` does, fast.
