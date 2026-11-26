@@ -1387,7 +1387,7 @@ function onState(m: StateMsg): void {
       }
     },
   };
-  if (firstLaunch(m, local.keys())) tour.soon();
+  if (firstLaunch(m)) tour.soon();
   const move = migrate(local, m);
   for (const [k, v] of move.settings) send(msg.setSetting(k, v));
   for (const k of move.remove) {
@@ -1868,11 +1868,11 @@ function applyLayout(layout: Layout): void {
  */
 const tour = tourGate(
   store,
-  () => focusTyping(),
+  focusTyping,
   loadTour,
-  () => link === 'open' && keepsState() && (send(msg.setSetting(TOUR_SEEN, '1')), true),
+  // Only a supervisor that keeps state starts the tour (its State) or offers it (Customize).
+  () => (send(msg.setSetting(TOUR_SEEN, '1')), link === 'open'),
   (fn) => whenIdle(() => tabsEl.isConnected && fn()),
-  () => !pageHidden(),
 );
 
 const actions: Actions = {

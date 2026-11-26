@@ -1,30 +1,30 @@
+// @vitest-environment jsdom
 // The tour's piece in the main bundle (plan Task O3): what a first launch is, which shown session
 // needs you, and the gate: one second, idle time, a shown page and no one waiting before the tour
 // opens; one import per opening; `tour_seen` written at the first dismissal only.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StateMsg } from '../protocol';
 import { waiting, working, world } from '../testing/status-world';
-import { firstLaunch, needsYouShown, tourGate, type TourHost } from './gate';
+import { firstLaunch, tourGate, type TourHost } from './gate';
+import { needsYouShown } from './model';
 
 const state = (over: Partial<StateMsg> = {}): StateMsg => ({ type: 'state', restore_mode: 'tabs_and_screens', retention_days: 7, tabs: [], settings: {}, ...over });
 
 describe('a first launch', () => {
-  it('is a state database with nothing saved, in a webview with none of Kaava\'s keys', () => {
-    expect(firstLaunch(state(), [])).toBe(true);
-    expect(firstLaunch(state(), ['someone.else']), "another app's key").toBe(true);
+  it('is a state database with nothing saved', () => {
+    expect(firstLaunch(state())).toBe(true);
   });
 
-  it('is not an existing install: saved tabs, a window, a layout, any setting, or a Kaava key in the webview', () => {
-    expect(firstLaunch(state({ tabs: [{ position: 0, session_key: '00000000-0000-4000-8000-000000000001', project: 'C:\\Work' }] }), [])).toBe(false);
-    expect(firstLaunch(state({ window: { x: 0, y: 0, width: 800, height: 600, dpi: 96, maximized: false } }), [])).toBe(false);
-    expect(firstLaunch(state({ layout: { v: 1 } }), [])).toBe(false);
-    expect(firstLaunch(state({ settings: { theme: 'light' } }), [])).toBe(false);
-    expect(firstLaunch(state({ settings: { recent_folders: '["C:\\\\Work"]' } }), [])).toBe(false);
-    expect(firstLaunch(state(), ['kaava.theme'])).toBe(false);
+  it('is not an existing install: saved tabs, a window, a layout or any setting', () => {
+    expect(firstLaunch(state({ tabs: [{ position: 0, session_key: '00000000-0000-4000-8000-000000000001', project: 'C:\\Work' }] }))).toBe(false);
+    expect(firstLaunch(state({ window: { x: 0, y: 0, width: 800, height: 600, dpi: 96, maximized: false } }))).toBe(false);
+    expect(firstLaunch(state({ layout: { v: 1 } }))).toBe(false);
+    expect(firstLaunch(state({ settings: { theme: 'light' } }))).toBe(false);
+    expect(firstLaunch(state({ settings: { recent_folders: '["C:\\\\Work"]' } }))).toBe(false);
   });
 
   it('is never one once the tour was dismissed', () => {
-    expect(firstLaunch(state({ settings: { tour_seen: '1' } }), [])).toBe(false);
+    expect(firstLaunch(state({ settings: { tour_seen: '1' } }))).toBe(false);
   });
 });
 
@@ -49,6 +49,11 @@ describe('the gate', () => {
   const flush = async (): Promise<void> => {
     for (let i = 0; i < 5; i++) await Promise.resolve();
   };
+  const wait1 = async (): Promise<void> => {
+    vi.advanceTimersByTime(1000);
+    runIdle();
+    await flush();
+  };
   const runIdle = (): void => {
     const due = idle;
     idle = [];
@@ -57,7 +62,7 @@ describe('the gate', () => {
   function gate(w = world({ Alpha: [1] }), seen = vi.fn(() => true)) {
     const load = vi.fn(async () => ({ runTour: (h: TourHost) => void runs.push(h) }));
     const focus = vi.fn();
-    const g = tourGate(w.store, focus, load, seen, (fn) => void idle.push(fn), () => page);
+    const g = tourGate(w.store, focus, load, seen, (fn) => void idle.push(fn));
     return { g, load, seen, focus, w };
   }
 
@@ -66,9 +71,11 @@ describe('the gate', () => {
     idle = [];
     runs = [];
     page = true;
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => !page });
   });
   afterEach(() => {
     vi.useRealTimers();
+    delete (document as { hidden?: boolean }).hidden;
   });
 
   it('opens a first launch one second after, in idle time, importing the chunk once', async () => {
@@ -89,9 +96,9 @@ describe('the gate', () => {
     expect(load, 'once').toHaveBeenCalledTimes(1);
   });
 
-  it('waits while a session on screen needs you, and opens once it no longer does', async () => {
-    const { g, load, w } = gate(world({ Alpha: [1] }));
-    w.feed(waiting(1));
+  it('waits while a session needs you (shown or not), and opens once none does', async () => {
+    const { g, load, w } = gate(world({ Alpha: [1, 2] }));
+    w.feed(waiting(2));
     g.soon();
     for (let i = 0; i < 3; i++) {
       vi.advanceTimersByTime(1000);
@@ -99,7 +106,7 @@ describe('the gate', () => {
     }
     await flush();
     expect(load).not.toHaveBeenCalled();
-    w.feed(working(1));
+    w.feed(working(2));
     vi.advanceTimersByTime(1000);
     runIdle();
     await flush();
@@ -138,6 +145,17 @@ describe('the gate', () => {
     runIdle();
     expect(load).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a first launch opened from Customize first is not opened again by its timer once dismissed', async () => {
+    const { g, load } = gate();
+    g.soon();
+    g.run();
+    await flush();
+    runs[0].onEnd();
+    await wait1();
+    await wait1();
+    expect(load).toHaveBeenCalledTimes(1);
   });
 
   it('run (Customize) opens it at once, not twice while open, and again after it ends', async () => {

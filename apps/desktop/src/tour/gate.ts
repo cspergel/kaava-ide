@@ -3,24 +3,16 @@
 // set, nothing here runs again and the chunk is never imported: no listener, no observer, no timer.
 import type { StateMsg } from '../protocol';
 import type { Store } from '../state/store';
-import type { SessionId } from '../state/status';
 
 /** The supervisor's setting (its allow-list), written once when the tour is dismissed. */
 export const TOUR_SEEN = 'tour_seen';
 
 /**
  * A first launch: the state database has nothing saved (no tabs, no window, no layout, no setting,
- * `tour_seen` included) and this webview holds none of Kaava's own keys. An existing install
- * upgraded to a Kaava with the tour has saved something, so it never gets it (question 1).
+ * `tour_seen` included). An existing install upgraded to a Kaava with the tour has saved something
+ * (its window's place at least), so it never gets it (question 1).
  */
-export const firstLaunch = (m: StateMsg, localKeys: readonly string[]): boolean =>
-  m.tabs.length === 0 && !m.window && m.layout == null && Object.keys(m.settings).length === 0 && !localKeys.some((k) => k.startsWith('kaava.'));
-
-/** A session shown on screen (the tab shown, or a pane of the split) that needs you, if any. */
-export function needsYouShown(store: Store): SessionId | null {
-  const shown = store.split.value?.panes.map((p) => p.session) ?? [store.shown.value];
-  return shown.find((id) => id !== null && store.status.value.sessions.get(id)?.state === 'needsYou') ?? null;
-}
+export const firstLaunch = (m: StateMsg): boolean => !m.tabs.length && !m.window && m.layout == null && !Object.keys(m.settings).length;
 
 /** What the chunk is given. */
 export interface TourHost {
@@ -40,38 +32,31 @@ export const loadTour = (): Promise<TourChunk> => import('./Tour');
 
 /**
  * `soon` (a first launch): one second after, in idle time (`idle`, which may drop it: a window
- * gone), while the page is `shown` and no session on screen needs you (else a second later
- * again), the tour opens. `run` (Customize's row): it
- * opens now, from stop 1. The first dismissal writes `tour_seen` (`seen`: false when it could not
- * be sent, to try at the next one).
+ * gone), while the page is shown and no session needs you (the bell's count; else a second later
+ * again), the tour opens, unless it has been opened already (by another `soon`: a reconnect's
+ * State, or by Customize). `run` (Customize's row): it opens now, from stop 1. The first
+ * dismissal writes `tour_seen` (`seen`: false when it could not be sent, to try at the next one).
  */
-export function tourGate(store: Store, focusTerminal: () => void, load: () => Promise<TourChunk>, seen: () => boolean, idle: (fn: () => void) => void, shown: () => boolean) {
-  let open = false;
+export function tourGate(store: Store, focusTerminal: () => void, load: () => Promise<TourChunk>, seen: () => boolean, idle: (fn: () => void) => void) {
+  /** Never opened, open, or opened and ended. */
+  let at: 0 | 1 | 2 = 0;
   let wrote = false;
-  let pending = false;
   const run = (): void => {
-    if (open) return;
-    open = true;
+    if (at === 1) return;
+    at = 1;
     void load().then((m) =>
       m.runTour({
         store,
         focusTerminal,
         onEnd: () => {
-          open = false;
+          at = 2;
           wrote ||= seen();
         },
       }),
     );
   };
-  const later = (): void => {
-    setTimeout(() => idle(() => (shown() && needsYouShown(store) === null ? run() : later())), 1000);
+  const soon = (): void => {
+    setTimeout(() => idle(() => at || (document.hidden || store.status.value.bell ? soon() : run())), 1000);
   };
-  return {
-    run,
-    soon: () => {
-      if (pending) return;
-      pending = true;
-      later();
-    },
-  };
+  return { run, soon };
 }

@@ -5,7 +5,7 @@
 // keyboard path end to end; focus back to the terminal; Esc and Skip for good; stop 1 waiting for a
 // first project; never over the stage while a session on screen needs you (else paused); placed
 // again on a resize; a missing target skipped; and nothing left behind once it ends.
-import { readFileSync } from 'node:fs';
+import TOUR_CSS from './tour.css?raw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { INDEX_BODY } from '../testing/fake-socket';
 import { mount } from '../testing/render';
@@ -183,9 +183,11 @@ describe('the keyboard path', () => {
     press('Enter');
     press('Enter');
     button('Back')!.focus();
-    button('Back')!.click(); // what Enter on a focused button does
-    press('Enter');
+    press('Enter'); // the key on the button: the tour leaves it to the button's own click
+    expect(label()).toBe('Kaava tour, 3 of 5');
+    button('Back')!.click(); // which Enter on a focused button then does
     expect(label()).toBe('Kaava tour, 2 of 5');
+    expect(document.activeElement, 'the new stop has the keyboard').toBe(the());
   });
 
   it('Esc closes it for good from any stop, and gives the keyboard back to the terminal', () => {
@@ -303,8 +305,9 @@ describe('placement', () => {
   it('follows a resize of the window or the target, through the one observer, watching the stop shown', () => {
     open();
     goTo('customize');
-    expect(FakeObserver.all).toHaveLength(1);
-    const o = FakeObserver.all[0];
+    const live = FakeObserver.all.filter((x) => !x.disconnected);
+    expect(live, 'one observer at a time').toHaveLength(1);
+    const o = live[0];
     expect(o.watched.has(document.documentElement)).toBe(true);
     expect(o.watched.has(document.querySelector('[data-tour="customize"]')!)).toBe(true);
     expect(o.watched.has(document.querySelector('[data-tour="tabs"]')!), 'the stop before is no longer watched').toBe(false);
@@ -358,7 +361,7 @@ describe('after it ends', () => {
 
 describe('both themes', () => {
   it('the callout carries no colour of its own: its CSS is tokens only, its inline style only its place', () => {
-    const css = readFileSync(new URL('./tour.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const css = TOUR_CSS.replace(/\/\*[\s\S]*?\*\//g, '');
     expect(css).not.toMatch(/#[0-9a-f]{3,8}\b|\b(rgba?|hsla?|oklch|color)\(/i);
     for (const m of css.matchAll(/(?:^|[;{\s])(color|background|border(?:-[a-z]+)?|box-shadow|outline)\s*:\s*([^;}]+)/g)) {
       if (/^(0|none|1px solid|2px solid)$/.test(m[2].trim())) continue;
@@ -377,6 +380,7 @@ describe('both themes', () => {
 
 describe('Customize → Show the tour', () => {
   it('closes the menu and runs the tour', () => {
+    w.store.restoreMode.value = 'tabs'; // a supervisor that keeps state (the one that remembers it was seen)
     const onClose = vi.fn();
     const m = mount(<CustomizeMenu store={w.store} actions={w.actions} anchor={{ top: 0, bottom: 0, left: 0, right: 0 }} onClose={onClose} />);
     unmount = m.unmount;

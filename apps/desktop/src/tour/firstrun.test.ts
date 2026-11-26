@@ -118,13 +118,6 @@ describe('an existing install, upgraded (question 1: first launches only)', () =
       expect(tour.load).not.toHaveBeenCalled();
     });
   }
-
-  it("with Kaava's own keys in the webview never gets it", async () => {
-    localStorage.setItem('kaava.theme', 'dark');
-    await launch({});
-    await wait(10_000);
-    expect(tour.load).not.toHaveBeenCalled();
-  });
 });
 
 describe('a supervisor that keeps no state', () => {

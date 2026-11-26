@@ -7,6 +7,15 @@
 // It lives in the tour's own chunk (src/tour/Tour.tsx imports it): nothing of it is loaded once
 // the tour has been dismissed.
 
+import type { SessionId } from '../state/status';
+import type { Store } from '../state/store';
+
+/** A session shown on screen (the tab shown, or a pane of the split) that needs you, if any. */
+export function needsYouShown(store: Store): SessionId | null {
+  const shown = store.split.value?.panes.map((p) => p.session) ?? [store.shown.value];
+  return shown.find((id) => id !== null && store.status.value.sessions.get(id)?.state === 'needsYou') ?? null;
+}
+
 export type StopId = 'projects' | 'tabs' | 'status' | 'agents' | 'customize';
 export type Side = 'below' | 'right' | 'left' | 'above';
 
@@ -64,10 +73,8 @@ export const STOPS: readonly Stop[] = [
 ];
 
 /** What a stop shows: its own target and words, or (stop 1 with no project) the waiting ones. */
-export function shown(stop: Stop, hasProject: boolean): { target: string; title: string; text: string; waiting: boolean } {
-  if (stop.wait && !hasProject) return { ...stop.wait, waiting: true };
-  return { target: stop.target, title: stop.title, text: stop.text, waiting: false };
-}
+export const shown = (stop: Stop, hasProject: boolean): { target: string; title: string; text: string; waiting: boolean } =>
+  stop.wait && !hasProject ? { ...stop.wait, waiting: true } : { ...stop, waiting: false };
 
 /** Where the tour is: a stop (an index into STOPS), paused, or over. */
 export interface TourState {
@@ -79,43 +86,31 @@ export interface TourState {
 /** Whether stop `i`'s target is on the page now (present, with a size). */
 export type Has = (i: number) => boolean;
 
-const over = (s: TourState): TourState => ({ ...s, paused: false, done: true });
-
-/** The first stop with a target, or over (none has one). */
-export function begin(has: Has, stops: readonly Stop[] = STOPS): TourState {
-  const at = stops.findIndex((_, i) => has(i));
-  return at < 0 ? { at: 0, paused: false, done: true } : { at, paused: false, done: false };
-}
-
-/** The next stop with a target; past the last, the tour is over (Done). */
-export function next(s: TourState, has: Has, stops: readonly Stop[] = STOPS): TourState {
-  if (s.done) return s;
-  for (let i = s.at + 1; i < stops.length; i++) if (has(i)) return { ...s, at: i };
-  return over(s);
-}
-
-/** The stop before with a target; on the first, it stays (Back never wraps round). */
-export function back(s: TourState, has: Has): TourState {
-  if (s.done) return s;
-  for (let i = s.at - 1; i >= 0; i--) if (has(i)) return { ...s, at: i };
-  return s;
+/** The nearest stop with a target from `s` in direction `d`, or null. */
+function seek(s: TourState, has: Has, d: number): TourState | null {
+  for (let i = s.at + d; i >= 0 && i < STOPS.length; i += d) if (has(i)) return { ...s, at: i };
+  return null;
 }
 
 /** Skip, Done or Esc: over, from any stop, paused or not. */
-export const close = (s: TourState): TourState => over(s);
-export const pause = (s: TourState): TourState => (s.done ? s : { ...s, paused: true });
-export const resume = (s: TourState): TourState => (s.done ? s : { ...s, paused: false });
+export const close = (s: TourState): TourState => ({ ...s, paused: false, done: true });
+
+/** The next stop with a target; past the last, the tour is over (Done). */
+export const next = (s: TourState, has: Has): TourState => (s.done ? s : (seek(s, has, 1) ?? close(s)));
+
+/** The stop before with a target; on the first, it stays (Back never wraps round). */
+export const back = (s: TourState, has: Has): TourState => (s.done ? s : (seek(s, has, -1) ?? s));
+
+/** The first stop with a target, or over (none has one: at stop 1, which the callout then ends). */
+export const begin = (has: Has): TourState => seek({ at: -1, paused: false, done: false }, has, 1) ?? { at: 0, paused: false, done: true };
+
+export const pause = (s: TourState): TourState => ({ ...s, paused: true });
+export const resume = (s: TourState): TourState => ({ ...s, paused: false });
 
 /** "2 of 5": the stop's place among the stops on the page now, and how many those are. */
-export function position(s: TourState, has: Has, stops: readonly Stop[] = STOPS): { n: number; of: number } {
-  let n = 0;
-  let of = 0;
-  stops.forEach((_, i) => {
-    if (!has(i)) return;
-    of++;
-    if (i <= s.at) n++;
-  });
-  return { n, of };
+export function position(s: TourState, has: Has): { n: number; of: number } {
+  const on = STOPS.map((_, i) => has(i));
+  return { n: on.filter((o, i) => o && i <= s.at).length, of: on.filter(Boolean).length };
 }
 
 export interface Box {

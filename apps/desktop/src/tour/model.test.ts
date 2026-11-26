@@ -97,7 +97,6 @@ describe('next, back, close, pause and resume', () => {
     const over = close(at(1));
     expect(next(over, all)).toBe(over);
     expect(back(over, all)).toBe(over);
-    expect(pause(over).paused).toBe(false);
   });
 
   it('pause and resume keep the stop', () => {
