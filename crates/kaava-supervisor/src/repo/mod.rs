@@ -1,8 +1,9 @@
 //! Where each watched folder's repository stands, for the status bar (the Spy and status bar plan,
 //! Task 10; repo safety §7, step by step), read-only:
 //! - [`fs_watch`]: recursive change notices, each event's path filtered before it wakes anything;
-//! - this module: the filters (which paths matter, and as what), the state files read without a
-//!   spawn (a merge, a rebase…), and `status --porcelain=v2 --branch` parsed into counts;
+//! - this module: the filters (which paths matter, and as what), the folders a worktree's watches
+//!   cover ([`tree`]: none of those dropped whole), the state files read without a spawn (a
+//!   merge, a rebase…), and `status --porcelain=v2 --branch` parsed into counts;
 //! - [`watch`]: the hub: one watch per worktree, shared by every tab and client, debounced, at most
 //!   one status in flight per worktree and two in all, and a safety poll that spawns nothing while
 //!   no file time changed.
@@ -112,6 +113,48 @@ impl Filter {
         }
         WORKTREE
     }
+}
+
+/// The most folders at one level a worktree is watched folder by folder (see [`tree`]); past it,
+/// one recursive watch of the whole root.
+pub const TREE_MAX: usize = 64;
+
+/// The watches that cover a worktree's root (`filter` not `git_only`) so that nothing under a
+/// folder the filter drops whole is queued at all: a build writing thousands of files into
+/// `target\` or `node_modules\`, or Claude Code's worktrees inside a main checkout (each watched as
+/// a worktree of its own), then never reach the watcher. Each is `(path relative to the root,
+/// recursive)`:
+/// - the root's own entries (its files, and its folders' names), not recursive;
+/// - each top-level folder whose events can matter, recursive (the git folder, `.git`, included);
+/// - `.claude`'s own entries, and each of its folders but `worktrees`, recursive.
+///
+/// The ones not recursive hold the folders the others watch: a change in them may mean one came
+/// or went (the hub then lists again). `list(rel)` names the folders in `rel` ("" for the root), or
+/// `None` if it cannot. `None`: one recursive watch of the root instead (a listing failed, more
+/// than [`TREE_MAX`] folders, or a git folder inside the root other than `.git`).
+pub fn tree(filter: &Filter, list: impl Fn(&str) -> Option<Vec<String>>) -> Option<Vec<(String, bool)>> {
+    let git = filter.git_inside.as_deref();
+    if filter.git_only || git.is_some_and(|g| !g.eq_ignore_ascii_case(".git")) {
+        return None;
+    }
+    let mut out = vec![(String::new(), false)];
+    let top = list("").filter(|t| t.len() <= TREE_MAX)?;
+    for d in top {
+        if git.is_some_and(|g| d.eq_ignore_ascii_case(g)) {
+            out.push((d, true));
+        } else if d.eq_ignore_ascii_case(".claude") {
+            for s in list(&d).filter(|s| s.len() <= TREE_MAX)? {
+                let rel = format!("{d}\\{s}");
+                if filter.classify(&format!("{rel}\\x")) != 0 {
+                    out.push((rel, true));
+                }
+            }
+            out.push((d, false));
+        } else if filter.classify(&format!("{d}\\x")) != 0 {
+            out.push((d, true));
+        }
+    }
+    Some(out)
 }
 
 /// What `status --porcelain=v2 --branch` says.
@@ -311,6 +354,34 @@ mod tests {
         assert_eq!(common.classify("packed-refs"), REFS);
         assert_eq!(common.classify("FETCH_HEAD"), FETCH);
         assert_eq!(common.classify("objects\\ab\\cd"), 0);
+    }
+
+    /// A main checkout's tree: its root's own entries, `.git` and `src` whole, `.claude` without
+    /// its worktrees, and nothing for `target`, `node_modules` or an ignored `dist`.
+    #[test]
+    fn a_worktrees_tree_leaves_dropped_folders_unwatched() {
+        let f = main_checkout();
+        let list = |rel: &str| -> Option<Vec<String>> {
+            let names: &[&str] = match rel {
+                "" => &[".git", ".claude", "src", "target", "node_modules", "dist", "build"],
+                ".claude" => &["worktrees", "commands"],
+                _ => return None,
+            };
+            Some(names.iter().map(|s| s.to_string()).collect())
+        };
+        let t = tree(&f, list).unwrap();
+        let want: Vec<(String, bool)> =
+            [("", false), (".git", true), (".claude\\commands", true), (".claude", false), ("src", true), ("build", true)].iter().map(|(p, r)| (p.to_string(), *r)).collect();
+        assert_eq!(t, want);
+        // A linked worktree's root: its `.git` is a file (not listed); a `.git` folder there is no
+        // git folder of its own and is dropped.
+        let linked = Filter::default();
+        assert_eq!(tree(&linked, |rel| (rel.is_empty()).then(|| vec![".git".into(), "src".into()])).unwrap(), vec![(String::new(), false), ("src".into(), true)]);
+        // One recursive watch: a git folder elsewhere inside, too many folders, a listing failed.
+        assert!(tree(&Filter { git_inside: Some(".git\\worktrees\\a".into()), ..Default::default() }, list).is_none());
+        assert!(tree(&linked, |_| Some((0..=TREE_MAX).map(|i| format!("d{i}")).collect())).is_none());
+        assert!(tree(&linked, |_| None).is_none());
+        assert!(tree(&Filter { git_only: true, ..Default::default() }, list).is_none());
     }
 
     #[test]
