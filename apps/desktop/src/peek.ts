@@ -306,11 +306,12 @@ export class PeekUi {
 }
 
 /**
- * A tab's Peek: a pointer resting on it for HOVER_MS opens it (not for the tab shown), leaving the
- * tab closes it; Space on the focused tab opens it (Enter still shows the tab). The only timer is
- * the hover's, armed by the pointer entering and cleared by it leaving. Returns the unbind.
+ * A tab's Peek: a pointer resting on it for HOVER_MS opens it, leaving the tab closes it; Space on
+ * the focused tab opens it (Enter still shows the tab). None while `skip` says so (the tab shown, a
+ * restored tab with no screen). The only timer is the hover's, armed by the pointer entering and
+ * cleared by it leaving. Returns the unbind.
  */
-export function bindTabPeek(button: HTMLElement, session: SessionId, ui: PeekUi, shown: () => boolean, rect: (el: Element) => Rect): () => void {
+export function bindTabPeek(button: HTMLElement, session: SessionId, ui: PeekUi, skip: () => boolean, rect: (el: Element) => Rect): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   const clear = (): void => {
     if (timer !== null) clearTimeout(timer);
@@ -318,10 +319,10 @@ export function bindTabPeek(button: HTMLElement, session: SessionId, ui: PeekUi,
   };
   const enter = (): void => {
     clear();
-    if (shown()) return;
+    if (skip()) return;
     timer = setTimeout(() => {
       timer = null;
-      if (!shown()) ui.show(session, rect(button), 'tab', true);
+      if (!skip()) ui.show(session, rect(button), 'tab', true);
     }, HOVER_MS);
   };
   const leave = (): void => {
@@ -330,7 +331,7 @@ export function bindTabPeek(button: HTMLElement, session: SessionId, ui: PeekUi,
     if (o?.hover && o.session === session) ui.close();
   };
   const key = (e: KeyboardEvent): void => {
-    if (e.key !== ' ' || e.repeat) return;
+    if (e.key !== ' ' || e.repeat || skip()) return;
     e.preventDefault();
     ui.show(session, rect(button), 'tab', false);
   };

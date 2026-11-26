@@ -274,6 +274,10 @@ describe('a tab’s Peek', () => {
     const shown = tab(true);
     shown.button.dispatchEvent(new Event('pointerenter'));
     expect(vi.getTimerCount()).toBe(0);
+    // Nor does Space open one there (a restored tab has no screen to peek).
+    const space = new KeyboardEvent('keydown', { key: ' ', cancelable: true });
+    shown.button.dispatchEvent(space);
+    expect([space.defaultPrevented, shown.u.open.value]).toEqual([false, null]);
   });
 
   it('Space on the focused tab opens it (and the key does not click the tab); a press on the tab closes it', () => {

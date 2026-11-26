@@ -728,7 +728,12 @@ function createTab(info: SessionInfo): Tab {
   // The state glyph and word, kept by one signals effect on this same button.
   const unbindState = bindTabState(tabParts(button, info.program), store, id);
   // Its Peek: a pointer resting on it, or Space (peek.ts).
-  const unpeek = bindTabPeek(button, id, peekUi, () => store.shown.peek() === id, rectOf);
+  // Not the tab shown, nor a restored one (no process, so no screen to peek: the supervisor would
+  // refuse it).
+  const unpeek = bindTabPeek(button, id, peekUi, () => {
+    const info = tabs.get(id)?.view.info;
+    return store.shown.peek() === id || !info || (info.restored !== undefined && !info.alive);
+  }, rectOf);
   const unbind = (): void => {
     unbindState();
     unpeek();
