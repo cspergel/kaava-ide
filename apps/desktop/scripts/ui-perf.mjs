@@ -9,7 +9,9 @@
 //   node ui-perf.mjs drive <case> <out.json> --port N --state DIR --desktop PID --sessions N
 //                          [--order A|B] [--seconds S] [--repo DIR] [--bin LABEL --round N]
 //                          [--profile FILE]          whole, signals, typical: the page's CPU profile over the sample
-//                          [--trace FILE]            the same cases: a CDP trace after the sample (trace())
+//                          [--trace FILE]            the same cases: a CDP trace after the sample (trace(), with the
+//                                                    supervisor's messages a second by type); the split cases also
+//                                                    trace (and --profile profiles) their show, <run>.show.*
 //                          [--layout focus|agents]   the preset to measure in, through the status
 //                          bar's switcher (a build without one is measured as it is)
 //       cases: g7 (K3, and K4 once projects exist), idle (K2), whole (K1, K8's supervisor),
@@ -301,15 +303,48 @@ const TRACE_CATEGORIES = ['devtools.timeline', 'disabled-by-default-devtools.tim
 const ANIMATIONS = `document.getAnimations().map((a) => ({ name: a.animationName ?? a.constructor.name, state: a.playState, iterations: a.effect?.getTiming().iterations ?? null, target: a.effect?.target ? (a.effect.target.id || a.effect.target.className || a.effect.target.tagName) + '' : null }))`;
 
 async function trace(page, file, seconds) {
-  const events = [];
-  page.on('Tracing.dataCollected', (p) => events.push(...p.value));
-  const done = new Promise((ok) => page.on('Tracing.tracingComplete', ok));
-  await page.call('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: TRACE_CATEGORIES, recordMode: 'recordContinuously' } });
+  const stop = await traceStart(page);
   await sleep(seconds * 1000);
-  await page.call('Tracing.end');
-  await done;
+  const { events, messages, bytes } = await stop();
   writeFileSync(file, JSON.stringify({ traceEvents: events }));
-  return { events: events.length, animations: await page.evaluate(ANIMATIONS) };
+  const perSecond = (o, by = 1) => Object.fromEntries(Object.entries(o).map(([k, n]) => [k, +(n / by / seconds).toFixed(2)]));
+  return { events: events.length, messagesPerSecond: perSecond(messages), messageKiBPerSecond: perSecond(bytes, 1024), animations: await page.evaluate(ANIMATIONS) };
+}
+
+/**
+ * Starts a trace (and counts the supervisor's messages to the page and their bytes by type, from its
+ * WebSocket's frames: `binary` for output, its base64 length); the function returned ends both and
+ * hands back the events and counts.
+ */
+async function traceStart(page) {
+  const events = [];
+  const messages = {};
+  const bytes = {};
+  let counting = true;
+  page.on('Tracing.dataCollected', (p) => events.push(...p.value));
+  page.on('Network.webSocketFrameReceived', (p) => {
+    if (!counting) return;
+    let type = 'binary';
+    if (p.response.opcode === 1) {
+      try {
+        type = JSON.parse(p.response.payloadData).type ?? 'text';
+      } catch {
+        type = 'text';
+      }
+    }
+    messages[type] = (messages[type] ?? 0) + 1;
+    bytes[type] = (bytes[type] ?? 0) + p.response.payloadData.length;
+  });
+  const done = new Promise((ok) => page.on('Tracing.tracingComplete', ok));
+  await page.call('Network.enable');
+  await page.call('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: TRACE_CATEGORIES, recordMode: 'recordContinuously' } });
+  return async () => {
+    await page.call('Tracing.end');
+    counting = false;
+    await page.call('Network.disable');
+    await done;
+    return { events, messages, bytes };
+  };
 }
 
 async function drive(kase, out, f) {
@@ -523,6 +558,13 @@ async function drive(kase, out, f) {
       await page.evaluate(`document.querySelectorAll('#tabs button.tab')[${first}].click(); 1`);
       await sleep(3000);
       await page.evaluate(`performance.clearMeasures('kaava:switch'); 1`);
+      // --trace and --profile: the show itself too (<run>.show.trace.json, <run>.show.cpuprofile).
+      const showTrace = f.trace ? await traceStart(page) : null;
+      if (f.profile) {
+        await page.call('Profiler.enable');
+        await page.call('Profiler.setSamplingInterval', { interval: 100 });
+        await page.call('Profiler.start');
+      }
       // The menu renders on the next frame: open it, then pick its row.
       await page.evaluate(`document.querySelector('#tab-actions .split-btn')?.click(); 1`);
       await sleep(500);
@@ -531,6 +573,8 @@ async function drive(kase, out, f) {
       result.split = await page.evaluate(`({ on: document.querySelector('#panes')?.dataset.split ?? null, panes: [...document.querySelectorAll('#paneheads .cell')].map((c) => c.getAttribute('aria-label')) })`);
       if (result.split.on !== on) throw new Error(`the split did not open (${on}: ${result.split.on})`);
       await sleep(3000);
+      if (f.profile) writeFileSync(f.profile.replace(/\.cpuprofile$/, '.show.cpuprofile'), JSON.stringify((await page.call('Profiler.stop')).profile));
+      if (showTrace) writeFileSync(f.trace.replace(/\.trace\.json$/, '.show.trace.json'), JSON.stringify({ traceEvents: (await showTrace()).events }));
       const shows = await page.evaluate(`performance.getEntriesByName('kaava:switch').map((e) => ({ ms: +e.duration.toFixed(1), ...e.detail }))`);
       result.splitShows = shows;
       // With more than one pane resumed: the slowest of their shows.
