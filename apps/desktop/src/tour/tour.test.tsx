@@ -347,6 +347,42 @@ describe('placement', () => {
   });
 });
 
+describe('a tab shown into a split pane (K3)', () => {
+  // The UI perf harness's runs are first launches (a fresh state database): the tour is open, at
+  // stop 1 waiting for a project, all through K3's splitc and splitf. Every layout read it makes
+  // in a show is a synchronous style and layout of the page inside the show's own task.
+  it('reads no layout and places nothing: the Split menu, the split, the tab shown and the status published move nothing it shows', () => {
+    w.store.recent.value = [];
+    open();
+    expect(title()).toBe('Add your first project');
+    const reads = vi.mocked(Element.prototype.getBoundingClientRect);
+    const sizes = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => (sizes(), CALLOUT.w) });
+    const placed = new MutationObserver(() => {});
+    placed.observe(the(), { attributes: true, attributeFilter: ['style', 'data-side'], subtree: true });
+    const from = reads.mock.calls.length;
+    // As ui-perf.mjs does it: Split ▾ opens its menu; its row closes it and opens the split, the
+    // tab after the one shown resumed in pane 2 (main.ts show: store.split, store.shown, `shown`
+    // with the pane beside it, then that pane's first output and its state).
+    w.store.overlay.value = { kind: 'split', anchor: { top: 140, bottom: 140, left: 1000, right: 1100 } };
+    expect(hidden(), 'aside while the menu is open').toBe(true);
+    w.store.overlay.value = null;
+    w.store.split.value = { arrangement: 'side', panes: [{ session: 1, locked: false }, { session: 2, locked: false }], typing: 0, notice: null };
+    w.store.shown.value = 1;
+    w.feed({ type: 'shown', session: 1, beside: [2] }, { type: 'output', session: 2 }, working(2));
+    w.store.split.value = { ...w.store.split.peek()!, typing: 1 };
+    w.feed(working(1));
+    expect(hidden(), 'back once the menu closed').toBe(false);
+    expect(reads.mock.calls.length - from, 'getBoundingClientRect calls').toBe(0);
+    expect(sizes, 'offsetWidth reads').not.toHaveBeenCalled();
+    expect(placed.takeRecords().map((r) => r.attributeName), 'place writes').toEqual([]);
+    placed.disconnect();
+    // What it does show still places it: a session on screen that needs you.
+    w.feed(waiting(2));
+    expect(reads.mock.calls.length).toBeGreaterThan(from);
+  });
+});
+
 describe('after it ends', () => {
   it('leaves nothing: no element, no style, no observer', () => {
     const before = document.documentElement.innerHTML;

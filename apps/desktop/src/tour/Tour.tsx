@@ -6,14 +6,16 @@
 // - role="dialog" with aria-modal="false", labelled "Kaava tour, 2 of 5". Focus goes to it when it
 //   opens and back to the terminal when it closes. Enter or → next, ← back, Esc closes for good.
 // - Placed again only when the window or the target changes size (one observer, of the window and
-//   the stop's target, while the tour is open), when the stop changes, or when what it reads
-//   changes (the projects, the layout, a popover, the states).
+//   the stop's target, while the tour is open), when the stop changes, or when what it is placed
+//   by changes (the projects, the layout, whether a session on screen needs you). A tab shown, a
+//   split or a status published reads no layout here (K3).
 // - While a session on screen needs you, a callout that would overlap the stage goes elsewhere,
 //   or the tour pauses ("Paused while S02 needs you") until it no longer does. It never takes the
 //   keyboard from a terminal that needs you.
 // - It hides while a popover (the path box Browse… is in, Customize) or the brief is open.
+import { useComputed } from '@preact/signals';
 import { render, type JSX } from 'preact';
-import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { StateBadge } from '../ui/StateBadge';
 import type { TourHost } from './gate';
 import { STOPS, back, begin, needsYouShown, next, pause, place, position, resume, shown, type Has, type TourState } from './model';
@@ -57,12 +59,15 @@ export function runTour(host: TourHost): void {
 
 function Tour({ host, end }: { host: TourHost; end: (refocus: boolean) => void }): JSX.Element {
   const { store } = host;
-  // What the callout reads (each a signal: a change renders and places it again).
-  const hasProject = store.recent.value.length > 0;
-  const blocked = needsYouShown(store);
-  const covered = store.overlay.value || store.brief.value;
-  void store.layout.value;
-  void store.narrow.value;
+  // What the callout reads, each as the one fact it needs (a computed): it renders again only when
+  // one of these changes. A tab shown, a split, a status published (needsYouShown reads the split,
+  // the tab shown and the states) change none of them while no session on screen needs you, so a
+  // show reads no layout here (K3: each read is a style and layout of the page in the show's task).
+  const hasProject = useComputed(() => store.recent.value.length > 0).value;
+  const blocked = useComputed(() => needsYouShown(store)).value;
+  const covered = useComputed(() => !!(store.overlay.value || store.brief.value)).value;
+  const preset = store.layout.value;
+  const narrow = store.narrow.value;
   const target = (i: number): Element | null => document.querySelector(shown(STOPS[i], hasProject).target);
   const has: Has = (i) => !!boxOf(target(i));
   const [s, setS] = useState<TourState>(() => begin(has));
@@ -117,7 +122,10 @@ function Tour({ host, end }: { host: TourHost; end: (refocus: boolean) => void }
   };
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
-  useLayoutEffect(layout);
+  // Placed when the stop, a pause, the projects, who needs you, the preset or the width change (and
+  // by the observer, below). A popover closing shows it again where it was: nothing it is placed
+  // by moved while it was aside, or one of these did.
+  useLayoutEffect(layout, [s.at, s.paused, hasProject, blocked, preset, narrow]);
 
   // The observer, of the window (the root element's box follows it) and this stop's target.
   useLayoutEffect(() => {
@@ -153,7 +161,8 @@ function Tour({ host, end }: { host: TourHost; end: (refocus: boolean) => void }
     e.stopPropagation();
   };
 
-  const { n, of } = position(s, has);
+  // "2 of 5" reads every stop's target box: only when which targets are on the page may change.
+  const { n, of } = useMemo(() => position(s, has), [s.at, hasProject, preset, narrow]);
   const skip = (): JSX.Element => (
     <button class="btn btn-ghost" onClick={finish}>
       Skip tour
