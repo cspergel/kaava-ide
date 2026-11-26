@@ -14,7 +14,7 @@ import { Component, type JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { parseReview, reviewView, shortName, ROWS_SHOWN, type FileChip, type FileGroup, type Review, type ReviewView } from '../state/review';
 import type { SessionId } from '../protocol';
-import { receiptWords } from '../state/compose';
+import { receiptWords } from '../state/composeLogic';
 import { Chip } from './Chip';
 import { clockTime } from './names';
 import type { SlotProps } from './ReviewSlot';

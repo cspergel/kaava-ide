@@ -7,6 +7,8 @@ import { useLayoutEffect } from 'preact/hooks';
 import { DELAY_TOAST_COLLAPSE } from '../design/tokens';
 import type { Actions, Store } from '../state/store';
 import { Icon } from './icons';
+// The toast's look (toast.css) is the alerts' CSS chunk's: added with this one too.
+import './alerts-css';
 
 export function UsageToast({ store, actions }: { store: Store; actions: Actions }): JSX.Element | null {
   const u = store.usage.toast.value;

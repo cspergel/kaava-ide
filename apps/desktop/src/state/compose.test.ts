@@ -3,7 +3,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ComposeClientMsg } from '../compose';
 import { working, world } from '../testing/status-world';
-import { applyMode, receiptWords, TEMPLATES, type Mode } from './compose';
+import type { Mode } from './compose';
+import { applyMode, receiptWords, TEMPLATES } from './composeLogic';
 
 /** A world of one project with Claude tabs 1-3 and a shell (4), the composer connected. */
 function setup() {

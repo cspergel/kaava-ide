@@ -3,7 +3,7 @@
 // (CR1), and L3 is the review cards'. Show both splits the two side by side, the second Watch only;
 // Not now dismisses the pair's collisions. Neither acts on an agent (CR6).
 import type { JSX } from 'preact';
-import { queueItems } from '../state/collisions';
+import { queueItems } from '../state/collisionViews';
 import type { Actions, Store } from '../state/store';
 import { clockTime, sessionName } from './names';
 import { Glyph } from './StateBadge';

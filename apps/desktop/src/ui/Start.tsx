@@ -5,7 +5,7 @@
 // Claude tab on the click, exactly as the + menu does, and makes it the message's recipient.
 import type { JSX } from 'preact';
 import { fill, PLAYBOOKS } from '../state/playbooks';
-import { MODE_LABEL } from '../state/compose';
+import { MODE_LABEL } from '../state/composeLogic';
 import type { Actions, Rect, Store } from '../state/store';
 import { Popover, type CloseReason } from './Popover';
 

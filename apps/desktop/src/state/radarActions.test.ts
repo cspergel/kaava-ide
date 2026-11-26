@@ -4,7 +4,8 @@
 import { describe, expect, it } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/radar_actions_msgs.json';
 import { parseServerMsg } from '../protocol';
-import { INTERRUPT_ASK_KEY, asksFirst, isolateMsg, parseIsolateMsg, parseRadarActionMsg, radarActionMsg, refusedWords } from './radarActions';
+import { refusedWords } from './collisionViews';
+import { INTERRUPT_ASK_KEY, asksFirst, isolateMsg, parseIsolateMsg, parseRadarActionMsg, radarActionMsg } from './radarActions';
 
 const server = (name: string): Record<string, unknown> => fixtures.server.find((f) => f.name === name)!.json as Record<string, unknown>;
 const client = (name: string): unknown => fixtures.client.find((f) => f.name === name)!.json;

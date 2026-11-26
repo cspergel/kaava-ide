@@ -1,0 +1,29 @@
+/* The attention queue (ui/Alerts.tsx `AttentionQueue`): a 420 px dialog under the bell. Its CSS is the
+   alerts' CSS chunk's (ui/alerts-css.ts), preloaded on idle after startup and asked for again as
+   the queue opens: never in the main CSS (K7). */
+.q-head { display: flex; align-items: center; gap: var(--k-space-2); padding: var(--k-space-4) var(--k-space-4) 0 var(--k-space-7); border-bottom: 1px solid var(--k-border-subtle); }
+.q-head h4 { margin: 0 var(--k-space-6) 0 0; font-size: var(--k-fs-md); font-weight: var(--k-fw-semibold); padding-bottom: var(--k-space-4); }
+.q-tabs { display: flex; flex: 1; }
+.q-tab { height: 34px; padding: 0 var(--k-space-5); border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--k-text-secondary); font-weight: var(--k-fw-medium); font-size: var(--k-fs-sm); cursor: pointer; }
+.q-tab:hover { color: var(--k-text-primary); }
+.q-tab[aria-selected="true"] { color: var(--k-text-primary); border-bottom-color: var(--k-accent-base); }
+.q-tab .n { color: var(--k-text-muted); font-variant-numeric: tabular-nums; }
+.q-close { width: 28px; height: 28px; margin-bottom: var(--k-space-3); }
+.q-body { overflow-y: auto; min-height: 0; padding: var(--k-space-3); }
+.q-group { margin: 0; padding: var(--k-space-4) var(--k-space-5) var(--k-space-1); }
+.q-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--k-space-1); }
+.q-item { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: var(--k-space-2) var(--k-space-6); align-items: center; padding: var(--k-space-5); border-radius: var(--k-radius-md); }
+.q-item:hover { background: var(--k-surface-hover); }
+.q-item .st { justify-self: center; }
+.q-item .t { font-weight: var(--k-fw-semibold); font-size: var(--k-fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.q-item .t span { color: var(--k-text-muted); font-weight: var(--k-fw-regular); }
+.q-item .d { grid-column: 2 / -1; color: var(--k-text-secondary); font-size: var(--k-fs-sm); }
+.q-item time { font-size: var(--k-fs-xs); color: var(--k-text-muted); font-variant-numeric: tabular-nums; }
+.q-item .acts { grid-column: 2 / -1; display: flex; gap: var(--k-space-3); margin-top: var(--k-space-3); }
+.q-item .acts .btn { height: 28px; font-size: var(--k-fs-sm); padding: 0 var(--k-space-5); }
+/* An empty list: the words, centred. */
+.q-empty { margin: 0; padding: var(--k-space-8) var(--k-space-6); text-align: center; color: var(--k-text-secondary); font-size: var(--k-fs-sm); }
+.q-foot { display: flex; align-items: center; justify-content: flex-end; padding: var(--k-space-4) var(--k-space-6); border-top: 1px solid var(--k-border-subtle); }
+.q-foot .btn { height: 28px; color: var(--k-text-accent); font-size: var(--k-fs-sm); }
+.q-foot .q-hint { margin-right: auto; color: var(--k-text-muted); font-size: var(--k-fs-xs); }
+.q-foot kbd { font-family: var(--k-font-mono); font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
