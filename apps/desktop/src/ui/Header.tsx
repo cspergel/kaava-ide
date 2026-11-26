@@ -75,7 +75,7 @@ export function Header(props: Props): JSX.Element {
           </span>
         )}
       </div>
-      <div class="header-right">
+      <div class="header-right" data-tour="status">
         <StatusPill {...props} />
         <CustomizeButton {...props} />
       </div>
