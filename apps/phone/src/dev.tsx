@@ -63,3 +63,14 @@ function Dev() {
 
 render(<Dev />, document.getElementById('dev')!);
 render(<App phone={phone} />, document.getElementById('app')!);
+
+// `dev.html#s=2&review&peek`: opens session 2's screen with its review and Peek (headless checks).
+const hash = new URLSearchParams(location.hash.slice(1));
+const open = Number(hash.get('s'));
+if (open > 0) {
+  setTimeout(() => {
+    phone.openSession(open);
+    if (hash.has('review')) phone.showReview(open);
+    if (hash.has('peek')) phone.startPeek(open);
+  }, 50);
+}

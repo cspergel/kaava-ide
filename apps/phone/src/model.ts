@@ -312,7 +312,9 @@ export class PhoneModel {
       const v = sv.sessions.get(f.id);
       if (!v) continue;
       const s: PhoneSession = {
-        id: f.id, project: f.project, projectName: nameOf(f.project), chip: f.chip, tab: tabName(f.chip), title: titleWords(v.title),
+        // The supervisor's own title ("S06 · Claude Code") numbers it its own way, not by chip: not
+        // shown as a title (the label, the PC's accessible name, keeps it as the PC does).
+        id: f.id, project: f.project, projectName: nameOf(f.project), chip: f.chip, tab: tabName(f.chip), title: v.title === f.title ? null : titleWords(v.title),
         program: f.program, state: v.state, word: v.word, glyph: v.glyph, label: v.label, alive: f.alive, held: f.held,
         reviewed: isReviewed(this.marks.get(f.id)), colliding: banner.has(f.id),
         ...(at.has(f.id) ? { at: at.get(f.id)! } : {}),

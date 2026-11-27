@@ -90,6 +90,9 @@ describe('the phone workspace', () => {
     const other = '9f9e9d9c-9b9a-4998-9796-959493929190';
     feed(m, welcomePhone(), { ...STATE, tabs: [{ position: 0, session_key: SESSIONS[0].key }] }, { type: 'sessions', sessions: [lost(1, SESSIONS[0].key!), lost(2, other)] });
     expect(m.view().sessions.get(1)!.word).toBe('Ended when Kaava closed');
+    // The supervisor's own title numbers it its own way: no title shown, the PC's label kept.
+    expect(m.view().sessions.get(1)!.title).toBeNull();
+    expect(m.view().sessions.get(1)!.label).toBe('S01 · Claude Code: Ended when Kaava closed');
     // One no saved tab names is not shown, as the PC removes it (restore.ts).
     expect(m.view().sessions.has(2)).toBe(false);
   });

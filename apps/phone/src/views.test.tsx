@@ -47,7 +47,11 @@ describe('the workspace', () => {
       'Site · S02 pwsh: Idle',
     ]);
     // Each state is a word on the row, never its colour or glyph alone.
-    for (const b of rows) expect(b.querySelector('.word')!.textContent).toMatch(/^(Needs you|Done|Working|Idle)/);
+    for (const b of rows) {
+      const word = b.querySelector('.word')!;
+      expect(word.textContent).toMatch(/^(Needs you|Done|Working|Idle)/);
+      expect(word.closest('[hidden], [aria-hidden="true"]')).toBeNull();
+    }
     for (const g of $$('.g')) expect(g.getAttribute('aria-hidden')).toBe('true');
     expect(headings()).toContain('Collisions (1)');
     expect($('#g-collisions')!.parentElement!.textContent).toContain('App: S02 and S03');
@@ -162,13 +166,20 @@ describe("a session's screen", () => {
     expect(headings()[0]).toBe('Needs you (1)');
   });
 
-  it('a shell tab offers Peek only, never a review', () => {
+  it('a shell tab offers Peek only, never a review, even when it is Done', () => {
     const r = rig();
     render(<App phone={r.phone} />, root);
     $$('button.row')[4].click(); // Site · S02, the shell
     expect($('.session h2')!.textContent).toBe('Site · S02 pwsh');
     expect(root.textContent).not.toContain('Show the review');
     expect(button('Peek at its screen').disabled).toBe(false);
+    r.t.deliver({ type: 'exited', session_id: 5, exit_code: 0 });
+    expect($('.session .state')!.textContent).toContain('Done');
+    expect(root.textContent).not.toContain('Show the review');
+    // A Claude tab Done does offer it (the same check, the other way).
+    button('‹ Workspace').click();
+    $$('button.row')[1].click();
+    expect(button('Show the review').disabled).toBe(false);
   });
 });
 
