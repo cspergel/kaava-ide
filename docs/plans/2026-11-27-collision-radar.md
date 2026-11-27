@@ -186,6 +186,8 @@ Measured in Task 0 (the baseline: the Spy plan's head with the repo watcher) and
 
 **First figures, 2026-11-27** (the Phase 1 plan, "The harness's new gates"; 2 rounds on a PC that was not quiet: first figures, not verdicts): **X1** (`collide` against `edits`, one bin, 4 rounds in one series): supervisor −0.13 (PASS); UI **+3.40**, uiCdp +2.90 (**FAIL**: the banners shown cost the page about 3 points; a 2-round series before it disagreed, so worth a quiet repeat). **X3** (`radarlag`): the banner p95 824 ms (PASS); cleared p95 3 935 ms (**FAIL** against 2.5 s).
 
+**Fixed since** (branch `sup-gates`, `c5e8ec5`; the Phase 1 plan, "The supervisor's gates"): **X3** cleared p95 **1591** ms (20 probes; 3564 before): a collided file that changes with no edit call to explain it asks the repo hub for a prompt status of its worktree, spaced as outside a storm; only a status still clears a collision.
+
 ---
 
 ## 4. Protocol (additive; behind `welcome.features`)

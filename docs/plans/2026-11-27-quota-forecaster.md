@@ -187,6 +187,8 @@ Measured in Task 0 (the baseline: the Spy plan's head) and again in Task 8; medi
 
 **First figures, 2026-11-27** (the Phase 1 plan, "The harness's new gates"; 2 rounds on a PC that was not quiet: first figures, not verdicts): **U1** (`usage` against `spy`, 4 rounds in one series): supervisor **+0.66** (**FAIL**), UI +0.04 (PASS; uiCdp +0.18). **U7** (`usagelag`): a linked tab's line p95 718 ms (PASS); another terminal's p95 2 015 ms (**FAIL** by 15 ms: the 2 s coalescing, then the 1 s send pacing).
 
+**Fixed since** (branch `sup-gates`, `c5e8ec5`; the Phase 1 plan, "The supervisor's gates"): **U1** supervisor **+0.07** (4 rounds; the usage thread 0.26 → 0.19 % of a core: the model's events kept between runs and priced once, the Spy's batches joining a run already held, no wake each); **U7** another terminal's p95 **509** ms (one read per file per 2 s, a quiet file's 100 ms after its change).
+
 ---
 
 ## 4. Protocol (additive; behind `welcome.features`)

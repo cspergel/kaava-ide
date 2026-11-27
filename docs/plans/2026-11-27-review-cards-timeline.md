@@ -266,6 +266,8 @@ Measured in Task 0 (the baseline: the Spy plan's head with build/test facts) and
 
 **First figures, 2026-11-27** (the Phase 1 plan, "The harness's new gates"; 2 rounds on a PC that was not quiet: first figures, not verdicts): **V1** (`review`, a turn ending every 60 s, against `edits`, the same worktrees with no turns; 4 rounds in one series): supervisor **+0.21**, UI **+0.76** (uiCdp +0.62), no card open: **FAIL**, both. **V6** (`reviewlag`, light: the stand-ins' small reviews) cold 240 and 531 ms, a card seen before 266 ms median: **FAIL** even light. V7 and V1 with a card open are not measured yet.
 
+**Fixed since** (branch `sup-gates`, `c5e8ec5`; the Phase 1 plan, "The supervisor's gates"): **V1** supervisor half: the turn ends' git spawns' threads +0.25 → +0.02 % over `edits` (a round reads once per worktree and start commit, not per tab; the case's medians are noise-bound). **V6** light: cold 51 and 65 ms, seen before median 143 ms, p95 481 ms (the four git reads at once; the window parsed only where a prompt may be). The UI half of V1 is the `ui-cost-3` lane's.
+
 **The K7 cap for this plan** is V12's row, after the K7 reset the user decided (2026-11-25): its own budget, lazy chunks for everything on demand.
 
 ---
