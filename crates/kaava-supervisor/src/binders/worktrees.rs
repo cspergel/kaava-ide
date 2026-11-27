@@ -263,6 +263,21 @@ pub fn read_folder(folder: &Path) -> Folder {
     Folder::Outside
 }
 
+/// What a tab's worktree marker says when its worktree's `HEAD` is detached.
+pub const DETACHED: &str = "(detached)";
+
+/// The worktree marker (`SessionInfo.worktree`, "own copy · <branch>") of a tab that starts in
+/// `folder` (the binders plan, Task 9): its linked worktree's name (its folder's) and branch, from
+/// the repository's files; before that worktree's `.git` file exists, Claude Code's own folder rule
+/// (`<repo>\.claude\worktrees\<name>`, on `worktree-<name>`). `None` outside a linked worktree.
+pub fn marker(folder: &Path) -> Option<kaava_ipc::Worktree> {
+    if let Folder::Linked { top, branch, .. } = read_folder(folder) {
+        let name = top.file_name()?.to_string_lossy().into_owned();
+        return Some(kaava_ipc::Worktree { name, branch: branch.unwrap_or_else(|| DETACHED.to_owned()) });
+    }
+    crate::agents::claude::worktree::worktree_home(folder).map(|h| crate::agents::claude::worktree::info(&h.name))
+}
+
 /// The coalescing clock (§2.3); tests shorten it.
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {

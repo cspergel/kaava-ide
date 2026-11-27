@@ -2379,7 +2379,13 @@ impl SessionManager {
                     Program::Claude => "Claude Code",
                     Program::Shell => "Shell",
                 };
-                let worktree = worktrees.get(&r.uuid).map(String::as_str).map(claude_agent::worktree::info);
+                // Its marker: its folder's own, while that is still the worktree it names (a resumed
+                // tab in a worktree of the user's own git keeps its real branch: the binders plan,
+                // Task 9); else Claude Code's naming.
+                let worktree = worktrees.get(&r.uuid).map(|name| {
+                    let here = r.cwd.as_deref().and_then(|c| crate::binders::worktrees::marker(std::path::Path::new(c)));
+                    here.filter(|w| w.name == *name).unwrap_or_else(|| claude_agent::worktree::info(name))
+                });
                 let info = SessionInfo {
                     session_id: id,
                     title: format!("S{id:02} · {label}"),
@@ -2764,7 +2770,7 @@ impl SessionManager {
     /// size; a larger one than [`MAX_COLS`] x [`MAX_ROWS`] is clamped ([`session_size`]). The
     /// session gets a stable key ([`SessionInfo::key`]), new and random.
     pub fn spawn(&self, program: Program, spec: SpawnSpec) -> Result<SessionInfo> {
-        self.spawn_linked(program, spec, None, None)
+        self.spawn_linked(program, spec, None, None, None)
     }
 
     /// "New isolated session" (`agents/claude/worktree.rs`): a Claude tab started as
@@ -2774,7 +2780,7 @@ impl SessionManager {
     /// its `.gitignore` does not cover Claude Code's worktrees, and its user has not said no.
     pub fn spawn_isolated(&self, spec: SpawnSpec, words: &str) -> Result<(SessionInfo, Option<String>)> {
         let root = claude_agent::worktree::repo_root(&spec.cwd);
-        let info = self.spawn_linked(Program::Claude, spec, None, Some((None, words)))?;
+        let info = self.spawn_linked(Program::Claude, spec, None, Some((None, words)), None)?;
         let ask = root.filter(|r| !claude_agent::worktree::ignored(r)).map(|r| r.to_string_lossy().into_owned()).filter(|r| {
             let key = r.to_lowercase();
             let declined = self.worktree_unignored.lock().unwrap().contains(&key);
@@ -2814,7 +2820,9 @@ impl SessionManager {
     /// As [`Self::spawn`]; a Claude tab whose conversation is `known` (a Resume) is linked to it from
     /// the start (L7); `isolate` (the user's words): an isolated session ([`Self::spawn_isolated`]),
     /// its worktree named for this session, or for the session given (Isolate's: the radar plan, Task 7).
-    fn spawn_linked(&self, program: Program, mut spec: SpawnSpec, known: Option<(String, Option<String>)>, isolate: Option<(Option<SessionId>, &str)>) -> Result<SessionInfo> {
+    /// `found`: the worktree marker of a tab that starts in a linked worktree (a Resume: the binders
+    /// plan, Task 9), kept as an isolated session's is.
+    fn spawn_linked(&self, program: Program, mut spec: SpawnSpec, known: Option<(String, Option<String>)>, isolate: Option<(Option<SessionId>, &str)>, found: Option<kaava_ipc::Worktree>) -> Result<SessionInfo> {
         (spec.cols, spec.rows) = session_size(spec.cols, spec.rows)?;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         // An isolated session: its worktree checked and named for this id, and the one flag Kaava
@@ -2825,7 +2833,7 @@ impl SessionManager {
                 spec.args = claude_agent::worktree::args(&plan.name);
                 Some(claude_agent::worktree::info(&plan.name))
             }
-            None => None,
+            None => found,
         };
         let label = match program {
             Program::Claude => "Claude Code",
@@ -2996,9 +3004,12 @@ impl SessionManager {
             (s.info.key.clone(), s.restored_size)
         };
         let args = claude_agent::resume::args(resume_mode(mode), conv.as_deref().unwrap_or_default());
+        // Its worktree marker, from the folder's own files: a resumed isolated session is in its
+        // worktree from the start (the binders plan, Task 9), whatever the old tab carried.
+        let found = crate::binders::worktrees::marker(std::path::Path::new(&folder));
         let spec = crate::programs::resume_spec(folder.clone(), cols, rows, args).map_err(|e| anyhow!(e))?;
         let known = (mode == ResumeMode::Resume).then(|| (conv.clone().unwrap_or_default(), Some(folder)));
-        let session = self.spawn_linked(Program::Claude, spec, known, None)?;
+        let session = self.spawn_linked(Program::Claude, spec, known, None, found)?;
         if let (Some(store), Some(new), Some(from)) = (&self.store, session.key.clone(), key) {
             store.submit(move |db| log_failure("a resumed tab", records::session_resumed_from(db, &new, &from)));
         }
@@ -3716,7 +3727,7 @@ impl SessionManager {
         }
         self.isolate_plans.lock().unwrap().remove(&id);
         let root = claude_agent::worktree::repo_root(std::path::Path::new(&folder)).unwrap_or_default();
-        let info = self.spawn_linked(Program::Claude, spec, None, Some((Some(id), "")))?;
+        let info = self.spawn_linked(Program::Claude, spec, None, Some((Some(id), "")), None)?;
         let new = info.session_id;
         let worktree = info.worktree.clone().unwrap_or_else(|| claude_agent::worktree::info(&planned.name));
         sink.send(ServerMsg::Spawned { session: info });
