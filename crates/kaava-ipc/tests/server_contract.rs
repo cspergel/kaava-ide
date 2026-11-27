@@ -59,8 +59,9 @@ fn expected(name: &str) -> ServerMsg {
         }
         "kitty" => ServerMsg::Kitty { session_id: 1, flags: 31 },
         "kitty_off" => ServerMsg::Kitty { session_id: u32::MAX, flags: 0 },
-        "exited" => ServerMsg::Exited { session_id: 2, exit_code: Some(0) },
-        "exited_no_code" => ServerMsg::Exited { session_id: 3, exit_code: None },
+        "exited" => ServerMsg::Exited { session_id: 2, exit_code: Some(0), killed: false },
+        "exited_no_code" => ServerMsg::Exited { session_id: 3, exit_code: None, killed: false },
+        "exited_killed" => ServerMsg::Exited { session_id: 4, exit_code: Some(1), killed: true },
         "welcome_persist" => ServerMsg::Welcome {
             supervisor_version: "0.0.1".into(),
             features: vec!["focus".into(), "kitty".into(), "pause".into(), "snapshot".into(), "signals".into(), kaava_ipc::FEATURE_PERSIST.into()],

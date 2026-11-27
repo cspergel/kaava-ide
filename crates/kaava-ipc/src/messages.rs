@@ -768,7 +768,15 @@ pub enum ServerMsg {
     /// A paused session (see [`ClientMsg::Pause`]) wrote output: sent once per pause, at its first
     /// output after it, so a hidden tab can show it has something new.
     Activity { session_id: SessionId },
-    Exited { session_id: SessionId, exit_code: Option<u32> },
+    Exited {
+        session_id: SessionId,
+        exit_code: Option<u32>,
+        /// Kaava ended it (a Kill or a close from any client, or the supervisor's stop), as the
+        /// trigger feed knows: its exit is no failure, whatever its code. A client that didn't
+        /// ask for the kill (the phone) shows it Ended, as the PC does. Sent only when true.
+        #[serde(default, skip_serializing_if = "is_false")]
+        killed: bool,
+    },
     Error { message: String },
     /// What the session's output tells about it, as of now (only to a connection that sent
     /// [`ClientMsg::WatchSignals`]), each value settled: it held for 300 ms with nothing contrary

@@ -228,7 +228,7 @@ async fn triggers_reach_ntfy_with_minimal_words_and_nothing_else() {
     let exit_code = loop {
         match tokio::time::timeout_at(deadline, c.next()).await.expect("no exit in time") {
             Frame::Msg(ServerMsg::Trigger { session_id, kind, .. }) => heard.push((session_id, kind)),
-            Frame::Msg(ServerMsg::Exited { session_id, exit_code }) if session_id == d => break exit_code,
+            Frame::Msg(ServerMsg::Exited { session_id, exit_code, .. }) if session_id == d => break exit_code,
             Frame::Output(sid, data) => c.record(sid, &data),
             Frame::Closed => panic!("closed"),
             Frame::Msg(_) => {}

@@ -1409,7 +1409,7 @@ impl Conn {
             // Removed while its stream was cut: it had exited (only an exited session is
             // removed), and that `Exited` was among the output dropped. Report it now.
             self.attached.remove(&id);
-            self.backlog.send(ServerMsg::Exited { session_id: id, exit_code: None });
+            self.backlog.send(ServerMsg::Exited { session_id: id, exit_code: None, killed: false });
         }
     }
 }
@@ -1597,7 +1597,7 @@ mod tests {
         for i in 0..100 {
             out(&backlog, &lane, &format!("{i},"));
         }
-        assert!(backlog.push(&lane, &Event::Exited(1, Some(0))));
+        assert!(backlog.push(&lane, &Event::Exited(1, Some(0), false)));
         backlog.finish();
         gate.add_permits(1000);
         let mut got = Vec::new();
@@ -1625,7 +1625,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await; // the writer is stuck sending its batch
         let old = opened(&backlog, 1);
         out(&backlog, &old, "old-a");
-        assert!(backlog.push(&old, &Event::Exited(1, None)));
+        assert!(backlog.push(&old, &Event::Exited(1, None, false)));
         out(&backlog, &other, "other");
         backlog.close(&old); // overrun (or detached) while queued
         assert_eq!(backlog.queued_for(&old), 0);

@@ -237,7 +237,8 @@ export type ServerMsg =
   | { type: 'attached'; session: SessionInfo; kitty_flags?: number; catch_up?: boolean; cols?: number; rows?: number }
   | { type: 'kitty'; session_id: SessionId; flags: number }
   | { type: 'activity'; session_id: SessionId }
-  | { type: 'exited'; session_id: SessionId; exit_code: number | null }
+  // `killed`: Kaava ended it (a Kill, a close, the supervisor's stop): no failure, whatever its code.
+  | { type: 'exited'; session_id: SessionId; exit_code: number | null; killed?: boolean }
   | { type: 'error'; message: string }
   | SignalsMsg
   | StateMsg
@@ -470,7 +471,7 @@ export function parseServerMsg(text: string): ServerMsg | null {
     case 'sessions':
       return Array.isArray(m.sessions) && m.sessions.every(isSession) ? (m as ServerMsg) : null;
     case 'exited':
-      return isId(m.session_id) && isExitCode(m.exit_code) ? (m as ServerMsg) : null;
+      return isId(m.session_id) && isExitCode(m.exit_code) && (m.killed === undefined || typeof m.killed === 'boolean') ? (m as ServerMsg) : null;
     case 'error':
       return typeof m.message === 'string' ? (m as ServerMsg) : null;
     case 'flushed':

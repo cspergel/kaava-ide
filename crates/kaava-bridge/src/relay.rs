@@ -312,12 +312,12 @@ impl Relay {
                 self.infos.insert(session.session_id, session.clone());
                 ServerMsg::Spawned { session }
             }
-            ServerMsg::Exited { session_id, exit_code } => {
+            ServerMsg::Exited { session_id, exit_code, killed } => {
                 changed.push(session_id);
                 if let Some(i) = self.infos.get_mut(&session_id) {
                     i.alive = false;
                 }
-                ServerMsg::Exited { session_id, exit_code }
+                ServerMsg::Exited { session_id, exit_code, killed }
             }
             m => m,
         };
@@ -442,8 +442,20 @@ mod tests {
         held.held = Some(true);
         r.from_supervisor(ServerMsg::Sessions { sessions: vec![info(2), held] });
         assert_eq!((r.rev(2), r.rev(3)), (1, 2), "only S03 changed");
-        r.from_supervisor(ServerMsg::Exited { session_id: 2, exit_code: Some(0) });
+        r.from_supervisor(ServerMsg::Exited { session_id: 2, exit_code: Some(0), killed: false });
         assert_eq!(r.rev(2), 2);
+    }
+
+    /// An exit Kaava caused reaches the phone marked so (`killed`), and one of the program's own
+    /// unmarked: the phone shows Ended for the first, as the PC does, and Failed only for the second.
+    #[test]
+    fn an_exit_kaava_caused_reaches_the_phone_marked() {
+        let mut r = relay();
+        r.from_supervisor(ServerMsg::Sessions { sessions: vec![info(2), info(3)] });
+        let killed = r.from_supervisor(ServerMsg::Exited { session_id: 2, exit_code: Some(1), killed: true });
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&killed[0]).unwrap(), serde_json::json!({"type": "exited", "session_id": 2, "exit_code": 1, "killed": true}));
+        let own = r.from_supervisor(ServerMsg::Exited { session_id: 3, exit_code: Some(1), killed: false });
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&own[0]).unwrap(), serde_json::json!({"type": "exited", "session_id": 3, "exit_code": 1}));
     }
 
     #[test]

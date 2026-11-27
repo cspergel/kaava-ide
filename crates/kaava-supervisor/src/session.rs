@@ -339,8 +339,9 @@ pub enum Event {
     Output(SessionId, Chunk),
     /// The session's kitty keyboard flags are now these, as of the end of the `Output` before.
     Kitty(SessionId, u8),
-    /// The last event of a session: its subscribers' channels close right after it.
-    Exited(SessionId, Option<u32>),
+    /// The last event of a session: its subscribers' channels close right after it. Its code, and
+    /// whether Kaava ended it (`Session::killed`).
+    Exited(SessionId, Option<u32>, bool),
 }
 
 /// What [`Coalescer::push`] decided about a chunk.
@@ -1244,8 +1245,8 @@ impl Hidden {
             owed.extend(st.hold(&self.backlog));
         }
         match ev {
-            Event::Exited(session_id, exit_code) => {
-                self.backlog.send(kaava_ipc::ServerMsg::Exited { session_id: *session_id, exit_code: *exit_code })
+            Event::Exited(session_id, exit_code, killed) => {
+                self.backlog.send(kaava_ipc::ServerMsg::Exited { session_id: *session_id, exit_code: *exit_code, killed: *killed })
             }
             _ => !self.backlog.is_finished(),
         }
@@ -1353,6 +1354,9 @@ struct Session {
     /// The redactor's hold on the keys its launch profile gave it (the adapters plan, AP11):
     /// released once its last screen and frame are sealed.
     redact: Option<u64>,
+    /// Kaava is ending it (a Kill, a close, the supervisor's stop: where the trigger feed is told):
+    /// its `Exited` says so.
+    killed: bool,
 }
 
 /// A composer message waiting in the supervisor for its recipient (the controller plan's MC3): its
@@ -1424,6 +1428,7 @@ impl Session {
             draft: Draft::default(),
             held: None,
             redact: None,
+            killed: false,
         }
     }
 
@@ -2296,7 +2301,7 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
             if let Some(h) = s.held.take() {
                 receipt(&h.sink, &h.id, id, kaava_ipc::ReceiptState::Skipped, Some(kaava_ipc::ReceiptReason::Ended));
             }
-            s.broadcast(Event::Exited(id, code));
+            s.broadcast(Event::Exited(id, code, s.killed));
             // Dropping the senders ends every subscriber's channel: `Exited` is the last event.
             s.subscribers.clear();
             // Ends the writer thread once it has finished (or failed) what is already queued.
@@ -3588,7 +3593,7 @@ impl SessionManager {
             if live.is_some() {
                 return Ok(None);
             }
-            backlog.send(kaava_ipc::ServerMsg::Exited { session_id: id, exit_code: s.info.exit_code });
+            backlog.send(kaava_ipc::ServerMsg::Exited { session_id: id, exit_code: s.info.exit_code, killed: s.killed });
             return Ok(Some(Hidden::new(id, backlog, None)));
         }
         let lane = live.map(|lane| {
@@ -4057,6 +4062,7 @@ impl SessionManager {
             // nothing left to raise.
             if !matches!(s.pty, Pty::Released) {
                 self.links.triggers.killed(id);
+                s.killed = true;
             }
             match &mut s.pty {
                 Pty::Starting { kill_requested } => {
@@ -4093,8 +4099,9 @@ impl SessionManager {
             let (mut map, _) =
                 self.started.wait_timeout_while(map, STARTING_WAIT, |map| map.values().any(Session::is_starting)).unwrap();
             // The supervisor's stop ends them: no exit of theirs is a failure (the trigger feed).
-            for id in map.keys() {
+            for (id, s) in map.iter_mut() {
                 self.links.triggers.killed(*id);
+                s.killed = true;
             }
             map.values_mut()
                 .filter_map(|s| match &mut s.pty {
@@ -4335,7 +4342,7 @@ mod tests {
 
         assert_eq!(sessions.lock().unwrap()[&1].scrollback.snapshot(), b"before");
         assert_eq!(rx.try_recv().unwrap(), out(1, "before"));
-        assert_eq!(rx.try_recv().unwrap(), Event::Exited(1, Some(0)));
+        assert_eq!(rx.try_recv().unwrap(), Event::Exited(1, Some(0), false));
         assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
     }
 
@@ -4422,7 +4429,7 @@ mod tests {
         record_output_at(&sessions, &timers, 1, b"a", t0);
         record_output_at(&sessions, &timers, 1, b"b", t0 + US);
         record_exit(&sessions, 1, Some(3));
-        assert_eq!(drain(&mut rx), vec![out(1, "a"), out(1, "b"), Event::Exited(1, Some(3))]);
+        assert_eq!(drain(&mut rx), vec![out(1, "a"), out(1, "b"), Event::Exited(1, Some(3), false)]);
         fire_due(&sessions, &timers, t0 + 5 * MS);
         assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
     }
@@ -5764,7 +5771,7 @@ mod tests {
         }
         assert_eq!(all, reads.concat(), "bytes were lost, repeated or reordered");
         assert!(events.iter().filter(|e| matches!(e, Event::Output(..))).count() >= 4);
-        assert!(all.ends_with(b"end\xc3") && events.last() == Some(&Event::Exited(1, Some(0))), "the unfinished character was not sent before the exit");
+        assert!(all.ends_with(b"end\xc3") && events.last() == Some(&Event::Exited(1, Some(0), false)), "the unfinished character was not sent before the exit");
         assert_eq!(sessions.lock().unwrap()[&1].scrollback.snapshot(), reads.concat());
     }
 

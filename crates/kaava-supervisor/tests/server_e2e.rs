@@ -576,7 +576,7 @@ async fn exit_is_delivered_live_and_to_clients_attaching_later() {
     a.input(id, "exit 7\r").await;
     assert_eq!(
         a.expect(|m| matches!(m, ServerMsg::Exited { .. })).await,
-        ServerMsg::Exited { session_id: id, exit_code: Some(7) }
+        ServerMsg::Exited { session_id: id, exit_code: Some(7), killed: false }
     );
 
     let mut b = Client::connect(srv.port, TOKEN).await;
@@ -585,7 +585,7 @@ async fn exit_is_delivered_live_and_to_clients_attaching_later() {
     assert!(!session.alive && session.exit_code == Some(7), "{session:?}");
     assert_eq!(
         b.expect(|m| matches!(m, ServerMsg::Exited { .. })).await,
-        ServerMsg::Exited { session_id: id, exit_code: Some(7) }
+        ServerMsg::Exited { session_id: id, exit_code: Some(7), killed: false }
     );
     assert!(b.output(id).contains("kaava-before-exit"), "history was not replayed before the exit");
 
@@ -595,6 +595,29 @@ async fn exit_is_delivered_live_and_to_clients_attaching_later() {
     assert_eq!(b.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await, ServerMsg::Sessions { sessions: vec![] });
     a.send(&ClientMsg::List).await;
     assert_eq!(a.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await, ServerMsg::Sessions { sessions: vec![] });
+}
+
+/// An exit Kaava caused says so (`killed`, the trigger feed's "Kaava ended it"), to every client
+/// attached, the one that killed it and one that didn't (the phone's bridge, say), so neither
+/// shows a kill as Failed. Its own exit (above, and the other tab here) says nothing of the kind.
+#[tokio::test]
+async fn an_exit_kaava_caused_is_marked_killed_for_every_client() {
+    let srv = start().await;
+    let mut a = Client::connect(srv.port, TOKEN).await;
+    let (killed, own) = (a.spawn_shell().await, a.spawn_shell().await);
+    a.attach(killed).await;
+    a.attach(own).await;
+    a.run_marker(killed, "kaava-", "up").await;
+    a.run_marker(own, "kaava-", "up").await;
+    let mut b = Client::connect(srv.port, TOKEN).await;
+    b.attach(killed).await;
+    a.send(&ClientMsg::Kill { session_id: killed }).await;
+    for c in [&mut a, &mut b] {
+        let exit = c.expect(|m| matches!(m, ServerMsg::Exited { session_id, .. } if *session_id == killed)).await;
+        assert!(matches!(exit, ServerMsg::Exited { killed: true, .. }), "{exit:?}");
+    }
+    a.input(own, "exit 3\r").await;
+    assert_eq!(a.expect(|m| matches!(m, ServerMsg::Exited { session_id, .. } if *session_id == own)).await, ServerMsg::Exited { session_id: own, exit_code: Some(3), killed: false });
 }
 
 /// Re-attaching right after `Exited` replays the history and the exit again; it is never refused
@@ -609,7 +632,7 @@ async fn reattach_right_after_exit_is_never_refused() {
     c.attach(id).await;
     c.run_marker(id, "kaava-", "pre-exit").await;
     c.input(id, "exit 3\r").await;
-    let exited = ServerMsg::Exited { session_id: id, exit_code: Some(3) };
+    let exited = ServerMsg::Exited { session_id: id, exit_code: Some(3), killed: false };
     assert_eq!(c.expect(|m| matches!(m, ServerMsg::Exited { .. })).await, exited);
     for round in 0..10 {
         // Back to back: the server reads both before the first attachment's stream has ended.
