@@ -6,8 +6,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ComposeClientMsg } from '../compose';
-import { fill, PLAYBOOKS } from '../state/playbooks';
-import { TEMPLATES } from '../state/composeLogic';
+import { fill, placeholder, PLAYBOOKS } from '../state/playbooks';
+import { PLACEHOLDER, TEMPLATES } from '../state/composeLogic';
 import { byRole, mount } from '../testing/render';
 import { world } from '../testing/status-world';
 import { Composer } from './Composer';
@@ -51,8 +51,13 @@ describe('the playbooks', () => {
       expect(p.text.split('▌').length, p.id).toBe(2);
       const f = fill(p);
       expect(f.text.includes('▌'), p.id).toBe(false);
-      expect(f.text.slice(0, f.caret) + '▌' + f.text.slice(f.caret)).toBe(p.text);
+      // The placeholder where the words go, and it is what is selected.
+      expect(f.text.slice(f.caret[0], f.caret[1]), p.id).toBe(placeholder(p));
+      expect(f.text.slice(0, f.caret[0]) + '▌' + f.text.slice(f.caret[1])).toBe(p.text);
+      expect(f.text, `${p.id}: no empty goal ("Plan  as phases")`).not.toMatch(/ {2}| \.|: \./);
+      expect(PLACEHOLDER.test(f.text), `${p.id}: the composer knows it for a placeholder`).toBe(true);
     }
+    expect(fill(PLAYBOOKS[3]).text.startsWith('Plan ‹what to build› as phases'), 'the hands-on case').toBe(true);
     expect(PLAYBOOKS[0].text, 'Build a feature always asks for the plan file (question 8)').toContain('docs/BUILD-PLAN.md');
     expect(PLAYBOOKS.map((p) => p.effort), 'Opus effort levels, never another model').toEqual(['medium', 'high', 'medium', 'high', 'low']);
   });
@@ -94,10 +99,45 @@ describe('Start', () => {
       expect(c.mode.value).toBe(p.mode);
       expect(field().value).toBe(fill(p).text);
       expect(field().value.startsWith(TEMPLATES.review.before), `${p.id}: no leftover template`).toBe(p.id === 'review');
-      expect([field().selectionStart, document.activeElement]).toEqual([fill(p).caret, field()]);
+      expect([field().selectionStart, field().selectionEnd, document.activeElement]).toEqual([...fill(p).caret, field()]);
       expect(sent, `${p.id}: sent on choosing`).toEqual([]);
       for (const c2 of cleanup) c2();
       cleanup = [];
+    }
+  });
+
+  it('refuses to send while the placeholder is there, and sends once typing replaced it', async () => {
+    const { w, root, sent, field } = setup();
+    w.store.composer.summon();
+    (await openStart(root))[3].click(); // Plan & delegate
+    const enter = (): void => void field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    enter();
+    expect(sent, 'sent with ‹what to build› in it').toEqual([]);
+    expect(w.store.composer.blocked.value).toBe('Replace ‹what to build› with your words first');
+    expect(root.querySelector('.cmp-note')?.textContent).toBe('Replace ‹what to build› with your words first');
+    expect((root.querySelector('button[aria-label="Send"]') as HTMLButtonElement).disabled).toBe(true);
+    // Typing over the selection replaces the placeholder (as the browser does with a selection).
+    field().setRangeText('offline reading', field().selectionStart!, field().selectionEnd!, 'end');
+    field().dispatchEvent(new Event('input', { bubbles: true }));
+    expect(w.store.composer.blocked.value).toBeNull();
+    enter();
+    expect(sent).toEqual([{ type: 'compose', id: w.store.composer.sent.value!.id, to: [2], text: fill(PLAYBOOKS[3]).text.replace('‹what to build›', 'offline reading'), hold: true }]);
+    expect((sent[0] as { text: string }).text.startsWith('Plan offline reading as phases')).toBe(true);
+  });
+
+  it('a placeholder anywhere refuses; ‹ › that is not one (empty, or across a line) does not', () => {
+    const { w } = setup();
+    const c = w.store.composer;
+    c.summon([2]);
+    for (const [text, refused] of [
+      ['Fix: ‹the issue›. Then the tests.', true],
+      ['Build: offline reading, and ‹what to build› too', true],
+      ['Build: offline reading', false],
+      ['Quote ‹› as is', false],
+      ['A ‹line\nbreak› is no placeholder', false],
+    ] as const) {
+      c.text.value = text;
+      expect(c.blocked.value !== null, text).toBe(refused);
     }
   });
 

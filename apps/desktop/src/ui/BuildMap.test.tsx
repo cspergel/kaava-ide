@@ -172,7 +172,9 @@ describe('the board', () => {
     [...s.querySelectorAll('button')].find((b) => b.textContent === 'Create a build plan')!.click();
     expect(w.store.plans.open.value).toBeNull();
     expect(w.store.composer.open.value).toBe(true);
-    expect(w.store.composer.text.value).toMatch(/^Plan {2}?as phases and tasks in `docs\/BUILD-PLAN\.md`/);
+    // Its goal's placeholder, selected (never "Plan  as phases"): Send waits for the user's words.
+    expect(w.store.composer.text.value).toMatch(/^Plan ‹what to build› as phases and tasks in `docs\/BUILD-PLAN\.md`/);
+    expect(w.store.composer.caret.value).toEqual([5, 20]);
     expect(w.store.composer.mode.value).toBe('delegate');
     expect(send).not.toHaveBeenCalled();
   });

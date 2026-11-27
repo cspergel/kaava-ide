@@ -113,13 +113,13 @@ export function Composer({ store, actions }: Props): JSX.Element | null {
   const startOpen = c.startOpen.value;
   const [startAt, setStartAt] = useState<Rect | null>(null);
   useLayoutEffect(() => setStartAt(startOpen && open && startBtn.current ? rectOf(startBtn.current) : null), [startOpen, open]);
-  // A Start chip's text: the caret where the user's words go.
+  // A Start chip's text: its placeholder selected, so typing replaces it.
   const caret = c.caret.value;
   useLayoutEffect(() => {
     const a = area.current;
     if (caret === null || !a) return;
     a.focus();
-    a.setSelectionRange(caret, caret);
+    a.setSelectionRange(caret[0], caret[1]);
     c.caret.value = null;
   }, [caret]);
   const back = (): void => {

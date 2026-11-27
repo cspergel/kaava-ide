@@ -64,15 +64,16 @@ export interface Composer {
   receipt(m: ReceiptMsg): void;
   /** Start (M1.4) is open over the field. */
   startOpen: Signal<boolean>;
-  /** Where the field's caret goes after a Start chip filled it (null: where it is). */
-  caret: Signal<number | null>;
+  /** What the field selects after a Start chip filled it: its placeholder (null: as it is). */
+  caret: Signal<readonly [number, number] | null>;
   /** A new Claude tab was asked for this message and has not appeared yet (MC7). */
   awaitingTab: Signal<boolean>;
   /**
-   * A Start chip (M1.4): the field takes its text (`caret`: where the user's words go) and Mode,
-   * To the project's lead tab (the Claude tab with the lowest chip). Nothing is sent.
+   * A Start chip (M1.4): the field takes its text (`caret`: its placeholder, selected, so typing
+   * replaces it) and Mode, To the project's lead tab (the Claude tab with the lowest chip).
+   * Nothing is sent.
    */
-  play(p: { mode: Mode; text: string; caret: number }): void;
+  play(p: { mode: Mode; text: string; caret: readonly [number, number] }): void;
   /**
    * "Start a new Claude tab for this" (MC7): `spawn` starts a plain Claude tab (the user's click),
    * and To becomes that tab once it appears. Its message, when the user sends it, is held by the
@@ -119,7 +120,7 @@ export function createComposer(src: Sources): Composer {
   const sent = signal<{ id: string; receipts: ReadonlyMap<number, Receipt> } | null>(null);
   const ready = signal(false);
   const startOpen = signal(false);
-  const caret = signal<number | null>(null);
+  const caret = signal<readonly [number, number] | null>(null);
   const awaitingTab = signal(false);
   /** The Claude tabs there were when a new one was asked for. */
   let before = new Set<number>();
