@@ -280,7 +280,7 @@ struct Shared {
 
 /// The binders' hub (their plan, Task 4), told by the manager when a session starts or is removed,
 /// weakly, so it goes with the server.
-fn binders_hub(manager: &Arc<SessionManager>) -> Option<Arc<crate::binders::hub::Hub>> {
+fn binders_hub(manager: &Arc<SessionManager>, repos: &Arc<crate::repo::watch::RepoHub>) -> Option<Arc<crate::binders::hub::Hub>> {
     let store = Arc::clone(manager.store()?);
     let m = Arc::downgrade(manager);
     let hub = crate::binders::hub::Hub::new(store, Arc::new(move || m.upgrade().map(|m| m.list_with_restored()).unwrap_or_default()));
@@ -288,6 +288,13 @@ fn binders_hub(manager: &Arc<SessionManager>) -> Option<Arc<crate::binders::hub:
     manager.binders_on(Arc::new(move || {
         if let Some(h) = h.upgrade() {
             h.sessions_changed();
+        }
+    }));
+    // A repository's worktrees changed (the repo watcher's `worktrees\` entries): read again.
+    let h = Arc::downgrade(&hub);
+    repos.on_worktrees(Arc::new(move |common: &std::path::Path| {
+        if let Some(h) = h.upgrade() {
+            h.worktrees_notice(common);
         }
     }));
     Some(hub)
@@ -397,7 +404,7 @@ pub async fn serve_with(
     let reviews = review_hub(&manager);
     let timeline = timeline_hub(&manager, &repos);
     let plans = crate::plan_watch::PlanHub::new(manager.store().cloned(), Arc::new(crate::plan_watch::git_log));
-    let binders = binders_hub(&manager);
+    let binders = binders_hub(&manager, &repos);
     if let (Some(hook), Some(hub)) = (&config.binders_hub, &binders) {
         *hook.lock().unwrap() = Some(Arc::clone(hub));
     }

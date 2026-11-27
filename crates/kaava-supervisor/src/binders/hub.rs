@@ -35,9 +35,10 @@ use std::{
 use kaava_ipc::{BinderInfo, BinderRefusal, BinderRootInfo, BinderVia, MemberWorktree, MembershipEntry, ServerMsg, SessionId, SessionInfo, TabRecord, WorktreeRepo};
 
 use super::{
-    membership::{self, Facts, Index, Member, Via},
-    record::{Binder, BinderId, Refusal},
+    membership::{Facts, Index, Linked, Member},
+    record::{Binder, BinderId, Refusal, Via},
     store::{self, SaveRequest},
+    worktrees,
 };
 use crate::{agents::claude::worktree::Homes, backlog::Backlog, state::Store};
 
@@ -87,6 +88,8 @@ struct Inner {
     dirty: bool,
     /// No send before this (the pace).
     next_send: Option<Instant>,
+    /// Each session's linked worktree, read once from its folder's files (PB3's rule 3).
+    linked: HashMap<SessionId, Option<Linked>>,
     /// `watch_worktrees` watchers, by binder.
     worktrees: HashMap<BinderId, Vec<Weak<Backlog>>>,
     stop: bool,
@@ -104,6 +107,8 @@ struct Core {
 /// The binders' hub: one per supervisor, shared by its connections.
 pub struct Hub {
     core: Arc<Core>,
+    /// The worktree reads after a change, coalesced (lane W-B's).
+    reads: worktrees::Reads,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -161,7 +166,36 @@ fn infos(binders: &[Binder]) -> Vec<BinderInfo> {
 }
 
 fn index(binders: &[Binder]) -> Index {
-    Index::new(binders.iter().map(|b| (b.id.as_str(), b.roots.iter().map(|r| r.path.as_str()))))
+    Index::of(binders)
+}
+
+/// The worktrees of the repository whose main checkout is `root` (lane W-B's reader: the
+/// repository's own files, no git run), or `None` when `root` is no repository's main checkout.
+pub fn read_repo(root: &str) -> Option<WorktreeRepo> {
+    let worktrees::Folder::Main { top, common } = worktrees::read_folder(std::path::Path::new(root)) else { return None };
+    if super::record::root_key(&top.to_string_lossy()) != super::record::root_key(root) {
+        return None; // a folder inside a checkout, not the checkout itself
+    }
+    let list = worktrees::list(&common, &Homes);
+    Some(WorktreeRepo {
+        root: root.to_owned(),
+        common_dir: common.to_string_lossy().into_owned(),
+        worktrees: list
+            .worktrees
+            .into_iter()
+            .map(|w| kaava_ipc::WorktreeEntry {
+                path: w.path.to_string_lossy().into_owned(),
+                head: if w.detached { w.head.clone().unwrap_or_default() } else { w.branch.as_ref().map_or_else(|| w.head.clone().unwrap_or_default(), |b| format!("refs/heads/{b}")) },
+                branch: w.branch,
+                detached: w.detached,
+                locked: w.locked,
+                missing: w.missing,
+                by_agent: w.by_agent.map(str::to_owned),
+            })
+            .collect(),
+        more: list.more,
+        unreadable: list.unreadable,
+    })
 }
 
 impl Core {
@@ -190,7 +224,20 @@ impl Core {
                 let g = self.inner.lock().unwrap();
                 (g.binders.clone(), g.tab_binders.clone(), g.last.clone())
             };
-            let ix = index(&binders);
+            // Rule 3: a session's folder read once (its `.git` file, if it is a linked worktree's).
+            let linked: Vec<Linked> = {
+                let known: Vec<SessionId> = self.inner.lock().unwrap().linked.keys().copied().collect();
+                let new: Vec<(SessionId, Option<Linked>)> = sessions
+                    .iter()
+                    .filter(|s| !known.contains(&s.session_id))
+                    .map(|s| (s.session_id, s.cwd.as_deref().and_then(|c| worktrees::read_folder(std::path::Path::new(c)).linked())))
+                    .collect();
+                let mut g = self.inner.lock().unwrap();
+                g.linked.extend(new);
+                g.linked.retain(|id, _| sessions.iter().any(|s| s.session_id == *id));
+                g.linked.values().flatten().cloned().collect()
+            };
+            let ix = index(&binders).with_linked(linked);
             let facts: Vec<Facts> = sessions
                 .iter()
                 .map(|s| Facts { session_id: s.session_id, start: s.cwd.as_deref().unwrap_or(""), tab_binder: s.key.as_deref().and_then(|k| tabs.get(k)).map(String::as_str) })
@@ -273,6 +320,22 @@ impl Core {
         g.sent_list = Some(list);
     }
 
+    /// Every watched binder's worktree list, read and sent again.
+    fn worktrees_changed(&self) {
+        let Some(reader) = self.reader.lock().unwrap().clone() else { return };
+        let (watched, binders): (Vec<Watched>, Vec<Binder>) = {
+            let g = self.inner.lock().unwrap();
+            (g.worktrees.iter().map(|(k, v)| (k.clone(), v.clone())).collect(), g.binders.clone())
+        };
+        for (id, list) in watched {
+            let Some(b) = binders.iter().find(|b| b.id == id) else { continue };
+            let msg = ServerMsg::Worktrees { binder_id: id.clone(), repos: b.roots.iter().filter_map(|r| reader(&r.path)).collect() };
+            for w in list.iter().filter_map(Weak::upgrade) {
+                w.send(msg.clone());
+            }
+        }
+    }
+
     fn run(self: Arc<Self>) {
         let mut g = self.inner.lock().unwrap();
         loop {
@@ -310,18 +373,27 @@ impl Core {
 impl Hub {
     /// The hub over `store`, its sessions from `sessions`. Its thread starts parked.
     pub fn new(store: Arc<Store>, sessions: Sessions) -> Arc<Self> {
-        let core = Arc::new(Core { store, sessions, reader: Mutex::default(), inner: Mutex::default(), wake: Condvar::new(), counters: Counters::default() });
+        let core = Arc::new(Core { store, sessions, reader: Mutex::new(Some(Arc::new(read_repo))), inner: Mutex::default(), wake: Condvar::new(), counters: Counters::default() });
         core.reload();
         let c = Arc::clone(&core);
         let thread = std::thread::Builder::new().name("kaava-binders".into()).spawn(move || c.run()).ok();
-        Arc::new(Self { core, thread: Mutex::new(thread) })
+        let weak = Arc::downgrade(&core);
+        let reads = worktrees::Reads::new(
+            worktrees::Timing::default(),
+            Box::new(move |_common: &std::path::Path| {
+                if let Some(c) = weak.upgrade() {
+                    c.worktrees_changed();
+                }
+            }),
+        );
+        Arc::new(Self { core, reads, thread: Mutex::new(thread) })
     }
 
     pub fn counters(&self) -> &Counters {
         &self.core.counters
     }
 
-    /// Lane W-B's worktree reader (Task 3).
+    /// Another worktree reader than [`read_repo`] (tests).
     pub fn use_worktree_reader(&self, reader: WorktreeReader) {
         *self.core.reader.lock().unwrap() = Some(reader);
     }
@@ -371,14 +443,16 @@ impl Hub {
             .iter()
             .map(|s| Facts { session_id: s.session_id, start: s.cwd.as_deref().unwrap_or(""), tab_binder: s.key.as_deref().and_then(|k| tabs.get(k)).map(String::as_str) })
             .collect();
-        let roots: Vec<&str> = req.roots.iter().map(String::as_str).collect();
-        // Membership decides which live tab a removed folder would take out (`move` assumed: a
-        // taken folder is the store's to refuse, naming its binder).
-        if let Err(membership::Refused::LiveTab { path, .. }) = ix.check_save(req.id.as_deref(), &roots, true, &facts, &Homes) {
-            return refused(req.id.as_deref(), &Refusal::LiveTab { path: Some(path) });
-        }
+        // Membership decides which live tab a removed folder would take out (M12).
+        let blocked: Vec<String> = binders
+            .iter()
+            .filter(|b| Some(b.id.as_str()) == req.id.as_deref())
+            .flat_map(|b| b.roots.iter())
+            .filter(|r| ix.live_in(&r.key, &facts, &Homes).is_some())
+            .map(|r| r.key.clone())
+            .collect();
         let id = req.id.clone();
-        let out = self.core.store.exec(move |db| store::save(db, &req, &store::probe, &|_| false));
+        let out = self.core.store.exec(move |db| store::save(db, &req, &store::probe, &|k| blocked.iter().any(|b| b == k)));
         match out {
             Ok(Ok(saved)) => {
                 self.core.reload();
@@ -534,20 +608,14 @@ impl Hub {
         self.core.inner.lock().unwrap().worktrees.contains_key(id)
     }
 
-    /// The worktrees of a repository changed (the reader's watch): every watched binder's list is
-    /// read and sent again.
+    /// The repo watcher saw a repository's `worktrees\` change: one read per burst (lane W-B's
+    /// coalescer), then every watched binder's list is sent again.
+    pub fn worktrees_notice(&self, common: &std::path::Path) {
+        self.reads.notice(common);
+    }
+
+    /// Every watched binder's list, read and sent again now.
     pub fn worktrees_changed(&self) {
-        let Some(reader) = self.core.reader.lock().unwrap().clone() else { return };
-        let (watched, binders): (Vec<Watched>, Vec<Binder>) = {
-            let g = self.core.inner.lock().unwrap();
-            (g.worktrees.iter().map(|(k, v)| (k.clone(), v.clone())).collect(), g.binders.clone())
-        };
-        for (id, list) in watched {
-            let Some(b) = binders.iter().find(|b| b.id == id) else { continue };
-            let msg = ServerMsg::Worktrees { binder_id: id.clone(), repos: b.roots.iter().filter_map(|r| reader(&r.path)).collect() };
-            for w in list.iter().filter_map(Weak::upgrade) {
-                w.send(msg.clone());
-            }
-        }
+        self.core.worktrees_changed();
     }
 }

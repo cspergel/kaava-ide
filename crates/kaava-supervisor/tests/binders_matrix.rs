@@ -1,12 +1,19 @@
 //! The binders plan's membership matrix (Task 2, gate W6: 0 wrong across M1–M18), against the pure
 //! rule in `binders/membership.rs`. The folders are names only: membership reads nothing, so none
 //! of them needs to exist (M14's unreadable `.git` file, which does, is in `binders_worktrees.rs`).
+//! The saves (M11–M13, M15, M16) go through the record's own `store::save` in a scratch
+//! `state.db`, with membership as its `live_in`: how the two plug together.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use kaava_supervisor::{
     agents::{NoHome, claude::worktree::Homes},
-    binders::membership::{Facts, Index, Linked, Member, Refused, Via, WorktreeOf, key},
+    binders::{
+        membership::{Facts, Index, Linked, Member, WorktreeOf},
+        record::{BinderId, Refusal, Via, root_key},
+        store::{self, Probe, SaveRequest},
+    },
+    state::Db,
 };
 
 const API: &str = r"C:\Work\Shop\api";
@@ -29,12 +36,16 @@ fn index() -> Index {
 
 /// As [`index`], with what the repositories' files say once the worktrees' `.git` files exist.
 fn index_linked() -> Index {
-    index().with_linked([
+    index().with_linked(index_linked_facts())
+}
+
+fn index_linked_facts() -> [Linked; 4] {
+    [
         Linked { top: S03.into(), main: Some(API.into()), branch: Some("worktree-kaava-s03".into()) },
         Linked { top: FIX.into(), main: Some(API.into()), branch: Some("fix".into()) },
         Linked { top: r"C:\wt\mono-fix".into(), main: Some(r"C:\Work\Mono".into()), branch: None },
         Linked { top: r"C:\wt\bare-wt".into(), main: None, branch: Some("b".into()) },
-    ])
+    ]
 }
 
 fn member(binder: Option<&str>, via: Via, worktree: Option<(&str, Option<&str>)>) -> Member {
@@ -132,9 +143,9 @@ fn m9_a_moved_tab_stays_moved() {
     let mut last = HashMap::new();
     let first = ix.pass(&live, &mut last, &Homes);
     assert_eq!(first.len(), 2, "the first pass tells every tab");
-    let added = ix.with_roots("shop", &[key(API).unwrap(), key(r"C:\Work\Shop\api\src").unwrap()]);
+    let added = Index::new([("shop", vec![API, r"C:\Work\Shop\api\src"]), ("notes", vec![r"C:\Notes"])]);
     assert_eq!(added.pass(&live, &mut last, &Homes), vec![], "a root added inside: nothing moved");
-    let gone = ix.with_roots("shop", &[key(r"C:\Work\Shop\web").unwrap()]);
+    let gone = Index::new([("shop", vec![r"C:\Work\Shop\web"]), ("notes", vec![r"C:\Notes"])]);
     assert_eq!(gone.pass(&live, &mut last, &Homes), vec![(2, member(None, Via::Own, None))], "only the tab not moved by the user follows the roots");
     // A worktree tab moved keeps its worktree.
     assert_eq!(index_linked().resolve(FIX, Some("notes"), &Homes), member(Some("notes"), Via::Tab, Some((FIX, Some("fix")))));
@@ -147,81 +158,122 @@ fn m10_a_tab_whose_binder_is_forgotten_is_placed_again() {
     assert_eq!(ix.resolve(r"D:\x", Some("forgotten"), &Homes), member(None, Via::Own, None));
 }
 
+/// The record (W-A's `store`, Task 1) in a scratch `state.db`, holding [`binders`]; each binder
+/// known here by its name, there by its id.
+struct Record {
+    _dir: tempfile::TempDir,
+    db: Db,
+    ids: Vec<(&'static str, BinderId)>,
+}
+
+impl Record {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open(dir.path(), Arc::new(|| 1_764_072_000_000)).unwrap().0;
+        let mut ids = Vec::new();
+        for (name, roots) in binders() {
+            let req = SaveRequest { name: Some(name.into()), roots: roots.iter().map(|r| r.to_string()).collect(), ..Default::default() };
+            ids.push((name, store::save(&mut db, &req, &|_| Probe::Folder, &|_| false).unwrap().unwrap()));
+        }
+        Self { _dir: dir, db, ids }
+    }
+
+    fn id(&self, name: &str) -> BinderId {
+        self.ids.iter().find(|(n, _)| *n == name).unwrap().1.clone()
+    }
+
+    fn name(&self, id: &str) -> &'static str {
+        self.ids.iter().find(|(_, i)| i == id).map_or("?", |(n, _)| n)
+    }
+
+    /// Membership over what the record holds now, with the linked worktrees.
+    fn index(&mut self) -> Index {
+        Index::of(&store::list(&mut self.db).unwrap()).with_linked(index_linked_facts())
+    }
+
+    /// `store::save` of binder `name`'s (`None`: a new one's) roots, with membership's answer over
+    /// `live` as its `live_in`; the refusal's binder by name.
+    fn save(&mut self, name: Option<&str>, roots: &[&str], take: bool, live: &[Facts]) -> Result<(), Refusal> {
+        let ix = self.index();
+        let live_in = |k: &str| ix.live_in(k, live, &Homes).is_some();
+        let req = SaveRequest { id: name.map(|n| self.id(n)), roots: roots.iter().map(|r| r.to_string()).collect(), take, ..Default::default() };
+        match store::save(&mut self.db, &req, &|_| Probe::Folder, &live_in).unwrap() {
+            Ok(_) => Ok(()),
+            Err(Refusal::Taken { path, by }) => Err(Refusal::Taken { path, by: self.name(&by).to_owned() }),
+            Err(r) => Err(r),
+        }
+    }
+
+    /// Where a tab in `folder` is now, by binder name.
+    fn at(&mut self, folder: &str) -> (Option<&'static str>, Via) {
+        let m = self.index().resolve(folder, None, &Homes);
+        (m.binder.as_deref().map(|b| self.name(b)), m.via)
+    }
+}
+
 #[test]
 fn m11_a_root_removed_leaves_another_roots_tab_alone() {
-    let ix = index();
+    let mut rec = Record::new();
     let live = [Facts { session_id: 4, start: API, tab_binder: None }];
-    let saved = ix.check_save(Some("shop"), &[API, r"C:\Work\Shop\infra"], false, &live, &Homes).expect("web has no live tab");
-    let next = ix.with_roots("shop", &saved.roots);
     let mut last = HashMap::new();
-    ix.pass(&live, &mut last, &Homes);
-    assert_eq!(next.pass(&live, &mut last, &Homes), vec![]);
-    assert_eq!(next.roots("shop").unwrap().len(), 2);
+    rec.index().pass(&live, &mut last, &Homes);
+    assert_eq!(rec.save(Some("shop"), &[API, r"C:\Work\Shop\infra"], false, &live), Ok(()), "web has no live tab");
+    assert_eq!(rec.index().pass(&live, &mut last, &Homes), vec![]);
+    assert_eq!(rec.index().roots(&rec.id("shop")).unwrap().len(), 2);
 }
 
 #[test]
 fn m12_a_root_removed_while_its_own_tab_is_live_is_refused() {
-    let ix = index_linked();
+    let mut rec = Record::new();
     let web_only = [r"C:\Work\Shop\web"];
+    let refused = Err(Refusal::LiveTab { path: Some(API.into()) });
     let live = [Facts { session_id: 5, start: r"C:\Work\Shop\api\src", tab_binder: None }];
-    assert_eq!(ix.check_save(Some("shop"), &web_only, false, &live, &Homes), Err(Refused::LiveTab { path: API.into(), session_id: 5 }));
+    assert_eq!(rec.save(Some("shop"), &web_only, false, &live), refused);
     // Through a worktree of it, too.
     let wt = [Facts { session_id: 6, start: FIX, tab_binder: None }];
-    assert_eq!(ix.check_save(Some("shop"), &web_only, false, &wt, &Homes), Err(Refused::LiveTab { path: API.into(), session_id: 6 }));
-    // Not when the tab is Shop's by its own binder (it stays), nor when it is another binder's.
-    let pinned = [Facts { session_id: 7, start: r"C:\Work\Shop\api\src", tab_binder: Some("shop") }];
-    assert!(ix.check_save(Some("shop"), &web_only, false, &pinned, &Homes).is_ok());
-    let moved = [Facts { session_id: 8, start: r"C:\Work\Shop\api\src", tab_binder: Some("notes") }];
-    assert!(ix.check_save(Some("shop"), &web_only, false, &moved, &Homes).is_ok());
+    assert_eq!(rec.save(Some("shop"), &web_only, false, &wt), refused);
+    assert_eq!(rec.index().live_in(&root_key(API).unwrap(), &wt, &Homes), Some(6));
     // A root that stays, spelled another way, removes nothing.
-    assert!(ix.check_save(Some("shop"), &["c:/work/shop/API", r"C:\Work\Shop\web"], false, &live, &Homes).is_ok());
+    assert_eq!(rec.save(Some("shop"), &["c:/work/shop/API", r"C:\Work\Shop\web"], false, &live), Ok(()));
+    // Not when the tab is Shop's by its own binder (it stays), nor when it is another binder's.
+    let shop = rec.id("shop");
+    let pinned = [Facts { session_id: 7, start: r"C:\Work\Shop\api\src", tab_binder: Some(&shop) }];
+    assert_eq!(rec.index().live_in(&root_key(API).unwrap(), &pinned, &Homes), None);
+    let notes = rec.id("notes");
+    let moved = [Facts { session_id: 8, start: r"C:\Work\Shop\api\src", tab_binder: Some(&notes) }];
+    assert_eq!(rec.save(Some("shop"), &web_only, false, &moved), Ok(()));
+    assert_eq!(rec.at(r"C:\Work\Shop\api\src"), (None, Via::Own), "api is no root now");
 }
 
 #[test]
 fn m13_another_binders_root_is_refused_then_moved() {
-    let ix = index();
-    assert_eq!(ix.check_save(Some("shop"), &[API, r"c:\notes\"], false, &[], &Homes), Err(Refused::Taken { path: r"c:\notes".into(), by: "notes".into() }));
-    assert_eq!(ix.check_save(None, &[r"C:\Notes"], false, &[], &Homes), Err(Refused::Taken { path: r"C:\Notes".into(), by: "notes".into() }), "a new binder too");
-    let saved = ix.check_save(Some("shop"), &[API, r"c:\notes\"], true, &[], &Homes).unwrap();
-    assert_eq!(saved.moved, vec![("notes".to_owned(), key(r"c:\notes").unwrap())]);
-    let next = ix.with_roots("shop", &saved.roots);
-    assert_eq!(at(&next, r"C:\Notes\todo"), member(Some("shop"), Via::Root, None));
-    assert!(next.roots("notes").unwrap().is_empty(), "Notes kept as a binder, its root gone");
+    let mut rec = Record::new();
+    assert_eq!(rec.save(Some("shop"), &[API, r"c:\notes\"], false, &[]), Err(Refusal::Taken { path: r"c:\notes".into(), by: "notes".into() }));
+    assert_eq!(rec.save(None, &[r"C:\Notes"], false, &[]), Err(Refusal::Taken { path: r"C:\Notes".into(), by: "notes".into() }), "a new binder too");
+    assert_eq!(rec.at(r"C:\Notes\todo"), (Some("notes"), Via::Root));
+    assert_eq!(rec.save(Some("shop"), &[API, r"c:\notes\"], true, &[]), Ok(()));
+    assert_eq!(rec.at(r"C:\Notes\todo"), (Some("shop"), Via::Root), "moved here");
     // A folder inside another binder's root is no taken root: nested roots are allowed (PB4).
-    assert!(ix.check_save(Some("shop"), &[API, r"C:\Notes\sub"], false, &[], &Homes).is_ok());
+    assert_eq!(rec.save(Some("mono"), &[r"C:\Work\Mono", r"C:\Work\Shop\api\sub"], false, &[]), Ok(()));
+    assert_eq!(rec.at(r"C:\Work\Shop\api\sub\x"), (Some("mono"), Via::Root), "the innermost");
     // Its own root is never taken from itself.
-    assert!(ix.check_save(Some("notes"), &[r"C:\NOTES"], false, &[], &Homes).is_ok());
+    assert_eq!(rec.save(Some("ui"), &[r"C:\WORK\MONO\PKG\UI"], false, &[]), Ok(()));
 }
 
 #[test]
 fn m15_a_network_or_onedrive_folder_may_be_a_root() {
-    let ix = index();
-    let roots = [r"\\server\share\proj", r"C:\Users\someone\OneDrive\proj"];
-    let saved = ix.check_save(Some("shop"), &roots, false, &[], &Homes).expect("binders write nothing there");
-    let next = ix.with_roots("shop", &saved.roots);
-    assert_eq!(at(&next, r"\\?\UNC\SERVER\share\proj\src").binder.as_deref(), Some("shop"));
-    assert_eq!(at(&next, r"c:\users\someone\onedrive\proj").binder.as_deref(), Some("shop"));
+    let mut rec = Record::new();
+    assert_eq!(rec.save(Some("shop"), &[r"\\server\share\proj", r"C:\Users\someone\OneDrive\proj"], false, &[]), Ok(()), "binders write nothing there");
+    assert_eq!(rec.at(r"\\?\UNC\SERVER\share\proj\src"), (Some("shop"), Via::Root));
+    assert_eq!(rec.at(r"c:\users\someone\onedrive\proj"), (Some("shop"), Via::Root));
 }
 
 #[test]
 fn m16_a_subst_drives_spelling_is_its_own_key() {
-    let ix = index();
-    assert_eq!(at(&ix, r"S:\api"), member(None, Via::Own, None), "not resolved to C:\\Work\\Shop");
-    assert!(ix.check_save(Some("notes"), &[r"S:\api"], false, &[], &Homes).is_ok(), "not taken: another key");
-}
-
-#[test]
-fn caps_and_spellings_of_a_save() {
-    let ix = index();
-    assert_eq!(ix.check_save(Some("shop"), &[], false, &[], &Homes), Err(Refused::Empty));
-    assert_eq!(ix.check_save(Some("shop"), &["rel\\x"], false, &[], &Homes), Err(Refused::NotAFolder { path: "rel\\x".into() }));
-    let sixteen: Vec<String> = (0..16).map(|i| format!(r"E:\r{i}")).collect();
-    let mut s: Vec<&str> = sixteen.iter().map(String::as_str).collect();
-    assert_eq!(ix.check_save(Some("shop"), &s, false, &[], &Homes).map(|v| v.roots.len()), Ok(16));
-    s.push(r"E:\r0\");
-    assert_eq!(ix.check_save(Some("shop"), &s, false, &[], &Homes).map(|v| v.roots.len()), Ok(16), "the same folder twice is one root");
-    s.push(r"E:\r16");
-    assert_eq!(ix.check_save(Some("shop"), &s, false, &[], &Homes), Err(Refused::TooMany));
+    let mut rec = Record::new();
+    assert_eq!(rec.at(r"S:\api"), (None, Via::Own), "not resolved to C:\\Work\\Shop");
+    assert_eq!(rec.save(Some("notes"), &[r"S:\api"], false, &[]), Ok(()), "not taken: another key");
+    assert_eq!(rec.at(r"C:\Work\Shop\api"), (Some("shop"), Via::Root));
 }
 
 /// 64 binders of 16 roots and 64 tabs: one pass is bounded by the folders' depth, not the roots.

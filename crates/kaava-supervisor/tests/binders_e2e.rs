@@ -3,6 +3,7 @@
 //! No Claude: a worktree tab is a shell in Claude Code's worktree folder (the adapter's rule, M4).
 //! Every wait is bounded.
 mod common;
+mod scratch_git;
 
 use std::{
     path::{Path, PathBuf},
@@ -410,5 +411,36 @@ async fn changes_are_sent_at_most_twice_a_second() {
     let window = started.elapsed().as_millis() as usize;
     assert!(sends <= window / 500 + 1, "{sends} membership messages in {window} ms");
     assert!(sends < 8, "one message per tab: nothing coalesced");
+    srv.stop().await;
+}
+
+/// The reader wired (lane W-B's, from the repository's own files): a shell in a linked worktree
+/// outside the repository is in its binder `via: worktree` with its branch (M6, from its `.git`
+/// file); `watch_worktrees` lists it; a worktree added by the test's own git (the repo watcher
+/// watching the repository) is sent again within the bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn linked_worktrees_are_read_and_sent_again_when_one_is_added() {
+    let state = tempfile::tempdir().unwrap();
+    let repo = scratch_git::Repo::new(&[("README.md", b"x\n")]);
+    let fix = repo.worktree("wt-fix");
+    let srv = start(state.path()).await;
+    let (mut c, _) = connect(srv.port).await;
+    let root = repo.path.to_string_lossy().into_owned();
+    let shop = save(&mut c, None, Some("Shop"), std::slice::from_ref(&root)).await;
+    let (w, _) = spawn_in(&mut c, &fix.to_string_lossy()).await;
+    c.send(&ClientMsg::WatchBinders).await;
+    let es = entries(&collect(&mut c, Duration::from_millis(1500)).await);
+    let e = entry_of(&es, w).expect("an entry");
+    assert_eq!((e.binder_id.as_str(), e.via), (shop.as_str(), BinderVia::Worktree), "{e:?}");
+    assert_eq!(e.worktree.as_ref().and_then(|x| x.branch.as_deref()), Some("wt-fix"));
+    c.send(&ClientMsg::WatchWorktrees { binder_id: shop.clone() }).await;
+    let ServerMsg::Worktrees { repos, .. } = c.expect(|m| matches!(m, ServerMsg::Worktrees { .. })).await else { unreachable!() };
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0].worktrees.iter().map(|x| x.branch.as_deref()).collect::<Vec<_>>(), [Some("wt-fix")]);
+    c.send(&ClientMsg::WatchRepo { path: root.clone() }).await;
+    c.expect(|m| matches!(m, ServerMsg::Repo { .. })).await;
+    repo.worktree("wt-two");
+    let ServerMsg::Worktrees { repos, .. } = c.expect(|m| matches!(m, ServerMsg::Worktrees { repos, .. } if repos.first().is_some_and(|r| r.worktrees.len() == 2))).await else { unreachable!() };
+    assert_eq!(repos[0].unreadable, 0);
     srv.stop().await;
 }
