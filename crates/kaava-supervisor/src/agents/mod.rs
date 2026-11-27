@@ -29,6 +29,9 @@ pub trait WorktreeHome {
     /// The agent's worktree that holds `folder` (absolute), if `folder` is in one, by its path
     /// alone: no file is read.
     fn worktree_home(&self, folder: &Path) -> Option<Home>;
+
+    /// The agent's name, for a worktree it made (the `worktrees` message's `by_agent`).
+    fn agent(&self) -> &'static str;
 }
 
 /// An agent that keeps no worktrees of its own.
@@ -37,5 +40,9 @@ pub struct NoHome;
 impl WorktreeHome for NoHome {
     fn worktree_home(&self, _folder: &Path) -> Option<Home> {
         None
+    }
+
+    fn agent(&self) -> &'static str {
+        "none"
     }
 }

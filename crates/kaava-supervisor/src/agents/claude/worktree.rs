@@ -139,6 +139,10 @@ impl crate::agents::WorktreeHome for Homes {
     fn worktree_home(&self, folder: &Path) -> Option<crate::agents::Home> {
         worktree_home(folder)
     }
+
+    fn agent(&self) -> &'static str {
+        "claude-code"
+    }
 }
 
 /// The checks and the name for session `id`'s worktree, from the folder `cwd` and the user's

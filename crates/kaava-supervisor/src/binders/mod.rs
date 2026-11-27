@@ -11,4 +11,6 @@ pub mod store;
 
 // ---- Lane W-B's modules (the plan's Tasks 2 and 3): `membership`, `worktrees` ----
 // - [`membership`]: which binder a tab is in (PB3, §2.2), pure.
+// - [`worktrees`]: a repository's linked worktrees, read from its own files (PB5, §2.3).
 pub mod membership;
+pub mod worktrees;

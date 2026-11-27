@@ -348,6 +348,10 @@ CLAUDE_MODULE = "crates/kaava-supervisor/src/agents/claude"
 # The collision radar reads only what the Spy and the repo watcher hand it (its plan, X6): no write
 # call there either.
 RADAR_MODULE = "crates/kaava-supervisor/src/radar"
+# Project binders read a repository's own files for its worktrees and never write under a root
+# (docs/plans/2026-11-27-project-binders.md, W7): no write call there either. Their state is
+# state.db's, through rusqlite, which none of these calls is.
+BINDERS_MODULE = "crates/kaava-supervisor/src/binders"
 # Other code that reads Claude's files and must never write them: the quota forecaster's settings
 # reader, which shows the user's status line inside the one to add, and never writes the file
 # (docs/plans/2026-11-27-quota-forecaster.md, U9); and its usage reader, which reads every transcript
@@ -363,7 +367,8 @@ def s5_static(root: Path = REPO) -> Result:
         return Result("S5s", "Claude link module never writes (static half of S5)", "SKIP",
                       "No filesystem write call in the Claude link module's non-test code", needs=f"{CLAUDE_MODULE}/")
     hits, allowed = [], []
-    files = sorted(d.rglob("*.rs")) + sorted((root / RADAR_MODULE).rglob("*.rs")) + [root / x for x in S5_EXTRA if (root / x).exists()]
+    files = sorted(d.rglob("*.rs")) + sorted((root / RADAR_MODULE).rglob("*.rs")) + sorted((root / BINDERS_MODULE).rglob("*.rs")) \
+        + [root / x for x in S5_EXTRA if (root / x).exists()]
     for p in files:
         code, _ = rust_scan(p.read_text(encoding="utf-8", errors="replace"))
         for t in S5_WRITES:
@@ -371,11 +376,11 @@ def s5_static(root: Path = REPO) -> Result:
                 where = f"{p.relative_to(root).as_posix()}:{code.count(chr(10), 0, m.start()) + 1}: {t}"
                 fn = enclosing_fn(code, m.start())
                 (allowed if (p.name, fn) in S5_ALLOWED else hits).append(f"{where} (in fn {fn})")
-    details = [f"{len(files)} files scanned (with {RADAR_MODULE}/)"] + hits[:20]
+    details = [f"{len(files)} files scanned (with {RADAR_MODULE}/ and {BINDERS_MODULE}/)"] + hits[:20]
     details += [f"allowed (the user's .gitignore decision): {a}" for a in allowed]
     return Result("S5s", "Claude modules write nothing but the consented .gitignore rule (static half of S5)",
                   "PASS" if not hits else "FAIL",
-                  f"No filesystem write call ({', '.join(S5_WRITES)}) in {CLAUDE_MODULE}/, {RADAR_MODULE}/ or {', '.join(S5_EXTRA)} outside #[cfg(test)], except "
+                  f"No filesystem write call ({', '.join(S5_WRITES)}) in {CLAUDE_MODULE}/, {RADAR_MODULE}/, {BINDERS_MODULE}/ or {', '.join(S5_EXTRA)} outside #[cfg(test)], except "
                   f"{', '.join(f'{a}::{b}' for a, b in sorted(S5_ALLOWED))}",
                   details=details, numbers={"hits": len(hits), "allowed": len(allowed)})
 
