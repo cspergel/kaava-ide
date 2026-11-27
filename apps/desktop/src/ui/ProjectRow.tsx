@@ -16,11 +16,13 @@ export interface ProjectRowProps {
   current: boolean;
   collapsed: boolean;
   onOpen: () => void;
+  /** A project binder of more than one folder: how many ("3 folders · 1 needs you", PB9). */
+  folders?: number;
 }
 
 const BADGE_STATE = { 'Needs you': 'needsYou', Failed: 'failed', '✓ Done': 'done' } as const;
 
-export function ProjectRow({ project, view, current, collapsed, onOpen }: ProjectRowProps): JSX.Element {
+export function ProjectRow({ project, view, current, collapsed, onOpen, folders }: ProjectRowProps): JSX.Element {
   const state = view?.state ?? 'idle';
   const kind = STATE_KIND[state];
   const label = view?.label ?? `${project.name}: idle`;
@@ -51,7 +53,7 @@ export function ProjectRow({ project, view, current, collapsed, onOpen }: Projec
           </span>
           <span class="line">
             <Glyph state={state} />
-            <span>{view?.counts ?? 'Idle'}</span>
+            <span>{folders ? `${folders} folders · ${view?.counts ?? 'Idle'}` : (view?.counts ?? 'Idle')}</span>
           </span>
         </span>
       )}

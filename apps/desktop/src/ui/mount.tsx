@@ -202,6 +202,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       <LazyBoard store={store} actions={actions} />
       {o?.kind === 'queue' && <AttentionQueue store={store} actions={actions} overlay={o} onClose={close} key="queue" />}
       {o?.kind === 'projects' && <Part n="ProjectMenu" store={store} actions={actions} anchor={o.anchor} onClose={close} key="projects" />}
+      {o?.kind === 'part' && <Part n={o.part} store={store} actions={actions} anchor={o.anchor} project={o.project} PathBox={PathBox} onClose={close} key={o.part} />}
       {o?.kind === 'new' && <NewSessionMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="new" />}
       {o?.kind === 'customize' && <CustomizeMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="customize" />}
       {o?.kind === 'split' && <SplitMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="split" />}

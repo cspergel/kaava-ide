@@ -71,6 +71,8 @@ export function Header(props: Props): JSX.Element {
         </button>
         {session && (
           <span class="path">
+            {/* A binder's other folder ("Shop ▾ / web"): the tab shown is not in its primary one. */}
+            {store.binders.value?.root(session.id, session.folder) && <span class="slash">/ {store.binders.value.root(session.id, session.folder)}</span>}
             <span class="slash">/</span>
             <span>{session.title}</span>
           </span>

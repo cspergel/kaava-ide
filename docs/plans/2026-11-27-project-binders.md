@@ -403,6 +403,35 @@ As the radar (§5):
 
 **Mutants:** a binder's counts from its primary root only; the chevron always shown; the spawn in the primary root whatever was chosen; the chunk loaded at start (it loads on the first menu, chevron or All projects…). **Gate:** W11. **1.5 h.**
 
+**As built (lane W-C, Task 6):**
+- **The UI chunk `BinderUi`** (3.0 KB, its CSS `binders/binders.css` through `adoptCss`) holds:
+  - the breadcrumb's ▾ with All projects…;
+  - the row's menu: Add folder to project… (the sidebar's path box), Rename…, Remove folder ▸, Make primary ▸, New Claude tab in ▸, New terminal in ▸;
+  - All projects…;
+  - the nested lines;
+  - the + menu's rows for the other folders;
+  - the tab ⋯ menu's Move to project ▸.
+- **What the main bundle draws:**
+  - the row's "N folders · …" line;
+  - the chevron;
+  - the sidebar's All projects… (N closed);
+  - the breadcrumb's "/ web";
+  - one overlay kind (`part`) for the chunk's popovers.
+- **The chunk loads** on the first menu, chevron or All projects…. The sidebar's right-click and drop handlers are the model chunk's. Main JS 179.95 KB, main CSS 45.67 KB (+0.16).
+- **The row's menu opens on a right-click** on the row; the ⋯ on hover is not built. A refusal is said in the popover that asked; `taken` offers Move it here. Remove folder ▸ marks the folder of a live tab, and a click on it says why and sends nothing.
+- **The nested lines render again only on their own signals**, never on a project switch: Preact's signals skip a component whose props are the same.
+- **Not built:** Ctrl+1…9. It was never built for projects either (DESIGN §9 lists it), and it would take keys from the PTY in `keyhandler.ts`.
+- **Tests:** `binders.ui.main.test.ts`:
+  - the row's states and counts summed over roots and the worktree;
+  - the chevron only with something under it;
+  - collapsed by default, with the chunk loaded only then;
+  - the menu's rows and saves, with `taken` and Move it here, Remove folder's refusal, and the supervisor's refusals said;
+  - New Claude tab in ▸ web spawning exactly `claude` in `web` (E14), and the + menu likewise;
+  - Move to project ▸ and a drop;
+  - K6 with 6 binders of 3 folders expanded (≤ 1 500 nodes);
+  - a switch rendering no nested line.
+  15 mutants: 14 killed. One is equivalent: a custom `shouldComponentUpdate` returning true, since Preact's signals already skip same-props renders. The lines are a plain function component now.
+
 ### Task 7: Close and reopen
 **Files:** `ui/CloseBinder.tsx` (in the chunk), `main.ts` (close: `flush`, then `set_binder_open false`; reopen: the scoped restore), `ui/ResumeAll.tsx` (in the chunk); tests.
 **Built:** §2.6: the popover, Keep them running, End them and close, reopen, Resume all with its list and one Phase 1 `resume_agent` at a time.

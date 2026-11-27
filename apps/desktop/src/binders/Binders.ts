@@ -14,8 +14,8 @@ import type { ClientMsg, SessionId, SessionInfo } from '../protocol';
 import { paneOf, removePaneAt, type Split } from '../split';
 import type { Layout, Store } from '../state/store';
 import type { LayoutRecord } from '../state/persist';
-import type { ProjectKey } from '../state/projects';
-import { BinderModel, binderKey, layoutEntries, rootName, saveLayouts, type BinderLayout } from './model';
+import { folderKey, type ProjectKey } from '../state/projects';
+import { BinderModel, binderKey, layoutEntries, rootIndex, rootName, saveLayouts, type BinderLayout } from './model';
 import { bindersMsg, parseBindersMsg, type BindersClientMsg, type BinderRecord, type BindersServerMsg } from './proto';
 
 /** A tab as main.ts keeps it, as far as binders need it. */
@@ -118,6 +118,7 @@ function apply(h: Host, m: BindersServerMsg): void {
       seen.membership = true;
       break;
     default:
+      answered(m);
       return;
   }
   retab(h, rekeyed);
@@ -184,20 +185,16 @@ function retab(h: Host, moved: boolean): void {
 /** The store's view for the chrome (state/store.ts `BindersView`). */
 function publish(h: Host): void {
   counts.publish = (counts.publish ?? 0) + 1;
-  const tabs = new Set(h.order.filter((t) => !t.orphan).map((t) => t.view.info.session_id));
-  const root = new Map<SessionId, string>();
-  for (const t of h.order) {
-    const id = t.view.info.session_id;
-    const name = rootName(model.binderOf(id), model.members.get(id), t.view.info.cwd ?? null);
-    if (name) root.set(id, name);
-  }
+  // The chevron and the breadcrumb depend on the tabs too (made after the first answers): asked
+  // when drawn, of the tabs as they are then (the chrome draws on each change of the sessions).
+  const tabs = (): Set<SessionId> => new Set(h.order.filter((t) => !t.orphan).map((t) => t.view.info.session_id));
   h.store.binders.value = {
     open: model.open().filter((b) => b.explicit).map(binderKey),
     closed: model.closed().length,
     expanded: new Set(expanded),
-    nested: model.nested(tabs),
+    nested: (key) => model.nested(tabs()).has(key),
     folders: new Map(model.open().filter((b) => b.roots.length > 1).map((b) => [binderKey(b), b.roots.length])),
-    root,
+    root: (id, folder) => rootName(model.binderOf(id), model.members.get(id), folder),
   };
 }
 
@@ -211,6 +208,33 @@ export function toggle(key: ProjectKey): void {
 export function moveTab(session: SessionId, to: ProjectKey): void {
   const b = model.byKey(to);
   if (host && b && model.keyOf(session) !== to) host.send(bindersMsg.moveTab(session, b.id));
+}
+
+/** A tab dragged (main.ts's drag type: its session id). */
+const TAB_DRAG = 'application/x-kaava-tab';
+/** The project of the sidebar row an event is on (`data-project`), if any. */
+const rowOf = (e: Event): ProjectKey | undefined => (e.target as Element | null)?.closest?.<HTMLElement>('[data-project]')?.dataset.project;
+
+/** The sidebar's list, a right-click: the row's menu at the pointer (§2.4). */
+export function rowMenu(e: MouseEvent): void {
+  const project = rowOf(e);
+  if (!host || project === undefined) return;
+  e.preventDefault();
+  host.store.overlay.value = { kind: 'part', part: 'BinderMenu', anchor: { top: e.clientY, bottom: e.clientY, left: e.clientX, right: e.clientX }, project };
+}
+
+/** The sidebar's list, a tab dragged over a row: it may drop there. */
+export function rowDrag(e: DragEvent): void {
+  if (rowOf(e) !== undefined && e.dataTransfer?.types.includes(TAB_DRAG)) e.preventDefault();
+}
+
+/** The sidebar's list, a tab dropped on a row: Move to project (PB3 rule 1). */
+export function rowDrop(e: DragEvent): void {
+  const project = rowOf(e);
+  const id = e.dataTransfer?.getData(TAB_DRAG);
+  if (project === undefined || !id) return;
+  e.preventDefault();
+  moveTab(Number(id), project);
 }
 
 /** The binder of a project, if the supervisor has one for it. */
@@ -248,4 +272,107 @@ export function entries(record: LayoutRecord): Array<[ProjectKey, BinderLayout]>
   }
   publish(h);
   return out;
+}
+
+// ---- The row's menu and All projects… (Task 6): saves, refusals, Forget. ----
+
+/** Why the last save, Forget or move changed nothing (`binder_refused`), said where it was asked. */
+export type Refusal = Pick<Extract<BindersServerMsg, { type: 'binder_refused' }>, 'reason' | 'path' | 'by'>;
+let said: Refusal | null = null;
+/**
+ * The refusal to say (null: none). Setting it publishes the store's view, which the parts that say
+ * it read (no signal of the chunk's own: `@preact/signals` imported here splits the main bundle).
+ */
+export const refusal = {
+  get value(): Refusal | null {
+    return said;
+  },
+  set value(r: Refusal | null) {
+    said = r;
+    if (host) publish(host);
+  },
+  peek: (): Refusal | null => said,
+};
+type Save = Parameters<typeof bindersMsg.save>[0];
+/** The save waiting for its answer: sent again with `move` on Move it here; `done` on `binder_saved`. */
+let pending: { save: Save; done: () => void } | null = null;
+
+/** Takes the answers to saves and Forget (from `apply`). */
+function answered(m: BindersServerMsg): void {
+  if (m.type === 'binder_saved') {
+    pending?.done();
+    pending = null;
+    refusal.value = null;
+  } else if (m.type === 'binder_refused') {
+    refusal.value = { reason: m.reason, ...(m.path !== undefined ? { path: m.path } : {}), ...(m.by !== undefined ? { by: m.by } : {}) };
+  } else if (m.type === 'binder_forgotten') {
+    closedLayouts.delete(m.id);
+    refusal.value = null;
+  }
+}
+
+function sendSave(save: Save, done: () => void): void {
+  if (!host) return;
+  refusal.value = null;
+  pending = { save, done };
+  host.send(bindersMsg.save(save));
+}
+
+/** A project's folders: its binder's, or (none yet) its own folder. */
+export function rootsOf(store: Store, project: ProjectKey): string[] {
+  const b = model.byKey(project);
+  if (b) return b.roots.map((r) => r.path);
+  const f = store.model.get(project)?.folder;
+  return f ? [f] : [];
+}
+
+/** Whether a live tab of `project` runs in `root` (the innermost of its roots that holds the tab's folder). */
+export function liveIn(store: Store, project: ProjectKey, root: string): boolean {
+  const roots = rootsOf(store, project);
+  const at = roots.findIndex((r) => folderKey(r) === folderKey(root));
+  return at >= 0 && store.sessions.peek().some((s) => s.project === project && s.alive && model.members.get(s.id)?.via !== 'worktree' && rootIndex(roots, s.folder) === at);
+}
+
+/** Add folder to project… (PB4: a folder another project holds is refused `taken`, then Move it here). */
+export function addFolder(store: Store, project: ProjectKey, folder: string, done: () => void): void {
+  const roots = rootsOf(store, project);
+  if (roots.some((r) => folderKey(r) === folderKey(folder))) return done();
+  const b = model.byKey(project);
+  sendSave({ ...(b ? { id: b.id } : {}), roots: [...roots, folder] }, done);
+}
+
+/** Rename… (an empty name gives the project its folder's name back). */
+export function rename(store: Store, project: ProjectKey, name: string, done: () => void): void {
+  const b = model.byKey(project);
+  sendSave({ ...(b ? { id: b.id } : {}), name, roots: rootsOf(store, project) }, done);
+}
+
+/** Remove folder ▸ (the record only): refused here at once for the folder of a live tab, as the supervisor would. */
+export function removeFolder(store: Store, project: ProjectKey, root: string, done: () => void): void {
+  const b = model.byKey(project);
+  if (!b) return;
+  if (liveIn(store, project, root)) {
+    refusal.value = { reason: 'live_tab', path: root };
+    return;
+  }
+  sendSave({ id: b.id, roots: rootsOf(store, project).filter((r) => folderKey(r) !== folderKey(root)) }, done);
+}
+
+/** Make primary ▸: that folder first. */
+export function makePrimary(store: Store, project: ProjectKey, root: string, done: () => void): void {
+  const b = model.byKey(project);
+  if (!b) return;
+  sendSave({ id: b.id, roots: [root, ...rootsOf(store, project).filter((r) => folderKey(r) !== folderKey(root))], primary: root }, done);
+}
+
+/** Move it here (PB4): the refused save again, taking the folder from the project that holds it. */
+export function takeAnyway(): void {
+  if (!pending || refusal.peek()?.reason !== 'taken') return;
+  sendSave({ ...pending.save, move: true }, pending.done);
+}
+
+/** Forget project (a closed one: the record only; refused while it has a live tab). */
+export function forget(id: string): void {
+  refusal.value = null;
+  host?.send(bindersMsg.forget(id));
 }

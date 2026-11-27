@@ -273,7 +273,9 @@ export type Overlay =
   /** The status bar's usage segment: the usage in detail (UsageDetail, the `usage` chunk). */
   | { kind: 'usage'; anchor: Rect | null }
   /** Customize → Usage: exact limits, ceilings and thresholds (StatuslineSheet, the `usage` chunk). */
-  | { kind: 'usageSheet'; anchor: Rect | null };
+  | { kind: 'usageSheet'; anchor: Rect | null }
+  /** One of the project binders' parts (binders/BinderUi.tsx): a row's menu, All projects…, a close or a reopen. */
+  | { kind: 'part'; part: 'BinderMenu' | 'AllProjects'; anchor: Rect; project?: ProjectKey };
 
 export const EMPTY_VIEW: StatusView = {
   current: null, sessions: new Map(), rows: [], pill: '', bell: 0,
@@ -296,11 +298,11 @@ export interface BindersView {
   /** The rows expanded into their folders (PB9; collapsed by default, kept per binder). */
   expanded: ReadonlySet<ProjectKey>;
   /** The rows with something under them, which alone get the chevron: several folders, or a worktree with a tab. */
-  nested: ReadonlySet<ProjectKey>;
+  nested(project: ProjectKey): boolean;
   /** How many folders a binder of more than one has ("3 folders · 1 needs you"). */
   folders: ReadonlyMap<ProjectKey, number>;
   /** A tab's folder when it is not its project's primary one, by name (the breadcrumb's "Shop ▾ / web"). */
-  root: ReadonlyMap<SessionId, string>;
+  root(session: SessionId, folder: string | null): string | null;
 }
 
 export interface Store {
