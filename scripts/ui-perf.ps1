@@ -256,6 +256,10 @@ function Build-Bin {
   # prepare-supervisor builds it with the supervisor's profile. An older tree has none.
   $statusline = Join-Path $target 'release-supervisor\kaava-statusline.exe'
   if (Test-Path -LiteralPath $statusline) { Copy-Item -LiteralPath $statusline -Destination $dest -Force }
+  # The phone companion's bridge, which the supervisor starts from beside its own exe while Phone
+  # is on (without it, Phone pauses with "could not start"); built the same way. An older tree has none.
+  $bridge = Join-Path $target 'release-supervisor\kaava-bridge.exe'
+  if (Test-Path -LiteralPath $bridge) { Copy-Item -LiteralPath $bridge -Destination $dest -Force }
   # The bin's bundle, as built (K7).
   node $driver bundle (Join-Path $desktopDir 'dist') --out (Join-Path $dest 'bundle.json') --bin $Label | Out-Null
   # A tree that is not a git checkout (an exported commit) says what it is in BASELINE.txt.

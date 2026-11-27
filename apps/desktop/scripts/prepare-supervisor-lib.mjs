@@ -78,11 +78,24 @@ export const INSTALLED = ['kaava-supervisor.exe', 'conpty.dll', 'OpenConsole.exe
  * exe alone (not its test stand-in), with the supervisor's profile for a release build.
  */
 export function statuslineBuildArgs(release) {
-  return ['build', '-p', 'kaava-statusline', '--bin', 'kaava-statusline', ...(release ? ['--profile', RELEASE_PROFILE] : [])];
+  return commandBuildArgs('kaava-statusline', release);
 }
 
 /** What a release build installs of the status-line command (`installSupervisor`'s `names`). */
 export const STATUSLINE_INSTALLED = ['kaava-statusline.exe'];
+
+/**
+ * The commands built with the supervisor, each its crate's own exe (not a test stand-in), and for
+ * a release build installed beside it: the status-line command, and `kaava-bridge` (the phone
+ * companion's PC side, which the supervisor starts from beside its own exe while Phone is on;
+ * without it Phone pauses with "kaava-bridge could not start").
+ */
+export const SIDE_COMMANDS = ['kaava-statusline', 'kaava-bridge'];
+
+/** The cargo arguments that build one of SIDE_COMMANDS, with the supervisor's profile for a release build. */
+export function commandBuildArgs(name, release) {
+  return ['build', '-p', name, '--bin', name, ...(release ? ['--profile', RELEASE_PROFILE] : [])];
+}
 
 /**
  * Copies each of `names` (INSTALLED unless given) from `fromDir` to `toDir`, skipping a file already there byte for byte

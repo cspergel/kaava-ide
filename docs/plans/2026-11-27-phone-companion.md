@@ -456,7 +456,7 @@ The rest is the supervisor's own `ClientMsg` and `ServerMsg` JSON, so `apps/phon
   - push (Task 10);
   - "everything else at most 2 a second per type", and `activity`'s 2 s, since the bridge never pauses and so never gets `activity`;
   - PH2 and PH3's counters;
-  - the release packaging of `kaava-bridge.exe` beside the supervisor (`prepare-supervisor.mjs`). Until it is packaged, Phone in a release desktop pauses with "could not start".
+  - the release packaging of `kaava-bridge.exe` beside the supervisor (`prepare-supervisor.mjs`). Until it is packaged, Phone in a release desktop pauses with "could not start". *Update (robustness lane):* packaged. `prepare-supervisor.mjs` builds it as one of its side commands (`SIDE_COMMANDS`, after `kaava-statusline`; its own exe, the supervisor's profile for a release) and installs it beside the desktop exe; the UI perf harness's `-BuildOnly` copies it beside the supervisor when present. Tests in `prepare-supervisor.test.mjs`. An installer still carries neither (bundling is off).
 
 #### Task 6: Pairing and the channel
 **Files:** `kaava-bridge/src/noise.rs` (`snow`), `pair.rs`, `devices.rs` (the key store); `apps/phone/src/channel/` (Noise over WebCrypto); the interop vectors; `tests/channel_tamper.rs` with the tamper proxy.
