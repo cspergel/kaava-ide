@@ -216,6 +216,8 @@ pub fn process_tree(root: u32) -> Vec<Proc> {
         .collect()
 }
 
+// A test's frames, one at a time, matched by value everywhere: not boxed for the largest message.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum Frame {
     Msg(ServerMsg),

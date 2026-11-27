@@ -204,6 +204,13 @@ function LazyPush(props: ProfilesProps): JSX.Element | null {
   return C ? <C {...props} /> : null;
 }
 
+/** Customize → Phone, from its chunk the first time it opens (the phone companion plan, start from phone). */
+function LazyPhone(props: ProfilesProps): JSX.Element | null {
+  const [C, setC] = useState<ComponentType<ProfilesProps> | null>(null);
+  useEffect(() => void import('./Phone').then((m) => setC(() => m.Phone)), []);
+  return C ? <C {...props} /> : null;
+}
+
 /**
  * The overlay layer: the toast, and the one open popover. Closing one with Esc (or its close
  * button) gives the keyboard back to the terminal; a click outside leaves focus where it went.
@@ -228,6 +235,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       {o?.kind === 'customize' && <CustomizeMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="customize" />}
       {o?.kind === 'profiles' && <LazyProfiles store={store} actions={actions} anchor={o.anchor} onClose={close} key="profiles" />}
       {o?.kind === 'push' && <LazyPush store={store} actions={actions} anchor={o.anchor} onClose={close} key="push" />}
+      {o?.kind === 'phone' && <LazyPhone store={store} actions={actions} anchor={o.anchor} onClose={close} key="phone" />}
       {o?.kind === 'split' && <SplitMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="split" />}
       {o?.kind === 'pane' && <PaneMenu store={store} actions={actions} anchor={o.anchor} pane={o.pane} onClose={close} key={`pane-${o.pane}`} />}
       {o?.kind === 'tab' && <TabMenu store={store} actions={actions} anchor={o.anchor} session={o.session} onClose={close} key={`tab-${o.session}`} />}

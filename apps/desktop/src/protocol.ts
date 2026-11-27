@@ -131,6 +131,8 @@ export interface SessionInfo {
   profile?: { id: string; name: string };
   /** Sent only as true (FEATURE_INTERRUPT): Kaava holds its messages (the radar's Hold) until released. */
   held?: boolean;
+  /** (FEATURE_PHONE_START) Started or resumed from a phone: "Started from phone (device)". */
+  started_from?: { device: string; at: number };
 }
 
 /** What there is of a restored session's last screen. */
@@ -247,6 +249,8 @@ export type ServerMsg =
   | { type: 'resume_ready'; session_id: SessionId; folder: string; start_folder: boolean }
   | { type: 'resume_refused'; session_id: SessionId; reason: ResumeRefusal; live_session?: SessionId; folder?: string }
   | { type: 'resumed'; from: SessionId; session: SessionInfo }
+  /** (FEATURE_PHONE_START) A tab started (or resumed: `from`) from a phone: the desktop makes its tab. */
+  | { type: 'phone_started'; session: SessionInfo; from?: SessionId }
   | { type: 'worktree_ignore'; path: string }
   | { type: 'brief'; session_id: SessionId; brief: BriefInfo }
   // The Spy (spy.ts).
@@ -425,7 +429,8 @@ const isSession = (v: unknown): v is SessionInfo =>
   (v.key === undefined || isUuid(v.key)) && (v.restored === undefined || isRestored(v.restored)) &&
   (v.save_screen === undefined || typeof v.save_screen === 'boolean') && (v.held === undefined || typeof v.held === 'boolean') &&
   (v.worktree === undefined || (isObj(v.worktree) && typeof v.worktree.name === 'string' && typeof v.worktree.branch === 'string')) &&
-  (v.profile === undefined || (isObj(v.profile) && typeof v.profile.id === 'string' && typeof v.profile.name === 'string'));
+  (v.profile === undefined || (isObj(v.profile) && typeof v.profile.id === 'string' && typeof v.profile.name === 'string')) &&
+  (v.started_from === undefined || (isObj(v.started_from) && typeof v.started_from.device === 'string' && isTime(v.started_from.at)));
 /** A placement as the supervisor sends one: whole numbers, a size of at least 1. */
 export const isPlacement = (v: unknown): v is WindowPlacement =>
   isObj(v) && (v.monitor === undefined || typeof v.monitor === 'string') && isI32(v.x) && isI32(v.y) &&
@@ -485,6 +490,8 @@ export function parseServerMsg(text: string): ServerMsg | null {
         : null;
     case 'resumed':
       return isId(m.from) && isSession(m.session) ? (m as ServerMsg) : null;
+    case 'phone_started':
+      return isSession(m.session) && (m.from === undefined || isId(m.from)) ? (m as ServerMsg) : null;
     case 'worktree_ignore':
       return typeof m.path === 'string' ? (m as ServerMsg) : null;
     case 'brief': {

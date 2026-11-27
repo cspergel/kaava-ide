@@ -113,6 +113,7 @@ fn server(name: &str) -> ServerMsg {
                 worktree: None,
                 held: None,
                 profile: Some(TabProfile { id: DS.into(), name: "DeepSeek".into() }),
+                started_from: None,
             },
         },
         "resume_refused_profile_gone" => ServerMsg::ResumeRefused { session_id: 4, reason: ResumeRefusal::ProfileGone, live_session: None, folder: None },

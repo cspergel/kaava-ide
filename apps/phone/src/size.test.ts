@@ -26,10 +26,10 @@ describe('the phone app, built', () => {
     expect(overBudget({ ...m, chunks: { ...m.chunks, X: BUDGETS.chunk + 1 } })).toEqual([`X ${((BUDGETS.chunk + 1) / 1000).toFixed(2)} KB > ${(BUDGETS.chunk / 1000).toFixed(2)} KB`]);
   });
 
-  it('loads the review and Peek views only when opened', () => {
-    expect(Object.keys(m.chunks).sort()).toEqual(['PeekPanel', 'ReviewPanel']);
+  it('loads the review and Peek views, and the start sheet, only when opened', () => {
+    expect(Object.keys(m.chunks).sort()).toEqual(['PeekPanel', 'ReviewPanel', 'StartSheet']);
     const first = ['index', ...m.statics.index].flatMap((c) => m.modules[c]);
-    for (const lazy of ['apps/desktop/src/state/review.ts', 'apps/desktop/src/ui/PeekScreen.ts', 'apps/phone/src/ui/ReviewPanel.tsx', 'apps/phone/src/ui/PeekPanel.tsx']) expect(first).not.toContain(lazy);
+    for (const lazy of ['apps/desktop/src/state/review.ts', 'apps/desktop/src/ui/PeekScreen.ts', 'apps/phone/src/ui/ReviewPanel.tsx', 'apps/phone/src/ui/PeekPanel.tsx', 'apps/phone/src/ui/StartSheet.tsx']) expect(first).not.toContain(lazy);
   });
 
   it("runs the desktop's own modules, from where they live, and one copy of Preact and signals", () => {

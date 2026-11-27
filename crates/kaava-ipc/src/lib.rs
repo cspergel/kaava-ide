@@ -59,3 +59,9 @@ pub mod bridge;
 pub use bridge::{
     ActRefusal, BRIDGE_STATE_CLIENT, BasedKind, BasedOn, ComposeRefusal, FEATURE_BRIDGE_ROLE, FEATURE_REMOTE_LINK, MAX_ACT_ID, MAX_REMOTE_LINK, NOT_ALLOWED_FOR_ROLE, PHONE_PROTOCOL, PcState, PhoneMsg, PhoneRefusal, PhoneServerMsg, REFUSED_BY_PC, ReviewRefusal, Role, Rule, Transport,
 };
+// Starting a session from the phone (its own block: the phone companion plan, "Decided 2026-11-27:
+// start from phone").
+pub mod phone_start;
+pub use phone_start::{
+    FEATURE_PHONE_START, MAX_PHONE_STARTS, PHONE_START_SETTING, PHONE_START_WINDOW_MS, PhoneDevice, ResumeSession, StartBinder, StartOptions, StartProfile, StartRefusal, StartResumable, StartSession, StartedFrom,
+};

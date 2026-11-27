@@ -13,8 +13,9 @@
 //   never turned into Failed, as the desktop does when its own supervisor goes.
 import type { InMsg, PcState, TransportKind } from './bridge';
 import { refusedWords, versionWords } from './bridge';
+import type { StartBinder, StartOptions, StartProfile } from './starts';
 import {
-  StatusModel, Projects, applyCollision, bannerFor, bannerWords, chipFor, checkUsage, clock as desktopClock, isReviewed, NO_COLLISIONS, parseLayout,
+  StatusModel, Projects, applyCollision, bannerFor, bannerWords, chipFor, checkUsage, clock as desktopClock, folderKey, isReviewed, NO_COLLISIONS, parseLayout,
   planRestore, queueItems, segment, sessionSignals, titleWords,
   type SavedTabs, type BannerWords, type Collisions, type Glyph, type ProjectKey, type ReviewMark, type SessionInfo, type SessionState, type StatusView, type UsageState,
 } from './shared';
@@ -45,6 +46,8 @@ interface Facts {
   title: string;
   alive: boolean;
   held: boolean;
+  /** Started or resumed from a phone: the device's name (start from phone). */
+  fromPhone?: string;
 }
 
 /** One session as the phone lists it. */
@@ -77,6 +80,12 @@ export interface PhoneSession {
    * carries `based_on { kind: state, rev }` (Task 9), so the PC refuses one on a stale view.
    */
   rev?: number;
+  /** Start from phone: the PC offers its Resume (`claude --resume <conversation>`, in `folder`). */
+  resume?: { conversation: string; folder: string };
+  /** Its own Remote Control link (Open in Claude), of the strict shape. */
+  remote?: string;
+  /** Started or resumed from a phone: the device's name. */
+  fromPhone?: string;
 }
 
 export interface ProjectLine {
@@ -86,6 +95,8 @@ export interface ProjectLine {
   counts: string;
   badge: string | null;
   label: string;
+  /** Start from phone: the PC's project (binder) whose primary folder this is, when starts are on. */
+  binder?: StartBinder;
 }
 
 export interface CollisionLine {
@@ -110,6 +121,11 @@ export interface WorkspaceView {
   /** The forecaster's words with their own labels ("from Claude Code", "est."); null until a `usage`. */
   quota: { text: string; label: string; attention: boolean; source: 'claude_code' | 'estimate' } | null;
   features: readonly string[];
+  /**
+   * Start from phone, while the PC says it is on (null: off, or not said): the profiles to offer,
+   * and the PC's projects that have no tab here (the others are on their project rows).
+   */
+  starts: { profiles: StartProfile[]; extra: StartBinder[] } | null;
 }
 
 export const tabName = (chip: number): string => `S${String(chip).padStart(2, '0')}`;
@@ -136,6 +152,11 @@ export class PhoneModel {
   /** The review the phone has open, as the supervisor sent it (checked by the review view's chunk). */
   review: { session: SessionId; raw: Record<string, unknown> } | null = null;
   reviewOpen: SessionId | null = null;
+  /** Start from phone: the PC's last options (null: none yet) and how many came on this channel. */
+  starts: StartOptions | null = null;
+  optionsRev = 0;
+  /** Each session's Remote Control link (`remote_link`, already of the strict shape). */
+  private remote = new Map<SessionId, string>();
   /** The Peek the phone has open, and its latest frame. */
   peekOpen: SessionId | null = null;
   peekFrame: { session: SessionId; screen: unknown } | null = null;
@@ -154,6 +175,9 @@ export class PhoneModel {
         }
         this.link = { kind: 'live' };
         this.lastWord = null;
+        // A new channel: the bridge counts its options from none again.
+        this.starts = null;
+        this.optionsRev = 0;
         this.pcName = m.pc_name;
         this.transport = m.transport;
         this.features = m.features;
@@ -169,7 +193,19 @@ export class PhoneModel {
         this.revs.set(m.session_id, m.rev);
         return;
       case 'pong':
-      case 'act_refused': // Task 9's: the actions' sheets say it
+      case 'act_refused': // the actions' sheets say it (phone.ts)
+      case 'start_refused':
+        return;
+      // Start from phone: the options, counted as the bridge counts them; a link; a tab it started.
+      case 'start_options':
+        this.starts = m;
+        this.optionsRev += 1;
+        return;
+      case 'remote_link':
+        this.remote.set(m.session_id, m.url);
+        return;
+      case 'phone_started':
+        this.add(m.session, now);
         return;
       case 'state': {
         const layout = parseLayout(m.layout);
@@ -187,6 +223,7 @@ export class PhoneModel {
           if (listed.has(id)) continue;
           this.facts.delete(id);
           this.marks.delete(id);
+          this.remote.delete(id);
           this.revs.delete(id);
           this.status.apply({ type: 'removed', at: now, session: id });
         }
@@ -260,7 +297,10 @@ export class PhoneModel {
     const project = this.projectsModel.add(s.cwd);
     const taken = [...this.facts.values()].filter((f) => f.project === project).map((f) => f.chip);
     const chip = chipFor(taken, s.key === undefined ? undefined : this.keptChips[s.key]);
-    this.facts.set(s.session_id, { id: s.session_id, project, key: s.key, chip, program: s.program, title: s.title, alive: s.alive, held: s.held === true });
+    this.facts.set(s.session_id, {
+      id: s.session_id, project, key: s.key, chip, program: s.program, title: s.title, alive: s.alive, held: s.held === true,
+      ...(s.started_from ? { fromPhone: s.started_from.device } : {}),
+    });
     this.status.apply({
       type: 'spawned', at: now, session: s.session_id, project, program: s.program, title: s.title,
       ...(s.alive ? {} : { ended: { code: s.exit_code, ...(s.restored?.lost ? { lost: true } : {}) } }),
@@ -305,6 +345,10 @@ export class PhoneModel {
     const banner = new Set<SessionId>();
     for (const c of this.collisionBook.values()) if (c.level !== 'merge_overlap' && c.level !== 'within_lead') for (const s of c.sessions) banner.add(s);
 
+    // Start from phone, while on: each session's Resume, each project's binder.
+    const opts = this.starts?.on ? this.starts : null;
+    const resumable = new Map((opts?.resumable ?? []).map((r) => [r.session_id, r]));
+    const binderOf = (key: ProjectKey): StartBinder | undefined => opts?.binders.find((b) => folderKey(b.folder) === key);
     const order = infos.map((p) => p.key);
     const sessions = new Map<SessionId, PhoneSession>();
     const list: PhoneSession[] = [];
@@ -319,6 +363,9 @@ export class PhoneModel {
         reviewed: isReviewed(this.marks.get(f.id)), colliding: banner.has(f.id),
         ...(at.has(f.id) ? { at: at.get(f.id)! } : {}),
         ...(this.revs.has(f.id) ? { rev: this.revs.get(f.id)! } : {}),
+        ...(resumable.has(f.id) && !f.alive ? { resume: { conversation: resumable.get(f.id)!.conversation_id, folder: resumable.get(f.id)!.folder } } : {}),
+        ...(this.remote.has(f.id) ? { remote: this.remote.get(f.id)! } : {}),
+        ...(f.fromPhone !== undefined ? { fromPhone: f.fromPhone } : {}),
       };
       sessions.set(f.id, s);
       list.push(s);
@@ -346,11 +393,15 @@ export class PhoneModel {
       lastAt: this.lastAt,
       groups,
       sessions,
-      projects: sv.rows.filter((r) => keys.has(r.project)).map((r) => ({ key: r.project, name: r.name, counts: r.counts, badge: r.badge, label: r.label })),
+      projects: sv.rows.filter((r) => keys.has(r.project)).map((r) => {
+        const binder = binderOf(r.project);
+        return { key: r.project, name: r.name, counts: r.counts, badge: r.badge, label: r.label, ...(binder ? { binder } : {}) };
+      }),
       pill: sv.pill,
       collisions,
       quota: this.usage ? segment(this.usage) : null,
       features: this.features,
+      starts: opts ? { profiles: opts.profiles, extra: opts.binders.filter((b) => !keys.has(folderKey(b.folder))) } : null,
     };
   }
 }

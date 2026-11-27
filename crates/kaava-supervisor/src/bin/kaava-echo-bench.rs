@@ -610,7 +610,11 @@ impl Bench {
                     | ServerMsg::PushChannels { .. }
                     | ServerMsg::PushRefused { .. }
                     | ServerMsg::ReviewRefused { .. }
-                    | ServerMsg::RemoteLink { .. } => {}
+                    | ServerMsg::RemoteLink { .. }
+                    // Start from phone (the phone companion plan).
+                    | ServerMsg::StartOptions(_)
+                    | ServerMsg::PhoneStarted { .. }
+                    | ServerMsg::StartRefused { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

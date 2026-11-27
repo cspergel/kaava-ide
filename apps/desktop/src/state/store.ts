@@ -263,6 +263,8 @@ export type Overlay =
   | { kind: 'profiles'; anchor: Rect }
   /** Customize → Phone and push (the phone companion plan, Part 1): its own chunk. */
   | { kind: 'push'; anchor: Rect }
+  /** Customize → Phone (the phone companion plan, start from phone): its own chunk. */
+  | { kind: 'phone'; anchor: Rect }
   /** The tab row's Split ▾: side by side, stacked, one session. */
   | { kind: 'split'; anchor: Rect }
   /** A split pane's ⋯: Watch only, Remove from split. */

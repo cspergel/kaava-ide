@@ -52,6 +52,10 @@ pub struct SessionInfo {
     /// Absent: "Your environment", the user's own, nothing added (and from an older supervisor).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<crate::TabProfile>,
+    /// ([`crate::FEATURE_PHONE_START`]) It was started or resumed from a phone: "Started from phone
+    /// (device)". Absent for every other tab (and from an older supervisor).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_from: Option<crate::phone_start::StartedFrom>,
 }
 
 /// An isolated session's worktree ([`SessionInfo::worktree`]), as Claude Code makes it:
@@ -659,6 +663,18 @@ pub enum ClientMsg {
     /// Optional: sends a test message through channel `kind`, which must be on. Answered by
     /// `push_channels` with its new status, or `push_refused`.
     PushTest { kind: crate::push::PushKind },
+    // ---- Starting a session from the phone (the phone companion plan, "Decided 2026-11-27: start from phone"; phone_start.rs) ----
+    /// Optional ([`crate::FEATURE_PHONE_START`]): answered by [`ServerMsg::StartOptions`] at once,
+    /// and again to this connection whenever the setting changes.
+    StartOptions,
+    /// Optional ([`crate::FEATURE_PHONE_START`]), from the bridge's role only: a new Claude
+    /// session in a binder's primary folder. Answered by [`ServerMsg::PhoneStarted`] or
+    /// [`ServerMsg::StartRefused`].
+    StartSession(crate::phone_start::StartSession),
+    /// Optional ([`crate::FEATURE_PHONE_START`]), from the bridge's role only: Phase 1's Resume of
+    /// an ended Claude session, exactly `claude --resume <id>`. Answered as
+    /// [`ClientMsg::StartSession`].
+    ResumeSession(crate::phone_start::ResumeSession),
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -1058,4 +1074,27 @@ pub enum ServerMsg {
     /// [`crate::bridge::remote_link_matches`] allows), at once for each known and on each change.
     /// Kaava never turns Remote Control on: a session without one has no such message.
     RemoteLink { session_id: SessionId, url: String },
+    // ---- Starting a session from the phone (FEATURE_PHONE_START; crates/kaava-ipc/src/phone_start.rs) ----
+    /// The reply to [`ClientMsg::StartOptions`], and again on each change of the setting.
+    StartOptions(crate::phone_start::StartOptions),
+    /// A tab started (or resumed: `from`, the ended tab) from a phone: the reply to
+    /// [`ClientMsg::StartSession`] or [`ClientMsg::ResumeSession`], and sent to every other client
+    /// that loaded its state (the desktop makes its tab, "Started from phone (device)").
+    PhoneStarted {
+        session: SessionInfo,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<SessionId>,
+    },
+    /// [`ClientMsg::StartSession`] or [`ClientMsg::ResumeSession`] started nothing, and why.
+    StartRefused {
+        reason: crate::phone_start::StartRefusal,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<SessionId>,
+        /// `rate_limited`: when the next start may go (Unix ms).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_at: Option<u64>,
+        /// `not_resumable`: the Resume check that refused it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume: Option<ResumeRefusal>,
+    },
 }

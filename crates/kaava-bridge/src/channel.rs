@@ -30,6 +30,12 @@ pub trait Channel: Send {
     /// The handshake is complete: only then may anything be acted on (the plan's §2.3: IK's first
     /// message can be replayed, so it carries no action).
     fn ready(&self) -> bool;
+    /// The paired device on the other end, from the bridge's own device list once the handshake
+    /// proved it (Task 6), never from the phone's words. A start from the phone needs one
+    /// (phone_start.rs): `None` refuses it.
+    fn device(&self) -> Option<kaava_ipc::PhoneDevice> {
+        None
+    }
 }
 
 /// Makes each connection's channel.
@@ -107,7 +113,18 @@ impl Channel for PlaintextChannel {
     fn ready(&self) -> bool {
         true
     }
+
+    /// The test channel's one device (no pairing exists without Task 6).
+    fn device(&self) -> Option<kaava_ipc::PhoneDevice> {
+        Some(kaava_ipc::PhoneDevice { id: TEST_DEVICE_ID.into(), name: TEST_DEVICE_NAME.into() })
+    }
 }
+
+/// TEST ONLY: the plaintext channel's device.
+#[cfg(all(feature = "test-plaintext", debug_assertions))]
+pub const TEST_DEVICE_ID: &str = "plaintext-test";
+#[cfg(all(feature = "test-plaintext", debug_assertions))]
+pub const TEST_DEVICE_NAME: &str = "Test phone";
 
 #[cfg(test)]
 mod tests {

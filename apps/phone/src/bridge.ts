@@ -15,6 +15,7 @@
 // What the phone may send as it is: bridge_allow.json's `read` messages only (the test holds it).
 // A message that is not exactly one of these, nor a `ServerMsg`, is dropped: never half-understood.
 import { parseServerMsg, type ClientMsg, type ServerMsg } from './shared';
+import { parseStartMsg, START_TYPES, type StartAct, type StartMsg } from './starts';
 
 /** The channel's major version this app speaks (§2.3: an unknown one is "Update" or "Reload"). */
 export const PHONE_PROTOCOL = 1;
@@ -36,12 +37,13 @@ export type PhoneClientMsg = { type: 'hello_phone'; v: number; app_version: stri
 /** What the phone sends through the bridge: its own messages, and the read-only subset of `ClientMsg` (§2.9). */
 export type ReadOnlyClientMsg = Extract<
   ClientMsg,
-  { type: 'list' | 'load_state' | 'watch_signals' | 'watch_reviews' | 'review_open' | 'review_close' | 'watch_collisions' | 'peek_start' | 'peek_stop' | 'watch_usage' }
+  { type: 'list' | 'load_state' | 'watch_signals' | 'watch_reviews' | 'review_open' | 'review_close' | 'watch_collisions' | 'peek_start' | 'peek_stop' | 'watch_usage' | 'watch_links' }
 >;
-export type OutMsg = PhoneClientMsg | ReadOnlyClientMsg;
+/** Start from phone's: its read, and its two acts (starts.ts). */
+export type OutMsg = PhoneClientMsg | ReadOnlyClientMsg | { type: 'start_options' } | StartAct;
 
-/** A message from the bridge: the companion's own, or the supervisor's. */
-export type InMsg = PhoneServerMsg | ServerMsg;
+/** A message from the bridge: the companion's own, start from phone's, or the supervisor's. */
+export type InMsg = PhoneServerMsg | StartMsg | ServerMsg;
 
 /**
  * The channel as the views see it: JSON text in and out, and its end. The real one (Task 6) is
@@ -104,6 +106,7 @@ export function parseInMsg(text: string): InMsg | null {
   }
   if (!isObj(m)) return null;
   if (PHONE_TYPES.includes(m.type)) return parsePhoneMsg(m);
+  if (START_TYPES.includes(m.type)) return parseStartMsg(m);
   return parseServerMsg(text);
 }
 

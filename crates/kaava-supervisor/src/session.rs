@@ -2480,6 +2480,8 @@ impl SessionManager {
         *self.worktree_unignored.lock().unwrap() = store.exec(records::worktrees_unignored).unwrap_or_default().into_iter().collect();
         // The profile each restored tab started with (its Resume and its continued shell reuse it).
         let tab_profiles = store.exec(crate::state::profiles::session_profiles).unwrap_or_default();
+        // The tabs started from a phone ("Started from phone (device)": the phone companion plan).
+        let from_phone = store.exec(crate::phone_start::started_from_all).unwrap_or_default();
         if lost + orphans > 0 {
             eprintln!("state.db: {lost} sessions were running when the last supervisor ended; {orphans} ended sessions no tab showed were removed");
         }
@@ -2496,6 +2498,7 @@ impl SessionManager {
                     here.filter(|w| w.name == *name).unwrap_or_else(|| claude_agent::worktree::info(name))
                 });
                 let profile = tab_profiles.get(&r.uuid).cloned();
+                let started_from = from_phone.get(&r.uuid).cloned();
                 let info = SessionInfo {
                     session_id: id,
                     title: format!("S{id:02} · {label}"),
@@ -2520,6 +2523,7 @@ impl SessionManager {
                     save_screen: (!r.save_screen).then_some(false),
                     worktree,
                     held: None,
+                    started_from,
                     profile,
                 };
                 if let Some((conv, cwd)) = last_links.get(info.key.as_deref().unwrap_or_default()) {
@@ -2810,6 +2814,7 @@ impl SessionManager {
             worktree: None,
             held: None,
             profile: launch.profile.clone(),
+            started_from: None,
         };
         {
             let mut map = self.sessions.lock().unwrap();
@@ -2944,6 +2949,15 @@ impl SessionManager {
         crate::profiles::choose(self.store.as_ref(), choice, cwd)
     }
 
+    /// Tab `id` was started (or resumed) from a phone (`phone_start.rs`): kept on its info from now
+    /// on, so every list says so. Its info, or `None` if it is gone.
+    pub fn set_started_from(&self, id: SessionId, from: kaava_ipc::StartedFrom) -> Option<SessionInfo> {
+        let mut map = self.sessions.lock().unwrap();
+        let s = map.get_mut(&id)?;
+        s.info.started_from = Some(from);
+        Some(s.info.clone())
+    }
+
     /// The key store, for a spawn's keys.
     pub fn secrets(&self) -> crate::profiles::StoreSecrets {
         crate::profiles::StoreSecrets(self.store.clone())
@@ -3060,7 +3074,7 @@ impl SessionManager {
             }
             None => (true, false),
         };
-        let info = SessionInfo { session_id: id, title: format!("S{id:02} · {label}"), program, alive: true, exit_code: None, cwd, key, restored: None, save_screen: None, worktree: worktree.clone(), held: None, profile: launch.profile.clone() };
+        let info = SessionInfo { session_id: id, title: format!("S{id:02} · {label}"), program, alive: true, exit_code: None, cwd, key, restored: None, save_screen: None, worktree: worktree.clone(), held: None, profile: launch.profile.clone(), started_from: None };
         {
             let mut map = self.sessions.lock().unwrap();
             // Checked under the lock `kill_all` sets it with, so `kill_all` sees every session
@@ -4246,7 +4260,7 @@ mod tests {
     use crate::signals::spinner_only;
 
     fn info(id: SessionId) -> SessionInfo {
-        SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None }
+        SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None, started_from: None }
     }
 
     /// Sessions with no process (only `alive` matters to these tests), each with `subscribers`.

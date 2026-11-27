@@ -76,6 +76,7 @@ import { rectOf } from './ui/Popover';
 import { FEATURE_BINDERS, bindersChunk, loadBinders } from './binders/lazy';
 import { FEATURE_PROFILES, profilesLink } from './profiles';
 import { pushLink } from './push';
+import { FEATURE_PHONE_START, phoneStartLink } from './phoneStart';
 
 /** The radar's Hold (its plan, Task 6): the sessions Kaava holds (the supervisor's `held`, and the user's clicks since). */
 const heldTabs = signal<ReadonlySet<SessionId>>(new Set());
@@ -339,7 +340,8 @@ function refusedResume(id: SessionId, reason: string, live?: SessionId, folder?:
 
 /** A Resume's fresh tab (D13): right after the tab it came from, shown; that one is kept, read-only,
  *  as "Before · " until dismissed. */
-function resumedTab(from: SessionId, info: SessionInfo): void {
+/** `show`: false for a Resume from the phone (the user is away: made, not shown). */
+function resumedTab(from: SessionId, info: SessionInfo, show = true): void {
   const tab = createTab(info);
   const was = tabs.get(from);
   if (was) {
@@ -351,9 +353,22 @@ function resumedTab(from: SessionId, info: SessionInfo): void {
     if (label && !label.textContent?.startsWith('Before · ')) label.textContent = `Before · ${label.textContent ?? ''}`;
     syncSessions();
   }
+  if (!show && active) return follow(tab);
   activate(tab);
   send(msg.attach(info.session_id));
   tab.view.stream();
+}
+
+/** A tab not shown, followed as a hidden one: paused when the supervisor pauses, else streamed. */
+function follow(tab: Tab): void {
+  const id = tab.view.info.session_id;
+  if (pausing()) {
+    send(msg.pause(id));
+    tab.view.pause();
+  } else {
+    send(msg.attach(id));
+    tab.view.stream();
+  }
 }
 
 /** Claude tabs' links, by session (the supervisor's `link` messages). */
@@ -774,6 +789,16 @@ function createTab(info: SessionInfo): Tab {
     wt.innerHTML = `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${BRANCH}"/></svg>`;
     wt.append(` ${info.worktree.branch}`);
     label.after(wt);
+  }
+  // Started from a phone (the phone companion plan, "Decided 2026-11-27: start from phone").
+  if (info.started_from) {
+    const ph = document.createElement('span');
+    ph.className = 'wt';
+    ph.dataset.fromPhone = '';
+    ph.title = `Started from phone (${info.started_from.device})`;
+    ph.setAttribute('aria-label', ph.title);
+    ph.textContent = 'Phone';
+    label.after(ph);
   }
   // Its launch profile, when not Your environment (the adapters plan, AP7).
   if (info.profile) {
@@ -1517,6 +1542,7 @@ function onState(m: StateMsg): void {
     if (k === AMBIENT_KEY) actions.setAmbient(storedAmbient(() => v));
   }
   // The recent folders are the supervisor's from now on (or once it has what was just sent).
+  phoneStartLink.allowed.value = m.settings.phone_start === 'on';
   const recent = m.settings.recent_folders ?? move.settings.find(([k]) => k === 'recent_folders')?.[1];
   if (recent !== undefined) {
     keptRecent = recent;
@@ -1807,6 +1833,7 @@ function onServer(m: ServerMsg): void {
       features = m.features ?? [];
       profilesLink.on = features.includes(FEATURE_PROFILES);
       pushLink.on = features.includes('push');
+      phoneStartLink.on = features.includes(FEATURE_PHONE_START);
       store.isolation.value = features.includes(FEATURE_WORKTREE);
       reviewFeatures();
       repoWatch.reset(features.includes(FEATURE_REPO));
@@ -1921,6 +1948,13 @@ function onServer(m: ServerMsg): void {
     case 'resumed':
       resumedTab(m.from, m.session);
       break;
+    case 'phone_started': {
+      // Started or resumed from the phone: its tab made, never shown by itself (the user is away).
+      if (tabs.has(m.session.session_id)) break;
+      resumedTab(m.from ?? -1, m.session, false);
+      syncSessions();
+      break;
+    }
     case 'worktree_ignore': {
       // Claude Code's worktrees show as `?? .claude/` until the repository ignores them. That is an
       // edit to the user's repository: asked, once per repository (the supervisor asks no more
@@ -2335,6 +2369,7 @@ actions.peek = peekUi;
   timelineLink.send = send;
   profilesLink.send = (m) => send(m as unknown as ClientMsg);
   pushLink.send = profilesLink.send;
+  phoneStartLink.send = (key, value) => send(msg.setSetting(key, value));
   timelineLink.theme = props.theme;
   timelineLink.avoid = avoid;
   const layer = document.createElement('div');

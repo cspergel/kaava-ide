@@ -1,0 +1,25 @@
+{
+  "about": "Start from phone's messages (the phone companion plan, 'Decided 2026-11-27: start from phone'; crates/kaava-ipc/src/phone_start.rs). client and server: the supervisor's ClientMsg and ServerMsg; phone: the phone channel's act that carries each start. tests/phone_start_contract.rs round-trips every entry; the desktop and the phone read the server side.",
+  "client": [
+    { "name": "start_options",          "json": { "type": "start_options" } },
+    { "name": "start_session",          "json": { "type": "start_session", "binder_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "device": { "id": "plaintext-test", "name": "Test phone" } } },
+    { "name": "start_session_isolated", "json": { "type": "start_session", "binder_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "profile_id": "9b2d6c1e-3f4a-4b5c-8d6e-7f8091a2b3c4", "isolated": true, "device": { "id": "plaintext-test", "name": "Test phone" } } },
+    { "name": "resume_session",         "json": { "type": "resume_session", "session_id": 4, "device": { "id": "plaintext-test", "name": "Test phone" } } }
+  ],
+  "server": [
+    { "name": "start_options_on",  "json": { "type": "start_options", "on": true,
+        "binders": [ { "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "name": "App", "folder": "C:\\work\\App", "isolate": true }, { "id": "1f0e2d3c-4b5a-4968-8776-655443322110", "name": "Notes", "folder": "C:\\work\\Notes" } ],
+        "profiles": [ { "id": "9b2d6c1e-3f4a-4b5c-8d6e-7f8091a2b3c4", "name": "DeepSeek" } ],
+        "resumable": [ { "session_id": 4, "conversation_id": "475f712f-ca6b-429a-b5e9-acf779222fa9", "folder": "C:\\work\\App" } ] } },
+    { "name": "start_options_off", "json": { "type": "start_options", "on": false, "binders": [], "profiles": [], "resumable": [] } },
+    { "name": "phone_started",     "json": { "type": "phone_started", "session": { "session_id": 7, "title": "S07 · Claude Code", "program": "claude", "alive": true, "exit_code": null, "cwd": "C:\\work\\App", "key": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab", "started_from": { "device": "Test phone", "at": 1795700000000 } } } },
+    { "name": "phone_started_resume", "json": { "type": "phone_started", "session": { "session_id": 8, "title": "S08 · Claude Code", "program": "claude", "alive": true, "exit_code": null, "cwd": "C:\\work\\App", "key": "f47ac10b-58cc-4372-a567-0e02b2c3d479", "started_from": { "device": "Test phone", "at": 1795700060000 } }, "from": 4 } },
+    { "name": "start_refused_off",          "json": { "type": "start_refused", "reason": "off" } },
+    { "name": "start_refused_rate_limited", "json": { "type": "start_refused", "reason": "rate_limited", "retry_at": 1795700600000 } },
+    { "name": "start_refused_not_resumable", "json": { "type": "start_refused", "reason": "not_resumable", "session_id": 4, "resume": "live_here" } }
+  ],
+  "phone": [
+    { "name": "act_start",  "json": { "type": "act", "id": "s1", "based_on": { "kind": "options", "rev": 1 }, "msg": { "type": "start_session", "binder_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "isolated": true } } },
+    { "name": "act_resume", "json": { "type": "act", "id": "s2", "based_on": { "kind": "state", "rev": 3 }, "msg": { "type": "resume_session", "session_id": 4 } } }
+  ]
+}

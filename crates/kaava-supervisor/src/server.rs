@@ -288,6 +288,8 @@ struct Shared {
     trigger_watch: std::sync::Mutex<Vec<(std::sync::Weak<Backlog>, u64)>>,
     /// `kaava-bridge.exe`, run only while the `phone` setting is `on` (the phone companion plan, Task 5).
     bridge: crate::bridge_host::BridgeHost,
+    /// Start from phone (phone_start.rs): the rate limit, the options' watchers, the desktops.
+    starts: crate::phone_start::Hub,
 }
 
 /// The binders' hub (their plan, Task 4), told by the manager when a session starts or is removed,
@@ -436,6 +438,10 @@ pub async fn serve_with(
     if push.is_some() {
         features.push(kaava_ipc::FEATURE_PUSH.into());
     }
+    // Start from phone (phone_start.rs): its setting and the binders live in `state.db`.
+    if manager.store().is_some() {
+        features.push(kaava_ipc::FEATURE_PHONE_START.into());
+    }
     // The phone companion's bridge: started now only if Phone was left on (off: nothing at all).
     let bridge = crate::bridge_host::BridgeHost::new(config.bridge.clone());
     if let Some(store) = manager.store()
@@ -443,7 +449,7 @@ pub async fn serve_with(
     {
         bridge.set_on(true);
     }
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, binders, push, trigger_watch: std::sync::Mutex::default(), bridge });
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, starts: crate::phone_start::Hub::default() });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -578,6 +584,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     for t in gone {
         crate::notify::Host::unwatch_triggers(&*conn.shared.manager, t);
     }
+    conn.shared.starts.forget(&conn.backlog);
     conn.backlog.finish(); // the writer sends what is left (control messages), then stops
     drop(conn);
     let _ = writer.await;
@@ -673,6 +680,8 @@ impl Conn {
             (Rule::Refused, _) => return Err(anyhow!(NO)),
             (_, ClientMsg::LoadState { client }) if client != kaava_ipc::BRIDGE_STATE_CLIENT => "desktop",
             (_, ClientMsg::ReviewApprove { seen_to: None, .. }) => "seen_to",
+            // Start from phone: only with the paired device the bridge names (phone_start.rs).
+            (_, ClientMsg::StartSession(kaava_ipc::StartSession { device, .. }) | ClientMsg::ResumeSession(kaava_ipc::ResumeSession { device, .. })) if !device.as_ref().is_some_and(kaava_ipc::PhoneDevice::valid) => "device",
             (_, ClientMsg::Compose { to, text, hold, .. }) => match kaava_ipc::bridge::bridge_compose(to, text, *hold) {
                 Ok(()) => return Ok(()),
                 Err(kaava_ipc::ComposeRefusal::OneRecipient) => "one_recipient",
@@ -753,6 +762,11 @@ impl Conn {
             }
             ClientMsg::PushKey { kind, slot, value } => self.push_reply(kind, move |p| async move { p.key(kind, slot, value).await })?,
             ClientMsg::PushTest { kind } => self.push_reply(kind, move |p| async move { p.test(kind).await })?,
+            // Start from phone (phone_start.rs): its own block. The options to anyone who asks (off:
+            // nothing); the two starts from the bridge's role only, through the spawn paths' own checks.
+            ClientMsg::StartOptions => self.start_options(),
+            ClientMsg::StartSession(req) => self.phone_start(move |m, l, now| crate::phone_start::start(m, l, req, now))?,
+            ClientMsg::ResumeSession(req) => self.phone_start(move |m, l, now| crate::phone_start::resume(m, l, req, now))?,
             // Launch profiles and the key store (the adapters plan, §4; FEATURE_PROFILES): each on the
             // blocking pool (the state thread, DPAPI), its replies in order. A key's value is in
             // `SecretSet` only, and dropped (zeroed) once wrapped.
@@ -868,6 +882,10 @@ impl Conn {
                 let store = Arc::clone(manager.store().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))?);
                 self.state_client = true;
                 self.client = Some(client.clone());
+                // A desktop (not the bridge): told of each start from the phone, to make its tab.
+                if self.role.is_none() {
+                    self.shared.starts.desktop(&self.backlog);
+                }
                 let backlog = Arc::clone(&self.backlog);
                 tokio::spawn(async move {
                     let reply = match store.exec_async(move |db| records::load_state(db, &client)).await {
@@ -909,7 +927,13 @@ impl Conn {
                     let mode = serde_json::from_value(serde_json::Value::String(value.clone()))?;
                     manager.set_restore_mode(mode);
                 }
+                let phone_start = key == kaava_ipc::PHONE_START_SETTING;
                 self.store()?.submit(move |db| log_failure("a setting", records::set_setting(db, &key, &value)));
+                // "Allow starting sessions from my phone" changed: each phone that asked is told at
+                // once (after the write: the state thread works in order).
+                if phone_start {
+                    self.start_options_to_watchers();
+                }
             }
             ClientMsg::SetSaveScreen { session_id, on } => {
                 self.store()?;
@@ -1195,6 +1219,56 @@ impl Conn {
         Ok(())
     }
 
+    /// `start_options`: answered now (off the runtime: the Resume checks read Claude's folder), and
+    /// again on each change of the setting while the connection lasts.
+    fn start_options(&self) {
+        self.shared.starts.watch(&self.backlog);
+        let (manager, backlog) = (Arc::clone(&self.shared.manager), Arc::clone(&self.backlog));
+        tokio::spawn(async move {
+            if let Ok(m) = tokio::task::spawn_blocking(move || crate::phone_start::options(&manager)).await {
+                backlog.send(m);
+            }
+        });
+    }
+
+    /// The setting changed: fresh options to every connection that asked.
+    fn start_options_to_watchers(&self) {
+        let watchers = self.shared.starts.watchers();
+        if watchers.is_empty() {
+            return;
+        }
+        let manager = Arc::clone(&self.shared.manager);
+        tokio::spawn(async move {
+            if let Ok(m) = tokio::task::spawn_blocking(move || crate::phone_start::options(&manager)).await {
+                for b in watchers {
+                    b.send(m.clone());
+                }
+            }
+        });
+    }
+
+    /// A start from the phone: the bridge's role only (`role_allows` has checked its device), under
+    /// a spawn's guard, off the runtime. The reply to this connection; a tab started, to every desktop.
+    fn phone_start(&self, work: impl FnOnce(&SessionManager, &crate::phone_start::Limiter, u64) -> ServerMsg + Send + 'static) -> Result<()> {
+        if self.role != Some(kaava_ipc::Role::Bridge) {
+            bail!("a start from the phone comes through the bridge only");
+        }
+        let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
+        let (shared, backlog) = (Arc::clone(&self.shared), Arc::clone(&self.backlog));
+        tokio::spawn(async move {
+            let s = Arc::clone(&shared);
+            let now = crate::agents::claude::clock::now_ms();
+            let reply = tokio::task::spawn_blocking(move || work(&s.manager, &s.starts.limiter, now)).await;
+            drop(guard);
+            let reply = reply.unwrap_or(ServerMsg::StartRefused { reason: kaava_ipc::StartRefusal::Failed, session_id: None, retry_at: None, resume: None });
+            if crate::phone_start::started(&reply).is_some() {
+                shared.starts.tell_desktops(&reply, &backlog);
+            }
+            backlog.send(reply);
+        });
+        Ok(())
+    }
+
     /// `watch_triggers`: once per connection; dropped with it.
     fn watch_triggers(&self) {
         let mut w = self.shared.trigger_watch.lock().unwrap();
@@ -1475,7 +1549,7 @@ mod tests {
     /// A lane of live session `id` in `backlog`, starting with its `Attached` and empty replay.
     fn opened(backlog: &Backlog, id: u32) -> Arc<Lane> {
         let lane = Lane::new(u64::from(id), id);
-        let info = SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None };
+        let info = SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None, started_from: None };
         backlog.open(&lane, info, 0, encode_output(id, b""));
         lane
     }

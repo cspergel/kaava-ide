@@ -126,9 +126,10 @@ fn variant(m: &ClientMsg) -> usize {
         M::StatuslineSnippet => 50, M::WatchPlan { .. } => 51, M::UnwatchPlan { .. } => 52, M::PlanVersion { .. } => 53, M::Interrupt { .. } => 54, M::SetHold { .. } => 55, M::IsolateCheck { .. } => 56, M::Isolate { .. } => 57, M::TimelineKeeps { .. } => 58, M::SetTimelineKeeps { .. } => 59,
         M::WatchBinders => 60, M::SaveBinder { .. } => 61, M::SetBinderOpen { .. } => 62, M::MoveTab { .. } => 63, M::ForgetBinder { .. } => 64, M::WatchWorktrees { .. } => 65, M::UnwatchWorktrees { .. } => 66, M::Profiles => 67, M::ProfileSave { .. } => 68, M::ProfileDelete { .. } => 69,
         M::ProjectProfile { .. } => 70, M::SecretSet { .. } => 71, M::SecretDelete { .. } => 72, M::ProfileTemplates => 73, M::ProfileFolder { .. } => 74, M::WatchTriggers => 75, M::PushChannels => 76, M::PushSave { .. } => 77, M::PushKey { .. } => 78, M::PushTest { .. } => 79,
+        M::StartOptions => 80, M::StartSession(_) => 81, M::ResumeSession(_) => 82,
     }
 }
-const VARIANTS: usize = 80;
+const VARIANTS: usize = 83;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {
@@ -160,10 +161,11 @@ fn the_allow_list_holds_every_variant_and_only_the_plans_subset_is_allowed() {
         list.iter().filter(|(_, got)| *got == r).map(|(m, _)| serde_json::to_value(m).unwrap()["type"].as_str().unwrap().to_owned()).collect()
     };
     // §2.9's table, by name: a change to the list is a change to the plan.
-    let reads = ["list", "load_state", "watch_signals", "watch_links", "watch_spy", "spy_detail", "watch_reviews", "review_open", "review_close", "watch_collisions", "touched_files", "peek_start", "peek_stop", "watch_usage", "watch_triggers"];
+    let reads = ["list", "load_state", "watch_signals", "watch_links", "watch_spy", "spy_detail", "watch_reviews", "review_open", "review_close", "watch_collisions", "touched_files", "peek_start", "peek_stop", "watch_usage", "watch_triggers", "start_options"];
     assert_eq!(named(Rule::Read), reads.map(String::from).into_iter().collect());
-    assert_eq!(named(Rule::Act), ["review_approve", "interrupt", "set_hold", "compose", "cancel_held"].map(String::from).into_iter().collect());
-    for refused in ["hello", "attach", "input", "resize", "focus", "pause", "resume", "spawn", "kill", "shutdown", "send_held", "collision_dismiss", "set_setting", "save_layout", "clear_saved", "isolate", "push_key", "secret_set"] {
+    // Start from phone's two (the plan's "Decided 2026-11-27: start from phone"): through the supervisor's own checks.
+    assert_eq!(named(Rule::Act), ["review_approve", "interrupt", "set_hold", "compose", "cancel_held", "start_session", "resume_session"].map(String::from).into_iter().collect());
+    for refused in ["hello", "attach", "input", "resize", "focus", "pause", "resume", "spawn", "spawn_isolated", "resume_agent", "resume_check", "reopen", "isolate", "kill", "shutdown", "send_held", "collision_dismiss", "set_setting", "save_layout", "clear_saved", "isolate", "push_key", "secret_set"] {
         assert!(named(Rule::Refused).contains(refused), "{refused}");
     }
 }
