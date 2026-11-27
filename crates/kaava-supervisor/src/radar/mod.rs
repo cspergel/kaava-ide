@@ -110,6 +110,9 @@ struct State {
     runs: u64,
     wakes: u64,
     messages: u64,
+    /// The thread is in its wait, and the timer it armed (tests' probe: what it owes, gate X2).
+    parked: bool,
+    armed: Option<Duration>,
 }
 
 /// The radar (see the module docs).
@@ -457,19 +460,20 @@ fn run(me: &Weak<Radar>) {
                 }
             }
         }
-        let st = radar.lock();
+        let mut st = radar.lock();
         if st.stop {
             return;
         }
         // A feed's change since the unlock is not missed: it set `changed` under the lock.
         let pending = st.changed && next.is_none();
-        let st = match next {
-            _ if pending => st,
-            Some(d) if d.is_zero() => st,
+        let parks = !pending && next.is_none_or(|d| !d.is_zero());
+        (st.parked, st.armed) = (parks, next);
+        let mut st = match next {
+            _ if !parks => st,
             Some(d) => radar.wake.wait_timeout(st, d).map(|r| r.0).unwrap_or_else(|e| e.into_inner().0),
             None => radar.wake.wait(st).unwrap_or_else(|e| e.into_inner()),
         };
-        let mut st = st;
+        st.parked = false;
         st.wakes += 1;
         drop(st);
         drop(radar); // the thread holds the radar only while it works
@@ -855,6 +859,23 @@ mod tests {
         radar.stop();
     }
 
+    /// Waits (at most 3 s) until the radar's thread owes nothing: in its wait, with no run held back
+    /// for [`RUN_EVERY`] (a feed's change lands that late: a quiet stretch shorter than it is no
+    /// proof) and no Spy read to look at. Its wakes then, and the one timer it armed.
+    fn settled(radar: &Radar) -> (u64, Option<Duration>) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            {
+                let st = radar.lock();
+                if st.parked && !st.changed && !st.reread {
+                    return (st.wakes, st.armed);
+                }
+            }
+            assert!(Instant::now() < deadline, "the thread never settled");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// No idle cost: the Spy's reads wake the radar only while a change is held for them; a held
     /// change arms its bound and nothing else (no polling); with nothing pending, no timer at all.
     #[test]
@@ -862,18 +883,8 @@ mod tests {
         let (radar, now, _b) = world();
         let spy = fake_spy(&radar);
         pair(&radar, "busy");
-        let settled = |radar: &Arc<Radar>| {
-            let deadline = Instant::now() + Duration::from_secs(3);
-            loop {
-                let w = radar.counts().1;
-                std::thread::sleep(Duration::from_millis(300));
-                if radar.counts().1 == w {
-                    return w;
-                }
-                assert!(Instant::now() < deadline, "the thread never settled");
-            }
-        };
-        let w = settled(&radar);
+        let (w, armed) = settled(&radar);
+        assert_eq!(armed, None, "a timer with nothing pending");
         for _ in 0..200 {
             radar.spy_read();
         }
@@ -886,7 +897,8 @@ mod tests {
         now.store(1_000_000 + disk::SETTLE, Ordering::SeqCst);
         radar.activity(2, Some("idle"));
         until_disk(&radar, |c| c.2 == 1);
-        let w = settled(&radar);
+        let (w, armed) = settled(&radar);
+        assert_eq!(armed, Some(Duration::from_millis(disk::BOUND - disk::SETTLE)), "a held change's one timer: its bound");
         std::thread::sleep(Duration::from_millis(1_000));
         assert_eq!(radar.counts().1, w, "the thread polled while a change was held");
         // Judged (the Spy read past it): nothing pending, no timer, and the Spy's reads cost nothing.
@@ -894,7 +906,8 @@ mod tests {
         radar.spy_read();
         until_disk(&radar, |c| c.0 == 1);
         assert_eq!(radar.lock().disk.next(), None);
-        let w = settled(&radar);
+        let (w, armed) = settled(&radar);
+        assert_eq!(armed, None, "a timer with nothing pending");
         let asked = spy.lock().unwrap().1;
         for _ in 0..200 {
             radar.spy_read();
