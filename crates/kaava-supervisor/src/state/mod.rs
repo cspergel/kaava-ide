@@ -16,6 +16,7 @@ pub mod expiry;
 pub mod guard;
 pub mod keys;
 pub mod policy;
+pub mod profiles;
 pub mod records;
 pub mod restore;
 pub mod saver;

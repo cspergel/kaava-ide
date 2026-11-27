@@ -55,6 +55,8 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0006_usage.sql"),
     // Project binders (their plan, Task 1): file 0007, step 6.
     include_str!("migrations/0007_binders.sql"),
+    // Launch profiles (the adapters plan, Task B1): file 0008, step 7.
+    include_str!("migrations/0008_profiles.sql"),
 ];
 
 /// The schema version this code writes.
@@ -392,9 +394,9 @@ mod tests {
         let (mut db, opened) = open(dir.path());
         assert_eq!(opened, Opened { created: true, version: LATEST, migrated_from: Some(0), ..Opened::default() });
         // 2: the timeline; 3: the review marks; 4: the plan versions (0005); 5: the usage counts (0006);
-        // 6: the project binders (0007).
-        assert_eq!(LATEST, 6);
-        assert_eq!(pragma::<u32>(&mut db, "user_version"), 6);
+        // 6: the project binders (0007); 7: the launch profiles (0008).
+        assert_eq!(LATEST, 7);
+        assert_eq!(pragma::<u32>(&mut db, "user_version"), 7);
         assert_eq!(pragma::<String>(&mut db, "journal_mode"), "wal");
         assert_eq!(pragma::<i64>(&mut db, "secure_delete"), 1, "deleted rows must be zeroed");
         assert_eq!(pragma::<i64>(&mut db, "auto_vacuum"), 2, "incremental");
@@ -405,7 +407,7 @@ mod tests {
         let tables: Vec<String> =
             db.conn().prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         // sqlite_sequence: SQLite's own, for keys' AUTOINCREMENT (a key id is never reused).
-        assert_eq!(tables, ["agent_links", "binder_roots", "binders", "keys", "layouts", "plan_versions", "projects", "reviews", "sessions", "settings", "snapshots", "sqlite_sequence", "tabs", "timeline_frames", "timeline_git", "usage_buckets", "usage_events", "usage_files", "usage_kaava", "windows"]);
+        assert_eq!(tables, ["agent_links", "binder_roots", "binders", "keys", "layouts", "plan_versions", "profiles", "project_profiles", "projects", "reviews", "sessions", "settings", "snapshots", "sqlite_sequence", "tabs", "timeline_frames", "timeline_git", "usage_buckets", "usage_events", "usage_files", "usage_kaava", "windows"]);
     }
 
     #[test]

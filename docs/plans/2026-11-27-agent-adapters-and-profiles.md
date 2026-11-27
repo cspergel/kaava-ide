@@ -302,6 +302,42 @@ As the radar plan (§5): scratch state and agent homes (`KAAVA_TEST=1`, `KAAVA_C
 **Tests:** the default profile returns the block unchanged (P2); set, unset, case-insensitive names; refused names; a secret reference without its secret refuses the spawn with the profile's name ("OpenRouter's key is missing"), never starts the agent without it.
 **Mutants:** `set` appended instead of replacing (two `Path`-like entries); `unset` ignored; the default profile adding `TERM_PROGRAM` twice. **1.25 h.**
 
+**As built (B1, lane AP-B):**
+- **The model** is `kaava_ipc::profiles::Profile { id, name, agent, set: [ProfileVar { name, value? , secret_id? }], unset, used_by, overridden }` (the wire's and the store's), with `YOUR_ENVIRONMENT = "default"` meaning no profile. `agent` is one of `claude`, `codex`, `qwen`, `opencode`, `shell`; it picks warnings and templates only, and any tab may use any profile.
+- **The merge**, `environment::apply(user, Option<&Profile>, &dyn Unseal) -> Applied { env, secrets }`, is pure apart from the `Unseal`:
+  - `None` returns the block untouched.
+  - Every key is unsealed first, so a refused spawn merges nothing. A key that does not unseal refuses the spawn with "OpenRouter's key is missing" or "… can't be read on this sign-in". The agent is never started without it.
+  - Then a user entry is removed if its name, compared without case, is unset or set, and the set entries are appended. A replaced user value is zeroed.
+- **`SecretValue`** zeroes itself on drop, and its `Debug` shows nothing. `zero_env` zeroes an environment's values in place, through `OsString::into_encoded_bytes`, so no copy is made.
+- **`environment::validate`** checks a profile:
+  - a Windows name of 1 to 128 bytes, with no `=`, no control character and no space at either end;
+  - no name twice, compared without case, and no name both set and removed;
+  - each variable has a value or a key, not both, and a value has no NUL and is at most 8 KB;
+  - at most 64 variables;
+  - the reserved names: `PATH`, `PATHEXT`, `SystemRoot`, `ComSpec`, `USERPROFILE`, `TEMP`, `TMP`; also `TERM_PROGRAM`, `TERM_PROGRAM_VERSION` and `COLORTERM`, which `pty.rs` sets; and `KAAVA_*`, which picks the programs a tab runs;
+  - AC §3.1: an `ANTHROPIC_BASE_URL` whose host is not `anthropic.com` or a host under it is refused (`sign_in_to_host`) unless `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` is set too.
+
+  A refusal names variables, never a value.
+- **`programs::spawn_spec_profiled`** (and `resume_spec_profiled`) resolves the program from the user's own environment, then applies the profile. A profile never changes which program starts, its arguments or its folder. `spawn_spec` is this with no profile, so E14 is unchanged.
+- **The store** is migration `0008_profiles.sql` (step 7):
+  - `profiles(id, name, agent, set_json, unset_json, created_at, updated_at)`;
+  - `project_profiles(project, profile_id → profiles ON DELETE CASCADE)`, keyed by the folder as `projects.path` is;
+  - `sessions.profile_id` and `profile_name`, with no foreign key, so a deleted profile's tabs still name it.
+
+  `state/profiles.rs` holds `list`, `get`, `save` (a new UUID for an empty id; at most 64 profiles), `delete`, `project_default`, `set_project_default`, `project_defaults`, `session_profile` and `session_profile_of`.
+- **Tests:** the default returns the block unchanged; set, unset, case and a second spelling; a name added; a missing key and an unreadable key refuse; zeroing; validation and its limits, at the limit and one past; the sign-in rule over six hosts; the profiled spec against the spec built before any profile code; the store's round trip, its bound and the cascade.
+- **Mutants, all killed:**
+  - `set` appended instead of replacing;
+  - `unset` ignored;
+  - the default profile adding `TERM_PROGRAM`;
+  - a missing key starting the agent without it;
+  - names compared with case;
+  - reserved names allowed;
+  - the sign-in rule off;
+  - Anthropic's host matched by "contains";
+  - the profiled spec adding an argument. This one first **survived**: the test compared against `spawn_spec`, which runs the same code. It now compares against the spec built before any profile code;
+  - the cascade dropped.
+
 #### Task B2: The key store and the redactor
 **Files:** `state/secrets.rs`, `state/redact.rs`; the snapshot saver, `timeline/store.rs`, the brief and the log writer pass through the redactor; `pty.rs` zeroes the block after the spawn.
 **Tests:** P4, P12; a secret survives a relaunch and a day-key expiry; a second Windows profile (the counting `Wrap` failing to unwrap) gives "the key can't be read on this sign-in" and refuses the spawn.
