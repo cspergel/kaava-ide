@@ -394,9 +394,10 @@
   position: fixed; z-index: 40; background: var(--k-surface-3); border: 1px solid var(--k-border-default);
   border-radius: var(--k-radius-lg); box-shadow: var(--hl), var(--k-shadow-3); padding: var(--k-space-3); color: var(--k-text-primary);
   /* Inside the window at any size (Popover.tsx `place`): under its trigger, no taller than the room
-     down to 8 px above the window's bottom (scrolling inside), no wider than the room beside it. */
+     down to 8 px above the window's bottom (scrolling inside), no wider than the room beside it,
+     and never scrolled sideways: its rows fit that width (Start's wrap, start.css). */
   top: var(--pop-y, auto); max-height: calc(100vh - var(--pop-y, 8px) - 8px); max-width: calc(100vw - var(--pop-x, 8px) - 8px);
-  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
 }
 .pop:focus { outline: none; }
 .menu { width: 300px; display: grid; gap: var(--k-space-1); }

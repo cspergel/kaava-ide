@@ -3,11 +3,15 @@
 // opens. A chip fills To (the project's lead tab), Mode and the text, the caret where the user's
 // words go; nothing is sent until Enter. "Start a new Claude tab for this" (MC7) starts a plain
 // Claude tab on the click, exactly as the + menu does, and makes it the message's recipient.
+// Each row is two lines that wrap (start.css): never clipped, never scrolled sideways, its whole
+// text in its `title` too.
 import type { JSX } from 'preact';
 import { fill, PLAYBOOKS } from '../state/playbooks';
 import { MODE_LABEL } from '../state/composeLogic';
 import type { Actions, Rect, Store } from '../state/store';
 import { Popover, type CloseReason } from './Popover';
+import { adoptCss } from './adopt-css';
+import css from './start.css?inline';
 
 interface Props {
   store: Store;
@@ -18,30 +22,34 @@ interface Props {
 
 export function Start({ store, actions, anchor, onClose }: Props): JSX.Element {
   const c = store.composer;
+  adoptCss('start', css);
   return (
     <Popover anchor={anchor} up role="menu" label="Start" class="menu start" trigger="start" onClose={onClose}>
-      {PLAYBOOKS.map((p) => (
-        <button
-          type="button"
-          role="menuitem"
-          class="menu-row"
-          key={p.id}
-          onClick={() => {
-            c.play({ mode: p.mode, ...fill(p) });
-            onClose('done');
-          }}
-        >
-          <span class="lbl">{p.label}</span>
-          <span class="hint">
-            {MODE_LABEL[p.mode]} · suits /effort {p.effort}
-          </span>
-        </button>
-      ))}
+      {PLAYBOOKS.map((p) => {
+        const hint = `${MODE_LABEL[p.mode]} · suits /effort ${p.effort}`;
+        return (
+          <button
+            type="button"
+            role="menuitem"
+            class="menu-row"
+            key={p.id}
+            title={`${p.label}: ${hint}`}
+            onClick={() => {
+              c.play({ mode: p.mode, ...fill(p) });
+              onClose('done');
+            }}
+          >
+            <span class="lbl">{p.label}</span>
+            <span class="hint">{hint}</span>
+          </button>
+        );
+      })}
       <div class="menu-sep" />
       <button
         type="button"
         role="menuitem"
         class="menu-row"
+        title="Start a new Claude tab for this: sends once it is ready"
         onClick={() => {
           c.newTab(() => actions.spawn('claude'));
           onClose('done');

@@ -2,6 +2,8 @@
 // Start (the controller plan, M1.4): the five one-step playbooks fill the composer and send
 // nothing; "Start a new Claude tab for this" starts a plain Claude tab on the click and sends to it
 // only on the user's Enter, held by the supervisor until it is linked and Idle.
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ComposeClientMsg } from '../compose';
 import { fill, PLAYBOOKS } from '../state/playbooks';
@@ -62,6 +64,23 @@ describe('Start', () => {
     w.store.composer.summon();
     const items = await openStart(root);
     expect(items.map((i) => text(i.querySelector('.lbl')))).toEqual(['Build a feature', 'Fix an issue', 'Refactor', 'Plan & delegate', 'Review & QA', 'Start a new Claude tab for this']);
+  });
+
+  it('names each row whole in its title, and brings its own CSS (the rows wrap: start.css)', async () => {
+    const { w, root } = setup();
+    w.store.composer.summon();
+    const items = await openStart(root);
+    expect(items.map((i) => i.title)).toEqual([
+      'Build a feature: Delegate · suits /effort medium',
+      'Fix an issue: Plan first · suits /effort high',
+      'Refactor: Plan first · suits /effort medium',
+      'Plan & delegate: Delegate · suits /effort high',
+      'Review & QA: Review · suits /effort low',
+      'Start a new Claude tab for this: sends once it is ready',
+    ]);
+    for (const i of items) expect(i.title.endsWith(text(i.querySelector('.hint'))), i.title).toBe(true);
+    expect(document.querySelector('style[data-kaava="start"]'), 'adopted, as a lazy chunk must (adopt-css.ts)').not.toBeNull();
+    expect(readFileSync(path.join((import.meta as unknown as { dirname: string }).dirname, 'Start.tsx'), 'utf8')).toContain("import css from './start.css?inline';");
   });
 
   it('fills To with the lead tab, the Mode and the text, the caret at the words, and sends nothing', async () => {
