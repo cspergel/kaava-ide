@@ -1,0 +1,20 @@
+{
+  "words": [
+    { "project": "App", "chip": 2, "kind": "done", "body": "App · S02 Done", "desktop": true },
+    { "project": "App", "chip": 3, "kind": "needsYou", "body": "App · S03 needs you", "desktop": true },
+    { "project": "DippMe", "chip": 12, "kind": "done", "body": "DippMe · S12 Done", "desktop": true },
+    { "project": "Sessions", "chip": 1, "kind": "needsYou", "body": "Sessions · S01 needs you", "desktop": true },
+    { "project": "App", "chip": 4, "kind": "failed", "body": "App · S04 failed", "desktop": false },
+    { "project": "App", "kind": "done", "body": "App · a tab Done", "desktop": false }
+  ],
+  "folders": [
+    { "folder": "C:\\Work\\DippMe", "name": "DippMe" },
+    { "folder": "C:/Work/App/", "name": "App" },
+    { "folder": "C:\\Work\\\\Shop\\\\", "name": "Shop" },
+    { "folder": "C:\\", "name": "C:\\" },
+    { "folder": "d:", "name": "d:\\" },
+    { "folder": "\\\\server\\share\\Proj", "name": "Proj" },
+    { "folder": null, "name": "Sessions" },
+    { "folder": "  ", "name": "Sessions" }
+  ]
+}

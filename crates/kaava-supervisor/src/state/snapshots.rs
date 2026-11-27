@@ -120,7 +120,9 @@ pub fn store(db: &mut Db, uuid: &str, snap: &Snapshot) -> Result<Saved> {
         return Ok(Saved { raw: snap.stream.len(), stored: 0, dropped: 0, written: false });
     }
     let now = db.now_ms();
-    let compressed = zstd::bulk::compress(&snap.stream, ZSTD_LEVEL).context("compress a screen")?;
+    // Live tabs' keys masked first (AP11): a shell that printed its environment saves no key.
+    let stream = super::redact::global().scrub(&snap.stream);
+    let compressed = zstd::bulk::compress(&stream, ZSTD_LEVEL).context("compress a screen")?;
     let id = aad_id(uuid, snap.cols, snap.rows, snap.stream_offset, snap.kitty_flags, snap.alt_screen, snap.width_table);
     let sealed = db.seal(Kind::Snapshot, FORMAT, &id, &compressed)?;
     let stored = sealed.record.len();

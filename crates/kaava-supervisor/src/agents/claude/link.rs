@@ -29,13 +29,8 @@ pub enum State {
     NotLinked,
 }
 
-/// A change of a tab's link, to report.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Change {
-    /// Linked to `id`; `new_conversation`: an id it did not have just before (a new row).
-    Linked { id: String, cwd: Option<String>, new_conversation: bool },
-    NotLinked,
-}
+/// A change of a tab's link, to report: the neutral linker's (`agents::link`, Task A3).
+pub use crate::agents::link::Change;
 
 /// One Claude tab's link.
 #[derive(Debug, Clone)]

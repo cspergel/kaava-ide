@@ -117,7 +117,7 @@ pub fn spy_changed(manager: &Arc<SessionManager>, hub: &Arc<marks::Hub>, id: Ses
         return;
     }
     let Some(facts) = manager.review_facts(id) else { return };
-    if facts.program != Some(Program::Claude) {
+    if !facts.program.and_then(crate::agents::for_program).is_some_and(|a| a.caps().transcript) {
         return;
     }
     let cp = hub.checkpoint(id);

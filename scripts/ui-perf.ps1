@@ -98,7 +98,8 @@
              same load, one project per folder), the shown binder switched every 10 s
     idlewake Phase 1's E2: idle's 9 shells; the scratch supervisor's context switches a second over
              -IdleWakeSeconds, from Windows' own per-thread counters (Thread\Context Switches/sec,
-             read raw, with Thread\ID Thread and ID Process: only this run's supervisor)
+             read raw, with Thread\ID Thread and ID Process: only this run's supervisor), in all
+             and per thread name (GetThreadDescription; an unnamed thread by its start, ?module+0x..)
   Every run's WebView2 profile is new, but its GPU caches (the shaders and pipelines compiled) are
   carried over from the bin's previous run (-GpuCache warm, the default; see Copy-GpuCache), as in
   a profile that has run Kaava before; -GpuCache cold measures a new profile's first launch.
@@ -444,6 +445,39 @@ public static System.IntPtr WindowOnAMonitor(uint pid) {
 
 public static bool OnAMonitor(uint pid) { return WindowOnAMonitor(pid) != System.IntPtr.Zero; }
 '@
+# idlewake: a supervisor thread's name, read-only. The name it was given (std::thread::Builder::name
+# sets the thread's description), else where it started: `?<module>+0x<offset>` (an unnamed Rust
+# thread starts in kaava-supervisor.exe, a Windows pool thread in ntdll.dll), else empty.
+Add-Type -Namespace UiPerf -Name Threads -ErrorAction SilentlyContinue -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] struct MBI { public System.IntPtr BaseAddress, AllocationBase; public uint AllocationProtect; public System.IntPtr RegionSize; public uint State, Protect, Type; }
+[DllImport("kernel32.dll")] static extern System.IntPtr OpenThread(uint access, bool inherit, uint tid);
+[DllImport("kernel32.dll")] static extern bool CloseHandle(System.IntPtr h);
+[DllImport("kernel32.dll")] static extern int GetThreadDescription(System.IntPtr h, out System.IntPtr desc);
+[DllImport("kernel32.dll")] static extern System.IntPtr LocalFree(System.IntPtr p);
+[DllImport("kernel32.dll")] static extern System.IntPtr VirtualQueryEx(System.IntPtr proc, System.IntPtr addr, out MBI info, System.IntPtr len);
+[DllImport("ntdll.dll")] static extern int NtQueryInformationThread(System.IntPtr h, int cls, out System.IntPtr info, int len, System.IntPtr retLen);
+[DllImport("psapi.dll", CharSet = CharSet.Unicode)] static extern uint GetMappedFileNameW(System.IntPtr proc, System.IntPtr addr, System.Text.StringBuilder name, uint size);
+public static string Name(uint tid, System.IntPtr proc) {
+  // THREAD_QUERY_LIMITED_INFORMATION for the description; THREAD_QUERY_INFORMATION for the start.
+  System.IntPtr h = OpenThread(0x0800 | 0x0040, false, tid);
+  if (h == System.IntPtr.Zero) h = OpenThread(0x0800, false, tid);
+  if (h == System.IntPtr.Zero) return "";
+  try {
+    System.IntPtr d;
+    if (GetThreadDescription(h, out d) >= 0 && d != System.IntPtr.Zero) {
+      string s = Marshal.PtrToStringUni(d); LocalFree(d);
+      if (!string.IsNullOrEmpty(s)) return s;
+    }
+    System.IntPtr start;
+    // ThreadQuerySetWin32StartAddress
+    if (NtQueryInformationThread(h, 9, out start, System.IntPtr.Size, System.IntPtr.Zero) != 0 || start == System.IntPtr.Zero) return "";
+    var file = new System.Text.StringBuilder(1024);
+    MBI m;
+    if (proc == System.IntPtr.Zero || GetMappedFileNameW(proc, start, file, 1024) == 0 || VirtualQueryEx(proc, start, out m, (System.IntPtr)Marshal.SizeOf(typeof(MBI))) == System.IntPtr.Zero) return "?0x" + start.ToString("x");
+    return "?" + System.IO.Path.GetFileName(file.ToString()) + "+0x" + (start.ToInt64() - m.AllocationBase.ToInt64()).ToString("x");
+  } finally { CloseHandle(h); }
+}
+'@
 # Physical pixels, as the window itself uses (per-monitor aware v2).
 [void][UiPerf.User32]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))
 
@@ -616,17 +650,20 @@ $loads = @{
 # The context switches so far of each thread of the supervisor `$supPid` (thread id -> raw count),
 # from Windows' own Thread counters: the same data as Get-Counter
 # '\Thread(kaava-supervisor*)\Context Switches/sec', read raw. Only that process's threads, by
-# ID Process: the user's own supervisor has the same name.
-function Get-SupervisorSwitches([int]$supPid) {
+# ID Process: the user's own supervisor has the same name. With each thread's name (thread id ->
+# UiPerf.Threads::Name), so ui-perf-lib switchRate reports the switches per thread.
+function Get-SupervisorSwitches($sup) {
   $data = (New-Object Diagnostics.PerformanceCounterCategory 'Thread').ReadCategory()
   $cs = $data['Context Switches/sec']; $tid = $data['ID Thread']; $owner = $data['ID Process']
-  $out = @{}
+  $out = @{}; $names = @{}
   foreach ($name in @($cs.Keys)) {
     if (-not "$name".StartsWith('kaava-supervisor')) { continue }
-    if ($owner[$name].RawValue -ne $supPid) { continue }
-    $out["$($tid[$name].RawValue)"] = $cs[$name].RawValue
+    if ($owner[$name].RawValue -ne $sup.Id) { continue }
+    $id = [uint32]$tid[$name].RawValue
+    $out["$id"] = $cs[$name].RawValue
+    $names["$id"] = [UiPerf.Threads]::Name($id, $sup.Handle)
   }
-  return $out
+  return @{ threads = $out; names = $names }
 }
 
 # The signals case's Claude: kaava-loadgen of the tool bin copied as claude-signals.exe, which
@@ -658,8 +695,21 @@ function New-CollideRepo([string]$run) {
 function Start-ScratchSupervisor([string]$binDir, [string]$state, [string]$claude = $ClaudePath) {
   $env:KAAVA_STATE_DIR = $state
   if ($claude) { $env:KAAVA_CLAUDE_PATH = $claude }
+  # The run measures its own load, not the PC's: unless the case gives it a Claude folder of its
+  # own, the supervisor gets an empty one (projects\ and sessions\ in it, as in a real one, so the
+  # usage service and the Claude link watch their folders rather than poll for them), never the
+  # user's ~\.claude, where every other Claude Code session's transcript writes
+  # would wake it (the 4a11aae round's idlewake: the usage service and its watch; 2.5 to 6.7
+  # switches a second with a few agents at work).
+  $quiet = $null
+  if (-not $env:KAAVA_CLAUDE_CONFIG_DIR) {
+    $quiet = Join-Path (Split-Path -Parent $state) 'claude-quiet'
+    New-Item -ItemType Directory -Force (Join-Path $quiet 'projects'), (Join-Path $quiet 'sessions') | Out-Null
+    $env:KAAVA_CLAUDE_CONFIG_DIR = $quiet
+  }
   # Its output in the state folder: its open line is E4's open, migrate and unwrap time.
   $sup = Start-Process -FilePath (Join-Path $binDir 'kaava-supervisor.exe') -ArgumentList 'run' -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $state 'supervisor.err') -RedirectStandardOutput (Join-Path $state 'supervisor.out')
+  if ($quiet) { Remove-Item Env:KAAVA_CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue }
   $t = [Diagnostics.Stopwatch]::StartNew()
   while (-not (Test-Path (Join-Path $state 'supervisor.json')) -and $t.Elapsed.TotalSeconds -lt 20) { Start-Sleep -Milliseconds 100 }
   if (-not (Test-Path (Join-Path $state 'supervisor.json'))) { throw "the scratch supervisor did not start ($state)" }
@@ -813,7 +863,9 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       $clock = [Diagnostics.Stopwatch]::StartNew()
       $lines = [Collections.Generic.List[string]]::new()
       while ($true) {
-        $lines.Add((@{ t = $clock.Elapsed.TotalSeconds; threads = (Get-SupervisorSwitches $sup.Id) } | ConvertTo-Json -Compress))
+        $now = $clock.Elapsed.TotalSeconds
+        $seen = Get-SupervisorSwitches $sup
+        $lines.Add((@{ t = $now; threads = $seen.threads; names = $seen.names } | ConvertTo-Json -Compress))
         if ($clock.Elapsed.TotalSeconds -ge $IdleWakeSeconds) { break }
         Watch-Guard $g 'drive' ($IdleWakeEvery * 1000) $null
       }

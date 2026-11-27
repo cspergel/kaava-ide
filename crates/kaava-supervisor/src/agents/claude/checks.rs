@@ -20,7 +20,7 @@ use std::{
 
 use serde_json::Value;
 
-use super::tail::{cap_line, open_shared};
+use crate::agents::{record::cap_line, tail::open_shared};
 use crate::checks::{CheckState, Exit, Found, Outcome, Run, classify, outcome};
 
 /// The shell calls awaiting a result a tail keeps (a result never written can't grow it).

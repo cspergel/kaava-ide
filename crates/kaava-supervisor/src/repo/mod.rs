@@ -12,6 +12,8 @@
 //! never fetches: "behind" is as of the last fetch someone else ran (`FETCH_HEAD`'s time).
 
 pub mod fs_watch;
+// The folder checks before an isolated session (N13), any adapter's.
+pub mod isolate_preflight;
 pub mod watch;
 
 use std::{

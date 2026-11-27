@@ -63,12 +63,11 @@ pub struct FrameRow {
 /// Whether a session of `program` in folder `cwd` keeps a timeline: its project's setting, agent
 /// tabs on and shell tabs off when it has none.
 pub fn project_keeps(db: &mut Db, cwd: &str, program: kaava_ipc::Program) -> Result<bool> {
-    let column = match program {
-        kaava_ipc::Program::Claude => "timeline_agents",
-        kaava_ipc::Program::Shell => "timeline_shells",
-    };
+    // An agent's tab (any adapter's) is the agents' column; anything else a shell's.
+    let agent = crate::agents::for_program(program).is_some();
+    let column = if agent { "timeline_agents" } else { "timeline_shells" };
     let set: Option<bool> = db.conn().query_row(&format!("SELECT {column} FROM projects WHERE path = ?1"), [cwd], |r| r.get(0)).optional()?;
-    Ok(set.unwrap_or(program == kaava_ipc::Program::Claude))
+    Ok(set.unwrap_or(agent))
 }
 
 /// Whether the project of folder `path` keeps timelines for its agent tabs and its shell tabs, as

@@ -74,6 +74,8 @@ import { GridLayer, PeekLayer } from './ui/PeekLayer';
 import { rectOf } from './ui/Popover';
 // Project binders (FEATURE_BINDERS; the binders plan): the chunk's handles.
 import { FEATURE_BINDERS, bindersChunk, loadBinders } from './binders/lazy';
+import { FEATURE_PROFILES, profilesLink } from './profiles';
+import { pushLink } from './push';
 
 /** The radar's Hold (its plan, Task 6): the sessions Kaava holds (the supervisor's `held`, and the user's clicks since). */
 const heldTabs = signal<ReadonlySet<SessionId>>(new Set());
@@ -327,6 +329,9 @@ function refusedResume(id: SessionId, reason: string, live?: SessionId, folder?:
     if (open) activate(open);
   } else if (reason === 'live_elsewhere') {
     if (confirmed('This conversation is open in another terminal. Fork it into a new conversation instead?')) send(msg.resumeAgent(id, 'fork'));
+  } else if (reason === 'profile_gone') {
+    // Its launch profile was deleted (AP7): never resumed without one unasked.
+    if (confirmed('Its launch profile is gone. Resume it with your own environment?')) send({ type: 'resume_agent', session_id: id, mode: 'resume', profile: 'default' });
   } else if (reason === 'folder_missing') {
     if (start && confirmed(`${folder ?? 'Its folder'} is gone. Resume in ${start}?`)) send(msg.resumeAgent(id, 'resume', start));
   } else send(msg.brief(id)); // nothing to resume: the brief says what there is
@@ -769,6 +774,14 @@ function createTab(info: SessionInfo): Tab {
     wt.innerHTML = `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${BRANCH}"/></svg>`;
     wt.append(` ${info.worktree.branch}`);
     label.after(wt);
+  }
+  // Its launch profile, when not Your environment (the adapters plan, AP7).
+  if (info.profile) {
+    const pf = document.createElement('span');
+    pf.className = 'wt';
+    pf.title = `Launch profile: ${info.profile.name}`;
+    pf.textContent = info.profile.name;
+    label.after(pf);
   }
   button.hidden = store.current.peek() !== null && project !== store.current.peek();
   // Dragged onto a pane, it is shown there; a right-click offers Show in pane 1 to 4.
@@ -1388,7 +1401,7 @@ function sendFocus(): void {
  * A new session in the current project's folder (none: the supervisor's default, the profile
  * folder); `isolated`: "New isolated session" (`spawnIsolated`).
  */
-function spawn(program: Program, isolated = false, folder?: string): void {
+function spawn(program: Program, isolated = false, folder?: string, profile?: string): void {
   const project = store.current.peek();
   const cwd = folder ?? (project !== null ? store.model.get(project)?.folder : null) ?? '';
   if (isolated) {
@@ -1403,7 +1416,7 @@ function spawn(program: Program, isolated = false, folder?: string): void {
     return;
   }
   const { cols, rows } = measure();
-  send(msg.spawn(program, cwd || null, cols, rows));
+  send(msg.spawn(program, cwd || null, cols, rows, profile));
 }
 
 /**
@@ -1792,6 +1805,8 @@ function onServer(m: ServerMsg): void {
   switch (m.type) {
     case 'welcome':
       features = m.features ?? [];
+      profilesLink.on = features.includes(FEATURE_PROFILES);
+      pushLink.on = features.includes('push');
       store.isolation.value = features.includes(FEATURE_WORKTREE);
       reviewFeatures();
       repoWatch.reset(features.includes(FEATURE_REPO));
@@ -2058,7 +2073,7 @@ async function connect(via: Via): Promise<void> {
       const m = parseServerMsg(ev.data);
       if (m) onServer(m);
       // Project binders' messages are the chunk's (FEATURE_BINDERS; binders/proto.ts checks them).
-      else if (!bindersChunk?.take(ev.data)) console.warn('ignoring a malformed control message');
+      else if (!bindersChunk?.take(ev.data) && !profilesLink.take?.(ev.data) && !pushLink.take?.(ev.data)) console.warn('ignoring a malformed control message');
       return;
     }
     // The payload is a view into the frame: no copy, no per-byte work. Frames for a session with
@@ -2326,6 +2341,8 @@ actions.peek = peekUi;
   const props = { store, actions, ui: peekUi, theme: () => colors.theme, avoid };
   // The timeline's popover is drawn as a Peek is: the same theme, the same terminal kept clear.
   timelineLink.send = send;
+  profilesLink.send = (m) => send(m as unknown as ClientMsg);
+  pushLink.send = profilesLink.send;
   timelineLink.theme = props.theme;
   timelineLink.avoid = avoid;
   const layer = document.createElement('div');

@@ -128,7 +128,8 @@ export interface Actions {
    * own worktree (`claude --worktree <name>`). `folder`: one of the project's folders (the binders
    * plan, PB11: New Claude tab in ▸, New terminal in ▸); none: its primary one.
    */
-  spawn(program: Program, isolated?: boolean, folder?: string): void;
+  /** `profile`: a launch profile's id, or `default` (Your environment); absent: the project's default. */
+  spawn(program: Program, isolated?: boolean, folder?: string, profile?: string): void;
   /** Kills a live session (the user's own act: it raises no alert). */
   kill(session: SessionId): void;
   /** Closes a tab (killing its session first if it is live). */
@@ -258,6 +259,10 @@ export type Overlay =
   | { kind: 'session'; anchor: Rect; session: SessionId }
   /** The header's Customize: appearance and layout, only rows that work. */
   | { kind: 'customize'; anchor: Rect }
+  /** Customize → Profiles (the adapters plan, Task B4): its own chunk. */
+  | { kind: 'profiles'; anchor: Rect }
+  /** Customize → Phone and push (the phone companion plan, Part 1): its own chunk. */
+  | { kind: 'push'; anchor: Rect }
   /** The tab row's Split ▾: side by side, stacked, one session. */
   | { kind: 'split'; anchor: Rect }
   /** A split pane's ⋯: Watch only, Remove from split. */

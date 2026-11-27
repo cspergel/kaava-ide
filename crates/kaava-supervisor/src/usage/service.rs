@@ -5,6 +5,9 @@
 //!   the one `projects/` watch names the other transcripts that changed (read [`COALESCE`] after
 //!   the last read of them, at most); the status-line folder's watch says a sample was written;
 //!   links and tab ends; settings; a connection's `watch_usage`.
+//! - **One wake per coalesced read:** another terminal's Claude appends to its transcript many
+//!   times a second. The first change wakes the thread, which arms the read; the changes after it,
+//!   until that read, only join the set it takes ([`UsageHub::read_armed`]), and wake nothing.
 //! - **The model runs on a change only**, at most every [`MODEL_EVERY`]; a `usage` goes to the
 //!   watchers when what it says changed, at most every [`SEND_EVERY`]. A `watch_usage` is answered
 //!   at once by a model run as of then (the popover's way to have the reset and idle facts now).
@@ -21,7 +24,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -117,6 +120,9 @@ pub struct UsageHub {
     wake: Condvar,
     tracked: Tracked,
     changed: Changed,
+    /// A read of the other transcripts is armed: a change the watch names before it joins
+    /// `changed`, which that read takes, without waking the thread.
+    read_armed: Arc<AtomicBool>,
     pub counters: Counters,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -154,7 +160,7 @@ fn model_settings(s: &UsageSettings) -> model::Settings {
 impl UsageHub {
     /// Starts the service's thread.
     pub fn start(cfg: Config) -> Arc<Self> {
-        let hub = Arc::new(Self { inbox: Mutex::default(), wake: Condvar::new(), tracked: Tracked::default(), changed: Changed::default(), counters: Counters::default(), thread: Mutex::default() });
+        let hub = Arc::new(Self { inbox: Mutex::default(), wake: Condvar::new(), tracked: Tracked::default(), changed: Changed::default(), read_armed: Arc::default(), counters: Counters::default(), thread: Mutex::default() });
         let me = Arc::downgrade(&hub);
         let spawned = std::thread::Builder::new().name("usage".into()).spawn(move || {
             below_normal_priority();
@@ -210,6 +216,11 @@ impl UsageHub {
     }
 
     fn watch_woke(&self, bits: u32) {
+        // The read armed takes this change too (`changed`, filled before this call): no wake. An
+        // overflow always wakes (a full look is due).
+        if bits & OVERFLOW == 0 && self.read_armed.load(Ordering::SeqCst) {
+            return;
+        }
         self.post(|i| i.watch_bits |= bits);
     }
 
@@ -260,6 +271,7 @@ struct Worker {
     links: Links,
     tracked: Tracked,
     changed: Changed,
+    read_armed: Arc<AtomicBool>,
     /// Each open tab's conversations, its current one last.
     tab_convs: HashMap<SessionId, Vec<String>>,
     wire_settings: UsageSettings,
@@ -345,6 +357,7 @@ impl Worker {
             links,
             tracked: Arc::clone(&hub.tracked),
             changed: Arc::clone(&hub.changed),
+            read_armed: Arc::clone(&hub.read_armed),
             tab_convs: HashMap::new(),
             wire_settings,
             learned,
@@ -478,6 +491,7 @@ impl Worker {
             if !self.pending_rel.is_empty() && self.read_due.is_none() {
                 let earliest = self.last_other_read.map_or(now, |l| l + COALESCE);
                 self.read_due = Some(earliest.max(now + DEBOUNCE));
+                self.read_armed.store(true, Ordering::SeqCst);
             }
         }
         if inbox.exact
@@ -502,6 +516,9 @@ impl Worker {
         }
         self.read_due = None;
         self.last_other_read = Some(now);
+        // Disarmed before the take: a change named after it wakes the thread for the next read.
+        self.read_armed.store(false, Ordering::SeqCst);
+        self.pending_rel.extend(self.changed.lock().unwrap().drain());
         let Some(projects) = self.projects.clone() else { return };
         for rel in std::mem::take(&mut self.pending_rel) {
             if self.reader.read_file(&projects.join(&rel)).unwrap_or(false) {
@@ -995,6 +1012,32 @@ mod tests {
         let u = until(&w.b, |u| u.five_hour.level_tokens == MAIN_TOKENS + SDK_TOKENS + 5);
         assert!(sent.elapsed() < Duration::from_millis(3_000), "U7: {:?}", sent.elapsed());
         assert!(u.other.kinds.contains(&kaava_ipc::OtherKind::OtherTerminal));
+    }
+
+    /// Another terminal's Claude writing many times a second wakes the thread once per coalesced
+    /// read, not once per write: the 0.68 wakeups a second the 4a11aae round's `idlewake` found
+    /// were the PC's other Claude Code sessions' appends, one pass of this loop each.
+    #[test]
+    fn another_terminals_writes_wake_the_thread_once_per_read_not_once_per_write() {
+        let w = world("2026-11-26T10:08:00.000Z", None, None);
+        w.hub.watch(&w.b, false);
+        until(&w.b, |u| u.five_hour.level_tokens == MAIN_TOKENS + SDK_TOKENS);
+        std::thread::sleep(Duration::from_millis(300));
+        let passes = w.hub.counters.passes.load(Ordering::SeqCst);
+        let path = w.folder.join("9c0d-other.jsonl");
+        const WRITES: u64 = 40;
+        for i in 0..WRITES {
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
+            f.write_all(line("9c0d-other", &format!("msg_o{i}"), "2026-11-26T10:04:30.000Z", "cli", 4).as_bytes()).unwrap();
+            drop(f);
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        // Every write counted (5 tokens each), within the coalescing of the last.
+        until(&w.b, |u| u.five_hour.level_tokens == MAIN_TOKENS + SDK_TOKENS + 5 * WRITES);
+        let woke = w.hub.counters.passes.load(Ordering::SeqCst) - passes;
+        // About a second of writes: one read at once, one 2 s after it, a model run and its
+        // message after each. The old code made a pass for each write the watch named (40 here).
+        assert!(woke <= 12, "{woke} passes of the loop for {WRITES} writes");
     }
 
     /// A burst of usage makes at most one message a second, and the last says all of it.

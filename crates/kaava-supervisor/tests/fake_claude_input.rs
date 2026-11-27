@@ -58,7 +58,7 @@ async fn the_fake_claude_echoes_its_input_and_shows_its_states() {
     let _server = tokio::spawn(serve_with(listener, TOKEN.into(), Arc::clone(&manager), Arc::new(Notify::new()), ServerConfig::default()));
     let mut c = Client::connect(port, TOKEN).await;
     c.send(&ClientMsg::WatchSignals).await;
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(work.to_string_lossy().into_owned()), cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(work.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     let id = session.session_id;
     c.attach(id).await;

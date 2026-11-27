@@ -598,7 +598,17 @@ impl Bench {
                     | ServerMsg::BinderState { .. }
                     | ServerMsg::BinderClosed { .. }
                     | ServerMsg::BinderForgotten { .. }
-                    | ServerMsg::Worktrees { .. } => {}
+                    | ServerMsg::Worktrees { .. }
+                    | ServerMsg::Profiles { .. }
+                    | ServerMsg::ProfileSaved { .. }
+                    | ServerMsg::ProfileRefused { .. }
+                    | ServerMsg::SecretSaved { .. }
+                    | ServerMsg::ProfileTemplates { .. }
+                    | ServerMsg::ProfileFolderMade { .. }
+                    // Push channels and the trigger feed (the phone companion plan, Part 1).
+                    | ServerMsg::Trigger { .. }
+                    | ServerMsg::PushChannels { .. }
+                    | ServerMsg::PushRefused { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}
@@ -640,7 +650,7 @@ impl Bench {
     /// Spawns a PowerShell session, attaches to it, and types `command` (if any) into it.
     fn spawn(&mut self, role: Role, command: Option<String>, watch: &'static [u8]) -> Result<usize> {
         self.spawned.clear();
-        self.send(text_msg(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 120, rows: 30 }))?;
+        self.send(text_msg(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 120, rows: 30, profile: None }))?;
         self.wait_for(Duration::from_secs(30), "a spawned session", |b| !b.spawned.is_empty())?;
         let id = self.spawned[0];
         self.sessions.push(Sess {

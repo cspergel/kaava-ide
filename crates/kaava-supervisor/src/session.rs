@@ -148,7 +148,7 @@ use crate::{
     pty::{self, PtyHandles, SpawnSpec},
     scrollback::Scrollback,
     signals::{Facts, Message, Settler, Teller},
-    agents::claude::{self as claude_agent, link::Change as LinkChange, link::Link, watch::PidWatch},
+    agents::claude::{self as claude_agent, link::Change as LinkChange},
     state::{OpenError, Store, records, restore, saver::Schedule, snapshots},
     timeline::{
         self,
@@ -855,7 +855,7 @@ impl SaveTimers {
     /// Session `s`'s signals settled at `now` (`sessions` locked): a turn end or a Needs you
     /// takes its frame at once.
     fn phase(&self, s: &mut Session, facts: &Facts, now: Instant) {
-        let phase = timeline::capture::phase(facts.title.as_deref(), facts.cursor_hidden);
+        let phase = crate::agents::phase(s.info.program, facts);
         let due = self.state.lock().unwrap().capture(s.info.session_id).and_then(|c| c.phase(phase, now));
         if let Some(trigger) = due {
             self.take_frame(s, trigger, now);
@@ -1350,6 +1350,9 @@ struct Session {
     draft: Draft,
     /// A composer message waiting to be typed into it (MC3: one at most).
     held: Option<Held>,
+    /// The redactor's hold on the keys its launch profile gave it (the adapters plan, AP11):
+    /// released once its last screen and frame are sealed.
+    redact: Option<u64>,
 }
 
 /// A composer message waiting in the supervisor for its recipient (the controller plan's MC3): its
@@ -1420,6 +1423,7 @@ impl Session {
             peek: None,
             draft: Draft::default(),
             held: None,
+            redact: None,
         }
     }
 
@@ -1474,6 +1478,12 @@ impl Session {
         if let (Some(m), Some(saver)) = (&msg, self.saver.clone()) {
             saver.phase(self, &m.facts, now);
         }
+        // The trigger feed (the phone companion plan, Task 3): only while something listens.
+        if let (Some(m), Some(h)) = (&msg, &self.links)
+            && h.triggers.active()
+        {
+            h.triggers.phase(self.info.session_id, crate::agents::phase(self.info.program, &m.facts), claude_agent::clock::now_ms());
+        }
         if let Some(w) = &self.watchers
             && (msg.is_some() || shown || self.signals_held.is_some_and(|at| at <= now))
         {
@@ -1516,7 +1526,7 @@ impl Session {
             // Lock order: `sessions`, then the hub's `links` (nothing takes them the other way).
             link: self.links.as_ref().and_then(|h| h.links.lock().unwrap().get(&id).map(|l| l.state)),
             bracketed_paste,
-            phase: timeline::capture::phase(facts.title.as_deref(), facts.cursor_hidden),
+            phase: crate::agents::phase(self.info.program, facts),
             settling,
             draft: self.draft.dirty(),
             typing: self.draft.typing(now),
@@ -1534,9 +1544,10 @@ impl Session {
         }
     }
 
-    /// Whether its settled title is a spinner (Claude working).
+    /// Whether its settled title is a spinner (Claude working), by its agent's rule.
     fn spinning(&self) -> bool {
-        timeline::capture::phase(self.settler.settled().0.title.as_deref(), false) == Some(timeline::capture::Phase::Working)
+        let facts = crate::signals::Facts { title: self.settler.settled().0.title.clone(), cursor_hidden: false, progress: None };
+        crate::agents::phase(self.info.program, &facts) == Some(timeline::capture::Phase::Working)
     }
 
     /// Types `bytes` (Kaava's own write: never the user's draft) for its writer thread, `sessions`
@@ -1975,11 +1986,11 @@ impl Drop for BelowNormal {
     }
 }
 
-fn resume_mode(mode: kaava_ipc::ResumeMode) -> claude_agent::resume::Mode {
+fn resume_mode(mode: kaava_ipc::ResumeMode) -> crate::agents::ResumeMode {
     match mode {
-        kaava_ipc::ResumeMode::Resume => claude_agent::resume::Mode::Resume,
-        kaava_ipc::ResumeMode::Fork => claude_agent::resume::Mode::Fork,
-        kaava_ipc::ResumeMode::Choose => claude_agent::resume::Mode::Choose,
+        kaava_ipc::ResumeMode::Resume => crate::agents::ResumeMode::Resume,
+        kaava_ipc::ResumeMode::Fork => crate::agents::ResumeMode::Fork,
+        kaava_ipc::ResumeMode::Choose => crate::agents::ResumeMode::Choose,
     }
 }
 
@@ -1987,7 +1998,10 @@ fn resume_mode(mode: kaava_ipc::ResumeMode) -> claude_agent::resume::Mode {
 /// connections that watch them. A new conversation is a new `agent_links` row, written at once (a
 /// crash keeps the last id); a moved folder updates the row it has.
 pub struct LinkHub {
-    watch: Arc<PidWatch>,
+    /// Each adapter's linker, made at its first tab (the adapters plan, Task A3): none while no
+    /// agent tab has run.
+    linkers: Mutex<Vec<(&'static str, Arc<dyn crate::agents::link::Linker>)>>,
+    me: Weak<LinkHub>,
     /// The Spy (its plan, Task 4): linked tabs' agents, read-only.
     spy: Arc<claude_agent::spy_watch::SpyHub>,
     /// The collision radar (its plan): the files the Spy sees the agents edit.
@@ -2005,6 +2019,9 @@ pub struct LinkHub {
     store: Mutex<Option<Arc<Store>>>,
     /// Isolate's new tabs, watched for the evidence of the move (the radar plan, Task 7).
     isolations: Mutex<Vec<IsolateWatch>>,
+    /// The trigger feed (the phone companion plan, Task 3): told each settled change, exit and
+    /// kill, and quiet (one atomic load) while no push channel or client listens.
+    triggers: Arc<crate::notify::triggers::TriggerHub>,
 }
 
 /// Isolate's plan for a session, as last sent ([`SessionManager::isolate_check`]).
@@ -2027,26 +2044,8 @@ struct IsolateWatch {
 impl LinkHub {
     fn new(sessions: &Sessions) -> Arc<Self> {
         Arc::new_cyclic(|me: &Weak<LinkHub>| {
-            let (hub, map) = (me.clone(), Arc::downgrade(sessions));
-            let watch = PidWatch::new(
-                Box::new(move |id, change| {
-                    if let Some(h) = hub.upgrade() {
-                        h.changed(id, change);
-                    }
-                }),
-                Box::new(move |id| at_prompt(&map, id)),
-            );
             let spy = claude_agent::spy_watch::SpyHub::new();
             let radar = crate::radar::Radar::new();
-            let (waits, busy) = (Arc::downgrade(&spy), Arc::downgrade(&radar));
-            watch.on_status(Box::new(move |id, waiting, status| {
-                if let Some(s) = waits.upgrade() {
-                    s.waiting(id, waiting);
-                }
-                if let Some(r) = busy.upgrade() {
-                    r.activity(id, status.as_deref());
-                }
-            }));
             let feed = Arc::downgrade(&radar);
             spy.on_touch(Arc::new(move |id, touches| {
                 if let Some(r) = feed.upgrade() {
@@ -2069,8 +2068,40 @@ impl LinkHub {
                     b.record(id, &runs);
                 }
             }));
-            LinkHub { watch, spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default() }
+            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new() }
         })
+    }
+
+    /// `agent`'s linker, made now if it is its first tab: told to report each change here, its
+    /// statuses wired to the Spy and the radar. `None`: its tabs are never linked.
+    fn linker(&self, agent: &'static dyn crate::agents::Adapter) -> Option<Arc<dyn crate::agents::link::Linker>> {
+        let mut linkers = self.linkers.lock().unwrap();
+        if let Some((_, l)) = linkers.iter().find(|(id, _)| *id == agent.id()) {
+            return Some(Arc::clone(l));
+        }
+        let (hub, map) = (self.me.clone(), self.sessions.clone());
+        let report = Box::new(move |id, change| {
+            if let Some(h) = hub.upgrade() {
+                h.changed(id, change);
+            }
+        });
+        let linker: Arc<dyn crate::agents::link::Linker> = Arc::from(agent.linker(report, Box::new(move |id| at_prompt(&map, id)))?);
+        let (waits, busy) = (Arc::downgrade(&self.spy), Arc::downgrade(&self.radar));
+        linker.on_status(Box::new(move |id, waiting, status| {
+            if let Some(s) = waits.upgrade() {
+                s.waiting(id, waiting);
+            }
+            if let Some(r) = busy.upgrade() {
+                r.activity(id, status.as_deref());
+            }
+        }));
+        linkers.push((agent.id(), Arc::clone(&linker)));
+        Some(linker)
+    }
+
+    /// The linkers made so far.
+    fn linkers_now(&self) -> Vec<Arc<dyn crate::agents::link::Linker>> {
+        self.linkers.lock().unwrap().iter().map(|(_, l)| Arc::clone(l)).collect()
     }
 
     fn changed(&self, id: SessionId, change: LinkChange) {
@@ -2208,10 +2239,14 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
             s.info.exit_code = code;
             // Its last link stays (L13); its pid file is no longer read.
             if let Some(links) = &s.links {
-                links.watch.untrack(id);
+                for l in links.linkers_now() {
+                    l.untrack(id);
+                }
                 links.spy.ended(id);
                 links.radar.ended(id);
                 links.checks.ended(id, claude_agent::clock::now_ms());
+                // Failed, if Kaava didn't end it (the phone companion plan, Task 3).
+                links.triggers.exit(id, code, claude_agent::clock::now_ms());
                 if let Some(u) = links.usage.get() {
                     u.ended(id);
                 }
@@ -2220,6 +2255,14 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
             if let (Some(store), Some(key)) = (&s.store, &s.info.key) {
                 let key = key.clone();
                 store.submit(move |db| log_failure("a session's exit", records::session_exited(db, &key, code)));
+            }
+            // Its profile's keys leave the redactor once its last screen and frame are sealed: the
+            // state thread does its work in the order it was handed over, so this runs after them.
+            if let Some(token) = s.redact.take() {
+                match &s.store {
+                    Some(store) => store.submit(move |_| crate::state::redact::global().release(token)),
+                    None => crate::state::redact::global().release(token),
+                }
             }
             // A message held for it will never be typed.
             if let Some(h) = s.held.take() {
@@ -2333,7 +2376,9 @@ impl Drop for SessionManager {
         self.timers.stop();
         self.signal_timers.stop();
         self.peeks.stop();
-        self.links.watch.stop();
+        for l in self.links.linkers_now() {
+            l.stop();
+        }
         self.links.spy.stop();
         self.links.radar.stop();
         if let Some(u) = self.links.usage.get() {
@@ -2402,6 +2447,8 @@ impl SessionManager {
         let restored_keys: std::collections::HashSet<String> = rows.iter().map(|r| r.uuid.clone()).collect();
         let worktrees = store.exec(move |db| records::session_worktrees(db, |k| restored_keys.contains(k))).unwrap_or_default();
         *self.worktree_unignored.lock().unwrap() = store.exec(records::worktrees_unignored).unwrap_or_default().into_iter().collect();
+        // The profile each restored tab started with (its Resume and its continued shell reuse it).
+        let tab_profiles = store.exec(crate::state::profiles::session_profiles).unwrap_or_default();
         if lost + orphans > 0 {
             eprintln!("state.db: {lost} sessions were running when the last supervisor ended; {orphans} ended sessions no tab showed were removed");
         }
@@ -2409,10 +2456,7 @@ impl SessionManager {
             let mut map = self.sessions.lock().unwrap();
             for r in rows {
                 let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-                let label = match r.program {
-                    Program::Claude => "Claude Code",
-                    Program::Shell => "Shell",
-                };
+                let label = crate::agents::for_program(r.program).map_or("Shell", |a| a.label());
                 // Its marker: its folder's own, while that is still the worktree it names (a resumed
                 // tab in a worktree of the user's own git keeps its real branch: the binders plan,
                 // Task 9); else Claude Code's naming.
@@ -2420,6 +2464,7 @@ impl SessionManager {
                     let here = r.cwd.as_deref().and_then(|c| crate::binders::worktrees::marker(std::path::Path::new(c)));
                     here.filter(|w| w.name == *name).unwrap_or_else(|| claude_agent::worktree::info(name))
                 });
+                let profile = tab_profiles.get(&r.uuid).cloned();
                 let info = SessionInfo {
                     session_id: id,
                     title: format!("S{id:02} · {label}"),
@@ -2444,6 +2489,7 @@ impl SessionManager {
                     save_screen: (!r.save_screen).then_some(false),
                     worktree,
                     held: None,
+                    profile,
                 };
                 if let Some((conv, cwd)) = last_links.get(info.key.as_deref().unwrap_or_default()) {
                     let link = AgentLink { state: LinkState::Linked, conversation_id: Some(conv.clone()), cwd: cwd.clone() };
@@ -2669,7 +2715,13 @@ impl SessionManager {
     /// cursor, `INHERIT_CURSOR`). The session keeps its id, its key and its tab; its later saves
     /// keep the old history, as Windows Terminal's buffer does. Without a saved screen it is a new
     /// shell in an empty terminal. Refused for a session that is not a restored shell.
-    pub fn reopen(&self, id: SessionId, mut spec: SpawnSpec) -> Result<SessionInfo> {
+    pub fn reopen(&self, id: SessionId, spec: SpawnSpec) -> Result<SessionInfo> {
+        self.reopen_with(id, spec, crate::profiles::Launch::default())
+    }
+
+    /// [`Self::reopen`], with its launch profile again (the adapters plan, §2.4: a continued shell
+    /// gets its profile again by id): `spec` built with it, `launch` its keys for the redactor.
+    pub fn reopen_with(&self, id: SessionId, mut spec: SpawnSpec, launch: crate::profiles::Launch) -> Result<SessionInfo> {
         let store = self.store.as_ref().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))?;
         let (key, saved_at, size, save_screen, old_cwd, old_info) = {
             let map = self.sessions.lock().unwrap();
@@ -2715,6 +2767,7 @@ impl SessionManager {
             save_screen,
             worktree: None,
             held: None,
+            profile: launch.profile.clone(),
         };
         {
             let mut map = self.sessions.lock().unwrap();
@@ -2733,6 +2786,7 @@ impl SessionManager {
             session.signal_timers = Some(Arc::clone(&self.signal_timers));
             session.store = self.store.clone();
             session.saver = self.saver.clone();
+            session.redact = crate::state::redact::global().hold(&launch.keys);
             if let Some(saver) = &self.saver {
                 // A continued shell keeps no timeline (shell timelines are opt-in, and not yet
                 // looked up for a continued one).
@@ -2832,7 +2886,46 @@ impl SessionManager {
     /// size; a larger one than [`MAX_COLS`] x [`MAX_ROWS`] is clamped ([`session_size`]). The
     /// session gets a stable key ([`SessionInfo::key`]), new and random.
     pub fn spawn(&self, program: Program, spec: SpawnSpec) -> Result<SessionInfo> {
-        self.spawn_linked(program, spec, None, None, None)
+        self.spawn_linked(program, spec, None, None, None, crate::profiles::Launch::default())
+    }
+
+    /// [`Self::spawn`] with a launch profile (the adapters plan, Task B3): `spec` built with it
+    /// (`programs::spawn_spec_profiled`), `launch` naming it for the tab and holding its keys for
+    /// the redactor while the tab runs.
+    pub fn spawn_with(&self, program: Program, spec: SpawnSpec, launch: crate::profiles::Launch) -> Result<SessionInfo> {
+        self.spawn_linked(program, spec, None, None, None, launch)
+    }
+
+    /// The profile a new tab starts with: `choice` (an id, or "Your environment"), else its
+    /// project's default for `cwd`.
+    pub fn choose_profile(&self, choice: Option<&str>, cwd: Option<&str>) -> Result<Option<kaava_ipc::Profile>> {
+        crate::profiles::choose(self.store.as_ref(), choice, cwd)
+    }
+
+    /// The key store, for a spawn's keys.
+    pub fn secrets(&self) -> crate::profiles::StoreSecrets {
+        crate::profiles::StoreSecrets(self.store.clone())
+    }
+
+    /// The profile session `id` started with, as it is now: `Ok(None)` for "Your environment";
+    /// `Err` with its name if it has been deleted since (AP7: never resumed without it).
+    pub fn tab_profile(&self, id: SessionId) -> Result<Option<kaava_ipc::Profile>, String> {
+        let named = self.sessions.lock().unwrap().get(&id).and_then(|s| s.info.profile.clone());
+        match named {
+            None => Ok(None),
+            Some(t) => crate::profiles::by_id(self.store.as_ref(), &t.id).map(Some).ok_or(t.name),
+        }
+    }
+
+    /// How many live tabs started with each profile, by id (`used_by`).
+    pub fn profile_use(&self) -> HashMap<String, u32> {
+        let mut used = HashMap::new();
+        for s in self.sessions.lock().unwrap().values().filter(|s| s.info.alive) {
+            if let Some(p) = &s.info.profile {
+                *used.entry(p.id.clone()).or_insert(0) += 1;
+            }
+        }
+        used
     }
 
     /// "New isolated session" (`agents/claude/worktree.rs`): a Claude tab started as
@@ -2841,8 +2934,13 @@ impl SessionManager {
     /// the reason. Also the repository's root when the user is to be asked about the ignore rule:
     /// its `.gitignore` does not cover Claude Code's worktrees, and its user has not said no.
     pub fn spawn_isolated(&self, spec: SpawnSpec, words: &str) -> Result<(SessionInfo, Option<String>)> {
+        self.spawn_isolated_with(spec, words, crate::profiles::Launch::default())
+    }
+
+    /// [`Self::spawn_isolated`] with a launch profile, as [`Self::spawn_with`].
+    pub fn spawn_isolated_with(&self, spec: SpawnSpec, words: &str, launch: crate::profiles::Launch) -> Result<(SessionInfo, Option<String>)> {
         let root = claude_agent::worktree::repo_root(&spec.cwd);
-        let info = self.spawn_linked(Program::Claude, spec, None, Some((None, words)), None)?;
+        let info = self.spawn_linked(Program::Claude, spec, None, Some((None, words)), None, launch)?;
         let ask = root.filter(|r| !claude_agent::worktree::ignored(r)).map(|r| r.to_string_lossy().into_owned()).filter(|r| {
             let key = r.to_lowercase();
             let declined = self.worktree_unignored.lock().unwrap().contains(&key);
@@ -2884,7 +2982,15 @@ impl SessionManager {
     /// its worktree named for this session, or for the session given (Isolate's: the radar plan, Task 7).
     /// `found`: the worktree marker of a tab that starts in a linked worktree (a Resume: the binders
     /// plan, Task 9), kept as an isolated session's is.
-    fn spawn_linked(&self, program: Program, mut spec: SpawnSpec, known: Option<(String, Option<String>)>, isolate: Option<(Option<SessionId>, &str)>, found: Option<kaava_ipc::Worktree>) -> Result<SessionInfo> {
+    fn spawn_linked(
+        &self,
+        program: Program,
+        mut spec: SpawnSpec,
+        known: Option<(String, Option<String>)>,
+        isolate: Option<(Option<SessionId>, &str)>,
+        found: Option<kaava_ipc::Worktree>,
+        launch: crate::profiles::Launch,
+    ) -> Result<SessionInfo> {
         (spec.cols, spec.rows) = session_size(spec.cols, spec.rows)?;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         // An isolated session: its worktree checked and named for this id, and the one flag Kaava
@@ -2892,15 +2998,12 @@ impl SessionManager {
         let worktree = match isolate {
             Some((named, words)) => {
                 let plan = claude_agent::worktree::plan(&spec.cwd, named.unwrap_or(id), words, spec.env.as_ref()).map_err(|r| anyhow!("{r}"))?;
-                spec.args = claude_agent::worktree::args(&plan.name);
+                spec.args = crate::agents::for_program(program).and_then(|a| a.isolate_args(&plan.name)).ok_or_else(|| anyhow!("not isolated: this agent has no worktree flag of its own"))?;
                 Some(claude_agent::worktree::info(&plan.name))
             }
             None => found,
         };
-        let label = match program {
-            Program::Claude => "Claude Code",
-            Program::Shell => "Shell",
-        };
+        let label = crate::agents::for_program(program).map_or("Shell", |a| a.label());
         // The folder as resolved (`programs::spawn_spec`: the one asked for, or the profile folder).
         let cwd = Some(spec.cwd.to_string_lossy().into_owned());
         // Its stable key (`SessionInfo::key`): random, so neither the counter nor the run repeats it.
@@ -2915,7 +3018,7 @@ impl SessionManager {
             }
             None => (true, false),
         };
-        let info = SessionInfo { session_id: id, title: format!("S{id:02} · {label}"), program, alive: true, exit_code: None, cwd, key, restored: None, save_screen: None, worktree: worktree.clone(), held: None };
+        let info = SessionInfo { session_id: id, title: format!("S{id:02} · {label}"), program, alive: true, exit_code: None, cwd, key, restored: None, save_screen: None, worktree: worktree.clone(), held: None, profile: launch.profile.clone() };
         {
             let mut map = self.sessions.lock().unwrap();
             // Checked under the lock `kill_all` sets it with, so `kill_all` sees every session
@@ -2930,6 +3033,8 @@ impl SessionManager {
             session.signal_timers = Some(Arc::clone(&self.signal_timers));
             session.store = self.store.clone();
             session.saver = self.saver.clone();
+            // Its profile's keys, held from before its first byte until its last save (AP11).
+            session.redact = crate::state::redact::global().hold(&launch.keys);
             if let Some(saver) = &self.saver {
                 saver.added(id, screen, keeps);
             }
@@ -2951,6 +3056,10 @@ impl SessionManager {
                 cmdline: std::iter::once(spec.program.to_string_lossy().into_owned()).chain(spec.args.iter().cloned()).collect::<Vec<_>>().join(" "),
             };
             store.submit(move |db| log_failure("a new session", records::session_spawned(db, &new)));
+            if let Some(p) = launch.profile.clone() {
+                let key = key.clone();
+                store.submit(move |db| log_failure("a tab's profile", crate::state::profiles::session_profile(db, &key, &p.id, &p.name)));
+            }
             if let Some(w) = worktree {
                 let key = key.clone();
                 store.submit(move |db| log_failure("an isolated session's worktree", records::session_worktree(db, &key, &w.name)));
@@ -2958,8 +3067,8 @@ impl SessionManager {
         }
 
         let info = self.start_process(id, info, &spec, true)?;
-        if program == Program::Claude {
-            self.follow_link(id, &spec, known);
+        if let Some(agent) = crate::agents::for_program(program).filter(|a| a.caps().link) {
+            self.follow_link(agent, id, &spec, known);
             self.record_spawn_git(&info, &spec);
         }
         Ok(info)
@@ -2982,13 +3091,15 @@ impl SessionManager {
     /// only when the transcript has grown, and git's part, read now. One brief at a time, below
     /// normal priority. Read-only: the transcript and the repository are never written.
     pub fn brief(&self, id: SessionId) -> Result<kaava_ipc::Brief> {
-        use crate::agents::claude::{brief, locate, transcript};
+        use crate::agents::{claude::brief, transcript};
         static ONE: Mutex<()> = Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let _low = BelowNormal::enter();
         let (conv, link_cwd, start) = self.resume_facts(id);
-        let key = self.sessions.lock().unwrap().get(&id).ok_or_else(|| anyhow!("no session {id}"))?.info.key.clone();
-        let found = conv.as_deref().zip(claude_agent::claude_dir(None)).and_then(|(c, dir)| locate::transcript(&dir, c, link_cwd.as_deref().or(start.as_deref())));
+        let (key, program) = self.sessions.lock().unwrap().get(&id).map(|s| (s.info.key.clone(), s.info.program)).ok_or_else(|| anyhow!("no session {id}"))?;
+        // Its transcript, by its agent (the adapters plan, Task A2): none for a shell.
+        let agent = crate::agents::for_program(program);
+        let found = conv.as_deref().zip(agent.and_then(|a| a.home(None).map(|h| (a, h)))).and_then(|(c, (a, dir))| a.transcript(&dir, c, link_cwd.as_deref().or(start.as_deref())));
         let mut b = match found {
             Some(path) => {
                 let len = std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(-1);
@@ -3003,7 +3114,7 @@ impl SessionManager {
                     Some(b) => b,
                     None => {
                         let w = transcript::tail(&path, transcript::MAX_BACK)?;
-                        let b = brief::build(&w, conv.as_deref().unwrap_or_default());
+                        let b = self.masked_brief(id, brief::build(&w, conv.as_deref().unwrap_or_default()));
                         if let (Some(store), Some(k)) = (&self.store, key.clone()) {
                             let (plain, at) = (serde_json::to_vec(&b)?, path.to_string_lossy().into_owned());
                             store.submit(move |db| log_failure("a brief", records::brief_keep(db, &k, &plain, &at, w.len as i64)));
@@ -3037,11 +3148,28 @@ impl SessionManager {
         Ok(b)
     }
 
+    /// `b` with every key masked that a live tab holds and that session `id`'s own profile names
+    /// (unsealed again for it: an ended tab's keys are no longer held), before it is kept or sent
+    /// (AP11: a key the agent printed into its transcript never reaches Kaava's brief).
+    fn masked_brief(&self, id: SessionId, b: kaava_ipc::Brief) -> kaava_ipc::Brief {
+        let own = match self.tab_profile(id) {
+            Ok(Some(p)) => crate::profiles::keys_of(self.store.as_ref(), &p),
+            _ => Vec::new(),
+        };
+        let Ok(plain) = serde_json::to_vec(&b) else { return b };
+        match crate::state::redact::global().scrub_with(&plain, &own) {
+            std::borrow::Cow::Borrowed(_) => b,
+            std::borrow::Cow::Owned(masked) => serde_json::from_slice(&masked).unwrap_or(b),
+        }
+    }
+
     /// Whether session `id`'s conversation may be resumed (Task 11): `resume_ready` or
     /// `resume_refused`. Reads Claude's folder; waits for nothing else.
     pub fn resume_check(&self, id: SessionId) -> kaava_ipc::ServerMsg {
         let (conv, link_cwd, start) = self.resume_facts(id);
         match self.checked(id, kaava_ipc::ResumeMode::Resume, conv.as_deref(), link_cwd.as_deref(), start.as_deref()) {
+            // Its profile is gone: the user picks another (AP7), never silently none.
+            Ok(_) if self.tab_profile(id).is_err() => kaava_ipc::ServerMsg::ResumeRefused { session_id: id, reason: kaava_ipc::ResumeRefusal::ProfileGone, live_session: None, folder: None },
             Ok(folder) => kaava_ipc::ServerMsg::ResumeReady { session_id: id, start_folder: start.as_deref() == Some(folder.as_str()), folder },
             Err(refused) => *refused,
         }
@@ -3051,7 +3179,9 @@ impl SessionManager {
     /// (a writer may have started since the check), then `claude` with exactly
     /// `resume::args(mode, id)`, in the checked folder (or the tab's start folder `folder`, when
     /// its own is gone), the user's own environment, the old tab's size. `resumed`, or why not.
-    pub fn resume_agent(&self, id: SessionId, mode: kaava_ipc::ResumeMode, folder: Option<String>) -> Result<kaava_ipc::ServerMsg> {
+    /// `profile`: the user's choice instead of the tab's own profile (after `profile_gone`); absent,
+    /// the tab's own (AP7: Resume and Fork reuse it).
+    pub fn resume_agent(&self, id: SessionId, mode: kaava_ipc::ResumeMode, folder: Option<String>, profile: Option<String>) -> Result<kaava_ipc::ServerMsg> {
         use kaava_ipc::{ResumeMode, ResumeRefusal, ServerMsg};
         let (conv, link_cwd, start) = self.resume_facts(id);
         let folder = match self.checked(id, mode, conv.as_deref(), link_cwd.as_deref(), start.as_deref()) {
@@ -3065,17 +3195,34 @@ impl SessionManager {
             let s = map.get(&id).ok_or_else(|| anyhow!("no session {id}"))?;
             (s.info.key.clone(), s.restored_size)
         };
-        let args = claude_agent::resume::args(resume_mode(mode), conv.as_deref().unwrap_or_default());
+        let chosen = match profile.as_deref() {
+            Some(choice) => self.choose_profile(Some(choice), None)?,
+            None => match self.tab_profile(id) {
+                Ok(p) => p,
+                Err(_) => return Ok(ServerMsg::ResumeRefused { session_id: id, reason: ResumeRefusal::ProfileGone, live_session: None, folder: None }),
+            },
+        };
+        let agent = self.resumer(id);
+        let args = agent.resume_args(resume_mode(mode), conv.as_deref().unwrap_or_default()).ok_or_else(|| anyhow!("{} resumes no conversation", agent.label()))?;
         // Its worktree marker, from the folder's own files: a resumed isolated session is in its
         // worktree from the start (the binders plan, Task 9), whatever the old tab carried.
         let found = crate::binders::worktrees::marker(std::path::Path::new(&folder));
-        let spec = crate::programs::resume_spec(folder.clone(), cols, rows, args).map_err(|e| anyhow!(e))?;
+        let (spec, keys) = crate::programs::resume_spec_profiled(folder.clone(), cols, rows, args, chosen.as_ref(), &self.secrets()).map_err(|e| anyhow!(e))?;
         let known = (mode == ResumeMode::Resume).then(|| (conv.clone().unwrap_or_default(), Some(folder)));
-        let session = self.spawn_linked(Program::Claude, spec, known, None, found)?;
+        let session = self.spawn_linked(Program::Claude, spec, known, None, found, crate::profiles::Launch::new(chosen.as_ref(), keys))?;
         if let (Some(store), Some(new), Some(from)) = (&self.store, session.key.clone(), key) {
             store.submit(move |db| log_failure("a resumed tab", records::session_resumed_from(db, &new, &from)));
         }
         Ok(ServerMsg::Resumed { from: id, session })
+    }
+
+    /// The adapter that resumes session `id`'s conversation: its own, if it resumes; else (a tab
+    /// with no agent of its own: a shell's Choose conversation…) the first that does, Claude, as
+    /// before the seam (the adapters plan, Task A4).
+    fn resumer(&self, id: SessionId) -> &'static dyn crate::agents::Adapter {
+        let program = self.sessions.lock().unwrap().get(&id).map(|s| s.info.program);
+        let resumes = |a: &&'static dyn crate::agents::Adapter| a.caps().resume;
+        program.and_then(crate::agents::for_program).filter(resumes).or_else(|| crate::agents::ADAPTERS.iter().copied().find(resumes)).expect("an adapter that resumes")
     }
 
     /// Session `id`'s conversation, the folder its link last named, and its start folder.
@@ -3093,14 +3240,16 @@ impl SessionManager {
         if mode == ResumeMode::Choose {
             return start.filter(|f| std::path::Path::new(f).is_dir()).map(str::to_owned).ok_or_else(|| refuse(ResumeRefusal::FolderMissing, None, start.map(str::to_owned)));
         }
-        let Some(claude) = claude_agent::claude_dir(None) else { return Err(refuse(ResumeRefusal::NoTranscript, None, None)) };
+        let agent = self.resumer(id);
+        let Some(home) = agent.home(None) else { return Err(refuse(ResumeRefusal::NoTranscript, None, None)) };
         let nobody = |_: u32, _: u64| false;
         let alive: &dyn Fn(u32, u64) -> bool = if mode == ResumeMode::Fork { &nobody } else { &claude_agent::resume::alive };
-        claude_agent::resume::check(&claude, conv, link_cwd, start, alive).map(|k| k.folder).map_err(|r| match r {
-            claude_agent::resume::Refused::NotLinked => refuse(ResumeRefusal::NotLinked, None, None),
-            claude_agent::resume::Refused::NoTranscript => refuse(ResumeRefusal::NoTranscript, None, None),
-            claude_agent::resume::Refused::FolderMissing { folder } => refuse(ResumeRefusal::FolderMissing, None, Some(folder)),
-            claude_agent::resume::Refused::Live { pid } => {
+        use crate::agents::{ResumeCtx, ResumeRefused as Refused};
+        agent.resume_check(&home, conv, &ResumeCtx { link_cwd, start_cwd: start, alive }).map(|k| k.folder).map_err(|r| match r {
+            Refused::NotLinked => refuse(ResumeRefusal::NotLinked, None, None),
+            Refused::NoTranscript => refuse(ResumeRefusal::NoTranscript, None, None),
+            Refused::FolderMissing { folder } => refuse(ResumeRefusal::FolderMissing, None, Some(folder)),
+            Refused::Live { pid } => {
                 let here = self.sessions.lock().unwrap().iter().find(|(_, s)| s.info.alive && s.child_pid == Some(pid)).map(|(sid, _)| *sid);
                 match here {
                     Some(sid) => refuse(ResumeRefusal::LiveHere, Some(sid), None),
@@ -3113,8 +3262,8 @@ impl SessionManager {
     /// Follows Claude tab `id`'s pid file (Task 10): its process's id and creation time recorded,
     /// in memory and in its row, and its link `Pending` (or, for a Resume, `known` from the start:
     /// L7). Nothing if Claude's folder is not one to read (a test's real one).
-    fn follow_link(&self, id: SessionId, spec: &SpawnSpec, known: Option<(String, Option<String>)>) {
-        let Some(dir) = claude_agent::claude_dir(spec.env.as_ref()) else { return };
+    fn follow_link(&self, agent: &'static dyn crate::agents::Adapter, id: SessionId, spec: &SpawnSpec, known: Option<(String, Option<String>)>) {
+        let Some(dir) = agent.home(spec.env.as_ref()) else { return };
         let child = {
             let mut map = self.sessions.lock().unwrap();
             let Some(s) = map.get_mut(&id) else { return };
@@ -3129,9 +3278,9 @@ impl SessionManager {
             store.submit(move |db| log_failure("a Claude tab's process", records::session_child(db, &key, pid, proc_start)));
         }
         let now = Instant::now();
-        let (link, view) = match known {
-            Some((conv, cwd)) => (Link::linked(pid, proc_start, now, conv.clone(), cwd.clone()), AgentLink { state: LinkState::Linked, conversation_id: Some(conv), cwd }),
-            None => (Link::new(pid, proc_start, now), AgentLink { state: LinkState::Pending, conversation_id: None, cwd: None }),
+        let view = match known.clone() {
+            Some((conv, cwd)) => AgentLink { state: LinkState::Linked, conversation_id: Some(conv), cwd },
+            None => AgentLink { state: LinkState::Pending, conversation_id: None, cwd: None },
         };
         self.links.spy.claude_tab(id, &dir, proc_start);
         // The radar: an isolated session (`--worktree`) is in its own copy from its start.
@@ -3145,7 +3294,9 @@ impl SessionManager {
                 u.linked(id, conv);
             }
         }
-        self.links.watch.track(id, &dir, link);
+        if let Some(linker) = self.links.linker(agent) {
+            linker.track(crate::agents::link::TabProcess { id, pid, proc_start, spawned: now }, &dir, known);
+        }
     }
 
     /// Every change of a Claude tab's link goes to `backlog` from now on ([`ServerMsg::Link`]),
@@ -3182,9 +3333,15 @@ impl SessionManager {
         self.links.spy.on_change(hook);
     }
 
+    /// The linkers made so far: one per adapter whose tab has run, none before (the adapters plan,
+    /// Task A3; tests).
+    pub fn linkers(&self) -> usize {
+        self.links.linkers.lock().unwrap().len()
+    }
+
     /// Pid files read so far (tests).
     pub fn pid_file_reads(&self) -> u64 {
-        self.links.watch.reads()
+        self.links.linkers_now().iter().map(|l| l.reads()).sum()
     }
 
     // ---- The Spy (the Spy plan, Task 4) ----
@@ -3314,7 +3471,12 @@ impl SessionManager {
                 Ok(info)
             }
             Err(e) => {
-                self.sessions.lock().unwrap().remove(&id);
+                let gone = self.sessions.lock().unwrap().remove(&id);
+                // It never ran: its keys leave the redactor now.
+                if let Some(token) = gone.as_ref().and_then(|s| s.redact) {
+                    crate::state::redact::global().release(token);
+                }
+                drop(gone);
                 self.started.notify_all();
                 if let Some(saver) = &self.saver {
                     saver.removed(id);
@@ -3692,7 +3854,7 @@ impl SessionManager {
         let mut map = self.sessions.lock().unwrap();
         let s = map.get_mut(&id)?;
         let (facts, _) = s.settler.settled();
-        let idle = timeline::capture::phase(facts.title.as_deref(), facts.cursor_hidden) == Some(timeline::capture::Phase::Idle);
+        let idle = crate::agents::phase(s.info.program, facts) == Some(timeline::capture::Phase::Idle);
         let size = s.with_engine("isolate", |e| (e.term().columns() as u16, e.term().screen_lines() as u16)).unwrap_or(s.restored_size);
         let folder = link.as_ref().and_then(|l| l.cwd.clone()).or_else(|| s.info.cwd.clone());
         let f = crate::radar::isolate::Facts {
@@ -3777,7 +3939,9 @@ impl SessionManager {
             refuse(R::NotARepo, None);
             return Ok(());
         };
-        let spec = crate::programs::spawn_spec(Program::Claude, Some(folder.clone()), cols.max(20), rows.max(5)).map_err(|e| anyhow!(e))?;
+        // The tab's own profile, as Resume's (AP7): the same account in its own copy.
+        let profile = self.tab_profile(id).map_err(|name| anyhow!("isolate: its profile {name} is gone"))?;
+        let (spec, keys) = crate::programs::spawn_spec_profiled(Program::Claude, Some(folder.clone()), cols.max(20), rows.max(5), profile.as_ref(), &self.secrets()).map_err(|e| anyhow!(e))?;
         match claude_agent::worktree::plan(std::path::Path::new(&folder), id, "", spec.env.as_ref()) {
             Ok(p) if p.name == planned.name => {}
             Ok(_) => {
@@ -3791,7 +3955,7 @@ impl SessionManager {
         }
         self.isolate_plans.lock().unwrap().remove(&id);
         let root = claude_agent::worktree::repo_root(std::path::Path::new(&folder)).unwrap_or_default();
-        let info = self.spawn_linked(Program::Claude, spec, None, Some((Some(id), "")), None)?;
+        let info = self.spawn_linked(Program::Claude, spec, None, Some((Some(id), "")), None, crate::profiles::Launch::new(profile.as_ref(), keys))?;
         let new = info.session_id;
         let worktree = info.worktree.clone().unwrap_or_else(|| claude_agent::worktree::info(&planned.name));
         sink.send(ServerMsg::Spawned { session: info });
@@ -3839,6 +4003,11 @@ impl SessionManager {
         let handles = {
             let mut map = self.sessions.lock().unwrap();
             let s = map.get_mut(&id).ok_or_else(|| anyhow!("no session {id}"))?;
+            // Kaava ends it: its exit is no failure (the trigger feed). One already ended has
+            // nothing left to raise.
+            if !matches!(s.pty, Pty::Released) {
+                self.links.triggers.killed(id);
+            }
             match &mut s.pty {
                 Pty::Starting { kill_requested } => {
                     *kill_requested = true; // `spawn` kills it as soon as the handles exist
@@ -3872,6 +4041,10 @@ impl SessionManager {
             self.stopping.store(true, Ordering::SeqCst);
             let (mut map, _) =
                 self.started.wait_timeout_while(map, STARTING_WAIT, |map| map.values().any(Session::is_starting)).unwrap();
+            // The supervisor's stop ends them: no exit of theirs is a failure (the trigger feed).
+            for id in map.keys() {
+                self.links.triggers.killed(*id);
+            }
             map.values_mut()
                 .filter_map(|s| match &mut s.pty {
                     // Gave up waiting: `spawn` ends it once it has started.
@@ -3977,6 +4150,34 @@ impl SessionManager {
 }
 
 /// The timeline's hub asks the manager (timeline::hub::Host).
+// The push channels' and `watch_triggers`' view of the sessions (the phone companion plan, Part 1).
+impl crate::notify::Host for SessionManager {
+    /// Under the sessions' lock, so no settled change falls between the seed and the sink.
+    fn watch_triggers(&self, sink: crate::notify::triggers::Sink) -> u64 {
+        let map = self.sessions.lock().unwrap();
+        let seed: Vec<_> = map.values().filter(|s| s.info.alive && s.links.is_some()).map(|s| (s.info.session_id, crate::agents::phase(s.info.program, s.settler.settled().0))).collect();
+        self.links.triggers.add(sink, &seed, claude_agent::clock::now_ms())
+    }
+
+    fn unwatch_triggers(&self, token: u64) {
+        self.links.triggers.remove(token);
+    }
+
+    fn push_facts(&self, id: SessionId) -> Option<crate::notify::TabFacts> {
+        let (cwd, key) = {
+            let map = self.sessions.lock().unwrap();
+            let s = map.get(&id)?;
+            (s.info.cwd.clone(), s.info.key.clone())
+        };
+        let files = self.links.radar.touched_files(id).into_iter().map(|f| f.path).collect();
+        let tests = cwd.as_deref().and_then(|c| self.links.checks.checks(std::path::Path::new(c)).tests).filter(|t| t.session_id == id).and_then(|t| match (t.passed, t.failed) {
+            (None, None) => None,
+            (p, f) => Some((p.unwrap_or(0), f.unwrap_or(0))),
+        });
+        Some(crate::notify::TabFacts { cwd, key, files, tests })
+    }
+}
+
 impl timeline::hub::Host for SessionManager {
     fn tabs(&self) -> Vec<timeline::hub::Tab> {
         self.timeline_tabs()
@@ -4002,7 +4203,7 @@ mod tests {
     use crate::signals::spinner_only;
 
     fn info(id: SessionId) -> SessionInfo {
-        SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None }
+        SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None }
     }
 
     /// Sessions with no process (only `alive` matters to these tests), each with `subscribers`.
@@ -6310,6 +6511,38 @@ mod tests {
             assert_eq!((m.timeline_frames(), stored_triggers(&store, &uuid).len()), (0, 0), "{program:?}");
             assert_eq!(m.saver.as_ref().unwrap().state.lock().unwrap().next(), None, "{program:?}: a deadline armed");
         }
+    }
+
+    /// The adapters plan, Task A1 (Part A's one change of behaviour): a shell tab that keeps a
+    /// timeline (its project turned shells on) has no phase rule, so a title that starts with a
+    /// glyph and a space (a prompt theme's `⠐ build`) is no turn, and a hidden cursor (a pager, a
+    /// progress bar) no Needs you: no frame for either. Its prompt and its exit still take theirs.
+    /// (Before the seam, Claude's rule read it: a turn end and a Needs you.)
+    #[test]
+    fn a_shell_tab_keeping_a_timeline_has_no_turns_and_no_needs_you() {
+        let (m, store, uuid, _dir) = timeline_session(1, Program::Shell, true);
+        store.exec(|db| timeline::store::set_project_keeps(db, r"C:\proj", true, true)).unwrap();
+        let t0 = Instant::now();
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2810} build\x07working\r\n".as_bytes(), t0);
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2733} build\x07done\r\n> ".as_bytes(), t0 + Duration::from_secs(1));
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2733} build\x07\x1b[?25lmore?".as_bytes(), t0 + Duration::from_secs(2));
+        assert_eq!(m.timeline_frames(), 0, "a shell's title or cursor read as a turn end or a Needs you");
+        m.saver.as_ref().unwrap().input(1, b"ls\r", Instant::now());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while m.timeline_frames() < 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        {
+            let mut map = m.sessions.lock().unwrap();
+            m.saver.as_ref().unwrap().exited(map.get_mut(&1).unwrap(), Instant::now());
+        }
+        assert_eq!(stored_triggers(&store, &uuid), [Trigger::Prompt, Trigger::Exit], "its prompt and its exit are still taken");
+        // The same bytes in a Claude tab are a turn end and a Needs you (the rule is Claude's).
+        let (m, _store, _uuid, _dir) = timeline_session(1, Program::Claude, true);
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2810} build\x07working\r\n".as_bytes(), t0);
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2733} build\x07done\r\n> ".as_bytes(), t0 + Duration::from_secs(1));
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2733} build\x07\x1b[?25lmore?".as_bytes(), t0 + Duration::from_secs(2));
+        assert_eq!(m.timeline_frames(), 2);
     }
 
     /// V2 and V4: an agent tab at its prompt, its clock redrawn every second for 10 (virtual)

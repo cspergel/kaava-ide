@@ -337,7 +337,7 @@ impl RepoHub {
 
     pub fn with(git: Arc<dyn Git>, hides: Hides, timing: Timing) -> Self {
         let core = Arc::new(Core { hub: Mutex::default(), cv: Condvar::new(), git, hides, timing, stats: Stats::default(), on_status: Mutex::default(), on_path: std::sync::OnceLock::new(), on_change: std::sync::OnceLock::new(), on_worktrees: std::sync::OnceLock::new(), checks: std::sync::OnceLock::new() });
-        Self { core, fs: Arc::new(FsWatcher::new()) }
+        Self { core, fs: Arc::new(FsWatcher::named("fs-watch-repo")) }
     }
 
     pub fn stats(&self) -> &Stats {
@@ -877,7 +877,7 @@ impl Core {
             (true, false) => FOLDER_BUFFER,
             (true, true) => super::fs_watch::BUFFER,
         };
-        fs.add_with(&root.join(rel), Options { recursive, buffer: Some(buffer) }, classify, on_change)
+        fs.add_with(&root.join(rel), Options { recursive, buffer: Some(buffer), ..Options::default() }, classify, on_change)
     }
 
     /// Lists the root's tree again (a folder of it came or went): watches the folders that are new

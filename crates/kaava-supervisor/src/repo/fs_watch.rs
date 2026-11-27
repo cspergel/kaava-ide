@@ -75,11 +75,15 @@ pub struct Options {
     /// This watch's buffer, in bytes (clamped as [`FsWatcher::with_buffer`]'s); `None`: the
     /// watcher's own.
     pub buffer: Option<usize>,
+    /// Only a folder's names changing (`FILE_NOTIFY_CHANGE_DIR_NAME`: a folder created, deleted or
+    /// renamed), not files: a watch that waits for a folder to appear is then not woken by every
+    /// write of the files beside it (Windows filters before anything wakes).
+    pub folders_only: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { recursive: true, buffer: None }
+        Self { recursive: true, buffer: None, folders_only: false }
     }
 }
 
@@ -106,6 +110,8 @@ pub struct FsWatcher {
     counters: Arc<Counters>,
     buffer: usize,
     next: AtomicU64,
+    /// Its threads' name (`fs-watch-<what>`: the harness's `idlewake` counts wakeups by name).
+    name: &'static str,
 }
 
 impl Default for FsWatcher {
@@ -121,7 +127,16 @@ impl FsWatcher {
 
     /// With `bytes` of buffer per watch (a test's tiny one overflows at once).
     pub fn with_buffer(bytes: usize) -> Self {
-        Self { threads: Mutex::default(), counters: Arc::default(), buffer: bytes.clamp(64, BUFFER), next: AtomicU64::new(1) }
+        Self::build(bytes, "fs-watch")
+    }
+
+    /// Its threads named `name`, so that a thread's wakeups say whose watch they are.
+    pub fn named(name: &'static str) -> Self {
+        Self::build(BUFFER, name)
+    }
+
+    fn build(bytes: usize, name: &'static str) -> Self {
+        Self { threads: Mutex::default(), counters: Arc::default(), buffer: bytes.clamp(64, BUFFER), next: AtomicU64::new(1), name }
     }
 
     pub fn counters(&self) -> &Counters {
@@ -147,13 +162,13 @@ impl FsWatcher {
         let thread = match threads.iter().position(|w| w.count < PER_THREAD) {
             Some(i) => i,
             None => {
-                threads.push(Worker::start(Arc::clone(&self.counters))?);
+                threads.push(Worker::start(Arc::clone(&self.counters), self.name)?);
                 threads.len() - 1
             }
         };
         let (tx, rx) = mpsc::channel();
         let bytes = opts.buffer.map_or(self.buffer, |b| b.clamp(64, BUFFER));
-        let watch = Watch::new(handle, bytes, opts.recursive, classify, on_change)?;
+        let watch = Watch::new(handle, bytes, opts.recursive, opts.folders_only, classify, on_change)?;
         threads[thread].command(Cmd::Add(id, Box::new(watch), tx));
         threads[thread].count += 1;
         drop(threads);
@@ -254,6 +269,7 @@ struct Watch {
     buf: Box<[u32]>,
     /// Its whole tree, or only its own entries.
     recursive: bool,
+    folders_only: bool,
     classify: Classify,
     on_change: OnChange,
     /// Its read is pending (armed and not completed or cancelled).
@@ -267,7 +283,7 @@ struct Watch {
 unsafe impl Send for Watch {}
 
 impl Watch {
-    fn new(dir: Handle, bytes: usize, recursive: bool, classify: Classify, on_change: OnChange) -> io::Result<Self> {
+    fn new(dir: Handle, bytes: usize, recursive: bool, folders_only: bool, classify: Classify, on_change: OnChange) -> io::Result<Self> {
         let event = match new_event() {
             Ok(e) => e,
             Err(e) => {
@@ -277,14 +293,14 @@ impl Watch {
             }
         };
         let ov = Box::new(OVERLAPPED { hEvent: event.0, ..Default::default() });
-        Ok(Self { dir: dir.0, ov, buf: vec![0u32; bytes / 4].into_boxed_slice(), recursive, classify, on_change, pending: false, dead: false })
+        Ok(Self { dir: dir.0, ov, buf: vec![0u32; bytes / 4].into_boxed_slice(), recursive, folders_only, classify, on_change, pending: false, dead: false })
     }
 
     /// Arms the next read. False if it cannot be (the folder is gone).
     fn arm(&mut self) -> bool {
         // SAFETY: the event belongs to this watch.
         unsafe { ResetEvent(self.ov.hEvent) };
-        let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE;
+        let filter = if self.folders_only { FILE_NOTIFY_CHANGE_DIR_NAME } else { FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE };
         // SAFETY: the buffer and the OVERLAPPED are boxed and live until the read has completed or
         // been cancelled and waited for (`close`).
         let ok = unsafe {
@@ -389,11 +405,11 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(counters: Arc<Counters>) -> io::Result<Self> {
+    fn start(counters: Arc<Counters>, name: &str) -> io::Result<Self> {
         let control = new_event()?;
         let queue: Arc<Mutex<VecDeque<Cmd>>> = Arc::default();
         let (q, c) = (Arc::clone(&queue), Handle(control.0));
-        let thread = std::thread::Builder::new().name("fs-watch".into()).spawn(move || run(c, q, counters));
+        let thread = std::thread::Builder::new().name(name.into()).spawn(move || run(c, q, counters));
         match thread {
             Ok(t) => Ok(Self { control, queue, thread: Some(t), count: 0 }),
             Err(e) => {
@@ -534,6 +550,19 @@ mod tests {
         assert_eq!(w.counters().wakes.load(Ordering::SeqCst), 0);
     }
 
+    /// A named watcher's threads carry its name (the harness counts each supervisor thread's
+    /// wakeups by name: the usage service's watch, the plan watch's, the repo hub's, the Spy's).
+    #[test]
+    fn a_named_watchers_thread_carries_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = FsWatcher::named("fs-watch-test");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        w.add(dir.path(), Box::new(|_: &str| 1u32), Box::new(move |_| _ = tx.lock().unwrap().send(std::thread::current().name().map(str::to_owned)))).unwrap();
+        std::fs::write(dir.path().join("f"), b"x").unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap().as_deref(), Some("fs-watch-test"));
+    }
+
     /// One write in `src\` wakes it, at once, with the filter's bits, and a quiet folder then wakes
     /// it no more.
     #[test]
@@ -590,7 +619,7 @@ mod tests {
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let s = Arc::clone(&seen);
         let w = FsWatcher::new();
-        let opts = Options { recursive: false, buffer: Some(4096) };
+        let opts = Options { recursive: false, buffer: Some(4096), ..Options::default() };
         let classify: Classify = Box::new(move |p: &str| {
             s.lock().unwrap().push(p.to_owned());
             1

@@ -59,6 +59,10 @@ fn main() -> Result<()> {
         state::guard::check_local(&state_dir)?;
     }
     std::fs::create_dir_all(&state_dir).with_context(|| format!("create {}", state_dir.display()))?;
+    // The log (`supervisor.log`, this process's stderr) through the redactor: a live tab's key is
+    // masked in any line before it is written (the adapters plan, AP11). Dropped last, after the
+    // runtime, so the last lines are written.
+    let _log = if matches!(cmd, Cmd::Run) { state::redact::LogFilter::install() } else { None };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let result = match cmd {
         Cmd::Run => runtime.block_on(run(&state_dir)),
@@ -172,7 +176,7 @@ async fn keep_endpoint(state_dir: &Path, ep: &Endpoint) -> Infallible {
     let changed = Arc::new(Notify::new());
     let wake = Arc::clone(&changed);
     // `notify_one` stores a permit: a change that comes before the wait below is not missed.
-    let watch = match DirWatch::start(state_dir, ENDPOINT_FALLBACK, ENDPOINT_CHECK, move || wake.notify_one()) {
+    let watch = match DirWatch::start_named("dir-watch-endpoint", state_dir, ENDPOINT_FALLBACK, ENDPOINT_CHECK, move || wake.notify_one()) {
         Ok(watch) => Some(watch),
         Err(e) => {
             eprintln!("cannot watch {} for changes ({e}); checking the endpoint file every {ENDPOINT_CHECK:?}", state_dir.display());

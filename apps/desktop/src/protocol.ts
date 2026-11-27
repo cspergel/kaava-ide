@@ -127,6 +127,8 @@ export interface SessionInfo {
   save_screen?: boolean;
   /** An isolated session's worktree (FEATURE_WORKTREE): Claude Code's, on its own branch. */
   worktree?: { name: string; branch: string };
+  /** The launch profile it started with (FEATURE_PROFILES): absent, Your environment. */
+  profile?: { id: string; name: string };
   /** Sent only as true (FEATURE_INTERRUPT): Kaava holds its messages (the radar's Hold) until released. */
   held?: boolean;
 }
@@ -178,7 +180,7 @@ export interface StateMsg {
 
 export type ClientMsg =
   | { type: 'hello'; token: string }
-  | { type: 'spawn'; program: Program; cwd: string | null; cols: number; rows: number }
+  | { type: 'spawn'; program: Program; cwd: string | null; cols: number; rows: number; profile?: string }
   | { type: 'list' }
   | { type: 'attach'; session_id: SessionId }
   | { type: 'detach'; session_id: SessionId }
@@ -192,7 +194,7 @@ export type ClientMsg =
   | { type: 'watch_signals' }
   | { type: 'watch_links' }
   | { type: 'resume_check'; session_id: SessionId }
-  | { type: 'resume_agent'; session_id: SessionId; mode: ResumeMode; folder?: string }
+  | { type: 'resume_agent'; session_id: SessionId; mode: ResumeMode; folder?: string; profile?: string }
   | { type: 'brief'; session_id: SessionId }
   | { type: 'load_state'; client: string }
   | { type: 'save_window'; client: string; placement: WindowPlacement }
@@ -351,12 +353,12 @@ export interface BriefInfo {
 }
 const strings = (v: unknown): boolean => v === undefined || (Array.isArray(v) && v.every((x) => typeof x === 'string'));
 const optText = (v: unknown): boolean => v === undefined || typeof v === 'string';
-export type ResumeRefusal = 'not_linked' | 'no_transcript' | 'live_here' | 'live_elsewhere' | 'folder_missing';
-const REFUSALS: readonly string[] = ['not_linked', 'no_transcript', 'live_here', 'live_elsewhere', 'folder_missing'];
+export type ResumeRefusal = 'not_linked' | 'no_transcript' | 'live_here' | 'live_elsewhere' | 'folder_missing' | 'profile_gone';
+const REFUSALS: readonly string[] = ['not_linked', 'no_transcript', 'live_here', 'live_elsewhere', 'folder_missing', 'profile_gone'];
 
 export const msg = {
   hello: (token: string): ClientMsg => ({ type: 'hello', token }),
-  spawn: (program: Program, cwd: string | null, cols: number, rows: number): ClientMsg => ({ type: 'spawn', program, cwd, cols, rows }),
+  spawn: (program: Program, cwd: string | null, cols: number, rows: number, profile?: string): ClientMsg => ({ type: 'spawn', program, cwd, cols, rows, ...(profile ? { profile } : {}) }),
   list: (): ClientMsg => ({ type: 'list' }),
   attach: (session_id: SessionId): ClientMsg => ({ type: 'attach', session_id }),
   detach: (session_id: SessionId): ClientMsg => ({ type: 'detach', session_id }),
@@ -422,7 +424,8 @@ const isSession = (v: unknown): v is SessionInfo =>
   typeof v.alive === 'boolean' && isExitCode(v.exit_code) && (v.cwd === undefined || typeof v.cwd === 'string') &&
   (v.key === undefined || isUuid(v.key)) && (v.restored === undefined || isRestored(v.restored)) &&
   (v.save_screen === undefined || typeof v.save_screen === 'boolean') && (v.held === undefined || typeof v.held === 'boolean') &&
-  (v.worktree === undefined || (isObj(v.worktree) && typeof v.worktree.name === 'string' && typeof v.worktree.branch === 'string'));
+  (v.worktree === undefined || (isObj(v.worktree) && typeof v.worktree.name === 'string' && typeof v.worktree.branch === 'string')) &&
+  (v.profile === undefined || (isObj(v.profile) && typeof v.profile.id === 'string' && typeof v.profile.name === 'string'));
 /** A placement as the supervisor sends one: whole numbers, a size of at least 1. */
 export const isPlacement = (v: unknown): v is WindowPlacement =>
   isObj(v) && (v.monitor === undefined || typeof v.monitor === 'string') && isI32(v.x) && isI32(v.y) &&

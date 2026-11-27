@@ -28,7 +28,7 @@ fn server(name: &str) -> ServerMsg {
         "interrupt_refused" => ServerMsg::InterruptRefused { session_id: 2, reason: ReceiptReason::NotWorking },
         "receipt_on_hold" => ServerMsg::Receipt { id: "m1".into(), session_id: 3, state: ReceiptState::Held, reason: Some(ReceiptReason::OnHold) },
         "spawned_held" => ServerMsg::Spawned {
-            session: SessionInfo { session_id: 3, title: "S03 · Claude Code".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: Some(true) },
+            session: SessionInfo { session_id: 3, title: "S03 · Claude Code".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: Some(true), profile: None },
         },
         "isolate_plan" => ServerMsg::IsolatePlan {
             session_id: 3,
@@ -88,7 +88,7 @@ fn a_bad_action_message_is_refused_and_an_unheld_session_has_no_held_field() {
         let v: ReceiptReason = serde_json::from_value(json!(r)).unwrap_or_else(|e| panic!("{r}: {e}"));
         assert_eq!(serde_json::to_value(v).unwrap(), json!(r));
     }
-    let info = SessionInfo { session_id: 1, title: "S01".into(), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None };
+    let info = SessionInfo { session_id: 1, title: "S01".into(), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None };
     assert!(serde_json::to_value(&info).unwrap().get("held").is_none());
 }
 

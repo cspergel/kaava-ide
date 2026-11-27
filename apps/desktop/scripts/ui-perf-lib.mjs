@@ -489,14 +489,22 @@ export function supervisorOpenMs(log) {
 /**
  * The `idlewake` case: the supervisor's context switches a second, from samples of Windows' own
  * per-thread counters (`\Thread(kaava-supervisor/N)\Context Switches/sec` read raw, a count, and
- * `ID Thread`), as `[{ t: seconds, threads: { [threadId]: rawCount } }]` in time order. Each
- * thread's switches between two samples it is in are counted; a thread that starts or ends
- * between samples is counted while it is seen. A thread whose count goes backwards (the counter
- * was reset, or an id reused) is an error, never a negative rate.
+ * `ID Thread`), as `[{ t: seconds, threads: { [threadId]: rawCount }, names?: { [threadId]: name } }]`
+ * in time order. Each thread's switches between two samples it is in are counted; a thread that
+ * starts or ends between samples is counted while it is seen. A thread whose count goes backwards
+ * (the counter was reset, or an id reused) is an error, never a negative rate.
+ *
+ * `byThread` is the same count per thread name (the name the supervisor gave it, from
+ * `GetThreadDescription`, or what ui-perf.ps1 says of an unnamed one, `?<module>`): the threads of
+ * one name summed (`threads`: how many ids had it), most switches first. A thread no sample names
+ * is `tid <id>`; a thread's name is the one its latest sample gave.
  */
 export function switchRate(samples) {
   if (!Array.isArray(samples) || samples.length < 2) throw new Error('idlewake: at least two samples are needed');
   let switches = 0;
+  const perTid = new Map();
+  const nameOf = new Map();
+  for (const s of samples) for (const [tid, name] of Object.entries(s.names ?? {})) if (name) nameOf.set(tid, name);
   for (let i = 1; i < samples.length; i++) {
     const [a, b] = [samples[i - 1], samples[i]];
     if (!(b.t > a.t)) throw new Error(`idlewake: sample ${i} is not after the one before it`);
@@ -505,10 +513,32 @@ export function switchRate(samples) {
       if (before === undefined) continue; // a thread new since the last sample
       if (n < before) throw new Error(`idlewake: thread ${tid}'s count went backwards (${before} -> ${n}) between samples ${i - 1} and ${i}: reset, not a negative rate`);
       switches += n - before;
+      perTid.set(tid, (perTid.get(tid) ?? 0) + n - before);
     }
   }
   const secs = samples[samples.length - 1].t - samples[0].t;
-  return { perSecond: +(switches / secs).toFixed(3), switches, seconds: secs };
+  const groups = new Map();
+  for (const [tid, n] of perTid) {
+    const name = nameOf.get(tid) ?? `tid ${tid}`;
+    const g = groups.get(name) ?? { name, threads: 0, switches: 0 };
+    g.threads += 1;
+    g.switches += n;
+    groups.set(name, g);
+  }
+  const byThread = [...groups.values()]
+    .map((g) => ({ ...g, perSecond: +(g.switches / secs).toFixed(3) }))
+    .sort((x, y) => y.switches - x.switches || x.name.localeCompare(y.name, 'en'));
+  return { perSecond: +(switches / secs).toFixed(3), switches, seconds: secs, byThread };
+}
+
+/**
+ * The `idlewake` run's measures: the total a second (E2's gate), and each thread name's own rate
+ * (`E2.thread.<name>`), so the summary gives every thread's median over the rounds.
+ */
+export function switchMeasures(rate) {
+  const measures = { 'E2.supervisorSwitchesPerSec': rate.perSecond };
+  for (const g of rate.byThread ?? []) measures[`E2.thread.${g.name}`] = g.perSecond;
+  return measures;
 }
 
 /**
