@@ -4,12 +4,29 @@
 //! `--last`, `--all`, `latest`) and no `--session-id` is in any code at all (comments and tests
 //! may name them). Every adapter in the registry has its row, and what its `resume_args` and
 //! `isolate_args` build is only its row's flags.
+//!
+//! Codex's (Task C4) are subcommand words, not flags: `resume` and `fork`, built only in
+//! `agents/codex/resume.rs`. A word is looked for as a string made from its literal (`"resume".into()`
+//! and the like), since the bare word is everywhere (a `"fork"` is compared in `usage/record.rs`).
 use std::path::{Path, PathBuf};
 
 use kaava_supervisor::agents::{ADAPTERS, ResumeMode};
 
 /// Each adapter's flags, and the one module that may build each.
-const ALLOWED: &[(&str, &[(&str, &str)])] = &[("claude", &[("--resume", "agents/claude/resume.rs"), ("--fork-session", "agents/claude/resume.rs"), ("--worktree", "agents/claude/worktree.rs")])];
+const ALLOWED: &[(&str, &[(&str, &str)])] = &[
+    ("claude", &[("--resume", "agents/claude/resume.rs"), ("--fork-session", "agents/claude/resume.rs"), ("--worktree", "agents/claude/worktree.rs")]),
+    ("codex", &[("resume", "agents/codex/resume.rs"), ("fork", "agents/codex/resume.rs")]),
+];
+
+/// What the scan looks for of `arg`: a flag as itself; a word as an owned string made from its
+/// literal.
+fn needles(arg: &str) -> Vec<String> {
+    if arg.starts_with('-') {
+        vec![arg.to_owned()]
+    } else {
+        [".into()", ".to_string()", ".to_owned()"].iter().map(|m| format!("\"{arg}\"{m}")).chain([format!("String::from(\"{arg}\")")]).collect()
+    }
+}
 
 /// In no code anywhere: D10 widened ("never continue the last one"), and no id chosen by Kaava.
 const NEVER: &[&str] = &["--continue", "--last", "--all", "\"latest\"", "--session-id"];
@@ -38,7 +55,7 @@ fn scan(rel: &str, text: &str) -> Vec<String> {
     for (n, line) in code(text).iter().enumerate() {
         for (_, flags) in ALLOWED {
             for (flag, module) in *flags {
-                if line.contains(flag) && rel != *module {
+                if needles(flag).iter().any(|w| line.contains(w.as_str())) && rel != *module {
                     found.push(format!("{rel}:{}: {flag}", n + 1));
                 }
             }
@@ -69,6 +86,9 @@ fn each_adapters_flags_are_built_in_its_own_modules_and_no_continue_form_anywher
         for (flag, module) in *flags {
             let text = std::fs::read_to_string(src.join(module)).unwrap();
             assert!(code(&text).iter().any(|l| l.contains(&format!("\"{flag}\""))), "{module} builds no {flag}: the guard looks at nothing");
+            if !flag.starts_with('-') {
+                assert!(code(&text).iter().any(|l| needles(flag).iter().any(|w| l.contains(w.as_str()))), "{module} builds no {flag} the scan would see");
+            }
         }
     }
 }
@@ -83,6 +103,11 @@ fn every_adapter_has_its_row_and_builds_only_its_rows_flags() {
         for args in &built {
             for arg in args.iter().filter(|s| s.starts_with('-')) {
                 assert!(flags.contains(&arg.as_str()), "{}: {arg} is not in its row", a.id());
+            }
+            // Every other argument is the conversation's id, the isolated session's name, or a word
+            // in its row (Codex's subcommands).
+            for arg in args.iter().filter(|s| !s.starts_with('-')) {
+                assert!(arg == conv || arg == "kaava-s01-x" || flags.contains(&arg.as_str()), "{}: {arg} is not in its row", a.id());
             }
             for never in NEVER {
                 assert!(!args.iter().any(|s| s.contains(never.trim_matches('"'))), "{}: {args:?}", a.id());
@@ -99,4 +124,9 @@ fn the_guard_catches_a_continue_form_and_a_stray_flag() {
     assert_eq!(scan("session.rs", "let a = [\"--resume\", \"latest\"];").len(), 2, "a stray --resume and a latest");
     assert_eq!(scan("agents/claude/resume.rs", "vec![\"--resume\".into(), id.into()]").len(), 0, "its own module");
     assert!(scan("session.rs", "// --last\nlet latest = 1;\n#[cfg(test)]\nmod t { \"--continue\" }").is_empty(), "a comment, a name and a test are not code");
+    // Codex's words: built only in its resume.rs; a comparison with the bare word is no build.
+    assert_eq!(scan("session.rs", "let a = vec![\"resume\".into(), id];").len(), 1);
+    assert_eq!(scan("programs.rs", "args.push(String::from(\"fork\"));").len(), 1);
+    assert_eq!(scan("agents/codex/resume.rs", "vec![\"fork\".into(), id.into()]").len(), 0, "its own module");
+    assert!(scan("usage/record.rs", "d.via.as_deref() == Some(\"fork\")").is_empty());
 }

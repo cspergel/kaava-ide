@@ -126,9 +126,10 @@ fn variant(m: &ClientMsg) -> usize {
         M::StatuslineSnippet => 50, M::WatchPlan { .. } => 51, M::UnwatchPlan { .. } => 52, M::PlanVersion { .. } => 53, M::Interrupt { .. } => 54, M::SetHold { .. } => 55, M::IsolateCheck { .. } => 56, M::Isolate { .. } => 57, M::TimelineKeeps { .. } => 58, M::SetTimelineKeeps { .. } => 59,
         M::WatchBinders => 60, M::SaveBinder { .. } => 61, M::SetBinderOpen { .. } => 62, M::MoveTab { .. } => 63, M::ForgetBinder { .. } => 64, M::WatchWorktrees { .. } => 65, M::UnwatchWorktrees { .. } => 66, M::Profiles => 67, M::ProfileSave { .. } => 68, M::ProfileDelete { .. } => 69,
         M::ProjectProfile { .. } => 70, M::SecretSet { .. } => 71, M::SecretDelete { .. } => 72, M::ProfileTemplates => 73, M::ProfileFolder { .. } => 74, M::WatchTriggers => 75, M::PushChannels => 76, M::PushSave { .. } => 77, M::PushKey { .. } => 78, M::PushTest { .. } => 79,
+        M::Agents => 80, M::SpawnAgent { .. } => 81,
     }
 }
-const VARIANTS: usize = 80;
+const VARIANTS: usize = 82;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {

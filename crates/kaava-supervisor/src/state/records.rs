@@ -63,6 +63,14 @@ fn program_of(name: &str) -> Option<Program> {
     }
 }
 
+/// A non-Claude agent's tab (the adapters plan, AP14): its row's program is the agent's id
+/// (`codex`), so it comes back as that agent's ended tab ([`RestoredRow::agent`]), never as a shell
+/// to continue. On the wire it is still `shell`.
+pub fn session_agent(db: &mut Db, uuid: &str, agent: &str) -> Result<()> {
+    db.conn().execute("UPDATE sessions SET program = ?2 WHERE uuid = ?1", params![uuid, agent])?;
+    Ok(())
+}
+
 /// The row of a session that has just started.
 pub fn session_spawned(db: &mut Db, s: &NewSession) -> Result<()> {
     let now = db.now_ms();
@@ -253,6 +261,9 @@ pub struct RestoredRow {
     pub save_screen: bool,
     /// Whether it has a saved screen.
     pub has_screen: bool,
+    /// The agent its row names when the wire's program can't ([`session_agent`]): `program` is
+    /// then `Shell`.
+    pub agent: Option<String>,
 }
 
 /// Every ended or lost session a tab names, in creation order.
@@ -278,10 +289,17 @@ pub fn restorable(db: &mut Db) -> Result<Vec<RestoredRow>> {
     let mut out = Vec::new();
     for row in rows {
         let (uuid, program, cwd, cols, rows, state, exit_code, saved, save_screen, has_screen) = row?;
-        let Some(program) = program_of(&program) else { continue };
+        // A row of an agent this build has an adapter for, by its id; one it doesn't know is not
+        // brought back (as an unknown program never was).
+        let (program, agent) = match program_of(&program) {
+            Some(p) => (p, None),
+            None if crate::agents::adapter(&program).is_some() => (Program::Shell, Some(program)),
+            None => continue,
+        };
         out.push(RestoredRow {
             uuid,
             program,
+            agent,
             cwd,
             cols: cols.clamp(1, i64::from(u16::MAX)) as u16,
             rows: rows.clamp(1, i64::from(u16::MAX)) as u16,

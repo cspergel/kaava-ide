@@ -146,7 +146,8 @@ mod tests {
         assert_eq!(agents::for_program(Program::Claude).map(|a| a.id()), Some("claude"));
         assert!(agents::for_program(Program::Shell).is_none());
         assert_eq!(agents::adapter("claude").map(|a| a.label()), Some("Claude Code"));
-        assert!(agents::adapter("codex").is_none(), "no second adapter in Part A");
+        // Part A had no second adapter (`is_none` here); Part C's Codex is a shell on the wire.
+        assert!(agents::adapter("codex").is_some_and(|a| a.program() == Program::Shell), "the second adapter is never a Claude tab's");
         for (title, hidden, claude) in [
             (Some("\u{2810} build"), false, Some(Phase::Working)),
             (Some("\u{2733} idle"), true, Some(Phase::NeedsYou)),

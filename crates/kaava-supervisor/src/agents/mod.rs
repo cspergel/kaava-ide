@@ -13,6 +13,8 @@
 //! [`WorktreeHome`] is the binders' piece of the same seam (the binders plan, PB12).
 
 pub mod claude;
+// OpenAI's Codex CLI, the second adapter (the adapters plan, Part C).
+pub mod codex;
 // Claude's RFC 3339 timestamps, and the clock the radar, the usage and the plans read (neutral).
 pub mod clock;
 // A tab's link to its conversation: the neutral linker (the adapters plan, Task A3).
@@ -150,6 +152,9 @@ pub struct ResumeCtx<'a> {
     pub link_cwd: Option<&'a str>,
     pub start_cwd: Option<&'a str>,
     pub alive: &'a dyn Fn(u32, u64) -> bool,
+    /// The process of a live Kaava tab linked to a conversation, by its id: the writer an agent
+    /// with no pid file of its own can be checked against (Codex's).
+    pub held: &'a dyn Fn(&str) -> Option<u32>,
 }
 
 /// Why a conversation is not resumed.
@@ -182,7 +187,7 @@ pub struct WatchSet {
 }
 
 /// Every adapter, in the order they are asked.
-pub static ADAPTERS: &[&dyn Adapter] = &[&claude::adapter::CLAUDE];
+pub static ADAPTERS: &[&dyn Adapter] = &[&claude::adapter::CLAUDE, &codex::adapter::CODEX];
 
 /// The adapter named `id`.
 pub fn adapter(id: &str) -> Option<&'static dyn Adapter> {
@@ -195,6 +200,46 @@ pub fn for_program(program: Program) -> Option<&'static dyn Adapter> {
         Program::Shell => None,
         p => ADAPTERS.iter().copied().find(|a| a.program() == p),
     }
+}
+
+/// The adapter session `info` runs: the agent its `agent` names (a CLI the wire's `program` can't
+/// name: AP14), else its program's. None for a shell.
+pub fn for_session(info: &kaava_ipc::SessionInfo) -> Option<&'static dyn Adapter> {
+    match info.agent.as_deref() {
+        Some(id) => adapter(id),
+        None => for_program(info.program),
+    }
+}
+
+/// Every adapter as the wire's `agents` lists it ([`kaava_ipc::ServerMsg::Agents`]): its caps, and
+/// whether its program resolves for a new tab in the user's fresh environment now (file checks
+/// only: no process is started).
+pub fn wire_list() -> Vec<kaava_ipc::AgentInfo> {
+    let env = crate::environment::user_environment().ok();
+    ADAPTERS
+        .iter()
+        .map(|a| {
+            let c = a.caps();
+            kaava_ipc::AgentInfo {
+                id: a.id().into(),
+                label: a.label().into(),
+                caps: kaava_ipc::AgentCaps { link: c.link, transcript: c.transcript, children: c.children, composer: c.composer, isolate: c.isolate, resume: c.resume, fork: c.fork },
+                installed: env.as_ref().is_some_and(|e| a.resolve(e).is_ok()),
+            }
+        })
+        .collect()
+}
+
+/// The wire's `agent` for a tab of adapter `a`: its id when its `program` can't say which agent it
+/// is (a non-Claude CLI's tab is `shell` to an old client, AP14), else nothing.
+pub fn wire_agent(a: &dyn Adapter) -> Option<String> {
+    (a.program() == Program::Shell).then(|| a.id().to_owned())
+}
+
+/// Session `info`'s phase by its adapter's rule ([`phase`] by its session, so a non-Claude agent's
+/// tab gets its own rule, or none).
+pub fn phase_of(info: &kaava_ipc::SessionInfo, facts: &Facts) -> Option<Phase> {
+    for_session(info).and_then(|a| a.phase(facts))
 }
 
 /// A session's phase by its adapter's rule: `None` for a session no adapter knows (a shell): no
