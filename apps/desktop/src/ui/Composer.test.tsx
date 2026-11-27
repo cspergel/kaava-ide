@@ -141,3 +141,24 @@ describe('the composer', () => {
     expect(byRole(root, 'button', 'Message team')).toEqual([]);
   });
 });
+
+// ---- The permission mode, shown (the controller plan, M2.9; MC20) ----
+describe("Claude's permission mode on the To chips", () => {
+  const lead = { tools: 0, done: 0, total: 0, folded: { done: 0, failed: 0, lost: 0 } };
+
+  it('shows each recipient\'s mode (none for the default or none known), and says when Plan first goes to one that acts alone; sends nothing', () => {
+    const { w, root, sent } = setup();
+    w.store.spy.value = new Map([[1, { ...lead, mode: 'auto' }], [2, { ...lead, mode: 'default' }], [3, { ...lead, mode: 'plan' }]]);
+    w.store.composer.summon([1, 2, 3]);
+    const chips = [...root.querySelectorAll('.cmp-to')].map((c) => text(c.querySelector('.cmp-pm')));
+    expect(chips).toEqual(['· auto mode', '', '· plan mode']);
+    expect(root.querySelector('.cmp-pm')!.getAttribute('title')).toMatch(/Kaava never does/);
+    expect([...root.querySelectorAll('[data-pm]')].map(text)).toEqual([]);
+    w.store.composer.setMode('plan');
+    expect([...root.querySelectorAll('[data-pm]')].map(text)).toEqual(['S01 · Claude is in auto mode; Plan first only asks it to plan first.']);
+    w.store.spy.value = new Map([[1, { ...lead, mode: 'somethingNew' }]]);
+    expect(text(root.querySelector('.cmp-pm'))).toBe('· another mode');
+    expect([...root.querySelectorAll('[data-pm]')].map(text)).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+});

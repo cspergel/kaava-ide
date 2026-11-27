@@ -162,30 +162,30 @@ export const WORD: Record<Kind, string> = {
   frame: 'Working',
 };
 
-export interface Slot {
+export interface Slot<K extends string = Kind> {
   /** Its place along the strip, 0 to 1. */
   x: number;
-  kind: Kind;
+  kind: K;
   /** How many events it stands for. */
   n: number;
 }
 
 /**
  * The strip's glyphs: the events on real time across the span, at most `slots` of them (the strip
- * is narrow; a slot shows its most telling event), so the strip's size never grows with the
- * session's length.
+ * is narrow; a slot shows its most telling event, by `rank`), so the strip's size never grows with
+ * the session's length. The Build Map's timeline folds its own kinds the same way (M2.6).
  */
-export function slots(list: readonly TEvent[], slots: number): Slot[] {
+export function slots<K extends string = Kind>(list: readonly { at: number; kind: K }[], slots: number, rank: Readonly<Record<K, number>> = RANK as Record<K, number>): Slot<K>[] {
   if (list.length === 0) return [];
   const from = list[0].at, span = Math.max(1, list[list.length - 1].at - from);
-  const out = new Map<number, Slot>();
+  const out = new Map<number, Slot<K>>();
   for (const e of list) {
     const i = list.length === 1 ? 0 : Math.min(slots - 1, Math.floor(((e.at - from) / span) * slots));
     const s = out.get(i);
     if (!s) out.set(i, { x: list.length === 1 ? 0 : (e.at - from) / span, kind: e.kind, n: 1 });
     else {
       s.n++;
-      if (RANK[e.kind] > RANK[s.kind]) s.kind = e.kind;
+      if (rank[e.kind] > rank[s.kind]) s.kind = e.kind;
     }
   }
   return [...out.values()];

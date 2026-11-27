@@ -7,6 +7,8 @@ import {
   afterLockedExe,
   buildArgs,
   builtExe,
+  commandBuildArgs,
+  SIDE_COMMANDS,
   installSupervisor,
   STATUSLINE_INSTALLED,
   statuslineBuildArgs,
@@ -294,5 +296,30 @@ describe('the status-line command (kaava-statusline)', () => {
     expect(installSupervisor('C:\\from', 'C:\\to', fs, STATUSLINE_INSTALLED)).toEqual({ ok: true, copied: ['kaava-statusline.exe'] });
     expect(copies).toEqual(['C:\\to\\kaava-statusline.exe']);
     expect(installSupervisor('C:\\from', 'C:\\to', fs, STATUSLINE_INSTALLED)).toEqual({ ok: true, copied: [] });
+  });
+});
+
+// The supervisor starts kaava-bridge.exe from beside its own exe while Phone is on
+// (crates/kaava-supervisor/src/bridge_host.rs); a built app without it paused Phone with "could not start".
+describe('the phone bridge (kaava-bridge), built and installed beside the supervisor', () => {
+  it('is a side command, after the status line, built as its own exe with the supervisor profile for a release', () => {
+    expect(SIDE_COMMANDS).toEqual(['kaava-statusline', 'kaava-bridge']);
+    expect(commandBuildArgs('kaava-bridge', true)).toEqual(['build', '-p', 'kaava-bridge', '--bin', 'kaava-bridge', '--profile', 'release-supervisor']);
+    expect(commandBuildArgs('kaava-bridge', false)).toEqual(['build', '-p', 'kaava-bridge', '--bin', 'kaava-bridge']);
+  });
+
+  it('the script builds and installs every side command, on both of its paths', () => {
+    const script = readFileSync(new URL('./prepare-supervisor.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    expect(script).toContain('SIDE_COMMANDS.every((name) => prepareCommand(name))');
+    expect(script).toContain("spawnSync('cargo', [...commandBuildArgs(name, release),");
+    expect(script).toContain('installSupervisor(path.dirname(built), path.dirname(exe), fs, [`${name}.exe`])');
+    expect(script).toContain('if (installed?.ok) finish(prepareCommands());');
+    expect(script).toContain('finish(build().ok && install().ok && prepareCommands());');
+  });
+
+  it("the perf harness's -BuildOnly copy takes it beside the supervisor, as it does the status line", () => {
+    const ps1 = readFileSync(new URL('../../../scripts/ui-perf.ps1', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    expect(ps1).toContain("$bridge = Join-Path $target 'release-supervisor\\kaava-bridge.exe'");
+    expect(ps1).toContain('if (Test-Path -LiteralPath $bridge) { Copy-Item -LiteralPath $bridge -Destination $dest -Force }');
   });
 });

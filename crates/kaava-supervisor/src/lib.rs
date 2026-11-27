@@ -6,6 +6,8 @@ pub mod binders;
 // Starting and stopping kaava-bridge.exe while Phone is on (the phone companion plan, Task 5).
 pub mod bridge_host;
 pub mod build_plan;
+// The controller plan, M2.8: Kaava's own plans as a Build Map source.
+pub mod kaava_plans;
 // Build and test facts from runs the tabs made (the Spy plan, Task 11).
 pub mod checks;
 pub mod compose;

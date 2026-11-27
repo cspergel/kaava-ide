@@ -59,9 +59,21 @@ pub enum Call {
     DiffNumstat { base: String, ignore_cr: bool },
     /// `rev-list --count <base>..HEAD`: how many commits since `base`.
     LogCount { base: String },
-    /// `log --format=%h %s -n <max> HEAD`: the recent commits, newest first (the Build Map's task
-    /// evidence: the controller plan, M1.5).
+    /// `log --format=%H %ct %s -n <max> HEAD`: the recent commits, newest first, each with its full
+    /// id and its commit time (the Build Map's task evidence: the controller plan, M1.5; the full id
+    /// and the time since M2.6 and M2.7, for its timeline and [`Call::CommitNumstat`]).
     LogRecent { max: u32 },
+    // ---- The Build Map's timeline and evidence (the controller plan, M2.6 and M2.7) ----
+    /// `log --no-renames --no-abbrev --raw --format=%H %ct -n <max> HEAD -- <path>`: the commits
+    /// that changed one file, newest first, each with its time and the file's blob id after it
+    /// (the plan file's git history). `path` is relative to the folder and plain ([`plain_path`]).
+    PathLog { path: String, max: u32 },
+    /// `cat-file --batch`: the objects whose full ids are written to it, a line each (the plan
+    /// file's old versions, by the blob ids [`Call::PathLog`] gave: one spawn for them all).
+    Blobs,
+    /// `diff-tree --numstat -r -M -z --root <rev> --`: the files one commit changed, with their
+    /// line counts (plumbing: two trees, never the worktree or the index).
+    CommitNumstat { rev: String },
     /// `status --porcelain=v2 --branch`.
     Status,
     /// `rev-parse --path-format=absolute --show-toplevel --git-dir --git-common-dir`: where the
@@ -74,7 +86,7 @@ pub enum Call {
 }
 
 /// Every subcommand a [`Call`] may run (the allow-list, held by a test).
-pub const SUBCOMMANDS: [&str; 7] = ["rev-parse", "symbolic-ref", "log", "diff-index", "status", "check-ignore", "rev-list"];
+pub const SUBCOMMANDS: [&str; 9] = ["rev-parse", "symbolic-ref", "log", "diff-index", "status", "check-ignore", "rev-list", "cat-file", "diff-tree"];
 
 /// The flags every call gets, before its subcommand.
 pub const SAFE: [&str; 7] = ["--no-optional-locks", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.fsmonitor=false"];
@@ -100,17 +112,24 @@ impl Call {
                 a
             }
             Call::LogCount { base } if rev(base) => vec!["rev-list".into(), "--count".into(), format!("{base}..HEAD"), "--".into()],
-            Call::LogRecent { max } => vec!["log".into(), "--no-color".into(), "--format=%h %s".into(), format!("-n{max}"), "HEAD".into(), "--".into()],
+            Call::LogRecent { max } => vec!["log".into(), "--no-color".into(), "--format=%H %ct %s".into(), format!("-n{max}"), "HEAD".into(), "--".into()],
+            Call::PathLog { path, max } if plain_path(path) => {
+                vec!["log".into(), "--no-color".into(), "--no-renames".into(), "--no-abbrev".into(), "--raw".into(), "--format=%H %ct".into(), format!("-n{max}"), "HEAD".into(), "--".into(), path.clone()]
+            }
+            Call::Blobs => vec!["cat-file".into(), "--batch".into()],
+            Call::CommitNumstat { rev: r } if rev(r) => {
+                vec!["diff-tree".into(), "--no-color".into(), "--no-ext-diff".into(), "--no-textconv".into(), "--no-commit-id".into(), "--numstat".into(), "-r".into(), "-M".into(), "-z".into(), "--root".into(), r.clone(), "--".into()]
+            }
             Call::Status => vec!["status".into(), "--porcelain=v2".into(), "--branch".into()],
             Call::Where => vec!["rev-parse".into(), "--path-format=absolute".into(), "--show-toplevel".into(), "--git-dir".into(), "--git-common-dir".into()],
             Call::CheckIgnore => vec!["check-ignore".into(), "--stdin".into(), "-z".into()],
-            Call::Log { .. } | Call::DiffStat { .. } | Call::DiffNumstat { .. } | Call::LogCount { .. } => return None,
+            Call::Log { .. } | Call::DiffStat { .. } | Call::DiffNumstat { .. } | Call::LogCount { .. } | Call::PathLog { .. } | Call::CommitNumstat { .. } => return None,
         })
     }
 
     /// It reads a list from its standard input (every other call gets a null one).
     fn takes_input(&self) -> bool {
-        matches!(self, Call::CheckIgnore)
+        matches!(self, Call::CheckIgnore | Call::Blobs)
     }
 
     /// Whether exit code `code` is an answer: 0, and for `check-ignore` also 1 ("none ignored").
@@ -267,6 +286,102 @@ pub fn log_count(repo: &Path, base: &str) -> Option<u32> {
     read(repo, &Call::LogCount { base: base.to_owned() })?.first()?.trim().parse().ok()
 }
 
+// ---- The Build Map's timeline and evidence (the controller plan, M2.6 and M2.7) ----
+
+/// A path git is given after `--`: relative, `/`-separated, of plain characters (letters, digits,
+/// `.`, `_`, `-`), with no empty, `.` or `..` part: never an option, a pathspec's magic (`:`), a
+/// glob or a way out of the folder.
+pub fn plain_path(p: &str) -> bool {
+    !p.is_empty() && p.len() <= 256 && p.split('/').all(|part| !part.is_empty() && part != "." && part != ".." && !part.starts_with('-') && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')))
+}
+
+/// One commit of a file's history ([`Call::PathLog`]): its full id, its commit time (Unix ms), and
+/// the file's blob id after it (`None`: the commit deleted it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathCommit {
+    pub rev: String,
+    pub at: u64,
+    pub blob: Option<String>,
+}
+
+fn full_id(s: &str) -> bool {
+    (s.len() == 40 || s.len() == 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Parses [`Call::PathLog`]'s output: a `<id> <time>` line per commit, then its `--raw` line
+/// (`:<mode> <mode> <old> <new> <status>\t<path>`). A line that is neither is skipped, never
+/// guessed; a commit whose raw line is missing (a merge) has no blob.
+pub fn parse_path_log(out: &str) -> Vec<PathCommit> {
+    let mut list: Vec<PathCommit> = Vec::new();
+    for line in out.lines() {
+        if let Some(raw) = line.strip_prefix(':') {
+            let meta = raw.split('\t').next().unwrap_or("");
+            let f: Vec<&str> = meta.split(' ').collect();
+            // A delete's blob after is all zeros: no version.
+            if let (Some(last), [_, _, _, new, _]) = (list.last_mut(), f.as_slice())
+                && last.blob.is_none()
+                && full_id(new)
+                && new.bytes().any(|b| b != b'0')
+            {
+                last.blob = Some((*new).to_owned());
+            }
+            continue;
+        }
+        let mut parts = line.split(' ');
+        if let (Some(id), Some(t), None) = (parts.next(), parts.next(), parts.next())
+            && full_id(id)
+            && let Ok(secs) = t.parse::<u64>()
+        {
+            list.push(PathCommit { rev: id.to_owned(), at: secs.saturating_mul(1000), blob: None });
+        }
+    }
+    list
+}
+
+/// The commits that changed `path` (relative to `repo`), newest first, `max` at most.
+pub fn path_log(repo: &Path, path: &str, max: u32) -> Option<Vec<PathCommit>> {
+    let out = output(repo, &Call::PathLog { path: path.to_owned(), max }, &[])?;
+    Some(parse_path_log(&String::from_utf8_lossy(&out)))
+}
+
+/// Parses `cat-file --batch`'s output: `<id> <type> <size>\n<bytes>\n` per object found,
+/// `<id> missing\n` per one not. Blobs only, each at most `max` bytes (a larger one is left out,
+/// as a missing one is); a record cut short ends the list.
+pub fn parse_batch(out: &[u8], max: usize) -> std::collections::HashMap<String, Vec<u8>> {
+    let mut got = std::collections::HashMap::new();
+    let mut at = 0;
+    while at < out.len() {
+        let Some(nl) = memchr::memchr(b'\n', &out[at..]) else { break };
+        let head = String::from_utf8_lossy(&out[at..at + nl]).into_owned();
+        at += nl + 1;
+        let f: Vec<&str> = head.split(' ').collect();
+        let [id, kind, size] = f.as_slice() else { continue };
+        let Ok(size) = size.parse::<usize>() else { break };
+        let Some(end) = at.checked_add(size).filter(|&e| out.get(e) == Some(&b'\n')) else { break };
+        if *kind == "blob" && size <= max && full_id(id) {
+            got.insert((*id).to_owned(), out[at..end].to_vec());
+        }
+        at = end + 1;
+    }
+    got
+}
+
+/// The blobs of `ids` (full object ids; any other is not asked for) in `repo`, read in one
+/// `cat-file --batch`, each at most `max` bytes.
+pub fn blobs(repo: &Path, ids: &[String], max: usize) -> Option<std::collections::HashMap<String, Vec<u8>>> {
+    let input: String = ids.iter().filter(|i| full_id(i)).map(|i| format!("{i}\n")).collect();
+    if input.is_empty() {
+        return Some(std::collections::HashMap::new());
+    }
+    Some(parse_batch(&output(repo, &Call::Blobs, input.as_bytes())?, max))
+}
+
+/// The files commit `rev` (a full object id) changed, with their line counts (`diff-tree
+/// --numstat`, parsed as [`parse_numstat`]).
+pub fn commit_numstat(repo: &Path, rev: &str) -> Option<Vec<NumStat>> {
+    Some(parse_numstat(&output(repo, &Call::CommitNumstat { rev: rev.to_owned() }, &[])?))
+}
+
 /// The shared stash's size: the line count of `<common git dir>/logs/refs/stash`, read from the
 /// file with no spawn (repo safety S9). Opened read-only and closed at once; a missing or
 /// unreadable file is 0.
@@ -291,8 +406,12 @@ mod tests {
 
     const SHA: &str = "9e6ccc40afb8c4db6689d563e9679e47f21c10cf";
 
-    fn all() -> [Call; 10] {
+    fn all() -> [Call; 14] {
         [
+            Call::LogRecent { max: 500 },
+            Call::PathLog { path: "docs/BUILD-PLAN.md".into(), max: 50 },
+            Call::Blobs,
+            Call::CommitNumstat { rev: SHA.into() },
             Call::Head,
             Call::Branch,
             Call::Log { base: SHA.into(), max: 20 },
@@ -330,7 +449,7 @@ mod tests {
     #[test]
     fn only_check_ignore_takes_input_and_may_exit_one() {
         for call in all() {
-            assert_eq!(call.takes_input(), call == Call::CheckIgnore, "{call:?}");
+            assert_eq!(call.takes_input(), matches!(call, Call::CheckIgnore | Call::Blobs), "{call:?}");
             assert!(call.answered(Some(0)), "{call:?}");
             assert_eq!(call.answered(Some(1)), call == Call::CheckIgnore, "{call:?}");
             assert!(!call.answered(Some(128)) && !call.answered(None), "{call:?}");
@@ -442,6 +561,75 @@ mod tests {
         // The boundary: one line left under the flag is a real change.
         let j = join_eol(vec![stat("one.rs", Some(9), Some(9))], &[stat("one.rs", Some(1), Some(0))]);
         assert!(!j[0].eol_only);
+    }
+
+    // ---- The Build Map's timeline and evidence (the controller plan, M2.6 and M2.7) ----
+
+    /// The three reads exactly: a file's history with its blob ids and no renames followed; the
+    /// blobs by id on stdin; one commit's files, plumbing, from its full id; the recent commits with
+    /// their full ids and times.
+    #[test]
+    fn the_build_map_calls_are_plumbing_with_their_flags() {
+        assert_eq!(&args_of(&Call::PathLog { path: "docs/BUILD-PLAN.md".into(), max: 50 })[9..], ["log", "--no-color", "--no-renames", "--no-abbrev", "--raw", "--format=%H %ct", "-n50", "HEAD", "--", "docs/BUILD-PLAN.md"]);
+        assert_eq!(&args_of(&Call::Blobs)[9..], ["cat-file", "--batch"]);
+        assert_eq!(&args_of(&Call::CommitNumstat { rev: SHA.into() })[9..], ["diff-tree", "--no-color", "--no-ext-diff", "--no-textconv", "--no-commit-id", "--numstat", "-r", "-M", "-z", "--root", SHA, "--"]);
+        assert_eq!(&args_of(&Call::LogRecent { max: 500 })[9..], ["log", "--no-color", "--format=%H %ct %s", "-n500", "HEAD", "--"]);
+        for c in [Call::Blobs, Call::CommitNumstat { rev: SHA.into() }] {
+            assert!(!args_of(&c).iter().any(|a| a == "--textconv" || a == "--filters" || a == "-p" || a == "diff"), "{c:?}");
+        }
+    }
+
+    /// A path that is not plain (an option, pathspec magic, a glob, a way out, a drive) and a
+    /// revision that is not a full id never reach git; the boundaries are plain.
+    #[test]
+    fn the_build_map_calls_refuse_what_is_not_plain() {
+        for bad in ["", "-p", "docs/-x", ":(glob)docs", "docs/*.md", "../up.md", "docs/../x.md", "./docs/a.md", "/abs.md", r"C:\x.md", "docs//a.md", "a b.md", &"a".repeat(257)] {
+            assert!(command(Path::new("git"), Path::new("."), &Call::PathLog { path: bad.into(), max: 50 }).is_none(), "{bad:?}");
+        }
+        for good in ["docs/BUILD-PLAN.md", "docs/BUILD-PLAN.json", "a", &"a".repeat(256)] {
+            assert!(plain_path(good), "{good}");
+        }
+        for bad in ["HEAD", "main", &SHA[..39], &format!("--{}", &SHA[..38]), ""] {
+            assert!(command(Path::new("git"), Path::new("."), &Call::CommitNumstat { rev: bad.into() }).is_none(), "{bad}");
+        }
+    }
+
+    /// A file's history: a commit and its blob after; a delete has none; a merge (no raw line) has
+    /// none; junk is skipped; the time is in ms.
+    #[test]
+    fn a_path_log_is_commits_with_their_blobs() {
+        let a = "a".repeat(40);
+        let (b, c, d) = ("b".repeat(40), "c".repeat(40), "d".repeat(40));
+        let z = "0".repeat(40);
+        let out = format!("{a} 1795787387\n\n:100644 100644 {c} {d} M\tdocs/BUILD-PLAN.md\n{b} 1795700000\n\n:100644 000000 {d} {z} D\tdocs/BUILD-PLAN.md\nnot a line\n{c} 1795600000\n{d} 1795500000\n\n:000000 100644 {z} {a} A\tdocs/BUILD-PLAN.md\n");
+        let got = parse_path_log(&out);
+        assert_eq!(
+            got,
+            [
+                PathCommit { rev: a.clone(), at: 1_795_787_387_000, blob: Some(d.clone()) },
+                PathCommit { rev: b, at: 1_795_700_000_000, blob: None },
+                PathCommit { rev: c, at: 1_795_600_000_000, blob: None },
+                PathCommit { rev: d, at: 1_795_500_000_000, blob: Some(a) },
+            ]
+        );
+        assert!(parse_path_log("").is_empty());
+        assert!(parse_path_log(&format!(":100644 100644 {z} {z} M\tx\n")).is_empty(), "a raw line before any commit");
+    }
+
+    /// `cat-file --batch`: blobs by id, a missing one left out, one over the cap left out (the cap
+    /// itself kept), another type left out, a record cut short ends the list.
+    #[test]
+    fn a_batch_is_blobs_by_id() {
+        let (a, b, c, t) = ("a".repeat(40), "b".repeat(40), "c".repeat(40), "e".repeat(40));
+        let mut out = format!("{a} blob 3\nabc\n{b} missing\n{t} tree 2\nxy\n{c} blob 4\nabcd\n").into_bytes();
+        let got = parse_batch(&out, 3);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[&a], b"abc");
+        assert_eq!(parse_batch(&out, 4).len(), 2, "the cap is kept");
+        out.truncate(out.len() - 2);
+        assert_eq!(parse_batch(&out, 4).len(), 1, "a record cut short");
+        assert!(parse_batch(b"", 4).is_empty());
+        assert!(parse_batch(format!("{a} blob 99\nabc\n").as_bytes(), 1000).is_empty(), "a size past the end");
     }
 
     fn stash_dir() -> tempfile::TempDir {

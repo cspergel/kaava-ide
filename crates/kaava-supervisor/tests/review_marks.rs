@@ -377,6 +377,34 @@ async fn a_tab_is_unreviewed_then_reviewed_then_unreviewed_after_a_new_turn_and_
     w.stop(child);
 }
 
+/// A card opened the moment a Claude tab has started counts from the tab's `HEAD` at its spawn
+/// (RV4), and its review says what changed. Its `HEAD` was read by git on a thread after the spawn
+/// returned: a review asked for before that thread was done found no base ("no commit to count
+/// from"), and its cached copy kept saying so while the card was open (two kaava-native runs).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_opened_at_once_after_the_spawn_counts_from_the_tabs_head() {
+    use kaava_ipc::review::BaseKind;
+    let w = World::new();
+    let _stop = StopOnDrop(w.state.clone());
+    let repo = Repo::new(&[("a.rs", b"fn a() {}\n")]);
+    let (child, ep) = w.start();
+    let mut c = connect(&ep).await;
+    let mut r = connect(&ep).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(repo.path.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
+    let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    let id = session.session_id;
+    r.send(&ClientMsg::ReviewOpen { session_id: id }).await;
+    let ServerMsg::Review { review, .. } = r.expect(|m| matches!(m, ServerMsg::Review { session_id, .. } if *session_id == id)).await else { unreachable!() };
+    assert_eq!((review.window.base.as_deref(), review.window.base_kind, review.changes.unknown), (Some(repo.head().as_str()), Some(BaseKind::Spawn), None), "{review:?}");
+    assert_eq!(review.changes.commits, Some(0), "git was asked, against the spawn's HEAD");
+    r.send(&ClientMsg::ReviewClose { session_id: id }).await;
+    c.send(&ClientMsg::Kill { session_id: id }).await;
+    for x in [r, c] {
+        x.close().await;
+    }
+    w.stop(child);
+}
+
 /// The phone companion plan's Task 4, end to end with the fake Claude: an Approve with `seen_to`
 /// is refused `stale` once the transcript grew past the review the user saw, and nothing is
 /// written; the next review is taken. And the Remote Control link Claude draws (an OSC 8 link) is

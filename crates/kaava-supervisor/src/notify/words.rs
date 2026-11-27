@@ -19,6 +19,8 @@ pub fn minimal(project: &str, chip: Option<u32>, kind: TriggerKind) -> String {
         TriggerKind::Done => "Done",
         TriggerKind::NeedsYou => "needs you",
         TriggerKind::Failed => "failed",
+        // Never raised here (only a newer supervisor's word reads as it).
+        TriggerKind::Unknown => "changed",
     };
     format!("{project} · {tab} {state}")
 }

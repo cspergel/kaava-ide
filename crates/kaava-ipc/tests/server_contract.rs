@@ -59,8 +59,9 @@ fn expected(name: &str) -> ServerMsg {
         }
         "kitty" => ServerMsg::Kitty { session_id: 1, flags: 31 },
         "kitty_off" => ServerMsg::Kitty { session_id: u32::MAX, flags: 0 },
-        "exited" => ServerMsg::Exited { session_id: 2, exit_code: Some(0) },
-        "exited_no_code" => ServerMsg::Exited { session_id: 3, exit_code: None },
+        "exited" => ServerMsg::Exited { session_id: 2, exit_code: Some(0), killed: false },
+        "exited_no_code" => ServerMsg::Exited { session_id: 3, exit_code: None, killed: false },
+        "exited_killed" => ServerMsg::Exited { session_id: 4, exit_code: Some(1), killed: true },
         "welcome_persist" => ServerMsg::Welcome {
             supervisor_version: "0.0.1".into(),
             features: vec!["focus".into(), "kitty".into(), "pause".into(), "snapshot".into(), "signals".into(), kaava_ipc::FEATURE_PERSIST.into()],
@@ -210,6 +211,11 @@ fn server_messages_match_shared_fixture_in_both_directions() {
     for e in plan["server"].as_array().unwrap() {
         covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
     }
+    // So have the Build Map's timeline and evidence (tests/plan_m2_contract.rs).
+    let plan_m2: Value = serde_json::from_str(include_str!("../fixtures/plan_m2_msgs.json")).unwrap();
+    for e in plan_m2["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
     // So have the radar's actions (tests/radar_actions_contract.rs).
     let actions: Value = serde_json::from_str(include_str!("../fixtures/radar_actions_msgs.json")).unwrap();
     for e in actions["server"].as_array().unwrap() {
@@ -323,7 +329,8 @@ fn restored_screens_have_the_names_the_frontend_switches_on() {
     ] {
         assert_eq!(serde_json::to_value(screen).unwrap(), serde_json::json!(name));
     }
-    assert!(serde_json::from_value::<SavedScreen>(serde_json::json!("lost")).is_err());
+    // A word this build doesn't know reads as `unknown` (the forward compatibility, crate docs: this was `is_err`).
+    assert_eq!(serde_json::from_value::<SavedScreen>(serde_json::json!("lost")).unwrap(), SavedScreen::Unknown);
     for (mode, name) in [(RestoreMode::Nothing, "nothing"), (RestoreMode::Tabs, "tabs"), (RestoreMode::TabsAndScreens, "tabs_and_screens")] {
         assert_eq!(serde_json::to_value(mode).unwrap(), serde_json::json!(name));
     }
@@ -375,7 +382,7 @@ fn spy_expected(name: &str) -> ServerMsg {
         "spy" => ServerMsg::Spy {
             session_id: 4,
             spy: Box::new(SpyState {
-                lead: Lead { tool: Some(ToolNow { waiting: Some("permission prompt".into()), ..tool("PowerShell", "pnpm test", 1_795_579_544_076) }), tools: 14 },
+                lead: Lead { tool: Some(ToolNow { waiting: Some("permission prompt".into()), ..tool("PowerShell", "pnpm test", 1_795_579_544_076) }), tools: 14, permission_mode: None },
                 children: vec![
                     Child {
                         id: "a8f8f27e2f359095d".into(),
@@ -420,7 +427,8 @@ fn spy_expected(name: &str) -> ServerMsg {
 
 /// A client of the protocol before the Spy (kaava-native's copy, say) never asks for `spy` and
 /// is never sent one; a child or tool it doesn't know reads as unknown, never a crash: each state
-/// and kind has its name, and an unknown one does not parse.
+/// and kind has its name, and one this build doesn't know reads as `unknown` (the forward compatibility, crate docs:
+/// it did not parse).
 #[test]
 fn the_spys_states_and_kinds_have_their_names() {
     use kaava_ipc::{ChildKind, ChildState};
@@ -430,6 +438,7 @@ fn the_spys_states_and_kinds_have_their_names() {
     for (k, j) in [(ChildKind::Subagent, "subagent"), (ChildKind::Teammate, "teammate")] {
         assert_eq!(serde_json::to_value(k).unwrap(), j);
     }
-    assert!(serde_json::from_value::<ChildState>(serde_json::json!("percent")).is_err());
+    assert_eq!(serde_json::from_value::<ChildState>(serde_json::json!("percent")).unwrap(), ChildState::Unknown);
+    assert_eq!(serde_json::from_value::<ChildKind>(serde_json::json!("swarm")).unwrap(), ChildKind::Unknown);
     assert_eq!(kaava_ipc::FEATURE_SPY, "spy");
 }

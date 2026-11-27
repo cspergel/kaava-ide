@@ -23,7 +23,7 @@ fn client(name: &str) -> ClientMsg {
     match name {
         "watch_plan" => ClientMsg::WatchPlan { path: APP.into() },
         "unwatch_plan" => ClientMsg::UnwatchPlan { path: APP.into() },
-        "plan_version" => ClientMsg::PlanVersion { path: APP.into(), at: 1_795_700_000_000 },
+        "plan_version" => ClientMsg::PlanVersion { path: APP.into(), at: 1_795_700_000_000, rev: None },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
@@ -59,7 +59,9 @@ fn server(name: &str) -> ServerMsg {
             error: None,
             seen_at: Some(1_795_700_000_000),
             versions: vec![1_795_600_000_000, 1_795_700_000_000],
-            commits: vec![TaskCommits { task: "1.1".into(), commits: vec![PlanCommit { hash: "abc1234".into(), subject: "feat: 1.1 the schema".into() }], more: 2 }],
+            source: None,
+            changed: vec![],
+            commits: vec![TaskCommits { task: "1.1".into(), commits: vec![PlanCommit { hash: "abc1234".into(), subject: "feat: 1.1 the schema".into(), at: None }], more: 2 }],
         },
         "plan_error" => ServerMsg::Plan {
             path: APP.into(),
@@ -69,10 +71,12 @@ fn server(name: &str) -> ServerMsg {
             seen_at: Some(1_795_600_000_000),
             versions: vec![1_795_600_000_000],
             commits: vec![],
+            source: None,
+            changed: vec![],
         },
-        "plan_none" => ServerMsg::Plan { path: r"C:\Work\Empty".into(), file: None, plan: None, error: None, seen_at: None, versions: vec![], commits: vec![] },
-        "plan_version" => ServerMsg::PlanVersion { path: APP.into(), at: 1_795_600_000_000, plan: Some(Box::new(BuildPlan { phases: vec![PlanPhase { id: "1".into(), name: "Storage".into(), goal: None }], ..empty() })) },
-        "plan_version_gone" => ServerMsg::PlanVersion { path: APP.into(), at: 1, plan: None },
+        "plan_none" => ServerMsg::Plan { path: r"C:\Work\Empty".into(), file: None, plan: None, error: None, seen_at: None, versions: vec![], commits: vec![], source: None, changed: vec![] },
+        "plan_version" => ServerMsg::PlanVersion { path: APP.into(), at: 1_795_600_000_000, plan: Some(Box::new(BuildPlan { phases: vec![PlanPhase { id: "1".into(), name: "Storage".into(), goal: None }], ..empty() })), rev: None },
+        "plan_version_gone" => ServerMsg::PlanVersion { path: APP.into(), at: 1, plan: None, rev: None },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
@@ -98,7 +102,8 @@ fn a_bad_plan_message_is_refused() {
         let v: TaskState = serde_json::from_value(json!(s)).unwrap_or_else(|e| panic!("{s}: {e}"));
         assert_eq!(serde_json::to_value(v).unwrap(), json!(s));
     }
-    assert!(serde_json::from_value::<TaskState>(json!("blocked")).is_err());
+    // A word the schema doesn't name reads as `unknown` (the forward compatibility, crate docs: this was `is_err`).
+    assert_eq!(serde_json::from_value::<TaskState>(json!("blocked")).unwrap(), TaskState::Unknown);
     assert!(serde_json::from_value::<ServerMsg>(json!({"type": "plan", "path": "C:\\a"})).is_err(), "versions are required");
     assert!(serde_json::from_value::<ClientMsg>(json!({"type": "plan_version", "path": "C:\\a", "at": -1})).is_err());
     assert!(serde_json::from_value::<ClientMsg>(json!({"type": "watch_plan"})).is_err());

@@ -35,7 +35,7 @@ function sameChild(a: ChildAgent, b: ChildAgent): boolean {
 export function leadOf(spy: SpyInfo): SpyLead {
   const finished = spy.children.filter((c) => c.state === 'done').length + spy.folded.done;
   const total = spy.children.length + spy.folded.done + spy.folded.failed + spy.folded.lost;
-  return { ...(spy.lead.tool ? { tool: spy.lead.tool } : {}), tools: spy.lead.tools, done: finished, total, folded: spy.folded, ...(spy.plan ? { plan: spy.plan } : {}) };
+  return { ...(spy.lead.tool ? { tool: spy.lead.tool } : {}), tools: spy.lead.tools, done: finished, total, folded: spy.folded, ...(spy.plan ? { plan: spy.plan } : {}), ...(spy.lead.permission_mode ? { mode: spy.lead.permission_mode } : {}) };
 }
 
 /** Whether two leads say the same (so the card is not re-rendered for nothing). */
@@ -46,7 +46,7 @@ export function sameLead(a: SpyLead | undefined, b: SpyLead): boolean {
 /**
  * Whether `next` says something `prev` (the session's last `spy`) didn't that the rail must show at
  * once: a child come or gone, a child's state, place or name, the folded counts, the plan, what the
- * session waits for. A tool count, a child's last call or the lead's call now is not. The
+ * session waits for, the permission mode. A tool count, a child's last call or the lead's call now is not. The
  * supervisor's own rule (spy_watch.rs `significant`), so both sides hurry for the same things.
  */
 export function spySignificant(prev: SpyInfo | undefined, next: SpyInfo): boolean {
@@ -59,7 +59,8 @@ export function spySignificant(prev: SpyInfo | undefined, next: SpyInfo): boolea
     }) ||
     prev.folded.done !== next.folded.done || prev.folded.failed !== next.folded.failed || prev.folded.lost !== next.folded.lost ||
     (prev.plan === undefined) !== (next.plan === undefined) || prev.plan?.done !== next.plan?.done || prev.plan?.total !== next.plan?.total ||
-    prev.lead.tool?.waiting !== next.lead.tool?.waiting
+    prev.lead.tool?.waiting !== next.lead.tool?.waiting ||
+    prev.lead.permission_mode !== next.lead.permission_mode
   );
 }
 

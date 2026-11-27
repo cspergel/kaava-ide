@@ -184,18 +184,28 @@ pub fn names(subject: &str, id: &str) -> bool {
     false
 }
 
-/// Each task's commits among `log` (`<hash> <subject>` lines, newest first), [`COMMITS_MAX`] at
+/// One line of git.rs's `LogRecent`: `<hash> <commit time> <subject>` (the time in seconds; since
+/// M2.6), or `<hash> <subject>` (no time).
+fn log_line(l: &str) -> Option<(&str, Option<u64>, &str)> {
+    let (hash, rest) = l.split_once(' ')?;
+    match rest.split_once(' ') {
+        Some((t, subject)) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) => Some((hash, t.parse::<u64>().ok().map(|s| s.saturating_mul(1000)), subject)),
+        _ => Some((hash, None, rest)),
+    }
+}
+
+/// Each task's commits among `log` (git.rs's `LogRecent` lines, newest first), [`COMMITS_MAX`] at
 /// most, `more` past that; tasks no commit names are left out.
 pub fn commits_for(plan: &BuildPlan, log: &[String]) -> Vec<TaskCommits> {
-    let parsed: Vec<(&str, &str)> = log.iter().filter_map(|l| l.split_once(' ')).collect();
+    let parsed: Vec<(&str, Option<u64>, &str)> = log.iter().filter_map(|l| log_line(l)).collect();
     let mut out = Vec::new();
     for t in &plan.tasks {
-        let hits: Vec<&(&str, &str)> = parsed.iter().filter(|(_, s)| names(s, &t.id)).collect();
+        let hits: Vec<&(&str, Option<u64>, &str)> = parsed.iter().filter(|(_, _, s)| names(s, &t.id)).collect();
         if hits.is_empty() {
             continue;
         }
         let more = hits.len().saturating_sub(COMMITS_MAX) as u32;
-        let commits = hits.into_iter().take(COMMITS_MAX).map(|(h, s)| PlanCommit { hash: (*h).to_owned(), subject: (*s).to_owned() }).collect();
+        let commits = hits.into_iter().take(COMMITS_MAX).map(|(h, at, s)| PlanCommit { hash: (*h).to_owned(), subject: (*s).to_owned(), at: *at }).collect();
         out.push(TaskCommits { task: t.id.clone(), commits, more });
     }
     out
@@ -298,6 +308,18 @@ Some words, and a block in another language first:
         let got = commits_for(&plan, &log);
         assert_eq!(got.len(), 1);
         assert_eq!((got[0].task.as_str(), got[0].commits.len(), got[0].more, got[0].commits[0].hash.as_str()), ("2.6", COMMITS_MAX, 5, "h0"));
+        assert_eq!(got[0].commits[0].at, None, "a line with no time");
+    }
+
+    /// The timeline's commit times (M2.6): `<hash> <secs> <subject>` gives the time in ms; a
+    /// subject that starts with a number is still the subject's (`2.6 …` has a dot); a subject that
+    /// is only a number after the time is kept whole.
+    #[test]
+    fn commits_carry_their_times() {
+        let plan = parse_file(br#"{"tasks": [{"id": "2.6", "phase": "2", "name": "S"}]}"#, false).unwrap();
+        let log = vec!["aaaa 1795787387 feat: 2.6 serializer".to_owned(), "bbbb 2.6 first".to_owned(), "cccc 12 2.6".to_owned()];
+        let got = &commits_for(&plan, &log)[0].commits;
+        assert_eq!(got.iter().map(|c| (c.hash.as_str(), c.at, c.subject.as_str())).collect::<Vec<_>>(), [("aaaa", Some(1_795_787_387_000), "feat: 2.6 serializer"), ("bbbb", None, "2.6 first"), ("cccc", Some(12_000), "2.6")]);
     }
 
     /// C8's speed: a 1 MB plan file parses in 20 ms or less (a release build's figure; a debug

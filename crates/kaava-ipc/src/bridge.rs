@@ -135,6 +135,10 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::WatchPlan { .. }
         | M::UnwatchPlan { .. }
         | M::PlanVersion { .. }
+        // The Build Map's timeline, a task's files and its source (the controller plan, M2.6-M2.8).
+        | M::PlanHistory { .. }
+        | M::PlanTaskFiles { .. }
+        | M::SetPlanSource { .. }
         | M::StatuslineSnippet
         // Binders, profiles and the key store, push channels' settings.
         | M::WatchBinders

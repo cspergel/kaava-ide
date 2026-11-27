@@ -17,6 +17,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { chipColour } from '../state/chips';
 import { claudeTabs, type Group, type Mode } from '../state/compose';
 import { GROUP_LABEL, MODE_LABEL, MODES, receiptWords } from '../state/composeLogic';
+import { actsAlone, MODE_TITLE, modeWord } from '../state/permissionMode';
 import type { Actions, Rect, Store } from '../state/store';
 import { Icon } from './icons';
 import { Popover, rectOf, type CloseReason } from './Popover';
@@ -153,10 +154,17 @@ export function Composer({ store, actions }: Props): JSX.Element | null {
             <span class="cmp-lbl">To:</span>
             {c.to.value.map((id) => {
               const w = who(store, id);
+              // Claude's permission mode (M2.9): shown, never switched.
+              const pm = modeWord(store.spy.value.get(id)?.mode);
               return (
                 <span class="cmp-to" key={id}>
                   <Chip n={w.chip} />
                   {w.title}
+                  {pm && (
+                    <span class="cmp-pm" title={MODE_TITLE}>
+                      · {pm}
+                    </span>
+                  )}
                   <button type="button" class="icon-btn" aria-label={`Remove ${w.title}`} onClick={() => c.remove(id)}>
                     <Icon name="x" />
                   </button>
@@ -203,6 +211,14 @@ export function Composer({ store, actions }: Props): JSX.Element | null {
           ) : (
             blocked !== null && c.text.value.trim() !== '' && <p class="cmp-note">{blocked}</p>
           )}
+          {c.mode.value === 'plan' &&
+            c.to.value
+              .filter((id) => actsAlone(store.spy.value.get(id)?.mode))
+              .map((id) => (
+                <p class="cmp-note" data-pm key={`pm${id}`} title={MODE_TITLE}>
+                  {who(store, id).title} is in {modeWord(store.spy.value.get(id)?.mode)}; Plan first only asks it to plan first.
+                </p>
+              ))}
           {startAt && (
             <LazyStart
               store={store}

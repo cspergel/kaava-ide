@@ -94,3 +94,39 @@ describe('versions', () => {
     expect(changedCards(null, b).size).toBe(0);
   });
 });
+
+// ---- M2.7 and M2.8 (the controller plan): richer evidence, Kaava's plans, the board at a version ----
+describe('the evidence on a card (M2.7)', () => {
+  const card = (over: Partial<Ctx>, id = '1.2') => boardView(plan(), ctx(over)).columns.flatMap((c) => c.cards).find((c) => c.id === id)!;
+  const since = new Map([['1.2', 500]]);
+
+  it('says "Reviewed in Kaava" only for an Approve after the task last changed, with no work since', () => {
+    const reviewed = (mark: { reviewed_at?: number; unreviewed_since?: number } | undefined) => card({ since, mark: (id) => (id === 11 ? mark : undefined) }).evidence.includes('Reviewed in Kaava');
+    expect(reviewed({ reviewed_at: 501 })).toBe(true);
+    expect(reviewed({ reviewed_at: 500 })).toBe(false); // the boundary: at the change is not after it
+    expect(reviewed({ reviewed_at: 499 })).toBe(false);
+    expect(reviewed({ reviewed_at: 501, unreviewed_since: 502 })).toBe(false);
+    expect(reviewed(undefined)).toBe(false);
+    expect(card({ mark: () => ({ reviewed_at: 501 }) }).evidence).not.toContain('Reviewed in Kaava'); // no since: never claimed
+    expect(card({ since, mark: () => ({ reviewed_at: 501 }) }, '1.1').evidence).not.toContain('Reviewed in Kaava'); // no owner tab
+  });
+
+  it("shows the owner's permission mode beside its state, never 'verified'", () => {
+    expect(card({ mode: (id) => (id === 11 ? 'plan mode' : null) }).evidence[0]).toBe('S02 Working · plan mode');
+    expect(card({ mode: () => null }).evidence[0]).toBe('S02 Working');
+    expect(JSON.stringify(boardView(plan(), ctx({ mode: () => 'auto mode', asBuilt: true })))).not.toMatch(/verified/i);
+  });
+
+  it("says a Kaava plan's done task has its As built note, the only evidence it has", () => {
+    expect(card({ asBuilt: true }, '1.1').evidence).toContain('As built note found');
+    expect(card({ asBuilt: true }, '1.2').evidence).not.toContain('As built note found'); // working
+    expect(card({}, '1.1').evidence).not.toContain('As built note found');
+  });
+
+  it('at a past version: no owner state now, no checks, no stale mark; the commits given', () => {
+    const c = card({ past: true, checks: () => ['Tests 877 passed'], quiet: new Map([[11, 0]]), states: new Map([[11, view('idle', 'Idle')]]), commits: [] });
+    expect(c.evidence).toEqual([]);
+    expect(c.stale).toBeUndefined();
+    expect(c.owner?.chip).toBe(2); // still named
+  });
+});

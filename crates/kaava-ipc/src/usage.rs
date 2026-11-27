@@ -64,6 +64,11 @@ pub enum NoForecast {
     Unpriced,
     /// No window now.
     NoWindow,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 /// The warning (QF6).
@@ -77,6 +82,11 @@ pub enum UsageWarn {
     Imminent,
     /// A limit was hit.
     Hit,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Which window a limit hit named.
@@ -85,6 +95,9 @@ pub enum UsageWarn {
 pub enum HitWindow {
     FiveHour,
     SevenDay,
+    /// Also any value this build doesn't know (a newer supervisor's): the message carrying it
+    /// still parses (crate docs, "Forward compatibility").
+    #[serde(other)]
     Unknown,
 }
 
@@ -95,6 +108,11 @@ pub enum CeilingFrom {
     User,
     /// Learned from a limit hit here, at `learned_at`.
     Learned,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Who else used Claude Code on this PC.
@@ -107,6 +125,11 @@ pub enum OtherKind {
     Background,
     /// A Kaava tab that is no longer open (its usage still counts in the window).
     EndedTab,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A ceiling (est. mode only).

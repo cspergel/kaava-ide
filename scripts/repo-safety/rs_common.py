@@ -143,10 +143,11 @@ def assert_scratch(path: Path) -> Path:
 
 
 def run(args: list[str], cwd: Path | str | None = None, env: dict | None = None, timeout: float = 1800,
-        check: bool = False) -> subprocess.CompletedProcess:
-    """A process with no window and a null stdin; output captured as text."""
-    r = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=timeout, creationflags=CREATE_NO_WINDOW)
+        check: bool = False, input: str | None = None) -> subprocess.CompletedProcess:
+    """A process with no window and a null stdin (or `input` on it); output captured as text."""
+    stdin = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
+    r = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=timeout, creationflags=CREATE_NO_WINDOW, **stdin)
     if check and r.returncode != 0:
         raise RuntimeError(f"{args[:4]} in {cwd}: exit {r.returncode}: {r.stderr.strip()[:400]}")
     return r
@@ -205,11 +206,11 @@ def ensure_sandbox() -> None:
 
 
 def git(args: list[str], cwd: Path | str, check: bool = True, timeout: float = 3600,
-        env_extra: dict | None = None) -> subprocess.CompletedProcess:
+        env_extra: dict | None = None, input: str | None = None) -> subprocess.CompletedProcess:
     cwd = Path(cwd)
     if not _is_within(cwd, SCRATCH):
         raise SystemExit(f"refusing to run git in {cwd}: only fixtures under {SCRATCH}")
-    return run([GIT, *args], cwd=cwd, env=git_env(env_extra), timeout=timeout, check=check)
+    return run([GIT, *args], cwd=cwd, env=git_env(env_extra), timeout=timeout, check=check, input=input)
 
 
 def timed(fn, *a, **kw):

@@ -142,6 +142,8 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::StatuslineSnippet { .. }
         | M::Plan { .. }
         | M::PlanVersion { .. }
+        | M::PlanHistory { .. }
+        | M::PlanTaskFiles { .. }
         | M::IsolatePlan { .. }
         | M::IsolateRefused { .. }
         | M::Isolated { .. }
@@ -378,12 +380,12 @@ impl Relay {
                 self.infos.insert(session.session_id, session.clone());
                 ServerMsg::PhoneStarted { session, from }
             }
-            ServerMsg::Exited { session_id, exit_code } => {
+            ServerMsg::Exited { session_id, exit_code, killed } => {
                 changed.push(session_id);
                 if let Some(i) = self.infos.get_mut(&session_id) {
                     i.alive = false;
                 }
-                ServerMsg::Exited { session_id, exit_code }
+                ServerMsg::Exited { session_id, exit_code, killed }
             }
             m => m,
         };
@@ -508,8 +510,20 @@ mod tests {
         held.held = Some(true);
         r.from_supervisor(ServerMsg::Sessions { sessions: vec![info(2), held] });
         assert_eq!((r.rev(2), r.rev(3)), (1, 2), "only S03 changed");
-        r.from_supervisor(ServerMsg::Exited { session_id: 2, exit_code: Some(0) });
+        r.from_supervisor(ServerMsg::Exited { session_id: 2, exit_code: Some(0), killed: false });
         assert_eq!(r.rev(2), 2);
+    }
+
+    /// An exit Kaava caused reaches the phone marked so (`killed`), and one of the program's own
+    /// unmarked: the phone shows Ended for the first, as the PC does, and Failed only for the second.
+    #[test]
+    fn an_exit_kaava_caused_reaches_the_phone_marked() {
+        let mut r = relay();
+        r.from_supervisor(ServerMsg::Sessions { sessions: vec![info(2), info(3)] });
+        let killed = r.from_supervisor(ServerMsg::Exited { session_id: 2, exit_code: Some(1), killed: true });
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&killed[0]).unwrap(), serde_json::json!({"type": "exited", "session_id": 2, "exit_code": 1, "killed": true}));
+        let own = r.from_supervisor(ServerMsg::Exited { session_id: 3, exit_code: Some(1), killed: false });
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&own[0]).unwrap(), serde_json::json!({"type": "exited", "session_id": 3, "exit_code": 1}));
     }
 
     #[test]
@@ -611,7 +625,7 @@ mod tests {
         let want = |id| FromPhone::Supervisor(vec![ClientMsg::ResumeSession(kaava_ipc::ResumeSession { session_id: id, device: Some(dev()) })]);
         assert_eq!(r.from_phone(&act("s2", BasedKind::State, 0, resume(4)), true), want(4));
         assert_eq!(r.from_phone(&act("s2", BasedKind::State, 0, resume(5)), true), act_refused("s2", ActRefusal::Stale), "not in the list");
-        r.from_supervisor(ServerMsg::Exited { session_id: 4, exit_code: Some(1) });
+        r.from_supervisor(ServerMsg::Exited { session_id: 4, exit_code: Some(1), killed: false });
         assert_eq!(r.from_phone(&act("s2", BasedKind::State, 0, resume(4)), true), act_refused("s2", ActRefusal::Stale), "its state moved on");
         assert_eq!(r.from_phone(&act("s2", BasedKind::State, 1, resume(4)), true), want(4));
         assert_eq!(r.from_phone(&act("s2", BasedKind::Options, 1, resume(4)), true), act_refused("s2", ActRefusal::NotAllowed));
@@ -683,7 +697,7 @@ mod tests {
         for c in &cases {
             let mut r = starter();
             r.from_supervisor(options(true));
-            r.from_supervisor(ServerMsg::Exited { session_id: 4, exit_code: Some(1) }); // S04's rev is 1
+            r.from_supervisor(ServerMsg::Exited { session_id: 4, exit_code: Some(1), killed: false }); // S04's rev is 1
             let out = r.from_phone(&c.to_string(), true);
             match &out {
                 FromPhone::Supervisor(_) => {

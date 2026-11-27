@@ -238,6 +238,9 @@ export class PhoneModel {
         const f = this.facts.get(m.session_id);
         if (!f) return;
         f.alive = false;
+        // Kaava ended it (a Kill or a close on the PC, its supervisor's stop): Ended, as the PC shows
+        // a kill of its own, never Failed whatever the code.
+        if (m.killed === true) this.status.apply({ type: 'killedByUser', at: now, session: m.session_id });
         this.status.apply({ type: 'exited', at: now, session: m.session_id, code: m.exit_code });
         return;
       }

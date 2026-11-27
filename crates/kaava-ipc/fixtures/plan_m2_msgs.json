@@ -1,0 +1,53 @@
+{
+  "client": [
+    { "name": "plan_history",     "json": { "type": "plan_history", "path": "C:\\Work\\App" } },
+    { "name": "plan_task_files",  "json": { "type": "plan_task_files", "path": "C:\\Work\\App", "task": "1.2" } },
+    { "name": "set_plan_source",  "json": { "type": "set_plan_source", "path": "C:\\Work\\App", "source": "kaava_plans" } },
+    { "name": "set_plan_source_file", "json": { "type": "set_plan_source", "path": "C:\\Work\\App", "source": "build_plan" } },
+    { "name": "plan_version_git", "json": { "type": "plan_version", "path": "C:\\Work\\App", "at": 1795500000000, "rev": "9e6ccc40afb8c4db6689d563e9679e47f21c10cf" } }
+  ],
+  "server": [
+    { "name": "plan_m2", "json": {
+      "type": "plan", "path": "C:\\Work\\App", "file": "docs/plans",
+      "plan": {
+        "title": "Kaava plans (docs/plans, 1 file)",
+        "phases": [{ "id": "1", "name": "The sample plan · Phase M2: playbooks", "goal": "docs/plans/2026-11-27-sample.md" }],
+        "tasks": [
+          { "id": "M2.0", "phase": "1", "name": "Fake Claude", "state": "done" },
+          { "id": "M2.1", "phase": "1", "name": "Format", "state": "not_started" }
+        ]
+      },
+      "seen_at": 1795700000000, "versions": [1795700000000],
+      "commits": [{ "task": "M2.0", "commits": [{ "hash": "9e6ccc40afb8c4db6689d563e9679e47f21c10cf", "subject": "feat: M2.0 the fake", "at": 1795690000000 }] }],
+      "source": "kaava_plans",
+      "changed": [{ "task": "M2.0", "at": 1795700000000 }, { "task": "M2.1", "at": 1795700000000 }]
+    } },
+    { "name": "plan_history", "json": {
+      "type": "plan_history", "path": "C:\\Work\\App",
+      "versions": [
+        { "at": 1795500000000, "source": "git_history", "rev": "9e6ccc40afb8c4db6689d563e9679e47f21c10cf" },
+        { "at": 1795600000000, "source": "git_history", "rev": "1d669fd497f639b9a0711eb105ca26fcd7279046", "done": ["1.1"] },
+        { "at": 1795700000000, "source": "seen", "done": ["1.2"] }
+      ],
+      "skipped": 1, "more": true
+    } },
+    { "name": "plan_history_empty", "json": { "type": "plan_history", "path": "C:\\Work\\Empty", "versions": [] } },
+    { "name": "plan_task_files", "json": {
+      "type": "plan_task_files", "path": "C:\\Work\\App", "task": "1.2",
+      "files": [
+        { "path": "src/cache.rs", "added": 40, "removed": 3, "commits": 2 },
+        { "path": "src/new.rs", "old_path": "src/old.rs", "added": 0, "removed": 0, "commits": 1 },
+        { "path": "img/logo.png", "commits": 1 }
+      ],
+      "more": 2, "commits": 3, "unread": 1
+    } },
+    { "name": "plan_task_files_none", "json": { "type": "plan_task_files", "path": "C:\\Work\\App", "task": "9", "files": [], "commits": 0 } },
+    { "name": "plan_version_git", "json": { "type": "plan_version", "path": "C:\\Work\\App", "at": 1795500000000, "plan": { "phases": [], "tasks": [] }, "rev": "9e6ccc40afb8c4db6689d563e9679e47f21c10cf" } }
+  ],
+  "spy_lead": [
+    { "name": "lead_plan_mode", "json": { "tools": 3, "permission_mode": "plan" } },
+    { "name": "lead_accept_edits", "json": { "tools": 0, "permission_mode": "acceptEdits" } },
+    { "name": "lead_other", "json": { "tools": 0, "permission_mode": "other" } },
+    { "name": "lead_none", "json": { "tools": 1 } }
+  ]
+}
