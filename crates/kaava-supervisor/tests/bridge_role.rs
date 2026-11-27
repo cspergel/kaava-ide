@@ -1,0 +1,175 @@
+//! The bridge's role (docs/plans/2026-11-27-phone-companion.md, §2.9; gate PH8), through a real
+//! supervisor connection: every `ClientMsg` variant (`kaava-ipc/fixtures/bridge_allow.json`, held
+//! to the enum by `kaava-ipc/tests/bridge_contract.rs`) sent under `role: "bridge"`. Only §2.9's
+//! subset is taken; everything else is answered `error` "not allowed for this role" and nothing
+//! happens: no session started, killed, typed into or attached, no setting written, no shutdown.
+//! Then the role's own rules on the actions (one recipient, `hold`, no leading `/ ! #`, `seen_to`,
+//! the desktop's tabs only), and a connection without the role unchanged.
+mod common;
+
+use std::sync::Arc;
+
+use common::{Client, Frame, T};
+use kaava_ipc::{ClientMsg, NOT_ALLOWED_FOR_ROLE, Program, Role, Rule, ServerMsg, SessionId};
+use kaava_supervisor::{
+    server::{ServerConfig, serve_with},
+    session::SessionManager,
+};
+use serde_json::Value;
+use tokio::{net::TcpListener, sync::Notify};
+
+const TOKEN: &str = "secret";
+
+struct Server {
+    port: u16,
+    manager: Arc<SessionManager>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.manager.kill_all();
+    }
+}
+
+async fn start() -> Server {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    common::bundled_conpty();
+    let manager = Arc::new(SessionManager::new(1 << 20));
+    tokio::spawn(serve_with(listener, TOKEN.into(), Arc::clone(&manager), Arc::new(Notify::new()), ServerConfig::default()));
+    Server { port, manager }
+}
+
+async fn bridge(port: u16) -> Client {
+    let mut c = Client::connect_raw(port).await;
+    c.send(&ClientMsg::Hello { token: TOKEN.into(), role: Some(Role::Bridge) }).await;
+    match c.next().await {
+        Frame::Msg(ServerMsg::Welcome { features, .. }) => {
+            assert!(features.iter().any(|f| f == kaava_ipc::FEATURE_BRIDGE_ROLE), "{features:?}");
+            assert!(features.iter().any(|f| f == kaava_ipc::FEATURE_REMOTE_LINK), "{features:?}");
+        }
+        other => panic!("expected welcome, got {other:?}"),
+    }
+    c
+}
+
+/// Sends `m`, then a sentinel answered at once in order (`touched_files` of `mark`); returns the
+/// `error` texts that came before the sentinel's answer, the other messages, and whether an output frame did.
+async fn send_and_settle(c: &mut Client, m: &Value, mark: SessionId) -> (Vec<String>, Vec<ServerMsg>, bool) {
+    c.send_raw(tokio_tungstenite::tungstenite::Message::Text(m.to_string().into())).await;
+    c.send(&ClientMsg::TouchedFiles { session_id: mark }).await;
+    let (mut errors, mut others, mut output) = (Vec::new(), Vec::new(), false);
+    let deadline = tokio::time::Instant::now() + T;
+    loop {
+        match tokio::time::timeout_at(deadline, c.next()).await.expect("no sentinel answer in time") {
+            Frame::Msg(ServerMsg::TouchedFiles { session_id, .. }) if session_id == mark => return (errors, others, output),
+            Frame::Msg(ServerMsg::Error { message }) => errors.push(message),
+            Frame::Msg(m) => others.push(m),
+            Frame::Output(..) => output = true,
+            Frame::Closed => panic!("the supervisor closed the bridge's connection after {m}"),
+        }
+    }
+}
+
+fn allow_list() -> Vec<(Value, Rule)> {
+    let raw: Value = serde_json::from_str(include_str!("../../kaava-ipc/fixtures/bridge_allow.json")).unwrap();
+    raw["messages"].as_array().unwrap().iter().map(|e| (e["json"].clone(), serde_json::from_value(e["rule"].clone()).unwrap())).collect()
+}
+
+/// The fixture's message aimed at session `id`, and its actions in the form the role takes
+/// (their refusals have tests of their own below).
+fn aimed(mut m: Value, id: SessionId) -> Value {
+    if m.get("session_id").is_some() {
+        m["session_id"] = id.into();
+    }
+    match m["type"].as_str().unwrap() {
+        "review_approve" => m["seen_to"] = 1.into(),
+        "compose" => {
+            m["to"] = serde_json::json!([id]);
+            m["hold"] = true.into();
+            m["text"] = "a plain message".into();
+        }
+        "load_state" => m["client"] = "desktop".into(),
+        _ => {}
+    }
+    m
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothing() {
+    let s = start().await;
+    let mut pc = Client::connect(s.port, TOKEN).await;
+    let id = pc.spawn_shell().await;
+    let mut b = bridge(s.port).await;
+    let list = allow_list();
+    assert_eq!(list.len(), 80, "the fixture holds every variant (bridge_contract.rs)");
+    let (mut taken, mut refused) = (0, 0);
+    for (k, (m, rule)) in list.into_iter().enumerate() {
+        let m = aimed(m, id);
+        let (errors, _, output) = send_and_settle(&mut b, &m, 10_000 + k as SessionId).await;
+        let role_refused = errors.iter().filter(|e| e.starts_with(NOT_ALLOWED_FOR_ROLE)).count();
+        assert!(!output, "{m}: an output frame reached the bridge");
+        match rule {
+            Rule::Refused => {
+                assert_eq!(errors, [NOT_ALLOWED_FOR_ROLE], "{m}: refused, with that error alone");
+                refused += 1;
+            }
+            Rule::Read | Rule::Act => {
+                assert_eq!(role_refused, 0, "{m}: taken ({errors:?})");
+                taken += 1;
+            }
+        }
+    }
+    assert_eq!((taken, refused), (20, 60));
+    // Nothing a refusal named happened: the one session is still there, alive, not renamed by a
+    // second spawn; the supervisor still answers (no shutdown), and the PC's client is unchanged.
+    pc.send(&ClientMsg::List).await;
+    let ServerMsg::Sessions { sessions } = pc.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await else { unreachable!() };
+    let seen: Vec<_> = sessions.iter().map(|i| (i.session_id, i.alive, i.program)).collect();
+    assert_eq!(seen, [(id, true, Program::Shell)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_roles_rules_on_the_actions_refuse_and_name_what_the_pc_alone_may_do() {
+    let s = start().await;
+    let mut pc = Client::connect(s.port, TOKEN).await;
+    let (a, z) = (pc.spawn_shell().await, pc.spawn_shell().await);
+    let mut b = bridge(s.port).await;
+    let compose = |to: Vec<SessionId>, text: &str, hold: bool| serde_json::to_value(ClientMsg::Compose { id: "phone-1".into(), to, text: text.into(), hold }).unwrap();
+    let refused = [
+        (compose(vec![a, z], "hi", true), "one_recipient"),
+        (compose(vec![], "hi", true), "one_recipient"),
+        (compose(vec![a], "hi", false), "must_hold"),
+        (compose(vec![a], "/clear", true), "command"),
+        (compose(vec![a], "!dir", true), "command"),
+        (compose(vec![a], " #note", true), "command"),
+        (serde_json::to_value(ClientMsg::ReviewApprove { session_id: a, seen_to: None }).unwrap(), "seen_to"),
+        (serde_json::to_value(ClientMsg::LoadState { client: "native".into() }).unwrap(), "desktop"),
+    ];
+    for (k, (m, why)) in refused.into_iter().enumerate() {
+        let (errors, _, _) = send_and_settle(&mut b, &m, 20_000 + k as SessionId).await;
+        assert_eq!(errors, [format!("{NOT_ALLOWED_FOR_ROLE}: {why}")], "{m}");
+    }
+    // The boundary: one recipient, held, a `/` that isn't first: taken by the role, then the
+    // composer's own checks answer (a shell is never a recipient: its receipt says so).
+    let (errors, others, _) = send_and_settle(&mut b, &compose(vec![a], "see a/b and #3!", true), 20_100).await;
+    assert!(errors.iter().all(|e| !e.starts_with(NOT_ALLOWED_FOR_ROLE)), "{errors:?}");
+    assert!(others.iter().any(|m| matches!(m, ServerMsg::Receipt { session_id, .. } if *session_id == a)), "{others:?}");
+    // Not the bridge: the same messages are as before (a v1 client sends Send now freely).
+    let (errors, _, _) = send_and_settle(&mut pc, &compose(vec![a, z], "/clear", false), 20_200).await;
+    assert!(errors.iter().all(|e| !e.starts_with(NOT_ALLOWED_FOR_ROLE)), "{errors:?}");
+    let (errors, _, _) = send_and_settle(&mut pc, &serde_json::to_value(ClientMsg::Kill { session_id: z }).unwrap(), 20_201).await;
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_role_needs_the_token_as_any_client_does() {
+    let s = start().await;
+    let mut c = Client::connect_raw(s.port).await;
+    c.send(&ClientMsg::Hello { token: "nope".into(), role: Some(Role::Bridge) }).await;
+    assert_eq!(c.expect_error().await, "unauthorized");
+    // A role this build doesn't know is no hello at all.
+    let mut c = Client::connect_raw(s.port).await;
+    c.send_raw(tokio_tungstenite::tungstenite::Message::Text(format!(r#"{{"type":"hello","token":"{TOKEN}","role":"admin"}}"#).into())).await;
+    assert_eq!(c.expect_error().await, "unauthorized");
+}

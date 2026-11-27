@@ -168,7 +168,7 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
     let kitty = matches!(host, Some(ConsoleHost::Bundled(_)));
     // The review's marks are rows in `state.db`: offered only with it (the review cards plan, Task 5).
     // So is the timeline (its frames and git points are rows there too).
-    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_TIMELINE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_BINDERS, kaava_ipc::FEATURE_PROFILES, kaava_ipc::FEATURE_TRIGGERS]
+    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_TIMELINE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_BINDERS, kaava_ipc::FEATURE_PROFILES, kaava_ipc::FEATURE_TRIGGERS, kaava_ipc::FEATURE_BRIDGE_ROLE, kaava_ipc::FEATURE_REMOTE_LINK]
         .into_iter()
         // Project binders are rows in `state.db` too (their plan, PB6), and so are launch profiles
         // and the key store (the adapters plan, Task B3).
@@ -469,11 +469,13 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
         let (sink, mut source) = ws.split();
         // The first frame must be a text `hello` with the exact token; anything else is refused
         // before any other message is looked at.
+        // `Some(role)`: authenticated, as that role (`None`: an ordinary client).
         let authed = match source.next().await {
-            Some(Ok(Message::Text(t))) => {
-                matches!(serde_json::from_str::<ClientMsg>(t.as_str()), Ok(ClientMsg::Hello { token: got, .. }) if token_matches(&got, &shared.token))
-            }
-            _ => false,
+            Some(Ok(Message::Text(t))) => match serde_json::from_str::<ClientMsg>(t.as_str()) {
+                Ok(ClientMsg::Hello { token: got, role }) if token_matches(&got, &shared.token) => Some(role),
+                _ => None,
+            },
+            _ => None,
         };
         anyhow::Ok((sink, source, authed))
     };
@@ -482,11 +484,11 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     };
     drop(permit);
     let (mut sink, mut source, authed) = handshake?;
-    if !authed {
+    let Some(role) = authed else {
         let _ = sink.send(text(&ServerMsg::Error { message: "unauthorized".into() })).await;
         let _ = sink.close().await;
         return Ok(());
-    }
+    };
     let (overrun_tx, mut overrun_rx) = unbounded_channel();
     let config = &shared.config;
     let backlog = Arc::new(
@@ -501,7 +503,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     // Single writer task: it alone sends, what the backlog holds, in the backlog's order.
     let writer = tokio::spawn(write_loop(Arc::clone(&backlog), sink));
     let (prepared_tx, mut prepared_rx) = unbounded_channel();
-    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_spy: false, watching_reviews: false, watching_collisions: false, watching_usage: false, preparing: HashMap::new(), prepared_tx, client: None };
+    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_spy: false, watching_reviews: false, watching_collisions: false, watching_usage: false, preparing: HashMap::new(), prepared_tx, client: None, role };
     let mut check = tokio::time::interval(conn.shared.config.resync_check_every);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -514,7 +516,8 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
                     Some(Ok(_)) => continue,
                 };
                 let result = match serde_json::from_str::<ClientMsg>(t.as_str()) {
-                    Ok(m) => conn.handle(m),
+                    // The role's allow-list first (the phone companion plan, §2.9): a refusal does nothing.
+                    Ok(m) => conn.role_allows(&m).and_then(|()| conn.handle(m)),
                     Err(e) => Err(anyhow!("bad message: {e}")),
                 };
                 if let Err(e) = result {
@@ -597,6 +600,8 @@ struct Conn {
     prepared_tx: tokio::sync::mpsc::UnboundedSender<SessionId>,
     /// The client it named in `load_state` (project binders: a reopened binder's tabs are its).
     client: Option<String>,
+    /// The role its `hello` said ([`Conn::role_allows`]); `None` for every client but the bridge.
+    role: Option<kaava_ipc::Role>,
 }
 
 /// A session waiting to be resynced.
@@ -632,6 +637,30 @@ impl Overrun {
 }
 
 impl Conn {
+    /// The connection's role's allow-list (the phone companion plan, §2.9; gate PH8): nothing for
+    /// an ordinary client. For the bridge, [`kaava_ipc::bridge::rule`] (an exhaustive match: a new
+    /// variant is refused until it is listed), then the role's own rules on what it may send: the
+    /// desktop's tabs only; Approve only with `seen_to`; a message to one recipient, held, that
+    /// is no command. Each action still goes through every check it has for any client after
+    /// this. A refusal is `error` [`kaava_ipc::NOT_ALLOWED_FOR_ROLE`], and nothing is done.
+    fn role_allows(&self, msg: &ClientMsg) -> Result<()> {
+        use kaava_ipc::{NOT_ALLOWED_FOR_ROLE as NO, Rule};
+        let Some(kaava_ipc::Role::Bridge) = self.role else { return Ok(()) };
+        let why = match (kaava_ipc::bridge::rule(msg), msg) {
+            (Rule::Refused, _) => return Err(anyhow!(NO)),
+            (_, ClientMsg::LoadState { client }) if client != kaava_ipc::BRIDGE_STATE_CLIENT => "desktop",
+            (_, ClientMsg::ReviewApprove { seen_to: None, .. }) => "seen_to",
+            (_, ClientMsg::Compose { to, text, hold, .. }) => match kaava_ipc::bridge::bridge_compose(to, text, *hold) {
+                Ok(()) => return Ok(()),
+                Err(kaava_ipc::ComposeRefusal::OneRecipient) => "one_recipient",
+                Err(kaava_ipc::ComposeRefusal::MustHold) => "must_hold",
+                Err(kaava_ipc::ComposeRefusal::Command) => "command",
+            },
+            (Rule::Read | Rule::Act, _) => return Ok(()),
+        };
+        Err(anyhow!("{NO}: {why}"))
+    }
+
     fn handle(&mut self, msg: ClientMsg) -> Result<()> {
         let manager = &self.shared.manager;
         match msg {
@@ -905,18 +934,20 @@ impl Conn {
             ClientMsg::WatchRepo { path } => self.shared.repos.watch(&self.backlog, &path).map_err(|e| anyhow!("watch_repo: {e}"))?,
             ClientMsg::UnwatchRepo { path } => self.shared.repos.unwatch(&self.backlog, &path),
             // The review (FEATURE_REVIEW; review/): Approve writes one row and runs no git.
-            ClientMsg::ReviewApprove { session_id, seen_to: _ } => {
+            ClientMsg::ReviewApprove { session_id, seen_to } => {
                 self.store()?;
                 let (manager, backlog, hub) = (Arc::clone(manager), Arc::clone(&self.backlog), Arc::clone(&self.shared.reviews));
                 tokio::spawn(async move {
                     let at = crate::agents::claude::clock::now_ms();
                     let hub2 = Arc::clone(&hub);
-                    let reply = tokio::task::spawn_blocking(move || crate::review::approve(&manager, &hub2, session_id, at)).await;
+                    let reply = tokio::task::spawn_blocking(move || crate::review::approve(&manager, &hub2, session_id, at, seen_to)).await;
                     match reply {
-                        // The reply first, then the mark to every watcher (this one too).
+                        // The reply first, then the mark to every watcher (this one too); a refusal (`seen_to`) has none.
                         Ok(Ok((m, mark))) => {
                             backlog.send(m);
-                            hub.publish(session_id, mark);
+                            if let Some(mark) = mark {
+                                hub.publish(session_id, mark);
+                            }
                         }
                         Ok(Err(e)) => _ = backlog.send(ServerMsg::Error { message: format!("review_approve: {e:#}") }),
                         Err(e) => _ = backlog.send(ServerMsg::Error { message: format!("review_approve failed: {e}") }),
@@ -1467,9 +1498,9 @@ mod tests {
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers"]);
-        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers"]);
+        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link"]);
+        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link"]);
     }
 
     /// `persist` only while the state database is open: a client would otherwise ask for state
@@ -1478,8 +1509,8 @@ mod tests {
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "triggers"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "triggers"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "triggers", "bridge_role", "remote_link"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "triggers", "bridge_role", "remote_link"]);
     }
 
     #[test]

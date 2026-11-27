@@ -26,6 +26,8 @@ pub mod profiles_templates;
 pub mod profiles;
 pub mod pty;
 pub mod radar;
+// The Remote Control link watcher (the phone companion plan, CP13).
+pub mod remote_link;
 pub mod repo;
 pub mod review;
 pub mod scrollback;

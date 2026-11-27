@@ -1778,6 +1778,13 @@ impl Session {
             }
         });
         self.observe_signals(now);
+        // Remote Control's link (the phone companion plan, CP13): only a Claude tab's.
+        if let Some(url) = self.vt.take_remote_link()
+            && self.info.program == Program::Claude
+            && let Some(h) = &self.links
+        {
+            h.remote_seen(self.info.session_id, self.info.key.as_deref(), &url);
+        }
         if !marks.iter().any(|(_, m)| matches!(m, Mark::Kitty(_))) {
             self.send(chunk, marks, now);
             return;
@@ -2022,6 +2029,8 @@ pub struct LinkHub {
     /// The trigger feed (the phone companion plan, Task 3): told each settled change, exit and
     /// kill, and quiet (one atomic load) while no push channel or client listens.
     triggers: Arc<crate::notify::triggers::TriggerHub>,
+    /// Each Claude tab's Remote Control link (the phone companion plan, CP13), sent to `listeners`.
+    remote: crate::remote_link::RemoteLinks,
 }
 
 /// Isolate's plan for a session, as last sent ([`SessionManager::isolate_check`]).
@@ -2068,7 +2077,7 @@ impl LinkHub {
                     b.record(id, &runs);
                 }
             }));
-            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new() }
+            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), remote: crate::remote_link::RemoteLinks::default() }
         })
     }
 
@@ -2203,7 +2212,26 @@ impl LinkHub {
         for (id, link) in known {
             backlog.send(kaava_ipc::ServerMsg::Link { session_id: *id, link: link.clone() });
         }
+        for (session_id, url) in self.remote.known() {
+            backlog.send(kaava_ipc::ServerMsg::RemoteLink { session_id, url });
+        }
         listeners.push(Arc::clone(backlog));
+    }
+
+    /// Claude tab `id` (its key `key`) drew Remote Control link `url`: if it is new, every
+    /// `watch_links` connection is told, and it is kept sealed (off this thread).
+    fn remote_seen(&self, id: SessionId, key: Option<&str>, url: &str) {
+        if !self.remote.seen(id, url) {
+            return;
+        }
+        for b in self.listeners.lock().unwrap().iter() {
+            b.send(kaava_ipc::ServerMsg::RemoteLink { session_id: id, url: url.to_owned() });
+        }
+        let store = self.store.lock().unwrap().clone();
+        if let (Some(store), Some(key)) = (store, key) {
+            let (key, url) = (key.to_owned(), url.to_owned());
+            store.submit(move |db| log_failure("a Remote Control link", crate::remote_link::save(db, &key, &url)));
+        }
     }
 }
 
@@ -2443,6 +2471,9 @@ impl SessionManager {
         self.saver = Some(Arc::new(SaveTimers::new(&self.sessions, Arc::clone(&store), mode == RestoreMode::TabsAndScreens)));
         *self.links.store.lock().unwrap() = Some(Arc::clone(&store));
         let last_links = store.exec(records::latest_links).unwrap_or_default();
+        // Remote Control links kept sealed (the phone companion plan, CP13): an ended or lost tab still
+        // offers "Open in Claude".
+        let remote_links = store.exec(crate::remote_link::load_all).unwrap_or_default();
         // Isolated sessions' worktrees: the restored ones' (the others' rows are gone).
         let restored_keys: std::collections::HashSet<String> = rows.iter().map(|r| r.uuid.clone()).collect();
         let worktrees = store.exec(move |db| records::session_worktrees(db, |k| restored_keys.contains(k))).unwrap_or_default();
@@ -2494,6 +2525,9 @@ impl SessionManager {
                 if let Some((conv, cwd)) = last_links.get(info.key.as_deref().unwrap_or_default()) {
                     let link = AgentLink { state: LinkState::Linked, conversation_id: Some(conv.clone()), cwd: cwd.clone() };
                     self.links.links.lock().unwrap().insert(id, link);
+                }
+                if let Some(url) = remote_links.get(info.key.as_deref().unwrap_or_default()) {
+                    self.links.remote.restore(id, url.clone());
                 }
                 let mut s = Session::restored(info, r.cols, r.rows);
                 s.store = Some(Arc::clone(&store));
@@ -2547,6 +2581,11 @@ impl SessionManager {
                     if let Some(r) = s.info.restored.as_mut() {
                         r.screen = SavedScreen::Expired;
                     }
+                    // An ended tab's Remote Control link goes with what was saved (a live one keeps
+                    // what its screen shows now).
+                    if !s.info.alive {
+                        self.links.remote.forget(id);
+                    }
                     s.info.key.clone().ok_or_else(|| anyhow!("session {id} has no key"))?
                 };
                 store.exec(move |db| crate::state::expiry::clear_session(db, &key))
@@ -2555,6 +2594,9 @@ impl SessionManager {
                 for s in self.sessions.lock().unwrap().values_mut() {
                     if let Some(r) = s.info.restored.as_mut() {
                         r.screen = SavedScreen::Expired;
+                    }
+                    if !s.info.alive {
+                        self.links.remote.forget(s.info.session_id);
                     }
                 }
                 store.exec(crate::state::expiry::clear_all)
@@ -4019,6 +4061,7 @@ impl SessionManager {
                     self.watchers.forget(id);
                     self.links.spy.removed(id);
                     self.links.radar.removed(id);
+                    self.links.remote.forget(id);
                     if let Some(Session { store: Some(store), info: SessionInfo { key: Some(key), .. }, .. }) = removed {
                         store.submit(move |db| log_failure("a removed session", records::session_removed(db, &key)));
                     }

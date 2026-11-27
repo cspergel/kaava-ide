@@ -61,6 +61,8 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0009_secrets.sql"),
     // Push channels (the phone companion plan, Part 1): file 0010, step 9.
     include_str!("migrations/0010_push.sql"),
+    // The Remote Control link (the phone companion plan, Task 4): file 0011, step 10.
+    include_str!("migrations/0011_remote_link.sql"),
 ];
 
 /// The schema version this code writes.
@@ -408,9 +410,9 @@ mod tests {
         assert_eq!(opened, Opened { created: true, version: LATEST, migrated_from: Some(0), ..Opened::default() });
         // 2: the timeline; 3: the review marks; 4: the plan versions (0005); 5: the usage counts (0006);
         // 6: the project binders (0007); 7: the launch profiles (0008); 8: the key store (0009);
-        // 9: push channels (0010).
-        assert_eq!(LATEST, 9);
-        assert_eq!(pragma::<u32>(&mut db, "user_version"), 9);
+        // 9: push channels (0010); 10: the Remote Control link (0011).
+        assert_eq!(LATEST, 10);
+        assert_eq!(pragma::<u32>(&mut db, "user_version"), 10);
         assert_eq!(pragma::<String>(&mut db, "journal_mode"), "wal");
         assert_eq!(pragma::<i64>(&mut db, "secure_delete"), 1, "deleted rows must be zeroed");
         assert_eq!(pragma::<i64>(&mut db, "auto_vacuum"), 2, "incremental");
