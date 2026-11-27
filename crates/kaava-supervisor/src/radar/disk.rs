@@ -43,6 +43,14 @@ pub const PENDING_MAX: usize = 1024;
 /// written before `t` (Unix ms), and more may wait (`SpyWatch::read_through`).
 pub type ReadThrough<'a> = &'a dyn Fn(SessionId) -> Option<u64>;
 
+/// `KAAVA_RADAR_TRACE` set: each L2 candidate (its file, the touches' times and how far the Spy
+/// had read, relative to the change) and each late call of a noted file goes to stderr, to tell a
+/// late change notice from a late read. Read once; nothing otherwise.
+fn tracing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KAAVA_RADAR_TRACE").is_some())
+}
+
 /// A change of a touched file, awaiting judgement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Pending {
@@ -149,6 +157,11 @@ impl Disk {
             }
             self.candidates += 1;
             noted = true;
+            if tracing() {
+                let ts: Vec<String> = e.touches.iter().map(|t| format!("s{} c{} last {} done {} open {} first {}", t.session, t.child, t.last_at as i64 - p.at as i64, t.done_at as i64 - p.at as i64, t.open, t.first_at as i64 - p.at as i64)).collect();
+                let rs: Vec<String> = p.working.iter().copied().chain(e.touches.iter().map(|t| t.session)).map(|s| format!("s{s}:{:?}", read(s).map(|t| t as i64 - p.at as i64))).collect();
+                eprintln!("radar-trace L2 {} at {} judged +{} held {} behind {} working {:?} touches [{}] reads [{}]", e.path(), p.at, now - p.at, p.held, behind, p.working, ts.join("; "), rs.join(" "));
+            }
             ix.disk_note(p.file, |d| match d {
                 Some(d) => {
                     d.at = p.at;
@@ -172,6 +185,9 @@ impl Disk {
     /// note changed.
     pub fn explained_late(ix: &mut TouchIndex, id: u64, at: u64) -> bool {
         let Some(d) = ix.entry_by_id(id).and_then(|e| e.disk) else { return false };
+        if tracing() {
+            eprintln!("radar-trace late call {} call {} note {} diff {}", ix.entry_by_id(id).map(|e| e.path().to_owned()).unwrap_or_default(), at, d.at, at as i64 - d.at as i64);
+        }
         if d.at.abs_diff(at) > WINDOW {
             return false;
         }
