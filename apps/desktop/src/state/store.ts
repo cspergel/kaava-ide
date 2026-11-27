@@ -125,9 +125,10 @@ export interface Actions {
   activate(session: SessionId): void;
   /**
    * A new session in the current project; `isolated` (Claude only): "New isolated session", in its
-   * own worktree (`claude --worktree <name>`).
+   * own worktree (`claude --worktree <name>`). `folder`: one of the project's folders (the binders
+   * plan, PB11: New Claude tab in ▸, New terminal in ▸); none: its primary one.
    */
-  spawn(program: Program, isolated?: boolean): void;
+  spawn(program: Program, isolated?: boolean, folder?: string): void;
   /** Kills a live session (the user's own act: it raises no alert). */
   kill(session: SessionId): void;
   /** Closes a tab (killing its session first if it is live). */
@@ -283,7 +284,28 @@ export const EMPTY_VIEW: StatusView = {
 export const counters = { render: 0, fit: 0 };
 (globalThis as { kaavaCounters?: typeof counters }).kaavaCounters = counters;
 
+/**
+ * The project binders' state the chrome reads (FEATURE_BINDERS, the binders plan; binders/Binders.ts
+ * writes it, and nothing else does). Null without the feature: a project is its folder, as before.
+ */
+export interface BindersView {
+  /** The open explicit binders' projects: sidebar rows even with no tab in them (PB7). */
+  open: readonly ProjectKey[];
+  /** How many are closed (All projects…). */
+  closed: number;
+  /** The rows expanded into their folders (PB9; collapsed by default, kept per binder). */
+  expanded: ReadonlySet<ProjectKey>;
+  /** The rows with something under them, which alone get the chevron: several folders, or a worktree with a tab. */
+  nested: ReadonlySet<ProjectKey>;
+  /** How many folders a binder of more than one has ("3 folders · 1 needs you"). */
+  folders: ReadonlyMap<ProjectKey, number>;
+  /** A tab's folder when it is not its project's primary one, by name (the breadcrumb's "Shop ▾ / web"). */
+  root: ReadonlyMap<SessionId, string>;
+}
+
 export interface Store {
+  /** The project binders (FEATURE_BINDERS), or null. */
+  binders: Signal<BindersView | null>;
   sessions: Signal<readonly SessionFacts[]>;
   shown: Signal<SessionId | null>;
   current: Signal<ProjectKey | null>;
@@ -373,9 +395,11 @@ export function createStore(
   const model = new Projects();
   const sessions = signal<readonly SessionFacts[]>([]);
   const current = signal<ProjectKey | null>(null);
+  const binders = signal<BindersView | null>(null);
   const projects = computed(() => {
     const keys = new Set(sessions.value.map((s) => s.project));
     if (current.value !== null) keys.add(current.value);
+    for (const k of binders.value?.open ?? []) keys.add(k);
     return model.list(keys);
   });
   const status = signal<StatusView>(EMPTY_VIEW);
@@ -406,6 +430,7 @@ export function createStore(
   });
   const plans = createPlans({ states: computed(() => status.value.sessions) });
   return {
+    binders,
     composer,
     usage: createUsageSignals(signal),
     plans,

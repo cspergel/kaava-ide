@@ -372,6 +372,22 @@ As the radar (§5):
 
 **Mutants:** membership ignored (the folder used); an implicit binder's layout moved; the one-time move run twice; reopen restoring another binder's tabs; a switch refitting hidden tabs. **1.5 h.**
 
+**As built (lane W-C, Task 5):**
+- **Where it lives.** Main JS had 0.23 KB of room (179.77 of K7's 180), so the model and its glue are a lazy chunk, `Binders` (`apps/desktop/src/binders/`: `proto.ts`, `model.ts`, `Binders.ts`; 3.3 KB), loaded only when a welcome lists the feature. The main bundle keeps the handles (`binders/lazy.ts`), the store's `binders` view, `Projects.bind` (a binder's primary folder and name), the status model's `moved` event, `LayoutRecord.binders` kept as it came, and a few lines in `main.ts`.
+- **Room made for it**, the same behaviour otherwise:
+  - the recovery brief is drawn from a chunk of its own (`Brief`, 0.9 KB), loaded when the first brief comes; it is now a dialog that takes the keyboard and closes on Esc, giving the keyboard back to the terminal (DESIGN §8);
+  - the breadcrumb's ▾ (`ProjectMenu`) moved into the binders' UI chunk `BinderUi`.
+  - Main JS 179.58 KB (−0.19), first load 185.30 KB (−0.18).
+- **Keys.** An implicit binder is keyed by its primary folder's key, as a project is today; an explicit one by `binder:<id>`. Making one explicit re-keys its tabs, parked split, preset, last tab shown and expanded row once.
+- **The welcome waits** for the first `binders` and `membership` (at most 2 s, `READY_MS`) before `load_state`/`list`, so every tab is made in its binder's project and every kept split finds its tabs.
+- **Messages.** The main bundle's parser does not know them: a control frame it refuses goes to the chunk, which checks it whole. A value import of `protocol.ts` from a chunk made the build split Preact's hooks out of the main bundle, so the chunk checks sessions and tabs with its own copy of the rules.
+- **Fixtures.** Until lane W-A's `crates/kaava-ipc/fixtures/binders_msgs.json` lands, `binders/provisional_msgs.json` stands in, written from §4. Choices made there for W-A to confirm: snake-case `type`s; `save_binder.primary` is a path; `binders[].roots` has at least one.
+- **A tab moved** by membership leaves any parked split of another project and takes its state and alerts with it. One on screen leaves the split shown and is followed into its project.
+- **PB10.** On save, `projects` keeps the implicit binders' entries and `binders[<id>]` takes the explicit ones' (with `shown`), every binder's `expanded`, and the closed binders' own layouts. On load, an explicit binder with no preset or split under `binders` yet takes its folder's entry: the one-time move. An entry it already has is never overwritten.
+- **Tests:** `binders/proto.test.ts`, `binders/model.test.ts`, `binders.main.test.ts` (the gate and its bound, grouping, moves, the one-time move, W5's saved-equals-restored, a switch that fits only its panes and publishes nothing, a closed binder that costs nothing), `projects.test.ts`, `persist.test.ts` and `brief.test.ts` extended. 21 mutants: 19 killed. Two are equivalent:
+  - the one-time move's merge order: the fields are disjoint by its guard;
+  - a closed binder listed among the open keys: only open binders are bound, so it has no row anyway.
+
 ### Task 6: The sidebar, the menu, All projects…
 **Files:** `ui/Sidebar.tsx` and `ui/ProjectRow.tsx` (the row's chevron and the nested lines only), `ui/BinderMenu.tsx`, `ui/AllProjects.tsx`, `ui/binders.css` (the lazy chunk `binders`, through `adoptCss`), `ui/Header.tsx` (the breadcrumb's root), the tab's ⋯ menu (Move to project ▸; its rows in `state/store.ts`'s menu model, drawn by `ui/TerminalStrip.tsx`), the **+** menu (New Claude tab in ▸, New terminal in ▸); tests.
 **Built:** §2.4, PB9 and PB11's **+** rows. Drag a tab onto a row to move it.

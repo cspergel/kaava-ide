@@ -141,4 +141,13 @@ describe('parseLayout', () => {
     ];
     for (const v of bad) expect(parseLayout(v), JSON.stringify(v)).toBeNull();
   });
+
+  // Project binders (the binders plan, PB10): their layouts come back as kept, for the binders'
+  // chunk to read (binders/model.ts `readBinderLayouts`); an older record has none.
+  it("keeps the binders' own layouts as they came, and none in an older record; a `binders` that is not an object is left out", () => {
+    const binders = { shop: { preset: 'focus', shown: 'k1', expanded: true }, odd: 'kept as it came' };
+    expect(parseLayout({ ...RECORD, binders })?.binders).toEqual(binders);
+    expect('binders' in parseLayout(JSON.parse(JSON.stringify(RECORD)))!).toBe(false);
+    expect('binders' in parseLayout({ ...RECORD, binders: ['x'] })!).toBe(false);
+  });
 });

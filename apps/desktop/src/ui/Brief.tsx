@@ -1,10 +1,12 @@
 // The recovery brief (Phase 1 plan, Task 12): what an ended Claude tab's conversation was doing,
 // from its transcript (capped, kept sealed), and what git says changed since the tab started. Each
 // section is shown only when there is something in it: nothing is guessed. The last screen is the
-// tab's own, behind the panel.
+// tab's own, behind the panel. In a chunk of its own (ui/mount.tsx `LazyBrief`), loaded when the
+// first brief comes.
 import type { ComponentChildren, JSX } from 'preact';
 import type { BriefInfo } from '../protocol';
-import type { Store } from '../state/store';
+import { useLayoutEffect, useRef } from 'preact/hooks';
+import type { Actions, Store } from '../state/store';
 
 function Section({ title, children }: { title: string; children: ComponentChildren }): JSX.Element {
   return (
@@ -48,15 +50,24 @@ export function BriefBody({ brief }: { brief: BriefInfo }): JSX.Element {
   );
 }
 
-/** The panel, while a brief is open. */
-export function BriefPanel({ store }: { store: Store }): JSX.Element | null {
+/**
+ * The panel, while a brief is open. A dialog (DESIGN §8): it takes the keyboard when a brief opens
+ * in it, and Esc (or Close) closes it and gives the keyboard back to the terminal.
+ */
+export function BriefPanel({ store, actions }: { store: Store; actions: Pick<Actions, 'focusTerminal'> }): JSX.Element | null {
   const open = store.brief.value;
+  const close = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => close.current?.focus(), [open]);
   if (!open) return null;
+  const done = (): void => {
+    store.brief.value = null;
+    actions.focusTerminal();
+  };
   return (
-    <div class="brief" role="dialog" aria-label="Brief">
+    <div class="brief" role="dialog" aria-label="Brief" onKeyDown={(e) => e.key === 'Escape' && (e.preventDefault(), done())}>
       <header>
         <h2>Brief</h2>
-        <button type="button" class="btn btn-ghost" onClick={() => (store.brief.value = null)}>
+        <button type="button" class="btn btn-ghost" ref={close} onClick={done}>
           Close
         </button>
       </header>

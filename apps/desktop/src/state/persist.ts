@@ -48,6 +48,13 @@ export interface LayoutRecord {
    * `split` above are the current project's.
    */
   projects?: Record<string, ProjectLayout>;
+  /**
+   * The project binders' own layouts, by binder id (the binders plan, PB10): an explicit binder's
+   * preset, split and tab shown, and any binder's expanded row (an implicit one's preset and split
+   * stay under `projects`). Absent in older records; an older build ignores it. Kept as it came:
+   * the binders' chunk reads it (binders/model.ts `readBinderLayouts`).
+   */
+  binders?: Record<string, unknown>;
 }
 
 /** A project's own layout while it is not current (`LayoutRecord.projects`). */
@@ -59,7 +66,7 @@ export interface ProjectLayout {
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** A split record, or null for anything else. */
-function parseSplit(s: unknown): SplitRecord | null {
+export function parseSplit(s: unknown): SplitRecord | null {
   if (!isObj(s) || typeof s.arrangement !== 'string' || !Object.hasOwn(BOXES, s.arrangement)) return null;
   const n = BOXES[s.arrangement as Arrangement].length;
   const { panes, locked, typing } = s;
@@ -96,6 +103,7 @@ export function parseLayout(v: unknown): LayoutRecord | null {
       if (own.preset || own.split) out.projects[key] = own;
     }
   }
+  if (isObj(v.binders)) out.binders = v.binders;
   return out;
 }
 

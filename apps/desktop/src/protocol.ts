@@ -161,6 +161,8 @@ export interface TabRecord {
   position: number;
   session_key: string;
   project?: string;
+  /** Its binder (FEATURE_BINDERS, the binders plan PB3 rule 1). */
+  binder?: string;
 }
 
 /** The reply to `load_state`. */

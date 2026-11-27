@@ -72,6 +72,8 @@ import { h, render } from 'preact';
 import { FEATURE_PEEK, PeekHub, PeekUi, bindTabPeek } from './peek';
 import { GridLayer, PeekLayer } from './ui/PeekLayer';
 import { rectOf } from './ui/Popover';
+// Project binders (FEATURE_BINDERS; the binders plan): the chunk's handles.
+import { FEATURE_BINDERS, bindersChunk, loadBinders } from './binders/lazy';
 
 /** The radar's Hold (its plan, Task 6): the sessions Kaava holds (the supervisor's `held`, and the user's clicks since). */
 const heldTabs = signal<ReadonlySet<SessionId>>(new Set());
@@ -564,7 +566,7 @@ function createTab(info: SessionInfo): Tab {
   const existing = tabs.get(info.session_id);
   if (existing) return existing;
   const id = info.session_id;
-  const project = store.model.add(info.cwd);
+  const project = bindersChunk?.keyOf(info) ?? store.model.add(info.cwd);
 
   const pane = document.createElement('div');
   pane.className = 'pane';
@@ -875,6 +877,7 @@ function scheduleLayoutSave(): void {
       if (r) projects[p] = { ...projects[p], split: r };
     }
     if (Object.keys(projects).length > 0) record.projects = projects;
+    bindersChunk?.save(record); // PB10: explicit binders' under `binders`
     const m = msg.saveLayout(STATE_CLIENT, tabsNow, record);
     const text = JSON.stringify(m);
     if (text === layoutSent) return;
@@ -1384,9 +1387,9 @@ function sendFocus(): void {
  * A new session in the current project's folder (none: the supervisor's default, the profile
  * folder); `isolated`: "New isolated session" (`spawnIsolated`).
  */
-function spawn(program: Program, isolated = false): void {
+function spawn(program: Program, isolated = false, folder?: string): void {
   const project = store.current.peek();
-  const cwd = (project !== null ? store.model.get(project)?.folder : null) ?? '';
+  const cwd = folder ?? (project !== null ? store.model.get(project)?.folder : null) ?? '';
   if (isolated) {
     spawnIsolated(cwd);
     return;
@@ -1542,7 +1545,7 @@ function restoreLayout(record: LayoutRecord | null): void {
   else if (shown) show(shown, shownTabs(), performance.now(), 'kaava:switch');
   const here = store.current.peek();
   if (here !== null) presets.set(here, record.preset);
-  for (const [project, own] of Object.entries(record.projects ?? {})) {
+  for (const [project, own] of bindersChunk?.entries(record) ?? Object.entries(record.projects ?? {})) {
     if (own.preset) presets.set(project, own.preset);
     const s = own.split && project !== here ? keptSplit(own.split, project) : null;
     if (s) parked.set(project, s);
@@ -1767,6 +1770,20 @@ function apply(step: Step): void {
   }
 }
 
+/** The state, or the list, once a welcome is taken (and, with binders, their first answers). */
+function afterWelcome(): void {
+  if (features.includes(FEATURE_PERSIST)) {
+    // What it kept first (it places the window, and has the tabs): the list asked for after
+    // it has the sessions kept for those tabs (protocol.ts, `persist`).
+    awaitingState = true;
+    send(msg.loadState(STATE_CLIENT));
+  } else {
+    // A supervisor that keeps no state: the window where Windows puts it, the list at once.
+    placer.placeOnce(null);
+    send(msg.list());
+  }
+}
+
 function onServer(m: ServerMsg): void {
   switch (m.type) {
     case 'welcome':
@@ -1783,15 +1800,16 @@ function onServer(m: ServerMsg): void {
       timelineLink.on = features.includes(FEATURE_TIMELINE);
       setOffline(false);
       apply(policy.welcome(m.supervisor_version, socketToken ?? ''));
-      if (features.includes(FEATURE_PERSIST)) {
-        // What it kept first (it places the window, and has the tabs): the list asked for after
-        // it has the sessions kept for those tabs (protocol.ts, `persist`).
-        awaitingState = true;
-        send(msg.loadState(STATE_CLIENT));
+      // Project binders: the first `binders` and `membership` before the state and the list, so
+      // each tab is made in its binder's project (binders/Binders.ts `start`, bounded).
+      if (features.includes(FEATURE_BINDERS)) {
+        const ws = socket;
+        void loadBinders()
+          .then((c) => c.start(bindersHost))
+          .then(() => ws === socket && afterWelcome());
       } else {
-        // A supervisor that keeps no state: the window where Windows puts it, the list at once.
-        placer.placeOnce(null);
-        send(msg.list());
+        bindersChunk?.stop();
+        afterWelcome();
       }
       break;
     case 'sessions':
@@ -2035,7 +2053,8 @@ async function connect(via: Via): Promise<void> {
     if (typeof ev.data === 'string') {
       const m = parseServerMsg(ev.data);
       if (m) onServer(m);
-      else console.warn('ignoring a malformed control message');
+      // Project binders' messages are the chunk's (FEATURE_BINDERS; binders/proto.ts checks them).
+      else if (!bindersChunk?.take(ev.data)) console.warn('ignoring a malformed control message');
       return;
     }
     // The payload is a view into the frame: no copy, no per-byte work. Frames for a session with
@@ -2099,13 +2118,16 @@ const sendUsage = (feature: string, m: ClientMsg): void => {
   if (link === 'open' && features.includes(feature)) send(m);
 };
 
+/** What the binders' chunk is lent (binders/Binders.ts `Host`). */
+const bindersHost = { store, send, order, parked, presets, activate, isShown, filterTabs, syncSessions, removePane: leavePane };
+
 const actions: Actions = {
   showTour: () => tour.run(),
   activate: (id) => {
     const tab = order.find((t) => t.view.info.session_id === id);
     if (tab) activate(tab);
   },
-  spawn: (program, isolated) => spawn(program, isolated),
+  spawn,
   kill: (id) => {
     const tab = tabs.get(id);
     if (!tab || !tab.view.info.alive) return;
