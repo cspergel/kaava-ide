@@ -53,6 +53,22 @@ pub struct SealedFrame {
 
 /// Seals `f` for `id` (the row it goes in: see `timeline::store`), under today's key.
 pub fn seal(db: &mut Db, id: &str, f: &Frame) -> Result<SealedFrame> {
+    // Live tabs' keys masked in each run's text, char for char, so the runs keep their widths
+    // (AP11). A key split across two runs (a style change inside it) or two rows is not seen.
+    let r = crate::state::redact::global();
+    let masked;
+    let f = if r.holders() == 0 {
+        f
+    } else {
+        let mut m = f.clone();
+        for run in m.lines.iter_mut().flatten() {
+            if let std::borrow::Cow::Owned(t) = r.scrub_str(&run.text) {
+                run.text = t;
+            }
+        }
+        masked = m;
+        &masked
+    };
     let raw = f.encode();
     let compressed = zstd::bulk::compress(&raw, ZSTD_LEVEL).context("compress a frame")?;
     Ok(SealedFrame { sealed: db.seal(Kind::Frame, FORMAT, id, &compressed)?, raw: raw.len() })

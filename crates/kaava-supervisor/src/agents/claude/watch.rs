@@ -81,7 +81,7 @@ impl PidWatch {
         let mut st = self.state.lock().unwrap();
         if !st.watches.contains_key(&dir) {
             let me = Arc::downgrade(self);
-            if let Ok(w) = DirWatch::start(&dir, FALLBACK, POLL, move || notify(&me)) {
+            if let Ok(w) = DirWatch::start_named("dir-watch-link", &dir, FALLBACK, POLL, move || notify(&me)) {
                 st.watches.insert(dir.clone(), w);
             }
         }

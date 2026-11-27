@@ -66,7 +66,13 @@ impl DirWatch {
     /// `degraded` from then on: a poll, as without a notification. An error if `dir` cannot be
     /// watched (it does not exist, say): then nothing runs.
     pub fn start(dir: &Path, fallback: Duration, degraded: Duration, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
-        Self::start_filtered(dir, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE, false, fallback, degraded, wake)
+        Self::start_filtered("dir-watch", dir, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE, false, fallback, degraded, wake)
+    }
+
+    /// As [`Self::start`], its thread named `name` (`dir-watch-<what>`: the harness's `idlewake`
+    /// counts wakeups by thread name).
+    pub fn start_named(name: &'static str, dir: &Path, fallback: Duration, degraded: Duration, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
+        Self::start_filtered(name, dir, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE, false, fallback, degraded, wake)
     }
 
     /// As [`Self::start`] over `dir` and every folder under it, also woken by a file's size changing
@@ -74,16 +80,16 @@ impl DirWatch {
     /// so a folder under it can still be moved (Claude moves `<id>/` on a worktree's exit; a watch
     /// inside it made that fail).
     pub fn start_tree(dir: &Path, fallback: Duration, degraded: Duration, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
-        Self::start_filtered(dir, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE, true, fallback, degraded, wake)
+        Self::start_filtered("dir-watch-spy", dir, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE, true, fallback, degraded, wake)
     }
 
     /// As [`Self::start`], woken only when a folder in `dir` is made, renamed or removed (the Spy's,
     /// on `projects/` while a conversation's project folder does not exist yet).
     pub fn start_folders(dir: &Path, fallback: Duration, degraded: Duration, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
-        Self::start_filtered(dir, FILE_NOTIFY_CHANGE_DIR_NAME, false, fallback, degraded, wake)
+        Self::start_filtered("dir-watch-spy", dir, FILE_NOTIFY_CHANGE_DIR_NAME, false, fallback, degraded, wake)
     }
 
-    fn start_filtered(dir: &Path, filter: u32, subtree: bool, fallback: Duration, degraded: Duration, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
+    fn start_filtered(name: &'static str, dir: &Path, filter: u32, subtree: bool, fallback: Duration, degraded: Duration, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
         let change = Change::open(dir, filter, subtree)?;
         // SAFETY: an unnamed manual-reset event, not signaled; checked, then owned.
         let stop = unsafe {
@@ -94,7 +100,7 @@ impl DirWatch {
             OwnedHandle::from_raw_handle(h)
         };
         let stop_raw = SendHandle(stop.as_raw_handle());
-        let thread = std::thread::Builder::new().name("dir-watch".into()).spawn(move || watch(change, stop_raw, fallback, degraded, wake))?;
+        let thread = std::thread::Builder::new().name(name.into()).spawn(move || watch(change, stop_raw, fallback, degraded, wake))?;
         Ok(Self { stop, thread: Some(thread) })
     }
 }
@@ -171,6 +177,20 @@ mod tests {
         })
         .unwrap();
         (w, n)
+    }
+
+    /// The watch's thread carries the name it was started with (the harness counts each
+    /// supervisor thread's wakeups by name).
+    #[test]
+    fn its_thread_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _w = DirWatch::start_named("dir-watch-test", dir.path(), LONG, LONG, move || {
+            let _ = tx.send(std::thread::current().name().map(str::to_owned));
+        })
+        .unwrap();
+        std::fs::write(dir.path().join("f"), b"x").unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap().as_deref(), Some("dir-watch-test"));
     }
 
     /// Each kind of change the endpoint keeper must see (its file deleted, written anew,

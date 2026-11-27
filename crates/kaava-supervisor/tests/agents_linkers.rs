@@ -26,7 +26,7 @@ const FAKE: &str = env!("CARGO_BIN_EXE_kaava-test-fake-claude");
 const TOKEN: &str = "secret";
 
 async fn spawn(c: &mut Client, program: Program, cwd: &Path) -> SessionId {
-    c.send(&ClientMsg::Spawn { program, cwd: Some(cwd.to_string_lossy().into_owned()), cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::Spawn { program, cwd: Some(cwd.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     session.session_id
 }

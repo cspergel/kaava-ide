@@ -38,7 +38,13 @@ const heads = (): boolean[][] => cells().map((c) => [c.classList.contains('typin
 const sent = (ws: FakeSocket, from: number): string[] => ws.since(from).filter((m) => !m.startsWith('resize'));
 const menuRow = (label: string): HTMLButtonElement => {
   const row = [...document.querySelectorAll<HTMLButtonElement>('#overlays [role^="menuitem"]')].find((b) => b.querySelector('.lbl')?.firstChild?.textContent === label);
-  if (!row) throw new Error(`no menu row ${label}`);
+  // What the page was like, for a failure seen once under load: the Split button disabled (no tab
+  // shown yet), the menu not open, or open without the row.
+  if (!row) {
+    const btn = document.querySelector<HTMLButtonElement>('#tab-actions .split-btn');
+    const rows = [...document.querySelectorAll('#overlays [role^="menuitem"] .lbl')].map((l) => l.textContent).join(' | ');
+    throw new Error(`no menu row ${label}: Split button ${btn ? (btn.disabled ? 'disabled' : 'enabled') : 'missing'}, tabs ${tabs().length}, active ${tabs().filter((t) => t.classList.contains('active')).length}, rows [${rows}]`);
+  }
   return row;
 };
 const split = (label: string): void => {

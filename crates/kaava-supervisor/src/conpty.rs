@@ -420,6 +420,9 @@ impl PseudoConsole {
                 &mut pi,
             )
         };
+        // The block may hold a profile's key (the adapters plan, AP9): zeroed as soon as Windows
+        // has copied it into the child, whether the call worked or not.
+        zero_block(&mut env);
         if ok == 0 {
             let e = last_error();
             return Err(io::Error::new(e.kind(), format!("CreateProcessW {:?}: {e}", OsString::from_wide_lossy(&cmdline))));
@@ -429,6 +432,23 @@ impl PseudoConsole {
             drop(OwnedHandle::from_raw_handle(pi.hThread));
             Ok(OwnedHandle::from_raw_handle(pi.hProcess))
         }
+    }
+}
+
+/// How many environment blocks [`zero_block`] has zeroed (a test hook: P12, "the environment block
+/// zeroed after spawn").
+#[doc(hidden)]
+pub static BLOCKS_ZEROED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Zeroes an environment block in place (volatile, so it is not optimized out) and counts it once
+/// it reads all zero.
+fn zero_block(block: &mut [u16]) {
+    for c in block.iter_mut() {
+        // SAFETY: a plain write through a valid reference.
+        unsafe { std::ptr::write_volatile(c, 0) };
+    }
+    if block.iter().all(|&c| c == 0) {
+        BLOCKS_ZEROED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -459,6 +479,14 @@ fn env_key(name: &OsStr) -> OsString {
     match name.to_str() {
         Some(s) => s.to_lowercase().into(),
         None => name.to_owned(),
+    }
+}
+
+/// A command's environment may hold a profile's key: its values are zeroed when it goes.
+impl Drop for Command {
+    fn drop(&mut self) {
+        let mut values: Vec<(OsString, OsString)> = std::mem::take(&mut self.env).into_values().collect();
+        crate::environment::zero_env(&mut values);
     }
 }
 

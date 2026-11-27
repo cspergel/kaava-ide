@@ -1255,6 +1255,59 @@ Results: `%TEMP%\kaava-p1\perf-fin2-*` and `%TEMP%\kaava-repo-safety\results`.
 - **A8 (Peek's frames a second, the frame under the lock ≤ 0.5 ms):** the echo bench doesn't print Peek's frame counter; it needs that counter in its `--peek` output.
 - **The rest (V8-V11, X4, X6-X9, U4-U6, U9-U11, C1-C4, C8, C9):** the plans' unit and e2e tests.
 
+**The supervisor's idle wakeups, traced** (2026-11-26, 17:45-21:00 EST; the `supervisor-idle` lane; the user back from about 19:50, so 6 of 24 runs in the last series were retried or skipped for input; 0 ms in front, 0 ms on a monitor throughout)
+- **The harness now names each thread.** `idlewake` reads each supervisor thread's name with its count (`GetThreadDescription`; an unnamed one by where it started, `?module+0x..`), and reports the switches per name (`E2.thread.<name>`). The watcher threads carry whose watch they are (`fs-watch-usage`, `-plan`, `-repo`, `-spy`; `dir-watch-endpoint`, `-statusline`, `-link`, `-spy`).
+- **What woke, on 4a11aae with the user's own Claude folder** (2 runs while a few agents worked): **5.72** a second (4.78-6.66). The usage service **2.49**, the file watches **2.19** (the usage service's watch on `projects\`, and the plan watch on the home folder), the runtime 0.51 (the `usage` messages), the state thread 0.41 (the usage flush), the endpoint keeper and `main` 0.09. Everything the idle gates name (radar, review, receipts, link, Spy, Peek, signals, saver, repo hub, plan thread) **0**. The round's 0.68 was the same thing with fewer agents at work: other Claude Code sessions writing their transcripts, and the home folder's files.
+- **The fixes:**
+  - the usage service is woken once per coalesced read, not once per transcript write it is told of (`c620d1c`; 40 writes in a second: 42 passes of its loop before, at most 12);
+  - the plan watch waiting for `docs\` asks Windows for folder names only, so a home folder's own files never wake it (`85c98cc`; 40 writes: 80 events before, 0);
+  - the harness gives each run's supervisor an empty Claude folder of its own (`projects\` and `sessions\` in it), never the user's: a run measures its own load, not the PC's (`03ae128`).
+- **The figures, all with the run's own Claude folder:**
+
+| Gate | Baseline | `4a11aae` | Fixed | Verdict |
+|---|---|---|---|---|
+| `idlewake`, switches a second (0b4b474-hw series, 2 rounds) | 0.06 (0.05-0.08) | 0.32 (0.13-0.50; the plan watch 0.08-0.44 while the user worked) | **0.11** (0.10-0.11) | **PASS** (≤ baseline + 1); what is left is the endpoint keeper's 60 s fallback (`dir-watch` and `main`, 2 a minute) and Windows' pool threads, as in the baseline |
+| E1 `whole` vs 9d5847a-hw, 3 rounds | supervisor 2.81, overhead 6.50, UI 3.72 (uiCdp 4.15) | supervisor 2.76 (−0.05), overhead 7.23, UI 4.52 | supervisor **2.89 (+0.08)**, overhead 7.56 (+1.06), UI 4.24 (+0.52), uiCdp 4.09 (−0.06) | supervisor **PASS**: the round's +0.47 does not come back without the user's Claude folder. Overhead and UI **FAIL**, from WebView2's processes other than the page (uiCdp is level): the desktop lane's |
+| K1 `signals` vs 0b4b474-hw, Agents, 2 rounds | supervisor 3.41, overhead 7.75, UI 4.34 | supervisor 2.89, overhead 8.55 (one run 9.54 with UI 6.97, the user at work) | supervisor **3.16 (−0.25)**, overhead **7.60 (−0.15)**, UI **4.45 (+0.11)** | **PASS** |
+| K2 `idle`, 9 shells, 2 rounds | focused 1.35, unfocused 0.10 | 0.99, 0.03 | **1.01, 0.08** | **PASS** |
+
+- **With the watchers' threads named** (`d745c66`, 2 rounds against 4a11aae): **0.13** (0.08-0.18) against 0.22 (0.18-0.26). What is left: `dir-watch-endpoint` and `main` (the endpoint keeper's 60 s fallback, 1-2 a minute each), Windows' pool threads (1-3 a minute), and in one run `fs-watch-plan` 4 a minute: folders made or removed in the home folder, which the plan watch must see (one of them could be `docs\`).
+- **Per thread under `whole`** (a read-only side sampler, 10 s): the supervisor's CPU is the readers feeding the engines (`pty-reader`, 2.3-2.9 % of a core) and the runtime (0.2 %), the same in every bin; no feature thread shows. Its spread between runs (2.4-3.3) is as wide as any difference between the bins.
+- **Not fixed, and why:** with other Claude Code sessions writing, the usage service's watch still wakes its own thread on each write Windows reports (about 2 a second with a few agents), and its read every 2 s, model run and message follow: the forecaster's job. Delaying the watch's re-arm until the read is due would fold those too, at the risk of an overflow (a full look); not tried tonight.
+
+Results: `%TEMP%\kaava-supidle\perf-before-wake`, `perf-wake-quiet`, `perf-e1`, `perf-k1`, `perf-wake-named`; the sampler's `supthreads.jsonl`.
+
+**The harness's new gates** (2026-11-27, 00:24-01:50 EST, branch `harness-gates`; a small series to prove each case, 2 rounds, then 4 rounds of the CPU cases)
+- **Built:** `kaava-loadgen claude-transcripts` gives each stand-in files of its own (A1 decided so by the user, 2026-11-26: the radar's cost under collisions is X1), and takes `--collide N`, `--usage` and `--turn-every S`. `ui-perf.ps1` gains `collide`, `edits`, `usage`, `review` (CPU), `radarlag`, `usagelag`, `reviewlag`, `buildmap` (latencies, timed in the page from the harness's own write or click to a frame after the change: no mark in the app, main JS unchanged) and `echopeek` (A8 and A9).
+- **Bins:** the head `perftest-2bd5680` (its own cargo target) and `0b4b474-hw`; the head's tools for both. The PC was not quiet: other lanes built and measured between the series (the lock was taken for each), and the two rounds of a case spread up to 2 points. Read these as first figures, not verdicts.
+- **Foreground:** 40 UI runs, 0 ms in front, 0 ms on a monitor, no input.
+- **Then 4 rounds of the CPU cases in one series** (01:17-01:50, the head alone: `spy`, `usage`, `edits`, `collide`, `review`, in that order each round), so that X1, U1 and V1 each have their comparison beside them. The X1, U1 and V1 rows give those; the 2-round figures first are in brackets.
+
+| # | Case | Budget | Comparison | Head `2bd5680` | First verdict |
+|---|---|---|---|---|---|
+| A1 | `spy` vs 0b4b474-hw, each stand-in on its own files | supervisor ≤ +0.4; UI ≤ +0.7 | supervisor 2.99, UI 5.86 (uiCdp 6.05) | supervisor **2.84 (−0.15)**, UI **7.41 (+1.55)** (uiCdp 7.48, +1.43); 0 banners | supervisor PASS; **UI FAIL**, as at 4a11aae (+1.40, paired +1.48 and +1.64 here): the collision banners were not A1's UI cost |
+| X1 | `collide` (8 stand-ins sharing 50 files in 2 worktrees, R2's build storm in one) vs `edits` (the same edits, none shared), 4 rounds | supervisor ≤ +0.1; UI ≤ +0.1 | supervisor 4.63, UI 6.01 (uiCdp 5.92) | supervisor **4.50 (−0.13)**, UI **9.41 (+3.40)**, uiCdp **8.82 (+2.90)**; 8 banners up. Paired UI: +2.1, +3.8, +3.3, +3.2 [2 rounds: −0.27, −0.86, uiCdp +0.24] | supervisor PASS; **UI FAIL**: banners shown cost the page about 3 points. The 2-round series disagreed, so worth a quiet repeat |
+| U1 | `usage` vs `spy`, 4 rounds (the projects folder there from the start in `usage` only) | supervisor ≤ +0.2; UI ≤ +0.05 | supervisor 3.38, UI 6.37 (uiCdp 6.62) | supervisor **4.04 (+0.66)**, UI **6.41 (+0.04)** (uiCdp 6.80, +0.18) [2 rounds: 3.92, 6.65] | **supervisor FAIL**; UI PASS by perf-sample, over by uiCdp |
+| V1 | `review` (a turn ending every 60 s, in the 2 worktrees) vs `edits` (the same worktrees and edits, no turns), 4 rounds | supervisor ≤ +0.15; UI +0.0 (no card open) | supervisor 4.63, UI 6.01 (uiCdp 5.92) | supervisor **4.84 (+0.21)**, UI **6.77 (+0.76)** (uiCdp 6.54, +0.62) [2 rounds: 6.61, 7.33] | **FAIL**, both: the supervisor just over, the UI clearly |
+| X3 | `radarlag`, 10 probes | banner p95 ≤ 1 s; cleared p95 ≤ 2.5 s | | banner **385** median, p95 **824** ms; cleared **2480** median, p95 **3935** ms | banner PASS; **cleared FAIL** |
+| U7 | `usagelag`, 10 probes each | linked ≤ 1 s, other files ≤ 2 s (p95) | | linked **115** median, p95 **718** ms; another terminal's **1752** median, p95 **2015** ms | linked PASS; other **FAIL by 15 ms** (2 s coalescing, then the 1 s send pacing) |
+| C6 | `buildmap`, 4 phases of 40 tasks | first render ≤ 50 ms; DOM ≤ 900 | | first open **26.6** ms (with its chunk), again **4.1** ms; the sheet **510** nodes | **PASS**; the re-render after a change (≤ 16 ms) is not measured |
+| C7 | `buildmap`, 10 saves | the board changed p95 ≤ 1 s | | median **487**, p95 **971** ms | **PASS**, close |
+| V6 | `reviewlag`, light (the stand-ins' small reviews, not the 64 MiB fixture) | cold p95 ≤ 300 ms; cached ≤ 50 ms | | cold **240, 531** ms; a card seen before **266** median (127-460) | **FAIL** even light; "seen before" may not be cached (a new turn makes a new review) |
+| A8 | `echopeek`: a Peek at 4 fps on the flood tab | ≤ 4 frames a second; the frame under the lock ≤ 0.5 ms | | **3.81** frames a second; the grid's copy p99 **0.03** ms; the whole hold of the lock (the engine settled with the flood's pending output, then the copy) p50 **4.97**, p99 **13.1** ms | frames and copy **PASS**; the hold is the engine's settle, not Peek's frame |
+| A9 | the same run's echo | idle p95 ≤ 1, p99 ≤ 5; flood p95 ≤ 15, p99 ≤ 50 | | idle **0.42 / 1.42**; flood **0.17 / 0.54** ms | **PASS** |
+
+**Still unmeasured, and why:**
+- **The idle gates (V2/V4, X2, U2, C5):** per-thread wakeups with thread names in `idlewake`; the idle-wakeups lane owns that.
+- **V7 (scrub):** no probe yet; it needs a session with timeline frames, the popover opened and its cursor moved, timed to the step shown.
+- **C6's re-render ≤ 16 ms:** the probe sees when the board changed, not how long its render took; it needs a CDP trace around the save.
+- **V6 as the gate says:** the 64 MiB transcript and the *large* fixture with 200 dirty files are not in the harness's load.
+- **U7's status-line half** (a sample written → the meter ≤ 1 s) and **A8's grid** (3 tiles at ≤ 2 frames a second, UI ≤ +0.5 while open, 0 frames once closed): not built.
+- **V1 with a card open and live:** not built (`reviewlag` opens cards, but measures latency, not CPU).
+- **V3, U3, U8, X5:** benches of their own, as before.
+
+**The `font`/`projectlayouts` cold-start flake:** not found. Seen once more in ~10 full `pnpm test` runs (a `font.test.ts` failure, its text lost to a filter), and never in 18 runs of the two files with a release build going, nor in 3 runs of 12 copies of each at once (81 file runs). Read against main.ts: the Split button is disabled only while no tab is shown (`store.shown` null); after `sessions` and `attached` the first tab is shown synchronously, and Preact renders synchronously in these tests, so the row can be missing only if no tab was activated (a current project with no tab) or the click met a disabled button. `projectlayouts.test.ts`'s `menuRow` now says the Split button's state, the tabs, the active ones and the rows shown, so the next failure names which.
+
 ---
 
 ## Size

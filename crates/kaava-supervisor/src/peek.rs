@@ -87,6 +87,48 @@ impl std::fmt::Display for Refused {
     }
 }
 
+/// Gate A8's figure (the Spy plan: "the frame built under the session lock in ≤ 0.5 ms"): how long
+/// each frame held the session lock (the engine settled and its grid copied), the last
+/// [`LockTimes::KEPT`] of them. Pure.
+#[derive(Debug, Default)]
+pub struct LockTimes {
+    ns: std::collections::VecDeque<u64>,
+    /// Frames timed since the last [`LockTimes::take`].
+    timed: u64,
+}
+
+impl LockTimes {
+    /// At most this many times are kept (8 bytes each).
+    pub const KEPT: usize = 4096;
+
+    pub fn record(&mut self, took: Duration) {
+        if self.ns.len() == Self::KEPT {
+            self.ns.pop_front();
+        }
+        self.ns.push_back(u64::try_from(took.as_nanos()).unwrap_or(u64::MAX));
+        self.timed += 1;
+    }
+
+    /// The times kept, in ns, oldest first.
+    pub fn times(&self) -> Vec<u64> {
+        self.ns.iter().copied().collect()
+    }
+
+    /// The report line (`peek: N frames; <what> p50 …`) of the frames timed since the last one, and
+    /// a fresh start; `None` if none was. Nearest-rank percentiles, in µs.
+    pub fn take(&mut self, what: &str) -> Option<String> {
+        if self.timed == 0 {
+            return None;
+        }
+        let mut v = self.times();
+        v.sort_unstable();
+        let at = |pct: usize| v[(pct * v.len()).div_ceil(100).max(1) - 1] as f64 / 1000.0;
+        let line = format!("peek: {} frames; {what} p50 {:.1} us, p99 {:.1} us, max {:.1} us (the last {})", self.timed, at(50), at(99), at(100), v.len());
+        *self = Self::default();
+        Some(line)
+    }
+}
+
 struct Entry {
     sink: Sink,
     every: Duration,
@@ -510,5 +552,28 @@ mod tests {
         b.output(7, 1, t0);
         assert!(b.take_due(t0 + Duration::from_secs(1), |_| None).is_empty());
         assert!(b.is_empty());
+    }
+
+    /// Gate A8's figure: the times under the lock, their nearest-rank p50, p99 and max in µs, the
+    /// last KEPT only, and a fresh start after each report.
+    #[test]
+    fn lock_times_report_their_percentiles_once_and_keep_the_last_ones() {
+        const LOCK: &str = "a frame under the session lock";
+        let mut t = LockTimes::default();
+        assert_eq!(t.take(LOCK), None, "nothing timed: no line");
+        for us in 1..=100u64 {
+            t.record(Duration::from_micros(us));
+        }
+        assert_eq!(t.take(LOCK).as_deref(), Some("peek: 100 frames; a frame under the session lock p50 50.0 us, p99 99.0 us, max 100.0 us (the last 100)"));
+        assert_eq!(t.take(LOCK), None, "reported once");
+        for _ in 0..LockTimes::KEPT + 10 {
+            t.record(Duration::from_nanos(700));
+        }
+        t.record(Duration::from_micros(300));
+        assert_eq!(t.times().len(), LockTimes::KEPT);
+        assert_eq!(t.times().last(), Some(&300_000));
+        let line = t.take("its grid copied").unwrap();
+        assert!(line.starts_with(&format!("peek: {} frames; its grid copied p50", LockTimes::KEPT + 11)), "{line}");
+        assert!(line.contains("p50 0.7 us") && line.contains("max 300.0 us"), "{line}");
     }
 }

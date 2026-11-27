@@ -92,7 +92,7 @@ async fn list(c: &mut Client) -> Vec<SessionInfo> {
 }
 
 async fn spawn_shell(c: &mut Client) -> SessionInfo {
-    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 100, rows: 30, profile: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     session
 }

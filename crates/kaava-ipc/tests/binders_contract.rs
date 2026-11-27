@@ -50,7 +50,7 @@ fn refused(id: Option<&str>, reason: BinderRefusal, path: Option<&str>, by: Opti
 }
 
 fn restored(session_id: u32, title: &str, program: Program, exit_code: Option<u32>, cwd: &str, key: &str, r: Restored) -> SessionInfo {
-    SessionInfo { session_id, title: title.into(), program, alive: false, exit_code, cwd: Some(cwd.into()), key: Some(key.into()), restored: Some(r), save_screen: None, worktree: None, held: None }
+    SessionInfo { session_id, title: title.into(), program, alive: false, exit_code, cwd: Some(cwd.into()), key: Some(key.into()), restored: Some(r), save_screen: None, worktree: None, held: None, profile: None }
 }
 
 fn server(name: &str) -> ServerMsg {

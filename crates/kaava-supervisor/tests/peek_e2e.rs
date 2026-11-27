@@ -88,11 +88,19 @@ async fn a_peek_shows_the_screen_paces_a_flood_and_stops() {
     assert!((2..=9).contains(&got.len()), "{} frames in 2 s at 4 fps", got.len());
     // Each at least about 250 ms after the last (the timer's tick, about 16 ms, allowed for).
     assert!(got.windows(2).all(|w| w[1].0 - w[0].0 >= Duration::from_millis(150)), "frames closer than 250 ms");
+    // Gate A8's figure: every frame sent was timed under the lock (the first, peek_start's, too).
+    let times = srv.manager.peek_lock_times();
+    assert!(times.len() as u64 >= srv.manager.peek_frames() && !times.is_empty(), "{} times for {} frames", times.len(), srv.manager.peek_frames());
+    assert!(times.iter().all(|&ns| ns > 0 && ns < 1_000_000_000), "{times:?}");
+    let copies = srv.manager.peek_copy_times();
+    assert_eq!(copies.len(), times.len(), "a copy time for each hold");
+    assert!(copies.iter().zip(&times).all(|(c, h)| c <= h), "the copy is part of the hold");
 
     // Stopped: no frame after the one already on its way, though the flood goes on.
     c.send(&ClientMsg::PeekStop { session_id: id }).await;
     peeks_for(&mut c, id, Duration::from_millis(300)).await;
     assert_eq!(srv.manager.peeks(), (0, 0), "stopped: nothing open, nothing armed");
+    assert!(srv.manager.peek_lock_times().is_empty(), "the last peek closed: its times reported and let go");
     let frames = srv.manager.peek_frames();
     assert!(peeks_for(&mut c, id, Duration::from_secs(1)).await.is_empty(), "a frame after peek_stop");
     assert_eq!(srv.manager.peek_frames(), frames);
