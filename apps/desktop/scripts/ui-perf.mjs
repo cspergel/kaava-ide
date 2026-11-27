@@ -242,7 +242,9 @@ async function waitFor(page, expr, ok, ms) {
 
 /** What the Spy cases' loads put on screen (SPY_CASES). */
 const SHOWN_FACTS = `(() => ({
-  banners: document.querySelectorAll('.coll').length,
+  // Every strip up is a banner (a hidden pane's is drawn once shown: ui/collisionStrip.ts); drawn: on screen.
+  banners: document.querySelectorAll('.collision-strip').length,
+  bannersDrawn: document.querySelectorAll('.coll').length,
   collisionTabs: [...document.querySelectorAll('#tabs button.tab')].filter((b) => /Collision/.test(b.textContent)).length,
   usageMeter: document.querySelector('[data-opens="usage"] .t')?.textContent ?? null,
   tabStates: [...document.querySelectorAll('#tabs button.tab')].map((b) => b.dataset.state ?? ''),

@@ -563,6 +563,12 @@ describe('the CDP port is the run\'s own desktop', () => {
     expect(cdpFn).toContain('checkPortOwner(port, desktopPid);');
     expect(drv).toContain('await cdp(Number(f.port), Number(f.desktop))');
   });
+  it("counts every strip up as a banner (a hidden pane's is drawn only once shown), and the ones drawn apart", () => {
+    const drv = readFileSync(new URL('./ui-perf.mjs', import.meta.url), 'utf8');
+    const facts = drv.slice(drv.indexOf('const SHOWN_FACTS = '), drv.indexOf('async function domCount('));
+    expect(facts).toContain("banners: document.querySelectorAll('.collision-strip').length,");
+    expect(facts).toContain("bannersDrawn: document.querySelectorAll('.coll').length,");
+  });
 });
 
 describe('the guard acts on its own window only (scripts/ui-perf.ps1)', () => {
