@@ -13,7 +13,7 @@ import { CustomizeMenu } from './Customize';
 import { Header, TopBar } from './Header';
 // Project binders' menus and dialogs (the binders plan): the UI chunk's parts.
 import { Part } from '../binders/lazy';
-import { Popover, type CloseReason } from './Popover';
+import { Popover, rectOf, type CloseReason } from './Popover';
 import { PathBox, Sidebar } from './Sidebar';
 import { Rail } from './Rail';
 import { StatusBar } from './StatusBar';
@@ -34,15 +34,25 @@ const presets = signal<PresetsComponent | null>(null);
 
 /**
  * The current project has no session yet (or its last one was closed). Read and found without a
- * plan, it also offers the planning presets (their own chunk, loaded when first shown).
+ * plan, it also offers the planning presets (their own chunk, loaded when first shown); and
+ * "Resume a conversation…" (Kaava's picker) only when its folder has Claude conversations: asked
+ * once each time it shows.
  */
 export function Empty({ store, actions }: Props): JSX.Element | null {
-  if (store.shown.value !== null || store.current.value === null) return null;
-  const key = store.current.value;
+  const empty = store.shown.value === null && store.current.value !== null;
+  const folder = empty ? (store.model.get(store.current.value!)?.folder ?? null) : null;
+  const ok = store.conversationsOk.value;
+  useEffect(() => {
+    if (folder && ok) actions.listConversations(folder);
+  }, [folder, ok]);
+  if (!empty) return null;
+  const key = store.current.value!;
   const project = store.projects.value.find((p) => p.key === key);
   const read = store.plans.byProject.value.get(key);
   const P = read && !read.plan ? presets.value : null;
   if (read && !read.plan && !P) void import('./PlanPresets').then((m) => (presets.value = m.PlanPresets));
+  const c = store.conversations.value;
+  const some = ok && folder !== null && c?.cwd === folder && c.list.length > 0;
   return (
     <div class="empty">
       <span>No session in {project?.name ?? 'this project'} yet.</span>
@@ -52,10 +62,29 @@ export function Empty({ store, actions }: Props): JSX.Element | null {
             {l.label}
           </button>
         ))}
+        {some && (
+          <button type="button" class="btn" data-opens="conversations" onClick={(e) => (store.overlay.value = { kind: 'conversations', anchor: rectOf(e.currentTarget), folder: folder! })}>
+            Resume a conversation…
+          </button>
+        )}
       </span>
       {P && <P store={store} actions={actions} project={key} spawn />}
     </div>
   );
+}
+
+type ConversationsProps = Parameters<typeof import('./Conversations').Conversations>[0];
+/** Kaava's conversation picker, from its own chunk the first time it opens (the resume-ux lane). */
+function LazyConversations(props: ConversationsProps): JSX.Element | null {
+  const [C, setC] = useState<ComponentType<ConversationsProps> | null>(null);
+  useEffect(() => {
+    let live = true;
+    void import('./Conversations').then((m) => live && setC(() => m.Conversations));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return C ? <C {...props} /> : null;
 }
 
 /**
@@ -296,6 +325,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       {o?.kind === 'tab' && <TabMenu store={store} actions={actions} anchor={o.anchor} session={o.session} onClose={close} key={`tab-${o.session}`} />}
       {o?.kind === 'picker' && <PanePicker store={store} actions={actions} anchor={o.anchor} pane={o.pane} onClose={close} key={`picker-${o.pane}`} />}
       {o?.kind === 'spy' && <LazySpyDetail store={store} anchor={o.anchor} rail={o.rail} session={o.session} child={o.child} onClose={close} key={`spy-${o.session}-${o.child}`} />}
+      {o?.kind === 'conversations' && <LazyConversations store={store} actions={actions} anchor={o.anchor} folder={o.folder} from={o.from} onClose={close} key={`conversations-${o.folder}-${o.from ?? ''}`} />}
       {o?.kind === 'session' && <SessionMenu store={store} actions={actions} anchor={o.anchor} session={o.session} onClose={close} key="session" />}
       {o?.kind === 'repo' && <LazyRepoDetail store={store} actions={actions} anchor={o.anchor} onClose={close} key="repo" />}
       {o?.kind === 'usage' && <LazyUsage store={store} actions={actions} anchor={o.anchor} sheet={false} onClose={close} key="usage" />}

@@ -60,16 +60,22 @@ impl Plan {
 /// Claude's own folders a project-local file must never be in: the user's `~/.claude`, and any
 /// `CLAUDE_CONFIG_DIR` or `KAAVA_CLAUDE_CONFIG_DIR` in the supervisor's or the user's environment.
 pub fn claude_homes(user_env: Option<&crate::environment::EnvVars>) -> Vec<PathBuf> {
+    homes_from(&|name| std::env::var_os(name), user_env)
+}
+
+/// [`claude_homes`] with the supervisor's own environment as `own` (a test's stand-in).
+fn homes_from(own: &dyn Fn(&str) -> Option<std::ffi::OsString>, user_env: Option<&crate::environment::EnvVars>) -> Vec<PathBuf> {
+    let theirs = |name: &str| user_env.and_then(|e| crate::environment::get(e, name));
     let mut out = Vec::new();
     for name in ["CLAUDE_CONFIG_DIR", "KAAVA_CLAUDE_CONFIG_DIR"] {
-        if let Some(v) = std::env::var_os(name).filter(|v| !v.is_empty()) {
+        if let Some(v) = own(name).filter(|v| !v.is_empty()) {
             out.push(PathBuf::from(v));
         }
-        if let Some(v) = user_env.and_then(|e| crate::environment::get(e, name)).filter(|v| !v.is_empty()) {
+        if let Some(v) = theirs(name).filter(|v| !v.is_empty()) {
             out.push(PathBuf::from(v));
         }
     }
-    for home in [std::env::var_os("USERPROFILE"), user_env.and_then(|e| crate::environment::get(e, "USERPROFILE"))].into_iter().flatten() {
+    for home in [own("USERPROFILE"), theirs("USERPROFILE")].into_iter().flatten() {
         out.push(PathBuf::from(home).join(".claude"));
     }
     out
@@ -87,11 +93,12 @@ fn within(a: &str, b: &str) -> bool {
     !b.is_empty() && (a == b || a.starts_with(&format!("{b}\\")))
 }
 
-/// Whether `p` exists and is a link of any kind (a symlink, a junction, any reparse point).
+/// Whether `p` exists and is a link of any kind: a symlink, a junction, any reparse point (on
+/// Windows every symlink and junction is a reparse point, so the attribute alone decides).
 fn is_link(p: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    p.symlink_metadata().is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
 }
 
 /// Where the file is for the project in folder `project`, checked: an existing absolute folder;
@@ -106,6 +113,9 @@ pub fn locate(project: &Path, homes: &[PathBuf]) -> Result<PathBuf, Refused> {
         if is_link(p) {
             return Err((ProjectModelRefusal::NotProjectLocal, format!("{} is a link: Kaava changes only a plain file in the project", p.display())));
         }
+    }
+    if dir.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+        return Err((ProjectModelRefusal::NotProjectLocal, format!("{} isn't a folder", dir.display())));
     }
     if file.symlink_metadata().is_ok_and(|m| !m.is_file()) {
         return Err((ProjectModelRefusal::NotProjectLocal, format!("{} isn't a plain file", file.display())));
@@ -467,8 +477,14 @@ mod tests {
             assert!(message.contains(why) && message.contains("Kaava leaves it as it is") && message.contains(&f.display().to_string()), "{message}");
             assert_eq!(fs::read(&f).unwrap(), bad);
         }
-        let f = put(p.path(), &vec![b' '; MAX_BYTES as usize + 1]);
-        assert_eq!(plan(p.path(), "effortLevel", Some("high"), &[]).unwrap_err().0, ProjectModelRefusal::Malformed, "over the limit");
+        // One byte over the limit, though it is a good object: refused for its size.
+        let mut over = b"{}".to_vec();
+        over.resize(MAX_BYTES as usize + 1, b' ');
+        let f = put(p.path(), &over);
+        let (reason, message) = plan(p.path(), "effortLevel", Some("high"), &[]).unwrap_err();
+        assert_eq!(reason, ProjectModelRefusal::Malformed, "over the limit");
+        assert!(message.contains("is over 256 KiB"), "{message}");
+        assert_eq!(fs::read(&f).unwrap(), over);
         // At the limit it is read.
         let mut big = b"{}".to_vec();
         big.resize(MAX_BYTES as usize, b' ');
@@ -544,9 +560,36 @@ mod tests {
         assert_eq!(r.unwrap_err().0, ProjectModelRefusal::NotProjectLocal);
         assert_eq!(fs::read(claude.join("settings.json")).unwrap(), b"{}");
         assert!(!claude.join(FILE).exists());
+        // A `.claude` that is a file: the settings file can't be read there, so nothing is planned
+        // (never read as "no file yet", which would make the folder over it).
+        let odd = project();
+        fs::write(odd.path().join(".claude"), b"not a folder").unwrap();
+        assert!(plan(odd.path(), "effortLevel", Some("high"), &[]).is_err());
+        assert_eq!(fs::read(odd.path().join(".claude")).unwrap(), b"not a folder");
         // Not a folder.
         assert_eq!(plan(Path::new("relative"), "effortLevel", Some("high"), &[]).unwrap_err().0, ProjectModelRefusal::NotAFolder);
         assert_eq!(plan(&home.path().join("none"), "effortLevel", Some("high"), &[]).unwrap_err().0, ProjectModelRefusal::NotAFolder);
+    }
+
+    /// Claude's own folders come from the user's environment too: `~/.claude` and any
+    /// `CLAUDE_CONFIG_DIR` there (an empty one is no folder).
+    #[test]
+    fn claudes_folders_include_the_users_own() {
+        let env: crate::environment::EnvVars = vec![("USERPROFILE".into(), r"C:\Users\someone".into()), ("claude_config_dir".into(), r"D:\claude-alt".into()), ("KAAVA_CLAUDE_CONFIG_DIR".into(), "".into())];
+        let homes = claude_homes(Some(&env));
+        for want in [r"C:\Users\someone\.claude", r"D:\claude-alt"] {
+            assert!(homes.contains(&PathBuf::from(want)), "{want} not in {homes:?}");
+        }
+        assert!(!homes.contains(&PathBuf::new()), "an empty variable named a folder: {homes:?}");
+        // The supervisor's own environment, as a stand-in: its folders too, an empty one none.
+        let own = |name: &str| match name {
+            "KAAVA_CLAUDE_CONFIG_DIR" => Some(r"E:\scratch-claude".into()),
+            "CLAUDE_CONFIG_DIR" => Some("".into()),
+            "USERPROFILE" => Some(r"C:\Users\kaava".into()),
+            _ => None,
+        };
+        let homes = homes_from(&own, None);
+        assert_eq!(homes, [PathBuf::from(r"E:\scratch-claude"), PathBuf::from(r"C:\Users\kaava\.claude")]);
     }
 
     #[test]

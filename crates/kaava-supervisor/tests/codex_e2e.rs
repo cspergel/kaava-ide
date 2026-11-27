@@ -97,7 +97,7 @@ async fn a_codex_tab_starts_as_typed_links_by_its_rollout_and_resumes_by_its_id(
     // Ended: resumed by its id, exactly.
     c.send(&ClientMsg::Input { session_id: a, data: "exit\r".into() }).await;
     c.expect(|m| matches!(m, ServerMsg::Exited { session_id, .. } if *session_id == a)).await;
-    c.send(&ClientMsg::ResumeAgent { session_id: a, mode: ResumeMode::Resume, folder: None, profile: None }).await;
+    c.send(&ClientMsg::ResumeAgent { session_id: a, mode: ResumeMode::Resume, folder: None, profile: None, conversation: None }).await;
     let ServerMsg::Resumed { session: b, .. } = c.expect(|m| matches!(m, ServerMsg::Resumed { .. })).await else { unreachable!() };
     assert_eq!(b.agent.as_deref(), Some("codex"));
     c.attach(b.session_id).await;
@@ -107,7 +107,7 @@ async fn a_codex_tab_starts_as_typed_links_by_its_rollout_and_resumes_by_its_id(
     assert!(matches!(m, ServerMsg::ResumeRefused { reason: ResumeRefusal::LiveHere, live_session: Some(s), .. } if s == b.session_id), "the resumed tab holds it: {m:?}");
 
     // Fork, though it is held: a new session from it.
-    c.send(&ClientMsg::ResumeAgent { session_id: a, mode: ResumeMode::Fork, folder: None, profile: None }).await;
+    c.send(&ClientMsg::ResumeAgent { session_id: a, mode: ResumeMode::Fork, folder: None, profile: None, conversation: None }).await;
     let ServerMsg::Resumed { session: f, .. } = c.expect(|m| matches!(m, ServerMsg::Resumed { .. })).await else { unreachable!() };
     c.attach(f.session_id).await;
     c.output_until(f.session_id, &format!("fake-codex argv: [\"fork\", \"{conv}\"]")).await;

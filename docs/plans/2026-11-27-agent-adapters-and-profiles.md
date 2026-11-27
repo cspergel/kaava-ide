@@ -826,4 +826,48 @@ P1–P12, 4 rounds alternated; DESIGN §2 and §13 updated (other CLIs in scope 
     - Effort is either "Fixed for new tabs" or "This project's Claude default", which asks first. `CLAUDE_CODE_EFFORT_LEVEL` is set only when the user picked an effort for the project, never as a default, and next to the picker the sheet then says "Fixed for new tabs; /effort in the tab won't override it".
     - **Why the approved write stays** (asked by the coordinator, since effort has a documented variable): the variable can carry an effort, but only a fixed one. An effort the user can still change with `/effort` in the tab can't be carried by the environment; only `effortLevel` in a settings file carries it. So the write is kept for that one choice, it is never the default, and nothing else uses it. If the user doesn't want that choice, dropping it removes `local_settings::write_approved` and its two messages, and nothing else changes.
     - The approval dialog shows the file's full path, the exact `-`/`+` lines, whether the file would be created, git's word, and "Never your global Claude settings". Only **Approve and write** sends the token.
-  - **In the main bundle:** `modelLink`, the overlay row, the Customize row and the lazy loader. K7's main JS is 181.28 KB of 190 KB.
+  - **In the main bundle:** `modelLink`, the overlay row, the Customize row and the lazy loader: +0.15 KB gzip (181.13 to 181.28 KB at the lane's own commit; 183.01 of 190 KB with main and `m2-ui` merged).
+  - **Tests:**
+    - `project_model_e2e.rs` (the fake Claude, scratch folders, scratch git repositories and a scratch git config, so the user's global excludes never answer):
+      - a new tab gets both variables; argv is `[claude]`; its names are the user's plus the two;
+      - another folder, a shell, and a cleared setting get nothing; with no setting the hash is unchanged;
+      - the profile's `ANTHROPIC_MODEL` is replaced;
+      - the boundary values (64 characters, `max`) are kept; 65 characters, `opus --x`, `ultra` and a relative folder are refused.
+    - The approval path, live:
+      - a preview writes nothing;
+      - a made-up token writes nothing, and a token works once;
+      - the approved write is exactly the preview, it is recorded, and it keeps other keys;
+      - git says "not ignored" for an untracked file and "ignored" for an ignored one;
+      - a committed `settings.local.json` is refused and left unchanged;
+      - a malformed file is refused with its line and column, and left unchanged;
+      - the folder whose `.claude` is Claude's own is refused; Claude's folder gets no file, and its `settings.json` is unchanged.
+    - Unit tests (`local_settings.rs`, `project_model.rs`, `state/project_models.rs`):
+      - formatting is kept (indentation, separators, CRLF, a byte order mark, one-line files, strings holding braces);
+      - each malformed form is refused;
+      - the size limit holds at the limit and one byte past;
+      - a file changed between the preview and the approval is refused, and theirs is kept;
+      - no temporary file is left;
+      - a junction to Claude's folder is refused, and so is a `.claude` that is a file (this test failed first, and `locate` now refuses it);
+      - a token works once and expires; at most 8 previews are held;
+      - git's word is right for each status form.
+    - `parity_claude.rs`: `write_approved` is called only from `project_model::write`, and only after the token is checked, and that only from `claude_setting_write`; the file name is a constant; no code names `settings.local.json` or builds `--model`, `--effort`, `/model` or `/effort`.
+    - `ProjectModel.test.tsx`:
+      - the fixture is taken, and malformed messages are refused;
+      - "applies to new tabs" is said, and the "fixed" note shows only for a pinned effort;
+      - a pinned effort sends no preview;
+      - a default effort sends the preview and nothing else until **Approve and write**, which sends its token;
+      - **Don't change it** sends nothing, and an empty diff can't be approved.
+  - **Mutants:**
+    - **By hand, against the e2e, all caught:** `apply` a no-op; the spawn arm skipping the project setting; a shell getting it; the effort dropped; the profile winning over the project; the fixed-effort note shown for the default instead.
+    - **`cargo mutants`** over the approval path's functions in `local_settings.rs` and `project_model.rs` (79 mutants; the lib's tests): 58 caught, 5 unviable, 16 missed. The tests were then strengthened:
+      - the previews' bound and expiry;
+      - a new file's `creates`;
+      - git's renamed and unmerged entries;
+      - an over-limit file that is valid JSON;
+      - Claude's folders from both environments, through a stand-in for the supervisor's own;
+      - `is_link` reduced to the reparse-point attribute, which every symlink and junction has.
+
+      A second pass over the 28 mutants in those places: 23 caught, 1 unviable, 4 missed. One of the four, git's `2`-or-`u` entry, was missed because the test's file existed, so the file alone already said "tracked". With the file absent, the entry alone decides, and that mutant was then caught by hand. The other three are equivalent:
+      - the expiry's `>` as `>=`, a one-millisecond edge;
+      - the self-check's guard in `plan` (`!(none && none)` as `||`), reachable only if the text edit were wrong;
+      - `read_now`'s `NotFound` guard as `true`, reachable only by a metadata error other than not found, which `locate` now prevents for a `.claude` file.

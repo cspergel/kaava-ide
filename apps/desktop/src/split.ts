@@ -139,6 +139,16 @@ export function replacePane<T>(split: Split<T>, pane: PaneIndex, tab: T): Split<
 }
 
 /**
+ * `split` with `tab` in pane `pane` in place of what was there, all else as it was: its Watch only
+ * and which pane types (a Resume reusing its tab: the same pane, its session new).
+ */
+export function swapIn<T>(split: Split<T>, pane: PaneIndex, tab: T): Split<T> {
+  const panes = [...split.panes];
+  panes[pane] = tab;
+  return { ...split, panes };
+}
+
+/**
  * The split in another arrangement: the panes it keeps stay as they are, in order; with fewer, the
  * typing pane's session is kept (in the last pane kept) if it would have gone; with more, the new
  * panes take `more` in order (sessions not on screen). Null: `more` has too few.

@@ -301,9 +301,10 @@ mod tests {
         assert_eq!(classify(rel, true, false, &["1 .M N... 100644 100644 100644 a b .claude/settings.local.json".into()]), Err(Tracked), "tracked, changed");
         assert_eq!(classify(rel, false, false, &["1 D. N... 100644 000000 000000 a b .claude/settings.local.json".into()]), Err(Tracked), "deleted from the index");
         assert_eq!(classify("web/.claude/settings.local.json", true, false, &["? web/.claude/Settings.Local.json".into()]), Ok(GitIgnore::NotIgnored), "case aside");
-        // Renamed to it, and unmerged: tracked too (`2` and `u` entries, not only `1`).
-        assert_eq!(classify(rel, true, false, &["2 R. N... 100644 100644 100644 a b R100 .claude/settings.local.json\told.json".into()]), Err(Tracked), "renamed to it");
-        assert_eq!(classify(rel, true, false, &["u UU N... 100644 100644 100644 100644 a b c .claude/settings.local.json".into()]), Err(Tracked), "unmerged");
+        // Renamed to it, and unmerged: tracked too (`2` and `u` entries, not only `1`). Absent on
+        // disk, so the entry alone decides.
+        assert_eq!(classify(rel, false, false, &["2 RD N... 100644 100644 000000 a b R100 .claude/settings.local.json\told.json".into()]), Err(Tracked), "renamed to it");
+        assert_eq!(classify(rel, false, false, &["u UD N... 100644 100644 000000 100644 a b c .claude/settings.local.json".into()]), Err(Tracked), "unmerged");
         // Only those entries say tracked: another line that ends with the path does not.
         assert_eq!(classify(rel, false, false, &["! .claude/settings.local.json".into()]), Ok(GitIgnore::NotIgnored), "an ignored entry is not a tracked one");
     }
@@ -328,7 +329,7 @@ mod tests {
         let tokens: Vec<String> = (0..MAX_PENDING).map(|_| shown()).collect();
         assert_eq!(held_tokens(), tokens, "every one held, at the limit");
         let ninth = shown();
-        assert_eq!(held_tokens(), [&tokens[1..], &[ninth.clone()]].concat(), "one past: the oldest goes");
+        assert_eq!(held_tokens(), [&tokens[1..], std::slice::from_ref(&ninth)].concat(), "one past: the oldest goes");
         // An expired one goes at the next preview; the live ones stay.
         PENDING.lock().unwrap().iter_mut().filter(|p| p.token == tokens[1]).for_each(|p| p.expires_at = 0);
         let tenth = shown();

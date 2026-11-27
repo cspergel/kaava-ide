@@ -64,16 +64,16 @@ export interface Composer {
   receipt(m: ReceiptMsg): void;
   /** Start (M1.4) is open over the field. */
   startOpen: Signal<boolean>;
-  /** Where the field's caret goes after a Start chip filled it (null: where it is). */
-  caret: Signal<number | null>;
+  /** What the field selects after a Start chip filled it: its placeholder (null: as it is). */
+  caret: Signal<readonly [number, number] | null>;
   /** A new Claude tab was asked for this message and has not appeared yet (MC7). */
   awaitingTab: Signal<boolean>;
   /**
-   * A Start chip (M1.4): the field takes its text (`caret`: where the user's words go) and Mode,
-   * To the project's lead tab (the Claude tab with the lowest chip). Nothing is sent. A run's step
-   * (M2.4) gives its own To and its `compose_id`.
+   * A Start chip (M1.4): the field takes its text (`caret`: its placeholder, selected, so typing
+   * replaces it) and Mode, To the project's lead tab (the Claude tab with the lowest chip).
+   * Nothing is sent. A run's step (M2.4) gives its own To and its `compose_id`.
    */
-  play(p: { mode: Mode; text: string; caret: number; to?: readonly number[]; id?: string }): void;
+  play(p: { mode: Mode; text: string; caret: readonly [number, number]; to?: readonly number[]; id?: string }): void;
   /**
    * The id the next Send carries: a run step's `compose_id` (state/runs.ts), so the runner links
    * the send to its step; null: a new one. Set by `play` (its `id`), cleared by each other fill.
@@ -108,7 +108,7 @@ export interface Sources {
 
 /** The current project's Claude tabs, live ones, in chip order. */
 export function claudeTabs(s: Pick<Sources, 'sessions' | 'current'>): SessionFacts[] {
-  return s.sessions.value.filter((f) => f.program === 'claude' && f.alive && !f.before && f.project === s.current.value).sort((a, b) => a.chip - b.chip);
+  return s.sessions.value.filter((f) => f.program === 'claude' && f.alive && f.project === s.current.value).sort((a, b) => a.chip - b.chip);
 }
 
 let counter = 0;
@@ -125,7 +125,7 @@ export function createComposer(src: Sources): Composer {
   const sent = signal<{ id: string; receipts: ReadonlyMap<number, Receipt> } | null>(null);
   const ready = signal(false);
   const startOpen = signal(false);
-  const caret = signal<number | null>(null);
+  const caret = signal<readonly [number, number] | null>(null);
   const awaitingTab = signal(false);
   /** The Claude tabs there were when a new one was asked for. */
   let before = new Set<number>();

@@ -74,7 +74,7 @@ const suits = (s: { model?: string; effort: string }): string => `${s.model ? `$
 /** A Start row (state/playbooks.ts) as a one-step draft: its caret, if it has one, is where the goal goes. */
 const chipDraft = (p: Playbook, folder: string): Draft => {
   const f = fill(p);
-  const text = p.text.includes(CARET) ? `${f.text.slice(0, f.caret)}{goal}${f.text.slice(f.caret)}` : p.text;
+  const text = p.text.includes(CARET) ? `${f.text.slice(0, f.caret[0])}{goal}${f.text.slice(f.caret[1])}` : p.text;
   return { name: p.label, project: folder, steps: [{ id: 's1', to: 'lead', mode: p.mode, effort: p.effort, model: 'opus', when: 'now', text }] };
 };
 
@@ -156,7 +156,7 @@ function Sheet(props: Props & { open: StudioOpen }): JSX.Element {
   /** Puts `words` in the composer for tab `to` (none: a new Claude tab, started on this click); the user's Enter sends it. */
   const ask = (words: string, to: number): void => {
     const c = store.composer;
-    c.play({ mode: 'ask', text: words, caret: 0, to: to ? [to] : [] });
+    c.play({ mode: 'ask', text: words, caret: [0, 0], to: to ? [to] : [] });
     c.summon();
     if (!to) c.newTab(() => actions.spawn('claude'));
     setWaiting({ session: to, after: Date.now() });

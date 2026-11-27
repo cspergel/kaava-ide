@@ -201,8 +201,12 @@ export type ClientMsg =
   | { type: 'watch_signals' }
   | { type: 'watch_links' }
   | { type: 'resume_check'; session_id: SessionId }
-  | { type: 'resume_agent'; session_id: SessionId; mode: ResumeMode; folder?: string; profile?: string }
+  | { type: 'resume_agent'; session_id: SessionId; mode: ResumeMode; folder?: string; profile?: string; conversation?: string }
   | { type: 'brief'; session_id: SessionId }
+  // Kaava's conversation picker (FEATURE_CONVERSATIONS): a folder's conversations; a Resume of one
+  // in a project with no tab (a tab's own goes as `resume_agent`'s `conversation`).
+  | { type: 'conversations'; cwd: string }
+  | { type: 'resume_in'; cwd: string; conversation: string; mode: ResumeMode; cols: number; rows: number }
   | { type: 'load_state'; client: string }
   | { type: 'save_window'; client: string; placement: WindowPlacement }
   | { type: 'save_layout'; client: string; tabs: TabRecord[]; layout: unknown }
@@ -260,6 +264,7 @@ export type ServerMsg =
   | { type: 'phone_started'; session: SessionInfo; from?: SessionId }
   | { type: 'worktree_ignore'; path: string }
   | { type: 'brief'; session_id: SessionId; brief: BriefInfo }
+  | { type: 'conversations'; cwd: string; conversations: Conversation[] }
   // The Spy (spy.ts).
   | SpyServerMsg
   // Repo watching (FEATURE_REPO): repo.ts.
@@ -332,6 +337,19 @@ export const FEATURE_SIGNALS = 'signals';
 export const FEATURE_PERSIST = 'persist';
 /** `welcome.features`: Claude tabs are linked to their conversations (`watch_links`, `link`). */
 export const FEATURE_AGENT_LINK = 'agent_link';
+/** `welcome.features`: Kaava's conversation picker (`conversations`, `resume_in`, `resume_agent`'s `conversation`). */
+export const FEATURE_CONVERSATIONS = 'conversations';
+/** One conversation of a project folder (kaava-ipc conversations.rs): its prompt is for the picker only. */
+export interface Conversation {
+  id: string;
+  /** Its first prompt, on one line. */
+  prompt: string;
+  /** When it was last active (Unix ms). */
+  last_at: number;
+  branch?: string;
+  /** Its transcript's size. */
+  bytes: number;
+}
 /**
  * `welcome.features`: isolated sessions, by Claude Code's own worktrees (`spawn_isolated`,
  * `ignore_worktrees`, `worktree_ignore`, `SessionInfo.worktree`).
@@ -386,6 +404,12 @@ export const msg = {
   resumeCheck: (session_id: SessionId): ClientMsg => ({ type: 'resume_check', session_id }),
   brief: (session_id: SessionId): ClientMsg => ({ type: 'brief', session_id }),
   resumeAgent: (session_id: SessionId, mode: ResumeMode, folder?: string): ClientMsg => (folder === undefined ? { type: 'resume_agent', session_id, mode } : { type: 'resume_agent', session_id, mode, folder }),
+  /** Kaava's picker (FEATURE_CONVERSATIONS): folder `cwd`'s conversations. */
+  conversations: (cwd: string): ClientMsg => ({ type: 'conversations', cwd }),
+  /** Resumes the conversation picked on ended tab `session_id` (its checks, then `claude --resume <id>`). */
+  resumePicked: (session_id: SessionId, mode: ResumeMode, conversation: string): ClientMsg => ({ type: 'resume_agent', session_id, mode, conversation }),
+  /** Resumes the conversation picked in folder `cwd`, which has no tab, in a new one. */
+  resumeIn: (cwd: string, conversation: string, mode: ResumeMode, cols: number, rows: number): ClientMsg => ({ type: 'resume_in', cwd, conversation, mode, cols, rows }),
   loadState: (client: string): ClientMsg => ({ type: 'load_state', client }),
   saveWindow: (client: string, placement: WindowPlacement): ClientMsg => ({ type: 'save_window', client, placement }),
   saveLayout: (client: string, tabs: TabRecord[], layout: unknown): ClientMsg => ({ type: 'save_layout', client, tabs, layout }),
@@ -501,6 +525,11 @@ export function parseServerMsg(text: string): ServerMsg | null {
         : null;
     case 'resumed':
       return isId(m.from) && isSession(m.session) ? (m as ServerMsg) : null;
+    case 'conversations':
+      return typeof m.cwd === 'string' && Array.isArray(m.conversations) &&
+        m.conversations.every((c) => isObj(c) && isUuid(c.id) && typeof c.prompt === 'string' && isTime(c.last_at) && optText(c.branch) && isTime(c.bytes))
+        ? (m as ServerMsg)
+        : null;
     case 'phone_started':
       return isSession(m.session) && (m.from === undefined || isId(m.from)) ? (m as ServerMsg) : null;
     case 'worktree_ignore':

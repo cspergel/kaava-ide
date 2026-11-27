@@ -1,0 +1,15 @@
+{
+  "client": [
+    { "name": "conversations", "json": { "type": "conversations", "cwd": "C:\\Work\\Shop" } },
+    { "name": "resume_in", "json": { "type": "resume_in", "cwd": "C:\\Work\\Shop", "conversation": "475f712f-ca6b-429a-b5e9-acf779222fa9", "mode": "resume", "cols": 120, "rows": 30 } },
+    { "name": "resume_agent_conversation", "json": { "type": "resume_agent", "session_id": 4, "mode": "resume", "conversation": "475f712f-ca6b-429a-b5e9-acf779222fa9" } }
+  ],
+  "server": [
+    { "name": "conversations", "json": { "type": "conversations", "cwd": "C:\\Work\\Shop", "conversations": [
+      { "id": "2488c0af-87b6-4c99-9c91-69d76b18fc88", "prompt": "Plan the release", "last_at": 1764230400000, "branch": "main", "bytes": 18234 },
+      { "id": "475f712f-ca6b-429a-b5e9-acf779222fa9", "prompt": "Fix the lint errors", "last_at": 1764144000000, "bytes": 912 }
+    ] } },
+    { "name": "conversations_none", "json": { "type": "conversations", "cwd": "D:\\Empty", "conversations": [] } },
+    { "name": "resume_refused_in", "json": { "type": "resume_refused", "session_id": 0, "reason": "live_elsewhere" } }
+  ]
+}

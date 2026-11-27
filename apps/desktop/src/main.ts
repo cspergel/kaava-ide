@@ -21,7 +21,7 @@ import '@xterm/xterm/css/xterm.css';
 import './design/tokens.css';
 import './styles.css';
 import { shownTheme, storedAmbient, storedTheme, type Theme } from './design/theme';
-import { FEATURE_AGENT_LINK, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type StateMsg, type TabRecord, type WindowPlacement } from './protocol';
+import { FEATURE_AGENT_LINK, FEATURE_CONVERSATIONS, type BriefInfo, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type StateMsg, type TabRecord, type WindowPlacement } from './protocol';
 import { PlacementSaver, Placer } from './placement';
 import { pasteText, rightClickAction } from './clipboard';
 import { stepTab, type AppAction } from './appkeys';
@@ -37,7 +37,7 @@ import { SLICE_BYTES, sliceAtLineEnds } from './slices';
 import { visibilityStep } from './visibility';
 import { FEATURE_REPO, RepoWatch } from './repo';
 import { loseContexts, releaseAllBut, type WebglOps } from './webgl';
-import { LAYOUT_KEY, WATCH_NOTICE_MS, counters, createStore, storedLayout, type Actions, type Layout, type SessionFacts, type SplitPaneView } from './state/store';
+import { LAYOUT_KEY, WATCH_NOTICE_MS, counters, createStore, storedLayout, type Actions, type Layout, type Rect, type SessionFacts, type SplitPaneView } from './state/store';
 import { RECENT_KEY, loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/projects';
 import { kindOf, offered, sessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
@@ -60,7 +60,7 @@ import { INTERRUPT_ASK_KEY, asksFirst, radarActionMsg } from './state/radarActio
 import { signal } from '@preact/signals';
 import { clockTime } from './ui/names';
 import { bindTabState, tabParts } from './ui/tabState';
-import { ARRANGEMENT_FOR, BOXES, arrange, boxInset, keyArrangement, nearestPane, openSplit, paneOf, removePaneAt, replacePane, setLocked, typeIn, watchOnly, type Arrangement, type Direction, type PaneIndex, type Split } from './split';
+import { ARRANGEMENT_FOR, BOXES, arrange, boxInset, keyArrangement, nearestPane, openSplit, paneOf, removePaneAt, replacePane, setLocked, swapIn, typeIn, watchOnly, type Arrangement, type Direction, type PaneIndex, type Split } from './split';
 import { chipColour, chipFor } from './state/chips';
 import { isDragRegion } from './ui/Caption';
 import { BRANCH } from './ui/icons';
@@ -323,42 +323,125 @@ let watching = false;
 /** Whether this supervisor tracks kitty keyboard flags: only then are they answered and used. */
 const confirmed = (q: string): boolean => typeof window.confirm === 'function' && window.confirm(q);
 
+/** The conversation picked in Kaava's picker for each ended tab, until its Resume runs (a refusal's way out resends it). */
+const picked = new Map<SessionId, string>();
+/** The conversation picked in a project with no tab (`resume_in`), until its reply. */
+let pickedIn: { cwd: string; conversation: string } | null = null;
+
+/**
+ * Kaava's own picker for ended Claude tab `id` (the resume-ux lane), in place of Claude's: false
+ * when it can't be (not a Claude tab, no folder, a supervisor that lists no conversations).
+ */
+function pickFor(id: SessionId, anchor: Rect | null = null): boolean {
+  const info = tabs.get(id)?.view.info;
+  if (!info?.cwd || info.program !== 'claude' || !features.includes(FEATURE_CONVERSATIONS)) return false;
+  store.overlay.value = { kind: 'conversations', anchor, folder: info.cwd, from: id };
+  return true;
+}
+
 /** Why a Resume did not run, and what is offered instead (C§6). */
 function refusedResume(id: SessionId, reason: string, live?: SessionId, folder?: string): void {
+  if (id === 0) return refusedIn(reason, live, folder);
   const start = tabs.get(id)?.view.info.cwd ?? null;
-  if (reason === 'not_linked') send(msg.resumeAgent(id, 'choose'));
-  else if (reason === 'live_here') {
+  // The conversation picked for it, if any, goes again with the way out.
+  const conv = picked.get(id);
+  const again = (mode: 'resume' | 'fork', at?: string): void =>
+    send(conv ? { type: 'resume_agent', session_id: id, mode, conversation: conv, ...(at === undefined ? {} : { folder: at }) } : msg.resumeAgent(id, mode, at));
+  if (reason === 'not_linked') {
+    if (!pickFor(id)) send(msg.resumeAgent(id, 'choose'));
+  } else if (reason === 'live_here') {
     const open = live === undefined ? undefined : tabs.get(live);
     if (open) activate(open);
   } else if (reason === 'live_elsewhere') {
-    if (confirmed('This conversation is open in another terminal. Fork it into a new conversation instead?')) send(msg.resumeAgent(id, 'fork'));
+    if (confirmed('This conversation is open in another terminal. Fork it into a new conversation instead?')) again('fork');
   } else if (reason === 'profile_gone') {
     // Its launch profile was deleted (AP7): never resumed without one unasked.
-    if (confirmed('Its launch profile is gone. Resume it with your own environment?')) send({ type: 'resume_agent', session_id: id, mode: 'resume', profile: 'default' });
+    if (confirmed('Its launch profile is gone. Resume it with your own environment?')) send({ type: 'resume_agent', session_id: id, mode: 'resume', profile: 'default', ...(conv ? { conversation: conv } : {}) });
   } else if (reason === 'folder_missing') {
-    if (start && confirmed(`${folder ?? 'Its folder'} is gone. Resume in ${start}?`)) send(msg.resumeAgent(id, 'resume', start));
+    if (start && confirmed(`${folder ?? 'Its folder'} is gone. Resume in ${start}?`)) again('resume', start);
   } else send(msg.brief(id)); // nothing to resume: the brief says what there is
 }
 
-/** A Resume's fresh tab (D13): right after the tab it came from, shown; that one is kept, read-only,
- *  as "Before · " until dismissed. */
-/** `show`: false for a Resume from the phone (the user is away: made, not shown). */
-function resumedTab(from: SessionId, info: SessionInfo, show = true): void {
-  const tab = createTab(info);
+/** A `resume_in` refused (session 0: no tab): its way out, as a tab's. */
+function refusedIn(reason: string, live?: SessionId, folder?: string): void {
+  const p = pickedIn;
+  if (!p) return;
+  if (reason === 'live_here') {
+    const open = live === undefined ? undefined : tabs.get(live);
+    if (open) activate(open);
+  } else if (reason === 'live_elsewhere') {
+    if (confirmed('This conversation is open in another terminal. Fork it into a new conversation instead?')) {
+      const size = measure();
+      send(msg.resumeIn(p.cwd, p.conversation, 'fork', size.cols, size.rows));
+    }
+  } else if (typeof window.alert === 'function') window.alert(reason === 'folder_missing' ? `${folder ?? 'Its folder'} is gone: not resumed.` : 'Nothing to resume: that conversation has no transcript.');
+}
+
+/**
+ * A Resume reuses the tab it came from (decided 2026-11-27, the user; D9 and D13 as changed): the
+ * resumed session takes its place in the row, its chip and its pane (in another project's split
+ * too), and is shown if the old one was. The old screen stays readable under Brief: its last screen
+ * (the text on it) and its recovery brief, kept in memory for the new tab (`beforeOf`). The old
+ * session goes from the supervisor once its brief is in (a Dismiss, done for the user). With no
+ * tab of its own to reuse (a phone's Resume of one this window never had), a fresh tab.
+ * `visible`: false for a Resume from the phone (the user is away): shown only in the old one’s place.
+ */
+function resumedTab(from: SessionId, info: SessionInfo, visible = true): void {
   const was = tabs.get(from);
-  if (was) {
-    order.splice(order.indexOf(tab), 1);
-    order.splice(order.indexOf(was) + 1, 0, tab);
-    was.button.after(tab.button);
-    before.add(was);
-    const label = was.button.querySelector('.label');
-    if (label && !label.textContent?.startsWith('Before · ')) label.textContent = `Before · ${label.textContent ?? ''}`;
-    syncSessions();
+  if (!was) {
+    const tab = createTab(info);
+    if (!visible && active) return follow(tab);
+    activate(tab);
+    send(msg.attach(info.session_id));
+    tab.view.stream();
+    return;
   }
-  if (!show && active) return follow(tab);
-  activate(tab);
-  send(msg.attach(info.session_id));
-  tab.view.stream();
+  const screen = lastScreen(was.term);
+  const shownBefore = shownTabs();
+  const onScreen = isShown(was);
+  const tab = createTab(info, was.chip);
+  order.splice(order.indexOf(tab), 1);
+  order.splice(order.indexOf(was), 0, tab);
+  was.button.before(tab.button);
+  // Its pane: the same one, Watch only or typing as it was. (Resumed in another folder, it is that
+  // project's tab: the old one leaves its pane, and the new one is shown as a fresh tab is.)
+  const same = tab.project === was.project;
+  if (same) {
+    const at = paneOf(split, was);
+    if (split && at !== null) split = swapIn(split, at, tab);
+    for (const [p, s] of parked) {
+      const i = paneOf(s, was);
+      if (i !== null) parked.set(p, swapIn(s, i, tab));
+    }
+  }
+  const keys = active === was ? tab : active;
+  if (same && active === was) active = tab;
+  beforeOf.set(info.session_id, { from, screen, brief: null });
+  removeTab(was);
+  // Its brief first (a Claude tab's: its transcript), then its session goes; else at once.
+  if (was.view.info.program === 'claude') {
+    briefFor.set(from, info.session_id);
+    send(msg.brief(from));
+  } else send(msg.kill(from));
+  if (!same && (visible || onScreen)) {
+    activate(tab);
+    send(msg.attach(info.session_id));
+    tab.view.stream();
+  } else if (same && onScreen && keys) {
+    show(keys, shownBefore.filter((t) => t !== was), performance.now(), 'kaava:switch');
+    send(msg.attach(info.session_id));
+    tab.view.stream();
+  } else follow(tab);
+  syncSessions();
+}
+
+/** The text on `term`'s screen, its rows top to bottom, the blank ones at the end left out. */
+function lastScreen(term: Terminal): string[] {
+  const b = term.buffer.active;
+  const rows: string[] = [];
+  for (let y = 0; y < term.rows; y++) rows.push(b.getLine(b.viewportY + y)?.translateToString(true) ?? '');
+  while (rows.length > 0 && rows[rows.length - 1].trim() === '') rows.pop();
+  return rows;
 }
 
 /** A tab not shown, followed as a hidden one: paused when the supervisor pauses, else streamed. */
@@ -385,8 +468,13 @@ let watchingReviews = false;
 let watchingUsage = false;
 /** `watch_collisions` sent on this connection (the radar plan, Task 8). */
 let watchingCollisions = false;
-/** Tabs a Resume came from: read-only, "Before · " in their name, until dismissed (D9). */
-const before = new Set<Tab>();
+/**
+ * What a Resume left under Brief on the tab it reused (D9 as changed 2026-11-27), by the resumed
+ * session: the old session, its last screen's text, and its brief once it comes. In memory only.
+ */
+const beforeOf = new Map<SessionId, { from: SessionId; screen: string[]; brief: BriefInfo | null }>();
+/** Old sessions whose brief is on its way, to the resumed session that keeps it. */
+const briefFor = new Map<SessionId, SessionId>();
 const kittySupported = (): boolean => features.includes(FEATURE_KITTY);
 /**
  * Whether hidden tabs can be paused (FEATURE_PAUSE): then a hidden tab receives its output only
@@ -584,7 +672,7 @@ const webglOps: WebglOps<Tab> = {
   },
 };
 
-function createTab(info: SessionInfo): Tab {
+function createTab(info: SessionInfo, chipAs?: number): Tab {
   const existing = tabs.get(info.session_id);
   if (existing) return existing;
   const id = info.session_id;
@@ -777,7 +865,7 @@ function createTab(info: SessionInfo): Tab {
   close.textContent = '×';
   close.title = 'Kill session (click again to close an exited tab)';
   // Its terminal's chip: the lowest number free in its project (or the one a relaunch kept for it).
-  const chipNo = chipFor(order.filter((t) => t.project === project).map((t) => t.chip), kept?.layout?.chips?.[info.key ?? '']);
+  const chipNo = chipAs ?? chipFor(order.filter((t) => t.project === project).map((t) => t.chip), kept?.layout?.chips?.[info.key ?? '']);
   const chip = document.createElement('span');
   chip.className = `chip c${chipColour(chipNo)}`;
   chip.textContent = String(chipNo);
@@ -933,7 +1021,7 @@ function syncSessions(): void {
     (t): SessionFacts => ({
       id: t.view.info.session_id, title: t.view.info.title, program: kindOf(t.view.info), folder: t.view.info.cwd ?? null, project: t.project,
       alive: t.view.info.alive && !t.orphan, exitCode: t.view.info.exit_code, orphan: t.orphan,
-      saveScreen: t.view.info.save_screen !== false, chip: t.chip, link: links.get(t.view.info.session_id), before: before.has(t),
+      saveScreen: t.view.info.save_screen !== false, chip: t.chip, link: links.get(t.view.info.session_id), before: beforeOf.has(t.view.info.session_id),
       ...(t.view.info.worktree ? { worktree: t.view.info.worktree.branch } : {}),
       ...(t.view.info.restored?.screen === 'saved' && t.view.info.restored.saved_at != null ? { savedAt: t.view.info.restored.saved_at } : {}),
     }),
@@ -972,7 +1060,7 @@ const paneResized = (tab: Tab): boolean => tab.pane.clientWidth !== tab.fittedTo
 function removeTab(tab: Tab): void {
   strips?.forget(tab);
   tab.unbind();
-  before.delete(tab);
+  beforeOf.delete(tab.view.info.session_id);
   webglOps.release(tab);
   tab.resize.cancel();
   tab.term.dispose();
@@ -1847,6 +1935,7 @@ function onServer(m: ServerMsg): void {
       pushLink.on = features.includes('push');
       phoneStartLink.on = features.includes(FEATURE_PHONE_START);
       store.isolation.value = features.includes(FEATURE_WORKTREE);
+      store.conversationsOk.value = features.includes(FEATURE_CONVERSATIONS);
       reviewFeatures();
       repoWatch.reset(features.includes(FEATURE_REPO));
       store.composer.connect(send, features);
@@ -1934,6 +2023,12 @@ function onServer(m: ServerMsg): void {
       break;
     }
     case 'error':
+      // A reused tab's old brief could not be built: its session goes all the same (its screen is kept).
+      if (m.message.startsWith('brief') && briefFor.size > 0) {
+        for (const old of briefFor.keys()) send(msg.kill(old));
+        briefFor.clear();
+        break;
+      }
       // "New isolated session" refused (no repository, a synced or network folder…): said, and
       // nothing about the connection changes.
       if (m.message.startsWith('not isolated:')) {
@@ -1983,8 +2078,22 @@ function onServer(m: ServerMsg): void {
       });
       break;
     }
-    case 'brief':
+    case 'brief': {
+      // A reused tab's old session: its brief kept under the tab's Brief, and the session goes.
+      const to = briefFor.get(m.session_id);
+      if (to !== undefined) {
+        briefFor.delete(m.session_id);
+        const kept = beforeOf.get(to);
+        if (kept) kept.brief = m.brief;
+        send(msg.kill(m.session_id));
+        break;
+      }
       store.brief.value = { session: m.session_id, brief: m.brief };
+      break;
+    }
+    case 'conversations':
+      // For the picker (and the empty project's "Resume a conversation…"): in memory only.
+      store.conversations.value = { cwd: m.cwd, list: m.conversations };
       break;
     case 'spy':
     case 'spy_detail':
@@ -2257,8 +2366,30 @@ const actions: Actions = {
     if (keepsState() && link === 'open') send(msg.setSetting('theme', theme));
     paintTheme();
   },
-  resume: (id: SessionId, choose: boolean) => send(choose ? msg.resumeAgent(id, 'choose') : msg.resumeCheck(id)),
-  openBrief: (id: SessionId) => send(msg.brief(id)),
+  // Choose conversation…: Kaava's own picker where it can be, else Claude's (`claude --resume`).
+  resume: (id: SessionId, choose: boolean, anchor?: Rect) => {
+    if (!choose) send(msg.resumeCheck(id));
+    else if (!pickFor(id, anchor)) send(msg.resumeAgent(id, 'choose'));
+  },
+  listConversations: (folder: string) => {
+    if (link === 'open' && features.includes(FEATURE_CONVERSATIONS)) send(msg.conversations(folder));
+  },
+  resumeConversation: (folder: string, id: string, from?: SessionId) => {
+    if (from !== undefined) {
+      picked.set(from, id);
+      send(msg.resumePicked(from, 'resume', id));
+      return;
+    }
+    pickedIn = { cwd: folder, conversation: id };
+    const size = measure();
+    send(msg.resumeIn(folder, id, 'resume', size.cols, size.rows));
+  },
+  // A live tab a Resume reused: the old session's screen and brief (kept); else its own brief.
+  openBrief: (id: SessionId) => {
+    const kept = beforeOf.get(id);
+    if (kept && tabs.get(id)?.view.info.alive) store.brief.value = { session: kept.from, brief: kept.brief ?? { saved: true }, screen: kept.screen, before: true };
+    else send(msg.brief(id));
+  },
   setTerminalColors: (choice: TerminalColors) => {
     store.terminalColors.value = choice;
     remember(TERMINAL_COLORS_KEY, choice);

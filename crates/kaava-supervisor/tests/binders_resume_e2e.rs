@@ -172,7 +172,7 @@ async fn a_resumed_isolated_session_keeps_its_worktree_and_its_repositorys_binde
     repo.git(&["worktree", "add", "-q", "-b", &branch, &folder.to_string_lossy()]);
 
     // Resume: exactly `claude --resume <id>`, in the worktree's folder, with its marker.
-    c.send(&ClientMsg::ResumeAgent { session_id: id, mode: ResumeMode::Resume, folder: None, profile: None }).await;
+    c.send(&ClientMsg::ResumeAgent { session_id: id, mode: ResumeMode::Resume, folder: None, profile: None, conversation: None }).await;
     let ServerMsg::Resumed { from, session: resumed } = c.expect(|m| matches!(m, ServerMsg::Resumed { .. } | ServerMsg::ResumeRefused { .. })).await else { panic!("refused") };
     assert_eq!(from, id);
     let want = Worktree { name: name.clone(), branch: branch.clone() };
@@ -201,7 +201,7 @@ async fn a_resumed_isolated_session_keeps_its_worktree_and_its_repositorys_binde
     c.output_until(plain.session_id, "fake-claude now ").await;
     c.input(plain.session_id, "exit\r").await;
     c.expect(|m| matches!(m, ServerMsg::Exited { session_id, .. } if *session_id == plain.session_id)).await;
-    c.send(&ClientMsg::ResumeAgent { session_id: plain.session_id, mode: ResumeMode::Resume, folder: None, profile: None }).await;
+    c.send(&ClientMsg::ResumeAgent { session_id: plain.session_id, mode: ResumeMode::Resume, folder: None, profile: None, conversation: None }).await;
     let ServerMsg::Resumed { session: fixed, .. } = c.expect(|m| matches!(m, ServerMsg::Resumed { .. } | ServerMsg::ResumeRefused { .. })).await else { panic!("refused") };
     let want_fix = Worktree { name: "fix".into(), branch: "fix".into() };
     assert_eq!(fixed.worktree.as_ref(), Some(&want_fix), "the marker from the files");

@@ -271,7 +271,7 @@ export const folderOf = (store: Store, project: string | null): string | null =>
 
 function fill(store: Store, s: StepState): void {
   const c = store.composer;
-  c.play({ mode: s.mode, text: s.text, caret: s.text.length, to: s.sessions, id: s.compose_id });
+  c.play({ mode: s.mode, text: s.text, caret: [s.text.length, s.text.length], to: s.sessions, id: s.compose_id });
   c.summon();
 }
 

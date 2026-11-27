@@ -24,6 +24,8 @@ pub mod adapter;
 pub mod brief;
 // Build and test runs in the transcript (the Spy plan, Task 11).
 pub mod checks;
+// A project folder's conversations, for Kaava's own picker (the resume-ux lane).
+pub mod conversations;
 // The neutral clock and transcript window (moved to `agents`, Task A2), by their old paths.
 pub use super::{clock, transcript};
 pub mod folder;
