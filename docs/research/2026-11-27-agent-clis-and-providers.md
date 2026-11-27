@@ -215,6 +215,20 @@ A Gemini CLI fork that has moved toward Claude Code's conventions.
 | Aider | `.env` and `.aider.conf.yml` in the repo root | [unverified] precedence |
 | OpenCode | Bun's `.env` autoload [unverified] | [unverified] |
 
+
+### 3.8 DeepSeek (added 2026-11-27, lane AP-B: the user's Q13, a first-class preset)
+
+Read on 2026-11-27 from DeepSeek's own pages (public, fetched with no sign-in).
+- **Claude Code, through DeepSeek's Anthropic-compatible endpoint:** `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic` (no `/v1`), `ANTHROPIC_AUTH_TOKEN=<DeepSeek API key>`, and the models `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`. [doc] https://api-docs.deepseek.com/quick_start/agent_integrations/claude_code
+  - Its example sets them all to `deepseek-flash[1m]`, Haiku and subagents to `deepseek-flash`, and adds `CLAUDE_CODE_EFFORT_LEVEL=max` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW=786432`.
+  - It maps `claude-opus*` names to `deepseek-v4-pro` ("billed at the V4 Pro price") and `claude-sonnet*` and `claude-haiku*` to `deepseek-flash`.
+  - The model ids on its pages are `deepseek-v4-pro` and `deepseek-flash`. `deepseek-v4-flash` appears on none of them; OpenCode's page shows the display name "DeepSeek-V4-Flash".
+  - The older address `api-docs.deepseek.com/guides/agent_integrations/claude_code` answers 404 now; `guides/anthropic_api` points to the page above.
+  - Kaava's preset also removes `ANTHROPIC_API_KEY` (not on DeepSeek's page): by §3.1's precedence the bearer token wins anyway, but an Anthropic key left in the user's environment would otherwise travel with every DeepSeek tab.
+- **Codex:** a `[model_providers.deepseek]` with `base_url = "https://api.deepseek.com/"` and `wire_api = "responses"`, `model = "deepseek-flash"`. Its example keeps the key in the file (`experimental_bearer_token`) and offers a setup script that edits `~/.codex`. Kaava's template does neither: it names the key's variable with Codex's `env_key = "DEEPSEEK_API_KEY"` (as §3.5's OpenRouter provider does), so the key comes from the profile and no file holds it. [doc] https://api-docs.deepseek.com/quick_start/agent_integrations/codex
+- **OpenAI-compatible, any CLI:** base URL `https://api.deepseek.com` (DeepSeek's first-call page). Qwen Code: `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL` (§2.3). [doc] https://api-docs.deepseek.com/
+- **OpenCode:** a built-in `deepseek` provider, chosen with `/connect` (the key typed into OpenCode, which stores it itself). For an environment-only profile: `OPENCODE_CONFIG_CONTENT` (§2.6) naming the provider and the key's variable `DEEPSEEK_API_KEY` [unverified: the variable OpenCode reads unprompted]. [doc] https://api-docs.deepseek.com/quick_start/agent_integrations/opencode
+
 ---
 
 ## 4. Orca (stablyai/orca, MIT): what it does

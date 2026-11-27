@@ -404,6 +404,51 @@ As the radar plan (§5): scratch state and agent homes (`KAAVA_TEST=1`, `KAAVA_C
 **Files:** `crates/kaava-supervisor/src/profiles_templates.rs` (names, notes, doc URLs from AC §3, and the Codex templates' `config.toml` texts for Copy), `docs/hands-on/profiles.md`.
 **Tests:** each template's names match AC §3's table (a test over the doc's table). **0.5 h.**
 
+**As built (B5, lane AP-B):**
+- **`profiles_templates.rs`** holds `TEMPLATES`, 15 in all, with **DeepSeek first** (the user's Q13).
+  - Each template is `{ id, name, agent, doc, set: [(name, Plain | Edit | Secret | Folder)], unset, notes, config?, waits?, sections }`.
+  - `wire()` gives the wire's `ProfileTemplate`, with `TemplateVar { name, value?, edit, secret, folder }` and `TemplateConfig { file, text }`, in `kaava-ipc`.
+- **Claude Code (usable now):**
+  - **DeepSeek** sets:
+    - `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic`, with no `/v1`;
+    - `ANTHROPIC_AUTH_TOKEN`, a key;
+    - `ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_OPUS_MODEL`, both `deepseek-v4-pro`;
+    - `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL`, all `deepseek-flash`.
+
+    It removes `ANTHROPIC_API_KEY`. The model names are examples the user may change.
+  - The others are Anthropic API key, Amazon Bedrock, Google Vertex AI, Microsoft Foundry, OpenRouter, Local · Ollama and Local · LM Studio, each as AC §3 documents.
+- **Waiting for their adapters** (`waits`):
+  - Codex · DeepSeek, OpenRouter, Bedrock, Ollama and LM Studio. Each sets `CODEX_HOME` to the profile's own folder, with a `config.toml`. DeepSeek's names its key with `env_key = "DEEPSEEK_API_KEY"`, never `experimental_bearer_token`: no file holds a key.
+  - Qwen Code · DeepSeek (`OPENAI_BASE_URL=https://api.deepseek.com`, `OPENAI_API_KEY`, `OPENAI_MODEL=deepseek-flash`).
+  - OpenCode · DeepSeek (`OPENCODE_CONFIG_CONTENT` naming the built-in provider and `{env:DEEPSEEK_API_KEY}`).
+- **DeepSeek's doc, checked on 2026-11-27,** is https://api-docs.deepseek.com/quick_start/agent_integrations/claude_code. The plan's `guides/agent_integrations/claude_code` now answers 404.
+  - Its model ids are `deepseek-v4-pro` and `deepseek-flash`; **no `deepseek-v4-flash`**. So the fast model is `deepseek-flash`.
+  - Its own example uses `deepseek-flash[1m]` throughout. The template's notes say so.
+  - All of this is recorded in AC §3.8, which this task adds.
+- **The profile folder (the user's Q15)** is `make_folder(state_dir, profile_id, template)`.
+  - It writes `<state>\profiles\<uuid>\<file>` with exactly the template's text, and nothing else.
+  - Only a 36-character UUID names a folder.
+  - The same text again changes nothing. A file the user edited is never overwritten: refused, left as it is.
+  - Nothing is written anywhere else, and never into an agent's own folder.
+- **Tests:**
+  - every template's set and unset names are found, as `` `NAME``, in the text of its AC sections. This caught DeepSeek's `ANTHROPIC_API_KEY` removal, which wasn't documented, so AC §3.8 now says why;
+  - DeepSeek is first and exactly as documented;
+  - DeepSeek is the first template for each other CLI;
+  - every template passes `environment::validate`;
+  - a folder exactly when there is a config, and `waits` exactly when not Claude;
+  - the wire's key, example and folder flags;
+  - no config holds a key;
+  - the folder: its own, exact, written once, never overwriting, bad ids refused.
+- **Mutants, all killed:**
+  - a `/v1` on DeepSeek's URL;
+  - an undocumented name (`ANTHROPIC_SMALL_FAST_MODEL`);
+  - an edited config overwritten;
+  - any id naming a folder;
+  - the key written into the Codex config;
+  - an example sent as fixed;
+  - OpenRouter without its token.
+- **Hands-on:** `docs/hands-on/profiles.md`.
+
 ### Part C: Codex CLI, the second adapter
 
 #### Task C0: The recording (H-P1, needs the user's OK)

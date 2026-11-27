@@ -46,7 +46,7 @@ pub use usage::{CeilingFrom, FEATURE_USAGE, HitWindow, NoForecast, OtherKind, Ot
 pub use plan::FEATURE_PLAN;
 // The collision radar's actions (its own block: docs/plans/2026-11-27-collision-radar.md, Tasks 6-7).
 pub use actions::{FEATURE_INTERRUPT, FEATURE_ISOLATE, IsolateFile, IsolatePending, IsolateRefusal, IsolateRung};
-// Project binders (their own block: docs/plans/2026-11-27-project-binders.md, §4).
 // Launch profiles (their own block: the adapters plan, §4).
-pub use profiles::{FEATURE_PROFILES, Profile, ProfileRefusal, ProfileVar, ProjectProfile, SecretInfo, TabProfile, YOUR_ENVIRONMENT};
+pub use profiles::{FEATURE_PROFILES, Profile, ProfileRefusal, ProfileTemplate, ProfileVar, ProjectProfile, SecretInfo, TabProfile, TemplateConfig, TemplateVar, YOUR_ENVIRONMENT};
+// Project binders (their own block: docs/plans/2026-11-27-project-binders.md, §4).
 pub use binders::{BinderInfo, BinderRefusal, BinderRootInfo, BinderVia, FEATURE_BINDERS, MAX_BINDER_ROOTS, MAX_BINDERS, MAX_WORKTREES, MemberWorktree, MembershipEntry, RootRepo, WorktreeEntry, WorktreeRepo};

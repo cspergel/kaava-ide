@@ -120,6 +120,50 @@ pub struct TabProfile {
     pub name: String,
 }
 
+/// A profile template (AP8): the documented variable names, a link to the doc, and for an agent
+/// that keeps its provider in config, that config's exact text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileTemplate {
+    pub id: String,
+    pub name: String,
+    pub agent: String,
+    pub doc: String,
+    pub set: Vec<TemplateVar>,
+    #[serde(default)]
+    pub unset: Vec<String>,
+    pub notes: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<TemplateConfig>,
+    /// The adapter it waits for (`Codex CLI`): absent, a tab can start with it today.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<String>,
+}
+
+/// One variable of a template.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateVar {
+    pub name: String,
+    /// The documented value (absent for a key or a folder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// An example for the user to change (a region, a model).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edit: bool,
+    /// The user's key, from the key store.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
+    /// The profile's own folder, which Kaava makes on the user's click (the user's Q15).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folder: bool,
+}
+
+/// The config file a template's folder holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateConfig {
+    pub file: String,
+    pub text: String,
+}
+
 /// Why a profile was not saved, or a tab not started with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
