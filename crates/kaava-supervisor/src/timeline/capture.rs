@@ -45,30 +45,10 @@ impl Trigger {
     }
 }
 
-/// What a session is doing, as its settled signals say (the desktop's `phase`,
-/// `apps/desktop/src/state/agents.ts`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Phase {
-    Working,
-    NeedsYou,
-    Idle,
-}
-
-/// The phase settled signals say: working while the title starts with a spinner glyph (anything
-/// but a letter, a digit, a space or `✳`, then a space); otherwise waiting on the user while the
-/// cursor is hidden; otherwise idle. `None` when nothing was said yet (never a guess).
-pub fn phase(title: Option<&str>, cursor_hidden: bool) -> Option<Phase> {
-    let title = title?;
-    let mut chars = title.chars();
-    let spinner = chars.next().is_some_and(|g| !g.is_alphanumeric() && !g.is_whitespace() && g != '\u{2733}') && chars.as_str().starts_with(' ');
-    Some(if spinner {
-        Phase::Working
-    } else if cursor_hidden {
-        Phase::NeedsYou
-    } else {
-        Phase::Idle
-    })
-}
+/// What a session is doing. The rule that reads it from the settled signals is its agent's
+/// (`agents::Adapter::phase`; Claude's is `agents::claude::adapter::phase`): the caller gives
+/// [`Capture::phase`] what it says, and a session no adapter knows gives `None`.
+pub use crate::agents::Phase;
 
 /// One session's capture state.
 #[derive(Debug, Default, Clone)]
@@ -193,17 +173,6 @@ mod tests {
 
     const S: Duration = Duration::from_secs(1);
     const MS: Duration = Duration::from_millis(1);
-
-    #[test]
-    fn the_phase_is_read_as_the_desktop_reads_it() {
-        assert_eq!(phase(Some("\u{2810} Fix the lint"), true), Some(Phase::Working));
-        assert_eq!(phase(Some("\u{25d0} Fix"), false), Some(Phase::Working));
-        assert_eq!(phase(Some("\u{2733} Fix the lint"), false), Some(Phase::Idle));
-        assert_eq!(phase(Some("\u{2733} Fix the lint"), true), Some(Phase::NeedsYou));
-        assert_eq!(phase(Some("Claude Code"), false), Some(Phase::Idle), "a letter is no spinner");
-        assert_eq!(phase(Some("\u{25d0}Fix"), false), Some(Phase::Idle), "a spinner needs its space");
-        assert_eq!(phase(None, true), None, "nothing said: no guess");
-    }
 
     /// Drives a capture second by second as the saver thread would: `each` feeds it, whatever is
     /// due is taken. Returns the frames, in seconds from `t0`, with their triggers.

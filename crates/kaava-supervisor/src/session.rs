@@ -824,7 +824,7 @@ impl SaveTimers {
     /// Session `s`'s signals settled at `now` (`sessions` locked): a turn end or a Needs you
     /// takes its frame at once.
     fn phase(&self, s: &mut Session, facts: &Facts, now: Instant) {
-        let phase = timeline::capture::phase(facts.title.as_deref(), facts.cursor_hidden);
+        let phase = crate::agents::phase(s.info.program, facts);
         let due = self.state.lock().unwrap().capture(s.info.session_id).and_then(|c| c.phase(phase, now));
         if let Some(trigger) = due {
             self.take_frame(s, trigger, now);
@@ -1485,7 +1485,7 @@ impl Session {
             // Lock order: `sessions`, then the hub's `links` (nothing takes them the other way).
             link: self.links.as_ref().and_then(|h| h.links.lock().unwrap().get(&id).map(|l| l.state)),
             bracketed_paste,
-            phase: timeline::capture::phase(facts.title.as_deref(), facts.cursor_hidden),
+            phase: crate::agents::phase(self.info.program, facts),
             settling,
             draft: self.draft.dirty(),
             typing: self.draft.typing(now),
@@ -1503,9 +1503,10 @@ impl Session {
         }
     }
 
-    /// Whether its settled title is a spinner (Claude working).
+    /// Whether its settled title is a spinner (Claude working), by its agent's rule.
     fn spinning(&self) -> bool {
-        timeline::capture::phase(self.settler.settled().0.title.as_deref(), false) == Some(timeline::capture::Phase::Working)
+        let facts = crate::signals::Facts { title: self.settler.settled().0.title.clone(), cursor_hidden: false, progress: None };
+        crate::agents::phase(self.info.program, &facts) == Some(timeline::capture::Phase::Working)
     }
 
     /// Types `bytes` (Kaava's own write: never the user's draft) for its writer thread, `sessions`
@@ -2378,10 +2379,7 @@ impl SessionManager {
             let mut map = self.sessions.lock().unwrap();
             for r in rows {
                 let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-                let label = match r.program {
-                    Program::Claude => "Claude Code",
-                    Program::Shell => "Shell",
-                };
+                let label = crate::agents::for_program(r.program).map_or("Shell", |a| a.label());
                 // Its marker: its folder's own, while that is still the worktree it names (a resumed
                 // tab in a worktree of the user's own git keeps its real branch: the binders plan,
                 // Task 9); else Claude Code's naming.
@@ -2839,10 +2837,7 @@ impl SessionManager {
             }
             None => found,
         };
-        let label = match program {
-            Program::Claude => "Claude Code",
-            Program::Shell => "Shell",
-        };
+        let label = crate::agents::for_program(program).map_or("Shell", |a| a.label());
         // The folder as resolved (`programs::spawn_spec`: the one asked for, or the profile folder).
         let cwd = Some(spec.cwd.to_string_lossy().into_owned());
         // Its stable key (`SessionInfo::key`): random, so neither the counter nor the run repeats it.
@@ -3634,7 +3629,7 @@ impl SessionManager {
         let mut map = self.sessions.lock().unwrap();
         let s = map.get_mut(&id)?;
         let (facts, _) = s.settler.settled();
-        let idle = timeline::capture::phase(facts.title.as_deref(), facts.cursor_hidden) == Some(timeline::capture::Phase::Idle);
+        let idle = crate::agents::phase(s.info.program, facts) == Some(timeline::capture::Phase::Idle);
         let size = s.with_engine("isolate", |e| (e.term().columns() as u16, e.term().screen_lines() as u16)).unwrap_or(s.restored_size);
         let folder = link.as_ref().and_then(|l| l.cwd.clone()).or_else(|| s.info.cwd.clone());
         let f = crate::radar::isolate::Facts {
@@ -6252,6 +6247,38 @@ mod tests {
             assert_eq!((m.timeline_frames(), stored_triggers(&store, &uuid).len()), (0, 0), "{program:?}");
             assert_eq!(m.saver.as_ref().unwrap().state.lock().unwrap().next(), None, "{program:?}: a deadline armed");
         }
+    }
+
+    /// The adapters plan, Task A1 (Part A's one change of behaviour): a shell tab that keeps a
+    /// timeline (its project turned shells on) has no phase rule, so a title that starts with a
+    /// glyph and a space (a prompt theme's `⠐ build`) is no turn, and a hidden cursor (a pager, a
+    /// progress bar) no Needs you: no frame for either. Its prompt and its exit still take theirs.
+    /// (Before the seam, Claude's rule read it: a turn end and a Needs you.)
+    #[test]
+    fn a_shell_tab_keeping_a_timeline_has_no_turns_and_no_needs_you() {
+        let (m, store, uuid, _dir) = timeline_session(1, Program::Shell, true);
+        store.exec(|db| timeline::store::set_project_keeps(db, r"C:\proj", true, true)).unwrap();
+        let t0 = Instant::now();
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2810} build\x07working\r\n".as_bytes(), t0);
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2733} build\x07done\r\n> ".as_bytes(), t0 + Duration::from_secs(1));
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2733} build\x07\x1b[?25lmore?".as_bytes(), t0 + Duration::from_secs(2));
+        assert_eq!(m.timeline_frames(), 0, "a shell's title or cursor read as a turn end or a Needs you");
+        m.saver.as_ref().unwrap().input(1, b"ls\r", Instant::now());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while m.timeline_frames() < 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        {
+            let mut map = m.sessions.lock().unwrap();
+            m.saver.as_ref().unwrap().exited(map.get_mut(&1).unwrap(), Instant::now());
+        }
+        assert_eq!(stored_triggers(&store, &uuid), [Trigger::Prompt, Trigger::Exit], "its prompt and its exit are still taken");
+        // The same bytes in a Claude tab are a turn end and a Needs you (the rule is Claude's).
+        let (m, _store, _uuid, _dir) = timeline_session(1, Program::Claude, true);
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2810} build\x07working\r\n".as_bytes(), t0);
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2733} build\x07done\r\n> ".as_bytes(), t0 + Duration::from_secs(1));
+        deliver_and_settle(&m, 1, "\x1b]0;\u{2733} build\x07\x1b[?25lmore?".as_bytes(), t0 + Duration::from_secs(2));
+        assert_eq!(m.timeline_frames(), 2);
     }
 
     /// V2 and V4: an agent tab at its prompt, its clock redrawn every second for 10 (virtual)

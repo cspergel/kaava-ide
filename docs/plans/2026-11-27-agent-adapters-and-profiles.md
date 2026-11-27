@@ -278,6 +278,14 @@ As the radar plan (§5): scratch state and agent homes (`KAAVA_TEST=1`, `KAAVA_C
 **Tests:** P10; a shell session's phase is `None` (today it runs Claude's rule: a shell whose title starts with a glyph and a space would read as Working. A changed behaviour, called out: it fixes a latent false Working); E14 unchanged.
 **Mutants:** a shell given Claude's rule; `resolve` returning the `.cmd` shim. **1.5 h.**
 
+**As built (A1, lane AP-A):**
+- `agents/mod.rs`: the `Adapter` trait (`id`, `label`, `program`, `caps`, `resolve`, `home`, `phase`; A2–A4 add the rest), `Caps` (with `UsageKind`, `LeadWords`), `Launch { exe, args, warning }`, `Phase` (moved here from `timeline::capture`, which re-exports it, so every `timeline::capture::Phase` path still holds), the registry `ADAPTERS` (Claude only), `adapter(id)`, `for_program(Program)` (none for a shell), `phase(program, facts)`, and `guard_home` (Claude's `allowed`, shared; `claude/mod.rs` keeps it under its old name).
+- `agents/claude/adapter.rs`: `Claude` / `CLAUDE`, delegating: `resolve` → `programs::claude_program` (unmoved, now `pub(crate)`: AP-B edits `programs.rs` too, so nothing moved out of it), `home` → `claude_dir`, `phase` → Claude's title/cursor rule, moved from `timeline::capture::phase` with its test (`the_phase_is_read_as_the_desktop_reads_it`, body unchanged).
+- `programs::spawn_spec`: an agent's arm calls `for_program(program)?.resolve(env)`; a shell is unchanged.
+- `session.rs`: the four phase reads (the timeline's trigger, the composer's `recipient`, `spinning`, Isolate's idle) go through `agents::phase(program, facts)`; the two tab labels through `Adapter::label`.
+- **The one behaviour change, tested:** `a_shell_tab_keeping_a_timeline_has_no_turns_and_no_needs_you` (session.rs): a shell tab whose project keeps shells' timelines, titled `⠐ build` then `✳ build` with its cursor hidden, takes **no** frame for either (it took a turn end and a Needs you before), while its prompt and exit frames are still taken; the same bytes in a Claude tab still take both. `a_claude_tab_gets_claudes_rule_and_a_shell_none` is the unit half.
+- **Mutants (run by hand, each killed):** a shell given Claude's rule (`agents::phase` asking `ADAPTERS[0]` whatever the program): both tests above fail; `resolve_claude` handing back `claude.cmd` instead of the exe it wraps: `resolve_sees_through_the_npm_shim_and_adds_no_argument` and `npm_shim_resolves_to_the_native_exe_it_wraps` fail.
+
 #### Task A2: Neutral records and the tailer split
 **Files:** `agents/record.rs` (events), `agents/tail.rs` (the tailer from `claude/tail.rs`), `agents/claude/records.rs` (Claude's parser), `agents/clock.rs`, `agents/transcript.rs`; `spy.rs`, `checks.rs`, `receipts.rs`, `brief.rs`, `radar`, `usage/reader.rs` read neutral events.
 **Tests:** `agents_record_compat.rs`: every fixture under `tests/fixtures/` parsed old and new, byte-identical events; all Spy, radar, receipts, brief and usage tests unchanged.

@@ -1,5 +1,7 @@
 //! Claude Code (the Claude research, docs/research/2026-11-25-claude-sessions.md, "C"):
 //!
+//! - [`adapter`]: Claude as an [`crate::agents::Adapter`]: the seam every surface asks, delegating
+//!   to the modules below;
 //! - [`folder`]: the project-folder name Claude gives a working directory (C§2);
 //! - [`pidfile`]: `sessions/<pid>.json`, parsed and accepted only for the tab's own process;
 //! - [`link`]: the matcher, pure: what a tab's pid-file reads mean for its link;
@@ -15,6 +17,8 @@
 //! environment (tests), else `CLAUDE_CONFIG_DIR` from the tab's environment, else
 //! `%USERPROFILE%\.claude`. A test (`state::guard::test_mode`) is refused the user's real one.
 
+// Claude Code as an `agents::Adapter` (the adapters plan, Part A).
+pub mod adapter;
 pub mod brief;
 // Build and test runs in the transcript (the Spy plan, Task 11).
 pub mod checks;
@@ -34,7 +38,7 @@ pub mod transcript;
 pub mod watch;
 pub mod worktree;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::environment::EnvVars;
 
@@ -52,17 +56,8 @@ pub fn claude_dir(tab_env: Option<&EnvVars>) -> Option<PathBuf> {
     allowed(&dir, crate::state::guard::test_mode(), real.as_deref()).then_some(dir)
 }
 
-/// Whether `dir` may be read: anything outside a test; in a test, anything but the user's real
-/// Claude folder (`real`), however it is spelled, and nothing if `real` cannot be told.
-fn allowed(dir: &Path, test_mode: bool, real: Option<&Path>) -> bool {
-    if !test_mode {
-        return true;
-    }
-    let Some(real) = real else { return false };
-    let norm = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
-    let (d, r) = (norm(dir), norm(real));
-    !(d == r || d.starts_with(&format!("{r}\\")))
-}
+// The shared guard (`agents::guard_home`), by its old name here.
+use super::guard_home as allowed;
 
 /// The file name of `pid`'s pid file.
 pub fn pid_file_name(pid: u32) -> String {
@@ -71,7 +66,7 @@ pub fn pid_file_name(pid: u32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
+    use std::{ffi::OsString, path::Path};
 
     use super::*;
 

@@ -1,0 +1,158 @@
+//! Claude Code as an [`Adapter`] (the adapters plan, §2.2 and Part A): every method delegates to
+//! the module that has done it since Phase 1, so nothing a Claude user sees changes (AP2).
+//!
+//! - `resolve`: `programs::claude_program` (`KAAVA_CLAUDE_PATH`, the npm `claude.cmd`
+//!   shim seen through to the `claude.exe` it wraps, so no `cmd.exe` sits under ConPTY);
+//! - `home`: [`super::claude_dir`];
+//! - `phase`: [`phase`], Claude's title and cursor rule (the signals research,
+//!   `docs/research/2026-11-24-claude-terminal-signals.md`), moved here from `timeline::capture`.
+
+use std::path::PathBuf;
+
+use kaava_ipc::Program;
+
+use crate::{
+    agents::{Adapter, Caps, LeadWords, Launch, Phase, UsageKind},
+    environment::EnvVars,
+    signals::Facts,
+};
+
+/// Claude Code.
+pub struct Claude;
+
+/// The one Claude adapter (the registry's).
+pub static CLAUDE: Claude = Claude;
+
+impl Adapter for Claude {
+    fn id(&self) -> &'static str {
+        "claude"
+    }
+
+    fn label(&self) -> &'static str {
+        "Claude Code"
+    }
+
+    fn program(&self) -> Program {
+        Program::Claude
+    }
+
+    fn caps(&self) -> Caps {
+        Caps {
+            link: true,
+            transcript: true,
+            children: true,
+            edits: true,
+            shell_calls: true,
+            resume: true,
+            fork: true,
+            isolate: true,
+            composer: true,
+            usage: UsageKind::TranscriptAndStatusline,
+            lead: LeadWords::Subagents,
+        }
+    }
+
+    fn resolve(&self, env: &EnvVars) -> Result<Launch, String> {
+        let (exe, warning) = crate::programs::claude_program(env, std::env::var_os("KAAVA_CLAUDE_PATH"))?;
+        Ok(Launch { exe, args: Vec::new(), warning })
+    }
+
+    fn home(&self, env: Option<&EnvVars>) -> Option<PathBuf> {
+        super::claude_dir(env)
+    }
+
+    fn phase(&self, facts: &Facts) -> Option<Phase> {
+        phase(facts.title.as_deref(), facts.cursor_hidden)
+    }
+}
+
+/// The phase settled signals say: working while the title starts with a spinner glyph (anything
+/// but a letter, a digit, a space or `✳`, then a space); otherwise waiting on the user while the
+/// cursor is hidden; otherwise idle. `None` when nothing was said yet (never a guess).
+pub fn phase(title: Option<&str>, cursor_hidden: bool) -> Option<Phase> {
+    let title = title?;
+    let mut chars = title.chars();
+    let spinner = chars.next().is_some_and(|g| !g.is_alphanumeric() && !g.is_whitespace() && g != '\u{2733}') && chars.as_str().starts_with(' ');
+    Some(if spinner {
+        Phase::Working
+    } else if cursor_hidden {
+        Phase::NeedsYou
+    } else {
+        Phase::Idle
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{ffi::OsString, fs, path::Path};
+
+    use super::*;
+
+    // Moved from `timeline::capture` with the rule (the adapters plan, Task A1).
+    #[test]
+    fn the_phase_is_read_as_the_desktop_reads_it() {
+        assert_eq!(phase(Some("\u{2810} Fix the lint"), true), Some(Phase::Working));
+        assert_eq!(phase(Some("\u{25d0} Fix"), false), Some(Phase::Working));
+        assert_eq!(phase(Some("\u{2733} Fix the lint"), false), Some(Phase::Idle));
+        assert_eq!(phase(Some("\u{2733} Fix the lint"), true), Some(Phase::NeedsYou));
+        assert_eq!(phase(Some("Claude Code"), false), Some(Phase::Idle), "a letter is no spinner");
+        assert_eq!(phase(Some("\u{25d0}Fix"), false), Some(Phase::Idle), "a spinner needs its space");
+        assert_eq!(phase(None, true), None, "nothing said: no guess");
+    }
+
+    fn facts(title: Option<&str>, cursor_hidden: bool) -> Facts {
+        Facts { title: title.map(str::to_owned), cursor_hidden, progress: None }
+    }
+
+    /// The registry: Claude's tabs get Claude's rule through the seam; a shell gets none, so a
+    /// shell whose title starts with a glyph and a space (`⠐ build`, a prompt theme's) is never
+    /// Working, and one with its cursor hidden (a pager, a progress bar) never Needs you.
+    #[test]
+    fn a_claude_tab_gets_claudes_rule_and_a_shell_none() {
+        use crate::agents;
+        assert_eq!(agents::for_program(Program::Claude).map(|a| a.id()), Some("claude"));
+        assert!(agents::for_program(Program::Shell).is_none());
+        assert_eq!(agents::adapter("claude").map(|a| a.label()), Some("Claude Code"));
+        assert!(agents::adapter("codex").is_none(), "no second adapter in Part A");
+        for (title, hidden, claude) in [
+            (Some("\u{2810} build"), false, Some(Phase::Working)),
+            (Some("\u{2733} idle"), true, Some(Phase::NeedsYou)),
+            (Some("PS C:\\work"), false, Some(Phase::Idle)),
+            (None, true, None),
+        ] {
+            let f = facts(title, hidden);
+            assert_eq!(agents::phase(Program::Claude, &f), claude, "{title:?} {hidden}");
+            assert_eq!(agents::phase(Program::Shell, &f), None, "a shell: {title:?} {hidden}");
+        }
+    }
+
+    fn touch(p: &Path) {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, b"").unwrap();
+    }
+
+    /// `resolve` through the seam: the npm shim is seen through to the exe it wraps (never the
+    /// `.cmd`), with no argument; nothing found is the error `spawn_spec` reports.
+    #[test]
+    fn resolve_sees_through_the_npm_shim_and_adds_no_argument() {
+        let npm = tempfile::tempdir().unwrap();
+        touch(&npm.path().join("claude.cmd"));
+        let native = npm.path().join("node_modules").join("@anthropic-ai").join("claude-code").join("bin").join("claude.exe");
+        let env: EnvVars = vec![(OsString::from("PATH"), npm.path().as_os_str().to_os_string())];
+        // A process-wide KAAVA_CLAUDE_PATH (a run's own) would win over PATH: nothing to check then.
+        if std::env::var_os("KAAVA_CLAUDE_PATH").is_some_and(|v| !v.is_empty()) {
+            return;
+        }
+        let err = CLAUDE.resolve(&env).unwrap_err();
+        assert!(err.contains("not found"), "a shim without its exe is no Claude: {err}");
+        touch(&native);
+        assert_eq!(CLAUDE.resolve(&env), Ok(Launch { exe: native, args: Vec::new(), warning: None }));
+    }
+
+    #[test]
+    fn claudes_caps_are_everything_built_for_it() {
+        let c = CLAUDE.caps();
+        assert!(c.link && c.transcript && c.children && c.edits && c.shell_calls && c.resume && c.fork && c.isolate && c.composer);
+        assert_eq!((c.usage, c.lead), (UsageKind::TranscriptAndStatusline, LeadWords::Subagents));
+    }
+}

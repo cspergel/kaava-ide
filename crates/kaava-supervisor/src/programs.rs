@@ -75,8 +75,9 @@ fn shell_program(env: &EnvVars) -> (PathBuf, Vec<String>) {
 /// Resolves Claude Code for a session. `KAAVA_CLAUDE_PATH` is read from the fresh session
 /// environment first (so a user variable set after the supervisor started applies to the next
 /// tab), then from the supervisor's own environment (`process_override`). An override that is not
-/// an absolute path to a file falls through to PATH, and the returned warning says so.
-fn claude_program(
+/// an absolute path to a file falls through to PATH, and the returned warning says so. Claude's
+/// adapter's `resolve` (`agents::claude::adapter`).
+pub(crate) fn claude_program(
     env: &EnvVars,
     process_override: Option<OsString>,
 ) -> Result<(PathBuf, Option<String>), String> {
@@ -117,14 +118,15 @@ pub fn spawn_spec(program: Program, cwd: Option<String>, cols: u16, rows: u16) -
             .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from).filter(|p| p.is_absolute()))
             .ok_or_else(|| "no working directory given and USERPROFILE is not set".to_string())?,
     };
-    let (exe, args) = match program {
-        Program::Shell => shell_program(&env),
-        Program::Claude => {
-            let (exe, warning) = claude_program(&env, std::env::var_os("KAAVA_CLAUDE_PATH"))?;
-            if let Some(w) = warning {
+    // An agent's tab starts what its adapter resolves (no arguments); anything else is a shell.
+    let (exe, args) = match crate::agents::for_program(program) {
+        None => shell_program(&env),
+        Some(agent) => {
+            let launch = agent.resolve(&env)?;
+            if let Some(w) = launch.warning {
                 eprintln!("kaava-supervisor: warning: {w}");
             }
-            (exe, Vec::new())
+            (launch.exe, launch.args)
         }
     };
     Ok(SpawnSpec { program: exe, args, cwd, cols, rows, env: Some(env), restored: None })
