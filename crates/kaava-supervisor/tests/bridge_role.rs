@@ -125,8 +125,8 @@ async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothi
     }
     // The playbook and run messages (the controller plan, M2.2): ten more, every one refused.
     // A project folder's planning files (planning presets for an existing project): one more, refused;
-    // the conversation picker's two (the resume-ux lane): refused too.
-    // Studio's Describe reader (`playbook_reply`, M2.5): one more, refused.
+    // the conversation picker's two (the resume-ux lane): refused too; and Studio's Describe reader
+    // (`playbook_reply`, M2.5): one more, refused.
     // A project's model and effort and the approved settings write: four more, every one refused.
     assert_eq!((taken, refused), (23, 83));
     // Nothing a refusal named happened: the one session is still there, alive, not renamed by a

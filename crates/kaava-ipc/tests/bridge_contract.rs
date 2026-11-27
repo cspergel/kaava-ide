@@ -134,10 +134,10 @@ fn variant(m: &ClientMsg) -> usize {
         M::Playbooks => 88, M::PlaybookSave { .. } => 89, M::PlaybookDelete { .. } => 90, M::RunCheck { .. } => 91, M::RunStart { .. } => 92, M::RunSpawn { .. } => 93, M::RunSkip { .. } => 94, M::RunRetarget { .. } => 95, M::RunEnd { .. } => 96, M::WatchRuns => 97,
         // A project folder's planning files (planning presets for an existing project): refused.
         M::PlanSurvey { .. } => 98,
-        // Studio's Describe reader (M2.5): refused.
-        M::PlaybookReply { .. } => 99,
         // Kaava's conversation picker (the resume-ux lane): refused.
-        M::Conversations { .. } => 100, M::ResumeIn { .. } => 101,
+        M::Conversations { .. } => 99, M::ResumeIn { .. } => 100,
+        // Studio's Describe reader (M2.5): refused.
+        M::PlaybookReply { .. } => 101,
         // A project's model and effort, and the approved settings write: every one refused.
         M::ProjectModels { .. } => 102, M::ProjectModelSet { .. } => 103, M::ClaudeSettingPreview { .. } => 104, M::ClaudeSettingWrite { .. } => 105,
     }

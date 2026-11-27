@@ -179,9 +179,10 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::Run { .. }
         | M::RunEnded { .. }
         | M::RunRefused { .. }
-        | M::PlaybookReply { .. }
         // Kaava's conversation picker: its prompts never reach the phone.
-        | M::Conversations { .. } => false,
+        | M::Conversations { .. }
+        // Studio's Describe reader (M2.5): the PC's alone.
+        | M::PlaybookReply { .. } => false,
     }
 }
 

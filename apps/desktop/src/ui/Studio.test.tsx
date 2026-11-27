@@ -228,9 +228,9 @@ describe('Dry run and Run plan', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('opens a preset to run with its dry run asked at once', async () => {
+  it("opens a preset to run with its dry run asked at once; no goal typed: Start's placeholder stands for it", async () => {
     await open('pb-0a1b2c3d4e5f', true);
-    expect(sent).toMatchObject([{ type: 'run_check', project: 'C:\\Work\\App', goal: '' }]);
+    expect(sent).toMatchObject([{ type: 'run_check', project: 'C:\\Work\\App', goal: '‹the goal›' }]);
   });
 });
 

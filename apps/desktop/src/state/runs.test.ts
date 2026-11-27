@@ -160,6 +160,24 @@ describe('Send ▸ and Run plan', () => {
     expect(c.text.value).toBe('');
   });
 
+  it("selects a placeholder left in the step (no goal typed), and the composer refuses Send until it is replaced", () => {
+    const w = world({ App: [1] });
+    const compose: unknown[] = [];
+    w.store.composer.connect((m) => compose.push(m), ['compose']);
+    const r = runOf('C:\\Work\\App', (x) => (x.steps[1].text = 'Fix ‹the goal›; show the test passing.')).run;
+    sendStep(w.store, r, r.steps[1]);
+    const c = w.store.composer;
+    expect(c.caret.value).toEqual([4, 14]);
+    expect(c.blocked.value).toBe('Replace ‹the goal› with your words first');
+    expect(c.submit()).toBe(false);
+    expect(compose).toEqual([]);
+    c.text.value = 'Fix the crash; show the test passing.';
+    expect(c.submit()).toBe(true);
+    // No placeholder: the caret at the end.
+    sendStep(w.store, r, { ...r.steps[1], text: 'Go.' });
+    expect(c.caret.value).toEqual([3, 3]);
+  });
+
   it('asks for a step\'s new tabs first, and fills the composer only once the run says they started', () => {
     const w = world({ App: [1] });
     const r = runOf('C:\\Work\\App', (x) => (x.steps[2].state = 'ready'));

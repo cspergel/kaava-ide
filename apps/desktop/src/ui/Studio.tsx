@@ -28,7 +28,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { runsLink, type PlannedStep, type PlaybookStep, type Recipient, type StudioOpen } from '../runs';
 import { actsAlone, modeWord } from '../state/permissionMode';
 import { addStep, depths, dropOn, EFFORTS, describeRequest, fixRequest, fromInfo, fromJson, MAX_STEPS, MODES, moveStep, removeStep, setStep, toChoices, toJson, whenChoices, type Draft } from '../state/playbookSteps';
-import { CARET, fill, startRows, type Playbook } from '../state/playbooks';
+import { CARET, startRows, type Playbook } from '../state/playbooks';
 import { askReply, bind, deletePreset, dryRun, MODE_WORD, presetsFor, refusalWords, savePreset, startRun, tabWord, whenWords } from '../state/runs';
 import type { Actions, Store } from '../state/store';
 import { adoptCss } from './adopt-css';
@@ -71,12 +71,15 @@ const opt = ([v, label]: [string, string]): JSX.Element => (
 /** "Opus · high", the model first when the step names one. */
 const suits = (s: { model?: string; effort: string }): string => `${s.model ? `${s.model[0].toUpperCase()}${s.model.slice(1)} · ` : ''}${s.effort}`;
 
-/** A Start row (state/playbooks.ts) as a one-step draft: its caret, if it has one, is where the goal goes. */
-const chipDraft = (p: Playbook, folder: string): Draft => {
-  const f = fill(p);
-  const text = p.text.includes(CARET) ? `${f.text.slice(0, f.caret[0])}{goal}${f.text.slice(f.caret[1])}` : p.text;
-  return { name: p.label, project: folder, steps: [{ id: 's1', to: 'lead', mode: p.mode, effort: p.effort, model: 'opus', when: 'now', text }] };
-};
+/** A Start row (state/playbooks.ts) as a one-step draft: where its words go (`▌`), if anywhere, is `{goal}`. */
+const chipDraft = (p: Playbook, folder: string): Draft => ({
+  name: p.label,
+  project: folder,
+  steps: [{ id: 's1', to: 'lead', mode: p.mode, effort: p.effort, model: 'opus', when: 'now', text: p.text.replace(CARET, '{goal}') }],
+});
+
+/** The goal a dry run puts in for `{goal}` when none is typed: Start's placeholder rule, selected on Send ▸ and refused by Send until replaced. */
+const NO_GOAL = '‹the goal›';
 
 function Sheet(props: Props & { open: StudioOpen }): JSX.Element {
   studioCounters.sheet++;
@@ -112,7 +115,7 @@ function Sheet(props: Props & { open: StudioOpen }): JSX.Element {
   const key = `${json}\n${goal}\n${JSON.stringify(pickList)}`;
   const check = (): void => {
     setAsked(key);
-    dryRun(folder, { text: json }, goal, pickList);
+    dryRun(folder, { text: json }, goal.trim() ? goal : NO_GOAL, pickList);
   };
   // The dry run shown is this draft's, for this goal and these picks: Run plan starts only that.
   const plan = reply?.type === 'run_plan' && asked === key ? reply : null;
