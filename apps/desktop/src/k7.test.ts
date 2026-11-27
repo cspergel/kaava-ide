@@ -38,6 +38,7 @@ describe('K7: the built bundle', () => {
     ['src/state/usage.ts', 'the usage meter model'],
     ['src/ui/ReviewCard.tsx', 'the review card'],
     ['src/ui/alerts-css.ts', "the toast's and the queue's CSS"],
+    ['src/ui/Profiles.tsx', 'Customize → Profiles (the adapters plan, Task B4)'],
   ];
   it.each(lazy)('keeps %s (%s) out of the main bundle', (id) => {
     expect(m.modules.index).not.toContain(id);

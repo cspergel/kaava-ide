@@ -14,6 +14,7 @@ import type { Actions, Layout, Rect, Store } from '../state/store';
 import { Icon, type IconName } from './icons';
 import { Popover, rectOf, type CloseReason } from './Popover';
 import { timelineLink } from '../timeline';
+import { profilesLink } from '../profiles';
 
 interface Props {
   store: Store;
@@ -149,6 +150,13 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
         >
           <span class="lbl">Usage…</span>
           <span class="hint">{store.usage.state.value?.exact.on ? 'Exact limits on' : 'Exact limits off'}</span>
+        </button>
+      )}
+      {/* Launch profiles and their keys (FEATURE_PROFILES): their own chunk. */}
+      {profilesLink.on && (
+        <button type="button" role="menuitem" class="menu-row" data-opens="profiles" onClick={(e) => (store.overlay.value = { kind: 'profiles', anchor: rectOf(e.currentTarget) })}>
+          <span class="lbl">Profiles…</span>
+          <span class="hint">launch environments and keys</span>
         </button>
       )}
       {/* With a supervisor that keeps state: the one that remembers the tour was seen. */}

@@ -24,11 +24,11 @@ A template that "waits" can be read and its config copied, but a tab can't start
 1. **[Safe]** Open Customize → Profiles. Pick **New from template → DeepSeek**. Check that the variables are those above, and that the doc link opens DeepSeek's Claude Code page.
 2. **[Safe]** Set the key: paste your DeepSeek key once. The row then shows "set" and the date, never the key. Save the profile.
 3. **[Safe]** Make a template's base URL point at another host, and remove the token. Saving is refused: "Claude would send your Claude sign-in to this host".
-4. **[Costs]** Start a new Claude tab with the DeepSeek profile. The tab's chip names it. Ask one short question. DeepSeek answers and bills you.
-5. **[Safe]** Run `claude` in a plain tab with Your environment. It is your usual Claude, and the chip names no profile.
-6. **[Safe]** Set DeepSeek as the project's default. A new tab in that folder starts with it; choosing Your environment starts one without it.
+4. **[Costs]** In Profiles, press **New tab** on the DeepSeek row. The new tab's chip names DeepSeek. Ask one short question. DeepSeek answers and bills you.
+5. **[Safe]** Open a new Claude tab from the + menu as usual. It is your usual Claude, and the chip names no profile.
+6. **[Safe]** Press **Default here** on the DeepSeek row. Every new tab in that project now starts with DeepSeek, from the + menu too. Press it again to go back to Your environment.
 7. **[Costs]** End the DeepSeek tab and Resume it. It resumes with the DeepSeek profile. Delete the profile, and Resume asks which profile to use instead.
-8. **[Safe]** In a shell tab with the DeepSeek profile, accept the one-time warning, then run `$env:ANTHROPIC_AUTH_TOKEN`. The key shows on your screen. Close Kaava and reopen it: the saved screen shows `••••` where the key was.
+8. **[Safe]** Make a profile **For: Any tab** with one key variable (any test value of 8 characters or more), save it, and press **New tab**: a shell. Accept the one-time warning. Run `$env:<the variable>`. The key shows on your screen. Close Kaava and reopen it: the saved screen shows `•` for each character of the key.
 
 ## What to check
 - [ ] The key is never shown after it is set, anywhere in Kaava.
