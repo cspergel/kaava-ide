@@ -21,7 +21,7 @@ use std::collections::{HashMap, VecDeque};
 use kaava_ipc::{Child, ChildKind, ChildState, Folded, Lead, PlanCount, SpyState, ToolNow};
 use serde_json::Value;
 
-use super::tail::{Event, cap_line};
+use crate::agents::record::{Event, cap_line};
 
 /// The most children listed one by one.
 pub const DETAIL: usize = 64;

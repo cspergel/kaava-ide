@@ -13,6 +13,12 @@
 //! [`WorktreeHome`] is the binders' piece of the same seam (the binders plan, PB12).
 
 pub mod claude;
+// Claude's RFC 3339 timestamps, and the clock the radar, the usage and the plans read (neutral).
+pub mod clock;
+// The neutral records and tailer, and a transcript's tail window (the adapters plan, Task A2).
+pub mod record;
+pub mod tail;
+pub mod transcript;
 
 use std::path::{Path, PathBuf};
 
@@ -99,6 +105,12 @@ pub trait Adapter: Send + Sync + 'static {
     /// What the settled signals say by its recorded rule; `None` while they say nothing yet, or
     /// with no rule recorded (never a guess).
     fn phase(&self, facts: &Facts) -> Option<Phase>;
+    /// Conversation `conv`'s transcript under its folder `home`, `cwd` its last known folder (a
+    /// hint): `None` if there is none (or it keeps none).
+    fn transcript(&self, home: &Path, conv: &str, cwd: Option<&str>) -> Option<PathBuf>;
+    /// Its transcript's reading for conversation `conv`: lines into neutral events, for a
+    /// [`tail::Tail`] (`None`: its transcript is not read).
+    fn records(&self, conv: &str) -> Option<Box<dyn tail::RecordParser>>;
 }
 
 /// Every adapter, in the order they are asked.

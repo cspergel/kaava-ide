@@ -1,0 +1,425 @@
+== claude-sessions/bash-checks.jsonl (7c2e9a14-3b6d-4f80-a5c1-9d0e2f4b6a38)
+  events()=[ToolUse { id: "toolu_01MADEUPCHECKS0000000001", name: "PowerShell", target: Some("cd apps\\desktop; pnpm test; if ($?) { pnpm typecheck }"), sidechain: false, at: Some(1795687200000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000001", is_error: false, interrupted: false, sidechain: false, at: Some(1795687230000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPCHECKS0000000002", name: "Bash", target: Some("echo cargo test"), sidechain: false, at: Some(1795687260000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000002", is_error: false, interrupted: false, sidechain: false, at: Some(1795687261000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPCHECKS0000000003", name: "Bash", target: Some("cargo test 2>&1 | tail -3"), sidechain: false, at: Some(1795687320000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000003", is_error: false, interrupted: false, sidechain: false, at: Some(1795687360000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPCHECKS0000000004", name: "Bash", target: Some("pnpm build"), sidechain: false, at: Some(1795687380000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000004", is_error: false, interrupted: false, sidechain: false, at: Some(1795687381000), async_agent: None, agent: None }, TaskNotification { task_id: "bmadeup0000000004", tool_use_id: Some("toolu_01MADEUPCHECKS0000000004"), status: Some("failed"), at: Some(1795687440000) }, ToolUse { id: "toolu_01MADEUPCHECKS0000000005", name: "Bash", target: Some("cargo test -p made-up"), sidechain: false, at: Some(1795687500000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000005", is_error: true, interrupted: true, sidechain: false, at: Some(1795687520000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPCHECKS0000000006", name: "Bash", target: Some("go test ./..."), sidechain: false, at: Some(1795687560000), agent: None, todos: None }, ToolUse { id: "toolu_01MADEUPCHECKS0000000007", name: "Bash", target: Some("pnpm test"), sidechain: false, at: Some(1795687620000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000007", is_error: true, interrupted: false, sidechain: false, at: Some(1795687629000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPCHECKS0000000008", name: "Bash", target: Some("cargo build --release \\"), sidechain: false, at: Some(1795687680000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000008", is_error: false, interrupted: false, sidechain: false, at: Some(1795687710000), async_agent: None, agent: None }]
+  file_edits()=[]
+  prompts()=[Prompt { hash: 8934597903704758160, at: Some(1795687440000), queued: true }]
+  runs()=[Run { call: "toolu_01MADEUPCHECKS0000000001", kind: Build, runner: "pnpm typecheck", command: "cd apps\\desktop; pnpm test; if ($?) { pnpm typecheck }", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687200000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000001", kind: Tests, runner: "pnpm test", command: "cd apps\\desktop; pnpm test; if ($?) { pnpm typecheck }", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687200000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000001", kind: Build, runner: "pnpm typecheck", command: "cd apps\\desktop; pnpm test; if ($?) { pnpm typecheck }", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687200000), ended: Some(1795687230000), outcome: Outcome { state: Passed, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000001", kind: Tests, runner: "pnpm test", command: "cd apps\\desktop; pnpm test; if ($?) { pnpm typecheck }", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687200000), ended: Some(1795687230000), outcome: Outcome { state: Passed, passed: Some(12), failed: Some(0), total: Some(12) } }, Run { call: "toolu_01MADEUPCHECKS0000000003", kind: Tests, runner: "cargo test", command: "cargo test 2>&1 | tail -3", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687320000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000003", kind: Tests, runner: "cargo test", command: "cargo test 2>&1 | tail -3", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687320000), ended: Some(1795687360000), outcome: Outcome { state: Failed, passed: Some(4), failed: Some(1), total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000004", kind: Build, runner: "pnpm build", command: "pnpm build", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687380000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000004", kind: Build, runner: "pnpm build", command: "pnpm build", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687380000), ended: Some(1795687440000), outcome: Outcome { state: Failed, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000005", kind: Tests, runner: "cargo test", command: "cargo test -p made-up", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687500000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000005", kind: Tests, runner: "cargo test", command: "cargo test -p made-up", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687500000), ended: Some(1795687520000), outcome: Outcome { state: Finished, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000006", kind: Tests, runner: "go test", command: "go test ./...", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687560000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000007", kind: Tests, runner: "pnpm test", command: "pnpm test", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687620000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000007", kind: Tests, runner: "pnpm test", command: "pnpm test", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687620000), ended: Some(1795687629000), outcome: Outcome { state: Finished, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000008", kind: Build, runner: "cargo build", command: "cargo build --release \\", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687680000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000008", kind: Build, runner: "cargo build", command: "cargo build --release \\", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687680000), ended: Some(1795687710000), outcome: Outcome { state: Passed, passed: None, failed: None, total: None } }]
+  [whole] restarted=false usage_span=Some((0, 9808))
+  events=[ToolUse { id: "toolu_01MADEUPCHECKS0000000001", name: "PowerShell", target: Some("cd apps\\desktop; pnpm test; if ($?) { pnpm typecheck }"), sidechain: false, at: Some(1795687200000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000001", is_error: false, interrupted: false, sidechain: false, at: Some(1795687230000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPCHECKS0000000002", name: "Bash", target: Some("echo cargo test"), sidechain: false, at: Some(1795687260000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000002", is_error: false, interrupted: false, sidechain: false, at: Some(1795687261000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPCHECKS0000000003", name: "Bash", target: Some("cargo test 2>&1 | tail -3"), sidechain: false, at: Some(1795687320000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000003", is_error: false, interrupted: false, sidechain: false, at: Some(1795687360000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPCHECKS0000000004", name: "Bash", target: Some("pnpm build"), sidechain: false, at: Some(1795687380000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000004", is_error: false, interrupted: false, sidechain: false, at: Some(1795687381000), async_agent: None, agent: None }, TaskNotification { task_id: "bmadeup0000000004", tool_use_id: Some("toolu_01MADEUPCHECKS0000000004"), status: Some("failed"), at: Some(1795687440000) }, ToolUse { id: "toolu_01MADEUPCHECKS0000000005", name: "Bash", target: Some("cargo test -p made-up"), sidechain: false, at: Some(1795687500000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000005", is_error: true, interrupted: true, sidechain: false, at: Some(1795687520000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPCHECKS0000000006", name: "Bash", target: Some("go test ./..."), sidechain: false, at: Some(1795687560000), agent: None, todos: None }, ToolUse { id: "toolu_01MADEUPCHECKS0000000007", name: "Bash", target: Some("pnpm test"), sidechain: false, at: Some(1795687620000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000007", is_error: true, interrupted: false, sidechain: false, at: Some(1795687629000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPCHECKS0000000008", name: "Bash", target: Some("cargo build --release \\"), sidechain: false, at: Some(1795687680000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000008", is_error: false, interrupted: false, sidechain: false, at: Some(1795687710000), async_agent: None, agent: None }]
+  edits=[]
+  prompts=[Prompt { hash: 8934597903704758160, at: Some(1795687440000), queued: true }]
+  usage=[]
+  checks=[Run { call: "toolu_01MADEUPCHECKS0000000001", kind: Build, runner: "pnpm typecheck", command: "cd apps\\desktop; pnpm test; if ($?) { pnpm typecheck }", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687200000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000001", kind: Tests, runner: "pnpm test", command: "cd apps\\desktop; pnpm test; if ($?) { pnpm typecheck }", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687200000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000001", kind: Build, runner: "pnpm typecheck", command: "cd apps\\desktop; pnpm test; if ($?) { pnpm typecheck }", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687200000), ended: Some(1795687230000), outcome: Outcome { state: Passed, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000001", kind: Tests, runner: "pnpm test", command: "cd apps\\desktop; pnpm test; if ($?) { pnpm typecheck }", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687200000), ended: Some(1795687230000), outcome: Outcome { state: Passed, passed: Some(12), failed: Some(0), total: Some(12) } }, Run { call: "toolu_01MADEUPCHECKS0000000003", kind: Tests, runner: "cargo test", command: "cargo test 2>&1 | tail -3", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687320000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000003", kind: Tests, runner: "cargo test", command: "cargo test 2>&1 | tail -3", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687320000), ended: Some(1795687360000), outcome: Outcome { state: Failed, passed: Some(4), failed: Some(1), total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000004", kind: Build, runner: "pnpm build", command: "pnpm build", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687380000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000004", kind: Build, runner: "pnpm build", command: "pnpm build", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687380000), ended: Some(1795687440000), outcome: Outcome { state: Failed, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000005", kind: Tests, runner: "cargo test", command: "cargo test -p made-up", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687500000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000005", kind: Tests, runner: "cargo test", command: "cargo test -p made-up", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687500000), ended: Some(1795687520000), outcome: Outcome { state: Finished, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000006", kind: Tests, runner: "go test", command: "go test ./...", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687560000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000007", kind: Tests, runner: "pnpm test", command: "pnpm test", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687620000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000007", kind: Tests, runner: "pnpm test", command: "pnpm test", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687620000), ended: Some(1795687629000), outcome: Outcome { state: Finished, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000008", kind: Build, runner: "cargo build", command: "cargo build --release \\", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687680000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000008", kind: Build, runner: "cargo build", command: "cargo build --release \\", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687680000), ended: Some(1795687710000), outcome: Outcome { state: Passed, passed: None, failed: None, total: None } }]
+  counters reads=1 parsed=16 bytes=9808 usage_parsed=0
+  [first half] restarted=false usage_span=Some((0, 4547))
+  events=[ToolUse { id: "toolu_01MADEUPCHECKS0000000001", name: "PowerShell", target: Some("cd apps\\desktop; pnpm test; if ($?) { pnpm typecheck }"), sidechain: false, at: Some(1795687200000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000001", is_error: false, interrupted: false, sidechain: false, at: Some(1795687230000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPCHECKS0000000002", name: "Bash", target: Some("echo cargo test"), sidechain: false, at: Some(1795687260000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000002", is_error: false, interrupted: false, sidechain: false, at: Some(1795687261000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPCHECKS0000000003", name: "Bash", target: Some("cargo test 2>&1 | tail -3"), sidechain: false, at: Some(1795687320000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000003", is_error: false, interrupted: false, sidechain: false, at: Some(1795687360000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPCHECKS0000000004", name: "Bash", target: Some("pnpm build"), sidechain: false, at: Some(1795687380000), agent: None, todos: None }]
+  edits=[]
+  prompts=[]
+  usage=[]
+  checks=[Run { call: "toolu_01MADEUPCHECKS0000000001", kind: Build, runner: "pnpm typecheck", command: "cd apps\\desktop; pnpm test; if ($?) { pnpm typecheck }", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687200000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000001", kind: Tests, runner: "pnpm test", command: "cd apps\\desktop; pnpm test; if ($?) { pnpm typecheck }", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687200000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000001", kind: Build, runner: "pnpm typecheck", command: "cd apps\\desktop; pnpm test; if ($?) { pnpm typecheck }", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687200000), ended: Some(1795687230000), outcome: Outcome { state: Passed, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000001", kind: Tests, runner: "pnpm test", command: "cd apps\\desktop; pnpm test; if ($?) { pnpm typecheck }", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687200000), ended: Some(1795687230000), outcome: Outcome { state: Passed, passed: Some(12), failed: Some(0), total: Some(12) } }, Run { call: "toolu_01MADEUPCHECKS0000000003", kind: Tests, runner: "cargo test", command: "cargo test 2>&1 | tail -3", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687320000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000003", kind: Tests, runner: "cargo test", command: "cargo test 2>&1 | tail -3", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687320000), ended: Some(1795687360000), outcome: Outcome { state: Failed, passed: Some(4), failed: Some(1), total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000004", kind: Build, runner: "pnpm build", command: "pnpm build", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687380000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }]
+  [second half] restarted=false usage_span=Some((4547, 9808))
+  events=[ToolResult { id: "toolu_01MADEUPCHECKS0000000004", is_error: false, interrupted: false, sidechain: false, at: Some(1795687381000), async_agent: None, agent: None }, TaskNotification { task_id: "bmadeup0000000004", tool_use_id: Some("toolu_01MADEUPCHECKS0000000004"), status: Some("failed"), at: Some(1795687440000) }, ToolUse { id: "toolu_01MADEUPCHECKS0000000005", name: "Bash", target: Some("cargo test -p made-up"), sidechain: false, at: Some(1795687500000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000005", is_error: true, interrupted: true, sidechain: false, at: Some(1795687520000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPCHECKS0000000006", name: "Bash", target: Some("go test ./..."), sidechain: false, at: Some(1795687560000), agent: None, todos: None }, ToolUse { id: "toolu_01MADEUPCHECKS0000000007", name: "Bash", target: Some("pnpm test"), sidechain: false, at: Some(1795687620000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000007", is_error: true, interrupted: false, sidechain: false, at: Some(1795687629000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPCHECKS0000000008", name: "Bash", target: Some("cargo build --release \\"), sidechain: false, at: Some(1795687680000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPCHECKS0000000008", is_error: false, interrupted: false, sidechain: false, at: Some(1795687710000), async_agent: None, agent: None }]
+  edits=[]
+  prompts=[Prompt { hash: 8934597903704758160, at: Some(1795687440000), queued: true }]
+  usage=[]
+  checks=[Run { call: "toolu_01MADEUPCHECKS0000000004", kind: Build, runner: "pnpm build", command: "pnpm build", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687380000), ended: Some(1795687440000), outcome: Outcome { state: Failed, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000005", kind: Tests, runner: "cargo test", command: "cargo test -p made-up", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687500000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000005", kind: Tests, runner: "cargo test", command: "cargo test -p made-up", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687500000), ended: Some(1795687520000), outcome: Outcome { state: Finished, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000006", kind: Tests, runner: "go test", command: "go test ./...", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687560000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000007", kind: Tests, runner: "pnpm test", command: "pnpm test", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687620000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000007", kind: Tests, runner: "pnpm test", command: "pnpm test", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687620000), ended: Some(1795687629000), outcome: Outcome { state: Finished, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000008", kind: Build, runner: "cargo build", command: "cargo build --release \\", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687680000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPCHECKS0000000008", kind: Build, runner: "cargo build", command: "cargo build --release \\", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795687680000), ended: Some(1795687710000), outcome: Outcome { state: Passed, passed: None, failed: None, total: None } }]
+  counters reads=2 parsed=16 bytes=9808 usage_parsed=0
+== claude-sessions/bash-result-failed.jsonl (5a1d3c2e-0b7f-4c3a-9e21-6f4d8b2a1c90)
+  events()=[ToolUse { id: "toolu_01MADEUPBASHFAIL000000001", name: "PowerShell", target: Some("cargo test -p kaava-supervisor"), sidechain: false, at: Some(1795654920000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPBASHFAIL000000001", is_error: true, interrupted: false, sidechain: false, at: Some(1795654950000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPBASHFAIL000000002", name: "Bash", target: Some("sleep 600"), sidechain: false, at: Some(1795654980000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPBASHFAIL000000002", is_error: true, interrupted: false, sidechain: false, at: Some(1795654982000), async_agent: None, agent: None }]
+  file_edits()=[]
+  prompts()=[]
+  runs()=[Run { call: "toolu_01MADEUPBASHFAIL000000001", kind: Tests, runner: "cargo test", command: "cargo test -p kaava-supervisor", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795654920000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPBASHFAIL000000001", kind: Tests, runner: "cargo test", command: "cargo test -p kaava-supervisor", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795654920000), ended: Some(1795654950000), outcome: Outcome { state: Failed, passed: Some(2), failed: Some(1), total: None } }]
+  [whole] restarted=false usage_span=Some((0, 2768))
+  events=[ToolUse { id: "toolu_01MADEUPBASHFAIL000000001", name: "PowerShell", target: Some("cargo test -p kaava-supervisor"), sidechain: false, at: Some(1795654920000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPBASHFAIL000000001", is_error: true, interrupted: false, sidechain: false, at: Some(1795654950000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPBASHFAIL000000002", name: "Bash", target: Some("sleep 600"), sidechain: false, at: Some(1795654980000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPBASHFAIL000000002", is_error: true, interrupted: false, sidechain: false, at: Some(1795654982000), async_agent: None, agent: None }]
+  edits=[]
+  prompts=[]
+  usage=[]
+  checks=[Run { call: "toolu_01MADEUPBASHFAIL000000001", kind: Tests, runner: "cargo test", command: "cargo test -p kaava-supervisor", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795654920000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPBASHFAIL000000001", kind: Tests, runner: "cargo test", command: "cargo test -p kaava-supervisor", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795654920000), ended: Some(1795654950000), outcome: Outcome { state: Failed, passed: Some(2), failed: Some(1), total: None } }]
+  counters reads=1 parsed=4 bytes=2768 usage_parsed=0
+  [first half] restarted=false usage_span=Some((0, 615))
+  events=[ToolUse { id: "toolu_01MADEUPBASHFAIL000000001", name: "PowerShell", target: Some("cargo test -p kaava-supervisor"), sidechain: false, at: Some(1795654920000), agent: None, todos: None }]
+  edits=[]
+  prompts=[]
+  usage=[]
+  checks=[Run { call: "toolu_01MADEUPBASHFAIL000000001", kind: Tests, runner: "cargo test", command: "cargo test -p kaava-supervisor", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795654920000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }]
+  [second half] restarted=false usage_span=Some((615, 2768))
+  events=[ToolResult { id: "toolu_01MADEUPBASHFAIL000000001", is_error: true, interrupted: false, sidechain: false, at: Some(1795654950000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPBASHFAIL000000002", name: "Bash", target: Some("sleep 600"), sidechain: false, at: Some(1795654980000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPBASHFAIL000000002", is_error: true, interrupted: false, sidechain: false, at: Some(1795654982000), async_agent: None, agent: None }]
+  edits=[]
+  prompts=[]
+  usage=[]
+  checks=[Run { call: "toolu_01MADEUPBASHFAIL000000001", kind: Tests, runner: "cargo test", command: "cargo test -p kaava-supervisor", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795654920000), ended: Some(1795654950000), outcome: Outcome { state: Failed, passed: Some(2), failed: Some(1), total: None } }]
+  counters reads=2 parsed=4 bytes=2768 usage_parsed=0
+== claude-sessions/bash-result-ok.jsonl (5a1d3c2e-0b7f-4c3a-9e21-6f4d8b2a1c90)
+  events()=[ToolUse { id: "toolu_01MADEUPBASHOK00000000001", name: "Bash", target: Some("cargo test -p kaava-ipc"), sidechain: false, at: Some(1795654800000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPBASHOK00000000001", is_error: false, interrupted: false, sidechain: false, at: Some(1795654805000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPBASHOK00000000002", name: "Bash", target: Some("pnpm test"), sidechain: false, at: Some(1795654810000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPBASHOK00000000002", is_error: false, interrupted: false, sidechain: false, at: Some(1795654860000), async_agent: None, agent: None }]
+  file_edits()=[]
+  prompts()=[]
+  runs()=[Run { call: "toolu_01MADEUPBASHOK00000000001", kind: Tests, runner: "cargo test", command: "cargo test -p kaava-ipc", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795654800000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPBASHOK00000000001", kind: Tests, runner: "cargo test", command: "cargo test -p kaava-ipc", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795654800000), ended: Some(1795654805000), outcome: Outcome { state: Passed, passed: Some(3), failed: Some(0), total: None } }, Run { call: "toolu_01MADEUPBASHOK00000000002", kind: Tests, runner: "pnpm test", command: "pnpm test", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795654810000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPBASHOK00000000002", kind: Tests, runner: "pnpm test", command: "pnpm test", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795654810000), ended: Some(1795654860000), outcome: Outcome { state: Passed, passed: None, failed: None, total: None } }]
+  [whole] restarted=false usage_span=Some((0, 3239))
+  events=[ToolUse { id: "toolu_01MADEUPBASHOK00000000001", name: "Bash", target: Some("cargo test -p kaava-ipc"), sidechain: false, at: Some(1795654800000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPBASHOK00000000001", is_error: false, interrupted: false, sidechain: false, at: Some(1795654805000), async_agent: None, agent: None }, ToolUse { id: "toolu_01MADEUPBASHOK00000000002", name: "Bash", target: Some("pnpm test"), sidechain: false, at: Some(1795654810000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPBASHOK00000000002", is_error: false, interrupted: false, sidechain: false, at: Some(1795654860000), async_agent: None, agent: None }]
+  edits=[]
+  prompts=[]
+  usage=[]
+  checks=[Run { call: "toolu_01MADEUPBASHOK00000000001", kind: Tests, runner: "cargo test", command: "cargo test -p kaava-ipc", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795654800000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPBASHOK00000000001", kind: Tests, runner: "cargo test", command: "cargo test -p kaava-ipc", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795654800000), ended: Some(1795654805000), outcome: Outcome { state: Passed, passed: Some(3), failed: Some(0), total: None } }, Run { call: "toolu_01MADEUPBASHOK00000000002", kind: Tests, runner: "pnpm test", command: "pnpm test", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795654810000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPBASHOK00000000002", kind: Tests, runner: "pnpm test", command: "pnpm test", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795654810000), ended: Some(1795654860000), outcome: Outcome { state: Passed, passed: None, failed: None, total: None } }]
+  counters reads=1 parsed=4 bytes=3239 usage_parsed=0
+  [first half] restarted=false usage_span=Some((0, 1423))
+  events=[ToolUse { id: "toolu_01MADEUPBASHOK00000000001", name: "Bash", target: Some("cargo test -p kaava-ipc"), sidechain: false, at: Some(1795654800000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPBASHOK00000000001", is_error: false, interrupted: false, sidechain: false, at: Some(1795654805000), async_agent: None, agent: None }]
+  edits=[]
+  prompts=[]
+  usage=[]
+  checks=[Run { call: "toolu_01MADEUPBASHOK00000000001", kind: Tests, runner: "cargo test", command: "cargo test -p kaava-ipc", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795654800000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPBASHOK00000000001", kind: Tests, runner: "cargo test", command: "cargo test -p kaava-ipc", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795654800000), ended: Some(1795654805000), outcome: Outcome { state: Passed, passed: Some(3), failed: Some(0), total: None } }]
+  [second half] restarted=false usage_span=Some((1423, 3239))
+  events=[ToolUse { id: "toolu_01MADEUPBASHOK00000000002", name: "Bash", target: Some("pnpm test"), sidechain: false, at: Some(1795654810000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPBASHOK00000000002", is_error: false, interrupted: false, sidechain: false, at: Some(1795654860000), async_agent: None, agent: None }]
+  edits=[]
+  prompts=[]
+  usage=[]
+  checks=[Run { call: "toolu_01MADEUPBASHOK00000000002", kind: Tests, runner: "pnpm test", command: "pnpm test", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795654810000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPBASHOK00000000002", kind: Tests, runner: "pnpm test", command: "pnpm test", cwd: Some("C:\\Users\\USER\\scratch\\s"), started: Some(1795654810000), ended: Some(1795654860000), outcome: Outcome { state: Passed, passed: None, failed: None, total: None } }]
+  counters reads=2 parsed=4 bytes=3239 usage_parsed=0
+== claude-sessions/clear-then-killed-mid-tool.jsonl (475f712f-ca6b-429a-b5e9-acf779222fa9)
+  events()=[ToolUse { id: "toolu_01CT17tpL7XcgsXc3mFTpceN", name: "PowerShell", target: Some("ping -n 30 127.0.0.1"), sidechain: false, at: Some(1795579076771), agent: None, todos: None }]
+  file_edits()=[]
+  prompts()=[Prompt { hash: 13324547274941222326, at: Some(1795579052391), queued: false }, Prompt { hash: 15928546057146424052, at: Some(1795579073583), queued: false }]
+  runs()=[]
+  [whole] restarted=false usage_span=Some((0, 4198))
+  events=[ToolUse { id: "toolu_01CT17tpL7XcgsXc3mFTpceN", name: "PowerShell", target: Some("ping -n 30 127.0.0.1"), sidechain: false, at: Some(1795579076771), agent: None, todos: None }]
+  edits=[]
+  prompts=[Prompt { hash: 13324547274941222326, at: Some(1795579052391), queued: false }, Prompt { hash: 15928546057146424052, at: Some(1795579073583), queued: false }]
+  usage=[]
+  checks=[]
+  counters reads=1 parsed=6 bytes=4198 usage_parsed=1
+  [first half] restarted=false usage_span=Some((0, 1816))
+  events=[]
+  edits=[]
+  prompts=[Prompt { hash: 13324547274941222326, at: Some(1795579052391), queued: false }]
+  usage=[]
+  checks=[]
+  [second half] restarted=false usage_span=Some((1816, 4198))
+  events=[ToolUse { id: "toolu_01CT17tpL7XcgsXc3mFTpceN", name: "PowerShell", target: Some("ping -n 30 127.0.0.1"), sidechain: false, at: Some(1795579076771), agent: None, todos: None }]
+  edits=[]
+  prompts=[Prompt { hash: 15928546057146424052, at: Some(1795579073583), queued: false }]
+  usage=[]
+  checks=[]
+  counters reads=2 parsed=6 bytes=4198 usage_parsed=1
+== claude-sessions/forked.jsonl (2488c0af-87b6-4c99-9c91-69d76b18fc88)
+  events()=[]
+  file_edits()=[]
+  prompts()=[Prompt { hash: 51762220623034192, at: Some(1795579260381), queued: true }]
+  runs()=[]
+  [whole] restarted=false usage_span=Some((0, 1455))
+  events=[]
+  edits=[]
+  prompts=[Prompt { hash: 51762220623034192, at: Some(1795579260381), queued: true }]
+  usage=[Fork { session: "2488c0af-87b6-4c99-9c91-69d76b18fc88", parent: "475f712f-ca6b-429a-b5e9-acf779222fa9" }]
+  checks=[]
+  counters reads=1 parsed=4 bytes=1455 usage_parsed=1
+  [first half] restarted=false usage_span=Some((0, 586))
+  events=[]
+  edits=[]
+  prompts=[]
+  usage=[Fork { session: "2488c0af-87b6-4c99-9c91-69d76b18fc88", parent: "475f712f-ca6b-429a-b5e9-acf779222fa9" }]
+  checks=[]
+  [second half] restarted=false usage_span=Some((586, 1455))
+  events=[]
+  edits=[]
+  prompts=[Prompt { hash: 51762220623034192, at: Some(1795579260381), queued: true }]
+  usage=[]
+  checks=[]
+  counters reads=2 parsed=4 bytes=1455 usage_parsed=1
+== claude-sessions/limit-hit.jsonl (8d0b7e52-1c94-4a3f-b6e2-5f9a0c3d1e74)
+  events()=[]
+  file_edits()=[]
+  prompts()=[Prompt { hash: 16607418084144644046, at: Some(1795702200000), queued: false }, Prompt { hash: 16607418084144644046, at: Some(1795702800000), queued: false }, Prompt { hash: 16607418084144644046, at: Some(1795703100000), queued: false }]
+  runs()=[]
+  [whole] restarted=false usage_span=Some((0, 6455))
+  events=[]
+  edits=[]
+  prompts=[Prompt { hash: 16607418084144644046, at: Some(1795702200000), queued: false }, Prompt { hash: 16607418084144644046, at: Some(1795702800000), queued: false }, Prompt { hash: 16607418084144644046, at: Some(1795703100000), queued: false }]
+  usage=[Usage(Usage { session: "8d0b7e52-1c94-4a3f-b6e2-5f9a0c3d1e74", message_id: "msg_01MADEUPLIMITF00000001", request_id: Some("req_01MADEUPREQF0000000001"), model: "claude-opus-5-5", at_ms: 1795702206000, entry: Cli, sidechain: false, tokens: Tokens { input: 10, output: 300, cache_write_5m: 0, cache_write_1h: 2000, cache_read: 40000 } }), Hit(Hit { session: "8d0b7e52-1c94-4a3f-b6e2-5f9a0c3d1e74", at_ms: 1795702802000, window: "seven_day_overage_included", resets_at_s: Some(1796029200) })]
+  checks=[]
+  counters reads=1 parsed=3 bytes=6455 usage_parsed=4
+  [first half] restarted=false usage_span=Some((0, 2174))
+  events=[]
+  edits=[]
+  prompts=[Prompt { hash: 16607418084144644046, at: Some(1795702200000), queued: false }, Prompt { hash: 16607418084144644046, at: Some(1795702800000), queued: false }]
+  usage=[Usage(Usage { session: "8d0b7e52-1c94-4a3f-b6e2-5f9a0c3d1e74", message_id: "msg_01MADEUPLIMITF00000001", request_id: Some("req_01MADEUPREQF0000000001"), model: "claude-opus-5-5", at_ms: 1795702206000, entry: Cli, sidechain: false, tokens: Tokens { input: 10, output: 300, cache_write_5m: 0, cache_write_1h: 2000, cache_read: 40000 } })]
+  checks=[]
+  [second half] restarted=false usage_span=Some((2174, 6455))
+  events=[]
+  edits=[]
+  prompts=[Prompt { hash: 16607418084144644046, at: Some(1795703100000), queued: false }]
+  usage=[Hit(Hit { session: "8d0b7e52-1c94-4a3f-b6e2-5f9a0c3d1e74", at_ms: 1795702802000, window: "seven_day_overage_included", resets_at_s: Some(1796029200) })]
+  checks=[]
+  counters reads=2 parsed=3 bytes=6455 usage_parsed=4
+== claude-sessions/permission-denied.jsonl (917e8226-72f4-4aad-be86-7c89bcfddeec)
+  events()=[ToolUse { id: "toolu_01Has12o9VqTUB4PYwzEeVoA", name: "Write", target: Some("C:\\Users\\USER\\scratch\\a\\perm.txt"), sidechain: false, at: Some(1795579984985), agent: None, todos: None }, ToolResult { id: "toolu_01Has12o9VqTUB4PYwzEeVoA", is_error: true, interrupted: false, sidechain: false, at: Some(1795580000620), async_agent: None, agent: None }]
+  file_edits()=[FileEdit { id: Some("toolu_01Has12o9VqTUB4PYwzEeVoA"), path: "C:\\Users\\USER\\scratch\\a\\perm.txt", cwd: Some("C:\\Users\\USER\\scratch\\a"), sidechain: false, at: Some(1795579984985) }]
+  prompts()=[Prompt { hash: 2684685269487521106, at: Some(1795579981376), queued: false }, Prompt { hash: 10153275301875536554, at: Some(1795580000621), queued: false }]
+  runs()=[]
+  [whole] restarted=false usage_span=Some((0, 3722))
+  events=[ToolUse { id: "toolu_01Has12o9VqTUB4PYwzEeVoA", name: "Write", target: Some("C:\\Users\\USER\\scratch\\a\\perm.txt"), sidechain: false, at: Some(1795579984985), agent: None, todos: None }, ToolResult { id: "toolu_01Has12o9VqTUB4PYwzEeVoA", is_error: true, interrupted: false, sidechain: false, at: Some(1795580000620), async_agent: None, agent: None }]
+  edits=[FileEdit { id: Some("toolu_01Has12o9VqTUB4PYwzEeVoA"), path: "C:\\Users\\USER\\scratch\\a\\perm.txt", cwd: Some("C:\\Users\\USER\\scratch\\a"), sidechain: false, at: Some(1795579984985) }]
+  prompts=[Prompt { hash: 2684685269487521106, at: Some(1795579981376), queued: false }, Prompt { hash: 10153275301875536554, at: Some(1795580000621), queued: false }]
+  usage=[]
+  checks=[]
+  counters reads=1 parsed=4 bytes=3722 usage_parsed=0
+  [first half] restarted=false usage_span=Some((0, 1309))
+  events=[]
+  edits=[]
+  prompts=[Prompt { hash: 2684685269487521106, at: Some(1795579981376), queued: false }]
+  usage=[]
+  checks=[]
+  [second half] restarted=false usage_span=Some((1309, 3722))
+  events=[ToolUse { id: "toolu_01Has12o9VqTUB4PYwzEeVoA", name: "Write", target: Some("C:\\Users\\USER\\scratch\\a\\perm.txt"), sidechain: false, at: Some(1795579984985), agent: None, todos: None }, ToolResult { id: "toolu_01Has12o9VqTUB4PYwzEeVoA", is_error: true, interrupted: false, sidechain: false, at: Some(1795580000620), async_agent: None, agent: None }]
+  edits=[FileEdit { id: Some("toolu_01Has12o9VqTUB4PYwzEeVoA"), path: "C:\\Users\\USER\\scratch\\a\\perm.txt", cwd: Some("C:\\Users\\USER\\scratch\\a"), sidechain: false, at: Some(1795579984985) }]
+  prompts=[Prompt { hash: 10153275301875536554, at: Some(1795580000621), queued: false }]
+  usage=[]
+  checks=[]
+  counters reads=2 parsed=4 bytes=3722 usage_parsed=0
+== claude-sessions/plugin-sdk-noise.jsonl (ff2a0f5f-7243-4497-aea1-9e06b7773326)
+  events()=[]
+  file_edits()=[]
+  prompts()=[Prompt { hash: 9602022653948084667, at: Some(1795578971652), queued: false }]
+  runs()=[]
+  [whole] restarted=false usage_span=Some((0, 944))
+  events=[]
+  edits=[]
+  prompts=[Prompt { hash: 9602022653948084667, at: Some(1795578971652), queued: false }]
+  usage=[]
+  checks=[]
+  counters reads=1 parsed=2 bytes=944 usage_parsed=0
+  [first half] restarted=false usage_span=Some((0, 146))
+  events=[]
+  edits=[]
+  prompts=[]
+  usage=[]
+  checks=[]
+  [second half] restarted=false usage_span=Some((146, 944))
+  events=[]
+  edits=[]
+  prompts=[Prompt { hash: 9602022653948084667, at: Some(1795578971652), queued: false }]
+  usage=[]
+  checks=[]
+  counters reads=2 parsed=2 bytes=944 usage_parsed=0
+== claude-sessions/resumed-after-kill.jsonl (475f712f-ca6b-429a-b5e9-acf779222fa9)
+  events()=[ToolResult { id: "toolu_01CT17tpL7XcgsXc3mFTpceN", is_error: true, interrupted: true, sidechain: false, at: Some(1795579121918), async_agent: None, agent: None }]
+  file_edits()=[]
+  prompts()=[Prompt { hash: 1632685263582284339, at: Some(1795579148225), queued: false }, Prompt { hash: 51762220623034192, at: Some(1795579331017), queued: true }, Prompt { hash: 16990472526046348540, at: Some(1795579331116), queued: false }]
+  runs()=[]
+  [whole] restarted=false usage_span=Some((0, 7072))
+  events=[ToolResult { id: "toolu_01CT17tpL7XcgsXc3mFTpceN", is_error: true, interrupted: true, sidechain: false, at: Some(1795579121918), async_agent: None, agent: None }]
+  edits=[]
+  prompts=[Prompt { hash: 1632685263582284339, at: Some(1795579148225), queued: false }, Prompt { hash: 51762220623034192, at: Some(1795579331017), queued: true }, Prompt { hash: 16990472526046348540, at: Some(1795579331116), queued: false }]
+  usage=[]
+  checks=[]
+  counters reads=1 parsed=7 bytes=7072 usage_parsed=2
+  [first half] restarted=false usage_span=Some((0, 3534))
+  events=[ToolResult { id: "toolu_01CT17tpL7XcgsXc3mFTpceN", is_error: true, interrupted: true, sidechain: false, at: Some(1795579121918), async_agent: None, agent: None }]
+  edits=[]
+  prompts=[Prompt { hash: 1632685263582284339, at: Some(1795579148225), queued: false }]
+  usage=[]
+  checks=[]
+  [second half] restarted=false usage_span=Some((3534, 7072))
+  events=[]
+  edits=[]
+  prompts=[Prompt { hash: 51762220623034192, at: Some(1795579331017), queued: true }, Prompt { hash: 16990472526046348540, at: Some(1795579331116), queued: false }]
+  usage=[]
+  checks=[]
+  counters reads=2 parsed=7 bytes=7072 usage_parsed=2
+== claude-sessions/sdk-background-usage-2.0.77.jsonl (e9b14d27-63a0-4c8f-a5d2-7f0c18e3b946)
+  events()=[ToolUse { id: "toolu_01MADEUPUSAGE0000000000003", name: "Task", target: Some("[made-up]"), sidechain: false, at: Some(1795687383000), agent: Some(AgentCall { description: Some("[made-up]"), subagent_type: None }), todos: None }]
+  file_edits()=[]
+  prompts()=[Prompt { hash: 1099844787824067642, at: Some(1795687380000), queued: false }]
+  runs()=[]
+  [whole] restarted=false usage_span=Some((0, 3413))
+  events=[ToolUse { id: "toolu_01MADEUPUSAGE0000000000003", name: "Task", target: Some("[made-up]"), sidechain: false, at: Some(1795687383000), agent: Some(AgentCall { description: Some("[made-up]"), subagent_type: None }), todos: None }]
+  edits=[]
+  prompts=[Prompt { hash: 1099844787824067642, at: Some(1795687380000), queued: false }]
+  usage=[Usage(Usage { session: "e9b14d27-63a0-4c8f-a5d2-7f0c18e3b946", message_id: "msg_01MADEUPOLDJ0000000001", request_id: Some("req_01MADEUPREQJ0000000001"), model: "claude-haiku-4-5-20251001", at_ms: 1795687382000, entry: Sdk, sidechain: false, tokens: Tokens { input: 1200, output: 60, cache_write_5m: 0, cache_write_1h: 0, cache_read: 0 } }), Usage(Usage { session: "e9b14d27-63a0-4c8f-a5d2-7f0c18e3b946", message_id: "msg_01MADEUPOLDJ0000000001", request_id: Some("req_01MADEUPREQJ0000000001"), model: "claude-haiku-4-5-20251001", at_ms: 1795687383000, entry: Sdk, sidechain: false, tokens: Tokens { input: 1200, output: 60, cache_write_5m: 0, cache_write_1h: 0, cache_read: 0 } }), Usage(Usage { session: "e9b14d27-63a0-4c8f-a5d2-7f0c18e3b946", message_id: "msg_01MADEUPOLDK0000000001", request_id: Some("req_01MADEUPREQK0000000001"), model: "claude-haiku-4-5-20251001", at_ms: 1795687389000, entry: Sdk, sidechain: true, tokens: Tokens { input: 900, output: 45, cache_write_5m: 0, cache_write_1h: 0, cache_read: 0 } })]
+  checks=[]
+  counters reads=1 parsed=3 bytes=3413 usage_parsed=3
+  [first half] restarted=false usage_span=Some((0, 1190))
+  events=[]
+  edits=[]
+  prompts=[Prompt { hash: 1099844787824067642, at: Some(1795687380000), queued: false }]
+  usage=[Usage(Usage { session: "e9b14d27-63a0-4c8f-a5d2-7f0c18e3b946", message_id: "msg_01MADEUPOLDJ0000000001", request_id: Some("req_01MADEUPREQJ0000000001"), model: "claude-haiku-4-5-20251001", at_ms: 1795687382000, entry: Sdk, sidechain: false, tokens: Tokens { input: 1200, output: 60, cache_write_5m: 0, cache_write_1h: 0, cache_read: 0 } })]
+  checks=[]
+  [second half] restarted=false usage_span=Some((1190, 3413))
+  events=[ToolUse { id: "toolu_01MADEUPUSAGE0000000000003", name: "Task", target: Some("[made-up]"), sidechain: false, at: Some(1795687383000), agent: Some(AgentCall { description: Some("[made-up]"), subagent_type: None }), todos: None }]
+  edits=[]
+  prompts=[]
+  usage=[Usage(Usage { session: "e9b14d27-63a0-4c8f-a5d2-7f0c18e3b946", message_id: "msg_01MADEUPOLDJ0000000001", request_id: Some("req_01MADEUPREQJ0000000001"), model: "claude-haiku-4-5-20251001", at_ms: 1795687383000, entry: Sdk, sidechain: false, tokens: Tokens { input: 1200, output: 60, cache_write_5m: 0, cache_write_1h: 0, cache_read: 0 } }), Usage(Usage { session: "e9b14d27-63a0-4c8f-a5d2-7f0c18e3b946", message_id: "msg_01MADEUPOLDK0000000001", request_id: Some("req_01MADEUPREQK0000000001"), model: "claude-haiku-4-5-20251001", at_ms: 1795687389000, entry: Sdk, sidechain: true, tokens: Tokens { input: 900, output: 45, cache_write_5m: 0, cache_write_1h: 0, cache_read: 0 } })]
+  checks=[]
+  counters reads=2 parsed=3 bytes=3413 usage_parsed=3
+== claude-sessions/sdk-background-usage.jsonl (c47e1d08-9a2b-4e65-8f3c-1b7d0e9a2c56)
+  events()=[]
+  file_edits()=[]
+  prompts()=[Prompt { hash: 1099844787824067642, at: Some(1795687320000), queued: false }, Prompt { hash: 1099844787824067642, at: Some(1795687340000), queued: false }]
+  runs()=[]
+  [whole] restarted=false usage_span=Some((0, 5110))
+  events=[]
+  edits=[]
+  prompts=[Prompt { hash: 1099844787824067642, at: Some(1795687320000), queued: false }, Prompt { hash: 1099844787824067642, at: Some(1795687340000), queued: false }]
+  usage=[Usage(Usage { session: "c47e1d08-9a2b-4e65-8f3c-1b7d0e9a2c56", message_id: "msg_01MADEUPSDKG0000000001", request_id: Some("req_01MADEUPREQH0000000001"), model: "claude-opus-5-5", at_ms: 1795687324000, entry: Sdk, sidechain: false, tokens: Tokens { input: 3, output: 150, cache_write_5m: 5200, cache_write_1h: 0, cache_read: 0 } }), Usage(Usage { session: "c47e1d08-9a2b-4e65-8f3c-1b7d0e9a2c56", message_id: "msg_01MADEUPSDKG0000000001", request_id: Some("req_01MADEUPREQH0000000001"), model: "claude-opus-5-5", at_ms: 1795687325000, entry: Sdk, sidechain: false, tokens: Tokens { input: 3, output: 150, cache_write_5m: 5200, cache_write_1h: 0, cache_read: 0 } }), Usage(Usage { session: "c47e1d08-9a2b-4e65-8f3c-1b7d0e9a2c56", message_id: "msg_01MADEUPSDKH0000000001", request_id: Some("req_01MADEUPREQI0000000001"), model: "claude-opus-5-5", at_ms: 1795687344000, entry: Sdk, sidechain: false, tokens: Tokens { input: 2, output: 90, cache_write_5m: 400, cache_write_1h: 0, cache_read: 5200 } })]
+  checks=[]
+  counters reads=1 parsed=2 bytes=5110 usage_parsed=3
+  [first half] restarted=false usage_span=Some((0, 1833))
+  events=[]
+  edits=[]
+  prompts=[Prompt { hash: 1099844787824067642, at: Some(1795687320000), queued: false }]
+  usage=[Usage(Usage { session: "c47e1d08-9a2b-4e65-8f3c-1b7d0e9a2c56", message_id: "msg_01MADEUPSDKG0000000001", request_id: Some("req_01MADEUPREQH0000000001"), model: "claude-opus-5-5", at_ms: 1795687324000, entry: Sdk, sidechain: false, tokens: Tokens { input: 3, output: 150, cache_write_5m: 5200, cache_write_1h: 0, cache_read: 0 } })]
+  checks=[]
+  [second half] restarted=false usage_span=Some((1833, 5110))
+  events=[]
+  edits=[]
+  prompts=[Prompt { hash: 1099844787824067642, at: Some(1795687340000), queued: false }]
+  usage=[Usage(Usage { session: "c47e1d08-9a2b-4e65-8f3c-1b7d0e9a2c56", message_id: "msg_01MADEUPSDKG0000000001", request_id: Some("req_01MADEUPREQH0000000001"), model: "claude-opus-5-5", at_ms: 1795687325000, entry: Sdk, sidechain: false, tokens: Tokens { input: 3, output: 150, cache_write_5m: 5200, cache_write_1h: 0, cache_read: 0 } }), Usage(Usage { session: "c47e1d08-9a2b-4e65-8f3c-1b7d0e9a2c56", message_id: "msg_01MADEUPSDKH0000000001", request_id: Some("req_01MADEUPREQI0000000001"), model: "claude-opus-5-5", at_ms: 1795687344000, entry: Sdk, sidechain: false, tokens: Tokens { input: 2, output: 90, cache_write_5m: 400, cache_write_1h: 0, cache_read: 5200 } })]
+  checks=[]
+  counters reads=2 parsed=2 bytes=5110 usage_parsed=3
+== claude-sessions/subagent-foreground.jsonl (5a1d3c2e-0b7f-4c3a-9e21-6f4d8b2a1c90)
+  events()=[ToolUse { id: "toolu_01MADEUPAGENTFG0000000001", name: "Agent", target: Some("Look for the reader's callers"), sidechain: false, at: Some(1795655400000), agent: Some(AgentCall { description: Some("Look for the reader's callers"), subagent_type: Some("Explore") }), todos: None }, ToolResult { id: "toolu_01MADEUPAGENTFG0000000001", is_error: false, interrupted: false, sidechain: false, at: Some(1795655490000), async_agent: None, agent: Some(("amadeup0000000001", Some("completed"))) }, ToolUse { id: "toolu_01MADEUPAGENTBG0000000001", name: "Agent", target: Some("Run the slow tests"), sidechain: false, at: Some(1795655520000), agent: Some(AgentCall { description: Some("Run the slow tests"), subagent_type: Some("general-purpose") }), todos: None }, ToolResult { id: "toolu_01MADEUPAGENTBG0000000001", is_error: false, interrupted: false, sidechain: false, at: Some(1795655521000), async_agent: Some("bmadeup0000000002"), agent: None }, TaskNotification { task_id: "bmadeup0000000002", tool_use_id: Some("toolu_01MADEUPAGENTBG0000000001"), status: Some("killed"), at: Some(1795656000000) }, TaskNotification { task_id: "bmadeup0000000002", tool_use_id: Some("toolu_01MADEUPAGENTBG0000000001"), status: Some("killed"), at: Some(1795656000600) }]
+  file_edits()=[]
+  prompts()=[Prompt { hash: 2155698535754449835, at: Some(1795656000000), queued: true }, Prompt { hash: 5561155917543498981, at: Some(1795656060000), queued: false }]
+  runs()=[]
+  [whole] restarted=false usage_span=Some((0, 5299))
+  events=[ToolUse { id: "toolu_01MADEUPAGENTFG0000000001", name: "Agent", target: Some("Look for the reader's callers"), sidechain: false, at: Some(1795655400000), agent: Some(AgentCall { description: Some("Look for the reader's callers"), subagent_type: Some("Explore") }), todos: None }, ToolResult { id: "toolu_01MADEUPAGENTFG0000000001", is_error: false, interrupted: false, sidechain: false, at: Some(1795655490000), async_agent: None, agent: Some(("amadeup0000000001", Some("completed"))) }, ToolUse { id: "toolu_01MADEUPAGENTBG0000000001", name: "Agent", target: Some("Run the slow tests"), sidechain: false, at: Some(1795655520000), agent: Some(AgentCall { description: Some("Run the slow tests"), subagent_type: Some("general-purpose") }), todos: None }, ToolResult { id: "toolu_01MADEUPAGENTBG0000000001", is_error: false, interrupted: false, sidechain: false, at: Some(1795655521000), async_agent: Some("bmadeup0000000002"), agent: None }, TaskNotification { task_id: "bmadeup0000000002", tool_use_id: Some("toolu_01MADEUPAGENTBG0000000001"), status: Some("killed"), at: Some(1795656000000) }, TaskNotification { task_id: "bmadeup0000000002", tool_use_id: Some("toolu_01MADEUPAGENTBG0000000001"), status: Some("killed"), at: Some(1795656000600) }]
+  edits=[]
+  prompts=[Prompt { hash: 2155698535754449835, at: Some(1795656000000), queued: true }, Prompt { hash: 5561155917543498981, at: Some(1795656060000), queued: false }]
+  usage=[]
+  checks=[]
+  counters reads=1 parsed=8 bytes=5299 usage_parsed=1
+  [first half] restarted=false usage_span=Some((0, 2395))
+  events=[ToolUse { id: "toolu_01MADEUPAGENTFG0000000001", name: "Agent", target: Some("Look for the reader's callers"), sidechain: false, at: Some(1795655400000), agent: Some(AgentCall { description: Some("Look for the reader's callers"), subagent_type: Some("Explore") }), todos: None }, ToolResult { id: "toolu_01MADEUPAGENTFG0000000001", is_error: false, interrupted: false, sidechain: false, at: Some(1795655490000), async_agent: None, agent: Some(("amadeup0000000001", Some("completed"))) }, ToolUse { id: "toolu_01MADEUPAGENTBG0000000001", name: "Agent", target: Some("Run the slow tests"), sidechain: false, at: Some(1795655520000), agent: Some(AgentCall { description: Some("Run the slow tests"), subagent_type: Some("general-purpose") }), todos: None }]
+  edits=[]
+  prompts=[]
+  usage=[]
+  checks=[]
+  [second half] restarted=false usage_span=Some((2395, 5299))
+  events=[ToolResult { id: "toolu_01MADEUPAGENTBG0000000001", is_error: false, interrupted: false, sidechain: false, at: Some(1795655521000), async_agent: Some("bmadeup0000000002"), agent: None }, TaskNotification { task_id: "bmadeup0000000002", tool_use_id: Some("toolu_01MADEUPAGENTBG0000000001"), status: Some("killed"), at: Some(1795656000000) }, TaskNotification { task_id: "bmadeup0000000002", tool_use_id: Some("toolu_01MADEUPAGENTBG0000000001"), status: Some("killed"), at: Some(1795656000600) }]
+  edits=[]
+  prompts=[Prompt { hash: 2155698535754449835, at: Some(1795656000000), queued: true }, Prompt { hash: 5561155917543498981, at: Some(1795656060000), queued: false }]
+  usage=[]
+  checks=[]
+  counters reads=2 parsed=8 bytes=5299 usage_parsed=1
+== claude-sessions/subagent-sidechain.jsonl (12defb8e-6b59-489a-a48b-d928938494d6)
+  events()=[ToolUse { id: "toolu_01SfFxaTQ92gVbnpMXFJc1LK", name: "SubagentHandback", target: None, sidechain: true, at: Some(1795579550572), agent: None, todos: None }, ToolResult { id: "toolu_01SfFxaTQ92gVbnpMXFJc1LK", is_error: false, interrupted: false, sidechain: true, at: Some(1795579551188), async_agent: None, agent: None }]
+  file_edits()=[]
+  prompts()=[]
+  runs()=[]
+  [whole] restarted=false usage_span=Some((0, 3151))
+  events=[ToolUse { id: "toolu_01SfFxaTQ92gVbnpMXFJc1LK", name: "SubagentHandback", target: None, sidechain: true, at: Some(1795579550572), agent: None, todos: None }, ToolResult { id: "toolu_01SfFxaTQ92gVbnpMXFJc1LK", is_error: false, interrupted: false, sidechain: true, at: Some(1795579551188), async_agent: None, agent: None }]
+  edits=[]
+  prompts=[]
+  usage=[]
+  checks=[]
+  counters reads=1 parsed=5 bytes=3151 usage_parsed=0
+  [first half] restarted=false usage_span=Some((0, 1115))
+  events=[]
+  edits=[]
+  prompts=[]
+  usage=[]
+  checks=[]
+  [second half] restarted=false usage_span=Some((1115, 3151))
+  events=[ToolUse { id: "toolu_01SfFxaTQ92gVbnpMXFJc1LK", name: "SubagentHandback", target: None, sidechain: true, at: Some(1795579550572), agent: None, todos: None }, ToolResult { id: "toolu_01SfFxaTQ92gVbnpMXFJc1LK", is_error: false, interrupted: false, sidechain: true, at: Some(1795579551188), async_agent: None, agent: None }]
+  edits=[]
+  prompts=[]
+  usage=[]
+  checks=[]
+  counters reads=2 parsed=5 bytes=3151 usage_parsed=0
+== claude-sessions/truncated-mid-line.jsonl (475f712f-ca6b-429a-b5e9-acf779222fa9)
+  events()=[]
+  file_edits()=[]
+  prompts()=[Prompt { hash: 13324547274941222326, at: Some(1795579052391), queued: false }, Prompt { hash: 15928546057146424052, at: Some(1795579073583), queued: false }]
+  runs()=[]
+  [whole] restarted=false usage_span=Some((0, 3297))
+  events=[]
+  edits=[]
+  prompts=[Prompt { hash: 13324547274941222326, at: Some(1795579052391), queued: false }, Prompt { hash: 15928546057146424052, at: Some(1795579073583), queued: false }]
+  usage=[]
+  checks=[]
+  counters reads=1 parsed=5 bytes=3635 usage_parsed=1
+  [first half] restarted=false usage_span=Some((0, 1816))
+  events=[]
+  edits=[]
+  prompts=[Prompt { hash: 13324547274941222326, at: Some(1795579052391), queued: false }]
+  usage=[]
+  checks=[]
+  [second half] restarted=false usage_span=Some((1816, 3297))
+  events=[]
+  edits=[]
+  prompts=[Prompt { hash: 15928546057146424052, at: Some(1795579073583), queued: false }]
+  usage=[]
+  checks=[]
+  counters reads=2 parsed=5 bytes=3635 usage_parsed=1
+== claude-sessions/usage-split-records.jsonl (3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13)
+  events()=[ToolUse { id: "toolu_01MADEUPUSAGE0000000000001", name: "Bash", target: Some("cargo test"), sidechain: false, at: Some(1795687209000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPUSAGE0000000000001", is_error: false, interrupted: false, sidechain: false, at: Some(1795687230000), async_agent: None, agent: None }]
+  file_edits()=[]
+  prompts()=[Prompt { hash: 16607418084144644046, at: Some(1795687200000), queued: false }, Prompt { hash: 16607418084144644046, at: Some(1795687500000), queued: false }]
+  runs()=[Run { call: "toolu_01MADEUPUSAGE0000000000001", kind: Tests, runner: "cargo test", command: "cargo test", cwd: Some("C:\\Users\\USER\\scratch\\u"), started: Some(1795687209000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPUSAGE0000000000001", kind: Tests, runner: "cargo test", command: "cargo test", cwd: Some("C:\\Users\\USER\\scratch\\u"), started: Some(1795687209000), ended: Some(1795687230000), outcome: Outcome { state: Passed, passed: None, failed: None, total: None } }]
+  [whole] restarted=false usage_span=Some((0, 11272))
+  events=[ToolUse { id: "toolu_01MADEUPUSAGE0000000000001", name: "Bash", target: Some("cargo test"), sidechain: false, at: Some(1795687209000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPUSAGE0000000000001", is_error: false, interrupted: false, sidechain: false, at: Some(1795687230000), async_agent: None, agent: None }]
+  edits=[]
+  prompts=[Prompt { hash: 16607418084144644046, at: Some(1795687200000), queued: false }, Prompt { hash: 16607418084144644046, at: Some(1795687500000), queued: false }]
+  usage=[Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSPLITA000000001", request_id: Some("req_01MADEUPREQA0000000001"), model: "claude-opus-5-5", at_ms: 1795687204000, entry: Cli, sidechain: false, tokens: Tokens { input: 6, output: 410, cache_write_5m: 0, cache_write_1h: 12000, cache_read: 18000 } }), Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSPLITA000000001", request_id: Some("req_01MADEUPREQA0000000001"), model: "claude-opus-5-5", at_ms: 1795687206000, entry: Cli, sidechain: false, tokens: Tokens { input: 6, output: 410, cache_write_5m: 0, cache_write_1h: 12000, cache_read: 18000 } }), Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSPLITA000000001", request_id: Some("req_01MADEUPREQA0000000001"), model: "claude-opus-5-5", at_ms: 1795687209000, entry: Cli, sidechain: false, tokens: Tokens { input: 6, output: 410, cache_write_5m: 0, cache_write_1h: 12000, cache_read: 18000 } }), Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSPLITB000000001", request_id: Some("req_01MADEUPREQB0000000001"), model: "claude-opus-5-5", at_ms: 1795687233000, entry: Cli, sidechain: false, tokens: Tokens { input: 2, output: 35, cache_write_5m: 0, cache_write_1h: 900, cache_read: 30000 } }), Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSPLITB000000001", request_id: Some("req_01MADEUPREQB0000000001"), model: "claude-opus-5-5", at_ms: 1795687241000, entry: Cli, sidechain: false, tokens: Tokens { input: 2, output: 1290, cache_write_5m: 0, cache_write_1h: 900, cache_read: 30000 } }), Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSINGLEC00000001", request_id: Some("req_01MADEUPREQC0000000001"), model: "claude-opus-5-5", at_ms: 1795687503000, entry: Cli, sidechain: false, tokens: Tokens { input: 4, output: 75, cache_write_5m: 0, cache_write_1h: 300, cache_read: 30900 } }), Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSYNTHETIC000001", request_id: None, model: "<synthetic>", at_ms: 1795687560000, entry: Cli, sidechain: false, tokens: Tokens { input: 0, output: 0, cache_write_5m: 0, cache_write_1h: 0, cache_read: 0 } })]
+  checks=[Run { call: "toolu_01MADEUPUSAGE0000000000001", kind: Tests, runner: "cargo test", command: "cargo test", cwd: Some("C:\\Users\\USER\\scratch\\u"), started: Some(1795687209000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPUSAGE0000000000001", kind: Tests, runner: "cargo test", command: "cargo test", cwd: Some("C:\\Users\\USER\\scratch\\u"), started: Some(1795687209000), ended: Some(1795687230000), outcome: Outcome { state: Passed, passed: None, failed: None, total: None } }]
+  counters reads=1 parsed=4 bytes=11272 usage_parsed=7
+  [first half] restarted=false usage_span=Some((0, 5265))
+  events=[ToolUse { id: "toolu_01MADEUPUSAGE0000000000001", name: "Bash", target: Some("cargo test"), sidechain: false, at: Some(1795687209000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPUSAGE0000000000001", is_error: false, interrupted: false, sidechain: false, at: Some(1795687230000), async_agent: None, agent: None }]
+  edits=[]
+  prompts=[Prompt { hash: 16607418084144644046, at: Some(1795687200000), queued: false }]
+  usage=[Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSPLITA000000001", request_id: Some("req_01MADEUPREQA0000000001"), model: "claude-opus-5-5", at_ms: 1795687204000, entry: Cli, sidechain: false, tokens: Tokens { input: 6, output: 410, cache_write_5m: 0, cache_write_1h: 12000, cache_read: 18000 } }), Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSPLITA000000001", request_id: Some("req_01MADEUPREQA0000000001"), model: "claude-opus-5-5", at_ms: 1795687206000, entry: Cli, sidechain: false, tokens: Tokens { input: 6, output: 410, cache_write_5m: 0, cache_write_1h: 12000, cache_read: 18000 } }), Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSPLITA000000001", request_id: Some("req_01MADEUPREQA0000000001"), model: "claude-opus-5-5", at_ms: 1795687209000, entry: Cli, sidechain: false, tokens: Tokens { input: 6, output: 410, cache_write_5m: 0, cache_write_1h: 12000, cache_read: 18000 } })]
+  checks=[Run { call: "toolu_01MADEUPUSAGE0000000000001", kind: Tests, runner: "cargo test", command: "cargo test", cwd: Some("C:\\Users\\USER\\scratch\\u"), started: Some(1795687209000), ended: None, outcome: Outcome { state: Running, passed: None, failed: None, total: None } }, Run { call: "toolu_01MADEUPUSAGE0000000000001", kind: Tests, runner: "cargo test", command: "cargo test", cwd: Some("C:\\Users\\USER\\scratch\\u"), started: Some(1795687209000), ended: Some(1795687230000), outcome: Outcome { state: Passed, passed: None, failed: None, total: None } }]
+  [second half] restarted=false usage_span=Some((5265, 11272))
+  events=[]
+  edits=[]
+  prompts=[Prompt { hash: 16607418084144644046, at: Some(1795687500000), queued: false }]
+  usage=[Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSPLITB000000001", request_id: Some("req_01MADEUPREQB0000000001"), model: "claude-opus-5-5", at_ms: 1795687233000, entry: Cli, sidechain: false, tokens: Tokens { input: 2, output: 35, cache_write_5m: 0, cache_write_1h: 900, cache_read: 30000 } }), Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSPLITB000000001", request_id: Some("req_01MADEUPREQB0000000001"), model: "claude-opus-5-5", at_ms: 1795687241000, entry: Cli, sidechain: false, tokens: Tokens { input: 2, output: 1290, cache_write_5m: 0, cache_write_1h: 900, cache_read: 30000 } }), Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSINGLEC00000001", request_id: Some("req_01MADEUPREQC0000000001"), model: "claude-opus-5-5", at_ms: 1795687503000, entry: Cli, sidechain: false, tokens: Tokens { input: 4, output: 75, cache_write_5m: 0, cache_write_1h: 300, cache_read: 30900 } }), Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSYNTHETIC000001", request_id: None, model: "<synthetic>", at_ms: 1795687560000, entry: Cli, sidechain: false, tokens: Tokens { input: 0, output: 0, cache_write_5m: 0, cache_write_1h: 0, cache_read: 0 } })]
+  checks=[]
+  counters reads=2 parsed=4 bytes=11272 usage_parsed=7
+== claude-sessions/usage-subagent.jsonl (3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13)
+  events()=[ToolUse { id: "toolu_01MADEUPUSAGE0000000000002", name: "Read", target: Some("C:\\Users\\USER\\scratch\\u\\notes.txt"), sidechain: true, at: Some(1795687267000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPUSAGE0000000000002", is_error: false, interrupted: false, sidechain: true, at: Some(1795687269000), async_agent: None, agent: None }]
+  file_edits()=[]
+  prompts()=[]
+  runs()=[]
+  [whole] restarted=false usage_span=Some((0, 5477))
+  events=[ToolUse { id: "toolu_01MADEUPUSAGE0000000000002", name: "Read", target: Some("C:\\Users\\USER\\scratch\\u\\notes.txt"), sidechain: true, at: Some(1795687267000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPUSAGE0000000000002", is_error: false, interrupted: false, sidechain: true, at: Some(1795687269000), async_agent: None, agent: None }]
+  edits=[]
+  prompts=[]
+  usage=[Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSUBD0000000001", request_id: Some("req_01MADEUPREQD0000000001"), model: "claude-opus-5-5", at_ms: 1795687265000, entry: Cli, sidechain: true, tokens: Tokens { input: 3, output: 640, cache_write_5m: 0, cache_write_1h: 8000, cache_read: 0 } }), Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSUBD0000000001", request_id: Some("req_01MADEUPREQD0000000001"), model: "claude-opus-5-5", at_ms: 1795687267000, entry: Cli, sidechain: true, tokens: Tokens { input: 3, output: 640, cache_write_5m: 0, cache_write_1h: 8000, cache_read: 0 } }), Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSUBE0000000001", request_id: Some("req_01MADEUPREQE0000000001"), model: "claude-fable-5-2", at_ms: 1795687274000, entry: Cli, sidechain: true, tokens: Tokens { input: 5, output: 220, cache_write_5m: 0, cache_write_1h: 1500, cache_read: 8000 } })]
+  checks=[]
+  counters reads=1 parsed=3 bytes=5477 usage_parsed=3
+  [first half] restarted=false usage_span=Some((0, 1884))
+  events=[]
+  edits=[]
+  prompts=[]
+  usage=[Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSUBD0000000001", request_id: Some("req_01MADEUPREQD0000000001"), model: "claude-opus-5-5", at_ms: 1795687265000, entry: Cli, sidechain: true, tokens: Tokens { input: 3, output: 640, cache_write_5m: 0, cache_write_1h: 8000, cache_read: 0 } })]
+  checks=[]
+  [second half] restarted=false usage_span=Some((1884, 5477))
+  events=[ToolUse { id: "toolu_01MADEUPUSAGE0000000000002", name: "Read", target: Some("C:\\Users\\USER\\scratch\\u\\notes.txt"), sidechain: true, at: Some(1795687267000), agent: None, todos: None }, ToolResult { id: "toolu_01MADEUPUSAGE0000000000002", is_error: false, interrupted: false, sidechain: true, at: Some(1795687269000), async_agent: None, agent: None }]
+  edits=[]
+  prompts=[]
+  usage=[Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSUBD0000000001", request_id: Some("req_01MADEUPREQD0000000001"), model: "claude-opus-5-5", at_ms: 1795687267000, entry: Cli, sidechain: true, tokens: Tokens { input: 3, output: 640, cache_write_5m: 0, cache_write_1h: 8000, cache_read: 0 } }), Usage(Usage { session: "3f6c2a91-5e0d-4b7a-9c18-0a2e4d6b8f13", message_id: "msg_01MADEUPSUBE0000000001", request_id: Some("req_01MADEUPREQE0000000001"), model: "claude-fable-5-2", at_ms: 1795687274000, entry: Cli, sidechain: true, tokens: Tokens { input: 5, output: 220, cache_write_5m: 0, cache_write_1h: 1500, cache_read: 8000 } })]
+  checks=[]
+  counters reads=2 parsed=3 bytes=5477 usage_parsed=3
+== claude-sessions/worktree-subagent-compact-relocated.jsonl (12defb8e-6b59-489a-a48b-d928938494d6)
+  events()=[ToolUse { id: "toolu_01RdNJZf5Rin82NLgqBzFFWA", name: "Write", target: Some("C:\\Users\\USER\\scratch\\g\\.claude\\worktrees\\wt1\\notes.txt"), sidechain: false, at: Some(1795579540662), agent: None, todos: None }, ToolUse { id: "toolu_0151JzJkk2PBPWSdeap6c6L7", name: "Agent", target: Some("Answer 2+2 in one word"), sidechain: false, at: Some(1795579541470), agent: Some(AgentCall { description: Some("Answer 2+2 in one word"), subagent_type: Some("general-purpose") }), todos: None }, ToolResult { id: "toolu_01RdNJZf5Rin82NLgqBzFFWA", is_error: false, interrupted: false, sidechain: false, at: Some(1795579544066), async_agent: None, agent: None }, ToolResult { id: "toolu_0151JzJkk2PBPWSdeap6c6L7", is_error: false, interrupted: false, sidechain: false, at: Some(1795579544085), async_agent: Some("a8f8f27e2f359095d"), agent: None }, TaskNotification { task_id: "a8f8f27e2f359095d", tool_use_id: None, status: None, at: Some(1795579555618) }, Compacted { at: Some(1795579641085) }]
+  file_edits()=[FileEdit { id: Some("toolu_01RdNJZf5Rin82NLgqBzFFWA"), path: "C:\\Users\\USER\\scratch\\g\\.claude\\worktrees\\wt1\\notes.txt", cwd: Some("C:\\Users\\USER\\scratch\\g\\.claude\\worktrees\\wt1"), sidechain: false, at: Some(1795579540662) }, FileEdit { id: None, path: "notes.txt", cwd: Some("C:\\Users\\USER\\scratch\\g\\.claude\\worktrees\\wt1"), sidechain: false, at: Some(1795579544051) }]
+  prompts()=[Prompt { hash: 24072165865211177, at: Some(1795579531538), queued: false }, Prompt { hash: 51762220623034192, at: Some(1795579551185), queued: true }, Prompt { hash: 51762220623034192, at: Some(1795579551198), queued: true }, Prompt { hash: 1225595882654129298, at: Some(1795579555618), queued: false }, Prompt { hash: 14226829549323038858, at: Some(1795579626057), queued: false }, Prompt { hash: 6271538208447471733, at: Some(1795579641185), queued: false }]
+  runs()=[]
+  [whole] restarted=false usage_span=Some((0, 19742))
+  events=[ToolUse { id: "toolu_01RdNJZf5Rin82NLgqBzFFWA", name: "Write", target: Some("C:\\Users\\USER\\scratch\\g\\.claude\\worktrees\\wt1\\notes.txt"), sidechain: false, at: Some(1795579540662), agent: None, todos: None }, ToolUse { id: "toolu_0151JzJkk2PBPWSdeap6c6L7", name: "Agent", target: Some("Answer 2+2 in one word"), sidechain: false, at: Some(1795579541470), agent: Some(AgentCall { description: Some("Answer 2+2 in one word"), subagent_type: Some("general-purpose") }), todos: None }, ToolResult { id: "toolu_01RdNJZf5Rin82NLgqBzFFWA", is_error: false, interrupted: false, sidechain: false, at: Some(1795579544066), async_agent: None, agent: None }, ToolResult { id: "toolu_0151JzJkk2PBPWSdeap6c6L7", is_error: false, interrupted: false, sidechain: false, at: Some(1795579544085), async_agent: Some("a8f8f27e2f359095d"), agent: None }, TaskNotification { task_id: "a8f8f27e2f359095d", tool_use_id: None, status: None, at: Some(1795579555618) }, Compacted { at: Some(1795579641085) }]
+  edits=[FileEdit { id: Some("toolu_01RdNJZf5Rin82NLgqBzFFWA"), path: "C:\\Users\\USER\\scratch\\g\\.claude\\worktrees\\wt1\\notes.txt", cwd: Some("C:\\Users\\USER\\scratch\\g\\.claude\\worktrees\\wt1"), sidechain: false, at: Some(1795579540662) }, FileEdit { id: None, path: "notes.txt", cwd: Some("C:\\Users\\USER\\scratch\\g\\.claude\\worktrees\\wt1"), sidechain: false, at: Some(1795579544051) }]
+  prompts=[Prompt { hash: 24072165865211177, at: Some(1795579531538), queued: false }, Prompt { hash: 51762220623034192, at: Some(1795579551185), queued: true }, Prompt { hash: 51762220623034192, at: Some(1795579551198), queued: true }, Prompt { hash: 1225595882654129298, at: Some(1795579555618), queued: false }, Prompt { hash: 14226829549323038858, at: Some(1795579626057), queued: false }, Prompt { hash: 6271538208447471733, at: Some(1795579641185), queued: false }]
+  usage=[]
+  checks=[]
+  counters reads=1 parsed=22 bytes=19742 usage_parsed=2
+  [first half] restarted=false usage_span=Some((0, 9720))
+  events=[ToolUse { id: "toolu_01RdNJZf5Rin82NLgqBzFFWA", name: "Write", target: Some("C:\\Users\\USER\\scratch\\g\\.claude\\worktrees\\wt1\\notes.txt"), sidechain: false, at: Some(1795579540662), agent: None, todos: None }, ToolUse { id: "toolu_0151JzJkk2PBPWSdeap6c6L7", name: "Agent", target: Some("Answer 2+2 in one word"), sidechain: false, at: Some(1795579541470), agent: Some(AgentCall { description: Some("Answer 2+2 in one word"), subagent_type: Some("general-purpose") }), todos: None }, ToolResult { id: "toolu_01RdNJZf5Rin82NLgqBzFFWA", is_error: false, interrupted: false, sidechain: false, at: Some(1795579544066), async_agent: None, agent: None }, ToolResult { id: "toolu_0151JzJkk2PBPWSdeap6c6L7", is_error: false, interrupted: false, sidechain: false, at: Some(1795579544085), async_agent: Some("a8f8f27e2f359095d"), agent: None }]
+  edits=[FileEdit { id: Some("toolu_01RdNJZf5Rin82NLgqBzFFWA"), path: "C:\\Users\\USER\\scratch\\g\\.claude\\worktrees\\wt1\\notes.txt", cwd: Some("C:\\Users\\USER\\scratch\\g\\.claude\\worktrees\\wt1"), sidechain: false, at: Some(1795579540662) }, FileEdit { id: None, path: "notes.txt", cwd: Some("C:\\Users\\USER\\scratch\\g\\.claude\\worktrees\\wt1"), sidechain: false, at: Some(1795579544051) }]
+  prompts=[Prompt { hash: 24072165865211177, at: Some(1795579531538), queued: false }]
+  usage=[]
+  checks=[]
+  [second half] restarted=false usage_span=Some((9720, 19742))
+  events=[TaskNotification { task_id: "a8f8f27e2f359095d", tool_use_id: None, status: None, at: Some(1795579555618) }, Compacted { at: Some(1795579641085) }]
+  edits=[]
+  prompts=[Prompt { hash: 51762220623034192, at: Some(1795579551185), queued: true }, Prompt { hash: 51762220623034192, at: Some(1795579551198), queued: true }, Prompt { hash: 1225595882654129298, at: Some(1795579555618), queued: false }, Prompt { hash: 14226829549323038858, at: Some(1795579626057), queued: false }, Prompt { hash: 6271538208447471733, at: Some(1795579641185), queued: false }]
+  usage=[]
+  checks=[]
+  counters reads=2 parsed=22 bytes=19742 usage_parsed=2

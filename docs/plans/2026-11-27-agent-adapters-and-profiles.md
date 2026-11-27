@@ -291,6 +291,17 @@ As the radar plan (§5): scratch state and agent homes (`KAAVA_TEST=1`, `KAAVA_C
 **Tests:** `agents_record_compat.rs`: every fixture under `tests/fixtures/` parsed old and new, byte-identical events; all Spy, radar, receipts, brief and usage tests unchanged.
 **Mutants:** an event dropped in the mapping; a `FileEdit` cwd lost. **2 h.**
 
+**As built (A2, lane AP-A):**
+- `agents/record.rs`: the neutral vocabulary, moved from `claude/tail.rs` unchanged: `Event` (as today's: `ToolUse`, `ToolResult`, `TaskNotification`, `Compacted`, one to one; the plan's fuller list waits for a second parser to need it), `AgentCall`, `Todos`, `FileEdit`, `Prompt`, `prompt_hash`, `Batch`, `cap_line`, `TARGET_CAP`.
+- `agents/tail.rs`: the neutral tailer (`Tail`: offsets, read then close, `\n` only, a torn line held, identity, the first-read cap, its counters), with a `RecordParser` trait (`line(file, line, out) -> Parsed`, `restart()`); `Tail::with_parser`. `open_shared`, `file_identity`.
+- `agents/claude/records.rs`: Claude's parser, moved unchanged (`NEEDLES`, `PROMPT_NEEDLES`, `EDIT_TOOLS`, `wanted`, `events`, `file_edits`, `prompts`, `runs`, `parse_record`); `ClaudeRecords` holds what a file's lines carry (its conversation, the last `cwd`, open shell calls). `Tail::new(path, session)` is defined here: a tail with Claude's parser, so every existing caller and test keeps its call.
+- `agents/clock.rs`, `agents/transcript.rs`: moved (`git mv`) from `claude/`, unchanged; `claude/mod.rs` re-exports both by their old paths.
+- `claude/tail.rs` is now only re-exports (every `agents::claude::tail::…` name still resolves) plus its own tests, unchanged. `spy.rs`, `receipts.rs`, `checks.rs` and `usage/reader.rs` import the neutral modules.
+- The trait gains `transcript(home, conv, cwd)` and `records(conv)`; the brief finds its transcript through the session's adapter (none for a shell, as before: a shell has no link).
+- **P10's compat test:** `tests/agents_record_compat.rs` against `tests/fixtures/agent-records/claude.golden.txt`, written by the same test from the code **before** the split (`KAAVA_BLESS_RECORDS=1`): for every `.jsonl` fixture, the free functions' output and a `Tail`'s batches (whole, and in two appends cut mid-line), counters included. Byte-identical after the split.
+- **Mutants (each killed):** the `Compacted` event dropped (compat: line 402 differs); a `file-history-delta`'s `cwd` lost (line 403); the tailer not forwarding a restart to its parser: survived every existing test (a gap from before the split), so `agents::tail::tests::the_parser_gets_whole_lines_and_each_restart` was added and kills it.
+- Not done here: `usage/*` still reads Claude's `usage::record::Record` in `Batch::usage` (the `UsageSource` per adapter is §2.7's, Part C).
+
 #### Task A3: The `Linker` and the Spy's watch set
 **Files:** `agents/link.rs` (trait), `agents/claude/watch.rs` (`PidWatch` implements it), `session.rs` `LinkHub` (a linker per adapter in use, created at that adapter's first tab), `agents/spy_watch.rs` (neutral hub) and `Adapter::watch_set` for Claude.
 **Tests:** L1–L18 and S1–S15 unchanged; A2 (idle) unchanged; no linker exists with no agent tab (a counter). **1.5 h.**

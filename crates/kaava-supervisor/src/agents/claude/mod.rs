@@ -7,6 +7,8 @@
 //! - [`link`]: the matcher, pure: what a tab's pid-file reads mean for its link;
 //! - [`watch`]: one change notification on `sessions/`, reading only Kaava's Claude children's files;
 //! - [`locate`]: a conversation's transcript, found by its id;
+//! - [`records`]: its transcript's lines as neutral events (`agents::record`), for the neutral
+//!   tailer (`agents::tail`); [`tail`] keeps the tailer's old names;
 //! - [`tail`], [`spy`], [`spy_watch`]: the Spy (its plan, `docs/plans/2026-11-26-agent-spy-status-bar.md`):
 //!   linked conversations' transcripts and subagents' meta files followed read-only, and what their
 //!   agents are doing sent to the UI;
@@ -22,19 +24,21 @@ pub mod adapter;
 pub mod brief;
 // Build and test runs in the transcript (the Spy plan, Task 11).
 pub mod checks;
-pub mod clock;
+// The neutral clock and transcript window (moved to `agents`, Task A2), by their old paths.
+pub use super::{clock, transcript};
 pub mod folder;
 pub mod link;
 pub mod locate;
 pub mod pidfile;
 // The composer's receipts from the transcript (the controller plan, M1.2).
 pub mod receipts;
+// Claude's record parser (Task A2), read by the neutral tailer.
+pub mod records;
 pub mod resume;
 // The Spy (the Spy plan, Tasks 2-4).
 pub mod spy;
 pub mod spy_watch;
 pub mod tail;
-pub mod transcript;
 pub mod watch;
 pub mod worktree;
 

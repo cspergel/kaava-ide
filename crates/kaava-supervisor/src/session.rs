@@ -2919,13 +2919,15 @@ impl SessionManager {
     /// only when the transcript has grown, and git's part, read now. One brief at a time, below
     /// normal priority. Read-only: the transcript and the repository are never written.
     pub fn brief(&self, id: SessionId) -> Result<kaava_ipc::Brief> {
-        use crate::agents::claude::{brief, locate, transcript};
+        use crate::agents::{claude::brief, transcript};
         static ONE: Mutex<()> = Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let _low = BelowNormal::enter();
         let (conv, link_cwd, start) = self.resume_facts(id);
-        let key = self.sessions.lock().unwrap().get(&id).ok_or_else(|| anyhow!("no session {id}"))?.info.key.clone();
-        let found = conv.as_deref().zip(claude_agent::claude_dir(None)).and_then(|(c, dir)| locate::transcript(&dir, c, link_cwd.as_deref().or(start.as_deref())));
+        let (key, program) = self.sessions.lock().unwrap().get(&id).map(|s| (s.info.key.clone(), s.info.program)).ok_or_else(|| anyhow!("no session {id}"))?;
+        // Its transcript, by its agent (the adapters plan, Task A2): none for a shell.
+        let agent = crate::agents::for_program(program);
+        let found = conv.as_deref().zip(agent.and_then(|a| a.home(None).map(|h| (a, h)))).and_then(|(c, (a, dir))| a.transcript(&dir, c, link_cwd.as_deref().or(start.as_deref())));
         let mut b = match found {
             Some(path) => {
                 let len = std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(-1);

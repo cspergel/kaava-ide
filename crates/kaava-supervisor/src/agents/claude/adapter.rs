@@ -7,12 +7,12 @@
 //! - `phase`: [`phase`], Claude's title and cursor rule (the signals research,
 //!   `docs/research/2026-11-24-claude-terminal-signals.md`), moved here from `timeline::capture`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use kaava_ipc::Program;
 
 use crate::{
-    agents::{Adapter, Caps, LeadWords, Launch, Phase, UsageKind},
+    agents::{Adapter, Caps, LeadWords, Launch, Phase, UsageKind, tail::RecordParser},
     environment::EnvVars,
     signals::Facts,
 };
@@ -63,6 +63,14 @@ impl Adapter for Claude {
 
     fn phase(&self, facts: &Facts) -> Option<Phase> {
         phase(facts.title.as_deref(), facts.cursor_hidden)
+    }
+
+    fn transcript(&self, home: &Path, conv: &str, cwd: Option<&str>) -> Option<PathBuf> {
+        super::locate::transcript(home, conv, cwd)
+    }
+
+    fn records(&self, conv: &str) -> Option<Box<dyn RecordParser>> {
+        Some(Box::new(super::records::ClaudeRecords::new(conv)))
     }
 }
 
@@ -147,6 +155,22 @@ mod tests {
         assert!(err.contains("not found"), "a shim without its exe is no Claude: {err}");
         touch(&native);
         assert_eq!(CLAUDE.resolve(&env), Ok(Launch { exe: native, args: Vec::new(), warning: None }));
+    }
+
+    /// `records` through the seam is Claude's parser: a tail made with it reads a fixture exactly
+    /// as `Tail::new` does (the events, the edits, the prompts), and only its own conversation's.
+    #[test]
+    fn the_seams_parser_reads_as_claudes_tail_does() {
+        use crate::agents::tail::Tail;
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-sessions/worktree-subagent-compact-relocated.jsonl");
+        let g = "12defb8e-6b59-489a-a48b-d928938494d6";
+        let mut a = Tail::with_parser(fixture.clone(), CLAUDE.records(g).unwrap());
+        let mut b = Tail::new(fixture.clone(), g);
+        let (a, b) = (a.read().unwrap(), b.read().unwrap());
+        assert!(!a.events.is_empty() && !a.edits.is_empty());
+        assert_eq!((a.events, a.edits, a.prompts), (b.events, b.edits, b.prompts));
+        let mut other = Tail::with_parser(fixture, CLAUDE.records("475f712f-ca6b-429a-b5e9-acf779222fa9").unwrap());
+        assert!(other.read().unwrap().events.is_empty(), "another conversation's records are never events");
     }
 
     #[test]
