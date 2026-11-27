@@ -266,6 +266,8 @@ Measured in Task 0 (the baseline: the Spy plan's head with build/test facts) and
 
 **First figures, 2026-11-27** (the Phase 1 plan, "The harness's new gates"; 2 rounds on a PC that was not quiet: first figures, not verdicts): **V1** (`review`, a turn ending every 60 s, against `edits`, the same worktrees with no turns; 4 rounds in one series): supervisor **+0.21**, UI **+0.76** (uiCdp +0.62), no card open: **FAIL**, both. **V6** (`reviewlag`, light: the stand-ins' small reviews) cold 240 and 531 ms, a card seen before 266 ms median: **FAIL** even light. V7 and V1 with a card open are not measured yet.
 
+**The UI's third pass, 2026-11-27** (the Phase 1 plan, "The UI's regressions, a third pass"): a turn-end wave costs the page little (2.3 ms a second more of its main thread over 15 s). The review load has radar banners of its own (L2s that come and go), made cheap by the radar's fix. **V1** (2 rounds, head and fix in one series): head +1.96, fixed **−0.06** (uiCdp +0.28): PASS within the noise; its cause on the head is not pinned down further, so worth a quiet repeat.
+
 **The K7 cap for this plan** is V12's row, after the K7 reset the user decided (2026-11-25): its own budget, lazy chunks for everything on demand.
 
 ---

@@ -186,6 +186,8 @@ Measured in Task 0 (the baseline: the Spy plan's head with the repo watcher) and
 
 **First figures, 2026-11-27** (the Phase 1 plan, "The harness's new gates"; 2 rounds on a PC that was not quiet: first figures, not verdicts): **X1** (`collide` against `edits`, one bin, 4 rounds in one series): supervisor −0.13 (PASS); UI **+3.40**, uiCdp +2.90 (**FAIL**: the banners shown cost the page about 3 points; a 2-round series before it disagreed, so worth a quiet repeat). **X3** (`radarlag`): the banner p95 824 ms (PASS); cleared p95 3 935 ms (**FAIL** against 2.5 s).
 
+**The UI's third pass, 2026-11-27** (the Phase 1 plan, "The UI's regressions, a third pass"): the banners hopped between pairs and files with every edit in a shared pool (the latest pair chosen each write), the hidden panes' banners were redrawn with every write, and each message was compared as JSON. Now a banner keeps its pair and the file it names first while they still collide at the strongest level (the latest pair is chosen when it first shows, when its pair clears, or when a stronger one comes), a hidden pane's banner is drawn when shown, and a collision is compared field by field. **X1** (2 rounds, head and fix in one series): head +0.76, fixed **−0.21** (uiCdp −0.32): **PASS**. Found, not fixed: `edits`' and `review`'s own L2 banners (a stand-in's own write judged unexplained), which make X1's baseline noisy.
+
 ---
 
 ## 4. Protocol (additive; behind `welcome.features`)
