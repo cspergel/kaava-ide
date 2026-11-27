@@ -185,6 +185,8 @@ Measured in Task 0 (the baseline: the Spy plan's head) and again in Task 8; medi
 | U11 | **Memory and disk** | supervisor private bytes + ≤ **8 MiB** with 3 000 tracked files; buckets for 8 days ≤ **2 MiB**; status-line files ≤ 2 KB each, removed 24 h after their session ends | `kaava-echo-bench --scenario agents`; the store's counters |
 | U12 | **UI weight** | main bundle **+ ≤ 1.2 KB** gzip JS, **+ ≤ 0.5 KB** CSS (the segment and the card line); lazy chunk `usage` (the popover and the opt-in sheet) ≤ **6 KB**, measured alone; K6, K11 | `vite build` sizes |
 
+**First figures, 2026-11-27** (the Phase 1 plan, "The harness's new gates"; 2 rounds on a PC that was not quiet: first figures, not verdicts): **U1** (`usage`) supervisor 3.92, UI 6.65, against `spy` 2.84 and 7.41 in another series: the supervisor likely over +0.2. **U7** (`usagelag`): a linked tab's line p95 718 ms (PASS); another terminal's p95 2 015 ms (**FAIL** by 15 ms: the 2 s coalescing, then the 1 s send pacing).
+
 ---
 
 ## 4. Protocol (additive; behind `welcome.features`)

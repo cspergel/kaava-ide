@@ -184,6 +184,8 @@ Measured in Task 0 (the baseline: the Spy plan's head with the repo watcher) and
 | X9 | **Honest words** | every banner names its evidence and its limit; L2 never says "S03 changed it"; no collision shown for an isolated pair (L3 only on review cards) | UI tests over the model's outputs |
 | X10 | **UI weight** | main bundle **+ ≤ 0.6 KB** gzip JS, **+ ≤ 0.4 KB** CSS (the tab word, the rail line, the trigger); lazy chunk `collision` (banner, Isolate popover) ≤ **5 KB** gzip, measured alone; K6, K11 held | `vite build` sizes |
 
+**First figures, 2026-11-27** (the Phase 1 plan, "The harness's new gates"; 2 rounds on a PC that was not quiet: first figures, not verdicts): **X1** (`collide` against `edits`, one bin) supervisor −0.27, UI −0.86, uiCdp +0.24: within the noise, to be measured in 4 quiet rounds. **X3** (`radarlag`): the banner p95 824 ms (PASS); cleared p95 3 935 ms (**FAIL** against 2.5 s).
+
 ---
 
 ## 4. Protocol (additive; behind `welcome.features`)

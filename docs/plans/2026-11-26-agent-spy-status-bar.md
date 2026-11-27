@@ -85,6 +85,8 @@ Measured in Task 0 (the baseline, at this plan's branch point) and again in Task
 | A9 | **Echo stays fast** with a Peek open on a flood tab | G3: idle p95 ≤ 1 ms, p99 ≤ 5; flood p95 ≤ 15, p99 ≤ 50 | `kaava-echo-bench --scenario flood` with a peek client |
 | A10 | **Parity** | Phase 1's E14 unchanged (a new Claude tab's argv is `[exe]`, its environment the user's); no process started by the Spy or Peek (a process-creation counter in the test build); every existing test passes with its assertions unchanged | `parity_claude.rs`; `cargo test`; `pnpm test` |
 
+**First figures, 2026-11-27** (the Phase 1 plan, "The harness's new gates"; 2 rounds on a PC that was not quiet: first figures, not verdicts): **A1** with each stand-in on its own files (no banner up): supervisor −0.15 (PASS), UI **+1.55** (**FAIL**, as with the banners). **A8** (`echopeek`): 3.81 frames a second; the grid's copy under the lock p99 0.03 ms (PASS); the whole hold, the engine settling the flood's pending output first, p50 4.97 and p99 13.1 ms. **A9** PASS (flood p95 0.17, p99 0.54 ms).
+
 **The status bar (R1–R10).** R1–R6 are repo safety's own benchmarks and checks, run on its fixtures (Task 0b builds them):
 
 | # | Gate | Budget | How |

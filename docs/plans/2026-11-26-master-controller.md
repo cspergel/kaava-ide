@@ -240,6 +240,8 @@ Summoned only (DESIGN row 2): **Message team** in the terminal strip, **Ctrl+Shi
 | C9 | **Read-only:** the repo and Claude's folder | S1 (the `.git` tree) and the plan file's hash unchanged by every Build Map path; the fake Claude folder unchanged (Spy plan A5) | `s1.py`; tree hashes |
 | C10 | **Bundle:** | main bundle **+ ≤ 3 KB** gzip JS, **+ ≤ 1 KB** CSS (the composer's shell and the chip); lazy chunks measured alone: Build Map ≤ 12 KB, Studio ≤ 8 KB, Start ≤ 3 KB | `vite build` sizes (see the Spy plan's question 1 on K7) |
 
+**First figures, 2026-11-27** (the Phase 1 plan, "The harness's new gates"; 2 rounds on a PC that was not quiet: first figures, not verdicts): **C6** (`buildmap`) the first open 26.6 ms (its chunk loaded then), again 4.1 ms, the sheet 510 nodes: PASS (the re-render after a change is not measured). **C7** a save to the board changed p95 971 ms: PASS, close.
+
 ### Phase M1 (the MVP): one message to many, and a board that tells the truth
 
 **Depends on, from the Spy plan:** Task 2 (the tailer, for receipts), Task 4 (the Spy watch), Task 9 (the filtered watcher, for the plan file), Task 10 (`git.rs` extended, for commits). Tasks M1.1 and M1.2 can start before them.
