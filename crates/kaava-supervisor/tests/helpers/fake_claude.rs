@@ -26,7 +26,8 @@
 //! - **Sidecars** `<exe>.stale-first` (a stale file of another process first, L14),
 //!   `<exe>.torn-first` (half a file first, L15), and `<exe>.worktree-enter` (with `--worktree
 //!   <name>`, it makes `.claude/worktrees/<name>` at the repository's root and works there, as
-//!   Claude Code does; the radar plan, Task 7).
+//!   Claude Code does; the radar plan, Task 7), and `<exe>.transcript-prompts` (each prompt line a
+//!   `user` record in the lead's transcript, so receipts reach Delivered: the controller plan, M2.0).
 //!
 //! **The Spy's commands** (the Spy plan, Task 0a), each written in the shapes of Claude Code
 //! 2.1.330's own records (the fixtures `worktree-subagent-compact-relocated.jsonl`,
@@ -119,6 +120,7 @@ fn main() {
     println!("fake-claude ready {id}");
     std::io::stdout().flush().unwrap();
     let mut status = "idle".to_string();
+    let prompts = Path::new(&format!("{}.transcript-prompts", exe.display())).exists();
     let mut open_tools: Vec<String> = Vec::new();
     let mut metas: std::collections::HashMap<String, serde_json::Value> = std::collections::HashMap::new();
     let mut seq = 0u64;
@@ -280,6 +282,12 @@ fn main() {
             "die" => std::process::exit(1),
             "" => continue,
             text => {
+                // Sidecar `<exe>.transcript-prompts` (the controller plan, M2.0): each prompt a
+                // `user` record in the lead's transcript, as Claude Code writes one, so the
+                // composer's receipts reach Delivered end to end.
+                if prompts {
+                    t.lead(&user_rec(&id, &cwd, None, &text.replace('\r', "\n")));
+                }
                 println!("fake-claude prompt {text}");
                 std::io::stdout().flush().unwrap();
                 continue;

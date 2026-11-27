@@ -1483,6 +1483,12 @@ impl Session {
         if let (Some(m), Some(saver)) = (&msg, self.saver.clone()) {
             saver.phase(self, &m.facts, now);
         }
+        // The playbook runner (the controller plan, M2.2): only while a run is active.
+        if let (Some(m), Some(h)) = (&msg, &self.links)
+            && h.runs.active()
+        {
+            h.runs.phase(self.info.session_id, crate::agents::phase_of(&self.info, &m.facts));
+        }
         // The trigger feed (the phone companion plan, Task 3): only while something listens.
         if let (Some(m), Some(h)) = (&msg, &self.links)
             && h.triggers.active()
@@ -2036,6 +2042,18 @@ pub struct LinkHub {
     triggers: Arc<crate::notify::triggers::TriggerHub>,
     /// Each Claude tab's Remote Control link (the phone companion plan, CP13), sent to `listeners`.
     remote: crate::remote_link::RemoteLinks,
+    /// The playbook runner (the controller plan, M2.2): told the receipts, each settled change,
+    /// exit, Hold, Spy state and Isolate; it types nothing and has no thread or timer.
+    runs: Arc<crate::playbooks::hub::RunHub>,
+}
+
+/// How an isolated session's worktree is named (`worktree.rs` names it; Kaava adds only
+/// `--worktree <name>`).
+enum Isolation<'a> {
+    /// For a session (this one, or the one named: Isolate's) and the user's words.
+    For(Option<SessionId>, &'a str),
+    /// From a base of Kaava's own (a playbook run's step).
+    Named(&'a str),
 }
 
 /// Isolate's plan for a session, as last sent ([`SessionManager::isolate_check`]).
@@ -2092,7 +2110,22 @@ impl LinkHub {
                     b.record(id, &runs);
                 }
             }));
-            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), remote: crate::remote_link::RemoteLinks::default() }
+            // The playbook runner (the controller plan, M2.2): a run's sends by their receipts, its
+            // tabs' subagents and permission modes by the Spy's states.
+            let runs = crate::playbooks::hub::RunHub::new();
+            let told = Arc::downgrade(&runs);
+            receipts.on_receipt(Arc::new(move |id, session, state| {
+                if let Some(r) = told.upgrade() {
+                    r.receipt(id, session, state);
+                }
+            }));
+            let told = Arc::downgrade(&runs);
+            spy.on_state(Arc::new(move |id, state| {
+                if let Some(r) = told.upgrade() {
+                    r.spy(id, state);
+                }
+            }));
+            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), remote: crate::remote_link::RemoteLinks::default(), runs }
         })
     }
 
@@ -2196,6 +2229,8 @@ impl LinkHub {
             match evidence(link.state, link.cwd.as_deref(), &w.folder) {
                 Evidence::Isolated => {
                     w.sink.send(kaava_ipc::ServerMsg::Isolated { session_id: w.from, new_session_id: w.new, worktree: w.folder.to_string_lossy().into_owned(), branch: w.branch.clone() });
+                    // A run naming the old tab asks once before its next steps go to the new one (MC15).
+                    self.runs.isolated(w.from, w.new);
                     false
                 }
                 Evidence::Pending(why) => {
@@ -2294,6 +2329,7 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
                     u.ended(id);
                 }
                 links.isolation_ended(id);
+                links.runs.ended(id);
             }
             if let (Some(store), Some(key)) = (&s.store, &s.info.key) {
                 let key = key.clone();
@@ -2485,6 +2521,8 @@ impl SessionManager {
         })?;
         self.saver = Some(Arc::new(SaveTimers::new(&self.sessions, Arc::clone(&store), mode == RestoreMode::TabsAndScreens)));
         *self.links.store.lock().unwrap() = Some(Arc::clone(&store));
+        // The playbook runs kept (the controller plan, M2.2), every tab of theirs gone.
+        self.links.runs.load(&store);
         let last_links = store.exec(records::latest_links).unwrap_or_default();
         // Remote Control links kept sealed (the phone companion plan, CP13): an ended or lost tab still
         // offers "Open in Claude".
@@ -2623,6 +2661,8 @@ impl SessionManager {
                         self.links.remote.forget(s.info.session_id);
                     }
                 }
+                // The playbook runs end `cleared` (their rows go in the same pass).
+                self.links.runs.cleared();
                 store.exec(crate::state::expiry::clear_all)
             }
         }
@@ -3015,16 +3055,21 @@ impl SessionManager {
     /// [`Self::spawn_isolated`] with a launch profile, as [`Self::spawn_with`].
     pub fn spawn_isolated_with(&self, spec: SpawnSpec, words: &str, launch: crate::profiles::Launch) -> Result<(SessionInfo, Option<String>)> {
         let root = claude_agent::worktree::repo_root(&spec.cwd);
-        let info = self.spawn_linked(Program::Claude, spec, None, Some((None, words)), None, launch)?;
-        let ask = root.filter(|r| !claude_agent::worktree::ignored(r)).map(|r| r.to_string_lossy().into_owned()).filter(|r| {
+        let info = self.spawn_linked(Program::Claude, spec, None, Some(Isolation::For(None, words)), None, launch)?;
+        Ok((info, self.ignore_ask(root)))
+    }
+
+    /// The repository to ask about the ignore rule after an isolated session started at `root`: its
+    /// `.gitignore` doesn't cover Claude Code's worktrees and its user hasn't said no (then asked).
+    fn ignore_ask(&self, root: Option<std::path::PathBuf>) -> Option<String> {
+        root.filter(|r| !claude_agent::worktree::ignored(r)).map(|r| r.to_string_lossy().into_owned()).filter(|r| {
             let key = r.to_lowercase();
             let declined = self.worktree_unignored.lock().unwrap().contains(&key);
             if !declined {
                 self.worktree_asked.lock().unwrap().insert(key);
             }
             !declined
-        });
-        Ok((info, ask))
+        })
     }
 
     /// Whether the user said no to the ignore rule for the repository at `root`: Kaava's own status
@@ -3052,6 +3097,15 @@ impl SessionManager {
         Ok(())
     }
 
+    /// A playbook run's isolated step (the controller plan, MC15): as [`Self::spawn_isolated_with`],
+    /// its worktree named from `base` (`kaava-r<NN>-<step>`, made free with `-2`, `-3`…), the flag
+    /// `worktree.rs` builds and nothing else. Also the ignore-rule question's repository.
+    pub fn spawn_isolated_named(&self, spec: SpawnSpec, base: &str, launch: crate::profiles::Launch) -> Result<(SessionInfo, Option<String>)> {
+        let root = claude_agent::worktree::repo_root(&spec.cwd);
+        let info = self.spawn_linked(Program::Claude, spec, None, Some(Isolation::Named(base)), None, launch)?;
+        Ok((info, self.ignore_ask(root)))
+    }
+
     /// As [`Self::spawn`]; a Claude tab whose conversation is `known` (a Resume) is linked to it from
     /// the start (L7); `isolate` (the user's words): an isolated session ([`Self::spawn_isolated`]),
     /// its worktree named for this session, or for the session given (Isolate's: the radar plan, Task 7).
@@ -3062,7 +3116,7 @@ impl SessionManager {
         program: Program,
         spec: SpawnSpec,
         known: Option<(String, Option<String>)>,
-        isolate: Option<(Option<SessionId>, &str)>,
+        isolate: Option<Isolation<'_>>,
         found: Option<kaava_ipc::Worktree>,
         launch: crate::profiles::Launch,
     ) -> Result<SessionInfo> {
@@ -3085,7 +3139,7 @@ impl SessionManager {
         program: Program,
         mut spec: SpawnSpec,
         known: Option<(String, Option<String>)>,
-        isolate: Option<(Option<SessionId>, &str)>,
+        isolate: Option<Isolation<'_>>,
         found: Option<kaava_ipc::Worktree>,
         launch: crate::profiles::Launch,
     ) -> Result<SessionInfo> {
@@ -3100,8 +3154,12 @@ impl SessionManager {
         // An isolated session: its worktree checked and named for this id, and the one flag Kaava
         // adds (worktree.rs `args`, exactly `--worktree <name>`).
         let worktree = match isolate {
-            Some((named, words)) => {
-                let plan = claude_agent::worktree::plan(&spec.cwd, named.unwrap_or(id), words, spec.env.as_ref()).map_err(|r| anyhow!("{r}"))?;
+            Some(how) => {
+                let plan = match how {
+                    Isolation::For(named, words) => claude_agent::worktree::plan(&spec.cwd, named.unwrap_or(id), words, spec.env.as_ref()),
+                    Isolation::Named(base) => claude_agent::worktree::plan_named(&spec.cwd, base, spec.env.as_ref()),
+                }
+                .map_err(|r| anyhow!("{r}"))?;
                 spec.args = agent.and_then(|a| a.isolate_args(&plan.name)).ok_or_else(|| anyhow!("not isolated: this agent has no worktree flag of its own"))?;
                 Some(claude_agent::worktree::info(&plan.name))
             }
@@ -3963,8 +4021,43 @@ impl SessionManager {
         let mut map = self.sessions.lock().unwrap();
         let s = map.get_mut(&id).ok_or_else(|| anyhow!("no session {id}"))?;
         s.info.held = on.then_some(true);
+        // A run's steps for it are held too (MC15: Send off until Release).
+        self.links.runs.held(id, on);
         s.retry_held(Instant::now());
         Ok(())
+    }
+
+    /// The playbook runner (the controller plan, M2.2).
+    pub fn runs(&self) -> &Arc<crate::playbooks::hub::RunHub> {
+        &self.links.runs
+    }
+
+    /// What the playbook runner reads of every tab: its program, whether its agent takes the
+    /// composer's messages, alive, held, the folder it works in (its link's, else its start
+    /// folder) and its settled phase.
+    pub fn run_tabs(&self) -> Vec<crate::playbooks::ops::TabFact> {
+        let mut map = self.sessions.lock().unwrap();
+        let mut out: Vec<crate::playbooks::ops::TabFact> = map
+            .values_mut()
+            .map(|s| {
+                let id = s.info.session_id;
+                // Lock order: `sessions`, then the hub's `links`.
+                let cwd = self.links.links.lock().unwrap().get(&id).and_then(|l| l.cwd.clone());
+                let (facts, _) = s.settler.settled();
+                crate::playbooks::ops::TabFact {
+                    id,
+                    key: s.info.key.clone(),
+                    program: s.info.program,
+                    composer: crate::agents::for_session(&s.info).is_some_and(|a| a.caps().composer),
+                    alive: s.info.alive,
+                    held: s.info.held == Some(true),
+                    folder: cwd.or_else(|| s.info.cwd.clone()),
+                    phase: crate::agents::phase_of(&s.info, facts),
+                }
+            })
+            .collect();
+        out.sort_by_key(|t| t.id);
+        out
     }
 
     /// Whether Kaava holds session `id`'s messages (the controller's playbook runner reads it, M2).
@@ -4082,7 +4175,7 @@ impl SessionManager {
         }
         self.isolate_plans.lock().unwrap().remove(&id);
         let root = claude_agent::worktree::repo_root(std::path::Path::new(&folder)).unwrap_or_default();
-        let info = self.spawn_linked(Program::Claude, spec, None, Some((Some(id), "")), None, crate::profiles::Launch::new(profile.as_ref(), keys))?;
+        let info = self.spawn_linked(Program::Claude, spec, None, Some(Isolation::For(Some(id), "")), None, crate::profiles::Launch::new(profile.as_ref(), keys))?;
         let new = info.session_id;
         let worktree = info.worktree.clone().unwrap_or_else(|| claude_agent::worktree::info(&planned.name));
         sink.send(ServerMsg::Spawned { session: info });

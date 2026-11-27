@@ -236,11 +236,23 @@ pub struct PlanHub {
     fs: OnceLock<Arc<FsWatcher>>,
     store: Option<Arc<Store>>,
     git: GitLog,
+    /// Told each `plan` message sent after a read, with the folder's key (the playbook runner).
+    on_plan: OnceLock<PlanHook>,
 }
+
+/// What [`PlanHub::on_plan`] is told: the folder's key ([`key_of`]) and its `plan` message.
+pub type PlanHook = Arc<dyn Fn(&str, &ServerMsg) + Send + Sync>;
 
 impl PlanHub {
     pub fn new(store: Option<Arc<Store>>, git: GitLog) -> Arc<Self> {
-        Arc::new_cyclic(|me| PlanHub { me: me.clone(), st: Mutex::default(), wake: Condvar::new(), fs: OnceLock::new(), store, git })
+        Arc::new_cyclic(|me| PlanHub { me: me.clone(), st: Mutex::default(), wake: Condvar::new(), fs: OnceLock::new(), store, git, on_plan: OnceLock::new() })
+    }
+
+    /// From now on, `hook` is told each `plan` message a read sends (its folder's key with it):
+    /// the playbook runner's `tasks:` condition (the controller plan, M2.2). Called with this
+    /// hub's lock held: the hook takes no lock but its own.
+    pub fn on_plan(&self, hook: PlanHook) {
+        let _ = self.on_plan.set(hook);
     }
 
     fn fs(&self) -> &Arc<FsWatcher> {
@@ -780,6 +792,10 @@ impl PlanHub {
         let msg = w.msg();
         for b in &w.listeners {
             b.send(msg.clone());
+        }
+        // The playbook runner's `tasks:` condition (the controller plan, M2.2): told each read.
+        if let Some(hook) = self.on_plan.get() {
+            hook(key, &msg);
         }
     }
 }

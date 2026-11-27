@@ -161,7 +161,19 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::PushChannels
         | M::PushSave { .. }
         | M::PushKey { .. }
-        | M::PushTest { .. } => Rule::Refused,
+        | M::PushTest { .. }
+        // Playbooks and their runs (the controller plan, M2.2): the PC's alone for now, every one,
+        // `watch_runs` too (no step is sent from the phone: CP3).
+        | M::Playbooks
+        | M::PlaybookSave { .. }
+        | M::PlaybookDelete { .. }
+        | M::RunCheck { .. }
+        | M::RunStart { .. }
+        | M::RunSpawn { .. }
+        | M::RunSkip { .. }
+        | M::RunRetarget { .. }
+        | M::RunEnd { .. }
+        | M::WatchRuns => Rule::Refused,
     }
 }
 

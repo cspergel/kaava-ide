@@ -252,6 +252,11 @@ fn server_messages_match_shared_fixture_in_both_directions() {
         covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
     }
     // So have start from phone's (tests/phone_start_contract.rs).
+    // Playbooks and their runs (the controller plan, M2.2): their own file and contract test.
+    let playbooks: Value = serde_json::from_str(include_str!("../fixtures/playbooks_msgs.json")).unwrap();
+    for e in playbooks["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
     let starts: Value = serde_json::from_str(include_str!("../fixtures/phone_start_msgs.json")).unwrap();
     for e in starts["server"].as_array().unwrap() {
         covered.insert(e["json"]["type"].as_str().unwrap().to_owned());

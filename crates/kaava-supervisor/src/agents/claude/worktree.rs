@@ -152,6 +152,14 @@ impl crate::agents::WorktreeHome for Homes {
 /// The checks and the name for session `id`'s worktree, from the folder `cwd` and the user's
 /// `words` (see the module docs). `env`: the session's environment (where OneDrive is).
 pub fn plan(cwd: &Path, id: u32, words: &str, env: Option<&EnvVars>) -> Result<Plan, Refused> {
+    let slug = slug(words);
+    let base = if slug.is_empty() { format!("kaava-s{id:02}") } else { format!("kaava-s{id:02}-{slug}") };
+    plan_named(cwd, &base, env)
+}
+
+/// [`plan`]'s checks, the name made from `base` (Kaava's own, `[a-z0-9-]`: a playbook run's
+/// `kaava-r<NN>-<step>`, the controller plan's MC15), `-2`, `-3`… when it is taken.
+pub fn plan_named(cwd: &Path, base: &str, env: Option<&EnvVars>) -> Result<Plan, Refused> {
     let root = repo_root(cwd).ok_or(Refused::NotARepo)?;
     if is_network(&root) {
         return Err(Refused::Network);
@@ -168,11 +176,9 @@ pub fn plan(cwd: &Path, id: u32, words: &str, env: Option<&EnvVars>) -> Result<P
     if let Some(by) = synced(&root, &onedrive) {
         return Err(Refused::Synced(by));
     }
-    let slug = slug(words);
-    let base = if slug.is_empty() { format!("kaava-s{id:02}") } else { format!("kaava-s{id:02}-{slug}") };
     let common = common_dir(&root);
     for n in 1..=99 {
-        let name = if n == 1 { base.clone() } else { format!("{base}-{n}") };
+        let name = if n == 1 { base.to_owned() } else { format!("{base}-{n}") };
         let dir = folder(&root, &name);
         let len = dir.to_string_lossy().chars().count();
         if len > FOLDER_MAX {

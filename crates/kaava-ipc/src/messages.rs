@@ -728,6 +728,72 @@ pub enum ClientMsg {
     /// an ended Claude session, exactly `claude --resume <id>`. Answered as
     /// [`ClientMsg::StartSession`].
     ResumeSession(crate::phone_start::ResumeSession),
+    // ---- Playbooks and their runs (the controller plan, M2.1-M2.3; FEATURE_PLAYBOOKS; playbooks.rs) ----
+    /// Optional ([`crate::FEATURE_PLAYBOOKS`]): answered by [`ServerMsg::Playbooks`] (the
+    /// built-ins, then the saved ones).
+    Playbooks,
+    /// Optional: saves playbook `text` (`kaava.playbook/1` JSON, checked whole: nothing is
+    /// half-saved) as `id`, or as a new one. Answered by `playbooks`, or
+    /// [`ServerMsg::PlaybookRefused`] with the line. A built-in can't be saved over.
+    PlaybookSave {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        text: String,
+    },
+    /// Optional: deletes saved playbook `id`. Answered by `playbooks`.
+    PlaybookDelete { id: String },
+    /// Optional: the preview of playbook `playbook_id` (or of `playbook`, a text not saved) in
+    /// project folder `project` with goal `goal` and the tabs picked for its `pick` steps.
+    /// Answered by [`ServerMsg::RunPlan`], `playbook_refused`, or [`ServerMsg::RunRefused`].
+    /// Starts nothing, types nothing.
+    RunCheck {
+        project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        playbook_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        playbook: Option<String>,
+        goal: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        picks: Vec<crate::playbooks::RunPick>,
+    },
+    /// Optional: starts the run of preview `plan_id`, steps `isolate_steps` each given its own copy
+    /// (the shared-copy warning's click). Answered by [`ServerMsg::Run`] or `run_refused`. Types
+    /// nothing: the client fills the composer with step 1.
+    RunStart {
+        plan_id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        isolate_steps: Vec<String>,
+    },
+    /// Optional: starts step `step`'s new tabs, exactly `claude` (or `claude --worktree <name>`),
+    /// in their folder with their profile. Answered by `spawned` per tab, then `run`; or
+    /// `run_refused`.
+    RunSpawn {
+        run_id: String,
+        step: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cols: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows: Option<u16>,
+    },
+    /// Optional: skips step `step` (not sent yet). Answered by `run`, or `run_refused`.
+    RunSkip { run_id: String, step: String },
+    /// Optional: the steps not yet sent that name tab `from` (only `step`, when named) name tab
+    /// `to` instead; or, with `keep`, the retarget question about `from` is answered no. Answered
+    /// by `run`, or `run_refused`.
+    RunRetarget {
+        run_id: String,
+        from: SessionId,
+        to: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        keep: bool,
+    },
+    /// Optional: ends run `run_id`. Answered by [`ServerMsg::RunEnded`] to every watcher.
+    RunEnd { run_id: String },
+    /// Optional: from now on, [`ServerMsg::Run`] at once for each active run and on each change,
+    /// and [`ServerMsg::RunEnded`].
+    WatchRuns,
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -1193,5 +1259,44 @@ pub enum ServerMsg {
         /// `not_resumable`: the Resume check that refused it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resume: Option<ResumeRefusal>,
+    },
+    // ---- Playbooks and their runs (the controller plan, M2.1-M2.3; FEATURE_PLAYBOOKS; playbooks.rs) ----
+    /// The reply to [`ClientMsg::Playbooks`], `playbook_save` and `playbook_delete`.
+    Playbooks { list: Vec<crate::playbooks::PlaybookInfo> },
+    /// A playbook was not saved (or not previewed), and why: `line` (1-based) and `column` where
+    /// the text is wrong, when it is the text.
+    PlaybookRefused {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        column: Option<u32>,
+        message: String,
+    },
+    /// The reply to [`ClientMsg::RunCheck`]: the preview, as [`ClientMsg::RunStart`] would start it.
+    /// `new_tabs`: how many new tabs it starts.
+    RunPlan {
+        plan_id: String,
+        project: String,
+        name: String,
+        goal: String,
+        steps: Vec<crate::playbooks::PlannedStep>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        shared_copy: Vec<crate::playbooks::SharedCopy>,
+        new_tabs: u8,
+    },
+    /// After [`ClientMsg::WatchRuns`] (and in reply to the run messages): a run as it stands
+    /// (boxed: one of the larger messages).
+    Run { run: Box<crate::playbooks::RunInfo> },
+    /// Run `run_id` ended, and why.
+    RunEnded { run_id: String, reason: crate::playbooks::RunEndReason },
+    /// A run message did nothing, and why.
+    RunRefused {
+        reason: crate::playbooks::RunRefusal,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
 }

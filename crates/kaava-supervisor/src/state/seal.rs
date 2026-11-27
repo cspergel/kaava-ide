@@ -53,6 +53,8 @@ pub enum Kind {
     PlanVersion = 8,
     /// A session's Remote Control link (the phone companion plan, CP13; remote_link.rs).
     RemoteLink = 9,
+    /// A playbook run: its goal and step texts (the controller plan, M2.2; MC19; playbooks/store.rs).
+    Run = 10,
 }
 
 /// A sealed record and the id of the key it is sealed under.

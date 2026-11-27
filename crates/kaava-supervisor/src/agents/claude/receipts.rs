@@ -74,7 +74,14 @@ pub struct Receipts {
     wake: Condvar,
     /// Pending receipts: a signals poll with none looks no further (no lock).
     count: AtomicUsize,
+    /// Told each `sent` and `started` (the playbook runner's: the controller plan, M2.2).
+    hook: std::sync::OnceLock<ReceiptHook>,
 }
+
+/// What [`Receipts::on_receipt`] is told: a message's id, its session and its receipt. Called with
+/// the caller's locks held (`sessions` for `sent`, this hub's own for `started`): it takes no
+/// lock but its own.
+pub type ReceiptHook = Arc<dyn Fn(&str, SessionId, ReceiptState) + Send + Sync>;
 
 fn tell(p: &Pending, state: ReceiptState) {
     p.sink.send(ServerMsg::Receipt { id: p.id.clone(), session_id: p.session, state, reason: None });
@@ -83,6 +90,11 @@ fn tell(p: &Pending, state: ReceiptState) {
 impl Receipts {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// From now on, `hook` is told each message's `sent` and `started` (the playbook runner).
+    pub fn on_receipt(&self, hook: ReceiptHook) {
+        let _ = self.hook.set(hook);
     }
 
     /// Message `id` was typed into `session` just now (its `sent` receipt is on its way to `sink`):
@@ -99,6 +111,9 @@ impl Receipts {
         st.pending.push(Pending { id: id.to_owned(), session, hash, sent_ms: now_ms, sent: now, sink: Arc::clone(sink), delivered: false, not_seen: false, armed: !working, spun: false });
         st.asked.insert(session, now_ms);
         self.count.store(st.pending.len(), Ordering::Release);
+        if let Some(h) = self.hook.get() {
+            h(id, session, ReceiptState::Sent);
+        }
         if !st.thread {
             let me = Arc::downgrade(self);
             st.thread = std::thread::Builder::new()
@@ -128,7 +143,7 @@ impl Receipts {
             p.delivered = true;
             tell(p, ReceiptState::Delivered);
         }
-        Self::settle(&mut st);
+        Self::settle(&mut st, self.hook.get());
         self.count.store(st.pending.len(), Ordering::Release);
     }
 
@@ -145,15 +160,18 @@ impl Receipts {
                 p.spun = true;
             }
         }
-        Self::settle(&mut st);
+        Self::settle(&mut st, self.hook.get());
         self.count.store(st.pending.len(), Ordering::Release);
     }
 
     /// Each message delivered and spun is `started`, and done with.
-    fn settle(st: &mut State) {
+    fn settle(st: &mut State, hook: Option<&ReceiptHook>) {
         st.pending.retain(|p| {
             if p.delivered && p.spun {
                 tell(p, ReceiptState::Started);
+                if let Some(h) = hook {
+                    h(&p.id, p.session, ReceiptState::Started);
+                }
                 return false;
             }
             true
