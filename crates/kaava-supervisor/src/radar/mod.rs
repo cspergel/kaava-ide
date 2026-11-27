@@ -39,6 +39,24 @@ use status::DirtySet;
 
 /// The least time between two runs of the model (and so two rounds of messages).
 pub const RUN_EVERY: Duration = Duration::from_millis(500);
+/// A collided file's disk change is looked at this long after it (ms): the Spy's read delay (its
+/// A3 500 ms) and some, so the edit call that made it is known by then if there is one.
+pub const PROMPT_SETTLE: u64 = 700;
+/// An edit call explains a collided file's change this close to its call or its result (ms): the
+/// agent's own write, not the file going back (a revert, a delete, a checkout).
+pub const PROMPT_WINDOW: u64 = 1_000;
+
+/// Asks the repo hub for a prompt status of the worktree at a root ([`Radar::on_prompt`]).
+pub type PromptHook = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// A collided file's change, to look at [`PROMPT_SETTLE`] after it.
+#[derive(Debug, Clone)]
+struct PromptCheck {
+    /// The file, folded.
+    file: String,
+    root: String,
+    at: u64,
+}
 
 /// What the radar knows of a session (see [`Facts`], made from it at each run: its folder's root is
 /// looked up then, as roots are learned later than links).
@@ -59,6 +77,12 @@ struct State {
     dismissed: HashMap<String, u64>,
     /// What each listener was last sent, by id.
     sent: HashMap<String, Collision>,
+    /// The files of the collisions shown, folded (a change of one may clear it: X3).
+    collided: std::collections::HashSet<String>,
+    /// Collided files' changes awaiting a look ([`PROMPT_SETTLE`]).
+    checks: Vec<PromptCheck>,
+    /// Prompt statuses asked for (tests' counter).
+    prompts: u64,
     listeners: Vec<Arc<Backlog>>,
     /// Something changed since the last run.
     changed: bool,
@@ -79,11 +103,12 @@ pub struct Radar {
     wake: Condvar,
     /// The wall clock (Unix ms): the real one, or a test's.
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
+    on_prompt: std::sync::OnceLock<PromptHook>,
 }
 
 impl Default for Radar {
     fn default() -> Self {
-        Self { state: Mutex::default(), wake: Condvar::new(), clock: Box::new(crate::agents::claude::clock::now_ms) }
+        Self { state: Mutex::default(), wake: Condvar::new(), clock: Box::new(crate::agents::claude::clock::now_ms), on_prompt: std::sync::OnceLock::new() }
     }
 }
 
@@ -156,10 +181,28 @@ impl Radar {
         let now = (self.clock)();
         let mut st = self.lock();
         let facts = facts(&st);
+        let full = format!("{}\\{rel}", root.trim_end_matches('\\'));
         let State { index, disk, .. } = &mut *st;
-        if disk.changed(index, &format!("{}\\{rel}", root.trim_end_matches('\\')), now, &facts) {
+        if disk.changed(index, &full, now, &facts) {
+            // A file of a collision shown: looked at once the edit call that may explain it is
+            // known; if none does, its worktree's status is asked for now (it may be clean).
+            let file = fold(&full);
+            if st.collided.contains(&file) && !st.checks.iter().any(|c| c.file == file) {
+                st.checks.push(PromptCheck { file, root: root.to_owned(), at: now });
+            }
             self.changed(st);
         }
+    }
+
+    /// From now on, `hook` asks the repo hub for a prompt status of a worktree whose collided file
+    /// changed with no edit call to explain it ([`PROMPT_SETTLE`]). Set once.
+    pub fn on_prompt(&self, hook: PromptHook) {
+        let _ = self.on_prompt.set(hook);
+    }
+
+    /// Prompt statuses asked for (tests).
+    pub fn prompts(&self) -> u64 {
+        self.lock().prompts
     }
 
     /// Claude tab `session` started; `isolated`: as `claude --worktree` (its own copy from now on).
@@ -299,6 +342,7 @@ fn run(me: &Weak<Radar>) {
             st.expiries.pop_first();
             st.changed = true;
         }
+        let prompt = due_prompts(&mut st, now);
         let due_run = st.changed && st.last_run.is_none_or(|l| wall >= l + RUN_EVERY);
         let mut out: Vec<(Vec<Arc<Backlog>>, Vec<ServerMsg>)> = Vec::new();
         if due_run {
@@ -324,7 +368,15 @@ fn run(me: &Weak<Radar>) {
         if let Some(&e) = st.expiries.first() {
             soon(Duration::from_millis(e.saturating_sub(now)));
         }
+        if let Some(c) = st.checks.iter().map(|c| c.at + PROMPT_SETTLE).min() {
+            soon(Duration::from_millis(c.saturating_sub(now)));
+        }
         drop(st);
+        if let Some(hook) = radar.on_prompt.get() {
+            for root in &prompt {
+                hook(root);
+            }
+        }
         for (listeners, msgs) in out {
             for b in &listeners {
                 for m in &msgs {
@@ -349,6 +401,32 @@ fn run(me: &Weak<Radar>) {
         drop(st);
         drop(radar); // the thread holds the radar only while it works
     }
+}
+
+/// The collided files' changes due a look by `now`: the worktrees to ask a prompt status of, each
+/// once. A change an edit call explains (one still waiting for its result, or called or answered
+/// within [`PROMPT_WINDOW`] of it) is the agent's own write and asks nothing: the storm's spacing
+/// holds while agents edit; a file going back (a delete, a revert, a checkout) is seen soon.
+fn due_prompts(st: &mut State, now: u64) -> Vec<String> {
+    if st.checks.is_empty() {
+        return Vec::new();
+    }
+    let (due, rest): (Vec<PromptCheck>, Vec<PromptCheck>) = std::mem::take(&mut st.checks).into_iter().partition(|c| c.at + PROMPT_SETTLE <= now);
+    st.checks = rest;
+    let mut roots: Vec<String> = Vec::new();
+    for c in due {
+        let Some(id) = st.index.lookup(&c.file) else { continue }; // clean since: nothing to ask
+        let Some(e) = st.index.entry_by_id(id) else { continue };
+        let near = |t: u64| t != 0 && t.abs_diff(c.at) <= PROMPT_WINDOW;
+        if e.touches.iter().any(|t| !t.settled() || near(t.last_at) || near(t.done_at)) {
+            continue;
+        }
+        if !roots.contains(&c.root) {
+            roots.push(c.root);
+        }
+    }
+    st.prompts += roots.len() as u64;
+    roots
 }
 
 /// Runs the model, and the messages its outcome makes: each collision new or changed since it was
@@ -378,6 +456,7 @@ fn run_model(st: &mut State, now: u64) -> Vec<ServerMsg> {
     }
     // A dismissal of a collision there is no more is forgotten.
     st.dismissed.retain(|id, _| shown.contains_key(id) || hidden.contains_key(id.as_str()));
+    st.collided = shown.values().flat_map(|c| c.files.iter().map(|f| fold(&f.path))).collect();
     st.sent = shown;
     msgs
 }
@@ -532,6 +611,64 @@ mod tests {
         assert!(most < 25, "the burst took {took:?}: too long for this test to have teeth");
         let m = until(&b, |m| matches!(m, ServerMsg::Collision { files, more, .. } if files.len() as u32 + more == 25));
         assert!(matches!(m, ServerMsg::Collision { .. }));
+        radar.stop();
+    }
+
+    /// X3's clearing in a storm: a collided file that changes with no edit call to explain it (a
+    /// delete, a revert) asks the repo hub for a prompt status of its worktree, once, after
+    /// PROMPT_SETTLE; the agents' own edits of it ask nothing (the storm's spacing holds), and
+    /// neither does a change of a touched file no collision shows.
+    #[test]
+    fn an_unexplained_change_of_a_collided_file_asks_for_a_prompt_status() {
+        let (radar, now, b) = world();
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        radar.on_prompt({
+            let asked = Arc::clone(&asked);
+            Arc::new(move |root: &str| asked.lock().unwrap().push(root.to_owned()))
+        });
+        for s in [2, 3] {
+            radar.claude_tab(s, false);
+            radar.linked(s, Some(r"C:\Repo"));
+        }
+        radar.touched(2, &edit(r"C:\Repo\a.rs", "t1", 1_000_000), 0);
+        radar.touched(3, &edit(r"C:\Repo\a.rs", "t2", 1_000_000), 0);
+        radar.touched(2, &edit(r"C:\Repo\alone.rs", "t3", 1_000_000), 0);
+        until(&b, |m| matches!(m, ServerMsg::Collision { .. }));
+        let wait_runs = |n: u64| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while radar.counts().0 < n {
+                assert!(Instant::now() < deadline, "the model never ran");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // The agent's own write: an edit call 300 ms before it.
+        now.store(1_000_300, Ordering::SeqCst);
+        radar.disk_changed(r"C:\Repo", "a.rs");
+        // A file no collision shows.
+        radar.disk_changed(r"C:\Repo", "alone.rs");
+        now.store(1_000_300 + PROMPT_SETTLE + 1, Ordering::SeqCst);
+        let runs = radar.counts().0;
+        radar.activity(2, Some("busy")); // a poke: the thread looks at what is due
+        wait_runs(runs + 1);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(radar.prompts(), 0, "an edit's own write, or an uncollided file's, asked for a status");
+        // 5 s after the edits: the file went back (deleted, reverted).
+        now.store(1_005_000, Ordering::SeqCst);
+        radar.disk_changed(r"C:\Repo", "a.rs");
+        radar.disk_changed(r"C:\Repo", "a.rs"); // the same save, notified again
+        assert_eq!(radar.prompts(), 0, "asked before the edit call that may explain it is known");
+        now.store(1_005_000 + PROMPT_SETTLE, Ordering::SeqCst);
+        let runs = radar.counts().0;
+        radar.activity(2, Some("idle"));
+        wait_runs(runs + 1);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while asked.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "no prompt status asked for");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(*asked.lock().unwrap(), [r"C:\Repo"], "once, for its worktree");
+        assert_eq!(radar.prompts(), 1);
         radar.stop();
     }
 

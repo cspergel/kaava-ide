@@ -336,6 +336,14 @@ fn repo_hub(manager: &Arc<SessionManager>) -> Arc<crate::repo::watch::RepoHub> {
             r.disk_changed(&root.to_string_lossy(), rel);
         }
     }));
+    // A collided file changed with no edit call to explain it: its worktree's status soon, storm
+    // or not (X3: the banner clears once a status shows the file clean).
+    let repos = Arc::downgrade(&hub);
+    manager.radar().on_prompt(Arc::new(move |root: &str| {
+        if let Some(r) = repos.upgrade() {
+            r.prompt(std::path::Path::new(root));
+        }
+    }));
     hub
 }
 

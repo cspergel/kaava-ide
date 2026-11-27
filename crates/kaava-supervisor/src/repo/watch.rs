@@ -189,6 +189,8 @@ pub struct Stats {
     pub stopped: AtomicU64,
     /// Edit storms begun.
     pub storms: AtomicU64,
+    /// Prompt statuses asked for and taken ([`RepoHub::prompt`]).
+    pub prompts: AtomicU64,
     /// Times the hub's thread woke and looked at what is due.
     pub steps: AtomicU64,
     /// Times a worktree's tree was listed again (a folder of it came or went).
@@ -314,6 +316,8 @@ struct Pending {
     last: Instant,
     /// A state file changed: the short debounce.
     fast: bool,
+    /// Asked for ([`RepoHub::prompt`]): the gap between statuses is `min_gap`, as outside a storm.
+    prompt: bool,
 }
 
 enum Job {
@@ -473,6 +477,20 @@ impl RepoHub {
         }
     }
 
+    /// The collision radar needs a fresh status of the worktree at `root` (a collided file changed
+    /// with no edit call to explain it: perhaps clean again, X3): its next status is spaced as
+    /// outside a storm (the debounce, `min_gap` after the last), once. A worktree not watched, or
+    /// with nothing changed since its last status, is left alone.
+    pub fn prompt(&self, root: &Path) {
+        let key = fold(root);
+        let mut h = self.core.lock();
+        let Some(w) = h.wts.get_mut(&key) else { return };
+        let Some(p) = w.pending.as_mut() else { return };
+        p.prompt = true;
+        self.core.stats.prompts.fetch_add(1, Ordering::Relaxed);
+        self.core.cv.notify_all();
+    }
+
     fn ensure_thread(&self, h: &mut Hub) {
         if h.thread.is_some() || h.stop {
             return;
@@ -523,7 +541,7 @@ fn note(h: &mut Hub, key: &str, bits: u32, every: Duration) {
             w.last_trigger = Some(now);
             h.storm.triggers.push_back(now);
         }
-        let p = w.pending.get_or_insert(Pending { first: now, last: now, fast: false });
+        let p = w.pending.get_or_insert(Pending { first: now, last: now, fast: false, prompt: false });
         p.last = now;
         p.fast |= bits & (STATE | OVERFLOW | GONE) != 0;
     }
@@ -668,7 +686,7 @@ impl Core {
                 // further while they come back unchanged.
                 let cap = if shown { t.storm_backoff_shown } else { t.storm_backoff };
                 let backoff = 2u32.saturating_pow(w.unchanged).clamp(1, cap.max(1));
-                let gap = match (storm && !p.fast, shown) {
+                let gap = match (storm && !p.fast && !p.prompt, shown) {
                     (false, _) => t.min_gap,
                     (true, true) => t.storm_gap * backoff,
                     (true, false) => t.storm_gap * busy_others * backoff,
@@ -705,7 +723,7 @@ impl Core {
                 self.stats.polls_skipped.fetch_add(1, Ordering::Relaxed);
                 soon(now + every);
             } else {
-                w.pending = Some(Pending { first: now, last: now, fast: true });
+                w.pending = Some(Pending { first: now, last: now, fast: true, prompt: false });
                 soon(now);
             }
         }
@@ -1272,6 +1290,43 @@ mod tests {
         let p = path_of(&rs[2]);
         until("the merge", || repos(&b).into_iter().find(|m| m["path"] == p.as_str() && m["repo"]["op"] == "merge"));
         assert!(at.elapsed() < Duration::from_secs(1), "the conflict waited {:?} in the storm", at.elapsed());
+        stormer.join().unwrap();
+    }
+
+    /// The radar's prompt (X3: a collided file changed with no edit call to explain it): in a
+    /// storm, that worktree's next status is spaced as outside one (the debounce, `min_gap`), once;
+    /// the one after is the storm's again. A prompt with no change pending asks for nothing.
+    #[test]
+    fn a_prompt_spaces_the_next_status_as_outside_a_storm() {
+        let git = Arc::new(FakeGit::default());
+        let rs: Vec<_> = (0..5).map(|_| repo(&git)).collect();
+        let h = hub(&git, Timing { storm_gap: Duration::from_secs(2), ..fast() });
+        let b = backlog();
+        for r in &rs {
+            h.watch(&b, &path_of(r)).unwrap();
+        }
+        until("five first statuses", || (git.count("status") == 5).then_some(()));
+        h.prompt(rs[2].path());
+        assert_eq!(h.stats().prompts.load(Ordering::SeqCst), 0, "nothing pending: no prompt");
+        let stormer = std::thread::spawn({
+            let roots: Vec<PathBuf> = rs.iter().map(|r| r.path().to_path_buf()).collect();
+            move || {
+                let refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
+                edit(&refs, Duration::from_millis(100), Duration::from_millis(3000));
+            }
+        });
+        until("a storm", || h.core.lock().storm.on.then_some(()));
+        // rs[2]'s change pending, its next status held by the storm (2 s x 4 busy others), then
+        // the prompt.
+        std::fs::write(rs[2].path().join("src").join("gone.rs"), "x").unwrap();
+        until("rs[2]'s change pending", || h.core.lock().wts.get(&fold(rs[2].path())).and_then(|w| w.pending).map(|_| ()));
+        let n = started_of(&h, rs[2].path()).len();
+        h.prompt(rs[2].path());
+        assert_eq!(h.stats().prompts.load(Ordering::SeqCst), 1);
+        let s = until("the prompted status", || started_of(&h, rs[2].path()).get(n).cloned());
+        assert!(s.storm && s.gap == fast().min_gap, "a prompted status was held as in a storm: {s:?}");
+        let s = until("the status after it", || started_of(&h, rs[2].path()).get(n + 1).cloned());
+        assert!(!s.storm || s.gap > fast().min_gap, "the prompt held for more than one status: {s:?}");
         stormer.join().unwrap();
     }
 
