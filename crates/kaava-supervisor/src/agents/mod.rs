@@ -15,6 +15,8 @@
 pub mod claude;
 // Claude's RFC 3339 timestamps, and the clock the radar, the usage and the plans read (neutral).
 pub mod clock;
+// A tab's link to its conversation: the neutral linker (the adapters plan, Task A3).
+pub mod link;
 // The neutral records and tailer, and a transcript's tail window (the adapters plan, Task A2).
 pub mod record;
 pub mod tail;
@@ -111,6 +113,24 @@ pub trait Adapter: Send + Sync + 'static {
     /// Its transcript's reading for conversation `conv`: lines into neutral events, for a
     /// [`tail::Tail`] (`None`: its transcript is not read).
     fn records(&self, conv: &str) -> Option<Box<dyn tail::RecordParser>>;
+    /// A new linker for its tabs (`None`: its tabs are never linked), telling `report` each change
+    /// and asking `at_prompt` whether a pending tab sits at its prompt. Made only at its first tab
+    /// (the session manager's `LinkHub`).
+    fn linker(&self, report: link::Report, at_prompt: link::AtPrompt) -> Option<Box<dyn link::Linker>>;
+    /// What the Spy may read of conversation `conv` whose transcript is `transcript` (under
+    /// `home`): never more.
+    fn watch_set(&self, home: &Path, conv: &str, transcript: &Path) -> WatchSet;
+}
+
+/// What the Spy may read of one conversation (the plan's §2.2, `Adapter::watch_set`): the one
+/// folder it watches, with everything under it, and where the conversation's children's own files
+/// are, if it has any. Its filter keeps only the conversation's own files in them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchSet {
+    /// The folder watched (`None`: nothing to watch).
+    pub folder: Option<PathBuf>,
+    /// The children's folder, inside `folder` (`None`: no children).
+    pub children: Option<PathBuf>,
 }
 
 /// Every adapter, in the order they are asked.

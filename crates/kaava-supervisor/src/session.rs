@@ -148,7 +148,7 @@ use crate::{
     pty::{self, PtyHandles, SpawnSpec},
     scrollback::Scrollback,
     signals::{Facts, Message, Settler, Teller},
-    agents::claude::{self as claude_agent, link::Change as LinkChange, link::Link, watch::PidWatch},
+    agents::claude::{self as claude_agent, link::Change as LinkChange},
     state::{OpenError, Store, records, restore, saver::Schedule, snapshots},
     timeline::{
         self,
@@ -1957,7 +1957,10 @@ fn resume_mode(mode: kaava_ipc::ResumeMode) -> claude_agent::resume::Mode {
 /// connections that watch them. A new conversation is a new `agent_links` row, written at once (a
 /// crash keeps the last id); a moved folder updates the row it has.
 pub struct LinkHub {
-    watch: Arc<PidWatch>,
+    /// Each adapter's linker, made at its first tab (the adapters plan, Task A3): none while no
+    /// agent tab has run.
+    linkers: Mutex<Vec<(&'static str, Arc<dyn crate::agents::link::Linker>)>>,
+    me: Weak<LinkHub>,
     /// The Spy (its plan, Task 4): linked tabs' agents, read-only.
     spy: Arc<claude_agent::spy_watch::SpyHub>,
     /// The collision radar (its plan): the files the Spy sees the agents edit.
@@ -1997,26 +2000,8 @@ struct IsolateWatch {
 impl LinkHub {
     fn new(sessions: &Sessions) -> Arc<Self> {
         Arc::new_cyclic(|me: &Weak<LinkHub>| {
-            let (hub, map) = (me.clone(), Arc::downgrade(sessions));
-            let watch = PidWatch::new(
-                Box::new(move |id, change| {
-                    if let Some(h) = hub.upgrade() {
-                        h.changed(id, change);
-                    }
-                }),
-                Box::new(move |id| at_prompt(&map, id)),
-            );
             let spy = claude_agent::spy_watch::SpyHub::new();
             let radar = crate::radar::Radar::new();
-            let (waits, busy) = (Arc::downgrade(&spy), Arc::downgrade(&radar));
-            watch.on_status(Box::new(move |id, waiting, status| {
-                if let Some(s) = waits.upgrade() {
-                    s.waiting(id, waiting);
-                }
-                if let Some(r) = busy.upgrade() {
-                    r.activity(id, status.as_deref());
-                }
-            }));
             let feed = Arc::downgrade(&radar);
             spy.on_touch(Arc::new(move |id, touches| {
                 if let Some(r) = feed.upgrade() {
@@ -2039,8 +2024,40 @@ impl LinkHub {
                     b.record(id, &runs);
                 }
             }));
-            LinkHub { watch, spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default() }
+            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default() }
         })
+    }
+
+    /// `agent`'s linker, made now if it is its first tab: told to report each change here, its
+    /// statuses wired to the Spy and the radar. `None`: its tabs are never linked.
+    fn linker(&self, agent: &'static dyn crate::agents::Adapter) -> Option<Arc<dyn crate::agents::link::Linker>> {
+        let mut linkers = self.linkers.lock().unwrap();
+        if let Some((_, l)) = linkers.iter().find(|(id, _)| *id == agent.id()) {
+            return Some(Arc::clone(l));
+        }
+        let (hub, map) = (self.me.clone(), self.sessions.clone());
+        let report = Box::new(move |id, change| {
+            if let Some(h) = hub.upgrade() {
+                h.changed(id, change);
+            }
+        });
+        let linker: Arc<dyn crate::agents::link::Linker> = Arc::from(agent.linker(report, Box::new(move |id| at_prompt(&map, id)))?);
+        let (waits, busy) = (Arc::downgrade(&self.spy), Arc::downgrade(&self.radar));
+        linker.on_status(Box::new(move |id, waiting, status| {
+            if let Some(s) = waits.upgrade() {
+                s.waiting(id, waiting);
+            }
+            if let Some(r) = busy.upgrade() {
+                r.activity(id, status.as_deref());
+            }
+        }));
+        linkers.push((agent.id(), Arc::clone(&linker)));
+        Some(linker)
+    }
+
+    /// The linkers made so far.
+    fn linkers_now(&self) -> Vec<Arc<dyn crate::agents::link::Linker>> {
+        self.linkers.lock().unwrap().iter().map(|(_, l)| Arc::clone(l)).collect()
     }
 
     fn changed(&self, id: SessionId, change: LinkChange) {
@@ -2178,7 +2195,9 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
             s.info.exit_code = code;
             // Its last link stays (L13); its pid file is no longer read.
             if let Some(links) = &s.links {
-                links.watch.untrack(id);
+                for l in links.linkers_now() {
+                    l.untrack(id);
+                }
                 links.spy.ended(id);
                 links.radar.ended(id);
                 links.checks.ended(id, claude_agent::clock::now_ms());
@@ -2303,7 +2322,9 @@ impl Drop for SessionManager {
         self.timers.stop();
         self.signal_timers.stop();
         self.peeks.stop();
-        self.links.watch.stop();
+        for l in self.links.linkers_now() {
+            l.stop();
+        }
         self.links.spy.stop();
         self.links.radar.stop();
         if let Some(u) = self.links.usage.get() {
@@ -2895,8 +2916,8 @@ impl SessionManager {
         }
 
         let info = self.start_process(id, info, &spec, true)?;
-        if program == Program::Claude {
-            self.follow_link(id, &spec, known);
+        if let Some(agent) = crate::agents::for_program(program).filter(|a| a.caps().link) {
+            self.follow_link(agent, id, &spec, known);
             self.record_spawn_git(&info, &spec);
         }
         Ok(info)
@@ -3052,8 +3073,8 @@ impl SessionManager {
     /// Follows Claude tab `id`'s pid file (Task 10): its process's id and creation time recorded,
     /// in memory and in its row, and its link `Pending` (or, for a Resume, `known` from the start:
     /// L7). Nothing if Claude's folder is not one to read (a test's real one).
-    fn follow_link(&self, id: SessionId, spec: &SpawnSpec, known: Option<(String, Option<String>)>) {
-        let Some(dir) = claude_agent::claude_dir(spec.env.as_ref()) else { return };
+    fn follow_link(&self, agent: &'static dyn crate::agents::Adapter, id: SessionId, spec: &SpawnSpec, known: Option<(String, Option<String>)>) {
+        let Some(dir) = agent.home(spec.env.as_ref()) else { return };
         let child = {
             let mut map = self.sessions.lock().unwrap();
             let Some(s) = map.get_mut(&id) else { return };
@@ -3068,9 +3089,9 @@ impl SessionManager {
             store.submit(move |db| log_failure("a Claude tab's process", records::session_child(db, &key, pid, proc_start)));
         }
         let now = Instant::now();
-        let (link, view) = match known {
-            Some((conv, cwd)) => (Link::linked(pid, proc_start, now, conv.clone(), cwd.clone()), AgentLink { state: LinkState::Linked, conversation_id: Some(conv), cwd }),
-            None => (Link::new(pid, proc_start, now), AgentLink { state: LinkState::Pending, conversation_id: None, cwd: None }),
+        let view = match known.clone() {
+            Some((conv, cwd)) => AgentLink { state: LinkState::Linked, conversation_id: Some(conv), cwd },
+            None => AgentLink { state: LinkState::Pending, conversation_id: None, cwd: None },
         };
         self.links.spy.claude_tab(id, &dir, proc_start);
         // The radar: an isolated session (`--worktree`) is in its own copy from its start.
@@ -3084,7 +3105,9 @@ impl SessionManager {
                 u.linked(id, conv);
             }
         }
-        self.links.watch.track(id, &dir, link);
+        if let Some(linker) = self.links.linker(agent) {
+            linker.track(crate::agents::link::TabProcess { id, pid, proc_start, spawned: now }, &dir, known);
+        }
     }
 
     /// Every change of a Claude tab's link goes to `backlog` from now on ([`ServerMsg::Link`]),
@@ -3121,9 +3144,15 @@ impl SessionManager {
         self.links.spy.on_change(hook);
     }
 
+    /// The linkers made so far: one per adapter whose tab has run, none before (the adapters plan,
+    /// Task A3; tests).
+    pub fn linkers(&self) -> usize {
+        self.links.linkers.lock().unwrap().len()
+    }
+
     /// Pid files read so far (tests).
     pub fn pid_file_reads(&self) -> u64 {
-        self.links.watch.reads()
+        self.links.linkers_now().iter().map(|l| l.reads()).sum()
     }
 
     // ---- The Spy (the Spy plan, Task 4) ----

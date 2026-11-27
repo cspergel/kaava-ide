@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use kaava_ipc::Program;
 
 use crate::{
-    agents::{Adapter, Caps, LeadWords, Launch, Phase, UsageKind, tail::RecordParser},
+    agents::{Adapter, Caps, LeadWords, Launch, Phase, UsageKind, WatchSet, link, tail::RecordParser},
     environment::EnvVars,
     signals::Facts,
 };
@@ -71,6 +71,19 @@ impl Adapter for Claude {
 
     fn records(&self, conv: &str) -> Option<Box<dyn RecordParser>> {
         Some(Box::new(super::records::ClaudeRecords::new(conv)))
+    }
+
+    fn linker(&self, report: link::Report, at_prompt: link::AtPrompt) -> Option<Box<dyn link::Linker>> {
+        Some(Box::new(super::watch::PidWatch::new(report, at_prompt)))
+    }
+
+    /// The transcript's project folder (`projects/<folder>/`, watched whole: never a handle inside
+    /// the conversation's own `<id>/`, which Claude moves on a worktree's exit), and the
+    /// conversation's `<id>/subagents/` in it.
+    fn watch_set(&self, _home: &Path, conv: &str, transcript: &Path) -> WatchSet {
+        let folder = transcript.parent().map(Path::to_path_buf);
+        let children = folder.as_ref().map(|f| f.join(conv).join("subagents"));
+        WatchSet { folder, children }
     }
 }
 
@@ -171,6 +184,18 @@ mod tests {
         assert_eq!((a.events, a.edits, a.prompts), (b.events, b.edits, b.prompts));
         let mut other = Tail::with_parser(fixture, CLAUDE.records("475f712f-ca6b-429a-b5e9-acf779222fa9").unwrap());
         assert!(other.read().unwrap().events.is_empty(), "another conversation's records are never events");
+    }
+
+    /// What the Spy may read: the transcript's project folder, and the conversation's own
+    /// `subagents/` in it (never a folder of another conversation's).
+    #[test]
+    fn the_watch_set_is_the_project_folder_and_the_conversations_subagents() {
+        let home = Path::new(r"C:\scratch\claude");
+        let t = home.join(r"projects\C--work\c1.jsonl");
+        let w = CLAUDE.watch_set(home, "c1", &t);
+        assert_eq!(w.folder.as_deref(), Some(home.join(r"projects\C--work").as_path()));
+        assert_eq!(w.children.as_deref(), Some(home.join(r"projects\C--work\c1\subagents").as_path()));
+        assert_ne!(CLAUDE.watch_set(home, "c2", &t).children, w.children, "another conversation's children");
     }
 
     #[test]
