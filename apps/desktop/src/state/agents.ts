@@ -4,7 +4,7 @@
 // states (idle, and Done or Failed from its exit). Kaava supports Claude Code only for now; other
 // CLIs (Codex, Gemini) would each be one more adapter here. The chrome's words for an agent
 // ("Claude Code", "New Claude session") come from its adapter too, so no surface names one.
-import type { Program } from '../protocol';
+import type { Program, SignalsMsg } from '../protocol';
 
 /** What a session's terminal tells (the supervisor's `signals`, plan Task 13): raw facts, unclassified. */
 export interface SessionSignals {
@@ -18,6 +18,18 @@ export interface SessionSignals {
   marker?: string;
   /** The cursor is hidden (DECTCEM reset), as settled by the supervisor (held 300 ms). */
   cursorHidden?: boolean;
+}
+
+/**
+ * A `signals` message as the status model takes it: what is known, and a bell only if one rang.
+ * main.ts and the phone (apps/phone/src/model.ts) both take it from here, so the status model gets
+ * the same facts from the same message on either side (the phone companion plan, PH8).
+ */
+export function sessionSignals(m: SignalsMsg): SessionSignals {
+  const s: SessionSignals = { cursorHidden: m.cursor_hidden ?? false, bell: m.bell ?? false };
+  if (m.title !== undefined) s.title = m.title;
+  if (m.progress !== undefined) s.progress = m.progress;
+  return s;
 }
 
 /** What an agent is doing: working, waiting on the user, or idle at its prompt. */

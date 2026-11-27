@@ -1,0 +1,25 @@
+{
+  "about": "The phone channel's own messages (the phone companion plan, section 4.2; crates/kaava-ipc/src/bridge.rs, PhoneMsg and PhoneServerMsg). Every other frame is the supervisor's own ClientMsg (a read, bridge_allow.json's rule read) or ServerMsg JSON, as it is.",
+  "phone": [
+    { "name": "hello_phone",       "json": { "type": "hello_phone", "v": 1, "app_version": "0.0.1" } },
+    { "name": "act_approve",       "json": { "type": "act", "id": "a1", "based_on": { "kind": "review", "rev": 1764166800000 }, "msg": { "type": "review_approve", "session_id": 2 } } },
+    { "name": "act_interrupt",     "json": { "type": "act", "id": "a2", "based_on": { "kind": "state", "rev": 7 }, "msg": { "type": "interrupt", "session_id": 3 } } },
+    { "name": "act_hold",          "json": { "type": "act", "id": "a3", "based_on": { "kind": "state", "rev": 7 }, "msg": { "type": "set_hold", "session_id": 3, "on": true } } },
+    { "name": "act_release",       "json": { "type": "act", "id": "a4", "based_on": { "kind": "state", "rev": 8 }, "msg": { "type": "set_hold", "session_id": 3, "on": false } } },
+    { "name": "act_compose",       "json": { "type": "act", "id": "a5", "based_on": { "kind": "state", "rev": 4 }, "msg": { "type": "compose", "id": "phone-a5", "to": [2], "text": "Please run the tests again", "hold": true } } },
+    { "name": "act_cancel_held",   "json": { "type": "act", "id": "a6", "based_on": { "kind": "state", "rev": 5 }, "msg": { "type": "cancel_held", "id": "phone-a5", "session_id": 2 } } },
+    { "name": "ping",              "json": { "type": "ping" } }
+  ],
+  "bridge": [
+    { "name": "welcome_phone",     "json": { "type": "welcome_phone", "v": 1, "pc_name": "Desk", "features": ["signals", "review", "collisions", "peek", "compose", "interrupt", "triggers", "bridge_role", "remote_link"], "transport": "tailscale", "pc": "awake" } },
+    { "name": "phone_refused_update_pc",  "json": { "type": "phone_refused", "reason": "update_pc" } },
+    { "name": "phone_refused_reload_app", "json": { "type": "phone_refused", "reason": "reload_app" } },
+    { "name": "act_refused_stale",         "json": { "type": "act_refused", "id": "a2", "reason": "stale" } },
+    { "name": "act_refused_not_allowed",   "json": { "type": "act_refused", "id": "a9", "reason": "not_allowed" } },
+    { "name": "act_refused_not_connected", "json": { "type": "act_refused", "id": "a3", "reason": "not_connected" } },
+    { "name": "rev",               "json": { "type": "rev", "session_id": 3, "rev": 8 } },
+    { "name": "pc_asleep",         "json": { "type": "pc", "state": "asleep", "at": 1764166920000 } },
+    { "name": "pc_awake",          "json": { "type": "pc", "state": "awake", "at": 1764170000000 } },
+    { "name": "pong",              "json": { "type": "pong" } }
+  ]
+}
