@@ -113,14 +113,14 @@ fn server_messages_have_the_shape_the_frontend_switches_on() {
         save_screen: None,
         worktree: None,
         held: None,
-        profile: None,
+        profile: None, started_from: None, agent: None,
     };
     assert_eq!(
         serde_json::to_value(ServerMsg::Spawned { session: info }).unwrap(),
         json!({"type":"spawned","session":{"session_id":2,"title":"S02 · Shell","program":"shell","alive":false,"exit_code":7}})
     );
     assert_eq!(
-        serde_json::to_value(ServerMsg::Exited { session_id: 3, exit_code: None }).unwrap(),
+        serde_json::to_value(ServerMsg::Exited { session_id: 3, exit_code: None, killed: false }).unwrap(),
         json!({"type":"exited","session_id":3,"exit_code":null})
     );
     assert_eq!(
@@ -130,7 +130,7 @@ fn server_messages_have_the_shape_the_frontend_switches_on() {
 }
 
 fn claude_info() -> SessionInfo {
-    SessionInfo { session_id: 1, title: "S01 · Claude".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None }
+    SessionInfo { session_id: 1, title: "S01 · Claude".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None, started_from: None, agent: None }
 }
 
 #[test]
@@ -191,7 +191,7 @@ fn server_messages_round_trip() {
         ServerMsg::Attached { session: claude_info(), kitty_flags: 0, catch_up: false, cols: Some(80), rows: Some(24) },
         ServerMsg::Activity { session_id: 2 },
         ServerMsg::Kitty { session_id: 9, flags: 1 },
-        ServerMsg::Exited { session_id: 3, exit_code: Some(1) },
+        ServerMsg::Exited { session_id: 3, exit_code: Some(1), killed: false },
         ServerMsg::Error { message: "x".into() },
     ];
     for msg in all {

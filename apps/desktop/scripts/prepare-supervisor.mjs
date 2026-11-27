@@ -24,8 +24,8 @@ import {
   builtExe,
   installSupervisor,
   missingConpty,
-  STATUSLINE_INSTALLED,
-  statuslineBuildArgs,
+  commandBuildArgs,
+  SIDE_COMMANDS,
   stopWarning,
   supervisorExe,
   supervisorProfile,
@@ -110,15 +110,17 @@ function install() {
 }
 
 /**
- * Builds the status-line command (crates/kaava-statusline) for the same profile and, for a release
- * build, installs it beside the desktop exe. Nothing of Kaava's runs it (Claude Code runs it,
- * briefly, only for a user who added it to their own settings), so a failure is reported and fails
- * the script: run it again.
+ * Builds one of the side commands (SIDE_COMMANDS: the status-line command, crates/kaava-statusline,
+ * and the phone bridge, crates/kaava-bridge) for the same profile and, for a release build,
+ * installs it beside the desktop exe, where the supervisor looks for the bridge. Neither is needed
+ * to run sessions (Claude Code runs the status line only for a user who added it to their own
+ * settings; the supervisor starts the bridge only while Phone is on), but a failure is reported
+ * and fails the script: run it again.
  */
-function prepareStatusline() {
-  const r = spawnSync('cargo', [...statuslineBuildArgs(release), ...(process.stderr.isTTY ? ['--color', 'always'] : [])], { cwd: root, stdio: 'inherit' });
+function prepareCommand(name) {
+  const r = spawnSync('cargo', [...commandBuildArgs(name, release), ...(process.stderr.isTTY ? ['--color', 'always'] : [])], { cwd: root, stdio: 'inherit' });
   if (r.error || r.status !== 0) {
-    console.error('prepare-supervisor: could not build kaava-statusline (see above).');
+    console.error(`prepare-supervisor: could not build ${name} (see above).`);
     return false;
   }
   if (!release) return true;
@@ -128,10 +130,15 @@ function prepareStatusline() {
     removeFile: (p) => unlinkSync(p),
     copyFile: (s, d) => copyFileSync(s, d),
   };
-  const i = installSupervisor(path.dirname(built), path.dirname(exe), fs, STATUSLINE_INSTALLED);
+  const i = installSupervisor(path.dirname(built), path.dirname(exe), fs, [`${name}.exe`]);
   if (i.ok && i.copied.length > 0) console.error(`prepare-supervisor: installed ${i.copied.join(', ')} in ${path.dirname(exe)}`);
   if (!i.ok) console.error(`prepare-supervisor: could not install ${i.file}: ${i.error}`);
   return i.ok;
+}
+
+/** Every side command, in order, stopping at the first that fails. */
+function prepareCommands() {
+  return SIDE_COMMANDS.every((name) => prepareCommand(name));
 }
 
 /** Exits: 0 if the supervisor and its bundled ConPTY are in place. */
@@ -148,7 +155,7 @@ function finish(ok) {
 console.error(`prepare-supervisor: building the ${release ? 'release' : 'debug'} kaava-supervisor (${built})`);
 const first = build();
 const installed = first.ok ? install() : null;
-if (installed?.ok) finish(prepareStatusline());
+if (installed?.ok) finish(prepareCommands());
 if (installed && !installed.locked) process.exit(1);
 
 const ep = readEndpoint();
@@ -162,4 +169,4 @@ console.error(`\n${stopWarning(step.pid, await countSessions(ep))}\n`);
 // The exe that is locked is the one the supervisor runs (afterLockedExe checked).
 const stopped = spawnSync(installed ? installed.file : built, ['stop'], { stdio: 'inherit' });
 if (stopped.status !== 0) process.exit(stopped.status ?? 1);
-finish(build().ok && install().ok && prepareStatusline());
+finish(build().ok && install().ok && prepareCommands());

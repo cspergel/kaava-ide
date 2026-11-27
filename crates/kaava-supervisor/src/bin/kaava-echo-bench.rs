@@ -584,6 +584,8 @@ impl Bench {
                     ServerMsg::Usage { .. } | ServerMsg::StatuslineSnippet { .. } => {}
                     // The Build Map's plan (the controller plan, M1.5).
                     ServerMsg::Plan { .. } | ServerMsg::PlanVersion { .. } => {}
+                    // The Build Map's timeline and a task's files (the controller plan, M2.6, M2.7).
+                    ServerMsg::PlanHistory { .. } | ServerMsg::PlanTaskFiles { .. } => {}
                     // The radar's actions (its plan, Task 6).
                     ServerMsg::Interrupted { .. } | ServerMsg::InterruptRefused { .. } => {}
                     // The radar's Isolate (its plan, Task 7).
@@ -605,12 +607,17 @@ impl Bench {
                     | ServerMsg::SecretSaved { .. }
                     | ServerMsg::ProfileTemplates { .. }
                     | ServerMsg::ProfileFolderMade { .. }
+                    | ServerMsg::Agents { .. }
                     // Push channels and the trigger feed (the phone companion plan, Part 1).
                     | ServerMsg::Trigger { .. }
                     | ServerMsg::PushChannels { .. }
                     | ServerMsg::PushRefused { .. }
                     | ServerMsg::ReviewRefused { .. }
-                    | ServerMsg::RemoteLink { .. } => {}
+                    | ServerMsg::RemoteLink { .. }
+                    // Start from phone (the phone companion plan).
+                    | ServerMsg::StartOptions(_)
+                    | ServerMsg::PhoneStarted { .. }
+                    | ServerMsg::StartRefused { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

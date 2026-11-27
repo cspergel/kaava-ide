@@ -373,6 +373,7 @@ mod tests {
                 TriggerKind::Done => "done",
                 TriggerKind::NeedsYou => "needs_you",
                 TriggerKind::Failed => "failed",
+                TriggerKind::Unknown => "unknown",
             };
             let fire = |f: &mut Feed, armed: &mut Vec<(u64, u64)>, got: &mut Vec<(u64, &str)>, until: u64| {
                 armed.retain(|(seq, at)| {

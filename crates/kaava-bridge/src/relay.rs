@@ -16,6 +16,11 @@
 //!   that only turns the title's spinner glyph is dropped (its start and stop still go, so
 //!   `status.ts` sees Working). After each forwarded message that changed a session, the session's
 //!   revision ([`PhoneServerMsg::Rev`]), which `act`'s `based_on: state` names.
+//! - **Start from phone** (`kaava_ipc::phone_start`): `start_session` only with `based_on:
+//!   options`, its `rev` the count of `start_options` forwarded on this channel, and only with ids
+//!   from the last of them (a binder, a profile, `isolated` where offered); `resume_session` only
+//!   with `based_on: state` on a session that list names resumable. Each is rebuilt from its typed
+//!   fields with the channel's own paired device; the phone's never goes on.
 
 use std::collections::HashMap;
 
@@ -50,6 +55,11 @@ pub struct Relay {
     signals: HashMap<SessionId, Signals>,
     /// The session this phone peeks at.
     peeking: Option<SessionId>,
+    /// The paired device on this channel ([`crate::channel::Channel::device`]): a start names it.
+    pub device: Option<kaava_ipc::PhoneDevice>,
+    /// The last `start_options` forwarded, and how many were.
+    options: Option<kaava_ipc::StartOptions>,
+    options_rev: u64,
 }
 
 /// A session's last forwarded `signals`.
@@ -109,6 +119,10 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::InterruptRefused { .. }
         | M::RemoteLink { .. }
         | M::Trigger { .. }
+        // Start from phone (phone_start.rs).
+        | M::StartOptions(_)
+        | M::PhoneStarted { .. }
+        | M::StartRefused { .. }
         | M::Error { .. } => true,
         // The welcome is the bridge's own (`welcome_phone`); the rest is the PC's alone.
         M::Welcome { .. }
@@ -128,6 +142,8 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::StatuslineSnippet { .. }
         | M::Plan { .. }
         | M::PlanVersion { .. }
+        | M::PlanHistory { .. }
+        | M::PlanTaskFiles { .. }
         | M::IsolatePlan { .. }
         | M::IsolateRefused { .. }
         | M::Isolated { .. }
@@ -147,6 +163,7 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::SecretSaved { .. }
         | M::ProfileTemplates { .. }
         | M::ProfileFolderMade { .. }
+        | M::Agents { .. }
         | M::PushChannels { .. }
         | M::PushRefused { .. } => false,
     }
@@ -167,6 +184,7 @@ pub const PHONE_FEATURES: &[&str] = &[
     "triggers",
     kaava_ipc::FEATURE_BRIDGE_ROLE,
     kaava_ipc::FEATURE_REMOTE_LINK,
+    kaava_ipc::FEATURE_PHONE_START,
 ];
 
 fn json<T: serde::Serialize>(m: &T) -> String {
@@ -253,6 +271,17 @@ impl Relay {
         if !self.connected {
             return act_refused(id, ActRefusal::NotConnected);
         }
+        // Start from phone: the ids from the PC's own last list, the device the channel's.
+        match (msg, based_on.kind) {
+            (ClientMsg::StartSession(s), BasedKind::Options) => self.start(id, based_on.rev, s),
+            (ClientMsg::ResumeSession(r), BasedKind::State) => self.resume(id, based_on.rev, r),
+            (ClientMsg::StartSession(_) | ClientMsg::ResumeSession(_), _) | (_, BasedKind::Options) => act_refused(id, ActRefusal::NotAllowed),
+            (m, _) => self.act_on(id, based_on, m),
+        }
+    }
+
+    /// The five actions of §2.6, `based_on` checked.
+    fn act_on(&mut self, id: &str, based_on: kaava_ipc::BasedOn, msg: ClientMsg) -> FromPhone {
         let target = match (&msg, based_on.kind) {
             (ClientMsg::ReviewApprove { session_id, .. }, BasedKind::Review) => {
                 return FromPhone::Supervisor(vec![ClientMsg::ReviewApprove { session_id: *session_id, seen_to: Some(based_on.rev) }]);
@@ -271,6 +300,34 @@ impl Relay {
             return act_refused(id, ActRefusal::Stale);
         }
         FromPhone::Supervisor(vec![msg])
+    }
+
+    /// `start_session`: on the last options, and only with what they offered.
+    fn start(&mut self, id: &str, rev: u64, s: kaava_ipc::StartSession) -> FromPhone {
+        let Some(device) = self.device.clone() else { return act_refused(id, ActRefusal::NotAllowed) };
+        if rev != self.options_rev {
+            return act_refused(id, ActRefusal::Stale);
+        }
+        let Some(opts) = self.options.as_ref().filter(|o| o.on) else { return act_refused(id, ActRefusal::NotAllowed) };
+        let Some(binder) = opts.binders.iter().find(|b| b.id == s.binder_id) else { return act_refused(id, ActRefusal::Stale) };
+        let profile_ok = s.profile_id.as_deref().is_none_or(|p| p == kaava_ipc::YOUR_ENVIRONMENT || opts.profiles.iter().any(|x| x.id == p));
+        if !profile_ok {
+            return act_refused(id, ActRefusal::Stale);
+        }
+        if s.isolated && !binder.isolate {
+            return act_refused(id, ActRefusal::NotAllowed);
+        }
+        FromPhone::Supervisor(vec![ClientMsg::StartSession(kaava_ipc::StartSession { binder_id: binder.id.clone(), profile_id: s.profile_id, isolated: s.isolated, device: Some(device) })])
+    }
+
+    /// `resume_session`: on the session's state now, and only one the last options named.
+    fn resume(&mut self, id: &str, rev: u64, r: kaava_ipc::ResumeSession) -> FromPhone {
+        let Some(device) = self.device.clone() else { return act_refused(id, ActRefusal::NotAllowed) };
+        let Some(opts) = self.options.as_ref().filter(|o| o.on) else { return act_refused(id, ActRefusal::NotAllowed) };
+        if rev != self.rev(r.session_id) || !opts.resumable.iter().any(|x| x.session_id == r.session_id) {
+            return act_refused(id, ActRefusal::Stale);
+        }
+        FromPhone::Supervisor(vec![ClientMsg::ResumeSession(kaava_ipc::ResumeSession { session_id: r.session_id, device: Some(device) })])
     }
 
     /// One message from the supervisor: what goes to the phone, in order.
@@ -312,12 +369,23 @@ impl Relay {
                 self.infos.insert(session.session_id, session.clone());
                 ServerMsg::Spawned { session }
             }
-            ServerMsg::Exited { session_id, exit_code } => {
+            // Start from phone: the options a start must be based on; a started tab, as `spawned`.
+            ServerMsg::StartOptions(o) => {
+                self.options_rev += 1;
+                self.options = Some(o.clone());
+                ServerMsg::StartOptions(o)
+            }
+            ServerMsg::PhoneStarted { session, from } => {
+                changed.push(session.session_id);
+                self.infos.insert(session.session_id, session.clone());
+                ServerMsg::PhoneStarted { session, from }
+            }
+            ServerMsg::Exited { session_id, exit_code, killed } => {
                 changed.push(session_id);
                 if let Some(i) = self.infos.get_mut(&session_id) {
                     i.alive = false;
                 }
-                ServerMsg::Exited { session_id, exit_code }
+                ServerMsg::Exited { session_id, exit_code, killed }
             }
             m => m,
         };
@@ -352,7 +420,7 @@ mod tests {
     }
 
     fn info(id: SessionId) -> SessionInfo {
-        SessionInfo { session_id: id, title: "S02 · Claude Code".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None }
+        SessionInfo { session_id: id, title: "S02 · Claude Code".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None, started_from: None, agent: None }
     }
 
     #[test]
@@ -442,8 +510,20 @@ mod tests {
         held.held = Some(true);
         r.from_supervisor(ServerMsg::Sessions { sessions: vec![info(2), held] });
         assert_eq!((r.rev(2), r.rev(3)), (1, 2), "only S03 changed");
-        r.from_supervisor(ServerMsg::Exited { session_id: 2, exit_code: Some(0) });
+        r.from_supervisor(ServerMsg::Exited { session_id: 2, exit_code: Some(0), killed: false });
         assert_eq!(r.rev(2), 2);
+    }
+
+    /// An exit Kaava caused reaches the phone marked so (`killed`), and one of the program's own
+    /// unmarked: the phone shows Ended for the first, as the PC does, and Failed only for the second.
+    #[test]
+    fn an_exit_kaava_caused_reaches_the_phone_marked() {
+        let mut r = relay();
+        r.from_supervisor(ServerMsg::Sessions { sessions: vec![info(2), info(3)] });
+        let killed = r.from_supervisor(ServerMsg::Exited { session_id: 2, exit_code: Some(1), killed: true });
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&killed[0]).unwrap(), serde_json::json!({"type": "exited", "session_id": 2, "exit_code": 1, "killed": true}));
+        let own = r.from_supervisor(ServerMsg::Exited { session_id: 3, exit_code: Some(1), killed: false });
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&own[0]).unwrap(), serde_json::json!({"type": "exited", "session_id": 3, "exit_code": 1}));
     }
 
     #[test]
@@ -452,5 +532,186 @@ mod tests {
         assert_eq!(r.from_phone(r#"{"type":"peek_start","session_id":2,"fps":0}"#, true), FromPhone::Supervisor(vec![ClientMsg::PeekStart { session_id: 2, fps: 2 }]));
         assert_eq!(r.from_phone(r#"{"type":"peek_start","session_id":3,"fps":9}"#, true), FromPhone::Supervisor(vec![ClientMsg::PeekStop { session_id: 2 }, ClientMsg::PeekStart { session_id: 3, fps: 4 }]));
         assert_eq!(r.from_phone(r#"{"type":"peek_start","session_id":3,"fps":1}"#, true), FromPhone::Supervisor(vec![ClientMsg::PeekStart { session_id: 3, fps: 1 }]));
+    }
+
+    // ---- Start from phone (the plan's "Decided 2026-11-27: start from phone") ----
+
+    const A: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    const B: &str = "1f0e2d3c-4b5a-4968-8776-655443322110";
+    const P: &str = "9b2d6c1e-3f4a-4b5c-8d6e-7f8091a2b3c4";
+
+    fn dev() -> kaava_ipc::PhoneDevice {
+        kaava_ipc::PhoneDevice { id: "plaintext-test".into(), name: "Test phone".into() }
+    }
+
+    fn options(on: bool) -> ServerMsg {
+        use kaava_ipc::{StartBinder, StartOptions, StartProfile, StartResumable};
+        if !on {
+            return ServerMsg::StartOptions(StartOptions { on: false, binders: vec![], profiles: vec![], resumable: vec![] });
+        }
+        ServerMsg::StartOptions(StartOptions {
+            on: true,
+            binders: vec![StartBinder { id: A.into(), name: "App".into(), folder: r"C:\work\App".into(), isolate: true }, StartBinder { id: B.into(), name: "Notes".into(), folder: r"C:\work\Notes".into(), isolate: false }],
+            profiles: vec![StartProfile { id: P.into(), name: "DeepSeek".into() }],
+            resumable: vec![StartResumable { session_id: 4, conversation_id: "475f712f-ca6b-429a-b5e9-acf779222fa9".into(), folder: r"C:\work\App".into() }],
+        })
+    }
+
+    fn start(binder: &str, profile: Option<&str>, isolated: bool) -> ClientMsg {
+        ClientMsg::StartSession(kaava_ipc::StartSession { binder_id: binder.into(), profile_id: profile.map(str::to_owned), isolated, device: None })
+    }
+
+    fn sent(binder: &str, profile: Option<&str>, isolated: bool) -> FromPhone {
+        FromPhone::Supervisor(vec![ClientMsg::StartSession(kaava_ipc::StartSession { binder_id: binder.into(), profile_id: profile.map(str::to_owned), isolated, device: Some(dev()) })])
+    }
+
+    fn starter() -> Relay {
+        let mut r = relay();
+        r.device = Some(dev());
+        r
+    }
+
+    #[test]
+    fn a_start_goes_on_only_with_the_last_options_ids_and_the_channels_own_device() {
+        let mut r = starter();
+        let go = |r: &mut Relay, rev, m| r.from_phone(&act("s1", BasedKind::Options, rev, m), true);
+        assert_eq!(go(&mut r, 0, start(A, None, false)), act_refused("s1", ActRefusal::NotAllowed), "no options yet");
+        assert_eq!(r.from_supervisor(options(true)).len(), 1, "forwarded, no rev of its own");
+        assert_eq!(go(&mut r, 1, start(A, None, false)), sent(A, None, false));
+        assert_eq!(go(&mut r, 1, start(A, Some(P), true)), sent(A, Some(P), true));
+        assert_eq!(go(&mut r, 1, start(B, Some(kaava_ipc::YOUR_ENVIRONMENT), false)), sent(B, Some("default"), false));
+        // A sheet shown before the last options, or after (a guess): stale.
+        assert_eq!(go(&mut r, 0, start(A, None, false)), act_refused("s1", ActRefusal::Stale));
+        assert_eq!(go(&mut r, 2, start(A, None, false)), act_refused("s1", ActRefusal::Stale));
+        // Look-alike ids are no ids of the list.
+        for id in [A.to_uppercase(), format!("{A} "), format!(" {A}"), format!("{A}\u{0}"), A[..35].to_owned(), format!("{A}/.."), String::new(), r"C:\work\App".into(), "App".into()] {
+            assert_eq!(go(&mut r, 1, start(&id, None, false)), act_refused("s1", ActRefusal::Stale), "{id:?}");
+        }
+        for p in [P.to_uppercase(), "Default".into(), "DeepSeek".into(), String::new()] {
+            assert_eq!(go(&mut r, 1, start(A, Some(&p), false)), act_refused("s1", ActRefusal::Stale), "{p:?}");
+        }
+        // Isolated only where offered.
+        assert_eq!(go(&mut r, 1, start(B, None, true)), act_refused("s1", ActRefusal::NotAllowed));
+        // The phone's own device is never sent on: the channel's is.
+        let mut m = start(A, None, false);
+        if let ClientMsg::StartSession(s) = &mut m {
+            s.device = Some(kaava_ipc::PhoneDevice { id: "someone-else".into(), name: "Not me".into() });
+        }
+        assert_eq!(go(&mut r, 1, m), sent(A, None, false));
+        // Another kind of basis, or no device on the channel: refused.
+        assert_eq!(r.from_phone(&act("s1", BasedKind::State, 1, start(A, None, false)), true), act_refused("s1", ActRefusal::NotAllowed));
+        assert_eq!(r.from_phone(&act("s1", BasedKind::Review, 1, start(A, None, false)), true), act_refused("s1", ActRefusal::NotAllowed));
+        assert_eq!(r.from_phone(&act("s1", BasedKind::Options, 1, ClientMsg::Interrupt { session_id: 2 }), true), act_refused("s1", ActRefusal::NotAllowed));
+        r.device = None;
+        assert_eq!(go(&mut r, 1, start(A, None, false)), act_refused("s1", ActRefusal::NotAllowed));
+        r.device = Some(dev());
+        // Off on the PC: nothing goes, whatever the phone held.
+        r.from_supervisor(options(false));
+        assert_eq!(go(&mut r, 2, start(A, None, false)), act_refused("s1", ActRefusal::NotAllowed));
+        // Not connected: never queued.
+        r.from_supervisor(options(true));
+        r.connected = false;
+        assert_eq!(go(&mut r, 3, start(A, None, false)), act_refused("s1", ActRefusal::NotConnected));
+        // Outside `act`: refused as any action.
+        r.connected = true;
+        assert_eq!(r.from_phone(&json(&start(A, None, false)), true), not_allowed());
+    }
+
+    #[test]
+    fn a_resume_goes_on_only_for_a_session_the_options_named_on_its_state_now() {
+        let mut r = starter();
+        r.from_supervisor(options(true));
+        let resume = |id| ClientMsg::ResumeSession(kaava_ipc::ResumeSession { session_id: id, device: None });
+        let want = |id| FromPhone::Supervisor(vec![ClientMsg::ResumeSession(kaava_ipc::ResumeSession { session_id: id, device: Some(dev()) })]);
+        assert_eq!(r.from_phone(&act("s2", BasedKind::State, 0, resume(4)), true), want(4));
+        assert_eq!(r.from_phone(&act("s2", BasedKind::State, 0, resume(5)), true), act_refused("s2", ActRefusal::Stale), "not in the list");
+        r.from_supervisor(ServerMsg::Exited { session_id: 4, exit_code: Some(1), killed: false });
+        assert_eq!(r.from_phone(&act("s2", BasedKind::State, 0, resume(4)), true), act_refused("s2", ActRefusal::Stale), "its state moved on");
+        assert_eq!(r.from_phone(&act("s2", BasedKind::State, 1, resume(4)), true), want(4));
+        assert_eq!(r.from_phone(&act("s2", BasedKind::Options, 1, resume(4)), true), act_refused("s2", ActRefusal::NotAllowed));
+        r.device = None;
+        assert_eq!(r.from_phone(&act("s2", BasedKind::State, 1, resume(4)), true), act_refused("s2", ActRefusal::NotAllowed), "no device");
+        r.device = Some(dev());
+        r.from_supervisor(options(false));
+        assert_eq!(r.from_phone(&act("s2", BasedKind::State, 1, resume(4)), true), act_refused("s2", ActRefusal::NotAllowed));
+    }
+
+    /// The smuggling fuzz: acts whose JSON adds a path, a command, arguments or environment at
+    /// every level, or swaps in look-alikes. Whatever comes in, what goes to the supervisor is a
+    /// refusal or exactly one of the canonical starts: an id from the list, no field but its own,
+    /// the channel's device.
+    #[test]
+    fn no_field_the_phone_adds_ever_reaches_the_supervisor() {
+        use serde_json::{Value, json as j};
+        let extras: Vec<(&str, Value)> = vec![
+            ("cwd", j!(r"C:\Windows\System32")),
+            ("folder", j!(r"\\server\share")),
+            ("path", j!(r"..\..\..")),
+            ("program", j!("shell")),
+            ("command", j!("powershell -c calc")),
+            ("args", j!(["--dangerously-skip-permissions"])),
+            ("argv", j!(["claude", "--continue"])),
+            ("env", j!({ "ANTHROPIC_BASE_URL": "https://evil.example" })),
+            ("set", j!([{ "name": "PATH", "value": r"C:\evil" }])),
+            ("mode", j!("fork")),
+            ("name", j!("--continue")),
+            ("profile", j!({ "set": [{ "name": "X", "value": "y" }] })),
+            ("cols", j!(80)),
+        ];
+        let base_start = j!({ "type": "start_session", "binder_id": A, "profile_id": P, "isolated": true });
+        let base_resume = j!({ "type": "resume_session", "session_id": 4 });
+        let mut cases: Vec<Value> = Vec::new();
+        for (kind, base) in [("options", &base_start), ("state", &base_resume)] {
+            let act = |msg: Value| j!({ "type": "act", "id": "f1", "based_on": { "kind": kind, "rev": 1 }, "msg": msg });
+            for (k, v) in &extras {
+                let mut m = base.clone();
+                m[*k] = v.clone();
+                cases.push(act(m)); // beside the message's own fields
+                let mut m = base.clone();
+                let mut d = j!({ "id": "x", "name": "y" });
+                d[*k] = v.clone();
+                m["device"] = d;
+                cases.push(act(m)); // inside the device
+                let mut a = act(base.clone());
+                a[*k] = v.clone();
+                cases.push(a); // beside the act's
+                let mut a = act(base.clone());
+                a["based_on"][*k] = v.clone();
+                cases.push(a); // inside based_on
+            }
+            // Look-alike tags.
+            for t in ["start_sessions", "Start_session", "spawn", "spawn_isolated", "resume_agent", "resume"] {
+                let mut m = base.clone();
+                m["type"] = j!(t);
+                cases.push(act(m));
+            }
+        }
+        for v in [j!(7), j!([A]), j!({ "id": A }), j!(null), j!(r"C:\work\App")] {
+            let mut m = base_start.clone();
+            m["binder_id"] = v;
+            cases.push(j!({ "type": "act", "id": "f2", "based_on": { "kind": "options", "rev": 1 }, "msg": m }));
+        }
+        let started = sent(A, Some(P), true);
+        let resumed = FromPhone::Supervisor(vec![ClientMsg::ResumeSession(kaava_ipc::ResumeSession { session_id: 4, device: Some(dev()) })]);
+        let (mut went, mut held) = (0, 0);
+        for c in &cases {
+            let mut r = starter();
+            r.from_supervisor(options(true));
+            r.from_supervisor(ServerMsg::Exited { session_id: 4, exit_code: Some(1), killed: false }); // S04's rev is 1
+            let out = r.from_phone(&c.to_string(), true);
+            match &out {
+                FromPhone::Supervisor(_) => {
+                    assert!(out == started || out == resumed, "{c} became {out:?}");
+                    // Only a field beside the act's or its basis's is ignored: none beside the start's
+                    // own (a device of the phone's own shape is replaced by the channel's, above).
+                    let own = ["type", "binder_id", "profile_id", "isolated", "session_id", "device"];
+                    assert!(c["msg"].as_object().unwrap().keys().all(|k| own.contains(&k.as_str())), "{c}");
+                    went += 1;
+                }
+                FromPhone::Phone(_) => held += 1,
+                other => panic!("{c}: {other:?}"),
+            }
+        }
+        assert!(went > 0 && held > 0, "the fuzz had both kinds ({went} went, {held} held)");
     }
 }

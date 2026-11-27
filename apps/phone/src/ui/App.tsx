@@ -1,7 +1,9 @@
 // The phone's screens (the phone companion plan, §2.5): the workspace (Needs you, Failed, Done,
 // Working, then the rest, with the PC's words), a session's screen (its state, its collisions, its
 // review and its Peek, read-only), and the channel's state said out loud ("PC asleep since 14:02",
-// "as of 14:02"). Actions are Task 9's: nothing here acts on the PC.
+// "as of 14:02"). Start from phone's two buttons (New session on a project row, Resume on an ended
+// session), shown only while the PC says it is on, each opening its confirm sheet (a lazy chunk,
+// StartSheet.tsx), and Open in Claude, the session's own Remote Control link.
 //
 // Accessible by default: every state is a word, never a colour or a glyph alone (the glyphs are
 // aria-hidden); tap targets are at least 44 px; the channel's state is a live region; no motion.
@@ -15,6 +17,7 @@ import { useChunk } from './lazy';
 
 const reviewChunk = { mod: null as typeof import('./ReviewPanel') | null };
 const peekChunk = { mod: null as typeof import('./PeekPanel') | null };
+const sheetChunk = { mod: null as typeof import('./StartSheet') | null };
 
 export function App({ phone, summary }: { phone: Phone; summary?: Summary | null }) {
   const v = phone.view.value;
@@ -27,7 +30,26 @@ export function App({ phone, summary }: { phone: Phone; summary?: Summary | null
       <main id="main">
         {session ? <SessionScreen phone={phone} s={session} v={v} /> : <Workspace phone={phone} v={v} summary={summary ?? null} />}
       </main>
+      {phone.sheet.value ? <SheetSlot phone={phone} v={v} /> : null}
     </div>
+  );
+}
+
+/** Start from phone's confirm sheet, from its chunk. */
+function SheetSlot({ phone, v }: { phone: Phone; v: WorkspaceView }) {
+  const chunk = useChunk(() => import('./StartSheet'), true, sheetChunk);
+  const sheet = phone.sheet.value;
+  if (!sheet) return null;
+  if (!chunk.mod) return <p class="note sheet-wait">{chunk.failed ? "Couldn't load the confirm sheet." : 'Loading…'}</p>;
+  return <chunk.mod.StartSheet phone={phone} sheet={sheet} v={v} />;
+}
+
+/** Start from phone's first tap: a new session in the PC's project (the sheet asks the second). */
+function NewSession({ phone, v, binder, name }: { phone: Phone; v: WorkspaceView; binder: string; name: string }) {
+  return (
+    <button type="button" class="act new" disabled={v.link.kind !== 'live'} aria-label={`New session in ${name}`} onClick={() => phone.askStart(binder)}>
+      New session
+    </button>
   );
 }
 
@@ -72,7 +94,13 @@ const GROUPS: ReadonlyArray<[key: keyof WorkspaceView['groups'], title: string]>
 
 function Workspace({ phone, v, summary }: { phone: Phone; v: WorkspaceView; summary: Summary | null }) {
   if (v.sessions.size === 0 && summary && v.link.kind !== 'live') return <SummaryView summary={summary} clock={phone.clock} />;
-  if (v.sessions.size === 0) return <p class="empty">{v.link.kind === 'live' ? 'No tabs open on the PC.' : 'Nothing to show yet.'}</p>;
+  if (v.sessions.size === 0)
+    return (
+      <>
+        <p class="empty">{v.link.kind === 'live' ? 'No tabs open on the PC.' : 'Nothing to show yet.'}</p>
+        {v.starts && v.starts.extra.length > 0 ? <Projects phone={phone} v={v} /> : null}
+      </>
+    );
   return (
     <>
       {GROUPS.map(([key, title]) => {
@@ -99,17 +127,31 @@ function Workspace({ phone, v, summary }: { phone: Phone; v: WorkspaceView; summ
           </ul>
         </Section>
       ) : null}
-      <Section id="g-projects" title="Projects">
-        <ul class="plain projects">
-          {v.projects.map((p) => (
-            <li key={p.key} aria-label={p.label}>
-              <span class="pname">{p.name}</span> <span class="pcounts">{p.counts}</span>
-            </li>
-          ))}
-        </ul>
-      </Section>
+      <Projects phone={phone} v={v} />
       {v.quota ? <Quota q={v.quota} /> : null}
     </>
+  );
+}
+
+/** The projects, with the PC's own counts; New session on each the PC offers (start from phone). */
+function Projects({ phone, v }: { phone: Phone; v: WorkspaceView }) {
+  return (
+    <Section id="g-projects" title="Projects">
+      <ul class="plain projects">
+        {v.projects.map((p) => (
+          <li key={p.key} aria-label={p.label}>
+            <span class="pname">{p.name}</span> <span class="pcounts">{p.counts}</span>
+            {v.starts && p.binder ? <NewSession phone={phone} v={v} binder={p.binder.id} name={p.name} /> : null}
+          </li>
+        ))}
+        {(v.starts?.extra ?? []).map((b) => (
+          <li key={b.id} aria-label={`${b.name}: no tabs`}>
+            <span class="pname">{b.name}</span> <span class="pcounts">No tabs</span>
+            <NewSession phone={phone} v={v} binder={b.id} name={b.name} />
+          </li>
+        ))}
+      </ul>
+    </Section>
   );
 }
 
@@ -209,7 +251,22 @@ function SessionScreen({ phone, s, v }: { phone: Phone; s: PhoneSession; v: Work
         {when(s, phone.clock)}
         {s.reviewed ? <span class="tag">Reviewed</span> : null}
         {s.held ? <span class="tag">Held</span> : null}
+        {s.fromPhone !== undefined ? <span class="tag">Started from phone ({s.fromPhone})</span> : null}
       </p>
+      {s.remote ? (
+        <a class="act open" href={s.remote} target="_blank" rel="noopener noreferrer">
+          Open in Claude
+        </a>
+      ) : null}
+      {v.starts && s.resume ? (
+        <section class="resume" aria-labelledby="s-resume">
+          <h3 id="s-resume">Resume</h3>
+          <p class="note">Ended. The PC can resume its conversation in a new tab.</p>
+          <button type="button" class="act" disabled={!live} onClick={() => phone.askResume(s.id)}>
+            Resume…
+          </button>
+        </section>
+      ) : null}
       {banner ? (
         <section class="banner" aria-labelledby="s-coll">
           <h3 id="s-coll">{banner.title}</h3>

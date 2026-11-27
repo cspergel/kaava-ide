@@ -39,7 +39,7 @@ import { FEATURE_REPO, RepoWatch } from './repo';
 import { loseContexts, releaseAllBut, type WebglOps } from './webgl';
 import { LAYOUT_KEY, WATCH_NOTICE_MS, counters, createStore, storedLayout, type Actions, type Layout, type SessionFacts, type SplitPaneView } from './state/store';
 import { RECENT_KEY, loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/projects';
-import { sessionSignals } from './state/agents';
+import { kindOf, offered, sessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
 import { FEATURE_SPY, spyMsg, type SpyServerMsg } from './spy';
 import { FEATURE_COMPOSE, FEATURE_REVIEW, reviewMsg, takeReview } from './review';
@@ -76,6 +76,7 @@ import { rectOf } from './ui/Popover';
 import { FEATURE_BINDERS, bindersChunk, loadBinders } from './binders/lazy';
 import { FEATURE_PROFILES, profilesLink } from './profiles';
 import { pushLink } from './push';
+import { FEATURE_PHONE_START, phoneStartLink } from './phoneStart';
 
 /** The radar's Hold (its plan, Task 6): the sessions Kaava holds (the supervisor's `held`, and the user's clicks since). */
 const heldTabs = signal<ReadonlySet<SessionId>>(new Set());
@@ -339,7 +340,8 @@ function refusedResume(id: SessionId, reason: string, live?: SessionId, folder?:
 
 /** A Resume's fresh tab (D13): right after the tab it came from, shown; that one is kept, read-only,
  *  as "Before · " until dismissed. */
-function resumedTab(from: SessionId, info: SessionInfo): void {
+/** `show`: false for a Resume from the phone (the user is away: made, not shown). */
+function resumedTab(from: SessionId, info: SessionInfo, show = true): void {
   const tab = createTab(info);
   const was = tabs.get(from);
   if (was) {
@@ -351,9 +353,22 @@ function resumedTab(from: SessionId, info: SessionInfo): void {
     if (label && !label.textContent?.startsWith('Before · ')) label.textContent = `Before · ${label.textContent ?? ''}`;
     syncSessions();
   }
+  if (!show && active) return follow(tab);
   activate(tab);
   send(msg.attach(info.session_id));
   tab.view.stream();
+}
+
+/** A tab not shown, followed as a hidden one: paused when the supervisor pauses, else streamed. */
+function follow(tab: Tab): void {
+  const id = tab.view.info.session_id;
+  if (pausing()) {
+    send(msg.pause(id));
+    tab.view.pause();
+  } else {
+    send(msg.attach(id));
+    tab.view.stream();
+  }
 }
 
 /** Claude tabs' links, by session (the supervisor's `link` messages). */
@@ -775,6 +790,16 @@ function createTab(info: SessionInfo): Tab {
     wt.append(` ${info.worktree.branch}`);
     label.after(wt);
   }
+  // Started from a phone (the phone companion plan, "Decided 2026-11-27: start from phone").
+  if (info.started_from) {
+    const ph = document.createElement('span');
+    ph.className = 'wt';
+    ph.dataset.fromPhone = '';
+    ph.title = `Started from phone (${info.started_from.device})`;
+    ph.setAttribute('aria-label', ph.title);
+    ph.textContent = 'Phone';
+    label.after(ph);
+  }
   // Its launch profile, when not Your environment (the adapters plan, AP7).
   if (info.profile) {
     const pf = document.createElement('span');
@@ -829,7 +854,7 @@ function createTab(info: SessionInfo): Tab {
     closeTab(tab);
   });
   store.feed({
-    type: 'spawned', at: Date.now(), session: id, project, program: info.program, title: info.title,
+    type: 'spawned', at: Date.now(), session: id, project, program: kindOf(info), title: info.title,
     ...(info.alive ? {} : { ended: { code: info.exit_code, ...(info.restored?.lost ? { lost: true } : {}) } }),
   });
   syncSessions();
@@ -904,7 +929,7 @@ function syncSessions(): void {
   scheduleLayoutSave();
   store.sessions.value = order.map(
     (t): SessionFacts => ({
-      id: t.view.info.session_id, title: t.view.info.title, program: t.view.info.program, folder: t.view.info.cwd ?? null, project: t.project,
+      id: t.view.info.session_id, title: t.view.info.title, program: kindOf(t.view.info), folder: t.view.info.cwd ?? null, project: t.project,
       alive: t.view.info.alive && !t.orphan, exitCode: t.view.info.exit_code, orphan: t.orphan,
       saveScreen: t.view.info.save_screen !== false, chip: t.chip, link: links.get(t.view.info.session_id), before: before.has(t),
       ...(t.view.info.worktree ? { worktree: t.view.info.worktree.branch } : {}),
@@ -1401,13 +1426,20 @@ function sendFocus(): void {
  * A new session in the current project's folder (none: the supervisor's default, the profile
  * folder); `isolated`: "New isolated session" (`spawnIsolated`).
  */
-function spawn(program: Program, isolated = false, folder?: string, profile?: string): void {
+function spawn(kind: string, isolated = false, folder?: string, profile?: string): void {
   const project = store.current.peek();
   const cwd = folder ?? (project !== null ? store.model.get(project)?.folder : null) ?? '';
   if (isolated) {
     spawnIsolated(cwd);
     return;
   }
+  // Another agent CLI (FEATURE_AGENTS): offered only while connected, so never queued.
+  if (kind !== 'claude' && kind !== 'shell') {
+    const { cols, rows } = measure();
+    if (link === 'open') send(msg.spawnAgent(kind, cwd || null, cols, rows));
+    return;
+  }
+  const program: Program = kind;
   if (cwd) store.recent.value = pushRecent(storage, cwd);
   if (link !== 'open') {
     // Made after the next restore; with nothing (re)trying, this starts a supervisor again.
@@ -1517,6 +1549,7 @@ function onState(m: StateMsg): void {
     if (k === AMBIENT_KEY) actions.setAmbient(storedAmbient(() => v));
   }
   // The recent folders are the supervisor's from now on (or once it has what was just sent).
+  phoneStartLink.allowed.value = m.settings.phone_start === 'on';
   const recent = m.settings.recent_folders ?? move.settings.find(([k]) => k === 'recent_folders')?.[1];
   if (recent !== undefined) {
     keptRecent = recent;
@@ -1575,7 +1608,7 @@ function revive(tab: Tab, info: SessionInfo): void {
   tab.view.info = info;
   tab.button.classList.remove('exited');
   store.feed({ type: 'removed', at: Date.now(), session: info.session_id });
-  store.feed({ type: 'spawned', at: Date.now(), session: info.session_id, project: tab.project, program: info.program, title: info.title });
+  store.feed({ type: 'spawned', at: Date.now(), session: info.session_id, project: tab.project, program: kindOf(info), title: info.title });
   syncSessions();
   // The attachment to the ended session goes first: the connection would take a new one for the
   // live session as a second attach.
@@ -1806,7 +1839,10 @@ function onServer(m: ServerMsg): void {
     case 'welcome':
       features = m.features ?? [];
       profilesLink.on = features.includes(FEATURE_PROFILES);
+      offered.value = [];
+      if (features.includes('agents')) send({ type: 'agents' });
       pushLink.on = features.includes('push');
+      phoneStartLink.on = features.includes(FEATURE_PHONE_START);
       store.isolation.value = features.includes(FEATURE_WORKTREE);
       reviewFeatures();
       repoWatch.reset(features.includes(FEATURE_REPO));
@@ -1833,6 +1869,9 @@ function onServer(m: ServerMsg): void {
       break;
     case 'sessions':
       restore(m.sessions);
+      break;
+    case 'agents':
+      offered.value = m.list.filter((a) => a.installed && a.id !== 'claude').map((a) => a.id);
       break;
     case 'spawned': {
       // A restored shell continued (`reopen`): its own tab, alive again.
@@ -1921,6 +1960,13 @@ function onServer(m: ServerMsg): void {
     case 'resumed':
       resumedTab(m.from, m.session);
       break;
+    case 'phone_started': {
+      // Started or resumed from the phone: its tab made, never shown by itself (the user is away).
+      if (tabs.has(m.session.session_id)) break;
+      resumedTab(m.from ?? -1, m.session, false);
+      syncSessions();
+      break;
+    }
     case 'worktree_ignore': {
       // Claude Code's worktrees show as `?? .claude/` until the repository ignores them. That is an
       // edit to the user's repository: asked, once per repository (the supervisor asks no more
@@ -2010,6 +2056,8 @@ function onServer(m: ServerMsg): void {
     // The Build Map (FEATURE_PLAN; the controller plan, M1.6).
     case 'plan':
     case 'plan_version':
+    case 'plan_history':
+    case 'plan_task_files':
       store.plans.take(m);
       break;
     case 'flushed':
@@ -2335,6 +2383,7 @@ actions.peek = peekUi;
   timelineLink.send = send;
   profilesLink.send = (m) => send(m as unknown as ClientMsg);
   pushLink.send = profilesLink.send;
+  phoneStartLink.send = (key, value) => send(msg.setSetting(key, value));
   timelineLink.theme = props.theme;
   timelineLink.avoid = avoid;
   const layer = document.createElement('div');

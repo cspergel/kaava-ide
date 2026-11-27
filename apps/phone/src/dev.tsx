@@ -4,16 +4,34 @@
 import { render } from 'preact';
 import '../../../docs/design/tokens.css';
 import './styles.css';
-import { answer, idle, PEEK, waiting, working } from './devBridge';
+import { answer, APP, idle, PEEK, SITE, waiting, working } from './devBridge';
 import { FakeTransport } from './fake';
 import { createPhone, documentVisibility } from './phone';
 import { App } from './ui/App';
+
+// Start from phone, played: the PC's options (App and Site, Site's S01 resumable once it failed),
+// and each act answered as the PC would, with a new tab "from" the test device.
+let next = 10;
+const startOptions = (on: boolean): object => ({
+  type: 'start_options', on,
+  binders: on ? [{ id: '7c9e6679-7425-40de-944b-e07fc1f90ae7', name: 'App', folder: APP, isolate: true }, { id: '1f0e2d3c-4b5a-4968-8776-655443322110', name: 'Site', folder: SITE }] : [],
+  profiles: on ? [{ id: '9b2d6c1e-3f4a-4b5c-8d6e-7f8091a2b3c4', name: 'DeepSeek' }] : [],
+  resumable: on ? [{ session_id: 4, conversation_id: '475f712f-ca6b-429a-b5e9-acf779222fa9', folder: SITE }] : [],
+});
 
 class DevTransport extends FakeTransport {
   override send(text: string): void {
     super.send(text);
     const from = this.sent.length - 1;
-    queueMicrotask(() => answer(this, from));
+    const m = this.sent[from];
+    queueMicrotask(() => {
+      answer(this, from);
+      const msg = m.msg as { type?: string; session_id?: number } | undefined;
+      if (m.type !== 'act' || (msg?.type !== 'start_session' && msg?.type !== 'resume_session')) return;
+      const id = next++;
+      const session = { session_id: id, title: `S${id} · Claude Code`, program: 'claude', alive: true, exit_code: null, cwd: msg.type === 'resume_session' ? SITE : APP, started_from: { device: 'Test phone', at: Date.now() } };
+      this.deliver({ type: 'phone_started', session, ...(msg.type === 'resume_session' ? { from: msg.session_id } : {}) });
+    });
   }
 }
 
@@ -41,6 +59,8 @@ const controls: Array<[string, () => void]> = [
     t.deliver({ type: 'pc', state: 'asleep', at: Date.now() });
     t.drop();
   }],
+  ['Starts on', () => t.deliver(startOptions(true))],
+  ['Starts off', () => t.deliver(startOptions(false))],
   ['Drop', () => t.drop()],
   ['Reconnect', () => {
     t = new DevTransport();

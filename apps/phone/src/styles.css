@@ -91,3 +91,22 @@ button:focus-visible { outline: 2px solid var(--k-focus); outline-offset: 2px; }
 .pk-row > span { position: absolute; top: 0; height: 1.2em; overflow: hidden; }
 .pk-row > .pk-cursor { width: 1ch; opacity: 0.7; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Start from phone: New session on a project row, Resume on an ended session, and the confirm
+   sheet (a fixed panel at the bottom, over the workspace, with its own two buttons). */
+.projects li { display: flex; align-items: center; flex-wrap: wrap; gap: var(--k-space-4); }
+.projects .act.new { margin: 0 0 0 auto; }
+a.act.open { display: inline-flex; align-items: center; text-decoration: none; }
+.sheet {
+  position: fixed; left: 0; right: 0; bottom: 0; max-height: 85vh; overflow-y: auto; z-index: 10;
+  padding: var(--k-space-7) max(var(--k-space-7), env(safe-area-inset-right)) calc(var(--k-space-8) + env(safe-area-inset-bottom)) max(var(--k-space-7), env(safe-area-inset-left));
+  background: var(--k-surface-2); border-top: 1px solid var(--k-border-accent); border-radius: var(--k-radius-lg) var(--k-radius-lg) 0 0;
+}
+.sheet h2 { margin-top: 0; color: var(--k-text-primary); }
+.sheet-cmd { margin: var(--k-space-3) 0; padding: var(--k-space-5); background: var(--k-surface-1); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); font-family: var(--k-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.sheet-folder { font-family: var(--k-font-mono); overflow-wrap: anywhere; }
+.sheet-row { display: flex; align-items: center; gap: var(--k-space-4); min-height: 44px; }
+.sheet-row select { min-height: 44px; flex: 1; font: inherit; }
+.sheet-row input[type="checkbox"] { width: 22px; height: 22px; }
+.sheet-buttons { display: flex; gap: var(--k-space-5); flex-wrap: wrap; }
+.sheet .act.go { font-weight: var(--k-fw-semibold); }

@@ -46,6 +46,8 @@ where
                 };
                 match relay.from_phone(&text, channel.ready()) {
                     FromPhone::Hello => {
+                        // The paired device, as the channel proved it (a start from the phone names it).
+                        relay.device = channel.device();
                         let features = match crate::supervisor::connect(&cfg.state_dir).await {
                             Ok((s, f)) => {
                                 sup = Some(s);

@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { AGENTS, CLAUDE, capsOf, type SessionSignals } from './agents';
+import { AGENTS, CLAUDE, CODEX, capsOf, kindOf, launchers, offered, programLabel, type SessionSignals } from './agents';
 
 interface Case { name?: string; title: string | null; cursor_hidden: boolean | null; phase?: string; ts?: string }
 interface Fixture { agent: string; cases: Case[]; known_drift?: Array<{ name: string; cases: Case[] }> }
@@ -31,5 +31,30 @@ describe('caps', () => {
     expect(capsOf('claude')).toBe(CLAUDE.caps);
     expect(CLAUDE.caps).toEqual({ link: true, transcript: true, children: true, composer: true, isolate: true });
     expect(capsOf('shell')).toBeUndefined();
+  });
+});
+
+// Codex CLI (the adapters plan, Task C6): its tab is `shell` on the wire with `agent: "codex"`.
+describe('codex', () => {
+  it('a Codex tab is known by its agent, never by its program', () => {
+    expect(kindOf({ program: 'shell', agent: 'codex' })).toBe('codex');
+    expect(kindOf({ program: 'shell' })).toBe('shell');
+    expect(kindOf({ program: 'claude' })).toBe('claude');
+    expect(capsOf('codex')).toBe(CODEX.caps);
+    expect(CODEX.caps).toEqual({ link: true, transcript: false, children: false, composer: false, isolate: false });
+    expect(programLabel('codex')).toBe('Codex CLI');
+    expect(programLabel('shell')).toBe('Shell');
+    // Codex's spinner on a shell tab says nothing: no adapter detects a shell.
+    expect(AGENTS.find((a) => a.detect({ program: 'shell', title: '⠋ shop' }))).toBeUndefined();
+  });
+
+  it('the new-session menu offers Codex only when the supervisor says it is installed', () => {
+    const words = (others: readonly string[]) => launchers(AGENTS, others).map((l) => l.program);
+    expect(words([])).toEqual(['claude', 'shell']);
+    expect(words(['codex'])).toEqual(['claude', 'codex', 'shell']);
+    expect(words(['gemini']), 'an agent with no adapter here').toEqual(['claude', 'shell']);
+    offered.value = ['codex'];
+    expect(launchers().map((l) => l.label)).toEqual(['New Claude session', 'New Codex session', 'New shell']);
+    offered.value = [];
   });
 });

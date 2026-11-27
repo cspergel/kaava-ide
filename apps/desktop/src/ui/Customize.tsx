@@ -16,6 +16,7 @@ import { Popover, rectOf, type CloseReason } from './Popover';
 import { timelineLink } from '../timeline';
 import { profilesLink } from '../profiles';
 import { pushLink } from '../push';
+import { phoneStartLink } from '../phoneStart';
 
 interface Props {
   store: Store;
@@ -199,6 +200,12 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
             <button type="button" role="menuitem" class="menu-row" data-opens="push" onClick={(e) => (store.overlay.value = { kind: 'push', anchor: rectOf(e.currentTarget) })}>
               <span class="lbl">Phone and push…</span>
               <span class="hint">ntfy, webhook</span>
+            </button>
+          )}
+          {phoneStartLink.on && (
+            <button type="button" role="menuitem" class="menu-row" data-opens="phone" onClick={(e) => (store.overlay.value = { kind: 'phone', anchor: rectOf(e.currentTarget) })}>
+              <span class="lbl">Phone…</span>
+              <span class="hint">{phoneStartLink.allowed.value ? 'Starts allowed' : 'Starts off'}</span>
             </button>
           )}
         </>

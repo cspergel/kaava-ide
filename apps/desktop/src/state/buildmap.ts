@@ -47,7 +47,8 @@ export interface Plan {
 }
 export interface TaskCommits {
   task: string;
-  commits: { hash: string; subject: string }[];
+  /** `at`: the commit's time (M2.6), when the supervisor sends it. */
+  commits: { hash: string; subject: string; at?: number }[];
   more: number;
 }
 
@@ -83,7 +84,7 @@ export function checkCommits(raw: unknown): TaskCommits[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .filter((c): c is Record<string, unknown> => isObj(c) && str(c.task) && Array.isArray(c.commits) && count(c.more))
-    .map((c) => ({ task: c.task as string, commits: (c.commits as unknown[]).filter((x): x is { hash: string; subject: string } => isObj(x) && str(x.hash) && str(x.subject)), more: (c.more as number | undefined) ?? 0 }));
+    .map((c) => ({ task: c.task as string, commits: (c.commits as unknown[]).filter((x): x is { hash: string; subject: string; at?: number } => isObj(x) && str(x.hash) && str(x.subject) && count(x.at)), more: (c.more as number | undefined) ?? 0 }));
 }
 
 export const STATE_WORD: Record<TaskState, string> = {
@@ -156,6 +157,17 @@ export interface Ctx {
   clock: (at: number) => string;
   /** An owner tab's build and test runs seen, as evidence (state/buildmap-checks.ts). */
   checks?: (session: SessionId) => string[];
+  // ---- M2.7 and M2.8 (the controller plan) ----
+  /** Since when each task's state has been what it is (`plan.changed`). */
+  since?: ReadonlyMap<string, number>;
+  /** An owner tab's review mark (RV6). */
+  mark?: (session: SessionId) => { reviewed_at?: number; unreviewed_since?: number } | undefined;
+  /** An owner tab's permission mode in words (M2.9), if one is to be shown. */
+  mode?: (session: SessionId) => string | null;
+  /** The plan is Kaava's own plans (M2.8): a done task's only evidence is its As built note. */
+  asBuilt?: boolean;
+  /** The board as it stood at a past version (M2.6): no owner's state now, no checks, no stale mark. */
+  past?: boolean;
 }
 
 /** The tab an owner names: "S02" (or "S2", "s02") is the project's terminal with chip 2. */
@@ -176,12 +188,20 @@ export function boardView(plan: Plan, ctx: Ctx): Board {
     const owner = ownerOf(t.owner, ctx);
     const c = commits.get(t.id);
     const evidence: string[] = [];
-    if (owner?.session !== undefined) evidence.push(`S${String(owner.chip).padStart(2, '0')} ${owner.now}`);
-    else if (owner) evidence.push(`${owner.text}: not a tab of this project`);
-    if (owner?.session !== undefined && ctx.checks) evidence.push(...ctx.checks(owner.session));
+    const tab = ctx.past ? undefined : owner?.session;
+    if (tab !== undefined) {
+      const pm = ctx.mode?.(tab);
+      evidence.push(`S${String(owner!.chip).padStart(2, '0')} ${owner!.now}${pm ? ` · ${pm}` : ''}`);
+    } else if (owner && owner.session === undefined) evidence.push(`${owner.text}: not a tab of this project`);
+    if (tab !== undefined && ctx.checks) evidence.push(...ctx.checks(tab));
+    if (ctx.asBuilt && t.state === 'done') evidence.push('As built note found');
+    // RV6: the owner tab's Approve after the task's state last changed, and no work since.
+    const m = tab !== undefined ? ctx.mark?.(tab) : undefined;
+    const since = ctx.since?.get(t.id);
+    if (m?.reviewed_at !== undefined && m.unreviewed_since === undefined && since !== undefined && m.reviewed_at > since) evidence.push('Reviewed in Kaava');
     if (c && c.commits.length > 0) evidence.push(`${c.commits.length + c.more} commit${c.commits.length + c.more === 1 ? '' : 's'} name it`);
     let stale: string | undefined;
-    if (t.state === 'working' && owner?.session !== undefined) {
+    if (t.state === 'working' && tab !== undefined && owner?.session !== undefined) {
       const tab = ctx.sessions.find((s) => s.id === owner.session)!;
       const since = ctx.quiet.get(owner.session);
       const idle = !tab.alive || ctx.states.get(owner.session)?.state !== 'working';

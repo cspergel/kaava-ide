@@ -121,7 +121,7 @@ async fn a_session_that_ended_before_a_clean_stop_comes_back_to_a_state_client_o
     c.run_marker(s.session_id, "kaava-its-last-", "screen").await;
     c.input(s.session_id, "exit 7\r").await;
     let exited = c.expect(|m| matches!(m, ServerMsg::Exited { .. })).await;
-    assert_eq!(exited, ServerMsg::Exited { session_id: s.session_id, exit_code: Some(7) });
+    assert_eq!(exited, ServerMsg::Exited { session_id: s.session_id, exit_code: Some(7), killed: false });
     save_tab(&mut c, &key).await;
     c.close().await;
     assert!(stop(state.path()).status.success());

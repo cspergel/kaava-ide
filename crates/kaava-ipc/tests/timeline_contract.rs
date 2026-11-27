@@ -99,13 +99,17 @@ fn timeline_server_messages_match_the_fixture_both_ways() {
     }
 }
 
-/// Bad values never parse: a kind no one defined, a negative or text time or ref, a missing
+/// Bad values never parse: a negative or text time or ref, a missing
 /// session, a frame without its screen, a negative count.
 #[test]
 fn a_bad_timeline_message_is_rejected() {
     let good = entries("server").into_iter().find(|(n, _)| n == "timeline_at").unwrap().1;
     assert!(serde_json::from_value::<ServerMsg>(good.clone()).is_ok());
-    for (ptr, bad) in [("/frame/kind", json!("commit_ish")), ("/frame/ref", json!(-1)), ("/frame/at", json!("now")), ("/git/point/more", json!(-2)), ("/git/point/files/0/added", json!(-1)), ("/frame/screen/cols", json!(-1))] {
+    // A kind this build doesn't know reads as `unknown` (the forward compatibility, crate docs: it was in this list).
+    let mut m = good.clone();
+    m["frame"]["kind"] = json!("commit_ish");
+    assert!(matches!(serde_json::from_value::<ServerMsg>(m).unwrap(), ServerMsg::TimelineAt { frame: Some(f), .. } if f.kind == kaava_ipc::TimelineKind::Unknown));
+    for (ptr, bad) in [("/frame/ref", json!(-1)), ("/frame/at", json!("now")), ("/git/point/more", json!(-2)), ("/git/point/files/0/added", json!(-1)), ("/frame/screen/cols", json!(-1))] {
         let mut m = good.clone();
         *m.pointer_mut(ptr).unwrap() = bad.clone();
         assert!(serde_json::from_value::<ServerMsg>(m).is_err(), "{ptr}: {bad}");
@@ -115,11 +119,14 @@ fn a_bad_timeline_message_is_rejected() {
     assert!(serde_json::from_value::<ServerMsg>(m).is_err(), "a frame with no screen");
     for bad in [
         json!({"type": "timeline", "events": []}),
-        json!({"type": "timeline", "session_id": 2, "events": [{"at": 1, "kind": "tool", "ref": 1}]}),
         json!({"type": "timeline_event", "session_id": 2, "event": {"at": 1, "kind": "frame"}}),
     ] {
         assert!(serde_json::from_value::<ServerMsg>(bad.clone()).is_err(), "{bad}");
     }
+    // An event of a kind this build doesn't know is kept as `unknown` (the forward compatibility,
+    // crate docs: it was in the list above).
+    let m = serde_json::from_value::<ServerMsg>(json!({"type": "timeline", "session_id": 2, "events": [{"at": 1, "kind": "tool", "ref": 1}]})).unwrap();
+    assert!(matches!(m, ServerMsg::Timeline { events, .. } if events.len() == 1 && events[0].kind == kaava_ipc::TimelineKind::Unknown));
     assert!(serde_json::from_value::<ClientMsg>(json!({"type": "timeline_open"})).is_err());
     assert!(serde_json::from_value::<ClientMsg>(json!({"type": "timeline_at", "session_id": 2, "frame": -1})).is_err());
 }

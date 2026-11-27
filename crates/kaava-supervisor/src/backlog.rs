@@ -585,7 +585,8 @@ impl Backlog {
         st.push(lane.id, Item::Msg(ServerMsg::Attached { session: info, kitty_flags, catch_up: catch_up.is_some(), cols: size.map(|s| s.0), rows: size.map(|s| s.1) }), now);
         st.push(lane.id, Item::Replay(frame, end), now);
         if !alive {
-            st.push(lane.id, Item::Msg(ServerMsg::Exited { session_id: lane.session, exit_code }), now);
+            // An attach after the end: the session list says nothing of who ended it.
+            st.push(lane.id, Item::Msg(ServerMsg::Exited { session_id: lane.session, exit_code, killed: false }), now);
         }
         drop(st);
         self.ready.notify_one();
@@ -617,7 +618,7 @@ impl Backlog {
     fn push_at(&self, lane: &Lane, ev: &Event, now: Instant) -> bool {
         let (item, n) = match ev {
             Event::Output(_, c) => (Item::Output(c.clone()), c.len()),
-            Event::Exited(session_id, exit_code) => (Item::Msg(ServerMsg::Exited { session_id: *session_id, exit_code: *exit_code }), 0),
+            Event::Exited(session_id, exit_code, killed) => (Item::Msg(ServerMsg::Exited { session_id: *session_id, exit_code: *exit_code, killed: *killed }), 0),
             Event::Kitty(session_id, flags) => (Item::Msg(ServerMsg::Kitty { session_id: *session_id, flags: *flags }), 0),
         };
         let mut overrun = Vec::new();
@@ -830,7 +831,7 @@ mod tests {
     use tokio::sync::mpsc::{error::TryRecvError, unbounded_channel};
 
     fn info(id: SessionId, alive: bool) -> SessionInfo {
-        SessionInfo { session_id: id, title: format!("S{id:02} · Shell"), program: Program::Shell, alive, exit_code: (!alive).then_some(2), cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None }
+        SessionInfo { session_id: id, title: format!("S{id:02} · Shell"), program: Program::Shell, alive, exit_code: (!alive).then_some(2), cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None, started_from: None, agent: None }
     }
 
     /// A lane of session `id` with an empty replay, its `Attached` and replay already taken.
@@ -934,7 +935,7 @@ mod tests {
         for s in ["ab", "c"] {
             assert!(out(&b, &l, s));
         }
-        assert!(b.push(&l, &Event::Exited(1, Some(0))));
+        assert!(b.push(&l, &Event::Exited(1, Some(0), false)));
         assert_eq!(all(&b), vec!["1:abc".to_string(), r#"{"type":"exited","session_id":1,"exit_code":0}"#.into()]);
     }
 

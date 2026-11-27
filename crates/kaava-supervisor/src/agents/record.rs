@@ -103,6 +103,9 @@ pub struct Batch {
     pub usage_span: Option<(u64, u64)>,
     /// The build and test runs its records start or end, in order (`crate::checks`).
     pub checks: Vec<crate::checks::Run>,
+    /// The agent's permission mode as its records last named it in this read (the controller
+    /// plan, M2.9: Claude's `permission-mode` records and `permissionMode`), as named.
+    pub permission_mode: Option<String>,
 }
 
 /// `s`'s first line, capped at [`TARGET_CAP`] characters (the last one `…` when cut).

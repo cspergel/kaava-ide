@@ -172,8 +172,11 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
     let kitty = matches!(host, Some(ConsoleHost::Bundled(_)));
     // The review's marks are rows in `state.db`: offered only with it (the review cards plan, Task 5).
     // So is the timeline (its frames and git points are rows there too).
-    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_TIMELINE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_BINDERS, kaava_ipc::FEATURE_PROFILES, kaava_ipc::FEATURE_TRIGGERS, kaava_ipc::FEATURE_BRIDGE_ROLE, kaava_ipc::FEATURE_REMOTE_LINK]
+    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_TIMELINE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_BINDERS, kaava_ipc::FEATURE_PROFILES, kaava_ipc::FEATURE_TRIGGERS, kaava_ipc::FEATURE_BRIDGE_ROLE, kaava_ipc::FEATURE_REMOTE_LINK, kaava_ipc::FEATURE_AGENTS]
         .into_iter()
+        // The Build Map's timeline, evidence and sources, and the shown permission mode (the
+        // controller plan, M2.6-M2.9).
+        .chain([kaava_ipc::FEATURE_PLAN_HISTORY, kaava_ipc::FEATURE_PLAN_FILES, kaava_ipc::FEATURE_PLAN_SOURCE, kaava_ipc::FEATURE_PERMISSION_MODE])
         // Project binders are rows in `state.db` too (their plan, PB6), and so are launch profiles
         // and the key store (the adapters plan, Task B3).
         .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES)))
@@ -288,6 +291,8 @@ struct Shared {
     trigger_watch: std::sync::Mutex<Vec<(std::sync::Weak<Backlog>, u64)>>,
     /// `kaava-bridge.exe`, run only while the `phone` setting is `on` (the phone companion plan, Task 5).
     bridge: crate::bridge_host::BridgeHost,
+    /// Start from phone (phone_start.rs): the rate limit, the options' watchers, the desktops.
+    starts: crate::phone_start::Hub,
 }
 
 /// The binders' hub (their plan, Task 4), told by the manager when a session starts or is removed,
@@ -423,7 +428,7 @@ pub async fn serve_with(
     let repos = repo_hub(&manager);
     let reviews = review_hub(&manager);
     let timeline = timeline_hub(&manager, &repos);
-    let plans = crate::plan_watch::PlanHub::new(manager.store().cloned(), Arc::new(crate::plan_watch::git_log));
+    let plans = crate::plan_watch::PlanHub::new(manager.store().cloned(), Arc::new(crate::plan_watch::Git));
     let binders = binders_hub(&manager, &repos);
     if let (Some(hook), Some(hub)) = (&config.binders_hub, &binders) {
         *hook.lock().unwrap() = Some(Arc::clone(hub));
@@ -436,6 +441,10 @@ pub async fn serve_with(
     if push.is_some() {
         features.push(kaava_ipc::FEATURE_PUSH.into());
     }
+    // Start from phone (phone_start.rs): its setting and the binders live in `state.db`.
+    if manager.store().is_some() {
+        features.push(kaava_ipc::FEATURE_PHONE_START.into());
+    }
     // The phone companion's bridge: started now only if Phone was left on (off: nothing at all).
     let bridge = crate::bridge_host::BridgeHost::new(config.bridge.clone());
     if let Some(store) = manager.store()
@@ -443,7 +452,7 @@ pub async fn serve_with(
     {
         bridge.set_on(true);
     }
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, binders, push, trigger_watch: std::sync::Mutex::default(), bridge });
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, starts: crate::phone_start::Hub::default() });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -578,6 +587,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     for t in gone {
         crate::notify::Host::unwatch_triggers(&*conn.shared.manager, t);
     }
+    conn.shared.starts.forget(&conn.backlog);
     conn.backlog.finish(); // the writer sends what is left (control messages), then stops
     drop(conn);
     let _ = writer.await;
@@ -673,6 +683,8 @@ impl Conn {
             (Rule::Refused, _) => return Err(anyhow!(NO)),
             (_, ClientMsg::LoadState { client }) if client != kaava_ipc::BRIDGE_STATE_CLIENT => "desktop",
             (_, ClientMsg::ReviewApprove { seen_to: None, .. }) => "seen_to",
+            // Start from phone: only with the paired device the bridge names (phone_start.rs).
+            (_, ClientMsg::StartSession(kaava_ipc::StartSession { device, .. }) | ClientMsg::ResumeSession(kaava_ipc::ResumeSession { device, .. })) if !device.as_ref().is_some_and(kaava_ipc::PhoneDevice::valid) => "device",
             (_, ClientMsg::Compose { to, text, hold, .. }) => match kaava_ipc::bridge::bridge_compose(to, text, *hold) {
                 Ok(()) => return Ok(()),
                 Err(kaava_ipc::ComposeRefusal::OneRecipient) => "one_recipient",
@@ -714,6 +726,34 @@ impl Conn {
                     backlog.send(reply);
                 });
             }
+            // A tab of another agent CLI (the adapters plan, §4): as `spawn`, its program its
+            // adapter's (no argument), its profile chosen as a spawn's.
+            ClientMsg::SpawnAgent { agent, cwd, cols, rows, profile } => {
+                let Some(adapter) = crate::agents::adapter(&agent) else { bail!("no agent {agent:?}") };
+                let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
+                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                tokio::spawn(async move {
+                    let spawned = tokio::task::spawn_blocking(move || {
+                        let chosen = manager.choose_profile(profile.as_deref(), cwd.as_deref())?;
+                        let (spec, keys) = programs::agent_spec_profiled(adapter, cwd, cols, rows, chosen.as_ref(), &manager.secrets()).map_err(|e| anyhow!(e))?;
+                        manager.spawn_agent(adapter, spec, crate::profiles::Launch::new(chosen.as_ref(), keys))
+                    })
+                    .await;
+                    drop(guard);
+                    let reply = match spawned {
+                        Ok(Ok(session)) => ServerMsg::Spawned { session },
+                        Ok(Err(e)) => ServerMsg::Error { message: format!("{e:#}") },
+                        Err(e) => ServerMsg::Error { message: format!("spawn failed: {e}") },
+                    };
+                    backlog.send(reply);
+                });
+            }
+            ClientMsg::Agents => {
+                let backlog = Arc::clone(&self.backlog);
+                // `installed`: whether each resolves for a new tab now (file checks in the user's
+                // fresh environment; no process is started).
+                tokio::task::spawn_blocking(move || backlog.send(ServerMsg::Agents { list: crate::agents::wire_list() }));
+            }
             ClientMsg::SpawnIsolated { cwd, name, cols, rows, profile } => {
                 let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
@@ -753,6 +793,11 @@ impl Conn {
             }
             ClientMsg::PushKey { kind, slot, value } => self.push_reply(kind, move |p| async move { p.key(kind, slot, value).await })?,
             ClientMsg::PushTest { kind } => self.push_reply(kind, move |p| async move { p.test(kind).await })?,
+            // Start from phone (phone_start.rs): its own block. The options to anyone who asks (off:
+            // nothing); the two starts from the bridge's role only, through the spawn paths' own checks.
+            ClientMsg::StartOptions => self.start_options(),
+            ClientMsg::StartSession(req) => self.phone_start(move |m, l, now| crate::phone_start::start(m, l, req, now))?,
+            ClientMsg::ResumeSession(req) => self.phone_start(move |m, l, now| crate::phone_start::resume(m, l, req, now))?,
             // Launch profiles and the key store (the adapters plan, §4; FEATURE_PROFILES): each on the
             // blocking pool (the state thread, DPAPI), its replies in order. A key's value is in
             // `SecretSet` only, and dropped (zeroed) once wrapped.
@@ -868,6 +913,10 @@ impl Conn {
                 let store = Arc::clone(manager.store().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))?);
                 self.state_client = true;
                 self.client = Some(client.clone());
+                // A desktop (not the bridge): told of each start from the phone, to make its tab.
+                if self.role.is_none() {
+                    self.shared.starts.desktop(&self.backlog);
+                }
                 let backlog = Arc::clone(&self.backlog);
                 tokio::spawn(async move {
                     let reply = match store.exec_async(move |db| records::load_state(db, &client)).await {
@@ -909,7 +958,13 @@ impl Conn {
                     let mode = serde_json::from_value(serde_json::Value::String(value.clone()))?;
                     manager.set_restore_mode(mode);
                 }
+                let phone_start = key == kaava_ipc::PHONE_START_SETTING;
                 self.store()?.submit(move |db| log_failure("a setting", records::set_setting(db, &key, &value)));
+                // "Allow starting sessions from my phone" changed: each phone that asked is told at
+                // once (after the write: the state thread works in order).
+                if phone_start {
+                    self.start_options_to_watchers();
+                }
             }
             ClientMsg::SetSaveScreen { session_id, on } => {
                 self.store()?;
@@ -1071,10 +1126,21 @@ impl Conn {
             // this one; a version is opened on the state thread.
             ClientMsg::WatchPlan { path } => self.shared.plans.watch(&path, &self.backlog)?,
             ClientMsg::UnwatchPlan { path } => self.shared.plans.unwatch(&path, &self.backlog),
-            ClientMsg::PlanVersion { path, at } => {
+            ClientMsg::PlanVersion { path, at, rev } => {
                 let (plans, backlog) = (Arc::clone(&self.shared.plans), Arc::clone(&self.backlog));
-                tokio::task::spawn_blocking(move || _ = backlog.send(plans.version(&path, at)));
+                tokio::task::spawn_blocking(move || _ = backlog.send(plans.version(&path, at, rev)));
             }
+            // The Build Map's timeline, a task's files and its source (the controller plan,
+            // M2.6-M2.8): git and the store read off this thread; nothing written but the setting.
+            ClientMsg::PlanHistory { path } => {
+                let (plans, backlog) = (Arc::clone(&self.shared.plans), Arc::clone(&self.backlog));
+                tokio::task::spawn_blocking(move || _ = backlog.send(plans.history(&path)));
+            }
+            ClientMsg::PlanTaskFiles { path, task } => {
+                let (plans, backlog) = (Arc::clone(&self.shared.plans), Arc::clone(&self.backlog));
+                tokio::task::spawn_blocking(move || _ = backlog.send(plans.task_files(&path, &task)));
+            }
+            ClientMsg::SetPlanSource { path, source } => self.shared.plans.set_source(&path, source)?,
             // The radar's actions (its plan, Task 6): Esc under the send primitive's lock; Hold.
             ClientMsg::Interrupt { session_id } => {
                 let reply = match manager.interrupt(session_id) {
@@ -1191,6 +1257,56 @@ impl Conn {
             if let Err(message) = work(push).await {
                 backlog.send(ServerMsg::PushRefused { kind, message });
             }
+        });
+        Ok(())
+    }
+
+    /// `start_options`: answered now (off the runtime: the Resume checks read Claude's folder), and
+    /// again on each change of the setting while the connection lasts.
+    fn start_options(&self) {
+        self.shared.starts.watch(&self.backlog);
+        let (manager, backlog) = (Arc::clone(&self.shared.manager), Arc::clone(&self.backlog));
+        tokio::spawn(async move {
+            if let Ok(m) = tokio::task::spawn_blocking(move || crate::phone_start::options(&manager)).await {
+                backlog.send(m);
+            }
+        });
+    }
+
+    /// The setting changed: fresh options to every connection that asked.
+    fn start_options_to_watchers(&self) {
+        let watchers = self.shared.starts.watchers();
+        if watchers.is_empty() {
+            return;
+        }
+        let manager = Arc::clone(&self.shared.manager);
+        tokio::spawn(async move {
+            if let Ok(m) = tokio::task::spawn_blocking(move || crate::phone_start::options(&manager)).await {
+                for b in watchers {
+                    b.send(m.clone());
+                }
+            }
+        });
+    }
+
+    /// A start from the phone: the bridge's role only (`role_allows` has checked its device), under
+    /// a spawn's guard, off the runtime. The reply to this connection; a tab started, to every desktop.
+    fn phone_start(&self, work: impl FnOnce(&SessionManager, &crate::phone_start::Limiter, u64) -> ServerMsg + Send + 'static) -> Result<()> {
+        if self.role != Some(kaava_ipc::Role::Bridge) {
+            bail!("a start from the phone comes through the bridge only");
+        }
+        let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
+        let (shared, backlog) = (Arc::clone(&self.shared), Arc::clone(&self.backlog));
+        tokio::spawn(async move {
+            let s = Arc::clone(&shared);
+            let now = crate::agents::claude::clock::now_ms();
+            let reply = tokio::task::spawn_blocking(move || work(&s.manager, &s.starts.limiter, now)).await;
+            drop(guard);
+            let reply = reply.unwrap_or(ServerMsg::StartRefused { reason: kaava_ipc::StartRefusal::Failed, session_id: None, retry_at: None, resume: None });
+            if crate::phone_start::started(&reply).is_some() {
+                shared.starts.tell_desktops(&reply, &backlog);
+            }
+            backlog.send(reply);
         });
         Ok(())
     }
@@ -1409,7 +1525,7 @@ impl Conn {
             // Removed while its stream was cut: it had exited (only an exited session is
             // removed), and that `Exited` was among the output dropped. Report it now.
             self.attached.remove(&id);
-            self.backlog.send(ServerMsg::Exited { session_id: id, exit_code: None });
+            self.backlog.send(ServerMsg::Exited { session_id: id, exit_code: None, killed: false });
         }
     }
 }
@@ -1475,7 +1591,7 @@ mod tests {
     /// A lane of live session `id` in `backlog`, starting with its `Attached` and empty replay.
     fn opened(backlog: &Backlog, id: u32) -> Arc<Lane> {
         let lane = Lane::new(u64::from(id), id);
-        let info = SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None };
+        let info = SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None, started_from: None, agent: None };
         backlog.open(&lane, info, 0, encode_output(id, b""));
         lane
     }
@@ -1525,9 +1641,9 @@ mod tests {
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link"]);
-        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link"]);
+        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode"]);
+        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode"]);
     }
 
     /// `persist` only while the state database is open: a client would otherwise ask for state
@@ -1536,8 +1652,8 @@ mod tests {
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "triggers", "bridge_role", "remote_link"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "triggers", "bridge_role", "remote_link"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode"]);
     }
 
     #[test]
@@ -1597,7 +1713,7 @@ mod tests {
         for i in 0..100 {
             out(&backlog, &lane, &format!("{i},"));
         }
-        assert!(backlog.push(&lane, &Event::Exited(1, Some(0))));
+        assert!(backlog.push(&lane, &Event::Exited(1, Some(0), false)));
         backlog.finish();
         gate.add_permits(1000);
         let mut got = Vec::new();
@@ -1625,7 +1741,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await; // the writer is stuck sending its batch
         let old = opened(&backlog, 1);
         out(&backlog, &old, "old-a");
-        assert!(backlog.push(&old, &Event::Exited(1, None)));
+        assert!(backlog.push(&old, &Event::Exited(1, None, false)));
         out(&backlog, &other, "other");
         backlog.close(&old); // overrun (or detached) while queued
         assert_eq!(backlog.queued_for(&old), 0);

@@ -168,7 +168,8 @@ pub enum Evidence {
 /// evidence (compared as Windows does, case-insensitive, either separator).
 pub fn evidence(link: LinkState, cwd: Option<&str>, folder: &Path) -> Evidence {
     match link {
-        LinkState::NotLinked => Evidence::Pending(IsolatePending::NotLinked),
+        // A state this build doesn't know (never its own) is no evidence.
+        LinkState::NotLinked | LinkState::Unknown => Evidence::Pending(IsolatePending::NotLinked),
         LinkState::Pending => Evidence::Pending(IsolatePending::Starting),
         LinkState::Linked => match cwd {
             Some(c) if inside(Path::new(c), folder) => Evidence::Isolated,

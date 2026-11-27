@@ -52,6 +52,8 @@ fn program_name(p: Program) -> &'static str {
     match p {
         Program::Claude => "claude",
         Program::Shell => "shell",
+        // Never stored: a spawn of it is refused (`SessionManager::spawn_linked`).
+        Program::Unknown => "unknown",
     }
 }
 
@@ -61,6 +63,14 @@ fn program_of(name: &str) -> Option<Program> {
         "shell" => Some(Program::Shell),
         _ => None,
     }
+}
+
+/// A non-Claude agent's tab (the adapters plan, AP14): its row's program is the agent's id
+/// (`codex`), so it comes back as that agent's ended tab ([`RestoredRow::agent`]), never as a shell
+/// to continue. On the wire it is still `shell`.
+pub fn session_agent(db: &mut Db, uuid: &str, agent: &str) -> Result<()> {
+    db.conn().execute("UPDATE sessions SET program = ?2 WHERE uuid = ?1", params![uuid, agent])?;
+    Ok(())
 }
 
 /// The row of a session that has just started.
@@ -253,6 +263,9 @@ pub struct RestoredRow {
     pub save_screen: bool,
     /// Whether it has a saved screen.
     pub has_screen: bool,
+    /// The agent its row names when the wire's program can't ([`session_agent`]): `program` is
+    /// then `Shell`.
+    pub agent: Option<String>,
 }
 
 /// Every ended or lost session a tab names, in creation order.
@@ -278,10 +291,17 @@ pub fn restorable(db: &mut Db) -> Result<Vec<RestoredRow>> {
     let mut out = Vec::new();
     for row in rows {
         let (uuid, program, cwd, cols, rows, state, exit_code, saved, save_screen, has_screen) = row?;
-        let Some(program) = program_of(&program) else { continue };
+        // A row of an agent this build has an adapter for, by its id; one it doesn't know is not
+        // brought back (as an unknown program never was).
+        let (program, agent) = match program_of(&program) {
+            Some(p) => (p, None),
+            None if crate::agents::adapter(&program).is_some() => (Program::Shell, Some(program)),
+            None => continue,
+        };
         out.push(RestoredRow {
             uuid,
             program,
+            agent,
             cwd,
             cols: cols.clamp(1, i64::from(u16::MAX)) as u16,
             rows: rows.clamp(1, i64::from(u16::MAX)) as u16,
@@ -435,7 +455,9 @@ pub(crate) fn save_layout_with(db: &mut Db, client: &str, tabs: &[TabRecord], la
 /// The settings a client may set, and what each may hold. `tour_seen`: the first-run tour was
 /// dismissed (the desktop's src/tour), so it never opens by itself again. `phone`: `on` or `off`, the
 /// phone companion's switch (its plan, CP9): `kaava-bridge` runs only while it is `on`.
-const SETTINGS: &[&str] = &["restore_mode", "retention_days", "theme", "ambient", "terminal_colours", "recent_folders", "tour_seen", "phone"];
+/// `phone_start`: `on` or `off`, "Allow starting sessions from my phone" (the phone companion
+/// plan, "Decided 2026-11-27: start from phone"; off unless set): the desktop's alone, never the bridge's.
+const SETTINGS: &[&str] = &["restore_mode", "retention_days", "theme", "ambient", "terminal_colours", "recent_folders", "tour_seen", "phone", "phone_start"];
 
 /// Refuses a setting off the allow-list, or a value it may not hold.
 pub fn check_setting(key: &str, value: &str) -> Result<()> {
@@ -445,7 +467,7 @@ pub fn check_setting(key: &str, value: &str) -> Result<()> {
     let ok = match key {
         "restore_mode" => restore_mode_of(value).is_some(),
         "retention_days" => value.parse::<u32>().is_ok_and(|d| (1..=365).contains(&d)) && !value.starts_with('+') && !value.starts_with('0'),
-        "phone" => matches!(value, "on" | "off"),
+        "phone" | "phone_start" => matches!(value, "on" | "off"),
         "recent_folders" => value.len() <= 64 * 1024 && serde_json::from_str::<Vec<String>>(value).is_ok(),
         _ => !value.is_empty() && value.len() <= 64 && value.bytes().all(|b| b.is_ascii_graphic() || b == b' '),
     };
@@ -556,7 +578,7 @@ pub fn load_state(db: &mut Db, client: &str) -> Result<SavedState> {
     let layout: Option<String> = c.query_row("SELECT json FROM layouts WHERE client = ?1 AND project_path = ''", [client], |r| r.get(0)).optional()?;
     let layout = layout.and_then(|j| serde_json::from_str(&j).ok());
     let settings = {
-        let mut stmt = c.prepare("SELECT key, value FROM settings WHERE key IN ('theme', 'ambient', 'terminal_colours', 'recent_folders', 'tour_seen', 'phone') ORDER BY key")?;
+        let mut stmt = c.prepare("SELECT key, value FROM settings WHERE key IN ('theme', 'ambient', 'terminal_colours', 'recent_folders', 'tour_seen', 'phone', 'phone_start') ORDER BY key")?;
         stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<BTreeMap<_, _>>>()?
     };
     Ok(SavedState { restore_mode, retention_days, window, tabs, layout, settings })

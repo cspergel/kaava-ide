@@ -28,3 +28,5 @@
 .cmp-receipts .w-sent, .cmp-receipts .w-delivered, .cmp-receipts .w-started { color: var(--k-status-done); }
 .cmp-receipts .btn { height: 22px; padding: 0 var(--k-space-4); font-size: var(--k-fs-xs); }
 .cmp-receipts .end { margin-left: auto; }
+/* Claude's permission mode on a To chip (the controller plan, M2.9): shown, never switched. */
+.cmp-pm { color: var(--k-text-muted); }

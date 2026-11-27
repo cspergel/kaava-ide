@@ -11,7 +11,7 @@
 // - **`quiet`:** when each session last stopped working (or ended), at that event's time: MC10's
 //   "idle since 14:02".
 import { batch, effect, signal, type ReadonlySignal, type Signal } from '@preact/signals';
-import { FEATURE_PLAN, planMsg, type PlanClientMsg, type PlanMsg, type PlanServerMsg } from '../plan';
+import { FEATURE_PLAN, planMsg, type PlanClientMsg, type PlanFilesMsg, type PlanHistoryMsg, type PlanMsg, type PlanServerMsg } from '../plan';
 import type { SessionId } from '../protocol';
 import { folderKey, type ProjectInfo, type ProjectKey } from './projects';
 import type { SessionView } from './status';
@@ -29,8 +29,20 @@ export interface Plans {
   now: Signal<number>;
   /** When each session last stopped working, by the event clock. */
   quiet: Signal<ReadonlyMap<SessionId, number>>;
-  /** Older versions asked for (`plan_version`), by `${project}@${at}`; null: not kept. */
+  /** Older versions asked for (`plan_version`), by `${project}@${at}` (a git one: `#${rev}` after); null: not kept. */
   versions: Signal<ReadonlyMap<string, Record<string, unknown> | null>>;
+  // ---- M2 (the controller plan, M2.6-M2.8): the timeline's history, a task's files, the source ----
+  /** The supervisor's features (this connection's). */
+  features: Signal<readonly string[]>;
+  /** Each project's `plan_history`, once asked for. */
+  histories: Signal<ReadonlyMap<ProjectKey, PlanHistoryMsg>>;
+  /** Each task's `plan_task_files`, by `${project}@${task}`. */
+  files: Signal<ReadonlyMap<string, PlanFilesMsg>>;
+  /** Asks for a project's history once per `newest` seen version (a new version: asked again, the git part read once by the supervisor). */
+  askHistory(project: ProjectKey, newest?: number): void;
+  /** Asks for a task's files once per count of its commits (`n`). */
+  askFiles(project: ProjectKey, task: string, n?: number): void;
+  setSource(project: ProjectKey, source: 'build_plan' | 'kaava_plans'): void;
   connect(send: ((m: PlanClientMsg) => void) | null, features: readonly string[]): void;
   /** The shown projects now: each with a folder is watched, the others are let go. */
   sync(projects: readonly ProjectInfo[]): void;
@@ -40,8 +52,8 @@ export interface Plans {
    */
   more(folders: readonly ProjectInfo[]): void;
   take(m: PlanServerMsg): void;
-  /** Asks for version `at` of a project's plan (once). */
-  askVersion(project: ProjectKey, at: number): void;
+  /** Asks for version `at` of a project's plan (once; `rev`: a git version). */
+  askVersion(project: ProjectKey, at: number, rev?: string): void;
   openMap(project: ProjectKey): void;
   openMission(): void;
   close(): void;
@@ -60,6 +72,16 @@ export function createPlans(src: Sources): Plans {
   const now = signal(clock());
   const quiet = signal<ReadonlyMap<SessionId, number>>(new Map());
   const versions = signal<ReadonlyMap<string, Record<string, unknown> | null>>(new Map());
+  const features = signal<readonly string[]>([]);
+  const histories = signal<ReadonlyMap<ProjectKey, PlanHistoryMsg>>(new Map());
+  const files = signal<ReadonlyMap<string, PlanFilesMsg>>(new Map());
+  /** Asks `m` of folder `project`'s supervisor once per connection (`id`). */
+  const once = (id: string, project: ProjectKey, m: (folder: string) => PlanClientMsg): void => {
+    const folder = watched.get(project);
+    if (!folder || !send || asked.has(id)) return;
+    asked.add(id);
+    send(m(folder));
+  };
   let send: ((m: PlanClientMsg) => void) | null = null;
   /** Watched folders, by project. */
   const watched = new Map<ProjectKey, string>();
@@ -111,12 +133,20 @@ export function createPlans(src: Sources): Plans {
     now,
     quiet,
     versions,
-    connect(fn, features) {
+    features,
+    histories,
+    files,
+    connect(fn, feats) {
       send = fn;
-      on.value = fn !== null && features.includes(FEATURE_PLAN);
-      // A new connection watches nothing yet.
+      on.value = fn !== null && feats.includes(FEATURE_PLAN);
+      // A new connection watches nothing yet, and has been asked nothing.
       watched.clear();
       asked.clear();
+      batch(() => {
+        features.value = fn ? feats : [];
+        histories.value = new Map();
+        files.value = new Map();
+      });
       if (!on.peek()) byProject.value = new Map();
       apply();
     },
@@ -134,8 +164,24 @@ export function createPlans(src: Sources): Plans {
       for (const [k, f] of watched) if (folderKey(f) === key) key = k;
       if (m.type === 'plan_version') {
         const v = new Map(versions.peek());
-        v.set(`${key}@${m.at}`, m.plan ?? null);
+        const id = `${key}@${m.at}${m.rev ? `#${m.rev}` : ''}`;
+        v.delete(id);
+        v.set(id, m.plan ?? null);
+        // A scrub keeps the versions it saw, 40 at most (one let go may be asked for again).
+        for (const old of v.keys()) {
+          if (v.size <= 40) break;
+          v.delete(old);
+          asked.delete(old);
+        }
         versions.value = v;
+        return;
+      }
+      if (m.type === 'plan_history') {
+        if (watched.has(key)) histories.value = new Map(histories.peek()).set(key, m);
+        return;
+      }
+      if (m.type === 'plan_task_files') {
+        if (watched.has(key)) files.value = new Map(files.peek()).set(`${key}@${m.task}`, m);
         return;
       }
       if (!watched.has(key)) return; // a project let go meanwhile
@@ -147,12 +193,22 @@ export function createPlans(src: Sources): Plans {
         now.value = clock();
       });
     },
-    askVersion(project, at) {
+    askVersion(project, at, rev) {
+      once(`${project}@${at}${rev ? `#${rev}` : ''}`, project, (f) => planMsg.version(f, at, rev));
+    },
+    askHistory(project, newest = 0) {
+      once(`history:${project}#${newest}`, project, planMsg.history);
+    },
+    askFiles(project, task, n = 0) {
+      once(`files:${project}@${task}#${n}`, project, (f) => planMsg.files(f, task));
+    },
+    setSource(project, source) {
       const folder = watched.get(project);
-      const id = `${project}@${at}`;
-      if (!folder || !send || asked.has(id)) return;
-      asked.add(id);
-      send(planMsg.version(folder, at));
+      if (!folder || !send) return;
+      // The history and the files were of the other source: asked for again when shown.
+      for (const id of [...asked]) if (id.startsWith(`history:${project}#`) || id.startsWith(`files:${project}@`)) asked.delete(id);
+      histories.value = new Map([...histories.peek()].filter(([k]) => k !== project));
+      send(planMsg.source(folder, source));
     },
     openMap(project) {
       batch(() => {

@@ -59,6 +59,17 @@ describe('the phone workspace', () => {
     expect(v.sessions.get(3)!.at).toBe(T0 + 2000);
   });
 
+  it('an exit Kaava caused (`killed`) is Ended, as on the PC, whatever its code; one of its own still fails', () => {
+    const m = live();
+    feed(m, working(1), working(4), { type: 'exited', session_id: 1, exit_code: 3221225786, killed: true }, { type: 'exited', session_id: 4, exit_code: 1, killed: false });
+    const v = m.view();
+    expect(v.sessions.get(1)!.word).toBe('Ended');
+    expect(v.groups.failed.map((s) => s.id)).toEqual([4]);
+    expect(v.pill).not.toMatch(/2 failed/);
+    // A `killed` that is not a boolean is not the supervisor's message.
+    expect(parseInMsg(JSON.stringify({ type: 'exited', session_id: 2, exit_code: 1, killed: 'yes' }))).toBeNull();
+  });
+
   it("is the desktop's status model, word for word, over the trigger feed's recorded cases", () => {
     // The same events through a bare StatusModel (the PC's window not focused, as here) and through
     // the phone: the same state and word after every event.

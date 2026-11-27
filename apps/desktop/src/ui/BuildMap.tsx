@@ -16,8 +16,12 @@
 // detail, then the board (the keyboard back to the terminal).
 import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { boardView, changedCards, checkCommits, checkPlan, planChanges, type Board, type Card, type Plan } from '../state/buildmap';
+import { FEATURE_PLAN_FILES, FEATURE_PLAN_HISTORY, FEATURE_PLAN_SOURCE } from '../plan';
+import { boardView, changedCards, checkCommits, checkPlan, planChanges, type Board, type Card, type Ctx, type Plan } from '../state/buildmap';
 import { checkEvidence } from '../state/buildmap-checks';
+import { modeWord } from '../state/permissionMode';
+import { allVersions, checkHistory, checkSince, pastCommits, planEvents, versionAt } from '../state/planTimeline';
+import { checkWords } from './StatusBar';
 import { fill, PLAYBOOKS } from '../state/playbooks';
 import type { Actions, Store } from '../state/store';
 import { adoptCss } from './adopt-css';
@@ -27,6 +31,8 @@ import { Icon } from './icons';
 import { MissionControl } from './MissionControl';
 import { clockTime } from './names';
 import { Glyph } from './StateBadge';
+import { PlanTimeline } from './BuildMapTimeline';
+import { rectOf } from './Popover';
 
 export interface Props {
   store: Store;
@@ -81,9 +87,12 @@ function BuildMap(props: Props & { project: string }): JSX.Element {
   const msg = plans.byProject.value.get(project);
   const info = store.projects.value.find((p) => p.key === project);
   const name = info?.name ?? project;
+  const feats = plans.features.value;
   const [selected, setSelected] = useState<string | null>(null);
   const [showChanges, setShowChanges] = useState(false);
   const [dismissed, setDismissed] = useState<number | null>(null);
+  // The timeline's cursor (M2.6): an event's index, or null (Live).
+  const [cursor, setCursor] = useState<number | null>(null);
   // The last plan checked whole: a newer message that does not check keeps it (C8's "never a
   // half-parsed board").
   const good = useRef<{ raw: unknown; plan: Plan } | null>(null);
@@ -100,18 +109,50 @@ function BuildMap(props: Props & { project: string }): JSX.Element {
   }, [olderAt]);
   const olderRaw = olderAt !== null ? plans.versions.value.get(`${project}@${olderAt}`) : undefined;
   const older = olderRaw ? checkPlan(olderRaw) : null;
-  const board: Board | null = plan
-    ? boardView(plan, {
-        sessions: store.sessions.value.filter((s) => s.project === project),
-        states: store.status.value.sessions,
-        quiet: plans.quiet.value,
-        commits: checkCommits(msg?.commits),
-        now: plans.now.value,
-        clock: clockTime,
-        checks: (id) => checkEvidence(store.repos.value, id),
-      })
-    : null;
-  const changed = plan ? changedCards(older, plan) : new Set<string>();
+  const sessions = store.sessions.value.filter((s) => s.project === project);
+  const commits = checkCommits(msg?.commits);
+  const ctx: Ctx = {
+    sessions,
+    states: store.status.value.sessions,
+    quiet: plans.quiet.value,
+    commits,
+    now: plans.now.value,
+    clock: clockTime,
+    checks: (id) => checkEvidence(store.repos.value, id),
+    since: checkSince(msg?.changed),
+    mark: (id) => store.review.marks.value.get(id),
+    // Read as of this render (an event's): the Spy's pace would redraw the board for nothing else.
+    mode: (id) => modeWord(store.spy.peek().get(id)?.mode),
+    asBuilt: msg?.source === 'kaava_plans',
+  };
+  const live: Board | null = plan ? boardView(plan, ctx) : null;
+  // ---- The timeline (M2.6): read when the board first shows a plan, and again at a new version ----
+  const timeline = plan !== null && feats.includes(FEATURE_PLAN_HISTORY);
+  const newest = versions[versions.length - 1] ?? 0;
+  useEffect(() => {
+    if (timeline) plans.askHistory(project, newest);
+  }, [timeline, newest]);
+  const histMsg = timeline ? plans.histories.value.get(project) : undefined;
+  const history = histMsg ? checkHistory(histMsg) : null;
+  const repo = info?.folder ? store.repos.value.get(info.folder) : undefined;
+  const checks = repo?.checks ? (['build', 'tests'] as const).flatMap((k) => (repo.checks![k] ? [{ at: repo.checks![k]!.at, label: checkWords(k === 'build' ? 'Build' : 'Tests', repo.checks![k]!) }] : [])) : [];
+  const reviews = (live?.columns ?? []).flatMap((c) => c.cards).flatMap((c) => (c.owner?.session !== undefined ? [c.owner] : []));
+  const reviewAt = [...new Map(reviews.map((o) => [o.session!, o])).values()].flatMap((o) => {
+    const at = store.review.marks.value.get(o.session!)?.reviewed_at;
+    return at !== undefined ? [{ at, label: `S${String(o.chip).padStart(2, '0')} approved` }] : [];
+  });
+  const events = timeline ? planEvents({ history, seen: versions, commits, checks, reviews: reviewAt, clock: clockTime }) : [];
+  const here = cursor !== null ? events[cursor] : undefined;
+  const asOf = here ? versionAt(allVersions(history, versions), here.at) : null;
+  const pastId = asOf && asOf.at !== msg?.seen_at ? `${project}@${asOf.at}${asOf.rev ? `#${asOf.rev}` : ''}` : null;
+  useEffect(() => {
+    if (asOf && pastId) plans.askVersion(project, asOf.at, asOf.rev);
+  }, [pastId]);
+  const pastRaw = pastId ? plans.versions.value.get(pastId) : undefined;
+  const pastPlan = !here || !asOf ? null : pastId === null ? plan : pastRaw ? checkPlan(pastRaw) : null;
+  // Scrubbed back: the version's plan with the evidence of before then (no state now, no checks).
+  const board: Board | null = !here ? live : pastPlan ? boardView(pastPlan, { ...ctx, past: true, commits: pastCommits(commits, here.at), since: undefined }) : null;
+  const changed = plan && !here ? changedCards(older, plan) : new Set<string>();
   const sel = board?.columns.flatMap((c) => c.cards).find((c) => c.id === selected) ?? null;
   const grid = useRef<HTMLDivElement>(null);
   const move = (e: KeyboardEvent): boolean => {
@@ -154,7 +195,14 @@ function BuildMap(props: Props & { project: string }): JSX.Element {
   const last = plan?.revisions[plan.revisions.length - 1];
   const changes = plan && older ? planChanges(older, plan) : [];
   const seen = msg?.seen_at;
-  const banner = plan && olderAt !== null && seen !== undefined && dismissed !== seen;
+  const banner = plan && !here && olderAt !== null && seen !== undefined && dismissed !== seen;
+  const source = feats.includes(FEATURE_PLAN_SOURCE) && (
+    <select aria-label="Plan source" value={msg?.source ?? 'build_plan'} onChange={(e) => plans.setSource(project, (e.currentTarget as HTMLSelectElement).value as 'build_plan' | 'kaava_plans')}>
+      <option value="build_plan">Plan file: docs/BUILD-PLAN.md</option>
+      <option value="kaava_plans">Kaava plans (docs/plans/*.md)</option>
+    </select>
+  );
+  const note = history ? [history.skipped > 0 && `${history.skipped} older version${history.skipped === 1 ? '' : 's'} in git could not be read`, history.more && 'git history: the latest 50 commits'].filter(Boolean).join(' · ') : undefined;
   return (
     <Sheet {...props} label={`Build Map · ${name}`} onKey={move}>
       <header class="bm-head">
@@ -169,6 +217,7 @@ function BuildMap(props: Props & { project: string }): JSX.Element {
       ) : !plan ? (
         <div class="bm-empty">
           <p>{msg.error ? `The plan file can't be read: ${msg.error.message}` : 'No build plan in this project yet. The lead agent keeps it in docs/BUILD-PLAN.md; Kaava only reads it.'}</p>
+          {source}
           <button
             type="button"
             class="btn"
@@ -187,9 +236,21 @@ function BuildMap(props: Props & { project: string }): JSX.Element {
         <>
           <p class="bm-src">
             {msg.file ?? 'docs/BUILD-PLAN.md'} · read-only{seen !== undefined && ` · seen ${clockTime(seen)}`} · {versions.length} version{versions.length === 1 ? '' : 's'}
-            {board!.dropped > 0 && ` · ${board!.dropped} left out (no id, phase or name)`}
+            {board && board.dropped > 0 && ` · ${board.dropped} left out (no id, phase or name)`}
             {msg.error && <span class="bm-err">{`The plan file has an error${msg.error.line ? ` at line ${msg.error.line}` : ''}; showing the version from ${seen !== undefined ? clockTime(seen) : 'before'}`}</span>}
+            {source}
           </p>
+          {here && (
+            <div class="bm-banner" role="status" data-past>
+              <span>
+                {asOf ? `Viewing the build as of ${dayTime(asOf.at)}` : 'Before the first version Kaava knows of'}
+                {asOf && !board ? (pastRaw === null ? ' · this version is no longer kept' : ' · reading it…') : ''}
+              </span>
+              <button type="button" class="btn btn-ghost" onClick={() => setCursor(null)}>
+                Live
+              </button>
+            </div>
+          )}
           {banner && (
             <div class="bm-banner" role="status">
               <span>
@@ -214,30 +275,37 @@ function BuildMap(props: Props & { project: string }): JSX.Element {
               )}
             </div>
           )}
-          <div class="bm-board" ref={grid}>
-            {board!.columns.map((col) => (
-              <section class="bm-col" data-when={col.when} key={col.id} aria-label={col.label}>
-                <h3 title={col.goal}>
-                  {col.name}
-                  <span class="bm-count">{col.label}</span>
-                </h3>
-                <ul>
-                  {col.cards.map((c) => (
-                    <li key={c.id}>
-                      <CardView c={c} on={c.id === selected} rel={sel ? (sel.after.includes(c.id) ? 'needs' : sel.unblocks.includes(c.id) ? 'unblocks' : null) : null} changed={changed.has(c.id)} onPick={() => setSelected(c.id === selected ? null : c.id)} />
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ))}
-          </div>
-          {sel && <TaskDetail c={sel} actions={actions} onClose={() => setSelected(null)} />}
+          {board && (
+            <div class="bm-board" ref={grid}>
+              {board.columns.map((col) => (
+                <section class="bm-col" data-when={col.when} key={col.id} aria-label={col.label}>
+                  <h3 title={col.goal}>
+                    {col.name}
+                    <span class="bm-count">{col.label}</span>
+                  </h3>
+                  <ul>
+                    {col.cards.map((c) => (
+                      <li key={c.id}>
+                        <CardView c={c} on={c.id === selected} rel={sel ? (sel.after.includes(c.id) ? 'needs' : sel.unblocks.includes(c.id) ? 'unblocks' : null) : null} changed={changed.has(c.id)} onPick={() => setSelected(c.id === selected ? null : c.id)} />
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ))}
+            </div>
+          )}
+          {sel && <TaskDetail c={sel} {...props} files={!here && feats.includes(FEATURE_PLAN_FILES)} onClose={() => setSelected(null)} />}
+          {timeline && <PlanTimeline events={events} cursor={cursor} onMove={setCursor} note={note || undefined} />}
         </>
       )}
     </Sheet>
   );
 }
 
+/** "Nov 23, 3:10 PM": a version's day and time (the scrub's banner). */
+function dayTime(at: number): string {
+  return new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
 function CardView({ c, on, rel, changed, onPick }: { c: Card; on: boolean; rel: 'needs' | 'unblocks' | null; changed: boolean; onPick: () => void }): JSX.Element {
   return (
     <button type="button" class="bm-card" data-task={c.id} data-rel={rel ?? undefined} data-changed={changed ? '' : undefined} aria-pressed={on} onClick={onPick}>
@@ -254,7 +322,16 @@ function CardView({ c, on, rel, changed, onPick }: { c: Card; on: boolean; rel: 
   );
 }
 
-function TaskDetail({ c, actions, onClose }: { c: Card; actions: Actions; onClose: () => void }): JSX.Element {
+function TaskDetail({ c, store, actions, project, files, onClose }: Props & { c: Card; project: string; files: boolean; onClose: () => void }): JSX.Element {
+  // A task's files (M2.7): asked for when its detail opens, again only when its commits change.
+  const n = c.commits.length + c.moreCommits;
+  useEffect(() => {
+    if (files && n > 0) store.plans.askFiles(project, c.id, n);
+  }, [c.id, n, files]);
+  const got = files ? store.plans.files.value.get(`${project}@${c.id}`) : undefined;
+  const list = got && Array.isArray(got.files) ? got.files.filter((f): f is { path: string; added?: number; removed?: number } => typeof (f as { path?: unknown }).path === 'string') : [];
+  const owner = c.owner?.session;
+  const alive = owner !== undefined && store.sessions.value.some((s) => s.id === owner && s.alive);
   return (
     <aside class="bm-detail" aria-label={`Task ${c.id}`}>
       <h3>
@@ -276,16 +353,38 @@ function TaskDetail({ c, actions, onClose }: { c: Card; actions: Actions; onClos
         <ul class="bm-commits">
           {c.commits.map((k) => (
             <li key={k.hash}>
-              <code>{k.hash}</code> {k.subject}
+              <code>{k.hash.slice(0, 7)}</code> {k.subject}
             </li>
           ))}
           {c.moreCommits > 0 && <li>+{c.moreCommits} more</li>}
         </ul>
       )}
-      {c.owner?.session !== undefined && (
-        <button type="button" class="btn" onClick={() => actions.activate(c.owner!.session!)}>
-          Jump to session
-        </button>
+      {got && (
+        <div class="bm-files" data-files>
+          <p class="bm-sub">
+            {list.length + (got.more ?? 0)} file{list.length + (got.more ?? 0) === 1 ? '' : 's'} changed in {got.commits} commit{got.commits === 1 ? '' : 's'}
+            {got.unread ? ` · ${got.unread} not readable` : ''}
+          </p>
+          <ul class="bm-commits">
+            {list.slice(0, 8).map((f) => (
+              <li key={f.path}>
+                {f.path} {f.added === undefined ? 'binary' : `+${f.added} −${f.removed ?? 0}`}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {owner !== undefined && (
+        <div class="bm-acts">
+          <button type="button" class="btn" onClick={() => actions.activate(owner)}>
+            Jump to session
+          </button>
+          {alive && actions.peek && (
+            <button type="button" class="btn btn-ghost" data-opens="peek" onClick={(e) => actions.peek!.show(owner, rectOf(e.currentTarget), 'card', false)}>
+              Peek
+            </button>
+          )}
+        </div>
       )}
     </aside>
   );

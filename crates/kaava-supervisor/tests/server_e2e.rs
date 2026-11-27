@@ -152,7 +152,7 @@ async fn server_understands_every_message_of_the_shared_fixture() {
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { supervisor_version, features }) => {
             assert_eq!(supervisor_version, env!("CARGO_PKG_VERSION"));
-            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE, kaava_ipc::FEATURE_SNAPSHOT, kaava_ipc::FEATURE_SIGNALS, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_TRIGGERS, kaava_ipc::FEATURE_BRIDGE_ROLE, kaava_ipc::FEATURE_REMOTE_LINK]);
+            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE, kaava_ipc::FEATURE_SNAPSHOT, kaava_ipc::FEATURE_SIGNALS, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_TRIGGERS, kaava_ipc::FEATURE_BRIDGE_ROLE, kaava_ipc::FEATURE_REMOTE_LINK, kaava_ipc::FEATURE_AGENTS, kaava_ipc::FEATURE_PLAN_HISTORY, kaava_ipc::FEATURE_PLAN_FILES, kaava_ipc::FEATURE_PLAN_SOURCE, kaava_ipc::FEATURE_PERMISSION_MODE]);
         }
         other => panic!("expected welcome, got {other:?}"),
     }
@@ -392,6 +392,28 @@ async fn spawn_in_missing_directory_reports_an_error() {
     }
 }
 
+/// A program this build doesn't know (a newer client's, read as `Program::Unknown`: kaava-ipc's
+/// forward compatibility) is refused, and nothing starts: a shell is never run in its place.
+/// `codex` is such a word here: Codex's tabs start through `spawn_agent` (AP14: `program` stays
+/// `claude | shell` on the wire), never as a `spawn`'s program.
+#[tokio::test]
+async fn a_spawn_of_a_program_this_build_does_not_know_starts_nothing() {
+    let srv = start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Client::connect(srv.port, TOKEN).await;
+    let spawn = serde_json::json!({"type": "spawn", "program": "codex", "cwd": dir.path().to_string_lossy(), "cols": 80, "rows": 24});
+    c.send_raw(Message::Text(spawn.to_string().into())).await;
+    let err = c.expect_error().await;
+    assert!(err.contains("unknown program"), "{err}");
+    c.send(&ClientMsg::List).await;
+    assert_eq!(c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await, ServerMsg::Sessions { sessions: vec![] }, "a session was started");
+    // The same connection still spawns a program it knows.
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(dir.path().to_string_lossy().into_owned()), cols: 80, rows: 24, profile: None }).await;
+    let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    assert_eq!(session.program, Program::Shell);
+    c.send(&ClientMsg::Kill { session_id: session.session_id }).await;
+}
+
 /// Each session reports the folder it runs in (`SessionInfo.cwd`): the one asked for, or, when the
 /// spawn named none, the profile folder its console was started in. A UI that reconnects groups
 /// sessions by it.
@@ -556,7 +578,7 @@ async fn exit_is_delivered_live_and_to_clients_attaching_later() {
     a.input(id, "exit 7\r").await;
     assert_eq!(
         a.expect(|m| matches!(m, ServerMsg::Exited { .. })).await,
-        ServerMsg::Exited { session_id: id, exit_code: Some(7) }
+        ServerMsg::Exited { session_id: id, exit_code: Some(7), killed: false }
     );
 
     let mut b = Client::connect(srv.port, TOKEN).await;
@@ -565,7 +587,7 @@ async fn exit_is_delivered_live_and_to_clients_attaching_later() {
     assert!(!session.alive && session.exit_code == Some(7), "{session:?}");
     assert_eq!(
         b.expect(|m| matches!(m, ServerMsg::Exited { .. })).await,
-        ServerMsg::Exited { session_id: id, exit_code: Some(7) }
+        ServerMsg::Exited { session_id: id, exit_code: Some(7), killed: false }
     );
     assert!(b.output(id).contains("kaava-before-exit"), "history was not replayed before the exit");
 
@@ -575,6 +597,29 @@ async fn exit_is_delivered_live_and_to_clients_attaching_later() {
     assert_eq!(b.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await, ServerMsg::Sessions { sessions: vec![] });
     a.send(&ClientMsg::List).await;
     assert_eq!(a.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await, ServerMsg::Sessions { sessions: vec![] });
+}
+
+/// An exit Kaava caused says so (`killed`, the trigger feed's "Kaava ended it"), to every client
+/// attached, the one that killed it and one that didn't (the phone's bridge, say), so neither
+/// shows a kill as Failed. Its own exit (above, and the other tab here) says nothing of the kind.
+#[tokio::test]
+async fn an_exit_kaava_caused_is_marked_killed_for_every_client() {
+    let srv = start().await;
+    let mut a = Client::connect(srv.port, TOKEN).await;
+    let (killed, own) = (a.spawn_shell().await, a.spawn_shell().await);
+    a.attach(killed).await;
+    a.attach(own).await;
+    a.run_marker(killed, "kaava-", "up").await;
+    a.run_marker(own, "kaava-", "up").await;
+    let mut b = Client::connect(srv.port, TOKEN).await;
+    b.attach(killed).await;
+    a.send(&ClientMsg::Kill { session_id: killed }).await;
+    for c in [&mut a, &mut b] {
+        let exit = c.expect(|m| matches!(m, ServerMsg::Exited { session_id, .. } if *session_id == killed)).await;
+        assert!(matches!(exit, ServerMsg::Exited { killed: true, .. }), "{exit:?}");
+    }
+    a.input(own, "exit 3\r").await;
+    assert_eq!(a.expect(|m| matches!(m, ServerMsg::Exited { session_id, .. } if *session_id == own)).await, ServerMsg::Exited { session_id: own, exit_code: Some(3), killed: false });
 }
 
 /// Re-attaching right after `Exited` replays the history and the exit again; it is never refused
@@ -589,7 +634,7 @@ async fn reattach_right_after_exit_is_never_refused() {
     c.attach(id).await;
     c.run_marker(id, "kaava-", "pre-exit").await;
     c.input(id, "exit 3\r").await;
-    let exited = ServerMsg::Exited { session_id: id, exit_code: Some(3) };
+    let exited = ServerMsg::Exited { session_id: id, exit_code: Some(3), killed: false };
     assert_eq!(c.expect(|m| matches!(m, ServerMsg::Exited { .. })).await, exited);
     for round in 0..10 {
         // Back to back: the server reads both before the first attachment's stream has ended.

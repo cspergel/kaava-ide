@@ -128,7 +128,49 @@ pub fn spawn_spec_profiled(
     }
 }
 
+/// [`spawn_spec_profiled`] for a tab of `agent` (the adapters plan, §4 `spawn_agent`): the program
+/// its adapter resolves from the user's own environment, no argument, then the profile applied,
+/// exactly as for Claude.
+pub fn agent_spec_profiled(
+    agent: &dyn crate::agents::Adapter,
+    cwd: Option<String>,
+    cols: u16,
+    rows: u16,
+    profile: Option<&kaava_ipc::Profile>,
+    secrets: &dyn environment::Unseal,
+) -> Result<(SpawnSpec, Vec<environment::SecretValue>), String> {
+    let mut spec = user_spawn_spec_as(Some(agent), cwd, cols, rows)?;
+    let user = spec.env.take().unwrap_or_default();
+    match environment::apply(user, profile, secrets) {
+        Ok(applied) => {
+            spec.env = Some(applied.env);
+            Ok((spec, applied.secrets))
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// [`resume_spec_profiled`] for a tab of `agent`: its new tab's spec, in `cwd`, with `args` (built
+/// only by that adapter's own resume module).
+pub fn agent_resume_spec_profiled(
+    agent: &dyn crate::agents::Adapter,
+    cwd: String,
+    cols: u16,
+    rows: u16,
+    args: Vec<String>,
+    profile: Option<&kaava_ipc::Profile>,
+    secrets: &dyn environment::Unseal,
+) -> Result<(SpawnSpec, Vec<environment::SecretValue>), String> {
+    let (mut spec, keys) = agent_spec_profiled(agent, Some(cwd), cols, rows, profile, secrets)?;
+    spec.args = args;
+    Ok((spec, keys))
+}
+
 fn user_spawn_spec(program: Program, cwd: Option<String>, cols: u16, rows: u16) -> Result<SpawnSpec, String> {
+    user_spawn_spec_as(crate::agents::for_program(program), cwd, cols, rows)
+}
+
+fn user_spawn_spec_as(agent: Option<&dyn crate::agents::Adapter>, cwd: Option<String>, cols: u16, rows: u16) -> Result<SpawnSpec, String> {
     // Fresh from the user's profile, so programs are resolved against the *current* PATH.
     let env = environment::user_environment().map_err(|e| format!("cannot build session environment: {e}"))?;
     let cwd = match cwd.filter(|c| !c.trim().is_empty()) {
@@ -147,7 +189,7 @@ fn user_spawn_spec(program: Program, cwd: Option<String>, cols: u16, rows: u16) 
             .ok_or_else(|| "no working directory given and USERPROFILE is not set".to_string())?,
     };
     // An agent's tab starts what its adapter resolves (no arguments); anything else is a shell.
-    let (exe, args) = match crate::agents::for_program(program) {
+    let (exe, args) = match agent {
         None => shell_program(&env),
         Some(agent) => {
             let launch = agent.resolve(&env)?;

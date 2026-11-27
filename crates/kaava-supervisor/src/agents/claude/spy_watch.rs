@@ -329,6 +329,7 @@ impl Reader {
             edited(&batch.events, &mut self.edits);
             self.ran(std::mem::take(&mut batch.checks));
             self.spy.lead(&batch.events);
+            self.spy.lead_mode(batch.permission_mode.as_deref());
             self.touched(None, &batch);
             self.prompts.extend_from_slice(&batch.prompts);
         }
@@ -460,6 +461,7 @@ pub fn significant(old: &SpyState, new: &SpyState) -> bool {
         || old.folded != new.folded
         || old.plan != new.plan
         || old.lead.tool.as_ref().and_then(|t| t.waiting.as_ref()) != new.lead.tool.as_ref().and_then(|t| t.waiting.as_ref())
+        || old.lead.permission_mode != new.lead.permission_mode
 }
 
 struct Tracked {
@@ -1340,5 +1342,9 @@ mod tests {
         let mut plan = base.clone();
         plan.plan = Some(kaava_ipc::PlanCount { done: 1, total: 3 });
         assert!(significant(&base, &plan));
+        // The permission mode (the controller plan, M2.9): shown at once.
+        let mut mode = base.clone();
+        mode.lead.permission_mode = Some(kaava_ipc::PermissionMode::Plan);
+        assert!(significant(&base, &mode), "the permission mode");
     }
 }

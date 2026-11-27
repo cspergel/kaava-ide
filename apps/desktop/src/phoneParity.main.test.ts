@@ -7,9 +7,10 @@
 // same on both.
 //
 // What the phone can't know, and so isn't compared: which tab the PC shows with its window
-// focused (a turn ending there is Idle on the PC, Done on the phone), the PC's own kills, and a
-// session gone from a later list (the PC keeps its tab, ended, after its own supervisor restarted;
-// the phone forgets it, as a tab closed on the PC).
+// focused (a turn ending there is Idle on the PC, Done on the phone), and a session gone from a
+// later list (the PC keeps its tab, ended, after its own supervisor restarted; the phone forgets
+// it, as a tab closed on the PC). The PC's own kills are compared: the supervisor marks the exit
+// Kaava caused (`exited`'s `killed`), so the phone shows Ended, as the PC does.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseInMsg } from '../../phone/src/bridge';
 import { PhoneModel } from '../../phone/src/model';
@@ -137,6 +138,17 @@ describe("the phone's words are the PC's", () => {
       for (const x of msgs) both(x);
       await same(m, what);
     }
+    // The PC kills a working tab (its close button): main.ts sends `kill`, and the supervisor's
+    // `exited` says Kaava ended it. A killed Claude exits with a non-zero code: Ended on both, not
+    // Failed on the phone.
+    const old = [...document.querySelectorAll<HTMLElement>('#tabs button.tab')].find((b) => b.getAttribute('aria-label')?.startsWith('Old work'));
+    expect(old?.getAttribute('aria-label')).toBe('Old work: Working');
+    const sentBefore = ws.sent.length;
+    old!.querySelector<HTMLElement>('.close')!.click();
+    expect(ws.sent.slice(sentBefore)).toContainEqual({ type: 'kill', session_id: 7 });
+    both({ type: 'exited', session_id: 7, exit_code: 3221225786, killed: true });
+    await same(m, 'the PC kills a working tab');
+    expect(m.view().sessions.get(7)!.label).toBe('Old work: Ended');
     // It compared something real: every state on the way, and the chips the layout kept.
     const words = seen.join('\n');
     for (const w of ['Needs you', 'Done', 'Working', 'Failed', 'Ended when Kaava closed']) expect(words).toContain(w);

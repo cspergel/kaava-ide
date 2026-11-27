@@ -83,8 +83,13 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::PeekStop { .. }
         | M::WatchUsage
         | M::WatchTriggers => Rule::Read,
+        // Start from phone (phone_start.rs): what may be started, while the setting is on.
+        M::StartOptions => Rule::Read,
         // The five actions: Approve, Interrupt, Hold and Release, a message, and its cancel.
         M::ReviewApprove { .. } | M::Interrupt { .. } | M::SetHold { .. } | M::Compose { .. } | M::CancelHeld { .. } => Rule::Act,
+        // Start from phone's two (phone_start.rs): a new session in a project, and Resume. Each
+        // goes on to the supervisor's own checks, the setting first.
+        M::StartSession(_) | M::ResumeSession(_) => Rule::Act,
         // Authentication happens once, before any rule.
         M::Hello { .. }
         // Input and output.
@@ -130,6 +135,10 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::WatchPlan { .. }
         | M::UnwatchPlan { .. }
         | M::PlanVersion { .. }
+        // The Build Map's timeline, a task's files and its source (the controller plan, M2.6-M2.8).
+        | M::PlanHistory { .. }
+        | M::PlanTaskFiles { .. }
+        | M::SetPlanSource { .. }
         | M::StatuslineSnippet
         // Binders, profiles and the key store, push channels' settings.
         | M::WatchBinders
@@ -147,6 +156,8 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::SecretDelete { .. }
         | M::ProfileTemplates
         | M::ProfileFolder { .. }
+        | M::Agents
+        | M::SpawnAgent { .. }
         | M::PushChannels
         | M::PushSave { .. }
         | M::PushKey { .. }
@@ -247,8 +258,12 @@ pub struct BasedOn {
 pub enum BasedKind {
     /// Approve only.
     Review,
-    /// Interrupt, Hold and Release, a message, its cancel: the recipient's state.
+    /// Interrupt, Hold and Release, a message, its cancel, a Resume from the phone: the
+    /// recipient's state.
     State,
+    /// A new session from the phone (phone_start.rs): `rev` counts the `start_options` the bridge
+    /// forwarded on this channel, so a sheet shown before the last one is `stale`.
+    Options,
 }
 
 /// The bridge's own messages to the phone. Besides these, the supervisor's [`crate::ServerMsg`]s

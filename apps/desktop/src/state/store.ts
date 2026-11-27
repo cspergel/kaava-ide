@@ -117,6 +117,8 @@ export interface SpyLead {
   total: number;
   folded: { done: number; failed: number; lost: number };
   plan?: { done: number; total: number };
+  /** Claude's permission mode, as its transcript last named it (the controller plan, M2.9): shown, never switched. */
+  mode?: string;
 }
 
 /** What the chrome may ask for; main.ts carries each out. */
@@ -129,7 +131,8 @@ export interface Actions {
    * plan, PB11: New Claude tab in ▸, New terminal in ▸); none: its primary one.
    */
   /** `profile`: a launch profile's id, or `default` (Your environment); absent: the project's default. */
-  spawn(program: Program, isolated?: boolean, folder?: string, profile?: string): void;
+  /** `program`: a supervisor program, or another agent's id (`spawn_agent`). */
+  spawn(program: string, isolated?: boolean, folder?: string, profile?: string): void;
   /** Kills a live session (the user's own act: it raises no alert). */
   kill(session: SessionId): void;
   /** Closes a tab (killing its session first if it is live). */
@@ -263,6 +266,8 @@ export type Overlay =
   | { kind: 'profiles'; anchor: Rect }
   /** Customize → Phone and push (the phone companion plan, Part 1): its own chunk. */
   | { kind: 'push'; anchor: Rect }
+  /** Customize → Phone (the phone companion plan, start from phone): its own chunk. */
+  | { kind: 'phone'; anchor: Rect }
   /** The tab row's Split ▾: side by side, stacked, one session. */
   | { kind: 'split'; anchor: Rect }
   /** A split pane's ⋯: Watch only, Remove from split. */

@@ -32,6 +32,7 @@
   { "name": "signals_no_title", "json": { "type": "signals", "session_id": 4294967295, "cursor_hidden": false, "progress": { "state": 1, "value": 50 }, "bell": true } },
   { "name": "exited",           "json": { "type": "exited", "session_id": 2, "exit_code": 0 } },
   { "name": "exited_no_code",   "json": { "type": "exited", "session_id": 3, "exit_code": null } },
+  { "name": "exited_killed",    "json": { "type": "exited", "session_id": 4, "exit_code": 1, "killed": true } },
   { "name": "welcome_persist",  "json": { "type": "welcome", "supervisor_version": "0.0.1", "features": ["focus", "kitty", "pause", "snapshot", "signals", "persist"] } },
   { "name": "sessions_restored", "json": { "type": "sessions", "sessions": [
       { "session_id": 1, "title": "S01 · Claude Code", "program": "claude", "alive": false, "exit_code": null, "cwd": "C:\\Users\\me\\work\\App", "key": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab", "restored": { "screen": "none", "lost": true } },

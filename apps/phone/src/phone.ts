@@ -10,9 +10,14 @@
 //   here (Approve is Task 9).
 // - The offline summary (CP12): the last workspace at Minimal level, kept so the app shows
 //   something while the PC sleeps (summary.ts).
+// - Start from phone (starts.ts): the PC's options asked for once the list is in (when it lists the
+//   feature); a start or a Resume takes two taps, the button (`askStart`, `askResume`: the sheet
+//   says exactly what will run) and the sheet's own (`confirm`: the one act, never retried, never
+//   queued). The sheet then says the PC's answer, or that none came.
 import { signal, type ReadonlySignal } from '@preact/signals';
 import { out, parseInMsg, type OutMsg, type Transport } from './bridge';
-import { PhoneModel, type SessionId, type WorkspaceView } from './model';
+import { PhoneModel, tabName, type SessionId, type WorkspaceView } from './model';
+import { refusedWords, starts, type StartBinder } from './starts';
 import { clock as desktopClock } from './shared';
 import { saveSummary, summarize, type KeyValue } from './summary';
 
@@ -25,7 +30,19 @@ const WATCHES: ReadonlyArray<[feature: string, msg: OutMsg]> = [
   ['review', out.watchReviews()],
   ['collisions', out.watchCollisions()],
   ['usage', out.watchUsage()],
+  // Open in Claude: the sessions' Remote Control links.
+  ['remote_link', starts.watchLinks()],
+  // Start from phone: what the PC lets this phone start (answered again when the setting changes).
+  ['phone_start', starts.options()],
 ];
+
+/** Where a confirm sheet is. */
+export type SheetStep = { step: 'confirm' } | { step: 'sending'; id: string } | { step: 'done'; words: string } | { step: 'refused'; words: string };
+
+/** The confirm sheet: what will start, and where it is. */
+export type Sheet =
+  | { kind: 'start'; binder: StartBinder; profile: string | null; isolated: boolean; rev: number; at: SheetStep }
+  | { kind: 'resume'; session: SessionId; tab: string; conversation: string; folder: string; rev: number; at: SheetStep };
 
 export interface PageVisibility {
   hidden(): boolean;
@@ -60,6 +77,17 @@ export interface Phone {
   hideReview(): void;
   startPeek(id: SessionId): void;
   stopPeek(): void;
+  /** Start from phone's confirm sheet (null: none open). */
+  sheet: ReadonlySignal<Sheet | null>;
+  /** Tap 1: the sheet for a new session in the PC's project `binder`. */
+  askStart(binder: string): void;
+  /** Tap 1: the sheet for a Resume of ended session `id`. */
+  askResume(id: SessionId): void;
+  /** The sheet's choices, before its confirm. */
+  choose(c: { profile?: string | null; isolated?: boolean }): void;
+  /** Tap 2: the sheet's own button. The one act, sent once. */
+  confirm(): void;
+  closeSheet(): void;
   dispose(): void;
 }
 
@@ -73,6 +101,8 @@ export function createPhone(deps: PhoneDeps = {}): Phone {
   const peek = signal<Phone['peek']['value']>(null);
   const reviewing = signal<SessionId | null>(null);
   const peeking = signal<SessionId | null>(null);
+  const sheet = signal<Sheet | null>(null);
+  let acts = 0;
   let transport: Transport | null = null;
   let live = false;
   let stateAsked = false;
@@ -111,10 +141,32 @@ export function createPhone(deps: PhoneDeps = {}): Phone {
 
   const unwatch = deps.visibility?.onChange(syncPeek) ?? (() => {});
 
+  /** The sheet's step, if one is open. */
+  const step = (at: SheetStep): void => {
+    const s = sheet.peek();
+    if (s) sheet.value = { ...s, at };
+  };
+
+  /** The PC's answer to the act the sheet sent, in words. */
+  const answered = (m: ReturnType<typeof parseInMsg>): void => {
+    const s = sheet.peek();
+    if (!m || !s || s.at.step !== 'sending') return;
+    if (m.type === 'phone_started') {
+      const chip = model.chipOf(m.session.session_id);
+      const tab = chip === undefined ? 'it' : tabName(chip);
+      step({ step: 'done', words: `${s.kind === 'resume' ? 'Resumed' : 'Started'} on the PC: ${tab}. Open in Claude shows on its screen once Claude prints its Remote Control link.` });
+    } else if (m.type === 'start_refused' || (m.type === 'act_refused' && m.id === s.at.id)) {
+      step({ step: 'refused', words: refusedWords(m, clock) });
+    }
+  };
+
   const onText = (text: string): void => {
     const m = parseInMsg(text);
     if (!m) return;
     model.take(m, now());
+    answered(m);
+    // Turned off on the PC: an unconfirmed sheet goes (nothing would be taken).
+    if (m.type === 'start_options' && !m.on && sheet.peek()?.at.step === 'confirm') sheet.value = null;
     if (m.type === 'welcome_phone' && model.link.kind === 'live') {
       live = true;
       stateAsked = true;
@@ -145,6 +197,8 @@ export function createPhone(deps: PhoneDeps = {}): Phone {
       stateAsked = false;
       model.closed(now());
       peeking.value = null;
+      // An act in flight: the PC may or may not have it. Said, never retried.
+      if (sheet.peek()?.at.step === 'sending') step({ step: 'refused', words: 'No answer from the PC: check its tabs before trying again.' });
       publish();
     });
     t.send(JSON.stringify(out.hello()));
@@ -190,6 +244,32 @@ export function createPhone(deps: PhoneDeps = {}): Phone {
       syncPeek();
     },
     stopPeek,
+    sheet,
+    askStart: (id) => {
+      const binder = model.starts?.on ? model.starts.binders.find((b) => b.id === id) : undefined;
+      if (!binder || !live) return;
+      sheet.value = { kind: 'start', binder, profile: null, isolated: false, rev: model.optionsRev, at: { step: 'confirm' } };
+    },
+    askResume: (id) => {
+      const s = view.peek().sessions.get(id);
+      if (!s?.resume || !live) return;
+      sheet.value = { kind: 'resume', session: id, tab: `${s.projectName} · ${s.tab}`, conversation: s.resume.conversation, folder: s.resume.folder, rev: s.rev ?? 0, at: { step: 'confirm' } };
+    },
+    choose: (c) => {
+      const s = sheet.peek();
+      if (s?.kind !== 'start' || s.at.step !== 'confirm') return;
+      sheet.value = { ...s, ...(c.profile !== undefined ? { profile: c.profile } : {}), ...(c.isolated !== undefined ? { isolated: c.isolated && s.binder.isolate === true } : {}) };
+    },
+    confirm: () => {
+      const s = sheet.peek();
+      if (!s || s.at.step !== 'confirm' || !live) return;
+      const id = `ps${++acts}`;
+      send(s.kind === 'start' ? starts.start(id, s.rev, s.binder.id, s.profile, s.isolated) : starts.resume(id, s.rev, s.session));
+      step({ step: 'sending', id });
+    },
+    closeSheet: () => {
+      sheet.value = null;
+    },
     dispose: () => {
       unwatch();
       transport?.close();

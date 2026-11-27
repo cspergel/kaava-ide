@@ -127,6 +127,8 @@ pub struct Spy {
     seq: u64,
     todos: Option<PlanCount>,
     waiting: Option<String>,
+    /// The lead's permission mode, as its transcript last recorded it (the controller plan, M2.9).
+    mode: Option<kaava_ipc::PermissionMode>,
 }
 
 impl Spy {
@@ -143,6 +145,15 @@ impl Spy {
         self.calls.clear();
         self.todos = None;
         self.notes.clear();
+        self.mode = None;
+    }
+
+    /// The permission mode the lead's transcript recorded last in a read (the controller plan,
+    /// M2.9): shown as it is, never switched.
+    pub fn lead_mode(&mut self, mode: Option<&str>) {
+        if let Some(m) = mode {
+            self.mode = Some(kaava_ipc::PermissionMode::of(m));
+        }
     }
 
     /// The lead's new events.
@@ -391,7 +402,7 @@ impl Spy {
             });
         }
         let tool = self.lead_open.last().map(|(_, t)| ToolNow { waiting: self.waiting.clone(), ..t.clone() });
-        SpyState { lead: Lead { tool, tools: self.lead_tools }, children: tree(children), folded, plan: self.todos }
+        SpyState { lead: Lead { tool, tools: self.lead_tools, permission_mode: self.mode }, children: tree(children), folded, plan: self.todos }
     }
 }
 

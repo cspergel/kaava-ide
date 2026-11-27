@@ -131,6 +131,10 @@ export interface SessionInfo {
   profile?: { id: string; name: string };
   /** Sent only as true (FEATURE_INTERRUPT): Kaava holds its messages (the radar's Hold) until released. */
   held?: boolean;
+  /** (FEATURE_PHONE_START) Started or resumed from a phone: "Started from phone (device)". */
+  started_from?: { device: string; at: number };
+  /** A non-Claude agent's id (FEATURE_AGENTS): its `program` is then `shell` (AP14). */
+  agent?: string;
 }
 
 /** What there is of a restored session's last screen. */
@@ -181,6 +185,9 @@ export interface StateMsg {
 export type ClientMsg =
   | { type: 'hello'; token: string }
   | { type: 'spawn'; program: Program; cwd: string | null; cols: number; rows: number; profile?: string }
+  // Agent CLIs beside Claude (FEATURE_AGENTS).
+  | { type: 'agents' }
+  | { type: 'spawn_agent'; agent: string; cwd: string | null; cols: number; rows: number }
   | { type: 'list' }
   | { type: 'attach'; session_id: SessionId }
   | { type: 'detach'; session_id: SessionId }
@@ -233,11 +240,13 @@ export type ClientMsg =
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
   | { type: 'spawned'; session: SessionInfo }
+  | { type: 'agents'; list: Array<{ id: string; installed: boolean }> }
   | { type: 'sessions'; sessions: SessionInfo[] }
   | { type: 'attached'; session: SessionInfo; kitty_flags?: number; catch_up?: boolean; cols?: number; rows?: number }
   | { type: 'kitty'; session_id: SessionId; flags: number }
   | { type: 'activity'; session_id: SessionId }
-  | { type: 'exited'; session_id: SessionId; exit_code: number | null }
+  // `killed`: Kaava ended it (a Kill, a close, the supervisor's stop): no failure, whatever its code.
+  | { type: 'exited'; session_id: SessionId; exit_code: number | null; killed?: boolean }
   | { type: 'error'; message: string }
   | SignalsMsg
   | StateMsg
@@ -247,6 +256,8 @@ export type ServerMsg =
   | { type: 'resume_ready'; session_id: SessionId; folder: string; start_folder: boolean }
   | { type: 'resume_refused'; session_id: SessionId; reason: ResumeRefusal; live_session?: SessionId; folder?: string }
   | { type: 'resumed'; from: SessionId; session: SessionInfo }
+  /** (FEATURE_PHONE_START) A tab started (or resumed: `from`) from a phone: the desktop makes its tab. */
+  | { type: 'phone_started'; session: SessionInfo; from?: SessionId }
   | { type: 'worktree_ignore'; path: string }
   | { type: 'brief'; session_id: SessionId; brief: BriefInfo }
   // The Spy (spy.ts).
@@ -359,6 +370,7 @@ const REFUSALS: readonly string[] = ['not_linked', 'no_transcript', 'live_here',
 export const msg = {
   hello: (token: string): ClientMsg => ({ type: 'hello', token }),
   spawn: (program: Program, cwd: string | null, cols: number, rows: number, profile?: string): ClientMsg => ({ type: 'spawn', program, cwd, cols, rows, ...(profile ? { profile } : {}) }),
+  spawnAgent: (agent: string, cwd: string | null, cols: number, rows: number): ClientMsg => ({ type: 'spawn_agent', agent, cwd, cols, rows }),
   list: (): ClientMsg => ({ type: 'list' }),
   attach: (session_id: SessionId): ClientMsg => ({ type: 'attach', session_id }),
   detach: (session_id: SessionId): ClientMsg => ({ type: 'detach', session_id }),
@@ -425,7 +437,9 @@ const isSession = (v: unknown): v is SessionInfo =>
   (v.key === undefined || isUuid(v.key)) && (v.restored === undefined || isRestored(v.restored)) &&
   (v.save_screen === undefined || typeof v.save_screen === 'boolean') && (v.held === undefined || typeof v.held === 'boolean') &&
   (v.worktree === undefined || (isObj(v.worktree) && typeof v.worktree.name === 'string' && typeof v.worktree.branch === 'string')) &&
-  (v.profile === undefined || (isObj(v.profile) && typeof v.profile.id === 'string' && typeof v.profile.name === 'string'));
+  (v.profile === undefined || (isObj(v.profile) && typeof v.profile.id === 'string' && typeof v.profile.name === 'string')) &&
+  (v.started_from === undefined || (isObj(v.started_from) && typeof v.started_from.device === 'string' && isTime(v.started_from.at))) &&
+  optText(v.agent);
 /** A placement as the supervisor sends one: whole numbers, a size of at least 1. */
 export const isPlacement = (v: unknown): v is WindowPlacement =>
   isObj(v) && (v.monitor === undefined || typeof v.monitor === 'string') && isI32(v.x) && isI32(v.y) &&
@@ -456,6 +470,8 @@ export function parseServerMsg(text: string): ServerMsg | null {
         : null;
     case 'spawned':
       return isSession(m.session) ? (m as ServerMsg) : null;
+    case 'agents':
+      return Array.isArray(m.list) && m.list.every((a) => isObj(a) && typeof a.id === 'string' && typeof a.installed === 'boolean') ? (m as ServerMsg) : null;
     case 'attached':
       return isSession(m.session) &&
         (m.kitty_flags === undefined || isU8(m.kitty_flags)) &&
@@ -470,7 +486,7 @@ export function parseServerMsg(text: string): ServerMsg | null {
     case 'sessions':
       return Array.isArray(m.sessions) && m.sessions.every(isSession) ? (m as ServerMsg) : null;
     case 'exited':
-      return isId(m.session_id) && isExitCode(m.exit_code) ? (m as ServerMsg) : null;
+      return isId(m.session_id) && isExitCode(m.exit_code) && (m.killed === undefined || typeof m.killed === 'boolean') ? (m as ServerMsg) : null;
     case 'error':
       return typeof m.message === 'string' ? (m as ServerMsg) : null;
     case 'flushed':
@@ -485,6 +501,8 @@ export function parseServerMsg(text: string): ServerMsg | null {
         : null;
     case 'resumed':
       return isId(m.from) && isSession(m.session) ? (m as ServerMsg) : null;
+    case 'phone_started':
+      return isSession(m.session) && (m.from === undefined || isId(m.from)) ? (m as ServerMsg) : null;
     case 'worktree_ignore':
       return typeof m.path === 'string' ? (m as ServerMsg) : null;
     case 'brief': {
@@ -559,6 +577,8 @@ export function parseServerMsg(text: string): ServerMsg | null {
     // The Build Map (FEATURE_PLAN): plan.ts. The envelope only: the board's chunk checks the plan.
     case 'plan':
     case 'plan_version':
+    case 'plan_history':
+    case 'plan_task_files':
       return parsePlanMsg(m);
     // The radar's actions (FEATURE_INTERRUPT): state/radarActions.ts.
     case 'interrupted':

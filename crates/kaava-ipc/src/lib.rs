@@ -1,5 +1,47 @@
 //! Everything a client needs to reach the Kaava supervisor: wire messages, the
 //! output frame codec, the endpoint file, and the supervisor launcher.
+//!
+//! # Forward compatibility
+//!
+//! A value an enum doesn't name used to fail the whole message that carried it: a client one
+//! version behind (kaava-native, the bridge) dropped a `sessions` list for a third program type,
+//! or a review for a new risk. The enums the supervisor *sends* that only describe something
+//! (a kind, a state, a level, a source) end in an `Unknown` variant marked `#[serde(other)]`: any
+//! value this build doesn't know reads as `Unknown`, and the rest of the message as usual. This
+//! build never sends `Unknown` (except where it was already a value of its own: `TaskState`,
+//! `ChildState`, `HitWindow`), so the wire is unchanged. A client shows `Unknown` as not known,
+//! and never acts on it as if it were a value it knows.
+//!
+//! These are forward-compatible: [`Program`], [`LinkState`], [`SavedScreen`], [`ChildKind`],
+//! [`ChildState`], [`TimelineKind`], the review's `BaseKind`, `Missing`, `Place`,
+//! `ChangesUnknown`, `RiskKind` and `ReviewState`, [`CollisionLevel`], [`ClearReason`],
+//! [`RepoOp`], [`CheckState`], [`NoForecast`], [`UsageWarn`], [`HitWindow`], [`CeilingFrom`],
+//! [`OtherKind`], [`BinderVia`], [`ReceiptState`], [`TriggerKind`], [`PushState`] and the plan's
+//! `TaskState`. The supervisor refuses a `spawn` of
+//! `Program::Unknown` (it never starts a guess); an agent CLI beside Claude starts through
+//! `spawn_agent` instead. An agent's name (`SessionInfo::agent`, [`AgentInfo::id`]) is a string,
+//! not an enum, so a new agent never fails a message either.
+//!
+//! These stay strict, so an unknown value still fails its message:
+//! - every refusal, which a client must act on as told: [`ResumeRefusal`], [`IsolateRefusal`],
+//!   [`BinderRefusal`], [`ProfileRefusal`], [`ReviewRefusal`], [`ComposeRefusal`],
+//!   [`PhoneRefusal`], [`ActRefusal`], [`StartRefusal`] (start from phone), and [`ReceiptReason`] (also
+//!   `interrupt_refused`'s reason). Start from phone's options ([`StartOptions`]) are structs whose unknown
+//!   fields are ignored; its starts ([`StartSession`], [`ResumeSession`]) refuse any field they don't name;
+//! - what a client sends and the supervisor acts on: [`ResumeMode`], [`Role`] (an unknown role is
+//!   no hello), [`BasedKind`], [`PushKind`], [`PushLevel`] and [`PushKeySlot`] (a key's channel
+//!   and slot are never guessed);
+//! - what decides an action: [`RestoreMode`] (what a start restores), [`IsolateRung`] and
+//!   [`IsolatePending`] (what an Isolate the user confirms will do, and why it waits), and the
+//!   bridge's [`Rule`] (what the phone may do);
+//! - what a number is: [`UsageSource`] and [`UsageUnit`] (a level, a ceiling or a pace in a unit
+//!   or from a source no one named can't be read, and a client never guesses it);
+//! - the phone channel's [`Transport`] and [`PcState`]: only the PWA reads them, with its own
+//!   parser;
+//! - [`PeekColour`]: carries data; a colour that doesn't parse is a bad screen, not a new kind;
+//! - [`ClientMsg`] and [`ServerMsg`] themselves: a client keeps its own copy of the messages it
+//!   knows and skips a type it doesn't (see `tests/review_contract.rs`); the supervisor answers an
+//!   unknown type with an `error`.
 pub mod endpoint;
 pub mod frame;
 pub mod launcher;
@@ -20,6 +62,9 @@ pub mod actions;
 pub mod binders;
 // Launch profiles and the key store (docs/plans/2026-11-27-agent-adapters-and-profiles.md, Part B).
 pub mod profiles;
+// Agent CLIs beside Claude Code (the same plan, §4 and Part C).
+pub mod agents;
+pub use agents::{AgentCaps, AgentInfo, FEATURE_AGENTS};
 
 pub use endpoint::Endpoint;
 pub use frame::{decode_output, encode_output};
@@ -29,6 +74,8 @@ pub use messages::{
 };
 // The Spy (its own block: the Spy plan, Task 4).
 pub use spy::{Child, ChildKind, ChildState, FEATURE_SPY, Folded, Lead, PlanCount, SpyState, ToolNow};
+// The permission mode, shown (the controller plan, M2.9).
+pub use spy::{FEATURE_PERMISSION_MODE, PermissionMode};
 pub use repo::{Check, CheckState, Checks, Dirty, FEATURE_REPO, MAX_WATCHED_REPOS, RepoOp, RepoState};
 // The review (its own block: the review cards plan, Tasks 3 and 5).
 pub use review::FEATURE_REVIEW;
@@ -44,6 +91,8 @@ pub use timeline::{FEATURE_TIMELINE, GIT_POINT_FILES, GitFile, GitPoint, MAX_KEE
 pub use usage::{CeilingFrom, FEATURE_USAGE, HitWindow, NoForecast, OtherKind, OtherUsage, SessionUsage, StatuslineSnippet, USAGE_SETTINGS, UsageCeiling, UsageExact, UsageForecast, UsageHit, UsageSettings, UsageSource, UsageState, UsageUnit, UsageWarn, UsageWindow};
 // The Build Map's plan (its own block: the controller plan, M1.5).
 pub use plan::FEATURE_PLAN;
+// The controller plan, M2.6-M2.8: the Build Map's timeline, evidence and sources.
+pub use plan::{FEATURE_PLAN_FILES, FEATURE_PLAN_HISTORY, FEATURE_PLAN_SOURCE};
 // The collision radar's actions (its own block: docs/plans/2026-11-27-collision-radar.md, Tasks 6-7).
 pub use actions::{FEATURE_INTERRUPT, FEATURE_ISOLATE, IsolateFile, IsolatePending, IsolateRefusal, IsolateRung};
 // Launch profiles (their own block: the adapters plan, §4).
@@ -58,4 +107,10 @@ pub use push::{FEATURE_PUSH, FEATURE_TRIGGERS, MAX_PUSH_URL, PushChannel, PushEd
 pub mod bridge;
 pub use bridge::{
     ActRefusal, BRIDGE_STATE_CLIENT, BasedKind, BasedOn, ComposeRefusal, FEATURE_BRIDGE_ROLE, FEATURE_REMOTE_LINK, MAX_ACT_ID, MAX_REMOTE_LINK, NOT_ALLOWED_FOR_ROLE, PHONE_PROTOCOL, PcState, PhoneMsg, PhoneRefusal, PhoneServerMsg, REFUSED_BY_PC, ReviewRefusal, Role, Rule, Transport,
+};
+// Starting a session from the phone (its own block: the phone companion plan, "Decided 2026-11-27:
+// start from phone").
+pub mod phone_start;
+pub use phone_start::{
+    FEATURE_PHONE_START, MAX_PHONE_STARTS, PHONE_START_SETTING, PHONE_START_WINDOW_MS, PhoneDevice, ResumeSession, StartBinder, StartOptions, StartProfile, StartRefusal, StartResumable, StartSession, StartedFrom,
 };

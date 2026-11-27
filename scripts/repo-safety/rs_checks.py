@@ -42,7 +42,14 @@ def read_paths(base: str = "HEAD", base_branch: str = "main") -> list[tuple[str,
                               "--ignore-cr-at-eol", base, "--"]),
         ("log-count", ["rev-list", "--count", f"{base}..HEAD", "--"]),
         # The Build Map's task evidence (the controller plan, M1.5): the recent commits.
-        ("log-recent", ["log", "--no-color", "--format=%h %s", "-n500", "HEAD", "--"]),
+        ("log-recent", ["log", "--no-color", "--format=%H %ct %s", "-n500", "HEAD", "--"]),
+        # The Build Map's timeline and evidence (the controller plan, M2.6 and M2.7): a file's history
+        # with its blob ids, those blobs by id on stdin (READ_INPUT), and one commit's files.
+        ("path-log", ["log", "--no-color", "--no-renames", "--no-abbrev", "--raw", "--format=%H %ct", "-n50", "HEAD", "--",
+                      "CLAUDE.md"]),
+        ("blobs", ["cat-file", "--batch"]),
+        ("commit-numstat", ["diff-tree", "--no-color", "--no-ext-diff", "--no-textconv", "--no-commit-id", "--numstat", "-r",
+                            "-M", "-z", "--root", base, "--"]),
         ("status", ["status", "--porcelain=v2", "--branch"]),
         ("worktree-list", ["worktree", "list", "--porcelain", "-z"]),
         ("ahead-behind", ["rev-list", "--left-right", "--count", f"{base_branch}...HEAD"]),
@@ -58,12 +65,22 @@ S1_CALLS = {
     "DiffNumstat": ["diff-numstat", "diff-numstat-eol"],
     "LogCount": ["log-count"],
     "LogRecent": ["log-recent"],
+    "PathLog": ["path-log"],
+    "Blobs": ["blobs"],
+    "CommitNumstat": ["commit-numstat"],
     "Status": ["status"],
     "Where": ["git-dirs"],
 }
 # A `Call` S1 cannot run as a plain read path, and what covers it instead.
 S1_EXEMPT = {
     "CheckIgnore": "reads paths on its stdin; `harness.py watch` (S1 watch) runs it through the real watcher",
+}
+
+
+# What a read path is given on its stdin (every other gets a null one): `blobs` reads the blob ids
+# git.rs writes to it, here the fixture's CLAUDE.md at HEAD and an id that names nothing.
+READ_INPUT = {
+    "blobs": lambda checkout: git([*WRAP, "rev-parse", "HEAD:CLAUDE.md"], checkout).stdout.strip() + "\n" + "0" * 39 + "1\n",
 }
 
 
@@ -117,8 +134,9 @@ def run_reads(fx: Fixture, timings: dict, blame: dict) -> list[str]:
         # git.rs is given a full object id: the first commit, so the ranges are not empty.
         base = git([*WRAP, "rev-list", "--max-parents=0", "HEAD"], checkout).stdout.split()[0]
         for label, args in read_paths(base):
+            feed = READ_INPUT[label](checkout) if label in READ_INPUT else None
             pre = snapshot(fx, hashes=False) if n < 2 else None
-            r, t = timed(git, [*WRAP, *extra, *args], checkout, False)
+            r, t = timed(git, [*WRAP, *extra, *args], checkout, False, input=feed)
             timings.setdefault(label, []).append(t * 1000)
             if pre is not None:
                 d = diff_snapshots(pre, snapshot(fx, hashes=False))
