@@ -91,6 +91,9 @@ pub struct StepRun {
     pub when: WhenRun,
     /// Its text, the goal put in.
     pub text: String,
+    /// The model it suits: its new tabs' `ANTHROPIC_MODEL`; a hint to a running tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(default)]
     pub tabs: Vec<Tab>,
     /// New tabs it starts (0: none): in `root`, with `profile`, isolated as `isolated` names them.
@@ -120,7 +123,10 @@ pub struct StepRun {
 #[serde(rename_all = "snake_case")]
 pub enum WhenRun {
     Now,
+    /// One step finished (the M2.1-M2.3 form, as runs kept before joins read back).
     Finished(String),
+    /// Every one of these steps finished (a join, "Decided 2026-11-27"): AND, never OR.
+    FinishedAll(Vec<String>),
     Approved(String),
     Tasks(Vec<String>),
 }
@@ -129,7 +135,8 @@ impl From<&When> for WhenRun {
     fn from(w: &When) -> Self {
         match w {
             When::Now => Self::Now,
-            When::Finished(s) => Self::Finished(s.clone()),
+            When::Finished(s) if s.len() == 1 => Self::Finished(s[0].clone()),
+            When::Finished(s) => Self::FinishedAll(s.clone()),
             When::Approved(s) => Self::Approved(s.clone()),
             When::Tasks(t) => Self::Tasks(t.clone()),
         }
@@ -141,6 +148,7 @@ impl WhenRun {
         match self {
             Self::Now => "now".into(),
             Self::Finished(s) => format!("finished:{s}"),
+            Self::FinishedAll(s) => format!("finished:{}", s.join(",")),
             Self::Approved(s) => format!("approved:{s}"),
             Self::Tasks(t) => format!("tasks:{}", t.join(",")),
         }
@@ -157,7 +165,7 @@ impl StepRun {
             To::New { count, .. } => (Target::Own, *count),
             To::Lead | To::Pick => (Target::Own, 0),
         };
-        Self { id: id.to_owned(), to: to.word(), target, mode, effort, when: when.into(), text, tabs, new_tabs, root, profile, isolated, spawned: false, sent: Vec::new(), skipped: false, refused, ready_since: None }
+        Self { id: id.to_owned(), to: to.word(), target, mode, effort, when: when.into(), text, model: None, tabs, new_tabs, root, profile, isolated, spawned: false, sent: Vec::new(), skipped: false, refused, ready_since: None }
     }
 }
 
@@ -421,6 +429,7 @@ impl Run {
                 when: s.when.word(),
                 text: super::format::with_branches(&s.text, branch_of),
                 compose_id: self.compose_id(&s.id),
+                model: s.model.clone(),
                 new_tabs: s.new_tabs,
                 spawned: s.spawned,
                 ready_since: (state == StepStateKind::Ready).then_some(s.ready_since).flatten(),
@@ -464,12 +473,8 @@ impl Run {
         }
         let evidence = match &s.when {
             WhenRun::Now => Some(Evidence { kind: EvidenceKind::Now, at: self.started_at, detail: "ready from the start".into() }),
-            WhenRun::Finished(id) => self.step_index(id).filter(|&j| j < i && matches!(before[j].state, StepStateKind::Finished | StepStateKind::Approved)).map(|j| {
-                let sent = &self.steps[j].sent;
-                let at = sent.iter().filter_map(|x| x.finished.or(x.approved)).max().unwrap_or(0);
-                let who: Vec<String> = sent.iter().filter_map(|x| x.tab.id.map(chip)).collect();
-                Evidence { kind: EvidenceKind::TurnEnd, at, detail: format!("{} ended {} turn; no subagents running", who.join(", "), if who.len() == 1 { "its" } else { "their" }) }
-            }),
+            WhenRun::Finished(id) => self.finished_all(std::slice::from_ref(id), i, before),
+            WhenRun::FinishedAll(ids) => self.finished_all(ids, i, before),
             WhenRun::Approved(id) => self.step_index(id).filter(|&j| j < i && before[j].state == StepStateKind::Approved).map(|j| {
                 let sent = &self.steps[j].sent;
                 let at = sent.iter().filter_map(|x| x.approved).max().unwrap_or(0);
@@ -486,6 +491,17 @@ impl Run {
             Some(e) => (StepStateKind::Ready, Some(e), None),
             None => (StepStateKind::Waiting, None, None),
         }
+    }
+
+    /// `finished:<ids>`'s evidence: every step named (each earlier than step `i`) finished (or was
+    /// approved), and none missing; the latest turn end is its time.
+    fn finished_all(&self, ids: &[String], i: usize, before: &[StepState]) -> Option<Evidence> {
+        let js: Option<Vec<usize>> = ids.iter().map(|id| self.step_index(id).filter(|&j| j < i && matches!(before[j].state, StepStateKind::Finished | StepStateKind::Approved))).collect();
+        let js = js.filter(|js| !js.is_empty())?;
+        let sent: Vec<&Sent> = js.iter().flat_map(|&j| &self.steps[j].sent).collect();
+        let at = sent.iter().filter_map(|x| x.finished.or(x.approved)).max().unwrap_or(0);
+        let who: Vec<String> = sent.iter().filter_map(|x| x.tab.id.map(chip)).collect();
+        Some(Evidence { kind: EvidenceKind::TurnEnd, at, detail: format!("{} ended {} turn{}; no subagents running", who.join(", "), if who.len() == 1 { "its" } else { "their" }, if who.len() == 1 { "" } else { "s" }) })
     }
 
     /// Whether every step is done with: finished, approved, skipped or refused as planned.
@@ -615,6 +631,45 @@ mod tests {
         // Finished stays: a new turn of its tab (the user typing) doesn't take it back.
         t.phase(1, Phase::Working);
         assert_eq!(t.states(), [Finished, Ready, Waiting]);
+    }
+
+    /// A join ("Decided 2026-11-27"): `finished:a,b` is ready only once **every** parent finished
+    /// (AND); one parent is not enough, in either order; its evidence names both tabs. A run kept
+    /// with the one-step form (`{"finished": "plan"}`) reads back as it was.
+    #[test]
+    fn a_join_waits_for_every_parent_and_the_old_form_reads_back() {
+        let text = r#"{"schema": "kaava.playbook/1", "name": "J", "steps": [
+  {"id": "a", "to": "pick", "mode": "ask", "effort": "low", "when": "now", "text": "a"},
+  {"id": "b", "to": "pick", "mode": "ask", "effort": "low", "when": "now", "text": "b"},
+  {"id": "c", "to": "step:a", "mode": "ask", "effort": "low", "when": "finished:a,b", "text": "c"}]}"#;
+        let p = format::parse(text).unwrap();
+        let own: [&[SessionId]; 2] = [&[1], &[2]];
+        let steps = p.steps.iter().enumerate().map(|(i, s)| StepRun::new(&s.id, &s.to, s.mode, s.effort, &s.when, s.text.clone(), own.get(i).map(|t| t.iter().map(|&id| Tab::live(id, None)).collect()).unwrap_or_default(), r"C:\work".into(), None, Vec::new(), None)).collect();
+        let run = Run { id: "r1".into(), n: 1, project: r"C:\work".into(), name: p.name, goal: String::new(), started_at: 1000, steps, asks: Vec::new(), asked: Vec::new() };
+        assert_eq!(run.steps[2].when, WhenRun::FinishedAll(vec!["a".into(), "b".into()]));
+        for first in [1, 2] {
+            let mut t = T::new(run.clone());
+            let finish = |t: &mut T, id: SessionId| {
+                let step = if id == 1 { "a" } else { "b" };
+                t.send(step, id);
+                assert!(t.run.started(step, id));
+                t.phase(id, Phase::Working);
+                t.phase(id, Phase::Idle);
+            };
+            finish(&mut t, first);
+            let half = t.states();
+            assert_eq!(half[2], Waiting, "ready with one parent of two finished ({first} first)");
+            finish(&mut t, 3 - first);
+            let v = t.view();
+            assert_eq!(v.steps.iter().map(|s| s.state).collect::<Vec<_>>(), [Finished, Finished, Ready]);
+            let e = v.steps[2].evidence.clone().unwrap();
+            assert_eq!(e.detail, "S01, S02 ended their turns; no subagents running", "both tabs named, in step order, whichever ended first");
+            assert_eq!(v.steps[2].when, "finished:a,b");
+        }
+        // The one-step form, as runs kept before joins hold it.
+        let old: WhenRun = serde_json::from_str(r#"{"finished": "plan"}"#).unwrap();
+        assert_eq!((old.clone(), old.word()), (WhenRun::Finished("plan".into()), "finished:plan".to_owned()));
+        assert_eq!(WhenRun::from(&When::Finished(vec!["plan".into()])), WhenRun::Finished("plan".into()));
     }
 
     /// An Idle seen before the Started receipt (the transcript read late) still counts once Started

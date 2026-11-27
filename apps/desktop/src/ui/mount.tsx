@@ -3,7 +3,9 @@
 // xterm.js host, take focus from a terminal's textarea, or reflow a terminal.
 import { render, type ComponentType, type JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { signal } from '@preact/signals';
+import { signal, useComputed } from '@preact/signals';
+import { runsLink } from '../runs';
+import { folderKey } from '../state/projects';
 import type { Actions, Rect, Store } from '../state/store';
 import { launchers } from '../state/agents';
 import { AttentionQueue, Toast } from './Alerts';
@@ -148,6 +150,39 @@ export function LazyComposer(props: Props): JSX.Element | null {
   return C && wanted ? <C {...props} /> : null;
 }
 
+type StripComponent = typeof import('./RunStrip').RunStrip;
+let strip: StripComponent | null = null;
+
+/**
+ * The run strip (the controller plan, M2.4), from its own chunk, loaded the first time the shown
+ * project has a run. It is given one computed signal, that project's run, which notifies only when
+ * the run changes (runsLink keeps an unchanged run's object): nothing else draws it again.
+ */
+export function LazyRunStrip(props: Props): JSX.Element | null {
+  const { store } = props;
+  const run = useComputed(() => {
+    const folder = store.projects.value.find((p) => p.key === store.current.value)?.folder;
+    return folder ? (runsLink.runs.value.get(folderKey(folder)) ?? null) : null;
+  });
+  const [C, setC] = useState<StripComponent | null>(() => strip);
+  const wanted = run.value !== null;
+  useEffect(() => {
+    if (C || !wanted) return;
+    void import('./RunStrip').then((m) => setC(() => (strip = m.RunStrip)));
+  }, [wanted]);
+  return C && wanted ? <C {...props} run={run} /> : null;
+}
+
+type StudioComponent = typeof import('./Studio').Studio;
+let studio: StudioComponent | null = null;
+
+/** Strategy Studio's sheet (M2.5), from its own chunk, loaded the first time it opens (then kept). */
+function LazyStudio(props: Props): JSX.Element | null {
+  const [C, setC] = useState<StudioComponent | null>(() => studio);
+  useEffect(() => void (C || import('./Studio').then((m) => setC(() => (studio = m.Studio)))), []);
+  return C ? <C {...props} /> : null;
+}
+
 /**
  * The quota forecaster's popover or its Customize → Usage sheet, from the `usage` chunk (with its
  * CSS), loaded the first time either opens (then kept).
@@ -228,6 +263,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       {usageChunk && store.usage.toast.value && !store.status.value.toast && <usageChunk.UsageToast store={store} actions={actions} />}
       <LazyBrief store={store} actions={actions} />
       <LazyBoard store={store} actions={actions} />
+      {runsLink.studio.value && <LazyStudio store={store} actions={actions} />}
       {o?.kind === 'queue' && <AttentionQueue store={store} actions={actions} overlay={o} onClose={close} key="queue" />}
       {o?.kind === 'projects' && <Part n="ProjectMenu" store={store} actions={actions} anchor={o.anchor} onClose={close} key="projects" />}
       {o?.kind === 'part' && <Part n={o.part} store={store} actions={actions} anchor={o.anchor} project={o.project} PathBox={PathBox} onClose={close} key={o.part} />}
@@ -289,6 +325,12 @@ export function mountChrome(store: Store, actions: Actions, doc: Document = docu
     </>,
   );
   at('#rail', <Rail {...props} />);
-  at('#composer', <LazyComposer {...props} />);
+  at(
+    '#composer',
+    <>
+      <LazyRunStrip {...props} />
+      <LazyComposer {...props} />
+    </>,
+  );
   at('#overlays', <Overlays {...props} />);
 }

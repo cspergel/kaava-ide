@@ -173,6 +173,7 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::RunSkip { .. }
         | M::RunRetarget { .. }
         | M::RunEnd { .. }
+        | M::PlaybookReply { .. }
         | M::WatchRuns => Rule::Refused,
     }
 }

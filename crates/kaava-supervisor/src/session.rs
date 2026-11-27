@@ -3260,6 +3260,24 @@ impl SessionManager {
     /// Session `id`'s recovery brief (Task 12; C§7): its transcript's part, kept sealed and rebuilt
     /// only when the transcript has grown, and git's part, read now. One brief at a time, below
     /// normal priority. Read-only: the transcript and the repository are never written.
+    /// Studio's Describe: the newest `kaava-playbook` block Claude tab `id`'s conversation holds
+    /// from `after` on (`playbooks::describe`), read-only from the end of its transcript; `None`
+    /// for none yet, a tab not linked, or not a Claude tab.
+    pub fn playbook_reply(&self, id: SessionId, after: u64) -> Result<Option<(String, u64)>> {
+        use crate::agents::transcript;
+        let _low = BelowNormal::enter();
+        let (conv, link_cwd, start) = self.resume_facts(id);
+        let program = self.sessions.lock().unwrap().get(&id).map(|s| s.info.program).ok_or_else(|| anyhow!("no session {id}"))?;
+        if program != Program::Claude {
+            return Ok(None);
+        }
+        let agent = crate::agents::for_program(program);
+        let found = conv.as_deref().zip(agent.and_then(|a| a.home(None).map(|h| (a, h)))).and_then(|(c, (a, dir))| a.transcript(&dir, c, link_cwd.as_deref().or(start.as_deref())));
+        let Some(path) = found else { return Ok(None) };
+        let w = transcript::tail(&path, crate::playbooks::describe::MAX_BACK)?;
+        Ok(crate::playbooks::describe::newest_block(&w, conv.as_deref().unwrap_or_default(), after))
+    }
+
     pub fn brief(&self, id: SessionId) -> Result<kaava_ipc::Brief> {
         use crate::agents::{claude::brief, transcript};
         static ONE: Mutex<()> = Mutex::new(());

@@ -152,8 +152,10 @@ pub fn check(m: &SessionManager, project: &str, p: &Playbook, goal: &str, picks:
             }
         };
         let text = format::with_goal(&s.text, goal);
-        planned.push(PlannedStep { id: s.id.clone(), to: recipients, mode: s.mode, effort: s.effort, when: s.when.word(), text: text.clone(), refused: refused.clone() });
-        steps.push(StepRun::new(&s.id, &s.to, s.mode, s.effort, &s.when, text, own, root, s.profile.clone(), names, refused));
+        planned.push(PlannedStep { id: s.id.clone(), to: recipients, mode: s.mode, effort: s.effort, when: s.when.word(), text: text.clone(), refused: refused.clone(), model: s.model.clone() });
+        let mut step = StepRun::new(&s.id, &s.to, s.mode, s.effort, &s.when, text, own, root, s.profile.clone(), names, refused);
+        step.model = s.model.clone();
+        steps.push(step);
     }
     let shared_copy = shared_copies(p, &planned, &tabs);
     let plan_id = format!("p{run_id}");
@@ -262,7 +264,12 @@ pub fn spawn(m: &SessionManager, run_id: &str, step: &str, cols: u16, rows: u16,
     for k in 0..usize::from(plan.count) {
         let started = (|| -> anyhow::Result<(kaava_ipc::SessionInfo, Option<String>)> {
             let chosen = m.choose_profile(plan.profile.as_deref(), Some(&plan.root))?;
-            let (spec, keys) = crate::programs::spawn_spec_profiled(Program::Claude, Some(plan.root.clone()), cols, rows, chosen.as_ref(), &m.secrets()).map_err(|e| anyhow::anyhow!(e))?;
+            let (mut spec, keys) = crate::programs::spawn_spec_profiled(Program::Claude, Some(plan.root.clone()), cols, rows, chosen.as_ref(), &m.secrets()).map_err(|e| anyhow::anyhow!(e))?;
+            // The step's model and effort, as a launch profile would set them: its environment
+            // only, over the profile's ("Decided 2026-11-27"); never an argument, the key store untouched.
+            if let Some(env) = spec.env.as_mut() {
+                crate::profiles::merge_model_effort(env, &step_env(plan.model.as_deref(), plan.effort));
+            }
             let launch = crate::profiles::Launch::new(chosen.as_ref(), keys);
             match plan.isolated.get(k) {
                 Some(name) => m.spawn_isolated_named(spec, &name.name, launch),
@@ -302,6 +309,38 @@ pub fn spawn(m: &SessionManager, run_id: &str, step: &str, cols: u16, rows: u16,
     }
 }
 
+/// Studio's Describe ([`kaava_ipc::ClientMsg::PlaybookReply`]): the newest `kaava-playbook` block
+/// session `id`'s conversation holds from `after` on, checked whole by the one parser.
+pub fn reply(m: &SessionManager, id: SessionId, after: u64) -> ServerMsg {
+    let none = ServerMsg::PlaybookReply { session_id: id, text: None, at: None, line: None, column: None, message: None };
+    match m.playbook_reply(id, after) {
+        Ok(Some((text, at))) => {
+            let (line, column, message) = match format::parse(&text) {
+                Ok(_) => (None, None, None),
+                Err(e) => (e.line, e.column, Some(e.message)),
+            };
+            ServerMsg::PlaybookReply { session_id: id, text: Some(text), at: Some(at), line, column, message }
+        }
+        Ok(None) => none,
+        Err(e) => ServerMsg::Error { message: format!("playbook_reply: {e:#}") },
+    }
+}
+
+/// A new tab's environment for a step: its model, when it names one, and its effort, through the
+/// shared merge's variables (`profiles::model_effort_vars`). An effort this build doesn't know sets
+/// nothing.
+pub fn step_env(model: Option<&str>, effort: kaava_ipc::playbooks::Effort) -> Vec<(&'static str, String)> {
+    use kaava_ipc::playbooks::Effort;
+    let word = match effort {
+        Effort::Low => Some("low"),
+        Effort::Medium => Some("medium"),
+        Effort::High => Some("high"),
+        Effort::Max => Some("max"),
+        Effort::Unknown => None,
+    };
+    crate::profiles::model_effort_vars(model, word)
+}
+
 /// Retarget ([`kaava_ipc::ClientMsg::RunRetarget`]): `to` must be a live Claude tab that takes the
 /// composer's messages; `keep` answers the question no.
 pub fn retarget(m: &SessionManager, run_id: &str, from: SessionId, to: SessionId, step: Option<&str>, keep: bool) -> ServerMsg {
@@ -327,12 +366,12 @@ pub fn list(m: &SessionManager) -> ServerMsg {
         .iter()
         .map(|(id, text)| {
             let p = format::parse(text).expect("a built-in playbook parses");
-            PlaybookInfo { id: (*id).to_owned(), name: p.name, steps: p.steps.iter().map(format::wire_step).collect(), builtin: true, updated: 0 }
+            PlaybookInfo { id: (*id).to_owned(), name: p.name, steps: p.steps.iter().map(format::wire_step).collect(), builtin: true, updated: 0, project: None }
         })
         .collect();
     if let Some(store) = m.store() {
         let saved = store.exec(super::store::playbooks).unwrap_or_default();
-        list.extend(saved.into_iter().filter_map(|s| format::parse(&s.body).ok().map(|p| PlaybookInfo { id: s.id, name: p.name, steps: p.steps.iter().map(format::wire_step).collect(), builtin: false, updated: s.updated })));
+        list.extend(saved.into_iter().filter_map(|s| format::parse(&s.body).ok().map(|p| PlaybookInfo { id: s.id, name: p.name, steps: p.steps.iter().map(format::wire_step).collect(), builtin: false, updated: s.updated, project: p.project })));
     }
     ServerMsg::Playbooks { list }
 }
@@ -396,6 +435,15 @@ mod tests {
 
     use super::*;
 
+    /// A new tab's step environment: Claude Code's documented variables only, the model when named.
+    #[test]
+    fn a_step_s_environment_is_its_model_and_effort_only() {
+        assert_eq!(step_env(Some("opus"), Effort::High), [("ANTHROPIC_MODEL", "opus".to_owned()), ("CLAUDE_CODE_EFFORT_LEVEL", "high".to_owned())]);
+        assert_eq!(step_env(None, Effort::Low), [("CLAUDE_CODE_EFFORT_LEVEL", "low".to_owned())]);
+        assert_eq!(step_env(None, Effort::Max)[0].1, "max");
+        assert_eq!(step_env(Some("sonnet"), Effort::Unknown), [("ANTHROPIC_MODEL", "sonnet".to_owned())]);
+    }
+
     fn tab(id: SessionId, folder: &std::path::Path) -> TabFact {
         TabFact { id, key: None, program: Program::Claude, composer: true, alive: true, held: false, folder: Some(folder.to_string_lossy().into_owned()), phase: Some(Phase::Idle) }
     }
@@ -428,7 +476,7 @@ mod tests {
             b.1
         );
         let p = format::parse(&text).unwrap();
-        let planned: Vec<PlannedStep> = [("a", a.2), ("b", b.2)].into_iter().map(|(id, to)| PlannedStep { id: id.into(), to, mode: StepMode::Ask, effort: Effort::Low, when: String::new(), text: String::new(), refused: None }).collect();
+        let planned: Vec<PlannedStep> = [("a", a.2), ("b", b.2)].into_iter().map(|(id, to)| PlannedStep { id: id.into(), to, mode: StepMode::Ask, effort: Effort::Low, when: String::new(), text: String::new(), refused: None, model: None }).collect();
         shared_copies(&p, &planned, tabs).into_iter().map(|c| c.steps).collect()
     }
 
@@ -505,6 +553,13 @@ mod tests {
         assert!(matches!(*playbook_of(&m, Some("pb-none"), None).unwrap_err(), ServerMsg::RunRefused { reason: RunRefusal::NoPlaybook, .. }));
         // Never over a built-in.
         assert!(matches!(save(&m, Some("builtin:fix-issue".into()), good.into()), ServerMsg::PlaybookRefused { .. }));
+        assert!(all.iter().all(|p| p.project.is_none()), "a playbook with no project listed with one");
+        // Scoped to a project (Studio's Save, "Decided 2026-11-27"): listed with its folder.
+        let scoped = good.replace(r#""name": "Mine","#, r#""name": "Ours", "project": "C:\\Work\\App","#);
+        let ServerMsg::Playbooks { list: all } = save(&m, None, scoped) else { panic!("not saved") };
+        assert_eq!(all.last().map(|p| (p.name.as_str(), p.project.as_deref())), Some(("Ours", Some(r"C:\Work\App"))));
+        let ours = all.last().unwrap().id.clone();
+        delete(&m, ours);
         assert_eq!(names(&delete(&m, id)), builtins);
     }
 }

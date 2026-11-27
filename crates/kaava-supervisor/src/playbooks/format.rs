@@ -37,7 +37,9 @@ pub enum To {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum When {
     Now,
-    Finished(String),
+    /// Every step named has finished (a join: `finished:a,b` waits for all of them, the
+    /// "Decided 2026-11-27" builder's tree; one id is the M2.1 form).
+    Finished(Vec<String>),
     Approved(String),
     Tasks(Vec<String>),
 }
@@ -51,6 +53,9 @@ pub struct Step {
     pub effort: Effort,
     pub when: When,
     pub text: String,
+    /// The model it suits (`opus`, `sonnet`, a model's name): its new tabs start with it in their
+    /// environment (`ANTHROPIC_MODEL`); to a running tab, a hint only.
+    pub model: Option<String>,
     /// The folder its new tabs start in (absent: the project's).
     pub root: Option<String>,
     /// The launch profile its new tabs start with (absent: the project's default).
@@ -62,6 +67,8 @@ pub struct Step {
 pub struct Playbook {
     pub name: String,
     pub steps: Vec<Step>,
+    /// The project folder a saved playbook is scoped to (absent: offered in every project).
+    pub project: Option<String>,
 }
 
 /// Why a playbook was refused: where (1-based), when it is the text, and what.
@@ -86,6 +93,8 @@ struct RawPlaybook {
     schema: String,
     name: String,
     steps: Vec<RawStep>,
+    #[serde(default)]
+    project: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +111,8 @@ struct RawStep {
     root: Option<String>,
     #[serde(default)]
     profile: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
 }
 
 impl To {
@@ -122,17 +133,9 @@ impl When {
     pub fn word(&self) -> String {
         match self {
             When::Now => "now".into(),
-            When::Finished(id) => format!("finished:{id}"),
+            When::Finished(ids) => format!("finished:{}", ids.join(",")),
             When::Approved(id) => format!("approved:{id}"),
             When::Tasks(ids) => format!("tasks:{}", ids.join(",")),
-        }
-    }
-
-    /// The step it waits on, if any.
-    pub fn step(&self) -> Option<&str> {
-        match self {
-            When::Finished(id) | When::Approved(id) => Some(id),
-            _ => None,
         }
     }
 }
@@ -143,7 +146,7 @@ pub fn wire_step(s: &Step) -> PlaybookStep {
         To::New { count, .. } => Some(count),
         _ => None,
     };
-    PlaybookStep { id: s.id.clone(), to: s.to.word(), mode: s.mode, effort: s.effort, when: s.when.word(), text: s.text.clone(), count, root: s.root.clone(), profile: s.profile.clone() }
+    PlaybookStep { id: s.id.clone(), to: s.to.word(), mode: s.mode, effort: s.effort, when: s.when.word(), text: s.text.clone(), count, root: s.root.clone(), profile: s.profile.clone(), model: s.model.clone() }
 }
 
 fn effort(word: &str) -> Option<Effort> {
@@ -158,6 +161,15 @@ fn effort(word: &str) -> Option<Effort> {
 
 fn step_id_ok(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_STEP_ID && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && id.as_bytes()[0].is_ascii_lowercase()
+}
+
+/// The longest model name a step names.
+pub const MAX_MODEL: usize = 64;
+
+/// A model alias or name (`opus`, `sonnet[1m]`, `claude-opus-5-5`): put in an environment variable
+/// as it is, so nothing that could be read as anything else.
+fn model_ok(m: &str) -> bool {
+    !m.is_empty() && m.len() <= MAX_MODEL && m.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-[]".contains(&b))
 }
 
 fn task_id_ok(id: &str) -> bool {
@@ -184,6 +196,11 @@ pub fn parse(text: &str) -> Result<Playbook, FormatError> {
     let name = raw.name.trim().to_owned();
     if name.is_empty() || name.chars().count() > MAX_PLAYBOOK_NAME || name.chars().any(char::is_control) {
         return Err(bad(top("\"name\""), format!("the name must be 1 to {MAX_PLAYBOOK_NAME} characters, with no control character")));
+    }
+    if let Some(f) = &raw.project
+        && (f.trim().is_empty() || f.chars().count() > 260 || f.chars().any(char::is_control) || !std::path::Path::new(f).is_absolute())
+    {
+        return Err(bad(top("\"project\""), "project is an absolute folder of 260 characters at most".into()));
     }
     if raw.steps.is_empty() || raw.steps.len() > MAX_STEPS {
         return Err(bad(top("\"steps\""), format!("a playbook has 1 to {MAX_STEPS} steps, not {}", raw.steps.len())));
@@ -230,9 +247,18 @@ pub fn parse(text: &str) -> Result<Playbook, FormatError> {
         let Some(effort) = effort(&r.effort) else { return Err(ctx(format!("unknown effort {:?}: low, medium, high or max", r.effort))) };
         let when = match r.when.split_once(':') {
             None if r.when == "now" => When::Now,
-            Some(("finished", id)) if earlier(id) => When::Finished(id.to_owned()),
+            Some(("finished", ids)) => {
+                let ids: Vec<String> = ids.split(',').map(|t| t.trim().to_owned()).collect();
+                if let Some(id) = ids.iter().find(|id| !earlier(id)) {
+                    return Err(ctx(format!("when names step {id:?}, which is not an earlier step")));
+                }
+                if ids.iter().enumerate().any(|(k, id)| ids[..k].contains(id)) {
+                    return Err(ctx("when names a step twice".into()));
+                }
+                When::Finished(ids)
+            }
             Some(("approved", id)) if earlier(id) => When::Approved(id.to_owned()),
-            Some(("finished" | "approved", id)) => return Err(ctx(format!("when names step {id:?}, which is not an earlier step"))),
+            Some(("approved", id)) => return Err(ctx(format!("when names step {id:?}, which is not an earlier step"))),
             Some(("tasks", ids)) => {
                 let ids: Vec<String> = ids.split(',').map(|t| t.trim().to_owned()).collect();
                 if ids.len() > MAX_TASKS || !ids.iter().all(|t| task_id_ok(t)) {
@@ -258,12 +284,17 @@ pub fn parse(text: &str) -> Result<Playbook, FormatError> {
         {
             return Err(ctx("profile is a launch profile's id, for new tabs only".into()));
         }
-        steps.push(Step { id: r.id, to, mode: r.mode, effort, when, text: r.text, root: r.root, profile: r.profile });
+        if let Some(m) = &r.model
+            && !model_ok(m)
+        {
+            return Err(ctx(format!("model is an alias or a model's name: 1 to {MAX_MODEL} of A-Z a-z 0-9 . _ - [ ]")));
+        }
+        steps.push(Step { id: r.id, to, mode: r.mode, effort, when, text: r.text, model: r.model, root: r.root, profile: r.profile });
     }
     if new_tabs > MAX_RUN_NEW_TABS {
         return Err(bad(top("\"steps\""), format!("the steps start {new_tabs} new tabs; a run starts {MAX_RUN_NEW_TABS} at most")));
     }
-    Ok(Playbook { name, steps })
+    Ok(Playbook { name, steps, project: raw.project })
 }
 
 /// Step text `text` with `{goal}` put in, once: the goal's own text is never read for another.
@@ -424,6 +455,54 @@ mod tests {
         // tasks: ids.
         assert_eq!(parse(&one(r#"{"id": "a", "to": "lead", "mode": "ask", "effort": "low", "when": "tasks:1.1, 2.3", "text": "hi"}"#)).unwrap().steps[0].when, When::Tasks(vec!["1.1".into(), "2.3".into()]));
         assert!(parse(&one(r#"{"id": "a", "to": "lead", "mode": "ask", "effort": "low", "when": "tasks:", "text": "hi"}"#)).is_err());
+    }
+
+    /// A saved playbook's project (Studio's Save is scoped to the project, "Decided 2026-11-27"):
+    /// an absolute folder of 260 characters at most, or none.
+    #[test]
+    fn a_project_is_an_absolute_folder_or_none() {
+        let with = |f: &str| format!(r#"{{"schema": "kaava.playbook/1", "name": "P", "project": {}, "steps": [{PLAN}]}}"#, serde_json::to_string(f).unwrap());
+        assert_eq!(parse(&one(PLAN)).unwrap().project, None);
+        assert_eq!(parse(&with(r"C:\Work\App")).unwrap().project.as_deref(), Some(r"C:\Work\App"));
+        let long = format!(r"C:\{}", "a".repeat(257));
+        assert_eq!(long.chars().count(), 260);
+        assert!(parse(&with(&long)).is_ok());
+        let e = parse(&with(&format!("{long}a"))).unwrap_err();
+        assert!(e.message.contains("project is an absolute folder"), "{e}");
+        assert!(parse(&with(r"Work\App")).is_err(), "a relative folder");
+        assert!(parse(&with(" ")).is_err() && parse(&with("C:\\a\u{7}")).is_err());
+    }
+
+    /// What Studio writes (apps/desktop/src/state/playbookSteps.ts `toJson`; its test holds the same
+    /// text in the shared fixture): the one parser takes it whole.
+    #[test]
+    fn the_studio_s_json_parses_whole() {
+        let p = parse(include_str!("../../../kaava-ipc/fixtures/playbook_studio.json")).unwrap();
+        assert_eq!((p.name.as_str(), p.project.as_deref(), p.steps.len()), ("Ship it", Some(r"C:\Work\App"), 4));
+        let words: Vec<(String, String)> = p.steps.iter().map(|s| (s.to.word(), s.when.word())).collect();
+        assert_eq!(words, [("lead".into(), "now".into()), ("step:plan".into(), "finished:plan".into()), ("new_isolated".into(), "finished:plan".into()), ("step:plan".into(), "finished:build,review".into())]);
+        assert_eq!((p.steps[2].to.clone(), p.steps[0].effort, p.steps[0].mode), (To::New { count: 2, isolated: true }, Effort::High, StepMode::Plan));
+        assert_eq!((p.steps[0].model.as_deref(), p.steps[1].model.as_deref()), (Some("opus"), None));
+        assert_eq!(p.steps[3].when, When::Finished(vec!["build".into(), "review".into()]));
+    }
+
+    /// A join ("Decided 2026-11-27"): `finished:a,b` names earlier steps only, each once; the
+    /// model is an alias or a name, 64 characters at most, nothing that reads as more.
+    #[test]
+    fn a_join_names_earlier_steps_once_and_a_model_is_a_plain_name() {
+        let two = |when: &str| one(&format!(r#"{PLAN}, {{"id": "b", "to": "lead", "mode": "ask", "effort": "low", "when": "now", "text": "b"}}, {{"id": "c", "to": "lead", "mode": "ask", "effort": "low", "when": "{when}", "text": "c"}}"#));
+        assert_eq!(parse(&two("finished:plan,b")).unwrap().steps[2].when, When::Finished(vec!["plan".into(), "b".into()]));
+        assert_eq!(parse(&two("finished:plan")).unwrap().steps[2].when.word(), "finished:plan", "the one-step form");
+        for bad in ["finished:plan,c", "finished:plan,plan", "finished:", "finished:plan,", "finished:zz"] {
+            assert!(parse(&two(bad)).is_err(), "{bad}");
+        }
+        let model = |m: &str| one(&PLAN.replace("\"when\"", &format!("\"model\": {}, \"when\"", serde_json::to_string(m).unwrap())));
+        assert_eq!(parse(&model("opus")).unwrap().steps[0].model.as_deref(), Some("opus"));
+        assert!(parse(&model("sonnet[1m]")).is_ok() && parse(&model("claude-opus-5-5")).is_ok());
+        assert!(parse(&model(&"a".repeat(MAX_MODEL))).is_ok());
+        for bad in ["a".repeat(MAX_MODEL + 1), String::new(), "opus --x".into(), "a=b".into(), "op us".into()] {
+            assert!(parse(&model(&bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

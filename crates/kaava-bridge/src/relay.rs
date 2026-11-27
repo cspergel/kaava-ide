@@ -172,7 +172,8 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::RunPlan { .. }
         | M::Run { .. }
         | M::RunEnded { .. }
-        | M::RunRefused { .. } => false,
+        | M::RunRefused { .. }
+        | M::PlaybookReply { .. } => false,
     }
 }
 

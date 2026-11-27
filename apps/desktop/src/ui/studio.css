@@ -1,0 +1,39 @@
+/* Strategy Studio (ui/Studio.tsx, its own chunk: added once through adopt-css). A compact sheet,
+   560 px at most, over Mission Control or the work area ("streamlined, not so large", 2026-11-27). Tokens
+   only (K11); static, no animation. */
+.studio {
+  position: fixed; top: 64px; right: 24px; z-index: 45; width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 112px);
+  display: flex; flex-direction: column; gap: var(--k-space-3); padding: var(--k-space-5); overflow: auto; box-sizing: border-box;
+  border: 1px solid var(--k-border-accent); border-radius: var(--k-radius-lg); background: var(--k-surface-1);
+  color: var(--k-text-secondary); box-shadow: var(--k-shadow-raised); font-size: var(--k-fs-sm);
+}
+.studio:focus { outline: none; }
+.studio :focus-visible { outline: 2px solid var(--k-focus); outline-offset: 1px; }
+.studio p, .studio h2, .studio ol { margin: 0; }
+.studio ol { padding: 0; list-style: none; display: grid; gap: var(--k-space-3); }
+.st-head, .st-tabs, .st-row, .st-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-2); min-width: 0; }
+.st-head h2 { font-size: var(--k-fs-md); color: var(--k-text-primary); }
+.st-head .icon-btn { margin-left: auto; }
+.st-tabs button[aria-selected="true"] { color: var(--k-text-accent); border-color: var(--k-border-accent); }
+.studio select, .studio input, .studio textarea {
+  min-width: 0; height: 26px; padding: 0 var(--k-space-2); box-sizing: border-box; border-radius: var(--k-radius-sm);
+  background: var(--k-surface-3); color: var(--k-text-primary); border: 1px solid var(--k-border-default); font: inherit; font-size: var(--k-fs-xs);
+}
+.studio textarea { width: 100%; height: auto; padding: var(--k-space-2); resize: vertical; background: var(--k-surface-2); line-height: var(--k-lh-ui); }
+.studio textarea.st-json { min-height: 220px; font-family: var(--k-font-mono); }
+.studio input.grow { flex: 1; }
+.st-step { display: grid; gap: var(--k-space-2); padding: var(--k-space-3); border: 1px solid var(--k-border-subtle); border-radius: var(--k-radius-md); background: var(--k-surface-2); }
+.st-n { min-width: 16px; color: var(--k-text-muted); font-variant-numeric: tabular-nums; }
+.st-row .icon-btn { width: 22px; height: 22px; margin-left: auto; }
+.st-text { margin: 0; color: var(--k-text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.st-warn, .st-err { color: var(--k-status-attention); font-size: var(--k-fs-xs); }
+.st-note { color: var(--k-text-muted); font-size: var(--k-fs-xs); }
+.st-foot { justify-content: flex-end; padding-top: var(--k-space-2); border-top: 1px solid var(--k-border-subtle); }
+.st-foot .st-note { margin-right: auto; }
+.studio .btn { height: 26px; padding: 0 var(--k-space-4); font-size: var(--k-fs-xs); }
+/* The builder's tree: a step indented one step deeper than its deepest parent; Start takes drops. */
+.st-start { padding: var(--k-space-2) var(--k-space-3); border: 1px dashed var(--k-border-default); border-radius: var(--k-radius-md); color: var(--k-text-muted); font-size: var(--k-fs-xs); }
+.st-step[draggable="true"] { cursor: grab; }
+.st-step.dragging { border-color: var(--k-border-accent); }
+.studio .st-preset { width: 100%; justify-content: flex-start; text-align: left; }
+.st-err .btn { margin-left: var(--k-space-2); }

@@ -34,6 +34,7 @@ export const BUDGETS = {
     Timeline: 6_000, // V12
     BuildMap: 12_000, // the controller plan, C10
     Start: 3_000, // C10
+    Studio: 12_000, // the controller plan, M2.5 ("Decided 2026-11-27": Describe, Presets, the tree)
   },
   /** A lazy chunk whose plan set no cap of its own (the Spy plan's line). */
   chunk: 6_000,

@@ -97,7 +97,9 @@ const logic: ComposeLogic = {
       return false;
     }
     c.confirming.value = false;
-    const id = newId();
+    // A run step's own id (state/compose.ts `next`), once: the next message is a new one.
+    const id = c.next ?? newId();
+    c.next = null;
     const receipts = new Map<number, Receipt>();
     const typed: number[] = [];
     for (const r of recipients) {
