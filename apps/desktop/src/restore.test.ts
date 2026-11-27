@@ -97,3 +97,20 @@ describe('planRestore with the tabs a supervisor kept (Phase 1, Task 6)', () => 
     expect(plan.spawn).toEqual(['claude']);
   });
 });
+
+// Project binders (the binders plan, PB8): a reopen is Phase 1's restore for one binder's tabs
+// alone (binders/Binders.ts): no tab of another binder is touched, and no Claude starts.
+describe('planRestore scoped to one reopened binder', () => {
+  it('brings its tabs back in their order, its Claude tab ended, a shell continued; nothing spawned, no other tab orphaned', () => {
+    const plan = planRestore({ first: false, tabIds: [], sessions: [k(8, 'claude', true), k(7, 'shell', true)], pending: [], saved: saved('tabs_and_screens', tab(7, 0), tab(8, 1)) });
+    expect(plan.create.map((x) => [x.session_id, x.alive])).toEqual([[7, false], [8, false]]);
+    expect(plan.spawn, 'no Claude started').toEqual([]);
+    expect(plan.orphan).toEqual([]);
+    expect(plan.fresh).toEqual([{ replaces: 7, cwd: 'C:\\p7' }]);
+  });
+
+  it('with Nothing as the restore mode, its kept sessions are removed and nothing is spawned either', () => {
+    const plan = planRestore({ first: false, tabIds: [], sessions: [k(8, 'claude', true)], pending: [], saved: saved('nothing', tab(8, 0)) });
+    expect([plan.create, plan.spawn, plan.drop]).toEqual([[], [], [8]]);
+  });
+});

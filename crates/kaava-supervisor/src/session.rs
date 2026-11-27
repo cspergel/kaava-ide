@@ -596,6 +596,17 @@ struct PeekTimers {
     manual: bool,
     /// Frames sent (tests, and gate A8's counter).
     frames: AtomicU64,
+    /// How long each frame held the `sessions` lock (gate A8): the whole hold (the engine settled,
+    /// then its grid copied), and the copy alone. With `KAAVA_PEEK_STATS=1` (the perf harness's
+    /// echo runs) a line on stderr for each says how they went when the last peek closes.
+    lock: Mutex<peek::LockTimes>,
+    copy: Mutex<peek::LockTimes>,
+}
+
+/// Whether the supervisor reports Peek's times under the lock (`KAAVA_PEEK_STATS=1`), read once.
+fn peek_stats_wanted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KAAVA_PEEK_STATS").is_some_and(|v| v == "1"))
 }
 
 #[derive(Default)]
@@ -607,7 +618,15 @@ struct PeekState {
 
 impl PeekTimers {
     fn new(sessions: &Sessions, manual: bool) -> Self {
-        Self { sessions: Arc::downgrade(sessions), state: Mutex::default(), wake: Condvar::new(), manual, frames: AtomicU64::new(0) }
+        Self { sessions: Arc::downgrade(sessions), state: Mutex::default(), wake: Condvar::new(), manual, frames: AtomicU64::new(0), lock: Mutex::default(), copy: Mutex::default() }
+    }
+
+    /// The last peek has closed: the times under the lock reported (`KAAVA_PEEK_STATS=1`).
+    fn closed(&self) {
+        let lines = [self.lock.lock().unwrap().take("a frame under the session lock"), self.copy.lock().unwrap().take("its grid copied")];
+        for line in lines.into_iter().flatten().filter(|_| peek_stats_wanted()) {
+            eprintln!("{line}, {} sent in all", self.frames.load(Ordering::Relaxed));
+        }
     }
 
     /// Session `id`'s output is at `delivered` (`sessions` locked): its peeks behind it are due a
@@ -652,18 +671,30 @@ impl PeekTimers {
     /// Sends every frame due at `now`: the grids copied under the `sessions` lock, the frames
     /// built and sent after it is let go. How many were sent.
     fn fire(&self, sessions: &Sessions, now: Instant) -> usize {
+        let mut took = Vec::new();
         let due = {
             let mut map = sessions.lock().unwrap();
             let mut st = self.state.lock().unwrap();
             st.book.take_due(now, |id| {
                 let s = map.get_mut(&id)?;
+                let t = Instant::now();
                 let grid = s.with_engine("peek", |e| {
                     e.settle();
-                    timeline::frame::Grid::copy(e)
-                })?;
+                    let c = Instant::now();
+                    (timeline::frame::Grid::copy(e), c.elapsed())
+                });
+                let (grid, copy) = grid?;
+                took.push((t.elapsed(), copy));
                 Some((s.delivered, grid))
             })
         };
+        if !took.is_empty() {
+            let (mut lock, mut copied) = (self.lock.lock().unwrap(), self.copy.lock().unwrap());
+            for (hold, copy) in took {
+                lock.record(hold);
+                copied.record(copy);
+            }
+        }
         let mut sent = 0;
         for (sink, id, grid) in due {
             if sink.send(id, &grid) {
@@ -2290,6 +2321,8 @@ pub struct SessionManager {
     /// Isolate's latest plan per session (the radar plan, Task 7), and the plans' counter.
     isolate_plans: Mutex<HashMap<SessionId, IsolatePlanned>>,
     isolate_seq: std::sync::atomic::AtomicU64,
+    /// Project binders (their plan, Task 4): told when a session starts or is removed.
+    binders_hook: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
     /// Tests: run between a composer check and its write, `sessions` locked (C1's race test).
     #[cfg(test)]
     between: Mutex<Option<BetweenHook>>,
@@ -2339,6 +2372,7 @@ impl SessionManager {
             policy,
             isolate_plans: Mutex::default(),
             isolate_seq: std::sync::atomic::AtomicU64::new(0),
+            binders_hook: std::sync::OnceLock::new(),
             #[cfg(test)]
             between: Mutex::default(),
         }
@@ -2379,7 +2413,13 @@ impl SessionManager {
                     Program::Claude => "Claude Code",
                     Program::Shell => "Shell",
                 };
-                let worktree = worktrees.get(&r.uuid).map(String::as_str).map(claude_agent::worktree::info);
+                // Its marker: its folder's own, while that is still the worktree it names (a resumed
+                // tab in a worktree of the user's own git keeps its real branch: the binders plan,
+                // Task 9); else Claude Code's naming.
+                let worktree = worktrees.get(&r.uuid).map(|name| {
+                    let here = r.cwd.as_deref().and_then(|c| crate::binders::worktrees::marker(std::path::Path::new(c)));
+                    here.filter(|w| w.name == *name).unwrap_or_else(|| claude_agent::worktree::info(name))
+                });
                 let info = SessionInfo {
                     session_id: id,
                     title: format!("S{id:02} · {label}"),
@@ -2535,12 +2575,16 @@ impl SessionManager {
         let grid = {
             let mut map = self.sessions.lock().unwrap();
             let s = map.get_mut(&id).ok_or_else(|| anyhow!("no session {id}"))?;
-            let grid = s
+            let t = Instant::now();
+            let (grid, copy) = s
                 .with_engine("peek", |e| {
                     e.settle();
-                    timeline::frame::Grid::copy(e)
+                    let c = Instant::now();
+                    (timeline::frame::Grid::copy(e), c.elapsed())
                 })
                 .ok_or_else(|| anyhow!("session {id} has no screen to peek"))?;
+            self.peeks.lock.lock().unwrap().record(t.elapsed());
+            self.peeks.copy.lock().unwrap().record(copy);
             self.peeks.state.lock().unwrap().book.start(sink.clone(), id, fps, s.delivered, Instant::now()).map_err(|e| anyhow!("{e}"))?;
             s.peek = Some(Arc::clone(&self.peeks));
             grid
@@ -2554,22 +2598,45 @@ impl SessionManager {
     /// Stops connection `conn`'s peek of session `id` (nothing if there is none).
     pub fn peek_stop(&self, conn: usize, id: SessionId) {
         let mut map = self.sessions.lock().unwrap();
-        if !self.peeks.state.lock().unwrap().book.stop(conn, id)
-            && let Some(s) = map.get_mut(&id)
-        {
+        let (still, none) = {
+            let mut st = self.peeks.state.lock().unwrap();
+            (st.book.stop(conn, id), st.book.is_empty())
+        };
+        if !still && let Some(s) = map.get_mut(&id) {
             s.peek = None;
+        }
+        drop(map);
+        if none {
+            self.peeks.closed();
         }
     }
 
     /// Stops every peek of connection `conn` (it has closed).
     pub fn peek_forget(&self, conn: usize) {
         let mut map = self.sessions.lock().unwrap();
-        let free = self.peeks.state.lock().unwrap().book.forget(conn);
+        let (free, none) = {
+            let mut st = self.peeks.state.lock().unwrap();
+            (st.book.forget(conn), st.book.is_empty())
+        };
         for id in free {
             if let Some(s) = map.get_mut(&id) {
                 s.peek = None;
             }
         }
+        drop(map);
+        if none {
+            self.peeks.closed();
+        }
+    }
+
+    /// How long each recent Peek frame held the session lock, in ns, oldest first (gate A8).
+    pub fn peek_lock_times(&self) -> Vec<u64> {
+        self.peeks.lock.lock().unwrap().times()
+    }
+
+    /// How long of each hold was the grid's copy, in ns, oldest first.
+    pub fn peek_copy_times(&self) -> Vec<u64> {
+        self.peeks.copy.lock().unwrap().times()
     }
 
     /// Peek frames sent so far (tests, and gate A8's counter).
@@ -2683,6 +2750,7 @@ impl SessionManager {
                 let mut s = Session::restored(old_info, size.0, size.1);
                 s.store = self.store.clone();
                 self.sessions.lock().unwrap().insert(id, s);
+                self.binders_changed();
                 if let Some(before) = before {
                     store.submit(move |db| log_failure("an undone continue", records::session_reopen_undone(db, &key, &before)));
                 }
@@ -2764,7 +2832,7 @@ impl SessionManager {
     /// size; a larger one than [`MAX_COLS`] x [`MAX_ROWS`] is clamped ([`session_size`]). The
     /// session gets a stable key ([`SessionInfo::key`]), new and random.
     pub fn spawn(&self, program: Program, spec: SpawnSpec) -> Result<SessionInfo> {
-        self.spawn_linked(program, spec, None, None)
+        self.spawn_linked(program, spec, None, None, None)
     }
 
     /// "New isolated session" (`agents/claude/worktree.rs`): a Claude tab started as
@@ -2774,7 +2842,7 @@ impl SessionManager {
     /// its `.gitignore` does not cover Claude Code's worktrees, and its user has not said no.
     pub fn spawn_isolated(&self, spec: SpawnSpec, words: &str) -> Result<(SessionInfo, Option<String>)> {
         let root = claude_agent::worktree::repo_root(&spec.cwd);
-        let info = self.spawn_linked(Program::Claude, spec, None, Some((None, words)))?;
+        let info = self.spawn_linked(Program::Claude, spec, None, Some((None, words)), None)?;
         let ask = root.filter(|r| !claude_agent::worktree::ignored(r)).map(|r| r.to_string_lossy().into_owned()).filter(|r| {
             let key = r.to_lowercase();
             let declined = self.worktree_unignored.lock().unwrap().contains(&key);
@@ -2814,7 +2882,9 @@ impl SessionManager {
     /// As [`Self::spawn`]; a Claude tab whose conversation is `known` (a Resume) is linked to it from
     /// the start (L7); `isolate` (the user's words): an isolated session ([`Self::spawn_isolated`]),
     /// its worktree named for this session, or for the session given (Isolate's: the radar plan, Task 7).
-    fn spawn_linked(&self, program: Program, mut spec: SpawnSpec, known: Option<(String, Option<String>)>, isolate: Option<(Option<SessionId>, &str)>) -> Result<SessionInfo> {
+    /// `found`: the worktree marker of a tab that starts in a linked worktree (a Resume: the binders
+    /// plan, Task 9), kept as an isolated session's is.
+    fn spawn_linked(&self, program: Program, mut spec: SpawnSpec, known: Option<(String, Option<String>)>, isolate: Option<(Option<SessionId>, &str)>, found: Option<kaava_ipc::Worktree>) -> Result<SessionInfo> {
         (spec.cols, spec.rows) = session_size(spec.cols, spec.rows)?;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         // An isolated session: its worktree checked and named for this id, and the one flag Kaava
@@ -2825,7 +2895,7 @@ impl SessionManager {
                 spec.args = claude_agent::worktree::args(&plan.name);
                 Some(claude_agent::worktree::info(&plan.name))
             }
-            None => None,
+            None => found,
         };
         let label = match program {
             Program::Claude => "Claude Code",
@@ -2996,9 +3066,12 @@ impl SessionManager {
             (s.info.key.clone(), s.restored_size)
         };
         let args = claude_agent::resume::args(resume_mode(mode), conv.as_deref().unwrap_or_default());
+        // Its worktree marker, from the folder's own files: a resumed isolated session is in its
+        // worktree from the start (the binders plan, Task 9), whatever the old tab carried.
+        let found = crate::binders::worktrees::marker(std::path::Path::new(&folder));
         let spec = crate::programs::resume_spec(folder.clone(), cols, rows, args).map_err(|e| anyhow!(e))?;
         let known = (mode == ResumeMode::Resume).then(|| (conv.clone().unwrap_or_default(), Some(folder)));
-        let session = self.spawn_linked(Program::Claude, spec, known, None)?;
+        let session = self.spawn_linked(Program::Claude, spec, known, None, found)?;
         if let (Some(store), Some(new), Some(from)) = (&self.store, session.key.clone(), key) {
             store.submit(move |db| log_failure("a resumed tab", records::session_resumed_from(db, &new, &from)));
         }
@@ -3237,6 +3310,7 @@ impl SessionManager {
                     // successful spawn.
                     let _ = handles.kill();
                 }
+                self.binders_changed();
                 Ok(info)
             }
             Err(e) => {
@@ -3248,6 +3322,7 @@ impl SessionManager {
                 if let (Some(store), Some(key), true) = (&self.store, info.key, forget_row) {
                     store.submit(move |db| log_failure("a session that did not start", records::session_removed(db, &key)));
                 }
+                self.binders_changed();
                 Err(e)
             }
         }
@@ -3716,7 +3791,7 @@ impl SessionManager {
         }
         self.isolate_plans.lock().unwrap().remove(&id);
         let root = claude_agent::worktree::repo_root(std::path::Path::new(&folder)).unwrap_or_default();
-        let info = self.spawn_linked(Program::Claude, spec, None, Some((Some(id), "")))?;
+        let info = self.spawn_linked(Program::Claude, spec, None, Some((Some(id), "")), None)?;
         let new = info.session_id;
         let worktree = info.worktree.clone().unwrap_or_else(|| claude_agent::worktree::info(&planned.name));
         sink.send(ServerMsg::Spawned { session: info });
@@ -3778,6 +3853,8 @@ impl SessionManager {
                     if let Some(Session { store: Some(store), info: SessionInfo { key: Some(key), .. }, .. }) = removed {
                         store.submit(move |db| log_failure("a removed session", records::session_removed(db, &key)));
                     }
+                    drop(map);
+                    self.binders_changed();
                     return Ok(());
                 }
             }
@@ -3882,6 +3959,20 @@ impl SessionManager {
             self.sessions.lock().unwrap().values().filter(|s| !s.is_starting() && (restored || s.info.restored.is_none())).map(|s| s.info.clone()).collect();
         v.sort_by_key(|s| s.session_id);
         v
+    }
+
+    // ---- Project binders (their plan, Task 4) ----
+
+    /// `hook` is called (on the thread that changed it, no lock held) each time a session starts
+    /// or is removed: the binders' membership pass is due. Set once.
+    pub fn binders_on(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.binders_hook.set(hook);
+    }
+
+    fn binders_changed(&self) {
+        if let Some(h) = self.binders_hook.get() {
+            h();
+        }
     }
 }
 

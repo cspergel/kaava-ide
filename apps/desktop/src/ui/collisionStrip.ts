@@ -57,7 +57,7 @@ export class CollisionStrips<K> {
       const had = this.strips.get(key);
       const extra = banner && this.deps.extra ? this.deps.extra(banner) : '';
       if (banner && had) {
-        if (sameBanner(had.banner, banner) && had.extra === extra) continue;
+        if ((had.banner === banner || sameBanner(had.banner, banner)) && had.extra === extra) continue;
         had.banner = banner;
         had.extra = extra;
         this.deps.render(had.el, banner);

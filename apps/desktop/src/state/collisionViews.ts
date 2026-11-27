@@ -12,9 +12,24 @@ const RANK: Record<CollisionLevel, number> = { both_edited: 0, edited_outside: 1
 /** The pair's key, as `me` sees it: the other session, or `me` for one-session levels. */
 const otherOf = (c: Collision, me: SessionId): SessionId | null => c.sessions.find((s) => s !== me) ?? null;
 
-/** Session `me`'s banner, or null (none of its collisions is a banner's). */
+/** Each book's banners so far: a book is never changed (`applyCollision` makes a new one). */
+const made = new WeakMap<Collisions, Map<SessionId, Banner | null>>();
+
+/**
+ * Session `me`'s banner, or null (none of its collisions is a banner's). Made once per book: the
+ * strips look again on every status publish and each rail card on every write (gate A1), and an
+ * unchanged book hands back the same object.
+ */
 export function bannerFor(book: Collisions, me: SessionId): Banner | null {
   if (book.size === 0) return null;
+  let mine = made.get(book);
+  if (!mine) made.set(book, (mine = new Map()));
+  let b = mine.get(me);
+  if (b === undefined) mine.set(me, (b = makeBanner(book, me)));
+  return b;
+}
+
+function makeBanner(book: Collisions, me: SessionId): Banner | null {
   const pairs = new Map<string, Collision[]>();
   for (const c of book.values()) {
     if (!BANNER.has(c.level) || !c.sessions.includes(me)) continue;

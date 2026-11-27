@@ -1,12 +1,13 @@
 // The Spy on the wire and in words (the Spy plan, Tasks 4 and 5): the shared fixture's `spy`
 // messages parse, a malformed one never does (no half-understood state), a call reads in words, a
 // child that did not change keeps its object, and the card's line is honest.
-import { effect } from '@preact/signals';
+import { batch, effect } from '@preact/signals';
 import { describe, expect, it } from 'vitest';
 import serverFixtures from '../../../crates/kaava-ipc/fixtures/server_msgs.json';
 import { parseServerMsg } from './protocol';
 import { createStore } from './state/store';
-import { CHILD_WORD, callsWords, childrenOf, leadLine, leadOf, parseSpy, spyFeed, spySignificant, toolWords, type SpyInfo, type SpyTimers } from './spy';
+import { CHILD_WORD, callsWords, leadLine, parseSpy, toolWords, type SpyInfo } from './spy';
+import { childrenOf, leadOf, spyFeed, spySignificant, type SpyTimers } from './spyFeed';
 
 const fixture = (name: string) => serverFixtures.find((f) => f.name === name)!.json as Record<string, unknown>;
 
@@ -207,5 +208,24 @@ describe('the Spy into the store (spyFeed)', () => {
     expect(change((s) => (s.lead.tool = { name: 'Bash', since: 1, waiting: 'permission prompt' }))).toBe(true);
     expect(change((s) => (s.children[0].tools = 99))).toBe(false);
     expect(change((s) => (s.children[0].last_tool = { name: 'Edit', since: 5 }))).toBe(false);
+  });
+});
+
+// The feed is a chunk of its own (spyFeed.ts) and takes Preact's `batch` from main.ts: the rail's
+// children and leads are written in one batch, so a card that reads both renders once.
+describe('spyFeed writes the children and the leads in one batch', () => {
+  it('one update of a reader of both per flush; without the batch it would be two', () => {
+    const store = createStore();
+    const take = spyFeed(store, () => true, { now: () => 0, set: () => 0, clear: () => {} }, batch);
+    let reads = 0;
+    const stop = effect(() => {
+      void store.children.value;
+      void store.spy.value;
+      reads++;
+    });
+    reads = 0;
+    take(1, { lead: { tools: 1 }, children: [{ id: 'a', kind: 'subagent', name: 'Job a', state: 'working', started_at: 1, tools: 1, depth: 1 }], folded: { done: 0, failed: 0, lost: 0 } });
+    expect(reads).toBe(1);
+    stop();
   });
 });

@@ -404,6 +404,11 @@ pub(crate) fn save_layout_with(db: &mut Db, client: &str, tabs: &[TabRecord], la
     let now = db.now_ms();
     let json = serde_json::to_string(layout)?;
     let tx = db.conn().transaction()?;
+    // Project binders (their plan, Task 1): a tab's binder is the supervisor's (PB3's rule 1), kept
+    // across the client's rewrite of its rows.
+    let binders = crate::binders::store::tab_binders_of(&tx, client)?;
+    // And a closed binder's rows, which the client no longer lists (lane W-C), are kept for its reopen.
+    let closed = crate::binders::store::closed_rows_of(&tx, client)?;
     tx.execute("DELETE FROM tabs WHERE client = ?1", [client])?;
     for t in tabs {
         if let Some(path) = &t.project {
@@ -415,6 +420,8 @@ pub(crate) fn save_layout_with(db: &mut Db, client: &str, tabs: &[TabRecord], la
             params![client, t.position, t.session_key, t.project],
         )?;
     }
+    crate::binders::store::keep_tab_binders(&tx, client, &binders)?;
+    crate::binders::store::keep_closed_rows(&tx, client, &closed)?;
     between(&tx)?;
     tx.execute(
         "INSERT INTO layouts (client, project_path, json, updated_at) VALUES (?1, '', ?2, ?3)

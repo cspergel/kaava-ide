@@ -98,6 +98,20 @@ describe('the strip (question 7: above the terminal, in its own track)', () => {
     expect(r.asked()).toBe(asked);
   });
 
+  it('makes each banner once per book: the syncs of status publishes with the book unchanged compare and draw nothing (gate A1)', () => {
+    const r = rig({ 2: true, 3: false, 4: false });
+    const b = book(coll('a', 'both_edited', [2, 3], Array.from({ length: 40 }, (_, i) => `C:\\src\\f${i}.ts`)), coll('c', 'both_edited', [2, 4], ['C:\\src\\f1.ts']));
+    r.strips.sync(b, r.list);
+    const drawn = r.renders.length;
+    expect(bannerFor(b, 2)).toBe(bannerFor(b, 2));
+    // Twenty status publishes: the same book each time. No banner made again, none compared as JSON.
+    const json = vi.spyOn(JSON, 'stringify');
+    for (let i = 0; i < 20; i++) r.strips.sync(b, r.list);
+    expect(json).not.toHaveBeenCalled();
+    json.mockRestore();
+    expect(r.renders.length).toBe(drawn);
+  });
+
   it('shows in each pane of a split, each refitted once, and a closed tab takes its strip without a refit', () => {
     const r = rig({ 2: true, 3: true });
     r.strips.sync(book(coll('a', 'both_edited', [2, 3], ['C:\\x.rs'])), r.list);

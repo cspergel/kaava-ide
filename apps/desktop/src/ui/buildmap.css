@@ -43,4 +43,6 @@
 .mc-name { color: var(--k-text-primary); font-weight: var(--k-fw-semibold); }
 .mc-chip { font-variant-numeric: tabular-nums; }
 .mc-tabs { display: flex; gap: var(--k-space-2); margin-left: auto; }
+/* A project binder's other folder with a plan (the binders plan, PB13), under its row. */
+.mc-sub { display: block; padding: var(--k-space-1) var(--k-space-4) 0 calc(var(--k-space-4) * 2); font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
 .mc-tab { display: inline-flex; align-items: center; gap: var(--k-space-1); }
