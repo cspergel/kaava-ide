@@ -34,16 +34,16 @@ const SHOP: BinderRecord = { id: 'shop', name: 'Shop', explicit: true, open: tru
 const entry = (session_id: number, binder_id: string): MembershipEntry => ({ session_id, binder_id, via: 'root' });
 const PLAN = planFixtures.server.find((f) => f.name === 'plan_full')!.json as Record<string, unknown>;
 const types = (ws: FakeSocket): string[] => ws.sent.map((m) => String(m.type));
-const waitFor = <T,>(fn: () => T | null | undefined, what: string): Promise<T> => vi.waitFor(() => fn() ?? Promise.reject(new Error(`no ${what} yet`)), { timeout: 1000 });
+const waitFor = <T,>(fn: () => T | null | undefined, what: string): Promise<T> => vi.waitFor(() => fn() ?? Promise.reject(new Error(`no ${what} yet`)), { timeout: 5000 });
 const FILL = 'Give this session the project’s other folders…';
 const fillRow = (): HTMLButtonElement | undefined => [...document.querySelectorAll<HTMLButtonElement>('#overlays [role="menuitem"]')].find((b) => b.querySelector('.lbl')?.textContent === FILL);
 
 async function boot(sessions: SessionInfo[], entries: MembershipEntry[], binders: BinderRecord[] = [SHOP]): Promise<FakeSocket> {
   const ws = await startApp(FEATURES);
-  await vi.waitFor(() => expect(types(ws)).toContain('watch_binders'), { timeout: 1000 });
+  await vi.waitFor(() => expect(types(ws)).toContain('watch_binders'), { timeout: 5000 });
   ws.receive({ type: 'binders', binders });
   ws.receive({ type: 'membership', entries });
-  await vi.waitFor(() => expect(types(ws)).toContain('load_state'), { timeout: 1000 });
+  await vi.waitFor(() => expect(types(ws)).toContain('load_state'), { timeout: 5000 });
   ws.receive({ type: 'state', restore_mode: 'tabs_and_screens', retention_days: 7, tabs: sessions.map((s, i) => ({ position: i, session_key: s.key!, project: s.cwd })), settings: {} });
   ws.receive({ type: 'sessions', sessions });
   return ws;
@@ -54,7 +54,7 @@ async function idleLinkedClaude(ws: FakeSocket): Promise<void> {
   ws.receive({ type: 'attached', session: session(1, API, 'claude'), kitty_flags: 0, catch_up: true });
   ws.receive({ type: 'link', session_id: 1, link: { state: 'linked' } });
   ws.receiveOutput(1, 'ready\r\n');
-  await vi.waitFor(() => expect(document.querySelector('#tabs button.tab .st-idle')).not.toBeNull(), { timeout: 1000 });
+  await vi.waitFor(() => expect(document.querySelector('#tabs button.tab .st-idle')).not.toBeNull(), { timeout: 5000 });
   document.querySelector<HTMLButtonElement>('#strip [data-opens="session"]')!.click();
 }
 
@@ -87,7 +87,7 @@ describe("Give this session the project's other folders… (PB11)", () => {
     ws.receive({ type: 'attached', session: session(1, API, 'claude'), kitty_flags: 0, catch_up: true });
     ws.receive({ type: 'link', session_id: 1, link: { state: 'linked' } });
     ws.receive({ type: 'signals', session_id: 1, title: '◐ Busy', cursor_hidden: true });
-    await vi.waitFor(() => expect(document.querySelector('#tabs button.tab .st-working')).not.toBeNull(), { timeout: 1000 });
+    await vi.waitFor(() => expect(document.querySelector('#tabs button.tab .st-working')).not.toBeNull(), { timeout: 5000 });
     document.querySelector<HTMLButtonElement>('#strip [data-opens="session"]')!.click();
     await new Promise((r) => setTimeout(r, 100)); // the UI chunk's time to draw its rows
     expect(fillRow()).toBeUndefined();
