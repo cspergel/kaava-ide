@@ -88,10 +88,15 @@ pub struct PlaybookStep {
     pub root: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The model it suits (an alias such as `opus`, or a model's name): a new tab starts with it in
+    /// its environment (`ANTHROPIC_MODEL`, as a launch profile sets one); to a running tab, a hint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// A playbook, as [`crate::ServerMsg::Playbooks`] lists it. `builtin`: one of the supervisor's own
-/// (read-only; Studio duplicates it). `updated`: Unix ms (0 for a built-in).
+/// (read-only; Studio duplicates it). `updated`: Unix ms (0 for a built-in). `project`: the folder
+/// a saved one is scoped to (Studio's Save, "Decided 2026-11-27"), absent for one any project offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaybookInfo {
     pub id: String,
@@ -99,6 +104,8 @@ pub struct PlaybookInfo {
     pub steps: Vec<PlaybookStep>,
     pub builtin: bool,
     pub updated: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 /// A tab the user picked in the preview for a `pick` step.
@@ -190,6 +197,9 @@ pub struct PlannedStep {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<StepRefusal>,
+    /// The model it suits ([`PlaybookStep::model`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// The shared-copy warning (MC15): steps that may run at once in tabs sharing one copy, at least
@@ -275,6 +285,9 @@ pub struct StepState {
     pub evidence: Option<Evidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<StepRefusal>,
+    /// The model it suits ([`PlaybookStep::model`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// The one-time retarget question (MC15): tab `from` was isolated into `to`; steps `steps` still

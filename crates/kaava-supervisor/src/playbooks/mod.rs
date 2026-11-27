@@ -11,11 +11,15 @@
 //! step's Send fills the composer through its own path, and the user's Enter sends it under MC2
 //! and MC3 unchanged. There is no unattended chaining.
 //!
-//! **Effort and model are hints only** (MC16): a step names the Opus effort it suits; Kaava never
-//! types `/effort` or `/model` and never adds a flag. A new step's tab starts exactly `claude`; an
-//! isolated one adds only `--worktree <name>`, built only in `worktree.rs` (MC15: the radar's
-//! Isolate rung 3's spawn path).
+//! **Effort and model** (MC16, as "Decided 2026-11-27" changed it): Kaava never types a Claude
+//! command for them and never adds a flag. A new step's tab starts exactly `claude` (an isolated
+//! one adds only `--worktree <name>`, built only in `worktree.rs`), its model and effort in its
+//! environment only, as a launch profile sets variables (`ops::step_env`); to a running tab they
+//! are hints.
+//!
+//! - [`describe`]: Studio's Describe: the `kaava-playbook` block of Claude's reply, read-only.
 
+pub mod describe;
 pub mod format;
 pub mod hub;
 pub mod ops;
@@ -28,7 +32,7 @@ mod tests {
     /// arms a timer.
     #[test]
     fn the_runner_never_types_and_has_no_thread_or_timer() {
-        let files = [("mod.rs", include_str!("mod.rs")), ("format.rs", include_str!("format.rs")), ("run.rs", include_str!("run.rs")), ("hub.rs", include_str!("hub.rs")), ("store.rs", include_str!("store.rs")), ("ops.rs", include_str!("ops.rs"))];
+        let files = [("mod.rs", include_str!("mod.rs")), ("describe.rs", include_str!("describe.rs")), ("format.rs", include_str!("format.rs")), ("run.rs", include_str!("run.rs")), ("hub.rs", include_str!("hub.rs")), ("store.rs", include_str!("store.rs")), ("ops.rs", include_str!("ops.rs"))];
         // Split so this test's own words don't match.
         let typing = [["type", "_checked"].concat(), [".com", "pose("].concat(), ["send", "_input"].concat(), [".wri", "te("].concat(), ["send_", "held"].concat()];
         let waiting = [["thread", "::"].concat(), ["tokio", "::"].concat(), ["sle", "ep("].concat(), ["Cond", "var"].concat(), ["Instant", "::now"].concat(), ["arm", "("].concat()];

@@ -505,7 +505,7 @@ The rest is the supervisor's own `ClientMsg` and `ServerMsg` JSON, so `apps/phon
   - Unpair all deletes every device and both PC keys. The bridge makes new keys, so every offer and every phone paired before is void.
 - **The supervisor's side** (`phone_pair.rs`, `FEATURE_PHONE_PAIR`, only with `state.db`):
   - Messages: `phone_devices`, `pair_start`, `pair_confirm { offer_id, name }`, `pair_cancel`, `phone_revoke`, `phone_unpair_all`. Replies: `phone_devices`, `pair_offer` (to the asking connection only, with the bridge's port), `pair_pending { sas, name, suite, until }`, `pair_ended`, `pair_refused`.
-  - All six are **refused for the bridge's role**: `bridge::rule`, 105 variants (23 taken, 82 refused). The relay drops all five replies.
+  - All six are **refused for the bridge's role**: `bridge::rule`, 108 variants after the merge with main (23 taken, 85 refused). The relay drops all five replies.
   - The offer ends `cancelled` when its desktop's connection closes.
   - **Nothing is stored before Pair.** The device is stored once the bridge says the phone was told (`ended: paired`), with an id the supervisor makes (`ph-` and 16 hex digits) and the name the user typed.
 - **The PWA** (`apps/phone/src/channel/`):
@@ -556,8 +556,8 @@ The rest is the supervisor's own `ClientMsg` and `ServerMsg` JSON, so `apps/phon
       - Phone off stops the bridge;
       - the role is refused all four messages it tried;
       - an offer goes with its desktop.
-  - `kaava-ipc`: `tests/phone_pair_contract.rs` (`fixtures/pair_msgs.json` both ways, the strict reasons, secrets not printed, every desktop message refused for the role); the every-variant tests at 105.
-  - `kaava-supervisor`: `state/phone.rs` (DPAPI round trip, nothing plain on disk, a row moved to another id doesn't open, bounds); `bridge_role.rs` (82 refused).
+  - `kaava-ipc`: `tests/phone_pair_contract.rs` (`fixtures/pair_msgs.json` both ways, the strict reasons, secrets not printed, every desktop message refused for the role); the every-variant tests at 108.
+  - `kaava-supervisor`: `state/phone.rs` (DPAPI round trip, nothing plain on disk, a row moved to another id doesn't open, bounds); `bridge_role.rs` (85 refused).
   - The PWA:
     - `channel/noise.test.ts`: snow's vectors byte for byte (messages, hash, SAS and frames), a wrong code, buckets and splitting, replayed, reordered and changed frames refused, keys not exportable in both suites;
     - `channel/pairing.test.ts`: the code and fragment fixtures, and the run's behaviour;
@@ -605,7 +605,7 @@ The rest is the supervisor's own `ClientMsg` and `ServerMsg` JSON, so `apps/phon
 - **Sizes:**
   - the phone's first screen 32.76 → 39.07 KB gzip (of 60), the channel being in it;
   - the phone's lazy chunks: `PairScreen` 1.12, `QrScan` 1.01, `decode` 4.46 KB (of 8 each);
-  - the desktop's main JS 181.44 KB (of 190), the `Phone` chunk 4.30 KB and `phoneQr` 3.80 KB (of 6 each), main CSS unchanged;
+  - the desktop's main JS 181.44 KB (of 190) before the merge with main, 182.92 KB after it, the `Phone` chunk 4.30 KB and `phoneQr` 3.80 KB (of 6 each), main CSS unchanged;
   - the bridge's release binary: 3 868 672 → 5 074 432 bytes (+1 205 760, 1.15 MiB; question 13's line is +2 MB). Its clean build time was not measured, because the PC was shared with other lanes.
 - **New crates** (RustCrypto and snow; Apache-2.0 or MIT):
   - snow 0.10.0, with `use-aes-gcm`, `use-sha2`, `use-curve25519`, `use-p256` and `use-getrandom`, plus `use-chacha20poly1305`. ChaCha20-Poly1305 is compiled but never chosen: snow 0.10.0 imports `KeyInit` only with it, so AES-GCM alone does not build. snow's own `std` feature is not used, because it pulls in ring and BLAKE2;

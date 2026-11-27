@@ -175,7 +175,11 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::RunSkip { .. }
         | M::RunRetarget { .. }
         | M::RunEnd { .. }
+        | M::PlaybookReply { .. }
         | M::WatchRuns
+        // Kaava's conversation picker: the PC's alone (its prompts never reach the phone).
+        | M::Conversations { .. }
+        | M::ResumeIn { .. }
         // Pairing and the device list (phone_pair.rs, Task 6): the desktop's alone. A phone never
         // pairs itself, lists, revokes or unpairs a device through the channel.
         | M::PhoneDevices

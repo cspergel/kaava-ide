@@ -32,7 +32,7 @@ describe('the planning presets', () => {
     ]);
     for (const p of all) {
       expect(p.text.includes(CARET), p.id).toBe(false);
-      expect(fill(p), p.id).toEqual({ text: p.text, caret: p.text.length });
+      expect(fill(p), p.id).toEqual({ text: p.text, caret: [p.text.length, p.text.length] });
       expect(p.text, p.id).toMatch(/stop (once the plan is written so I can review it|for my review)/);
       expect(p.text, `${p.id}: Kaava never types /effort or /model`).not.toMatch(/\/effort|\/model/);
       expect(p.text.length, p.id).toBeLessThan(4000);

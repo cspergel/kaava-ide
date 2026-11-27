@@ -1,0 +1,19 @@
+/* Kaava's conversation picker (ui/Conversations.tsx): in its own chunk, injected the first time
+   it opens (adopt-css.ts), so the app's own CSS has none of it (K7). A dialog no wider than the
+   room `.pop` gives it: a search box, then the list (scrolling inside), each row its first prompt
+   on one line (ellipsized, the whole of it in its title) over its time, branch and size. Tokens
+   only (K11); static. */
+.convs { width: 560px; display: flex; flex-direction: column; gap: var(--k-space-3); }
+.convs input[type="search"] {
+  width: 100%; height: 32px; padding: 0 var(--k-space-5); border-radius: var(--k-radius-sm); border: 1px solid var(--k-border-default);
+  background: var(--k-surface-1); color: var(--k-text-primary); font: inherit;
+}
+.convs input[type="search"]:focus-visible { outline: 2px solid var(--k-focus); outline-offset: 1px; }
+.convs ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--k-space-1); min-height: 0; overflow-y: auto; }
+.convs li {
+  display: grid; gap: var(--k-space-1); padding: var(--k-space-3) var(--k-space-5); border-radius: var(--k-radius-sm); cursor: pointer; min-width: 0;
+}
+.convs li[aria-selected="true"] { background: var(--k-surface-hover); }
+.convs .cv-prompt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--k-text-primary); }
+.convs .cv-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--k-text-muted); font-size: var(--k-fs-xs); }
+.convs .menu-foot { padding: 0 var(--k-space-5); }

@@ -3,7 +3,9 @@
 // xterm.js host, take focus from a terminal's textarea, or reflow a terminal.
 import { render, type ComponentType, type JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { signal } from '@preact/signals';
+import { signal, useComputed } from '@preact/signals';
+import { runsLink } from '../runs';
+import { folderKey } from '../state/projects';
 import type { Actions, Rect, Store } from '../state/store';
 import { launchers } from '../state/agents';
 import { AttentionQueue, Toast } from './Alerts';
@@ -11,7 +13,7 @@ import { CustomizeMenu } from './Customize';
 import { Header, TopBar } from './Header';
 // Project binders' menus and dialogs (the binders plan): the UI chunk's parts.
 import { Part } from '../binders/lazy';
-import { Popover, type CloseReason } from './Popover';
+import { Popover, rectOf, type CloseReason } from './Popover';
 import { PathBox, Sidebar } from './Sidebar';
 import { Rail } from './Rail';
 import { StatusBar } from './StatusBar';
@@ -32,15 +34,25 @@ const presets = signal<PresetsComponent | null>(null);
 
 /**
  * The current project has no session yet (or its last one was closed). Read and found without a
- * plan, it also offers the planning presets (their own chunk, loaded when first shown).
+ * plan, it also offers the planning presets (their own chunk, loaded when first shown); and
+ * "Resume a conversation…" (Kaava's picker) only when its folder has Claude conversations: asked
+ * once each time it shows.
  */
 export function Empty({ store, actions }: Props): JSX.Element | null {
-  if (store.shown.value !== null || store.current.value === null) return null;
-  const key = store.current.value;
+  const empty = store.shown.value === null && store.current.value !== null;
+  const folder = empty ? (store.model.get(store.current.value!)?.folder ?? null) : null;
+  const ok = store.conversationsOk.value;
+  useEffect(() => {
+    if (folder && ok) actions.listConversations(folder);
+  }, [folder, ok]);
+  if (!empty) return null;
+  const key = store.current.value!;
   const project = store.projects.value.find((p) => p.key === key);
   const read = store.plans.byProject.value.get(key);
   const P = read && !read.plan ? presets.value : null;
   if (read && !read.plan && !P) void import('./PlanPresets').then((m) => (presets.value = m.PlanPresets));
+  const c = store.conversations.value;
+  const some = ok && folder !== null && c?.cwd === folder && c.list.length > 0;
   return (
     <div class="empty">
       <span>No session in {project?.name ?? 'this project'} yet.</span>
@@ -50,10 +62,29 @@ export function Empty({ store, actions }: Props): JSX.Element | null {
             {l.label}
           </button>
         ))}
+        {some && (
+          <button type="button" class="btn" data-opens="conversations" onClick={(e) => (store.overlay.value = { kind: 'conversations', anchor: rectOf(e.currentTarget), folder: folder! })}>
+            Resume a conversation…
+          </button>
+        )}
       </span>
       {P && <P store={store} actions={actions} project={key} spawn />}
     </div>
   );
+}
+
+type ConversationsProps = Parameters<typeof import('./Conversations').Conversations>[0];
+/** Kaava's conversation picker, from its own chunk the first time it opens (the resume-ux lane). */
+function LazyConversations(props: ConversationsProps): JSX.Element | null {
+  const [C, setC] = useState<ComponentType<ConversationsProps> | null>(null);
+  useEffect(() => {
+    let live = true;
+    void import('./Conversations').then((m) => live && setC(() => m.Conversations));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return C ? <C {...props} /> : null;
 }
 
 /**
@@ -159,6 +190,39 @@ export function LazyComposer(props: Props): JSX.Element | null {
   return C && wanted ? <C {...props} /> : null;
 }
 
+type StripComponent = typeof import('./RunStrip').RunStrip;
+let strip: StripComponent | null = null;
+
+/**
+ * The run strip (the controller plan, M2.4), from its own chunk, loaded the first time the shown
+ * project has a run. It is given one computed signal, that project's run, which notifies only when
+ * the run changes (runsLink keeps an unchanged run's object): nothing else draws it again.
+ */
+export function LazyRunStrip(props: Props): JSX.Element | null {
+  const { store } = props;
+  const run = useComputed(() => {
+    const folder = store.projects.value.find((p) => p.key === store.current.value)?.folder;
+    return folder ? (runsLink.runs.value.get(folderKey(folder)) ?? null) : null;
+  });
+  const [C, setC] = useState<StripComponent | null>(() => strip);
+  const wanted = run.value !== null;
+  useEffect(() => {
+    if (C || !wanted) return;
+    void import('./RunStrip').then((m) => setC(() => (strip = m.RunStrip)));
+  }, [wanted]);
+  return C && wanted ? <C {...props} run={run} /> : null;
+}
+
+type StudioComponent = typeof import('./Studio').Studio;
+let studio: StudioComponent | null = null;
+
+/** Strategy Studio's sheet (M2.5), from its own chunk, loaded the first time it opens (then kept). */
+function LazyStudio(props: Props): JSX.Element | null {
+  const [C, setC] = useState<StudioComponent | null>(() => studio);
+  useEffect(() => void (C || import('./Studio').then((m) => setC(() => (studio = m.Studio)))), []);
+  return C ? <C {...props} /> : null;
+}
+
 /**
  * The quota forecaster's popover or its Customize → Usage sheet, from the `usage` chunk (with its
  * CSS), loaded the first time either opens (then kept).
@@ -239,6 +303,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       {usageChunk && store.usage.toast.value && !store.status.value.toast && <usageChunk.UsageToast store={store} actions={actions} />}
       <LazyBrief store={store} actions={actions} />
       <LazyBoard store={store} actions={actions} />
+      {runsLink.studio.value && <LazyStudio store={store} actions={actions} />}
       {o?.kind === 'queue' && <AttentionQueue store={store} actions={actions} overlay={o} onClose={close} key="queue" />}
       {o?.kind === 'projects' && <Part n="ProjectMenu" store={store} actions={actions} anchor={o.anchor} onClose={close} key="projects" />}
       {o?.kind === 'part' && <Part n={o.part} store={store} actions={actions} anchor={o.anchor} project={o.project} PathBox={PathBox} onClose={close} key={o.part} />}
@@ -252,6 +317,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       {o?.kind === 'tab' && <TabMenu store={store} actions={actions} anchor={o.anchor} session={o.session} onClose={close} key={`tab-${o.session}`} />}
       {o?.kind === 'picker' && <PanePicker store={store} actions={actions} anchor={o.anchor} pane={o.pane} onClose={close} key={`picker-${o.pane}`} />}
       {o?.kind === 'spy' && <LazySpyDetail store={store} anchor={o.anchor} rail={o.rail} session={o.session} child={o.child} onClose={close} key={`spy-${o.session}-${o.child}`} />}
+      {o?.kind === 'conversations' && <LazyConversations store={store} actions={actions} anchor={o.anchor} folder={o.folder} from={o.from} onClose={close} key={`conversations-${o.folder}-${o.from ?? ''}`} />}
       {o?.kind === 'session' && <SessionMenu store={store} actions={actions} anchor={o.anchor} session={o.session} onClose={close} key="session" />}
       {o?.kind === 'repo' && <LazyRepoDetail store={store} actions={actions} anchor={o.anchor} onClose={close} key="repo" />}
       {o?.kind === 'usage' && <LazyUsage store={store} actions={actions} anchor={o.anchor} sheet={false} onClose={close} key="usage" />}
@@ -300,6 +366,12 @@ export function mountChrome(store: Store, actions: Actions, doc: Document = docu
     </>,
   );
   at('#rail', <Rail {...props} />);
-  at('#composer', <LazyComposer {...props} />);
+  at(
+    '#composer',
+    <>
+      <LazyRunStrip {...props} />
+      <LazyComposer {...props} />
+    </>,
+  );
   at('#overlays', <Overlays {...props} />);
 }

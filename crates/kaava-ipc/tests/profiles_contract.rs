@@ -44,7 +44,7 @@ fn client(name: &str) -> ClientMsg {
         "spawn_profiled" => ClientMsg::Spawn { program: Program::Claude, cwd: Some(SHOP.into()), cols: 120, rows: 30, profile: Some(DS.into()) },
         "spawn_your_environment" => ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24, profile: Some(YOUR_ENVIRONMENT.into()) },
         "spawn_isolated_profiled" => ClientMsg::SpawnIsolated { cwd: SHOP.into(), name: None, cols: 120, rows: 30, profile: Some(DS.into()) },
-        "resume_with_profile" => ClientMsg::ResumeAgent { session_id: 4, mode: ResumeMode::Resume, folder: None, profile: Some(YOUR_ENVIRONMENT.into()) },
+        "resume_with_profile" => ClientMsg::ResumeAgent { session_id: 4, mode: ResumeMode::Resume, folder: None, profile: Some(YOUR_ENVIRONMENT.into()), conversation: None },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }

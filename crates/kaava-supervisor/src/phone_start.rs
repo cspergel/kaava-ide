@@ -237,7 +237,7 @@ pub fn resume(manager: &SessionManager, limiter: &Limiter, req: ResumeSession, n
     }
     let row = Row { at: now, kind: "resume", device: &device, binder_id: None, from: old.key.as_deref() };
     // `resume_agent` runs the checks again under its own spawn (a writer may have started since).
-    match manager.resume_agent(id, ResumeMode::Resume, None, None) {
+    match manager.resume_agent(id, ResumeMode::Resume, None, None, None) {
         Ok(ServerMsg::Resumed { from, session }) => {
             let session = manager.set_started_from(session.session_id, StartedFrom { device: device.name.clone(), at: now }).unwrap_or(session);
             record(store, &row, session.key.as_deref(), true);

@@ -28,6 +28,12 @@ export function applyMode(text: string, from: Mode, to: Mode): string {
   return t.before + words + t.after;
 }
 
+/**
+ * A Start chip's placeholder left in the text (`‹what to build›`, state/playbooks.ts): Send is
+ * refused until the user's words replace it.
+ */
+export const PLACEHOLDER = /‹[^‹›\n]{1,40}›/;
+
 export const GROUP_LABEL: Record<Group, string> = { all: 'All Claude tabs', idle: 'All idle', working: 'All working' };
 
 /** The receipt row's words for a state and reason ("Held: working · sends when idle"). */
@@ -65,6 +71,8 @@ const logic: ComposeLogic = {
     if (c.awaitingTab.value) return 'The new Claude tab is starting…';
     if (c.to.value.length === 0) return 'Pick who it goes to';
     if (applyMode(c.text.value, c.mode.value, 'ask').trim().length === 0) return 'Nothing to send yet';
+    const left = PLACEHOLDER.exec(c.text.value);
+    if (left) return `Replace ${left[0]} with your words first`;
     return null;
   },
   setMode({ c }, m) {
@@ -97,7 +105,9 @@ const logic: ComposeLogic = {
       return false;
     }
     c.confirming.value = false;
-    const id = newId();
+    // A run step's own id (state/compose.ts `next`), once: the next message is a new one.
+    const id = c.next ?? newId();
+    c.next = null;
     const receipts = new Map<number, Receipt>();
     const typed: number[] = [];
     for (const r of recipients) {

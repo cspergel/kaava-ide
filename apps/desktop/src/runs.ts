@@ -1,0 +1,172 @@
+// Playbooks and their runs' link to the supervisor (FEATURE_PLAYBOOKS; crates/kaava-ipc/src/playbooks.rs,
+// the controller plan's M2.4 and M2.5): all the main bundle keeps of them. The messages are read,
+// checked and acted on by the `runs` chunk (state/runs.ts), loaded at a welcome that lists the
+// feature; the run strip (ui/RunStrip.tsx) and Strategy Studio (ui/Studio.tsx) are chunks of their
+// own. The signals live here because a lazy chunk never imports `@preact/signals` (K7: it would
+// split Preact's hooks out of the main bundle); the chunk writes them, and keeps the object of a
+// run that did not change, so a strip that shows it is not drawn again.
+//
+// **Nothing here types.** A step's Send fills the composer (its To, Mode and text) and the user's
+// Enter sends it, with the step's `compose_id`, under the composer's rules (MC2, MC3, MC11).
+import { signal } from '@preact/signals';
+import type { ProjectKey } from './state/projects';
+
+/** In `welcome.features` (with `persist`): the supervisor keeps playbooks and runs them. */
+export const FEATURE_PLAYBOOKS = 'playbooks';
+
+export type StepMode = 'ask' | 'plan' | 'delegate' | 'review';
+export type Effort = 'low' | 'medium' | 'high' | 'max' | 'unknown';
+export type StepStateKind = 'waiting' | 'ready' | 'sent' | 'finished' | 'approved' | 'skipped' | 'held' | 'refused' | 'unknown';
+
+/** A step as saved (`kaava.playbook/1`). */
+export interface PlaybookStep {
+  id: string;
+  to: string;
+  mode: StepMode;
+  effort: Effort;
+  when: string;
+  text: string;
+  count?: number;
+  root?: string;
+  profile?: string;
+  /** The model it suits: a new tab's `ANTHROPIC_MODEL`; a hint to a running tab. */
+  model?: string;
+}
+
+export interface PlaybookInfo {
+  id: string;
+  name: string;
+  steps: PlaybookStep[];
+  builtin: boolean;
+  updated: number;
+  /** The folder a saved one is scoped to (absent: every project offers it). */
+  project?: string;
+}
+
+export interface StepRefusal {
+  reason: string;
+  detail?: string;
+}
+
+export interface Recipient {
+  session_id?: number;
+  new?: { root: string; profile?: string; isolated?: { name: string; branch: string } };
+  permission_mode?: string;
+}
+
+export interface PlannedStep {
+  id: string;
+  to: Recipient[];
+  mode: StepMode;
+  effort: Effort;
+  when: string;
+  text: string;
+  refused?: StepRefusal;
+  model?: string;
+}
+
+/** `run_plan`: the dry run, as `run_start` would start it. */
+export interface RunPlan {
+  type: 'run_plan';
+  plan_id: string;
+  project: string;
+  name: string;
+  goal: string;
+  steps: PlannedStep[];
+  shared_copy?: Array<{ steps: string[]; worktree: string }>;
+  new_tabs: number;
+}
+
+export interface StepState {
+  id: string;
+  state: StepStateKind;
+  sessions: number[];
+  to: string;
+  mode: StepMode;
+  effort: Effort;
+  when: string;
+  text: string;
+  compose_id: string;
+  new_tabs?: number;
+  spawned?: boolean;
+  ready_since?: number;
+  evidence?: { kind: string; at: number; detail: string };
+  refused?: StepRefusal;
+  model?: string;
+}
+
+/** A run as the strip shows it: the supervisor's, with the last refusal of one of its actions. */
+export interface RunView {
+  run_id: string;
+  project: string;
+  name: string;
+  goal: string;
+  started_at: number;
+  steps: StepState[];
+  asks?: Array<{ from: number; to: number; steps: string[] }>;
+  /** The words of the last `run_refused` for this run (Skip, a new tab that could not start). */
+  note?: string;
+}
+
+/** What Studio waits for: a dry run's plan, a refusal (with its line), or a save. */
+export type RunReply =
+  | RunPlan
+  | { type: 'playbook_refused'; line?: number; column?: number; message: string }
+  | { type: 'run_refused'; reason: string; detail?: string }
+  | { type: 'pending'; save?: boolean }
+  | PlaybookReply
+  | { type: 'saved'; at: number };
+
+/** Describe's answer: the `kaava-playbook` block Claude wrote, and the parser's error if it has one. */
+export interface PlaybookReply {
+  type: 'playbook_reply';
+  session_id: number;
+  text?: string;
+  at?: number;
+  line?: number;
+  column?: number;
+  message?: string;
+}
+
+/** Studio's sheet, for a project: a preset to edit (or none: a new one), or to run (`preview`). */
+export interface StudioOpen {
+  project: ProjectKey;
+  folder: string;
+  id?: string;
+  preview?: boolean;
+}
+
+export type RunMsg = Record<string, unknown> & { type: string };
+
+export const runsLink = {
+  /** The supervisor lists FEATURE_PLAYBOOKS and the link is open. */
+  on: signal(false),
+  /** Each project's active run (one per project, MC19), by its folder's key (state/projects.ts `folderKey`). */
+  runs: signal<ReadonlyMap<string, RunView>>(new Map()),
+  /** Every playbook: the built-ins, then the saved ones. */
+  playbooks: signal<readonly PlaybookInfo[]>([]),
+  /** Studio's sheet, open for a project, or not. */
+  studio: signal<StudioOpen | null>(null),
+  /** Studio's last answer. */
+  reply: signal<RunReply | null>(null),
+  send: null as ((m: RunMsg) => void) | null,
+  /** The chunk's reader of the messages main's own parse doesn't know (set when it loads). */
+  take: null as ((raw: string) => boolean) | null,
+};
+
+export type RunsLink = typeof runsLink;
+
+let gen = 0;
+
+/** main.ts at each welcome, and with null at each close: a new connection has no run told yet. */
+export function connectRuns(send: ((m: RunMsg) => void) | null, features: readonly string[]): void {
+  const on = send !== null && features.includes(FEATURE_PLAYBOOKS);
+  const l = runsLink;
+  l.send = on ? send : null;
+  l.runs.value = new Map();
+  l.reply.value = null;
+  l.on.value = on;
+  if (!on) l.studio.value = null;
+  const g = ++gen;
+  if (on) void import('./state/runs').then((m) => g === gen && m.start(runsLink));
+}

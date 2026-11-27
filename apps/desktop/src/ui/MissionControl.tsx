@@ -5,15 +5,67 @@
 // beside it ("Map this project" for an existing project, else "Create a build plan"). In the Build Map's chunk
 // (ui/BuildMap.tsx's `Board` renders it), its styles there too. Static: it renders on its signals
 // only, and nothing ticks.
+//
+// M2 ("Decided 2026-11-27": Mission Control is the entry point; the Studio is a compact sheet):
+// under each row, the project's active run as one line ("Run: Build a feature · Step 2 of 4 ·
+// ready ▸", where ▸ shows the project and fills its composer as the run strip's Send does), or its
+// first presets (saved first, then the built-ins), and **Presets…**, which opens Strategy Studio
+// for the project.
 import type { JSX } from 'preact';
 import { chipFacts, chipWords } from '../plan';
+import { runsLink } from '../runs';
+import { bind, current, presetsFor, sendable, sendStep } from '../state/runs';
 import type { RowState } from '../state/status';
 import { close, Sheet, type Props } from './BuildMap';
 import { Chip } from './Chip';
 import { Icon } from './icons';
 import { PlanPresets } from './PlanPresets';
 import { Glyph } from './StateBadge';
-import { folderKey, folderName, type ProjectKey } from '../state/projects';
+import { folderKey, folderName, type ProjectInfo, type ProjectKey } from '../state/projects';
+
+bind(runsLink);
+
+/** A project's run, or its first two presets, and Presets… (only while the supervisor keeps playbooks). */
+function RunRow({ store, actions, p }: Props & { p: ProjectInfo }): JSX.Element | null {
+  const folder = p.folder;
+  if (!runsLink.on.value || !folder) return null;
+  const run = runsLink.runs.value.get(folderKey(folder));
+  const at = run && current(run);
+  const presets = presetsFor(runsLink.playbooks.value, folder);
+  const studio = (id?: string, preview = false): void => void (runsLink.studio.value = { project: p.key, folder, ...(id ? { id } : {}), preview });
+  return (
+    <p class="mc-run">
+      {run ? (
+        <>
+          <span>{`Run: ${run.name} · ${at ? `Step ${at.i + 1} of ${run.steps.length} · ${at.step.state}` : 'every step done'}`}</span>
+          {at && sendable(at.step) && (
+            <button
+              type="button"
+              class="btn"
+              aria-label={`Put step ${at.i + 1} of ${run.name} in the composer`}
+              onClick={() => {
+                actions.openProject(p.key);
+                store.plans.close();
+                sendStep(store, run, at.step);
+              }}
+            >
+              ▸
+            </button>
+          )}
+        </>
+      ) : (
+        presets.slice(0, 2).map((b) => (
+          <button type="button" class="btn" key={b.id} onClick={() => studio(b.id, true)}>
+            {`▸ ${b.name}`}
+          </button>
+        ))
+      )}
+      <button type="button" class="btn" onClick={() => studio(presets.find((b) => !b.builtin)?.id)}>
+        Presets…
+      </button>
+    </p>
+  );
+}
 
 /** How often it rendered (tests' counter). */
 export const missionCounters = { mission: 0 };
@@ -72,6 +124,7 @@ export function MissionControl(props: Props): JSX.Element {
                   </span>
                 </button>
                 {subLines(p.key)}
+                <RunRow {...props} p={p} />
               </li>
             );
           })}
@@ -91,6 +144,7 @@ export function MissionControl(props: Props): JSX.Element {
                 <PlanPresets {...props} project={p.key} first />
               </span>
               {subLines(p.key)}
+              <RunRow {...props} p={p} />
             </li>
           ))}
         </ul>

@@ -29,7 +29,7 @@ use std::{
 
 use kaava_ipc::{
     PermissionMode, ReceiptState, ServerMsg, SessionId,
-    playbooks::{RunEndReason, RunInfo, RunRefusal},
+    playbooks::{Effort, RunEndReason, RunInfo, RunRefusal},
 };
 
 use super::run::{PlanNow, Run, Seq, StepRun, Tab, World, end_reason};
@@ -58,6 +58,10 @@ pub struct Preview {
 pub struct SpawnPlan {
     pub root: String,
     pub profile: Option<String>,
+    /// The step's model and effort: its new tabs' environment (`ANTHROPIC_MODEL`,
+    /// `CLAUDE_CODE_EFFORT_LEVEL`), never an argument.
+    pub model: Option<String>,
+    pub effort: Effort,
     pub count: u8,
     pub isolated: Vec<kaava_ipc::playbooks::IsolatedName>,
 }
@@ -377,7 +381,7 @@ impl RunHub {
         if s.spawned {
             return Err(RunRefusal::Spawned);
         }
-        Ok(SpawnPlan { root: s.root.clone(), profile: s.profile.clone(), count: s.new_tabs, isolated: s.isolated.clone() })
+        Ok(SpawnPlan { root: s.root.clone(), profile: s.profile.clone(), model: s.model.clone(), effort: s.effort, count: s.new_tabs, isolated: s.isolated.clone() })
     }
 
     /// Step `step`'s new tabs started: `tabs` (their worktrees' names as made, for an isolated one).

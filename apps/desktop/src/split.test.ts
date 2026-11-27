@@ -1,6 +1,6 @@
 // The two-pane split, pure (split.ts; DESIGN §7b, plan Task 15).
 import { describe, expect, it } from 'vitest';
-import { BOXES, arrange, keyArrangement, nearestPane, openSplit, paneCount, paneOf, removePaneAt, replacePane, setLocked, typeIn, watchOnly, type Arrangement, type Direction } from './split';
+import { BOXES, arrange, keyArrangement, nearestPane, openSplit, paneCount, paneOf, removePaneAt, replacePane, setLocked, swapIn, typeIn, watchOnly, type Arrangement, type Direction } from './split';
 
 describe('Alt+Arrow: the nearest pane that way', () => {
   it('side by side: Right from the left pane, Left from the right one; up and down go nowhere', () => {
@@ -143,5 +143,16 @@ describe('three and four panes', () => {
       expect([cells.size, [...cells.values()].every((n) => n === 1)], name).toEqual([12, true]);
       expect(paneCount(name as Arrangement)).toBe(boxes.length);
     }
+  });
+});
+
+// A Resume reuses its tab (decided 2026-11-27): the resumed session takes the old one's pane.
+describe('swapIn', () => {
+  it('puts the tab in that pane only, its Watch only and the typing pane as they were', () => {
+    const typing = typeIn(setLocked(openSplit('main3', 'a', 'b', 'c'), 1, true), 2)!;
+    expect(swapIn(typing, 1, 'n')).toEqual({ ...typing, panes: ['a', 'n', 'c'] });
+    expect(swapIn(typing, 1, 'n').locked, 'Watch only stays with the pane').toEqual(typing.locked);
+    expect(swapIn(typing, 2, 'n').typing, 'the typing pane keeps the keyboard').toBe(2);
+    expect(typing.panes, 'the split it was given unchanged').toEqual(['a', 'b', 'c']);
   });
 });

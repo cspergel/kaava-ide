@@ -12,22 +12,23 @@
     { "name": "run_retarget",     "json": { "type": "run_retarget", "run_id": "0123456789ab", "from": 3, "to": 5 } },
     { "name": "run_retarget_keep","json": { "type": "run_retarget", "run_id": "0123456789ab", "from": 3, "to": 5, "step": "build", "keep": true } },
     { "name": "run_end",          "json": { "type": "run_end", "run_id": "0123456789ab" } },
-    { "name": "watch_runs",       "json": { "type": "watch_runs" } }
+    { "name": "watch_runs",       "json": { "type": "watch_runs" } },
+    { "name": "playbook_reply",   "json": { "type": "playbook_reply", "session_id": 3, "after": 1795700000000 } }
   ],
   "server": [
     { "name": "playbooks", "json": { "type": "playbooks", "list": [
       { "id": "builtin:fix-issue", "name": "Fix an issue", "builtin": true, "updated": 0, "steps": [
-        { "id": "repro", "to": "lead", "mode": "plan", "effort": "high", "when": "now", "text": "Reproduce {goal} with a failing test, then stop." },
+        { "id": "repro", "to": "lead", "mode": "plan", "effort": "high", "model": "opus", "when": "now", "text": "Reproduce {goal} with a failing test, then stop." },
         { "id": "fix", "to": "step:repro", "mode": "ask", "effort": "medium", "when": "finished:repro", "text": "Fix it; show the test passing." }
       ] },
-      { "id": "pb-0a1b2c3d4e5f", "name": "Three reviews", "builtin": false, "updated": 1795700000000, "steps": [
+      { "id": "pb-0a1b2c3d4e5f", "name": "Three reviews", "builtin": false, "updated": 1795700000000, "project": "C:\\Work\\App", "steps": [
         { "id": "a", "to": "new_isolated", "mode": "review", "effort": "low", "when": "now", "text": "Review it.", "count": 3, "root": "C:\\Work\\App\\web", "profile": "5d0e3c1b" }
       ] }
     ] } },
     { "name": "playbook_refused", "json": { "type": "playbook_refused", "line": 4, "column": 3, "message": "step 2 (\"two\"): unknown to \"everyone\"" } },
     { "name": "run_plan", "json": { "type": "run_plan", "plan_id": "p0123456789ab", "project": "C:\\Work\\App", "name": "Build a feature", "goal": "offline reading", "new_tabs": 1,
       "steps": [
-        { "id": "plan", "to": [{ "session_id": 1, "permission_mode": "auto" }], "mode": "plan", "effort": "high", "when": "now", "text": "Plan offline reading as phases and tasks in docs/BUILD-PLAN.md, then wait for my go-ahead." },
+        { "id": "plan", "to": [{ "session_id": 1, "permission_mode": "auto" }], "mode": "plan", "effort": "high", "model": "opus", "when": "now", "text": "Plan offline reading as phases and tasks in docs/BUILD-PLAN.md, then wait for my go-ahead." },
         { "id": "build", "to": [{ "session_id": 1 }], "mode": "delegate", "effort": "medium", "when": "finished:plan", "text": "Start phase 1 with subagents, and keep docs/BUILD-PLAN.md current." },
         { "id": "review", "to": [{ "new": { "root": "C:\\Work\\App", "isolated": { "name": "kaava-r03-review", "branch": "worktree-kaava-r03-review" } } }], "mode": "review", "effort": "low", "when": "approved:build", "text": "Review the changes for offline reading for correctness, security and tests. Don't edit.", "refused": { "reason": "synced", "detail": "not isolated: the repository is in a folder OneDrive syncs, which breaks worktrees" } }
       ],
@@ -35,12 +36,14 @@
     { "name": "run", "json": { "type": "run", "run": { "run_id": "0123456789ab", "project": "C:\\Work\\App", "name": "Fix an issue", "goal": "the crash", "started_at": 1795700000000,
       "steps": [
         { "id": "repro", "state": "finished", "sessions": [1], "to": "lead", "mode": "plan", "effort": "high", "when": "now", "text": "Reproduce the crash with a failing test, then stop.", "compose_id": "run-0123456789ab-repro" },
-        { "id": "fix", "state": "ready", "sessions": [1], "to": "step:repro", "mode": "ask", "effort": "medium", "when": "finished:repro", "text": "Fix it; show the test passing.", "compose_id": "run-0123456789ab-fix", "ready_since": 1795700060000, "evidence": { "kind": "turn_end", "at": 1795700059000, "detail": "S01 ended its turn; no subagents running" } },
+        { "id": "fix", "state": "ready", "sessions": [1], "to": "step:repro", "mode": "ask", "effort": "medium", "when": "finished:repro", "text": "Fix it; show the test passing.", "compose_id": "run-0123456789ab-fix", "ready_since": 1795700060000, "evidence": { "kind": "turn_end", "at": 1795700059000, "detail": "S01 ended its turn; no subagents running" }, "model": "opus" },
         { "id": "review", "state": "waiting", "sessions": [], "to": "new", "mode": "review", "effort": "low", "when": "approved:fix", "text": "Review it.", "compose_id": "run-0123456789ab-review", "new_tabs": 1 }
       ],
       "asks": [{ "from": 1, "to": 5, "steps": ["fix"] }] } } },
     { "name": "run_ended", "json": { "type": "run_ended", "run_id": "0123456789ab", "reason": "done" } },
     { "name": "run_refused", "json": { "type": "run_refused", "reason": "one_active_run" } },
+    { "name": "playbook_reply", "json": { "type": "playbook_reply", "session_id": 3, "text": "{\"schema\": \"kaava.playbook/1\"}", "at": 1795700060000, "line": 1, "column": 31, "message": "missing field `name`" } },
+    { "name": "playbook_reply_none", "json": { "type": "playbook_reply", "session_id": 3 } },
     { "name": "run_refused_step", "json": { "type": "run_refused", "reason": "spawn_failed", "run_id": "0123456789ab", "step": "review", "detail": "not isolated: the project's folder is in no git repository" } }
   ]
 }

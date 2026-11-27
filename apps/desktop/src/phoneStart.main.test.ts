@@ -5,7 +5,7 @@
 //   state says otherwise, and it sends the one setting; nothing is sent before it is touched.
 // - The supervisor's `phone_started` (crates/kaava-ipc/fixtures/phone_start_msgs.json) makes the
 //   tab, "Started from phone (device)", and never takes the window's tab away; a Resume from the
-//   phone leaves the old tab "Before · ", as the PC's own Resume does.
+//   phone reuses the old tab, as the PC's own Resume does (decided 2026-11-27).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fixtures from '../../../crates/kaava-ipc/fixtures/phone_start_msgs.json';
 import { parseServerMsg } from './protocol';
@@ -100,11 +100,12 @@ describe('a tab started from the phone', () => {
     expect(tabs().length).toBe(3);
   });
 
-  it('resumed from the phone, it goes right after the old one, which is Before', async () => {
+  // Changed 2026-11-27 ("Resume reuses the tab"): this asserted ['S02', 'Before · S04', 'S08'].
+  it('resumed from the phone, it takes the old tab’s place; the tab shown stays shown', async () => {
     const ws = await app();
     ws.receive(server('phone_started_resume'));
-    expect(labels()).toEqual(['S02 · Claude Code', 'Before · S04 · Claude Code', 'S08 · Claude Code']);
-    expect(tabs()[2].querySelector('[data-from-phone]')!.getAttribute('title')).toBe('Started from phone (Test phone)');
+    expect(labels()).toEqual(['S02 · Claude Code', 'S08 · Claude Code']);
+    expect(tabs()[1].querySelector('[data-from-phone]')!.getAttribute('title')).toBe('Started from phone (Test phone)');
     expect(tabs()[0].getAttribute('aria-selected')).toBe('true');
   });
 });
