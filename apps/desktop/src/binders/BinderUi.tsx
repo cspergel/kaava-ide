@@ -205,6 +205,10 @@ export function BinderMenu({ store, actions, anchor, onClose, project, PathBox }
       {roots.length > 1 && sub('primary', 'Make primary', roots.slice(1), (r) => glue.makePrimary(store, project, r, () => onClose('done')))}
       {sub('claude', 'New Claude tab in', roots, (r) => done(() => actions.spawn('claude', false, r)))}
       {sub('shell', 'New terminal in', roots, (r) => done(() => actions.spawn('shell', false, r)))}
+      <div class="menu-sep" />
+      <button type="button" role="menuitem" class="menu-row" onClick={() => done(() => glue.close(store, project, anchor))}>
+        <span class="lbl">Close project</span>
+      </button>
       <Refused store={store} />
     </Popover>
   );
@@ -234,6 +238,9 @@ export function AllProjects({ store, actions, anchor, onClose }: Menu): JSX.Elem
           </button>
         ) : (
           <span class="row">
+            <button type="button" class="btn" onClick={() => (onClose('done'), glue.reopen(b.id))}>
+              Open
+            </button>
             <button type="button" class="btn btn-ghost" onClick={() => glue.forget(b.id)}>
               Forget
             </button>
@@ -346,5 +353,73 @@ export function MoveTo({ store, session, onClose }: { store: Store; session: Ses
         </div>
       )}
     </>
+  );
+}
+
+/** A tab's state in words, for the close popover ("Working", "Shell"). */
+const STATE_WORDS: Record<string, string> = { working: 'Working', needsYou: 'Needs you', idle: 'Idle', starting: 'Starting', done: 'Done', failed: 'Failed', ended: 'Ended' };
+
+/**
+ * Close project?, with live tabs (§2.6, PB7): it names them, Working ones first; Keep them running
+ * (the default: the project stays open, nothing is sent), End them and close, or Cancel.
+ */
+export function CloseBinder({ store, anchor, onClose, project }: Menu & { project: ProjectKey }): JSX.Element {
+  const live = glue.liveTabs(store, project);
+  const name = store.model.get(project)?.name ?? 'this project';
+  const states = store.status.value.sessions;
+  return (
+    <Popover anchor={anchor} role="dialog" label={`Close ${name}?`} class="bnd-close" trigger="binder" onClose={onClose}>
+      <h2>Close {name}?</h2>
+      <p class="hint">Running:</p>
+      <ul class="bnd-running">
+        {live.map((s) => (
+          <li key={s.id}>
+            <span class={`chip c${chipColour(s.chip)}`}>{s.chip}</span> {s.title} ({STATE_WORDS[states.get(s.id)?.state ?? 'idle'] ?? 'Running'})
+          </li>
+        ))}
+      </ul>
+      <span class="row">
+        <button type="button" class="btn btn-quiet" data-autofocus="" onClick={() => onClose('done')}>
+          Keep them running
+        </button>
+        <button type="button" class="btn" onClick={() => (onClose('done'), glue.endAndClose(store, project))}>
+          End them and close
+        </button>
+        <button type="button" class="btn btn-ghost" onClick={() => onClose('escape')}>
+          Cancel
+        </button>
+      </span>
+    </Popover>
+  );
+}
+
+/**
+ * Resume all (N) (PB8), offered once when a project reopens with ended Claude tabs: every
+ * conversation listed; one click resumes them one at a time, each through Phase 1's checks.
+ */
+export function ResumeAll({ store, anchor, onClose }: Menu): JSX.Element | null {
+  const ids = glue.offered();
+  const facts = store.sessions.value.filter((s) => ids.includes(s.id) && !s.alive);
+  if (facts.length === 0) return null;
+  return (
+    <Popover anchor={anchor} role="dialog" label="Resume all" class="bnd-close" trigger="resume-all" onClose={onClose}>
+      <h2>Resume {facts.length === 1 ? 'this conversation' : `these ${facts.length} conversations`}?</h2>
+      <ul class="bnd-running">
+        {facts.map((s) => (
+          <li key={s.id}>
+            <span class={`chip c${chipColour(s.chip)}`}>{s.chip}</span> {s.title}
+          </li>
+        ))}
+      </ul>
+      <p class="hint">One at a time. One open elsewhere is offered as a fork instead.</p>
+      <span class="row">
+        <button type="button" class="btn btn-quiet" data-autofocus="" onClick={() => (onClose('done'), glue.resumeAll(facts.map((s) => s.id)))}>
+          Resume all ({facts.length})
+        </button>
+        <button type="button" class="btn btn-ghost" onClick={() => onClose('escape')}>
+          Cancel
+        </button>
+      </span>
+    </Popover>
   );
 }

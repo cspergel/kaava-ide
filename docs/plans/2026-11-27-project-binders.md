@@ -444,6 +444,26 @@ As the radar (§5):
 
 **Mutants:** close ending tabs without the click; reopen starting `claude`; Resume all in parallel (two at once); a refusal stopping the rest; no flush before close. **Gate:** W4. **1 h.**
 
+**As built (lane W-C, Task 7):**
+- **Close project** is the row menu's last row.
+  - **No live tab:** the desktop sends `flush`, and on `flushed` it sends `set_binder_open false`. The supervisor flushes again itself (lane W-A).
+  - **With live tabs:** the CloseBinder popover names each tab by its chip, title and state, Working first. Keep them running has the focus and sends nothing. End them and close closes each tab as its close button does, then waits for them to end (`END_MS`, 5 s at most) and closes. One that doesn't end keeps the project open and says so.
+  - **On `binder_closed`:**
+    - another project is shown first;
+    - the binder's preset, split, tab shown and expanded row are kept (`closedLayouts`, saved under `binders[<id>]`);
+    - its tabs leave the desktop: detached, not killed.
+- **Open** is in All projects…: `set_binder_open true`. `binder_state` runs Phase 1's `planRestore` for that binder alone (`first: false`, no tab ids, nothing pending), in the restore mode chosen:
+  - its tabs are made in its project, in order, with its layout (`restoreLayout`);
+  - a shell is continued with `reopen`, 100 ms apart;
+  - a Claude tab comes back ended. The glue never carries out a plan's `spawn`.
+- **Resume all (N)** is offered once, as a popover over the strip when the reopened binder has ended Claude tabs, rather than a button in the strip: a strip button would have cost main bytes. It lists each conversation, and one click resumes them one at a time through Phase 1's `resume_check`. The next goes on that one's `resumed` or `resume_refused` (main.ts shows the refusal, a fork offered when it is live elsewhere), or after 10 s.
+- **W4's mark:** `kaava:reopen`, from the click on Open to the next frame after the tabs are made.
+- **Main JS 179.98 KB.** The main bundle gained only the host's five functions and one call, `told(m)`, for `flushed` and the Resume answers.
+- **Tests:** `binders.close.main.test.ts` (8) and `restore.test.ts` (2 scoped cases). 18 mutants: 17 killed. One is equivalent: `claude` put in the plan's `pending`, since the glue never spawns what a plan asks.
+- **Doubts for lane W-A:**
+  - at a relaunch, `state.tabs` and `sessions` should leave out a closed binder's tabs and sessions. Otherwise the first restore makes their tabs, or drops (kills) their restored sessions;
+  - the desktop's `save_layout` no longer lists a closed binder's tabs, and the supervisor should keep their rows for the reopen.
+
 ### Task 8: Several folders in one Claude; Mission Control and the Build Map chip
 **Files:** the tab's ⋯ menu (`state/store.ts`, `ui/TerminalStrip.tsx`: Give this session the project's other folders…), `state/composeLogic.ts` (the `/add-dir` lines as a composer fill), `ui/MissionControl.tsx` (one row per binder, a sub-line per other root with a plan), `ui/Header.tsx` (`PlanChip` from the primary root); tests.
 **Built:** PB11's composer fill (offered for a linked, Idle Claude tab in a binder of more than one root; nothing sent until Enter); PB13's Mission Control grouping.

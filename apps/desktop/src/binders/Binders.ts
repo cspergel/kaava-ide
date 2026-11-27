@@ -12,7 +12,8 @@
 //   `binder:<id>`: its parked split, preset, last tab shown and expanded state move with it, once.
 import type { ClientMsg, SessionId, SessionInfo } from '../protocol';
 import { paneOf, removePaneAt, type Split } from '../split';
-import type { Layout, Store } from '../state/store';
+import type { Layout, Rect, SessionFacts, Store } from '../state/store';
+import { planRestore } from '../restore';
 import type { LayoutRecord } from '../state/persist';
 import { folderKey, type ProjectKey } from '../state/projects';
 import { BinderModel, binderKey, layoutEntries, rootIndex, rootName, saveLayouts, type BinderLayout } from './model';
@@ -20,7 +21,7 @@ import { bindersMsg, parseBindersMsg, type BindersClientMsg, type BinderRecord, 
 
 /** A tab as main.ts keeps it, as far as binders need it. */
 export interface HostTab {
-  view: { info: SessionInfo };
+  view: { info: SessionInfo; pause(): void; stream(): void };
   project: ProjectKey;
   orphan: boolean;
 }
@@ -41,6 +42,16 @@ export interface Host<T extends HostTab = HostTab> {
   syncSessions(): void;
   /** Remove from split: the pane's session runs on, the other panes stay. */
   removePane(pane: number): void;
+  /** A tab for a session (reopen); its project from its binder. */
+  createTab(info: SessionInfo): T;
+  /** A tab out of the desktop, its session left as it is (close). */
+  removeTab(tab: T): void;
+  /** A tab closed as its close button does: a live session ended (End them and close). */
+  closeTab(tab: T): void;
+  /** A kept layout brought back, its tabs made (reopen). */
+  restoreLayout(record: LayoutRecord): void;
+  /** A project row clicked. */
+  openProject(key: ProjectKey): void;
 }
 
 /** How long a welcome waits for the first `binders` and `membership` (then goes on by folder). */
@@ -117,6 +128,12 @@ function apply(h: Host, m: BindersServerMsg): void {
       model.setMembership(m.entries, !seen.membership);
       seen.membership = true;
       break;
+    case 'binder_state':
+      reopened(h, m);
+      return;
+    case 'binder_closed':
+      closed(h, m.id);
+      return;
     default:
       answered(m);
       return;
@@ -375,4 +392,182 @@ export function takeAnyway(): void {
 export function forget(id: string): void {
   refusal.value = null;
   host?.send(bindersMsg.forget(id));
+}
+
+// ---- Close and reopen (Task 7; §2.6, PB7, PB8). ----
+
+/** How long End them and close waits for the tabs it ended (then the project stays open, and says so). */
+export const END_MS = 5000;
+/** How long Resume all waits for one conversation's answer before it goes on to the next. */
+export const RESUME_MS = 10000;
+
+/** The live tabs of a project, Working ones first (risk 9: the popover names them in that order). */
+export function liveTabs(store: Store, project: ProjectKey): SessionFacts[] {
+  const states = store.status.peek().sessions;
+  const working = (s: SessionFacts): number => Number(states.get(s.id)?.state === 'working');
+  return store.sessions.peek().filter((s) => s.project === project && s.alive).sort((a, b) => working(b) - working(a));
+}
+
+/** The binder being closed (its tabs' project then), between the flush and `binder_closed`. */
+let closing: { id: string; key: ProjectKey } | null = null;
+
+/** Close project (PB7): with no live tab, closed at once; with some, asked first (CloseBinder). */
+export function close(store: Store, project: ProjectKey, anchor: Rect): void {
+  const b = model.byKey(project);
+  if (!host || !b) return;
+  if (liveTabs(store, project).length === 0) closeNow(b.id, project);
+  else store.overlay.value = { kind: 'part', part: 'CloseBinder', anchor, project };
+}
+
+/** End them and close: each live tab ended as a tab close would; the project closed once they have. */
+export function endAndClose(store: Store, project: ProjectKey): void {
+  const h = host;
+  const b = model.byKey(project);
+  if (!h || !b) return;
+  const live = liveTabs(store, project);
+  for (const s of live) {
+    const t = h.order.find((x) => x.view.info.session_id === s.id);
+    if (t) h.closeTab(t);
+  }
+  const ended = (): boolean => !store.sessions.peek().some((s) => s.project === project && s.alive);
+  if (ended()) return closeNow(b.id, project);
+  let stop = (): void => undefined;
+  const timer = setTimeout(() => {
+    stop();
+    refusal.value = { reason: 'live_tab' };
+  }, END_MS);
+  stop = store.sessions.subscribe(() => {
+    if (!ended()) return;
+    clearTimeout(timer);
+    queueMicrotask(() => stop());
+    closeNow(b.id, project);
+  });
+}
+
+/** Flushed first (each screen the latest), then closed (`flushed` → `set_binder_open false`). */
+function closeNow(id: string, key: ProjectKey): void {
+  if (!host) return;
+  closing = { id, key };
+  host.send({ type: 'flush' });
+}
+
+/** Messages main.ts takes itself, told here too: the flush answered, a Resume's answer. */
+export function told(m: { type: string; from?: SessionId; session_id?: SessionId }): void {
+  if (m.type === 'flushed' && closing && host) host.send(bindersMsg.setOpen(closing.id, false));
+  if ((m.type === 'resumed' && m.from === resuming) || (m.type === 'resume_refused' && m.session_id === resuming)) resumeNext();
+}
+
+/** `binder_closed`: its tabs leave the desktop (their sessions are the supervisor's, kept for a reopen), its layout kept. */
+function closed(h: Host, id: string): void {
+  const b = model.binders.get(id);
+  const keys = new Set([closing?.id === id ? closing.key : '', b ? binderKey(b) : ''].filter(Boolean));
+  closing = null;
+  const tabs = h.order.filter((t) => keys.has(t.project) || model.members.get(t.view.info.session_id)?.binder_id === id);
+  const key = tabs[0]?.project ?? [...keys][0];
+  if (key === undefined) return;
+  // Another project is shown first: the closing one's split is parked, and kept from there.
+  if (h.store.current.peek() === key) {
+    const other = h.store.projects.peek().find((p) => p.key !== key);
+    if (other) h.openProject(other.key);
+  }
+  const s = h.parked.get(key);
+  const keyOf = (t: HostTab): string | undefined => t.view.info.key;
+  const panes = s?.panes.map(keyOf);
+  const own: BinderLayout = {};
+  const preset = h.presets.get(key);
+  if (preset) own.preset = preset;
+  if (s && panes && panes.every((k) => k !== undefined)) own.split = { arrangement: s.arrangement, panes: panes as string[], typing: s.typing, locked: [...s.locked] };
+  const shown = tabs.find((t) => t.view.info.session_id === h.store.model.lastShown(key));
+  if (shown && keyOf(shown)) own.shown = keyOf(shown);
+  if (expanded.has(key)) own.expanded = true;
+  closedLayouts.set(id, own);
+  h.presets.delete(key);
+  h.parked.delete(key);
+  for (const t of tabs) {
+    model.members.delete(t.view.info.session_id);
+    h.send({ type: 'detach', session_id: t.view.info.session_id });
+    h.removeTab(t);
+  }
+  if (b) b.open = false;
+  publish(h);
+}
+
+/** When the reopen was clicked (W4: `kaava:reopen`, to the first tab drawn). */
+let reopenAt = 0;
+
+/** Open, in All projects… (PB8): the supervisor answers with the binder's restorable tabs. */
+export function reopen(id: string): void {
+  if (!host) return;
+  reopenAt = performance.now();
+  host.send(bindersMsg.setOpen(id, true));
+}
+
+/** The reopened binder's Claude tabs, ended, each waiting for its Resume (PB8). */
+let offer: { project: ProjectKey; sessions: SessionId[] } | null = null;
+
+/** The offer's sessions (the ResumeAll popover lists them). */
+export const offered = (): readonly SessionId[] => offer?.sessions ?? [];
+
+/**
+ * `binder_state` (§2.6): Phase 1's restore for that binder alone. Its tabs come back in order (no
+ * Claude started: a Claude tab comes back ended, with its Resume), its layout with them; a shell
+ * is continued under its saved screen (`reopen`) as at a launch, in the restore mode chosen.
+ */
+function reopened(h: Host, m: Extract<BindersServerMsg, { type: 'binder_state' }>): void {
+  const b = model.binders.get(m.id);
+  if (b) {
+    b.open = true;
+    bindAll(h);
+  }
+  for (const s of m.sessions) model.members.set(s.session_id, { session_id: s.session_id, binder_id: m.id, via: 'tab' });
+  const plan = planRestore({ first: false, tabIds: [], sessions: m.sessions, pending: [], saved: { mode: h.store.restoreMode.peek() ?? 'tabs', tabs: m.tabs } });
+  const tabs = plan.create.map((s) => h.createTab(s));
+  for (const id of plan.drop ?? []) h.send({ type: 'kill', session_id: id });
+  const own = closedLayouts.get(m.id) ?? {};
+  closedLayouts.delete(m.id);
+  if (own.expanded && tabs[0]) expanded.add(tabs[0].project);
+  if (tabs.length > 0) h.restoreLayout({ v: 1, preset: own.preset ?? h.store.layout.peek(), split: own.split ?? null, shown: own.shown ?? tabs[0].view.info.key ?? null });
+  else if (b) h.openProject(binderKey(b));
+  for (const id of plan.attach) {
+    const t = h.order.find((x) => x.view.info.session_id === id);
+    if (!t) continue;
+    if (h.isShown(t)) {
+      h.send({ type: 'attach', session_id: id });
+      t.view.stream();
+    } else {
+      h.send({ type: 'pause', session_id: id });
+      t.view.pause();
+    }
+  }
+  (plan.fresh ?? []).forEach((f, i) => setTimeout(() => h.send({ type: 'reopen', session_id: f.replaces }), i * 100));
+  const ended = tabs.filter((t) => t.view.info.program === 'claude' && !t.view.info.alive).map((t) => t.view.info.session_id);
+  offer = ended.length > 0 && tabs[0] ? { project: tabs[0].project, sessions: ended } : null;
+  publish(h);
+  // Resume all (N), offered once: one confirmed click that lists each conversation (PB8).
+  if (offer) {
+    const r = document.querySelector('#strip')?.getBoundingClientRect();
+    h.store.overlay.value = { kind: 'part', part: 'ResumeAll', anchor: r ? { top: r.top, bottom: r.bottom, left: r.left, right: r.right } : { top: 80, bottom: 80, left: 300, right: 300 }, project: offer.project };
+  }
+  const at = reopenAt;
+  requestAnimationFrame(() => performance.measure('kaava:reopen', { start: at, end: performance.now(), detail: { tabs: tabs.length } }));
+}
+
+/** Resume all: one at a time, each through Phase 1's checks (`resume_check`); a refusal is said on its tab and the rest go on. */
+let queue: SessionId[] = [];
+let resuming: SessionId | null = null;
+let resumeTimer: ReturnType<typeof setTimeout> | undefined;
+
+export function resumeAll(sessions: readonly SessionId[]): void {
+  if (!host || resuming !== null) return;
+  offer = null;
+  queue = [...sessions];
+  resumeNext();
+}
+
+function resumeNext(): void {
+  clearTimeout(resumeTimer);
+  resuming = queue.shift() ?? null;
+  if (resuming === null || !host) return;
+  host.send({ type: 'resume_check', session_id: resuming });
+  resumeTimer = setTimeout(resumeNext, RESUME_MS);
 }

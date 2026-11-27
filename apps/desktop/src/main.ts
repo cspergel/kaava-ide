@@ -1785,6 +1785,7 @@ function afterWelcome(): void {
 }
 
 function onServer(m: ServerMsg): void {
+  bindersChunk?.told(m); // a close's flush, Resume all's answers
   switch (m.type) {
     case 'welcome':
       features = m.features ?? [];
@@ -2119,7 +2120,7 @@ const sendUsage = (feature: string, m: ClientMsg): void => {
 };
 
 /** What the binders' chunk is lent (binders/Binders.ts `Host`). */
-const bindersHost = { store, send, order, parked, presets, activate, isShown, filterTabs, syncSessions, removePane: leavePane };
+const bindersHost = { store, send, order, parked, presets, activate, isShown, filterTabs, syncSessions, removePane: leavePane, createTab, removeTab, closeTab, restoreLayout, openProject };
 
 const actions: Actions = {
   showTour: () => tour.run(),

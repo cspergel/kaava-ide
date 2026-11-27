@@ -275,7 +275,7 @@ export type Overlay =
   /** Customize → Usage: exact limits, ceilings and thresholds (StatuslineSheet, the `usage` chunk). */
   | { kind: 'usageSheet'; anchor: Rect | null }
   /** One of the project binders' parts (binders/BinderUi.tsx): a row's menu, All projects…, a close or a reopen. */
-  | { kind: 'part'; part: 'BinderMenu' | 'AllProjects'; anchor: Rect; project?: ProjectKey };
+  | { kind: 'part'; part: 'BinderMenu' | 'AllProjects' | 'CloseBinder' | 'ResumeAll'; anchor: Rect; project?: ProjectKey };
 
 export const EMPTY_VIEW: StatusView = {
   current: null, sessions: new Map(), rows: [], pill: '', bell: 0,

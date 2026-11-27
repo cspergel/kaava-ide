@@ -138,7 +138,7 @@ describe("the row's menu", () => {
     const ws = await boot();
     rightClick(row('binder:shop'));
     await waitFor(menu, 'menu');
-    expect([...menu()!.querySelectorAll('[role="menuitem"] .lbl')].map((l) => l.textContent)).toEqual(['Add folder to project…', 'Rename…', 'Remove folder', 'Make primary', 'New Claude tab in', 'New terminal in']);
+    expect([...menu()!.querySelectorAll('[role="menuitem"] .lbl')].map((l) => l.textContent)).toEqual(['Add folder to project…', 'Rename…', 'Remove folder', 'Make primary', 'New Claude tab in', 'New terminal in', 'Close project']);
     item('Add folder to project…')!.click();
     const input = menu()!.querySelector<HTMLInputElement>('input[aria-label="Folder to open as a project"]')!;
     input.value = NOTES;

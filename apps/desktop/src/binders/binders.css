@@ -19,3 +19,8 @@
 .bnd-all-row { display: flex; align-items: center; gap: var(--k-space-3); }
 .bnd-all-txt { flex: 1; min-width: 0; display: grid; }
 .bnd-all-txt .hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bnd-close { width: min(380px, calc(100vw - 32px)); padding: var(--k-space-3); display: grid; gap: var(--k-space-2); }
+.bnd-close h2 { margin: 0; font-size: inherit; }
+.bnd-close p { margin: 0; }
+.bnd-close .row { display: flex; flex-wrap: wrap; gap: var(--k-space-2); }
+.bnd-running { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--k-space-1); }
