@@ -29,6 +29,14 @@ export function bannerFor(book: Collisions, me: SessionId): Banner | null {
   return b;
 }
 
+/**
+ * The pair each session's banner showed last, and the file it named first: kept while they still
+ * collide at the strongest level, so a banner doesn't hop between equal pairs (or files) with every
+ * edit (gate X1: an edit a second in a shared pool changed every banner, rail line and tooltip
+ * about twice a second; a banner that keeps its pair is static until something it says changes).
+ */
+const shown = new Map<SessionId, { key: string; file: string | undefined }>();
+
 function makeBanner(book: Collisions, me: SessionId): Banner | null {
   const pairs = new Map<string, Collision[]>();
   for (const c of book.values()) {
@@ -38,11 +46,16 @@ function makeBanner(book: Collisions, me: SessionId): Banner | null {
     if (list) list.push(c);
     else pairs.set(key, [c]);
   }
-  if (pairs.size === 0) return null;
-  const groups = [...pairs.values()].map((g) => g.sort((a, b) => RANK[a.level] - RANK[b.level] || a.id.localeCompare(b.id)));
+  if (pairs.size === 0) {
+    shown.delete(me);
+    return null;
+  }
+  const last = shown.get(me);
+  const groups = [...pairs].map(([key, g]) => ({ key, g: g.sort((a, b) => RANK[a.level] - RANK[b.level] || a.id.localeCompare(b.id)) }));
   const latest = (g: Collision[]): number => Math.max(...g.flatMap((c) => c.files.flatMap((f) => f.by.map((b) => b.at))), 0);
-  groups.sort((a, b) => RANK[a[0].level] - RANK[b[0].level] || latest(b) - latest(a) || a[0].id.localeCompare(b[0].id));
-  const g = groups[0];
+  // The strongest evidence first; of equal ones, the pair shown last, then the latest.
+  groups.sort((a, b) => RANK[a.g[0].level] - RANK[b.g[0].level] || Number(b.key === last?.key) - Number(a.key === last?.key) || latest(b.g) - latest(a.g) || a.g[0].id.localeCompare(b.g[0].id));
+  const { key, g } = groups[0];
   const head = g[0];
   const files: CollisionFile[] = [];
   const seen = new Set<string>();
@@ -50,6 +63,10 @@ function makeBanner(book: Collisions, me: SessionId): Banner | null {
     seen.add(f.path.toUpperCase());
     files.push(f);
   }
+  // The same pair names the same file first while it is still listed.
+  const at = key === last?.key ? files.findIndex((f) => f.path.toUpperCase() === last.file) : -1;
+  if (at > 0) files.unshift(...files.splice(at, 1));
+  shown.set(me, { key, file: files[0]?.path.toUpperCase() });
   return {
     ids: g.map((c) => c.id),
     level: head.level as Banner['level'],

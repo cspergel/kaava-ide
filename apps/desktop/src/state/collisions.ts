@@ -124,8 +124,21 @@ export function applyCollision(book: Collisions, m: Extract<CollisionServerMsg, 
   }
   const { type: _type, ...c } = m;
   const old = book.get(c.id);
-  if (old && JSON.stringify(old) === JSON.stringify(c)) return book;
+  if (old && sameCollision(old, c)) return book;
   return new Map(book).set(c.id, c);
+}
+
+/**
+ * Whether two collisions say the same, field by field (gate X1: a JSON compare of both, about 7 KB
+ * each, for every message; one that changed, nearly all of them, differs at its first edit time).
+ */
+function sameCollision(a: Collision, b: Collision): boolean {
+  const same = <T>(x: readonly T[], y: readonly T[], eq: (p: T, q: T) => boolean): boolean => x.length === y.length && x.every((v, i) => eq(v, y[i]));
+  return (
+    a.level === b.level && a.worktree === b.worktree && a.other_worktree === b.other_worktree && a.more === b.more && a.since === b.since && a.dirty === b.dirty &&
+    same(a.sessions, b.sessions, (p, q) => p === q) &&
+    same(a.files, b.files, (f, g) => f.path === g.path && same(f.by, g.by, (p, q) => p.session_id === q.session_id && p.child === q.child && p.at === q.at))
+  );
 }
 
 // ---- Pacing (the Spy's A1 lesson: every store write re-lays out what reads it). ----

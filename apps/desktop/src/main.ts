@@ -1027,6 +1027,7 @@ function show(tab: Tab, before: readonly Tab[], clicked: number, measure: string
     t.button.setAttribute('aria-selected', String(t === tab));
   }
   layoutPanes();
+  if (strips?.size) syncStrips(); // a banner that changed while its pane was hidden (collisionStrip.ts)
   for (const t of shown) setActivity(t, false);
   store.model.setShown(tab.project, tab.view.info.session_id);
   if (store.current.peek() !== tab.project) enterProject(tab.project);
