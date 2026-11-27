@@ -6,6 +6,7 @@
 // Accessible by default: every state is a word, never a colour or a glyph alone (the glyphs are
 // aria-hidden); tap targets are at least 44 px; the channel's state is a live region; no motion.
 import type { ComponentChildren } from 'preact';
+import { useLayoutEffect, useRef } from 'preact/hooks';
 import { linkWords, type PhoneSession, type WorkspaceView } from '../model';
 import type { Phone } from '../phone';
 import type { Summary } from '../summary';
@@ -186,6 +187,9 @@ const reviewable = (s: PhoneSession, v: WorkspaceView): boolean =>
   v.features.includes('review') && s.program === 'claude' && (s.state === 'done' || s.state === 'failed' || s.state === 'ended' || !s.alive);
 
 function SessionScreen({ phone, s, v }: { phone: Phone; s: PhoneSession; v: WorkspaceView }) {
+  // A new screen: its heading takes the focus, so a screen reader starts there.
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => heading.current?.focus(), [s.id]);
   const banner = phone.model.bannerOf(s.id);
   const reviewing = phone.reviewing.value === s.id;
   const peeking = phone.peeking.value === s.id;
@@ -196,7 +200,7 @@ function SessionScreen({ phone, s, v }: { phone: Phone; s: PhoneSession; v: Work
       <button type="button" class="back" onClick={() => phone.back()}>
         ‹ Workspace
       </button>
-      <h2 id="s-title">
+      <h2 id="s-title" tabIndex={-1} ref={heading}>
         {s.projectName} · {s.tab}
         {s.title ? ` ${s.title}` : ''}
       </h2>

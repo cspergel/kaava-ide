@@ -96,6 +96,7 @@ describe("a session's screen", () => {
     render(<App phone={r.phone} />, root);
     $$('button.row')[1].click(); // App · S02, Done
     expect($('.session h2')!.textContent).toBe('App · S02 Fixing the lint errors');
+    expect(document.activeElement).toBe($('.session h2')); // a screen reader starts at its heading
     expect($('.session .state')!.textContent).toContain('Done · 14:00');
     expect($('.banner h3')!.textContent).toBe('Possible collision.');
     expect($$('.session button').map((b) => b.textContent)).not.toContain('Approve'); // actions are Task 9's
