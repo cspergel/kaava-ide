@@ -198,6 +198,19 @@ mod tests {
         assert!(other.read().unwrap().events.is_empty(), "another conversation's records are never events");
     }
 
+    /// `transcript` through the seam finds a conversation's file in its project folder by its id,
+    /// and nothing for an id with no file.
+    #[test]
+    fn the_seams_transcript_is_found_by_its_id() {
+        let home = tempfile::tempdir().unwrap();
+        let (cwd, id) = (r"C:\work\shop", "475f712f-ca6b-429a-b5e9-acf779222fa9");
+        let want = home.path().join("projects").join(super::super::folder::encode(cwd)).join(format!("{id}.jsonl"));
+        touch(&want);
+        fs::write(&want, format!("{{\"sessionId\":\"{id}\",\"cwd\":\"C:\\\\work\\\\shop\"}}\n")).unwrap();
+        assert_eq!(CLAUDE.transcript(home.path(), id, Some(cwd)), Some(want));
+        assert_eq!(CLAUDE.transcript(home.path(), "2488c0af-87b6-4c99-9c91-69d76b18fc88", Some(cwd)), None);
+    }
+
     /// What the Spy may read: the transcript's project folder, and the conversation's own
     /// `subagents/` in it (never a folder of another conversation's).
     #[test]
