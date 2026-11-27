@@ -26,7 +26,10 @@
 //! - **At the process's end:** one last read, every unfinished child `lost`, the watches stopped.
 //!   The last state is kept for connections that watch later.
 //! - **The files its agents write** ([`Touched`]), lead and children, go to the collision radar
-//!   ([`SpyWatch::on_touch`]): no read of its own, the same records.
+//!   ([`SpyWatch::on_touch`]): no read of its own, the same records. How far each session is read
+//!   ([`SpyWatch::read_through`]: behind from a notice until the read after it is handed over to
+//!   the hooks) and each pass that hands reads over ([`SpyWatch::on_read`]) let the radar judge a
+//!   disk change only once the edit call that may explain it is in.
 //! - **Their usage** (the quota forecaster's), lead and children, goes to the usage reader
 //!   ([`SpyWatch::on_usage`]): the same reads, the usage-only parse of the tail.
 //! - **Their build and test runs** (the Spy plan, Task 11), lead and children, go to the checks'
@@ -488,6 +491,10 @@ struct Tracked {
     /// Its last [`WAITS_KEPT`] messages, each with how long it waited in the supervisor: from the
     /// first change notice in it to the pass that sent it ([`SpyWatch::waits`]).
     waits: std::collections::VecDeque<(Duration, SpyState)>,
+    /// The start (Unix ms) of its last read whose records are handed over (0: none yet), and of a
+    /// read in this pass whose records are not yet: [`SpyWatch::read_through`].
+    read_ms: u64,
+    reading_ms: Option<u64>,
 }
 
 /// Messages kept per session with their waits (tests: A3 judged by the supervisor's own clock).
@@ -495,11 +502,30 @@ const WAITS_KEPT: usize = 8;
 
 impl Tracked {
     fn new(reader: Reader) -> Self {
-        Self { reader, watches: Vec::new(), tree: None, due: Some(Instant::now()), hint: hint::ALL, poll_at: None, send_at: None, last_read: None, last_sent: None, sent: None, ending: None, look_until: None, noticed: Some(Instant::now()), unsent_since: None, waits: Default::default() }
+        Self { reader, watches: Vec::new(), tree: None, due: Some(Instant::now()), hint: hint::ALL, poll_at: None, send_at: None, last_read: None, last_sent: None, sent: None, ending: None, look_until: None, noticed: Some(Instant::now()), unsent_since: None, waits: Default::default(), read_ms: 0, reading_ms: None }
     }
 
     fn next(&self) -> Option<Instant> {
         [self.due, self.poll_at, self.send_at].into_iter().flatten().min()
+    }
+
+    /// See [`SpyWatch::read_through`].
+    fn read_through(&self) -> Option<u64> {
+        let watched = self.tree.is_some() || !self.watches.is_empty();
+        let behind = self.reading_ms.is_some() || self.noticed.is_some() || self.due.is_some() || !watched;
+        behind.then_some(self.read_ms)
+    }
+}
+
+/// The reads of a pass are handed over (their records told to the hooks): each session's read
+/// counts in [`SpyWatch::read_through`] from now on.
+fn handed_over(st: &mut State, read: &[SessionId]) {
+    for id in read {
+        if let Some(t) = st.tracked.get_mut(id)
+            && let Some(ms) = t.reading_ms.take()
+        {
+            t.read_ms = ms;
+        }
     }
 }
 
@@ -544,6 +570,9 @@ pub type PromptHook = Arc<dyn Fn(SessionId, Vec<super::tail::Prompt>) + Send + S
 /// Told the build and test runs each session's agents started or ended, in order (outside the
 /// watch's lock): the checks' book (the Spy plan, Task 11).
 pub type CheckHook = Arc<dyn Fn(SessionId, Vec<crate::checks::Run>) + Send + Sync>;
+/// Told that a pass read some sessions' files and handed their records to the other hooks (outside
+/// the watch's lock, after them): the collision radar, whose L2 judgement may wait for it.
+pub type ReadHook = Arc<dyn Fn() + Send + Sync>;
 
 /// The thread that reads linked sessions' files as they change (see the module docs).
 pub struct SpyWatch {
@@ -555,6 +584,7 @@ pub struct SpyWatch {
     on_usage: Mutex<Option<UsageHook>>,
     on_prompt: Mutex<Option<PromptHook>>,
     on_checks: Mutex<Option<CheckHook>>,
+    on_read: std::sync::OnceLock<ReadHook>,
     /// The folder watches (`ReadDirectoryChangesW`, named changes), made on first use. Added and
     /// removed only outside `state`'s lock: its thread takes that lock to tell a change.
     fs: std::sync::OnceLock<Arc<FsWatcher>>,
@@ -562,7 +592,7 @@ pub struct SpyWatch {
 
 impl SpyWatch {
     pub fn new(report: Report) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::default(), wake: Condvar::new(), report, on_edit: Mutex::default(), on_touch: Mutex::default(), on_usage: Mutex::default(), on_prompt: Mutex::default(), on_checks: Mutex::default(), fs: std::sync::OnceLock::new() })
+        Arc::new(Self { state: Mutex::default(), wake: Condvar::new(), report, on_edit: Mutex::default(), on_touch: Mutex::default(), on_usage: Mutex::default(), on_prompt: Mutex::default(), on_checks: Mutex::default(), on_read: std::sync::OnceLock::new(), fs: std::sync::OnceLock::new() })
     }
 
     /// From now on, `hook` is told each file the sessions' edit calls name.
@@ -588,6 +618,22 @@ impl SpyWatch {
     /// From now on, `hook` is told the build and test runs each session's agents start or end.
     pub fn on_checks(&self, hook: CheckHook) {
         *self.on_checks.lock().unwrap() = Some(hook);
+    }
+
+    /// From now on, `hook` is told each pass that read files, once their records are handed over
+    /// (the radar's: [`Self::read_through`] may have moved). Set once.
+    pub fn on_read(&self, hook: ReadHook) {
+        let _ = self.on_read.set(hook);
+    }
+
+    /// How far the Spy has read each of `ids`' files (the collision radar's L2 judgement waits for
+    /// it): `None` when every change its notices named is read and its records handed over (or the
+    /// session isn't followed), else `Some(t)`: every record written before `t` (Unix ms, the start
+    /// of its last read handed over; 0 if none) is handed over, and more may wait. A tab with
+    /// nothing watched yet can't be told of a change, so it is never `None`.
+    pub fn read_through(&self, ids: &[SessionId]) -> Vec<Option<u64>> {
+        let st = self.state.lock().unwrap();
+        ids.iter().map(|id| st.tracked.get(id).and_then(Tracked::read_through)).collect()
     }
 
     /// Spies on tab `id`'s conversation `conversation` from now on (a new conversation replaces
@@ -705,8 +751,10 @@ impl SpyWatch {
                 return;
             }
             let now = Instant::now();
+            let now_ms = clock::now_ms();
             let mut out = Vec::new();
             let mut gone = Vec::new();
+            let mut read_now: Vec<SessionId> = Vec::new();
             let mut dropped: Vec<((PathBuf, Watch), DirWatch)> = Vec::new();
             let mut edits = Vec::new();
             let mut touches = Vec::new();
@@ -729,6 +777,8 @@ impl SpyWatch {
                         t.unsent_since.get_or_insert(n);
                     }
                     t.last_read = Some(now);
+                    t.reading_ms = Some(now_ms);
+                    read_now.push(id);
                     refreshes += 1;
                     // What the watch named, only: a lead's call reads the lead, a child's the
                     // subagents' folder. Nothing named (a look, a fact): everything.
@@ -802,7 +852,7 @@ impl SpyWatch {
                 }
             }
             let (add, remove) = trees_wanted(&mut st);
-            if !out.is_empty() || !dropped.is_empty() || !ended.is_empty() || !edits.is_empty() || !touches.is_empty() || !usage.is_empty() || !prompts.is_empty() || !runs.is_empty() || !add.is_empty() || !remove.is_empty() {
+            if !out.is_empty() || !dropped.is_empty() || !ended.is_empty() || !edits.is_empty() || !touches.is_empty() || !usage.is_empty() || !prompts.is_empty() || !runs.is_empty() || !add.is_empty() || !remove.is_empty() || (!read_now.is_empty() && self.on_read.get().is_some()) {
                 drop(st);
                 // Watches are dropped, added and removed outside the lock: a watch's thread takes it
                 // to notify.
@@ -865,6 +915,7 @@ impl SpyWatch {
                     }
                 }
                 st = self.state.lock().unwrap();
+                handed_over(&mut st, &read_now);
                 for (dir, w, folder) in added {
                     let now = Instant::now();
                     let Some(w) = w else {
@@ -881,8 +932,16 @@ impl SpyWatch {
                     }
                     st.trees.insert(dir, (w, folder));
                 }
+                if !read_now.is_empty()
+                    && let Some(hook) = self.on_read.get().cloned()
+                {
+                    drop(st);
+                    hook();
+                    st = self.state.lock().unwrap();
+                }
                 continue;
             }
+            handed_over(&mut st, &read_now);
             let now = Instant::now();
             let next = st.tracked.values().filter_map(Tracked::next).min();
             if next.is_some_and(|n| n <= now) {
@@ -1065,6 +1124,16 @@ impl SpyHub {
         self.watch.on_checks(hook);
     }
 
+    /// See [`SpyWatch::on_read`].
+    pub fn on_read(&self, hook: ReadHook) {
+        self.watch.on_read(hook);
+    }
+
+    /// See [`SpyWatch::read_through`].
+    pub fn read_through(&self, ids: &[SessionId]) -> Vec<Option<u64>> {
+        self.watch.read_through(ids)
+    }
+
     /// Tab `id`'s process ended.
     pub fn ended(&self, id: SessionId) {
         if self.tabs.lock().unwrap().remove(&id).is_some() {
@@ -1196,6 +1265,33 @@ mod tests {
         assert_eq!(t.due, Some(now + MINOR_EVERY), "a child's calls: once every MINOR_EVERY");
         assert!(mark(&mut t, now + Duration::from_millis(20), hint::META), "a meta file brings it forward");
         assert_eq!(t.due, Some(now + COALESCE));
+    }
+
+    /// How far the Spy has read, for the radar: behind from a notice until the read that follows
+    /// it is handed over (its records told to the hooks), not merely done; then caught up. A tab
+    /// with nothing watched is never caught up (no notice can come for it).
+    #[test]
+    fn a_read_counts_once_it_is_handed_over() {
+        let mut st = State::default();
+        let mut t = Tracked::new(Reader::new(Path::new("C:\\none"), "c", None, None));
+        assert_eq!(t.read_through(), Some(0), "a new tab: behind, nothing read");
+        (t.due, t.noticed, t.tree) = (None, None, Some(PathBuf::from("C:\\none")));
+        assert_eq!(t.read_through(), None, "watched, nothing noticed: caught up");
+        let now = Instant::now();
+        mark(&mut t, now, hint::CHILD);
+        assert_eq!(t.read_through(), Some(0), "a notice not read yet");
+        // The run loop's read: due and noticed taken, the read's start kept until its hand-over.
+        (t.due, t.noticed, t.reading_ms) = (None, None, Some(5_000));
+        assert_eq!(t.read_through(), Some(0), "read but not handed over: its calls aren't the radar's yet");
+        st.tracked.insert(2, t);
+        handed_over(&mut st, &[2]);
+        assert_eq!(st.tracked[&2].read_through(), None);
+        assert_eq!(st.tracked[&2].read_ms, 5_000);
+        mark(st.tracked.get_mut(&2).unwrap(), now, hint::LEAD);
+        assert_eq!(st.tracked[&2].read_through(), Some(5_000), "behind again: read through its last read's start");
+        st.tracked.get_mut(&2).unwrap().tree = None;
+        (st.tracked.get_mut(&2).unwrap().due, st.tracked.get_mut(&2).unwrap().noticed) = (None, None);
+        assert_eq!(st.tracked[&2].read_through(), Some(5_000), "nothing watched: never caught up");
     }
 
     /// The folder watch's filter: a tracked conversation's lead, meta files and subagent

@@ -14,6 +14,11 @@
 //! [`RUN_EVERY`] (2 a second), judges disk changes when due, and sends the `collisions` messages
 //! (only what changed) to the connections that watch them. No timer runs while nothing is due: an
 //! idle radar with a collision up never wakes (gate X2).
+//!
+//! A disk change is judged only once the Spy has read past it ([`disk`]): the thread asks the Spy
+//! how far it has read the sessions the change waits on ([`Radar::on_spy`]), outside its lock, and
+//! a change held for it is looked at again when the Spy next hands over a read
+//! ([`Radar::spy_read`], nothing but an atomic load while no change waits) or at its bound.
 
 pub mod disk;
 pub mod index;
@@ -24,7 +29,10 @@ pub mod status;
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Condvar, Mutex, MutexGuard, Weak},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -48,6 +56,9 @@ pub const PROMPT_WINDOW: u64 = 1_000;
 
 /// Asks the repo hub for a prompt status of the worktree at a root ([`Radar::on_prompt`]).
 pub type PromptHook = Arc<dyn Fn(&str) + Send + Sync>;
+/// Asks the Spy how far it has read each session's records (`SpyWatch::read_through`, in order;
+/// see [`disk::ReadThrough`]).
+pub type SpyHook = Arc<dyn Fn(&[SessionId]) -> Vec<Option<u64>> + Send + Sync>;
 
 /// A collided file's change, to look at [`PROMPT_SETTLE`] after it.
 #[derive(Debug, Clone)]
@@ -83,6 +94,10 @@ struct State {
     checks: Vec<PromptCheck>,
     /// Prompt statuses asked for (tests' counter).
     prompts: u64,
+    /// The Spy handed over a read while a change was held for it: judge again.
+    reread: bool,
+    /// The Spy asked how far it has read (tests' counter).
+    spy_asks: u64,
     listeners: Vec<Arc<Backlog>>,
     /// Something changed since the last run.
     changed: bool,
@@ -104,11 +119,21 @@ pub struct Radar {
     /// The wall clock (Unix ms): the real one, or a test's.
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
     on_prompt: std::sync::OnceLock<PromptHook>,
+    on_spy: std::sync::OnceLock<SpyHook>,
+    /// A change is held for the Spy (or its thread is asking it): the Spy's reads are to be told.
+    awaiting: AtomicBool,
 }
 
 impl Default for Radar {
     fn default() -> Self {
-        Self { state: Mutex::default(), wake: Condvar::new(), clock: Box::new(crate::agents::claude::clock::now_ms), on_prompt: std::sync::OnceLock::new() }
+        Self {
+            state: Mutex::default(),
+            wake: Condvar::new(),
+            clock: Box::new(crate::agents::claude::clock::now_ms),
+            on_prompt: std::sync::OnceLock::new(),
+            on_spy: std::sync::OnceLock::new(),
+            awaiting: AtomicBool::new(false),
+        }
     }
 }
 
@@ -181,7 +206,7 @@ impl Radar {
     }
 
     /// The repo watcher saw `rel` (relative to the worktree at `root`) change: one hash lookup, and
-    /// a judgement [`disk::SETTLE`] later if it is a touched file.
+    /// a judgement [`disk::SETTLE`] later (or once the Spy has read past it) if it is a touched file.
     pub fn disk_changed(self: &Arc<Self>, root: &str, rel: &str) {
         let now = (self.clock)();
         let mut st = self.lock();
@@ -208,6 +233,29 @@ impl Radar {
     /// Prompt statuses asked for (tests).
     pub fn prompts(&self) -> u64 {
         self.lock().prompts
+    }
+
+    /// From now on, `hook` tells how far the Spy has read each session's records: a disk change
+    /// is judged only past them (see [`disk`]). Set once. Without it every session counts as read.
+    pub fn on_spy(&self, hook: SpyHook) {
+        let _ = self.on_spy.set(hook);
+    }
+
+    /// The Spy handed over a read (`SpyWatch::on_read`): a change held for it is judged again. While
+    /// none is, an atomic load and nothing else (no lock, no wake).
+    pub fn spy_read(&self) {
+        if !self.awaiting.load(Ordering::SeqCst) {
+            return;
+        }
+        self.lock().reread = true;
+        self.wake.notify_one();
+    }
+
+    /// Disk changes judged, made L2 candidates, held for the Spy, and judged at their bound with
+    /// the Spy still behind; and the Spy asked how far it has read (tests).
+    pub fn disk_counts(&self) -> (u64, u64, u64, u64, u64) {
+        let st = self.lock();
+        (st.disk.judged, st.disk.candidates, st.disk.held, st.disk.bounded, st.spy_asks)
     }
 
     /// Claude tab `session` started; `isolated`: as `claude --worktree` (its own copy from now on).
@@ -336,12 +384,29 @@ fn run(me: &Weak<Radar>) {
         }
         let now = (radar.clock)();
         let wall = Instant::now();
-        // Disk changes due: judged now (a disk note is a change).
-        if st.disk.next().is_some_and(|d| d <= now) {
+        // Disk changes due, or held ones the Spy may have read past since: judged now if it has
+        // (a disk note is a change). The Spy is asked outside the lock.
+        let retry = std::mem::take(&mut st.reread) && st.disk.waiting();
+        if retry || st.disk.next().is_some_and(|d| d <= now) {
+            let ids = st.disk.awaited(&st.index, now);
+            let mut read: HashMap<SessionId, Option<u64>> = HashMap::new();
+            if let Some(hook) = radar.on_spy.get().filter(|_| !ids.is_empty()) {
+                // Set first: a read handed over while the Spy is asked is told (`spy_read`).
+                radar.awaiting.store(true, Ordering::SeqCst);
+                drop(st);
+                let got = hook(&ids);
+                st = radar.lock();
+                if st.stop {
+                    return;
+                }
+                st.spy_asks += 1;
+                read = ids.into_iter().zip(got).collect();
+            }
             let State { index, disk, .. } = &mut *st;
-            if disk.settle(index, now) {
+            if disk.settle(index, now, &|s| read.get(&s).copied().flatten()) {
                 st.changed = true;
             }
+            radar.awaiting.store(st.disk.waiting(), Ordering::SeqCst);
         }
         while st.expiries.first().is_some_and(|&e| e <= now) {
             st.expiries.pop_first();
@@ -369,6 +434,9 @@ fn run(me: &Weak<Radar>) {
         }
         if let Some(d) = st.disk.next() {
             soon(Duration::from_millis(d.saturating_sub(now)));
+        }
+        if st.reread && st.disk.waiting() {
+            soon(Duration::ZERO);
         }
         if let Some(&e) = st.expiries.first() {
             soon(Duration::from_millis(e.saturating_sub(now)));
@@ -619,10 +687,10 @@ mod tests {
         radar.stop();
     }
 
-    /// A session's own write is never left as L2 when the Spy reads its edit call late (more than
-    /// SETTLE after the write: the `edits` and `review` loads' false "changed while ② worked"
-    /// banners): the change judged unexplained, then the call that explains it read, and the
-    /// banner goes, with no status needed. A call far from the change explains nothing.
+    /// The backstop, for a change judged with no Spy to wait for (none wired, or past its BOUND):
+    /// a session's own write is never left as L2 when its edit call is read after the judgement.
+    /// The change judged unexplained, then the call that explains it read, and the banner goes,
+    /// with no status needed. A call far from the change explains nothing.
     #[test]
     fn a_late_edit_call_takes_its_own_write_back_from_l2() {
         let (radar, now, b) = world();
@@ -639,7 +707,7 @@ mod tests {
         radar.activity(2, Some("idle"));
         radar.activity(2, Some("busy"));
         let ServerMsg::Collision { id, level, .. } = until(&b, |m| matches!(m, ServerMsg::Collision { .. })) else { unreachable!() };
-        assert_eq!(level, CollisionLevel::ChangedUnder, "the false banner, as the old code left it");
+        assert_eq!(level, CollisionLevel::ChangedUnder, "the false banner, with no Spy to wait for");
         // A call of it long after the write explains nothing: still up.
         radar.touched(2, &edit(r"C:\Repo\src\a.rs", "t3", 1_000_000 + 10_000), 0);
         std::thread::sleep(Duration::from_millis(700));
@@ -648,6 +716,191 @@ mod tests {
         radar.touched(2, &edit(r"C:\Repo\src\a.rs", "t2", 999_950), 0);
         let m = until(&b, |m| matches!(m, ServerMsg::CollisionCleared { .. }));
         assert_eq!(m, ServerMsg::CollisionCleared { id, reason: ClearReason::Clean });
+        radar.stop();
+    }
+
+    /// A fake Spy: how far it has read each session (`None`: all of it), and how often it was asked.
+    type FakeSpy = Arc<Mutex<(HashMap<SessionId, Option<u64>>, u64)>>;
+
+    fn fake_spy(radar: &Arc<Radar>) -> FakeSpy {
+        let spy: FakeSpy = Arc::default();
+        let s = Arc::clone(&spy);
+        radar.on_spy(Arc::new(move |ids: &[SessionId]| {
+            let mut s = s.lock().unwrap();
+            s.1 += 1;
+            ids.iter().map(|id| s.0.get(id).copied().flatten()).collect()
+        }));
+        spy
+    }
+
+    /// Waits (at most 3 s) until `pred` holds over the radar's disk counts (judged, candidates,
+    /// held, bounded, Spy asked).
+    fn until_disk(radar: &Radar, pred: impl Fn((u64, u64, u64, u64, u64)) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !pred(radar.disk_counts()) {
+            assert!(Instant::now() < deadline, "timed out: {:?}", radar.disk_counts());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Sessions 2 and 3 in the shared copy, 3 busy; 2 (whose lead is idle while its subagent
+    /// edits, as `review`'s load has it) edited `src\a.rs` at 900 000.
+    fn pair(radar: &Arc<Radar>, two: &str) {
+        for s in [2, 3] {
+            radar.claude_tab(s, false);
+            radar.linked(s, Some(r"C:\Repo"));
+        }
+        radar.activity(2, Some(two));
+        radar.activity(3, Some("busy"));
+        radar.touched(2, &edit(r"C:\Repo\src\a.rs", "t1", 900_000), 0);
+    }
+
+    /// The false L2 fixed (the `edits` and `review` loads' "changed while ② worked" banners): a
+    /// session's own write whose edit call the Spy reads late is judged only once the Spy has
+    /// handed that call over, and so is never shown, not even briefly. A read that began after the
+    /// change but before the window's end isn't past it.
+    #[test]
+    fn a_sessions_own_write_read_late_by_the_spy_shows_no_banner() {
+        let (radar, now, b) = world();
+        let spy = fake_spy(&radar);
+        pair(&radar, "idle");
+        // 2's subagent writes a.rs again; the Spy's last read of 2 began before it.
+        spy.lock().unwrap().0.insert(2, Some(999_000));
+        now.store(1_000_000, Ordering::SeqCst);
+        radar.disk_changed(r"C:\Repo", r"src\a.rs");
+        now.store(1_000_000 + disk::SETTLE, Ordering::SeqCst);
+        radar.activity(3, Some("idle"));
+        radar.activity(3, Some("busy")); // a poke: the thread looks at what is due
+        until_disk(&radar, |c| c.2 == 1);
+        // A read of 2 that began 500 ms after the change, still with more to read: held.
+        spy.lock().unwrap().0.insert(2, Some(1_000_500));
+        let asked = radar.disk_counts().4;
+        radar.spy_read();
+        until_disk(&radar, |c| c.4 > asked);
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(radar.disk_counts().0, 0, "judged before the Spy read past the change");
+        // The Spy hands the call over (its record 50 ms before the write), then says so.
+        radar.touched(2, &edit(r"C:\Repo\src\a.rs", "t2", 999_950), 0);
+        spy.lock().unwrap().0.insert(2, None);
+        radar.spy_read();
+        until_disk(&radar, |c| c.0 == 1);
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(radar.disk_counts(), (1, 0, 1, 0, asked + 2));
+        let sent = b.take_control();
+        assert!(sent.iter().all(|t| !t.contains("changed_under")), "a banner was shown: {sent:?}");
+        radar.stop();
+    }
+
+    /// Genuine L2 keeps its latency. Another program's write (the user's editor, a formatter, a
+    /// checkout) with the Spy caught up is judged at SETTLE (2.1 s, was 2.5); with the Spy behind
+    /// on the working session, as soon as it has read past the change, not at the bound.
+    #[test]
+    fn a_genuine_outside_change_is_l2_within_its_budget() {
+        let (radar, now, b) = world();
+        let spy = fake_spy(&radar);
+        pair(&radar, "busy");
+        now.store(1_000_000, Ordering::SeqCst);
+        radar.disk_changed(r"C:\Repo", r"src\a.rs");
+        now.store(1_000_000 + 2_100, Ordering::SeqCst);
+        radar.activity(3, Some("idle"));
+        let m = until(&b, |m| matches!(m, ServerMsg::Collision { .. }));
+        let ServerMsg::Collision { id, level, sessions, .. } = m else { unreachable!() };
+        assert_eq!((level, sessions.as_slice()), (CollisionLevel::ChangedUnder, &[2, 3][..]));
+        assert_eq!(radar.disk_counts().2, 0, "held with the Spy caught up");
+        // Committed (clean), then changed again by another program while 3 works and the Spy is
+        // behind on 3's busy transcript: held, then L2 once a read that began past the window is in.
+        radar.status(r"C:\Repo", GIT, 1_000_000 + 2_200, Some("# branch.head main\n"));
+        until(&b, |m| matches!(m, ServerMsg::CollisionCleared { .. }));
+        radar.activity(3, Some("busy"));
+        radar.touched(2, &edit(r"C:\Repo\src\a.rs", "t5", 1_010_000), 0);
+        spy.lock().unwrap().0.insert(3, Some(1_019_000));
+        now.store(1_020_000, Ordering::SeqCst);
+        radar.disk_changed(r"C:\Repo", r"src\a.rs");
+        now.store(1_020_000 + disk::SETTLE, Ordering::SeqCst);
+        radar.activity(2, Some("idle"));
+        until_disk(&radar, |c| c.2 == 1);
+        spy.lock().unwrap().0.insert(3, Some(1_020_000 + disk::WINDOW + 50));
+        radar.spy_read();
+        let m = until(&b, |m| matches!(m, ServerMsg::Collision { .. }));
+        assert!(matches!(m, ServerMsg::Collision { id: ref again, level: CollisionLevel::ChangedUnder, .. } if *again == id), "{m:?}");
+        assert_eq!(radar.disk_counts().3, 0, "judged at the bound");
+        radar.stop();
+    }
+
+    /// A session whose transcript the Spy stops reading (it never hands a read over) holds the
+    /// judgement until BOUND after the change, and no longer.
+    #[test]
+    fn a_spy_that_stops_reading_holds_the_judgement_to_its_bound() {
+        let (radar, now, b) = world();
+        let spy = fake_spy(&radar);
+        pair(&radar, "busy");
+        spy.lock().unwrap().0.insert(3, Some(0));
+        now.store(1_000_000, Ordering::SeqCst);
+        radar.disk_changed(r"C:\Repo", r"src\a.rs");
+        now.store(1_000_000 + disk::SETTLE, Ordering::SeqCst);
+        radar.activity(2, Some("idle"));
+        until_disk(&radar, |c| c.2 == 1);
+        assert_eq!(radar.lock().disk.next(), Some(1_000_000 + disk::BOUND), "its one timer: the bound");
+        now.store(1_000_000 + disk::BOUND - 1, Ordering::SeqCst);
+        let asked = radar.disk_counts().4;
+        radar.spy_read();
+        until_disk(&radar, |c| c.4 > asked);
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(b.take_control().iter().all(|t| !t.contains("changed_under")), "judged before the bound");
+        now.store(1_000_000 + disk::BOUND, Ordering::SeqCst);
+        radar.activity(2, Some("busy"));
+        let m = until(&b, |m| matches!(m, ServerMsg::Collision { .. }));
+        assert!(matches!(m, ServerMsg::Collision { level: CollisionLevel::ChangedUnder, .. }), "{m:?}");
+        assert_eq!(radar.disk_counts().3, 1, "judged at its bound with the Spy behind");
+        radar.stop();
+    }
+
+    /// No idle cost: the Spy's reads wake the radar only while a change is held for them; a held
+    /// change arms its bound and nothing else (no polling); with nothing pending, no timer at all.
+    #[test]
+    fn the_spys_reads_cost_nothing_while_no_change_waits() {
+        let (radar, now, _b) = world();
+        let spy = fake_spy(&radar);
+        pair(&radar, "busy");
+        let settled = |radar: &Arc<Radar>| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let w = radar.counts().1;
+                std::thread::sleep(Duration::from_millis(300));
+                if radar.counts().1 == w {
+                    return w;
+                }
+                assert!(Instant::now() < deadline, "the thread never settled");
+            }
+        };
+        let w = settled(&radar);
+        for _ in 0..200 {
+            radar.spy_read();
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!((radar.counts().1, spy.lock().unwrap().1), (w, 0), "a Spy read woke the radar with nothing pending");
+        // A change held for the Spy: one wake per Spy read, none in between.
+        spy.lock().unwrap().0.insert(3, Some(0));
+        now.store(1_000_000, Ordering::SeqCst);
+        radar.disk_changed(r"C:\Repo", r"src\a.rs");
+        now.store(1_000_000 + disk::SETTLE, Ordering::SeqCst);
+        radar.activity(2, Some("idle"));
+        until_disk(&radar, |c| c.2 == 1);
+        let w = settled(&radar);
+        std::thread::sleep(Duration::from_millis(1_000));
+        assert_eq!(radar.counts().1, w, "the thread polled while a change was held");
+        // Judged (the Spy read past it): nothing pending, no timer, and the Spy's reads cost nothing.
+        spy.lock().unwrap().0.insert(3, None);
+        radar.spy_read();
+        until_disk(&radar, |c| c.0 == 1);
+        assert_eq!(radar.lock().disk.next(), None);
+        let w = settled(&radar);
+        let asked = spy.lock().unwrap().1;
+        for _ in 0..200 {
+            radar.spy_read();
+        }
+        std::thread::sleep(Duration::from_millis(1_000));
+        assert_eq!((radar.counts().1, spy.lock().unwrap().1), (w, asked), "a wake or a Spy ask with nothing pending");
         radar.stop();
     }
 

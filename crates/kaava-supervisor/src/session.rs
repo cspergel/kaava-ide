@@ -2061,6 +2061,16 @@ impl LinkHub {
                     r.touched(id, &touches, claude_agent::clock::now_ms());
                 }
             }));
+            // A disk change is judged once the Spy has read past it (the radar's L2): how far it
+            // has, and each read it hands over.
+            let feed = Arc::downgrade(&radar);
+            spy.on_read(Arc::new(move || {
+                if let Some(r) = feed.upgrade() {
+                    r.spy_read();
+                }
+            }));
+            let reader = Arc::downgrade(&spy);
+            radar.on_spy(Arc::new(move |ids: &[kaava_ipc::SessionId]| reader.upgrade().map_or_else(|| vec![None; ids.len()], |s| s.read_through(ids))));
             // The composer's receipts (M1.2): the prompts the Spy reads, matched to what was typed.
             let receipts = claude_agent::receipts::Receipts::new();
             let said = Arc::downgrade(&receipts);

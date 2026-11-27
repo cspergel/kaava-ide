@@ -4,12 +4,14 @@
 use std::{
     io::Write,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use kaava_supervisor::{
     agents::claude::{
-        folder,
-        spy_watch::{Reader, Touched},
+        clock, folder,
+        spy_watch::{Reader, SpyWatch, Touched},
         tail,
     },
     radar::Radar,
@@ -137,6 +139,70 @@ fn the_reader_tells_the_lead_and_child_edits_and_their_results() {
     let got = r.take_touches();
     assert_eq!(got[0], Touched::Restarted { child: None });
     assert!(matches!(&got[1], Touched::Edit { id: Some(id), .. } if id == "t9"));
+}
+
+/// The Spy's side of the radar's L2 judgement: how far it has read a session's files.
+/// - Caught up (`None`) once its first read is handed over, and while nothing changes: a quiet
+///   session holds no judgement, and no read is told.
+/// - A change noticed but not yet read: `Some(t)`, `t` before the write.
+/// - The read's edit calls reach the touch hook while it still says `Some`: a read counts only
+///   once handed over, so the radar never takes it as done before its calls are in. Then the read
+///   hook, then `None`.
+#[test]
+fn the_spy_says_how_far_it_has_read() {
+    let w = Scratch::new();
+    let wd = w.cwd.clone();
+    let child = w.child("c1");
+    append(&w.lead(), &call("t0", "Read", serde_json::json!({"file_path": "x.rs"}), &wd));
+    let spy = SpyWatch::new(Box::new(|_, _| {}));
+    // What the hooks were told, in order: a touch (with how far the Spy said it had read then),
+    // or a read handed over.
+    type Log = Arc<Mutex<Vec<(&'static str, Option<u64>)>>>;
+    let log: Log = Arc::default();
+    {
+        let (log, me) = (Arc::clone(&log), Arc::downgrade(&spy));
+        spy.on_touch(Arc::new(move |id, _| {
+            let r = me.upgrade().unwrap().read_through(&[id])[0];
+            log.lock().unwrap().push(("touch", r));
+        }));
+    }
+    {
+        let log = Arc::clone(&log);
+        spy.on_read(Arc::new(move || log.lock().unwrap().push(("read", None))));
+    }
+    assert_eq!(spy.read_through(&[2]), [None], "a session not followed holds nothing");
+    spy.follow(2, &w.claude, G, Some(wd.clone()), None);
+    let wait = |what: &str, pred: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !pred() {
+            assert!(Instant::now() < deadline, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    wait("caught up", &|| spy.read_through(&[2]) == [None]);
+    std::thread::sleep(Duration::from_millis(400));
+    let told = log.lock().unwrap().len();
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!((spy.read_through(&[2]), log.lock().unwrap().len()), (vec![None], told), "a quiet session: caught up, nothing told");
+    // A subagent's edit call, written now (it is read no sooner than a debounce later).
+    let wrote = clock::now_ms();
+    append(&child, &call("t1", "Edit", serde_json::json!({"file_path": "src/a.rs"}), &wd));
+    wait("the change noticed", &|| spy.read_through(&[2])[0].is_some());
+    let t = spy.read_through(&[2])[0].unwrap();
+    assert!(t <= wrote, "read through {t}, past the write at {wrote}");
+    // Said from the notice on, not only while the read runs: the read comes a debounce (100 ms)
+    // after the notice, so 40 ms on it still says so and nothing is told yet.
+    std::thread::sleep(Duration::from_millis(40));
+    assert!(spy.read_through(&[2])[0].is_some() && !log.lock().unwrap()[told..].iter().any(|(k, _)| *k == "touch"), "behind only while the read ran");
+    wait("the edit call told", &|| log.lock().unwrap()[told..].iter().any(|(k, _)| *k == "touch"));
+    wait("the read handed over", &|| log.lock().unwrap()[told..].iter().any(|(k, _)| *k == "read"));
+    let after: Vec<_> = log.lock().unwrap()[told..].to_vec();
+    let touch = after.iter().position(|(k, _)| *k == "touch").unwrap();
+    assert!(after[touch].1.is_some(), "caught up before its edit call was handed over: {after:?}");
+    assert!(after[touch..].iter().any(|(k, _)| *k == "read"), "the read told before its touches: {after:?}");
+    // A second notice of the same write may come after the read: one more read, then caught up.
+    wait("caught up again", &|| spy.read_through(&[2]) == [None]);
+    spy.stop();
 }
 
 /// The radar's index from those touches: one file, both agents of the session, keyed in the

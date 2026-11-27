@@ -304,6 +304,15 @@ const CARD_RESIZES = `(() => {
   return 0;
 })()`;
 
+/** Counts the collision strips put up and taken down from now: each one refits a shown terminal. */
+const STRIP_FLASHES = `(() => {
+  const c = { up: 0, down: 0 };
+  window.__uiPerfStrips = c;
+  const strip = (n) => n.nodeType === 1 && n.classList.contains('collision-strip');
+  new MutationObserver((ms) => { for (const m of ms) { for (const n of m.addedNodes) if (strip(n)) c.up++; for (const n of m.removedNodes) if (strip(n)) c.down++; } }).observe(document.body, { subtree: true, childList: true });
+  return 0;
+})()`;
+
 async function window10s(page, seconds) {
   await page.evaluate(RAF_COUNTER);
   const marks0 = await page.evaluate(MARK_COUNTS);
@@ -781,6 +790,8 @@ async function drive(kase, out, f) {
     // The Spy's cases: how often a rail card changed its size over the sample (each change moves
     // every card under it, so the rail is laid out and repainted whole), from a ResizeObserver on the cards.
     if (kase in SPY_CASES) await page.evaluate(CARD_RESIZES);
+    // And the collision strips that came and went over it (a banner that flashes is a refit each way).
+    if (kase in SPY_CASES) await page.evaluate(STRIP_FLASHES);
     // --profile FILE: the page's JavaScript CPU profile over the sample (a .cpuprofile, for DevTools).
     if (f.profile) {
       await page.call('Profiler.enable');
@@ -840,6 +851,12 @@ async function drive(kase, out, f) {
       // usage meter's text, the tabs shown Working and idle.
       Object.assign(result, await page.evaluate(SHOWN_FACTS));
       M[`${g}.banners`] = result.banners;
+      const strips = await page.evaluate('window.__uiPerfStrips ?? null');
+      result.stripsUp = strips?.up ?? null;
+      result.stripsDown = strips?.down ?? null;
+      result.fits = (marks1['kaava:fit'] ?? 0) - (marks0['kaava:fit'] ?? 0);
+      M[`${g}.stripsUp`] = result.stripsUp;
+      M[`${g}.fits`] = result.fits;
     } else if (kase in SPLIT_CASES || kase === 'floodone') {
       M[`${kase}.ui`] = ui?.cpuPct;
       M[`${kase}.supervisor`] = sup?.cpuPct;
