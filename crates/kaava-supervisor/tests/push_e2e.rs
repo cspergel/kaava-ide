@@ -186,7 +186,7 @@ async fn triggers_reach_ntfy_with_minimal_words_and_nothing_else() {
     let (child, ep) = start(&state, &fake, &claude);
 
     let mut c = Client::connect_raw(ep.port).await;
-    c.send(&ClientMsg::Hello { token: ep.token.clone() }).await;
+    c.send(&ClientMsg::Hello { token: ep.token.clone(), role: None }).await;
     let ServerMsg::Welcome { features, .. } = c.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await else { unreachable!() };
     assert!(features.iter().any(|f| f == FEATURE_PUSH) && features.iter().any(|f| f == FEATURE_TRIGGERS), "{features:?}");
     c.send(&ClientMsg::WatchSignals).await;

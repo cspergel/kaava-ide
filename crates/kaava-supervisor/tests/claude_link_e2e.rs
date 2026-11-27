@@ -95,7 +95,7 @@ impl World {
 
 async fn connect(ep: &Endpoint) -> Client {
     let mut c = Client::connect_raw(ep.port).await;
-    c.send(&ClientMsg::Hello { token: ep.token.clone() }).await;
+    c.send(&ClientMsg::Hello { token: ep.token.clone(), role: None }).await;
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { features, .. }) => assert!(features.iter().any(|f| f == FEATURE_AGENT_LINK), "{features:?}"),
         other => panic!("expected welcome, got {other:?}"),

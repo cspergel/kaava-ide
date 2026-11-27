@@ -82,7 +82,7 @@ async fn start() -> Server {
 async fn wrong_token_gets_unauthorized_and_is_disconnected() {
     let srv = start().await;
     let mut c = Client::connect_raw(srv.port).await;
-    c.send(&ClientMsg::Hello { token: "nope".into() }).await;
+    c.send(&ClientMsg::Hello { token: "nope".into(), role: None }).await;
     match c.next().await {
         Frame::Msg(ServerMsg::Error { message }) => assert_eq!(message, "unauthorized"),
         other => panic!("expected an unauthorized error, got {other:?}"),
@@ -1675,7 +1675,7 @@ async fn browser_pages_other_than_the_kaava_webview_are_refused() {
     }
     for origin in [Some("http://tauri.localhost"), Some("https://tauri.localhost"), Some("tauri://localhost"), None] {
         let mut c = Client::try_connect(srv.port, origin).await.unwrap_or_else(|e| panic!("{origin:?}: {e}"));
-        c.send(&ClientMsg::Hello { token: TOKEN.into() }).await;
+        c.send(&ClientMsg::Hello { token: TOKEN.into(), role: None }).await;
         c.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await;
     }
 }
@@ -1734,7 +1734,7 @@ async fn only_so_many_clients_may_be_waiting_to_authenticate() {
     let deadline = Instant::now() + T;
     loop {
         if let Ok(mut c) = Client::try_connect(srv.port, None).await {
-            c.send(&ClientMsg::Hello { token: TOKEN.into() }).await;
+            c.send(&ClientMsg::Hello { token: TOKEN.into(), role: None }).await;
             c.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await;
             break;
         }
@@ -1934,7 +1934,7 @@ async fn the_usage_messages_are_served_while_the_usage_service_runs() {
     manager.start_usage(kaava_supervisor::usage::service::Config::system(Some(dir.path().join("claude")), Some(dir.path().join("statusline")), None));
     let srv = start_with_manager(TOKEN, ServerConfig::default(), manager).await;
     let mut c = Client::connect_raw(srv.port).await;
-    c.send(&ClientMsg::Hello { token: TOKEN.into() }).await;
+    c.send(&ClientMsg::Hello { token: TOKEN.into(), role: None }).await;
     let ServerMsg::Welcome { features, .. } = c.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await else { unreachable!() };
     assert_eq!(features.last().map(String::as_str), Some(kaava_ipc::FEATURE_USAGE), "appended after the last entry: {features:?}");
     c.send(&ClientMsg::WatchUsage).await;

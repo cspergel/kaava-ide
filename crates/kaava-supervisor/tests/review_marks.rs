@@ -250,7 +250,7 @@ impl World {
 
 async fn connect(ep: &Endpoint) -> Client {
     let mut c = Client::connect_raw(ep.port).await;
-    c.send(&ClientMsg::Hello { token: ep.token.clone() }).await;
+    c.send(&ClientMsg::Hello { token: ep.token.clone(), role: None }).await;
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { features, .. }) => assert!(features.iter().any(|f| f == FEATURE_REVIEW), "{features:?}"),
         other => panic!("expected welcome, got {other:?}"),
@@ -310,7 +310,7 @@ async fn a_tab_is_unreviewed_then_reviewed_then_unreviewed_after_a_new_turn_and_
     assert_eq!(reviewed, None, "never approved");
     assert!(since.is_some(), "a transcript no Approve covers is unreviewed");
 
-    r.send(&ClientMsg::ReviewApprove { session_id: id }).await;
+    r.send(&ClientMsg::ReviewApprove { session_id: id, seen_to: None }).await;
     let ServerMsg::Reviewed { at, .. } = r.expect(|m| matches!(m, ServerMsg::Reviewed { session_id, .. } if *session_id == id)).await else { unreachable!() };
     assert_eq!(mark(&mut r, id, |a, _| a.is_some()).await, (Some(at), None), "Approve: reviewed, nothing after it");
 

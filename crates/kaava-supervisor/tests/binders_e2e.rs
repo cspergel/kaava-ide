@@ -59,7 +59,7 @@ async fn start(state: &Path) -> Server {
 /// A connection, and whether its welcome listed the feature.
 async fn connect(port: u16) -> (Client, bool) {
     let mut c = Client::connect_raw(port).await;
-    c.send(&ClientMsg::Hello { token: TOKEN.into() }).await;
+    c.send(&ClientMsg::Hello { token: TOKEN.into(), role: None }).await;
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { features, .. }) => (c, features.iter().any(|f| f == kaava_ipc::FEATURE_BINDERS)),
         other => panic!("expected welcome, got {other:?}"),

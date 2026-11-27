@@ -53,3 +53,9 @@ pub use binders::{BinderInfo, BinderRefusal, BinderRootInfo, BinderVia, FEATURE_
 // Push channels and the trigger feed (their own block: the phone companion plan, Part 1).
 pub mod push;
 pub use push::{FEATURE_PUSH, FEATURE_TRIGGERS, MAX_PUSH_URL, PushChannel, PushEdit, PushKeySlot, PushKind, PushLast, PushLevel, PushState, TriggerKind};
+// The phone companion's supervisor side and its channel (their own block: the phone companion plan,
+// §2.9 and §4).
+pub mod bridge;
+pub use bridge::{
+    ActRefusal, BRIDGE_STATE_CLIENT, BasedKind, BasedOn, ComposeRefusal, FEATURE_BRIDGE_ROLE, FEATURE_REMOTE_LINK, MAX_ACT_ID, MAX_REMOTE_LINK, NOT_ALLOWED_FOR_ROLE, PHONE_PROTOCOL, PcState, PhoneMsg, PhoneRefusal, PhoneServerMsg, REFUSED_BY_PC, ReviewRefusal, Role, Rule, Transport,
+};

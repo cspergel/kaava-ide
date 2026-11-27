@@ -1,0 +1,37 @@
+{
+  "client": [
+    { "name": "hello_bridge",           "json": { "type": "hello", "token": "t0k", "role": "bridge" } },
+    { "name": "review_approve_seen_to", "json": { "type": "review_approve", "session_id": 2, "seen_to": 1764166800000 } },
+    { "name": "compose_from_phone",     "json": { "type": "compose", "id": "phone-1", "to": [2], "text": "Please run the tests again", "hold": true } }
+  ],
+  "server": [
+    { "name": "review_refused_stale",   "json": { "type": "review_refused", "session_id": 2, "reason": "stale" } },
+    { "name": "review_refused_unknown", "json": { "type": "review_refused", "session_id": 9, "reason": "unknown" } },
+    { "name": "remote_link",            "json": { "type": "remote_link", "session_id": 3, "url": "https://claude.ai/code/session_01AbCdEfGhIjKlMnOpQrStUv" } },
+    { "name": "error_not_allowed",      "json": { "type": "error", "message": "not allowed for this role" } },
+    { "name": "error_refused_by_pc",    "json": { "type": "error", "message": "the PC refused this" } }
+  ],
+  "remote_link_cases": [
+    { "url": "https://claude.ai/code/session_01AbC", "ok": true },
+    { "url": "HTTPS://Claude.AI/code/s?x=1", "ok": true },
+    { "url": "http://claude.ai/code/s", "ok": false },
+    { "url": "https://claude.ai.example.com/code/s", "ok": false },
+    { "url": "https://evil@claude.ai/code/s", "ok": false },
+    { "url": "https://claude.ai:8443/code/s", "ok": false },
+    { "url": "https://claude.ai/chat/s", "ok": false },
+    { "url": "https://claude.ai/code/", "ok": false },
+    { "url": "https://claude.ai/code/../settings", "ok": false },
+    { "url": "https://claude.ai/code/s x", "ok": false }
+  ],
+  "compose_rule_cases": [
+    { "to": [2], "text": "run the tests", "hold": true, "refused": null },
+    { "to": [2], "text": "tests: 3/4 passed, #2 failed!", "hold": true, "refused": null },
+    { "to": [], "text": "hi", "hold": true, "refused": "one_recipient" },
+    { "to": [2, 3], "text": "hi", "hold": true, "refused": "one_recipient" },
+    { "to": [2], "text": "hi", "hold": false, "refused": "must_hold" },
+    { "to": [2], "text": "/clear", "hold": true, "refused": "command" },
+    { "to": [2], "text": "!ls", "hold": true, "refused": "command" },
+    { "to": [2], "text": "#remember this", "hold": true, "refused": "command" },
+    { "to": [2], "text": "  \n/compact", "hold": true, "refused": "command" }
+  ]
+}

@@ -471,7 +471,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
         // before any other message is looked at.
         let authed = match source.next().await {
             Some(Ok(Message::Text(t))) => {
-                matches!(serde_json::from_str::<ClientMsg>(t.as_str()), Ok(ClientMsg::Hello { token: got }) if token_matches(&got, &shared.token))
+                matches!(serde_json::from_str::<ClientMsg>(t.as_str()), Ok(ClientMsg::Hello { token: got, .. }) if token_matches(&got, &shared.token))
             }
             _ => false,
         };
@@ -905,7 +905,7 @@ impl Conn {
             ClientMsg::WatchRepo { path } => self.shared.repos.watch(&self.backlog, &path).map_err(|e| anyhow!("watch_repo: {e}"))?,
             ClientMsg::UnwatchRepo { path } => self.shared.repos.unwatch(&self.backlog, &path),
             // The review (FEATURE_REVIEW; review/): Approve writes one row and runs no git.
-            ClientMsg::ReviewApprove { session_id } => {
+            ClientMsg::ReviewApprove { session_id, seen_to: _ } => {
                 self.store()?;
                 let (manager, backlog, hub) = (Arc::clone(manager), Arc::clone(&self.backlog), Arc::clone(&self.shared.reviews));
                 tokio::spawn(async move {

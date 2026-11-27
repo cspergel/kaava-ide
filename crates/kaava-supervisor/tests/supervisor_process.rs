@@ -485,7 +485,7 @@ async fn stop_refuses_a_listener_that_does_not_welcome_the_token() {
         assert!(err.contains("did not accept"), "{reply:?}: {err}");
         assert!(!err.contains("stopped"), "{reply:?}: {err}");
         let sent = server.await.unwrap();
-        let hello = serde_json::to_string(&ClientMsg::Hello { token: ep.token.clone() }).unwrap();
+        let hello = serde_json::to_string(&ClientMsg::Hello { token: ep.token.clone(), role: None }).unwrap();
         assert_eq!(sent, [hello], "{reply:?}: stop may only say hello to an unwelcoming listener");
     }
 }

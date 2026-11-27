@@ -229,7 +229,7 @@ async fn stop(state_dir: &Path) -> Result<()> {
     // The handshake is bounded too: a listener that never answers must not hang `stop`.
     let hello = tokio::time::timeout(HELLO_WAIT, async {
         let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{}", ep.port)).await.context("connect to the supervisor")?;
-        ws.send(Message::Text(serde_json::to_string(&ClientMsg::Hello { token: ep.token.clone() })?.into())).await?;
+        ws.send(Message::Text(serde_json::to_string(&ClientMsg::Hello { token: ep.token.clone(), role: None })?.into())).await?;
         while let Some(frame) = ws.next().await {
             if let Message::Text(t) = frame? {
                 let welcomed = matches!(serde_json::from_str(t.as_str()), Ok(ServerMsg::Welcome { .. }));
