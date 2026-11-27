@@ -952,6 +952,14 @@ impl Conn {
             // state thread; the frame writer checks them again at each write.
             ClientMsg::TimelineKeeps { path } => self.timeline_keeps(path, None)?,
             ClientMsg::SetTimelineKeeps { path, agents, shells } => self.timeline_keeps(path, Some((agents, shells)))?,
+            // Project binders (their plan, §4; FEATURE_BINDERS, not listed yet: Task 4 wires these).
+            ClientMsg::WatchBinders
+            | ClientMsg::SaveBinder { .. }
+            | ClientMsg::SetBinderOpen { .. }
+            | ClientMsg::MoveTab { .. }
+            | ClientMsg::ForgetBinder { .. }
+            | ClientMsg::WatchWorktrees { .. }
+            | ClientMsg::UnwatchWorktrees { .. } => bail!("binders are not available"),
             ClientMsg::Flush => {
                 self.store()?;
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));

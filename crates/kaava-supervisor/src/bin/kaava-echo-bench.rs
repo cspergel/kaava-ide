@@ -580,6 +580,15 @@ impl Bench {
                     ServerMsg::IsolatePlan { .. } | ServerMsg::IsolateRefused { .. } | ServerMsg::Isolated { .. } | ServerMsg::IsolatePending { .. } => {}
                     // The timelines' switches (the review cards plan, RV10).
                     ServerMsg::TimelineKeeps { .. } => {}
+                    // Project binders (their plan, §4): never asked for here.
+                    ServerMsg::Binders { .. }
+                    | ServerMsg::Membership { .. }
+                    | ServerMsg::BinderSaved { .. }
+                    | ServerMsg::BinderRefused { .. }
+                    | ServerMsg::BinderState { .. }
+                    | ServerMsg::BinderClosed { .. }
+                    | ServerMsg::BinderForgotten { .. }
+                    | ServerMsg::Worktrees { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

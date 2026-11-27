@@ -530,6 +530,43 @@ pub enum ClientMsg {
     /// [`ServerMsg::TimelineKeeps`]. A frame is written only if its project keeps it when it is
     /// written: off holds for its live tabs at once; on, for the tabs started after.
     SetTimelineKeeps { path: String, agents: bool, shells: bool },
+    // ---- Project binders (docs/plans/2026-11-27-project-binders.md, §4; [`crate::FEATURE_BINDERS`]; binders.rs) ----
+    /// Optional ([`crate::FEATURE_BINDERS`]): from now on, [`ServerMsg::Binders`] and
+    /// [`ServerMsg::Membership`], at once and on each change. Once per connection: a later one is
+    /// answered with the whole state again, not watched twice.
+    WatchBinders,
+    /// Optional ([`crate::FEATURE_BINDERS`]): makes (`id` absent) or changes binder `id`: its
+    /// folders in order (`roots`, 1 to 16; `primary` puts one of them first), its name (absent
+    /// keeps it, `""` clears it). `move` ("Move it here"): a folder that is another binder's root
+    /// leaves it. Answered by [`ServerMsg::BinderSaved`] or [`ServerMsg::BinderRefused`].
+    SaveBinder {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        roots: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        primary: Option<String>,
+        #[serde(default, rename = "move", skip_serializing_if = "is_false")]
+        take: bool,
+    },
+    /// Optional ([`crate::FEATURE_BINDERS`]): opens or closes binder `id`. Opening answers
+    /// [`ServerMsg::BinderState`]; closing saves its screens first, releases its watches and
+    /// answers [`ServerMsg::BinderClosed`]. Closing ends nothing: the client ends a tab first if
+    /// the user chose to.
+    SetBinderOpen { id: String, open: bool },
+    /// Optional ([`crate::FEATURE_BINDERS`]): session `session_id`'s tab is in binder `binder_id`
+    /// from now on (PB3's rule 1), whatever its folder. Answered by a [`ServerMsg::Membership`]
+    /// entry, or [`ServerMsg::BinderRefused`] `unknown`.
+    MoveTab { session_id: SessionId, binder_id: String },
+    /// Optional ([`crate::FEATURE_BINDERS`]): forgets binder `id` (the record and its ended tabs;
+    /// no file is touched). Answered by [`ServerMsg::BinderForgotten`], or refused `live_tab`.
+    ForgetBinder { id: String },
+    /// Optional ([`crate::FEATURE_BINDERS`]): [`ServerMsg::Worktrees`] for binder `binder_id` at
+    /// once and on each change, until [`ClientMsg::UnwatchWorktrees`].
+    WatchWorktrees { binder_id: String },
+    /// Optional ([`crate::FEATURE_BINDERS`]): no more `worktrees` for binder `binder_id`. No reply.
+    UnwatchWorktrees { binder_id: String },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -867,4 +904,35 @@ pub enum ServerMsg {
     /// frames and git points take `bytes` (sealed, as stored) and are kept `days` after each was
     /// taken.
     TimelineKeeps { path: String, agents: bool, shells: bool, bytes: u64, days: u32 },
+    // ---- Project binders (docs/plans/2026-11-27-project-binders.md, §4; [`crate::FEATURE_BINDERS`]; binders.rs) ----
+    /// After [`ClientMsg::WatchBinders`], and on each change: every binder (at most 64), the open
+    /// ones by their place, then the closed ones, last opened first.
+    Binders { binders: Vec<crate::BinderInfo> },
+    /// After [`ClientMsg::WatchBinders`]: each session's binder. The first one lists every
+    /// session; later ones only the entries that changed.
+    Membership { entries: Vec<crate::MembershipEntry> },
+    /// The reply to [`ClientMsg::SaveBinder`]: binder `id` was made or changed.
+    BinderSaved { id: String },
+    /// The reply to a binder message that changed nothing, and why. `path`: the folder it is
+    /// about; `by`: the binder that has it (`taken`).
+    BinderRefused {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        reason: crate::BinderRefusal,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
+    /// The reply to [`ClientMsg::SetBinderOpen`] `open: true`: binder `id`'s tabs (this client's,
+    /// in order) and its sessions that can be restored, as [`ServerMsg::State`] and
+    /// [`ServerMsg::Sessions`] give them for a launch, scoped to that binder.
+    BinderState { id: String, tabs: Vec<TabRecord>, sessions: Vec<SessionInfo> },
+    /// The reply to [`ClientMsg::SetBinderOpen`] `open: false`: closed, its screens saved.
+    BinderClosed { id: String },
+    /// The reply to [`ClientMsg::ForgetBinder`].
+    BinderForgotten { id: String },
+    /// After [`ClientMsg::WatchWorktrees`], and on each change: the worktrees of binder
+    /// `binder_id`'s repositories, one entry per root that is a main checkout.
+    Worktrees { binder_id: String, repos: Vec<crate::WorktreeRepo> },
 }
