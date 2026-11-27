@@ -9,6 +9,11 @@ pub type SessionId = u32;
 pub enum Program {
     Claude,
     Shell,
+    /// A program this build doesn't know (a newer supervisor's tab, or a newer client's `spawn`):
+    /// the message carrying it still parses, and the tab is shown as neither Claude nor a shell
+    /// (crate docs, "Forward compatibility"). Never sent by this build; a `spawn` of it is refused.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +96,11 @@ pub enum LinkState {
     Linked,
     /// No pid file of its own 10 s after it reached its prompt: Resume can't name its conversation.
     NotLinked,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A tab's link, as [`ServerMsg::Link`] sends it.
@@ -220,6 +230,11 @@ pub enum SavedScreen {
     Unreadable,
     /// Saved, but changed or cut short since.
     Damaged,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What a relaunch brings back (the `restore_mode` setting).
@@ -790,7 +805,15 @@ pub enum ServerMsg {
     /// A paused session (see [`ClientMsg::Pause`]) wrote output: sent once per pause, at its first
     /// output after it, so a hidden tab can show it has something new.
     Activity { session_id: SessionId },
-    Exited { session_id: SessionId, exit_code: Option<u32> },
+    Exited {
+        session_id: SessionId,
+        exit_code: Option<u32>,
+        /// Kaava ended it (a Kill or a close from any client, or the supervisor's stop), as the
+        /// trigger feed knows: its exit is no failure, whatever its code. A client that didn't
+        /// ask for the kill (the phone) shows it Ended, as the PC does. Sent only when true.
+        #[serde(default, skip_serializing_if = "is_false")]
+        killed: bool,
+    },
     Error { message: String },
     /// What the session's output tells about it, as of now (only to a connection that sent
     /// [`ClientMsg::WatchSignals`]), each value settled: it held for 300 ms with nothing contrary

@@ -90,7 +90,7 @@ impl Collector {
             match timeout_at(deadline, self.att.events.recv()).await {
                 Ok(Some(Event::Output(_, b))) => self.buf.push_str(&String::from_utf8_lossy(&b)),
                 Ok(Some(Event::Kitty(..))) => {}
-                Ok(Some(Event::Exited(_, code))) => panic!("exited ({code:?}) before {needle:?}; output:\n{}", self.buf),
+                Ok(Some(Event::Exited(_, code, _))) => panic!("exited ({code:?}) before {needle:?}; output:\n{}", self.buf),
                 Ok(None) => panic!("event channel closed; output:\n{}", self.buf),
                 Err(_) => panic!("timed out waiting for {needle:?}; output:\n{}", self.buf),
             }
@@ -107,7 +107,21 @@ impl Collector {
             match timeout_at(deadline, self.att.events.recv()).await {
                 Ok(Some(Event::Output(_, b))) => self.buf.push_str(&String::from_utf8_lossy(&b)),
                 Ok(Some(Event::Kitty(..))) => {}
-                Ok(Some(Event::Exited(_, code))) => return (self.buf.clone(), code),
+                Ok(Some(Event::Exited(_, code, _))) => return (self.buf.clone(), code),
+                Ok(None) => panic!("event channel closed; output:\n{}", self.buf),
+                Err(_) => panic!("timed out waiting for exit; output:\n{}", self.buf),
+            }
+        }
+    }
+
+    /// Waits for the exit event of a live session; returns its code and whether Kaava ended it.
+    async fn until_exit_killed(&mut self, limit: Duration) -> (Option<u32>, bool) {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            match timeout_at(deadline, self.att.events.recv()).await {
+                Ok(Some(Event::Output(_, b))) => self.buf.push_str(&String::from_utf8_lossy(&b)),
+                Ok(Some(Event::Kitty(..))) => {}
+                Ok(Some(Event::Exited(_, code, killed))) => return (code, killed),
                 Ok(None) => panic!("event channel closed; output:\n{}", self.buf),
                 Err(_) => panic!("timed out waiting for exit; output:\n{}", self.buf),
             }
@@ -231,7 +245,7 @@ async fn attachments_taken_mid_stream_see_the_whole_stream_exactly_once_and_befo
                     bytes.extend_from_slice(&b);
                 }
                 Ok(Some(Event::Kitty(..))) => {}
-                Ok(Some(Event::Exited(sid, code))) => {
+                Ok(Some(Event::Exited(sid, code, _))) => {
                     assert_eq!(sid, id);
                     break code;
                 }
@@ -423,6 +437,20 @@ async fn kill_all_closes_every_session_in_parallel_then_terminates_stragglers() 
         let expected = if *mode == "graceful" { Some(42) } else { TERMINATED };
         assert_eq!(code, expected, "{mode} session");
     }
+}
+
+/// The supervisor's stop is Kaava's own end of every session: each exit it causes says so
+/// (`killed`, as the trigger feed knows it), and an exit of the program's own, before, does not.
+#[tokio::test]
+async fn the_stops_exits_are_marked_killed_and_a_programs_own_is_not() {
+    let m = Mgr::new(1 << 20);
+    let (_, mut own) = start(&m, spec("cmd.exe", &["/c", "exit 5"]));
+    assert_eq!(own.until_exit_killed(T).await, (Some(5), false), "its own exit");
+    let (_, mut ended) = start(&m, spec("cmd.exe", &["/c", "echo ready & ping -n 30 127.0.0.1 >nul"]));
+    ended.until_contains("ready").await;
+    m.kill_all();
+    let (_, killed) = ended.until_exit_killed(T).await;
+    assert!(killed, "the stop's exit was not marked");
 }
 
 /// A session's event channel ends once it has exited, so a forwarding loop

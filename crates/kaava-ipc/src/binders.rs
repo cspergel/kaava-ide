@@ -101,6 +101,11 @@ pub enum BinderVia {
     Worktree,
     /// A new implicit binder of its own folder.
     Own,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One session's binder, in [`crate::ServerMsg::Membership`].

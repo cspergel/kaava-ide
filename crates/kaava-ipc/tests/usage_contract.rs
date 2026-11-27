@@ -159,8 +159,9 @@ fn the_usage_messages_match_the_shared_fixture_both_ways() {
     }
 }
 
-/// Every word is one of the listed ones: an unknown source, warning or kind is refused (a client
-/// never guesses what a number means), and so is a session id out of range.
+/// An unknown source is refused (a client never guesses what a number means), and so is a session
+/// id out of range. A warning or a kind this build doesn't know reads as `unknown` (the
+/// forward compatibility, crate docs: both were refused).
 #[test]
 fn an_unknown_word_or_a_bad_id_is_refused() {
     let (_, good) = entries("server").into_iter().find(|(n, _)| n == "usage_estimate_no_ceiling").unwrap();
@@ -171,8 +172,11 @@ fn an_unknown_word_or_a_bad_id_is_refused() {
         serde_json::from_value::<ServerMsg>(j).is_err()
     };
     assert!(refused(&|j| j["usage"]["five_hour"]["source"] = json!("guess")));
-    assert!(refused(&|j| j["usage"]["five_hour"]["warn"] = json!("panic")));
-    assert!(refused(&|j| j["usage"]["other"]["kinds"] = json!(["phone"])));
+    let mut j = good.clone();
+    j["usage"]["five_hour"]["warn"] = json!("panic");
+    j["usage"]["other"]["kinds"] = json!(["phone"]);
+    let ServerMsg::Usage { usage } = serde_json::from_value::<ServerMsg>(j).unwrap() else { panic!("not a usage") };
+    assert_eq!((usage.five_hour.warn, usage.other.kinds), (kaava_ipc::UsageWarn::Unknown, vec![kaava_ipc::OtherKind::Unknown]));
     assert!(refused(&|j| j["usage"]["sessions"][0]["session_id"] = json!(-1)));
     assert!(refused(&|j| j["usage"]["sessions"][0]["session_id"] = json!(4_294_967_296u64)));
     assert!(!refused(&|j| j["usage"]["sessions"][0]["session_id"] = json!(4_294_967_295u64)), "u32::MAX is a session id");

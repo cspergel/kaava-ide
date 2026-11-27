@@ -64,6 +64,11 @@ pub enum BaseKind {
     Spawn,
     /// A `--worktree` session's `originalHeadCommit`.
     WorktreeOrigin,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What the agent was asked in the window: the first and last prompts (500 characters each),
@@ -88,6 +93,11 @@ pub enum Missing {
     NotLinked,
     /// Its transcript is gone (Claude's cleanup, or moved and not found).
     TranscriptRemoved,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What changed since the base, and whose (RV3).
@@ -124,6 +134,11 @@ pub enum Place {
     Shared,
     /// Its own worktree (`claude --worktree`, Kaava's isolated session).
     OwnCopy,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +148,11 @@ pub enum ChangesUnknown {
     /// No commit to count from (no Approve, no `HEAD` at spawn, no worktree origin).
     NoBase,
     GitFailed,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One file's change.
@@ -211,6 +231,11 @@ pub enum RiskKind {
     EolOnly,
     StashChanged,
     Uncommitted,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,4 +245,9 @@ pub enum ReviewState {
     Ended,
     Reviewed,
     ChangesAsked,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }

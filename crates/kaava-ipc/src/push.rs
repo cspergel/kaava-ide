@@ -37,6 +37,11 @@ pub enum TriggerKind {
     NeedsYou,
     /// Its process exited with a non-zero code that Kaava didn't cause (a kill or a stop).
     Failed,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A push channel.
@@ -70,6 +75,11 @@ pub enum PushState {
     /// The last message failed after its tries: the channel is paused until it is saved, switched
     /// on again or a test goes through.
     Failed,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A channel's last status.

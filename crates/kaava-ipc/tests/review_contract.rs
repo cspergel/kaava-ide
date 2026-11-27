@@ -90,16 +90,22 @@ fn shared() -> Review {
     }
 }
 
-/// A review's bad values never parse: a kind, a place or a state no one defined, a negative count.
+/// A review's bad values never parse: a negative count. A kind, a place, a state or a base this
+/// build doesn't know reads as `unknown` (the forward compatibility, crate docs: they were in the `is_err` list).
 #[test]
 fn a_bad_review_is_rejected() {
     let good = entries("server").into_iter().find(|(n, _)| n == "review_shared").unwrap().1;
     assert!(serde_json::from_value::<ServerMsg>(good.clone()).is_ok());
-    for (ptr, bad) in [("/review/risks/0/kind", json!("scary")), ("/review/changes/place", json!("elsewhere")), ("/review/state", json!("approved")), ("/review/changes/edited/0/added", json!(-1)), ("/review/window/base_kind", json!("guess"))] {
-        let mut m = good.clone();
-        *m.pointer_mut(ptr).unwrap() = bad.clone();
-        assert!(serde_json::from_value::<ServerMsg>(m).is_err(), "{ptr}: {bad}");
+    let mut m = good.clone();
+    *m.pointer_mut("/review/changes/edited/0/added").unwrap() = json!(-1);
+    assert!(serde_json::from_value::<ServerMsg>(m).is_err(), "a negative count");
+    let mut m = good.clone();
+    for (ptr, new) in [("/review/risks/0/kind", "scary"), ("/review/changes/place", "elsewhere"), ("/review/state", "approved"), ("/review/window/base_kind", "guess")] {
+        *m.pointer_mut(ptr).unwrap() = json!(new);
     }
+    let ServerMsg::Review { review, .. } = serde_json::from_value::<ServerMsg>(m).unwrap() else { panic!("not a review") };
+    use kaava_ipc::review::{BaseKind, Place, ReviewState, RiskKind};
+    assert_eq!((review.risks[0].kind, review.changes.place, review.state, review.window.base_kind), (RiskKind::Unknown, Place::Unknown, ReviewState::Unknown, Some(BaseKind::Unknown)));
 }
 
 #[test]

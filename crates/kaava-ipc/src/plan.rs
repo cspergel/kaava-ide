@@ -34,6 +34,9 @@ pub enum TaskState {
     Done,
     Failed,
     /// A word the schema does not name (shown as "unknown", never guessed).
+    /// Also any value this build doesn't know (a newer supervisor's): the message carrying it
+    /// still parses (crate docs, "Forward compatibility").
+    #[serde(other)]
     Unknown,
 }
 

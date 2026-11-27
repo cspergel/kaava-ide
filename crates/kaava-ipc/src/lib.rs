@@ -1,5 +1,45 @@
 //! Everything a client needs to reach the Kaava supervisor: wire messages, the
 //! output frame codec, the endpoint file, and the supervisor launcher.
+//!
+//! # Forward compatibility
+//!
+//! A value an enum doesn't name used to fail the whole message that carried it: a client one
+//! version behind (kaava-native, the bridge) dropped a `sessions` list for a third program type,
+//! or a review for a new risk. The enums the supervisor *sends* that only describe something
+//! (a kind, a state, a level, a source) end in an `Unknown` variant marked `#[serde(other)]`: any
+//! value this build doesn't know reads as `Unknown`, and the rest of the message as usual. This
+//! build never sends `Unknown` (except where it was already a value of its own: `TaskState`,
+//! `ChildState`, `HitWindow`), so the wire is unchanged. A client shows `Unknown` as not known,
+//! and never acts on it as if it were a value it knows.
+//!
+//! These are forward-compatible: [`Program`], [`LinkState`], [`SavedScreen`], [`ChildKind`],
+//! [`ChildState`], [`TimelineKind`], the review's `BaseKind`, `Missing`, `Place`,
+//! `ChangesUnknown`, `RiskKind` and `ReviewState`, [`CollisionLevel`], [`ClearReason`],
+//! [`RepoOp`], [`CheckState`], [`NoForecast`], [`UsageWarn`], [`HitWindow`], [`CeilingFrom`],
+//! [`OtherKind`], [`BinderVia`], [`ReceiptState`], [`TriggerKind`], [`PushState`] and the plan's
+//! `TaskState`. The supervisor refuses a `spawn` of
+//! `Program::Unknown` (it never starts a guess); an agent CLI beside Claude starts through
+//! `spawn_agent` instead. An agent's name (`SessionInfo::agent`, [`AgentInfo::id`]) is a string,
+//! not an enum, so a new agent never fails a message either.
+//!
+//! These stay strict, so an unknown value still fails its message:
+//! - every refusal, which a client must act on as told: [`ResumeRefusal`], [`IsolateRefusal`],
+//!   [`BinderRefusal`], [`ProfileRefusal`], [`ReviewRefusal`], [`ComposeRefusal`],
+//!   [`PhoneRefusal`], [`ActRefusal`], and [`ReceiptReason`] (also `interrupt_refused`'s reason);
+//! - what a client sends and the supervisor acts on: [`ResumeMode`], [`Role`] (an unknown role is
+//!   no hello), [`BasedKind`], [`PushKind`], [`PushLevel`] and [`PushKeySlot`] (a key's channel
+//!   and slot are never guessed);
+//! - what decides an action: [`RestoreMode`] (what a start restores), [`IsolateRung`] and
+//!   [`IsolatePending`] (what an Isolate the user confirms will do, and why it waits), and the
+//!   bridge's [`Rule`] (what the phone may do);
+//! - what a number is: [`UsageSource`] and [`UsageUnit`] (a level, a ceiling or a pace in a unit
+//!   or from a source no one named can't be read, and a client never guesses it);
+//! - the phone channel's [`Transport`] and [`PcState`]: only the PWA reads them, with its own
+//!   parser;
+//! - [`PeekColour`]: carries data; a colour that doesn't parse is a bad screen, not a new kind;
+//! - [`ClientMsg`] and [`ServerMsg`] themselves: a client keeps its own copy of the messages it
+//!   knows and skips a type it doesn't (see `tests/review_contract.rs`); the supervisor answers an
+//!   unknown type with an `error`.
 pub mod endpoint;
 pub mod frame;
 pub mod launcher;

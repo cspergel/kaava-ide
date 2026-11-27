@@ -56,6 +56,11 @@ pub enum TimelineKind {
     Commit,
     /// A git point: the worktree's status (its counts, its files) changed, `HEAD` did not.
     Status,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 impl TimelineKind {

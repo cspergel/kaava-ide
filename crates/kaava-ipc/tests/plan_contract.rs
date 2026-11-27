@@ -102,7 +102,8 @@ fn a_bad_plan_message_is_refused() {
         let v: TaskState = serde_json::from_value(json!(s)).unwrap_or_else(|e| panic!("{s}: {e}"));
         assert_eq!(serde_json::to_value(v).unwrap(), json!(s));
     }
-    assert!(serde_json::from_value::<TaskState>(json!("blocked")).is_err());
+    // A word the schema doesn't name reads as `unknown` (the forward compatibility, crate docs: this was `is_err`).
+    assert_eq!(serde_json::from_value::<TaskState>(json!("blocked")).unwrap(), TaskState::Unknown);
     assert!(serde_json::from_value::<ServerMsg>(json!({"type": "plan", "path": "C:\\a"})).is_err(), "versions are required");
     assert!(serde_json::from_value::<ClientMsg>(json!({"type": "plan_version", "path": "C:\\a", "at": -1})).is_err());
     assert!(serde_json::from_value::<ClientMsg>(json!({"type": "watch_plan"})).is_err());

@@ -52,6 +52,8 @@ fn program_name(p: Program) -> &'static str {
     match p {
         Program::Claude => "claude",
         Program::Shell => "shell",
+        // Never stored: a spawn of it is refused (`SessionManager::spawn_linked`).
+        Program::Unknown => "unknown",
     }
 }
 
