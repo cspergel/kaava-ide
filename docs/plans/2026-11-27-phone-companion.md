@@ -414,6 +414,50 @@ The rest is the supervisor's own `ClientMsg` and `ServerMsg` JSON, so `apps/phon
 **Files:** `crates/kaava-bridge/` (lifecycle, the supervisor client, the subset filter, coalescing, the power notices); the supervisor's start and stop of it (`bridge_host.rs`); the parity source test (the bridge's argv fixed; no other spawn).
 **Tests:** PH1 (off: no process, 0 sockets); PH2 and PH3's counters; the glyph filter (Working still seen by `status.ts`); restarts capped; `pc asleep` on a simulated suspend. **Mutants:** a subscription kept with no phone; the glyph's alternation forwarded; an `output` frame forwarded; the bridge left running when Phone is off. **1.5 h.**
 
+#### Task 5 as built (2026-11-27, lane P-B)
+
+- **The lifecycle** (`kaava-supervisor/src/bridge_host.rs`): the setting **`phone`** (`on` | `off`, in `set_setting`'s allow-list and sent in `state`; refused for the bridge's own role) starts or stops `kaava-bridge.exe`, found beside the supervisor's executable. Off is nothing: no process, task, thread or port. At start the supervisor starts it only if `phone` was left `on`. Its argv is fixed, `--state <state folder>`; stdin is a pipe the supervisor holds, stdout and stderr null, `CREATE_NO_WINDOW`. Stopped by closing that pipe (the bridge exits at EOF, so it also ends with a crashed supervisor), then killed by its handle after 2 s; stopped with the supervisor. A crash is restarted at most 3 times in 10 minutes, then Phone pauses with "kaava-bridge stopped 4 times in 10 minutes" (`BridgeHost::failed`, for Customize in Task 11) until it is turned on again. tokio's `process` feature is added to the supervisor (no new crate).
+- **The bridge** (`crates/kaava-bridge`, GPLv3): one current-thread runtime; listens on **127.0.0.1 only** (`--port`, 0 by default until Task 7 fixes one for Tailscale Serve) and writes `bridge.json` (`pid`, `port`) to the state folder. One port serves the PWA's files (a placeholder `index.html` until lane P-D's app, with a strict CSP, `nosniff`, `no-referrer`) and `/channel`, a WebSocket of channel frames (a page's `Origin` must name the host it was sent to; at most 4 phones; frames at most 65 535 bytes).
+- **The channel is behind a trait** (`channel.rs`: `Channel { open, seal, ready }`, `ChannelKind`). The default, `noise`, is `NotBuilt` until Task 6: every `/channel` connection gets 503, while the app's files are still served. **The plaintext channel is test-only:** it exists only with the `test-plaintext` feature and debug assertions. A release build started with `--channel plaintext-test` exits 2 ("for tests only") before it listens. `tests/release_refuses_plaintext.rs` builds the release binary with the feature on to prove it.
+- **The relay** (`relay.rs`, pure; `phone.rs` runs it): `hello_phone` first. Another version gets `phone_refused` (`update_pc` if the phone is newer, `reload_app` if older), then the channel closes. Then **one supervisor connection per phone** with `role: "bridge"`, opened at its hello and closed with it. While no phone is connected there is no connection and no subscription. This differs from §2.9's one shared connection: it gives the same zero cost with no fan-out to keep. Without a supervisor, the welcome lists no features.
+  - **Reads** go on as they are. `load_state` is always the desktop's. Peek runs at 2 fps by default, 4 at most, one session at a time.
+  - **Actions** go only inside `act`, and only when all of these hold:
+    - the handshake is complete (`ready`);
+    - the supervisor connection is live, else `not_connected`, never queued;
+    - the role's compose rules pass;
+    - for `based_on: state`, the target session's `rev` is current, else `stale`. `rev` is bumped by each forwarded `sessions` change, `spawned`, `exited` and `signals`.
+  - **Approve** goes with `seen_to` = `based_on.rev` (review).
+  - **Anything else** is answered `error` "not allowed for this role".
+- **To the phone:** only §2.9's list, plus `review_refused` and `state`:
+  - `forwarded` is an exhaustive match, so a new `ServerMsg` is dropped until it is listed;
+  - `state` goes without its window and settings;
+  - `error` is reduced to "not allowed for this role[: why]" or "the PC refused this";
+  - output frames are dropped;
+  - a `signals` that only turns the spinner glyph (or repeats) is dropped, while Working's start and stop still go.
+
+  Event-driven only: the bridge has no timer or keepalive of its own, and the phone pings.
+- **Suspend** (`power.rs`): `PowerRegisterSuspendResumeNotification` with a callback, so no thread. On suspend every phone gets `pc { asleep, at }` and its channel closes. The listener stays open, and phones connect again after resume.
+- **Tests:**
+  - `kaava-bridge`: `relay.rs` unit tests (versions, reads and actions, freshness, never queued, `seen_to`, compose rules, the glyph filter, forwarding and error reduction, revs, Peek); `tests/bridge_e2e.rs` (an in-process supervisor, the real bridge binary, a phone stand-in on loopback: the welcome, the sessions and their rev, an action answered by the supervisor's checks, a stale one refused, input and kill refused, the app's files and CSP, the supervisor connection gone with the phone, the bridge gone with its stdin; without a supervisor `not_connected` and nothing sent later; the default channel's 503; netstat showing 127.0.0.1 only; a stand-in supervisor's output frame never reaching the phone); `tests/suspend.rs`; `tests/release_refuses_plaintext.rs`.
+  - `kaava-supervisor`: `tests/bridge_host.rs`, with a stand-in bridge (`kaava-test-fake-bridge`):
+    - off is no start;
+    - on starts it once, with the fixed argv;
+    - off stops it;
+    - crash, restart ×3, then paused, and on again;
+    - the setting from a client, refused from the role, kept for the next run, and off kept off;
+    - the bridge ends with the supervisor.
+
+    `tests/bridge_source.rs`: only `bridge_host.rs` starts it, with that argv; the bridge starts no process and binds only 127.0.0.1.
+  - **Mutants (16, all caught):** the supervisor connection kept with no phone; the glyph's turn forwarded; a PC-only message forwarded; an output frame forwarded (it survived the real-supervisor tests, since the role can't attach, and is caught by the stand-in supervisor's test, added for it); the bridge left running when Phone is off; restarts not capped; a release build with plaintext; a stale action; an action with no supervisor; an action before the handshake; the bridge outliving its stdin; binding every address; an action outside `act`; another argv; Phone started at a run with it off; no last word before sleep.
+- **The cost** (one clean `cargo build --release -p kaava-bridge`, a fresh target, the PC shared with other lanes): **27 s, 55 crates compiled, a 3 868 672-byte binary (3.69 MiB)**; the supervisor and the desktop gain no crate (the supervisor only tokio's `process` feature, not measured separately). **One new crate:** `httpdate` 1.0.3 (MIT or Apache-2.0, a few hundred lines; hyper's `server` feature needs it for `Date`), counted in the figures above. Everything else was in the lock: hyper 1.12, hyper-util, http-body-util, tokio-tungstenite and windows-sys. tokio's `process` feature adds `signal-hook-registry` to the lock, but it is built for Unix only (MIT or Apache-2.0).
+- **Not built:**
+  - Task 6's channel;
+  - Task 7's fixed port and Serve check;
+  - push (Task 10);
+  - "everything else at most 2 a second per type", and `activity`'s 2 s, since the bridge never pauses and so never gets `activity`;
+  - PH2 and PH3's counters;
+  - the release packaging of `kaava-bridge.exe` beside the supervisor (`prepare-supervisor.mjs`). Until it is packaged, Phone in a release desktop pauses with "could not start".
+
 #### Task 6: Pairing and the channel
 **Files:** `kaava-bridge/src/noise.rs` (`snow`), `pair.rs`, `devices.rs` (the key store); `apps/phone/src/channel/` (Noise over WebCrypto); the interop vectors; `tests/channel_tamper.rs` with the tamper proxy.
 **Built:** §2.2 and §2.3. **Tests:** the vectors both ways; 5 tries then void; 2 minutes then void; one use; the SAS equal on both sides and no device saved before **Pair**; PH5, PH6, PH7; PH12. **Mutants:** an action accepted in IK's first message; the nonce check skipped; a revoked key accepted; the secret logged; the phone key extractable. **2 h.**

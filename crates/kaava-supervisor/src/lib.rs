@@ -3,6 +3,8 @@ pub mod backlog;
 // Project binders (docs/plans/2026-11-27-project-binders.md).
 pub mod binders;
 // The Build Map's plan file (the controller plan, M1.5).
+// Starting and stopping kaava-bridge.exe while Phone is on (the phone companion plan, Task 5).
+pub mod bridge_host;
 pub mod build_plan;
 // Build and test facts from runs the tabs made (the Spy plan, Task 11).
 pub mod checks;

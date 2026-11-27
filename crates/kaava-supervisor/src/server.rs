@@ -131,6 +131,9 @@ pub struct ServerConfig {
     pub checked_addr: Option<SocketAddr>,
     /// Test hook (project binders): the server's binders hub, once it is made.
     pub binders_hub: Option<Arc<Mutex<Option<Arc<crate::binders::hub::Hub>>>>>,
+    /// Where `kaava-bridge.exe` is, for the `phone` setting (the phone companion plan, Task 5).
+    /// `None`: Phone can't be turned on (an in-process server that doesn't ask for it).
+    pub bridge: Option<crate::bridge_host::BridgeConfig>,
 }
 
 impl Default for ServerConfig {
@@ -146,6 +149,7 @@ impl Default for ServerConfig {
             backlogs: None,
             checked_addr: None,
             binders_hub: None,
+            bridge: None,
         }
     }
 }
@@ -282,6 +286,8 @@ struct Shared {
     push: Option<Arc<crate::notify::Push>>,
     /// `watch_triggers` connections and their sinks' tokens ([`kaava_ipc::FEATURE_TRIGGERS`]).
     trigger_watch: std::sync::Mutex<Vec<(std::sync::Weak<Backlog>, u64)>>,
+    /// `kaava-bridge.exe`, run only while the `phone` setting is `on` (the phone companion plan, Task 5).
+    bridge: crate::bridge_host::BridgeHost,
 }
 
 /// The binders' hub (their plan, Task 4), told by the manager when a session starts or is removed,
@@ -422,7 +428,14 @@ pub async fn serve_with(
     if push.is_some() {
         features.push(kaava_ipc::FEATURE_PUSH.into());
     }
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, binders, push, trigger_watch: std::sync::Mutex::default() });
+    // The phone companion's bridge: started now only if Phone was left on (off: nothing at all).
+    let bridge = crate::bridge_host::BridgeHost::new(config.bridge.clone());
+    if let Some(store) = manager.store()
+        && store.exec(|db| records::load_state(db, "")).is_ok_and(|s| s.settings.get("phone").is_some_and(|v| v == "on"))
+    {
+        bridge.set_on(true);
+    }
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, binders, push, trigger_watch: std::sync::Mutex::default(), bridge });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -455,6 +468,8 @@ pub async fn serve_with(
     // Stop accepting first: closing sessions can take seconds, and meanwhile the endpoint must
     // not read as live (a launcher would hand out a supervisor that is going away).
     drop(listener);
+    // The bridge goes with the supervisor (its connections may keep `shared` a while longer).
+    shared.bridge.set_on(false);
     let _ = tokio::time::timeout(SPAWN_DRAIN, shared.spawns.close_and_wait()).await;
     // Blocks for up to the close grace period: not on a runtime worker.
     let m = Arc::clone(&shared.manager);
@@ -877,6 +892,10 @@ impl Conn {
             }
             ClientMsg::SetSetting { key, value } => {
                 records::check_setting(&key, &value)?;
+                // The phone companion's switch: the bridge starts or stops at once.
+                if key == "phone" {
+                    self.shared.bridge.set_on(value == "on");
+                }
                 // Screens are saved only under the restore mode that restores them.
                 if key == "restore_mode" {
                     let mode = serde_json::from_value(serde_json::Value::String(value.clone()))?;

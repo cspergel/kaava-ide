@@ -139,10 +139,12 @@ async fn run(state_dir: &Path) -> Result<()> {
         Some(kaava_supervisor::usage::statusline::dir(state_dir)),
         store.clone(),
     ));
+    // The phone companion's bridge, beside this executable: started only while Phone is on.
+    let config = server::ServerConfig { bridge: kaava_supervisor::bridge_host::BridgeConfig::beside_me(state_dir.to_path_buf()).ok(), ..server::ServerConfig::default() };
     // The endpoint keeper runs alongside `serve` in this task and is dropped when `serve` returns
     // (never mid-write: its writes do not await), so it cannot bring the file back after removal.
     let result = tokio::select! {
-        result = server::serve(listener, token.into(), Arc::clone(&manager), shutdown) => result,
+        result = server::serve_with(listener, token.into(), Arc::clone(&manager), shutdown, config) => result,
         never = keep_endpoint(state_dir, &ep) => match never {},
     };
     endpoint::remove_if_owned(state_dir, pid);
