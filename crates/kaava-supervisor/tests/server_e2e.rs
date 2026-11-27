@@ -392,6 +392,26 @@ async fn spawn_in_missing_directory_reports_an_error() {
     }
 }
 
+/// A program this build doesn't know (a newer client's, read as `Program::Unknown`: kaava-ipc's
+/// forward compatibility) is refused, and nothing starts: a shell is never run in its place.
+#[tokio::test]
+async fn a_spawn_of_a_program_this_build_does_not_know_starts_nothing() {
+    let srv = start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Client::connect(srv.port, TOKEN).await;
+    let spawn = serde_json::json!({"type": "spawn", "program": "codex", "cwd": dir.path().to_string_lossy(), "cols": 80, "rows": 24});
+    c.send_raw(Message::Text(spawn.to_string().into())).await;
+    let err = c.expect_error().await;
+    assert!(err.contains("unknown program"), "{err}");
+    c.send(&ClientMsg::List).await;
+    assert_eq!(c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await, ServerMsg::Sessions { sessions: vec![] }, "a session was started");
+    // The same connection still spawns a program it knows.
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(dir.path().to_string_lossy().into_owned()), cols: 80, rows: 24, profile: None }).await;
+    let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    assert_eq!(session.program, Program::Shell);
+    c.send(&ClientMsg::Kill { session_id: session.session_id }).await;
+}
+
 /// Each session reports the folder it runs in (`SessionInfo.cwd`): the one asked for, or, when the
 /// spawn named none, the profile folder its console was started in. A UI that reconnects groups
 /// sessions by it.

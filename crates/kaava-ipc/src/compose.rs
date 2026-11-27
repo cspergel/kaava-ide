@@ -48,6 +48,11 @@ pub enum ReceiptState {
     NotSeen,
     /// A held message the user cancelled. Final.
     Cancelled,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Why a message was held or skipped.

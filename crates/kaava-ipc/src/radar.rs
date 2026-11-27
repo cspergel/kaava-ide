@@ -56,6 +56,11 @@ pub enum CollisionLevel {
     /// CR8: a session isolated in its own worktree edited a file in another worktree of its
     /// repository (the shared copy) after it was isolated. An L1-strength alert.
     EditedOutside,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One agent's edits in a collision.
@@ -89,4 +94,9 @@ pub enum ClearReason {
     Dismissed,
     /// A side is isolated in its own worktree now.
     Isolated,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }

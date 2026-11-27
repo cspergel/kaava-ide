@@ -54,6 +54,8 @@ fn event_name(e: Event) -> &'static str {
         Event::Trigger(TriggerKind::Done) => "done",
         Event::Trigger(TriggerKind::NeedsYou) => "needs_you",
         Event::Trigger(TriggerKind::Failed) => "failed",
+        // Never raised here (only a newer supervisor's word reads as it).
+        Event::Trigger(TriggerKind::Unknown) => "unknown",
         Event::Test => "test",
     }
 }

@@ -112,12 +112,17 @@ fn levels_and_reasons_have_the_names_the_frontend_switches_on() {
         assert_eq!(serde_json::to_value(r).unwrap(), json!(n));
     }
     let good = entries("server").into_iter().find(|(n, _)| n == "collision_both_edited").unwrap().1;
-    for (ptr, bad) in [("/level", json!("conflict")), ("/files/0/by/0/at", json!(-1)), ("/sessions", json!("2,3")), ("/dirty", json!(null))] {
+    for (ptr, bad) in [("/files/0/by/0/at", json!(-1)), ("/sessions", json!("2,3")), ("/dirty", json!(null))] {
         let mut m = good.clone();
         *m.pointer_mut(ptr).unwrap() = bad.clone();
         assert!(serde_json::from_value::<ServerMsg>(m).is_err(), "{ptr}: {bad}");
     }
-    assert!(serde_json::from_value::<ServerMsg>(json!({"type": "collision_cleared", "id": ID, "reason": "merged"})).is_err());
+    // A level or a reason this build doesn't know reads as `unknown` (the forward compatibility, crate docs: `/level`
+    // "conflict" was in the list above, and "merged" was `is_err`).
+    let mut m = good.clone();
+    m["level"] = json!("conflict");
+    assert!(matches!(serde_json::from_value::<ServerMsg>(m).unwrap(), ServerMsg::Collision { level: CollisionLevel::Unknown, .. }));
+    assert!(matches!(serde_json::from_value::<ServerMsg>(json!({"type": "collision_cleared", "id": ID, "reason": "merged"})).unwrap(), ServerMsg::CollisionCleared { reason: ClearReason::Unknown, .. }));
 }
 
 /// A protocol-v1 client (kaava-native's copy) never asks for these, and an older supervisor

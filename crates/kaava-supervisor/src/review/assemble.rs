@@ -239,6 +239,7 @@ fn risks(i: &Inputs, ch: &Changes, checks: &[ReviewCheck], outside: &[String]) -
                 RepoOp::CherryPick => "A cherry-pick",
                 RepoOp::Revert => "A revert",
                 RepoOp::Am => "Applying patches (git am)",
+                RepoOp::Unknown => "A git operation",
             };
             risk(RiskKind::Operation, format!("{what} is in progress"), "the git folder's state files", vec![], vec![]);
         }

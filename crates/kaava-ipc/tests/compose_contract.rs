@@ -46,12 +46,13 @@ fn the_composer_messages_match_the_shared_fixture_both_ways() {
 }
 
 /// `hold` is required (no default: a client says whether a Working tab's copy may wait), and a
-/// receipt's state and reason are one of the listed words.
+/// receipt's reason is one of the listed words. A state this build doesn't know reads as `unknown`
+/// (the forward compatibility, crate docs: that assertion was `is_err`); a reason doesn't (it is also a refusal's).
 #[test]
 fn a_compose_without_hold_or_a_receipt_with_an_unknown_word_is_refused() {
     assert!(serde_json::from_value::<ClientMsg>(json!({"type": "compose", "id": "m", "to": [1], "text": "hi"})).is_err());
     assert!(serde_json::from_value::<ClientMsg>(json!({"type": "compose", "id": "m", "to": 1, "text": "hi", "hold": true})).is_err());
-    assert!(serde_json::from_value::<ServerMsg>(json!({"type": "receipt", "id": "m", "session_id": 1, "state": "typed"})).is_err());
+    assert!(matches!(serde_json::from_value::<ServerMsg>(json!({"type": "receipt", "id": "m", "session_id": 1, "state": "typed"})).unwrap(), ServerMsg::Receipt { state: kaava_ipc::ReceiptState::Unknown, .. }));
     assert!(serde_json::from_value::<ServerMsg>(json!({"type": "receipt", "id": "m", "session_id": 1, "state": "skipped", "reason": "busy"})).is_err());
     assert!(serde_json::from_value::<ServerMsg>(json!({"type": "receipt", "id": "m", "session_id": -1, "state": "sent"})).is_err());
     // Every reason word round-trips.

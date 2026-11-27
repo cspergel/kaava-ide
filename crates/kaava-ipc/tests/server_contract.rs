@@ -313,7 +313,8 @@ fn restored_screens_have_the_names_the_frontend_switches_on() {
     ] {
         assert_eq!(serde_json::to_value(screen).unwrap(), serde_json::json!(name));
     }
-    assert!(serde_json::from_value::<SavedScreen>(serde_json::json!("lost")).is_err());
+    // A word this build doesn't know reads as `unknown` (the forward compatibility, crate docs: this was `is_err`).
+    assert_eq!(serde_json::from_value::<SavedScreen>(serde_json::json!("lost")).unwrap(), SavedScreen::Unknown);
     for (mode, name) in [(RestoreMode::Nothing, "nothing"), (RestoreMode::Tabs, "tabs"), (RestoreMode::TabsAndScreens, "tabs_and_screens")] {
         assert_eq!(serde_json::to_value(mode).unwrap(), serde_json::json!(name));
     }
@@ -410,7 +411,8 @@ fn spy_expected(name: &str) -> ServerMsg {
 
 /// A client of the protocol before the Spy (kaava-native's copy, say) never asks for `spy` and
 /// is never sent one; a child or tool it doesn't know reads as unknown, never a crash: each state
-/// and kind has its name, and an unknown one does not parse.
+/// and kind has its name, and one this build doesn't know reads as `unknown` (the forward compatibility, crate docs:
+/// it did not parse).
 #[test]
 fn the_spys_states_and_kinds_have_their_names() {
     use kaava_ipc::{ChildKind, ChildState};
@@ -420,6 +422,7 @@ fn the_spys_states_and_kinds_have_their_names() {
     for (k, j) in [(ChildKind::Subagent, "subagent"), (ChildKind::Teammate, "teammate")] {
         assert_eq!(serde_json::to_value(k).unwrap(), j);
     }
-    assert!(serde_json::from_value::<ChildState>(serde_json::json!("percent")).is_err());
+    assert_eq!(serde_json::from_value::<ChildState>(serde_json::json!("percent")).unwrap(), ChildState::Unknown);
+    assert_eq!(serde_json::from_value::<ChildKind>(serde_json::json!("swarm")).unwrap(), ChildKind::Unknown);
     assert_eq!(kaava_ipc::FEATURE_SPY, "spy");
 }

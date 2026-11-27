@@ -141,14 +141,15 @@ fn the_binders_messages_match_the_shared_fixture_both_ways() {
     }
 }
 
-/// Every word has its name, and another is refused: a client never guesses why a binder change
-/// was refused or how a tab was placed.
+/// Every word has its name, and another refusal is refused: a client never guesses why a binder
+/// change was refused. How a tab was placed, in a word this build doesn't know, reads as `unknown`
+/// (the forward compatibility, crate docs: that assertion was `is_err`).
 #[test]
 fn every_word_has_its_name_and_an_unknown_one_is_refused() {
     for (v, j) in [(BinderVia::Tab, "tab"), (BinderVia::Root, "root"), (BinderVia::Worktree, "worktree"), (BinderVia::Own, "own")] {
         assert_eq!(serde_json::to_value(v).unwrap(), json!(j));
     }
-    assert!(serde_json::from_value::<BinderVia>(json!("folder")).is_err());
+    assert_eq!(serde_json::from_value::<BinderVia>(json!("folder")).unwrap(), BinderVia::Unknown);
     for (r, j) in [
         (BinderRefusal::Missing, "missing"),
         (BinderRefusal::NotAFolder, "not_a_folder"),

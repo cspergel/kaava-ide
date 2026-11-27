@@ -96,19 +96,22 @@ fn outside_a_repository_the_state_is_null_not_absent() {
     assert_eq!(v, json!({"type": "repo", "path": "C:\\x", "repo": null}));
 }
 
-/// Bad values never parse: a negative count, a check state no one defined, an op no one defined.
+/// Bad values never parse: a negative count, a text time, no root. A check state or an op this
+/// build doesn't know reads as `unknown` (the forward compatibility, crate docs: both were `is_err`).
 #[test]
 fn a_bad_repo_state_is_rejected() {
     let good = entries("server").into_iter().find(|(n, _)| n == "repo_checks").unwrap().1;
     assert!(serde_json::from_value::<ServerMsg>(good.clone()).is_ok());
-    for (ptr, bad) in [("/repo/dirty/changed", json!(-1)), ("/repo/checks/tests/state", json!("green")), ("/repo/checked_at", json!("now")), ("/repo/root", json!(null))] {
+    for (ptr, bad) in [("/repo/dirty/changed", json!(-1)), ("/repo/checked_at", json!("now")), ("/repo/root", json!(null))] {
         let mut m = good.clone();
         *m.pointer_mut(ptr).unwrap() = bad.clone();
         assert!(serde_json::from_value::<ServerMsg>(m).is_err(), "{ptr}: {bad}");
     }
     let mut m = good;
     m["repo"]["op"] = json!("bisect");
-    assert!(serde_json::from_value::<ServerMsg>(m).is_err());
+    m["repo"]["checks"]["tests"]["state"] = json!("green");
+    let ServerMsg::Repo { repo: Some(repo), .. } = serde_json::from_value::<ServerMsg>(m).unwrap() else { panic!("not a repo") };
+    assert_eq!((repo.op, repo.checks.tests.as_ref().map(|c| c.state)), (Some(kaava_ipc::RepoOp::Unknown), Some(kaava_ipc::CheckState::Unknown)));
 }
 
 /// The feature's name, as `welcome` lists it.

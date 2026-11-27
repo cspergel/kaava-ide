@@ -3033,6 +3033,11 @@ impl SessionManager {
         found: Option<kaava_ipc::Worktree>,
         launch: crate::profiles::Launch,
     ) -> Result<SessionInfo> {
+        // A program this build doesn't know (a newer client's word, read as `Unknown`) is never
+        // started as a guess: a shell would run in its place.
+        if program == Program::Unknown {
+            bail!("unknown program: this supervisor starts claude or shell");
+        }
         (spec.cols, spec.rows) = session_size(spec.cols, spec.rows)?;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         // An isolated session: its worktree checked and named for this id, and the one flag Kaava

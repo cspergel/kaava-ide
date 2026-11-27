@@ -32,6 +32,11 @@ pub struct ToolNow {
 pub enum ChildKind {
     Subagent,
     Teammate,
+    /// A value this build doesn't know (a newer supervisor's): the message carrying it still
+    /// parses, and the value is shown as not known, never guessed (crate docs, "Forward
+    /// compatibility"). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A child's state (the plan's D2). Nothing else is inferred.
@@ -44,6 +49,9 @@ pub enum ChildState {
     /// Its session's process ended while it had not finished.
     Lost,
     /// Its records don't say.
+    /// Also any value this build doesn't know (a newer supervisor's): the message carrying it
+    /// still parses (crate docs, "Forward compatibility").
+    #[serde(other)]
     Unknown,
 }
 
