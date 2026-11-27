@@ -398,6 +398,10 @@ struct Sess {
     exited: bool,
     scan: Scan,
     watch: Option<Watch>,
+    /// `--peek`: a Peek is open on it, and the `peek` frames received for it (gate A8's counter,
+    /// as a client sees it).
+    peeked: bool,
+    peek_frames: u64,
 }
 
 struct Bench {
@@ -434,6 +438,8 @@ struct Measured {
     roles: Vec<RoleStat>,
     client_cpu: f64,
     gate: Gate,
+    /// `--peek`: the peeks open during the window and the frames they received.
+    peeks: Option<(usize, u64)>,
 }
 
 fn text_msg(m: &ClientMsg) -> Utf8Bytes {
@@ -565,7 +571,11 @@ impl Bench {
                     // The collision radar (FEATURE_COLLISIONS).
                     ServerMsg::Collision { .. } | ServerMsg::CollisionCleared { .. } | ServerMsg::TouchedFiles { .. } => {}
                     // Peek (FEATURE_PEEK).
-                    ServerMsg::Peek { .. } => {}
+                    ServerMsg::Peek { session_id, .. } => {
+                        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+                            s.peek_frames += 1;
+                        }
+                    }
                     // The composer (the controller plan, M1.1).
                     ServerMsg::Receipt { .. } => {}
                     // The timeline (FEATURE_TIMELINE).
@@ -651,6 +661,8 @@ impl Bench {
             exited: false,
             scan: Scan::default(),
             watch: Some(Watch::new(watch)),
+            peeked: false,
+            peek_frames: 0,
         });
         let idx = self.sessions.len() - 1;
         self.send(text_msg(&ClientMsg::Attach { session_id: id }))?;
@@ -750,6 +762,7 @@ fn verdict(ok: bool) -> &'static str {
 /// Measures the echo session with the current sessions attached.
 fn run_measure(b: &mut Bench, a: &Args, name: &'static str, detail: String, gate: Gate) -> Result<Measured> {
     let before: Vec<(u64, u64, u32)> = b.sessions.iter().map(|s| (s.bytes, s.frames, s.attached)).collect();
+    let peek_before: u64 = b.sessions.iter().filter(|s| s.peeked).map(|s| s.peek_frames).sum();
     let cpu = process_cpu();
     let start = Instant::now();
     let mut lat = b.measure(0, a.samples, a.gap)?;
@@ -778,6 +791,8 @@ fn run_measure(b: &mut Bench, a: &Args, name: &'static str, detail: String, gate
             None => roles.push(RoleStat { label, sessions: 1, bytes, frames, resyncs }),
         }
     }
+    let peeked = b.sessions.iter().filter(|s| s.peeked).count();
+    let peeks = (peeked > 0).then(|| (peeked, b.sessions.iter().filter(|s| s.peeked).map(|s| s.peek_frames).sum::<u64>() - peek_before));
     if let Some(s) = b.sessions.iter().skip(1).find(|s| s.exited) {
         bail!("hidden session {} ({:?}) exited during the measurement", s.id, s.role);
     }
@@ -789,6 +804,7 @@ fn run_measure(b: &mut Bench, a: &Args, name: &'static str, detail: String, gate
         roles,
         client_cpu,
         gate,
+        peeks,
     })
 }
 
@@ -812,6 +828,9 @@ fn report(m: &Measured) -> bool {
     let resyncs: Vec<String> = m.roles.iter().map(|r| format!("{} {}", r.label, r.resyncs)).collect();
     println!("  resyncs  {} during the window ({})", m.roles.iter().map(|r| r.resyncs).sum::<u32>(), resyncs.join(", "));
     println!("  client   {:.0}% of one core over {:.1} s", m.client_cpu, m.window.as_secs_f64());
+    if let Some((n, frames)) = m.peeks {
+        println!("  peek     {}", peek_line(n, frames, m.window));
+    }
     let limits = m.gate.limits();
     let (p95, p99) = within_budget(e, limits);
     let kind = match m.gate {
@@ -821,6 +840,12 @@ fn report(m: &Measured) -> bool {
     };
     println!("  {kind}: echo p95 <= {} ms {} | echo p99 <= {} ms {}", limits.0.as_millis(), verdict(p95), limits.1.as_millis(), verdict(p99));
     m.gate == Gate::Shown || (p95 && p99)
+}
+
+/// Gate A8's counter as the bench reports it: `N peeks: F frames/s each (T frames in W s)`.
+fn peek_line(peeks: usize, frames: u64, window: Duration) -> String {
+    let each = frames as f64 / peeks.max(1) as f64 / window.as_secs_f64();
+    format!("{peeks} peeks: {each:.2} frames/s each ({frames} frames in {:.1} s)", window.as_secs_f64())
 }
 
 fn loadgen_command(loadgen: &Path, mode: &str, seed: u64) -> String {
@@ -959,6 +984,9 @@ fn run(a: &Args) -> Result<bool> {
                     let floods: Vec<SessionId> = b.sessions.iter().rev().take(a.floods).map(|s| s.id).collect();
                     for id in floods {
                         b.send(text_msg(&ClientMsg::PeekStart { session_id: id, fps: kaava_ipc::MAX_PEEK_FPS }))?;
+                        if let Some(s) = b.sessions.iter_mut().find(|s| s.id == id) {
+                            s.peeked = true;
+                        }
                     }
                 }
                 let peeked = if a.peek { ", each flood peeked at 4 fps" } else { "" };
@@ -1056,6 +1084,13 @@ mod tests {
         let mut v = vec![9_000, 1_000, 5_000, 3_000, 7_000];
         assert_eq!(Summary::of(&mut v), Some(Summary { n: 5, p50: 5_000, p95: 9_000, p99: 9_000, max: 9_000 }));
         assert_eq!(Summary::of(&mut []), None);
+    }
+
+    /// Gate A8's line, as the perf harness reads it (ui-perf-lib parsePeek's fixture is this line).
+    #[test]
+    fn the_peek_line_is_frames_a_second_per_peek() {
+        assert_eq!(peek_line(1, 120, Duration::from_millis(30_200)), "1 peeks: 3.97 frames/s each (120 frames in 30.2 s)");
+        assert_eq!(peek_line(2, 240, Duration::from_secs(30)), "2 peeks: 4.00 frames/s each (240 frames in 30.0 s)");
     }
 
     #[test]

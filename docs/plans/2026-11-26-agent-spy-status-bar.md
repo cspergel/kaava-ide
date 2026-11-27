@@ -74,7 +74,7 @@ Measured in Task 0 (the baseline, at this plan's branch point) and again in Task
 
 | # | Gate | Budget | How |
 |---|---|---|---|
-| A1 | **CPU, whole app,** the `signals` case plus transcripts: 8 Claude stand-ins, each appending to a lead transcript at a realistic rate (one tool call every 2 s, a 300 KB `api-request-blob`-sized line per turn), 2 subagents each, and a stand-in for the plugin's noise (a new file in the same project folder every second) | supervisor ≤ baseline **+ 0.3** points; UI ≤ **+ 0.2** | `ui-perf.ps1 -Case spy -Rounds 4` (new case, Task 0) |
+| A1 | **CPU, whole app,** the `signals` case plus transcripts: 8 Claude stand-ins, each appending to a lead transcript at a realistic rate (one tool call every 2 s, a 300 KB `api-request-blob`-sized line per turn), 2 subagents each, and a stand-in for the plugin's noise (a new file in the same project folder every second). **Decided (the user, 2026-11-26): A1 measures the Spy with each stand-in on its own files; the radar's cost under collisions is X1** (the radar plan; `ui-perf.ps1 -Case collide,edits`) | supervisor ≤ baseline **+ 0.3** points; UI ≤ **+ 0.2** | `ui-perf.ps1 -Case spy -Rounds 4` (new case, Task 0) |
 | A2 | **Idle costs nothing.** 8 linked Claude stand-ins at their prompt, 60 s | **0** transcript reads, **0** spy messages, supervisor context switches/s ≤ baseline + 1; UI 0 frames (K2) | the Spy's read counter (test hook); `idlewake` |
 | A3 | **Latency.** A transcript line or meta file written → the rail row changed | p95 ≤ **500 ms** (100 ms debounce + 250 ms coalescing) | e2e with the fake Claude and a UI mark |
 | A4 | **The Spy matrix** (Task 3) | **0 wrong children, 0 wrong states.** Unknown is the only allowed failure | unit tests over the fixtures; e2e for the marked cases |
@@ -84,6 +84,8 @@ Measured in Task 0 (the baseline, at this plan's branch point) and again in Task
 | A8 | **Peek cost.** One Peek open on a flood tab; the preview grid with 3 tiles | ≤ **4** frames/s per Peek, ≤ **2** per grid tile; the frame built under the session lock in ≤ **0.5 ms**; UI ≤ **+ 0.5** points while open; **0** frames and no timer armed once closed or while minimized | Peek's frame counter; `ui-perf.ps1 -Case peek` |
 | A9 | **Echo stays fast** with a Peek open on a flood tab | G3: idle p95 ≤ 1 ms, p99 ≤ 5; flood p95 ≤ 15, p99 ≤ 50 | `kaava-echo-bench --scenario flood` with a peek client |
 | A10 | **Parity** | Phase 1's E14 unchanged (a new Claude tab's argv is `[exe]`, its environment the user's); no process started by the Spy or Peek (a process-creation counter in the test build); every existing test passes with its assertions unchanged | `parity_claude.rs`; `cargo test`; `pnpm test` |
+
+**First figures, 2026-11-27** (the Phase 1 plan, "The harness's new gates"; 2 rounds on a PC that was not quiet: first figures, not verdicts): **A1** with each stand-in on its own files (no banner up): supervisor −0.15 (PASS), UI **+1.55** (**FAIL**, as with the banners). **A8** (`echopeek`): 3.81 frames a second; the grid's copy under the lock p99 0.03 ms (PASS); the whole hold, the engine settling the flood's pending output first, p50 4.97 and p99 13.1 ms. **A9** PASS (flood p95 0.17, p99 0.54 ms).
 
 **The status bar (R1–R10).** R1–R6 are repo safety's own benchmarks and checks, run on its fixtures (Task 0b builds them):
 
