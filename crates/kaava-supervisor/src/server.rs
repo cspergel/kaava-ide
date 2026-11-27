@@ -179,6 +179,8 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
         .chain([kaava_ipc::FEATURE_PLAN_HISTORY, kaava_ipc::FEATURE_PLAN_FILES, kaava_ipc::FEATURE_PLAN_SOURCE, kaava_ipc::FEATURE_PERMISSION_MODE])
         // Playbooks and their runs (the controller plan, M2.2).
         .chain([kaava_ipc::FEATURE_PLAYBOOKS])
+        // A project folder's planning files (planning presets for an existing project).
+        .chain([kaava_ipc::FEATURE_PLAN_SURVEY])
         // Project binders are rows in `state.db` too (their plan, PB6), and so are launch profiles
         // and the key store (the adapters plan, Task B3), and playbooks and runs (MC19).
         .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PLAYBOOKS)))
@@ -1211,6 +1213,13 @@ impl Conn {
                 tokio::task::spawn_blocking(move || _ = backlog.send(plans.task_files(&path, &task)));
             }
             ClientMsg::SetPlanSource { path, source } => self.shared.plans.set_source(&path, source)?,
+            // A project folder's planning files (planning presets for an existing project):
+            // metadata and capped reads, and git's `rev-parse HEAD`, off this thread; nothing written.
+            ClientMsg::PlanSurvey { path } => {
+                anyhow::ensure!(std::path::Path::new(&path).is_absolute(), "plan_survey: not an absolute folder");
+                let backlog = Arc::clone(&self.backlog);
+                tokio::task::spawn_blocking(move || _ = backlog.send(crate::plan_survey::reply(&path)));
+            }
             // The radar's actions (its plan, Task 6): Esc under the send primitive's lock; Hold.
             ClientMsg::Interrupt { session_id } => {
                 let reply = match manager.interrupt(session_id) {
@@ -1720,9 +1729,9 @@ mod tests {
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode"]);
-        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode"]);
+        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey"]);
+        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey"]);
     }
 
     /// `persist` only while the state database is open: a client would otherwise ask for state
@@ -1731,8 +1740,8 @@ mod tests {
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey"]);
     }
 
     #[test]

@@ -582,6 +582,10 @@ pub enum ClientMsg {
     /// Optional ([`crate::plan::FEATURE_PLAN_SOURCE`]): what folder `path`'s Build Map reads from
     /// now on (kept per folder). Answered by a `plan` to its watchers.
     SetPlanSource { path: String, source: crate::plan::PlanSource },
+    /// Optional ([`crate::plan::FEATURE_PLAN_SURVEY`]): which common planning files project folder
+    /// `path` (absolute) already has, read-only: names and sizes, every read capped. Answered by
+    /// [`ServerMsg::PlanSurvey`].
+    PlanSurvey { path: String },
     // ---- The radar's actions (docs/plans/2026-11-27-collision-radar.md, Task 6; actions.rs) ----
     /// Optional ([`crate::FEATURE_INTERRUPT`]): Esc (exactly one byte, `0x1b`) into session
     /// `session_id`, only if it is a linked Claude tab, running and settled Working, checked under
@@ -1124,6 +1128,23 @@ pub enum ServerMsg {
         commits: u32,
         #[serde(default, skip_serializing_if = "is_zero")]
         unread: u32,
+    },
+    /// The reply to [`ClientMsg::PlanSurvey`]: the planning files found (`docs/BUILD-PLAN.md`,
+    /// `ROADMAP.md`, `docs/ROADMAP.md`, `TODO.md`, `PLAN.md`, `docs/plans/*.md` (the newest
+    /// [`crate::plan::SURVEY_PLANS_MAX`], `more` past that), `CHANGELOG.md`, and `README.md` when
+    /// it has an obvious roadmap section), names and sizes only. `history`: the folder's repository
+    /// has a commit. `existing`: it has history, a planning file, or files beyond a new project's
+    /// skeleton. `kaava_plans`: a `docs/plans/*.md` file reads as Kaava's own plan format (task
+    /// headings with an As built note: [`crate::plan::PlanSource::KaavaPlans`] would show it).
+    PlanSurvey {
+        path: String,
+        existing: bool,
+        history: bool,
+        files: Vec<crate::plan::SurveyFile>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        more: u32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        kaava_plans: bool,
     },
     // ---- The radar's actions (docs/plans/2026-11-27-collision-radar.md, Task 6; actions.rs) ----
     /// The reply to [`ClientMsg::Interrupt`]: Esc was written into session `session_id`.

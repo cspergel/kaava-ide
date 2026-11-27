@@ -1,7 +1,8 @@
 // Mission Control (the controller plan, M1.7; §2.4): one calm page of every shown project with a
 // plan, its chip ("Phase 2/4 · 6/10"), its attention counts and its tabs' states, Needs you first;
 // a click opens that project's Build Map. Under them, each project read and found without a plan,
-// whose click opens its Build Map's empty state (Create a build plan). In the Build Map's chunk
+// whose click opens its Build Map's empty state (the planning presets), with its first preset
+// beside it ("Map this project" for an existing project, else "Create a build plan"). In the Build Map's chunk
 // (ui/BuildMap.tsx's `Board` renders it), its styles there too. Static: it renders on its signals
 // only, and nothing ticks.
 import type { JSX } from 'preact';
@@ -10,6 +11,7 @@ import type { RowState } from '../state/status';
 import { close, Sheet, type Props } from './BuildMap';
 import { Chip } from './Chip';
 import { Icon } from './icons';
+import { PlanPresets } from './PlanPresets';
 import { Glyph } from './StateBadge';
 import { folderKey, folderName, type ProjectKey } from '../state/projects';
 
@@ -80,10 +82,14 @@ export function MissionControl(props: Props): JSX.Element {
         <ul class="mc-list">
           {noPlan.map((p) => (
             <li key={p.key}>
-              <button type="button" class="mc-none" data-project={p.key} onClick={() => store.plans.openMap(p.key)}>
-                <span class="mc-name">{p.name}</span>
-                <span class="mc-counts">No plan · Create</span>
-              </button>
+              <span class="mc-none-row">
+                <button type="button" class="mc-none" data-project={p.key} onClick={() => store.plans.openMap(p.key)}>
+                  <span class="mc-name">{p.name}</span>
+                  <span class="mc-counts">No plan · Create</span>
+                </button>
+                {/* Its first planning preset ("Map this project" for an existing project), the rest in its empty state. */}
+                <PlanPresets {...props} project={p.key} first />
+              </span>
               {subLines(p.key)}
             </li>
           ))}

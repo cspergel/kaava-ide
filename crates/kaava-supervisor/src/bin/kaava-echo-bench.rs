@@ -586,6 +586,8 @@ impl Bench {
                     ServerMsg::Plan { .. } | ServerMsg::PlanVersion { .. } => {}
                     // The Build Map's timeline and a task's files (the controller plan, M2.6, M2.7).
                     ServerMsg::PlanHistory { .. } | ServerMsg::PlanTaskFiles { .. } => {}
+                    // A project folder's planning files (planning presets for an existing project).
+                    ServerMsg::PlanSurvey { .. } => {}
                     // The radar's actions (its plan, Task 6).
                     ServerMsg::Interrupted { .. } | ServerMsg::InterruptRefused { .. } => {}
                     // The radar's Isolate (its plan, Task 7).
