@@ -100,6 +100,8 @@
     { "rule": "refused",  "json": {"type": "run_retarget", "run_id": "r1", "from": 3, "to": 5} },
     { "rule": "refused",  "json": {"type": "run_end", "run_id": "r1"} },
     { "rule": "refused",  "json": {"type": "watch_runs"} },
+    { "rule": "refused",  "json": {"type": "conversations", "cwd": "C:\\work"} },
+    { "rule": "refused",  "json": {"type": "resume_in", "cwd": "C:\\work","conversation": "475f712f-ca6b-429a-b5e9-acf779222fa9", "mode": "resume", "cols": 120, "rows": 30} },
     { "rule": "refused",  "json": {"type": "playbook_reply", "session_id": 3, "after": 1795700000000} }
   ]
 }

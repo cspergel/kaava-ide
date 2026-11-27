@@ -269,9 +269,15 @@ export const folderOf = (store: Store, project: string | null): string | null =>
 
 // ---- Actions (each a click's) ----
 
+/** A placeholder left in a step's text (Studio's goal left empty, state/playbooks.ts `placeholder`): the composer's rule. */
+const PLACEHOLDER = /‹[^‹›\n]{1,40}›/;
+
 function fill(store: Store, s: StepState): void {
   const c = store.composer;
-  c.play({ mode: s.mode, text: s.text, caret: s.text.length, to: s.sessions, id: s.compose_id });
+  // The placeholder selected, so typing replaces it, and the composer refuses Send while it is left.
+  const left = PLACEHOLDER.exec(s.text);
+  const caret: readonly [number, number] = left ? [left.index, left.index + left[0].length] : [s.text.length, s.text.length];
+  c.play({ mode: s.mode, text: s.text, caret, to: s.sessions, id: s.compose_id });
   c.summon();
 }
 

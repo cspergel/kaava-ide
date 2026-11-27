@@ -176,7 +176,10 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::RunRetarget { .. }
         | M::RunEnd { .. }
         | M::PlaybookReply { .. }
-        | M::WatchRuns => Rule::Refused,
+        | M::WatchRuns
+        // Kaava's conversation picker: the PC's alone (its prompts never reach the phone).
+        | M::Conversations { .. }
+        | M::ResumeIn { .. } => Rule::Refused,
     }
 }
 

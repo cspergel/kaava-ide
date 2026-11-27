@@ -401,6 +401,10 @@ pub enum ClientMsg {
         /// or [`crate::YOUR_ENVIRONMENT`]): the user's choice after `profile_gone`. Absent: the tab's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile: Option<String>,
+        /// ([`crate::FEATURE_CONVERSATIONS`]) The conversation picked in Kaava's picker instead of
+        /// the tab's own link (a UUID with a transcript; the same checks). Absent: the tab's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
     },
     /// Optional ([`FEATURE_WORKTREE`]): a new isolated Claude session ("New isolated session"):
     /// `claude --worktree <worktree name>` in `cwd`, the project's folder, which must be in a git
@@ -732,6 +736,15 @@ pub enum ClientMsg {
     /// an ended Claude session, exactly `claude --resume <id>`. Answered as
     /// [`ClientMsg::StartSession`].
     ResumeSession(crate::phone_start::ResumeSession),
+    // ---- Kaava's own conversation picker (the resume-ux lane; FEATURE_CONVERSATIONS; conversations.rs) ----
+    /// Optional ([`crate::FEATURE_CONVERSATIONS`]): project folder `cwd`'s Claude conversations,
+    /// read-only. Answered by [`ServerMsg::Conversations`].
+    Conversations { cwd: String },
+    /// Optional ([`crate::FEATURE_CONVERSATIONS`]): resumes conversation `conversation` of folder
+    /// `cwd` in a new tab (a project with no tab to resume from), through Phase 1's Resume checks:
+    /// exactly `claude --resume <id>` (Fork: with `--fork-session`; Choose is refused). Answered by
+    /// `spawned`, or `resume_refused` with `session_id` 0.
+    ResumeIn { cwd: String, conversation: String, mode: ResumeMode, cols: u16, rows: u16 },
     // ---- Playbooks and their runs (the controller plan, M2.1-M2.3; FEATURE_PLAYBOOKS; playbooks.rs) ----
     /// Optional ([`crate::FEATURE_PLAYBOOKS`]): answered by [`ServerMsg::Playbooks`] (the
     /// built-ins, then the saved ones).
@@ -1286,6 +1299,9 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resume: Option<ResumeRefusal>,
     },
+    /// The reply to [`ClientMsg::Conversations`]: folder `cwd`'s conversations, newest first. Their
+    /// prompts are for the picker only (never kept, never sent to the phone).
+    Conversations { cwd: String, conversations: Vec<crate::Conversation> },
     // ---- Playbooks and their runs (the controller plan, M2.1-M2.3; FEATURE_PLAYBOOKS; playbooks.rs) ----
     /// The reply to [`ClientMsg::Playbooks`], `playbook_save` and `playbook_delete`.
     Playbooks { list: Vec<crate::playbooks::PlaybookInfo> },

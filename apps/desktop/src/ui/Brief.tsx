@@ -25,7 +25,7 @@ const lines = (l: readonly string[]): JSX.Element => (
   </ul>
 );
 
-export function BriefBody({ brief }: { brief: BriefInfo }): JSX.Element {
+export function BriefBody({ brief, screen }: { brief: BriefInfo; screen?: readonly string[] }): JSX.Element {
   const g = brief.git;
   return (
     <>
@@ -45,7 +45,13 @@ export function BriefBody({ brief }: { brief: BriefInfo }): JSX.Element {
         </Section>
       )}
       {(brief.unreadable ?? 0) > 0 && <p class="note">{brief.unreadable} lines of the transcript could not be read.</p>}
-      <p class="note">The tab's last screen is behind this panel.</p>
+      {screen ? (
+        <Section title="Last screen">
+          <pre class="brief-screen">{screen.join('\n')}</pre>
+        </Section>
+      ) : (
+        <p class="note">The tab's last screen is behind this panel.</p>
+      )}
     </>
   );
 }
@@ -66,12 +72,12 @@ export function BriefPanel({ store, actions }: { store: Store; actions: Pick<Act
   return (
     <div class="brief" role="dialog" aria-label="Brief" onKeyDown={(e) => e.key === 'Escape' && (e.preventDefault(), done())}>
       <header>
-        <h2>Brief</h2>
+        <h2>{open.before ? 'Before this Resume' : 'Brief'}</h2>
         <button type="button" class="btn btn-ghost" ref={close} onClick={done}>
           Close
         </button>
       </header>
-      <BriefBody brief={open.brief} />
+      <BriefBody brief={open.brief} screen={open.screen} />
     </div>
   );
 }

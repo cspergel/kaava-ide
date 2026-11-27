@@ -1,0 +1,11 @@
+/* Start (ui/Start.tsx; the controller plan, M1.4): in the Start chunk, injected the first time it
+   opens (adopt-css.ts), so the app's own CSS has none of it (K7). Each row is two lines, its name
+   over its description, and both wrap: the menu is never wider than the room shell.css's `.pop`
+   gives it, so nothing is clipped and nothing scrolls sideways, in a small window too. Tokens only
+   (K11); static. */
+.menu.start { width: 340px; }
+.start .menu-row {
+  height: auto; min-height: 38px; flex-direction: column; align-items: stretch; justify-content: center; gap: var(--k-space-1);
+  padding-block: var(--k-space-3);
+}
+.start .menu-row .lbl, .start .menu-row .hint { min-width: 0; white-space: normal; overflow-wrap: anywhere; }

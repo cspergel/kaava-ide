@@ -55,8 +55,55 @@ describe('shell.css caps every popover to the room it has', () => {
     expect(rule('.pop')).toMatch(/max-width: calc\(100vw - var\(--pop-x, 8px\) - 8px\);/);
   });
 
+  it('.pop: never scrolls sideways: its rows fit the width it has', () => {
+    expect(rule('.pop')).toMatch(/overflow-x: hidden;/);
+  });
+
   it('the queue keeps its own caps and takes the room under its trigger too', () => {
     expect(rule('.queue')).toMatch(/max-height: min\(640px, calc\(100vh - var\(--pop-y, 0px\) - 8px\), /);
+  });
+});
+
+// Start (the composer's chips, ui/Start.tsx): its rows are two lines that wrap, so the menu fits
+// the room `.pop` gives it at any window size, a small one too, its descriptions never clipped.
+describe('Start stays inside the window', () => {
+  const css = readFileSync(path.join((import.meta as unknown as { dirname: string }).dirname, 'start.css'), 'utf8').replace(/\r\n/g, '\n').replace(/\/\*[\s\S]*?\*\//g, '');
+  const decls = (selector: string): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const m of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+      if (!m[1].split(',').map((x) => x.trim().replace(/\s+/g, ' ')).includes(selector)) continue;
+      for (const d of m[2].split(';')) {
+        const i = d.indexOf(':');
+        if (i > 0) out[d.slice(0, i).trim()] = d.slice(i + 1).trim();
+      }
+    }
+    return out;
+  };
+  /** Start's button: the composer's left, under the stage, near the window's bottom. */
+  const startAt = (vh: number): Rect => rect(220, vh - 120, 64, 26);
+
+  it('hangs above its button, 8 px in at least, no taller than the room above it, in a small window too', () => {
+    for (const [vw, vh] of [[1280, 800], [480, 360]]) {
+      const p = place(startAt(vh), 'start', vw, true, vh);
+      expect(p, `${vw}×${vh}`).toEqual({ bottom: '126px', maxHeight: `${vh - 120 - 14}px`, '--pop-x': '220px', left: '220px' });
+    }
+    expect(place(rect(2, 200, 64, 26), 'start', 300, true, 320).left, 'at the window’s edge').toBe('8px');
+  });
+
+  it('has no width it would hold against a narrower window: a width `.pop` caps, never a min-width', () => {
+    const menu = decls('.menu.start');
+    expect(menu.width).toMatch(/^\d+px$/);
+    expect(Number.parseInt(menu.width, 10)).toBeLessThanOrEqual(400);
+    expect(Object.keys(menu).filter((k) => k === 'min-width' || k === 'flex-shrink')).toEqual([]);
+  });
+
+  it('each row is two lines, its name over its description, both wrapping, none ellipsized or held to one line', () => {
+    const row = decls('.start .menu-row');
+    expect([row.height, row['flex-direction'], row['align-items']]).toEqual(['auto', 'column', 'stretch']);
+    for (const part of ['.start .menu-row .lbl', '.start .menu-row .hint']) {
+      const d = decls(part);
+      expect([d['white-space'], d['overflow-wrap'], d['min-width']], part).toEqual(['normal', 'anywhere', '0']);
+    }
   });
 });
 

@@ -119,3 +119,6 @@ pub mod phone_start;
 pub use phone_start::{
     FEATURE_PHONE_START, MAX_PHONE_STARTS, PHONE_START_SETTING, PHONE_START_WINDOW_MS, PhoneDevice, ResumeSession, StartBinder, StartOptions, StartProfile, StartRefusal, StartResumable, StartSession, StartedFrom,
 };
+// Kaava's own conversation picker (its own block: the resume-ux lane).
+pub mod conversations;
+pub use conversations::{Conversation, FEATURE_CONVERSATIONS, MAX_CONVERSATIONS};
