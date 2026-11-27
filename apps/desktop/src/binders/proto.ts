@@ -1,7 +1,8 @@
 // The project binders' messages (FEATURE_BINDERS; docs/plans/2026-11-27-project-binders.md §4;
 // crates/kaava-ipc/src/binders.rs): the types, the parser and the builders. In the `binders`
-// chunk: the main bundle checks only the envelope (protocol.ts), and this checks the rest, so a
-// client never acts on a half-understood message.
+// chunk: the main bundle's parser does not know them (main.ts hands the chunk every control frame
+// protocol.ts refuses), and this checks each whole, so a client never acts on a half-understood
+// message. crates/kaava-ipc/fixtures/binders_msgs.json keeps both sides in sync.
 //
 // - `watch_binders` (once per connection, only if `welcome.features` lists FEATURE_BINDERS): a
 //   `binders` (the whole list, at most 64) and a `membership` (every live session's binder) at
@@ -21,7 +22,7 @@ export interface BinderRoot {
   /** A repository's checkout: its common git folder, and whether this is the main checkout. */
   repo?: { common_dir: string; main: boolean };
   /** Its folder is gone: shown Missing, kept in its place. */
-  missing?: true;
+  missing?: boolean;
 }
 
 export interface BinderRecord {
@@ -46,7 +47,8 @@ export interface MembershipEntry {
   worktree?: { path: string; branch?: string };
 }
 
-export type BinderRefusal = 'missing' | 'not_a_folder' | 'taken' | 'too_many' | 'empty' | 'live_tab';
+/** `unknown`: no binder, or no session, of that id. */
+export type BinderRefusal = 'missing' | 'not_a_folder' | 'taken' | 'too_many' | 'empty' | 'live_tab' | 'unknown';
 
 export interface WorktreeInfo {
   path: string;
@@ -116,13 +118,13 @@ const isText = (v: unknown): v is string => typeof v === 'string' && v !== '';
 const optText = (v: unknown): boolean => v === undefined || typeof v === 'string';
 const isBool = (v: unknown): v is boolean => typeof v === 'boolean';
 const VIAS: readonly string[] = ['tab', 'root', 'worktree', 'own'];
-const REFUSALS: readonly string[] = ['missing', 'not_a_folder', 'taken', 'too_many', 'empty', 'live_tab'];
+const REFUSALS: readonly string[] = ['missing', 'not_a_folder', 'taken', 'too_many', 'empty', 'live_tab', 'unknown'];
 /** The caps (§2.1): 64 binders, 16 roots each. */
 export const MAX_BINDERS = 64;
 export const MAX_ROOTS = 16;
 
 const isRoot = (v: unknown): v is BinderRoot =>
-  isObj(v) && isText(v.path) && (v.missing === undefined || v.missing === true) &&
+  isObj(v) && isText(v.path) && (v.missing === undefined || isBool(v.missing)) &&
   (v.repo === undefined || (isObj(v.repo) && isText(v.repo.common_dir) && isBool(v.repo.main)));
 
 const isBinder = (v: unknown): v is BinderRecord =>

@@ -1,0 +1,65 @@
+{
+  "client": [
+    { "name": "watch_binders",        "json": { "type": "watch_binders" } },
+    { "name": "save_binder_new",      "json": { "type": "save_binder", "name": "Shop", "roots": ["C:\\Work\\Shop\\api", "C:\\Work\\Shop\\web"] } },
+    { "name": "save_binder_add",      "json": { "type": "save_binder", "id": "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "roots": ["C:\\Work\\Shop\\api", "C:\\Work\\Shop\\web", "C:\\Work\\Shop\\infra"], "primary": "C:\\Work\\Shop\\web" } },
+    { "name": "save_binder_move",     "json": { "type": "save_binder", "id": "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "name": "", "roots": ["C:\\Work\\Shop\\api", "C:\\Notes"], "move": true } },
+    { "name": "set_binder_open",      "json": { "type": "set_binder_open", "id": "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "open": true } },
+    { "name": "set_binder_closed",    "json": { "type": "set_binder_open", "id": "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "open": false } },
+    { "name": "move_tab",             "json": { "type": "move_tab", "session_id": 4, "binder_id": "0c9b8a7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d" } },
+    { "name": "forget_binder",        "json": { "type": "forget_binder", "id": "0c9b8a7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d" } },
+    { "name": "watch_worktrees",      "json": { "type": "watch_worktrees", "binder_id": "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f" } },
+    { "name": "unwatch_worktrees",    "json": { "type": "unwatch_worktrees", "binder_id": "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f" } }
+  ],
+  "server": [
+    { "name": "binders", "json": { "type": "binders", "binders": [
+      { "id": "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "name": "Shop", "explicit": true, "open": true, "position": 0,
+        "roots": [
+          { "path": "C:\\Work\\Shop\\api", "repo": { "common_dir": "C:\\Work\\Shop\\api\\.git", "main": true } },
+          { "path": "C:\\Work\\Shop\\web" },
+          { "path": "C:\\Work\\Shop\\infra", "missing": true }
+        ],
+        "last_opened_at": 1795700000000 },
+      { "id": "0c9b8a7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d", "explicit": false, "open": true, "position": 1, "roots": [{ "path": "C:\\Notes" }], "last_opened_at": 1795600000000 },
+      { "id": "1d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a", "name": "Old", "explicit": true, "open": false, "roots": [{ "path": "D:\\Old" }] }
+    ] } },
+    { "name": "binders_empty", "json": { "type": "binders", "binders": [] } },
+    { "name": "membership", "json": { "type": "membership", "entries": [
+      { "session_id": 1, "binder_id": "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "via": "root" },
+      { "session_id": 2, "binder_id": "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "via": "worktree", "worktree": { "path": "C:\\Work\\Shop\\api\\.claude\\worktrees\\kaava-s03", "branch": "worktree-kaava-s03" } },
+      { "session_id": 3, "binder_id": "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "via": "worktree", "worktree": { "path": "C:\\Work\\Shop\\api\\.claude\\worktrees\\kaava-s05" } },
+      { "session_id": 4, "binder_id": "0c9b8a7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d", "via": "tab" },
+      { "session_id": 4294967295, "binder_id": "0c9b8a7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d", "via": "own" }
+    ] } },
+    { "name": "membership_none", "json": { "type": "membership", "entries": [] } },
+    { "name": "binder_saved", "json": { "type": "binder_saved", "id": "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f" } },
+    { "name": "binder_refused_taken", "json": { "type": "binder_refused", "id": "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "reason": "taken", "path": "C:\\Notes", "by": "0c9b8a7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d" } },
+    { "name": "binder_refused_missing", "json": { "type": "binder_refused", "reason": "missing", "path": "C:\\gone" } },
+    { "name": "binder_refused_not_a_folder", "json": { "type": "binder_refused", "reason": "not_a_folder", "path": "C:\\Work\\notes.txt" } },
+    { "name": "binder_refused_too_many", "json": { "type": "binder_refused", "reason": "too_many" } },
+    { "name": "binder_refused_empty", "json": { "type": "binder_refused", "reason": "empty" } },
+    { "name": "binder_refused_live_tab", "json": { "type": "binder_refused", "id": "0c9b8a7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d", "reason": "live_tab" } },
+    { "name": "binder_refused_live_tab_folder", "json": { "type": "binder_refused", "id": "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "reason": "live_tab", "path": "C:\\Work\\Shop\\web" } },
+    { "name": "binder_refused_unknown", "json": { "type": "binder_refused", "id": "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a", "reason": "unknown" } },
+    { "name": "binder_state", "json": { "type": "binder_state", "id": "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f",
+      "tabs": [
+        { "position": 0, "session_key": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab", "project": "C:\\Work\\Shop\\api" },
+        { "position": 1, "session_key": "f47ac10b-58cc-4372-a567-0e02b2c3d479", "project": "C:\\Work\\Shop\\web" }
+      ],
+      "sessions": [
+        { "session_id": 7, "title": "S07 · Claude Code", "program": "claude", "alive": false, "exit_code": null, "cwd": "C:\\Work\\Shop\\api", "key": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab", "restored": { "screen": "saved", "saved_at": 1795700000000, "lost": false } },
+        { "session_id": 8, "title": "S08 · Shell", "program": "shell", "alive": false, "exit_code": 0, "cwd": "C:\\Work\\Shop\\web", "key": "f47ac10b-58cc-4372-a567-0e02b2c3d479", "restored": { "screen": "none", "lost": true } }
+      ] } },
+    { "name": "binder_state_empty", "json": { "type": "binder_state", "id": "1d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a", "tabs": [], "sessions": [] } },
+    { "name": "binder_closed", "json": { "type": "binder_closed", "id": "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f" } },
+    { "name": "binder_forgotten", "json": { "type": "binder_forgotten", "id": "1d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a" } },
+    { "name": "worktrees", "json": { "type": "worktrees", "binder_id": "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "repos": [
+      { "root": "C:\\Work\\Shop\\api", "common_dir": "C:\\Work\\Shop\\api\\.git", "worktrees": [
+        { "path": "C:\\Work\\Shop\\api\\.claude\\worktrees\\kaava-s03", "branch": "worktree-kaava-s03", "head": "refs/heads/worktree-kaava-s03", "detached": false, "locked": false, "missing": false, "by_agent": "claude-code" },
+        { "path": "C:\\wt\\api-fix", "branch": "fix", "head": "refs/heads/fix", "detached": false, "locked": true, "missing": false },
+        { "path": "C:\\wt\\api-old", "head": "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "detached": true, "locked": false, "missing": true }
+      ], "more": 12, "unreadable": 1 }
+    ] } },
+    { "name": "worktrees_none", "json": { "type": "worktrees", "binder_id": "0c9b8a7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d", "repos": [] } }
+  ]
+}

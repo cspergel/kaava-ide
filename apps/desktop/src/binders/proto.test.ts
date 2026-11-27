@@ -1,23 +1,24 @@
 // The binders' messages against the shared fixtures (the plan's §4): each builder makes exactly
 // the fixture's JSON, and the parser takes each server fixture whole and refuses what is not one.
 import { describe, expect, it } from 'vitest';
-import fixtures from './provisional_msgs.json';
+import fixtures from '../../../../crates/kaava-ipc/fixtures/binders_msgs.json';
 import { MAX_BINDERS, MAX_ROOTS, bindersMsg, parseBindersMsg } from './proto';
 
-const SHOP = '6f1c2a8e-5b4d-4c3a-9e2f-1a2b3c4d5e6f';
-const NOTES = '0b7d9f1e-2c3a-4d5e-8f9a-0b1c2d3e4f5a';
+const SHOP = '6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f';
+const NOTES = '0c9b8a7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d';
 const server = (name: string): Record<string, unknown> => structuredClone(fixtures.server.find((f) => f.name === name)!.json) as Record<string, unknown>;
 
 describe('the builders', () => {
   it('make each client fixture exactly', () => {
     const built: Record<string, unknown> = {
       watch_binders: bindersMsg.watch(),
-      save_binder_new: bindersMsg.save({ roots: ['C:\\Work\\Shop\\api', 'C:\\Work\\Shop\\web'] }),
-      save_binder_named: bindersMsg.save({ id: SHOP, name: 'Shop', roots: ['C:\\Work\\Shop\\api', 'C:\\Work\\Shop\\web'], primary: 'C:\\Work\\Shop\\api' }),
-      save_binder_move: bindersMsg.save({ id: SHOP, roots: ['C:\\Work\\Shop\\api', 'C:\\Work\\Notes'], move: true }),
-      set_binder_open: bindersMsg.setOpen(SHOP, false),
-      move_tab: bindersMsg.moveTab(3, NOTES),
-      forget_binder: bindersMsg.forget(SHOP),
+      save_binder_new: bindersMsg.save({ name: 'Shop', roots: ['C:\\Work\\Shop\\api', 'C:\\Work\\Shop\\web'] }),
+      save_binder_add: bindersMsg.save({ id: SHOP, roots: ['C:\\Work\\Shop\\api', 'C:\\Work\\Shop\\web', 'C:\\Work\\Shop\\infra'], primary: 'C:\\Work\\Shop\\web' }),
+      save_binder_move: bindersMsg.save({ id: SHOP, name: '', roots: ['C:\\Work\\Shop\\api', 'C:\\Notes'], move: true }),
+      set_binder_open: bindersMsg.setOpen(SHOP, true),
+      set_binder_closed: bindersMsg.setOpen(SHOP, false),
+      move_tab: bindersMsg.moveTab(4, NOTES),
+      forget_binder: bindersMsg.forget(NOTES),
       watch_worktrees: bindersMsg.watchWorktrees(SHOP),
       unwatch_worktrees: bindersMsg.unwatchWorktrees(SHOP),
     };
