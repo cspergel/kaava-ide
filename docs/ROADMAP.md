@@ -65,6 +65,13 @@ Order agreed with the user. **R** marks a research step that must finish before 
   - Still open: the hands-on round (`docs/hands-on/phase1.md`), and one combined K-series round of the look's gates on the final main.
   - Built alongside: each project's own split and preset, three- and four-pane splits, and New isolated session (Claude Code's own `claude --worktree`).
 - **R: project model.** How Paradev/Superset, VS Code workspaces and Zed model projects, worktrees and tasks. Keep it light, then design binders.
+  - **Researched on 2026-11-26** in `docs/research/2026-11-27-project-model.md` (VS Code, Zed, JetBrains, Paradev, Conductor, Orca, Windows Terminal). Agent-first tools group each repository's worktrees under it. Several folders in one unit is an ordered list of roots. Layout is kept per unit and swapped whole. Worktree setup scripts and shared-folder links are out for Kaava (N6, N15).
+  - **Planned** in `docs/plans/2026-11-27-project-binders.md`:
+    - every project is a binder: one or more folders, its repositories' worktrees (read from git's own files, no git run), its tabs and its layout;
+    - open or closed, with a closed one costing nothing;
+    - gates W1–W12, about 11 agent hours.
+
+    Its questions are for the user.
 - **Project binders, tabs and splits, layout restore.** Layout restore includes the window's size and position: the hands-on test found these aren't remembered across a relaunch. Two-pane split exists (the Kaava look); three and four panes and the arrangement saved per project come here. *Built since:* the window's size and position (Phase 1 Task 5), the tabs and layout (Task 6), three- and four-pane splits, and each project's own split and preset; binders are still to come.
 
 ## 4. After Phase 1: seeing and steering many agents (built 2026-11-26)
