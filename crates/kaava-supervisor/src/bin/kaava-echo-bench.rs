@@ -609,6 +609,10 @@ impl Bench {
                     | ServerMsg::SecretSaved { .. }
                     | ServerMsg::ProfileTemplates { .. }
                     | ServerMsg::ProfileFolderMade { .. }
+                    | ServerMsg::ProjectModels { .. }
+                    | ServerMsg::ProjectModelRefused { .. }
+                    | ServerMsg::ClaudeSettingPreview { .. }
+                    | ServerMsg::ClaudeSettingWritten { .. }
                     | ServerMsg::Agents { .. }
                     // Push channels and the trigger feed (the phone companion plan, Part 1).
                     | ServerMsg::Trigger { .. }

@@ -30,6 +30,9 @@ pub mod conversations;
 pub use super::{clock, transcript};
 pub mod folder;
 pub mod link;
+// The one Claude file Kaava may change, with the user's approval of the exact diff (the adapters
+// plan, "Decided 2026-11-27"): a project's `.claude/settings.local.json`.
+pub mod local_settings;
 pub mod locate;
 pub mod pidfile;
 // The composer's receipts from the transcript (the controller plan, M1.2).

@@ -172,7 +172,7 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
     let kitty = matches!(host, Some(ConsoleHost::Bundled(_)));
     // The review's marks are rows in `state.db`: offered only with it (the review cards plan, Task 5).
     // So is the timeline (its frames and git points are rows there too).
-    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_TIMELINE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_BINDERS, kaava_ipc::FEATURE_PROFILES, kaava_ipc::FEATURE_TRIGGERS, kaava_ipc::FEATURE_BRIDGE_ROLE, kaava_ipc::FEATURE_REMOTE_LINK, kaava_ipc::FEATURE_AGENTS, kaava_ipc::FEATURE_CONVERSATIONS]
+    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_TIMELINE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_BINDERS, kaava_ipc::FEATURE_PROFILES, kaava_ipc::FEATURE_PROJECT_MODEL, kaava_ipc::FEATURE_TRIGGERS, kaava_ipc::FEATURE_BRIDGE_ROLE, kaava_ipc::FEATURE_REMOTE_LINK, kaava_ipc::FEATURE_AGENTS, kaava_ipc::FEATURE_CONVERSATIONS]
         .into_iter()
         // The Build Map's timeline, evidence and sources, and the shown permission mode (the
         // controller plan, M2.6-M2.9).
@@ -183,7 +183,7 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
         .chain([kaava_ipc::FEATURE_PLAN_SURVEY])
         // Project binders are rows in `state.db` too (their plan, PB6), and so are launch profiles
         // and the key store (the adapters plan, Task B3), and playbooks and runs (MC19).
-        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PLAYBOOKS)))
+        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PROJECT_MODEL && *f != kaava_ipc::FEATURE_PLAYBOOKS)))
         .map(String::from)
         .collect()
 }
@@ -724,7 +724,10 @@ impl Conn {
                         // Its launch profile (the adapters plan, AP7): the one named, else its
                         // project's default; it changes the environment only.
                         let chosen = manager.choose_profile(profile.as_deref(), cwd.as_deref())?;
-                        let (spec, keys) = programs::spawn_spec_profiled(program, cwd, cols, rows, chosen.as_ref(), &manager.secrets()).map_err(|e| anyhow!(e))?;
+                        // A new Claude tab's project model and effort, over the profile's (env only).
+                        let model = if program == kaava_ipc::Program::Claude { manager.project_model_vars(cwd.as_deref()) } else { Vec::new() };
+                        let (mut spec, keys) = programs::spawn_spec_profiled(program, cwd, cols, rows, chosen.as_ref(), &manager.secrets()).map_err(|e| anyhow!(e))?;
+                        crate::project_model::apply(&mut spec, &model);
                         manager.spawn_with(program, spec, crate::profiles::Launch::new(chosen.as_ref(), keys))
                     })
                     .await;
@@ -773,7 +776,9 @@ impl Conn {
                         // A new Claude tab's own spec (the user's environment, Claude's path), in
                         // the project's folder; `spawn_isolated` adds `--worktree <name>`.
                         let chosen = manager.choose_profile(profile.as_deref(), Some(&cwd))?;
-                        let (spec, keys) = programs::spawn_spec_profiled(kaava_ipc::Program::Claude, Some(cwd), cols, rows, chosen.as_ref(), &manager.secrets()).map_err(|e| anyhow!(e))?;
+                        let model = manager.project_model_vars(Some(&cwd));
+                        let (mut spec, keys) = programs::spawn_spec_profiled(kaava_ipc::Program::Claude, Some(cwd), cols, rows, chosen.as_ref(), &manager.secrets()).map_err(|e| anyhow!(e))?;
+                        crate::project_model::apply(&mut spec, &model);
                         manager.spawn_isolated_with(spec, name.as_deref().unwrap_or_default(), crate::profiles::Launch::new(chosen.as_ref(), keys))
                     })
                     .await;
@@ -884,6 +889,12 @@ impl Conn {
                 let _ = self.backlog.send(ServerMsg::ProfileTemplates { templates: crate::profiles_templates::wire() });
             }
             ClientMsg::ProfileFolder { profile_id, template_id } => self.profiles_reply(move |store, used| crate::profiles::folder(store, profile_id, template_id, used))?,
+            // A project's model and effort (FEATURE_PROJECT_MODEL), and the one Claude settings write,
+            // which only a token from a preview the user was shown can make.
+            ClientMsg::ProjectModels { project } => self.profiles_reply(move |store, _| Ok(vec![crate::project_model::reply(store, project.as_deref())?]))?,
+            ClientMsg::ProjectModelSet { project, model, effort } => self.profiles_reply(move |store, _| crate::project_model::set(store, project, model, effort))?,
+            ClientMsg::ClaudeSettingPreview { project, key, value } => self.profiles_reply(move |_, _| Ok(vec![crate::project_model::preview(project, key, value)]))?,
+            ClientMsg::ClaudeSettingWrite { token } => self.profiles_reply(move |store, _| crate::project_model::write(store, &token))?,
             ClientMsg::List => {
                 let sessions = if self.state_client { manager.list_with_restored() } else { manager.list() };
                 self.backlog.send(ServerMsg::Sessions { sessions });
@@ -1771,8 +1782,8 @@ mod tests {
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey"]);
     }
 
     #[test]

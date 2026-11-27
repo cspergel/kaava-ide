@@ -138,9 +138,11 @@ fn variant(m: &ClientMsg) -> usize {
         M::Conversations { .. } => 99, M::ResumeIn { .. } => 100,
         // Studio's Describe reader (M2.5): refused.
         M::PlaybookReply { .. } => 101,
+        // A project's model and effort, and the approved settings write: every one refused.
+        M::ProjectModels { .. } => 102, M::ProjectModelSet { .. } => 103, M::ClaudeSettingPreview { .. } => 104, M::ClaudeSettingWrite { .. } => 105,
     }
 }
-const VARIANTS: usize = 102;
+const VARIANTS: usize = 106;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {
@@ -176,7 +178,7 @@ fn the_allow_list_holds_every_variant_and_only_the_plans_subset_is_allowed() {
     assert_eq!(named(Rule::Read), reads.map(String::from).into_iter().collect());
     // Start from phone's two (the plan's "Decided 2026-11-27: start from phone"): through the supervisor's own checks.
     assert_eq!(named(Rule::Act), ["review_approve", "interrupt", "set_hold", "compose", "cancel_held", "start_session", "resume_session"].map(String::from).into_iter().collect());
-    for refused in ["hello", "attach", "input", "resize", "focus", "pause", "resume", "spawn", "spawn_isolated", "resume_agent", "resume_check", "reopen", "isolate", "kill", "shutdown", "send_held", "collision_dismiss", "set_setting", "save_layout", "clear_saved", "isolate", "push_key", "secret_set", "conversations", "resume_in"] {
+    for refused in ["hello", "attach", "input", "resize", "focus", "pause", "resume", "spawn", "spawn_isolated", "resume_agent", "resume_check", "reopen", "isolate", "kill", "shutdown", "send_held", "collision_dismiss", "set_setting", "save_layout", "clear_saved", "isolate", "push_key", "secret_set", "project_model_set", "claude_setting_preview", "claude_setting_write", "conversations", "resume_in"] {
         assert!(named(Rule::Refused).contains(refused), "{refused}");
     }
 }

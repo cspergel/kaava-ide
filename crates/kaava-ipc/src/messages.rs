@@ -689,6 +689,36 @@ pub enum ClientMsg {
     /// profile's folder variable to it. Answered by [`ServerMsg::ProfileFolderMade`] then
     /// `profiles`, or `profile_refused`.
     ProfileFolder { profile_id: String, template_id: String },
+    // ---- A project's model and effort (the adapters plan, "Decided 2026-11-27"; FEATURE_PROJECT_MODEL) ----
+    /// Optional ([`crate::FEATURE_PROJECT_MODEL`]): answered by [`ServerMsg::ProjectModels`]; with
+    /// `project`, its entry is there even when nothing is set.
+    ProjectModels {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+    },
+    /// Optional: the model and effort new Claude tabs in folder `project` start with, in their
+    /// environment (both absent: none). Running tabs keep theirs. Answered by `project_models`, or
+    /// [`ServerMsg::ProjectModelRefused`].
+    ProjectModelSet {
+        project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+    },
+    /// Optional: the exact change setting `key` to `value` (absent: removing it) would make to the
+    /// project's `.claude/settings.local.json`. Nothing is written. Answered by
+    /// [`ServerMsg::ClaudeSettingPreview`], or `project_model_refused`.
+    ClaudeSettingPreview {
+        project: String,
+        key: crate::project_model::ClaudeSettingKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+    },
+    /// Optional: the user approved the preview `token` names: written exactly as shown, if the
+    /// file is still as it was read. Answered by [`ServerMsg::ClaudeSettingWritten`] then
+    /// `project_models`, or `project_model_refused`.
+    ClaudeSettingWrite { token: String },
     // ---- Agent CLIs beside Claude Code (the adapters plan, §4; FEATURE_AGENTS) ----
     /// Optional ([`crate::FEATURE_AGENTS`]): answered by [`ServerMsg::Agents`].
     Agents,
@@ -1260,6 +1290,16 @@ pub enum ServerMsg {
     ProfileTemplates { templates: Vec<crate::profiles::ProfileTemplate> },
     /// The reply to [`ClientMsg::ProfileFolder`]: the folder made, now the profile's.
     ProfileFolderMade { profile_id: String, path: String },
+    // ---- A project's model and effort (FEATURE_PROJECT_MODEL) ----
+    /// Every project's model and effort (and the one asked for), the models the picker offers,
+    /// the efforts, and every change Kaava made to a project's Claude settings.
+    ProjectModels { list: Vec<crate::project_model::ProjectModel>, models: Vec<crate::project_model::ModelChoice>, efforts: Vec<String>, writes: Vec<crate::project_model::SettingWrite> },
+    /// Why a project's model, effort or settings change was not made (`message` in words).
+    ProjectModelRefused { reason: crate::project_model::ProjectModelRefusal, message: String },
+    /// The reply to [`ClientMsg::ClaudeSettingPreview`]: the change, for the user to approve.
+    ClaudeSettingPreview { preview: crate::project_model::SettingPreview },
+    /// The reply to [`ClientMsg::ClaudeSettingWrite`]: written, and recorded.
+    ClaudeSettingWritten { write: crate::project_model::SettingWrite },
     // ---- Agent CLIs (FEATURE_AGENTS) ----
     /// The reply to [`ClientMsg::Agents`]: every adapter, in the order they are asked.
     Agents { list: Vec<crate::AgentInfo> },

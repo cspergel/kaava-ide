@@ -164,6 +164,11 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::SecretSaved { .. }
         | M::ProfileTemplates { .. }
         | M::ProfileFolderMade { .. }
+        // A project's model and effort, and the approved settings write: the PC's alone.
+        | M::ProjectModels { .. }
+        | M::ProjectModelRefused { .. }
+        | M::ClaudeSettingPreview { .. }
+        | M::ClaudeSettingWritten { .. }
         | M::Agents { .. }
         | M::PushChannels { .. }
         | M::PushRefused { .. }

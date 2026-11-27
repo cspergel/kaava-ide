@@ -246,6 +246,11 @@ fn server_messages_match_shared_fixture_in_both_directions() {
     for e in push["server"].as_array().unwrap() {
         covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
     }
+    // So have a project's model and effort's (tests/project_model_contract.rs).
+    let project_model: Value = serde_json::from_str(include_str!("../fixtures/project_model_msgs.json")).unwrap();
+    for e in project_model["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
     // So have the phone companion's supervisor side's (tests/bridge_contract.rs).
     let bridge: Value = serde_json::from_str(include_str!("../fixtures/bridge_msgs.json")).unwrap();
     for e in bridge["server"].as_array().unwrap() {

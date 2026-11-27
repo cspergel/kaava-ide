@@ -16,3 +16,9 @@ export const profilesLink: {
   /** The chunk's reader of the messages main's own parse doesn't know (set when it loads). */
   take: ((raw: string) => boolean) | null;
 } = { on: false, send: null, take: null };
+
+/** In `welcome.features`: a project's model and effort for its new Claude tabs (ui/ProjectModel.tsx). */
+export const FEATURE_PROJECT_MODEL = 'project_model';
+
+/** A project's Model and Effort: on with the feature; its chunk's reader once loaded. It sends through `profilesLink.send`. */
+export const modelLink: { on: boolean; take: ((raw: string) => boolean) | null } = { on: false, take: null };

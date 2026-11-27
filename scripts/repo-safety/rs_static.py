@@ -335,10 +335,14 @@ def s2_static(root: Path = REPO) -> Result:
 
 S5_WRITES = ["fs::write", "File::create", "OpenOptions", "fs::rename", "remove_file", "remove_dir", "create_dir",
              "set_permissions", "fs::copy", "hard_link", "symlink_dir", "symlink_file", "fs::symlink"]
-# The module's one sanctioned write: `.claude/worktrees/` appended to the repository's `.gitignore`,
-# only after the user says yes (the repo-safety research's "Needs the user's decision", item 1, which
-# the user decided; agents/claude/worktree.rs). Any other write fails S5s.
-S5_ALLOWED = {("worktree.rs", "add_ignore")}
+# The module's sanctioned writes. The first: `.claude/worktrees/` appended to the repository's
+# `.gitignore`, only after the user says yes (the repo-safety research's "Needs the user's decision",
+# item 1, which the user decided; agents/claude/worktree.rs). The second, a narrow exception the user
+# accepted ("Decided 2026-11-27 (the user): per-project model and effort", the adapters plan): one key
+# written into a project's `.claude/settings.local.json`, only after the user approves the exact diff,
+# never a global or committed settings file (agents/claude/local_settings.rs; tests/parity_claude.rs
+# holds who calls it). Any other write fails S5s.
+S5_ALLOWED = {("worktree.rs", "add_ignore"), ("local_settings.rs", "write_approved")}
 
 
 def enclosing_fn(code: str, pos: int) -> str:
@@ -358,7 +362,10 @@ BINDERS_MODULE = "crates/kaava-supervisor/src/binders"
 # on this PC and must never write one (Task 2).
 S5_EXTRA = ["crates/kaava-supervisor/src/usage/snippet.rs", "crates/kaava-supervisor/src/usage/reader.rs",
             "crates/kaava-supervisor/src/usage/record.rs", "crates/kaava-supervisor/src/usage/dedupe.rs",
-            "crates/kaava-supervisor/src/usage/attrib.rs"]
+            "crates/kaava-supervisor/src/usage/attrib.rs",
+            # A project's model and effort: it reads the project's Claude settings and hands the one
+            # approved write to local_settings.rs; it writes nothing itself.
+            "crates/kaava-supervisor/src/project_model.rs"]
 
 
 def s5_static(root: Path = REPO) -> Result:
@@ -377,8 +384,8 @@ def s5_static(root: Path = REPO) -> Result:
                 fn = enclosing_fn(code, m.start())
                 (allowed if (p.name, fn) in S5_ALLOWED else hits).append(f"{where} (in fn {fn})")
     details = [f"{len(files)} files scanned (with {RADAR_MODULE}/ and {BINDERS_MODULE}/)"] + hits[:20]
-    details += [f"allowed (the user's .gitignore decision): {a}" for a in allowed]
-    return Result("S5s", "Claude modules write nothing but the consented .gitignore rule (static half of S5)",
+    details += [f"allowed (the user's decisions: the .gitignore rule, the approved settings.local.json key): {a}" for a in allowed]
+    return Result("S5s", "Claude modules write nothing but the consented .gitignore rule and the approved settings.local.json key (static half of S5)",
                   "PASS" if not hits else "FAIL",
                   f"No filesystem write call ({', '.join(S5_WRITES)}) in {CLAUDE_MODULE}/, {RADAR_MODULE}/, {BINDERS_MODULE}/ or {', '.join(S5_EXTRA)} outside #[cfg(test)], except "
                   f"{', '.join(f'{a}::{b}' for a, b in sorted(S5_ALLOWED))}",

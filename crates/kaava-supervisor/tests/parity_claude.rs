@@ -88,7 +88,7 @@ fn a_profile_changes_the_environment_only() {
             assert!(!body.contains("args"), "a profile built an argument:\n{body}");
         }
     }
-    for file in ["environment.rs", "profiles.rs", "profiles_templates.rs", "state/profiles.rs", "state/secrets.rs"] {
+    for file in ["environment.rs", "profiles.rs", "profiles_templates.rs", "state/profiles.rs", "state/secrets.rs", "project_model.rs", "state/project_models.rs"] {
         let text = std::fs::read_to_string(src.join(file)).unwrap();
         for (n, line) in code(&text).iter().enumerate() {
             assert!(!line.contains(".args") && !line.contains("\"--"), "{file}:{}: profile code touches arguments: {line}", n + 1);
@@ -96,6 +96,67 @@ fn a_profile_changes_the_environment_only() {
     }
     // The test above reads the real code (a mutant there must show up).
     assert!(body_of("pub fn spawn_spec_profiled(\n    a,\n) {\n    spec.args.push(x);\n}\n", "spawn_spec_profiled").contains("args"));
+}
+
+/// The one Claude settings write ("Decided 2026-11-27 (the user): per-project model and effort;
+/// Kaava may change a project's `.claude/settings.local.json` only with approval of the exact diff;
+/// never global settings"), over the source:
+/// - `write_approved` is called from one place, `project_model::write`, which takes the plan the
+///   preview held under the token the client sent, and only then writes; `project_model::write` is
+///   reached only from the `claude_setting_write` arm;
+/// - the file it writes is the constant `settings.local.json`, under the project's `.claude`; no code
+///   names `settings.json` to write, and no other code names `settings.local.json`;
+/// - Kaava types no `/model` or `/effort`, and no model or effort flag is built anywhere.
+///
+/// `project_model_e2e.rs` checks it live: no write without the token, a committed and a global file
+/// refused, unchanged.
+#[test]
+fn the_only_claude_settings_write_is_the_approved_one() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    let mut calls = Vec::new();
+    let mut found = Vec::new();
+    for f in &files {
+        let rel = f.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        let text = std::fs::read_to_string(f).unwrap();
+        for (n, line) in code(&text).iter().enumerate() {
+            if line.contains("write_approved(") && !line.contains("fn write_approved(") {
+                calls.push(format!("{rel}:{}", n + 1));
+            }
+            if line.contains("project_model::write(") {
+                calls.push(format!("{rel}:{}: {}", n + 1, line.trim()));
+            }
+            if line.contains("settings.local.json") && rel != "agents/claude/local_settings.rs" {
+                found.push(format!("{rel}:{}: names settings.local.json", n + 1));
+            }
+            for typed in ["\"/model", "\"/effort", "\"--model", "\"--effort"] {
+                if line.contains(typed) {
+                    found.push(format!("{rel}:{}: {typed}", n + 1));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+    assert_eq!(calls.len(), 2, "{calls:#?}");
+    assert!(calls.iter().any(|c| c.starts_with("project_model.rs:")), "{calls:#?}");
+    assert!(calls.iter().any(|c| c.starts_with("server.rs:") && c.contains("ClientMsg::ClaudeSettingWrite { token }")), "{calls:#?}");
+    // In `write`: the token's plan is taken (and so spent) before the write, and the write is of it.
+    let pm = std::fs::read_to_string(src.join("project_model.rs")).unwrap();
+    let body = body_of(&pm, "write");
+    let (take, write) = (body.find("p.token == token").expect("the token's plan"), body.find("write_approved(&p.plan").expect("the plan's write"));
+    assert!(take < write, "the write must come after the token is checked:\n{body}");
+    assert!(body.find("expires_at").is_some_and(|e| e < write), "an expired token must not write:\n{body}");
+    // The file: a constant, in the project's `.claude`; `settings.json` named nowhere in the code.
+    let ls = std::fs::read_to_string(src.join("agents/claude/local_settings.rs")).unwrap();
+    let ls_code = code(&ls).join("\n");
+    assert!(ls_code.contains("pub const FILE: &str = \"settings.local.json\";"));
+    assert!(!ls_code.contains("\"settings.json\""), "the write module names settings.json");
+    assert!(body_of(&ls, "locate").contains("project.join(\".claude\")"), "the file is under the project's .claude");
+    // The guard reads the real code: a mutant there shows up.
+    let mutant = body_of("pub fn write(\n    a,\n) {\n    write_approved(&p.plan);\n    p.token == token;\n}\npub fn other() {}\n", "write");
+    assert!(mutant.find("p.token == token") > mutant.find("write_approved(&p.plan"), "the ordering check reads the body as written");
+    assert!(!mutant.contains("fn other"), "and only that function's body");
 }
 
 #[test]

@@ -19,7 +19,7 @@ The documents this builds on:
 
 **The hard rules** (the user's, not provisional; Phase 1's, widened to every agent):
 - **The CLI starts exactly as typed.** Kaava starts an agent with the arguments the user's action names (none, for a new tab) and the user's own environment, plus **only** the variables of the launch profile the user chose for that tab. With the default profile ("Your environment") nothing is added: today's E14 holds unchanged.
-- **Kaava never writes an agent's config, hooks, plugins, rules or `.env` files**, and never anything under an agent's home (`~/.claude`, `CODEX_HOME`, `~/.gemini`, …). Linking, the Spy, briefs and usage read only.
+- **Kaava never writes an agent's config, hooks, plugins, rules or `.env` files**, and never anything under an agent's home (`~/.claude`, `CODEX_HOME`, `~/.gemini`, …). Linking, the Spy, briefs and usage read only. *One narrow exception, the user's ("Decided 2026-11-27: per-project model and effort", at the end): one key in a project's `.claude/settings.local.json`, only after the user approves the exact diff; never global settings.*
 - **Each adapter builds its resume and isolation flags in one module**, on a click only, and never a "continue the last one" form (`--continue`, `resume --last`, `--resume latest`): D10 widened.
 - **Honest only.** A CLI whose signals Kaava hasn't recorded shows the neutral states (DESIGN §7's rule in `state/agents.ts`: idle, then Done or Failed from its exit). Nothing is inferred.
 
@@ -782,3 +782,92 @@ P1–P12, 4 rounds alternated; DESIGN §2 and §13 updated (other CLIs in scope 
 - **Q4 (Codex providers):** "Kaava should assist more in this if desired."
   - On the user's click, Kaava may **create a profile folder of its own**, for example a `CODEX_HOME` under Kaava's state, and write that folder's config there. The user sees the exact text first. The rule becomes: Kaava never edits the agent's *existing* config (`~/.claude`, `~/.codex`, ...). A folder Kaava made for a profile, previewed and confirmed, is allowed.
   - Showing the text to copy stays available.
+
+**Decided 2026-11-27 (the user): per-project model and effort; Kaava may change a project's `.claude/settings.local.json` only with approval of the exact diff; never global settings.** The user's words: "We should be able to adjust the model and effort settings within Kaava for specific projects when user approves." A deliberate, narrow exception to "Kaava never edits Claude's config" (the hard rules above).
+
+- **What Claude Code's public docs say** (read 2026-11-27):
+  - https://code.claude.com/docs/en/env-vars:
+    - `ANTHROPIC_MODEL`: "Name of the model setting to use". `--model` and `/model` override it; it is read before the settings `model` key.
+    - `CLAUDE_CODE_EFFORT_LEVEL`: `low`, `medium`, `high`, `xhigh` or `max` ("available levels depend on the model"). It "takes precedence over `--effort`, `/effort`, and the `modelSettings` and `effortLevel` settings"; a `maxEffortLevel` cap still applies; `auto` or `unset` sends no effort.
+    - Thinking: `MAX_THINKING_TOKENS` (a fixed budget; `0` turns thinking off on the API, except on Opus 5.5, Sonnet 5.5, Haiku 5.5 and Fable), `CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING`, `CLAUDE_CODE_DISABLE_THINKING`. Not offered: on current models effort governs adaptive reasoning.
+    - Also documented, not used here: `ANTHROPIC_DEFAULT_MODEL` (the model for new sessions when nothing else picks one), `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU,FABLE}_MODEL` (what an alias resolves to), `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_SUBAGENT_EFFORT`.
+  - https://code.claude.com/docs/en/model-config:
+    - the aliases `default`, `best`, `fable`, `sonnet`, `opus`, `haiku`, `sonnet[1m]`, `opus[1m]` and `opusplan`, and the names `claude-opus-5-5`, `claude-sonnet-5`, `claude-haiku-5-5` and `claude-fable-5-2`;
+    - the order: `/model`, `--model`, `ANTHROPIC_MODEL`, the settings `model`, `ANTHROPIC_DEFAULT_MODEL`;
+    - effort resolves `CLAUDE_CODE_EFFORT_LEVEL` first, then a level picked in the session, `--effort`, the settings (`modelSettings`, `effortLevel`), and the model's default (Opus 5.5: `medium`). `effortLevel` takes `low` to `xhigh`: **"`max` isn't accepted"** in a settings file. A level a model doesn't support runs as the highest it does.
+  - https://code.claude.com/docs/en/settings: `.claude/settings.local.json` is "you, in this one project only". Claude Code adds `**/.claude/settings.local.json` to the user's global git excludes the first time *it* writes the file; "if you create the file by hand, add it to `.gitignore` yourself". On Windows the file stays beside `.claude/settings.json`, in the folder Claude starts in. Its precedence is above the project's and the user's files, below `--settings` and managed settings.
+- **What goes where:**
+  - **The model: environment only.** A new Claude tab in the project gets `ANTHROPIC_MODEL`. `/model` still changes it in the tab.
+  - **The effort, pinned: environment only.** `CLAUDE_CODE_EFFORT_LEVEL`, any of the five levels. The docs say it beats `/effort`, so the sheet says "`/effort` can't change it in the tab".
+  - **The effort as a default `/effort` can still change: the approved write.** That is the one thing the environment can't carry. Kaava offers to write `effortLevel` (`low` to `xhigh`) into the project's `.claude/settings.local.json`.
+- **The rule for the write:**
+  - Only that file, only that key, only after the user approves the exact diff.
+  - Never `~/.claude`, `CLAUDE_CONFIG_DIR` or `KAAVA_CLAUDE_CONFIG_DIR`, nor any folder inside one; never through a link or junction; never a file git tracks (a committed `settings.local.json`); never `.claude/settings.json`.
+  - A malformed file (not JSON, not an object, not UTF-8, the key twice, over 256 KiB) is refused with a clear message ("… isn't valid JSON (line 3, column 1): Kaava leaves it as it is") and never overwritten.
+  - `.gitignore` is never edited. When git doesn't ignore the file, the dialog says so.
+  - Every write is recorded in `state.db` (`claude_setting_writes`: project, file, key, before, after, when) and listed in the sheet.
+- **As built (lane `project-model`):**
+  - **The shared merge** is `profiles::model_effort_vars` and `profiles::merge_model_effort`, with the names `MODEL_VAR` and `EFFORT_VAR`. They are the Studio lane's (`m2-ui`, merged at e703a54): this lane uses them and defines nothing of its own. The order on a new tab is the user's environment, then the profile, then the project's setting (`project_model::apply`), then a playbook step's override.
+  - **Where it applies:** a new Claude tab (`spawn` with `program: claude`), a new isolated session (`spawn_isolated`), a start from the phone, and a playbook's new tabs. Resume, Fork and Isolate reuse the tab's own environment, as AP7 does for profiles. A shell gets nothing. A running tab keeps what it started with.
+  - **The store:** migration `0014_project_models.sql` (step 13) makes `project_models(project, model, effort, updated_at)`, keyed by folder as `project_profiles` is, and `claude_setting_writes`.
+  - **The wire**, behind `FEATURE_PROJECT_MODEL = "project_model"` (listed only with `state.db`; `kaava_ipc::project_model`, `fixtures/project_model_msgs.json`):
+    - `project_models { project? }` is answered by `project_models { list, models, efforts, writes }`. Each entry also says which of the two names the project's default profile sets (`profile_sets`), which the user's Claude settings' `env` block sets (`settings_win`, names only), and the local `effortLevel`.
+    - `project_model_set { project, model?, effort? }`.
+    - `claude_setting_preview { project, key: "effortLevel", value? }` is answered by `claude_setting_preview { preview: { token, file, diff, git, creates, expires_at } }`.
+    - `claude_setting_write { token }` is answered by `claude_setting_written { write }` then `project_models`.
+    - Refusals are `project_model_refused { reason, message }`.
+    - `key` is an enum of one value, so no other key can be asked for. The phone's bridge refuses all four messages.
+  - **The approval path:**
+    - `agents/claude/local_settings.rs`: `plan` reads and works out the exact new bytes and the diff. It keeps every other key and the file's own indentation, separator, line ending and byte order mark, and checks that the result parses to the old object with only that key changed. `write_approved` is the only writing function (S5s allows exactly it). It checks the path again, writes only if the file is byte for byte what the preview read, and replaces it with a temporary file and a rename.
+    - `project_model.rs`: `preview` holds the plan under a new token, good for 5 minutes and at most 8 at once. `write` takes the token's plan, so a token works once. Git's word comes from `check-ignore` and `status` through `git.rs`, read only.
+  - **The sheet** (`ui/ProjectModel.tsx`, a lazy chunk of 2.95 KB gzip with `projectModel.css?inline`) opens from the project's menu ("Model and effort…", per folder for a project of several) and from Customize.
+    - It says "Applies to new Claude tabs in this project. Running tabs keep their model and effort."
+    - Opus comes first in the model list. Nothing is set until the user picks: with no setting, a tab's environment hashes as before.
+    - Effort is either "Fixed for new tabs" or "This project's Claude default", which asks first. `CLAUDE_CODE_EFFORT_LEVEL` is set only when the user picked an effort for the project, never as a default, and next to the picker the sheet then says "Fixed for new tabs; /effort in the tab won't override it".
+    - **Why the approved write stays** (asked by the coordinator, since effort has a documented variable): the variable can carry an effort, but only a fixed one. An effort the user can still change with `/effort` in the tab can't be carried by the environment; only `effortLevel` in a settings file carries it. So the write is kept for that one choice, it is never the default, and nothing else uses it. If the user doesn't want that choice, dropping it removes `local_settings::write_approved` and its two messages, and nothing else changes.
+    - The approval dialog shows the file's full path, the exact `-`/`+` lines, whether the file would be created, git's word, and "Never your global Claude settings". Only **Approve and write** sends the token.
+  - **In the main bundle:** `modelLink`, the overlay row, the Customize row and the lazy loader: +0.15 KB gzip (181.13 to 181.28 KB at the lane's own commit; 183.01 of 190 KB with main and `m2-ui` merged).
+  - **Tests:**
+    - `project_model_e2e.rs` (the fake Claude, scratch folders, scratch git repositories and a scratch git config, so the user's global excludes never answer):
+      - a new tab gets both variables; argv is `[claude]`; its names are the user's plus the two;
+      - another folder, a shell, and a cleared setting get nothing; with no setting the hash is unchanged;
+      - the profile's `ANTHROPIC_MODEL` is replaced;
+      - the boundary values (64 characters, `max`) are kept; 65 characters, `opus --x`, `ultra` and a relative folder are refused.
+    - The approval path, live:
+      - a preview writes nothing;
+      - a made-up token writes nothing, and a token works once;
+      - the approved write is exactly the preview, it is recorded, and it keeps other keys;
+      - git says "not ignored" for an untracked file and "ignored" for an ignored one;
+      - a committed `settings.local.json` is refused and left unchanged;
+      - a malformed file is refused with its line and column, and left unchanged;
+      - the folder whose `.claude` is Claude's own is refused; Claude's folder gets no file, and its `settings.json` is unchanged.
+    - Unit tests (`local_settings.rs`, `project_model.rs`, `state/project_models.rs`):
+      - formatting is kept (indentation, separators, CRLF, a byte order mark, one-line files, strings holding braces);
+      - each malformed form is refused;
+      - the size limit holds at the limit and one byte past;
+      - a file changed between the preview and the approval is refused, and theirs is kept;
+      - no temporary file is left;
+      - a junction to Claude's folder is refused, and so is a `.claude` that is a file (this test failed first, and `locate` now refuses it);
+      - a token works once and expires; at most 8 previews are held;
+      - git's word is right for each status form.
+    - `parity_claude.rs`: `write_approved` is called only from `project_model::write`, and only after the token is checked, and that only from `claude_setting_write`; the file name is a constant; no code names `settings.local.json` or builds `--model`, `--effort`, `/model` or `/effort`.
+    - `ProjectModel.test.tsx`:
+      - the fixture is taken, and malformed messages are refused;
+      - "applies to new tabs" is said, and the "fixed" note shows only for a pinned effort;
+      - a pinned effort sends no preview;
+      - a default effort sends the preview and nothing else until **Approve and write**, which sends its token;
+      - **Don't change it** sends nothing, and an empty diff can't be approved.
+  - **Mutants:**
+    - **By hand, against the e2e, all caught:** `apply` a no-op; the spawn arm skipping the project setting; a shell getting it; the effort dropped; the profile winning over the project; the fixed-effort note shown for the default instead.
+    - **`cargo mutants`** over the approval path's functions in `local_settings.rs` and `project_model.rs` (79 mutants; the lib's tests): 58 caught, 5 unviable, 16 missed. The tests were then strengthened:
+      - the previews' bound and expiry;
+      - a new file's `creates`;
+      - git's renamed and unmerged entries;
+      - an over-limit file that is valid JSON;
+      - Claude's folders from both environments, through a stand-in for the supervisor's own;
+      - `is_link` reduced to the reparse-point attribute, which every symlink and junction has.
+
+      A second pass over the 28 mutants in those places: 23 caught, 1 unviable, 4 missed. One of the four, git's `2`-or-`u` entry, was missed because the test's file existed, so the file alone already said "tracked". With the file absent, the entry alone decides, and that mutant was then caught by hand. The other three are equivalent:
+      - the expiry's `>` as `>=`, a one-millisecond edge;
+      - the self-check's guard in `plan` (`!(none && none)` as `||`), reachable only if the text edit were wrong;
+      - `read_now`'s `NotFound` guard as `true`, reachable only by a metadata error other than not found, which `locate` now prevents for a `.claude` file.

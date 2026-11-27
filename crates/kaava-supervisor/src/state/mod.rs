@@ -17,6 +17,7 @@ pub mod guard;
 pub mod keys;
 pub mod policy;
 pub mod profiles;
+pub mod project_models;
 pub mod redact;
 pub mod records;
 pub mod restore;

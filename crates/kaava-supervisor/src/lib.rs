@@ -34,6 +34,8 @@ pub mod programs;
 pub mod profiles_templates;
 // Launch profiles at work (the adapters plan, Task B3).
 pub mod profiles;
+// A project's model and effort for its new Claude tabs (the adapters plan, "Decided 2026-11-27").
+pub mod project_model;
 pub mod pty;
 pub mod radar;
 // The Remote Control link watcher (the phone companion plan, CP13).

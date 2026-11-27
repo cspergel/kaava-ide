@@ -1,0 +1,33 @@
+{
+  "client": [
+    { "name": "project_models",          "json": { "type": "project_models" } },
+    { "name": "project_models_for",      "json": { "type": "project_models", "project": "C:\\Work\\Shop" } },
+    { "name": "project_model_set",       "json": { "type": "project_model_set", "project": "C:\\Work\\Shop", "model": "opus", "effort": "high" } },
+    { "name": "project_model_clear",     "json": { "type": "project_model_set", "project": "C:\\Work\\Shop" } },
+    { "name": "claude_setting_preview",  "json": { "type": "claude_setting_preview", "project": "C:\\Work\\Shop", "key": "effortLevel", "value": "high" } },
+    { "name": "claude_setting_remove",   "json": { "type": "claude_setting_preview", "project": "C:\\Work\\Shop", "key": "effortLevel" } },
+    { "name": "claude_setting_write",    "json": { "type": "claude_setting_write", "token": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab" } }
+  ],
+  "server": [
+    { "name": "project_models", "json": { "type": "project_models",
+        "list": [
+          { "project": "C:\\Work\\Shop", "model": "opus", "effort": "high", "profile_sets": ["ANTHROPIC_MODEL"], "settings_win": ["CLAUDE_CODE_EFFORT_LEVEL"], "local_effort": "medium" },
+          { "project": "C:\\Work\\Blog" }
+        ],
+        "models": [ { "id": "opus", "label": "Opus: the latest Opus, for complex reasoning" }, { "id": "claude-opus-5-5", "label": "Opus 5.5, pinned" } ],
+        "efforts": ["low", "medium", "high", "xhigh", "max"],
+        "writes": [ { "id": 1, "project": "C:\\Work\\Shop", "file": "C:\\Work\\Shop\\.claude\\settings.local.json", "key": "effortLevel", "after": "\"high\"", "at": 1795700000000 } ] } },
+    { "name": "project_model_refused", "json": { "type": "project_model_refused", "reason": "malformed", "message": "C:\\Work\\Shop\\.claude\\settings.local.json isn't valid JSON (line 3, column 1): Kaava leaves it as it is" } },
+    { "name": "claude_setting_preview", "json": { "type": "claude_setting_preview", "preview": {
+        "token": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab", "project": "C:\\Work\\Shop", "file": "C:\\Work\\Shop\\.claude\\settings.local.json",
+        "key": "effortLevel", "value": "high",
+        "diff": [ { "op": " ", "text": "  \"permissions\": { \"allow\": [] }," }, { "op": "-", "text": "  \"effortLevel\": \"low\"" }, { "op": "+", "text": "  \"effortLevel\": \"high\"" } ],
+        "git": "not_ignored", "expires_at": 1795700300000 } } },
+    { "name": "claude_setting_preview_new", "json": { "type": "claude_setting_preview", "preview": {
+        "token": "8a7b6c5d-4e3f-4a1b-8c9d-0e1f2a3b4c5d", "project": "C:\\Work\\Blog", "file": "C:\\Work\\Blog\\.claude\\settings.local.json",
+        "key": "effortLevel", "value": "medium", "creates": true,
+        "diff": [ { "op": "+", "text": "{" }, { "op": "+", "text": "  \"effortLevel\": \"medium\"" }, { "op": "+", "text": "}" } ],
+        "git": "ignored", "expires_at": 1795700300000 } } },
+    { "name": "claude_setting_written", "json": { "type": "claude_setting_written", "write": { "id": 2, "project": "C:\\Work\\Shop", "file": "C:\\Work\\Shop\\.claude\\settings.local.json", "key": "effortLevel", "before": "\"low\"", "after": "\"high\"", "at": 1795700100000 } } }
+  ]
+}
