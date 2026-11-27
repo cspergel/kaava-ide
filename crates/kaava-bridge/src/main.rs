@@ -3,12 +3,25 @@
 //! the bridge exits when that closes (the supervisor stopped it, or ended), so it never outlives
 //! the supervisor. It listens on 127.0.0.1 only and writes `bridge.json` (its pid and port) to the
 //! state folder.
+//!
+//! Its stdin and stdout are also the supervisor's control link (Task 6; `kaava_ipc::phone_pair`):
+//! one JSON line each way, the PC's keys and the device list in ([`kaava_ipc::ToBridge`]), what
+//! pairing did out ([`kaava_ipc::FromBridge`]). A line that isn't a message is skipped. Nothing is
+//! printed but those lines (no log: a key or a code never reaches one).
 
 use std::{path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result, bail};
-use kaava_bridge::{BRIDGE_FILE, Config, channel, power, serve};
-use tokio::{io::AsyncReadExt, net::TcpListener, sync::broadcast};
+use kaava_bridge::{
+    BRIDGE_FILE, Config, channel,
+    devices::{Pc, now_ms},
+    power, serve,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::TcpListener,
+    sync::broadcast,
+};
 
 struct Args {
     state: PathBuf,
@@ -43,8 +56,9 @@ fn main() {
 
 fn run() -> Result<()> {
     let a = args()?;
+    let (pc, mut events) = Pc::new(now_ms);
     // Before anything listens: a release build refuses the plaintext channel.
-    let kind = channel::by_name(&a.channel)?;
+    let kind = channel::by_name(&a.channel, Arc::clone(&pc))?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async move {
         let listener = TcpListener::bind(("127.0.0.1", a.port)).await.context("listen on 127.0.0.1")?;
@@ -59,12 +73,46 @@ fn run() -> Result<()> {
         let tmp = a.state.join(format!("{BRIDGE_FILE}.tmp"));
         std::fs::write(&tmp, serde_json::json!({ "pid": std::process::id(), "port": port }).to_string())?;
         std::fs::rename(&tmp, &file)?;
-        let mut stdin = tokio::io::stdin();
-        let mut buf = [0u8; 64];
+        let control = async {
+            let mut lines = BufReader::new(tokio::io::stdin()).lines();
+            // EOF (or an error) on stdin: the supervisor is gone or stopped us.
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Ok(m) = serde_json::from_str::<kaava_ipc::ToBridge>(&line) {
+                    pc.control(m);
+                }
+            }
+        };
+        let tell = async {
+            let mut out = tokio::io::stdout();
+            while let Some(m) = events.recv().await {
+                let mut line = serde_json::to_string(&m).expect("serializable");
+                line.push('\n');
+                if out.write_all(line.as_bytes()).await.is_err() || out.flush().await.is_err() {
+                    break;
+                }
+            }
+            std::future::pending::<()>().await
+        };
+        // An offer's deadline: a timer only while an offer has one (none: no wakeups).
+        let expiry = async {
+            loop {
+                match pc.expire() {
+                    Some(at) => {
+                        let wait = std::time::Duration::from_millis(at.saturating_sub(now_ms()));
+                        tokio::select! {
+                            () = tokio::time::sleep(wait) => {}
+                            () = pc.deadline_changed() => {}
+                        }
+                    }
+                    None => pc.deadline_changed().await,
+                }
+            }
+        };
         let result = tokio::select! {
             r = serve::serve(listener, cfg) => r,
-            // EOF (or an error) on stdin: the supervisor is gone or stopped us.
-            _ = async { while matches!(stdin.read(&mut buf).await, Ok(n) if n > 0) {} } => Ok(()),
+            () = control => Ok(()),
+            () = tell => Ok(()),
+            () = expiry => Ok(()),
         };
         let _ = std::fs::remove_file(&file);
         result

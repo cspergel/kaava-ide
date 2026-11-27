@@ -397,6 +397,21 @@ The rest is the supervisor's own `ClientMsg` and `ServerMsg` JSON, so `apps/phon
 
 **Output:** a short note in this plan ("Spike, 2026-11-2x"); the fallbacks chosen by fact (P-256; scan again in the app). **0.75 h** (+ the user's 20 minutes).
 
+#### Spike, 2026-11-27 (H-P0, the user's phone)
+
+- **Phone:** an iPhone, iOS 18.7, WebKit 605.1.15, run inside the Claude app's in-app browser (WKWebView), not Safari.
+- **Works:** a secure context; WebCrypto X25519 (`deriveBits` agrees), P-256 ECDH, Ed25519 sign and verify, HKDF-SHA-256 deriving AES-GCM-256, an AES-GCM round trip with tampering detected; IndexedDB.
+- **Not available in that in-app browser:** service worker, `PushManager` and `Notification` ("app only": they need Safari plus Add to Home Screen, which iOS has supported since 16.4); badging; `BarcodeDetector`.
+- **Persisted storage:** "may be cleared".
+- **Camera:** `getUserMedia` is present (the frame blocks its use).
+- **Desktop baseline** (Chrome 159 on Windows): everything works, except `BarcodeDetector`.
+- **Not tested yet, moved to H-P2** (the first real pairing): Tailscale Serve reaching a loopback port; Web Push from a `ts.net` origin; whether Safari's storage carries into the installed app; the camera inside the installed app.
+
+**The fallbacks, chosen by these facts** (built in Task 6):
+- **Key exchange:** X25519 first; P-256 as a fallback the phone chooses (the first frame names the suite) for a browser without X25519. Both are tested.
+- **QR:** no `BarcodeDetector` on iOS, so the PWA ships a small QR decoder of its own (a lazy chunk), and uses `BarcodeDetector` where there is one. **The typed code is always offered.**
+- **Storage can be cleared:** pairing again takes seconds (a new code on the PC). The installed app pairs by scanning again inside it. The PC lists the paired phones and revokes each.
+
 #### Task 4: The supervisor's side
 **Files:** `server.rs` (the role and its exhaustive allow-list), `compose.rs` (the bridge role's rules), `review/marks.rs` (`seen_to`), `crates/kaava-supervisor/src/remote_link.rs` (the OSC 8 watcher; sealed in `state.db` with a migration), `messages.rs`, fixtures, contract tests.
 **Tests:** PH8's every-variant test; the role's compose rules (one recipient, hold, `/ ! #`); `seen_to` (one byte past is `stale`); the link pattern (a near miss like `claude.ai.example.com`, `http:`, another path: none); kept across a relaunch, deleted by Clear. **Mutants:** a new variant allowed by default; Send now through the role; `seen_to` ignored; the link kept plain. **1.25 h.**
@@ -461,6 +476,149 @@ The rest is the supervisor's own `ClientMsg` and `ServerMsg` JSON, so `apps/phon
 #### Task 6: Pairing and the channel
 **Files:** `kaava-bridge/src/noise.rs` (`snow`), `pair.rs`, `devices.rs` (the key store); `apps/phone/src/channel/` (Noise over WebCrypto); the interop vectors; `tests/channel_tamper.rs` with the tamper proxy.
 **Built:** §2.2 and §2.3. **Tests:** the vectors both ways; 5 tries then void; 2 minutes then void; one use; the SAS equal on both sides and no device saved before **Pair**; PH5, PH6, PH7; PH12. **Mutants:** an action accepted in IK's first message; the nonce check skipped; a revoked key accepted; the secret logged; the phone key extractable. **2 h.**
+
+#### Task 6 as built (2026-11-27, lane `phone-pairing`)
+
+- **The channel** (`kaava-bridge/src/noise.rs`, through `snow` 0.10.0; nothing here is a primitive of its own). The first frame is a 4-byte header, `[version 1, kind (1 pair | 2 connect), suite (1 X25519 | 2 P-256), mode (pair: 1 QR | 2 typed code; connect: 0)]`, then Noise's first message. The header is in the prologue (`kaava-channel-v1` + the header), so a changed header fails the handshake.
+  - Pairing is `Noise_XXpsk3_<suite>_AESGCM_SHA256`. The PSK is HKDF-SHA-256 (salt `kaava-pair-v1`) of the QR's 16-byte secret (`psk:qr`) or of the typed code's ASCII (`psk:code`), so neither can stand in for the other. Each connection is `Noise_IK_<suite>_AESGCM_SHA256`. The PC is always the responder.
+  - The SAS is 6 digits: HKDF-SHA-256 of the final handshake hash (`kaava-sas-v1`), 4 bytes big-endian, mod 10^6. The phone shows its digits only after the PC's first transport message (`pair_wait`) has opened, which proves the PC knew the code.
+  - Transport frames are `[flags (0 last | 1 more), length u16 BE, data, zero padding]`, sealed to 256 B, 1 KiB, 4 KiB, 16 KiB or 65 535 B. A message may run to several frames, up to 2 MiB. Nonces are Noise's counters. A frame that doesn't open under the next nonce (replayed, reordered, dropped, changed, or sealed again under a used nonce), or isn't of that shape, closes the connection.
+  - IK's first message must carry nothing: a payload closes the connection. Only frames under the session's own keys are acted on (`Channel::ready`).
+- **The P-256 fallback** (Task 0's spike): the phone picks the suite, X25519 if its WebCrypto has it, otherwise P-256. The PC keeps one static key per suite. A device record names its suite. snow's `use-p256` gives 65-byte uncompressed keys and a 32-byte x-coordinate DH, as WebCrypto's ECDH does.
+- **Offers** (`pair.rs`, pure, the clock given):
+  - One offer at a time. A new one replaces the old (`replaced`).
+  - The code may start a handshake for 2 minutes. A handshake started in time but finished at or after 2:00 is refused.
+  - Each handshake takes a try, including one refused because another is running. After 5, the code is void (`tries`).
+  - A finished handshake is pending: no second handshake can use the code. It waits up to 2 more minutes for Pair, then `expired`.
+  - Cancel, or the phone leaving (`left`), ends it. A stalled handshake is dropped after 15 s (`phone.rs` `HANDSHAKE_WAIT`), and its try stays used.
+- **The control link** (`kaava_ipc::phone_pair`; `bridge_host.rs`, `main.rs`): the bridge's stdin and stdout, which the supervisor already held, carry one JSON line each way. No phone can reach them, and the bridge role's allow-list is unchanged.
+  - In (`ToBridge`): `keys`, `devices`, `pair_start`, `pair_confirm`, `pair_cancel`.
+  - Out (`FromBridge`): `keys_made`, `offer`, `pending`, `ended`, `seen`.
+  - The bridge makes the PC's keys when it is sent none. The supervisor seals them and sends them back at each start.
+  - `SecretB64`'s and `BridgeDevice`'s `Debug` are redacted. Neither process logs any of it.
+  - The bridge's stdout was null and is now a pipe. Its argv is unchanged.
+- **Devices** (`devices.rs` in the bridge, in memory; `state/phone.rs` in the supervisor, migration **0014**, step 13):
+  - `phone_keys` holds one private key per suite. `phone_devices` holds the name, suite and public key, wrapped. Each row is wrapped by DPAPI on its own, as the key store's are (`Wrap`, `DPAPI_FLAGS`), with an entropy naming its row (`kaava-phone-key-v1:<suite>`, `kaava-phone-device-v1:<id>`). `paired_at` and `last_seen` are plain.
+  - This deviates from §2.2's "DPAPI key store" in where the records live, not in how they are sealed. They are not under the day keys, which expire. At most 16 devices.
+- **Revoke and Unpair all:**
+  - Revoke deletes the row and sends the bridge the list without it. The device's connection closes at once: the list's change wakes every connection, and a device no longer listed fails its very next frame either way. Its next handshake is refused at the first message.
+  - Unpair all deletes every device and both PC keys. The bridge makes new keys, so every offer and every phone paired before is void.
+- **The supervisor's side** (`phone_pair.rs`, `FEATURE_PHONE_PAIR`, only with `state.db`):
+  - Messages: `phone_devices`, `pair_start`, `pair_confirm { offer_id, name }`, `pair_cancel`, `phone_revoke`, `phone_unpair_all`. Replies: `phone_devices`, `pair_offer` (to the asking connection only, with the bridge's port), `pair_pending { sas, name, suite, until }`, `pair_ended`, `pair_refused`.
+  - All six are **refused for the bridge's role**: `bridge::rule`, 108 variants after the merge with main (23 taken, 85 refused). The relay drops all five replies.
+  - The offer ends `cancelled` when its desktop's connection closes.
+  - **Nothing is stored before Pair.** The device is stored once the bridge says the phone was told (`ended: paired`), with an id the supervisor makes (`ph-` and 16 hex digits) and the name the user typed.
+- **The PWA** (`apps/phone/src/channel/`):
+  - `noise.ts` is Noise's initiator for both patterns over WebCrypto: X25519 or ECDH P-256, AES-GCM, HMAC-SHA-256 and HKDF. Its static key is generated non-extractable.
+  - `link.ts` pairs and connects over this origin's `/channel` only, with bounded waits.
+  - `store.ts` keeps `{ device id, suite, the CryptoKey pair, the PC's key and name }` in IndexedDB.
+  - `run.ts`:
+    - the QR's link (`#pair=v1.<secret>.<hint>`) pairs at once, and the fragment leaves the address bar first;
+    - a kept pairing connects;
+    - a handshake the PC refuses erases the pairing and shows the pairing screen again;
+    - an unreachable PC is retried after 1, 3, 10 and 30 s, only while the page is shown;
+    - Unpair on the phone takes two taps.
+  - `pairing.ts` holds the fragment and the typed code, held with the Rust side to `fixtures/pair_codes.json`.
+  - The screens, each a lazy chunk:
+    - `PairScreen.tsx`: the typed code (always), **Scan the QR** where there is a camera, and the six digits;
+    - `QrScan.tsx`: `BarcodeDetector` where present, else the app's own decoder;
+    - `qr/decode.ts`: a QR decoder written for this, with no dependency. It handles versions 1–25 as tested, ECC L–H, numeric, alphanumeric and byte modes, any rotation, mild perspective, blur, noise, and inversion.
+- **The desktop:**
+  - Customize → **Phone…** shows with either feature. `ui/Phone.tsx` (the lazy chunk) holds:
+    - the **Phone companion** switch, off by default (the `phone` setting);
+    - **Pair a phone…**: the code, the time left, and the address the phone opens (remembered in this window, `https` only). Once that address is typed, the QR, from `ui/phoneQr.ts`, a chunk of its own with `uqr` 0.1.3 (MIT), installed from the local package store. The QR's link carries the secret in its fragment only;
+    - the six digits, the name, and **Pair** or **Cancel**;
+    - the paired phones, with last connected, **Revoke…** (two taps) and **Unpair all…** (two taps);
+    - the start-from-phone switch, as before.
+  - The secret and the code are on the page only in the offer step. Closing the panel cancels a live offer.
+  - The main bundle gains only `phoneStart.ts`'s fields and four lines in `main.ts`. Its CSS is `?inline` plus `adoptCss`.
+- **Tests:**
+  - `kaava-bridge`:
+    - unit tests in `noise.rs`, `pair.rs`, `devices.rs` and `channel.rs`;
+    - `tests/noise_vectors.rs` and `fixtures/noise_vectors.json`: six cases, XXpsk3 with the code and with the QR, and IK, each in X25519 and P-256, made by snow with fixed keys. The test holds the file to snow byte for byte, and snow's responder reads its initiator side.
+    - `tests/channel_tamper.rs`, the real binary with this test as the supervisor's link, the phone stand-in, and a stand-in supervisor recording what reaches it:
+      - both suites with both modes; the SAS equal; no connection before Pair;
+      - one use; five wrong tries void the code, and four wrong then the right one pairs;
+      - Cancel;
+      - PH5, through a WebSocket proxy: a flipped bit, a cut frame, two frames swapped, one dropped, one replayed, random bytes, and another connection's frame. Each closes the connection with nothing reaching the supervisor, and a fresh handshake then works;
+      - a frame under a reused nonce refused, while nonce 1 on its own connection is taken;
+      - PH6: a recorded connection replayed. Its first message is answered, and nothing after it opens or reaches the supervisor. An action in IK's first message is closed unanswered;
+      - PH7: Revoke closes the device within 1 s with no frame after, and its handshake is refused; another device stays; after Unpair all's new keys the old PC key is refused;
+      - a stalled handshake is dropped, and its try counted.
+    - `tests/pairing_e2e.rs`: the real supervisor in process with a real `state.db` (DPAPI), starting the real bridge itself:
+      - off is `pair_refused off`;
+      - the offer goes to its desktop only, with the port;
+      - the SAS is equal; **0 device rows before Pair**;
+      - Pair stores the device, then the phone connects and `last_seen` is set;
+      - the name, the phone's key (raw and base64) and the code are in no byte of `state.db` or its WAL;
+      - Revoke ≤ 1 s, then refused, then `no_device`;
+      - Unpair all voids an earlier phone;
+      - Phone off stops the bridge;
+      - the role is refused all four messages it tried;
+      - an offer goes with its desktop.
+  - `kaava-ipc`: `tests/phone_pair_contract.rs` (`fixtures/pair_msgs.json` both ways, the strict reasons, secrets not printed, every desktop message refused for the role); the every-variant tests at 108.
+  - `kaava-supervisor`: `state/phone.rs` (DPAPI round trip, nothing plain on disk, a row moved to another id doesn't open, bounds); `bridge_role.rs` (85 refused).
+  - The PWA:
+    - `channel/noise.test.ts`: snow's vectors byte for byte (messages, hash, SAS and frames), a wrong code, buckets and splitting, replayed, reordered and changed frames refused, keys not exportable in both suites;
+    - `channel/pairing.test.ts`: the code and fragment fixtures, and the run's behaviour;
+    - `qr/decode.test.ts`: 58 cases, including damage beyond RS returning null, never wrong text;
+    - `size.test.ts`: the chunks, and one WebSocket only, to `/channel` on this origin.
+  - The desktop: `ui/Phone.test.tsx`: the fixture; the fragment-only link; off by default; the code, the QR's path equal to the link's; the SAS; the secret gone after the offer step; Pair with the name; another offer's messages not taken; closing cancels; two taps for Revoke and Unpair all.
+  - **The headless phone, `apps/phone/e2e/pairing.py`** (Python Playwright, Chromium 145; nothing downloaded): the built PWA on the real bridge's own origin.
+    - A pairs by the QR's link with X25519: the six digits match, the fragment is cleared, it goes live, and its IndexedDB key has `extractable: false` and `exportKey` fails;
+    - B pairs by the typed code with X25519 made to fail, so the P-256 fallback is used, and goes live;
+    - a wrong code is said, and nothing is kept;
+    - Revoke B: it is dropped, its retry refused, its pairing erased, and the pairing screen comes back;
+    - A reloads and connects with its kept key.
+  - **Not run:**
+    - WebKit: this machine's Playwright 1.58 wants a WebKit build that isn't installed, and installing one is a download.
+    - The Edge channel: the same script stalls before the bridge sees the handshake (Edge 158's WebCrypto passed a probe). This is not looked into further.
+- **Mutants** (hand-made, each run against its tests, then restored): 21 in the channel and pairing, all caught. One survived the first round, "Pair skips the key check", and `devices.rs` was given a test for it.
+  - **The channel:**
+    - an action accepted in IK's first message;
+    - a frame that fails to open skipped instead of fatal (the nonce check skipped);
+    - the SAS from another HKDF info on the PC's side only;
+    - a pairing channel ready for actions.
+  - **Devices and pairing:**
+    - a revoked key accepted (the list never checked);
+    - a device list's change not applied;
+    - Pair adding a key other than the one the handshake proved;
+    - a code taken at 2:00;
+    - a handshake finished after 2:00;
+    - tries not counted;
+    - a pending code taking a second handshake.
+  - **The supervisor:**
+    - the secret printed in `Debug`;
+    - a device stored before Pair;
+    - Revoke not passed to the bridge;
+    - an offer outliving its desktop.
+  - **The PWA:**
+    - the phone's key extractable;
+    - the receive nonce never moving (a reused nonce taken);
+    - the QR's secret left in the address bar;
+    - a refused handshake keeping the pairing.
+  - **The desktop:**
+    - the secret kept on the page after the offer step;
+    - Revoke in one tap.
+
+  The QR decoder had 9 mutants of its own: RS correction, Forney, Chien, two mask formulas, the inverted pass, the alignment search, the noise clamp, and the second format copy. All 9 are caught.
+- **Sizes:**
+  - the phone's first screen 32.76 → 39.07 KB gzip (of 60), the channel being in it;
+  - the phone's lazy chunks: `PairScreen` 1.12, `QrScan` 1.01, `decode` 4.46 KB (of 8 each);
+  - the desktop's main JS 181.44 KB (of 190) before the merge with main, 182.92 KB after it, the `Phone` chunk 4.30 KB and `phoneQr` 3.80 KB (of 6 each), main CSS unchanged;
+  - the bridge's release binary: 3 868 672 → 5 074 432 bytes (+1 205 760, 1.15 MiB; question 13's line is +2 MB). Its clean build time was not measured, because the PC was shared with other lanes.
+- **New crates** (RustCrypto and snow; Apache-2.0 or MIT):
+  - snow 0.10.0, with `use-aes-gcm`, `use-sha2`, `use-curve25519`, `use-p256` and `use-getrandom`, plus `use-chacha20poly1305`. ChaCha20-Poly1305 is compiled but never chosen: snow 0.10.0 imports `KeyInit` only with it, so AES-GCM alone does not build. snow's own `std` feature is not used, because it pulls in ring and BLAKE2;
+  - aes-gcm, p256, curve25519-dalek, hkdf, sha2, getrandom 0.3, zeroize and base64, with their dependencies. `ring`, `blake2` and `untrusted` appear in `Cargo.lock` as snow's optional dependencies and are not compiled.
+  - The supervisor and the desktop's Rust gain no crate.
+  - On npm: `uqr` 0.1.3 (the desktop's dependency, and a dev dependency of the phone's tests), from the local store. No QR decoder package was added.
+- **Seen, unrelated:** under the whole-workspace run, `binders_resume_e2e` and `pty_session`'s mid-stream attach timed out. Each passed alone. This is timing under load (the PC was shared with other lanes), not this lane's code.
+- **Not built:**
+  - Task 7's fixed port and Serve check: the bridge still binds port 0, so the address the phone opens is typed on the PC for now;
+  - the keepalive ping;
+  - push (Task 10);
+  - an app lock;
+  - the relay.
 
 #### Task 7: The Tailscale transport
 **Files:** `kaava-bridge/src/serve.rs` (the loopback HTTPS-behind-Serve listener, the PWA's files, a strict CSP), `tailscale.rs` (the read-only `tailscale serve status --json` check, and the command text for Copy, or Run it on the user's click); Customize → Phone's transport row.

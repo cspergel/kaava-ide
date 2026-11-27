@@ -106,6 +106,12 @@
     { "rule": "refused",  "json": {"type": "watch_runs"} },
     { "rule": "refused",  "json": {"type": "conversations", "cwd": "C:\\work"} },
     { "rule": "refused",  "json": {"type": "resume_in", "cwd": "C:\\work","conversation": "475f712f-ca6b-429a-b5e9-acf779222fa9", "mode": "resume", "cols": 120, "rows": 30} },
-    { "rule": "refused",  "json": {"type": "playbook_reply", "session_id": 3, "after": 1795700000000} }
+    { "rule": "refused",  "json": {"type": "playbook_reply", "session_id": 3, "after": 1795700000000} },
+    { "rule": "refused",  "json": {"type": "phone_devices"} },
+    { "rule": "refused",  "json": {"type": "pair_start"} },
+    { "rule": "refused",  "json": {"type": "pair_confirm", "offer_id": "po-1", "name": "iPhone"} },
+    { "rule": "refused",  "json": {"type": "pair_cancel", "offer_id": "po-1"} },
+    { "rule": "refused",  "json": {"type": "phone_revoke", "device_id": "ph-1"} },
+    { "rule": "refused",  "json": {"type": "phone_unpair_all"} }
   ]
 }

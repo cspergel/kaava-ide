@@ -182,7 +182,14 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         // Kaava's conversation picker: its prompts never reach the phone.
         | M::Conversations { .. }
         // Studio's Describe reader (M2.5): the PC's alone.
-        | M::PlaybookReply { .. } => false,
+        | M::PlaybookReply { .. }
+        // Pairing and the device list (Task 6): the desktop's alone, and never asked for by the
+        // role; a pairing secret never reaches a phone this way.
+        | M::PhoneDevices { .. }
+        | M::PairOffer { .. }
+        | M::PairPending { .. }
+        | M::PairEnded { .. }
+        | M::PairRefused { .. } => false,
     }
 }
 

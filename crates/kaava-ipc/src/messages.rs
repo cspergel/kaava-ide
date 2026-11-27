@@ -846,6 +846,25 @@ pub enum ClientMsg {
     /// read-only from its transcript. Answered by [`ServerMsg::PlaybookReply`]. Kaava never calls a
     /// model itself: the request went by the user's Enter, as any message.
     PlaybookReply { session_id: SessionId, after: u64 },
+    // ---- Pairing a phone (the phone companion plan, §2.2, Task 6; FEATURE_PHONE_PAIR; phone_pair.rs) ----
+    /// Optional ([`crate::FEATURE_PHONE_PAIR`]): answered by [`ServerMsg::PhoneDevices`] at once,
+    /// and again to this connection on each change. The desktop's alone (refused for the bridge).
+    PhoneDevices,
+    /// Optional: a new pairing (an earlier one ends `replaced`), Phone on. Answered by
+    /// [`ServerMsg::PairOffer`] (to this connection only), or [`ServerMsg::PairRefused`]. It ends
+    /// `cancelled` if this connection closes first.
+    PairStart,
+    /// Optional: Pair, on the PC, after [`ServerMsg::PairPending`], with the device's name.
+    /// Answered by [`ServerMsg::PairEnded`] and a new `phone_devices`, or `pair_refused`.
+    PairConfirm { offer_id: String, name: String },
+    /// Optional: Cancel, on the PC. Answered by [`ServerMsg::PairEnded`] `cancelled`.
+    PairCancel { offer_id: String },
+    /// Optional: removes device `device_id`; a live connection of it is closed at once.
+    /// Answered by `phone_devices`, or `pair_refused` `no_device`.
+    PhoneRevoke { device_id: String },
+    /// Optional: removes every device and makes new PC keys, so every QR and pairing made before is
+    /// void. Answered by `phone_devices`.
+    PhoneUnpairAll,
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -1396,5 +1415,23 @@ pub enum ServerMsg {
         step: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+    },
+    // ---- Pairing a phone (FEATURE_PHONE_PAIR; crates/kaava-ipc/src/phone_pair.rs) ----
+    /// After [`ClientMsg::PhoneDevices`]: the paired devices, never a key.
+    PhoneDevices { devices: Vec<crate::phone_pair::DeviceInfo> },
+    /// The reply to [`ClientMsg::PairStart`], to that connection only: the QR's secret (base64url)
+    /// and the typed code, good until `expires_at` (Unix ms), [`crate::phone_pair::PAIR_TRIES`]
+    /// tries and one use. `port`: the bridge's loopback port (Tailscale Serve points at it).
+    PairOffer { offer_id: String, secret: crate::phone_pair::SecretB64, code: crate::phone_pair::SecretB64, expires_at: u64, port: Option<u16> },
+    /// A phone finished the handshake for `offer_id`: `sas`, the six digits its screen shows too;
+    /// `name`, the one it suggests. Waits for Pair or Cancel until `until` (Unix ms).
+    PairPending { offer_id: String, sas: String, name: String, suite: crate::phone_pair::Suite, until: u64 },
+    /// The pairing `offer_id` ended, and why.
+    PairEnded { offer_id: String, reason: crate::phone_pair::PairEnd },
+    /// A pairing message did nothing, and why.
+    PairRefused {
+        reason: crate::phone_pair::PairRefusal,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offer_id: Option<String>,
     },
 }

@@ -631,7 +631,12 @@ impl Bench {
                     | ServerMsg::Run { .. }
                     | ServerMsg::RunEnded { .. }
                     | ServerMsg::RunRefused { .. }
-                    | ServerMsg::PlaybookReply { .. } => {}
+                    | ServerMsg::PlaybookReply { .. }
+                    | ServerMsg::PhoneDevices { .. }
+                    | ServerMsg::PairOffer { .. }
+                    | ServerMsg::PairPending { .. }
+                    | ServerMsg::PairEnded { .. }
+                    | ServerMsg::PairRefused { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

@@ -209,7 +209,7 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
               <span class="hint">ntfy, webhook</span>
             </button>
           )}
-          {phoneStartLink.on && (
+          {(phoneStartLink.on || phoneStartLink.pairOn) && (
             <button type="button" role="menuitem" class="menu-row" data-opens="phone" onClick={() => (store.overlay.value = { kind: 'phone', anchor })}>
               <span class="lbl">Phone…</span>
               <span class="hint">{phoneStartLink.allowed.value ? 'Starts allowed' : 'Starts off'}</span>

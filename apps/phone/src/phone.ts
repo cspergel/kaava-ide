@@ -88,6 +88,10 @@ export interface Phone {
   /** Tap 2: the sheet's own button. The one act, sent once. */
   confirm(): void;
   closeSheet(): void;
+  /** The channel couldn't be opened (Task 6's link): "PC unreachable since". */
+  unreachable(): void;
+  /** Closes the channel (Unpair on the phone). */
+  detach(): void;
   dispose(): void;
 }
 
@@ -269,6 +273,19 @@ export function createPhone(deps: PhoneDeps = {}): Phone {
     },
     closeSheet: () => {
       sheet.value = null;
+    },
+    unreachable: () => {
+      if (transport) return;
+      model.closed(now());
+      publish();
+    },
+    detach: () => {
+      const t = transport;
+      transport = null;
+      live = false;
+      t?.close();
+      model.closed(now());
+      publish();
     },
     dispose: () => {
       unwatch();

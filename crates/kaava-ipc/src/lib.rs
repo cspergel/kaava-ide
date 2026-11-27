@@ -125,3 +125,7 @@ pub use phone_start::{
 // Kaava's own conversation picker (its own block: the resume-ux lane).
 pub mod conversations;
 pub use conversations::{Conversation, FEATURE_CONVERSATIONS, MAX_CONVERSATIONS};
+// Pairing a phone, the paired devices, and the supervisor's pipe to the bridge (their own block:
+// the phone companion plan, §2.2, Task 6).
+pub mod phone_pair;
+pub use phone_pair::{BridgeDevice, DeviceInfo, FEATURE_PHONE_PAIR, FromBridge, PairEnd, PairRefusal, SecretB64, Suite, ToBridge};

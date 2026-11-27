@@ -185,7 +185,15 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::WatchRuns
         // Kaava's conversation picker: the PC's alone (its prompts never reach the phone).
         | M::Conversations { .. }
-        | M::ResumeIn { .. } => Rule::Refused,
+        | M::ResumeIn { .. }
+        // Pairing and the device list (phone_pair.rs, Task 6): the desktop's alone. A phone never
+        // pairs itself, lists, revokes or unpairs a device through the channel.
+        | M::PhoneDevices
+        | M::PairStart
+        | M::PairConfirm { .. }
+        | M::PairCancel { .. }
+        | M::PhoneRevoke { .. }
+        | M::PhoneUnpairAll => Rule::Refused,
     }
 }
 
@@ -309,6 +317,15 @@ pub enum PhoneServerMsg {
     /// The PC is going to sleep (its last word, then the channel closes), or is awake.
     Pc { state: PcState, at: u64 },
     Pong,
+    // ---- Pairing (Task 6; phone_pair.rs): on a pairing channel only, never on a connection's ----
+    /// The pairing handshake finished: the phone shows its six digits and waits for Pair on the
+    /// PC. Nothing else is sent on this channel but [`PhoneServerMsg::Paired`] or
+    /// [`PhoneServerMsg::PairRefused`], then it closes.
+    PairWait,
+    /// Pair was pressed: the phone keeps the PC's key and this id, then connects.
+    Paired { device_id: String, pc_name: String },
+    /// No pairing, and why (the channel closes).
+    PairRefused { reason: crate::phone_pair::PairEnd },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

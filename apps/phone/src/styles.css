@@ -110,3 +110,16 @@ a.act.open { display: inline-flex; align-items: center; text-decoration: none; }
 .sheet-row input[type="checkbox"] { width: 22px; height: 22px; }
 .sheet-buttons { display: flex; gap: var(--k-space-5); flex-wrap: wrap; }
 .sheet .act.go { font-weight: var(--k-fw-semibold); }
+
+/* Pairing (Task 6): the typed code, the scanner, and the six digits both screens show. */
+.pair { margin-top: var(--k-space-6); padding: var(--k-space-6); background: var(--k-surface-1); border: 1px solid var(--k-border-accent); border-radius: var(--k-radius-lg); }
+.pair h2 { margin-top: 0; color: var(--k-text-primary); }
+.pair-words { color: var(--k-text-primary); border-left: 3px solid var(--k-status-attention); padding-left: var(--k-space-5); }
+.pair-code { display: flex; flex-direction: column; gap: var(--k-space-3); margin: var(--k-space-6) 0; }
+.pair-code input { min-height: 44px; padding: 0 var(--k-space-5); font: var(--k-fs-xl) var(--k-font-mono); letter-spacing: 0.08em; text-transform: uppercase; background: var(--k-bg-canvas); color: var(--k-text-primary); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); }
+.pair-code input:focus { outline: 2px solid var(--k-focus); }
+.pair-sas { margin: var(--k-space-6) 0; text-align: center; }
+.pair-sas-digits { font: var(--k-fw-semibold) 2.4em var(--k-font-mono); letter-spacing: 0.1em; color: var(--k-text-accent); }
+.scan-video { width: 100%; max-height: 50vh; border-radius: var(--k-radius-md); background: var(--k-surface-terminal); }
+.unpair { margin-top: var(--k-space-8); text-align: center; }
+.act.quiet { background: none; border-color: var(--k-border-subtle); color: var(--k-text-secondary); }

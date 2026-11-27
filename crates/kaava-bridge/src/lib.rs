@@ -3,9 +3,10 @@
 //! the supervisor) and stops when it turns off: off is no process, no port, no thread.
 //!
 //! - [`serve`]: one port on 127.0.0.1 only: the PWA's files, and the phone's channel.
-//! - [`channel`]: the channel behind a trait. Task 6 builds the encrypted one; until then no phone
-//!   can connect outside the bridge's own tests, which use a plaintext channel that exists only in
-//!   a test build.
+//! - [`channel`]: the channel behind a trait: [`noise`]'s Noise, pairing with [`pair`]'s offers,
+//!   then each paired device's connection ([`devices`]: the keys and the device list, given by the
+//!   supervisor). The bridge's own tests can also use a plaintext channel that exists only in a
+//!   test build.
 //! - [`relay`]: what passes between a phone and the supervisor, pure.
 //! - [`phone`]: one phone's connection, with its own supervisor connection ([`supervisor`]), as
 //!   `role: "bridge"`, whose allow-list the supervisor enforces.
@@ -15,6 +16,9 @@
 //! `notify/egress.rs`.
 
 pub mod channel;
+pub mod devices;
+pub mod noise;
+pub mod pair;
 pub mod phone;
 pub mod power;
 pub mod relay;

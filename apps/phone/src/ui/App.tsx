@@ -8,7 +8,8 @@
 // Accessible by default: every state is a word, never a colour or a glyph alone (the glyphs are
 // aria-hidden); tap targets are at least 44 px; the channel's state is a live region; no motion.
 import type { ComponentChildren } from 'preact';
-import { useLayoutEffect, useRef } from 'preact/hooks';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import type { Link } from '../channel/run';
 import { linkWords, type PhoneSession, type WorkspaceView } from '../model';
 import type { Phone } from '../phone';
 import type { Summary } from '../summary';
@@ -18,20 +19,56 @@ import { useChunk } from './lazy';
 const reviewChunk = { mod: null as typeof import('./ReviewPanel') | null };
 const peekChunk = { mod: null as typeof import('./PeekPanel') | null };
 const sheetChunk = { mod: null as typeof import('./StartSheet') | null };
+const pairChunk = { mod: null as typeof import('./PairScreen') | null };
 
-export function App({ phone, summary }: { phone: Phone; summary?: Summary | null }) {
+export function App({ phone, summary, link, camera = false }: { phone: Phone; summary?: Summary | null; link?: Link; camera?: boolean }) {
   const v = phone.view.value;
   const open = phone.open.value;
   const session = open === null ? undefined : v.sessions.get(open);
+  const pairing = link ? link.state.value : null;
+  const unpaired = pairing !== null && (pairing.kind === 'unpaired' || pairing.kind === 'pairing');
   return (
     <div class={`app${v.link.kind === 'live' ? '' : ' stale'}`}>
       <Header v={v} />
-      <LinkBanner v={v} clock={phone.clock} summary={summary ?? null} />
+      {unpaired ? null : <LinkBanner v={v} clock={phone.clock} summary={summary ?? null} />}
       <main id="main">
+        {unpaired && link ? <PairSlot link={link} camera={camera} /> : null}
         {session ? <SessionScreen phone={phone} s={session} v={v} /> : <Workspace phone={phone} v={v} summary={summary ?? null} />}
+        {link && pairing?.kind === 'paired' && !session ? <Unpair link={link} /> : null}
       </main>
       {phone.sheet.value ? <SheetSlot phone={phone} v={v} /> : null}
     </div>
+  );
+}
+
+/** The pairing screen, from its chunk (Task 6). */
+function PairSlot({ link, camera }: { link: Link; camera: boolean }) {
+  const chunk = useChunk(() => import('./PairScreen'), true, pairChunk);
+  if (!chunk.mod) return <p class="note">{chunk.failed ? "Couldn't load the pairing screen." : 'Loading…'}</p>;
+  return <chunk.mod.PairScreen link={link} camera={camera} />;
+}
+
+/** Unpair on the phone: two taps; erases this phone's key and the PC's (the PC still lists it, to revoke). */
+function Unpair({ link }: { link: Link }) {
+  const [asking, setAsking] = useState(false);
+  return (
+    <p class="unpair">
+      {asking ? (
+        <>
+          <span>Unpair? This phone forgets its key; Revoke it on the PC too.</span>{' '}
+          <button type="button" class="act" onClick={() => void link.unpair()}>
+            Unpair
+          </button>{' '}
+          <button type="button" class="act" onClick={() => setAsking(false)}>
+            Keep
+          </button>
+        </>
+      ) : (
+        <button type="button" class="act quiet" onClick={() => setAsking(true)}>
+          Unpair this phone…
+        </button>
+      )}
+    </p>
   );
 }
 
