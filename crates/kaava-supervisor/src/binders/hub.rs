@@ -61,6 +61,8 @@ pub struct Counters {
     pub sends: AtomicU64,
     /// Times the thread woke.
     pub wakeups: AtomicU64,
+    /// Session folders read for rule 3 (their `.git` files).
+    pub folder_reads: AtomicU64,
 }
 
 /// A binder's worktree watchers.
@@ -216,9 +218,13 @@ impl Core {
         self.wake.notify_all();
     }
 
-    /// Each session's entry (rule 4's implicit binders made as needed), and the binders after.
-    fn place(&self, sessions: &[SessionInfo]) -> (Vec<(SessionId, Member)>, Vec<Binder>) {
+    /// Each session's entry (rule 4's implicit binders made as needed), and the binders after, and
+    /// whether some session's folder is still to be read. `read`: read the folders not read yet
+    /// (rule 3's `.git` files); not while a new watcher waits for its first answer (the desktop's
+    /// launch waits on it: from memory and `state.db` only), when they are read by the next pass.
+    fn place(&self, sessions: &[SessionInfo], read: bool) -> (Vec<(SessionId, Member)>, Vec<Binder>, bool) {
         let mut made = false;
+        let mut unread_left;
         loop {
             let (binders, tabs, mut last) = {
                 let g = self.inner.lock().unwrap();
@@ -227,11 +233,20 @@ impl Core {
             // Rule 3: a session's folder read once (its `.git` file, if it is a linked worktree's).
             let linked: Vec<Linked> = {
                 let known: Vec<SessionId> = self.inner.lock().unwrap().linked.keys().copied().collect();
-                let new: Vec<(SessionId, Option<Linked>)> = sessions
-                    .iter()
-                    .filter(|s| !known.contains(&s.session_id))
-                    .map(|s| (s.session_id, s.cwd.as_deref().and_then(|c| worktrees::read_folder(std::path::Path::new(c)).linked())))
-                    .collect();
+                let unread: Vec<&SessionInfo> = sessions.iter().filter(|s| !known.contains(&s.session_id)).collect();
+                unread_left = !read && !unread.is_empty();
+                let new: Vec<(SessionId, Option<Linked>)> =
+                    if read {
+                        unread
+                            .iter()
+                            .map(|s| {
+                                self.counters.folder_reads.fetch_add(1, Ordering::Relaxed);
+                                (s.session_id, s.cwd.as_deref().and_then(|c| worktrees::read_folder(std::path::Path::new(c)).linked()))
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                 let mut g = self.inner.lock().unwrap();
                 g.linked.extend(new);
                 g.linked.retain(|id, _| sessions.iter().any(|s| s.session_id == *id));
@@ -242,8 +257,16 @@ impl Core {
                 .iter()
                 .map(|s| Facts { session_id: s.session_id, start: s.cwd.as_deref().unwrap_or(""), tab_binder: s.key.as_deref().and_then(|k| tabs.get(k)).map(String::as_str) })
                 .collect();
-            // Rule 4: a binder of its own for each folder no binder holds (once per pass).
-            let own: Vec<String> = facts.iter().filter(|f| !f.start.is_empty()).filter(|f| ix.resolve(f.start, f.tab_binder, &Homes).binder.is_none()).map(|f| f.start.to_owned()).collect();
+            // Rule 4: a binder of its own for each folder no binder holds (once per pass). Not for a
+            // folder not read yet: it may be a linked worktree's (rule 3), and an implicit binder of
+            // its own would hold it before rule 3 could; it has no entry until the next pass.
+            let read_ids: Vec<SessionId> = self.inner.lock().unwrap().linked.keys().copied().collect();
+            let own: Vec<String> = facts
+                .iter()
+                .filter(|f| !f.start.is_empty() && read_ids.contains(&f.session_id))
+                .filter(|f| ix.resolve(f.start, f.tab_binder, &Homes).binder.is_none())
+                .map(|f| f.start.to_owned())
+                .collect();
             if !own.is_empty() && !made {
                 made = true;
                 let in_use: Vec<String> = last.values().filter_map(|m| m.binder.clone()).collect();
@@ -264,7 +287,7 @@ impl Core {
             }
             let changed = ix.pass(&facts, &mut last, &Homes);
             self.inner.lock().unwrap().last = last;
-            return (changed, binders);
+            return (changed, binders, unread_left);
         }
     }
 
@@ -280,7 +303,8 @@ impl Core {
     fn pass(&self) {
         self.counters.passes.fetch_add(1, Ordering::Relaxed);
         let sessions = (self.sessions)();
-        let (_, binders) = self.place(&sessions);
+        let answering = !self.inner.lock().unwrap().fresh.is_empty();
+        let (_, binders, unread) = self.place(&sessions, !answering);
         let mut g = self.inner.lock().unwrap();
         let mut entries: Entries = HashMap::new();
         for s in &sessions {
@@ -318,6 +342,11 @@ impl Core {
         self.counters.sends.fetch_add(sends, Ordering::Relaxed);
         g.entries = entries;
         g.sent_list = Some(list);
+        if unread {
+            // The folders left unread for a new watcher's answer: read by the next pass, after the pace.
+            g.dirty = true;
+            g.next_send = Some(Instant::now() + PACE);
+        }
     }
 
     /// Every watched binder's worktree list, read and sent again.
@@ -470,6 +499,30 @@ impl Hub {
     pub fn set_open(&self, id: &str, open: bool, client: &str, flush: impl FnOnce()) -> ServerMsg {
         if !open {
             flush();
+            // Its tabs keep it as their own (PB3's rule 1) from now on: a closed binder's tab rows are
+            // the supervisor's to keep while the client lists only the open binders' tabs
+            // (`store::closed_rows_of`), and a reopen finds them by it.
+            // Resolved now (a pass may not have placed a tab started a moment ago yet).
+            let keys: Vec<String> = {
+                let (binders, tabs_own, linked) = {
+                    let g = self.core.inner.lock().unwrap();
+                    (g.binders.clone(), g.tab_binders.clone(), g.linked.values().flatten().cloned().collect::<Vec<_>>())
+                };
+                let ix = index(&binders).with_linked(linked);
+                (self.core.sessions)()
+                    .into_iter()
+                    .filter(|s| ix.resolve(s.cwd.as_deref().unwrap_or(""), s.key.as_deref().and_then(|k| tabs_own.get(k)).map(String::as_str), &Homes).binder.as_deref() == Some(id))
+                    .filter_map(|s| s.key)
+                    .collect()
+            };
+            let (b, k) = (id.to_owned(), keys.clone());
+            if let Err(e) = self.core.store.exec(move |db| store::pin_tabs(db, &b, &k)) {
+                return ServerMsg::Error { message: format!("set_binder_open failed: {e:#}") };
+            }
+            let mut g = self.core.inner.lock().unwrap();
+            for k in keys {
+                g.tab_binders.entry(k).or_insert_with(|| id.to_owned());
+            }
         }
         let key = id.to_owned();
         match self.core.store.exec(move |db| store::set_open(db, &key, open)) {

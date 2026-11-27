@@ -438,6 +438,22 @@ As the radar (§5):
 - **Decided while building** (a doubt for the morning):
   - **an implicit binder's folder is taken without asking** when it is added to a project (`store::save`), since it is nothing but the folder a tab was opened in. Only an explicit binder answers `taken`;
   - **a session in its implicit binder's own folder reads `via: own`,** not `root`.
+- **For lane W-C's desktop** (its notes after bdf16a6):
+  - **A closed binder's tab rows are the supervisor's.** The desktop's `save_layout` lists only the open binders' tabs. So when a client saves its tabs, `records::save_layout` keeps that client's rows that belong to closed binders and that it didn't list: they go after the listed ones, in their old order (`store::closed_rows_of`, `keep_closed_rows`). A row it does list is the client's, written once. An open binder's unlisted tab goes, as before.
+  - **Closing pins the binder's tabs to it** (PB3's rule 1, `store::pin_tabs`) unless one was moved elsewhere. That is how the rows above are found, and a reopen after a relaunch finds them too. The tabs are resolved at the close itself, not taken from the last pass: under load, a tab started a moment before may not be placed yet, and the first full run lost one that way.
+  - **The first answer to `watch_binders` comes from memory and `state.db` only,** because the desktop's launch waits on it. A new watcher's pass reads no session folder (rule 3's `.git` files). A session whose folder isn't read yet gets no implicit binder, since its folder may be a linked worktree's, and no entry. The next pass, after the 500 ms pace, reads those folders and sends what changed.
+  - **Tests:**
+    - `store.rs` unit test: a closed binder's tabs outlive a layout save without them.
+    - e2e: close, save without the tabs, relaunch, reopen, and the tab is back.
+    - e2e on a 20-tab state: the first `binders` and `membership` arrive in 1.0 ms (best of 3; asserted under 50 ms, each under 500 ms), with 0 folder reads before the answer and 20 after the pace.
+  - **Mutants (7, all killed):**
+    - the closed rows not written back;
+    - the tabs not pinned at close;
+    - an open binder's unlisted rows kept;
+    - a listed closed row written twice;
+    - the first answer reading the folders;
+    - an unread folder given an implicit binder;
+    - the unread folders never read after.
 - **Implicit binders hold their own folder only** (the user's decision on question 2, after the first report; `membership.rs`'s `root_of`, `Index::of` carrying the record's `explicit`):
   - **Rule 2's inside and innermost match is for explicit binders' roots only.** An implicit binder (rule 4's, made for a tab's folder) holds exactly that folder. So a tab in `C:\Work\app` never joins `C:\Work`'s implicit binder: it gets one of its own, as a one-folder project does today (M19). Under an explicit root, the tab joins that binder (M20).
   - **Rule 3 follows the plan rather than the stricter reading** ("only when the main checkout's folder belongs to an explicit binder"). PB1 says "a repository's worktrees show under its project", and M7 says the same. So an implicit binder whose root is exactly the main checkout's folder holds that repository's worktrees, and any folder inside them (M21). An implicit binder of a folder inside the checkout holds none, and neither does a plain folder inside the checkout that is no worktree. If the stricter reading is wanted, it is one argument in `decide`: `root_of(&mapped, "")`, the mutant Q2-5 below.

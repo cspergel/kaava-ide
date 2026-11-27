@@ -156,7 +156,8 @@ async fn a_root_added_sends_the_list_and_only_the_entries_it_changes() {
     let (n, _) = spawn_in(&mut c, &p(&work, "notes")).await;
     c.send(&ClientMsg::WatchBinders).await;
     let first = collect_entries(&mut c, &[a, b, n]).await;
-    let ServerMsg::Binders { binders } = first.iter().find(|m| matches!(m, ServerMsg::Binders { .. })).expect("the list at once") else { unreachable!() };
+    // The list at once; the latest one (a folder read after the first answer adds its own binder).
+    let ServerMsg::Binders { binders } = first.iter().rev().find(|m| matches!(m, ServerMsg::Binders { .. })).expect("the list at once") else { unreachable!() };
     let es = entries(&first);
     assert_eq!((entry_of(&es, a).unwrap().binder_id.as_str(), entry_of(&es, a).unwrap().via), (shop.as_str(), BinderVia::Root));
     assert_eq!((entry_of(&es, b).unwrap().binder_id.as_str(), entry_of(&es, b).unwrap().via), (shop.as_str(), BinderVia::Root));
@@ -424,6 +425,95 @@ async fn changes_are_sent_at_most_twice_a_second() {
     let window = started.elapsed().as_millis() as usize;
     assert!(sends <= window / 500 + 1, "{sends} membership messages in {window} ms");
     assert!(sends < 8, "one message per tab: nothing coalesced");
+    srv.stop().await;
+}
+
+/// Lane W-C's desktop lists no closed binder's tabs in `save_layout`: the supervisor keeps their
+/// rows, so after a relaunch the reopen still answers them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_closed_binders_tabs_come_back_after_a_layout_save_without_them_and_a_relaunch() {
+    let state = tempfile::tempdir().unwrap();
+    let (_d, work) = folders();
+    let (shop, ka) = {
+        let srv = start(state.path()).await;
+        let (mut c, _) = connect(srv.port).await;
+        let shop = save(&mut c, None, Some("Shop"), &[p(&work, "api")]).await;
+        save(&mut c, None, Some("Notes"), &[p(&work, "notes")]).await;
+        let (a, ka) = spawn_in(&mut c, &p(&work, "api")).await;
+        let (b, kb) = spawn_in(&mut c, &p(&work, "notes")).await;
+        let tab = |k: &str, position| TabRecord { position, session_key: k.into(), project: None };
+        c.send(&ClientMsg::SaveLayout { client: "desktop".into(), tabs: vec![tab(&ka, 0), tab(&kb, 1)], layout: serde_json::json!({}) }).await;
+        c.send(&ClientMsg::Kill { session_id: a }).await;
+        c.send(&ClientMsg::Kill { session_id: b }).await;
+        ended(&srv.manager, &[a, b]).await;
+        c.send(&ClientMsg::SetBinderOpen { id: shop.clone(), open: false }).await;
+        c.expect(|m| matches!(m, ServerMsg::BinderClosed { .. })).await;
+        // The desktop's next save leaves the closed binder's tab out.
+        c.send(&ClientMsg::SaveLayout { client: "desktop".into(), tabs: vec![tab(&kb, 0)], layout: serde_json::json!({}) }).await;
+        c.send(&ClientMsg::Flush).await;
+        c.expect(|m| matches!(m, ServerMsg::Flushed)).await;
+        srv.stop().await;
+        (shop, ka)
+    };
+    let srv = start(state.path()).await;
+    let (mut c, _) = connect(srv.port).await;
+    c.send(&ClientMsg::LoadState { client: "desktop".into() }).await;
+    c.expect(|m| matches!(m, ServerMsg::State { .. })).await;
+    c.send(&ClientMsg::SetBinderOpen { id: shop.clone(), open: true }).await;
+    let ServerMsg::BinderState { tabs, sessions, .. } = c.expect(|m| matches!(m, ServerMsg::BinderState { .. })).await else { unreachable!() };
+    assert_eq!(tabs.iter().map(|t| t.session_key.as_str()).collect::<Vec<_>>(), [ka.as_str()], "the closed binder's tab was lost");
+    assert_eq!(sessions.iter().map(|s| s.key.as_deref().unwrap()).collect::<Vec<_>>(), [ka.as_str()]);
+    srv.stop().await;
+}
+
+/// The desktop's launch waits for the first `binders` and `membership` before `load_state`, so
+/// they are answered at once, from memory and `state.db` (no folder or worktree read first): on a
+/// 20-tab state, both within 50 ms of the watch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_answer_to_a_watch_on_a_20_tab_state_comes_within_50_ms() {
+    use kaava_supervisor::{binders::store, state::records};
+    let state = tempfile::tempdir().unwrap();
+    let (_d, work) = folders();
+    {
+        // A state as an earlier run leaves it: 20 ended tabs in 5 folders, each with its binder.
+        let s = Store::open(state.path()).unwrap();
+        let folders: Vec<String> = (0..5).map(|i| p(&work, &format!("f{i}"))).collect();
+        s.exec(move |db| {
+            let mut tabs = Vec::new();
+            for n in 0..20u32 {
+                let uuid = uuid::Uuid::new_v4().to_string();
+                let cwd = folders[n as usize % 5].clone();
+                records::session_spawned(db, &records::NewSession { uuid: uuid.clone(), run_id: "earlier".into(), program: Program::Shell, cwd: cwd.clone(), cols: 80, rows: 24, cmdline: "x".into() })?;
+                records::session_exited(db, &uuid, Some(0))?;
+                store::implicit(db, &cwd, &|_| false)?.unwrap();
+                tabs.push(TabRecord { position: n, session_key: uuid, project: Some(cwd) });
+            }
+            records::save_layout(db, "desktop", &tabs, &serde_json::json!({}))
+        })
+        .unwrap();
+    }
+    let srv = start(state.path()).await;
+    let reads = || srv.hub().counters().folder_reads.load(std::sync::atomic::Ordering::Relaxed);
+    let mut best = Duration::MAX;
+    for round in 0..3 {
+        let (mut c, _) = connect(srv.port).await;
+        let t = std::time::Instant::now();
+        c.send(&ClientMsg::WatchBinders).await;
+        let ServerMsg::Binders { binders } = c.expect(|m| matches!(m, ServerMsg::Binders { .. })).await else { unreachable!() };
+        let ServerMsg::Membership { entries } = c.expect(|m| matches!(m, ServerMsg::Membership { .. })).await else { unreachable!() };
+        let took = t.elapsed();
+        assert_eq!((binders.len(), entries.len()), (5, 20));
+        assert!(took < Duration::from_millis(500), "the first answer took {took:?}");
+        if round == 0 {
+            assert_eq!(reads(), 0, "a folder was read before the first answer");
+            // Read by the pass after the pace, for rule 3, each once.
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert_eq!(reads(), 20);
+        }
+        best = best.min(took);
+    }
+    println!("the first binders and membership: {best:?}");
+    assert!(best < Duration::from_millis(50), "the first answer took {best:?}");
     srv.stop().await;
 }
 

@@ -316,6 +316,17 @@ pub fn set_tab_binder(db: &mut Db, uuid: &str, binder: Option<&str>) -> Result<(
     Ok(())
 }
 
+/// The tabs of sessions `uuids` that have no binder of their own get `binder` (a binder being
+/// closed: its tabs keep it, PB3's rule 1). A tab moved elsewhere keeps where it was moved.
+pub fn pin_tabs(db: &mut Db, binder: &str, uuids: &[String]) -> Result<()> {
+    let tx = db.conn().transaction()?;
+    for u in uuids {
+        tx.execute("UPDATE tabs SET binder_id = ?1 WHERE session_uuid = ?2 AND binder_id IS NULL", params![binder, u])?;
+    }
+    tx.commit().context("keep a closed binder's tabs")?;
+    Ok(())
+}
+
 /// Each tab's own binder, by session key (the rows that have one).
 pub fn tab_binders(db: &mut Db) -> Result<HashMap<String, BinderId>> {
     let mut stmt = db.conn().prepare("SELECT DISTINCT session_uuid, binder_id FROM tabs WHERE binder_id IS NOT NULL")?;
@@ -335,6 +346,43 @@ pub(crate) fn tab_binders_of(tx: &Transaction, client: &str) -> Result<HashMap<S
 pub(crate) fn keep_tab_binders(tx: &Transaction, client: &str, had: &HashMap<String, BinderId>) -> Result<()> {
     for (uuid, binder) in had {
         tx.execute("UPDATE tabs SET binder_id = ?3 WHERE client = ?1 AND session_uuid = ?2", params![client, uuid, binder])?;
+    }
+    Ok(())
+}
+
+/// A closed binder's tab row, kept by the supervisor while the client saves its tabs without it.
+pub(crate) struct ClosedRow {
+    session_uuid: String,
+    project_id: Option<i64>,
+    label_sealed: Option<Vec<u8>>,
+    binder_id: String,
+}
+
+/// `client`'s tab rows in closed binders, in their order, before its tabs are written again: the
+/// desktop's `save_layout` lists no closed binder's tabs (they are not shown), and the reopen
+/// (`binder_state`) needs them.
+pub(crate) fn closed_rows_of(tx: &Transaction, client: &str) -> Result<Vec<ClosedRow>> {
+    let mut stmt = tx.prepare(
+        "SELECT t.session_uuid, t.project_id, t.label_sealed, t.binder_id FROM tabs t JOIN binders b ON b.id = t.binder_id
+         WHERE t.client = ?1 AND NOT b.open ORDER BY t.position",
+    )?;
+    let rows = stmt.query_map([client], |r| Ok(ClosedRow { session_uuid: r.get(0)?, project_id: r.get(1)?, label_sealed: r.get(2)?, binder_id: r.get(3)? }))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// After `records::save_layout` wrote `client`'s tabs again: each closed binder's row it left out is
+/// written back after them, in its order (a row it listed is the client's, as written).
+pub(crate) fn keep_closed_rows(tx: &Transaction, client: &str, rows: &[ClosedRow]) -> Result<()> {
+    for r in rows {
+        let listed = tx.query_row("SELECT 1 FROM tabs WHERE client = ?1 AND session_uuid = ?2", params![client, r.session_uuid], |_| Ok(())).optional()?.is_some();
+        if listed {
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO tabs (client, position, session_uuid, project_id, label_sealed, binder_id)
+             SELECT ?1, (SELECT coalesce(max(position) + 1, 0) FROM tabs WHERE client = ?1), uuid, ?3, ?4, ?5 FROM sessions WHERE uuid = ?2",
+            params![client, r.session_uuid, r.project_id, r.label_sealed, r.binder_id],
+        )?;
     }
     Ok(())
 }
@@ -668,6 +716,34 @@ mod tests {
         let all = list(&mut db).unwrap();
         assert_eq!(all.iter().map(|x| (x.id.as_str(), x.position)).collect::<Vec<_>>(), [(b.as_str(), Some(1)), (a.as_str(), Some(2))]);
         assert_eq!(set_open(&mut db, "nope", true).unwrap(), Err(Refusal::Unknown));
+    }
+
+    /// A closed binder's tabs outlive a layout save that leaves them out (the desktop lists only the
+    /// open binders' tabs), after the listed ones and in their order; an open binder's unlisted tab
+    /// goes, as before; a closed binder's tab the client does list is the client's row.
+    #[test]
+    fn a_closed_binders_tabs_outlive_a_layout_save_without_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(dir.path());
+        let shop = new(&mut db, &[r"C:\Shop"]).unwrap();
+        let notes = new(&mut db, &[r"C:\Notes"]).unwrap();
+        for (i, u) in UUIDS[..4].iter().enumerate() {
+            tab(&mut db, u, "exited", i as u32, None);
+        }
+        for (u, b) in [(UUIDS[0], &shop), (UUIDS[1], &shop), (UUIDS[2], &notes), (UUIDS[3], &notes)] {
+            set_tab_binder(&mut db, u, Some(b)).unwrap();
+        }
+        set_open(&mut db, &shop, false).unwrap().unwrap();
+        let t = |u: &str, p| kaava_ipc::TabRecord { position: p, session_key: u.into(), project: None };
+        let rows = |db: &mut Db| -> Vec<(u32, String, Option<String>)> {
+            db.conn().prepare("SELECT position, session_uuid, binder_id FROM tabs WHERE client = 'desktop' ORDER BY position").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect()
+        };
+        // Notes's second tab is closed by the user (left out); Shop's two are not shown (left out).
+        crate::state::records::save_layout(&mut db, "desktop", &[t(UUIDS[2], 0)], &serde_json::json!({})).unwrap();
+        assert_eq!(rows(&mut db), [(0, UUIDS[2].into(), Some(notes.clone())), (1, UUIDS[0].into(), Some(shop.clone())), (2, UUIDS[1].into(), Some(shop.clone()))]);
+        // Listed again (reopened): the client's rows, each once.
+        crate::state::records::save_layout(&mut db, "desktop", &[t(UUIDS[1], 0), t(UUIDS[2], 1)], &serde_json::json!({})).unwrap();
+        assert_eq!(rows(&mut db), [(0, UUIDS[1].into(), Some(shop.clone())), (1, UUIDS[2].into(), Some(notes.clone())), (2, UUIDS[0].into(), Some(shop))]);
     }
 
     /// A tab's binder outlives the client's next save of its tabs (which rewrites the rows).
