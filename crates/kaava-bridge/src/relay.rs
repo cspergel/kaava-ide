@@ -144,6 +144,7 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::PlanVersion { .. }
         | M::PlanHistory { .. }
         | M::PlanTaskFiles { .. }
+        | M::PlanSurvey { .. }
         | M::IsolatePlan { .. }
         | M::IsolateRefused { .. }
         | M::Isolated { .. }

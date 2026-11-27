@@ -1,0 +1,19 @@
+{
+  "client": [
+    { "name": "plan_survey", "json": { "type": "plan_survey", "path": "C:\\Work\\App" } }
+  ],
+  "server": [
+    { "name": "plan_survey", "json": {
+      "type": "plan_survey", "path": "C:\\Work\\App", "existing": true, "history": true,
+      "files": [
+        { "path": "ROADMAP.md", "bytes": 2048 },
+        { "path": "TODO.md", "bytes": 310 },
+        { "path": "docs/plans/2026-11-20-offline.md", "bytes": 18000 },
+        { "path": "CHANGELOG.md", "bytes": 92000 },
+        { "path": "README.md", "bytes": 5100, "section": "Roadmap" }
+      ],
+      "more": 3, "kaava_plans": true
+    } },
+    { "name": "plan_survey_new", "json": { "type": "plan_survey", "path": "C:\\Work\\New", "existing": false, "history": false, "files": [] } }
+  ]
+}

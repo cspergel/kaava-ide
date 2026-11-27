@@ -43,6 +43,8 @@ describe('K7: the built bundle', () => {
     ['src/ui/alerts-css.ts', "the toast's and the queue's CSS"],
     ['src/ui/Profiles.tsx', 'Customize → Profiles (the adapters plan, Task B4)'],
     ['src/ui/ProjectModel.tsx', 'a project’s Model and effort (the adapters plan, "Decided 2026-11-27")'],
+    ['src/ui/PlanPresets.tsx', 'the planning presets (planning presets for an existing project)'],
+    ['src/state/playbooks.ts', "the chips' and the presets' words"],
   ];
   it.each(lazy)('keeps %s (%s) out of the main bundle', (id) => {
     expect(m.modules.index).not.toContain(id);
@@ -58,5 +60,9 @@ describe('K7: the built bundle', () => {
     for (const sel of ['.toast{', '.toast-ico{', '.q-item{', '.q-head{', '.rail-coll{']) expect(m.mainCssText, sel).not.toContain(sel);
     expect(m.mainCssText).toContain('.queue{');
     expect(m.chunks['alerts-css'].gzip).toBeGreaterThan(1000);
+  });
+
+  it("keeps the planning presets' CSS out of the main CSS (it comes with their chunk)", () => {
+    expect(m.mainCssText).not.toContain('.plan-presets');
   });
 });

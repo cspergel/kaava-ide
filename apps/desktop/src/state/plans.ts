@@ -11,7 +11,7 @@
 // - **`quiet`:** when each session last stopped working (or ended), at that event's time: MC10's
 //   "idle since 14:02".
 import { batch, effect, signal, type ReadonlySignal, type Signal } from '@preact/signals';
-import { FEATURE_PLAN, planMsg, type PlanClientMsg, type PlanFilesMsg, type PlanHistoryMsg, type PlanMsg, type PlanServerMsg } from '../plan';
+import { FEATURE_PLAN, FEATURE_PLAN_SURVEY, planMsg, type PlanClientMsg, type PlanFilesMsg, type PlanHistoryMsg, type PlanMsg, type PlanServerMsg, type PlanSurveyMsg } from '../plan';
 import type { SessionId } from '../protocol';
 import { folderKey, type ProjectInfo, type ProjectKey } from './projects';
 import type { SessionView } from './status';
@@ -43,6 +43,10 @@ export interface Plans {
   /** Asks for a task's files once per count of its commits (`n`). */
   askFiles(project: ProjectKey, task: string, n?: number): void;
   setSource(project: ProjectKey, source: 'build_plan' | 'kaava_plans'): void;
+  /** Each project's `plan_survey` (its planning files; planning presets for an existing project). */
+  surveys: Signal<ReadonlyMap<ProjectKey, PlanSurveyMsg>>;
+  /** Asks for a watched project's survey: once per connection, and again after a board opens. */
+  askSurvey(project: ProjectKey): void;
   connect(send: ((m: PlanClientMsg) => void) | null, features: readonly string[]): void;
   /** The shown projects now: each with a folder is watched, the others are let go. */
   sync(projects: readonly ProjectInfo[]): void;
@@ -75,6 +79,7 @@ export function createPlans(src: Sources): Plans {
   const features = signal<readonly string[]>([]);
   const histories = signal<ReadonlyMap<ProjectKey, PlanHistoryMsg>>(new Map());
   const files = signal<ReadonlyMap<string, PlanFilesMsg>>(new Map());
+  const surveys = signal<ReadonlyMap<ProjectKey, PlanSurveyMsg>>(new Map());
   /** Asks `m` of folder `project`'s supervisor once per connection (`id`). */
   const once = (id: string, project: ProjectKey, m: (folder: string) => PlanClientMsg): void => {
     const folder = watched.get(project);
@@ -88,6 +93,10 @@ export function createPlans(src: Sources): Plans {
   let wanted: readonly ProjectInfo[] = [];
   let others: readonly ProjectInfo[] = [];
   const asked = new Set<string>();
+  /** A board opened surveys its projects again (a planning file made since is named). */
+  const resurvey = (): void => {
+    for (const id of [...asked]) if (id.startsWith('survey:')) asked.delete(id);
+  };
   // The states as last seen: a turn from working (or a first sight not working) marks quiet.
   const last = new Map<SessionId, string>();
   effect(() => {
@@ -136,6 +145,7 @@ export function createPlans(src: Sources): Plans {
     features,
     histories,
     files,
+    surveys,
     connect(fn, feats) {
       send = fn;
       on.value = fn !== null && feats.includes(FEATURE_PLAN);
@@ -146,6 +156,7 @@ export function createPlans(src: Sources): Plans {
         features.value = fn ? feats : [];
         histories.value = new Map();
         files.value = new Map();
+        surveys.value = new Map();
       });
       if (!on.peek()) byProject.value = new Map();
       apply();
@@ -184,6 +195,10 @@ export function createPlans(src: Sources): Plans {
         if (watched.has(key)) files.value = new Map(files.peek()).set(`${key}@${m.task}`, m);
         return;
       }
+      if (m.type === 'plan_survey') {
+        if (watched.has(key)) surveys.value = new Map(surveys.peek()).set(key, m);
+        return;
+      }
       if (!watched.has(key)) return; // a project let go meanwhile
       const b = new Map(byProject.peek());
       b.set(key, m);
@@ -210,13 +225,18 @@ export function createPlans(src: Sources): Plans {
       histories.value = new Map([...histories.peek()].filter(([k]) => k !== project));
       send(planMsg.source(folder, source));
     },
+    askSurvey(project) {
+      if (features.peek().includes(FEATURE_PLAN_SURVEY)) once(`survey:${project}`, project, planMsg.survey);
+    },
     openMap(project) {
+      resurvey();
       batch(() => {
         now.value = clock();
         open.value = { view: 'map', project };
       });
     },
     openMission() {
+      resurvey();
       batch(() => {
         now.value = clock();
         open.value = { view: 'mission' };

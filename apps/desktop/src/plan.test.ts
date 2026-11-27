@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import fixtures from '../../../crates/kaava-ipc/fixtures/plan_msgs.json';
 import m2 from '../../../crates/kaava-ipc/fixtures/plan_m2_msgs.json';
+import survey from '../../../crates/kaava-ipc/fixtures/plan_survey_msgs.json';
 import { parseSpy } from './spy';
 import { chipFacts, chipWords, parsePlanMsg, planMsg } from './plan';
 import { parseServerMsg } from './protocol';
@@ -49,6 +50,25 @@ describe('the header chip', () => {
 });
 
 // ---- M2 (the controller plan, M2.6-M2.9): crates/kaava-ipc/tests/plan_m2_contract.rs checks the same file ----
+describe('the planning files survey (planning presets for an existing project)', () => {
+  it('parses every server entry of the shared fixture, and builds every client entry', () => {
+    for (const e of survey.server) expect(parseServerMsg(JSON.stringify(e.json)), e.name).toEqual(e.json);
+    const built: Record<string, unknown> = { plan_survey: planMsg.survey('C:\\Work\\App') };
+    for (const e of survey.client) expect(built[e.name], e.name).toEqual(e.json);
+  });
+
+  it('refuses a bad envelope: no existing flag, a file with no size or a negative one, files not a list', () => {
+    const ok = survey.server.find((e) => e.name === 'plan_survey')!.json as Record<string, unknown>;
+    expect(parsePlanMsg(ok)).not.toBeNull();
+    expect(parsePlanMsg({ ...ok, existing: undefined })).toBeNull();
+    expect(parsePlanMsg({ ...ok, files: {} })).toBeNull();
+    expect(parsePlanMsg({ ...ok, files: [{ path: 'TODO.md' }] })).toBeNull();
+    expect(parsePlanMsg({ ...ok, files: [{ path: 'TODO.md', bytes: -1 }] })).toBeNull();
+    expect(parsePlanMsg({ ...ok, files: [{ path: 'TODO.md', bytes: 0 }] })).not.toBeNull();
+    expect(parsePlanMsg({ ...ok, files: [{ path: 7, bytes: 0 }] })).toBeNull();
+  });
+});
+
 describe('the M2 plan messages', () => {
   it('parses every server entry of the shared fixture, and builds every client entry', () => {
     for (const e of m2.server) expect(parseServerMsg(JSON.stringify(e.json)), e.name).toEqual(e.json);

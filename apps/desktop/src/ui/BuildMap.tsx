@@ -5,8 +5,9 @@
 //   phases as columns, task cards with their state, owner and "after", the evidence beside each
 //   state and MC10's stale mark. A card selected outlines what it needs and what it unblocks, and
 //   opens its detail (Jump to session). The revision banner compares the newest two versions;
-//   "Show changes" lists them. No plan: "Create a build plan" fills the composer with Start's
-//   "Plan & delegate" (nothing is sent until Enter).
+//   "Show changes" lists them. No plan: the planning presets (ui/PlanPresets.tsx) fill the
+//   composer, "Map this project" first for an existing project and "Create a build plan" (Start's
+//   "Plan & delegate") first for a new folder; nothing is sent until Enter.
 // - **Mission Control:** every watched project with a plan, its chip and its attention, Needs you
 //   first; a click opens its Build Map.
 // - **Static:** no timer, no percentage, no bar. It renders on its signals only (a plan message,
@@ -22,7 +23,7 @@ import { checkEvidence } from '../state/buildmap-checks';
 import { modeWord } from '../state/permissionMode';
 import { allVersions, checkHistory, checkSince, pastCommits, planEvents, versionAt } from '../state/planTimeline';
 import { checkWords } from './StatusBar';
-import { fill, PLAYBOOKS } from '../state/playbooks';
+import { PlanPresets } from './PlanPresets';
 import type { Actions, Store } from '../state/store';
 import { adoptCss } from './adopt-css';
 import css from './buildmap.css?inline';
@@ -218,19 +219,7 @@ function BuildMap(props: Props & { project: string }): JSX.Element {
         <div class="bm-empty">
           <p>{msg.error ? `The plan file can't be read: ${msg.error.message}` : 'No build plan in this project yet. The lead agent keeps it in docs/BUILD-PLAN.md; Kaava only reads it.'}</p>
           {source}
-          <button
-            type="button"
-            class="btn"
-            disabled={!store.composer.ready.value}
-            onClick={() => {
-              plans.close();
-              const p = PLAYBOOKS.find((b) => b.id === 'plan')!;
-              store.composer.summon();
-              store.composer.play({ mode: p.mode, ...fill(p) });
-            }}
-          >
-            Create a build plan
-          </button>
+          <PlanPresets {...props} project={project} />
         </div>
       ) : (
         <>

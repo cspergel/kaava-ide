@@ -25,6 +25,8 @@ pub mod peek;
 pub mod playbooks;
 // Starting a session from the phone (the phone companion plan, "Decided 2026-11-27: start from phone").
 pub mod phone_start;
+// The planning files a project already has (planning presets for an existing project).
+pub mod plan_survey;
 // The Build Map's plan files watched (the controller plan, M1.5).
 pub mod plan_watch;
 pub mod programs;

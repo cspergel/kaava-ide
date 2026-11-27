@@ -145,8 +145,8 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
           role="menuitem"
           class="menu-row"
           data-opens="usage-sheet"
-          onClick={(e) => {
-            store.overlay.value = { kind: 'usageSheet', anchor: rectOf(e.currentTarget) };
+          onClick={() => {
+            store.overlay.value = { kind: 'usageSheet', anchor };
             actions.usageSend?.({ type: 'statusline_snippet' });
           }}
         >
@@ -156,7 +156,7 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
       )}
       {/* Launch profiles and their keys (FEATURE_PROFILES): their own chunk. */}
       {profilesLink.on && (
-        <button type="button" role="menuitem" class="menu-row" data-opens="profiles" onClick={(e) => (store.overlay.value = { kind: 'profiles', anchor: rectOf(e.currentTarget) })}>
+        <button type="button" role="menuitem" class="menu-row" data-opens="profiles" onClick={() => (store.overlay.value = { kind: 'profiles', anchor })}>
           <span class="lbl">Profiles…</span>
           <span class="hint">launch environments and keys</span>
         </button>
@@ -204,13 +204,13 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
             <Check on={store.osNotify.value} />
           </button>
           {pushLink.on && (
-            <button type="button" role="menuitem" class="menu-row" data-opens="push" onClick={(e) => (store.overlay.value = { kind: 'push', anchor: rectOf(e.currentTarget) })}>
+            <button type="button" role="menuitem" class="menu-row" data-opens="push" onClick={() => (store.overlay.value = { kind: 'push', anchor })}>
               <span class="lbl">Phone and push…</span>
               <span class="hint">ntfy, webhook</span>
             </button>
           )}
           {phoneStartLink.on && (
-            <button type="button" role="menuitem" class="menu-row" data-opens="phone" onClick={(e) => (store.overlay.value = { kind: 'phone', anchor: rectOf(e.currentTarget) })}>
+            <button type="button" role="menuitem" class="menu-row" data-opens="phone" onClick={() => (store.overlay.value = { kind: 'phone', anchor })}>
               <span class="lbl">Phone…</span>
               <span class="hint">{phoneStartLink.allowed.value ? 'Starts allowed' : 'Starts off'}</span>
             </button>

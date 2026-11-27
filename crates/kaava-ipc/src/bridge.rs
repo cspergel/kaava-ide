@@ -139,6 +139,8 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::PlanHistory { .. }
         | M::PlanTaskFiles { .. }
         | M::SetPlanSource { .. }
+        // A project folder's planning files (planning presets for an existing project).
+        | M::PlanSurvey { .. }
         | M::StatuslineSnippet
         // Binders, profiles and the key store, push channels' settings.
         | M::WatchBinders

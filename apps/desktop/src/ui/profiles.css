@@ -1,6 +1,6 @@
 /* Customize → Profiles (ui/Profiles.tsx, its own chunk): the menu's own classes, plus a few rows
    of fields. Tokens only. */
-.profiles { width: 560px; max-height: 80vh; overflow-y: auto; }
+.profiles { width: 560px; max-height: min(80vh, calc(100vh - var(--pop-y, 8px) - 8px)); overflow-y: auto; }
 .profiles .pf-item { display: flex; flex-direction: column; gap: var(--k-space-2); padding: var(--k-space-3) var(--k-space-5); }
 .profiles .pf-item .hint { color: var(--k-text-muted); font-size: var(--k-fs-sm); overflow-wrap: anywhere; }
 .profiles .pf-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-3); padding: var(--k-space-2) var(--k-space-5); }
