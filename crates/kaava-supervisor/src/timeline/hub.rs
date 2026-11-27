@@ -336,20 +336,28 @@ impl Hub {
     }
 
     /// One turn-end point per tab: the files and commits since its start, below normal priority.
+    /// The tabs of one worktree that started at one commit (the agents of a busy minute, started
+    /// together) share its reads: one numstat and one count per worktree and start, not per tab
+    /// (V1: three git spawns a tab, each turn end, were most of the turn ends' cost).
     fn round(self: &Arc<Self>, host: &Arc<dyn Host>, tabs: &[Tab]) {
         let _low = crate::session::BelowNormal::enter();
+        type Read = (Option<Vec<NumStat>>, Option<u32>);
+        let mut heads: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+        let mut reads: HashMap<(String, String), Read> = HashMap::new();
         for tab in tabs {
             let Some(root) = tab.root.as_deref() else { continue };
             self.stats.numstats.fetch_add(1, Ordering::Relaxed);
-            let (head, branch) = self.git.head(root);
-            let dirty = self.lock().roots.get(&root_key(root)).map(|s| s.dirty);
+            let rk = root_key(root);
+            let (head, branch) = heads.entry(rk.clone()).or_insert_with(|| self.git.head(root)).clone();
+            let dirty = self.lock().roots.get(&rk).map(|s| s.dirty);
             let mut p = GitPoint { head: short(head), branch, dirty, ..GitPoint::default() };
             if let Some(base) = host.spawn_head(&tab.key) {
-                if let Some(stats) = self.git.numstat(root, &base) {
+                let (stats, commits) = reads.entry((rk, base.clone())).or_insert_with(|| (self.git.numstat(root, &base), self.git.commits(root, &base))).clone();
+                if let Some(stats) = stats {
                     let (files, more) = points::files_of(stats);
                     (p.files, p.more) = (Some(files), more);
                 }
-                p.commits = self.git.commits(root, &base);
+                p.commits = commits;
             }
             {
                 let mut inner = self.lock();
@@ -469,6 +477,11 @@ mod tests {
 
     /// Two live agent tabs, A and B, both in `C:\proj`; A started at [`BASE`] (B's start unknown).
     fn world(timing: Timing) -> World {
+        world_with(timing, false)
+    }
+
+    /// The same; `b_started`: B's start is known too (A's commit: the two started together).
+    fn world_with(timing: Timing, b_started: bool) -> World {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(dir.path()).unwrap());
         for u in [A, B] {
@@ -480,7 +493,7 @@ mod tests {
                 .unwrap();
         }
         let tabs = vec![Tab { id: 1, key: A.into(), root: Some(ROOT.into()) }, Tab { id: 2, key: B.into(), root: Some(r"C:\PROJ\".into()) }];
-        let host = Arc::new(FakeHost { tabs: Mutex::new(tabs), heads: HashMap::from([(A.to_owned(), BASE.to_owned())]), store });
+        let host = Arc::new(FakeHost { tabs: Mutex::new(tabs), heads: HashMap::from_iter([(A.to_owned(), BASE.to_owned())].into_iter().chain(b_started.then(|| (B.to_owned(), BASE.to_owned())))), store });
         let git = Arc::new(FakeGit::default());
         let dyn_host: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
         let hub = Arc::new(Hub::new(Arc::downgrade(&dyn_host), Arc::clone(&git) as Arc<dyn GitRead>, timing));
@@ -568,6 +581,25 @@ mod tests {
         let b = stored(&w, B);
         assert_eq!(b.last().unwrap().files, None, "files for a session whose start is unknown");
         assert_eq!(stored(&w, A).len(), 2, "A's second turn end said nothing new and was written");
+    }
+
+    /// V1: the tabs of one worktree that started at one commit share a round's git reads: one
+    /// numstat and one count for both, and each gets its point with the files.
+    #[test]
+    fn tabs_started_together_share_a_rounds_git_reads() {
+        let w = world_with(quick(), true);
+        w.hub.repo_changed(Path::new(ROOT), &status(3, "a1b2c3d"));
+        until("the counts points", || stored(&w, A).len() == 1 && stored(&w, B).len() == 1);
+        w.hub.turn_end(1);
+        until("A's turn end", || w.hub.stats().numstats.load(Ordering::SeqCst) == 1);
+        // Within the gap: both, one round at its end.
+        w.hub.turn_end(1);
+        w.hub.turn_end(2);
+        until("the gap's round", || w.hub.stats().numstats.load(Ordering::SeqCst) == 3);
+        until("B's point", || stored(&w, B).last().is_some_and(|p| p.files.is_some()));
+        assert_eq!((w.git.numstats.load(Ordering::SeqCst), w.git.commits.load(Ordering::SeqCst), w.git.heads.load(Ordering::SeqCst)), (2, 2, 2), "one read of each per round, not per tab");
+        let b = stored(&w, B).pop().unwrap();
+        assert_eq!((b.commits, b.files.unwrap().len()), (Some(2), 2));
     }
 
     fn told(b: &Backlog) -> Vec<serde_json::Value> {

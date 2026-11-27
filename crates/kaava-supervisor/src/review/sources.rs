@@ -7,7 +7,7 @@
 //! - **the radar's touch index** ([`Touches`]): this session's files still dirty, and who else
 //!   edited them;
 //! - **git** ([`git_facts`]), through `git.rs` only: `diff-index --numstat` twice, `rev-list
-//!   --count`, `status --porcelain=v2` (four spawns, at card open, cached); the operation from the
+//!   --count`, `status --porcelain=v2` (four spawns at once, at card open, cached); the operation from the
 //!   state files, the stash from its reflog (no spawn).
 
 use std::{
@@ -59,6 +59,8 @@ pub struct WindowRead {
     pub worktree_origin: Option<String>,
     /// The window's first record's time.
     pub first_at: Option<u64>,
+    /// Records parsed whole (V6: only the first and those that may be a prompt).
+    pub parsed: u32,
 }
 
 const EDIT_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
@@ -120,7 +122,15 @@ pub fn read_window(path: &Path, from: u64, conv: &str, since: Option<u64>) -> io
     let w = window_bytes(path, from)?;
     let b = brief::build(&w, conv);
     let mut out = WindowRead { lost: b.lost.len() as u32, interrupted: u32::from(b.in_flight.is_some()), worktree_origin: b.git_base, ..WindowRead::default() };
+    // Each record is parsed whole only while the first time is unknown, and then only if it may
+    // be a prompt (a `user` record names the word): an API request's blob, a tool's output and
+    // the assistant's turns (most of a 64 MiB window's bytes) are skipped by one substring search.
+    let user = memchr::memmem::Finder::new(b"\"user\"");
     for line in w.records() {
+        if out.first_at.is_some() && user.find(line).is_none() {
+            continue;
+        }
+        out.parsed += 1;
         let Ok(r) = serde_json::from_slice::<Value>(line) else { continue };
         if r.get("sessionId").and_then(Value::as_str).is_some_and(|s| s != conv) {
             continue;
@@ -184,11 +194,36 @@ pub fn parse_status(out: &str) -> (HashSet<String>, Vec<String>, u32) {
 /// What git says of the worktree at `files` since `base` (see the module docs). At most
 /// `max_untracked` untracked files are sized.
 pub fn git_facts(files: &GitFiles, base: Option<&str>, max_untracked: usize) -> Result<GitFacts, ChangesUnknown> {
+    git_facts_with(files, base, max_untracked, &|repo, call| git::output(repo, call, &[]))
+}
+
+/// How [`git_facts_with`] runs one git read: its output, or `None`.
+pub type RunGit<'a> = &'a (dyn Fn(&Path, &git::Call) -> Option<Vec<u8>> + Sync);
+
+/// [`git_facts`], each read run by `run`. The four reads run at once, each a process of its own
+/// (all read-only, through `git.rs`): the card waits for the slowest, not for their sum (V6). Each
+/// waits below normal priority, as the review does.
+pub fn git_facts_with(files: &GitFiles, base: Option<&str>, max_untracked: usize, run: RunGit<'_>) -> Result<GitFacts, ChangesUnknown> {
+    use git::Call;
     let base = base.ok_or(ChangesUnknown::NoBase)?;
     let root = &files.root;
-    let stats = git::diff_numstat(root, base).ok_or(ChangesUnknown::GitFailed)?;
-    let commits = git::log_count(root, base);
-    let status = git::read(root, &git::Call::Status).ok_or(ChangesUnknown::GitFailed)?.join("\n");
+    let (raw, ignoring, log, status) = std::thread::scope(|s| {
+        let read = |call: Call| {
+            s.spawn(move || {
+                let _low = crate::session::BelowNormal::enter();
+                run(root, &call)
+            })
+        };
+        let raw = read(Call::DiffNumstat { base: base.to_owned(), ignore_cr: false });
+        let ignoring = read(Call::DiffNumstat { base: base.to_owned(), ignore_cr: true });
+        let log = read(Call::LogCount { base: base.to_owned() });
+        let status = run(root, &Call::Status);
+        (raw.join().ok().flatten(), ignoring.join().ok().flatten(), log.join().ok().flatten(), status)
+    });
+    let (raw, ignoring) = (raw.ok_or(ChangesUnknown::GitFailed)?, ignoring.ok_or(ChangesUnknown::GitFailed)?);
+    let stats = git::join_eol(git::parse_numstat(&raw), &git::parse_numstat(&ignoring));
+    let commits = log.and_then(|o| String::from_utf8_lossy(&o).lines().next()?.trim().parse().ok());
+    let status = String::from_utf8_lossy(&status.ok_or(ChangesUnknown::GitFailed)?).lines().collect::<Vec<_>>().join("\n");
     let (dirty, untracked, conflicted) = parse_status(&status);
     let untracked = untracked
         .into_iter()
@@ -259,5 +294,59 @@ mod tests {
         let cut = read_window(&p, 1, "c", since).unwrap();
         assert_eq!(cut.edits.iter().filter(|e| e.child.is_none()).count(), 1);
         assert!(read_window(&d.path().join("gone.jsonl"), 0, "c", None).is_err());
+    }
+
+    /// V6: a window's records are parsed whole only until its first time is known, and then only
+    /// if they may be a prompt: an API request's blob, a tool's output and the assistant's turns
+    /// cost one substring search each. The prompts, the edits and the first time are the same.
+    #[test]
+    fn a_window_parses_only_what_may_be_a_prompt() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("c.jsonl");
+        let blob = format!(r#"{{"type":"api-request-blob","sessionId":"c","blob":"{}"}}"#, "x".repeat(4096));
+        let mut lines = vec![rec("c", "2026-11-26T10:00:00.000Z", r#"{"type":"text","text":"hello"}"#)];
+        lines.push(r#"{"type":"user","sessionId":"c","timestamp":"2026-11-26T10:05:00.000Z","message":{"role":"user","content":"fix the lint"}}"#.to_owned());
+        for i in 0..50 {
+            lines.push(if i % 2 == 0 { blob.clone() } else { rec("c", "2026-11-26T10:06:00.000Z", &format!(r#"{{"type":"tool_use","id":"t{i}","name":"Edit","input":{{"file_path":"C:\\w\\f{i}.rs"}}}}"#)) });
+        }
+        lines.push(r#"{"type":"user","sessionId":"c","timestamp":"2026-11-26T10:07:00.000Z","message":{"role":"user","content":"and the tests"}}"#.to_owned());
+        std::fs::write(&p, lines.join("\n") + "\n").unwrap();
+        let w = read_window(&p, 0, "c", None).unwrap();
+        assert_eq!(w.prompts, ["fix the lint", "and the tests"]);
+        assert_eq!(w.first_at, clock::parse("2026-11-26T10:00:00.000Z"));
+        assert_eq!(w.edits.len(), 25, "every edit call still found");
+        assert_eq!(w.parsed, 3, "the first record and the two that name a user, not all 53");
+    }
+
+    /// V6: the four git reads run at once, so a card waits for the slowest spawn, not for the four
+    /// in turn (each a process start, 3-5 ms of kernel time and sometimes 250 ms on this PC, plus
+    /// git's own work). Each stand-in read waits (bounded) until all four are running: in turn,
+    /// the most at once is 1. Their answers are put together as before.
+    #[test]
+    fn the_four_git_reads_run_at_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (running, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let run = |_: &Path, call: &git::Call| {
+            let n = running.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(n, Ordering::SeqCst);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while peak.load(Ordering::SeqCst) < 4 && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            running.fetch_sub(1, Ordering::SeqCst);
+            Some(match call {
+                git::Call::DiffNumstat { .. } => b"3\t1\tsrc/a.rs\0".to_vec(),
+                git::Call::LogCount { .. } => b"2\n".to_vec(),
+                git::Call::Status => b"# branch.head main\r\n1 .M N... 100644 100644 100644 a b src/a.rs\r\n? new.txt\r\n".to_vec(),
+                _ => return None,
+            })
+        };
+        let d = tempfile::tempdir().unwrap();
+        let files = GitFiles { root: d.path().to_path_buf(), git_dir: d.path().join(".git"), common: d.path().join(".git") };
+        let g = git_facts_with(&files, Some("9e6ccc40afb8c4db6689d563e9679e47f21c10cf"), 10, &run).unwrap();
+        assert_eq!(peak.load(Ordering::SeqCst), 4, "the git reads ran in turn");
+        assert_eq!((g.stats.len(), g.stats[0].path.as_str(), g.stats[0].eol_only, g.commits), (1, "src/a.rs", false, Some(2)));
+        assert_eq!((g.dirty.into_iter().collect::<Vec<_>>(), g.untracked), (vec!["src/a.rs".to_owned()], vec![("new.txt".to_owned(), None)]));
+        assert_eq!(git_facts_with(&files, None, 10, &run).err(), Some(ChangesUnknown::NoBase));
     }
 }
