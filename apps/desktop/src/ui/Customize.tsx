@@ -15,6 +15,7 @@ import { Icon, type IconName } from './icons';
 import { Popover, rectOf, type CloseReason } from './Popover';
 import { timelineLink } from '../timeline';
 import { profilesLink } from '../profiles';
+import { pushLink } from '../push';
 
 interface Props {
   store: Store;
@@ -194,6 +195,12 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
             <span class="hint">{store.osNotify.value ? 'Done and Needs you, in the background' : 'Off'}</span>
             <Check on={store.osNotify.value} />
           </button>
+          {pushLink.on && (
+            <button type="button" role="menuitem" class="menu-row" data-opens="push" onClick={(e) => (store.overlay.value = { kind: 'push', anchor: rectOf(e.currentTarget) })}>
+              <span class="lbl">Phone and push…</span>
+              <span class="hint">ntfy, webhook</span>
+            </button>
+          )}
         </>
       )}
     </Popover>

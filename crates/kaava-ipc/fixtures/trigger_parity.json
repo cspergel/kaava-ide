@@ -1,0 +1,14 @@
+{
+  "about": "The trigger feed's parity with the desktop's status model (the phone companion plan, §2.8): each case's settled phases, exits and kills of one tab, and the triggers both must give. notify/triggers.rs runs them through the feed; src/state/triggerParity.test.ts through status.ts (the tab never on screen), Needs you there being its start plus 60 s with no change in between. A clean exit is not here: status.ts calls it Done, the feed raises nothing (B2.4 names a turn's end).",
+  "cases": [
+    { "name": "a turn ends", "events": [{ "at": 1000, "phase": "working" }, { "at": 2000, "phase": "idle" }], "triggers": [{ "at": 2000, "kind": "done" }] },
+    { "name": "idle with no turn before", "events": [{ "at": 1000, "phase": "idle" }], "triggers": [] },
+    { "name": "two turns", "events": [{ "at": 1000, "phase": "working" }, { "at": 2000, "phase": "idle" }, { "at": 3000, "phase": "working" }, { "at": 4000, "phase": "idle" }], "triggers": [{ "at": 2000, "kind": "done" }, { "at": 4000, "kind": "done" }] },
+    { "name": "a question answered by stopping", "events": [{ "at": 1000, "phase": "working" }, { "at": 2000, "phase": "needsYou" }, { "at": 3000, "phase": "idle" }], "triggers": [] },
+    { "name": "a question left for a minute", "events": [{ "at": 1000, "phase": "working" }, { "at": 2000, "phase": "needsYou" }], "triggers": [{ "at": 62000, "kind": "needs_you" }] },
+    { "name": "a question answered at 59.999 s, then the turn ends", "events": [{ "at": 1000, "phase": "working" }, { "at": 2000, "phase": "needsYou" }, { "at": 61999, "phase": "working" }, { "at": 70000, "phase": "idle" }], "triggers": [{ "at": 70000, "kind": "done" }] },
+    { "name": "a crash", "events": [{ "at": 1000, "phase": "working" }, { "at": 2000, "exit": 1 }], "triggers": [{ "at": 2000, "kind": "failed" }] },
+    { "name": "killed mid-turn", "events": [{ "at": 1000, "phase": "working" }, { "at": 2000, "kill": true }, { "at": 2100, "exit": 1 }], "triggers": [] },
+    { "name": "killed while it waits", "events": [{ "at": 1000, "phase": "needsYou" }, { "at": 5000, "kill": true }, { "at": 5100, "exit": 1 }], "triggers": [] }
+  ]
+}

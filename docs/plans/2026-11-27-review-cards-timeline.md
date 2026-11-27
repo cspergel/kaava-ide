@@ -774,6 +774,8 @@ Effort is in **agent hours** (the user's note, 2026-11-25; Phase 1's Tasks 0–9
 
 Estimate: the egress module, the content levels and preview, ntfy and the webhook: **≈ 2.5 agent hours**; Telegram and SMTP: **≈ 1 h each**. Gates N1–N5 below. Not scheduled until the user asks (question 10).
 
+**As built (2026-11-27):** ntfy and the webhook, with the trigger feed they share: `docs/plans/2026-11-27-phone-companion.md`, "Part 1 as built". Telegram and email are not built.
+
 ## B5. Step 3, Pro / hosted (design only; a decision for later)
 
 The case for a hosted service is the phone without self-hosting: a push to the Kaava phone page or app, with E2E so the service sees nothing.

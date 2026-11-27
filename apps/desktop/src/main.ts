@@ -75,6 +75,7 @@ import { rectOf } from './ui/Popover';
 // Project binders (FEATURE_BINDERS; the binders plan): the chunk's handles.
 import { FEATURE_BINDERS, bindersChunk, loadBinders } from './binders/lazy';
 import { FEATURE_PROFILES, profilesLink } from './profiles';
+import { pushLink } from './push';
 
 /** The radar's Hold (its plan, Task 6): the sessions Kaava holds (the supervisor's `held`, and the user's clicks since). */
 const heldTabs = signal<ReadonlySet<SessionId>>(new Set());
@@ -1804,6 +1805,7 @@ function onServer(m: ServerMsg): void {
     case 'welcome':
       features = m.features ?? [];
       profilesLink.on = features.includes(FEATURE_PROFILES);
+      pushLink.on = features.includes('push');
       store.isolation.value = features.includes(FEATURE_WORKTREE);
       reviewFeatures();
       repoWatch.reset(features.includes(FEATURE_REPO));
@@ -2070,7 +2072,7 @@ async function connect(via: Via): Promise<void> {
       const m = parseServerMsg(ev.data);
       if (m) onServer(m);
       // Project binders' messages are the chunk's (FEATURE_BINDERS; binders/proto.ts checks them).
-      else if (!bindersChunk?.take(ev.data) && !profilesLink.take?.(ev.data)) console.warn('ignoring a malformed control message');
+      else if (!bindersChunk?.take(ev.data) && !profilesLink.take?.(ev.data) && !pushLink.take?.(ev.data)) console.warn('ignoring a malformed control message');
       return;
     }
     // The payload is a view into the frame: no copy, no per-byte work. Frames for a session with
@@ -2339,6 +2341,7 @@ actions.peek = peekUi;
   // The timeline's popover is drawn as a Peek is: the same theme, the same terminal kept clear.
   timelineLink.send = send;
   profilesLink.send = (m) => send(m as unknown as ClientMsg);
+  pushLink.send = profilesLink.send;
   timelineLink.theme = props.theme;
   timelineLink.avoid = avoid;
   const layer = document.createElement('div');

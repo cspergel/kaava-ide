@@ -1,0 +1,27 @@
+{
+  "client": [
+    { "name": "watch_triggers", "json": { "type": "watch_triggers" } },
+    { "name": "push_channels",  "json": { "type": "push_channels" } },
+    { "name": "push_save_ntfy", "json": { "type": "push_save", "channel": { "kind": "ntfy", "on": true, "level": "minimal", "url": "https://ntfy.sh", "quiet": [1320, 420] } } },
+    { "name": "push_save_new_topic", "json": { "type": "push_save", "channel": { "kind": "ntfy", "on": false, "level": "summary", "new_topic": true } } },
+    { "name": "push_save_webhook", "json": { "type": "push_save", "channel": { "kind": "webhook", "on": true, "level": "detailed", "header": "Authorization" } } },
+    { "name": "push_key_token", "json": { "type": "push_key", "kind": "ntfy", "slot": "token", "value": "tk-fixture-0000" } },
+    { "name": "push_key_url",   "json": { "type": "push_key", "kind": "webhook", "slot": "url", "value": "https://hooks.example.com/x" } },
+    { "name": "push_key_clear", "json": { "type": "push_key", "kind": "webhook", "slot": "token" } },
+    { "name": "push_test",      "json": { "type": "push_test", "kind": "webhook" } }
+  ],
+  "server": [
+    { "name": "trigger_done",      "json": { "type": "trigger", "session_id": 2, "kind": "done", "at": 1795700000000 } },
+    { "name": "trigger_needs_you", "json": { "type": "trigger", "session_id": 3, "kind": "needs_you", "at": 1795700060000 } },
+    { "name": "trigger_failed",    "json": { "type": "trigger", "session_id": 4, "kind": "failed", "at": 1795700000500 } },
+    { "name": "push_channels", "json": { "type": "push_channels", "channels": [
+      { "kind": "ntfy", "on": true, "level": "minimal", "url": "https://ntfy.sh", "topic": "kaava-0123456789abcdef0123456789abcdef", "key_set": true, "last": { "state": "sent", "at": 1795700000000 }, "quiet": [1320, 420], "preview": "{\"topic\":\"kaava-0123456789abcdef0123456789abcdef\",\"title\":\"Kaava\",\"message\":\"App · S02 Done\"}" },
+      { "kind": "webhook", "on": true, "level": "summary", "url": "hooks.example.com", "header": "Authorization", "url_set": true, "paused": true, "last": { "state": "failed", "at": 1795700000100, "detail": "HTTP 500" }, "preview": "{}" }
+    ] } },
+    { "name": "push_channels_off", "json": { "type": "push_channels", "channels": [
+      { "kind": "ntfy", "on": false, "level": "minimal", "url": "https://ntfy.sh", "preview": "{}" },
+      { "kind": "webhook", "on": false, "level": "minimal", "preview": "{}" }
+    ] } },
+    { "name": "push_refused", "json": { "type": "push_refused", "kind": "webhook", "message": "set the webhook's URL first" } }
+  ]
+}

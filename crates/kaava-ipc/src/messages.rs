@@ -620,6 +620,27 @@ pub enum ClientMsg {
     /// profile's folder variable to it. Answered by [`ServerMsg::ProfileFolderMade`] then
     /// `profiles`, or `profile_refused`.
     ProfileFolder { profile_id: String, template_id: String },
+    // ---- Push channels and the trigger feed (the phone companion plan, Part 1; crates/kaava-ipc/src/push.rs) ----
+    /// Optional ([`crate::FEATURE_TRIGGERS`]): from now on, [`ServerMsg::Trigger`] for each tab's
+    /// Done, Needs you (after 60 s) and Failed. Once per connection: a second one is ignored.
+    WatchTriggers,
+    /// Optional ([`crate::FEATURE_PUSH`]): answered by [`ServerMsg::PushChannels`], and again on
+    /// each change (a status, a save) for this connection from then on.
+    PushChannels,
+    /// Optional: changes a channel (checked first). Answered by `push_channels`, or
+    /// [`ServerMsg::PushRefused`].
+    PushSave { channel: crate::push::PushEdit },
+    /// Optional: sets (`value`) or removes (absent) one of a channel's keys in the key store, sent
+    /// once and never sent back. Answered by `push_channels`, or `push_refused`.
+    PushKey {
+        kind: crate::push::PushKind,
+        slot: crate::push::PushKeySlot,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<crate::profiles::SecretText>,
+    },
+    /// Optional: sends a test message through channel `kind`, which must be on. Answered by
+    /// `push_channels` with its new status, or `push_refused`.
+    PushTest { kind: crate::push::PushKind },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -1003,4 +1024,11 @@ pub enum ServerMsg {
     ProfileTemplates { templates: Vec<crate::profiles::ProfileTemplate> },
     /// The reply to [`ClientMsg::ProfileFolder`]: the folder made, now the profile's.
     ProfileFolderMade { profile_id: String, path: String },
+    // ---- Push channels and the trigger feed (FEATURE_TRIGGERS, FEATURE_PUSH) ----
+    /// After [`ClientMsg::WatchTriggers`]: tab `session_id`'s trigger, at `at` (Unix ms).
+    Trigger { session_id: SessionId, kind: crate::push::TriggerKind, at: u64 },
+    /// Both channels as they stand (never a key, never a webhook's URL).
+    PushChannels { channels: Vec<crate::push::PushChannel> },
+    /// A push message changed nothing, and why (`message`: never a URL's path or a key).
+    PushRefused { kind: crate::push::PushKind, message: String },
 }

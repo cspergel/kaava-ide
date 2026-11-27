@@ -14,6 +14,8 @@ pub mod engine;
 pub mod environment;
 pub mod git;
 pub mod instance;
+// Push channels and the trigger feed (the phone companion plan, Part 1).
+pub mod notify;
 pub mod peek;
 // The Build Map's plan files watched (the controller plan, M1.5).
 pub mod plan_watch;

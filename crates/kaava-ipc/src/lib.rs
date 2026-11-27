@@ -50,3 +50,6 @@ pub use actions::{FEATURE_INTERRUPT, FEATURE_ISOLATE, IsolateFile, IsolatePendin
 pub use profiles::{FEATURE_PROFILES, Profile, ProfileRefusal, ProfileTemplate, ProfileVar, ProjectProfile, SecretInfo, SecretText, TabProfile, TemplateConfig, TemplateVar, YOUR_ENVIRONMENT};
 // Project binders (their own block: docs/plans/2026-11-27-project-binders.md, §4).
 pub use binders::{BinderInfo, BinderRefusal, BinderRootInfo, BinderVia, FEATURE_BINDERS, MAX_BINDER_ROOTS, MAX_BINDERS, MAX_WORKTREES, MemberWorktree, MembershipEntry, RootRepo, WorktreeEntry, WorktreeRepo};
+// Push channels and the trigger feed (their own block: the phone companion plan, Part 1).
+pub mod push;
+pub use push::{FEATURE_PUSH, FEATURE_TRIGGERS, MAX_PUSH_URL, PushChannel, PushEdit, PushKeySlot, PushKind, PushLast, PushLevel, PushState, TriggerKind};

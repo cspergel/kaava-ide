@@ -1478,6 +1478,12 @@ impl Session {
         if let (Some(m), Some(saver)) = (&msg, self.saver.clone()) {
             saver.phase(self, &m.facts, now);
         }
+        // The trigger feed (the phone companion plan, Task 3): only while something listens.
+        if let (Some(m), Some(h)) = (&msg, &self.links)
+            && h.triggers.active()
+        {
+            h.triggers.phase(self.info.session_id, crate::agents::phase(self.info.program, &m.facts), claude_agent::clock::now_ms());
+        }
         if let Some(w) = &self.watchers
             && (msg.is_some() || shown || self.signals_held.is_some_and(|at| at <= now))
         {
@@ -2013,6 +2019,9 @@ pub struct LinkHub {
     store: Mutex<Option<Arc<Store>>>,
     /// Isolate's new tabs, watched for the evidence of the move (the radar plan, Task 7).
     isolations: Mutex<Vec<IsolateWatch>>,
+    /// The trigger feed (the phone companion plan, Task 3): told each settled change, exit and
+    /// kill, and quiet (one atomic load) while no push channel or client listens.
+    triggers: Arc<crate::notify::triggers::TriggerHub>,
 }
 
 /// Isolate's plan for a session, as last sent ([`SessionManager::isolate_check`]).
@@ -2059,7 +2068,7 @@ impl LinkHub {
                     b.record(id, &runs);
                 }
             }));
-            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default() }
+            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new() }
         })
     }
 
@@ -2236,6 +2245,8 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
                 links.spy.ended(id);
                 links.radar.ended(id);
                 links.checks.ended(id, claude_agent::clock::now_ms());
+                // Failed, if Kaava didn't end it (the phone companion plan, Task 3).
+                links.triggers.exit(id, code, claude_agent::clock::now_ms());
                 if let Some(u) = links.usage.get() {
                     u.ended(id);
                 }
@@ -3992,6 +4003,11 @@ impl SessionManager {
         let handles = {
             let mut map = self.sessions.lock().unwrap();
             let s = map.get_mut(&id).ok_or_else(|| anyhow!("no session {id}"))?;
+            // Kaava ends it: its exit is no failure (the trigger feed). One already ended has
+            // nothing left to raise.
+            if !matches!(s.pty, Pty::Released) {
+                self.links.triggers.killed(id);
+            }
             match &mut s.pty {
                 Pty::Starting { kill_requested } => {
                     *kill_requested = true; // `spawn` kills it as soon as the handles exist
@@ -4025,6 +4041,10 @@ impl SessionManager {
             self.stopping.store(true, Ordering::SeqCst);
             let (mut map, _) =
                 self.started.wait_timeout_while(map, STARTING_WAIT, |map| map.values().any(Session::is_starting)).unwrap();
+            // The supervisor's stop ends them: no exit of theirs is a failure (the trigger feed).
+            for id in map.keys() {
+                self.links.triggers.killed(*id);
+            }
             map.values_mut()
                 .filter_map(|s| match &mut s.pty {
                     // Gave up waiting: `spawn` ends it once it has started.
@@ -4130,6 +4150,34 @@ impl SessionManager {
 }
 
 /// The timeline's hub asks the manager (timeline::hub::Host).
+// The push channels' and `watch_triggers`' view of the sessions (the phone companion plan, Part 1).
+impl crate::notify::Host for SessionManager {
+    /// Under the sessions' lock, so no settled change falls between the seed and the sink.
+    fn watch_triggers(&self, sink: crate::notify::triggers::Sink) -> u64 {
+        let map = self.sessions.lock().unwrap();
+        let seed: Vec<_> = map.values().filter(|s| s.info.alive && s.links.is_some()).map(|s| (s.info.session_id, crate::agents::phase(s.info.program, s.settler.settled().0))).collect();
+        self.links.triggers.add(sink, &seed, claude_agent::clock::now_ms())
+    }
+
+    fn unwatch_triggers(&self, token: u64) {
+        self.links.triggers.remove(token);
+    }
+
+    fn push_facts(&self, id: SessionId) -> Option<crate::notify::TabFacts> {
+        let (cwd, key) = {
+            let map = self.sessions.lock().unwrap();
+            let s = map.get(&id)?;
+            (s.info.cwd.clone(), s.info.key.clone())
+        };
+        let files = self.links.radar.touched_files(id).into_iter().map(|f| f.path).collect();
+        let tests = cwd.as_deref().and_then(|c| self.links.checks.checks(std::path::Path::new(c)).tests).filter(|t| t.session_id == id).and_then(|t| match (t.passed, t.failed) {
+            (None, None) => None,
+            (p, f) => Some((p.unwrap_or(0), f.unwrap_or(0))),
+        });
+        Some(crate::notify::TabFacts { cwd, key, files, tests })
+    }
+}
+
 impl timeline::hub::Host for SessionManager {
     fn tabs(&self) -> Vec<timeline::hub::Tab> {
         self.timeline_tabs()
