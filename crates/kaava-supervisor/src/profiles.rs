@@ -14,6 +14,34 @@ use crate::{
     state::{Store, profiles, secrets},
 };
 
+// ---- Model and effort for a new Claude tab, through its environment only ----
+//
+// One merge for every setting of a new tab's model and effort ("Decided 2026-11-27"): a run step's
+// pickers (playbooks/ops.rs) and the project's Model and Effort settings use it. Claude Code's
+// documented variables (code.claude.com/docs/en/env-vars): `ANTHROPIC_MODEL` (an alias such as
+// `opus`, or a model's name; `--model` and `/model` override it) and `CLAUDE_CODE_EFFORT_LEVEL`
+// (`low`, `medium`, `high`, `xhigh`, `max`; it takes precedence over `--effort` and `/effort`). Never
+// an argument, never a typed command, nothing from the key store. The order, applied last over
+// the user's environment and the profile's: a run step's override, then the project's setting.
+
+/// The variable that sets the model a new Claude tab starts with.
+pub const MODEL_VAR: &str = "ANTHROPIC_MODEL";
+/// The variable that sets a new Claude tab's effort level.
+pub const EFFORT_VAR: &str = "CLAUDE_CODE_EFFORT_LEVEL";
+
+/// The model and effort variables for `model` and `effort` (each when given), in that order.
+pub fn model_effort_vars(model: Option<&str>, effort: Option<&str>) -> Vec<(&'static str, String)> {
+    model.map(|m| (MODEL_VAR, m.to_owned())).into_iter().chain(effort.map(|e| (EFFORT_VAR, e.to_owned()))).collect()
+}
+
+/// Sets each of `vars` in `env` over any value there under that name (as Windows compares names:
+/// case aside), as a profile's `set` does; everything else kept, in order.
+pub fn merge_model_effort(env: &mut environment::EnvVars, vars: &[(&str, String)]) {
+    let named = |k: &std::ffi::OsString, name: &str| k.to_string_lossy().eq_ignore_ascii_case(name);
+    env.retain(|(k, _)| !vars.iter().any(|(n, _)| named(k, n)));
+    env.extend(vars.iter().map(|(n, v)| (std::ffi::OsString::from(n), std::ffi::OsString::from(v))));
+}
+
 /// What a tab starts with besides its spec: its profile as the tab names it, and the keys it holds
 /// while it runs (for the redactor; zeroed when dropped).
 #[derive(Default)]
@@ -217,6 +245,27 @@ pub fn folder(store: &Arc<Store>, profile_id: String, template_id: String, used:
     }
     store.exec(move |db| profiles::save(db, &p))?;
     Ok(vec![ServerMsg::ProfileFolderMade { profile_id, path }, reply(store, used)?])
+}
+
+#[cfg(test)]
+mod model_effort_tests {
+    use std::ffi::OsString;
+
+    use super::*;
+
+    /// A new tab's model and effort over the user's and a profile's environment: replaced as
+    /// Windows compares names, everything else kept, in order; only what is given.
+    #[test]
+    fn the_model_and_effort_merge_replaces_by_name_case_aside_and_keeps_the_rest() {
+        let os = |k: &str, v: &str| (OsString::from(k), OsString::from(v));
+        let mut env = vec![os("PATH", r"C:\bin"), os("anthropic_model", "haiku"), os("HOME", "h")];
+        merge_model_effort(&mut env, &model_effort_vars(Some("opus"), Some("high")));
+        assert_eq!(env, [os("PATH", r"C:\bin"), os("HOME", "h"), os("ANTHROPIC_MODEL", "opus"), os("CLAUDE_CODE_EFFORT_LEVEL", "high")]);
+        let before = env.clone();
+        merge_model_effort(&mut env, &model_effort_vars(None, None));
+        assert_eq!(env, before);
+        assert_eq!(model_effort_vars(None, Some("low")), [(EFFORT_VAR, "low".to_owned())]);
+    }
 }
 
 #[cfg(test)]

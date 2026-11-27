@@ -3008,6 +3008,12 @@ impl SessionManager {
         crate::profiles::choose(self.store.as_ref(), choice, cwd)
     }
 
+    /// The model and effort a new Claude tab in folder `cwd` gets from its project's setting, as
+    /// environment variables for the shared merge (`project_model::apply`, over its profile's).
+    pub fn project_model_vars(&self, cwd: Option<&str>) -> Vec<(&'static str, String)> {
+        crate::project_model::vars(self.store.as_ref(), cwd)
+    }
+
     /// Tab `id` was started (or resumed) from a phone (`phone_start.rs`): kept on its info from now
     /// on, so every list says so. Its info, or `None` if it is gone.
     pub fn set_started_from(&self, id: SessionId, from: kaava_ipc::StartedFrom) -> Option<SessionInfo> {

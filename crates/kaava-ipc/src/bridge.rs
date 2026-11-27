@@ -156,6 +156,12 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::SecretDelete { .. }
         | M::ProfileTemplates
         | M::ProfileFolder { .. }
+        // A project's model and effort, and the approved write to its Claude settings: the PC's
+        // alone (an approval is the user's, at the PC).
+        | M::ProjectModels { .. }
+        | M::ProjectModelSet { .. }
+        | M::ClaudeSettingPreview { .. }
+        | M::ClaudeSettingWrite { .. }
         | M::Agents
         | M::SpawnAgent { .. }
         | M::PushChannels

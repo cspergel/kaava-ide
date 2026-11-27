@@ -191,9 +191,11 @@ pub fn start(manager: &SessionManager, limiter: &Limiter, req: StartSession, now
     if let Err(retry_at) = limiter.take(&device.id, now) {
         return ServerMsg::StartRefused { reason: StartRefusal::RateLimited, session_id: None, retry_at: Some(retry_at), resume: None };
     }
+    let model = manager.project_model_vars(Some(&folder));
     let spawned = crate::programs::spawn_spec_profiled(Program::Claude, Some(folder.clone()), PHONE_START_COLS, PHONE_START_ROWS, chosen.as_ref(), &manager.secrets())
         .map_err(|e| anyhow::anyhow!(e))
-        .and_then(|(spec, keys)| {
+        .and_then(|(mut spec, keys)| {
+            crate::project_model::apply(&mut spec, &model);
             let launch = crate::profiles::Launch::new(chosen.as_ref(), keys);
             if req.isolated { manager.spawn_isolated_with(spec, "", launch).map(|(info, _)| info) } else { manager.spawn_with(Program::Claude, spec, launch) }
         });

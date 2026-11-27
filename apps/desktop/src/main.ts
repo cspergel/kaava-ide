@@ -74,7 +74,7 @@ import { GridLayer, PeekLayer } from './ui/PeekLayer';
 import { rectOf } from './ui/Popover';
 // Project binders (FEATURE_BINDERS; the binders plan): the chunk's handles.
 import { FEATURE_BINDERS, bindersChunk, loadBinders } from './binders/lazy';
-import { FEATURE_PROFILES, profilesLink } from './profiles';
+import { FEATURE_PROFILES, FEATURE_PROJECT_MODEL, modelLink, profilesLink } from './profiles';
 import { pushLink } from './push';
 import { FEATURE_PHONE_START, phoneStartLink } from './phoneStart';
 
@@ -1839,6 +1839,7 @@ function onServer(m: ServerMsg): void {
     case 'welcome':
       features = m.features ?? [];
       profilesLink.on = features.includes(FEATURE_PROFILES);
+      modelLink.on = features.includes(FEATURE_PROJECT_MODEL);
       offered.value = [];
       if (features.includes('agents')) send({ type: 'agents' });
       pushLink.on = features.includes('push');
@@ -2113,7 +2114,7 @@ async function connect(via: Via): Promise<void> {
       const m = parseServerMsg(ev.data);
       if (m) onServer(m);
       // Project binders' messages are the chunk's (FEATURE_BINDERS; binders/proto.ts checks them).
-      else if (!bindersChunk?.take(ev.data) && !profilesLink.take?.(ev.data) && !pushLink.take?.(ev.data)) console.warn('ignoring a malformed control message');
+      else if (!bindersChunk?.take(ev.data) && !profilesLink.take?.(ev.data) && !modelLink.take?.(ev.data) && !pushLink.take?.(ev.data)) console.warn('ignoring a malformed control message');
       return;
     }
     // The payload is a view into the frame: no copy, no per-byte work. Frames for a session with

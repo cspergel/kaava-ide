@@ -264,6 +264,8 @@ export type Overlay =
   | { kind: 'customize'; anchor: Rect }
   /** Customize → Profiles (the adapters plan, Task B4): its own chunk. */
   | { kind: 'profiles'; anchor: Rect }
+  /** A project's Model and effort (ui/ProjectModel.tsx, its own chunk): `folder`, else the current project's. */
+  | { kind: 'projectModel'; anchor: Rect; folder?: string }
   /** Customize → Phone and push (the phone companion plan, Part 1): its own chunk. */
   | { kind: 'push'; anchor: Rect }
   /** Customize → Phone (the phone companion plan, start from phone): its own chunk. */

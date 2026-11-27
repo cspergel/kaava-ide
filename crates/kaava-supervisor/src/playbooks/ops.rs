@@ -262,7 +262,9 @@ pub fn spawn(m: &SessionManager, run_id: &str, step: &str, cols: u16, rows: u16,
     for k in 0..usize::from(plan.count) {
         let started = (|| -> anyhow::Result<(kaava_ipc::SessionInfo, Option<String>)> {
             let chosen = m.choose_profile(plan.profile.as_deref(), Some(&plan.root))?;
-            let (spec, keys) = crate::programs::spawn_spec_profiled(Program::Claude, Some(plan.root.clone()), cols, rows, chosen.as_ref(), &m.secrets()).map_err(|e| anyhow::anyhow!(e))?;
+            let (mut spec, keys) = crate::programs::spawn_spec_profiled(Program::Claude, Some(plan.root.clone()), cols, rows, chosen.as_ref(), &m.secrets()).map_err(|e| anyhow::anyhow!(e))?;
+            // The project's model and effort, over the profile's (a step's own override goes after).
+            crate::project_model::apply(&mut spec, &m.project_model_vars(Some(&plan.root)));
             let launch = crate::profiles::Launch::new(chosen.as_ref(), keys);
             match plan.isolated.get(k) {
                 Some(name) => m.spawn_isolated_named(spec, &name.name, launch),

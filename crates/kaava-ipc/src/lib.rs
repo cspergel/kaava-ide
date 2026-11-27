@@ -97,6 +97,9 @@ pub use plan::{FEATURE_PLAN_FILES, FEATURE_PLAN_HISTORY, FEATURE_PLAN_SOURCE};
 pub use actions::{FEATURE_INTERRUPT, FEATURE_ISOLATE, IsolateFile, IsolatePending, IsolateRefusal, IsolateRung};
 // Launch profiles (their own block: the adapters plan, §4).
 pub use profiles::{FEATURE_PROFILES, Profile, ProfileRefusal, ProfileTemplate, ProfileVar, ProjectProfile, SecretInfo, SecretText, TabProfile, TemplateConfig, TemplateVar, YOUR_ENVIRONMENT};
+// A project's model and effort (the adapters plan, "Decided 2026-11-27": per-project model and effort).
+pub mod project_model;
+pub use project_model::FEATURE_PROJECT_MODEL;
 // Project binders (their own block: docs/plans/2026-11-27-project-binders.md, §4).
 pub use binders::{BinderInfo, BinderRefusal, BinderRootInfo, BinderVia, FEATURE_BINDERS, MAX_BINDER_ROOTS, MAX_BINDERS, MAX_WORKTREES, MemberWorktree, MembershipEntry, RootRepo, WorktreeEntry, WorktreeRepo};
 // Push channels and the trigger feed (their own block: the phone companion plan, Part 1).

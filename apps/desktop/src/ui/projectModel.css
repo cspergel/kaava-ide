@@ -1,0 +1,15 @@
+/* A project's Model and Effort (ui/ProjectModel.tsx, its own chunk): the menu's own classes, a
+   few rows of fields, and the approval's diff. Tokens only. */
+.pmodel { width: 520px; max-height: 80vh; overflow-y: auto; }
+.pmodel .pf-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-3); padding: var(--k-space-2) var(--k-space-5); }
+.pmodel .pf-row select, .pmodel .pf-row input { flex: 1 1 auto; min-width: 0; }
+.pmodel .pm-how { display: flex; flex-direction: column; gap: var(--k-space-2); margin: 0; padding: var(--k-space-2) var(--k-space-5); border: 0; }
+.pmodel .pm-warn { color: var(--k-text-primary); font-weight: 600; }
+.pmodel code { font-family: var(--k-font-mono); overflow-wrap: anywhere; }
+.pmodel .pm-diff {
+  margin: var(--k-space-2) var(--k-space-5); padding: var(--k-space-3); overflow-x: auto;
+  font: var(--k-fs-sm) / 1.4 var(--k-font-mono); background: var(--k-surface-2); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md);
+}
+.pmodel .pm-diff .add { color: var(--k-status-done); }
+.pmodel .pm-diff .del { color: var(--k-status-error); }
+.pmodel .pm-diff .ctx { color: var(--k-text-muted); }

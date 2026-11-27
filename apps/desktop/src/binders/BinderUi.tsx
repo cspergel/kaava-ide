@@ -23,6 +23,7 @@ import { chipColour } from '../state/chips';
 import { adoptCss } from '../ui/adopt-css';
 import css from './binders.css?inline';
 import * as glue from './Binders';
+import { modelLink } from '../profiles';
 import { addDirLines, binderKey, binderLines } from './model';
 import type { BinderRecord } from './proto';
 
@@ -140,7 +141,7 @@ function rootsOf(store: Store, project: ProjectKey): string[] {
 
 const leaf = (path: string): string => path.slice(path.replace(/\\+$/, '').lastIndexOf('\\') + 1) || path;
 
-type Open = null | 'add' | 'rename' | 'remove' | 'primary' | 'claude' | 'shell';
+type Open = null | 'add' | 'rename' | 'remove' | 'primary' | 'claude' | 'shell' | 'model';
 
 /**
  * The row's menu (§2.4): a right-click on a project's row. `PathBox`: the sidebar's path box, lent by
@@ -205,6 +206,15 @@ export function BinderMenu({ store, actions, anchor, onClose, project, PathBox }
       {roots.length > 1 && sub('primary', 'Make primary', roots.slice(1), (r) => glue.makePrimary(store, project, r, () => onClose('done')))}
       {sub('claude', 'New Claude tab in', roots, (r) => done(() => actions.spawn('claude', false, r)))}
       {sub('shell', 'New terminal in', roots, (r) => done(() => actions.spawn('shell', false, r)))}
+      {/* The project's model and effort for its new Claude tabs (FEATURE_PROJECT_MODEL), per folder. */}
+      {modelLink.on &&
+        (roots.length > 1 ? (
+          sub('model', 'Model and effort for', roots, (r) => (store.overlay.value = { kind: 'projectModel', anchor, folder: r }))
+        ) : (
+          <button type="button" role="menuitem" class="menu-row" data-opens="binder" onClick={() => (store.overlay.value = { kind: 'projectModel', anchor, folder: roots[0] })}>
+            <span class="lbl">Model and effort…</span>
+          </button>
+        ))}
       <div class="menu-sep" />
       <button type="button" role="menuitem" class="menu-row" onClick={() => done(() => glue.close(store, project, anchor))}>
         <span class="lbl">Close project</span>

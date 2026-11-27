@@ -197,6 +197,13 @@ function LazyProfiles(props: ProfilesProps): JSX.Element | null {
   return C ? <C {...props} /> : null;
 }
 
+/** A project's Model and effort, from its chunk the first time it opens (the adapters plan, "Decided 2026-11-27"). */
+function LazyProjectModel(props: ProfilesProps & { folder?: string }): JSX.Element | null {
+  const [C, setC] = useState<ComponentType<ProfilesProps & { folder?: string }> | null>(null);
+  useEffect(() => void import('./ProjectModel').then((m) => setC(() => m.ProjectModelSheet)), []);
+  return C ? <C {...props} /> : null;
+}
+
 /** Customize → Phone and push, from its chunk the first time it opens (the phone companion plan, Part 1). */
 function LazyPush(props: ProfilesProps): JSX.Element | null {
   const [C, setC] = useState<ComponentType<ProfilesProps> | null>(null);
@@ -234,6 +241,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       {o?.kind === 'new' && <NewSessionMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="new" />}
       {o?.kind === 'customize' && <CustomizeMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="customize" />}
       {o?.kind === 'profiles' && <LazyProfiles store={store} actions={actions} anchor={o.anchor} onClose={close} key="profiles" />}
+      {o?.kind === 'projectModel' && <LazyProjectModel store={store} actions={actions} anchor={o.anchor} folder={o.folder} onClose={close} key={`model-${o.folder ?? ''}`} />}
       {o?.kind === 'push' && <LazyPush store={store} actions={actions} anchor={o.anchor} onClose={close} key="push" />}
       {o?.kind === 'phone' && <LazyPhone store={store} actions={actions} anchor={o.anchor} onClose={close} key="phone" />}
       {o?.kind === 'split' && <SplitMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="split" />}
