@@ -1,0 +1,374 @@
+// The phone's workspace, pure (no DOM, no timers, no signals): the bridge's messages in, what the
+// phone shows out (the phone companion plan, §2.5). The states and words are the desktop's own
+// status model's (state/status.ts), fed the same events main.ts feeds it for the same messages, so
+// a session is "Needs you" on the phone exactly when it is on the PC (PH8; the parity test is
+// apps/desktop/src/phoneParity.main.test.ts). Chips are the desktop's: its saved layout's numbers
+// (`load_state { client: "desktop" }`), then the lowest free one, as main.ts gives them.
+//
+// What differs from the PC, on purpose:
+// - Nothing is ever "on screen" here: the phone doesn't know which tab the PC shows, so it reads the
+//   model as the PC's would with its window not focused (a turn ending is Done until seen).
+// - The channel closing is not the supervisor going: the last workspace stays, greyed, "as of"
+//   its last message, with the bridge's last word ("PC asleep") or none ("PC unreachable"). It is
+//   never turned into Failed, as the desktop does when its own supervisor goes.
+import type { InMsg, PcState, TransportKind } from './bridge';
+import { refusedWords, versionWords } from './bridge';
+import {
+  StatusModel, Projects, applyCollision, bannerFor, bannerWords, chipFor, checkUsage, clock as desktopClock, isReviewed, NO_COLLISIONS, parseLayout,
+  planRestore, queueItems, segment, sessionSignals, titleWords,
+  type SavedTabs, type BannerWords, type Collisions, type Glyph, type ProjectKey, type ReviewMark, type SessionInfo, type SessionState, type StatusView, type UsageState,
+} from './shared';
+
+export type SessionId = number;
+
+/** The channel, as the phone shows it. */
+export type Link =
+  /** No channel yet (pairing and the channel are Task 6's). */
+  | { kind: 'unpaired' }
+  | { kind: 'connecting' }
+  | { kind: 'live' }
+  /** The bridge said the PC is going to sleep (`pc { asleep, at }`), then the channel closed. */
+  | { kind: 'asleep'; at: number }
+  /** The channel closed with no last word: off, asleep or offline. `at`: when it closed. */
+  | { kind: 'unreachable'; at: number }
+  /** The bridge speaks another major version: one thing to do, and nothing more. */
+  | { kind: 'version'; words: string };
+
+/** What the phone knows of a session beyond the status model's view. */
+interface Facts {
+  id: SessionId;
+  project: ProjectKey;
+  key?: string;
+  chip: number;
+  program: string;
+  /** The supervisor's title ("S01 · Claude Code"), until signals bring the terminal's. */
+  title: string;
+  alive: boolean;
+  held: boolean;
+}
+
+/** One session as the phone lists it. */
+export interface PhoneSession {
+  id: SessionId;
+  project: ProjectKey;
+  projectName: string;
+  chip: number;
+  /** "S02": the PC's chip, as the PC's notifications name it. */
+  tab: string;
+  /** The title in words ("Fix the lint errors"), or null. */
+  title: string | null;
+  program: string;
+  state: SessionState;
+  /** The PC's word for it ("Needs you", "Done", "Ended when Kaava closed"). */
+  word: string;
+  glyph: Glyph;
+  /** The PC's accessible name for it ("Fix the lint errors: Needs you"). */
+  label: string;
+  /** When its Needs you, Done or Failed began (a clock time is shown, never a ticking duration). */
+  at?: number;
+  alive: boolean;
+  held: boolean;
+  /** Its Approve stands and nothing came since (`review_mark`). */
+  reviewed: boolean;
+  /** It is in a collision with a banner (L1, L2, CR8). */
+  colliding: boolean;
+  /**
+   * The bridge's state revision this view was built from (`rev`), if one came: an action on it
+   * carries `based_on { kind: state, rev }` (Task 9), so the PC refuses one on a stale view.
+   */
+  rev?: number;
+}
+
+export interface ProjectLine {
+  key: ProjectKey;
+  name: string;
+  /** "2 need you · 1 done", or "Idle": the PC's sidebar words. */
+  counts: string;
+  badge: string | null;
+  label: string;
+}
+
+export interface CollisionLine {
+  /** "App: S02 and S03, 3 files". */
+  text: string;
+  sessions: SessionId[];
+}
+
+export interface WorkspaceView {
+  link: Link;
+  pcName: string;
+  transport: TransportKind | null;
+  /** When the last message came: "as of" this while the PC can't be reached. */
+  lastAt: number | null;
+  /** Needs you, Failed, Done, Working, then the rest; each in project order, then chip order. */
+  groups: { needsYou: PhoneSession[]; failed: PhoneSession[]; done: PhoneSession[]; working: PhoneSession[]; rest: PhoneSession[] };
+  sessions: ReadonlyMap<SessionId, PhoneSession>;
+  projects: ProjectLine[];
+  /** Across projects, the PC's pill: "1 needs you · 2 done · 3 working". */
+  pill: string;
+  collisions: CollisionLine[];
+  /** The forecaster's words with their own labels ("from Claude Code", "est."); null until a `usage`. */
+  quota: { text: string; label: string; attention: boolean; source: 'claude_code' | 'estimate' } | null;
+  features: readonly string[];
+}
+
+export const tabName = (chip: number): string => `S${String(chip).padStart(2, '0')}`;
+
+export class PhoneModel {
+  private status = new StatusModel();
+  private projectsModel = new Projects();
+  /** In the order first listed (the desktop's tab order for a fresh list). */
+  private facts = new Map<SessionId, Facts>();
+  private keptChips: Record<string, number> = {};
+  /** The desktop's saved tabs, for the next `sessions` (its order, as main.ts restores them). */
+  private saved: SavedTabs | null = null;
+  private marks = new Map<SessionId, ReviewMark>();
+  private collisionBook: Collisions = NO_COLLISIONS;
+  private usage: UsageState | null = null;
+  private lastWord: { state: PcState; at: number } | null = null;
+  /** Each session's state revision, as the bridge last sent it (`rev`): what Task 9's `based_on` names. */
+  private revs = new Map<SessionId, number>();
+  link: Link = { kind: 'unpaired' };
+  pcName = '';
+  transport: TransportKind | null = null;
+  features: readonly string[] = [];
+  lastAt: number | null = null;
+  /** The review the phone has open, as the supervisor sent it (checked by the review view's chunk). */
+  review: { session: SessionId; raw: Record<string, unknown> } | null = null;
+  reviewOpen: SessionId | null = null;
+  /** The Peek the phone has open, and its latest frame. */
+  peekOpen: SessionId | null = null;
+  peekFrame: { session: SessionId; screen: unknown } | null = null;
+
+  constructor(private readonly clock: (at: number) => string = desktopClock) {}
+
+  /** One message from the bridge, at `now`. */
+  take(m: InMsg, now: number): void {
+    this.lastAt = now;
+    switch (m.type) {
+      case 'welcome_phone': {
+        const words = versionWords(m.v);
+        if (words) {
+          this.link = { kind: 'version', words };
+          return;
+        }
+        this.link = { kind: 'live' };
+        this.lastWord = null;
+        this.pcName = m.pc_name;
+        this.transport = m.transport;
+        this.features = m.features;
+        return;
+      }
+      case 'pc':
+        this.lastWord = { state: m.state, at: m.at };
+        return;
+      case 'phone_refused':
+        this.link = { kind: 'version', words: refusedWords(m.reason) };
+        return;
+      case 'rev':
+        this.revs.set(m.session_id, m.rev);
+        return;
+      case 'pong':
+      case 'act_refused': // Task 9's: the actions' sheets say it
+        return;
+      case 'state': {
+        const layout = parseLayout(m.layout);
+        this.keptChips = layout?.chips ?? {};
+        this.saved = { mode: m.restore_mode, tabs: m.tabs };
+        return;
+      }
+      case 'sessions': {
+        // The desktop's own plan (restore.ts): the saved tabs first, in their order, then the rest;
+        // a restored session no saved tab names is not shown (the PC removes it).
+        const plan = planRestore({ first: false, tabIds: [...this.facts.keys()], sessions: m.sessions, pending: [], saved: this.saved });
+        this.saved = null;
+        const listed = new Set(m.sessions.map((s) => s.session_id));
+        for (const id of [...this.facts.keys()]) {
+          if (listed.has(id)) continue;
+          this.facts.delete(id);
+          this.marks.delete(id);
+          this.revs.delete(id);
+          this.status.apply({ type: 'removed', at: now, session: id });
+        }
+        for (const s of m.sessions) if (this.facts.has(s.session_id)) this.add(s, now);
+        for (const s of plan.create) this.add(s, now);
+        return;
+      }
+      case 'spawned':
+        this.add(m.session, now);
+        return;
+      case 'exited': {
+        const f = this.facts.get(m.session_id);
+        if (!f) return;
+        f.alive = false;
+        this.status.apply({ type: 'exited', at: now, session: m.session_id, code: m.exit_code });
+        return;
+      }
+      case 'activity':
+        if (this.facts.has(m.session_id)) this.status.apply({ type: 'activity', at: now, session: m.session_id });
+        return;
+      case 'signals':
+        if (this.facts.has(m.session_id)) this.status.apply({ type: 'signals', at: now, session: m.session_id, signals: sessionSignals(m) });
+        return;
+      case 'review_mark':
+        this.marks.set(m.session_id, { reviewed_at: m.reviewed_at, unreviewed_since: m.unreviewed_since });
+        return;
+      case 'reviewed':
+        this.marks.set(m.session_id, { reviewed_at: m.at });
+        this.status.apply({ type: 'reviewed', at: m.at, session: m.session_id });
+        return;
+      case 'review':
+        if (this.reviewOpen === m.session_id) this.review = { session: m.session_id, raw: m.review };
+        return;
+      case 'collision':
+      case 'collision_cleared':
+        this.collisionBook = applyCollision(this.collisionBook, m);
+        return;
+      case 'usage':
+        if (checkUsage(m.usage)) this.usage = m.usage;
+        return;
+      case 'peek':
+        if (this.peekOpen === m.session_id) this.peekFrame = { session: m.session_id, screen: m.screen };
+        return;
+      default:
+        return;
+    }
+  }
+
+  /** The channel ended at `now`: the last workspace stays, greyed, with the bridge's last word or none. */
+  closed(now: number): void {
+    if (this.link.kind === 'version') return;
+    this.link = this.lastWord?.state === 'asleep' ? { kind: 'asleep', at: this.lastWord.at } : { kind: 'unreachable', at: now };
+    this.peekOpen = null;
+    this.peekFrame = null;
+    this.reviewOpen = null;
+    this.review = null;
+  }
+
+  /** A new channel is starting: what was shown stays until the fresh state comes. */
+  connecting(): void {
+    if (this.link.kind !== 'live') this.link = { kind: 'connecting' };
+  }
+
+  private add(s: SessionInfo, now: number): void {
+    const known = this.facts.get(s.session_id);
+    if (known) {
+      // As main.ts: a known tab's state comes from its `exited`, never from a later list.
+      known.held = s.held === true;
+      return;
+    }
+    const project = this.projectsModel.add(s.cwd);
+    const taken = [...this.facts.values()].filter((f) => f.project === project).map((f) => f.chip);
+    const chip = chipFor(taken, s.key === undefined ? undefined : this.keptChips[s.key]);
+    this.facts.set(s.session_id, { id: s.session_id, project, key: s.key, chip, program: s.program, title: s.title, alive: s.alive, held: s.held === true });
+    this.status.apply({
+      type: 'spawned', at: now, session: s.session_id, project, program: s.program, title: s.title,
+      ...(s.alive ? {} : { ended: { code: s.exit_code, ...(s.restored?.lost ? { lost: true } : {}) } }),
+    });
+  }
+
+  /**
+   * What an Approve of the open review would be based on (Task 9): `based_on { kind: review, rev }`
+   * with the review's `window.to_at`, the one the phone showed. Null with no review open, or one
+   * whose window can't be read.
+   */
+  reviewBasis(): { session: SessionId; kind: 'review'; rev: number } | null {
+    const w = this.review?.raw.window as Record<string, unknown> | undefined;
+    const to = w?.to_at;
+    return this.review && Number.isSafeInteger(to) && (to as number) >= 0 ? { session: this.review.session, kind: 'review', rev: to as number } : null;
+  }
+
+  /** The chip of a session, if the phone knows it. */
+  chipOf(id: SessionId): number | undefined {
+    return this.facts.get(id)?.chip;
+  }
+
+  /** Session `me`'s collision banner in the radar's own words (read-only here), or null. */
+  bannerOf(me: SessionId): BannerWords | null {
+    const b = bannerFor(this.collisionBook, me);
+    if (!b) return null;
+    return bannerWords(b, { name: (id) => this.nameOf(id), time: this.clock });
+  }
+
+  private nameOf(id: SessionId): string {
+    const chip = this.chipOf(id);
+    return chip === undefined ? 'another session' : tabName(chip);
+  }
+
+  view(): WorkspaceView {
+    const keys = new Set([...this.facts.values()].map((f) => f.project));
+    const infos = this.projectsModel.list(keys);
+    const nameOf = (key: ProjectKey): string => infos.find((p) => p.key === key)?.name ?? this.projectsModel.get(key)?.name ?? key;
+    const sv: StatusView = this.status.publish(nameOf);
+    const at = new Map<SessionId, number>();
+    for (const q of [...sv.queue.needsYou, ...sv.queue.failed, ...sv.queue.finished]) if (!at.has(q.session)) at.set(q.session, q.at);
+    const banner = new Set<SessionId>();
+    for (const c of this.collisionBook.values()) if (c.level !== 'merge_overlap' && c.level !== 'within_lead') for (const s of c.sessions) banner.add(s);
+
+    const order = infos.map((p) => p.key);
+    const sessions = new Map<SessionId, PhoneSession>();
+    const list: PhoneSession[] = [];
+    for (const f of this.facts.values()) {
+      const v = sv.sessions.get(f.id);
+      if (!v) continue;
+      const s: PhoneSession = {
+        // The supervisor's own title ("S06 · Claude Code") numbers it its own way, not by chip: not
+        // shown as a title (the label, the PC's accessible name, keeps it as the PC does).
+        id: f.id, project: f.project, projectName: nameOf(f.project), chip: f.chip, tab: tabName(f.chip), title: v.title === f.title ? null : titleWords(v.title),
+        program: f.program, state: v.state, word: v.word, glyph: v.glyph, label: v.label, alive: f.alive, held: f.held,
+        reviewed: isReviewed(this.marks.get(f.id)), colliding: banner.has(f.id),
+        ...(at.has(f.id) ? { at: at.get(f.id)! } : {}),
+        ...(this.revs.has(f.id) ? { rev: this.revs.get(f.id)! } : {}),
+      };
+      sessions.set(f.id, s);
+      list.push(s);
+    }
+    list.sort((a, b) => order.indexOf(a.project) - order.indexOf(b.project) || a.chip - b.chip);
+    const groups: WorkspaceView['groups'] = { needsYou: [], failed: [], done: [], working: [], rest: [] };
+    for (const s of list) {
+      if (s.state === 'needsYou') groups.needsYou.push(s);
+      else if (s.state === 'failed') groups.failed.push(s);
+      else if (s.state === 'done') groups.done.push(s);
+      else if (s.state === 'working') groups.working.push(s);
+      else groups.rest.push(s);
+    }
+
+    const collisions: CollisionLine[] = queueItems(this.collisionBook).map((q) => {
+      const first = sessions.get(q.sessions[0]);
+      const who = q.sessions.map((id) => this.nameOf(id)).join(' and ');
+      return { text: `${first ? `${first.projectName}: ` : ''}${who}, ${q.files} ${q.files === 1 ? 'file' : 'files'}`, sessions: [...q.sessions] };
+    });
+
+    return {
+      link: this.link,
+      pcName: this.pcName,
+      transport: this.transport,
+      lastAt: this.lastAt,
+      groups,
+      sessions,
+      projects: sv.rows.filter((r) => keys.has(r.project)).map((r) => ({ key: r.project, name: r.name, counts: r.counts, badge: r.badge, label: r.label })),
+      pill: sv.pill,
+      collisions,
+      quota: this.usage ? segment(this.usage) : null,
+      features: this.features,
+    };
+  }
+}
+
+/** The words for the channel's state ("PC asleep since 14:02"), or null while live. */
+export function linkWords(link: Link, clock: (at: number) => string = desktopClock): string | null {
+  switch (link.kind) {
+    case 'live':
+      return null;
+    case 'unpaired':
+      return 'Not connected: pair this phone from Kaava on the PC (Customize, Phone).';
+    case 'connecting':
+      return 'Connecting to the PC…';
+    case 'asleep':
+      return `PC asleep since ${clock(link.at)}`;
+    case 'unreachable':
+      return `PC unreachable since ${clock(link.at)}`;
+    case 'version':
+      return link.words;
+  }
+}
