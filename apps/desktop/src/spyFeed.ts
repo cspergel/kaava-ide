@@ -68,10 +68,10 @@ export const SPY_URGENT_MS = 250;
 /**
  * Anything else (counts, last calls, the lead's call now) at most this often, every session's in one
  * update: each update re-lays out and repaints the rail, and the supervisor sends each session's
- * counts once a second, at its own moment, so a 250 ms pace repainted the rail about 4 times a second
+ * counts at most every 2 s (MINOR_EVERY), at its own moment, so a 250 ms pace repainted the rail about 4 times a second
  * under 8 working sessions (gate A1).
  */
-export const SPY_MINOR_MS = 1000;
+export const SPY_MINOR_MS = 2000;
 
 export interface SpyTimers {
   now(): number;

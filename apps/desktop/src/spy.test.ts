@@ -7,7 +7,7 @@ import serverFixtures from '../../../crates/kaava-ipc/fixtures/server_msgs.json'
 import { parseServerMsg } from './protocol';
 import { createStore } from './state/store';
 import { CHILD_WORD, callsWords, leadLine, parseSpy, toolWords, type SpyInfo } from './spy';
-import { childrenOf, leadOf, spyFeed, spySignificant, type SpyTimers } from './spyFeed';
+import { childrenOf, leadOf, SPY_MINOR_MS, spyFeed, spySignificant, type SpyTimers } from './spyFeed';
 
 const fixture = (name: string) => serverFixtures.find((f) => f.name === name)!.json as Record<string, unknown>;
 
@@ -154,33 +154,34 @@ describe('the Spy into the store (spyFeed)', () => {
     w.stop();
   });
 
-  it('shows a state change within 250 ms, counts within the second, and the first after a quiet spell at once', () => {
+  it('shows a state change within 250 ms, counts within SPY_MINOR_MS, and the first after a quiet spell at once', () => {
+    const M = SPY_MINOR_MS;
     const w = feedWorld();
     w.take(1, working(1));
     expect(w.updates()).toBe(1);
     w.to(100);
     w.take(1, working(2));
-    // Counts wait for the second.
-    w.to(999);
+    // Counts wait for SPY_MINOR_MS.
+    w.to(M - 1);
     expect(w.store.children.peek().get(1)?.[0].tools).toBe(1);
-    w.to(1000);
+    w.to(M);
     expect(w.store.children.peek().get(1)?.[0].tools).toBe(2);
-    // A child done: within 250 ms of the last update, not a second.
-    w.to(1100);
+    // A child done: within 250 ms of the last update, not SPY_MINOR_MS.
+    w.to(M + 100);
     const done = working(3);
     done.children[0].state = 'done';
     w.take(1, done);
-    w.to(1249);
+    w.to(M + 249);
     expect(w.store.children.peek().get(1)?.[0].state).toBe('working');
-    w.to(1250);
+    w.to(M + 250);
     expect(w.store.children.peek().get(1)?.[0].state).toBe('done');
-    // Quiet for over a second: the next goes at once.
-    w.to(5000);
+    // Quiet for over SPY_MINOR_MS: the next goes at once.
+    w.to(3 * M + 1000);
     w.take(1, { ...done, lead: { tools: 9 } });
     expect(w.store.spy.peek().get(1)?.tools).toBe(9);
     // A closed tab's agents go with it.
     w.open.delete(1);
-    w.to(9000);
+    w.to(5 * M + 1000);
     w.take(2, working(1));
     expect(w.store.children.peek().has(1)).toBe(false);
     expect(w.store.spy.peek().has(1)).toBe(false);

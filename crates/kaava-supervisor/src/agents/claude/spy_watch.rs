@@ -17,7 +17,7 @@
 //!   child's transcript changed.
 //! - **Messages:** a state change ([`significant`]: a child come or gone, its state, the folded
 //!   counts, the plan, what the session waits for) is sent at once, no sooner than [`COALESCE`]
-//!   after the last message; counts and calls at most once every [`MINOR_EVERY`]; nothing while
+//!   after the last message; counts and calls at most once every [`MINOR_EVERY`] (2 s, the user's decision of 2026-11-27); nothing while
 //!   nothing changes (gate A1 measured the older 4-a-second rate as the cost). No timer runs while
 //!   nothing changes, but for a tab whose project folder is not there yet (watched through
 //!   `projects/` for new folders) or that has nothing to watch (looked at every [`LOOK`]).
@@ -58,7 +58,7 @@ pub const DEBOUNCE: Duration = Duration::from_millis(100);
 pub const COALESCE: Duration = Duration::from_millis(250);
 /// The least time between two messages (or reads) of one session when only counts and calls changed
 /// (a child's or the lead's call, a tool count): the A1 gate's load measured them as the cost.
-pub const MINOR_EVERY: Duration = Duration::from_secs(1);
+pub const MINOR_EVERY: Duration = Duration::from_secs(2);
 /// How often a tab with no transcript to watch yet is looked at.
 pub const LOOK: Duration = Duration::from_secs(2);
 /// How long a launched subagent's missing folder is looked for.
@@ -1193,7 +1193,7 @@ mod tests {
         // After a read: a lead's change no sooner than 250 ms after it; a child's only, 1 s.
         (t.due, t.hint, t.last_read) = (None, 0, Some(now));
         mark(&mut t, now + Duration::from_millis(10), hint::CHILD);
-        assert_eq!(t.due, Some(now + MINOR_EVERY), "a child's calls: once a second");
+        assert_eq!(t.due, Some(now + MINOR_EVERY), "a child's calls: once every MINOR_EVERY");
         assert!(mark(&mut t, now + Duration::from_millis(20), hint::META), "a meta file brings it forward");
         assert_eq!(t.due, Some(now + COALESCE));
     }

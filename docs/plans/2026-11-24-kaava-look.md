@@ -1450,7 +1450,7 @@ The owner's list after step 1, one commit each, in this order.
 
 ### K7 after the bundle trim (the bundle-trim lane, 2026-11-26)
 
-**How it is measured now:** `pnpm k7` (`apps/desktop/scripts/k7.mjs`) builds into a temporary folder and prints every size, gzip level 9, in KB of 1 000 bytes, and exits 1 if one is over its budget. `src/k7.test.ts` runs the same build (about 0.5 s) in `pnpm test`. It holds the same budgets, and it checks which modules stay out of the main bundle. The budgets are: main JS (`index-*.js` alone, as the lanes measured it) ≤ 180 KB; main CSS ≤ 50 KB; each lazy chunk measured alone under its plan's cap (Collision 5, Usage 6, ReviewCard 8, Timeline 6, BuildMap 12, Start 3), or 6 KB where its plan set none. Vite's own reporter reads about 1 % higher than gzip level 9.
+**How it is measured now:** `pnpm k7` (`apps/desktop/scripts/k7.mjs`) builds into a temporary folder and prints every size, gzip level 9, in KB of 1 000 bytes, and exits 1 if one is over its budget. `src/k7.test.ts` runs the same build (about 0.5 s) in `pnpm test`. It holds the same budgets, and it checks which modules stay out of the main bundle. The budgets are: main JS (`index-*.js` alone, as the lanes measured it) ≤ 190 KB (raised from 180 by the user on 2026-11-27); main CSS ≤ 50 KB; each lazy chunk measured alone under its plan's cap (Collision 5, Usage 6, ReviewCard 8, Timeline 6, BuildMap 12, Start 3), or 6 KB where its plan set none. Vite's own reporter reads about 1 % higher than gzip level 9.
 
 | Measure | Before (`c92b746`) | After |
 |---|---|---|
@@ -1540,3 +1540,5 @@ The chrome (Tasks 5–12) can start before Task 3 ends: the status model's fallb
 
 **Decided 2026-11-26** (the user: "whatever you think is best"):
 - **K3 revised:** each case's median show ≤ **60 ms** and ≤ the older bins' median **+ 5 ms** in the same series. Every bin's claude-like show falls in two groups (about 42-47 and 57-61 ms) whatever the code, so a 50 ms cap on a 4-round median passes or fails by which group the rounds land in. Single shows over 60 ms are still reported.
+
+**Decided 2026-11-27** (the user): the K7 main-JS budget is **190 KB** gzip (was 180; main was at 179.95). Per-plan caps and lazy chunks stay the rule; the headroom is for the next features, not a reason to stop lazy-loading.
