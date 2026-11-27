@@ -301,11 +301,45 @@ mod tests {
         assert_eq!(classify(rel, true, false, &["1 .M N... 100644 100644 100644 a b .claude/settings.local.json".into()]), Err(Tracked), "tracked, changed");
         assert_eq!(classify(rel, false, false, &["1 D. N... 100644 000000 000000 a b .claude/settings.local.json".into()]), Err(Tracked), "deleted from the index");
         assert_eq!(classify("web/.claude/settings.local.json", true, false, &["? web/.claude/Settings.Local.json".into()]), Ok(GitIgnore::NotIgnored), "case aside");
+        // Renamed to it, and unmerged: tracked too (`2` and `u` entries, not only `1`).
+        assert_eq!(classify(rel, true, false, &["2 R. N... 100644 100644 100644 a b R100 .claude/settings.local.json\told.json".into()]), Err(Tracked), "renamed to it");
+        assert_eq!(classify(rel, true, false, &["u UU N... 100644 100644 100644 100644 a b c .claude/settings.local.json".into()]), Err(Tracked), "unmerged");
+        // Only those entries say tracked: another line that ends with the path does not.
+        assert_eq!(classify(rel, false, false, &["! .claude/settings.local.json".into()]), Ok(GitIgnore::NotIgnored), "an ignored entry is not a tracked one");
+    }
+
+    /// The previews are one list: its tests take turns.
+    static HELD: Mutex<()> = Mutex::new(());
+
+    fn held_tokens() -> Vec<String> {
+        PENDING.lock().unwrap().iter().map(|p| p.token.clone()).collect()
+    }
+
+    /// A preview is held until it expires, and at most [`MAX_PENDING`] at once, the oldest going first.
+    #[test]
+    fn previews_are_held_until_they_expire_and_at_most_eight() {
+        let _turn = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        PENDING.lock().unwrap().clear();
+        let project = tempfile::tempdir().unwrap();
+        let shown = || match preview(project.path().display().to_string(), ClaudeSettingKey::EffortLevel, Some("high".into())) {
+            ServerMsg::ClaudeSettingPreview { preview } => preview.token,
+            other => panic!("{other:?}"),
+        };
+        let tokens: Vec<String> = (0..MAX_PENDING).map(|_| shown()).collect();
+        assert_eq!(held_tokens(), tokens, "every one held, at the limit");
+        let ninth = shown();
+        assert_eq!(held_tokens(), [&tokens[1..], &[ninth.clone()]].concat(), "one past: the oldest goes");
+        // An expired one goes at the next preview; the live ones stay.
+        PENDING.lock().unwrap().iter_mut().filter(|p| p.token == tokens[1]).for_each(|p| p.expires_at = 0);
+        let tenth = shown();
+        assert_eq!(held_tokens(), [&tokens[2..], &[ninth, tenth]].concat());
+        PENDING.lock().unwrap().clear();
     }
 
     /// A write needs a token a preview gave, once, before it expires; nothing is written without one.
     #[test]
     fn no_write_without_a_previewed_token_and_never_twice() {
+        let _turn = HELD.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(dir.path()).unwrap());
         let project = tempfile::tempdir().unwrap();
@@ -316,6 +350,9 @@ mod tests {
         assert!(!file.exists());
         let ServerMsg::ClaudeSettingPreview { preview: shown } = preview(project.path().display().to_string(), ClaudeSettingKey::EffortLevel, Some("high".into())) else { panic!() };
         assert!(!file.exists(), "a preview writes nothing");
+        assert!(shown.creates, "no file yet: it would be made");
+        let ttl = PREVIEW_TTL.as_millis() as u64;
+        assert!(shown.expires_at > now_ms() && shown.expires_at <= now_ms() + ttl, "good for {ttl} ms, no more");
         // A token it didn't give: no write.
         let r = write(&store, &format!("{}x", shown.token)).unwrap();
         assert!(matches!(&r[..], [ServerMsg::ProjectModelRefused { reason: ProjectModelRefusal::Stale, .. }]));
@@ -329,6 +366,7 @@ mod tests {
         assert!(matches!(&write(&store, &shown.token).unwrap()[..], [ServerMsg::ProjectModelRefused { reason: ProjectModelRefusal::Stale, .. }]));
         // Expired.
         let ServerMsg::ClaudeSettingPreview { preview: later } = preview(project.path().display().to_string(), ClaudeSettingKey::EffortLevel, Some("low".into())) else { panic!() };
+        assert!(!later.creates, "the file exists now: changed, not made");
         PENDING.lock().unwrap().iter_mut().filter(|p| p.token == later.token).for_each(|p| p.expires_at = 0);
         assert!(matches!(&write(&store, &later.token).unwrap()[..], [ServerMsg::ProjectModelRefused { reason: ProjectModelRefusal::Stale, .. }]));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\n  \"effortLevel\": \"high\"\n}\n", "unchanged");
