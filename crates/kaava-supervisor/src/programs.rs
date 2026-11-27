@@ -443,7 +443,7 @@ mod tests {
     #[test]
     fn spawn_spec_uses_fresh_profile_environment() {
         let spec = spawn_spec(Program::Shell, None, 80, 24).unwrap();
-        let env = spec.env.expect("sessions must get an explicit environment");
+        let env = spec.env.clone().expect("sessions must get an explicit environment");
         assert_eq!(crate::environment::get(&env, "CARGO_MANIFEST_DIR"), None);
         assert_eq!(spec.cwd, PathBuf::from(std::env::var_os("USERPROFILE").unwrap()), "blank cwd = home");
     }
@@ -464,7 +464,7 @@ mod tests {
         let (spec, keys) = spawn_spec_profiled(Program::Shell, cwd.clone(), 80, 24, Some(&p), &environment::NoSecrets).unwrap();
         assert!(keys.is_empty());
         assert_eq!((&spec.program, &spec.args, &spec.cwd), (&plain.program, &plain.args, &plain.cwd));
-        let env = spec.env.unwrap();
+        let env = spec.env.clone().unwrap();
         let mut expect: Vec<_> = user.into_iter().filter(|(k, _)| k.to_string_lossy() != removed).collect();
         expect.push(("KAAVATEST_PROFILE_ADDED".into(), "yes".into()));
         assert_eq!(env, expect);

@@ -343,6 +343,55 @@ As the radar plan (§5): scratch state and agent homes (`KAAVA_TEST=1`, `KAAVA_C
 **Tests:** P4, P12; a secret survives a relaunch and a day-key expiry; a second Windows profile (the counting `Wrap` failing to unwrap) gives "the key can't be read on this sign-in" and refuses the spawn.
 **Mutants:** one shared entropy; a log line before redaction; the block not zeroed; a value in `SecretInfo`. **2 h.**
 
+**As built (B2, lane AP-B):**
+- **`state/secrets.rs`**, migration `0009_secrets.sql` (step 8): `secrets(id INTEGER PRIMARY KEY AUTOINCREMENT, name, wrapped, set_at, used_at)`.
+  - The id is never reused: a profile names a key by its id.
+  - `set` inserts the row first for its id, then wraps with `Wrap::protect(value, "kaava-secret-v1:<id>", DPAPI_FLAGS)`, all in one transaction. It refuses an empty or over-long name, a value of 0 bytes, over 4 096 bytes or with a NUL, and a 65th key. A refusal never quotes the value.
+  - `unseal` answers a `SecretValue` and sets `used_at`. It reads a missing row as `Missing`, and a DPAPI refusal or non-UTF-8 as `Unreadable`, which a spawn turns into "… can't be read on this sign-in". DPAPI's buffer is zeroed by `seal::take`, the copy here by `zero_bytes`.
+  - The `Wrap` is the day keys' own (`Keys::wrap`, `Db::wrap`), so tests use the same counting stand-in.
+- **`state/redact.rs`, the redactor:**
+  - It holds the keys of live tabs. `hold` answers a token, `release(token)` lets go and zeroes the forms.
+  - Each key is looked for in three forms: UTF-8, its JSON-string form when that differs, and UTF-16LE.
+  - A key is masked char for char with `•`, so a masked screen keeps its columns and a frame's runs their widths.
+  - Keys under 8 bytes are not looked for.
+  - With nothing held, a check is one atomic load and borrows its input.
+- **What passes through the redactor:**
+  - `Db::seal`, for every sealed kind: titles, command lines, labels, briefs and plan versions;
+  - `snapshots::store`, before compression;
+  - `timeline::frame::seal`, run by run, before encoding;
+  - the log. `redact::LogFilter`, installed by `main` for `run`, swaps stderr (the launcher's `supervisor.log`) for a pipe. One thread reads it and writes each line to the file with keys masked; it blocks in `ReadFile` while nothing is logged. Dropping the guard puts the file back and waits, bounded at 2 s, for the last lines.
+- **Zeroing:**
+  - `conpty::spawn` zeroes the environment block right after `CreateProcessW`, whether it worked or not. A test hook, `conpty::BLOCKS_ZEROED`, counts each block that reads all zero afterwards.
+  - `Command` and `SpawnSpec` zero their environments' values on drop, so a SpawnSpec field can no longer be moved out (two tests now clone).
+- **Tests:**
+  - DPAPI flags exactly `CRYPTPROTECT_UI_FORBIDDEN`, and the entropy per id, seen through the counting `Wrap`;
+  - a real DPAPI round trip; a wrapped key moved to another id reads as `Unreadable`;
+  - another sign-in (the counting `Wrap` refusing) reads as `Unreadable`, a deleted key as `Missing`;
+  - the key is in neither `state.db` nor its `-wal` (UTF-8 and UTF-16LE), and an id is never reused;
+  - the limits, at the limit and one past;
+  - a key survives a relaunch and 30 days of expiry;
+  - every form masked until release, and the masking keeps the JSON valid;
+  - two tabs' keys held apart; 7 and 8 bytes;
+  - the log pump over a real pipe into a real file, with a key split across two writes;
+  - a saved screen (also audited), a frame (its widths kept), a brief and a title, each masked while held and stored as they are once released;
+  - the block zeroed and the child still getting its variable (`pty_session.rs`).
+- **Mutants, all killed:**
+  - one shared entropy;
+  - a log line written before redaction;
+  - the block not zeroed;
+  - a screen, a frame, or the seal itself (brief, title) unmasked;
+  - `release` keeping the key;
+  - `MIN_LEN` off by one;
+  - an unreadable key read as missing;
+  - a value one byte too long accepted;
+  - no JSON form;
+  - a fixed mask instead of char for char;
+  - `AUTOINCREMENT` dropped, so an id comes back;
+  - B1's surviving mutant again, killed now.
+
+  "A value in `SecretInfo`" is B3's, a schema test over the wire types.
+- **Not yet:** nothing holds a key until B3 starts tabs with profiles. B3's e2e test runs the whole of P4 and P5.
+
 #### Task B3: The `profiles` messages, `SpawnAgent` and Resume's profile
 **Files:** `kaava-ipc` (`FEATURE_PROFILES`, the messages, fixtures, contract tests), `server.rs`, `session.rs` (a tab's `profile_id` in its row; Resume and Fork reuse it; a deleted profile refuses).
 **Tests:** P5; the contract tests both ways; the v1 client. **1 h.**

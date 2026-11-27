@@ -59,6 +59,10 @@ fn main() -> Result<()> {
         state::guard::check_local(&state_dir)?;
     }
     std::fs::create_dir_all(&state_dir).with_context(|| format!("create {}", state_dir.display()))?;
+    // The log (`supervisor.log`, this process's stderr) through the redactor: a live tab's key is
+    // masked in any line before it is written (the adapters plan, AP11). Dropped last, after the
+    // runtime, so the last lines are written.
+    let _log = if matches!(cmd, Cmd::Run) { state::redact::LogFilter::install() } else { None };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let result = match cmd {
         Cmd::Run => runtime.block_on(run(&state_dir)),
