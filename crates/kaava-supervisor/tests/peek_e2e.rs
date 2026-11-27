@@ -92,6 +92,9 @@ async fn a_peek_shows_the_screen_paces_a_flood_and_stops() {
     let times = srv.manager.peek_lock_times();
     assert!(times.len() as u64 >= srv.manager.peek_frames() && !times.is_empty(), "{} times for {} frames", times.len(), srv.manager.peek_frames());
     assert!(times.iter().all(|&ns| ns > 0 && ns < 1_000_000_000), "{times:?}");
+    let copies = srv.manager.peek_copy_times();
+    assert_eq!(copies.len(), times.len(), "a copy time for each hold");
+    assert!(copies.iter().zip(&times).all(|(c, h)| c <= h), "the copy is part of the hold");
 
     // Stopped: no frame after the one already on its way, though the flood goes on.
     c.send(&ClientMsg::PeekStop { session_id: id }).await;

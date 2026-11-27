@@ -8,6 +8,7 @@ import {
   K4_ORDER,
   K5_FOLDERS,
   SPY_CASES,
+  buildPlanJson,
   claudeLikeText,
   k4Case,
   loadFolders,
@@ -28,6 +29,7 @@ import {
   cdpOwnedBy,
   parseLoadSpec,
   parsePeek,
+  textOf,
   startupMs,
   startupParts,
   supervisorOpenMs,
@@ -345,7 +347,7 @@ describe('the Spy cases and their loads (scripts/ui-perf.ps1)', () => {
     const fn = ps1.slice(ps1.indexOf('function New-CollideRepo('), ps1.indexOf('function Start-ScratchSupervisor('));
     expect(fn).toContain("$a = Join-Path $run 'repo'");
     expect(fn).toContain("$b = Join-Path $run 'repo-wt-b'");
-    expect(fn).toContain("$git = 'git -c core.hooksPath=NUL -c user.name=loadgen -c user.email=loadgen@example.invalid -c commit.gpgsign=false'");
+    expect(fn).toContain("$git = 'git -c core.hooksPath=NUL -c core.autocrlf=false -c user.name=loadgen -c user.email=loadgen@example.invalid -c commit.gpgsign=false'");
     for (const op of fn.matchAll(/\$git -C `"(\$\w+)`"/g)) expect(op[1]).toBe('$a');
     expect(fn).not.toMatch(/git (config|push|remote)/);
     expect(fn).toMatch(/throw "the scratch repository was not made/);
@@ -423,6 +425,47 @@ describe('the latency probes (X3, U7)', () => {
   });
 });
 
+describe('the buildmap case (C6, C7)', () => {
+  it("the plan is C6's 4 phases of 10 tasks in the Build Map's schema, and each flip changes task 1.1's state alone", () => {
+    const plan = JSON.parse(buildPlanJson());
+    expect(plan.schema).toBe('kaava.build-plan/1');
+    expect(plan.phases.map((p) => p.id)).toEqual(['1', '2', '3', '4']);
+    expect(plan.tasks).toHaveLength(40);
+    expect(new Set(plan.tasks.map((t) => t.id)).size).toBe(40);
+    for (const t of plan.tasks) expect(['done', 'working', 'not_started']).toContain(t.state);
+    for (const t of plan.tasks) expect(plan.phases.map((p) => p.id)).toContain(t.phase);
+    const diff = (a, b) => JSON.parse(a).tasks.filter((t, i) => t.state !== JSON.parse(b).tasks[i].state).map((t) => t.id);
+    expect(diff(buildPlanJson({ flip: 1 }), buildPlanJson({ flip: 2 }))).toEqual(['1.1']);
+    expect(diff(buildPlanJson({ flip: 2 }), buildPlanJson({ flip: 3 }))).toEqual(['1.1']);
+    expect(buildPlanJson({ flip: 2 })).toBe(buildPlanJson());
+  });
+  it("writes the plan into the case's project folder before the load, and hands the driver its path", () => {
+    const ps1 = readFileSync(new URL('../../../scripts/ui-perf.ps1', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    expect(ps1).toContain("buildmap = @{ Spec = 'idle'; Sessions = 1; Wait = 3; Folders = @('plan'); Plan = $true }");
+    const write = ps1.indexOf("if ($L.Plan) { $planFile = Join-Path $folders[0] 'docs\\BUILD-PLAN.json'; node $driver plan $planFile | Out-Null }");
+    expect([write > 0, ps1.indexOf('$ids = node $driver load $state') > write]).toEqual([true, true]);
+    expect(ps1).toContain("if ($L.Plan) { $argv += @('--plan-file', $planFile) }");
+    const drv = readFileSync(new URL('./ui-perf.mjs', import.meta.url), 'utf8');
+    expect(drv).toMatch(/^else if \(cmd === 'plan'\) \{$/m);
+    const kase = drv.slice(drv.indexOf("} else if (kase === 'buildmap') {"), drv.indexOf("} else if (kase === 'radarlag' || kase === 'usagelag') {"));
+    // It writes nothing but the plan file it was given.
+    expect([...kase.matchAll(/(writeFileSync|appendFileSync|unlinkSync|mkdirSync)\(([^,]+),/g)].map((m) => m[2])).toEqual(['file']);
+  });
+});
+
+describe('textOf (the bench output Windows PowerShell wrote)', () => {
+  it('reads UTF-16LE with its byte-order mark, and UTF-8 with or without one, the same', () => {
+    const text = '[idle] x\n  echo     n=3  p50 0.24 ms  p95 0.48 ms  p99 1.15 ms  max 4.12 ms\n';
+    const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+    expect(textOf(utf16)).toBe(text);
+    expect(textOf(Buffer.from(`\uFEFF${text}`, 'utf8'))).toBe(text);
+    expect(textOf(Buffer.from(text, 'utf8'))).toBe(text);
+    expect(textOf(text)).toBe(text);
+    expect(parseEcho(utf16)).toEqual([{ name: 'idle', n: 3, p50: 0.24, p95: 0.48, p99: 1.15, max: 4.12 }]);
+    expect(parsePeek(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('  peek     1 peeks: 3.82 frames/s each (41 frames in 10.7 s)', 'utf16le')])).client).toEqual({ peeks: 1, framesPerSecondEach: 3.82, frames: 41, seconds: 10.7 });
+  });
+});
+
 describe('parsePeek (gate A8)', () => {
   const bench = [
     '[flood] 1 visible + 8 claude-like + 1 flood hidden, each flood peeked at 4 fps, all on this connection',
@@ -430,15 +473,20 @@ describe('parsePeek (gate A8)', () => {
     '  client   3% of one core over 30.2 s',
     '  peek     1 peeks: 3.97 frames/s each (120 frames in 30.2 s)',
   ].join('\r\n');
-  const log = ['usage: a setting could not be saved (x)', 'peek: 131 frames; a frame under the session lock p50 85.0 us, p99 412.5 us, max 610.0 us (the last 131), 131 sent in all'].join('\n');
+  const log = [
+    'usage: a setting could not be saved (x)',
+    'peek: 131 frames; a frame under the session lock p50 85.0 us, p99 412.5 us, max 610.0 us (the last 131), 131 sent in all',
+    'peek: 131 frames; its grid copied p50 40.0 us, p99 90.0 us, max 120.0 us (the last 131), 131 sent in all',
+  ].join('\n');
   it('reads the frames the client received and the time under the lock the supervisor reported, in ms', () => {
     expect(parsePeek(bench, log)).toEqual({
       client: { peeks: 1, framesPerSecondEach: 3.97, frames: 120, seconds: 30.2 },
       lock: { frames: 131, p50Ms: 0.085, p99Ms: 0.4125, maxMs: 0.61, kept: 131 },
+      copy: { frames: 131, p50Ms: 0.04, p99Ms: 0.09, maxMs: 0.12, kept: 131 },
     });
   });
   it('a run without a peek, or a supervisor that reported nothing, is null for that part, not 0', () => {
-    expect(parsePeek('[flood] x\n  echo     n=1  p50 1 ms  p95 1 ms  p99 1 ms  max 1 ms', '')).toEqual({ client: null, lock: null });
+    expect(parsePeek('[flood] x\n  echo     n=1  p50 1 ms  p95 1 ms  p99 1 ms  max 1 ms', '')).toEqual({ client: null, lock: null, copy: null });
     expect(parsePeek(bench).lock).toBeNull();
   });
   it('takes the last report when there are several (each close of the last peek writes one)', () => {

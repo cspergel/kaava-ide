@@ -193,8 +193,19 @@ export function claudeLikeText(bytes, seed) {
   return parts.join('');
 }
 
+/**
+ * A file's text, as a Buffer or string: UTF-16LE when it starts with its byte-order mark (Windows
+ * PowerShell's `*>` writes the echo bench's output so), else UTF-8 (its BOM dropped).
+ */
+export function textOf(data) {
+  if (typeof data === 'string') return data.replace(/^\uFEFF/, '');
+  if (data.length >= 2 && data[0] === 0xff && data[1] === 0xfe) return data.subarray(2).toString('utf16le');
+  return data.toString('utf8').replace(/^\uFEFF/, '');
+}
+
 /** The echo bench's scenario blocks: `[name] …` then `  echo n=… p50 x ms p95 x ms p99 x ms max x ms`. */
 export function parseEcho(text) {
+  text = textOf(text);
   const out = [];
   let name = null;
   for (const line of text.split(/\r?\n/)) {
@@ -259,6 +270,23 @@ export function probePair(folders) {
   return null;
 }
 
+/**
+ * The buildmap case's plan (the controller plan's C6: "4 phases, 40 tasks"): `docs/BUILD-PLAN.json`
+ * in the Build Map's schema, tasks `<phase>.<n>`, the first phase's done, the second's first one
+ * working, the rest not started; `flip` (a probe's number) turns task 1.1 not started on odd
+ * flips, so each save changes one card's state.
+ */
+export function buildPlanJson({ phases = 4, perPhase = 10, flip = 0 } = {}) {
+  const tasks = [];
+  for (let p = 1; p <= phases; p++)
+    for (let n = 1; n <= perPhase; n++) {
+      let state = p === 1 ? 'done' : p === 2 && n === 1 ? 'working' : 'not_started';
+      if (p === 1 && n === 1 && flip % 2 === 1) state = 'not_started';
+      tasks.push({ id: `${p}.${n}`, phase: String(p), name: `Made-up task ${p}.${n}`, does: 'made up', state, ...(n > 1 ? { after: [`${p}.${n - 1}`] } : {}) });
+    }
+  return JSON.stringify({ schema: 'kaava.build-plan/1', phases: Array.from({ length: phases }, (_, i) => ({ id: String(i + 1), name: `Phase ${i + 1}` })), tasks }, null, 2);
+}
+
 /** Nearest-rank p95 of `values` (numbers; nulls, probes that never showed, count as Infinity). */
 export function p95(values) {
   if (values.length === 0) throw new Error('p95 of no values');
@@ -271,15 +299,23 @@ export function p95(values) {
  * ms) from the echo bench's `--peek` run: its `  peek     N peeks: F frames/s each (…)` line (the
  * frames the client received during the flood's window), and the scratch supervisor's stderr, where
  * with `KAAVA_PEEK_STATS=1` it says, when the last peek closes, `peek: N frames; a frame under the
- * session lock p50 X us, p99 Y us, max Z us (the last K)`. The last of each; `null` for one missing.
+ * session lock p50 X us, p99 Y us, max Z us (the last K)`, and the same for `its grid copied` (the
+ * copy alone, without the engine's settle). The last of each; `null` for one missing.
  */
 export function parsePeek(benchText, supervisorLog = '') {
+  benchText = textOf(benchText);
+  supervisorLog = textOf(supervisorLog);
   let client = null;
   for (const m of benchText.matchAll(/^\s*peek\s+(\d+) peeks: ([\d.]+) frames\/s each \((\d+) frames in ([\d.]+) s\)/gm)) client = { peeks: Number(m[1]), framesPerSecondEach: Number(m[2]), frames: Number(m[3]), seconds: Number(m[4]) };
-  let lock = null;
-  for (const m of supervisorLog.matchAll(/^peek: (\d+) frames; a frame under the session lock p50 ([\d.]+) us, p99 ([\d.]+) us, max ([\d.]+) us \(the last (\d+)\)/gm))
-    lock = { frames: Number(m[1]), p50Ms: Number(m[2]) / 1000, p99Ms: Number(m[3]) / 1000, maxMs: Number(m[4]) / 1000, kept: Number(m[5]) };
-  return { client, lock };
+  const last = (what) => {
+    let r = null;
+    for (const m of supervisorLog.matchAll(new RegExp(`^peek: (\\d+) frames; ${what} p50 ([\\d.]+) us, p99 ([\\d.]+) us, max ([\\d.]+) us \\(the last (\\d+)\\)`, 'gm')))
+      r = { frames: Number(m[1]), p50Ms: Number(m[2]) / 1000, p99Ms: Number(m[3]) / 1000, maxMs: Number(m[4]) / 1000, kept: Number(m[5]) };
+    return r;
+  };
+  // The whole hold of the lock (the engine settled with the output it had not parsed yet, then its
+  // grid copied), and the copy alone.
+  return { client, lock: last('a frame under the session lock'), copy: last('its grid copied') };
 }
 
 /**

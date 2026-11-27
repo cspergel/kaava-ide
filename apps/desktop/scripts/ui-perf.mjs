@@ -27,6 +27,7 @@
 //   node ui-perf.mjs guard <guard.tsv> --out F [--run run.json] [--max-front-ms 200] [--attempt N --retries N]
 //       the foreground guard's verdict on one run (ui-perf-lib guardRun), written to F and into
 //       run.json (when the driver wrote one) as `guard`; prints it with what to do next
+//   node ui-perf.mjs plan <file>             the buildmap case's docs\BUILD-PLAN.json (4 phases of 10 tasks)
 //   node ui-perf.mjs summary <outdir>          medians and ranges of every counted run in <outdir>,
 //                                              and every run's foreground time and guard verdict
 //   node ui-perf.mjs switches <switches.jsonl> --out F [--bin L --round N]
@@ -38,7 +39,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { G7_ORDERS, K4_LOAD, K4_ORDER, SPY_CASES, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, latencyFrom, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePeek, parsePortOwners, probePair, probeRecord, startupMs, startupParts, summarize, supervisorOpenMs, switchRate } from './ui-perf-lib.mjs';
+import { G7_ORDERS, K4_LOAD, K4_ORDER, SPY_CASES, buildPlanJson, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, latencyFrom, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePeek, parsePortOwners, probePair, probeRecord, startupMs, startupParts, summarize, supervisorOpenMs, switchRate } from './ui-perf-lib.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const [cmd, ...rest] = process.argv.slice(2);
@@ -495,6 +496,90 @@ async function drive(kase, out, f) {
     M[`K5.${kase}.stateChangesPerSecond`] = +(states / elapsed).toFixed(2);
     M[`K5.${kase}.projects`] = result.rows;
     result.tabStates = await page.evaluate(`[...document.querySelectorAll('#tabs button.tab')].map((b) => b.dataset.state ?? '')`);
+  } else if (kase === 'reviewlag') {
+    // The review plan's V6, light: review's load (a turn ending every 60 s, each stand-in on files
+    // of its own in the 2 worktrees). Each probe waits for a card that offers its review (a Done
+    // Claude tab: "Review …"), clicks it, and times in the page from the click to the review's
+    // sections drawn (a frame after); then closes it. The first opens the chunk (cold); a card
+    // reviewed before is the cached path.
+    const PROBE = `(async () => {
+      const b = [...document.querySelectorAll('.rail .card-open[aria-expanded="false"]')].find((x) => (x.getAttribute('aria-label') ?? '').startsWith('Review '));
+      if (!b) return null;
+      const id = b.closest('[data-session-card]')?.getAttribute('data-session-card');
+      const t0 = performance.now();
+      b.click();
+      const drawn = () => document.querySelector('.review .rv-sec[data-sec="changes"]') !== null;
+      if (!drawn()) await new Promise((ok) => { const o = new MutationObserver(() => { if (drawn()) { o.disconnect(); ok(); } }); o.observe(document.body, { subtree: true, childList: true }); setTimeout(() => { o.disconnect(); ok(); }, 5000); });
+      await new Promise((ok) => requestAnimationFrame(() => ok()));
+      const ms = drawn() ? +(performance.now() - t0).toFixed(1) : null;
+      document.querySelector('.rail .card-open[aria-expanded="true"]')?.click();
+      return { id, ms };
+    })()`;
+    result.probes = [];
+    const seen = new Set();
+    const end = Date.now() + Number(f.seconds ?? 60) * 1000 + 90_000;
+    while (result.probes.length < Number(f.probes ?? 5) && Date.now() < end) {
+      const p = await page.evaluate(PROBE);
+      if (!p) {
+        await sleep(200);
+        continue;
+      }
+      const kind = seen.has(p.id) ? 'cachedMs' : result.probes.length === 0 ? 'coldMs' : 'firstMs';
+      seen.add(p.id);
+      result.probes.push({ ...p, kind });
+      (M[`V6.${kind}`] ??= []).push(p.ms ?? Number.NaN);
+      await sleep(1500);
+    }
+    if (result.probes.length === 0) throw new Error('no card offered its review: no stand-in ended a turn');
+  } else if (kase === 'buildmap') {
+    // The controller plan's C6 and C7: one shell in a project whose docs\BUILD-PLAN.json has 4
+    // phases of 10 tasks (buildPlanJson). C6: from the chip's click to the 40 cards drawn (a frame
+    // after), the first open (its chunk loaded then) and again once closed; the sheet's DOM. C7:
+    // the file saved with task 1.1's state flipped, to that card's state words changed (a frame
+    // after), each probe.
+    const file = f['plan-file'];
+    if (!file) throw new Error('buildmap needs --plan-file');
+    const cards = 40;
+    const chip = await waitFor(page, `document.querySelector('[data-plan-chip=""]') !== null`, (v) => v, 30_000);
+    if (!chip) throw new Error(`no plan chip: ${await page.evaluate(`document.querySelector('[data-plan-chip]')?.outerHTML ?? 'none'`)}`);
+    const OPEN = `(async () => {
+      const t0 = performance.now();
+      document.querySelector('[data-plan-chip=""]').click();
+      const drawn = () => document.querySelectorAll('.bm-card').length >= ${cards};
+      if (!drawn()) await new Promise((ok) => { const o = new MutationObserver(() => { if (drawn()) { o.disconnect(); ok(); } }); o.observe(document.body, { subtree: true, childList: true }); });
+      await new Promise((ok) => requestAnimationFrame(() => ok()));
+      return +(performance.now() - t0).toFixed(1);
+    })()`;
+    const CLOSE = `(() => { document.querySelector('[aria-label="Close the Build Map"]')?.click(); return document.querySelectorAll('.bm-card').length; })()`;
+    M['C6.firstOpenMs'] = await page.evaluate(OPEN);
+    await page.evaluate(CLOSE);
+    await sleep(1500);
+    M['C6.openMs'] = await page.evaluate(OPEN);
+    // The sheet's nodes: the page's with it, less the page's without it (named first, then read).
+    const sheetId = await page.evaluate(`(() => { const s = document.querySelector('.bm-sheet'); if (s && !s.id) s.id = 'ui-perf-bm-sheet'; return s?.id ?? null; })()`);
+    const { root } = await page.call('DOM.getDocument', { depth: -1, pierce: true });
+    if (sheetId) M['C6.sheetNodes'] = countNodes(root) - countNodes(root, sheetId);
+    const card = `document.querySelector('.bm-card[data-task="1.1"] .bm-state')?.textContent ?? null`;
+    await page.evaluate(`(() => {
+      const w = { events: [], last: undefined };
+      window.__uiPerfWatch = w;
+      const look = () => { const v = ${card}; if (v !== w.last) { w.last = v; requestAnimationFrame(() => w.events.push({ t: Date.now(), v })); } };
+      look();
+      new MutationObserver(look).observe(document.querySelector('.bm-sheet'), { subtree: true, childList: true, characterData: true });
+      return 1;
+    })()`);
+    result.probes = [];
+    for (let k = 1; k <= Number(f.probes ?? 5); k++) {
+      const before = await page.evaluate(card);
+      const t0 = Date.now();
+      writeFileSync(file, buildPlanJson({ flip: k }));
+      let ms = null;
+      for (const end = Date.now() + 10_000; Date.now() < end && ms === null; await sleep(100)) ms = latencyFrom(await page.evaluate('window.__uiPerfWatch.events'), t0, (v) => v !== before);
+      result.probes.push({ k, before, ms });
+      (M['C7.savedToBoardMs'] ??= []).push(ms ?? Number.NaN);
+      await sleep(2000);
+    }
+    result.cards = await page.evaluate(`document.querySelectorAll('.bm-card').length`);
   } else if (kase === 'radarlag' || kase === 'usagelag') {
     // The latency probes, on a load whose own lines change nothing watched (radarlag: edits' load,
     // each stand-in on files of its own, no banner; usagelag: spy's, no usage records). The harness
@@ -829,19 +914,26 @@ else if (cmd === 'setting') {
   await waitMsg((m) => m.type === 'sessions' || m.type === 'error');
   ws.close();
 }
+else if (cmd === 'plan') {
+  // The buildmap case's plan file (ui-perf-lib buildPlanJson), its folder made.
+  mkdirSync(path.dirname(f._[0]), { recursive: true });
+  writeFileSync(f._[0], buildPlanJson());
+}
 else if (cmd === 'drive') await drive(f._[0], f._[1], f);
 else if (cmd === 'bundle' || cmd === 'echo') {
   let r;
   if (cmd === 'bundle') r = bundle(f._[0]);
   else {
-    const echo = parseEcho(readFileSync(f._[0], 'utf8'));
+    // Windows PowerShell's `*>` writes the bench's output as UTF-16LE (ui-perf-lib textOf).
+    const echo = parseEcho(readFileSync(f._[0]));
     const measures = {};
     for (const e of echo) for (const p of ['p50', 'p95', 'p99']) measures[`K8.echo.${e.name}.${p}`] = e[p];
     // --peek runs (the echopeek case): gate A8's frames a second per peek, and the frame under the
     // session lock from the scratch supervisor's stderr (--supervisor-log).
-    const peek = parsePeek(readFileSync(f._[0], 'utf8'), f['supervisor-log'] && existsSync(f['supervisor-log']) ? readFileSync(f['supervisor-log'], 'utf8') : '');
+    const peek = parsePeek(readFileSync(f._[0]), f['supervisor-log'] && existsSync(f['supervisor-log']) ? readFileSync(f['supervisor-log']) : '');
     if (peek.client) measures['A8.peekFpsEach'] = peek.client.framesPerSecondEach;
     if (peek.lock) Object.assign(measures, { 'A8.lockP50Ms': peek.lock.p50Ms, 'A8.lockP99Ms': peek.lock.p99Ms, 'A8.lockMaxMs': peek.lock.maxMs });
+    if (peek.copy) Object.assign(measures, { 'A8.copyP50Ms': peek.copy.p50Ms, 'A8.copyP99Ms': peek.copy.p99Ms, 'A8.copyMaxMs': peek.copy.maxMs });
     r = { echo, peek, measures };
   }
   const run = { case: cmd, bin: f.bin ?? 'bin', round: Number(f.round ?? 1), at: new Date().toISOString(), ...r };

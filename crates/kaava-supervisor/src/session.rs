@@ -596,9 +596,11 @@ struct PeekTimers {
     manual: bool,
     /// Frames sent (tests, and gate A8's counter).
     frames: AtomicU64,
-    /// How long each frame held the `sessions` lock (gate A8). With `KAAVA_PEEK_STATS=1` (the perf
-    /// harness's echo runs) a line on stderr says how they went when the last peek closes.
+    /// How long each frame held the `sessions` lock (gate A8): the whole hold (the engine settled,
+    /// then its grid copied), and the copy alone. With `KAAVA_PEEK_STATS=1` (the perf harness's
+    /// echo runs) a line on stderr for each says how they went when the last peek closes.
     lock: Mutex<peek::LockTimes>,
+    copy: Mutex<peek::LockTimes>,
 }
 
 /// Whether the supervisor reports Peek's times under the lock (`KAAVA_PEEK_STATS=1`), read once.
@@ -616,13 +618,13 @@ struct PeekState {
 
 impl PeekTimers {
     fn new(sessions: &Sessions, manual: bool) -> Self {
-        Self { sessions: Arc::downgrade(sessions), state: Mutex::default(), wake: Condvar::new(), manual, frames: AtomicU64::new(0), lock: Mutex::default() }
+        Self { sessions: Arc::downgrade(sessions), state: Mutex::default(), wake: Condvar::new(), manual, frames: AtomicU64::new(0), lock: Mutex::default(), copy: Mutex::default() }
     }
 
     /// The last peek has closed: the times under the lock reported (`KAAVA_PEEK_STATS=1`).
     fn closed(&self) {
-        let line = self.lock.lock().unwrap().take();
-        if let Some(line) = line.filter(|_| peek_stats_wanted()) {
+        let lines = [self.lock.lock().unwrap().take("a frame under the session lock"), self.copy.lock().unwrap().take("its grid copied")];
+        for line in lines.into_iter().flatten().filter(|_| peek_stats_wanted()) {
             eprintln!("{line}, {} sent in all", self.frames.load(Ordering::Relaxed));
         }
     }
@@ -678,16 +680,19 @@ impl PeekTimers {
                 let t = Instant::now();
                 let grid = s.with_engine("peek", |e| {
                     e.settle();
-                    timeline::frame::Grid::copy(e)
+                    let c = Instant::now();
+                    (timeline::frame::Grid::copy(e), c.elapsed())
                 });
-                took.push(t.elapsed());
-                Some((s.delivered, grid?))
+                let (grid, copy) = grid?;
+                took.push((t.elapsed(), copy));
+                Some((s.delivered, grid))
             })
         };
         if !took.is_empty() {
-            let mut lock = self.lock.lock().unwrap();
-            for t in took {
-                lock.record(t);
+            let (mut lock, mut copied) = (self.lock.lock().unwrap(), self.copy.lock().unwrap());
+            for (hold, copy) in took {
+                lock.record(hold);
+                copied.record(copy);
             }
         }
         let mut sent = 0;
@@ -2562,13 +2567,15 @@ impl SessionManager {
             let mut map = self.sessions.lock().unwrap();
             let s = map.get_mut(&id).ok_or_else(|| anyhow!("no session {id}"))?;
             let t = Instant::now();
-            let grid = s
+            let (grid, copy) = s
                 .with_engine("peek", |e| {
                     e.settle();
-                    timeline::frame::Grid::copy(e)
+                    let c = Instant::now();
+                    (timeline::frame::Grid::copy(e), c.elapsed())
                 })
                 .ok_or_else(|| anyhow!("session {id} has no screen to peek"))?;
             self.peeks.lock.lock().unwrap().record(t.elapsed());
+            self.peeks.copy.lock().unwrap().record(copy);
             self.peeks.state.lock().unwrap().book.start(sink.clone(), id, fps, s.delivered, Instant::now()).map_err(|e| anyhow!("{e}"))?;
             s.peek = Some(Arc::clone(&self.peeks));
             grid
@@ -2616,6 +2623,11 @@ impl SessionManager {
     /// How long each recent Peek frame held the session lock, in ns, oldest first (gate A8).
     pub fn peek_lock_times(&self) -> Vec<u64> {
         self.peeks.lock.lock().unwrap().times()
+    }
+
+    /// How long of each hold was the grid's copy, in ns, oldest first.
+    pub fn peek_copy_times(&self) -> Vec<u64> {
+        self.peeks.copy.lock().unwrap().times()
     }
 
     /// Peek frames sent so far (tests, and gate A8's counter).

@@ -52,6 +52,13 @@
              a new file of its worktree (written), then another; from the second's Edit line to the
              tabs saying Collision (a frame after), then from the file's delete (clean) to their not
              saying it
+    reviewlag the review plan's V6 (light): review's load; each of 5 probes waits for a card that
+             offers its review (a turn ended), clicks it, and times from the click to the review's
+             sections drawn (the first: its chunk loaded; a card seen before: cached)
+    buildmap the controller plan's C6 and C7: one shell in a project whose docs\BUILD-PLAN.json has 4
+             phases of 10 tasks; from the plan chip's click to the 40 cards drawn (the first open,
+             its chunk loaded, and again), the sheet's DOM; then 5 saves of the file, each flipping
+             one task's state, to that card's words changing
     usagelag the forecaster's U7: spy's load (no usage of its own) with Claude's projects folder, and
              5 probes each: a usage line in a linked tab's transcript, then in another terminal's;
              from the line to the usage meter's words changing (a frame after)
@@ -193,7 +200,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $env:PATH = (Join-
 # `-File` hands a comma list over as one string.
 $Case = @($Case | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Bin = @($Bin | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'radarlag', 'usagelag', 'echopeek', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake') -notcontains $c) { throw "unknown case $c" } }
+foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'radarlag', 'usagelag', 'reviewlag', 'buildmap', 'echopeek', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake') -notcontains $c) { throw "unknown case $c" } }
 
 function Build-Bin {
   if (-not $Label) {
@@ -564,6 +571,9 @@ $loads = @{
   review  = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; Worktrees = $true; StandInArgs = '--collide 0 --turn-every 60' }
   # The latency probes (X3, U7): the driver writes into the stand-ins' transcripts (-ClaudeDir).
   radarlag = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; Worktrees = $true; StandInArgs = '--collide 0' }
+  reviewlag = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; Worktrees = $true; StandInArgs = '--collide 0 --turn-every 60' }
+  # C6, C7: the plan file written into the project's folder before the load (ui-perf.mjs plan).
+  buildmap = @{ Spec = 'idle'; Sessions = 1; Wait = 3; Folders = @('plan'); Plan = $true }
   usagelag = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 5; StandIn = 'claude-transcripts'; ClaudeDir = $true; Projects = $true }
   typical = @{ Spec = 'claude-like:8'; Sessions = 8; Wait = 3 }
   # The split gate (plan Task 15): whole's load, two panes on screen (two claude-like; one and the flood).
@@ -625,8 +635,8 @@ function New-CollideRepo([string]$run) {
   New-Item -ItemType Directory -Force (Join-Path $a 'src') | Out-Null
   foreach ($k in 0..49) { [IO.File]::WriteAllText((Join-Path $a "src\file_$k.ts"), "export const v$k = $k;`n") }
   [IO.File]::WriteAllText((Join-Path $a '.gitignore'), "target/`nnode_modules/`n")
-  $git = 'git -c core.hooksPath=NUL -c user.name=loadgen -c user.email=loadgen@example.invalid -c commit.gpgsign=false'
-  cmd /c "$git -C `"$a`" init -q -b main && $git -C `"$a`" add -A && $git -C `"$a`" commit -q -m fixture && $git -C `"$a`" worktree add -q -b wt-b `"$b`" >nul 2>&1"
+  $git = 'git -c core.hooksPath=NUL -c core.autocrlf=false -c user.name=loadgen -c user.email=loadgen@example.invalid -c commit.gpgsign=false'
+  cmd /c "($git -C `"$a`" init -q -b main && $git -C `"$a`" add -A && $git -C `"$a`" commit -q -m fixture && $git -C `"$a`" worktree add -q -b wt-b `"$b`") >nul 2>&1"
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $b 'src\file_49.ts'))) { throw "the scratch repository was not made ($a)" }
   return @($a, $b)
 }
@@ -697,6 +707,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       $folders = @($L.Folders | ForEach-Object { Join-Path $run "p\$_" })
       New-Item -ItemType Directory -Force $folders | Out-Null
       $env:UI_PERF_CWDS = $folders -join ';'
+      if ($L.Plan) { $planFile = Join-Path $folders[0] 'docs\BUILD-PLAN.json'; node $driver plan $planFile | Out-Null }
     }
     # collide, edits, review: the sessions in the scratch repository's 2 worktrees in turn (4 each).
     if ($L.Worktrees) { $env:UI_PERF_CWDS = (New-CollideRepo $run) -join ';' }
@@ -766,6 +777,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       $argv = @($driver, 'drive', $kase, (Join-Path $Out "$name.json"), '--port', "$Port", '--state', $state, '--desktop', "$($p.Id)", '--sessions', "$($L.Sessions)", '--order', $order, '--seconds', "$secs", '--bin', $label, '--round', "$round", '--repo', $repo, '--front', "$inFront", '--launched-at', "$launchedAt") + $layoutArgs
       # The probes write into the stand-ins' Claude folder (the run's own scratch one).
       if ($L.ClaudeDir) { $argv += @('--claude-dir', $claudeDir) }
+      if ($L.Plan) { $argv += @('--plan-file', $planFile) }
       # The driver runs beside the guard, which keeps polling until it exits.
       $dp = Start-Process -FilePath $node -ArgumentList (Join-Args $argv) -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
       $null = $dp.Handle # without this, Windows PowerShell loses the exit code
