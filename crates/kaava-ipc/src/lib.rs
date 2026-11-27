@@ -18,7 +18,9 @@
 //! [`RepoOp`], [`CheckState`], [`NoForecast`], [`UsageWarn`], [`HitWindow`], [`CeilingFrom`],
 //! [`OtherKind`], [`BinderVia`], [`ReceiptState`], [`TriggerKind`], [`PushState`] and the plan's
 //! `TaskState`. The supervisor refuses a `spawn` of
-//! `Program::Unknown` (it never starts a guess).
+//! `Program::Unknown` (it never starts a guess); an agent CLI beside Claude starts through
+//! `spawn_agent` instead. An agent's name (`SessionInfo::agent`, [`AgentInfo::id`]) is a string,
+//! not an enum, so a new agent never fails a message either.
 //!
 //! These stay strict, so an unknown value still fails its message:
 //! - every refusal, which a client must act on as told: [`ResumeRefusal`], [`IsolateRefusal`],
@@ -58,6 +60,9 @@ pub mod actions;
 pub mod binders;
 // Launch profiles and the key store (docs/plans/2026-11-27-agent-adapters-and-profiles.md, Part B).
 pub mod profiles;
+// Agent CLIs beside Claude Code (the same plan, §4 and Part C).
+pub mod agents;
+pub use agents::{AgentCaps, AgentInfo, FEATURE_AGENTS};
 
 pub use endpoint::Endpoint;
 pub use frame::{decode_output, encode_output};

@@ -152,7 +152,7 @@ async fn server_understands_every_message_of_the_shared_fixture() {
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { supervisor_version, features }) => {
             assert_eq!(supervisor_version, env!("CARGO_PKG_VERSION"));
-            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE, kaava_ipc::FEATURE_SNAPSHOT, kaava_ipc::FEATURE_SIGNALS, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_TRIGGERS, kaava_ipc::FEATURE_BRIDGE_ROLE, kaava_ipc::FEATURE_REMOTE_LINK]);
+            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE, kaava_ipc::FEATURE_SNAPSHOT, kaava_ipc::FEATURE_SIGNALS, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_TRIGGERS, kaava_ipc::FEATURE_BRIDGE_ROLE, kaava_ipc::FEATURE_REMOTE_LINK, kaava_ipc::FEATURE_AGENTS]);
         }
         other => panic!("expected welcome, got {other:?}"),
     }
@@ -394,6 +394,8 @@ async fn spawn_in_missing_directory_reports_an_error() {
 
 /// A program this build doesn't know (a newer client's, read as `Program::Unknown`: kaava-ipc's
 /// forward compatibility) is refused, and nothing starts: a shell is never run in its place.
+/// `codex` is such a word here: Codex's tabs start through `spawn_agent` (AP14: `program` stays
+/// `claude | shell` on the wire), never as a `spawn`'s program.
 #[tokio::test]
 async fn a_spawn_of_a_program_this_build_does_not_know_starts_nothing() {
     let srv = start().await;

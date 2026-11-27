@@ -39,7 +39,7 @@ import { FEATURE_REPO, RepoWatch } from './repo';
 import { loseContexts, releaseAllBut, type WebglOps } from './webgl';
 import { LAYOUT_KEY, WATCH_NOTICE_MS, counters, createStore, storedLayout, type Actions, type Layout, type SessionFacts, type SplitPaneView } from './state/store';
 import { RECENT_KEY, loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/projects';
-import { sessionSignals } from './state/agents';
+import { kindOf, offered, sessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
 import { FEATURE_SPY, spyMsg, type SpyServerMsg } from './spy';
 import { FEATURE_COMPOSE, FEATURE_REVIEW, reviewMsg, takeReview } from './review';
@@ -829,7 +829,7 @@ function createTab(info: SessionInfo): Tab {
     closeTab(tab);
   });
   store.feed({
-    type: 'spawned', at: Date.now(), session: id, project, program: info.program, title: info.title,
+    type: 'spawned', at: Date.now(), session: id, project, program: kindOf(info), title: info.title,
     ...(info.alive ? {} : { ended: { code: info.exit_code, ...(info.restored?.lost ? { lost: true } : {}) } }),
   });
   syncSessions();
@@ -904,7 +904,7 @@ function syncSessions(): void {
   scheduleLayoutSave();
   store.sessions.value = order.map(
     (t): SessionFacts => ({
-      id: t.view.info.session_id, title: t.view.info.title, program: t.view.info.program, folder: t.view.info.cwd ?? null, project: t.project,
+      id: t.view.info.session_id, title: t.view.info.title, program: kindOf(t.view.info), folder: t.view.info.cwd ?? null, project: t.project,
       alive: t.view.info.alive && !t.orphan, exitCode: t.view.info.exit_code, orphan: t.orphan,
       saveScreen: t.view.info.save_screen !== false, chip: t.chip, link: links.get(t.view.info.session_id), before: before.has(t),
       ...(t.view.info.worktree ? { worktree: t.view.info.worktree.branch } : {}),
@@ -1401,13 +1401,20 @@ function sendFocus(): void {
  * A new session in the current project's folder (none: the supervisor's default, the profile
  * folder); `isolated`: "New isolated session" (`spawnIsolated`).
  */
-function spawn(program: Program, isolated = false, folder?: string, profile?: string): void {
+function spawn(kind: string, isolated = false, folder?: string, profile?: string): void {
   const project = store.current.peek();
   const cwd = folder ?? (project !== null ? store.model.get(project)?.folder : null) ?? '';
   if (isolated) {
     spawnIsolated(cwd);
     return;
   }
+  // Another agent CLI (FEATURE_AGENTS): offered only while connected, so never queued.
+  if (kind !== 'claude' && kind !== 'shell') {
+    const { cols, rows } = measure();
+    if (link === 'open') send(msg.spawnAgent(kind, cwd || null, cols, rows));
+    return;
+  }
+  const program: Program = kind;
   if (cwd) store.recent.value = pushRecent(storage, cwd);
   if (link !== 'open') {
     // Made after the next restore; with nothing (re)trying, this starts a supervisor again.
@@ -1575,7 +1582,7 @@ function revive(tab: Tab, info: SessionInfo): void {
   tab.view.info = info;
   tab.button.classList.remove('exited');
   store.feed({ type: 'removed', at: Date.now(), session: info.session_id });
-  store.feed({ type: 'spawned', at: Date.now(), session: info.session_id, project: tab.project, program: info.program, title: info.title });
+  store.feed({ type: 'spawned', at: Date.now(), session: info.session_id, project: tab.project, program: kindOf(info), title: info.title });
   syncSessions();
   // The attachment to the ended session goes first: the connection would take a new one for the
   // live session as a second attach.
@@ -1806,6 +1813,8 @@ function onServer(m: ServerMsg): void {
     case 'welcome':
       features = m.features ?? [];
       profilesLink.on = features.includes(FEATURE_PROFILES);
+      offered.value = [];
+      if (features.includes('agents')) send({ type: 'agents' });
       pushLink.on = features.includes('push');
       store.isolation.value = features.includes(FEATURE_WORKTREE);
       reviewFeatures();
@@ -1833,6 +1842,9 @@ function onServer(m: ServerMsg): void {
       break;
     case 'sessions':
       restore(m.sessions);
+      break;
+    case 'agents':
+      offered.value = m.list.filter((a) => a.installed && a.id !== 'claude').map((a) => a.id);
       break;
     case 'spawned': {
       // A restored shell continued (`reopen`): its own tab, alive again.
