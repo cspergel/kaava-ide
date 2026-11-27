@@ -131,6 +131,9 @@ struct Inbox {
     settings: Vec<(String, String)>,
     listen: Vec<Arc<Backlog>>,
     refresh: Vec<Arc<Backlog>>,
+    /// The thread waits for a model run due by then (a change it holds for the run's slot): the
+    /// Spy's batches until then join that run without waking it.
+    run_at: Option<Instant>,
 }
 
 /// The service's handle (see the module docs).
@@ -203,8 +206,18 @@ impl UsageHub {
     }
 
     /// The Spy's tail read these from linked tabs' transcripts.
+    ///
+    /// While the thread waits for a model run already due (within [SEND_EVERY]), the batches join
+    /// that run without a wake: each linked tab's lines come in many small batches a second (U1),
+    /// and the run they would have woken the thread for is that one anyway (its message's slot).
     pub fn spy(&self, batches: Vec<SpyUsage>) {
-        self.post(|i| i.spy.extend(batches));
+        let mut i = self.inbox.lock().unwrap();
+        i.spy.extend(batches);
+        if i.run_at.is_some_and(|at| at <= Instant::now() + SEND_EVERY) {
+            return;
+        }
+        drop(i);
+        self.wake.notify_one();
     }
 
     /// Tab `id` is linked to conversation `conversation` (the Spy reads it from now on).
@@ -480,7 +493,10 @@ impl Worker {
                 Some(at) => {
                     h.counters.timed.fetch_add(1, Ordering::Relaxed);
                     self.armed = Some((now, at));
+                    // A held change's run is due then: the Spy's batches can wait for it.
+                    inbox.run_at = (self.dirty && at <= now + SEND_EVERY).then_some(at);
                     inbox = h.wake.wait_timeout(inbox, at - now).unwrap().0;
+                    inbox.run_at = None;
                 }
                 None => inbox = h.wake.wait(inbox).unwrap(),
             }
@@ -1262,6 +1278,35 @@ mod tests {
         until(&w.b, |u| u.sessions.is_empty());
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(c.remaps.load(Ordering::SeqCst), remaps + 1);
+    }
+
+    /// U1: the Spy's batches while a model run is held for its message's slot join that run with
+    /// no wake of their own: 20 batches in a second make a few passes of the loop, not one each,
+    /// and the last message says all of them.
+    #[test]
+    fn the_spys_batches_join_a_held_run_without_a_wake() {
+        let w = world("2026-11-26T10:08:00.000Z", None, None);
+        w.hub.watch(&w.b, false);
+        until(&w.b, |u| u.five_hour.level_tokens == MAIN_TOKENS + SDK_TOKENS);
+        w.hub.linked(3, MAIN);
+        until(&w.b, |u| !u.sessions.is_empty());
+        let path = w.folder.join(format!("{MAIN}.jsonl"));
+        let mut tail = Tail::new(path.clone(), MAIN);
+        tail.read().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let passes = w.hub.counters.passes.load(Ordering::SeqCst);
+        const BATCHES: u64 = 20;
+        for i in 0..BATCHES {
+            std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(line(MAIN, &format!("msg_j{i}"), "2026-11-26T10:04:50.000Z", "cli", 1).as_bytes()).unwrap();
+            let b = tail.read().unwrap();
+            w.hub.spy(vec![SpyUsage { path: path.clone(), identity: tail.identity(), span: b.usage_span, restarted: false, records: b.usage }]);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        until(&w.b, |u| u.five_hour.level_tokens == MAIN_TOKENS + SDK_TOKENS + 2 * BATCHES);
+        let made = w.hub.counters.passes.load(Ordering::SeqCst) - passes;
+        // About a second of batches: a pass for the first, one at each run's slot, a few more for
+        // a loaded machine's late timers; the old service made one for each batch (20) and more.
+        assert!(made <= 10, "{made} passes of the loop for {BATCHES} batches");
     }
 
     /// A burst of usage makes at most one message a second, and the last says all of it.
