@@ -34,6 +34,16 @@ pub struct SpawnSpec {
     pub restored: Option<(u16, u16)>,
 }
 
+/// A spec's environment may hold a profile's key (the adapters plan, AP9): its values are zeroed
+/// when the spec goes, so no copy outlives the spawn in freed memory.
+impl Drop for SpawnSpec {
+    fn drop(&mut self) {
+        if let Some(env) = self.env.as_mut() {
+            crate::environment::zero_env(env);
+        }
+    }
+}
+
 /// Prints variable names only: session environments carry user secrets (API keys, tokens), and a
 /// spec may end up in supervisor.log or a test failure message.
 impl fmt::Debug for SpawnSpec {

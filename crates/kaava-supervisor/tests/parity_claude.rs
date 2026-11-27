@@ -64,6 +64,40 @@ fn resume_flags_are_built_in_one_place_and_continue_nowhere() {
     assert!(code(&git).iter().any(|l| l.contains("Command::new(\"git")), "the guard looks at nothing");
 }
 
+/// The function `name`'s code in `text` (from its `fn` line to the next item at the left margin).
+fn body_of(text: &str, name: &str) -> String {
+    let lines = code(text);
+    let start = lines.iter().position(|l| l.contains(&format!("fn {name}("))).unwrap_or_else(|| panic!("no fn {name}"));
+    let end = lines[start + 1..].iter().position(|l| l.starts_with('}')).map_or(lines.len(), |e| start + 2 + e);
+    lines[start..end].join("\n")
+}
+
+/// A launch profile changes the environment only (the adapters plan, AP5, P2): the profiled spec
+/// resolves its program from the user's own environment before the profile is applied, and no
+/// profile code builds an argument. `profiles_e2e.rs` checks a profiled tab's argv live (`[claude]`).
+#[test]
+fn a_profile_changes_the_environment_only() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let programs = std::fs::read_to_string(src.join("programs.rs")).unwrap();
+    for f in ["spawn_spec_profiled", "resume_spec_profiled"] {
+        let body = body_of(&programs, f);
+        assert!(body.contains("environment::") || body.contains("spawn_spec_profiled("), "{f} looks at nothing: {body}");
+        if f == "spawn_spec_profiled" {
+            let (user, apply) = (body.find("user_spawn_spec(").expect("the user's own spec"), body.find("environment::apply(").expect("the merge"));
+            assert!(user < apply, "the program must be resolved before the profile is applied");
+            assert!(!body.contains("args"), "a profile built an argument:\n{body}");
+        }
+    }
+    for file in ["environment.rs", "profiles.rs", "profiles_templates.rs", "state/profiles.rs", "state/secrets.rs"] {
+        let text = std::fs::read_to_string(src.join(file)).unwrap();
+        for (n, line) in code(&text).iter().enumerate() {
+            assert!(!line.contains(".args") && !line.contains("\"--"), "{file}:{}: profile code touches arguments: {line}", n + 1);
+        }
+    }
+    // The test above reads the real code (a mutant there must show up).
+    assert!(body_of("pub fn spawn_spec_profiled(\n    a,\n) {\n    spec.args.push(x);\n}\n", "spawn_spec_profiled").contains("args"));
+}
+
 #[test]
 fn the_scan_sees_code_and_skips_comments_and_tests() {
     let lines = code("let a = \"--continue\"; // --session-id\n/// --resume\n#[cfg(test)]\nfn helper() { \"--continue\" }\n#[cfg(test)]\nmod t { \"--fork-session\" }");

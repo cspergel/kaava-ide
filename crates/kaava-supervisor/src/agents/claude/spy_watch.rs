@@ -246,7 +246,7 @@ impl Reader {
     /// there would stop Claude moving it (a worktree's exit, gate A5).
     pub fn folders(&self) -> Vec<(PathBuf, Watch)> {
         let project = match &self.lead {
-            Some(t) => t.path().parent().map(Path::to_path_buf),
+            Some(t) => self.watch_set(t.path()).folder,
             None => self.cwd.as_deref().map(|c| self.claude.join("projects").join(folder::encode(c))),
         };
         match project {
@@ -257,8 +257,15 @@ impl Reader {
         }
     }
 
+    /// What Claude's adapter says the Spy may read of the found transcript `transcript`
+    /// (`Adapter::watch_set`, the adapters plan, Task A3).
+    fn watch_set(&self, transcript: &Path) -> crate::agents::WatchSet {
+        use crate::agents::Adapter;
+        super::adapter::CLAUDE.watch_set(&self.claude, &self.conversation, transcript)
+    }
+
     fn subagents(&self) -> Option<PathBuf> {
-        Some(self.lead.as_ref()?.path().parent()?.join(&self.conversation).join("subagents"))
+        self.watch_set(self.lead.as_ref()?.path()).children
     }
 
     /// Whether the lead launched a child whose folder is not there yet.

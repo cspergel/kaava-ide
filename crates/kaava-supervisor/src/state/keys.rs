@@ -98,6 +98,11 @@ impl Keys {
         }
     }
 
+    /// What wraps them (DPAPI, or a test's stand-in): the key store wraps its keys with it too.
+    pub fn wrap(&self) -> &Arc<dyn Wrap> {
+        &self.wrap
+    }
+
     /// The keys that would not unwrap at load, as (id, Windows error code).
     pub fn failed(&self) -> &[(i64, u32)] {
         &self.failed

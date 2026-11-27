@@ -1,0 +1,16 @@
+/* Customize → Profiles (ui/Profiles.tsx, its own chunk): the menu's own classes, plus a few rows
+   of fields. Tokens only. */
+.profiles { width: 560px; max-height: 80vh; overflow-y: auto; }
+.profiles .pf-item { display: flex; flex-direction: column; gap: var(--k-space-2); padding: var(--k-space-3) var(--k-space-5); }
+.profiles .pf-item .hint { color: var(--k-text-muted); font-size: var(--k-fs-sm); overflow-wrap: anywhere; }
+.profiles .pf-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-3); padding: var(--k-space-2) var(--k-space-5); }
+.profiles .pf-var { display: flex; align-items: center; gap: var(--k-space-3); padding: var(--k-space-2) var(--k-space-5); }
+.profiles .pf-var .pf-name { flex: 0 0 210px; font-family: var(--k-font-mono); }
+.profiles .pf-var input { flex: 1 1 auto; min-width: 0; }
+.profiles .pf-key { display: flex; flex: 1 1 auto; align-items: center; gap: var(--k-space-3); min-width: 0; }
+.profiles .pf-key .hint { white-space: nowrap; color: var(--k-text-muted); }
+.profiles .pf-config pre {
+  margin: var(--k-space-2) var(--k-space-5); padding: var(--k-space-3); overflow-x: auto;
+  font: var(--k-fs-sm) / 1.4 var(--k-font-mono); background: var(--k-surface-2); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md);
+}
+.profiles .pf-refused { color: var(--k-text-primary); font-weight: 600; }

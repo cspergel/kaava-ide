@@ -98,7 +98,7 @@ pub fn check(r: &Recipient, rule: Rule) -> Verdict {
     // Waiting is for what passes: a copy that may wait (a held one, or one the client let wait)
     // waits; one that may not is skipped.
     let wait_or_skip = |may: bool, why| if may { Verdict::Hold(why) } else { Verdict::Skip(why) };
-    if r.program != Program::Claude {
+    if !crate::agents::for_program(r.program).is_some_and(|a| a.caps().composer) {
         return Verdict::Skip(R::NotClaude);
     }
     if r.ended {
@@ -151,7 +151,7 @@ pub const ESC: &[u8] = b"\x1b";
 /// Hold doesn't refuse it either: Hold is about Kaava's messages, and Interrupt is the user's own.
 pub fn interrupt(r: &Recipient) -> Verdict {
     use ReceiptReason as R;
-    if r.program != Program::Claude {
+    if !crate::agents::for_program(r.program).is_some_and(|a| a.caps().composer) {
         return Verdict::Skip(R::NotClaude);
     }
     if r.ended {

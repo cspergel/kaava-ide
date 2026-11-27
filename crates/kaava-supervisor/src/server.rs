@@ -168,10 +168,11 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
     let kitty = matches!(host, Some(ConsoleHost::Bundled(_)));
     // The review's marks are rows in `state.db`: offered only with it (the review cards plan, Task 5).
     // So is the timeline (its frames and git points are rows there too).
-    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_TIMELINE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_BINDERS]
+    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_TIMELINE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_BINDERS, kaava_ipc::FEATURE_PROFILES]
         .into_iter()
-        // Project binders are rows in `state.db` too (their plan, PB6).
-        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS)))
+        // Project binders are rows in `state.db` too (their plan, PB6), and so are launch profiles
+        // and the key store (the adapters plan, Task B3).
+        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES)))
         .map(String::from)
         .collect()
 }
@@ -616,15 +617,21 @@ impl Conn {
         let manager = &self.shared.manager;
         match msg {
             ClientMsg::Hello { .. } => bail!("already authenticated"),
-            ClientMsg::Spawn { program, cwd, cols, rows } => {
+            // AP-B hook (lane AP-A's A5, `SpawnAgent { agent, profile, cwd, cols, rows }`): its `agent`
+            // picks the adapter; its `profile` goes through `choose_profile` and
+            // `spawn_spec_profiled` exactly as here, and `spawn_with` takes the `Launch`.
+            ClientMsg::Spawn { program, cwd, cols, rows, profile } => {
                 let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
                 // Building the environment and starting the process block for a while; run them off
                 // the runtime and keep reading this client's messages (its keystrokes) meanwhile.
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
                 tokio::spawn(async move {
                     let spawned = tokio::task::spawn_blocking(move || {
-                        let spec = programs::spawn_spec(program, cwd, cols, rows).map_err(|e| anyhow!(e))?;
-                        manager.spawn(program, spec)
+                        // Its launch profile (the adapters plan, AP7): the one named, else its
+                        // project's default; it changes the environment only.
+                        let chosen = manager.choose_profile(profile.as_deref(), cwd.as_deref())?;
+                        let (spec, keys) = programs::spawn_spec_profiled(program, cwd, cols, rows, chosen.as_ref(), &manager.secrets()).map_err(|e| anyhow!(e))?;
+                        manager.spawn_with(program, spec, crate::profiles::Launch::new(chosen.as_ref(), keys))
                     })
                     .await;
                     drop(guard);
@@ -636,15 +643,16 @@ impl Conn {
                     backlog.send(reply);
                 });
             }
-            ClientMsg::SpawnIsolated { cwd, name, cols, rows } => {
+            ClientMsg::SpawnIsolated { cwd, name, cols, rows, profile } => {
                 let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
                 tokio::spawn(async move {
                     let spawned = tokio::task::spawn_blocking(move || {
                         // A new Claude tab's own spec (the user's environment, Claude's path), in
                         // the project's folder; `spawn_isolated` adds `--worktree <name>`.
-                        let spec = programs::spawn_spec(kaava_ipc::Program::Claude, Some(cwd), cols, rows).map_err(|e| anyhow!(e))?;
-                        manager.spawn_isolated(spec, name.as_deref().unwrap_or_default())
+                        let chosen = manager.choose_profile(profile.as_deref(), Some(&cwd))?;
+                        let (spec, keys) = programs::spawn_spec_profiled(kaava_ipc::Program::Claude, Some(cwd), cols, rows, chosen.as_ref(), &manager.secrets()).map_err(|e| anyhow!(e))?;
+                        manager.spawn_isolated_with(spec, name.as_deref().unwrap_or_default(), crate::profiles::Launch::new(chosen.as_ref(), keys))
                     })
                     .await;
                     drop(guard);
@@ -665,6 +673,19 @@ impl Conn {
                 });
             }
             ClientMsg::IgnoreWorktrees { path, add } => manager.answer_ignore(&path, add)?,
+            // Launch profiles and the key store (the adapters plan, §4; FEATURE_PROFILES): each on the
+            // blocking pool (the state thread, DPAPI), its replies in order. A key's value is in
+            // `SecretSet` only, and dropped (zeroed) once wrapped.
+            ClientMsg::Profiles => self.profiles_reply(|store, used| Ok(vec![crate::profiles::reply(store, used)?]))?,
+            ClientMsg::ProfileSave { profile } => self.profiles_reply(move |store, used| crate::profiles::save(store, profile, used))?,
+            ClientMsg::ProfileDelete { id } => self.profiles_reply(move |store, used| crate::profiles::delete(store, id, used))?,
+            ClientMsg::ProjectProfile { project, profile_id } => self.profiles_reply(move |store, used| crate::profiles::project(store, project, profile_id, used))?,
+            ClientMsg::SecretSet { name, value } => self.profiles_reply(move |store, used| crate::profiles::secret_set(store, name, value, used))?,
+            ClientMsg::SecretDelete { id } => self.profiles_reply(move |store, used| crate::profiles::secret_delete(store, id, used))?,
+            ClientMsg::ProfileTemplates => {
+                let _ = self.backlog.send(ServerMsg::ProfileTemplates { templates: crate::profiles_templates::wire() });
+            }
+            ClientMsg::ProfileFolder { profile_id, template_id } => self.profiles_reply(move |store, used| crate::profiles::folder(store, profile_id, template_id, used))?,
             ClientMsg::List => {
                 let sessions = if self.state_client { manager.list_with_restored() } else { manager.list() };
                 self.backlog.send(ServerMsg::Sessions { sessions });
@@ -747,13 +768,13 @@ impl Conn {
                     });
                 });
             }
-            ClientMsg::ResumeAgent { session_id, mode, folder } => {
+            ClientMsg::ResumeAgent { session_id, mode, folder, profile } => {
                 let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
                 tokio::spawn(async move {
                     // The checks run again here, under the spawn's own guard (a writer may have
                     // started since the check).
-                    let reply = tokio::task::spawn_blocking(move || manager.resume_agent(session_id, mode, folder)).await;
+                    let reply = tokio::task::spawn_blocking(move || manager.resume_agent(session_id, mode, folder, profile)).await;
                     drop(guard);
                     backlog.send(match reply {
                         Ok(Ok(m)) => m,
@@ -836,8 +857,10 @@ impl Conn {
                     let reopened = tokio::task::spawn_blocking(move || {
                         // Its own folder, or the profile folder if that is gone.
                         let cwd = manager.restored_cwd(session_id).filter(|c| std::path::Path::new(c).is_dir());
-                        let spec = programs::spawn_spec(kaava_ipc::Program::Shell, cwd, 80, 24).map_err(|e| anyhow!(e))?;
-                        manager.reopen(session_id, spec)
+                        // Its profile again, by id (the adapters plan, §2.4); refused if it is gone.
+                        let profile = manager.tab_profile(session_id).map_err(|name| anyhow!("its profile {name} is gone: start a new tab instead"))?;
+                        let (spec, keys) = programs::spawn_spec_profiled(kaava_ipc::Program::Shell, cwd, 80, 24, profile.as_ref(), &manager.secrets()).map_err(|e| anyhow!(e))?;
+                        manager.reopen_with(session_id, spec, crate::profiles::Launch::new(profile.as_ref(), keys))
                     })
                     .await;
                     drop(guard);
@@ -1062,6 +1085,25 @@ impl Conn {
     /// The state database, for a persistence message: an error if it is not open.
     fn store(&self) -> Result<&Arc<crate::state::Store>> {
         self.shared.manager.store().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))
+    }
+
+    /// Runs a `profiles` message's work on the blocking pool (it waits for the state thread, and
+    /// DPAPI) and sends its replies in order. Refused without `state.db`.
+    fn profiles_reply(&self, work: impl FnOnce(&Arc<crate::state::Store>, &std::collections::HashMap<String, u32>) -> Result<Vec<ServerMsg>> + Send + 'static) -> Result<()> {
+        let store = Arc::clone(self.store()?);
+        let (manager, backlog) = (Arc::clone(&self.shared.manager), Arc::clone(&self.backlog));
+        tokio::spawn(async move {
+            let done = tokio::task::spawn_blocking(move || work(&store, &manager.profile_use())).await;
+            let replies = match done {
+                Ok(Ok(replies)) => replies,
+                Ok(Err(e)) => vec![ServerMsg::Error { message: format!("profiles: {e:#}") }],
+                Err(e) => vec![ServerMsg::Error { message: format!("profiles: {e}") }],
+            };
+            for m in replies {
+                backlog.send(m);
+            }
+        });
+        Ok(())
     }
 
     /// The binders' hub (project binders: only with `state.db`).
@@ -1312,7 +1354,7 @@ mod tests {
     /// A lane of live session `id` in `backlog`, starting with its `Attached` and empty replay.
     fn opened(backlog: &Backlog, id: u32) -> Arc<Lane> {
         let lane = Lane::new(u64::from(id), id);
-        let info = SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None };
+        let info = SessionInfo { session_id: id, title: format!("S{id:02}"), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None };
         backlog.open(&lane, info, 0, encode_output(id, b""));
         lane
     }
@@ -1373,8 +1415,8 @@ mod tests {
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles"]);
     }
 
     #[test]

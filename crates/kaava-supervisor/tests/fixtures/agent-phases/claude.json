@@ -1,0 +1,32 @@
+{
+  "agent": "claude",
+  "source": "docs/research/2026-11-24-claude-terminal-signals.md (Claude Code 2.1.330): working while the title starts with a spinner glyph and a space (anything but a letter, a digit, a space or U+2733); otherwise waiting while the cursor is hidden; otherwise idle. Read by tests/agent_phases.rs (the supervisor's Adapter::phase) and apps/desktop/src/state/agents.test.ts (the desktop's classify): gate P7.",
+  "phases": "working | waiting (the supervisor's NeedsYou) | idle | unknown (the supervisor's None)",
+  "cases": [
+    { "name": "a braille spinner, the cursor hidden mid-turn", "title": "⠐ Fix the lint", "cursor_hidden": true, "phase": "working" },
+    { "name": "a braille spinner", "title": "⠂ Fix the lint", "cursor_hidden": false, "phase": "working" },
+    { "name": "a half-circle spinner", "title": "◐ Fix", "cursor_hidden": false, "phase": "working" },
+    { "name": "the other half-circle", "title": "◑ Fix", "cursor_hidden": false, "phase": "working" },
+    { "name": "an emoji is a glyph too", "title": "🔥 hot", "cursor_hidden": false, "phase": "working" },
+    { "name": "idle at the prompt", "title": "✳ Fix the lint", "cursor_hidden": false, "phase": "idle" },
+    { "name": "a permission or a question", "title": "✳ Fix the lint", "cursor_hidden": true, "phase": "waiting" },
+    { "name": "Claude's own name, before a topic", "title": "Claude Code", "cursor_hidden": false, "phase": "idle" },
+    { "name": "the trust dialog: a plain title, the cursor hidden", "title": "Claude Code", "cursor_hidden": true, "phase": "waiting" },
+    { "name": "a spinner needs its space", "title": "◐Fix", "cursor_hidden": false, "phase": "idle" },
+    { "name": "a glyph alone", "title": "◐", "cursor_hidden": false, "phase": "idle" },
+    { "name": "a leading space is no spinner", "title": " ⠐ Fix", "cursor_hidden": false, "phase": "idle" },
+    { "name": "a digit is no spinner", "title": "1 task", "cursor_hidden": false, "phase": "idle" },
+    { "name": "an empty title", "title": "", "cursor_hidden": false, "phase": "idle" },
+    { "name": "an empty title, the cursor hidden", "title": "", "cursor_hidden": true, "phase": "waiting" },
+    { "name": "nothing said yet", "title": null, "cursor_hidden": null, "phase": "unknown" }
+  ],
+  "known_drift": [
+    {
+      "name": "no title yet, the cursor known: the supervisor waits for a title (None: the composer's Starting), the desktop reads the cursor alone. Found by this fixture (Task A5), kept as it is (Part A changes no behaviour); a later task picks one rule.",
+      "cases": [
+        { "title": null, "cursor_hidden": true, "rust": "unknown", "ts": "waiting" },
+        { "title": null, "cursor_hidden": false, "rust": "unknown", "ts": "idle" }
+      ]
+    }
+  ]
+}

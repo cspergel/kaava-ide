@@ -278,22 +278,67 @@ As the radar plan (§5): scratch state and agent homes (`KAAVA_TEST=1`, `KAAVA_C
 **Tests:** P10; a shell session's phase is `None` (today it runs Claude's rule: a shell whose title starts with a glyph and a space would read as Working. A changed behaviour, called out: it fixes a latent false Working); E14 unchanged.
 **Mutants:** a shell given Claude's rule; `resolve` returning the `.cmd` shim. **1.5 h.**
 
+**As built (A1, lane AP-A):**
+- `agents/mod.rs`: the `Adapter` trait (`id`, `label`, `program`, `caps`, `resolve`, `home`, `phase`; A2–A4 add the rest), `Caps` (with `UsageKind`, `LeadWords`), `Launch { exe, args, warning }`, `Phase` (moved here from `timeline::capture`, which re-exports it, so every `timeline::capture::Phase` path still holds), the registry `ADAPTERS` (Claude only), `adapter(id)`, `for_program(Program)` (none for a shell), `phase(program, facts)`, and `guard_home` (Claude's `allowed`, shared; `claude/mod.rs` keeps it under its old name).
+- `agents/claude/adapter.rs`: `Claude` / `CLAUDE`, delegating: `resolve` → `programs::claude_program` (unmoved, now `pub(crate)`: AP-B edits `programs.rs` too, so nothing moved out of it), `home` → `claude_dir`, `phase` → Claude's title/cursor rule, moved from `timeline::capture::phase` with its test (`the_phase_is_read_as_the_desktop_reads_it`, body unchanged).
+- `programs::spawn_spec`: an agent's arm calls `for_program(program)?.resolve(env)`; a shell is unchanged.
+- `session.rs`: the four phase reads (the timeline's trigger, the composer's `recipient`, `spinning`, Isolate's idle) go through `agents::phase(program, facts)`; the two tab labels through `Adapter::label`.
+- **The one behaviour change, tested:** `a_shell_tab_keeping_a_timeline_has_no_turns_and_no_needs_you` (session.rs): a shell tab whose project keeps shells' timelines, titled `⠐ build` then `✳ build` with its cursor hidden, takes **no** frame for either (it took a turn end and a Needs you before), while its prompt and exit frames are still taken; the same bytes in a Claude tab still take both. `a_claude_tab_gets_claudes_rule_and_a_shell_none` is the unit half.
+- **Mutants (run by hand, each killed):** a shell given Claude's rule (`agents::phase` asking `ADAPTERS[0]` whatever the program): both tests above fail; `resolve_claude` handing back `claude.cmd` instead of the exe it wraps: `resolve_sees_through_the_npm_shim_and_adds_no_argument` and `npm_shim_resolves_to_the_native_exe_it_wraps` fail.
+
 #### Task A2: Neutral records and the tailer split
 **Files:** `agents/record.rs` (events), `agents/tail.rs` (the tailer from `claude/tail.rs`), `agents/claude/records.rs` (Claude's parser), `agents/clock.rs`, `agents/transcript.rs`; `spy.rs`, `checks.rs`, `receipts.rs`, `brief.rs`, `radar`, `usage/reader.rs` read neutral events.
 **Tests:** `agents_record_compat.rs`: every fixture under `tests/fixtures/` parsed old and new, byte-identical events; all Spy, radar, receipts, brief and usage tests unchanged.
 **Mutants:** an event dropped in the mapping; a `FileEdit` cwd lost. **2 h.**
 
+**As built (A2, lane AP-A):**
+- `agents/record.rs`: the neutral vocabulary, moved from `claude/tail.rs` unchanged: `Event` (as today's: `ToolUse`, `ToolResult`, `TaskNotification`, `Compacted`, one to one; the plan's fuller list waits for a second parser to need it), `AgentCall`, `Todos`, `FileEdit`, `Prompt`, `prompt_hash`, `Batch`, `cap_line`, `TARGET_CAP`.
+- `agents/tail.rs`: the neutral tailer (`Tail`: offsets, read then close, `\n` only, a torn line held, identity, the first-read cap, its counters), with a `RecordParser` trait (`line(file, line, out) -> Parsed`, `restart()`); `Tail::with_parser`. `open_shared`, `file_identity`.
+- `agents/claude/records.rs`: Claude's parser, moved unchanged (`NEEDLES`, `PROMPT_NEEDLES`, `EDIT_TOOLS`, `wanted`, `events`, `file_edits`, `prompts`, `runs`, `parse_record`); `ClaudeRecords` holds what a file's lines carry (its conversation, the last `cwd`, open shell calls). `Tail::new(path, session)` is defined here: a tail with Claude's parser, so every existing caller and test keeps its call.
+- `agents/clock.rs`, `agents/transcript.rs`: moved (`git mv`) from `claude/`, unchanged; `claude/mod.rs` re-exports both by their old paths.
+- `claude/tail.rs` is now only re-exports (every `agents::claude::tail::…` name still resolves) plus its own tests, unchanged. `spy.rs`, `receipts.rs`, `checks.rs` and `usage/reader.rs` import the neutral modules.
+- The trait gains `transcript(home, conv, cwd)` and `records(conv)`; the brief finds its transcript through the session's adapter (none for a shell, as before: a shell has no link).
+- **P10's compat test:** `tests/agents_record_compat.rs` against `tests/fixtures/agent-records/claude.golden.txt`, written by the same test from the code **before** the split (`KAAVA_BLESS_RECORDS=1`): for every `.jsonl` fixture, the free functions' output and a `Tail`'s batches (whole, and in two appends cut mid-line), counters included. Byte-identical after the split.
+- **Mutants (each killed):** the `Compacted` event dropped (compat: line 402 differs); a `file-history-delta`'s `cwd` lost (line 403); the tailer not forwarding a restart to its parser: survived every existing test (a gap from before the split), so `agents::tail::tests::the_parser_gets_whole_lines_and_each_restart` was added and kills it.
+- Not done here: `usage/*` still reads Claude's `usage::record::Record` in `Batch::usage` (the `UsageSource` per adapter is §2.7's, Part C).
+
 #### Task A3: The `Linker` and the Spy's watch set
 **Files:** `agents/link.rs` (trait), `agents/claude/watch.rs` (`PidWatch` implements it), `session.rs` `LinkHub` (a linker per adapter in use, created at that adapter's first tab), `agents/spy_watch.rs` (neutral hub) and `Adapter::watch_set` for Claude.
 **Tests:** L1–L18 and S1–S15 unchanged; A2 (idle) unchanged; no linker exists with no agent tab (a counter). **1.5 h.**
+
+**As built (A3, lane AP-A):**
+- `agents/link.rs`: `Linker` (`track(tab, home, known)`, `untrack`, `on_status`, `reads`, `stop`), `TabProcess { id, pid, proc_start, spawned }`, and the neutral `Change`, `Report`, `AtPrompt`, `OnStatus` (moved from `claude/link.rs` and `claude/watch.rs`, which re-export them). The trait's shape follows `PidWatch` as built (a linker with its own thread, woken by its own watch), not §2.2's `on_change`/`deadline` sketch: driving every linker from the hub's thread would have changed how Claude's links are timed, which Part A must not.
+- `claude/watch.rs`: `Arc<PidWatch>` implements `Linker`; the `Link::new` / `Link::linked` choice (L7, a Resume linked from the start) moved into its `track`, unchanged.
+- `Adapter::linker(report, at_prompt)` (Claude's makes a `PidWatch`) and `Adapter::watch_set(home, conv, transcript) -> WatchSet { folder, children }` (Claude's: the transcript's project folder and `<id>/subagents/`). The Spy's `Reader` takes its watched folder and its children's folder from Claude's `watch_set`.
+- `session.rs` `LinkHub`: no `PidWatch` field; a list of linkers, one per adapter, made by `LinkHub::linker(agent)` at that adapter's first linked tab (its statuses wired to the Spy and the radar as before). `spawn_linked` follows a tab whose adapter has `caps.link` (Claude), its folder from `Adapter::home`. Exit, `Drop` and `pid_file_reads` go over the linkers made. `SessionManager::linkers()` counts them.
+- **Not moved:** `SpyHub`, its debounce and coalescing, and `classify` stay in `claude/spy_watch.rs`. Splitting them before a second record source exists would be a move with nothing to check it against; C3 does it with Codex's rollouts beside Claude's.
+- **Tests:** `tests/agents_linkers.rs` (an in-process supervisor, the fake Claude): no linker and no pid-file read before any tab and with a shell tab; the first Claude tab makes one and links; a second shares it. `the_watch_set_is_the_project_folder_and_the_conversations_subagents` (adapter.rs).
+- **Mutants (each killed):** a linker made at the hub's start (`a linker before any tab`); a linker per tab (`a second linker for the same adapter`); Claude's children folder without the conversation's id (the unit test, and `claude_spy_e2e::the_spy_live`).
 
 #### Task A4: Resume, isolate and the parity guard per adapter
 **Files:** `agents/claude/resume.rs`, `worktree.rs` behind `resume_args`, `resume_check`, `isolate_args`; `repo/isolate_preflight.rs` (N13 and the `.gitignore` consent, moved); `tests/parity_agents.rs` (from `parity_claude.rs`: a table of each adapter's allowed flags and their one module).
 **Tests:** E13, E14, X7 unchanged; the guard fails on a `--last` or `latest` anywhere. **1 h.**
 
+**As built (A4, lane AP-A):**
+- `agents/mod.rs`: `ResumeMode`, `ResumeCtx { link_cwd, start_cwd, alive }`, `ResumeRefused`, `ResumeChecked` (moved from `claude/resume.rs`, which re-exports them as `Mode`, `Refused`, `Checked`), and the trait's `resume_args(mode, conv)`, `resume_check(home, conv, ctx)`, `isolate_args(name)`. Claude's delegate to `resume::args`, `resume::check` and `worktree::args`, which stay the **only** builders of `--resume`, `--fork-session` and `--worktree`.
+- `session.rs`: Resume, Fork and Choose build their argv and run their checks through `SessionManager::resumer(id)`: the tab's adapter if it resumes, else the first that does (a shell's Choose conversation… still opens Claude's picker, as before). An isolated session's flag comes from its adapter's `isolate_args`.
+- `repo/isolate_preflight.rs`: N13's neutral checks (`is_network`, `synced`), moved from `worktree.rs` unchanged; `worktree.rs` imports them, so its tests are untouched. The `.gitignore` consent stays in `worktree.rs`: its rule names Claude's own folder (`.claude/worktrees/`).
+- `tests/parity_agents.rs`, beside `parity_claude.rs` (kept, unchanged): a table of each adapter's flags and the one module that may build each; `--continue`, `--last`, `--all`, `"latest"` and `--session-id` in no code; every adapter in `ADAPTERS` must have a row, and what its `resume_args`/`isolate_args` build at run time must be only its row's flags. A self-test shows the scan catches a `--last`, a `latest` and a stray flag, and skips comments, names and tests.
+- **Mutants (each killed by `parity_agents.rs`; `parity_claude.rs` passed both):** Claude's `resume_args` appending a `--last` assembled at run time (`format!("--{}", "last")`, no literal to scan): `every_adapter_has_its_row_and_builds_only_its_rows_flags`; a `"latest"` literal in `programs.rs`: the source scan.
+- `the_seams_resume_and_isolate_flags_are_exactly_claudes` (adapter.rs) pins the seam's argv to E13's and X7's.
+
 #### Task A5: Capabilities on every surface, and the shared phase fixture
 **Files:** `compose.rs`, `radar/isolate.rs`, `review/mod.rs`, `timeline/store.rs` read `caps`; `kaava-ipc` `FEATURE_AGENTS`, `Agents`, `SessionInfo.agent`; `apps/desktop/src/state/agents.ts` (caps, `detect` by `agent`), `protocol.ts`; `tests/fixtures/agent-phases/claude.json` (from the signals research's cases), read by `agent_phases.rs` and `agents.test.ts`.
 **Tests:** P7, P11; the composer's and Interrupt's matrices unchanged. **1.5 h.**
+
+**As built (A5, lane AP-A):**
+- **Caps on the supervisor's surfaces:** `compose::check` and `compose::interrupt` ask `caps.composer` (the refusal keeps its wire name, `not_claude`); `radar::isolate::check` asks `caps.isolate`; `review::spy_changed` asks `caps.transcript`; `timeline::store::project_keeps` reads the agents' column for any adapter's tab. Each gives exactly what the `Program::Claude` test gave, since Claude is the only adapter.
+- **The shared fixture (P7):** `tests/fixtures/agent-phases/claude.json` (16 cases from the signals research's rule: each spinner form, the idle glyph, a permission, the trust dialog, no space, a lone glyph, a leading space, a digit, an empty title, nothing said), read by `tests/agent_phases.rs` (every adapter in `ADAPTERS` must have its file; `Adapter::phase` gives each case) and `apps/desktop/src/state/agents.test.ts` (each desktop adapter's `classify` gives the same).
+- **A drift the fixture found, kept as it is** (its `known_drift`, each side held to its own answer): with **no title yet but the cursor known**, the supervisor says nothing (`None`: the composer's Starting), while the desktop reads the cursor alone (`waiting` or `idle`). Part A changes no behaviour, so neither rule moved; picking one is a later task's (it would change what a fresh Claude tab shows before its first title).
+- **The desktop:** `AgentAdapter.caps` (`AgentCaps`: link, transcript, children, composer, isolate), set on `CLAUDE`, and `capsOf(program)`. The desktop's own Claude-only checks (`program === 'claude'` in Rail, ReviewCard, ReviewSlot, compose, main) are left as they are: with one adapter they are the same test, and each change costs main-bundle bytes (0.6 KB of headroom). C6 moves them to `capsOf` when a second adapter makes the difference visible. Main JS 179.36 / 180 KB.
+- **Not built here, on purpose: `FEATURE_AGENTS`, `ClientMsg::Agents`, `SessionInfo.agent`.** `features()`'s exact list is asserted by existing tests (`server.rs`, `server_e2e.rs`), and every `SessionInfo { .. }` literal in the tests would need the new field: both would change existing tests beyond imports, which Part A's bar forbids, and with Claude the only adapter neither says anything a client can't already tell from `program`. They come with C6 (or B3's `SpawnAgent`), with their fixtures and the v1-client test (P11).
+- **A `cargo mutants` pass over the seam** (`agents/mod.rs` and `agents/claude/adapter.rs`, binders' `NoHome` left out; tests: the lib's, `parity_agents`, `parity_claude`, `agent_phases`, `agents_linkers`, `agents_record_compat`): 49 mutants, 35 caught, 12 unviable, 2 missed, both `Claude::transcript` (`None`, `Some("")`), reached by those tests only through the brief's e2e. `the_seams_transcript_is_found_by_its_id` was added and kills both.
+- **Mutants (each killed):** Claude's `caps.composer` false (5 of the composer's matrix tests fail); `caps.isolate` false (Isolate's check test); the idle glyph `✳` read as a spinner in the Rust rule (`agent_phases.rs`: "idle at the prompt") and in the desktop's `SPINNER_TITLE` (`agents.test.ts`: the same case).
 
 ### Part B: Launch profiles and the key store
 
@@ -302,22 +347,248 @@ As the radar plan (§5): scratch state and agent homes (`KAAVA_TEST=1`, `KAAVA_C
 **Tests:** the default profile returns the block unchanged (P2); set, unset, case-insensitive names; refused names; a secret reference without its secret refuses the spawn with the profile's name ("OpenRouter's key is missing"), never starts the agent without it.
 **Mutants:** `set` appended instead of replacing (two `Path`-like entries); `unset` ignored; the default profile adding `TERM_PROGRAM` twice. **1.25 h.**
 
+**As built (B1, lane AP-B):**
+- **The model** is `kaava_ipc::profiles::Profile { id, name, agent, set: [ProfileVar { name, value? , secret_id? }], unset, used_by, overridden }` (the wire's and the store's), with `YOUR_ENVIRONMENT = "default"` meaning no profile. `agent` is one of `claude`, `codex`, `qwen`, `opencode`, `shell`; it picks warnings and templates only, and any tab may use any profile.
+- **The merge**, `environment::apply(user, Option<&Profile>, &dyn Unseal) -> Applied { env, secrets }`, is pure apart from the `Unseal`:
+  - `None` returns the block untouched.
+  - Every key is unsealed first, so a refused spawn merges nothing. A key that does not unseal refuses the spawn with "OpenRouter's key is missing" or "… can't be read on this sign-in". The agent is never started without it.
+  - Then a user entry is removed if its name, compared without case, is unset or set, and the set entries are appended. A replaced user value is zeroed.
+- **`SecretValue`** zeroes itself on drop, and its `Debug` shows nothing. `zero_env` zeroes an environment's values in place, through `OsString::into_encoded_bytes`, so no copy is made.
+- **`environment::validate`** checks a profile:
+  - a Windows name of 1 to 128 bytes, with no `=`, no control character and no space at either end;
+  - no name twice, compared without case, and no name both set and removed;
+  - each variable has a value or a key, not both, and a value has no NUL and is at most 8 KB;
+  - at most 64 variables;
+  - the reserved names: `PATH`, `PATHEXT`, `SystemRoot`, `ComSpec`, `USERPROFILE`, `TEMP`, `TMP`; also `TERM_PROGRAM`, `TERM_PROGRAM_VERSION` and `COLORTERM`, which `pty.rs` sets; and `KAAVA_*`, which picks the programs a tab runs;
+  - AC §3.1: an `ANTHROPIC_BASE_URL` whose host is not `anthropic.com` or a host under it is refused (`sign_in_to_host`) unless `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` is set too.
+
+  A refusal names variables, never a value.
+- **`programs::spawn_spec_profiled`** (and `resume_spec_profiled`) resolves the program from the user's own environment, then applies the profile. A profile never changes which program starts, its arguments or its folder. `spawn_spec` is this with no profile, so E14 is unchanged.
+- **The store** is migration `0008_profiles.sql` (step 7):
+  - `profiles(id, name, agent, set_json, unset_json, created_at, updated_at)`;
+  - `project_profiles(project, profile_id → profiles ON DELETE CASCADE)`, keyed by the folder as `projects.path` is;
+  - `sessions.profile_id` and `profile_name`, with no foreign key, so a deleted profile's tabs still name it.
+
+  `state/profiles.rs` holds `list`, `get`, `save` (a new UUID for an empty id; at most 64 profiles), `delete`, `project_default`, `set_project_default`, `project_defaults`, `session_profile` and `session_profile_of`.
+- **Tests:** the default returns the block unchanged; set, unset, case and a second spelling; a name added; a missing key and an unreadable key refuse; zeroing; validation and its limits, at the limit and one past; the sign-in rule over six hosts; the profiled spec against the spec built before any profile code; the store's round trip, its bound and the cascade.
+- **Mutants, all killed:**
+  - `set` appended instead of replacing;
+  - `unset` ignored;
+  - the default profile adding `TERM_PROGRAM`;
+  - a missing key starting the agent without it;
+  - names compared with case;
+  - reserved names allowed;
+  - the sign-in rule off;
+  - Anthropic's host matched by "contains";
+  - the profiled spec adding an argument. This one first **survived**: the test compared against `spawn_spec`, which runs the same code. It now compares against the spec built before any profile code;
+  - the cascade dropped.
+
 #### Task B2: The key store and the redactor
 **Files:** `state/secrets.rs`, `state/redact.rs`; the snapshot saver, `timeline/store.rs`, the brief and the log writer pass through the redactor; `pty.rs` zeroes the block after the spawn.
 **Tests:** P4, P12; a secret survives a relaunch and a day-key expiry; a second Windows profile (the counting `Wrap` failing to unwrap) gives "the key can't be read on this sign-in" and refuses the spawn.
 **Mutants:** one shared entropy; a log line before redaction; the block not zeroed; a value in `SecretInfo`. **2 h.**
 
+**As built (B2, lane AP-B):**
+- **`state/secrets.rs`**, migration `0009_secrets.sql` (step 8): `secrets(id INTEGER PRIMARY KEY AUTOINCREMENT, name, wrapped, set_at, used_at)`.
+  - The id is never reused: a profile names a key by its id.
+  - `set` inserts the row first for its id, then wraps with `Wrap::protect(value, "kaava-secret-v1:<id>", DPAPI_FLAGS)`, all in one transaction. It refuses an empty or over-long name, a value of 0 bytes, over 4 096 bytes or with a NUL, and a 65th key. A refusal never quotes the value.
+  - `unseal` answers a `SecretValue` and sets `used_at`. It reads a missing row as `Missing`, and a DPAPI refusal or non-UTF-8 as `Unreadable`, which a spawn turns into "… can't be read on this sign-in". DPAPI's buffer is zeroed by `seal::take`, the copy here by `zero_bytes`.
+  - The `Wrap` is the day keys' own (`Keys::wrap`, `Db::wrap`), so tests use the same counting stand-in.
+- **`state/redact.rs`, the redactor:**
+  - It holds the keys of live tabs. `hold` answers a token, `release(token)` lets go and zeroes the forms.
+  - Each key is looked for in three forms: UTF-8, its JSON-string form when that differs, and UTF-16LE.
+  - A key is masked char for char with `•`, so a masked screen keeps its columns and a frame's runs their widths.
+  - Keys under 8 bytes are not looked for.
+  - With nothing held, a check is one atomic load and borrows its input.
+- **What passes through the redactor:**
+  - `Db::seal`, for every sealed kind: titles, command lines, labels, briefs and plan versions;
+  - `snapshots::store`, before compression;
+  - `timeline::frame::seal`, run by run, before encoding;
+  - the log. `redact::LogFilter`, installed by `main` for `run`, swaps stderr (the launcher's `supervisor.log`) for a pipe. One thread reads it and writes each line to the file with keys masked; it blocks in `ReadFile` while nothing is logged. Dropping the guard puts the file back and waits, bounded at 2 s, for the last lines.
+- **Zeroing:**
+  - `conpty::spawn` zeroes the environment block right after `CreateProcessW`, whether it worked or not. A test hook, `conpty::BLOCKS_ZEROED`, counts each block that reads all zero afterwards.
+  - `Command` and `SpawnSpec` zero their environments' values on drop, so a SpawnSpec field can no longer be moved out (two tests now clone).
+- **Tests:**
+  - DPAPI flags exactly `CRYPTPROTECT_UI_FORBIDDEN`, and the entropy per id, seen through the counting `Wrap`;
+  - a real DPAPI round trip; a wrapped key moved to another id reads as `Unreadable`;
+  - another sign-in (the counting `Wrap` refusing) reads as `Unreadable`, a deleted key as `Missing`;
+  - the key is in neither `state.db` nor its `-wal` (UTF-8 and UTF-16LE), and an id is never reused;
+  - the limits, at the limit and one past;
+  - a key survives a relaunch and 30 days of expiry;
+  - every form masked until release, and the masking keeps the JSON valid;
+  - two tabs' keys held apart; 7 and 8 bytes;
+  - the log pump over a real pipe into a real file, with a key split across two writes;
+  - a saved screen (also audited), a frame (its widths kept), a brief and a title, each masked while held and stored as they are once released;
+  - the block zeroed and the child still getting its variable (`pty_session.rs`).
+- **Mutants, all killed:**
+  - one shared entropy;
+  - a log line written before redaction;
+  - the block not zeroed;
+  - a screen, a frame, or the seal itself (brief, title) unmasked;
+  - `release` keeping the key;
+  - `MIN_LEN` off by one;
+  - an unreadable key read as missing;
+  - a value one byte too long accepted;
+  - no JSON form;
+  - a fixed mask instead of char for char;
+  - `AUTOINCREMENT` dropped, so an id comes back;
+  - B1's surviving mutant again, killed now.
+
+  "A value in `SecretInfo`" is B3's, a schema test over the wire types.
+- **Not yet:** nothing holds a key until B3 starts tabs with profiles. B3's e2e test runs the whole of P4 and P5.
+
 #### Task B3: The `profiles` messages, `SpawnAgent` and Resume's profile
 **Files:** `kaava-ipc` (`FEATURE_PROFILES`, the messages, fixtures, contract tests), `server.rs`, `session.rs` (a tab's `profile_id` in its row; Resume and Fork reuse it; a deleted profile refuses).
 **Tests:** P5; the contract tests both ways; the v1 client. **1 h.**
+
+**As built (B3, lane AP-B):**
+- **The wire**, behind `FEATURE_PROFILES` (listed only with `state.db`):
+  - Client messages:
+    - `profiles`;
+    - `profile_save { profile }`, answered by `profile_saved { id }` then `profiles`, or by `profile_refused { reason, message }`;
+    - `profile_delete { id }` and `project_profile { project, profile_id? }`;
+    - `secret_set { name, value }`, answered by `secret_saved { secret }` then `profiles`. `value` is `SecretText`: `Debug` shows `SecretText(..)`, and it is zeroed on drop;
+    - `secret_delete { id }`;
+    - `profile_templates`;
+    - `profile_folder { profile_id, template_id }`, answered by `profile_folder_made { profile_id, path }`.
+  - `profiles` carries `{ profiles, project_defaults, secrets }`. The plan's separate `secrets` reply is folded into it, so every change answers with one whole state.
+  - Fields added, all optional: `profile` on `spawn`, `spawn_isolated` and `resume_agent`; `SessionInfo.profile: { id, name }`.
+  - A new refusal: `ResumeRefusal::ProfileGone`. It is sent only for a tab that started with a profile, so a client that knows no profiles never sees it.
+  - Fixtures are in `fixtures/profiles_msgs.json` (13 client, 8 server), tested both ways in `profiles_contract.rs`.
+  - The contract tests also check P12's schema (`SecretInfo` has exactly four fields; no server fixture holds a value or the fixture key; `SecretText`'s `Debug`), and a v1 client: `profile` is ignored, and a spawn without it serializes as before.
+- **Spawn path** (`crate::profiles`, `server.rs`, `session.rs`):
+  - `choose(choice, cwd)` picks the tab's profile. `"default"` means Your environment; an id names a profile, and an unknown id is refused, never silently none; absent means the project's default for that folder.
+  - `spawn_spec_profiled(…, &StoreSecrets)` unseals each key on the state thread for that spawn only.
+  - `spawn_with`, `spawn_isolated_with` and `reopen_with` take a `Launch { profile, keys }`. `spawn_linked` holds the keys in the redactor before the process starts and records the tab's `profile_id` and `profile_name`.
+  - `record_exit` releases the hold with a `store.submit` queued after the last screen and frame are sealed. A spawn that fails to start releases it at once.
+  - **The marked hook:** `server.rs`'s `Spawn` arm is the place lane AP-A's `SpawnAgent { agent, profile }` goes. It runs the same `choose_profile`, `spawn_spec_profiled` and `spawn_with`.
+- **Resume, Fork and Isolate reuse the tab's profile (AP7).** If the profile has been deleted:
+  - `resume_check` and `resume_agent` answer `profile_gone`;
+  - `resume_agent { profile }` resumes with the user's choice;
+  - Isolate is refused with an error naming the profile.
+- **Restored tabs:** a restored tab gets its profile back from its row. Reopen continues a shell with its profile again, by id, and refuses if the profile is gone.
+- **Briefs:** a brief (`masked_brief`) is masked with the live keys plus its own tab's profile keys, unsealed again, since an ended tab holds none. That covers a key the agent printed into its own transcript.
+- **The settings warning (Q13):** `profiles` lists, per Claude profile, `overridden`: the names the profile sets that the user's Claude `settings.json` also sets in its `env` block.
+  - It reads the file Claude would use with that profile: its own `CLAUDE_CONFIG_DIR` if it sets one, else `claude_dir`, which is test-guarded.
+  - It parses the `env` object's keys only, from a file of at most 64 KiB, and writes nothing.
+- **Parity:** `parity_claude.rs` gains a test that `spawn_spec_profiled` resolves the user's spec before `environment::apply` and that no profile module touches an argument. The e2e test checks the live argv.
+- **`profiles_e2e.rs`** (the fake Claude with a new `env-dump` sidecar and a `say-env` command; real PowerShell for shells):
+  - **P5:**
+    - three Claude tabs (profile A with the marker key, profile B, none): the key reaches only A;
+    - A's and B's environment names are exactly the user's (tab D's) plus their own diff;
+    - Your environment hashes the same as no profile;
+    - a project's default applies, and Your environment overrides it;
+    - Resume reuses A's profile, `--resume` with no `--continue`;
+    - after a delete, `resume_check` and `resume_agent` refuse `profile_gone`, and `profile: "default"` resumes without the key;
+    - a shell continued after a relaunch has its profile, and so its key, again.
+  - **P2:** each profiled tab's argv is `[claude]`.
+  - **P4:** the marker is printed by the fake Claude, by a shell, and said into the agent's own transcript. It is then found in none of these, as UTF-8, UTF-16LE or base64: `state.db`, `-wal`, `-shm` and `supervisor.log`; every saved screen, timeline frame and kept brief, unsealed through the library; any reply after `secret_set`; the brief sent, both live and after the tab ended. This held through a relaunch. The masked text is seen (`the token is •…`, `before •…`, `after •…`), so the scan has something to look at.
+- **Mutants, all killed:**
+  - Resume ignoring the tab's profile;
+  - a deleted profile resuming silently;
+  - Your environment not honoured;
+  - the redactor never holding a tab's keys;
+  - keys released before the last save;
+  - the brief not masked;
+  - a continued shell without its profile;
+  - a restored tab forgetting its profile;
+  - the project default ignored;
+  - a key in a `Debug`;
+  - a profile adding an argument (parity);
+  - one profile applied to every tab.
 
 #### Task B4: The UI: Customize → Profiles, the New tab menu, the chip
 **Files:** `apps/desktop/src/ui/Profiles.tsx` (lazy), `ui/Customize.tsx`, the new-tab menu (`launchers` per adapter and profile), the tab chip and tooltip, the project's default.
 **Tests:** a secret field never re-renders a value (it shows "set · 26 Nov"); the diff preview; P1's bundle sizes. **2 h.**
 
+**As built (B4, lane AP-B):**
+- **Customize → Profiles…** is shown only when the welcome lists `profiles`. It opens `ui/Profiles.tsx`, a lazy chunk of **3.3 KB** gzip, with `profiles.css?inline` through `adoptCss`. It handles its own messages: main.ts hands it every control message its own parse doesn't know, as for binders.
+- **The sheet:**
+  - "Your environment · default · adds nothing" comes first, then each profile with its agent, its diff, "used by N tabs" and the Claude settings warning;
+  - each profile has **New tab** (a Claude tab, or a shell for a `shell` profile), **Edit**, and **Default here** for the shown project;
+  - **New from template** lists DeepSeek first, with "waits for Codex CLI" where it applies, then an empty profile.
+- **The editor:**
+  - name, agent, variables and removals, and the diff preview (AP6);
+  - a key field is a password input. **Set key** sends `secret_set` once, clears the field at once, and from then on shows "key set · 26 Nov";
+  - a template's config shows its exact text, with **Copy** and **Make the folder** (Q15) once the profile is saved;
+  - refusals are shown as the supervisor words them.
+- **Shells:** a shell started with a profile that holds a key asks once, "This shell and everything it runs can read the profile's key", remembered in `localStorage`, behind try/catch.
+- **In the main bundle (+0.25 KB gzip; 179.64 of 180 KB):**
+  - `profilesLink`;
+  - `msg.spawn`'s optional `profile` and `actions.spawn(…, profile)`;
+  - `SessionInfo.profile` checked, and `profile_gone` in the refusals;
+  - the tab's profile chip (the worktree chip's class), with "Launch profile: <name>";
+  - Resume's `profile_gone`, which asks "Resume it with your own environment?" and resumes with `profile: "default"`.
+- **Not built:** per-profile rows in the New-tab menu. New tabs with a profile start from the Profiles sheet, and a project's default applies to every new tab there.
+- **Tests (`Profiles.test.tsx`, over the shared fixture):**
+  - the diff words;
+  - the key words;
+  - the fixture taken whole and malformed messages refused;
+  - a template becomes a draft;
+  - the sheet asks for its data, lists, and warns;
+  - a key is sent once, its field cleared, then shown as "key set ·", the value never in the DOM, and saved by id;
+  - New tab passes its profile;
+  - no row without the feature;
+  - the main protocol reads `profile` and `profile_gone`, and `msg.spawn` matches the fixture.
+
+  K7 lists `ui/Profiles.tsx` among the lazy modules.
+- **Mutants, all killed:**
+  - the key field keeping the key;
+  - a malformed message taken;
+  - the row without the feature;
+  - the diff hiding a key;
+  - New tab without its profile;
+  - the key saved by value;
+  - the protocol refusing a profiled session.
+
 #### Task B5: Templates and their docs
 **Files:** `crates/kaava-supervisor/src/profiles_templates.rs` (names, notes, doc URLs from AC §3, and the Codex templates' `config.toml` texts for Copy), `docs/hands-on/profiles.md`.
 **Tests:** each template's names match AC §3's table (a test over the doc's table). **0.5 h.**
+
+**As built (B5, lane AP-B):**
+- **`profiles_templates.rs`** holds `TEMPLATES`, 15 in all, with **DeepSeek first** (the user's Q13).
+  - Each template is `{ id, name, agent, doc, set: [(name, Plain | Edit | Secret | Folder)], unset, notes, config?, waits?, sections }`.
+  - `wire()` gives the wire's `ProfileTemplate`, with `TemplateVar { name, value?, edit, secret, folder }` and `TemplateConfig { file, text }`, in `kaava-ipc`.
+- **Claude Code (usable now):**
+  - **DeepSeek** sets:
+    - `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic`, with no `/v1`;
+    - `ANTHROPIC_AUTH_TOKEN`, a key;
+    - `ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_OPUS_MODEL`, both `deepseek-v4-pro`;
+    - `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL`, all `deepseek-flash`.
+
+    It removes `ANTHROPIC_API_KEY`. The model names are examples the user may change.
+  - The others are Anthropic API key, Amazon Bedrock, Google Vertex AI, Microsoft Foundry, OpenRouter, Local · Ollama and Local · LM Studio, each as AC §3 documents.
+- **Waiting for their adapters** (`waits`):
+  - Codex · DeepSeek, OpenRouter, Bedrock, Ollama and LM Studio. Each sets `CODEX_HOME` to the profile's own folder, with a `config.toml`. DeepSeek's names its key with `env_key = "DEEPSEEK_API_KEY"`, never `experimental_bearer_token`: no file holds a key.
+  - Qwen Code · DeepSeek (`OPENAI_BASE_URL=https://api.deepseek.com`, `OPENAI_API_KEY`, `OPENAI_MODEL=deepseek-flash`).
+  - OpenCode · DeepSeek (`OPENCODE_CONFIG_CONTENT` naming the built-in provider and `{env:DEEPSEEK_API_KEY}`).
+- **DeepSeek's doc, checked on 2026-11-27,** is https://api-docs.deepseek.com/quick_start/agent_integrations/claude_code. The plan's `guides/agent_integrations/claude_code` now answers 404.
+  - Its model ids are `deepseek-v4-pro` and `deepseek-flash`; **no `deepseek-v4-flash`**. So the fast model is `deepseek-flash`.
+  - Its own example uses `deepseek-flash[1m]` throughout. The template's notes say so.
+  - All of this is recorded in AC §3.8, which this task adds.
+- **The profile folder (the user's Q15)** is `make_folder(state_dir, profile_id, template)`.
+  - It writes `<state>\profiles\<uuid>\<file>` with exactly the template's text, and nothing else.
+  - Only a 36-character UUID names a folder.
+  - The same text again changes nothing. A file the user edited is never overwritten: refused, left as it is.
+  - Nothing is written anywhere else, and never into an agent's own folder.
+- **Tests:**
+  - every template's set and unset names are found, as `` `NAME``, in the text of its AC sections. This caught DeepSeek's `ANTHROPIC_API_KEY` removal, which wasn't documented, so AC §3.8 now says why;
+  - DeepSeek is first and exactly as documented;
+  - DeepSeek is the first template for each other CLI;
+  - every template passes `environment::validate`;
+  - a folder exactly when there is a config, and `waits` exactly when not Claude;
+  - the wire's key, example and folder flags;
+  - no config holds a key;
+  - the folder: its own, exact, written once, never overwriting, bad ids refused.
+- **Mutants, all killed:**
+  - a `/v1` on DeepSeek's URL;
+  - an undocumented name (`ANTHROPIC_SMALL_FAST_MODEL`);
+  - an edited config overwritten;
+  - any id naming a folder;
+  - the key written into the Codex config;
+  - an example sent as fixed;
+  - OpenRouter without its token.
+- **Hands-on:** `docs/hands-on/profiles.md`.
 
 ### Part C: Codex CLI, the second adapter
 

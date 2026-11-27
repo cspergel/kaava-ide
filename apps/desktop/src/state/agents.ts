@@ -34,6 +34,17 @@ export interface AgentAdapter {
   detect(session: { program: string; title?: string }): boolean;
   /** What the signals say, or 'unknown': never a guess (a false "needs you" teaches people to ignore alerts). */
   classify(signals: SessionSignals): Phase | 'unknown';
+  /** What it can do (the supervisor's `Caps`): surfaces ask these, not the program. */
+  readonly caps?: AgentCaps;
+}
+
+/** The supervisor's `agents::Caps`, as far as the desktop uses them (the adapters plan, AP4). */
+export interface AgentCaps {
+  link: boolean;
+  transcript: boolean;
+  children: boolean;
+  composer: boolean;
+  isolate: boolean;
 }
 
 /** A title that starts with a spinner glyph and a space (`◐ topic`, `◑ topic`), anything but `✳`. */
@@ -51,6 +62,7 @@ export const CLAUDE: AgentAdapter = {
   id: 'claude',
   label: 'Claude Code',
   launch: { program: 'claude', label: 'New Claude session' },
+  caps: { link: true, transcript: true, children: true, composer: true, isolate: true },
   detect: (session) => session.program === 'claude',
   classify: (s) => {
     if (s.title === undefined && s.cursorHidden === undefined) return 'unknown';
@@ -65,6 +77,11 @@ export const AGENTS: readonly AgentAdapter[] = [CLAUDE];
 /** What a session's program is called: its agent's name, or "Shell" for a program no adapter knows. */
 export function programLabel(program: string, agents: readonly AgentAdapter[] = AGENTS): string {
   return agents.find((a) => a.detect({ program }))?.label ?? (program === 'shell' ? 'Shell' : program);
+}
+
+/** What a session's agent can do: its adapter's caps, none for a program no adapter knows. */
+export function capsOf(program: string, agents: readonly AgentAdapter[] = AGENTS): AgentCaps | undefined {
+  return agents.find((a) => a.detect({ program }))?.caps;
 }
 
 /** The new-session menu: each agent that can be started, then a shell. */

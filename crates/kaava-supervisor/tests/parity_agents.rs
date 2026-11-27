@@ -1,0 +1,102 @@
+//! The parity guard per adapter (the adapters plan, Task A4; P2), over the supervisor's own source,
+//! beside `parity_claude.rs` (unchanged): each adapter's resume and isolation flags are built only
+//! in its own modules, listed in [`ALLOWED`]; no "continue the last one" form (`--continue`,
+//! `--last`, `--all`, `latest`) and no `--session-id` is in any code at all (comments and tests
+//! may name them). Every adapter in the registry has its row, and what its `resume_args` and
+//! `isolate_args` build is only its row's flags.
+use std::path::{Path, PathBuf};
+
+use kaava_supervisor::agents::{ADAPTERS, ResumeMode};
+
+/// Each adapter's flags, and the one module that may build each.
+const ALLOWED: &[(&str, &[(&str, &str)])] = &[("claude", &[("--resume", "agents/claude/resume.rs"), ("--fork-session", "agents/claude/resume.rs"), ("--worktree", "agents/claude/worktree.rs")])];
+
+/// In no code anywhere: D10 widened ("never continue the last one"), and no id chosen by Kaava.
+const NEVER: &[&str] = &["--continue", "--last", "--all", "\"latest\"", "--session-id"];
+
+fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            sources(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// The code of a source file: its lines without comments, and without its `#[cfg(test)] mod`
+/// (as `parity_claude.rs` reads it).
+fn code(text: &str) -> Vec<String> {
+    let body = text.split("#[cfg(test)]\nmod ").next().unwrap_or(text);
+    body.lines().map(|l| l.split("//").next().unwrap_or("").to_owned()).collect()
+}
+
+/// What the guard finds in file `rel`'s `text`: each flag outside its module, each `NEVER` form.
+fn scan(rel: &str, text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for (n, line) in code(text).iter().enumerate() {
+        for (_, flags) in ALLOWED {
+            for (flag, module) in *flags {
+                if line.contains(flag) && rel != *module {
+                    found.push(format!("{rel}:{}: {flag}", n + 1));
+                }
+            }
+        }
+        for never in NEVER {
+            if line.contains(never) {
+                found.push(format!("{rel}:{}: {never}", n + 1));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn each_adapters_flags_are_built_in_its_own_modules_and_no_continue_form_anywhere() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    assert!(files.len() > 20, "the walk found {} files", files.len());
+    let mut found = Vec::new();
+    for f in &files {
+        let rel = f.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        found.extend(scan(&rel, &std::fs::read_to_string(f).unwrap()));
+    }
+    assert!(found.is_empty(), "{found:#?}");
+    // The guard looks at something: each allowed flag is in its module's code.
+    for (_, flags) in ALLOWED {
+        for (flag, module) in *flags {
+            let text = std::fs::read_to_string(src.join(module)).unwrap();
+            assert!(code(&text).iter().any(|l| l.contains(&format!("\"{flag}\""))), "{module} builds no {flag}: the guard looks at nothing");
+        }
+    }
+}
+
+#[test]
+fn every_adapter_has_its_row_and_builds_only_its_rows_flags() {
+    for a in ADAPTERS {
+        let row = ALLOWED.iter().find(|(id, _)| *id == a.id()).unwrap_or_else(|| panic!("no parity row for adapter {}", a.id()));
+        let flags: Vec<&str> = row.1.iter().map(|(f, _)| *f).collect();
+        let conv = "475f712f-ca6b-429a-b5e9-acf779222fa9";
+        let built: Vec<Vec<String>> = [ResumeMode::Resume, ResumeMode::Fork, ResumeMode::Choose].into_iter().filter_map(|m| a.resume_args(m, conv)).chain(a.isolate_args("kaava-s01-x")).collect();
+        for args in &built {
+            for arg in args.iter().filter(|s| s.starts_with('-')) {
+                assert!(flags.contains(&arg.as_str()), "{}: {arg} is not in its row", a.id());
+            }
+            for never in NEVER {
+                assert!(!args.iter().any(|s| s.contains(never.trim_matches('"'))), "{}: {args:?}", a.id());
+            }
+        }
+    }
+}
+
+/// The guard fails on what it is for: a flag built outside its module, a `--last` or a `latest`
+/// in code; and not on a comment or a test.
+#[test]
+fn the_guard_catches_a_continue_form_and_a_stray_flag() {
+    assert_eq!(scan("session.rs", "let a = [\"resume\", \"--last\"];").len(), 1);
+    assert_eq!(scan("session.rs", "let a = [\"--resume\", \"latest\"];").len(), 2, "a stray --resume and a latest");
+    assert_eq!(scan("agents/claude/resume.rs", "vec![\"--resume\".into(), id.into()]").len(), 0, "its own module");
+    assert!(scan("session.rs", "// --last\nlet latest = 1;\n#[cfg(test)]\nmod t { \"--continue\" }").is_empty(), "a comment, a name and a test are not code");
+}

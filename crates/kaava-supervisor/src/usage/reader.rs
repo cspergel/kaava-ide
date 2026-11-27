@@ -30,7 +30,7 @@ use super::{
     prices::Tokens,
     record::{self, Entry, Hit, Record},
 };
-use crate::agents::claude::tail::{self, LINE_MAX};
+use crate::agents::tail::{self, LINE_MAX};
 
 /// How much one read takes at a time.
 pub const CHUNK: usize = 8 << 20;
