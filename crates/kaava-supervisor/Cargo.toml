@@ -69,6 +69,13 @@ path = "tests/helpers/fake_claude.rs"
 test = false
 doc = false
 
+# Stands in for kaava-bridge.exe in the supervisor's lifecycle tests (tests/bridge_host.rs).
+[[bin]]
+name = "kaava-test-fake-bridge"
+path = "tests/helpers/fake_bridge.rs"
+test = false
+doc = false
+
 [dependencies]
 kaava-ipc = { path = "../kaava-ipc" }
 # The status-line sample's type (src/usage/statusline.rs).
@@ -95,7 +102,8 @@ socket2.workspace = true
 # in the lock through Tauri, here with Windows' own TLS (SChannel, `native-tls`) and nothing else:
 # no HTTP/2, no proxy detection, no cookies, no rustls.
 reqwest = { version = "=0.13.5", default-features = false, features = ["native-tls-no-alpn"] }
-tokio.workspace = true
+# process: kaava-bridge.exe, started only while Phone is on (src/bridge_host.rs).
+tokio = { workspace = true, features = ["process"] }
 tokio-tungstenite.workspace = true
 uuid.workspace = true
 

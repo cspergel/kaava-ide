@@ -60,7 +60,7 @@ pub fn run(db: &mut Db) -> Result<Expired> {
         const EXPIRED: &str = "SELECT uuid FROM sessions WHERE state <> 'live' AND coalesce(last_saved_at, ended_at, created_at) < ?1";
         out.sessions = tx.query_row(
             &format!(
-                "SELECT count(*) FROM sessions s WHERE s.uuid IN ({EXPIRED}) AND (s.title_sealed IS NOT NULL OR s.cmdline_sealed IS NOT NULL
+                "SELECT count(*) FROM sessions s WHERE s.uuid IN ({EXPIRED}) AND (s.title_sealed IS NOT NULL OR s.cmdline_sealed IS NOT NULL OR s.remote_link_sealed IS NOT NULL
                  OR EXISTS (SELECT 1 FROM snapshots WHERE session_uuid = s.uuid)
                  OR EXISTS (SELECT 1 FROM agent_links WHERE session_uuid = s.uuid AND brief_sealed IS NOT NULL))"
             ),
@@ -70,7 +70,7 @@ pub fn run(db: &mut Db) -> Result<Expired> {
         tx.execute(&format!("DELETE FROM snapshots WHERE session_uuid IN ({EXPIRED})"), [ended_before])?;
         tx.execute(&format!("UPDATE agent_links SET brief_sealed = NULL, brief_at = NULL WHERE brief_sealed IS NOT NULL AND session_uuid IN ({EXPIRED})"), [ended_before])?;
         tx.execute(
-            &format!("UPDATE sessions SET title_sealed = NULL, cmdline_sealed = NULL WHERE (title_sealed IS NOT NULL OR cmdline_sealed IS NOT NULL) AND uuid IN ({EXPIRED})"),
+            &format!("UPDATE sessions SET title_sealed = NULL, cmdline_sealed = NULL, remote_link_sealed = NULL WHERE (title_sealed IS NOT NULL OR cmdline_sealed IS NOT NULL OR remote_link_sealed IS NOT NULL) AND uuid IN ({EXPIRED})"),
             [ended_before],
         )?;
         tx.commit()?;
@@ -133,20 +133,20 @@ fn under(bytes: &Option<Vec<u8>>, old: &[i64]) -> Option<Sealed> {
     bytes.as_deref().and_then(|b| Sealed::from_column(b).ok()).filter(|s| old.contains(&s.key_id))
 }
 
-/// A session's uuid with its sealed title and command line.
-type SealedRow = (String, Option<Vec<u8>>, Option<Vec<u8>>);
+/// A session's uuid with its sealed title, command line and Remote Control link.
+type SealedRow = (String, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>);
 
 /// Seals again, under today's key, every sealed value under a key in `old` that still opens (one
 /// that does not stays as it is, and goes with its key). Returns how many moved.
 fn reseal_under_today(db: &mut Db, old: &[i64]) -> Result<usize> {
     let mut moved = 0;
-    // Sessions' title and command line.
+    // Sessions' title, command line and Remote Control link.
     let rows: Vec<SealedRow> = {
-        let mut stmt = db.conn().prepare("SELECT uuid, title_sealed, cmdline_sealed FROM sessions WHERE title_sealed IS NOT NULL OR cmdline_sealed IS NOT NULL")?;
-        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?
+        let mut stmt = db.conn().prepare("SELECT uuid, title_sealed, cmdline_sealed, remote_link_sealed FROM sessions WHERE title_sealed IS NOT NULL OR cmdline_sealed IS NOT NULL OR remote_link_sealed IS NOT NULL")?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?
     };
-    for (uuid, title, cmdline) in rows {
-        for (col, value, kind) in [("title_sealed", title, Kind::Title), ("cmdline_sealed", cmdline, Kind::Cmdline)] {
+    for (uuid, title, cmdline, remote) in rows {
+        for (col, value, kind) in [("title_sealed", title, Kind::Title), ("cmdline_sealed", cmdline, Kind::Cmdline), ("remote_link_sealed", remote, Kind::RemoteLink)] {
             if let Some(s) = under(&value, old)
                 && let Ok(plain) = db.open_sealed(&s, kind, COLUMN_FORMAT, &uuid)
             {
@@ -212,6 +212,8 @@ fn reseal_under_today(db: &mut Db, old: &[i64]) -> Result<usize> {
 /// `secure_delete`), then the WAL truncated, so no old frame keeps them.
 pub fn clear_session(db: &mut Db, uuid: &str) -> Result<()> {
     db.conn().execute("DELETE FROM snapshots WHERE session_uuid = ?1", [uuid])?;
+    // Its Remote Control link (the phone companion plan, CP13) goes with its saved screen.
+    db.conn().execute("UPDATE sessions SET remote_link_sealed = NULL WHERE uuid = ?1", [uuid])?;
     crate::timeline::store::clear_session(db, uuid)?;
     truncate_wal(db)
 }
@@ -251,7 +253,7 @@ pub fn clear_all(db: &mut Db) -> Result<()> {
         // The quota forecaster's usage counts (its plan, §4: Clear all clears these too).
         crate::usage::buckets::clear(c)?;
         c.execute("DELETE FROM plan_versions", [])?;
-        c.execute("UPDATE sessions SET title_sealed = NULL, cmdline_sealed = NULL", [])?;
+        c.execute("UPDATE sessions SET title_sealed = NULL, cmdline_sealed = NULL, remote_link_sealed = NULL", [])?;
         c.execute("UPDATE agent_links SET brief_sealed = NULL, brief_at = NULL", [])?;
         c.execute("DELETE FROM keys", [])?;
         // A new key for today, whatever is sealed next; the labels under it. Stored in this

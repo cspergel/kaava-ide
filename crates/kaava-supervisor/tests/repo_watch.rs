@@ -215,7 +215,7 @@ async fn outside_a_repository_is_null_and_only_watchers_are_told() {
     let r = sc.repo("app");
     let s = start().await;
     let mut quiet = Client::connect_raw(s.port).await;
-    quiet.send(&ClientMsg::Hello { token: TOKEN.into() }).await;
+    quiet.send(&ClientMsg::Hello { token: TOKEN.into(), role: None }).await;
     let ServerMsg::Welcome { features, .. } = quiet.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await else { unreachable!() };
     assert!(features.iter().any(|f| f == kaava_ipc::FEATURE_REPO), "{features:?}");
     let mut c = client(&s).await;

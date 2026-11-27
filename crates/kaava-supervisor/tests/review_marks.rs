@@ -59,9 +59,9 @@ fn approve_writes_one_row_runs_no_git_and_survives_a_relaunch() {
     let (id, key) = (info.session_id, info.key.clone().unwrap());
     let hub = marks::Hub::default();
     let spawns = git::spawns();
-    let (reply, mark) = review::approve(&m, &hub, id, AT).unwrap();
+    let (reply, mark) = review::approve(&m, &hub, id, AT, None).unwrap();
     assert_eq!(reply, ServerMsg::Reviewed { session_id: id, at: AT });
-    assert_eq!(mark, marks::Mark { reviewed_at: Some(AT), unreviewed_since: None });
+    assert_eq!(mark, Some(marks::Mark { reviewed_at: Some(AT), unreviewed_since: None }));
     assert_eq!(git::spawns(), spawns, "Approve ran git");
     let rows = |store: &Store| {
         let k = key.clone();
@@ -73,7 +73,7 @@ fn approve_writes_one_row_runs_no_git_and_survives_a_relaunch() {
     assert_eq!(cp, marks::Checkpoint { conversation_id: None, transcript_offset: None, head: Some(head.clone()), at: AT }, "no transcript: the window from spawn");
     assert_eq!(hub.checkpoint(id), Some(cp.clone()), "the hub keeps the checkpoint for the Spy's changes");
     // A second Approve moves the window: a second row, the latest.
-    review::approve(&m, &hub, id, AT + 1000).unwrap();
+    review::approve(&m, &hub, id, AT + 1000, None).unwrap();
     assert_eq!(rows(&store), 2);
     m.kill_all();
     assert!(wait(Duration::from_secs(10), || m.list().iter().all(|s| !s.alive)));
@@ -107,7 +107,13 @@ fn a_review_of_a_real_session_follows_its_repository() {
     let none = review::sources::NoTouches;
     let r = review::review(&m, &hub, &none, id, AT).unwrap();
     assert_eq!((r.asked.missing, r.changes.unknown, r.window.base_kind), (Some(Missing::NotLinked), Some(ChangesUnknown::NoBase), None));
-    review::approve(&m, &hub, id, AT).unwrap();
+    // `seen_to` names the review built: another time is `unknown` and writes nothing; its own
+    // (no transcript then or now: nothing grew) is taken.
+    let rows = || store.exec(|db| Ok(db.conn().query_row("SELECT count(*) FROM reviews", [], |r| r.get::<_, u32>(0))?)).unwrap();
+    let (reply, mark) = review::approve(&m, &hub, id, AT, Some(r.window.to_at + 1)).unwrap();
+    assert_eq!((reply, mark, rows()), (ServerMsg::ReviewRefused { session_id: id, reason: kaava_ipc::ReviewRefusal::Unknown }, None, 0));
+    let (reply, _) = review::approve(&m, &hub, id, AT, Some(r.window.to_at)).unwrap();
+    assert_eq!((reply, rows()), (ServerMsg::Reviewed { session_id: id, at: AT }, 1));
     repo.write("stray.txt", b"12345");
     let r = review::review(&m, &hub, &none, id, AT + 1).unwrap();
     assert_eq!((r.window.base.as_deref(), r.window.base_kind), (Some(repo.head().as_str()), Some(BaseKind::Checkpoint)));
@@ -170,11 +176,15 @@ fn approve_needs_a_saved_session() {
     common::bundled_conpty();
     let store = Arc::new(Store::open(dir.path()).unwrap());
     let m = SessionManager::new(1 << 20).with_store(store).unwrap();
-    assert!(review::approve(&m, &marks::Hub::default(), 99, AT).is_err());
+    assert!(review::approve(&m, &marks::Hub::default(), 99, AT, None).is_err());
+    // With `seen_to` (the phone companion plan, §4.1): a session Kaava doesn't know is `unknown`,
+    // a refusal of its own, never a mark.
+    let (reply, mark) = review::approve(&m, &marks::Hub::default(), 99, AT, Some(AT)).unwrap();
+    assert_eq!((reply, mark), (ServerMsg::ReviewRefused { session_id: 99, reason: kaava_ipc::ReviewRefusal::Unknown }, None));
     let bare = SessionManager::new(1 << 20);
     let spec = SpawnSpec { program: "cmd.exe".into(), args: vec!["/c".into(), "ping -n 5 127.0.0.1 >nul".into()], cwd: std::env::temp_dir(), cols: 80, rows: 24, env: None, restored: None };
     let id = bare.spawn(Program::Shell, spec).unwrap().session_id;
-    assert!(review::approve(&bare, &marks::Hub::default(), id, AT).is_err(), "no state database: nothing to mark");
+    assert!(review::approve(&bare, &marks::Hub::default(), id, AT, None).is_err(), "no state database: nothing to mark");
     bare.kill_all();
     m.kill_all();
 }
@@ -250,7 +260,7 @@ impl World {
 
 async fn connect(ep: &Endpoint) -> Client {
     let mut c = Client::connect_raw(ep.port).await;
-    c.send(&ClientMsg::Hello { token: ep.token.clone() }).await;
+    c.send(&ClientMsg::Hello { token: ep.token.clone(), role: None }).await;
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { features, .. }) => assert!(features.iter().any(|f| f == FEATURE_REVIEW), "{features:?}"),
         other => panic!("expected welcome, got {other:?}"),
@@ -310,7 +320,7 @@ async fn a_tab_is_unreviewed_then_reviewed_then_unreviewed_after_a_new_turn_and_
     assert_eq!(reviewed, None, "never approved");
     assert!(since.is_some(), "a transcript no Approve covers is unreviewed");
 
-    r.send(&ClientMsg::ReviewApprove { session_id: id }).await;
+    r.send(&ClientMsg::ReviewApprove { session_id: id, seen_to: None }).await;
     let ServerMsg::Reviewed { at, .. } = r.expect(|m| matches!(m, ServerMsg::Reviewed { session_id, .. } if *session_id == id)).await else { unreachable!() };
     assert_eq!(mark(&mut r, id, |a, _| a.is_some()).await, (Some(at), None), "Approve: reviewed, nothing after it");
 
@@ -364,5 +374,104 @@ async fn a_tab_is_unreviewed_then_reviewed_then_unreviewed_after_a_new_turn_and_
     let ServerMsg::ReviewMark { reviewed_at, .. } = c.expect(|m| matches!(m, ServerMsg::ReviewMark { reviewed_at: Some(_), .. })).await else { unreachable!() };
     assert_eq!(reviewed_at, Some(at), "the mark was lost on relaunch");
     c.close().await;
+    w.stop(child);
+}
+
+/// The phone companion plan's Task 4, end to end with the fake Claude: an Approve with `seen_to`
+/// is refused `stale` once the transcript grew past the review the user saw, and nothing is
+/// written; the next review is taken. And the Remote Control link Claude draws (an OSC 8 link) is
+/// sent to `watch_links` connections, a near miss is not, it is kept sealed across a relaunch
+/// (so the ended tab still offers it), and Clear deletes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn seen_to_refuses_a_stale_approve_and_the_remote_link_is_kept_sealed_until_clear() {
+    const RC: &str = "https://claude.ai/code/session_01FixtureRemoteLink";
+    let w = World::new();
+    let _stop = StopOnDrop(w.state.clone());
+    let repo = Repo::new(&[("a.rs", b"fn a() {}\n")]);
+    let (child, ep) = w.start();
+    let mut c = connect(&ep).await;
+    c.send(&ClientMsg::LoadState { client: "desktop".into() }).await;
+    let mut lw = connect(&ep).await;
+    lw.send(&ClientMsg::WatchLinks).await;
+    let mut sw = connect(&ep).await;
+    sw.send(&ClientMsg::WatchSpy).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(repo.path.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
+    let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    let (id, key) = (session.session_id, session.key.clone().unwrap());
+    let tab = kaava_ipc::TabRecord { position: 0, session_key: key.clone(), project: None };
+    c.send(&ClientMsg::SaveLayout { client: "desktop".into(), tabs: vec![tab], layout: serde_json::json!({"preset": "focus"}) }).await;
+    c.attach(id).await;
+    c.output_until(id, "fake-claude ready ").await;
+    lw.expect(|m| matches!(m, ServerMsg::Link { session_id, link } if *session_id == id && link.state == LinkState::Linked)).await;
+
+    // The link: a near miss first (never sent), then Remote Control's.
+    say(&mut c, id, "remote-link https://claude.ai.example.com/code/x", "fake-claude remote-link").await;
+    say(&mut c, id, &format!("remote-link {RC}"), "fake-claude remote-link").await;
+    let ServerMsg::RemoteLink { url, .. } = lw.expect(|m| matches!(m, ServerMsg::RemoteLink { session_id, .. } if *session_id == id)).await else { unreachable!() };
+    assert_eq!(url, RC, "the near miss was sent");
+
+    // A turn, read by the Spy: the review the user sees.
+    say(&mut c, id, "prompt", "fake-claude now ").await;
+    say(&mut c, id, "tool Edit src/a.rs", "fake-claude tool").await;
+    say(&mut c, id, "result", "fake-claude result").await;
+    sw.expect(|m| matches!(m, ServerMsg::Spy { session_id, spy } if *session_id == id && spy.lead.tools >= 1 && spy.lead.tool.is_none())).await;
+    let mut r = connect(&ep).await;
+    r.send(&ClientMsg::ReviewOpen { session_id: id }).await;
+    let ServerMsg::Review { review, .. } = r.expect(|m| matches!(m, ServerMsg::Review { session_id, .. } if *session_id == id)).await else { unreachable!() };
+    let seen = review.window.to_at;
+    r.send(&ClientMsg::ReviewClose { session_id: id }).await;
+    // More work since: the transcript grew.
+    say(&mut c, id, "tool Bash cargo test", "fake-claude tool").await;
+    say(&mut c, id, "result", "fake-claude result").await;
+    sw.expect(|m| matches!(m, ServerMsg::Spy { session_id, spy } if *session_id == id && spy.lead.tools >= 2 && spy.lead.tool.is_none())).await;
+    r.send(&ClientMsg::ReviewApprove { session_id: id, seen_to: Some(seen) }).await;
+    let reply = r.expect(|m| matches!(m, ServerMsg::ReviewRefused { .. } | ServerMsg::Reviewed { .. })).await;
+    assert_eq!(reply, ServerMsg::ReviewRefused { session_id: id, reason: kaava_ipc::ReviewRefusal::Stale }, "S02 did more since you looked");
+    r.send(&ClientMsg::ReviewApprove { session_id: id, seen_to: Some(seen + 1) }).await;
+    let reply = r.expect(|m| matches!(m, ServerMsg::ReviewRefused { .. } | ServerMsg::Reviewed { .. })).await;
+    assert_eq!(reply, ServerMsg::ReviewRefused { session_id: id, reason: kaava_ipc::ReviewRefusal::Unknown });
+    // The card again: a new review, which is taken.
+    r.send(&ClientMsg::ReviewOpen { session_id: id }).await;
+    let ServerMsg::Review { review, .. } = r.expect(|m| matches!(m, ServerMsg::Review { session_id, .. } if *session_id == id)).await else { unreachable!() };
+    assert!(review.window.to_at > seen);
+    r.send(&ClientMsg::ReviewApprove { session_id: id, seen_to: Some(review.window.to_at) }).await;
+    let reply = r.expect(|m| matches!(m, ServerMsg::ReviewRefused { .. } | ServerMsg::Reviewed { .. })).await;
+    assert!(matches!(reply, ServerMsg::Reviewed { session_id, .. } if session_id == id), "{reply:?}");
+
+    // The link is sealed in state.db: not in plain text anywhere in it.
+    say(&mut c, id, "exit", "").await;
+    c.expect(|m| matches!(m, ServerMsg::Exited { session_id, .. } if *session_id == id)).await;
+    for x in [r, sw, lw, c] {
+        x.close().await;
+    }
+    w.stop(child);
+    let db = std::fs::read(w.state.join("state.db")).unwrap();
+    assert!(!db.windows(RC.len()).any(|win| win == RC.as_bytes()), "the link is kept plain");
+
+    // A relaunch: the ended tab still offers its link, to a new watcher at once.
+    let (child, ep) = w.start();
+    let mut c = connect(&ep).await;
+    c.send(&ClientMsg::LoadState { client: "desktop".into() }).await;
+    c.expect(|m| matches!(m, ServerMsg::State { .. })).await;
+    c.send(&ClientMsg::List).await;
+    let ServerMsg::Sessions { sessions } = c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await else { unreachable!() };
+    let id = sessions.iter().find(|s| s.key.as_deref() == Some(key.as_str())).expect("the tab is restored").session_id;
+    let mut lw = connect(&ep).await;
+    lw.send(&ClientMsg::WatchLinks).await;
+    let ServerMsg::RemoteLink { url, .. } = lw.expect(|m| matches!(m, ServerMsg::RemoteLink { session_id, .. } if *session_id == id)).await else { unreachable!() };
+    assert_eq!(url, RC, "the link was lost on relaunch");
+    // Clear: gone from memory and from state.db.
+    c.send(&ClientMsg::ClearSaved { session_id: Some(id) }).await;
+    c.expect(|m| matches!(m, ServerMsg::Cleared { .. })).await;
+    lw.close().await;
+    c.close().await;
+    w.stop(child);
+    let (child, ep) = w.start();
+    let mut lw = connect(&ep).await;
+    lw.send(&ClientMsg::WatchLinks).await;
+    lw.send(&ClientMsg::TouchedFiles { session_id: 9_999 }).await;
+    let first = lw.expect(|m| matches!(m, ServerMsg::RemoteLink { .. } | ServerMsg::TouchedFiles { .. })).await;
+    assert!(matches!(first, ServerMsg::TouchedFiles { .. }), "Clear left the link: {first:?}");
+    lw.close().await;
     w.stop(child);
 }

@@ -1,0 +1,47 @@
+//! `kaava-bridge`: the phone companion's PC side (docs/plans/2026-11-27-phone-companion.md, §2.9,
+//! Task 5). A separate process the supervisor starts only while Phone is on (`bridge_host.rs` in
+//! the supervisor) and stops when it turns off: off is no process, no port, no thread.
+//!
+//! - [`serve`]: one port on 127.0.0.1 only: the PWA's files, and the phone's channel.
+//! - [`channel`]: the channel behind a trait. Task 6 builds the encrypted one; until then no phone
+//!   can connect outside the bridge's own tests, which use a plaintext channel that exists only in
+//!   a test build.
+//! - [`relay`]: what passes between a phone and the supervisor, pure.
+//! - [`phone`]: one phone's connection, with its own supervisor connection ([`supervisor`]), as
+//!   `role: "bridge"`, whose allow-list the supervisor enforces.
+//! - [`power`]: the suspend notice, the PC's last word to each phone.
+//!
+//! All the companion's network code lives here; the supervisor's own egress stays
+//! `notify/egress.rs`.
+
+pub mod channel;
+pub mod phone;
+pub mod power;
+pub mod relay;
+pub mod serve;
+pub mod supervisor;
+
+use std::path::PathBuf;
+
+use tokio::sync::broadcast;
+
+/// A power notice, with its time (Unix ms).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Power {
+    Suspend(u64),
+    Resume(u64),
+}
+
+/// What every connection shares.
+pub struct Config {
+    /// The supervisor's state folder: its endpoint file is there.
+    pub state_dir: PathBuf,
+    pub channel: Box<dyn channel::ChannelKind>,
+    pub pc_name: String,
+    pub transport: kaava_ipc::Transport,
+    /// The power notices, to every phone.
+    pub power: broadcast::Sender<Power>,
+}
+
+/// The file the bridge writes in the state folder once it listens: `{ "pid", "port" }`.
+pub const BRIDGE_FILE: &str = "bridge.json";

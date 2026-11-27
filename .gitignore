@@ -1,6 +1,7 @@
 /target/
 node_modules/
 /apps/desktop/dist/
+/apps/phone/dist/
 /apps/desktop/src-tauri/gen/
 *.log
 __pycache__/

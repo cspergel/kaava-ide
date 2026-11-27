@@ -247,7 +247,7 @@ impl Client {
 
     pub async fn connect(port: u16, token: &str) -> Self {
         let mut c = Self::connect_raw(port).await;
-        c.send(&ClientMsg::Hello { token: token.into() }).await;
+        c.send(&ClientMsg::Hello { token: token.into(), role: None }).await;
         c.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await;
         c
     }

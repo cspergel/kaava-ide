@@ -25,6 +25,23 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::{backlog::Backlog, state::Db};
 
+/// A session's reviews built ([`Hub::note_seen`]): each `window.to_at`, and the transcript's length.
+type Seen = std::collections::VecDeque<(u64, Option<u64>)>;
+
+/// How many reviews of a session an Approve's `seen_to` may name (the newest).
+pub const SEEN_KEPT: usize = 8;
+
+/// `seen_to`'s rule (the phone companion plan, §2.6): the review the user saw covered `then`
+/// bytes of the transcript (`None`: no such review was built); it is `now` bytes long now. Any
+/// growth, one byte too, is `stale`; an unknown review is `unknown`. Never taken on a guess.
+pub fn stale(then: Option<Option<u64>>, now: Option<u64>) -> Option<kaava_ipc::ReviewRefusal> {
+    match then {
+        None => Some(kaava_ipc::ReviewRefusal::Unknown),
+        Some(then) if then != now => Some(kaava_ipc::ReviewRefusal::Stale),
+        Some(_) => None,
+    }
+}
+
 /// One Approve: where the session's review stood then. No content (P2).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Checkpoint {
@@ -143,6 +160,10 @@ pub struct Hub {
     cache: Mutex<HashMap<SessionId, (CacheKey, kaava_ipc::review::Review)>>,
     /// The shared stash's size at each session's window start, as first seen (memory only).
     stash_start: Mutex<HashMap<SessionId, u64>>,
+    /// The reviews built for each session, by their `window.to_at`, with the transcript's length
+    /// each covered (newest last, at most [`SEEN_KEPT`]): what an Approve's `seen_to` names (the
+    /// phone companion plan, §4.1). Memory only; kept when the card closes.
+    seen: Mutex<HashMap<SessionId, Seen>>,
     /// Sessions whose open review is to be built again (coalesced), and when each was last sent.
     pending: Mutex<HashMap<SessionId, std::time::Instant>>,
 }
@@ -258,6 +279,26 @@ impl Hub {
         self.checkpoints.lock().unwrap().get(&id).cloned()
     }
 
+    /// A review of session `id` up to `to_at` was built over `len` bytes of its transcript.
+    pub fn note_seen(&self, id: SessionId, to_at: u64, len: Option<u64>) {
+        let mut seen = self.seen.lock().unwrap();
+        let l = seen.entry(id).or_default();
+        if l.iter().any(|(t, _)| *t == to_at) {
+            return;
+        }
+        l.push_back((to_at, len));
+        while l.len() > SEEN_KEPT {
+            l.pop_front();
+        }
+    }
+
+    /// An Approve of session `id` that says the user saw its review up to `seen_to`, with its
+    /// transcript `len_now` bytes long now: refused, and why, or taken (`None`).
+    pub fn check_seen(&self, id: SessionId, seen_to: u64, len_now: Option<u64>) -> Option<kaava_ipc::ReviewRefusal> {
+        let then = self.seen.lock().unwrap().get(&id).and_then(|l| l.iter().find(|(t, _)| *t == seen_to).map(|(_, len)| *len));
+        stale(then, len_now)
+    }
+
     pub fn set_checkpoint(&self, id: SessionId, cp: Checkpoint) {
         self.checkpoints.lock().unwrap().insert(id, cp);
     }
@@ -269,6 +310,7 @@ impl Hub {
         self.open.lock().unwrap().remove(&id);
         self.cache.lock().unwrap().remove(&id);
         self.stash_start.lock().unwrap().remove(&id);
+        self.seen.lock().unwrap().remove(&id);
     }
 }
 
@@ -277,6 +319,34 @@ mod tests {
     use super::*;
 
     const AT: u64 = 1_764_166_200_000;
+
+    #[test]
+    fn seen_to_takes_only_an_unchanged_transcript_of_a_review_that_was_built() {
+        use kaava_ipc::ReviewRefusal::{Stale, Unknown};
+        let hub = Hub::default();
+        hub.note_seen(2, AT, Some(1000));
+        assert_eq!(hub.check_seen(2, AT, Some(1000)), None, "unchanged: taken");
+        assert_eq!(hub.check_seen(2, AT, Some(1001)), Some(Stale), "one byte past");
+        assert_eq!(hub.check_seen(2, AT, Some(999)), Some(Stale), "replaced");
+        assert_eq!(hub.check_seen(2, AT, None), Some(Stale), "gone");
+        assert_eq!(hub.check_seen(2, AT + 1, Some(1000)), Some(Unknown), "no review of that time");
+        assert_eq!(hub.check_seen(3, AT, Some(1000)), Some(Unknown), "another session's");
+        // A later review (the transcript grew) is taken by its own time; the earlier stays stale.
+        hub.note_seen(2, AT + 5, Some(1500));
+        assert_eq!(hub.check_seen(2, AT + 5, Some(1500)), None);
+        assert_eq!(hub.check_seen(2, AT, Some(1500)), Some(Stale));
+        // No transcript, then and now: nothing grew.
+        hub.note_seen(4, AT, None);
+        assert_eq!(hub.check_seen(4, AT, None), None);
+        // Only the newest SEEN_KEPT are kept.
+        for i in 0..SEEN_KEPT as u64 {
+            hub.note_seen(2, AT + 100 + i, Some(1500));
+        }
+        assert_eq!(hub.check_seen(2, AT, Some(1500)), Some(Unknown));
+        assert_eq!(hub.check_seen(2, AT + 100, Some(1500)), None);
+        hub.removed(2);
+        assert_eq!(hub.check_seen(2, AT + 100, Some(1500)), Some(Unknown));
+    }
 
     fn cp(conv: &str, offset: u64) -> Checkpoint {
         Checkpoint { conversation_id: Some(conv.into()), transcript_offset: Some(offset), head: None, at: AT }

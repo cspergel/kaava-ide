@@ -19,7 +19,7 @@ DEFAULT_WRAPPER = "crates/kaava-supervisor/src/git.rs"
 
 RUST_ROOTS = ["crates/*/src", "apps/desktop/src-tauri/src"]
 RUST_FILES = ["crates/*/build.rs", "apps/desktop/src-tauri/build.rs"]
-TS_ROOTS = ["apps/desktop/src", "apps/desktop/scripts"]
+TS_ROOTS = ["apps/desktop/src", "apps/desktop/scripts", "apps/phone/src", "apps/phone/scripts", "apps/phone/public"]
 TS_EXT = {".ts", ".tsx", ".js", ".mjs", ".cjs"}
 
 
