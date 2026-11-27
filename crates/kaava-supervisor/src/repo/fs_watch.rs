@@ -110,6 +110,8 @@ pub struct FsWatcher {
     counters: Arc<Counters>,
     buffer: usize,
     next: AtomicU64,
+    /// Its threads' name (`fs-watch-<what>`: the harness's `idlewake` counts wakeups by name).
+    name: &'static str,
 }
 
 impl Default for FsWatcher {
@@ -125,7 +127,16 @@ impl FsWatcher {
 
     /// With `bytes` of buffer per watch (a test's tiny one overflows at once).
     pub fn with_buffer(bytes: usize) -> Self {
-        Self { threads: Mutex::default(), counters: Arc::default(), buffer: bytes.clamp(64, BUFFER), next: AtomicU64::new(1) }
+        Self::build(bytes, "fs-watch")
+    }
+
+    /// Its threads named `name`, so that a thread's wakeups say whose watch they are.
+    pub fn named(name: &'static str) -> Self {
+        Self::build(BUFFER, name)
+    }
+
+    fn build(bytes: usize, name: &'static str) -> Self {
+        Self { threads: Mutex::default(), counters: Arc::default(), buffer: bytes.clamp(64, BUFFER), next: AtomicU64::new(1), name }
     }
 
     pub fn counters(&self) -> &Counters {
@@ -151,7 +162,7 @@ impl FsWatcher {
         let thread = match threads.iter().position(|w| w.count < PER_THREAD) {
             Some(i) => i,
             None => {
-                threads.push(Worker::start(Arc::clone(&self.counters))?);
+                threads.push(Worker::start(Arc::clone(&self.counters), self.name)?);
                 threads.len() - 1
             }
         };
@@ -394,11 +405,11 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(counters: Arc<Counters>) -> io::Result<Self> {
+    fn start(counters: Arc<Counters>, name: &str) -> io::Result<Self> {
         let control = new_event()?;
         let queue: Arc<Mutex<VecDeque<Cmd>>> = Arc::default();
         let (q, c) = (Arc::clone(&queue), Handle(control.0));
-        let thread = std::thread::Builder::new().name("fs-watch".into()).spawn(move || run(c, q, counters));
+        let thread = std::thread::Builder::new().name(name.into()).spawn(move || run(c, q, counters));
         match thread {
             Ok(t) => Ok(Self { control, queue, thread: Some(t), count: 0 }),
             Err(e) => {
@@ -537,6 +548,19 @@ mod tests {
         assert_eq!(wakes.load(Ordering::SeqCst), 0, "a write under target\\ woke the watch");
         assert_eq!(w.counters().kept.load(Ordering::SeqCst), 0);
         assert_eq!(w.counters().wakes.load(Ordering::SeqCst), 0);
+    }
+
+    /// A named watcher's threads carry its name (the harness counts each supervisor thread's
+    /// wakeups by name: the usage service's watch, the plan watch's, the repo hub's, the Spy's).
+    #[test]
+    fn a_named_watchers_thread_carries_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = FsWatcher::named("fs-watch-test");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        w.add(dir.path(), Box::new(|_: &str| 1u32), Box::new(move |_| _ = tx.lock().unwrap().send(std::thread::current().name().map(str::to_owned)))).unwrap();
+        std::fs::write(dir.path().join("f"), b"x").unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap().as_deref(), Some("fs-watch-test"));
     }
 
     /// One write in `src\` wakes it, at once, with the filter's bits, and a quiet folder then wakes

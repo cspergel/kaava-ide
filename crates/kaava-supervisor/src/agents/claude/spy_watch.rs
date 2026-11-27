@@ -687,7 +687,7 @@ impl SpyWatch {
     }
 
     fn fs(&self) -> &Arc<FsWatcher> {
-        self.fs.get_or_init(|| Arc::new(FsWatcher::new()))
+        self.fs.get_or_init(|| Arc::new(FsWatcher::named("fs-watch-spy")))
     }
 
     fn run(self: Arc<Self>) {

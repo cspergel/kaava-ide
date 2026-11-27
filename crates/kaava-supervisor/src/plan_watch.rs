@@ -134,7 +134,7 @@ impl PlanHub {
     }
 
     fn fs(&self) -> &Arc<FsWatcher> {
-        self.fs.get_or_init(|| Arc::new(FsWatcher::new()))
+        self.fs.get_or_init(|| Arc::new(FsWatcher::named("fs-watch-plan")))
     }
 
     /// `backlog` watches folder `path`'s plan from now on: sent what is known now (if it was read

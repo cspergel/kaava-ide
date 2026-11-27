@@ -172,7 +172,7 @@ async fn keep_endpoint(state_dir: &Path, ep: &Endpoint) -> Infallible {
     let changed = Arc::new(Notify::new());
     let wake = Arc::clone(&changed);
     // `notify_one` stores a permit: a change that comes before the wait below is not missed.
-    let watch = match DirWatch::start(state_dir, ENDPOINT_FALLBACK, ENDPOINT_CHECK, move || wake.notify_one()) {
+    let watch = match DirWatch::start_named("dir-watch-endpoint", state_dir, ENDPOINT_FALLBACK, ENDPOINT_CHECK, move || wake.notify_one()) {
         Ok(watch) => Some(watch),
         Err(e) => {
             eprintln!("cannot watch {} for changes ({e}); checking the endpoint file every {ENDPOINT_CHECK:?}", state_dir.display());

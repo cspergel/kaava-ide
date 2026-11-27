@@ -344,7 +344,7 @@ impl ProjectsWatch {
     /// then `wake` is called with the read's bits (1, and [`crate::repo::fs_watch::OVERFLOW`] when
     /// Windows lost count: a full look is then due).
     pub fn start(projects: &Path, tracked: Tracked, changed: Changed, wake: impl Fn(u32) + Send + 'static) -> io::Result<Self> {
-        let fs = crate::repo::fs_watch::FsWatcher::new();
+        let fs = crate::repo::fs_watch::FsWatcher::named("fs-watch-usage");
         let classify: crate::repo::fs_watch::Classify = Box::new(move |rel: &str| {
             let Some(conv) = transcript_of(rel) else { return 0 };
             if tracked.lock().unwrap().contains(conv) {
