@@ -493,6 +493,22 @@ As the radar (§5):
 
 **Mutants:** membership ignored (the folder used); an implicit binder's layout moved; the one-time move run twice; reopen restoring another binder's tabs; a switch refitting hidden tabs. **1.5 h.**
 
+**As built (lane W-C, Task 5):**
+- **Where it lives.** Main JS had 0.23 KB of room (179.77 of K7's 180), so the model and its glue are a lazy chunk, `Binders` (`apps/desktop/src/binders/`: `proto.ts`, `model.ts`, `Binders.ts`; 3.3 KB), loaded only when a welcome lists the feature. The main bundle keeps the handles (`binders/lazy.ts`), the store's `binders` view, `Projects.bind` (a binder's primary folder and name), the status model's `moved` event, `LayoutRecord.binders` kept as it came, and a few lines in `main.ts`.
+- **Room made for it**, the same behaviour otherwise:
+  - the recovery brief is drawn from a chunk of its own (`Brief`, 0.9 KB), loaded when the first brief comes; it is now a dialog that takes the keyboard and closes on Esc, giving the keyboard back to the terminal (DESIGN §8);
+  - the breadcrumb's ▾ (`ProjectMenu`) moved into the binders' UI chunk `BinderUi`.
+  - Main JS 179.58 KB (−0.19), first load 185.30 KB (−0.18).
+- **Keys.** An implicit binder is keyed by its primary folder's key, as a project is today; an explicit one by `binder:<id>`. Making one explicit re-keys its tabs, parked split, preset, last tab shown and expanded row once.
+- **The welcome waits** for the first `binders` and `membership` (at most 2 s, `READY_MS`) before `load_state`/`list`, so every tab is made in its binder's project and every kept split finds its tabs.
+- **Messages.** The main bundle's parser does not know them: a control frame it refuses goes to the chunk, which checks it whole. A value import of `protocol.ts` from a chunk made the build split Preact's hooks out of the main bundle, so the chunk checks sessions and tabs with its own copy of the rules.
+- **Fixtures.** Until lane W-A's `crates/kaava-ipc/fixtures/binders_msgs.json` lands, `binders/provisional_msgs.json` stands in, written from §4. Choices made there for W-A to confirm: snake-case `type`s; `save_binder.primary` is a path; `binders[].roots` has at least one.
+- **A tab moved** by membership leaves any parked split of another project and takes its state and alerts with it. One on screen leaves the split shown and is followed into its project.
+- **PB10.** On save, `projects` keeps the implicit binders' entries and `binders[<id>]` takes the explicit ones' (with `shown`), every binder's `expanded`, and the closed binders' own layouts. On load, an explicit binder with no preset or split under `binders` yet takes its folder's entry: the one-time move. An entry it already has is never overwritten.
+- **Tests:** `binders/proto.test.ts`, `binders/model.test.ts`, `binders.main.test.ts` (the gate and its bound, grouping, moves, the one-time move, W5's saved-equals-restored, a switch that fits only its panes and publishes nothing, a closed binder that costs nothing), `projects.test.ts`, `persist.test.ts` and `brief.test.ts` extended. 21 mutants: 19 killed. Two are equivalent:
+  - the one-time move's merge order: the fields are disjoint by its guard;
+  - a closed binder listed among the open keys: only open binders are bound, so it has no row anyway.
+
 ### Task 6: The sidebar, the menu, All projects…
 **Files:** `ui/Sidebar.tsx` and `ui/ProjectRow.tsx` (the row's chevron and the nested lines only), `ui/BinderMenu.tsx`, `ui/AllProjects.tsx`, `ui/binders.css` (the lazy chunk `binders`, through `adoptCss`), `ui/Header.tsx` (the breadcrumb's root), the tab's ⋯ menu (Move to project ▸; its rows in `state/store.ts`'s menu model, drawn by `ui/TerminalStrip.tsx`), the **+** menu (New Claude tab in ▸, New terminal in ▸); tests.
 **Built:** §2.4, PB9 and PB11's **+** rows. Drag a tab onto a row to move it.
@@ -508,6 +524,35 @@ As the radar (§5):
 
 **Mutants:** a binder's counts from its primary root only; the chevron always shown; the spawn in the primary root whatever was chosen; the chunk loaded at start (it loads on the first menu, chevron or All projects…). **Gate:** W11. **1.5 h.**
 
+**As built (lane W-C, Task 6):**
+- **The UI chunk `BinderUi`** (3.0 KB, its CSS `binders/binders.css` through `adoptCss`) holds:
+  - the breadcrumb's ▾ with All projects…;
+  - the row's menu: Add folder to project… (the sidebar's path box), Rename…, Remove folder ▸, Make primary ▸, New Claude tab in ▸, New terminal in ▸;
+  - All projects…;
+  - the nested lines;
+  - the + menu's rows for the other folders;
+  - the tab ⋯ menu's Move to project ▸.
+- **What the main bundle draws:**
+  - the row's "N folders · …" line;
+  - the chevron;
+  - the sidebar's All projects… (N closed);
+  - the breadcrumb's "/ web";
+  - one overlay kind (`part`) for the chunk's popovers.
+- **The chunk loads** on the first menu, chevron or All projects…. The sidebar's right-click and drop handlers are the model chunk's. Main JS 179.95 KB, main CSS 45.67 KB (+0.16).
+- **The row's menu opens on a right-click** on the row; the ⋯ on hover is not built. A refusal is said in the popover that asked; `taken` offers Move it here. Remove folder ▸ marks the folder of a live tab, and a click on it says why and sends nothing.
+- **The nested lines render again only on their own signals**, never on a project switch: Preact's signals skip a component whose props are the same.
+- **Not built:** Ctrl+1…9. It was never built for projects either (DESIGN §9 lists it), and it would take keys from the PTY in `keyhandler.ts`.
+- **Tests:** `binders.ui.main.test.ts`:
+  - the row's states and counts summed over roots and the worktree;
+  - the chevron only with something under it;
+  - collapsed by default, with the chunk loaded only then;
+  - the menu's rows and saves, with `taken` and Move it here, Remove folder's refusal, and the supervisor's refusals said;
+  - New Claude tab in ▸ web spawning exactly `claude` in `web` (E14), and the + menu likewise;
+  - Move to project ▸ and a drop;
+  - K6 with 6 binders of 3 folders expanded (≤ 1 500 nodes);
+  - a switch rendering no nested line.
+  15 mutants: 14 killed. One is equivalent: a custom `shouldComponentUpdate` returning true, since Preact's signals already skip same-props renders. The lines are a plain function component now.
+
 ### Task 7: Close and reopen
 **Files:** `ui/CloseBinder.tsx` (in the chunk), `main.ts` (close: `flush`, then `set_binder_open false`; reopen: the scoped restore), `ui/ResumeAll.tsx` (in the chunk); tests.
 **Built:** §2.6: the popover, Keep them running, End them and close, reopen, Resume all with its list and one Phase 1 `resume_agent` at a time.
@@ -520,6 +565,25 @@ As the radar (§5):
 
 **Mutants:** close ending tabs without the click; reopen starting `claude`; Resume all in parallel (two at once); a refusal stopping the rest; no flush before close. **Gate:** W4. **1 h.**
 
+**As built (lane W-C, Task 7):**
+- **Close project** is the row menu's last row.
+  - **No live tab:** the desktop sends `flush`, and on `flushed` it sends `set_binder_open false`. The supervisor flushes again itself (lane W-A).
+  - **With live tabs:** the CloseBinder popover names each tab by its chip, title and state, Working first. Keep them running has the focus and sends nothing. End them and close closes each tab as its close button does, then waits for them to end (`END_MS`, 5 s at most) and closes. One that doesn't end keeps the project open and says so.
+  - **On `binder_closed`:**
+    - another project is shown first;
+    - the binder's preset, split, tab shown and expanded row are kept (`closedLayouts`, saved under `binders[<id>]`);
+    - its tabs leave the desktop: detached, not killed.
+- **Open** is in All projects…: `set_binder_open true`. `binder_state` runs Phase 1's `planRestore` for that binder alone (`first: false`, no tab ids, nothing pending), in the restore mode chosen:
+  - its tabs are made in its project, in order, with its layout (`restoreLayout`);
+  - a shell is continued with `reopen`, 100 ms apart;
+  - a Claude tab comes back ended. The glue never carries out a plan's `spawn`.
+- **Resume all (N)** is offered once, as a popover over the strip when the reopened binder has ended Claude tabs, rather than a button in the strip: a strip button would have cost main bytes. It lists each conversation, and one click resumes them one at a time through Phase 1's `resume_check`. The next goes on that one's `resumed` or `resume_refused` (main.ts shows the refusal, a fork offered when it is live elsewhere), or after 10 s.
+- **W4's mark:** `kaava:reopen`, from the click on Open to the next frame after the tabs are made.
+- **Main JS 179.98 KB.** The main bundle gained only the host's five functions and one call, `told(m)`, for `flushed` and the Resume answers.
+- **Tests:** `binders.close.main.test.ts` (8) and `restore.test.ts` (2 scoped cases). 18 mutants: 17 killed. One is equivalent: `claude` put in the plan's `pending`, since the glue never spawns what a plan asks.
+- **At a relaunch,** the desktop leaves a closed binder's sessions out of its restore (`Binders.ts` `open`, by membership). They get no tab, and the first restore never removes them as sessions no saved tab names. They wait for the reopen.
+- **A doubt for lane W-A:** the desktop's `save_layout` no longer lists a closed binder's tabs, and the supervisor must keep their rows for `binder_state`.
+
 ### Task 8: Several folders in one Claude; Mission Control and the Build Map chip
 **Files:** the tab's ⋯ menu (`state/store.ts`, `ui/TerminalStrip.tsx`: Give this session the project's other folders…), `state/composeLogic.ts` (the `/add-dir` lines as a composer fill), `ui/MissionControl.tsx` (one row per binder, a sub-line per other root with a plan), `ui/Header.tsx` (`PlanChip` from the primary root); tests.
 **Built:** PB11's composer fill (offered for a linked, Idle Claude tab in a binder of more than one root; nothing sent until Enter); PB13's Mission Control grouping.
@@ -529,6 +593,16 @@ As the radar (§5):
 - the chip from the primary root only.
 
 **Mutants:** the fill sent on choosing; offered while Working; the primary root among the lines; a binder's second plan lost. **0.75 h.**
+
+**As built (lane W-C, Task 8; desktop only):**
+- **Room for it.** The Spy's feed (`spyFeed` and its helpers) moved from `spy.ts` to a chunk of its own, `spyFeed.ts` (0.96 KB), loaded with the first `spy`; every `spy` waits on that one promise, so their order holds. Main JS fell to 179.30 KB.
+  - Preact's `batch` is handed in from `main.ts`. A lazy chunk that imports `@preact/signals`, or `protocol.ts`, makes the build split Preact's hooks out of the main bundle (`k7.test.ts` holds that).
+- **Give this session the project's other folders…** is a row of the tab's ⋯ menu (the UI chunk's `MoveTo` part). It is offered for a live, linked Claude tab that is Idle, in a binder of more than one folder, while the composer is wired.
+  - Choosing it opens the composer to that tab with one `/add-dir <path>` line per folder but the tab's own (a worktree's tab counts as its repository's), quoted when the path has a space (`model.ts` `addDirLines`).
+  - Nothing is sent until Enter (MC2). Kaava adds no flag.
+- **The Build Map chip.** `state/plans.ts` took a `plan` by its folder's key, so an explicit binder's chip and map had none. It now finds the project watching that folder, so the chip is the primary folder's plan, whichever folder the shown tab is in.
+- **Mission Control.** It has one row per binder, as the sidebar does. Each other folder with a plan has a sub-line: "└ web · Phase 1/2 · 0/1", in the Build Map chunk. Those folders are watched through `plans.more` (the binders' glue gives each open binder's other folders), each by its folder's key.
+- **Tests:** `binders.plan.main.test.ts` (4), `model.test.ts` (`addDirLines`), `spy.main.test.ts` (a `spy` through main.ts, in order) and `spy.test.ts` (one batch). 12 mutants: 11 killed. One is equivalent: the binder's folder count check, since a one-folder binder gives no lines and so no row anyway.
 
 ### Task 9: The resumed isolated session, and the tab's worktree marker
 **Files:** `session.rs` (`SessionInfo.worktree` for a tab whose folder is a linked worktree: name and branch from §2.3), `main.ts` (the marker from it), tests.

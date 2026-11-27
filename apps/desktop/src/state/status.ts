@@ -36,6 +36,8 @@ export type StatusEvent = { at: number } & (
   | { type: 'killedByUser'; session: SessionId }
   /** Its tab was closed: forgotten, alerts and all. */
   | { type: 'removed'; session: SessionId }
+  /** It is in another project now (a binder's membership, the binders plan PB3): its state and alerts go with it. */
+  | { type: 'moved'; session: SessionId; project: ProjectKey }
   | { type: 'supervisorGone' }
   /** New output in a session the client holds (the supervisor's `activity`). */
   | { type: 'activity'; session: SessionId }
@@ -380,6 +382,10 @@ export class StatusModel {
         s.alert = null;
         s.needs = null;
         this.dropToast(s.id);
+        return;
+      case 'moved':
+        s.project = e.project;
+        if (!this.projects.includes(e.project)) this.projects.push(e.project);
         return;
       case 'removed':
         this.sessions.delete(s.id);

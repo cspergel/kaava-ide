@@ -34,6 +34,11 @@ export interface Plans {
   connect(send: ((m: PlanClientMsg) => void) | null, features: readonly string[]): void;
   /** The shown projects now: each with a folder is watched, the others are let go. */
   sync(projects: readonly ProjectInfo[]): void;
+  /**
+   * More folders to watch beside the shown projects' (a project binder's other folders, the binders
+   * plan PB13: Mission Control's sub-lines), each by its folder's key; binders/Binders.ts sets them.
+   */
+  more(folders: readonly ProjectInfo[]): void;
   take(m: PlanServerMsg): void;
   /** Asks for version `at` of a project's plan (once). */
   askVersion(project: ProjectKey, at: number): void;
@@ -59,6 +64,7 @@ export function createPlans(src: Sources): Plans {
   /** Watched folders, by project. */
   const watched = new Map<ProjectKey, string>();
   let wanted: readonly ProjectInfo[] = [];
+  let others: readonly ProjectInfo[] = [];
   const asked = new Set<string>();
   // The states as last seen: a turn from working (or a first sight not working) marks quiet.
   const last = new Map<SessionId, string>();
@@ -84,7 +90,7 @@ export function createPlans(src: Sources): Plans {
   });
   const apply = (): void => {
     const want = new Map<ProjectKey, string>();
-    if (on.peek() && send) for (const p of wanted) if (p.folder) want.set(p.key, p.folder);
+    if (on.peek() && send) for (const p of [...wanted, ...others]) if (p.folder) want.set(p.key, p.folder);
     for (const [k, folder] of watched) {
       if (!want.has(k)) {
         if (send && on.peek()) send(planMsg.unwatch(folder));
@@ -118,8 +124,14 @@ export function createPlans(src: Sources): Plans {
       wanted = projects;
       apply();
     },
+    more(folders) {
+      others = folders;
+      apply();
+    },
     take(m) {
-      const key = folderKey(m.path);
+      // The project watching that folder: a project binder's key is not its folder's (binders/model.ts).
+      let key = folderKey(m.path);
+      for (const [k, f] of watched) if (folderKey(f) === key) key = k;
       if (m.type === 'plan_version') {
         const v = new Map(versions.peek());
         v.set(`${key}@${m.at}`, m.plan ?? null);
