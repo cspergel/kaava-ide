@@ -207,6 +207,10 @@ describe('the Spy into the store (spyFeed)', () => {
     expect(change((s) => (s.folded.done = 1))).toBe(true);
     expect(change((s) => (s.plan = { done: 0, total: 3 }))).toBe(true);
     expect(change((s) => (s.lead.tool = { name: 'Bash', since: 1, waiting: 'permission prompt' }))).toBe(true);
+    // The permission mode (the controller plan, M2.9): shown at once, as the supervisor sends it.
+    expect(change((s) => (s.lead.permission_mode = 'plan'))).toBe(true);
+    expect(leadOf({ ...base, lead: { ...base.lead, permission_mode: 'auto' } }).mode).toBe('auto');
+    expect(leadOf(base).mode).toBeUndefined();
     expect(change((s) => (s.children[0].tools = 99))).toBe(false);
     expect(change((s) => (s.children[0].last_tool = { name: 'Edit', since: 5 }))).toBe(false);
   });

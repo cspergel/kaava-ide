@@ -42,7 +42,8 @@ export interface SpyChild {
 }
 
 export interface SpyInfo {
-  lead: { tool?: ToolNow; tools: number };
+  /** `permission_mode`: Claude's, as its transcript last named it (FEATURE_PERMISSION_MODE; shown, never switched). */
+  lead: { tool?: ToolNow; tools: number; permission_mode?: string };
   children: SpyChild[];
   folded: { done: number; failed: number; lost: number };
   plan?: { done: number; total: number };
@@ -75,7 +76,7 @@ export function parseSpy(m: Obj): SpyServerMsg | null {
   if (!isU32(m.session_id)) return null;
   if (m.type === 'spy_detail') return typeof m.child === 'string' && Array.isArray(m.tools) && m.tools.every(isTool) ? (m as SpyServerMsg) : null;
   const s = m.spy;
-  return isObj(s) && isObj(s.lead) && (s.lead.tool === undefined || isTool(s.lead.tool)) && isU32(s.lead.tools) &&
+  return isObj(s) && isObj(s.lead) && (s.lead.tool === undefined || isTool(s.lead.tool)) && isU32(s.lead.tools) && optText(s.lead.permission_mode) &&
     Array.isArray(s.children) && s.children.every(isChild) && isCounts(s.folded, ['done', 'failed', 'lost']) &&
     (s.plan === undefined || isCounts(s.plan, ['done', 'total']))
     ? (m as SpyServerMsg)

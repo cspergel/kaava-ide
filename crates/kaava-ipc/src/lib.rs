@@ -29,6 +29,8 @@ pub use messages::{
 };
 // The Spy (its own block: the Spy plan, Task 4).
 pub use spy::{Child, ChildKind, ChildState, FEATURE_SPY, Folded, Lead, PlanCount, SpyState, ToolNow};
+// The permission mode, shown (the controller plan, M2.9).
+pub use spy::{FEATURE_PERMISSION_MODE, PermissionMode};
 pub use repo::{Check, CheckState, Checks, Dirty, FEATURE_REPO, MAX_WATCHED_REPOS, RepoOp, RepoState};
 // The review (its own block: the review cards plan, Tasks 3 and 5).
 pub use review::FEATURE_REVIEW;
@@ -44,6 +46,8 @@ pub use timeline::{FEATURE_TIMELINE, GIT_POINT_FILES, GitFile, GitPoint, MAX_KEE
 pub use usage::{CeilingFrom, FEATURE_USAGE, HitWindow, NoForecast, OtherKind, OtherUsage, SessionUsage, StatuslineSnippet, USAGE_SETTINGS, UsageCeiling, UsageExact, UsageForecast, UsageHit, UsageSettings, UsageSource, UsageState, UsageUnit, UsageWarn, UsageWindow};
 // The Build Map's plan (its own block: the controller plan, M1.5).
 pub use plan::FEATURE_PLAN;
+// The controller plan, M2.6-M2.8: the Build Map's timeline, evidence and sources.
+pub use plan::{FEATURE_PLAN_FILES, FEATURE_PLAN_HISTORY, FEATURE_PLAN_SOURCE};
 // The collision radar's actions (its own block: docs/plans/2026-11-27-collision-radar.md, Tasks 6-7).
 pub use actions::{FEATURE_INTERRUPT, FEATURE_ISOLATE, IsolateFile, IsolatePending, IsolateRefusal, IsolateRung};
 // Launch profiles (their own block: the adapters plan, §4).

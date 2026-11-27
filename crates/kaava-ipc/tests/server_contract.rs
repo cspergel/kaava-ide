@@ -210,6 +210,11 @@ fn server_messages_match_shared_fixture_in_both_directions() {
     for e in plan["server"].as_array().unwrap() {
         covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
     }
+    // So have the Build Map's timeline and evidence (tests/plan_m2_contract.rs).
+    let plan_m2: Value = serde_json::from_str(include_str!("../fixtures/plan_m2_msgs.json")).unwrap();
+    for e in plan_m2["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
     // So have the radar's actions (tests/radar_actions_contract.rs).
     let actions: Value = serde_json::from_str(include_str!("../fixtures/radar_actions_msgs.json")).unwrap();
     for e in actions["server"].as_array().unwrap() {
@@ -365,7 +370,7 @@ fn spy_expected(name: &str) -> ServerMsg {
         "spy" => ServerMsg::Spy {
             session_id: 4,
             spy: Box::new(SpyState {
-                lead: Lead { tool: Some(ToolNow { waiting: Some("permission prompt".into()), ..tool("PowerShell", "pnpm test", 1_795_579_544_076) }), tools: 14 },
+                lead: Lead { tool: Some(ToolNow { waiting: Some("permission prompt".into()), ..tool("PowerShell", "pnpm test", 1_795_579_544_076) }), tools: 14, permission_mode: None },
                 children: vec![
                     Child {
                         id: "a8f8f27e2f359095d".into(),

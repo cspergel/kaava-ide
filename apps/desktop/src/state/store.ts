@@ -117,6 +117,8 @@ export interface SpyLead {
   total: number;
   folded: { done: number; failed: number; lost: number };
   plan?: { done: number; total: number };
+  /** Claude's permission mode, as its transcript last named it (the controller plan, M2.9): shown, never switched. */
+  mode?: string;
 }
 
 /** What the chrome may ask for; main.ts carries each out. */

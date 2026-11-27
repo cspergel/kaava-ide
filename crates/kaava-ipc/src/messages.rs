@@ -537,8 +537,26 @@ pub enum ClientMsg {
     /// Optional ([`crate::FEATURE_PLAN`]): no more `plan` for folder `path`. No reply.
     UnwatchPlan { path: String },
     /// Optional ([`crate::FEATURE_PLAN`]): the version of folder `path`'s plan seen at `at` (one of
-    /// [`ServerMsg::Plan`]'s `versions`). Answered by [`ServerMsg::PlanVersion`].
-    PlanVersion { path: String, at: u64 },
+    /// [`ServerMsg::Plan`]'s `versions`). Answered by [`ServerMsg::PlanVersion`]. With `rev`
+    /// ([`crate::plan::FEATURE_PLAN_HISTORY`]): the git version of that commit (one of
+    /// [`ServerMsg::PlanHistory`]'s, `at` its time), read from the history already read.
+    PlanVersion {
+        path: String,
+        at: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
+    // ---- The Build Map's timeline, evidence and sources (the controller plan, M2.6-M2.8; plan.rs) ----
+    /// Optional ([`crate::plan::FEATURE_PLAN_HISTORY`]): the timeline's versions of folder `path`'s
+    /// plan (a folder it watches): the seen ones and the plan file's git history (at most
+    /// [`crate::plan::HISTORY_GIT_MAX`] commits, read once). Answered by [`ServerMsg::PlanHistory`].
+    PlanHistory { path: String },
+    /// Optional ([`crate::plan::FEATURE_PLAN_FILES`]): the files the commits naming task `task` of
+    /// folder `path`'s plan changed. Answered by [`ServerMsg::PlanTaskFiles`].
+    PlanTaskFiles { path: String, task: String },
+    /// Optional ([`crate::plan::FEATURE_PLAN_SOURCE`]): what folder `path`'s Build Map reads from
+    /// now on (kept per folder). Answered by a `plan` to its watchers.
+    SetPlanSource { path: String, source: crate::plan::PlanSource },
     // ---- The radar's actions (docs/plans/2026-11-27-collision-radar.md, Task 6; actions.rs) ----
     /// Optional ([`crate::FEATURE_INTERRUPT`]): Esc (exactly one byte, `0x1b`) into session
     /// `session_id`, only if it is a linked Claude tab, running and settled Working, checked under
@@ -940,14 +958,47 @@ pub enum ServerMsg {
         versions: Vec<u64>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         commits: Vec<crate::plan::TaskCommits>,
+        /// What the plan is read from ([`crate::plan::FEATURE_PLAN_SOURCE`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<crate::plan::PlanSource>,
+        /// Since when each task's state has been what it is ([`crate::plan::FEATURE_PLAN_FILES`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changed: Vec<crate::plan::TaskSince>,
     },
     /// The reply to [`ClientMsg::PlanVersion`]: that version, opened (none: not kept, or not
-    /// readable any more).
+    /// readable any more). `rev`: as asked.
     PlanVersion {
         path: String,
         at: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plan: Option<Box<crate::plan::BuildPlan>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
+    // ---- The Build Map's timeline and evidence (the controller plan, M2.6 and M2.7; plan.rs) ----
+    /// The reply to [`ClientMsg::PlanHistory`]: the versions, oldest first. `skipped`: git versions
+    /// that could not be read or parsed whole (said, never guessed); `more`: the history went on
+    /// past [`crate::plan::HISTORY_GIT_MAX`] commits.
+    PlanHistory {
+        path: String,
+        versions: Vec<crate::plan::HistoryVersion>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        skipped: u32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        more: bool,
+    },
+    /// The reply to [`ClientMsg::PlanTaskFiles`]: the files, most lines changed first (at most
+    /// [`crate::plan::TASK_FILES_MAX`], `more` past that), over `commits` commits; `unread`: commits
+    /// whose files could not be read.
+    PlanTaskFiles {
+        path: String,
+        task: String,
+        files: Vec<crate::plan::TaskFile>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        more: u32,
+        commits: u32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        unread: u32,
     },
     // ---- The radar's actions (docs/plans/2026-11-27-collision-radar.md, Task 6; actions.rs) ----
     /// The reply to [`ClientMsg::Interrupt`]: Esc was written into session `session_id`.

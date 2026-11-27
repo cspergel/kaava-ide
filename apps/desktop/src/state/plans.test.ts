@@ -79,3 +79,75 @@ describe('the event clock', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+// ---- M2 (the controller plan, M2.6-M2.8): the history, a task's files, the versions kept, the source ----
+describe('the M2 asks', () => {
+  const app = 'c:\\work\\app';
+  function on() {
+    const { p, send } = setup();
+    p.sync([proj('App')]);
+    p.connect(send, ['plan', 'plan_history', 'plan_files', 'plan_source']);
+    send.mockClear();
+    return { p, send, of: (type: string) => send.mock.calls.map(([m]) => m).filter((m) => m.type === type) };
+  }
+
+  it('asks for a history once per newest version, and a task\'s files once per count of its commits', () => {
+    const { p, of } = on();
+    p.askHistory(app, 5);
+    p.askHistory(app, 5);
+    expect(of('plan_history')).toHaveLength(1);
+    p.askHistory(app, 6);
+    expect(of('plan_history')).toHaveLength(2);
+    p.askFiles(app, '1.2', 1);
+    p.askFiles(app, '1.2', 1);
+    p.askFiles(app, '1.2', 2);
+    expect(of('plan_task_files')).toHaveLength(2);
+    p.askHistory('c:\\not\\watched', 1);
+    expect(of('plan_history')).toHaveLength(2);
+  });
+
+  it('keeps the answers by project and task, and drops those of a project let go', () => {
+    const { p } = on();
+    p.take({ type: 'plan_history', path: 'C:\\Work\\App', versions: [] });
+    p.take({ type: 'plan_task_files', path: 'C:\\Work\\App', task: '1.2', files: [], commits: 0 });
+    p.take({ type: 'plan_history', path: 'C:\\Work\\Other', versions: [] });
+    expect([...p.histories.value.keys()]).toEqual([app]);
+    expect([...p.files.value.keys()]).toEqual([`${app}@1.2`]);
+  });
+
+  it('keeps 40 versions at most; one let go is asked for again; a git one is its own', () => {
+    const { p, of } = on();
+    p.askVersion(app, 0);
+    for (let i = 0; i < 41; i++) p.take({ type: 'plan_version', path: 'C:\\Work\\App', at: i, plan: {} });
+    expect(p.versions.value.size).toBe(40);
+    expect(p.versions.value.has(`${app}@0`)).toBe(false);
+    p.askVersion(app, 0); // let go: asked again
+    p.askVersion(app, 0, 'a'.repeat(40));
+    p.askVersion(app, 0, 'a'.repeat(40));
+    expect(of('plan_version')).toEqual([{ type: 'plan_version', path: 'C:\\Work\\App', at: 0 }, { type: 'plan_version', path: 'C:\\Work\\App', at: 0 }, { type: 'plan_version', path: 'C:\\Work\\App', at: 0, rev: 'a'.repeat(40) }]);
+    p.take({ type: 'plan_version', path: 'C:\\Work\\App', at: 0, rev: 'a'.repeat(40) });
+    expect(p.versions.value.get(`${app}@0#${'a'.repeat(40)}`)).toBeNull();
+  });
+
+  it("sends the source, and forgets the other source's history so it is asked for again", () => {
+    const { p, of } = on();
+    p.askHistory(app, 1);
+    p.take({ type: 'plan_history', path: 'C:\\Work\\App', versions: [] });
+    p.setSource(app, 'kaava_plans');
+    expect(of('set_plan_source')).toEqual([{ type: 'set_plan_source', path: 'C:\\Work\\App', source: 'kaava_plans' }]);
+    expect(p.histories.value.size).toBe(0);
+    p.askHistory(app, 1);
+    expect(of('plan_history')).toHaveLength(2);
+  });
+
+  it('a new connection forgets what was asked and answered', () => {
+    const { p, send, of } = on();
+    p.askHistory(app, 1);
+    p.take({ type: 'plan_history', path: 'C:\\Work\\App', versions: [] });
+    p.connect(send, ['plan', 'plan_history']);
+    expect(p.histories.value.size).toBe(0);
+    expect(p.features.value).toEqual(['plan', 'plan_history']);
+    p.askHistory(app, 1);
+    expect(of('plan_history')).toHaveLength(2);
+  });
+});

@@ -2010,6 +2010,8 @@ function onServer(m: ServerMsg): void {
     // The Build Map (FEATURE_PLAN; the controller plan, M1.6).
     case 'plan':
     case 'plan_version':
+    case 'plan_history':
+    case 'plan_task_files':
       store.plans.take(m);
       break;
     case 'flushed':

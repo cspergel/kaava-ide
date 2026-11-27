@@ -128,6 +128,8 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::StatuslineSnippet { .. }
         | M::Plan { .. }
         | M::PlanVersion { .. }
+        | M::PlanHistory { .. }
+        | M::PlanTaskFiles { .. }
         | M::IsolatePlan { .. }
         | M::IsolateRefused { .. }
         | M::Isolated { .. }

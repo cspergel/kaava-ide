@@ -7,6 +7,7 @@
 // revision banner; it renders only on its own signals; C6's DOM count; no timer.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/plan_msgs.json';
+import m2 from '../../../../crates/kaava-ipc/fixtures/plan_m2_msgs.json';
 import type { PlanMsg } from '../plan';
 import { mount } from '../testing/render';
 import { world, type World } from '../testing/status-world';
@@ -236,5 +237,183 @@ describe('the board', () => {
     expect(vi.getTimerCount()).toBe(0);
     expect(s.querySelectorAll('[data-task]')).toHaveLength(40);
     expect(s.querySelectorAll('*').length).toBeLessThanOrEqual(900);
+  });
+});
+
+// ---- M2 (the controller plan, M2.6-M2.8): the timeline and scrubbing, a task's files and Peek, the source ----
+describe('the timeline (M2.6)', () => {
+  const ALL = ['plan', 'plan_history', 'plan_files', 'plan_source'];
+  const HISTORY = m2.server.find((e) => e.name === 'plan_history')!.json as Record<string, unknown>;
+  const REV = '9e6ccc40afb8c4db6689d563e9679e47f21c10cf';
+  const at3 = 1795700000000;
+
+  async function open(features = ALL) {
+    const w = world({ App: [1, 2, 3] });
+    const send = vi.fn();
+    w.store.plans.connect(send, features);
+    w.store.plans.sync(w.store.projects.value);
+    const m = mount(<Overlays store={w.store} actions={w.actions} />);
+    unmounts.push(m.unmount);
+    w.store.plans.take({ ...FULL, path: 'C:\\Work\\App', seen_at: at3, versions: [at3], commits: [{ task: '1.1', commits: [{ hash: 'a'.repeat(40), subject: 'feat: 1.1', at: 1795550000000 }] }] });
+    w.store.plans.openMap(w.key('App'));
+    const s = await loaded(m.root);
+    const sent = (type: string) => send.mock.calls.map(([x]) => x).filter((x) => x.type === type);
+    return { w, root: m.root, s, send, sent };
+  }
+  const strip = (root: HTMLElement) => root.querySelector<HTMLElement>('.bm-tl-strip');
+
+  it('asks for the history once when the board opens, not again on a render, and again at a new version', async () => {
+    const { w, sent } = await open();
+    expect(sent('plan_history')).toEqual([{ type: 'plan_history', path: 'C:\\Work\\App' }]);
+    w.store.plans.take({ ...FULL, path: 'C:\\Work\\App', seen_at: at3, versions: [at3] });
+    expect(sent('plan_history')).toHaveLength(1);
+    w.store.plans.take({ ...FULL, path: 'C:\\Work\\App', seen_at: at3 + 5, versions: [at3, at3 + 5] });
+    expect(sent('plan_history')).toHaveLength(2);
+  });
+
+  it('shows no strip without the feature (an M1 supervisor), and asks for nothing', async () => {
+    const { root, sent } = await open(['plan']);
+    expect(root.querySelector('.bm-tl')).toBeNull();
+    expect(sent('plan_history')).toEqual([]);
+  });
+
+  it('draws the history on real time and scrubs back to a git version: asked for once, the board as it stood, then Live', async () => {
+    const { w, root, sent } = await open();
+    w.store.plans.take({ ...HISTORY, path: 'C:\\Work\\App' } as never);
+    const st = strip(root)!;
+    expect(st.getAttribute('aria-valuetext')).toBe('Live');
+    // A completion and its version share a slot: the completion's glyph shows, its title says the rest.
+    expect([...st.querySelectorAll('.bm-tl-g')].map((g) => g.textContent).join('')).toBe('◇|●●');
+    expect(st.querySelectorAll('.bm-tl-g')[2].getAttribute('title')).toBe('Task done and 1 more');
+    expect(root.querySelector('.bm-tl .bm-sub')!.textContent).toBe('1 older version in git could not be read · git history: the latest 50 commits');
+    st.focus();
+    key(st, 'Home'); // the first event: the oldest git version
+    expect(sent('plan_version')).toEqual([{ type: 'plan_version', path: 'C:\\Work\\App', at: 1795500000000, rev: REV }]);
+    expect(root.querySelector('[data-past]')!.textContent).toMatch(/^Viewing the build as of .*reading it…Live$/);
+    expect(root.querySelectorAll('[data-task]')).toHaveLength(0); // never the live board under a past banner
+    // The version: one task, working then; 2.x not yet in the plan.
+    w.store.plans.take({ type: 'plan_version', path: 'C:\\Work\\App', at: 1795500000000, rev: REV, plan: { phases: [{ id: '1', name: 'Storage' }], tasks: [{ id: '1.1', phase: '1', name: 'Schema', state: 'working', owner: 'S02' }] } });
+    expect([...root.querySelectorAll('[data-task]')].map((c) => (c as HTMLElement).dataset.task)).toEqual(['1.1']);
+    expect(card(root, '1.1').textContent).toContain('Working');
+    card(root, '1.1').click();
+    expect(root.querySelector('.bm-detail')!.textContent).toContain('Evidence: none seen'); // no state now, no later commit
+    // Back and forth: nothing asked again.
+    key(st, 'ArrowRight');
+    key(st, 'ArrowLeft');
+    expect(sent('plan_version')).toHaveLength(1);
+    card(root, '1.1').click(); // the detail closed: Esc is the strip's alone
+    expect(root.querySelector('.bm-detail')).toBeNull();
+    // Esc returns to Live first (the board stays open).
+    key(st, 'Escape');
+    expect(root.querySelector('[data-past]')).toBeNull();
+    expect(root.querySelectorAll('[data-task]')).toHaveLength(7);
+    expect(sheet(root)).not.toBeNull();
+  });
+
+  it('at the newest version shows the plan as it is with the evidence of then, asking for no version; the revision banner waits for Live', async () => {
+    const { w, root, sent } = await open();
+    w.store.plans.take({ ...FULL, path: 'C:\\Work\\App', seen_at: at3, versions: [1795600000000, at3] });
+    w.store.plans.take({ ...HISTORY, path: 'C:\\Work\\App' } as never);
+    const asked = sent('plan_version').length; // the banner's older version
+    expect(root.querySelector('.bm-banner:not([data-past])')).not.toBeNull();
+    const st = strip(root)!;
+    key(st, 'End');
+    expect(sent('plan_version')).toHaveLength(asked);
+    expect(root.querySelectorAll('[data-task]')).toHaveLength(7);
+    expect(root.querySelector('[data-past]')!.textContent).toMatch(/^Viewing the build as of /);
+    expect(root.querySelector('.bm-banner:not([data-past])')).toBeNull();
+    root.querySelector<HTMLButtonElement>('[data-past] button')!.click();
+    expect(root.querySelector('[data-past]')).toBeNull();
+    expect(root.querySelector('.bm-banner:not([data-past])')).not.toBeNull();
+  });
+
+  it('arms no timer, open, scrubbed or Live', async () => {
+    const { w, root } = await open();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'requestAnimationFrame'] });
+    w.store.plans.take({ ...HISTORY, path: 'C:\\Work\\App' } as never);
+    key(strip(root)!, 'Home');
+    key(strip(root)!, 'Escape');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("a task's files, Peek and the source (M2.7, M2.8)", () => {
+  const FILES = m2.server.find((e) => e.name === 'plan_task_files')!.json as Record<string, unknown>;
+
+  async function open(features = ['plan', 'plan_files', 'plan_source']) {
+    const w = world({ App: [1, 2, 3] });
+    const send = vi.fn();
+    w.store.plans.connect(send, features);
+    w.store.plans.sync(w.store.projects.value);
+    const m = mount(<Overlays store={w.store} actions={w.actions} />);
+    unmounts.push(m.unmount);
+    w.store.plans.take({ ...FULL, path: 'C:\\Work\\App', commits: [{ task: '1.2', commits: [{ hash: 'b'.repeat(40), subject: 'feat: 1.2 cache' }] }] });
+    w.store.plans.openMap(w.key('App'));
+    const s = await loaded(m.root);
+    return { w, root: m.root, s, sent: (type: string) => send.mock.calls.map(([x]) => x).filter((x) => x.type === type) };
+  }
+
+  it("asks for a task's files when its detail opens, once, and lists them; a task no commit names asks nothing", async () => {
+    const { w, root, sent } = await open();
+    expect(sent('plan_task_files')).toEqual([]);
+    card(root, '1.1').click();
+    expect(sent('plan_task_files')).toEqual([]);
+    card(root, '1.2').click();
+    expect(sent('plan_task_files')).toEqual([{ type: 'plan_task_files', path: 'C:\\Work\\App', task: '1.2' }]);
+    w.store.plans.take({ ...FILES, path: 'C:\\Work\\App' } as never);
+    const files = root.querySelector('[data-files]')!;
+    expect(files.querySelector('.bm-sub')!.textContent).toBe('5 files changed in 3 commits · 1 not readable');
+    expect([...files.querySelectorAll('li')].map((l) => l.textContent)).toEqual(['src/cache.rs +40 −3', 'src/new.rs +0 −0', 'img/logo.png binary']);
+    expect(root.querySelector('.bm-commits code')!.textContent).toBe('bbbbbbb');
+    card(root, '1.2').click();
+    card(root, '1.2').click();
+    expect(sent('plan_task_files')).toHaveLength(1);
+  });
+
+  it('asks for no files without the feature', async () => {
+    const { root, sent } = await open(['plan']);
+    card(root, '1.2').click();
+    expect(sent('plan_task_files')).toEqual([]);
+    expect(root.querySelector('select[aria-label="Plan source"]')).toBeNull();
+  });
+
+  it("opens Peek on the owner tab from the detail (only a live one)", async () => {
+    const { w, root } = await open();
+    const show = vi.fn();
+    (w.actions as { peek?: unknown }).peek = { show, open: { value: null } };
+    card(root, '1.2').click();
+    const peek = [...root.querySelectorAll<HTMLButtonElement>('.bm-detail button')].find((b) => b.textContent === 'Peek')!;
+    peek.click();
+    expect(show).toHaveBeenCalledWith(2, expect.anything(), 'card', false);
+    expect(peek.dataset.opens).toBe('peek');
+    // The owner's tab ended: nothing to peek at.
+    w.store.sessions.value = w.store.sessions.peek().map((f) => (f.id === 2 ? { ...f, alive: false } : f));
+    expect([...root.querySelectorAll('.bm-detail button')].map((b) => b.textContent).filter(Boolean)).toEqual(['Jump to session']);
+  });
+
+  it("switches the source to Kaava's plans with the select, and sends only that", async () => {
+    const { root, sent } = await open();
+    const sel = root.querySelector<HTMLSelectElement>('select[aria-label="Plan source"]')!;
+    expect(sel.value).toBe('build_plan');
+    sel.value = 'kaava_plans';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(sent('set_plan_source')).toEqual([{ type: 'set_plan_source', path: 'C:\\Work\\App', source: 'kaava_plans' }]);
+  });
+
+  it("is not redrawn by the Spy's pace (an owner's mode is read at the board's own events)", async () => {
+    const { w } = await open();
+    await Promise.resolve();
+    const before = boardCounters.map;
+    w.store.spy.value = new Map([[2, { tools: 3, done: 0, total: 0, folded: { done: 0, failed: 0, lost: 0 }, mode: 'plan' }]]);
+    expect(boardCounters.map).toBe(before);
+  });
+
+  it("a Kaava plan's done task says its As built note is found", async () => {
+    const { w, root } = await open();
+    const KP = m2.server.find((e) => e.name === 'plan_m2')!.json as Record<string, unknown>;
+    w.store.plans.take({ ...KP, path: 'C:\\Work\\App' } as never);
+    card(root, 'M2.0').click();
+    expect(root.querySelector('.bm-detail')!.textContent).toContain('Evidence: As built note found');
+    expect(root.querySelector('.bm-src')!.textContent).toContain('docs/plans · read-only');
   });
 });

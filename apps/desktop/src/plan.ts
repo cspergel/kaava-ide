@@ -25,6 +25,9 @@ export interface PlanMsg {
   seen_at?: number;
   versions: number[];
   commits?: unknown[];
+  /** M2 (unchecked here; the Build Map's chunk reads them): `source`, `changed`. */
+  source?: string;
+  changed?: unknown[];
 }
 
 export interface PlanVersionMsg {
@@ -32,16 +35,34 @@ export interface PlanVersionMsg {
   path: string;
   at: number;
   plan?: Record<string, unknown>;
+  rev?: string;
 }
 
-export type PlanServerMsg = PlanMsg | PlanVersionMsg;
+// ---- The Build Map's timeline, evidence and source (the controller plan, M2.6-M2.8) ----
+export const FEATURE_PLAN_HISTORY = 'plan_history';
+export const FEATURE_PLAN_FILES = 'plan_files';
+export const FEATURE_PLAN_SOURCE = 'plan_source';
+/** `plan_history`'s answer and `plan_task_files`'s: envelopes only (the chunk checks the rest). */
+export type PlanHistoryMsg = { type: 'plan_history'; path: string; versions: unknown[]; skipped?: number; more?: boolean };
+export type PlanFilesMsg = { type: 'plan_task_files'; path: string; task: string; files: unknown[]; commits: number; more?: number; unread?: number };
 
-export type PlanClientMsg = { type: 'watch_plan'; path: string } | { type: 'unwatch_plan'; path: string } | { type: 'plan_version'; path: string; at: number };
+export type PlanServerMsg = PlanMsg | PlanVersionMsg | PlanHistoryMsg | PlanFilesMsg;
+
+export type PlanClientMsg =
+  | { type: 'watch_plan'; path: string }
+  | { type: 'unwatch_plan'; path: string }
+  | { type: 'plan_version'; path: string; at: number; rev?: string }
+  | { type: 'plan_history'; path: string }
+  | { type: 'plan_task_files'; path: string; task: string }
+  | { type: 'set_plan_source'; path: string; source: 'build_plan' | 'kaava_plans' };
 
 export const planMsg = {
   watch: (path: string): PlanClientMsg => ({ type: 'watch_plan', path }),
   unwatch: (path: string): PlanClientMsg => ({ type: 'unwatch_plan', path }),
-  version: (path: string, at: number): PlanClientMsg => ({ type: 'plan_version', path, at }),
+  version: (path: string, at: number, rev?: string): PlanClientMsg => ({ type: 'plan_version', path, at, ...(rev ? { rev } : {}) }),
+  history: (path: string): PlanClientMsg => ({ type: 'plan_history', path }),
+  files: (path: string, task: string): PlanClientMsg => ({ type: 'plan_task_files', path, task }),
+  source: (path: string, source: 'build_plan' | 'kaava_plans'): PlanClientMsg => ({ type: 'set_plan_source', path, source }),
 };
 
 const isTime = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
@@ -50,10 +71,12 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 /** A `plan` or `plan_version`, its envelope checked (null: not exactly one). */
 export function parsePlanMsg(m: Record<string, unknown>): PlanServerMsg | null {
   if (typeof m.path !== 'string' || (m.plan !== undefined && !isObj(m.plan))) return null;
-  if (m.type === 'plan_version') return isTime(m.at) ? (m as unknown as PlanVersionMsg) : null;
+  if (m.type === 'plan_version') return isTime(m.at) && (m.rev === undefined || typeof m.rev === 'string') ? (m as unknown as PlanVersionMsg) : null;
+  if (m.type === 'plan_history') return Array.isArray(m.versions) ? (m as unknown as PlanHistoryMsg) : null;
+  if (m.type === 'plan_task_files') return typeof m.task === 'string' && Array.isArray(m.files) && isTime(m.commits) ? (m as unknown as PlanFilesMsg) : null;
   const errorOk = m.error === undefined || (isObj(m.error) && typeof m.error.message === 'string' && (m.error.line === undefined || isTime(m.error.line)));
   return Array.isArray(m.versions) && m.versions.every(isTime) && errorOk && (m.file === undefined || typeof m.file === 'string') &&
-    (m.seen_at === undefined || isTime(m.seen_at)) && (m.commits === undefined || Array.isArray(m.commits))
+    (m.seen_at === undefined || isTime(m.seen_at)) && (m.commits === undefined || Array.isArray(m.commits)) && (m.changed === undefined || Array.isArray(m.changed))
     ? (m as unknown as PlanMsg)
     : null;
 }

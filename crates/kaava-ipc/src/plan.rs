@@ -104,8 +104,13 @@ pub struct PlanError {
 /// A commit whose subject names a task's id (the board's evidence, MC10).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanCommit {
+    /// Its id: in full from a supervisor that lists [`FEATURE_PLAN_FILES`] (the files a task's
+    /// commits changed are asked for by it), abbreviated from an older one.
     pub hash: String,
     pub subject: String,
+    /// Its commit time (Unix ms; M2.6's timeline). Absent from an older supervisor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
 }
 
 /// The commits that name one task, newest first: at most 20, `more` past that.
@@ -115,4 +120,80 @@ pub struct TaskCommits {
     pub commits: Vec<PlanCommit>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more: u32,
+}
+
+// ---- The Build Map's timeline, evidence and sources (the controller plan, M2.6-M2.8) ----
+
+/// In [`crate::ServerMsg::Welcome`]'s `features` (M2.6): the supervisor understands
+/// [`crate::ClientMsg::PlanHistory`] (answered by [`crate::ServerMsg::PlanHistory`]), and
+/// `plan_version` with `rev` (a version from the plan file's git history).
+pub const FEATURE_PLAN_HISTORY: &str = "plan_history";
+/// In `features` (M2.7): the supervisor understands [`crate::ClientMsg::PlanTaskFiles`] (answered
+/// by [`crate::ServerMsg::PlanTaskFiles`]); `plan`'s commits carry their full ids and times, and
+/// `changed` says since when each task's state has been what it is.
+pub const FEATURE_PLAN_FILES: &str = "plan_files";
+/// In `features` (M2.8): the supervisor understands [`crate::ClientMsg::SetPlanSource`]; `plan`
+/// carries `source`.
+pub const FEATURE_PLAN_SOURCE: &str = "plan_source";
+
+/// The most git versions of a plan file read ([`crate::ServerMsg::PlanHistory`]; MC18, question 15).
+pub const HISTORY_GIT_MAX: u32 = 50;
+/// The largest git version read (bytes); a larger one is skipped and counted.
+pub const HISTORY_BLOB_MAX: usize = 1 << 20;
+/// The most files [`crate::ServerMsg::PlanTaskFiles`] lists (the rest are counted in `more`).
+pub const TASK_FILES_MAX: usize = 50;
+
+/// What a project's Build Map reads (M2.8; a per-project setting).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanSource {
+    /// `docs/BUILD-PLAN.md` (its first `json` block) or `docs/BUILD-PLAN.json`: the lead's plan.
+    #[default]
+    BuildPlan,
+    /// This repository's own `docs/plans/*.md`: task headings, done only by an "As built" note.
+    KaavaPlans,
+}
+
+/// Where a version of a plan came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionSource {
+    /// Seen by Kaava (`plan_versions`, sealed).
+    Seen,
+    /// From the plan file's git history (read when asked, never stored).
+    GitHistory,
+}
+
+/// One version on the Build Map's timeline: when (a seen version's time, or its commit's), where
+/// from, the commit (`rev`, full id) for a git version, and the tasks that first read `done` in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryVersion {
+    pub at: u64,
+    pub source: VersionSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub done: Vec<String>,
+}
+
+/// Since when a task's state has been what the plan says now (the time of the first version, of
+/// the run of versions ending in the newest, that has it so; M2.7's "reviewed in Kaava").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskSince {
+    pub task: String,
+    pub at: u64,
+}
+
+/// One file the commits naming a task changed: its path (a rename's old one too), its lines added
+/// and removed over those commits (both absent: binary), and in how many of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskFile {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u32>,
+    pub commits: u32,
 }

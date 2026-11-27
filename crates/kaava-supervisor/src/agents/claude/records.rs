@@ -37,6 +37,11 @@ pub const NEEDLES: [&[u8]; 7] = [b"\"tool_use\"", b"\"tool_result\"", b"<task-no
 /// writes it, and the spaced JSON of hand-edited fixtures).
 pub const PROMPT_NEEDLES: [&[u8]; 3] = [b"\"queue-operation\"", b"\"role\":\"user\"", b"\"role\": \"user\""];
 
+/// A `permission-mode` record (the shown permission mode, the controller plan, M2.9) holds this; it
+/// holds none of [`NEEDLES`], so it is read on its own ([`mode_record`]), outside the tail's parsed
+/// lines. A user record's `permissionMode` comes with its own parse.
+pub const MODE_NEEDLE: &[u8] = b"\"permissionMode\"";
+
 /// The tools whose calls write the file they name.
 pub const EDIT_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 
@@ -67,12 +72,17 @@ impl RecordParser for ClaudeRecords {
             }
         }
         if !wanted(line) {
+            if let Some(m) = mode_record(line, &self.session) {
+                out.permission_mode = Some(m);
+            }
             return p;
         }
         p.records = true;
         let spill = spill_dir(file);
         let mut sink = RunSink { open: &mut self.open_checks, out: &mut out.checks, spill: spill.as_deref() };
-        parse_line(line, &self.session, &mut out.events, &mut out.edits, &mut out.prompts, &mut self.cwd, Some(&mut sink));
+        if let Some(mode) = parse_line(line, &self.session, &mut out.events, &mut out.edits, &mut out.prompts, &mut self.cwd, Some(&mut sink)) {
+            out.permission_mode = Some(mode);
+        }
         p
     }
 
@@ -171,12 +181,14 @@ pub fn prompts(bytes: &[u8], session: &str) -> Vec<Prompt> {
 
 /// [`parse_record`], and the files it says are written into `edits`; `cwd`: the last `cwd` the
 /// file's records gave, kept up to date; `runs`: where its build and test runs go, if anywhere.
+/// Returns the permission mode the record names, if it names one (a `permission-mode` record, or
+/// a user record of the lead's own; M2.9).
 #[allow(clippy::too_many_arguments)]
-fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<FileEdit>, prompts: &mut Vec<Prompt>, cwd: &mut Option<String>, mut runs: Option<&mut RunSink<'_>>) {
-    let Ok(r) = serde_json::from_slice::<Value>(line) else { return };
+fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<FileEdit>, prompts: &mut Vec<Prompt>, cwd: &mut Option<String>, mut runs: Option<&mut RunSink<'_>>) -> Option<String> {
+    let Ok(r) = serde_json::from_slice::<Value>(line) else { return None };
     let before = out.len();
     if r.get("sessionId").and_then(Value::as_str).is_some_and(|s| s != session) {
-        return;
+        return None;
     }
     if let Some(c) = r.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty() && c.len() <= crate::radar::path_key::PATH_MAX)
         && cwd.as_deref() != Some(c)
@@ -185,6 +197,10 @@ fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<
     }
     let at = r.get("timestamp").and_then(Value::as_str).and_then(clock::parse);
     let sidechain = r.get("isSidechain").and_then(Value::as_bool).unwrap_or(false);
+    let mode = match r.get("type").and_then(Value::as_str) {
+        Some("permission-mode" | "user") if !sidechain => r.get("permissionMode").and_then(Value::as_str).filter(|m| !m.is_empty() && m.len() <= 64).map(str::to_owned),
+        _ => None,
+    };
     match r.get("type").and_then(Value::as_str) {
         Some("assistant") => {
             for c in blocks(&r) {
@@ -274,6 +290,34 @@ fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<
             }
         }
     }
+    mode
+}
+
+/// A `permission-mode` record's mode (a line the prefilter passes no other way: small, and parsed
+/// only when it says it is one in its first 100 bytes), of conversation `session`.
+pub fn mode_record(line: &[u8], session: &str) -> Option<String> {
+    let head = &line[..line.len().min(100)];
+    if memchr::memmem::find(head, b"permission-mode").is_none() || memchr::memmem::find(line, MODE_NEEDLE).is_none() {
+        return None;
+    }
+    let r: Value = serde_json::from_slice(line).ok()?;
+    if r.get("type").and_then(Value::as_str) != Some("permission-mode") || r.get("sessionId").and_then(Value::as_str).is_some_and(|s| s != session) || r.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    r.get("permissionMode").and_then(Value::as_str).filter(|m| !m.is_empty() && m.len() <= 64).map(str::to_owned)
+}
+
+/// The permission mode `bytes`' whole records name last (as a [`Tail`] reads them), for tests.
+pub fn permission_mode(bytes: &[u8], session: &str) -> Option<String> {
+    let (mut events, mut edits, mut prompts, mut cwd, mut mode) = (Vec::new(), Vec::new(), Vec::new(), None, None);
+    let end = memchr::memrchr(b'\n', bytes).map_or(0, |i| i + 1);
+    for line in bytes[..end].split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+        let m = if wanted(line) { parse_line(line, session, &mut events, &mut edits, &mut prompts, &mut cwd, None) } else { mode_record(line, session) };
+        if m.is_some() {
+            mode = m;
+        }
+    }
+    mode
 }
 
 fn blocks(r: &Value) -> &[Value] {

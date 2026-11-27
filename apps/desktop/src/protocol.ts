@@ -559,6 +559,8 @@ export function parseServerMsg(text: string): ServerMsg | null {
     // The Build Map (FEATURE_PLAN): plan.ts. The envelope only: the board's chunk checks the plan.
     case 'plan':
     case 'plan_version':
+    case 'plan_history':
+    case 'plan_task_files':
       return parsePlanMsg(m);
     // The radar's actions (FEATURE_INTERRUPT): state/radarActions.ts.
     case 'interrupted':

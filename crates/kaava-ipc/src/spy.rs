@@ -84,6 +84,51 @@ pub struct Lead {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<ToolNow>,
     pub tools: u32,
+    /// Claude's permission mode, as its transcript last recorded it ([`FEATURE_PERMISSION_MODE`];
+    /// the controller plan, M2.9): shown, never switched. Absent until the transcript shows one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionMode>,
+}
+
+// ---- The permission mode, shown (the controller plan, M2.9; MC20) ----
+
+/// In [`crate::ServerMsg::Welcome`]'s `features`: a [`Lead`] carries `permission_mode` once its
+/// transcript has recorded one. Kaava only reads it: it never types a key to change it.
+pub const FEATURE_PERMISSION_MODE: &str = "permission_mode";
+
+/// Claude Code's permission modes, as its transcript names them (`permission-mode` records and each
+/// user record's `permissionMode`). A name Kaava doesn't know is `Other`, never guessed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PermissionMode {
+    #[serde(rename = "default")]
+    Default,
+    #[serde(rename = "acceptEdits")]
+    AcceptEdits,
+    #[serde(rename = "plan")]
+    Plan,
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "bypassPermissions")]
+    BypassPermissions,
+    #[serde(rename = "dontAsk")]
+    DontAsk,
+    #[serde(rename = "other")]
+    Other,
+}
+
+impl PermissionMode {
+    /// The mode a transcript names: one of Claude's known names, else `Other`.
+    pub fn of(name: &str) -> Self {
+        match name {
+            "default" => Self::Default,
+            "acceptEdits" => Self::AcceptEdits,
+            "plan" => Self::Plan,
+            "auto" => Self::Auto,
+            "bypassPermissions" => Self::BypassPermissions,
+            "dontAsk" => Self::DontAsk,
+            _ => Self::Other,
+        }
+    }
 }
 
 /// Finished children not listed one by one (past the 64 kept in detail).
