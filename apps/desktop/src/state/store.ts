@@ -9,7 +9,7 @@
 // trailing; one timer, armed only while something changes), and not at all for an event that only
 // turned a title's spinner glyph (`titleOf`). Output frames never touch the store.
 import { computed, signal, type ReadonlySignal, type Signal } from '@preact/signals';
-import type { BriefInfo, Program, RestoreMode } from '../protocol';
+import type { BriefInfo, Conversation, Program, RestoreMode } from '../protocol';
 import type { ToolNow } from '../spy';
 import type { RepoState } from '../repo';
 import type { ReviewMark } from '../review';
@@ -158,8 +158,18 @@ export interface Actions {
   clearSaved(session?: SessionId): void;
   /** Opens an ended Claude tab's recovery brief (Phase 1, Task 12). */
   openBrief(session: SessionId): void;
-  /** Resume a Claude tab's conversation in a fresh tab (`choose`: Claude's own picker). */
-  resume(session: SessionId, choose: boolean): void;
+  /**
+   * Resume a Claude tab's conversation in a fresh tab. `choose` (not linked): Kaava's own picker of
+   * its folder's conversations, under `anchor`, where it can be; else Claude's (`claude --resume`).
+   */
+  resume(session: SessionId, choose: boolean, anchor?: Rect): void;
+  /** Kaava's picker: asks for folder `folder`'s conversations (the reply lands in `conversations`). */
+  listConversations(folder: string): void;
+  /**
+   * Resumes the conversation picked (the user's click): on ended tab `from` through its Resume, or,
+   * with none, in a new tab in `folder`. Exactly `claude --resume <id>`, after the checks.
+   */
+  resumeConversation(folder: string, id: string, from?: SessionId): void;
   /** Customize → Terminal colours: Match theme, Always dark, or Windows Terminal's scheme (`kaava.terminalColors`). */
   setTerminalColors(choice: TerminalColors): void;
   /** The one-time hint about Claude Code's own colours: dismissed, and never shown again. */
@@ -285,6 +295,8 @@ export type Overlay =
   /** Customize → Usage: exact limits, ceilings and thresholds (StatuslineSheet, the `usage` chunk). */
   | { kind: 'usageSheet'; anchor: Rect | null }
   /** One of the project binders' parts (binders/BinderUi.tsx): a row's menu, All projects…, a close or a reopen. */
+  /** Kaava's conversation picker: folder `folder`'s conversations; `from`, the ended tab it resumes on. */
+  | { kind: 'conversations'; anchor: Rect | null; folder: string; from?: SessionId }
   | { kind: 'part'; part: 'BinderMenu' | 'AllProjects' | 'CloseBinder' | 'ResumeAll'; anchor: Rect; project?: ProjectKey };
 
 export const EMPTY_VIEW: StatusView = {
@@ -337,6 +349,10 @@ export interface Store {
   maximized: Signal<boolean>;
   /** The supervisor starts isolated sessions (FEATURE_WORKTREE): the + menu offers one. */
   isolation: Signal<boolean>;
+  /** The supervisor lists a folder's conversations (FEATURE_CONVERSATIONS): Kaava's picker. */
+  conversationsOk: Signal<boolean>;
+  /** The last `conversations` reply: a folder's conversations, for the picker (in memory only). */
+  conversations: Signal<{ cwd: string; list: readonly Conversation[] } | null>;
   /** The terminal font read from Windows Terminal (Customize says which), null until read. */
   terminalFont: Signal<TerminalFont | null>;
   /** Customize → Terminal colours (main.ts applies it). */
@@ -463,6 +479,8 @@ export function createStore(
     retentionDays: signal<number | null>(null),
     maximized: signal(false),
     isolation: signal(false),
+    conversationsOk: signal(false),
+    conversations: signal<{ cwd: string; list: readonly Conversation[] } | null>(null),
     terminalFont: signal<TerminalFont | null>(null),
     terminalColors: signal<TerminalColors>(opts.terminalColors ?? 'match'),
     wtSchemes: signal<WtSchemes | null>(null),

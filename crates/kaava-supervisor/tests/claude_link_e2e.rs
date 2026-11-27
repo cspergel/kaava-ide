@@ -266,7 +266,7 @@ fn tree(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
 
 /// Resumes session `id` with `mode`; the fresh tab's id, attached.
 async fn resume(c: &mut Client, id: SessionId, mode: kaava_ipc::ResumeMode) -> SessionId {
-    c.send(&ClientMsg::ResumeAgent { session_id: id, mode, folder: None, profile: None }).await;
+    c.send(&ClientMsg::ResumeAgent { session_id: id, mode, folder: None, profile: None, conversation: None }).await;
     let ServerMsg::Resumed { from, session } = c.expect(|m| matches!(m, ServerMsg::Resumed { .. } | ServerMsg::ResumeRefused { .. })).await else { panic!("refused") };
     assert_eq!(from, id);
     c.attach(session.session_id).await;
@@ -331,7 +331,7 @@ async fn e13_resume_runs_exactly_claude_resume_id_in_its_folder() {
 
     // The checks run again at the spawn: the resumed tab now holds the conversation, so a second
     // Resume of the old tab is refused (never a second writer, D8).
-    c.send(&ClientMsg::ResumeAgent { session_id: id, mode: ResumeMode::Resume, folder: None, profile: None }).await;
+    c.send(&ClientMsg::ResumeAgent { session_id: id, mode: ResumeMode::Resume, folder: None, profile: None, conversation: None }).await;
     let r = c.expect(|m| matches!(m, ServerMsg::Resumed { .. } | ServerMsg::ResumeRefused { .. })).await;
     assert_eq!(r, ServerMsg::ResumeRefused { session_id: id, reason: ResumeRefusal::LiveHere, live_session: Some(resumed), folder: None });
 

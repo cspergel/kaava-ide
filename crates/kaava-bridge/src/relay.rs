@@ -172,7 +172,9 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::RunPlan { .. }
         | M::Run { .. }
         | M::RunEnded { .. }
-        | M::RunRefused { .. } => false,
+        | M::RunRefused { .. }
+        // Kaava's conversation picker: its prompts never reach the phone.
+        | M::Conversations { .. } => false,
     }
 }
 

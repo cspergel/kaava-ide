@@ -3351,9 +3351,18 @@ impl SessionManager {
     /// its own is gone), the user's own environment, the old tab's size. `resumed`, or why not.
     /// `profile`: the user's choice instead of the tab's own profile (after `profile_gone`); absent,
     /// the tab's own (AP7: Resume and Fork reuse it).
-    pub fn resume_agent(&self, id: SessionId, mode: kaava_ipc::ResumeMode, folder: Option<String>, profile: Option<String>) -> Result<kaava_ipc::ServerMsg> {
+    /// `conversation`: the one picked in Kaava's picker instead of the tab's own link (the resume-ux
+    /// lane): the same checks, with the tab's start folder for its folder (no link's).
+    pub fn resume_agent(&self, id: SessionId, mode: kaava_ipc::ResumeMode, folder: Option<String>, profile: Option<String>, conversation: Option<String>) -> Result<kaava_ipc::ServerMsg> {
         use kaava_ipc::{ResumeMode, ResumeRefusal, ServerMsg};
-        let (conv, link_cwd, start) = self.resume_facts(id);
+        // The picker lists Claude's conversations: a pick resumes in Claude only.
+        if conversation.is_some() && self.resumer(id).program() != Program::Claude {
+            bail!("a picked conversation is Claude's: session {id} does not run Claude");
+        }
+        let (conv, link_cwd, start) = match conversation {
+            Some(picked) => (Some(picked), None, self.resume_facts(id).2),
+            None => self.resume_facts(id),
+        };
         let folder = match self.checked(id, mode, conv.as_deref(), link_cwd.as_deref(), start.as_deref()) {
             Ok(f) => f,
             // Its folder is gone: the tab's own start folder, if that is what the user chose.
@@ -3389,6 +3398,41 @@ impl SessionManager {
             store.submit(move |db| log_failure("a resumed tab", records::session_resumed_from(db, &new, &from)));
         }
         Ok(ServerMsg::Resumed { from: id, session })
+    }
+
+    /// Project folder `cwd`'s Claude conversations for Kaava's picker (the resume-ux lane): read
+    /// only at each transcript's two ends (`claude_agent::conversations`), newest first. None when
+    /// there is no Claude folder to read (a test's real one).
+    pub fn conversations(&self, cwd: &str) -> Vec<kaava_ipc::Conversation> {
+        let claude = crate::agents::ADAPTERS.iter().copied().find(|a| a.program() == Program::Claude).expect("Claude's adapter");
+        match claude.home(None) {
+            Some(home) => claude_agent::conversations::list(&home, cwd, kaava_ipc::MAX_CONVERSATIONS),
+            None => Vec::new(),
+        }
+    }
+
+    /// Resumes conversation `conv` of folder `cwd` in a new Claude tab (the picker, in a project
+    /// with no tab to resume from): Phase 1's checks with `cwd` as the start folder, then exactly
+    /// `resume::args(mode, conv)` in the checked folder, the project's launch profile, `cols` ×
+    /// `rows`. `spawned` (linked from the start for a Resume), or `resume_refused` with session 0.
+    pub fn resume_in(&self, cwd: String, conv: String, mode: kaava_ipc::ResumeMode, cols: u16, rows: u16) -> Result<kaava_ipc::ServerMsg> {
+        use kaava_ipc::{ResumeMode, ServerMsg};
+        if mode == ResumeMode::Choose {
+            bail!("resume_in resumes a conversation: Choose is Claude's own picker");
+        }
+        // Session 0 is no tab: the checks' refusals name it, and its adapter is Claude's.
+        let folder = match self.checked(0, mode, Some(&conv), None, Some(&cwd)) {
+            Ok(f) => f,
+            Err(refused) => return Ok(*refused),
+        };
+        let agent = self.resumer(0);
+        let chosen = self.choose_profile(None, Some(&cwd))?;
+        let args = agent.resume_args(resume_mode(mode), &conv).ok_or_else(|| anyhow!("{} resumes no conversation", agent.label()))?;
+        let found = crate::binders::worktrees::marker(std::path::Path::new(&folder));
+        let (spec, keys) = crate::programs::resume_spec_profiled(folder.clone(), cols, rows, args, chosen.as_ref(), &self.secrets()).map_err(|e| anyhow!(e))?;
+        let known = (mode == ResumeMode::Resume).then(|| (conv.clone(), Some(folder)));
+        let session = self.spawn_linked_as(Some(agent), agent.program(), spec, known, None, found, crate::profiles::Launch::new(chosen.as_ref(), keys))?;
+        Ok(ServerMsg::Spawned { session })
     }
 
     /// The adapter that resumes session `id`'s conversation: its own, if it resumes; else (a tab

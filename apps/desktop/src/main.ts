@@ -21,7 +21,7 @@ import '@xterm/xterm/css/xterm.css';
 import './design/tokens.css';
 import './styles.css';
 import { shownTheme, storedAmbient, storedTheme, type Theme } from './design/theme';
-import { FEATURE_AGENT_LINK, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type StateMsg, type TabRecord, type WindowPlacement } from './protocol';
+import { FEATURE_AGENT_LINK, FEATURE_CONVERSATIONS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type StateMsg, type TabRecord, type WindowPlacement } from './protocol';
 import { PlacementSaver, Placer } from './placement';
 import { pasteText, rightClickAction } from './clipboard';
 import { stepTab, type AppAction } from './appkeys';
@@ -37,7 +37,7 @@ import { SLICE_BYTES, sliceAtLineEnds } from './slices';
 import { visibilityStep } from './visibility';
 import { FEATURE_REPO, RepoWatch } from './repo';
 import { loseContexts, releaseAllBut, type WebglOps } from './webgl';
-import { LAYOUT_KEY, WATCH_NOTICE_MS, counters, createStore, storedLayout, type Actions, type Layout, type SessionFacts, type SplitPaneView } from './state/store';
+import { LAYOUT_KEY, WATCH_NOTICE_MS, counters, createStore, storedLayout, type Actions, type Layout, type Rect, type SessionFacts, type SplitPaneView } from './state/store';
 import { RECENT_KEY, loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/projects';
 import { kindOf, offered, sessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
@@ -321,21 +321,58 @@ let watching = false;
 /** Whether this supervisor tracks kitty keyboard flags: only then are they answered and used. */
 const confirmed = (q: string): boolean => typeof window.confirm === 'function' && window.confirm(q);
 
+/** The conversation picked in Kaava's picker for each ended tab, until its Resume runs (a refusal's way out resends it). */
+const picked = new Map<SessionId, string>();
+/** The conversation picked in a project with no tab (`resume_in`), until its reply. */
+let pickedIn: { cwd: string; conversation: string } | null = null;
+
+/**
+ * Kaava's own picker for ended Claude tab `id` (the resume-ux lane), in place of Claude's: false
+ * when it can't be (not a Claude tab, no folder, a supervisor that lists no conversations).
+ */
+function pickFor(id: SessionId, anchor: Rect | null = null): boolean {
+  const info = tabs.get(id)?.view.info;
+  if (!info?.cwd || info.program !== 'claude' || !features.includes(FEATURE_CONVERSATIONS)) return false;
+  store.overlay.value = { kind: 'conversations', anchor, folder: info.cwd, from: id };
+  return true;
+}
+
 /** Why a Resume did not run, and what is offered instead (C§6). */
 function refusedResume(id: SessionId, reason: string, live?: SessionId, folder?: string): void {
+  if (id === 0) return refusedIn(reason, live, folder);
   const start = tabs.get(id)?.view.info.cwd ?? null;
-  if (reason === 'not_linked') send(msg.resumeAgent(id, 'choose'));
-  else if (reason === 'live_here') {
+  // The conversation picked for it, if any, goes again with the way out.
+  const conv = picked.get(id);
+  const again = (mode: 'resume' | 'fork', at?: string): void =>
+    send(conv ? { type: 'resume_agent', session_id: id, mode, conversation: conv, ...(at === undefined ? {} : { folder: at }) } : msg.resumeAgent(id, mode, at));
+  if (reason === 'not_linked') {
+    if (!pickFor(id)) send(msg.resumeAgent(id, 'choose'));
+  } else if (reason === 'live_here') {
     const open = live === undefined ? undefined : tabs.get(live);
     if (open) activate(open);
   } else if (reason === 'live_elsewhere') {
-    if (confirmed('This conversation is open in another terminal. Fork it into a new conversation instead?')) send(msg.resumeAgent(id, 'fork'));
+    if (confirmed('This conversation is open in another terminal. Fork it into a new conversation instead?')) again('fork');
   } else if (reason === 'profile_gone') {
     // Its launch profile was deleted (AP7): never resumed without one unasked.
-    if (confirmed('Its launch profile is gone. Resume it with your own environment?')) send({ type: 'resume_agent', session_id: id, mode: 'resume', profile: 'default' });
+    if (confirmed('Its launch profile is gone. Resume it with your own environment?')) send({ type: 'resume_agent', session_id: id, mode: 'resume', profile: 'default', ...(conv ? { conversation: conv } : {}) });
   } else if (reason === 'folder_missing') {
-    if (start && confirmed(`${folder ?? 'Its folder'} is gone. Resume in ${start}?`)) send(msg.resumeAgent(id, 'resume', start));
+    if (start && confirmed(`${folder ?? 'Its folder'} is gone. Resume in ${start}?`)) again('resume', start);
   } else send(msg.brief(id)); // nothing to resume: the brief says what there is
+}
+
+/** A `resume_in` refused (session 0: no tab): its way out, as a tab's. */
+function refusedIn(reason: string, live?: SessionId, folder?: string): void {
+  const p = pickedIn;
+  if (!p) return;
+  if (reason === 'live_here') {
+    const open = live === undefined ? undefined : tabs.get(live);
+    if (open) activate(open);
+  } else if (reason === 'live_elsewhere') {
+    if (confirmed('This conversation is open in another terminal. Fork it into a new conversation instead?')) {
+      const size = measure();
+      send(msg.resumeIn(p.cwd, p.conversation, 'fork', size.cols, size.rows));
+    }
+  } else if (typeof window.alert === 'function') window.alert(reason === 'folder_missing' ? `${folder ?? 'Its folder'} is gone: not resumed.` : 'Nothing to resume: that conversation has no transcript.');
 }
 
 /** A Resume's fresh tab (D13): right after the tab it came from, shown; that one is kept, read-only,
@@ -1844,6 +1881,7 @@ function onServer(m: ServerMsg): void {
       pushLink.on = features.includes('push');
       phoneStartLink.on = features.includes(FEATURE_PHONE_START);
       store.isolation.value = features.includes(FEATURE_WORKTREE);
+      store.conversationsOk.value = features.includes(FEATURE_CONVERSATIONS);
       reviewFeatures();
       repoWatch.reset(features.includes(FEATURE_REPO));
       store.composer.connect(send, features);
@@ -1981,6 +2019,10 @@ function onServer(m: ServerMsg): void {
     }
     case 'brief':
       store.brief.value = { session: m.session_id, brief: m.brief };
+      break;
+    case 'conversations':
+      // For the picker (and the empty project's "Resume a conversation…"): in memory only.
+      store.conversations.value = { cwd: m.cwd, list: m.conversations };
       break;
     case 'spy':
     case 'spy_detail':
@@ -2250,7 +2292,24 @@ const actions: Actions = {
     if (keepsState() && link === 'open') send(msg.setSetting('theme', theme));
     paintTheme();
   },
-  resume: (id: SessionId, choose: boolean) => send(choose ? msg.resumeAgent(id, 'choose') : msg.resumeCheck(id)),
+  // Choose conversation…: Kaava's own picker where it can be, else Claude's (`claude --resume`).
+  resume: (id: SessionId, choose: boolean, anchor?: Rect) => {
+    if (!choose) send(msg.resumeCheck(id));
+    else if (!pickFor(id, anchor)) send(msg.resumeAgent(id, 'choose'));
+  },
+  listConversations: (folder: string) => {
+    if (link === 'open' && features.includes(FEATURE_CONVERSATIONS)) send(msg.conversations(folder));
+  },
+  resumeConversation: (folder: string, id: string, from?: SessionId) => {
+    if (from !== undefined) {
+      picked.set(from, id);
+      send(msg.resumePicked(from, 'resume', id));
+      return;
+    }
+    pickedIn = { cwd: folder, conversation: id };
+    const size = measure();
+    send(msg.resumeIn(folder, id, 'resume', size.cols, size.rows));
+  },
   openBrief: (id: SessionId) => send(msg.brief(id)),
   setTerminalColors: (choice: TerminalColors) => {
     store.terminalColors.value = choice;

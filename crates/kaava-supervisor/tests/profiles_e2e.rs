@@ -333,7 +333,7 @@ async fn p5_p4_p2_a_key_reaches_only_its_tab_and_nothing_kaava_keeps_holds_it() 
     assert!(brief.last_reply.as_deref().is_some_and(|r| !r.contains(MARKER)));
 
     // Resume reuses the tab's profile (AP7).
-    c.send(&ClientMsg::ResumeAgent { session_id: a.session_id, mode: ResumeMode::Resume, folder: None, profile: None }).await;
+    c.send(&ClientMsg::ResumeAgent { session_id: a.session_id, mode: ResumeMode::Resume, folder: None, profile: None, conversation: None }).await;
     let ServerMsg::Resumed { session: ra, .. } = c.expect(|m| matches!(m, ServerMsg::Resumed { .. } | ServerMsg::ResumeRefused { .. } | ServerMsg::Error { .. })).await else { panic!("not resumed") };
     c.attach(ra.session_id).await;
     assert_eq!(ra.profile.as_ref().map(|p| p.id.as_str()), Some(openrouter.as_str()));
@@ -349,10 +349,10 @@ async fn p5_p4_p2_a_key_reaches_only_its_tab_and_nothing_kaava_keeps_holds_it() 
     c.send(&ClientMsg::ResumeCheck { session_id: a.session_id }).await;
     let r = c.expect(|m| matches!(m, ServerMsg::ResumeRefused { .. } | ServerMsg::ResumeReady { .. })).await;
     assert_eq!(r, ServerMsg::ResumeRefused { session_id: a.session_id, reason: ResumeRefusal::ProfileGone, live_session: None, folder: None });
-    c.send(&ClientMsg::ResumeAgent { session_id: a.session_id, mode: ResumeMode::Resume, folder: None, profile: None }).await;
+    c.send(&ClientMsg::ResumeAgent { session_id: a.session_id, mode: ResumeMode::Resume, folder: None, profile: None, conversation: None }).await;
     let r = c.expect(|m| matches!(m, ServerMsg::Resumed { .. } | ServerMsg::ResumeRefused { .. })).await;
     assert!(matches!(r, ServerMsg::ResumeRefused { reason: ResumeRefusal::ProfileGone, .. }), "{r:?}");
-    c.send(&ClientMsg::ResumeAgent { session_id: a.session_id, mode: ResumeMode::Resume, folder: None, profile: Some(YOUR_ENVIRONMENT.into()) }).await;
+    c.send(&ClientMsg::ResumeAgent { session_id: a.session_id, mode: ResumeMode::Resume, folder: None, profile: Some(YOUR_ENVIRONMENT.into()), conversation: None }).await;
     let ServerMsg::Resumed { session: rb, .. } = c.expect(|m| matches!(m, ServerMsg::Resumed { .. } | ServerMsg::ResumeRefused { .. })).await else { panic!("not resumed") };
     c.attach(rb.session_id).await;
     assert_eq!(rb.profile, None);

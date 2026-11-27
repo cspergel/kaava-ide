@@ -49,9 +49,15 @@ export function TerminalStrip({ store, actions }: Props): JSX.Element {
         <span class="tt">{text}</span>
       </span>
       {facts && <span class="role">{programLabel(facts.program)}</span>}
-      {/* An ended agent tab: Resume by its id (any adapter that links; Codex too), its brief only where its transcript is read. */}
+      {/* An ended agent tab: Resume by its id (any adapter that links; Codex too), its brief only where its transcript is read.
+          Not linked, a Claude tab: Choose conversation… opens Kaava's own picker of its folder's conversations. */}
       {facts && capsOf(facts.program)?.link && !facts.alive && (
-        <button type="button" class="btn btn-quiet resume" onClick={() => (facts.before ? actions.close(facts.id) : actions.resume(facts.id, facts.link !== 'linked'))}>
+        <button
+          type="button"
+          class="btn btn-quiet resume"
+          data-opens="conversations"
+          onClick={(e) => (facts.before ? actions.close(facts.id) : actions.resume(facts.id, facts.link !== 'linked', rectOf(e.currentTarget)))}
+        >
           {facts.before ? 'Dismiss' : facts.link === 'linked' ? 'Resume' : 'Choose conversation…'}
         </button>
       )}

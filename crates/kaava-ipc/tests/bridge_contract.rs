@@ -132,9 +132,11 @@ fn variant(m: &ClientMsg) -> usize {
         M::StartOptions => 85, M::StartSession(_) => 86, M::ResumeSession(_) => 87,
         // Playbooks and their runs (the controller plan, M2.2): every one refused.
         M::Playbooks => 88, M::PlaybookSave { .. } => 89, M::PlaybookDelete { .. } => 90, M::RunCheck { .. } => 91, M::RunStart { .. } => 92, M::RunSpawn { .. } => 93, M::RunSkip { .. } => 94, M::RunRetarget { .. } => 95, M::RunEnd { .. } => 96, M::WatchRuns => 97,
+        // Kaava's conversation picker (the resume-ux lane): refused.
+        M::Conversations { .. } => 98, M::ResumeIn { .. } => 99,
     }
 }
-const VARIANTS: usize = 98;
+const VARIANTS: usize = 100;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {
@@ -170,7 +172,7 @@ fn the_allow_list_holds_every_variant_and_only_the_plans_subset_is_allowed() {
     assert_eq!(named(Rule::Read), reads.map(String::from).into_iter().collect());
     // Start from phone's two (the plan's "Decided 2026-11-27: start from phone"): through the supervisor's own checks.
     assert_eq!(named(Rule::Act), ["review_approve", "interrupt", "set_hold", "compose", "cancel_held", "start_session", "resume_session"].map(String::from).into_iter().collect());
-    for refused in ["hello", "attach", "input", "resize", "focus", "pause", "resume", "spawn", "spawn_isolated", "resume_agent", "resume_check", "reopen", "isolate", "kill", "shutdown", "send_held", "collision_dismiss", "set_setting", "save_layout", "clear_saved", "isolate", "push_key", "secret_set"] {
+    for refused in ["hello", "attach", "input", "resize", "focus", "pause", "resume", "spawn", "spawn_isolated", "resume_agent", "resume_check", "reopen", "isolate", "kill", "shutdown", "send_held", "collision_dismiss", "set_setting", "save_layout", "clear_saved", "isolate", "push_key", "secret_set", "conversations", "resume_in"] {
         assert!(named(Rule::Refused).contains(refused), "{refused}");
     }
 }
