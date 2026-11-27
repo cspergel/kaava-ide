@@ -1271,6 +1271,7 @@ Results: `%TEMP%\kaava-p1\perf-fin2-*` and `%TEMP%\kaava-repo-safety\results`.
 | K1 `signals` vs 0b4b474-hw, Agents, 2 rounds | supervisor 3.41, overhead 7.75, UI 4.34 | supervisor 2.89, overhead 8.55 (one run 9.54 with UI 6.97, the user at work) | supervisor **3.16 (−0.25)**, overhead **7.60 (−0.15)**, UI **4.45 (+0.11)** | **PASS** |
 | K2 `idle`, 9 shells, 2 rounds | focused 1.35, unfocused 0.10 | 0.99, 0.03 | **1.01, 0.08** | **PASS** |
 
+- **With the watchers' threads named** (`d745c66`, 2 rounds against 4a11aae): **0.13** (0.08-0.18) against 0.22 (0.18-0.26). What is left: `dir-watch-endpoint` and `main` (the endpoint keeper's 60 s fallback, 1-2 a minute each), Windows' pool threads (1-3 a minute), and in one run `fs-watch-plan` 4 a minute: folders made or removed in the home folder, which the plan watch must see (one of them could be `docs\`).
 - **Per thread under `whole`** (a read-only side sampler, 10 s): the supervisor's CPU is the readers feeding the engines (`pty-reader`, 2.3-2.9 % of a core) and the runtime (0.2 %), the same in every bin; no feature thread shows. Its spread between runs (2.4-3.3) is as wide as any difference between the bins.
 - **Not fixed, and why:** with other Claude Code sessions writing, the usage service's watch still wakes its own thread on each write Windows reports (about 2 a second with a few agents), and its read every 2 s, model run and message follow: the forecaster's job. Delaying the watch's re-arm until the read is due would fold those too, at the risk of an overflow (a full look); not tried tonight.
 
