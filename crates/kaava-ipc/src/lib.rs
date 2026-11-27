@@ -20,6 +20,9 @@ pub mod actions;
 pub mod binders;
 // Launch profiles and the key store (docs/plans/2026-11-27-agent-adapters-and-profiles.md, Part B).
 pub mod profiles;
+// Agent CLIs beside Claude Code (the same plan, §4 and Part C).
+pub mod agents;
+pub use agents::{AgentCaps, AgentInfo, FEATURE_AGENTS};
 
 pub use endpoint::Endpoint;
 pub use frame::{decode_output, encode_output};

@@ -151,6 +151,8 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::SecretDelete { .. }
         | M::ProfileTemplates
         | M::ProfileFolder { .. }
+        | M::Agents
+        | M::SpawnAgent { .. }
         | M::PushChannels
         | M::PushSave { .. }
         | M::PushKey { .. }

@@ -11,6 +11,8 @@
 //!   (Task 5).
 
 pub mod attrib;
+// Codex's rate limits and tokens, from its rollouts (the adapters plan, Task C5).
+pub mod codex;
 pub mod buckets;
 pub mod dedupe;
 pub mod model;

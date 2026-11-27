@@ -131,7 +131,8 @@ export interface Actions {
    * plan, PB11: New Claude tab in ▸, New terminal in ▸); none: its primary one.
    */
   /** `profile`: a launch profile's id, or `default` (Your environment); absent: the project's default. */
-  spawn(program: Program, isolated?: boolean, folder?: string, profile?: string): void;
+  /** `program`: a supervisor program, or another agent's id (`spawn_agent`). */
+  spawn(program: string, isolated?: boolean, folder?: string, profile?: string): void;
   /** Kills a live session (the user's own act: it raises no alert). */
   kill(session: SessionId): void;
   /** Closes a tab (killing its session first if it is live). */

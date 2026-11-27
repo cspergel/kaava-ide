@@ -149,6 +149,7 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::SecretSaved { .. }
         | M::ProfileTemplates { .. }
         | M::ProfileFolderMade { .. }
+        | M::Agents { .. }
         | M::PushChannels { .. }
         | M::PushRefused { .. } => false,
     }
@@ -354,7 +355,7 @@ mod tests {
     }
 
     fn info(id: SessionId) -> SessionInfo {
-        SessionInfo { session_id: id, title: "S02 · Claude Code".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None }
+        SessionInfo { session_id: id, title: "S02 · Claude Code".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None, agent: None }
     }
 
     #[test]

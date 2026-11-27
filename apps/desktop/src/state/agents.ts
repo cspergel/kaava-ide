@@ -4,7 +4,8 @@
 // states (idle, and Done or Failed from its exit). Kaava supports Claude Code only for now; other
 // CLIs (Codex, Gemini) would each be one more adapter here. The chrome's words for an agent
 // ("Claude Code", "New Claude session") come from its adapter too, so no surface names one.
-import type { Program, SignalsMsg } from '../protocol';
+import { signal } from '@preact/signals';
+import type { SignalsMsg } from '../protocol';
 
 /** What a session's terminal tells (the supervisor's `signals`, plan Task 13): raw facts, unclassified. */
 export interface SessionSignals {
@@ -40,9 +41,15 @@ export interface AgentAdapter {
   readonly id: string;
   /** How the chrome names it ("Claude Code"). */
   readonly label?: string;
-  /** The supervisor program that starts it, and the new-session menu's words for that. */
-  readonly launch?: { program: Program; label: string };
-  /** Whether this adapter knows the session (by its program, and its title once known). */
+  /**
+   * What starts it (a supervisor program, or an agent's id for `spawn_agent`), and the new-session
+   * menu's words for that.
+   */
+  readonly launch?: { program: string; label: string };
+  /**
+   * Whether this adapter knows the session, by its kind (`program`: the supervisor's program, or a
+   * non-Claude agent's id from `SessionInfo.agent`), and its title once known.
+   */
   detect(session: { program: string; title?: string }): boolean;
   /** What the signals say, or 'unknown': never a guess (a false "needs you" teaches people to ignore alerts). */
   classify(signals: SessionSignals): Phase | 'unknown';
@@ -83,8 +90,41 @@ export const CLAUDE: AgentAdapter = {
   },
 };
 
+/** Codex's title spinner frames (openai/codex 57b493a, `TERMINAL_TITLE_SPINNER_FRAMES`). */
+const CODEX_SPINNER = /^(● )?[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]( |$)/u;
+
+/**
+ * Codex CLI (the adapters plan, Part C), by the rule its public source states (openai/codex 57b493a,
+ * `tui/src/chatwidget/status_surfaces.rs`; the supervisor's `agents::codex::adapter::phase`, one
+ * shared fixture): working while the title starts with a spinner frame; waiting while it says
+ * `[ ! ] Action Required` (or its blink, `[ . ]`); otherwise idle. The cursor says nothing here.
+ * To be confirmed by the recording H-P1. Its tabs are `shell` to the supervisor's wire, with
+ * `agent: "codex"`; offered in the new-session menu only once the supervisor finds it installed.
+ */
+export const CODEX: AgentAdapter = {
+  id: 'codex',
+  label: 'Codex CLI',
+  launch: { program: 'codex', label: 'New Codex session' },
+  caps: { link: true, transcript: false, children: false, composer: false, isolate: false },
+  detect: (session) => session.program === 'codex',
+  classify: (s) => {
+    if (s.title === undefined) return 'unknown';
+    if (s.title.startsWith('[ ! ] Action Required') || s.title.startsWith('[ . ] Action Required')) return 'waiting';
+    return CODEX_SPINNER.test(s.title) ? 'working' : 'idle';
+  },
+};
+
 /** The adapters the app uses, in the order they are asked. */
-export const AGENTS: readonly AgentAdapter[] = [CLAUDE];
+export const AGENTS: readonly AgentAdapter[] = [CLAUDE, CODEX];
+
+/**
+ * The non-Claude agents the supervisor offers now (its `agents` reply: installed ones only), so a
+ * user without Codex sees no new launcher (P1).
+ */
+export const offered = signal<readonly string[]>([]);
+
+/** A session's kind for the adapters: a non-Claude agent's id (`agent`), else its program. */
+export const kindOf = (info: { program: string; agent?: string }): string => info.agent ?? info.program;
 
 /** What a session's program is called: its agent's name, or "Shell" for a program no adapter knows. */
 export function programLabel(program: string, agents: readonly AgentAdapter[] = AGENTS): string {
@@ -96,7 +136,7 @@ export function capsOf(program: string, agents: readonly AgentAdapter[] = AGENTS
   return agents.find((a) => a.detect({ program }))?.caps;
 }
 
-/** The new-session menu: each agent that can be started, then a shell. */
-export function launchers(agents: readonly AgentAdapter[] = AGENTS): Array<{ program: Program; label: string }> {
-  return [...agents.flatMap((a) => (a.launch ? [a.launch] : [])), { program: 'shell', label: 'New shell' }];
+/** The new-session menu: Claude, each other agent the supervisor offers, then a shell. */
+export function launchers(agents: readonly AgentAdapter[] = AGENTS, others: readonly string[] = offered.value): Array<{ program: string; label: string }> {
+  return [...agents.flatMap((a) => (a.launch && (a.id === 'claude' || others.includes(a.id)) ? [a.launch] : [])), { program: 'shell', label: 'New shell' }];
 }

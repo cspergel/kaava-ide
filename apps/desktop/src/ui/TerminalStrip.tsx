@@ -4,7 +4,7 @@
 // panel's gold frame is CSS (`:focus-within`): a repaint on a focus change, nothing at idle.
 import type { JSX } from 'preact';
 import { useComputed } from '@preact/signals';
-import { launchers, programLabel } from '../state/agents';
+import { capsOf, launchers, programLabel } from '../state/agents';
 import type { Actions, Rect, Store } from '../state/store';
 import { Icon } from './icons';
 import { projectName } from './names';
@@ -49,12 +49,13 @@ export function TerminalStrip({ store, actions }: Props): JSX.Element {
         <span class="tt">{text}</span>
       </span>
       {facts && <span class="role">{programLabel(facts.program)}</span>}
-      {facts?.program === 'claude' && !facts.alive && (
+      {/* An ended agent tab: Resume by its id (any adapter that links; Codex too), its brief only where its transcript is read. */}
+      {facts && capsOf(facts.program)?.link && !facts.alive && (
         <button type="button" class="btn btn-quiet resume" onClick={() => (facts.before ? actions.close(facts.id) : actions.resume(facts.id, facts.link !== 'linked'))}>
           {facts.before ? 'Dismiss' : facts.link === 'linked' ? 'Resume' : 'Choose conversation…'}
         </button>
       )}
-      {facts?.program === 'claude' && !facts.alive && (
+      {facts && capsOf(facts.program)?.transcript && !facts.alive && (
         <button type="button" class="btn btn-ghost brief-open" onClick={() => actions.openBrief(facts.id)}>
           Brief
         </button>

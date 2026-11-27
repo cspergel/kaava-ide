@@ -89,6 +89,13 @@ impl DirWatch {
         Self::start_filtered("dir-watch-spy", dir, FILE_NOTIFY_CHANGE_DIR_NAME, false, fallback, degraded, wake)
     }
 
+    /// As [`Self::start`] over `dir` and every folder under it, woken only when a file or a folder
+    /// is made, renamed or removed: never by a write (Codex's linker, on `sessions\`: a new
+    /// rollout or day folder wakes it, a rollout appended to does not).
+    pub fn start_tree_names(dir: &Path, fallback: Duration, degraded: Duration, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
+        Self::start_filtered("dir-watch-codex", dir, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME, true, fallback, degraded, wake)
+    }
+
     fn start_filtered(name: &'static str, dir: &Path, filter: u32, subtree: bool, fallback: Duration, degraded: Duration, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
         let change = Change::open(dir, filter, subtree)?;
         // SAFETY: an unnamed manual-reset event, not signaled; checked, then owned.

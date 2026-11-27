@@ -216,6 +216,9 @@ pub fn process_tree(root: u32) -> Vec<Proc> {
         .collect()
 }
 
+// A test's frames, a few at a time: a message's size is no cost here (it passed the lint's bound
+// once `SessionInfo` gained `agent`).
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum Frame {
     Msg(ServerMsg),

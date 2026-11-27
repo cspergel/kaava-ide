@@ -83,6 +83,8 @@
     { "rule": "refused",  "json": {"type": "push_channels"} },
     { "rule": "refused",  "json": {"type": "push_save", "channel": {"kind": "ntfy", "on": true, "level": "minimal", "url": "https://ntfy.sh", "quiet": [1320, 420]}} },
     { "rule": "refused",  "json": {"type": "push_key", "kind": "ntfy", "slot": "token", "value": "tk-fixture-0000"} },
-    { "rule": "refused",  "json": {"type": "push_test", "kind": "webhook"} }
+    { "rule": "refused",  "json": {"type": "push_test", "kind": "webhook"} },
+    { "rule": "refused",  "json": {"type": "agents"} },
+    { "rule": "refused",  "json": {"type": "spawn_agent", "agent": "codex", "cwd": "C:\\work", "cols": 120, "rows": 40} }
   ]
 }

@@ -69,6 +69,13 @@ path = "tests/helpers/fake_claude.rs"
 test = false
 doc = false
 
+# Stands in for OpenAI's Codex CLI in the Codex tests (tests/codex_e2e.rs; the adapters plan, C1).
+[[bin]]
+name = "kaava-test-fake-codex"
+path = "tests/helpers/fake_codex.rs"
+test = false
+doc = false
+
 # Stands in for kaava-bridge.exe in the supervisor's lifecycle tests (tests/bridge_host.rs).
 [[bin]]
 name = "kaava-test-fake-bridge"
