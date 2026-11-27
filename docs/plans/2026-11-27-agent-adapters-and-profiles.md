@@ -464,3 +464,12 @@ P1–P12, 4 rounds alternated; DESIGN §2 and §13 updated (other CLIs in scope 
 11. **No provider network calls** (AP13): usage for API-key profiles is "est." from tokens and the pinned prices. *Recommended: yes.*
 12. **The Codex recording H-P1:** about 10 real prompts, with your own Codex install and sign-in (or an API-key profile), in scratch folders. *Recommended: yes, when you want Part C;* Parts A and B don't need it.
 13. **Read your Claude settings to warn when their `env` block would override a profile** (§2.4). Kaava reads only the variable names and writes nothing. *Recommended: yes.* Without the warning, a profile can silently do nothing.
+
+**Decided 2026-11-27** (the user, answering the list). Every question takes its recommended answer, except:
+- **Q2 (adapters, and DeepSeek):** the user likes DeepSeek. DeepSeek is a provider, not a CLI, so it becomes a **first-class launch-profile preset**, offered before any second adapter.
+  - **Claude Code on DeepSeek**, through DeepSeek's Anthropic-compatible endpoint (`ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic`, the key as `ANTHROPIC_AUTH_TOKEN` from the key store, `ANTHROPIC_MODEL` = `deepseek-v4-pro` or `deepseek-v4-flash`, per DeepSeek's own docs, api-docs.deepseek.com/guides/agent_integrations/claude_code). Check the current endpoint and model names when this is built.
+  - **Codex, Qwen Code and OpenCode on DeepSeek**, through its OpenAI-compatible endpoint.
+  - Codex stays the second adapter.
+- **Q4 (Codex providers):** "Kaava should assist more in this if desired."
+  - On the user's click, Kaava may **create a profile folder of its own**, for example a `CODEX_HOME` under Kaava's state, and write that folder's config there. The user sees the exact text first. The rule becomes: Kaava never edits the agent's *existing* config (`~/.claude`, `~/.codex`, ...). A folder Kaava made for a profile, previewed and confirmed, is allowed.
+  - Showing the text to copy stays available.

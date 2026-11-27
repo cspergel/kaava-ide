@@ -509,3 +509,5 @@ As the radar (§5):
 9. **Several folders in one Claude session:** Kaava never adds `--add-dir`; it offers the composer filled with `/add-dir` lines for you to send (PB11). *Recommended: yes.*
 10. **No setup or teardown scripts, no shared `node_modules` links,** unlike Paradev, Conductor and Orca (PB13). *Recommended: yes* (not planned).
 11. **Mission Control and the Build Map:** one row per project, a sub-line for each other folder with a plan; the header chip from the main folder's plan (PB13). *Recommended: yes.*
+
+**Decided 2026-11-27** (the user, answering the list): every question takes its recommended answer. The desktop lane (W-C: Tasks 5-7) may start.
