@@ -73,7 +73,7 @@ export interface SessionFacts {
   savedAt?: number;
   /** A Claude tab's link to its conversation (Phase 1, Task 10). */
   link?: 'pending' | 'linked' | 'not_linked';
-  /** A tab a Resume came from, kept read-only beside the new one (D9) until dismissed. */
+  /** A Resume reused this tab: the old session's last screen and brief are under its Brief (D9 as changed 2026-11-27). */
   before?: boolean;
   /** Its terminal's number in its project (state/chips.ts): on its tab, its pane and in the rail. */
   chip: number;
@@ -376,7 +376,11 @@ export interface Store {
   /** The open popover, if any (the chrome's own state: which surface is open). */
   overlay: Signal<Overlay | null>;
   /** The recovery brief open, and whose. */
-  brief: Signal<{ session: SessionId; brief: BriefInfo } | null>;
+  /**
+   * The recovery brief open (session `session`'s). `before`: the one a Resume left under its tab's
+   * Brief, with `screen`, the old session's last screen as text (D9 as changed 2026-11-27).
+   */
+  brief: Signal<{ session: SessionId; brief: BriefInfo; screen?: readonly string[]; before?: boolean } | null>;
   /** The split, or null (main.ts writes it). */
   split: Signal<SplitView | null>;
   /** Each terminal's subagents and teammates (the Spy's, main.ts writes them); empty until a `spy` comes. */
@@ -493,7 +497,7 @@ export function createStore(
     projects,
     status,
     overlay: signal<Overlay | null>(null),
-    brief: signal<{ session: SessionId; brief: BriefInfo } | null>(null),
+    brief: signal<{ session: SessionId; brief: BriefInfo; screen?: readonly string[]; before?: boolean } | null>(null),
     split,
     children: signal<ReadonlyMap<SessionId, readonly ChildAgent[]>>(new Map()),
     spy: signal<ReadonlyMap<SessionId, SpyLead>>(new Map()),

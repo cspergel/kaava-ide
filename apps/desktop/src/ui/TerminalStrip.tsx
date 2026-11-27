@@ -52,17 +52,13 @@ export function TerminalStrip({ store, actions }: Props): JSX.Element {
       {/* An ended agent tab: Resume by its id (any adapter that links; Codex too), its brief only where its transcript is read.
           Not linked, a Claude tab: Choose conversation… opens Kaava's own picker of its folder's conversations. */}
       {facts && capsOf(facts.program)?.link && !facts.alive && (
-        <button
-          type="button"
-          class="btn btn-quiet resume"
-          data-opens="conversations"
-          onClick={(e) => (facts.before ? actions.close(facts.id) : actions.resume(facts.id, facts.link !== 'linked', rectOf(e.currentTarget)))}
-        >
-          {facts.before ? 'Dismiss' : facts.link === 'linked' ? 'Resume' : 'Choose conversation…'}
+        <button type="button" class="btn btn-quiet resume" data-opens="conversations" onClick={(e) => actions.resume(facts.id, facts.link !== 'linked', rectOf(e.currentTarget))}>
+          {facts.link === 'linked' ? 'Resume' : 'Choose conversation…'}
         </button>
       )}
-      {facts && capsOf(facts.program)?.transcript && !facts.alive && (
-        <button type="button" class="btn btn-ghost brief-open" onClick={() => actions.openBrief(facts.id)}>
+      {/* A tab a Resume reused keeps the old session's last screen and brief under Brief (D9 as changed 2026-11-27). */}
+      {facts && capsOf(facts.program)?.transcript && (!facts.alive || facts.before) && (
+        <button type="button" class="btn btn-ghost brief-open" title={facts.alive ? 'Before this Resume: its last screen and brief' : undefined} onClick={() => actions.openBrief(facts.id)}>
           Brief
         </button>
       )}

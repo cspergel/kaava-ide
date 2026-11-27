@@ -103,7 +103,7 @@ export interface Sources {
 
 /** The current project's Claude tabs, live ones, in chip order. */
 export function claudeTabs(s: Pick<Sources, 'sessions' | 'current'>): SessionFacts[] {
-  return s.sessions.value.filter((f) => f.program === 'claude' && f.alive && !f.before && f.project === s.current.value).sort((a, b) => a.chip - b.chip);
+  return s.sessions.value.filter((f) => f.program === 'claude' && f.alive && f.project === s.current.value).sort((a, b) => a.chip - b.chip);
 }
 
 let counter = 0;

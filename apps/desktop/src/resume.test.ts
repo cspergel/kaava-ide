@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 // Resume in the app (Phase 1 plan, Task 11): the real main.ts with the fake supervisor. An ended
 // Claude tab's strip offers Resume (linked) or Choose conversation… (not linked); one click in its
-// own folder, a question elsewhere; the fresh tab right after the old one, shown; the old one kept
-// as "Before · " with Dismiss; each refusal's way out.
+// own folder, a question elsewhere; each refusal's way out. A Resume reuses its tab (decided
+// 2026-11-27, the user: D9 and D13 as changed): its place, its chip, its pane, no "Before · " tab;
+// the old screen and brief stay one click away under Brief, and the old session goes once its brief
+// is in.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeSocket, startApp, stubApp } from './testing/fake-socket';
 import type { SessionInfo } from './protocol';
@@ -77,17 +79,67 @@ describe('Resume', () => {
     expect(ws.sent.at(-1)).toEqual({ type: 'resume_agent', session_id: 3, mode: 'choose' });
   });
 
-  it('the fresh tab goes right after the old one and is shown; the old one is Before, and Dismiss closes it', async () => {
+  // Changed 2026-11-27 (the user: "Resume reuses the tab"): this asserted the fresh tab right after
+  // the old one, the old one "Before · S01" with Dismiss.
+  it('reuses the tab: its place, its chip, shown; no Before tab; the old session goes once its brief is kept', async () => {
     const ws = await app();
-    ws.receive({ type: 'resumed', from: 1, session: { ...session(9, true), title: 'S09 · Claude Code' } });
-    expect(labels()).toEqual(['Before · S01 · Claude Code', 'S09 · Claude Code', 'S02 · Claude Code', 'S03 · Claude Code']);
-    expect(tabs()[1].getAttribute('aria-selected')).toBe('true');
-    expect(ws.sent.at(-1)).toMatchObject({ session_id: 9 });
     show(0);
-    expect(stripButton()?.textContent).toBe('Dismiss');
-    stripButton()!.click();
+    const chip = (): string => tabs()[0].querySelector('.chip')!.textContent!;
+    const before = chip();
+    const from = ws.sent.length;
+    ws.receive({ type: 'resumed', from: 1, session: { ...session(9, true), title: 'S09 · Claude Code' } });
     expect(labels()).toEqual(['S09 · Claude Code', 'S02 · Claude Code', 'S03 · Claude Code']);
+    expect(labels().some((l) => l.startsWith('Before')), 'no Before tab').toBe(false);
+    expect(chip(), 'its chip').toBe(before);
+    expect(tabs()[0].getAttribute('aria-selected')).toBe('true');
+    expect(ws.since(from)).toContain('attach 9');
+    expect(ws.since(from), 'its brief first, its session kept until then').toContain('brief 1');
+    expect(ws.since(from)).not.toContain('kill 1');
+    ws.receive({ type: 'brief', session_id: 1, brief: { saved: true, last_prompt: 'fix the lint' } });
+    expect(ws.sent.at(-1), 'then it goes (a Dismiss done for the user)').toEqual({ type: 'kill', session_id: 1 });
+    expect(document.querySelector('.brief'), 'kept, not opened').toBeNull();
+    expect(stripButton(), 'live: no Resume, no Dismiss').toBeNull();
   });
+
+  it('the old screen and brief stay one click away under Brief', async () => {
+    const ws = await app();
+    show(0);
+    ws.receive({ type: 'attached', session: session(1, false), kitty_flags: 0 });
+    ws.receiveOutput(1, 'old screen line one\r\n  second line');
+    const pane = (): Element => document.querySelector('#panes .pane.active .xterm-rows')!;
+    await vi.waitFor(() => expect(pane().textContent).toContain('second line'), { timeout: 2000, interval: 5 });
+    ws.receive({ type: 'resumed', from: 1, session: { ...session(9, true), title: 'S09 · Claude Code' } });
+    ws.receive({ type: 'brief', session_id: 1, brief: { saved: true, last_prompt: 'fix the lint' } });
+    const briefBtn = (): HTMLButtonElement | null => document.querySelector('#strip button.brief-open');
+    expect(briefBtn()?.title).toBe('Before this Resume: its last screen and brief');
+    const sent = ws.sent.length;
+    briefBtn()!.click();
+    expect(ws.sent.length, 'from memory: nothing asked of the supervisor').toBe(sent);
+    const panel = await vi.waitFor(() => document.querySelector<HTMLElement>('.brief') ?? Promise.reject(new Error('no brief')), { timeout: 2000, interval: 5 });
+    expect(panel.querySelector('h2')!.textContent).toBe('Before this Resume');
+    expect(panel.textContent).toContain('fix the lint');
+    expect(panel.querySelector('.brief-screen')!.textContent).toBe('old screen line one\n  second line');
+    // A tab with no Resume behind it has no Brief while it runs.
+    show(1);
+    expect(briefBtn()).toBeNull();
+  });
+
+  it('in a split it takes the same pane; the other pane stays', async () => {
+    const ws = await app();
+    show(0);
+    document.querySelector<HTMLButtonElement>('#tab-actions [data-opens="split"]')!.click();
+    const pick = [...document.querySelectorAll<HTMLButtonElement>('#overlays [role="menuitem"], #overlays [role="menuitemradio"]')].find((b) => /Side by side/.test(b.textContent ?? ''));
+    pick!.click();
+    const heads = (): string[] => [...document.querySelectorAll('#paneheads .ph-title, #paneheads .title')].map((e) => e.textContent ?? '');
+    const panesBefore = document.querySelectorAll('#panes .pane.active').length;
+    expect(panesBefore).toBe(2);
+    ws.receive({ type: 'resumed', from: 1, session: { ...session(9, true), title: 'S09 · Claude Code' } });
+    expect(document.querySelectorAll('#panes .pane.active').length, 'still two panes').toBe(2);
+    expect(labels()[0]).toBe('S09 · Claude Code');
+    expect(tabs()[0].classList.contains('active'), 'on screen, in its pane').toBe(true);
+    expect(heads().join(' ')).not.toMatch(/S01/);
+  });
+
 
   it('each refusal has its way out', async () => {
     const ws = await app();

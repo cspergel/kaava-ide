@@ -40,6 +40,7 @@ The two research docs this plan builds on, both read in full:
   - **D7. Resume's folder** is the latest one Claude recorded, else the tab's start folder.
   - **D8. Never a second writer.** If the conversation is live elsewhere: switch to its Kaava tab, or offer **Fork instead** (`--resume <id> --fork-session`).
   - **D9. The old screen stays as a dismissable, read-only "before" view.**
+    - **Changed 2026-11-27** (see "Decided 2026-11-27 (the user): Resume reuses the tab" below): the before view is no longer a tab. The old screen stays readable under the reused tab's **Brief**: its last screen (as text, selectable) and its recovery brief, one click away. There is no "Before · " tab and no Dismiss.
   - **D10. Never `--continue`.**
   - **D11. Store only ids, offsets and the brief,** never copies of transcript content.
   - **Deferred:** isolating a running session with `--resume <id> --fork-session` from a new worktree goes with the repo-safety work.
@@ -48,11 +49,18 @@ The two research docs this plan builds on, both read in full:
 - **D12. Clear, expiry and the don't-save toggle come right after the screens are saved and restored (Task 9), before the Claude work.** The user's list put them eighth. Moved so that no build ever saves screens for days without a way to clear them. It is about a day of work, and the Claude tasks don't depend on it.
 - **D13. A resumed Claude conversation gets a fresh tab, with a new session key, next to the old one.** The old tab stays as the "before" view (D9) until dismissed. The persistence research (P§5.3) had the resumed process replace the tab's. The user's rule says "a fresh tab", and the before view needs its own saved screen, so it keeps the old key.
   - A shell continued after a relaunch keeps its tab and its key (D3), as WT keeps a pane's GUID.
+  - **Changed 2026-11-27:** the resumed session still has its own new key, but it takes the old tab's place (below).
 - **D14. The Claude frame is not flattened into the main buffer** (P§5.2's `snapshot_flattened`). Resume runs in a fresh tab, so nothing would overwrite the old frame.
 - **D15. A `claude` typed inside a shell tab is not linked.** It is a grandchild of the console, not Kaava's child, so the PID match does not apply. Matching descendants is deferred.
 - **D16. The theme and ambient light stay mirrored in `localStorage`** as a paint cache, so the first paint is right before the supervisor answers. `state.db` holds the truth. Recent folders, the layout and the split move out of `localStorage` for good.
 - **D17. No alerts are persisted in this plan.** After a reboot no process is still waiting, so there is no Needs you left to keep. Unseen Done and Failed surviving a reload stay deferred (the Kaava look's "Deferred" table) to the step after this.
 - **D18. The marker line is written only to a main-screen stream.** A stream that ended on the alternate screen (Claude Code's fullscreen frame) gets none, because the line would scroll the frame. Its strip says when it was saved.
+
+**Decided 2026-11-27 (the user): Resume reuses the tab.** Asked hands-on: "can I restore in that same terminal with a click?" Resume no longer opens a second tab beside a "Before · " one (D9, D13 as first built):
+- The resumed session takes the old tab's **place**: the same position in the row, the same split pane (Watch only and the typing pane as they were, another project's parked split too), the same **chip**. It is shown if the old one was. A Resume from the phone does the same, and never takes the window's shown tab away.
+- The old screen stays readable under the tab's **Brief**: its last screen as text and its recovery brief, kept in the window's memory for the new tab ("Before this Resume"). Once that brief is in, the old session is closed at the supervisor (what Dismiss did, done for the user), so it does not come back as an ended tab. After a relaunch the tab shows its own saved screen; the before view is not kept across it.
+- The parity rules are unchanged: exactly `claude --resume <id>` (or `--fork-session` when the user picks Fork), never `--continue`, the same checks, and nothing starts without the click.
+- Resumed into another folder (a moved conversation), it is that folder's project's tab: the old tab leaves its pane and the new one is shown as a fresh tab is.
 
 **Architecture:**
 
