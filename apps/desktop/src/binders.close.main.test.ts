@@ -199,6 +199,14 @@ describe('reopen', () => {
     expect(tabLabels()).toEqual(['S01 · Shell', 'S02 · Shell']);
   });
 
+  it("at a relaunch a closed binder's kept sessions get no tab and are never removed: they wait for its reopen", async () => {
+    const kept = [restored(11, 'D:\\Old', 'shell'), restored(12, 'D:\\Old', 'claude')];
+    const ws = await boot([session(3, NOTES), ...kept], [entry(3, 'notes'), entry(11, 'old'), entry(12, 'old')], [SHOP, NOTES_B, OLD]);
+    expect(tabLabels()).toEqual(['S03 · Shell']);
+    expect(ws.sent.filter((m) => (m.type === 'kill' || m.type === 'attach' || m.type === 'reopen') && (m.session_id === 11 || m.session_id === 12))).toEqual([]);
+    expect(rows().map((r) => r.dataset.project)).toEqual(['binder:shop', 'c:\\notes']);
+  });
+
   it("a reopened binder's tabs are its own, never another binder's", async () => {
     const ws = await boot([session(3, NOTES)], [entry(3, 'notes')], [SHOP, NOTES_B, OLD]);
     await openOld(ws);

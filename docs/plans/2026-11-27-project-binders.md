@@ -460,9 +460,8 @@ As the radar (§5):
 - **W4's mark:** `kaava:reopen`, from the click on Open to the next frame after the tabs are made.
 - **Main JS 179.98 KB.** The main bundle gained only the host's five functions and one call, `told(m)`, for `flushed` and the Resume answers.
 - **Tests:** `binders.close.main.test.ts` (8) and `restore.test.ts` (2 scoped cases). 18 mutants: 17 killed. One is equivalent: `claude` put in the plan's `pending`, since the glue never spawns what a plan asks.
-- **Doubts for lane W-A:**
-  - at a relaunch, `state.tabs` and `sessions` should leave out a closed binder's tabs and sessions. Otherwise the first restore makes their tabs, or drops (kills) their restored sessions;
-  - the desktop's `save_layout` no longer lists a closed binder's tabs, and the supervisor should keep their rows for the reopen.
+- **At a relaunch,** the desktop leaves a closed binder's sessions out of its restore (`Binders.ts` `open`, by membership). They get no tab, and the first restore never removes them as sessions no saved tab names. They wait for the reopen.
+- **A doubt for lane W-A:** the desktop's `save_layout` no longer lists a closed binder's tabs, and the supervisor must keep their rows for `binder_state`.
 
 ### Task 8: Several folders in one Claude; Mission Control and the Build Map chip
 **Files:** the tab's ⋯ menu (`state/store.ts`, `ui/TerminalStrip.tsx`: Give this session the project's other folders…), `state/composeLogic.ts` (the `/add-dir` lines as a composer fill), `ui/MissionControl.tsx` (one row per binder, a sub-line per other root with a plan), `ui/Header.tsx` (`PlanChip` from the primary root); tests.

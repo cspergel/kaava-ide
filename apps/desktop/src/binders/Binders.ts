@@ -93,6 +93,14 @@ export function stop(): void {
   model.clear();
 }
 
+/**
+ * A `sessions` list without the closed binders' sessions (main.ts's restore): they are kept for a
+ * reopen, so they get no tab, and a first restore never removes them as sessions no tab names.
+ */
+export function open(sessions: SessionInfo[]): SessionInfo[] {
+  return host ? sessions.filter((s) => model.binderOf(s.session_id)?.open !== false) : sessions;
+}
+
 /** The project of a session's tab, if the supervisor said (else main.ts uses its folder's). */
 export function keyOf(info: SessionInfo): ProjectKey | undefined {
   return host ? model.keyOf(info.session_id) : undefined;

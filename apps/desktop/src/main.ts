@@ -1575,7 +1575,9 @@ function revive(tab: Tab, info: SessionInfo): void {
   }
 }
 
-function restore(sessions: SessionInfo[]): void {
+function restore(all: SessionInfo[]): void {
+  // A closed project binder's sessions are kept for its reopen: no tab, and never removed here.
+  const sessions = bindersChunk?.open(all) ?? all;
   const saved = firstRestore && kept ? kept : null;
   const plan = planRestore({ first: firstRestore, tabIds: [...tabs.keys()], sessions, pending: pendingSpawns, saved: saved?.tabs ?? null });
   firstRestore = false;
