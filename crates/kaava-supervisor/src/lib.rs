@@ -20,6 +20,8 @@ pub mod plan_watch;
 pub mod programs;
 // Launch profile templates (the adapters plan, Task B5).
 pub mod profiles_templates;
+// Launch profiles at work (the adapters plan, Task B3).
+pub mod profiles;
 pub mod pty;
 pub mod radar;
 pub mod repo;

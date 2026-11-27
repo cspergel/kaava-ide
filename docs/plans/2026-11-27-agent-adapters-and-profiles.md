@@ -396,9 +396,105 @@ As the radar plan (§5): scratch state and agent homes (`KAAVA_TEST=1`, `KAAVA_C
 **Files:** `kaava-ipc` (`FEATURE_PROFILES`, the messages, fixtures, contract tests), `server.rs`, `session.rs` (a tab's `profile_id` in its row; Resume and Fork reuse it; a deleted profile refuses).
 **Tests:** P5; the contract tests both ways; the v1 client. **1 h.**
 
+**As built (B3, lane AP-B):**
+- **The wire**, behind `FEATURE_PROFILES` (listed only with `state.db`):
+  - Client messages:
+    - `profiles`;
+    - `profile_save { profile }`, answered by `profile_saved { id }` then `profiles`, or by `profile_refused { reason, message }`;
+    - `profile_delete { id }` and `project_profile { project, profile_id? }`;
+    - `secret_set { name, value }`, answered by `secret_saved { secret }` then `profiles`. `value` is `SecretText`: `Debug` shows `SecretText(..)`, and it is zeroed on drop;
+    - `secret_delete { id }`;
+    - `profile_templates`;
+    - `profile_folder { profile_id, template_id }`, answered by `profile_folder_made { profile_id, path }`.
+  - `profiles` carries `{ profiles, project_defaults, secrets }`. The plan's separate `secrets` reply is folded into it, so every change answers with one whole state.
+  - Fields added, all optional: `profile` on `spawn`, `spawn_isolated` and `resume_agent`; `SessionInfo.profile: { id, name }`.
+  - A new refusal: `ResumeRefusal::ProfileGone`. It is sent only for a tab that started with a profile, so a client that knows no profiles never sees it.
+  - Fixtures are in `fixtures/profiles_msgs.json` (13 client, 8 server), tested both ways in `profiles_contract.rs`.
+  - The contract tests also check P12's schema (`SecretInfo` has exactly four fields; no server fixture holds a value or the fixture key; `SecretText`'s `Debug`), and a v1 client: `profile` is ignored, and a spawn without it serializes as before.
+- **Spawn path** (`crate::profiles`, `server.rs`, `session.rs`):
+  - `choose(choice, cwd)` picks the tab's profile. `"default"` means Your environment; an id names a profile, and an unknown id is refused, never silently none; absent means the project's default for that folder.
+  - `spawn_spec_profiled(…, &StoreSecrets)` unseals each key on the state thread for that spawn only.
+  - `spawn_with`, `spawn_isolated_with` and `reopen_with` take a `Launch { profile, keys }`. `spawn_linked` holds the keys in the redactor before the process starts and records the tab's `profile_id` and `profile_name`.
+  - `record_exit` releases the hold with a `store.submit` queued after the last screen and frame are sealed. A spawn that fails to start releases it at once.
+  - **The marked hook:** `server.rs`'s `Spawn` arm is the place lane AP-A's `SpawnAgent { agent, profile }` goes. It runs the same `choose_profile`, `spawn_spec_profiled` and `spawn_with`.
+- **Resume, Fork and Isolate reuse the tab's profile (AP7).** If the profile has been deleted:
+  - `resume_check` and `resume_agent` answer `profile_gone`;
+  - `resume_agent { profile }` resumes with the user's choice;
+  - Isolate is refused with an error naming the profile.
+- **Restored tabs:** a restored tab gets its profile back from its row. Reopen continues a shell with its profile again, by id, and refuses if the profile is gone.
+- **Briefs:** a brief (`masked_brief`) is masked with the live keys plus its own tab's profile keys, unsealed again, since an ended tab holds none. That covers a key the agent printed into its own transcript.
+- **The settings warning (Q13):** `profiles` lists, per Claude profile, `overridden`: the names the profile sets that the user's Claude `settings.json` also sets in its `env` block.
+  - It reads the file Claude would use with that profile: its own `CLAUDE_CONFIG_DIR` if it sets one, else `claude_dir`, which is test-guarded.
+  - It parses the `env` object's keys only, from a file of at most 64 KiB, and writes nothing.
+- **Parity:** `parity_claude.rs` gains a test that `spawn_spec_profiled` resolves the user's spec before `environment::apply` and that no profile module touches an argument. The e2e test checks the live argv.
+- **`profiles_e2e.rs`** (the fake Claude with a new `env-dump` sidecar and a `say-env` command; real PowerShell for shells):
+  - **P5:**
+    - three Claude tabs (profile A with the marker key, profile B, none): the key reaches only A;
+    - A's and B's environment names are exactly the user's (tab D's) plus their own diff;
+    - Your environment hashes the same as no profile;
+    - a project's default applies, and Your environment overrides it;
+    - Resume reuses A's profile, `--resume` with no `--continue`;
+    - after a delete, `resume_check` and `resume_agent` refuse `profile_gone`, and `profile: "default"` resumes without the key;
+    - a shell continued after a relaunch has its profile, and so its key, again.
+  - **P2:** each profiled tab's argv is `[claude]`.
+  - **P4:** the marker is printed by the fake Claude, by a shell, and said into the agent's own transcript. It is then found in none of these, as UTF-8, UTF-16LE or base64: `state.db`, `-wal`, `-shm` and `supervisor.log`; every saved screen, timeline frame and kept brief, unsealed through the library; any reply after `secret_set`; the brief sent, both live and after the tab ended. This held through a relaunch. The masked text is seen (`the token is •…`, `before •…`, `after •…`), so the scan has something to look at.
+- **Mutants, all killed:**
+  - Resume ignoring the tab's profile;
+  - a deleted profile resuming silently;
+  - Your environment not honoured;
+  - the redactor never holding a tab's keys;
+  - keys released before the last save;
+  - the brief not masked;
+  - a continued shell without its profile;
+  - a restored tab forgetting its profile;
+  - the project default ignored;
+  - a key in a `Debug`;
+  - a profile adding an argument (parity);
+  - one profile applied to every tab.
+
 #### Task B4: The UI: Customize → Profiles, the New tab menu, the chip
 **Files:** `apps/desktop/src/ui/Profiles.tsx` (lazy), `ui/Customize.tsx`, the new-tab menu (`launchers` per adapter and profile), the tab chip and tooltip, the project's default.
 **Tests:** a secret field never re-renders a value (it shows "set · 26 Nov"); the diff preview; P1's bundle sizes. **2 h.**
+
+**As built (B4, lane AP-B):**
+- **Customize → Profiles…** is shown only when the welcome lists `profiles`. It opens `ui/Profiles.tsx`, a lazy chunk of **3.3 KB** gzip, with `profiles.css?inline` through `adoptCss`. It handles its own messages: main.ts hands it every control message its own parse doesn't know, as for binders.
+- **The sheet:**
+  - "Your environment · default · adds nothing" comes first, then each profile with its agent, its diff, "used by N tabs" and the Claude settings warning;
+  - each profile has **New tab** (a Claude tab, or a shell for a `shell` profile), **Edit**, and **Default here** for the shown project;
+  - **New from template** lists DeepSeek first, with "waits for Codex CLI" where it applies, then an empty profile.
+- **The editor:**
+  - name, agent, variables and removals, and the diff preview (AP6);
+  - a key field is a password input. **Set key** sends `secret_set` once, clears the field at once, and from then on shows "key set · 26 Nov";
+  - a template's config shows its exact text, with **Copy** and **Make the folder** (Q15) once the profile is saved;
+  - refusals are shown as the supervisor words them.
+- **Shells:** a shell started with a profile that holds a key asks once, "This shell and everything it runs can read the profile's key", remembered in `localStorage`, behind try/catch.
+- **In the main bundle (+0.25 KB gzip; 179.64 of 180 KB):**
+  - `profilesLink`;
+  - `msg.spawn`'s optional `profile` and `actions.spawn(…, profile)`;
+  - `SessionInfo.profile` checked, and `profile_gone` in the refusals;
+  - the tab's profile chip (the worktree chip's class), with "Launch profile: <name>";
+  - Resume's `profile_gone`, which asks "Resume it with your own environment?" and resumes with `profile: "default"`.
+- **Not built:** per-profile rows in the New-tab menu. New tabs with a profile start from the Profiles sheet, and a project's default applies to every new tab there.
+- **Tests (`Profiles.test.tsx`, over the shared fixture):**
+  - the diff words;
+  - the key words;
+  - the fixture taken whole and malformed messages refused;
+  - a template becomes a draft;
+  - the sheet asks for its data, lists, and warns;
+  - a key is sent once, its field cleared, then shown as "key set ·", the value never in the DOM, and saved by id;
+  - New tab passes its profile;
+  - no row without the feature;
+  - the main protocol reads `profile` and `profile_gone`, and `msg.spawn` matches the fixture.
+
+  K7 lists `ui/Profiles.tsx` among the lazy modules.
+- **Mutants, all killed:**
+  - the key field keeping the key;
+  - a malformed message taken;
+  - the row without the feature;
+  - the diff hiding a key;
+  - New tab without its profile;
+  - the key saved by value;
+  - the protocol refusing a profiled session.
 
 #### Task B5: Templates and their docs
 **Files:** `crates/kaava-supervisor/src/profiles_templates.rs` (names, notes, doc URLs from AC §3, and the Codex templates' `config.toml` texts for Copy), `docs/hands-on/profiles.md`.

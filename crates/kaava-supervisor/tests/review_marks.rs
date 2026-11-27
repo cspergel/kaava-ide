@@ -289,7 +289,7 @@ async fn a_tab_is_unreviewed_then_reviewed_then_unreviewed_after_a_new_turn_and_
     lw.send(&ClientMsg::WatchLinks).await;
     let mut sw = connect(&ep).await;
     sw.send(&ClientMsg::WatchSpy).await;
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(work.to_string_lossy().into_owned()), cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(work.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     let id = session.session_id;
     // Its tab is saved, so the session (and its marks) come back after a relaunch.

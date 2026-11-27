@@ -164,6 +164,39 @@ pub struct TemplateConfig {
     pub text: String,
 }
 
+/// A key's value in [`crate::ClientMsg::SecretSet`]: on the wire as a plain string, never printed
+/// (`Debug` shows nothing of it), and zeroed when dropped.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SecretText(String);
+
+impl SecretText {
+    pub fn new(value: String) -> Self {
+        SecretText(value)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SecretText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretText(..)")
+    }
+}
+
+impl Drop for SecretText {
+    fn drop(&mut self) {
+        // SAFETY: zeroes are valid UTF-8, and the string is cleared right after.
+        for b in unsafe { self.0.as_mut_vec() }.iter_mut() {
+            // SAFETY: a plain write through a valid reference; volatile so it is not optimized out.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        self.0.clear();
+    }
+}
+
 /// Why a profile was not saved, or a tab not started with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

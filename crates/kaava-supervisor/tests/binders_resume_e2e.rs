@@ -149,7 +149,7 @@ async fn a_resumed_isolated_session_keeps_its_worktree_and_its_repositorys_binde
     c.send(&ClientMsg::WatchLinks).await;
 
     // "New isolated session": Claude Code (the fake) makes and enters its worktree.
-    c.send(&ClientMsg::SpawnIsolated { cwd: repo.path.to_string_lossy().into_owned(), name: Some("lint".into()), cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::SpawnIsolated { cwd: repo.path.to_string_lossy().into_owned(), name: Some("lint".into()), cols: 100, rows: 30, profile: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     let (id, old_key) = (session.session_id, session.key.clone().unwrap());
     let name = session.worktree.clone().expect("an isolated session").name;
@@ -172,7 +172,7 @@ async fn a_resumed_isolated_session_keeps_its_worktree_and_its_repositorys_binde
     repo.git(&["worktree", "add", "-q", "-b", &branch, &folder.to_string_lossy()]);
 
     // Resume: exactly `claude --resume <id>`, in the worktree's folder, with its marker.
-    c.send(&ClientMsg::ResumeAgent { session_id: id, mode: ResumeMode::Resume, folder: None }).await;
+    c.send(&ClientMsg::ResumeAgent { session_id: id, mode: ResumeMode::Resume, folder: None, profile: None }).await;
     let ServerMsg::Resumed { from, session: resumed } = c.expect(|m| matches!(m, ServerMsg::Resumed { .. } | ServerMsg::ResumeRefused { .. })).await else { panic!("refused") };
     assert_eq!(from, id);
     let want = Worktree { name: name.clone(), branch: branch.clone() };
@@ -191,7 +191,7 @@ async fn a_resumed_isolated_session_keeps_its_worktree_and_its_repositorys_binde
     // its own branch): no marker of its own, so the resumed tab's comes from the folder's files,
     // with the branch they name.
     let fix = repo.worktree("fix");
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(fix.to_string_lossy().into_owned()), cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(fix.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
     let ServerMsg::Spawned { session: plain } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     assert_eq!(plain.worktree, None, "a plain tab carries no marker");
     c.attach(plain.session_id).await;
@@ -201,7 +201,7 @@ async fn a_resumed_isolated_session_keeps_its_worktree_and_its_repositorys_binde
     c.output_until(plain.session_id, "fake-claude now ").await;
     c.input(plain.session_id, "exit\r").await;
     c.expect(|m| matches!(m, ServerMsg::Exited { session_id, .. } if *session_id == plain.session_id)).await;
-    c.send(&ClientMsg::ResumeAgent { session_id: plain.session_id, mode: ResumeMode::Resume, folder: None }).await;
+    c.send(&ClientMsg::ResumeAgent { session_id: plain.session_id, mode: ResumeMode::Resume, folder: None, profile: None }).await;
     let ServerMsg::Resumed { session: fixed, .. } = c.expect(|m| matches!(m, ServerMsg::Resumed { .. } | ServerMsg::ResumeRefused { .. })).await else { panic!("refused") };
     let want_fix = Worktree { name: "fix".into(), branch: "fix".into() };
     assert_eq!(fixed.worktree.as_ref(), Some(&want_fix), "the marker from the files");

@@ -100,6 +100,13 @@ pub fn session_profile(db: &mut Db, uuid: &str, id: &str, name: &str) -> Result<
     Ok(())
 }
 
+/// Every session's profile (those that started with one), by session uuid.
+pub fn session_profiles(db: &mut Db) -> Result<std::collections::HashMap<String, kaava_ipc::TabProfile>> {
+    let mut stmt = db.conn().prepare("SELECT uuid, profile_id, coalesce(profile_name, '') FROM sessions WHERE profile_id IS NOT NULL")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, kaava_ipc::TabProfile { id: r.get(1)?, name: r.get(2)? })))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// The profile session `uuid` started with, as (id, name then): `None` for "Your environment".
 pub fn session_profile_of(db: &mut Db, uuid: &str) -> Result<Option<(String, String)>> {
     let r = db
