@@ -93,6 +93,8 @@ pub use usage::{CeilingFrom, FEATURE_USAGE, HitWindow, NoForecast, OtherKind, Ot
 pub use plan::FEATURE_PLAN;
 // The controller plan, M2.6-M2.8: the Build Map's timeline, evidence and sources.
 pub use plan::{FEATURE_PLAN_FILES, FEATURE_PLAN_HISTORY, FEATURE_PLAN_SOURCE};
+// Planning presets for an existing project: the planning files a folder already has.
+pub use plan::{FEATURE_PLAN_SURVEY, SurveyFile};
 // The collision radar's actions (its own block: docs/plans/2026-11-27-collision-radar.md, Tasks 6-7).
 pub use actions::{FEATURE_INTERRUPT, FEATURE_ISOLATE, IsolateFile, IsolatePending, IsolateRefusal, IsolateRung};
 // Launch profiles (their own block: the adapters plan, §4).

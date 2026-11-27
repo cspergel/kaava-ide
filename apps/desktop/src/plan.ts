@@ -46,7 +46,20 @@ export const FEATURE_PLAN_SOURCE = 'plan_source';
 export type PlanHistoryMsg = { type: 'plan_history'; path: string; versions: unknown[]; skipped?: number; more?: boolean };
 export type PlanFilesMsg = { type: 'plan_task_files'; path: string; task: string; files: unknown[]; commits: number; more?: number; unread?: number };
 
-export type PlanServerMsg = PlanMsg | PlanVersionMsg | PlanHistoryMsg | PlanFilesMsg;
+// ---- A project folder's planning files (planning presets for an existing project) ----
+export const FEATURE_PLAN_SURVEY = 'plan_survey';
+/** `plan_survey`'s answer: names and sizes only (a README's roadmap heading as `section`). */
+export interface PlanSurveyMsg {
+  type: 'plan_survey';
+  path: string;
+  existing: boolean;
+  history: boolean;
+  files: { path: string; bytes: number; section?: string }[];
+  more?: number;
+  kaava_plans?: boolean;
+}
+
+export type PlanServerMsg = PlanMsg | PlanVersionMsg | PlanHistoryMsg | PlanFilesMsg | PlanSurveyMsg;
 
 export type PlanClientMsg =
   | { type: 'watch_plan'; path: string }
@@ -54,7 +67,8 @@ export type PlanClientMsg =
   | { type: 'plan_version'; path: string; at: number; rev?: string }
   | { type: 'plan_history'; path: string }
   | { type: 'plan_task_files'; path: string; task: string }
-  | { type: 'set_plan_source'; path: string; source: 'build_plan' | 'kaava_plans' };
+  | { type: 'set_plan_source'; path: string; source: 'build_plan' | 'kaava_plans' }
+  | { type: 'plan_survey'; path: string };
 
 export const planMsg = {
   watch: (path: string): PlanClientMsg => ({ type: 'watch_plan', path }),
@@ -63,6 +77,7 @@ export const planMsg = {
   history: (path: string): PlanClientMsg => ({ type: 'plan_history', path }),
   files: (path: string, task: string): PlanClientMsg => ({ type: 'plan_task_files', path, task }),
   source: (path: string, source: 'build_plan' | 'kaava_plans'): PlanClientMsg => ({ type: 'set_plan_source', path, source }),
+  survey: (path: string): PlanClientMsg => ({ type: 'plan_survey', path }),
 };
 
 const isTime = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
@@ -73,6 +88,8 @@ export function parsePlanMsg(m: Record<string, unknown>): PlanServerMsg | null {
   if (typeof m.path !== 'string' || (m.plan !== undefined && !isObj(m.plan))) return null;
   if (m.type === 'plan_version') return isTime(m.at) && (m.rev === undefined || typeof m.rev === 'string') ? (m as unknown as PlanVersionMsg) : null;
   if (m.type === 'plan_history') return Array.isArray(m.versions) ? (m as unknown as PlanHistoryMsg) : null;
+  if (m.type === 'plan_survey')
+    return typeof m.existing === 'boolean' && typeof m.history === 'boolean' && Array.isArray(m.files) && m.files.every((f) => isObj(f) && typeof f.path === 'string' && isTime(f.bytes)) ? (m as unknown as PlanSurveyMsg) : null;
   if (m.type === 'plan_task_files') return typeof m.task === 'string' && Array.isArray(m.files) && isTime(m.commits) ? (m as unknown as PlanFilesMsg) : null;
   const errorOk = m.error === undefined || (isObj(m.error) && typeof m.error.message === 'string' && (m.error.line === undefined || isTime(m.error.line)));
   return Array.isArray(m.versions) && m.versions.every(isTime) && errorOk && (m.file === undefined || typeof m.file === 'string') &&

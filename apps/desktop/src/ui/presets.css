@@ -1,0 +1,8 @@
+/* The planning presets (planning presets for an existing project): the Build Map's empty state,
+   the empty project's screen and Mission Control's rows without a plan. Lazy: adopted by
+   ui/PlanPresets.tsx on first use. */
+.plan-presets { display: grid; gap: var(--k-space-2); width: min(460px, 100%); text-align: left; font-size: var(--k-fs-sm); font-weight: var(--k-fw-regular); }
+.plan-presets .preset { display: flex; align-items: center; gap: var(--k-space-4); }
+.plan-presets .hint, .preset-note { color: var(--k-text-secondary); font-size: var(--k-fs-xs); font-weight: var(--k-fw-regular); }
+.mc-none-row { display: flex; align-items: center; gap: var(--k-space-2); }
+.mc-none-row .mc-none { flex: 1; }

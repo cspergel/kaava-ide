@@ -131,10 +131,14 @@ fn variant(m: &ClientMsg) -> usize {
         M::PlanHistory { .. } => 82, M::PlanTaskFiles { .. } => 83, M::SetPlanSource { .. } => 84,
         M::StartOptions => 85, M::StartSession(_) => 86, M::ResumeSession(_) => 87,
         // Playbooks and their runs (the controller plan, M2.2): every one refused.
-        M::Playbooks => 88, M::PlaybookSave { .. } => 89, M::PlaybookDelete { .. } => 90, M::RunCheck { .. } => 91, M::RunStart { .. } => 92, M::RunSpawn { .. } => 93, M::RunSkip { .. } => 94, M::RunRetarget { .. } => 95, M::RunEnd { .. } => 96, M::WatchRuns => 97, M::PlaybookReply { .. } => 98,
+        M::Playbooks => 88, M::PlaybookSave { .. } => 89, M::PlaybookDelete { .. } => 90, M::RunCheck { .. } => 91, M::RunStart { .. } => 92, M::RunSpawn { .. } => 93, M::RunSkip { .. } => 94, M::RunRetarget { .. } => 95, M::RunEnd { .. } => 96, M::WatchRuns => 97,
+        // A project folder's planning files (planning presets for an existing project): refused.
+        M::PlanSurvey { .. } => 98,
+        // Studio's Describe reader (M2.5): refused.
+        M::PlaybookReply { .. } => 99,
     }
 }
-const VARIANTS: usize = 99;
+const VARIANTS: usize = 100;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {

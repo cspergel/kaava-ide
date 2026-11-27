@@ -60,11 +60,15 @@ describe('the playbooks', () => {
 });
 
 describe('Start', () => {
-  it('offers the five chips and a new tab', async () => {
+  it('offers the five chips, then the planning presets (a project not surveyed: new), and a new tab', async () => {
     const { w, root } = setup();
     w.store.composer.summon();
     const items = await openStart(root);
-    expect(items.map((i) => text(i.querySelector('.lbl')))).toEqual(['Build a feature', 'Fix an issue', 'Refactor', 'Plan & delegate', 'Review & QA', 'Start a new Claude tab for this']);
+    expect(items.map((i) => text(i.querySelector('.lbl')))).toEqual([
+      'Build a feature', 'Fix an issue', 'Refactor', 'Plan & delegate', 'Review & QA',
+      'Map this project', 'Pick up where we left off', 'Plan the next milestone', 'Stabilize',
+      'Start a new Claude tab for this',
+    ]);
   });
 
   it('fills To with the lead tab, the Mode and the text, the caret at the words, and sends nothing', async () => {
@@ -89,7 +93,7 @@ describe('Start', () => {
     const { w, root, sent, field } = setup();
     w.store.composer.summon();
     const items = await openStart(root);
-    items[5].click();
+    items[items.length - 1].click();
     expect(w.actions.spawn.mock.calls, 'a plain Claude tab: no isolation, no flag').toEqual([['claude']]);
     expect(w.store.composer.blocked.value).toBe('The new Claude tab is starting…');
     // Its tab appears (main.ts's `spawned`).
@@ -117,11 +121,11 @@ describe("Start's presets", () => {
     return setup();
   }
 
-  it("lists the project's saved presets first and the built-ins after the chips; a preset opens Studio to run it", async () => {
+  it("lists the project's saved presets first and the built-ins after the chips and the planning presets; a preset opens Studio to run it", async () => {
     const { w, root, sent } = await withPresets('C:\\Work\\Alpha');
     w.store.composer.summon();
     const items = await openStart(root);
-    expect(items.map((i) => text(i.querySelector('.lbl')))).toEqual(['Three reviews', 'Build a feature', 'Fix an issue', 'Refactor', 'Plan & delegate', 'Review & QA', 'Fix an issue', 'Edit presets…', 'Start a new Claude tab for this']);
+    expect(items.map((i) => text(i.querySelector('.lbl')))).toEqual(['Three reviews', 'Build a feature', 'Fix an issue', 'Refactor', 'Plan & delegate', 'Review & QA', 'Map this project', 'Pick up where we left off', 'Plan the next milestone', 'Stabilize', 'Fix an issue', 'Edit presets…', 'Start a new Claude tab for this']);
     items[0].click();
     expect(runsLink.studio.value).toEqual({ project: w.key('Alpha'), folder: 'C:\\Work\\Alpha', id: 'pb-0a1b2c3d4e5f', preview: true });
     expect(sent).toEqual([]);

@@ -29,10 +29,20 @@ interface Props {
   actions: Actions;
 }
 
-/** The current project has no session yet (or its last one was closed). */
-function Empty({ store, actions }: Props): JSX.Element | null {
+type PresetsComponent = typeof import('./PlanPresets').PlanPresets;
+const presets = signal<PresetsComponent | null>(null);
+
+/**
+ * The current project has no session yet (or its last one was closed). Read and found without a
+ * plan, it also offers the planning presets (their own chunk, loaded when first shown).
+ */
+export function Empty({ store, actions }: Props): JSX.Element | null {
   if (store.shown.value !== null || store.current.value === null) return null;
-  const project = store.projects.value.find((p) => p.key === store.current.value);
+  const key = store.current.value;
+  const project = store.projects.value.find((p) => p.key === key);
+  const read = store.plans.byProject.value.get(key);
+  const P = read && !read.plan ? presets.value : null;
+  if (read && !read.plan && !P) void import('./PlanPresets').then((m) => (presets.value = m.PlanPresets));
   return (
     <div class="empty">
       <span>No session in {project?.name ?? 'this project'} yet.</span>
@@ -43,6 +53,7 @@ function Empty({ store, actions }: Props): JSX.Element | null {
           </button>
         ))}
       </span>
+      {P && <P store={store} actions={actions} project={key} spawn />}
     </div>
   );
 }

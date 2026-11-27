@@ -10,8 +10,9 @@
 //   transcript (read-only, `playbook_reply`), checked by the supervisor's parser and loaded into the
 //   builder for review; a block that doesn't parse shows its line and column, with "Ask Claude to
 //   fix it". Nothing runs until the user saves and starts it.
-// - **Presets:** the project's saved ones, the built-ins and Start's (state/playbooks.ts); a click
-//   loads one into the builder.
+// - **Presets:** the project's saved ones, the built-ins, and Start's chips and planning presets
+//   (state/playbooks.ts `startRows`, for what the project's survey found); a click loads one into
+//   the builder.
 // - **Builder:** the steps as a tree. A step waits on its parents (`when`): the steps with one
 //   parent run in parallel, a step after several is a join (ready once all finished). Drag a step
 //   onto another to put it after it (Shift: beside its other parents), onto Start to run at once;
@@ -27,7 +28,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { runsLink, type PlannedStep, type PlaybookStep, type Recipient, type StudioOpen } from '../runs';
 import { actsAlone, modeWord } from '../state/permissionMode';
 import { addStep, depths, dropOn, EFFORTS, describeRequest, fixRequest, fromInfo, fromJson, MAX_STEPS, MODES, moveStep, removeStep, setStep, toChoices, toJson, whenChoices, type Draft } from '../state/playbookSteps';
-import { fill, PLAYBOOKS } from '../state/playbooks';
+import { CARET, fill, startRows, type Playbook } from '../state/playbooks';
 import { askReply, bind, deletePreset, dryRun, MODE_WORD, presetsFor, refusalWords, savePreset, startRun, tabWord, whenWords } from '../state/runs';
 import type { Actions, Store } from '../state/store';
 import { adoptCss } from './adopt-css';
@@ -70,10 +71,11 @@ const opt = ([v, label]: [string, string]): JSX.Element => (
 /** "Opus · high", the model first when the step names one. */
 const suits = (s: { model?: string; effort: string }): string => `${s.model ? `${s.model[0].toUpperCase()}${s.model.slice(1)} · ` : ''}${s.effort}`;
 
-/** A Start chip (state/playbooks.ts) as a one-step draft: its caret is where the goal goes. */
-const chipDraft = (p: (typeof PLAYBOOKS)[number], folder: string): Draft => {
+/** A Start row (state/playbooks.ts) as a one-step draft: its caret, if it has one, is where the goal goes. */
+const chipDraft = (p: Playbook, folder: string): Draft => {
   const f = fill(p);
-  return { name: p.label, project: folder, steps: [{ id: 's1', to: 'lead', mode: p.mode, effort: p.effort, model: 'opus', when: 'now', text: `${f.text.slice(0, f.caret)}{goal}${f.text.slice(f.caret)}` }] };
+  const text = p.text.includes(CARET) ? `${f.text.slice(0, f.caret)}{goal}${f.text.slice(f.caret)}` : p.text;
+  return { name: p.label, project: folder, steps: [{ id: 's1', to: 'lead', mode: p.mode, effort: p.effort, model: 'opus', when: 'now', text }] };
 };
 
 function Sheet(props: Props & { open: StudioOpen }): JSX.Element {
@@ -175,7 +177,7 @@ function Sheet(props: Props & { open: StudioOpen }): JSX.Element {
   };
   const presets: Array<[string, string, () => void]> = [
     ...list.map((p): [string, string, () => void] => [p.id, `${p.name}${p.builtin ? ' (built-in)' : ''} · ${p.steps.length} step${p.steps.length === 1 ? '' : 's'}`, () => void (runsLink.studio.value = { ...open, id: p.id, preview: false })]),
-    ...PLAYBOOKS.map((p): [string, string, () => void] => [`chip:${p.id}`, `${p.label} · 1 step`, () => load(chipDraft(p, folder))]),
+    ...startRows(store.plans.surveys.value.get(open.project)).rows.map((p): [string, string, () => void] => [`chip:${p.id}`, `${p.label} · 1 step`, () => load(chipDraft(p, folder))]),
   ];
   const who = (r: Recipient): string => {
     if (r.new) return r.new.isolated ? `a new isolated session (${r.new.isolated.name})` : 'a new Claude tab';
