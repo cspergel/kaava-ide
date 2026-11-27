@@ -3116,17 +3116,20 @@ impl SessionManager {
         Ok(info)
     }
 
-    /// A Claude tab's `HEAD` and branch at its start (Task 12), read on a thread of its own once the
-    /// spawn has returned, so the spawn is not slower; stored in its row.
+    /// A Claude tab's `HEAD` and branch at its start (Task 12), stored in its row: the brief's git
+    /// part, and the review's base before any Approve (RV4). Read from the git folder's files
+    /// ([`crate::repo::GitFiles`], as Approve reads `HEAD`: no git process, so the spawn is not
+    /// slower) and handed to the state thread before the spawn returns, so every later read of the
+    /// row has them. They were read by git on a thread after the spawn: a review asked for in
+    /// those moments found no base, said "no commit to count from", and its cached copy (keyed on
+    /// nothing that changes then) kept saying so while the card was open.
     fn record_spawn_git(&self, info: &SessionInfo, spec: &SpawnSpec) {
-        let (Some(store), Some(key)) = (self.store.clone(), info.key.clone()) else { return };
-        let cwd = spec.cwd.clone();
-        let _ = std::thread::Builder::new().name("spawn-git".into()).spawn(move || {
-            let (head, branch) = crate::git::head_and_branch(&cwd);
-            if head.is_some() || branch.is_some() {
-                store.submit(move |db| log_failure("a tab's git at its start", records::session_spawn_git(db, &key, head.as_deref(), branch.as_deref())));
-            }
-        });
+        let (Some(store), Some(key)) = (self.store.as_ref(), info.key.clone()) else { return };
+        let Some(files) = crate::repo::GitFiles::find(&spec.cwd) else { return };
+        let (head, branch) = (files.head(), files.branch());
+        if head.is_some() || branch.is_some() {
+            store.submit(move |db| log_failure("a tab's git at its start", records::session_spawn_git(db, &key, head.as_deref(), branch.as_deref())));
+        }
     }
 
     /// Session `id`'s recovery brief (Task 12; C§7): its transcript's part, kept sealed and rebuilt
