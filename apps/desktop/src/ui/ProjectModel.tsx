@@ -266,9 +266,14 @@ export function ProjectModelSheet({ store, anchor, onClose, folder: given }: Pro
           ))}
         </select>
       </label>
+      {how === 'pin' && e && (
+        <div class="menu-note" data-fixed>
+          Fixed for new tabs; /effort in the tab won’t override it.
+        </div>
+      )}
       <fieldset class="pm-how">
         <label>
-          <input type="radio" name="pm-how" checked={how === 'pin'} onChange={() => (setHow('pin'), setEffort(null))} /> Pinned for new tabs (their environment; /effort can’t change it in the tab)
+          <input type="radio" name="pm-how" checked={how === 'pin'} onChange={() => (setHow('pin'), setEffort(null))} /> Fixed for new tabs (their environment; /effort in the tab won’t override it)
         </label>
         <label>
           <input type="radio" name="pm-how" checked={how === 'default'} onChange={() => (setHow('default'), setEffort(null))} /> This project’s Claude default (.claude/settings.local.json; /effort can still change it). Kaava asks first.

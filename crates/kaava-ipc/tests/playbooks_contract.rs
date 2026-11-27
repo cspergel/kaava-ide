@@ -30,17 +30,18 @@ fn client(name: &str) -> ClientMsg {
         "run_retarget_keep" => ClientMsg::RunRetarget { run_id: run_id(), from: 3, to: 5, step: Some("build".into()), keep: true },
         "run_end" => ClientMsg::RunEnd { run_id: run_id() },
         "watch_runs" => ClientMsg::WatchRuns,
+        "playbook_reply" => ClientMsg::PlaybookReply { session_id: 3, after: 1_795_700_000_000 },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
 
 fn step(id: &str, to: &str, mode: StepMode, effort: Effort, when: &str, text: &str) -> PlaybookStep {
-    PlaybookStep { id: id.into(), to: to.into(), mode, effort, when: when.into(), text: text.into(), count: None, root: None, profile: None }
+    PlaybookStep { id: id.into(), to: to.into(), mode, effort, when: when.into(), text: text.into(), count: None, root: None, profile: None, model: None }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn state(id: &str, state: StepStateKind, sessions: Vec<u32>, to: &str, mode: StepMode, effort: Effort, when: &str, text: &str) -> StepState {
-    StepState { id: id.into(), state, sessions, to: to.into(), mode, effort, when: when.into(), text: text.into(), compose_id: format!("run-0123456789ab-{id}"), new_tabs: 0, spawned: false, ready_since: None, evidence: None, refused: None }
+    StepState { id: id.into(), state, sessions, to: to.into(), mode, effort, when: when.into(), text: text.into(), compose_id: format!("run-0123456789ab-{id}"), new_tabs: 0, spawned: false, ready_since: None, evidence: None, refused: None, model: None }
 }
 
 fn server(name: &str) -> ServerMsg {
@@ -52,8 +53,9 @@ fn server(name: &str) -> ServerMsg {
                     name: "Fix an issue".into(),
                     builtin: true,
                     updated: 0,
+                    project: None,
                     steps: vec![
-                        step("repro", "lead", StepMode::Plan, Effort::High, "now", "Reproduce {goal} with a failing test, then stop."),
+                        PlaybookStep { model: Some("opus".into()), ..step("repro", "lead", StepMode::Plan, Effort::High, "now", "Reproduce {goal} with a failing test, then stop.") },
                         step("fix", "step:repro", StepMode::Ask, Effort::Medium, "finished:repro", "Fix it; show the test passing."),
                     ],
                 },
@@ -62,6 +64,7 @@ fn server(name: &str) -> ServerMsg {
                     name: "Three reviews".into(),
                     builtin: false,
                     updated: 1_795_700_000_000,
+                    project: Some(r"C:\Work\App".into()),
                     steps: vec![PlaybookStep { count: Some(3), root: Some("C:\\Work\\App\\web".into()), profile: Some("5d0e3c1b".into()), ..step("a", "new_isolated", StepMode::Review, Effort::Low, "now", "Review it.") }],
                 },
             ],
@@ -74,8 +77,8 @@ fn server(name: &str) -> ServerMsg {
             goal: "offline reading".into(),
             new_tabs: 1,
             steps: vec![
-                PlannedStep { id: "plan".into(), to: vec![Recipient { session_id: Some(1), new: None, permission_mode: Some(PermissionMode::Auto) }], mode: StepMode::Plan, effort: Effort::High, when: "now".into(), text: "Plan offline reading as phases and tasks in docs/BUILD-PLAN.md, then wait for my go-ahead.".into(), refused: None },
-                PlannedStep { id: "build".into(), to: vec![Recipient { session_id: Some(1), new: None, permission_mode: None }], mode: StepMode::Delegate, effort: Effort::Medium, when: "finished:plan".into(), text: "Start phase 1 with subagents, and keep docs/BUILD-PLAN.md current.".into(), refused: None },
+                PlannedStep { id: "plan".into(), to: vec![Recipient { session_id: Some(1), new: None, permission_mode: Some(PermissionMode::Auto) }], mode: StepMode::Plan, effort: Effort::High, when: "now".into(), text: "Plan offline reading as phases and tasks in docs/BUILD-PLAN.md, then wait for my go-ahead.".into(), refused: None, model: Some("opus".into()) },
+                PlannedStep { id: "build".into(), to: vec![Recipient { session_id: Some(1), new: None, permission_mode: None }], mode: StepMode::Delegate, effort: Effort::Medium, when: "finished:plan".into(), text: "Start phase 1 with subagents, and keep docs/BUILD-PLAN.md current.".into(), refused: None, model: None },
                 PlannedStep {
                     id: "review".into(),
                     to: vec![Recipient { session_id: None, new: Some(NewTab { root: "C:\\Work\\App".into(), profile: None, isolated: Some(IsolatedName { name: "kaava-r03-review".into(), branch: "worktree-kaava-r03-review".into() }) }), permission_mode: None }],
@@ -84,6 +87,7 @@ fn server(name: &str) -> ServerMsg {
                     when: "approved:build".into(),
                     text: "Review the changes for offline reading for correctness, security and tests. Don't edit.".into(),
                     refused: Some(StepRefusal { reason: StepRefusalReason::Synced, detail: Some("not isolated: the repository is in a folder OneDrive syncs, which breaks worktrees".into()) }),
+                    model: None,
                 },
             ],
             shared_copy: vec![SharedCopy { steps: vec!["plan".into(), "review".into()], worktree: "c:\\work\\app".into() }],
@@ -97,7 +101,7 @@ fn server(name: &str) -> ServerMsg {
                 started_at: 1_795_700_000_000,
                 steps: vec![
                     state("repro", StepStateKind::Finished, vec![1], "lead", StepMode::Plan, Effort::High, "now", "Reproduce the crash with a failing test, then stop."),
-                    StepState { ready_since: Some(1_795_700_060_000), evidence: Some(Evidence { kind: EvidenceKind::TurnEnd, at: 1_795_700_059_000, detail: "S01 ended its turn; no subagents running".into() }), ..state("fix", StepStateKind::Ready, vec![1], "step:repro", StepMode::Ask, Effort::Medium, "finished:repro", "Fix it; show the test passing.") },
+                    StepState { ready_since: Some(1_795_700_060_000), evidence: Some(Evidence { kind: EvidenceKind::TurnEnd, at: 1_795_700_059_000, detail: "S01 ended its turn; no subagents running".into() }), model: Some("opus".into()), ..state("fix", StepStateKind::Ready, vec![1], "step:repro", StepMode::Ask, Effort::Medium, "finished:repro", "Fix it; show the test passing.") },
                     StepState { new_tabs: 1, ..state("review", StepStateKind::Waiting, vec![], "new", StepMode::Review, Effort::Low, "approved:fix", "Review it.") },
                 ],
                 asks: vec![RetargetAsk { from: 1, to: 5, steps: vec!["fix".into()] }],
@@ -105,6 +109,8 @@ fn server(name: &str) -> ServerMsg {
         },
         "run_ended" => ServerMsg::RunEnded { run_id: "0123456789ab".into(), reason: RunEndReason::Done },
         "run_refused" => ServerMsg::RunRefused { reason: RunRefusal::OneActiveRun, run_id: None, step: None, detail: None },
+        "playbook_reply" => ServerMsg::PlaybookReply { session_id: 3, text: Some(r#"{"schema": "kaava.playbook/1"}"#.into()), at: Some(1_795_700_060_000), line: Some(1), column: Some(31), message: Some("missing field `name`".into()) },
+        "playbook_reply_none" => ServerMsg::PlaybookReply { session_id: 3, text: None, at: None, line: None, column: None, message: None },
         "run_refused_step" => ServerMsg::RunRefused { reason: RunRefusal::SpawnFailed, run_id: Some("0123456789ab".into()), step: Some("review".into()), detail: Some("not isolated: the project's folder is in no git repository".into()) },
         other => panic!("fixture entry {other:?} has no expected value"),
     }

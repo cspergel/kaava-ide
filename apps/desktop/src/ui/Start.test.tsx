@@ -9,6 +9,9 @@ import { TEMPLATES } from '../state/composeLogic';
 import { byRole, mount } from '../testing/render';
 import { world } from '../testing/status-world';
 import { Composer } from './Composer';
+import runFixtures from '../../../../crates/kaava-ipc/fixtures/playbooks_msgs.json';
+import { connectRuns, runsLink } from '../runs';
+import { take } from '../state/runs';
 
 let cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -102,5 +105,38 @@ describe('Start', () => {
     field().dispatchEvent(new Event('input', { bubbles: true }));
     field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     expect(sent).toEqual([{ type: 'compose', id: w.store.composer.sent.value!.id, to: [7], text: 'Build: offline reading', hold: true }]);
+  });
+});
+
+// M2 ("Decided 2026-11-27"): the project's saved presets first, then the chips, then the built-in
+// multi-step presets and Edit presets…, each opening Studio for the project; nothing sent.
+describe("Start's presets", () => {
+  afterEach(() => connectRuns(null, []));
+
+  async function withPresets(folder: string) {
+    connectRuns(() => {}, ['playbooks']);
+    await vi.dynamicImportSettled();
+    const list = (runFixtures.server.find((e) => e.name === 'playbooks')!.json as { list: Array<Record<string, unknown>> }).list;
+    take(JSON.stringify({ type: 'playbooks', list: list.map((p) => (p.builtin ? p : { ...p, project: folder })) }));
+    return setup();
+  }
+
+  it("lists the project's saved presets first and the built-ins after the chips and the planning presets; a preset opens Studio to run it", async () => {
+    const { w, root, sent } = await withPresets('C:\\Work\\Alpha');
+    w.store.composer.summon();
+    const items = await openStart(root);
+    expect(items.map((i) => text(i.querySelector('.lbl')))).toEqual(['Three reviews', 'Build a feature', 'Fix an issue', 'Refactor', 'Plan & delegate', 'Review & QA', 'Map this project', 'Pick up where we left off', 'Plan the next milestone', 'Stabilize', 'Fix an issue', 'Edit presets…', 'Start a new Claude tab for this']);
+    items[0].click();
+    expect(runsLink.studio.value).toEqual({ project: w.key('Alpha'), folder: 'C:\\Work\\Alpha', id: 'pb-0a1b2c3d4e5f', preview: true });
+    expect(sent).toEqual([]);
+  });
+
+  it("leaves out another project's saved preset, and Edit presets… opens Studio on the project's first saved one, or a new one", async () => {
+    const { w, root } = await withPresets('C:\\Work\\Elsewhere');
+    w.store.composer.summon();
+    const items = await openStart(root);
+    expect(text(items[0].querySelector('.lbl'))).toBe('Build a feature');
+    items.find((i) => text(i.querySelector('.lbl')) === 'Edit presets…')!.click();
+    expect(runsLink.studio.value).toEqual({ project: w.key('Alpha'), folder: 'C:\\Work\\Alpha', preview: false });
   });
 });

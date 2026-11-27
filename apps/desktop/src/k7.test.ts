@@ -43,6 +43,11 @@ describe('K7: the built bundle', () => {
     ['src/ui/alerts-css.ts', "the toast's and the queue's CSS"],
     ['src/ui/Profiles.tsx', 'Customize → Profiles (the adapters plan, Task B4)'],
     ['src/ui/ProjectModel.tsx', 'a project’s Model and effort (the adapters plan, "Decided 2026-11-27")'],
+    ['src/state/runs.ts', "playbooks and runs: the messages, Send ▸ (the controller plan, M2.4)"],
+    ['src/ui/RunStrip.tsx', 'the run strip (M2.4)'],
+    ['src/ui/Studio.tsx', 'Strategy Studio (M2.5)'],
+    ['src/state/playbookSteps.ts', "Studio's step model and tree (M2.5)"],
+    ['src/ui/StartPresets.tsx', "Start's presets (M2.4)"],
     ['src/ui/PlanPresets.tsx', 'the planning presets (planning presets for an existing project)'],
     ['src/state/playbooks.ts', "the chips' and the presets' words"],
   ];

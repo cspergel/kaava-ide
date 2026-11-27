@@ -828,6 +828,11 @@ pub enum ClientMsg {
     /// Optional: from now on, [`ServerMsg::Run`] at once for each active run and on each change,
     /// and [`ServerMsg::RunEnded`].
     WatchRuns,
+    /// Optional (Studio's Describe, "Decided 2026-11-27"): the newest `kaava-playbook` block Claude
+    /// wrote in session `session_id` at or after `after` (Unix ms: when the request was sent),
+    /// read-only from its transcript. Answered by [`ServerMsg::PlaybookReply`]. Kaava never calls a
+    /// model itself: the request went by the user's Enter, as any message.
+    PlaybookReply { session_id: SessionId, after: u64 },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -1350,6 +1355,22 @@ pub enum ServerMsg {
     Run { run: Box<crate::playbooks::RunInfo> },
     /// Run `run_id` ended, and why.
     RunEnded { run_id: String, reason: crate::playbooks::RunEndReason },
+    /// The reply to [`ClientMsg::PlaybookReply`]: the block's `text` and when it was written
+    /// (`at`), none yet without them; checked by the one parser, its error's `line`, `column` and
+    /// `message` when it doesn't parse. Nothing is saved or run.
+    PlaybookReply {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        column: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
     /// A run message did nothing, and why.
     RunRefused {
         reason: crate::playbooks::RunRefusal,

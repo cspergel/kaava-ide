@@ -4,6 +4,11 @@
 // Needs you first; a click opens that project's Build Map; Esc gives the keyboard back.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/plan_msgs.json';
+import runFixtures from '../../../../crates/kaava-ipc/fixtures/playbooks_msgs.json';
+import { connectRuns, runsLink, type RunView } from '../runs';
+import '../state/composeLogic';
+import { take } from '../state/runs';
+import { byRole } from '../testing/render';
 import type { PlanMsg } from '../plan';
 import { mount } from '../testing/render';
 import { waiting, world, type World } from '../testing/status-world';
@@ -14,6 +19,7 @@ let unmounts: (() => void)[] = [];
 afterEach(() => {
   for (const u of unmounts) u();
   unmounts = [];
+  connectRuns(null, []);
 });
 
 const FULL = fixtures.server.find((e) => e.name === 'plan_full')!.json as unknown as PlanMsg;
@@ -88,5 +94,53 @@ describe('Mission Control', () => {
     s.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     expect(sheet(root)).toBeNull();
     expect(w.actions.focusTerminal).toHaveBeenCalled();
+  });
+});
+
+// M2 ("Decided 2026-11-27": Mission Control is the entry point; the Studio is a compact sheet).
+describe("Mission Control's runs and presets", () => {
+  const RUN = (runFixtures.server.find((e) => e.name === 'run')!.json as unknown as { run: RunView }).run;
+  async function withRuns() {
+    const sent: Array<Record<string, unknown>> = [];
+    connectRuns((m) => sent.push(m), ['playbooks']);
+    await vi.dynamicImportSettled();
+    take(JSON.stringify(runFixtures.server.find((e) => e.name === 'playbooks')!.json));
+    const r = setup();
+    give(r.w, 'Alpha', FULL);
+    give(r.w, 'Beta', FULL);
+    take(JSON.stringify({ type: 'run', run: { ...RUN, project: 'C:\\Work\\Beta' } }));
+    sent.length = 0;
+    r.w.store.plans.openMission();
+    return { ...r, sent, s: await loaded(r.root) };
+  }
+
+  it('shows a project\'s active run as one line whose ▸ shows the project and fills its composer, sending nothing', async () => {
+    const { w, s, sent } = await withRuns();
+    const beta = [...s.querySelectorAll('.mc-list li')].find((li) => li.querySelector('.mc-name')!.textContent === 'Beta')!;
+    expect(beta.querySelector('.mc-run span')!.textContent).toBe('Run: Fix an issue · Step 2 of 3 · ready');
+    const compose: unknown[] = [];
+    w.store.composer.connect((m) => compose.push(m), ['compose']);
+    byRole(beta, 'button', 'Put step 2 of Fix an issue in the composer')[0].click();
+    expect(w.actions.openProject).toHaveBeenCalledWith(w.key('Beta'));
+    expect([w.store.plans.open.value, w.store.composer.open.value, w.store.composer.text.value]).toEqual([null, true, 'Fix it; show the test passing.']);
+    expect([compose, sent]).toEqual([[], []]);
+  });
+
+  it("offers a project without a run its presets, its saved one first, and Presets… opens Studio for it", async () => {
+    const { w, s } = await withRuns();
+    const alpha = [...s.querySelectorAll('.mc-list li')].find((li) => li.querySelector('.mc-name')!.textContent === 'Alpha')!;
+    // Three reviews is scoped to C:\Work\App: not Alpha's. The built-in follows.
+    expect([...alpha.querySelectorAll('.mc-run button')].map((b) => b.textContent)).toEqual(['▸ Fix an issue', 'Presets…']);
+    byRole(alpha, 'button', '▸ Fix an issue')[0].click();
+    expect(runsLink.studio.value).toEqual({ project: w.key('Alpha'), folder: 'C:\\Work\\Alpha', id: 'builtin:fix-issue', preview: true });
+    byRole(alpha, 'button', 'Presets…')[0].click();
+    expect(runsLink.studio.value).toEqual({ project: w.key('Alpha'), folder: 'C:\\Work\\Alpha', preview: false });
+    await vi.waitFor(() => document.querySelector('section.studio') ?? Promise.reject(new Error('no Studio yet')), { timeout: 5000, interval: 5 });
+  });
+
+  it('shows no run line or presets while the supervisor keeps no playbooks', async () => {
+    const { s } = await withRuns();
+    connectRuns(null, []);
+    expect(s.querySelector('.mc-run')).toBeNull();
   });
 });

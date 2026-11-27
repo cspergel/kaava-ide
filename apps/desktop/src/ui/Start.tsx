@@ -11,6 +11,7 @@ import { fill, startRows } from '../state/playbooks';
 import { MODE_LABEL } from '../state/composeLogic';
 import type { Actions, Rect, Store } from '../state/store';
 import { Popover, type CloseReason } from './Popover';
+import { StartPresets } from './StartPresets';
 
 interface Props {
   store: Store;
@@ -27,6 +28,7 @@ export function Start({ store, actions, anchor, onClose }: Props): JSX.Element {
   const { rows, sep } = startRows(project ? store.plans.surveys.value.get(project) : undefined);
   return (
     <Popover anchor={anchor} up role="menu" label="Start" class="menu start" trigger="start" onClose={onClose}>
+      <StartPresets store={store} onClose={onClose} part="saved" />
       {rows.map((p, i) => [
         i === sep && <div class="menu-sep" key="sep" />,
         <button
@@ -45,6 +47,7 @@ export function Start({ store, actions, anchor, onClose }: Props): JSX.Element {
           </span>
         </button>,
       ])}
+      <StartPresets store={store} onClose={onClose} part="more" />
       <div class="menu-sep" />
       <button
         type="button"

@@ -146,6 +146,8 @@ async fn a_run_only_says_which_step_is_ready_and_the_composer_sends_it() {
     std::fs::write(format!("{}.claude-dir", fake.display()), claude.to_string_lossy().as_bytes()).unwrap();
     std::fs::write(format!("{}.worktree-enter", fake.display()), b"").unwrap();
     std::fs::write(format!("{}.transcript-prompts", fake.display()), b"").unwrap();
+    // Each tab prints these two variables: a step's model and effort reach its new tab only there.
+    std::fs::write(format!("{}.env-dump", fake.display()), "ANTHROPIC_MODEL\nCLAUDE_CODE_EFFORT_LEVEL\n").unwrap();
     // SAFETY: the only test in this binary, and nothing else runs yet.
     unsafe {
         std::env::set_var("KAAVA_CLAUDE_PATH", &fake);
@@ -303,7 +305,7 @@ async fn a_run_only_says_which_step_is_ready_and_the_composer_sends_it() {
     // ---- End run; then a plain new tab's step starts exactly `claude`.
     c.send(&ClientMsg::RunEnd { run_id: run_id.clone() }).await;
     c.expect(|m| matches!(m, ServerMsg::RunEnded { run_id: r, reason: RunEndReason::Ended } if *r == run_id)).await;
-    let plain_step = r#"{"schema": "kaava.playbook/1", "name": "One", "steps": [{"id": "look", "to": "new", "mode": "review", "effort": "low", "when": "now", "text": "Look."}]}"#;
+    let plain_step = r#"{"schema": "kaava.playbook/1", "name": "One", "steps": [{"id": "look", "to": "new", "mode": "review", "effort": "low", "model": "sonnet", "when": "now", "text": "Look."}]}"#;
     c.send(&ClientMsg::RunCheck { project: project.clone(), playbook_id: None, playbook: Some(plain_step.into()), goal: String::new(), picks: vec![] }).await;
     let ServerMsg::RunPlan { plan_id, .. } = c.expect(|m| matches!(m, ServerMsg::RunPlan { .. })).await else { unreachable!() };
     c.send(&ClientMsg::RunStart { plan_id, isolate_steps: vec![] }).await;
@@ -316,6 +318,11 @@ async fn a_run_only_says_which_step_is_ready_and_the_composer_sends_it() {
     c.output_until(e, "fake-claude ready ").await;
     let argv = c.output(e).split("fake-claude argv: ").nth(1).unwrap().lines().next().unwrap().to_owned();
     assert!(argv.starts_with("[\"") && !argv.contains("\", \""), "claude was started with arguments: {argv}");
+    // Its model and effort ("Decided 2026-11-27"): in its environment, never an argument.
+    assert!(c.output(e).contains("fake-claude env-var ANTHROPIC_MODEL=sonnet|"), "the step's model not in the new tab's environment");
+    assert!(c.output(e).contains("fake-claude env-var CLAUDE_CODE_EFFORT_LEVEL=low|"), "the step's effort not in the new tab's environment");
+    // The isolated review step's effort too (it names no model: the user's own environment's, if any).
+    assert!(c.output(d).contains("fake-claude env-var CLAUDE_CODE_EFFORT_LEVEL=low|"), "an isolated step's effort not in its environment");
     // A second RunSpawn of the same step starts nothing.
     c.send(&ClientMsg::RunSpawn { run_id: run.run_id.clone(), step: "look".into(), cols: None, rows: None }).await;
     c.expect(|m| matches!(m, ServerMsg::RunRefused { reason: kaava_ipc::playbooks::RunRefusal::Spawned, .. })).await;

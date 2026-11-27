@@ -1,0 +1,14 @@
+/* The run strip (ui/RunStrip.tsx, its own chunk: added once through adopt-css): one line under
+   the stage, above the composer, while the shown project has a run. Tokens only (K11); static. */
+.run-strip { display: grid; gap: var(--k-space-2); margin-top: var(--k-space-3); padding: var(--k-space-2) var(--k-space-4); border-radius: var(--k-radius-md); background: var(--k-surface-1); border: 1px solid var(--k-border-subtle); font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
+.run-strip p, .run-strip ol { margin: 0; }
+.rs-line, .rs-ask { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-3); min-width: 0; }
+.rs-name { color: var(--k-text-primary); font-weight: var(--k-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+.rs-at { font-variant-numeric: tabular-nums; }
+.rs-state { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rs-state.s-ready { color: var(--k-text-accent); }
+.rs-state.s-held, .rs-state.s-refused, .rs-note { color: var(--k-status-attention); }
+.rs-end { display: inline-flex; gap: var(--k-space-2); margin-left: auto; }
+.run-strip .btn { height: 22px; padding: 0 var(--k-space-4); font-size: var(--k-fs-xs); }
+.rs-steps { padding-left: var(--k-space-4); display: grid; gap: var(--k-space-1); list-style: none; }
+.rs-steps .now { color: var(--k-text-primary); }

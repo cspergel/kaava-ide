@@ -630,7 +630,8 @@ impl Bench {
                     | ServerMsg::RunPlan { .. }
                     | ServerMsg::Run { .. }
                     | ServerMsg::RunEnded { .. }
-                    | ServerMsg::RunRefused { .. } => {}
+                    | ServerMsg::RunRefused { .. }
+                    | ServerMsg::PlaybookReply { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

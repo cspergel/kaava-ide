@@ -89,6 +89,8 @@ describe('the sheet', () => {
     expect(root.textContent).toContain('This project’s launch profile sets ANTHROPIC_MODEL');
     expect(root.textContent).toContain('Your Claude settings set CLAUDE_CODE_EFFORT_LEVEL in their env block, which wins over this.');
     expect(root.textContent).toContain('This project’s Claude settings set effortLevel medium.');
+    // The effort the user picked (high, pinned) is said to be fixed.
+    expect(root.querySelector('[data-fixed]')).not.toBeNull();
     expect(root.querySelector('[data-write="1"]')!.textContent).toContain('effortLevel: not set → "high"');
   });
 
@@ -98,6 +100,8 @@ describe('the sheet', () => {
     choose(model, 'claude-opus-5-5');
     choose(effort, 'max');
     await vi.waitFor(() => expect(selects(root)[1].value).toBe('max'), { timeout: 2000 });
+    // Said next to the picker: the environment's effort can't be changed in the tab.
+    expect(root.querySelector('[data-fixed]')!.textContent).toBe('Fixed for new tabs; /effort in the tab won’t override it.');
     button(root, 'Save').click();
     expect(sent().slice(1)).toEqual([{ type: 'project_model_set', project: SHOP, model: 'claude-opus-5-5', effort: 'max' }]);
   });
@@ -108,6 +112,7 @@ describe('the sheet', () => {
     await vi.waitFor(() => expect([...selects(root)[1].options].map((o) => o.value)).toEqual(['', 'low', 'medium', 'high', 'xhigh']), { timeout: 2000 });
     choose(selects(root)[1], 'high');
     await vi.waitFor(() => expect(selects(root)[1].value).toBe('high'), { timeout: 2000 });
+    expect(root.querySelector('[data-fixed]'), 'a default /effort can change is not fixed').toBeNull();
     button(root, 'Save').click();
     // The model stays in the environment; the effort leaves it and is asked about as a file change.
     expect(sent().slice(1)).toEqual([{ type: 'project_model_set', project: SHOP, model: 'opus' }, fx('client', 'claude_setting_preview')]);
