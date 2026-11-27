@@ -242,7 +242,9 @@ async function waitFor(page, expr, ok, ms) {
 
 /** What the Spy cases' loads put on screen (SPY_CASES). */
 const SHOWN_FACTS = `(() => ({
-  banners: document.querySelectorAll('.coll').length,
+  // Every strip up is a banner (a hidden pane's is drawn once shown: ui/collisionStrip.ts); drawn: on screen.
+  banners: document.querySelectorAll('.collision-strip').length,
+  bannersDrawn: document.querySelectorAll('.coll').length,
   collisionTabs: [...document.querySelectorAll('#tabs button.tab')].filter((b) => /Collision/.test(b.textContent)).length,
   usageMeter: document.querySelector('[data-opens="usage"] .t')?.textContent ?? null,
   tabStates: [...document.querySelectorAll('#tabs button.tab')].map((b) => b.dataset.state ?? ''),
@@ -319,9 +321,11 @@ async function window10s(page, seconds) {
  * --trace FILE: a CDP trace of the page over `seconds` (after the sample, so it never weighs on
  * it): the renderer's tasks, style, layout, paint and its invalidations with their JS stacks, the
  * compositor's and GPU's work (a .json for DevTools' Performance panel or a script). Also the
- * page's running CSS and Web animations then (document.getAnimations()), one per entry.
+ * page's running CSS and Web animations then (document.getAnimations()), one per entry. With the
+ * page's own measures (blink.user_timing: a show's kaava:switch) and the GPU process's pipeline
+ * compiles (gpu.dawn: CreatePipelineAsyncEvent::InitializeImpl, labelled by what it draws).
  */
-const TRACE_CATEGORIES = ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.invalidationTracking', 'disabled-by-default-devtools.timeline.stack', 'blink', 'cc', 'gpu', 'viz', 'toplevel', 'v8.execute'];
+const TRACE_CATEGORIES = ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.invalidationTracking', 'disabled-by-default-devtools.timeline.stack', 'blink', 'cc', 'gpu', 'viz', 'toplevel', 'v8.execute', 'blink.user_timing', 'gpu.dawn'];
 const ANIMATIONS = `document.getAnimations().map((a) => ({ name: a.animationName ?? a.constructor.name, state: a.playState, iterations: a.effect?.getTiming().iterations ?? null, target: a.effect?.target ? (a.effect.target.id || a.effect.target.className || a.effect.target.tagName) + '' : null }))`;
 
 async function trace(page, file, seconds) {
@@ -376,7 +380,7 @@ async function drive(kase, out, f) {
   const seconds = Number(f.seconds ?? 60);
   const repo = f.repo ?? path.resolve(import.meta.dirname, '../../..');
   // windowInFront: whether the desktop's window was the foreground window (ui-perf.ps1 checks; it never brings it there).
-  const base = { case: kase, bin: f.bin ?? 'bin', round: Number(f.round ?? 1), at: new Date().toISOString(), windowInFront: f.front === 'True' || f.front === 'true' };
+  const base = { case: kase, bin: f.bin ?? 'bin', round: Number(f.round ?? 1), at: new Date().toISOString(), windowInFront: f.front === 'True' || f.front === 'true', ...(f['gpu-cache'] ? { gpuCache: f['gpu-cache'] } : {}) };
   const sample = (name, secs) => perfSample({ repo, state: f.state, desktop: f.desktop, seconds: secs, out: out.replace(/\.json$/, `.${name}.perf.json`) });
   await page.call('Performance.enable', { timeDomain: 'threadTicks' });
   if (sessions > 0) await waitTabs(page, sessions);

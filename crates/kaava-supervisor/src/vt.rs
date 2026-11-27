@@ -85,9 +85,9 @@ struct Osc {
     data: Vec<u8>,
 }
 
-/// The OSC numbers that set a signal.
+/// The OSC numbers that set a signal (8: a hyperlink, looked at only for Remote Control's link).
 fn sets_signal(id: u32) -> bool {
-    matches!(id, 0 | 2 | 9 | 99 | 777)
+    matches!(id, 0 | 2 | 8 | 9 | 99 | 777)
 }
 
 /// A terminal query the supervisor may have to answer.
@@ -256,6 +256,9 @@ pub struct Scanner {
     /// The OSC being read, while it may set a signal.
     osc: Option<Osc>,
     signals: OutputSignals,
+    /// The last OSC 8 hyperlink of Remote Control's shape since it was taken
+    /// ([`Scanner::take_remote_link`]; the phone companion plan, CP13).
+    remote_link: Option<String>,
 }
 
 /// UTF-8's lead byte of U+0080–U+00BF: the C1 controls are `C2 80` to `C2 9F`.
@@ -302,6 +305,12 @@ impl Scanner {
     /// What the output scanned so far says about the session (see the module docs).
     pub fn signals(&self) -> &OutputSignals {
         &self.signals
+    }
+
+    /// The last OSC 8 link of Remote Control's shape seen since the last call
+    /// ([`kaava_ipc::bridge::remote_link_matches`]); any other link is never kept.
+    pub fn take_remote_link(&mut self) -> Option<String> {
+        self.remote_link.take()
     }
 
     /// Bytes of the OSC being read that are kept (a test of the cap).
@@ -367,6 +376,16 @@ impl Scanner {
                     if !command {
                         self.signals.bells += 1;
                     }
+                }
+            }
+            // `OSC 8 ; params ; URI`: one string check per link. A text cut at OSC_MAX is no link.
+            8 => {
+                if data.len() < OSC_MAX
+                    && let Some(p) = data.iter().position(|&c| c == b';')
+                    && let Ok(uri) = std::str::from_utf8(&data[p + 1..])
+                    && kaava_ipc::bridge::remote_link_matches(uri)
+                {
+                    self.remote_link = Some(uri.to_owned());
                 }
             }
             99 => self.signals.bells += 1,
@@ -1141,6 +1160,38 @@ mod tests {
 
     fn title(bytes: &[u8]) -> Option<String> {
         signals(&[bytes]).title
+    }
+
+    fn remote_link(chunks: &[&[u8]]) -> Option<String> {
+        let mut s = Scanner::default();
+        for c in chunks {
+            s.scan(c, |_, _| {});
+        }
+        s.take_remote_link()
+    }
+
+    #[test]
+    fn only_an_osc_8_link_of_remote_controls_shape_is_kept_and_taken_once() {
+        const RC: &str = "https://claude.ai/code/session_01AbC";
+        let drawn = format!("\x1b]8;id=rc;{RC}\x1b\\Open in Claude\x1b]8;;\x1b\\");
+        assert_eq!(remote_link(&[drawn.as_bytes()]).as_deref(), Some(RC), "ST, and the closing link with no URI keeps it");
+        assert_eq!(remote_link(&[format!("\x1b]8;;{RC}\x07x").as_bytes()]).as_deref(), Some(RC), "BEL");
+        let (a, b) = drawn.as_bytes().split_at(12);
+        assert_eq!(remote_link(&[a, b]).as_deref(), Some(RC), "split across chunks");
+        // A later link of another shape doesn't hide it; near misses are none.
+        assert_eq!(remote_link(&[format!("\x1b]8;;{RC}\x07\x1b]8;;https://example.com/f\x07").as_bytes()]).as_deref(), Some(RC));
+        for miss in ["https://claude.ai.example.com/code/s", "http://claude.ai/code/s", "https://claude.ai/chat/s", "file:///C:/x"] {
+            assert_eq!(remote_link(&[format!("\x1b]8;;{miss}\x07").as_bytes()]), None, "{miss}");
+        }
+        assert_eq!(remote_link(&[format!("\x1b]0;{RC}\x07").as_bytes()]), None, "a title is no link");
+        // Cut at OSC_MAX: not a link (the end would be lost).
+        let long = format!("\x1b]8;;https://claude.ai/code/{}\x07", "a".repeat(OSC_MAX));
+        assert_eq!(remote_link(&[long.as_bytes()]), None);
+        let mut s = Scanner::default();
+        s.scan(drawn.as_bytes(), |_, _| {});
+        assert!(s.take_remote_link().is_some());
+        assert_eq!(s.take_remote_link(), None, "taken once");
+        assert_eq!(s.signals(), &OutputSignals::default(), "no signal changes: no bell, no title");
     }
 
     #[test]

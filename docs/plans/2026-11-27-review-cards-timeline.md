@@ -268,6 +268,8 @@ Measured in Task 0 (the baseline: the Spy plan's head with build/test facts) and
 
 **Fixed since** (branch `sup-gates`, `c5e8ec5`; the Phase 1 plan, "The supervisor's gates"): **V1** supervisor half: the turn ends' git spawns' threads +0.25 → +0.02 % over `edits` (a round reads once per worktree and start commit, not per tab; the case's medians are noise-bound). **V6** light: cold 51 and 65 ms, seen before median 143 ms, p95 481 ms (the four git reads at once; the window parsed only where a prompt may be). The UI half of V1 is the `ui-cost-3` lane's.
 
+**The UI's third pass, 2026-11-27** (the Phase 1 plan, "The UI's regressions, a third pass"): a turn-end wave costs the page little (2.3 ms a second more of its main thread over 15 s). The review load has radar banners of its own (L2s that come and go), made cheap by the radar's fix. **V1** (2 rounds, head and fix in one series): head +1.96, fixed **−0.06** (uiCdp +0.28): PASS within the noise; its cause on the head is not pinned down further, so worth a quiet repeat.
+
 **The K7 cap for this plan** is V12's row, after the K7 reset the user decided (2026-11-25): its own budget, lazy chunks for everything on demand.
 
 ---
@@ -775,6 +777,8 @@ Effort is in **agent hours** (the user's note, 2026-11-25; Phase 1's Tasks 0–9
 | **A webhook** (any URL the user enters) | one POST with a JSON body the preview shows | the user's choice | covers Slack, Discord, Home Assistant and the like without a Kaava integration each |
 
 Estimate: the egress module, the content levels and preview, ntfy and the webhook: **≈ 2.5 agent hours**; Telegram and SMTP: **≈ 1 h each**. Gates N1–N5 below. Not scheduled until the user asks (question 10).
+
+**As built (2026-11-27):** ntfy and the webhook, with the trigger feed they share: `docs/plans/2026-11-27-phone-companion.md`, "Part 1 as built". Telegram and email are not built.
 
 ## B5. Step 3, Pro / hosted (design only; a decision for later)
 

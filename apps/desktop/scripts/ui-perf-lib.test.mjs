@@ -585,6 +585,12 @@ describe('the CDP port is the run\'s own desktop', () => {
     expect(cdpFn).toContain('checkPortOwner(port, desktopPid);');
     expect(drv).toContain('await cdp(Number(f.port), Number(f.desktop))');
   });
+  it("counts every strip up as a banner (a hidden pane's is drawn only once shown), and the ones drawn apart", () => {
+    const drv = readFileSync(new URL('./ui-perf.mjs', import.meta.url), 'utf8');
+    const facts = drv.slice(drv.indexOf('const SHOWN_FACTS = '), drv.indexOf('async function domCount('));
+    expect(facts).toContain("banners: document.querySelectorAll('.collision-strip').length,");
+    expect(facts).toContain("bannersDrawn: document.querySelectorAll('.coll').length,");
+  });
 });
 
 describe('the guard acts on its own window only (scripts/ui-perf.ps1)', () => {
@@ -664,6 +670,32 @@ describe('the guard acts on its own window only (scripts/ui-perf.ps1)', () => {
     expect([tour > 0, load > tour]).toEqual([true, true]);
     expect(script).toMatch(/\[switch\]\$FirstLaunch,/);
     expect(script).toMatch(/\[ValidateSet\('', 'nothing', 'tabs', 'tabs_and_screens'\)\]\[string\]\$RestoreMode = ''/);
+  });
+  it("starts each run with the bin's GPU caches (warm, the default) and keeps the run's for the next once its desktop is stopped; a bin's first run without them is a warm-up, never counted", () => {
+    // A new profile compiles every Graphite pipeline in the run (a split's first show paid ~20 ms
+    // for its dimmed panes' one, which an open tour's rise had compiled already: the tour's "speed-up").
+    expect(script).toMatch(/\[ValidateSet\('warm', 'cold'\)\]\[string\]\$GpuCache = 'warm',/);
+    const dirs = script.slice(script.indexOf('$GpuCacheDirs = '), script.indexOf('\n', script.indexOf('$GpuCacheDirs = ')));
+    for (const d of ['EBWebView\\GPUPersistentCache', 'EBWebView\\ShaderCache', 'EBWebView\\Default\\GPUCache', 'EBWebView\\Default\\DawnGraphiteCache']) expect([d, dirs.includes(`'${d}'`)]).toEqual([d, true]);
+    const run = script.slice(script.indexOf('function Invoke-UiRun('), script.indexOf('function Invoke-EchoRun('));
+    const profile = run.indexOf("$env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $run 'wv2'");
+    const seed = run.indexOf("if ((Get-GpuCacheMode $binDir) -eq 'warm') { Copy-GpuCache (Join-Path $binDir 'gpu-cache') $env:WEBVIEW2_USER_DATA_FOLDER }");
+    const launch = run.indexOf("$p = Start-Process -FilePath (Join-Path $binDir 'kaava-desktop.exe')");
+    expect([profile > 0, seed > profile, launch > seed]).toEqual([true, true, true]);
+    const finallyAt = run.indexOf('} finally {');
+    const stopped = run.indexOf('Stop-ScratchSupervisor $binDir $state $sup', finallyAt);
+    const keep = run.indexOf("if ((Get-GpuCacheMode $binDir) -eq 'warm' -and $p) {", stopped);
+    const copy = run.indexOf("Copy-GpuCache $wv2 (Join-Path $binDir 'gpu-cache')", keep);
+    expect([run.indexOf('Stop-Process -Id $p.Id -Force', finallyAt) > finallyAt, stopped > finallyAt, keep > stopped, copy > keep]).toEqual([true, true, true, true]);
+    // Only once the run's own WebView2 processes (its profile on their command line) are gone: they hold the files.
+    expect(run.slice(keep, copy)).toMatch(/Get-CimInstance Win32_Process -Filter "Name='msedgewebview2\.exe'" \| Where-Object \{ "\$\(\$_\.CommandLine\)"\.Contains\(\$wv2\) \}/);
+    expect(script).toContain('Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force -ErrorAction Stop');
+    // The warm-up's files go under <out>\warmup, which the summary (the top folder's run-*.json) never reads.
+    const loop = script.slice(script.indexOf('for ($r = 1; $r -le $Rounds; $r++) {'));
+    const warm = loop.indexOf("if ((Get-GpuCacheMode $b) -eq 'warm' -and $kase -ne 'echo' -and -not (Test-Path (Join-Path $b 'gpu-cache'))) {");
+    expect([warm > 0, warm < loop.indexOf('for ($attempt = 1; ; $attempt++) {')]).toEqual([true, true]);
+    expect(loop.slice(warm, warm + 600)).toContain("$counted = $Out; $Out = Join-Path $counted 'warmup'");
+    expect(loop.slice(warm, warm + 900)).toContain('finally { $Out = $counted }');
   });
   it('a bin folder spy-off.txt points that bin supervisor at an empty Claude folder (the Spy and the link see nothing), the stand-in still writing its own', () => {
     const at = script.indexOf('$env:KAAVA_CLAUDE_CONFIG_DIR = $claudeDir');

@@ -464,7 +464,7 @@ impl Bench {
             errors: Vec::new(),
             trace: trace.then(Vec::new),
         };
-        b.send(text_msg(&ClientMsg::Hello { token: token.into() }))?;
+        b.send(text_msg(&ClientMsg::Hello { token: token.into(), role: None }))?;
         match b.ws.read()? {
             Message::Text(t) => match serde_json::from_str(t.as_str()) {
                 Ok(ServerMsg::Welcome { features, .. }) => {
@@ -604,7 +604,13 @@ impl Bench {
                     | ServerMsg::ProfileRefused { .. }
                     | ServerMsg::SecretSaved { .. }
                     | ServerMsg::ProfileTemplates { .. }
-                    | ServerMsg::ProfileFolderMade { .. } => {}
+                    | ServerMsg::ProfileFolderMade { .. }
+                    // Push channels and the trigger feed (the phone companion plan, Part 1).
+                    | ServerMsg::Trigger { .. }
+                    | ServerMsg::PushChannels { .. }
+                    | ServerMsg::PushRefused { .. }
+                    | ServerMsg::ReviewRefused { .. }
+                    | ServerMsg::RemoteLink { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

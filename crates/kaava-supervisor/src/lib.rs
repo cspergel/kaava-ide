@@ -3,6 +3,8 @@ pub mod backlog;
 // Project binders (docs/plans/2026-11-27-project-binders.md).
 pub mod binders;
 // The Build Map's plan file (the controller plan, M1.5).
+// Starting and stopping kaava-bridge.exe while Phone is on (the phone companion plan, Task 5).
+pub mod bridge_host;
 pub mod build_plan;
 // Build and test facts from runs the tabs made (the Spy plan, Task 11).
 pub mod checks;
@@ -14,6 +16,8 @@ pub mod engine;
 pub mod environment;
 pub mod git;
 pub mod instance;
+// Push channels and the trigger feed (the phone companion plan, Part 1).
+pub mod notify;
 pub mod peek;
 // The Build Map's plan files watched (the controller plan, M1.5).
 pub mod plan_watch;
@@ -24,6 +28,8 @@ pub mod profiles_templates;
 pub mod profiles;
 pub mod pty;
 pub mod radar;
+// The Remote Control link watcher (the phone companion plan, CP13).
+pub mod remote_link;
 pub mod repo;
 pub mod review;
 pub mod scrollback;

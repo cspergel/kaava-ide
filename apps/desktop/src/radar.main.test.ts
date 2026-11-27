@@ -151,4 +151,19 @@ describe("main.ts's collision radar", () => {
     expect(pane.classList.contains('has-collision')).toBe(false);
     expect(counters.fit).toBe(fits + 2);
   });
+
+  it("draws the hidden side's banner when its tab is shown, not before (gate X1)", async () => {
+    const { ws } = await start(['collisions']);
+    ws.receive({ type: 'sessions', sessions: [claude(2), claude(3)] });
+    const pane = await until(shownPane, 'shown pane');
+    ws.receive(L1);
+    await until(() => pane.querySelector('.collision-strip .coll'), 'banner');
+    const strips = [...document.querySelectorAll<HTMLElement>('#panes .collision-strip')];
+    const hidden = strips.find((s) => !s.closest('.pane')!.classList.contains('active'))!;
+    // The other side's pane has its strip (its room kept), still empty while hidden.
+    expect([strips.length, hidden.childElementCount]).toEqual([2, 0]);
+    [...document.querySelectorAll<HTMLButtonElement>('#tabs button.tab')].find((b) => !b.classList.contains('active'))!.click();
+    expect(hidden.closest('.pane')!.classList.contains('active')).toBe(true);
+    expect(hidden.querySelector('.coll')?.textContent).toContain('is also editing');
+  });
 });

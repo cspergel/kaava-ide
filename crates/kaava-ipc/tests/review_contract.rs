@@ -15,7 +15,7 @@ fn entries(side: &str) -> Vec<(String, Value)> {
 
 fn client(name: &str) -> ClientMsg {
     match name {
-        "review_approve" => ClientMsg::ReviewApprove { session_id: 2 },
+        "review_approve" => ClientMsg::ReviewApprove { session_id: 2, seen_to: None },
         "watch_reviews" => ClientMsg::WatchReviews,
         "review_open" => ClientMsg::ReviewOpen { session_id: 2 },
         "review_close" => ClientMsg::ReviewClose { session_id: 2 },

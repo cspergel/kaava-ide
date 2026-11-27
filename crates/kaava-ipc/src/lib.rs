@@ -50,3 +50,12 @@ pub use actions::{FEATURE_INTERRUPT, FEATURE_ISOLATE, IsolateFile, IsolatePendin
 pub use profiles::{FEATURE_PROFILES, Profile, ProfileRefusal, ProfileTemplate, ProfileVar, ProjectProfile, SecretInfo, SecretText, TabProfile, TemplateConfig, TemplateVar, YOUR_ENVIRONMENT};
 // Project binders (their own block: docs/plans/2026-11-27-project-binders.md, §4).
 pub use binders::{BinderInfo, BinderRefusal, BinderRootInfo, BinderVia, FEATURE_BINDERS, MAX_BINDER_ROOTS, MAX_BINDERS, MAX_WORKTREES, MemberWorktree, MembershipEntry, RootRepo, WorktreeEntry, WorktreeRepo};
+// Push channels and the trigger feed (their own block: the phone companion plan, Part 1).
+pub mod push;
+pub use push::{FEATURE_PUSH, FEATURE_TRIGGERS, MAX_PUSH_URL, PushChannel, PushEdit, PushKeySlot, PushKind, PushLast, PushLevel, PushState, TriggerKind};
+// The phone companion's supervisor side and its channel (their own block: the phone companion plan,
+// §2.9 and §4).
+pub mod bridge;
+pub use bridge::{
+    ActRefusal, BRIDGE_STATE_CLIENT, BasedKind, BasedOn, ComposeRefusal, FEATURE_BRIDGE_ROLE, FEATURE_REMOTE_LINK, MAX_ACT_ID, MAX_REMOTE_LINK, NOT_ALLOWED_FOR_ROLE, PHONE_PROTOCOL, PcState, PhoneMsg, PhoneRefusal, PhoneServerMsg, REFUSED_BY_PC, ReviewRefusal, Role, Rule, Transport,
+};

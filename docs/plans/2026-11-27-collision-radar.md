@@ -188,6 +188,8 @@ Measured in Task 0 (the baseline: the Spy plan's head with the repo watcher) and
 
 **Fixed since** (branch `sup-gates`, `c5e8ec5`; the Phase 1 plan, "The supervisor's gates"): **X3** cleared p95 **1591** ms (20 probes; 3564 before): a collided file that changes with no edit call to explain it asks the repo hub for a prompt status of its worktree, spaced as outside a storm; only a status still clears a collision.
 
+**The UI's third pass, 2026-11-27** (the Phase 1 plan, "The UI's regressions, a third pass"): the banners hopped between pairs and files with every edit in a shared pool (the latest pair chosen each write), the hidden panes' banners were redrawn with every write, and each message was compared as JSON. Now a banner keeps its pair and the file it names first while they still collide at the strongest level (the latest pair is chosen when it first shows, when its pair clears, or when a stronger one comes), a hidden pane's banner is drawn when shown, and a collision is compared field by field. **X1** (2 rounds, head and fix in one series): head +0.76, fixed **−0.21** (uiCdp −0.32): **PASS**. Found, not fixed: `edits`' and `review`'s own L2 banners (a stand-in's own write judged unexplained), which make X1's baseline noisy.
+
 ---
 
 ## 4. Protocol (additive; behind `welcome.features`)

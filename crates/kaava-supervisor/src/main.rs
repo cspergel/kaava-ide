@@ -139,10 +139,12 @@ async fn run(state_dir: &Path) -> Result<()> {
         Some(kaava_supervisor::usage::statusline::dir(state_dir)),
         store.clone(),
     ));
+    // The phone companion's bridge, beside this executable: started only while Phone is on.
+    let config = server::ServerConfig { bridge: kaava_supervisor::bridge_host::BridgeConfig::beside_me(state_dir.to_path_buf()).ok(), ..server::ServerConfig::default() };
     // The endpoint keeper runs alongside `serve` in this task and is dropped when `serve` returns
     // (never mid-write: its writes do not await), so it cannot bring the file back after removal.
     let result = tokio::select! {
-        result = server::serve(listener, token.into(), Arc::clone(&manager), shutdown) => result,
+        result = server::serve_with(listener, token.into(), Arc::clone(&manager), shutdown, config) => result,
         never = keep_endpoint(state_dir, &ep) => match never {},
     };
     endpoint::remove_if_owned(state_dir, pid);
@@ -229,7 +231,7 @@ async fn stop(state_dir: &Path) -> Result<()> {
     // The handshake is bounded too: a listener that never answers must not hang `stop`.
     let hello = tokio::time::timeout(HELLO_WAIT, async {
         let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{}", ep.port)).await.context("connect to the supervisor")?;
-        ws.send(Message::Text(serde_json::to_string(&ClientMsg::Hello { token: ep.token.clone() })?.into())).await?;
+        ws.send(Message::Text(serde_json::to_string(&ClientMsg::Hello { token: ep.token.clone(), role: None })?.into())).await?;
         while let Some(frame) = ws.next().await {
             if let Message::Text(t) = frame? {
                 let welcomed = matches!(serde_json::from_str(t.as_str()), Ok(ServerMsg::Welcome { .. }));

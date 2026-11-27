@@ -21,7 +21,7 @@ import '@xterm/xterm/css/xterm.css';
 import './design/tokens.css';
 import './styles.css';
 import { shownTheme, storedAmbient, storedTheme, type Theme } from './design/theme';
-import { FEATURE_AGENT_LINK, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type SignalsMsg, type StateMsg, type TabRecord, type WindowPlacement } from './protocol';
+import { FEATURE_AGENT_LINK, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type StateMsg, type TabRecord, type WindowPlacement } from './protocol';
 import { PlacementSaver, Placer } from './placement';
 import { pasteText, rightClickAction } from './clipboard';
 import { stepTab, type AppAction } from './appkeys';
@@ -39,7 +39,7 @@ import { FEATURE_REPO, RepoWatch } from './repo';
 import { loseContexts, releaseAllBut, type WebglOps } from './webgl';
 import { LAYOUT_KEY, WATCH_NOTICE_MS, counters, createStore, storedLayout, type Actions, type Layout, type SessionFacts, type SplitPaneView } from './state/store';
 import { RECENT_KEY, loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/projects';
-import type { SessionSignals } from './state/agents';
+import { sessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
 import { FEATURE_SPY, spyMsg, type SpyServerMsg } from './spy';
 import { FEATURE_COMPOSE, FEATURE_REVIEW, reviewMsg, takeReview } from './review';
@@ -75,6 +75,7 @@ import { rectOf } from './ui/Popover';
 // Project binders (FEATURE_BINDERS; the binders plan): the chunk's handles.
 import { FEATURE_BINDERS, bindersChunk, loadBinders } from './binders/lazy';
 import { FEATURE_PROFILES, profilesLink } from './profiles';
+import { pushLink } from './push';
 
 /** The radar's Hold (its plan, Task 6): the sessions Kaava holds (the supervisor's `held`, and the user's clicks since). */
 const heldTabs = signal<ReadonlySet<SessionId>>(new Set());
@@ -1039,6 +1040,7 @@ function show(tab: Tab, before: readonly Tab[], clicked: number, measure: string
     t.button.setAttribute('aria-selected', String(t === tab));
   }
   layoutPanes();
+  if (strips?.size) syncStrips(); // a banner that changed while its pane was hidden (collisionStrip.ts)
   for (const t of shown) setActivity(t, false);
   store.model.setShown(tab.project, tab.view.info.session_id);
   if (store.current.peek() !== tab.project) enterProject(tab.project);
@@ -1804,6 +1806,7 @@ function onServer(m: ServerMsg): void {
     case 'welcome':
       features = m.features ?? [];
       profilesLink.on = features.includes(FEATURE_PROFILES);
+      pushLink.on = features.includes('push');
       store.isolation.value = features.includes(FEATURE_WORKTREE);
       reviewFeatures();
       repoWatch.reset(features.includes(FEATURE_REPO));
@@ -2018,14 +2021,6 @@ function onServer(m: ServerMsg): void {
   }
 }
 
-/** A `signals` message as the status model takes it: what is known, and a bell only if one rang. */
-function sessionSignals(m: SignalsMsg): SessionSignals {
-  const s: SessionSignals = { cursorHidden: m.cursor_hidden ?? false, bell: m.bell ?? false };
-  if (m.title !== undefined) s.title = m.title;
-  if (m.progress !== undefined) s.progress = m.progress;
-  return s;
-}
-
 async function connect(via: Via): Promise<void> {
   link = 'connecting';
   setStatus(policy.connecting(via));
@@ -2070,7 +2065,7 @@ async function connect(via: Via): Promise<void> {
       const m = parseServerMsg(ev.data);
       if (m) onServer(m);
       // Project binders' messages are the chunk's (FEATURE_BINDERS; binders/proto.ts checks them).
-      else if (!bindersChunk?.take(ev.data) && !profilesLink.take?.(ev.data)) console.warn('ignoring a malformed control message');
+      else if (!bindersChunk?.take(ev.data) && !profilesLink.take?.(ev.data) && !pushLink.take?.(ev.data)) console.warn('ignoring a malformed control message');
       return;
     }
     // The payload is a view into the frame: no copy, no per-byte work. Frames for a session with
@@ -2339,6 +2334,7 @@ actions.peek = peekUi;
   // The timeline's popover is drawn as a Peek is: the same theme, the same terminal kept clear.
   timelineLink.send = send;
   profilesLink.send = (m) => send(m as unknown as ClientMsg);
+  pushLink.send = profilesLink.send;
   timelineLink.theme = props.theme;
   timelineLink.avoid = avoid;
   const layer = document.createElement('div');

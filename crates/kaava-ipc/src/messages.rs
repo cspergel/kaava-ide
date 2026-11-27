@@ -263,7 +263,15 @@ pub struct TabRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMsg {
-    Hello { token: String },
+    /// `role` ([`crate::FEATURE_BRIDGE_ROLE`]; the phone companion plan, §2.9): absent for every
+    /// client but `kaava-bridge`, which says [`crate::Role::Bridge`]. That turns on the bridge's
+    /// allow-list ([`crate::bridge::rule`]) for the connection: anything else is answered `error`
+    /// [`crate::NOT_ALLOWED_FOR_ROLE`], and nothing happens.
+    Hello {
+        token: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<crate::bridge::Role>,
+    },
     /// `cols` x `rows`: at most 1000 x 500 (larger is clamped to it); 0 of either is refused
     /// (`error` "bad size ..."). The supervisor's `session::session_size`.
     /// `profile` ([`crate::FEATURE_PROFILES`]): the launch profile's id, or
@@ -431,7 +439,17 @@ pub enum ClientMsg {
     /// now: Kaava's own mark (a checkpoint; the next review starts here). It runs no git and
     /// touches no file but `state.db`; it never commits, merges or pushes. Answered by
     /// [`ServerMsg::Reviewed`] (and a [`ServerMsg::ReviewMark`] to every watcher).
-    ReviewApprove { session_id: SessionId },
+    ///
+    /// `seen_to` (the phone companion plan, §4.1): the `window.to_at` of the review the user saw.
+    /// When given, the Approve is refused ([`ServerMsg::ReviewRefused`] `stale`) if the transcript
+    /// has grown since that review was built, or `unknown` if no such review was built for the
+    /// session in this run. Required from the bridge's role; optional (absent: as before) for
+    /// every other client.
+    ReviewApprove {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seen_to: Option<u64>,
+    },
     /// Optional ([`crate::FEATURE_REVIEW`]): from now on, [`ServerMsg::ReviewMark`] for every agent
     /// session: at once for each known, then on each change. Once per connection.
     WatchReviews,
@@ -620,6 +638,27 @@ pub enum ClientMsg {
     /// profile's folder variable to it. Answered by [`ServerMsg::ProfileFolderMade`] then
     /// `profiles`, or `profile_refused`.
     ProfileFolder { profile_id: String, template_id: String },
+    // ---- Push channels and the trigger feed (the phone companion plan, Part 1; crates/kaava-ipc/src/push.rs) ----
+    /// Optional ([`crate::FEATURE_TRIGGERS`]): from now on, [`ServerMsg::Trigger`] for each tab's
+    /// Done, Needs you (after 60 s) and Failed. Once per connection: a second one is ignored.
+    WatchTriggers,
+    /// Optional ([`crate::FEATURE_PUSH`]): answered by [`ServerMsg::PushChannels`], and again on
+    /// each change (a status, a save) for this connection from then on.
+    PushChannels,
+    /// Optional: changes a channel (checked first). Answered by `push_channels`, or
+    /// [`ServerMsg::PushRefused`].
+    PushSave { channel: crate::push::PushEdit },
+    /// Optional: sets (`value`) or removes (absent) one of a channel's keys in the key store, sent
+    /// once and never sent back. Answered by `push_channels`, or `push_refused`.
+    PushKey {
+        kind: crate::push::PushKind,
+        slot: crate::push::PushKeySlot,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<crate::profiles::SecretText>,
+    },
+    /// Optional: sends a test message through channel `kind`, which must be on. Answered by
+    /// `push_channels` with its new status, or `push_refused`.
+    PushTest { kind: crate::push::PushKind },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -803,6 +842,9 @@ pub enum ServerMsg {
     Review { session_id: SessionId, review: Box<crate::review::Review> },
     /// The reply to [`ClientMsg::ReviewApprove`]: the checkpoint was written at `at`.
     Reviewed { session_id: SessionId, at: u64 },
+    /// The reply to a [`ClientMsg::ReviewApprove`] with `seen_to` that was not taken: nothing was
+    /// written (the phone companion plan, §4.1).
+    ReviewRefused { session_id: SessionId, reason: crate::bridge::ReviewRefusal },
     /// After [`ClientMsg::WatchReviews`]: where agent session `session_id`'s review stands.
     /// `reviewed_at`: its last Approve (absent: never approved). `unreviewed_since`: present when
     /// there is work no Approve covers, from when (the first record after the last Approve, or the
@@ -1003,4 +1045,17 @@ pub enum ServerMsg {
     ProfileTemplates { templates: Vec<crate::profiles::ProfileTemplate> },
     /// The reply to [`ClientMsg::ProfileFolder`]: the folder made, now the profile's.
     ProfileFolderMade { profile_id: String, path: String },
+    // ---- Push channels and the trigger feed (FEATURE_TRIGGERS, FEATURE_PUSH) ----
+    /// After [`ClientMsg::WatchTriggers`]: tab `session_id`'s trigger, at `at` (Unix ms).
+    Trigger { session_id: SessionId, kind: crate::push::TriggerKind, at: u64 },
+    /// Both channels as they stand (never a key, never a webhook's URL).
+    PushChannels { channels: Vec<crate::push::PushChannel> },
+    /// A push message changed nothing, and why (`message`: never a URL's path or a key).
+    PushRefused { kind: crate::push::PushKind, message: String },
+    // ---- The phone companion's supervisor side (FEATURE_REMOTE_LINK; crates/kaava-ipc/src/bridge.rs) ----
+    /// After [`ClientMsg::WatchLinks`] ([`crate::FEATURE_REMOTE_LINK`]): the Remote Control link
+    /// Claude Code drew on session `session_id`'s screen (an OSC 8 hyperlink of the shape
+    /// [`crate::bridge::remote_link_matches`] allows), at once for each known and on each change.
+    /// Kaava never turns Remote Control on: a session without one has no such message.
+    RemoteLink { session_id: SessionId, url: String },
 }

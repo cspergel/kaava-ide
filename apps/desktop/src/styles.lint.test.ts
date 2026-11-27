@@ -137,6 +137,16 @@ describe('the app CSS', () => {
     expect(value('text-overflow')).toBe('ellipsis');
     expect(value('min-height')).toBe('1lh');
   });
+  // Gate A1: every card's line and its agents' counts change about once a second. A terminal's
+  // group scrolled out of the rail skips its layout, paint and raster (content-visibility), its size
+  // kept as last drawn, and its card's shadow and glow kept past the containment's clip.
+  it("skips a rail group scrolled out of view, keeping its size and its card's shadow", () => {
+    const decls = files.flatMap((f) => parseCss(readFileSync(f, 'utf8'))).filter((r) => selectors(r.selector).includes('.rail .term-g')).flatMap((r) => r.decls);
+    const value = (prop: string): string | undefined => decls.filter((d) => d.prop === prop).at(-1)?.value;
+    expect(value('content-visibility')).toBe('auto');
+    expect(value('contain-intrinsic-size')).toMatch(/^auto \d+px$/);
+    expect(value('overflow-clip-margin')).toBe('20px');
+  });
   for (const f of files) {
     it(`${path.relative(src, f)} passes the lint`, () => {
       expect(lintCss(readFileSync(f, 'utf8'))).toEqual([]);

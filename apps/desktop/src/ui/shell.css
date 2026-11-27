@@ -269,6 +269,10 @@
 .rail h3 { margin: var(--k-space-6) 0 0; }
 .rail .cards, .rail .activity { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .rail .cards { gap: var(--k-space-3); }
+/* Gate A1: a terminal's group (its card and agents) scrolled out of the rail is not laid out,
+   painted or rastered when its Spy line or counts change (once a second each). The clip margin
+   keeps the card's shadow and glow, which paint containment would cut at the group's edge. */
+.rail .term-g { content-visibility: auto; contain-intrinsic-size: auto 160px; overflow-clip-margin: 20px; }
 /* Terminal chips (state/chips.ts): a terminal's number in its colour, on its tab, its pane header
    and its rail card; the card's avatar and its agents' line take the same colour (--chip). */
 .c1 { --chip: var(--k-chip-1); } .c2 { --chip: var(--k-chip-2); } .c3 { --chip: var(--k-chip-3); } .c4 { --chip: var(--k-chip-4); } .c5 { --chip: var(--k-chip-5); } .c6 { --chip: var(--k-chip-6); }

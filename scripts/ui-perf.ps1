@@ -100,6 +100,9 @@
              -IdleWakeSeconds, from Windows' own per-thread counters (Thread\Context Switches/sec,
              read raw, with Thread\ID Thread and ID Process: only this run's supervisor), in all
              and per thread name (GetThreadDescription; an unnamed thread by its start, ?module+0x..)
+  Every run's WebView2 profile is new, but its GPU caches (the shaders and pipelines compiled) are
+  carried over from the bin's previous run (-GpuCache warm, the default; see Copy-GpuCache), as in
+  a profile that has run Kaava before; -GpuCache cold measures a new profile's first launch.
   Every UI case also counts the DOM outside #panes (K6). Sessions are 160x45 and the window its
   default 1280x820, tab 1 shown.
 
@@ -184,6 +187,10 @@ param(
   # Measure a first launch: the first-run tour left open. By default every run marks the tour seen
   # (tour_seen) before the load, so the head and an older bin without a tour are measured alike.
   [switch]$FirstLaunch,
+  # The WebView2 profile's GPU caches (Copy-GpuCache): warm, as a profile that has run Kaava before
+  # (each bin's runs carry them over; its first run in a series without them is a warm-up, not
+  # counted); cold, a new profile's first launch (every pipeline compiled in the run).
+  [ValidateSet('warm', 'cold')][string]$GpuCache = 'warm',
   # startup: the scratch state folder starts as a copy of this one (a prepared state.db).
   [string]$StartupState = '',
   # idlewake: how long the supervisor's context switches are counted, and how often sampled.
@@ -722,6 +729,36 @@ function Stop-ScratchSupervisor([string]$binDir, [string]$state, $sup) {
 # joins an argument array with spaces and no quotes).
 function Join-Args([string[]]$a) { ($a | ForEach-Object { '"' + ($_ -replace '"', '\"') + '"' }) -join ' ' }
 
+<#
+  The GPU caches of a WebView2 profile: the shaders and Graphite (Dawn) pipelines the GPU process
+  compiled. Every run's profile is new, so with none of them the first draw of each kind of quad
+  in a run compiles its pipeline (D3D FXC, about 15-30 ms each, on the GPU process's critical path):
+  a split's first show paid for a dimmed pane's (an image drawn with opacity) and the typing pane's
+  glow, and an open tour's callout (its rise is an opacity animation) had already paid for the
+  first. A profile that has run Kaava before has them on disk and loads each in about 0.3 ms.
+  -GpuCache warm (the default) measures that profile: each bin keeps the caches of its last run
+  in <bin>\gpu-cache and its next run starts with them; a bin's first run in a series with none
+  yet is a warm-up, not counted. -GpuCache cold measures a first launch on a new profile.
+#>
+$GpuCacheDirs = 'EBWebView\GPUPersistentCache', 'EBWebView\ShaderCache', 'EBWebView\Default\GPUCache', 'EBWebView\Default\DawnGraphiteCache', 'EBWebView\Default\DawnWebGPUCache'
+# A bin folder's gpu-cache-mode.txt (warm or cold) overrides -GpuCache for that bin.
+function Get-GpuCacheMode([string]$binDir) {
+  $f = Join-Path $binDir 'gpu-cache-mode.txt'
+  if (Test-Path -LiteralPath $f) { (Get-Content -LiteralPath $f -Raw).Trim() } else { $GpuCache }
+}
+function Copy-GpuCache([string]$from, [string]$to) {
+  foreach ($c in $GpuCacheDirs) {
+    $src = Join-Path $from $c
+    if (-not (Test-Path -LiteralPath $src)) { continue }
+    $dst = Join-Path $to $c
+    try {
+      if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
+      New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
+      Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force -ErrorAction Stop
+    } catch { "  the GPU cache $c was not copied: $($_.Exception.Message)" }
+  }
+}
+
 # One UI run, watched by the guard throughout. Returns the guard's verdict line (ui-perf.mjs guard).
 function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$round, [int]$attempt) {
   $name = "run-$kase-$label-r$round" + $(if ($attempt -gt 1) { "-a$attempt" } else { '' })
@@ -791,6 +828,8 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
     "  load $($spec): $ids"
     Start-Sleep -Seconds $L.Wait
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $run 'wv2'
+    # -GpuCache warm: the shaders and pipelines this bin's earlier runs compiled (Copy-GpuCache).
+    if ((Get-GpuCacheMode $binDir) -eq 'warm') { Copy-GpuCache (Join-Path $binDir 'gpu-cache') $env:WEBVIEW2_USER_DATA_FOLDER }
     # Chromium hides a page whose window other windows cover (native window occlusion), and Kaava
     # then pauses the tab shown, as when minimized. The window is kept off screen, so occlusion is
     # turned off: the page stays visible.
@@ -842,7 +881,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       if ($Profile -and @('whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'typical', 'storm', 'stormheld', 'stormq') -contains $kase) { $layoutArgs += @('--profile', (Join-Path $Out "$name.cpuprofile")) }
       if ($Trace -and @('whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'typical', 'storm', 'stormheld', 'stormq') -contains $kase) { $layoutArgs += @('--trace', (Join-Path $Out "$name.trace.json")) }
       if ($kase -eq 'shots') { $layoutArgs += @('--shots', $(if ($Shots) { $Shots } else { Join-Path $run 'shots' }), '--shots-queue', '1', '--shots-look', '1') }
-      $argv = @($driver, 'drive', $kase, (Join-Path $Out "$name.json"), '--port', "$Port", '--state', $state, '--desktop', "$($p.Id)", '--sessions', "$($L.Sessions)", '--order', $order, '--seconds', "$secs", '--bin', $label, '--round', "$round", '--repo', $repo, '--front', "$inFront", '--launched-at', "$launchedAt") + $layoutArgs
+      $argv = @($driver, 'drive', $kase, (Join-Path $Out "$name.json"), '--port', "$Port", '--state', $state, '--desktop', "$($p.Id)", '--sessions', "$($L.Sessions)", '--order', $order, '--seconds', "$secs", '--bin', $label, '--round', "$round", '--repo', $repo, '--front', "$inFront", '--launched-at', "$launchedAt", '--gpu-cache', (Get-GpuCacheMode $binDir)) + $layoutArgs
       # The probes write into the stand-ins' Claude folder (the run's own scratch one).
       if ($L.ClaudeDir) { $argv += @('--claude-dir', $claudeDir) }
       if ($L.Plan) { $argv += @('--plan-file', $planFile) }
@@ -862,6 +901,13 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
     }
     Start-Sleep -Seconds 2
     Stop-ScratchSupervisor $binDir $state $sup
+    # What this run compiled is kept for the bin's next run, once its WebView2 processes (which
+    # hold the cache files open) have gone after its desktop.
+    if ((Get-GpuCacheMode $binDir) -eq 'warm' -and $p) {
+      $wv2 = Join-Path $run 'wv2'
+      for ($w = 0; $w -lt 40 -and @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { "$($_.CommandLine)".Contains($wv2) }).Count -gt 0; $w++) { Start-Sleep -Milliseconds 500 }
+      Copy-GpuCache $wv2 (Join-Path $binDir 'gpu-cache')
+    }
   }
   if (-not $g) { return $null }
   $tsv = Join-Path $Out "$name.guard.tsv"
@@ -914,6 +960,16 @@ for ($r = 1; $r -le $Rounds; $r++) {
   foreach ($kase in $Case) {
     if ($kase -eq 'bundle') { continue }
     foreach ($b in $bins) {
+      # -GpuCache warm: a bin with no GPU caches yet gets them from a warm-up run of this case, kept
+      # under warmup\ and never counted.
+      if ((Get-GpuCacheMode $b) -eq 'warm' -and $kase -ne 'echo' -and -not (Test-Path (Join-Path $b 'gpu-cache'))) {
+        "round $r, $kase, $($labels[$b]): a warm-up run (no GPU caches yet for this bin), not counted"
+        $counted = $Out; $Out = Join-Path $counted 'warmup'; New-Item -ItemType Directory -Force $Out | Out-Null
+        try {
+          Invoke-UiRun $b $labels[$b] $kase $r 1 | ForEach-Object { if ("$_".StartsWith('{"verdict"')) { if (("$_" | ConvertFrom-Json).next -eq 'fail') { $failedForeground++ } } else { $_ } }
+        } catch { "  FAILED: $($_.Exception.Message)" } finally { $Out = $counted }
+        if ($failedForeground -ge 2) { throw "two runs held the foreground for more than $MaxFrontMs ms: stopping, so no window of the harness keeps taking the user's place" }
+      }
       # A run the user interrupted (input while it measured) is retried, up to -Retries times, then
       # skipped (ui-perf-lib guardNext); every attempt keeps its files, and only an ok one counts.
       for ($attempt = 1; ; $attempt++) {

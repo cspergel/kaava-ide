@@ -87,6 +87,8 @@ Measured in Task 0 (the baseline, at this plan's branch point) and again in Task
 
 **First figures, 2026-11-27** (the Phase 1 plan, "The harness's new gates"; 2 rounds on a PC that was not quiet: first figures, not verdicts): **A1** with each stand-in on its own files (no banner up): supervisor −0.15 (PASS), UI **+1.55** (**FAIL**, as with the banners). **A8** (`echopeek`): 3.81 frames a second; the grid's copy under the lock p99 0.03 ms (PASS); the whole hold, the engine settling the flood's pending output first, p50 4.97 and p99 13.1 ms. **A9** PASS (flood p95 0.17, p99 0.54 ms).
 
+**The UI's third pass, 2026-11-27** (the Phase 1 plan, "The UI's regressions, a third pass"): with no banner up, the Spy's page cost is its once-a-second rail update (24 text changes a second; about 2 ms of the renderer's main thread and 1.5 ms of the GPU's per update) and its messages. A terminal's group scrolled out of the rail now skips its layout, paint and raster (`content-visibility`). **A1** (2 rounds, three bins in one series): head +0.99, fixed +1.01; 4 rounds pooled +0.83 (uiCdp +0.70): **at the budget, not under it**. The lever left is the pace of counts and calls (`SPY_MINOR_MS`, 1 s → 2 s): the user's call.
+
 **The status bar (R1–R10).** R1–R6 are repo safety's own benchmarks and checks, run on its fixtures (Task 0b builds them):
 
 | # | Gate | Budget | How |

@@ -200,6 +200,14 @@ fn main() {
                 });
                 continue;
             }
+            // A Remote Control link drawn on the screen as Claude Code draws it, an OSC 8 hyperlink
+            // (the phone companion plan, CP13). The fake never turns anything on: it only prints.
+            ["remote-link", url] => {
+                print!("\x1b]8;id=rc;{url}\x1b\\Continue in the Claude app\x1b]8;;\x1b\\\r\n");
+                println!("fake-claude remote-link");
+                std::io::stdout().flush().unwrap();
+                continue;
+            }
             ["blob"] => {
                 let rec = format!("{{\"type\":\"api-request-blob\",\"sessionId\":\"{id}\",\"blob\":\"{}\"}}", "x".repeat(300 * 1024));
                 t.lead(&rec);

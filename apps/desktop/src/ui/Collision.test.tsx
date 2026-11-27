@@ -81,7 +81,7 @@ describe('the strip (question 7: above the terminal, in its own track)', () => {
     for (let i = 1; i <= 10; i++) r.strips.sync(book(coll('a', 'both_edited', [2, 3], ['C:\\x.rs', ...(i > 5 ? ['C:\\y.rs'] : [])], 1_000 + i), ...(i === 10 ? [coll('b', 'changed_under', [2, 3], ['C:\\z.rs'])] : [])), r.list);
     expect(r.refits).toEqual([2]);
     expect(r.panes.get(2)!.pane.firstElementChild).toBe(el);
-    expect(r.renders.length - drawn).toBe(20); // both sides, each update
+    expect(r.renders.length - drawn).toBe(10); // the side on screen, each update (the hidden one: when shown)
     // The same banner again: not drawn again.
     const again = r.renders.length;
     r.strips.sync(book(coll('a', 'both_edited', [2, 3], ['C:\\x.rs', 'C:\\y.rs'], 1_010), coll('b', 'changed_under', [2, 3], ['C:\\z.rs'])), r.list);
@@ -96,6 +96,28 @@ describe('the strip (question 7: above the terminal, in its own track)', () => {
     const asked = r.asked();
     r.strips.sync(NO_COLLISIONS, r.list);
     expect(r.asked()).toBe(asked);
+  });
+
+  it("draws a hidden pane's banner once it is shown, not with every write (gate X1)", () => {
+    const r = rig({ 2: true, 3: false, 4: false, 5: false });
+    const write = (i: number): Collisions => book(coll('a', 'both_edited', [2, 3], ['C:\\x.rs'], 1_000 + i), coll('b', 'both_edited', [4, 5], ['C:\\y.rs'], 1_000 + i));
+    r.strips.sync(write(0), r.list);
+    // Four strips, one drawn: the pane on screen.
+    expect([r.strips.size, r.renders.length, r.refits]).toEqual([4, 1, [2]]);
+    for (const s of [3, 4, 5]) expect(r.panes.get(s)!.pane.classList.contains(HAS_STRIP), `S${s}`).toBe(true);
+    for (let i = 1; i <= 20; i++) r.strips.sync(write(i), r.list);
+    expect(r.renders.length).toBe(21);
+    // Pane 3 shown: drawn once, with the banner as it is now; hidden again, it waits once more.
+    r.panes.get(3)!.shown = true;
+    r.strips.sync(write(20), r.list);
+    expect(r.renders.length).toBe(22);
+    expect(r.renders[21][0]).toBe(r.panes.get(3)!.pane.firstElementChild);
+    expect(r.renders[21][1]!.files[0].by[0].at).toBe(1_020);
+    r.strips.sync(write(20), r.list);
+    expect(r.renders.length).toBe(22);
+    r.panes.get(3)!.shown = false;
+    r.strips.sync(write(21), r.list);
+    expect(r.renders.length).toBe(23); // pane 2's
   });
 
   it('makes each banner once per book: the syncs of status publishes with the book unchanged compare and draw nothing (gate A1)', () => {

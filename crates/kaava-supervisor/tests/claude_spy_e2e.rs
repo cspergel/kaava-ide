@@ -120,7 +120,7 @@ async fn the_spy_live() {
     let manager = Arc::new(SessionManager::new(1 << 20));
     let _server = tokio::spawn(serve_with(listener, TOKEN.into(), Arc::clone(&manager), Arc::new(Notify::new()), ServerConfig::default()));
     let mut c = Client::connect_raw(port).await;
-    c.send(&ClientMsg::Hello { token: TOKEN.into() }).await;
+    c.send(&ClientMsg::Hello { token: TOKEN.into(), role: None }).await;
     match c.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await {
         ServerMsg::Welcome { features, .. } => assert!(features.iter().any(|f| f == FEATURE_SPY), "{features:?}"),
         _ => unreachable!(),

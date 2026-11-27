@@ -1,0 +1,12 @@
+/* Customize → Phone and push (ui/Push.tsx, its own chunk): the menu's own classes, plus a few
+   rows of fields. Tokens only. */
+.push { width: 520px; max-height: 80vh; overflow-y: auto; }
+.push .ph-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-3); padding: var(--k-space-2) var(--k-space-5); }
+.push .ph-row input { flex: 1 1 200px; min-width: 0; }
+.push .ph-note { padding: var(--k-space-2) var(--k-space-5); color: var(--k-text-muted); font-size: var(--k-fs-sm); overflow-wrap: anywhere; }
+.push .ph-topic { font-family: var(--k-font-mono); color: var(--k-text-primary); user-select: all; }
+.push .ph-failed { color: var(--k-text-primary); font-weight: 600; }
+.push pre {
+  margin: var(--k-space-2) var(--k-space-5); padding: var(--k-space-3); white-space: pre-wrap; overflow-wrap: anywhere;
+  font: var(--k-fs-sm) / 1.4 var(--k-font-mono); background: var(--k-surface-2); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md);
+}

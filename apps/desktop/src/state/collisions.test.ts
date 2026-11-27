@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/radar_msgs.json';
 import { parseServerMsg } from '../protocol';
 import {
@@ -68,6 +68,45 @@ describe('the book', () => {
     expect(b).not.toBe(a);
     expect(b.get('both_edited-2-3-00c0ffee00c0ffee')!.more).toBe(3);
     expect(applyCollision(b, server('collision_cleared')).size).toBe(0);
+  });
+
+  it('compares a collision field by field, never as JSON (gate X1: about 19 messages a second of 7 KB each)', () => {
+    const files = Array.from({ length: 20 }, (_, i) => `C:\\work\\App\\src\\file_${i}.ts`);
+    let b = book(coll('a', 'both_edited', [2, 3], files, 1_000, 30));
+    const json = vi.spyOn(JSON, 'stringify');
+    // 30 edits (each a new time) and 30 messages that changed nothing.
+    for (let i = 1; i <= 30; i++) {
+      const next = applyCollision(b, coll('a', 'both_edited', [2, 3], files, 1_000 + i, 30));
+      expect(next).not.toBe(b);
+      expect(applyCollision(next, coll('a', 'both_edited', [2, 3], files, 1_000 + i, 30))).toBe(next);
+      b = next;
+    }
+    expect(json).not.toHaveBeenCalled();
+    json.mockRestore();
+  });
+
+  it('takes a collision whose any field changed as a new one', () => {
+    type One = Extract<Book, { type: 'collision' }>;
+    const base: One = { ...(coll('a', 'both_edited', [2, 3], ['C:\\x.rs', 'C:\\y.rs']) as One), other_worktree: 'C:\\wt' };
+    const b = book(base);
+    const by = (f: number, change: Partial<Collision['files'][0]['by'][0]>): One => ({ ...base, files: base.files.map((x, i) => (i === f ? { ...x, by: x.by.map((y, j) => (j === 1 ? { ...y, ...change } : y)) } : x)) });
+    const changed: Record<string, One> = {
+      level: { ...base, level: 'changed_under' },
+      sessions: { ...base, sessions: [2, 4] },
+      worktree: { ...base, worktree: 'C:\\other' },
+      other_worktree: { ...base, other_worktree: undefined },
+      more: { ...base, more: 1 },
+      since: { ...base, since: 5 },
+      dirty: { ...base, dirty: false },
+      'a file less': { ...base, files: base.files.slice(1) },
+      "a file's path": { ...base, files: [{ ...base.files[0], path: 'C:\\z.rs' }, base.files[1]] },
+      'an edit less': { ...base, files: [{ ...base.files[0], by: base.files[0].by.slice(1) }, base.files[1]] },
+      "an edit's session": by(1, { session_id: 4 }),
+      "an edit's time": by(1, { at: 7 }),
+      "an edit's subagent": by(1, { child: 'agent-1' }),
+    };
+    for (const [what, m] of Object.entries(changed)) expect(applyCollision(b, m), what).not.toBe(b);
+    expect(applyCollision(b, { ...base })).toBe(b);
   });
 });
 
@@ -186,6 +225,28 @@ describe('the banner', () => {
     expect(out.title).toBe('Edited the shared copy after it was isolated.');
     expect(out.lines[0]).toBe('S03 edited a.rs in C:\\work\\App, outside its own copy.');
     expect(out.lines[2]).toContain("can't tell whether the edits conflict");
+  });
+
+  it("keeps the pair it shows while it still collides as strongly, so a banner doesn't hop with every edit (gate X1)", () => {
+    // Session 2 collides with 3, 4 and 5 in one pool: each edit makes another pair the latest.
+    const pool = ['C:\\p\\a.ts', 'C:\\p\\b.ts', 'C:\\p\\c.ts'];
+    let b = book(coll('23', 'both_edited', [2, 3], pool, 3_000), coll('24', 'both_edited', [2, 4], pool, 2_000), coll('25', 'both_edited', [2, 5], pool, 1_000));
+    const first = bannerFor(b, 2)!;
+    expect(first.other).toBe(3); // the latest, when it first shows
+    const lines = new Set<string>();
+    for (let i = 1; i <= 20; i++) {
+      const other = 3 + (i % 3);
+      // The pair edited now names its files in a new order (the latest first).
+      b = applyCollision(b, coll(`2${other}`, 'both_edited', [2, other], i % 2 ? [...pool].reverse() : pool, 3_000 + i));
+      const m = bannerFor(b, 2)!;
+      lines.add(`${m.other} ${bannerWords(m, namer).lines[0]}`);
+    }
+    expect([...lines]).toEqual(['3 S03 is also editing a.ts (and 2 more files) in C:\\work\\App.']);
+    // Its pair clears: the latest of the others. The kept pair weaker than another: the stronger one.
+    b = applyCollision(b, { type: 'collision_cleared', id: '23', reason: 'clean' });
+    expect(bannerFor(b, 2)!.other).toBe(5);
+    b = applyCollision(b, coll('25', 'changed_under', [2, 5], pool, 9_000));
+    expect(bannerFor(b, 2)!.other).toBe(4);
   });
 
   it('says "1 more file" and "2 more files" right', () => {

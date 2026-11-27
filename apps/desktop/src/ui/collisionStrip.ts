@@ -7,7 +7,8 @@
 //   padding grows by the strip's fixed height: styles.css `.pane.has-collision`), and only for a
 //   pane on screen. A hidden tab is fitted when it is next shown anyway.
 // - While a strip is up, a new banner redraws the strip only. Its height is fixed, so it never
-//   refits the terminal, and a banner that says the same thing isn't drawn again.
+//   refits the terminal, and a banner that says the same thing isn't drawn again. A hidden pane's
+//   strip is drawn once it is shown (main.ts syncs the strips on each show), not on every write.
 // - With no collision and no strip up, a sync does nothing at all: no tab is looked at and the
 //   chunk isn't loaded (X2).
 import type { Banner, Collisions } from '../state/collisions';
@@ -40,7 +41,10 @@ export const HAS_STRIP = 'has-collision';
 const sameBanner = (a: Banner, b: Banner): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 export class CollisionStrips<K> {
-  private readonly strips = new Map<K, { el: HTMLElement; pane: HTMLElement; banner: Banner; extra: string }>();
+  // `drawn`: the banner the strip shows (null: none yet), with its `extra`. A hidden pane's strip is
+  // drawn when it is next shown (gate X1: the hidden banners were redrawn with every write, about
+  // twice a second).
+  private readonly strips = new Map<K, { el: HTMLElement; pane: HTMLElement; drawn: Banner | null; extra: string }>();
 
   constructor(private readonly deps: StripDeps<K>) {}
 
@@ -55,10 +59,16 @@ export class CollisionStrips<K> {
     for (const [key, p] of panes()) {
       const banner = bannerFor(book, p.session);
       const had = this.strips.get(key);
-      const extra = banner && this.deps.extra ? this.deps.extra(banner) : '';
       if (banner && had) {
-        if ((had.banner === banner || sameBanner(had.banner, banner)) && had.extra === extra) continue;
-        had.banner = banner;
+        // Hidden: drawn as it is then, once shown.
+        if (!p.shown) continue;
+        const extra = this.deps.extra ? this.deps.extra(banner) : '';
+        const was = had.drawn;
+        if (was && had.extra === extra && (was === banner || sameBanner(was, banner))) {
+          had.drawn = banner;
+          continue;
+        }
+        had.drawn = banner;
         had.extra = extra;
         this.deps.render(had.el, banner);
       } else if (banner) {
@@ -66,8 +76,12 @@ export class CollisionStrips<K> {
         el.className = 'collision-strip';
         p.pane.prepend(el);
         p.pane.classList.add(HAS_STRIP);
-        this.strips.set(key, { el, pane: p.pane, banner, extra });
-        if (p.shown) this.deps.refit(key);
+        const entry = { el, pane: p.pane, drawn: null as Banner | null, extra: '' };
+        this.strips.set(key, entry);
+        if (!p.shown) continue;
+        this.deps.refit(key);
+        entry.drawn = banner;
+        entry.extra = this.deps.extra ? this.deps.extra(banner) : '';
         this.deps.render(el, banner);
       } else if (had) {
         this.drop(key);
