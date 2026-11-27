@@ -100,6 +100,34 @@ fn claude_program(
 }
 
 pub fn spawn_spec(program: Program, cwd: Option<String>, cols: u16, rows: u16) -> Result<SpawnSpec, String> {
+    spawn_spec_profiled(program, cwd, cols, rows, None, &environment::NoSecrets).map(|(spec, _)| spec)
+}
+
+/// [`spawn_spec`] with a launch profile (the adapters plan, Task B1): the same program, resolved
+/// from the user's own environment (a profile changes the environment only, never which program
+/// starts or its arguments), in the user's environment with the profile applied
+/// ([`environment::apply`]). Also the keys the tab holds, for the redactor while it runs. With no
+/// profile it is exactly [`spawn_spec`]'s (P2, E14).
+pub fn spawn_spec_profiled(
+    program: Program,
+    cwd: Option<String>,
+    cols: u16,
+    rows: u16,
+    profile: Option<&kaava_ipc::Profile>,
+    secrets: &dyn environment::Unseal,
+) -> Result<(SpawnSpec, Vec<environment::SecretValue>), String> {
+    let mut spec = user_spawn_spec(program, cwd, cols, rows)?;
+    let user = spec.env.take().unwrap_or_default();
+    match environment::apply(user, profile, secrets) {
+        Ok(applied) => {
+            spec.env = Some(applied.env);
+            Ok((spec, applied.secrets))
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn user_spawn_spec(program: Program, cwd: Option<String>, cols: u16, rows: u16) -> Result<SpawnSpec, String> {
     // Fresh from the user's profile, so programs are resolved against the *current* PATH.
     let env = environment::user_environment().map_err(|e| format!("cannot build session environment: {e}"))?;
     let cwd = match cwd.filter(|c| !c.trim().is_empty()) {
@@ -134,9 +162,21 @@ pub fn spawn_spec(program: Program, cwd: Option<String>, cols: u16, rows: u16) -
 /// tab (the user's own environment, Claude's path), in `cwd` as given, with `args` (built only by
 /// `agents::claude::resume::args`).
 pub fn resume_spec(cwd: String, cols: u16, rows: u16, args: Vec<String>) -> Result<SpawnSpec, String> {
-    let mut spec = spawn_spec(Program::Claude, Some(cwd), cols, rows)?;
+    resume_spec_profiled(cwd, cols, rows, args, None, &environment::NoSecrets).map(|(spec, _)| spec)
+}
+
+/// [`resume_spec`] with the old tab's profile (AP7: Resume and Fork reuse it).
+pub fn resume_spec_profiled(
+    cwd: String,
+    cols: u16,
+    rows: u16,
+    args: Vec<String>,
+    profile: Option<&kaava_ipc::Profile>,
+    secrets: &dyn environment::Unseal,
+) -> Result<(SpawnSpec, Vec<environment::SecretValue>), String> {
+    let (mut spec, keys) = spawn_spec_profiled(Program::Claude, Some(cwd), cols, rows, profile, secrets)?;
     spec.args = args;
-    Ok(spec)
+    Ok((spec, keys))
 }
 
 #[cfg(test)]
@@ -403,8 +443,33 @@ mod tests {
     #[test]
     fn spawn_spec_uses_fresh_profile_environment() {
         let spec = spawn_spec(Program::Shell, None, 80, 24).unwrap();
-        let env = spec.env.expect("sessions must get an explicit environment");
+        let env = spec.env.clone().expect("sessions must get an explicit environment");
         assert_eq!(crate::environment::get(&env, "CARGO_MANIFEST_DIR"), None);
         assert_eq!(spec.cwd, PathBuf::from(std::env::var_os("USERPROFILE").unwrap()), "blank cwd = home");
+    }
+
+    /// Task B1, P2: a profile changes the environment only. The same program, arguments and folder
+    /// as without it, and the environment exactly the user's plus the profile's diff.
+    #[test]
+    fn a_profiled_spec_differs_only_by_the_profiles_diff() {
+        use kaava_ipc::{Profile, ProfileVar};
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = Some(dir.path().display().to_string());
+        // Against the spec before any profile code (not `spawn_spec`, which goes through it too).
+        let plain = user_spawn_spec(Program::Shell, cwd.clone(), 80, 24).unwrap();
+        assert_eq!(plain.args, ["-NoLogo"]);
+        let user = plain.env.clone().unwrap();
+        let removed = user.iter().find(|(k, _)| !k.eq_ignore_ascii_case("PATH")).map(|(k, _)| k.to_string_lossy().into_owned()).unwrap();
+        let p = Profile { id: "p".into(), name: "AWS".into(), agent: "shell".into(), set: vec![ProfileVar::plain("KAAVATEST_PROFILE_ADDED", "yes")], unset: vec![removed.clone()], used_by: 0, overridden: vec![] };
+        let (spec, keys) = spawn_spec_profiled(Program::Shell, cwd.clone(), 80, 24, Some(&p), &environment::NoSecrets).unwrap();
+        assert!(keys.is_empty());
+        assert_eq!((&spec.program, &spec.args, &spec.cwd), (&plain.program, &plain.args, &plain.cwd));
+        let env = spec.env.clone().unwrap();
+        let mut expect: Vec<_> = user.into_iter().filter(|(k, _)| k.to_string_lossy() != removed).collect();
+        expect.push(("KAAVATEST_PROFILE_ADDED".into(), "yes".into()));
+        assert_eq!(env, expect);
+        // With no profile it is exactly `spawn_spec`'s.
+        let (none, _) = spawn_spec_profiled(Program::Shell, cwd, 80, 24, None, &environment::NoSecrets).unwrap();
+        assert_eq!(none.env, plain.env);
     }
 }

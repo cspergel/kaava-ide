@@ -56,7 +56,7 @@ async fn linked_and_idle(c: &mut Client, id: SessionId) {
 }
 
 async fn spawn_claude(c: &mut Client, cwd: &std::path::Path) -> SessionId {
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(cwd.to_string_lossy().into_owned()), cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(cwd.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     c.attach(session.session_id).await;
     linked_and_idle(c, session.session_id).await;

@@ -713,3 +713,24 @@ async fn the_program_starts_in_the_sessions_directory() {
     let want = format!("cwd={}=end", dir.path().display());
     assert!(out.contains(&want) || flat.contains(&want), "not started in {}: {out:?}", dir.path().display());
 }
+
+/// P12 (the adapters plan, Task B2): the environment block, which may hold a profile's key, is
+/// zeroed once `CreateProcessW` has copied it, and the child still gets the key.
+#[test]
+fn the_environment_block_is_zeroed_after_the_spawn_and_the_child_still_has_it() {
+    bundled_conpty();
+    let before = kaava_supervisor::conpty::BLOCKS_ZEROED.load(Ordering::SeqCst);
+    let mut env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    env.push(("KAAVATEST_BLOCK_KEY".into(), "sk-block-MARKER-24680".into()));
+    let mut s = spec(r"C:\Windows\System32\cmd.exe", &["/c", "echo k=%KAAVATEST_BLOCK_KEY%=k"]);
+    s.env = Some(env);
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let _h = pty::spawn(&s, move |b| drop(tx.send(b.to_vec())), move |_| {
+        let _ = done_tx.send(());
+    }).expect("spawn");
+    assert!(kaava_supervisor::conpty::BLOCKS_ZEROED.load(Ordering::SeqCst) > before, "the block was not zeroed");
+    done_rx.recv_timeout(T).expect("cmd exited");
+    let out: Vec<u8> = rx.try_iter().flatten().collect();
+    assert!(String::from_utf8_lossy(&out).contains("k=sk-block-MARKER-24680=k"), "the child lost its environment");
+}

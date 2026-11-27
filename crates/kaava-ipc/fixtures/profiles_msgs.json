@@ -1,0 +1,36 @@
+{
+  "client": [
+    { "name": "profiles",               "json": { "type": "profiles" } },
+    { "name": "profile_save_new",       "json": { "type": "profile_save", "profile": { "id": "", "name": "DeepSeek", "agent": "claude", "set": [{ "name": "ANTHROPIC_BASE_URL", "value": "https://api.deepseek.com/anthropic" }, { "name": "ANTHROPIC_AUTH_TOKEN", "secret_id": 3 }, { "name": "ANTHROPIC_MODEL", "value": "deepseek-v4-pro" }], "unset": ["ANTHROPIC_API_KEY"] } } },
+    { "name": "profile_delete",         "json": { "type": "profile_delete", "id": "5d0e3c1b-2a4f-4e6d-9b8c-7a6f5e4d3c2b" } },
+    { "name": "project_profile",        "json": { "type": "project_profile", "project": "C:\\Work\\Shop", "profile_id": "5d0e3c1b-2a4f-4e6d-9b8c-7a6f5e4d3c2b" } },
+    { "name": "project_profile_clear",  "json": { "type": "project_profile", "project": "C:\\Work\\Shop" } },
+    { "name": "secret_set",             "json": { "type": "secret_set", "name": "DeepSeek key", "value": "sk-fixture-0000" } },
+    { "name": "secret_delete",          "json": { "type": "secret_delete", "id": 3 } },
+    { "name": "profile_templates",      "json": { "type": "profile_templates" } },
+    { "name": "profile_folder",         "json": { "type": "profile_folder", "profile_id": "5d0e3c1b-2a4f-4e6d-9b8c-7a6f5e4d3c2b", "template_id": "codex-deepseek" } },
+    { "name": "spawn_profiled",         "json": { "type": "spawn", "program": "claude", "cwd": "C:\\Work\\Shop", "cols": 120, "rows": 30, "profile": "5d0e3c1b-2a4f-4e6d-9b8c-7a6f5e4d3c2b" } },
+    { "name": "spawn_your_environment", "json": { "type": "spawn", "program": "shell", "cwd": null, "cols": 80, "rows": 24, "profile": "default" } },
+    { "name": "spawn_isolated_profiled","json": { "type": "spawn_isolated", "cwd": "C:\\Work\\Shop", "cols": 120, "rows": 30, "profile": "5d0e3c1b-2a4f-4e6d-9b8c-7a6f5e4d3c2b" } },
+    { "name": "resume_with_profile",    "json": { "type": "resume_agent", "session_id": 4, "mode": "resume", "profile": "default" } }
+  ],
+  "server": [
+    { "name": "profiles", "json": { "type": "profiles",
+      "profiles": [
+        { "id": "5d0e3c1b-2a4f-4e6d-9b8c-7a6f5e4d3c2b", "name": "DeepSeek", "agent": "claude", "set": [{ "name": "ANTHROPIC_BASE_URL", "value": "https://api.deepseek.com/anthropic" }, { "name": "ANTHROPIC_AUTH_TOKEN", "secret_id": 3 }], "unset": ["ANTHROPIC_API_KEY"], "used_by": 2, "overridden": ["ANTHROPIC_BASE_URL"] },
+        { "id": "8a7b6c5d-4e3f-4a1b-8c9d-0e1f2a3b4c5d", "name": "Bedrock", "agent": "claude", "set": [{ "name": "CLAUDE_CODE_USE_BEDROCK", "value": "1" }], "unset": [] }
+      ],
+      "project_defaults": [{ "project": "C:\\Work\\Shop", "profile_id": "5d0e3c1b-2a4f-4e6d-9b8c-7a6f5e4d3c2b" }],
+      "secrets": [{ "id": 3, "name": "DeepSeek key", "set_at": 1795700000000, "used_at": 1795700100000 }, { "id": 4, "name": "Spare", "set_at": 1795700000500 }] } },
+    { "name": "profile_saved",          "json": { "type": "profile_saved", "id": "5d0e3c1b-2a4f-4e6d-9b8c-7a6f5e4d3c2b" } },
+    { "name": "profile_refused",        "json": { "type": "profile_refused", "reason": "sign_in_to_host", "message": "Claude would send your Claude sign-in to this host: set ANTHROPIC_AUTH_TOKEN too" } },
+    { "name": "secret_saved",           "json": { "type": "secret_saved", "secret": { "id": 3, "name": "DeepSeek key", "set_at": 1795700000000 } } },
+    { "name": "profile_templates", "json": { "type": "profile_templates", "templates": [
+      { "id": "claude-deepseek", "name": "DeepSeek", "agent": "claude", "doc": "https://api-docs.deepseek.com/quick_start/agent_integrations/claude_code", "set": [{ "name": "ANTHROPIC_BASE_URL", "value": "https://api.deepseek.com/anthropic" }, { "name": "ANTHROPIC_AUTH_TOKEN", "secret": true }, { "name": "ANTHROPIC_MODEL", "value": "deepseek-v4-pro", "edit": true }], "unset": ["ANTHROPIC_API_KEY"], "notes": "Claude Code on DeepSeek." },
+      { "id": "codex-deepseek", "name": "Codex · DeepSeek", "agent": "codex", "doc": "https://api-docs.deepseek.com/quick_start/agent_integrations/codex", "set": [{ "name": "CODEX_HOME", "folder": true }, { "name": "DEEPSEEK_API_KEY", "secret": true }], "unset": [], "notes": "A Codex folder of its own.", "config": { "file": "config.toml", "text": "model = \"deepseek-flash\"\n" }, "waits": "Codex CLI" }
+    ] } },
+    { "name": "profile_folder_made",    "json": { "type": "profile_folder_made", "profile_id": "5d0e3c1b-2a4f-4e6d-9b8c-7a6f5e4d3c2b", "path": "C:\\Kaava\\state\\profiles\\5d0e3c1b-2a4f-4e6d-9b8c-7a6f5e4d3c2b" } },
+    { "name": "spawned_profiled",       "json": { "type": "spawned", "session": { "session_id": 4, "title": "S04 · Claude Code", "program": "claude", "alive": true, "exit_code": null, "cwd": "C:\\Work\\Shop", "key": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab", "profile": { "id": "5d0e3c1b-2a4f-4e6d-9b8c-7a6f5e4d3c2b", "name": "DeepSeek" } } } },
+    { "name": "resume_refused_profile_gone", "json": { "type": "resume_refused", "session_id": 4, "reason": "profile_gone" } }
+  ]
+}

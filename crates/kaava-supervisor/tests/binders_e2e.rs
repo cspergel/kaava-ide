@@ -82,7 +82,7 @@ fn p(work: &Path, f: &str) -> String {
 }
 
 async fn spawn_in(c: &mut Client, folder: &str) -> (SessionId, String) {
-    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(folder.into()), cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(folder.into()), cols: 100, rows: 30, profile: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     (session.session_id, session.key.unwrap())
 }
@@ -414,7 +414,7 @@ async fn changes_are_sent_at_most_twice_a_second() {
     collect(&mut c, Duration::from_millis(800)).await;
     let started = tokio::time::Instant::now();
     for _ in 0..8 {
-        c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(p(&work, "api")), cols: 100, rows: 30 }).await;
+        c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(p(&work, "api")), cols: 100, rows: 30, profile: None }).await;
     }
     let msgs = collect(&mut c, Duration::from_millis(2500)).await;
     let spawned: Vec<SessionId> = msgs.iter().filter_map(|m| if let ServerMsg::Spawned { session } = m { Some(session.session_id) } else { None }).collect();
