@@ -1945,11 +1945,11 @@ impl Drop for BelowNormal {
     }
 }
 
-fn resume_mode(mode: kaava_ipc::ResumeMode) -> claude_agent::resume::Mode {
+fn resume_mode(mode: kaava_ipc::ResumeMode) -> crate::agents::ResumeMode {
     match mode {
-        kaava_ipc::ResumeMode::Resume => claude_agent::resume::Mode::Resume,
-        kaava_ipc::ResumeMode::Fork => claude_agent::resume::Mode::Fork,
-        kaava_ipc::ResumeMode::Choose => claude_agent::resume::Mode::Choose,
+        kaava_ipc::ResumeMode::Resume => crate::agents::ResumeMode::Resume,
+        kaava_ipc::ResumeMode::Fork => crate::agents::ResumeMode::Fork,
+        kaava_ipc::ResumeMode::Choose => crate::agents::ResumeMode::Choose,
     }
 }
 
@@ -2853,7 +2853,7 @@ impl SessionManager {
         let worktree = match isolate {
             Some((named, words)) => {
                 let plan = claude_agent::worktree::plan(&spec.cwd, named.unwrap_or(id), words, spec.env.as_ref()).map_err(|r| anyhow!("{r}"))?;
-                spec.args = claude_agent::worktree::args(&plan.name);
+                spec.args = crate::agents::for_program(program).and_then(|a| a.isolate_args(&plan.name)).ok_or_else(|| anyhow!("not isolated: this agent has no worktree flag of its own"))?;
                 Some(claude_agent::worktree::info(&plan.name))
             }
             None => found,
@@ -3025,7 +3025,8 @@ impl SessionManager {
             let s = map.get(&id).ok_or_else(|| anyhow!("no session {id}"))?;
             (s.info.key.clone(), s.restored_size)
         };
-        let args = claude_agent::resume::args(resume_mode(mode), conv.as_deref().unwrap_or_default());
+        let agent = self.resumer(id);
+        let args = agent.resume_args(resume_mode(mode), conv.as_deref().unwrap_or_default()).ok_or_else(|| anyhow!("{} resumes no conversation", agent.label()))?;
         // Its worktree marker, from the folder's own files: a resumed isolated session is in its
         // worktree from the start (the binders plan, Task 9), whatever the old tab carried.
         let found = crate::binders::worktrees::marker(std::path::Path::new(&folder));
@@ -3036,6 +3037,15 @@ impl SessionManager {
             store.submit(move |db| log_failure("a resumed tab", records::session_resumed_from(db, &new, &from)));
         }
         Ok(ServerMsg::Resumed { from: id, session })
+    }
+
+    /// The adapter that resumes session `id`'s conversation: its own, if it resumes; else (a tab
+    /// with no agent of its own: a shell's Choose conversation…) the first that does, Claude, as
+    /// before the seam (the adapters plan, Task A4).
+    fn resumer(&self, id: SessionId) -> &'static dyn crate::agents::Adapter {
+        let program = self.sessions.lock().unwrap().get(&id).map(|s| s.info.program);
+        let resumes = |a: &&'static dyn crate::agents::Adapter| a.caps().resume;
+        program.and_then(crate::agents::for_program).filter(resumes).or_else(|| crate::agents::ADAPTERS.iter().copied().find(resumes)).expect("an adapter that resumes")
     }
 
     /// Session `id`'s conversation, the folder its link last named, and its start folder.
@@ -3053,14 +3063,16 @@ impl SessionManager {
         if mode == ResumeMode::Choose {
             return start.filter(|f| std::path::Path::new(f).is_dir()).map(str::to_owned).ok_or_else(|| refuse(ResumeRefusal::FolderMissing, None, start.map(str::to_owned)));
         }
-        let Some(claude) = claude_agent::claude_dir(None) else { return Err(refuse(ResumeRefusal::NoTranscript, None, None)) };
+        let agent = self.resumer(id);
+        let Some(home) = agent.home(None) else { return Err(refuse(ResumeRefusal::NoTranscript, None, None)) };
         let nobody = |_: u32, _: u64| false;
         let alive: &dyn Fn(u32, u64) -> bool = if mode == ResumeMode::Fork { &nobody } else { &claude_agent::resume::alive };
-        claude_agent::resume::check(&claude, conv, link_cwd, start, alive).map(|k| k.folder).map_err(|r| match r {
-            claude_agent::resume::Refused::NotLinked => refuse(ResumeRefusal::NotLinked, None, None),
-            claude_agent::resume::Refused::NoTranscript => refuse(ResumeRefusal::NoTranscript, None, None),
-            claude_agent::resume::Refused::FolderMissing { folder } => refuse(ResumeRefusal::FolderMissing, None, Some(folder)),
-            claude_agent::resume::Refused::Live { pid } => {
+        use crate::agents::{ResumeCtx, ResumeRefused as Refused};
+        agent.resume_check(&home, conv, &ResumeCtx { link_cwd, start_cwd: start, alive }).map(|k| k.folder).map_err(|r| match r {
+            Refused::NotLinked => refuse(ResumeRefusal::NotLinked, None, None),
+            Refused::NoTranscript => refuse(ResumeRefusal::NoTranscript, None, None),
+            Refused::FolderMissing { folder } => refuse(ResumeRefusal::FolderMissing, None, Some(folder)),
+            Refused::Live { pid } => {
                 let here = self.sessions.lock().unwrap().iter().find(|(_, s)| s.info.alive && s.child_pid == Some(pid)).map(|(sid, _)| *sid);
                 match here {
                     Some(sid) => refuse(ResumeRefusal::LiveHere, Some(sid), None),

@@ -24,12 +24,16 @@
 use std::{
     fs,
     io::{self, Write},
-    path::{Component, Path, PathBuf, Prefix},
+    path::{Component, Path, PathBuf},
 };
 
 use kaava_ipc::Worktree;
 
-use crate::environment::{self, EnvVars};
+use crate::{
+    environment::{self, EnvVars},
+    // N13's folder checks, shared by every adapter's isolated sessions (the adapters plan, Task A4).
+    repo::isolate_preflight::{is_network, synced},
+};
 
 /// Claude's arguments for an isolated session named `name`: exactly `--worktree <name>`.
 pub fn args(name: &str) -> Vec<String> {
@@ -180,32 +184,6 @@ pub fn plan(cwd: &Path, id: u32, words: &str, env: Option<&EnvVars>) -> Result<P
         }
     }
     Err(Refused::NoName)
-}
-
-/// A share (`\\server\share`, `\\?\UNC\…`) or a mapped network drive.
-fn is_network(root: &Path) -> bool {
-    let Some(Component::Prefix(p)) = root.components().next() else { return false };
-    let drive = match p.kind() {
-        Prefix::Disk(d) | Prefix::VerbatimDisk(d) => d,
-        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => return true,
-        _ => return false,
-    };
-    const DRIVE_REMOTE: u32 = 4;
-    let root: Vec<u16> = format!("{}:\\", drive as char).encode_utf16().chain([0]).collect();
-    // SAFETY: a NUL-terminated wide string that outlives the call.
-    unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
-}
-
-/// What syncs `root`, if anything: one of the `onedrive` folders, or a Dropbox folder (`Dropbox`,
-/// or a team's `Dropbox (Name)`).
-fn synced(root: &Path, onedrive: &[PathBuf]) -> Option<&'static str> {
-    let norm = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
-    let r = norm(root);
-    if onedrive.iter().map(|d| norm(d)).any(|d| !d.is_empty() && (r == d || r.starts_with(&format!("{d}\\")))) {
-        return Some("OneDrive");
-    }
-    let dropbox = |n: String| n == "dropbox" || n.starts_with("dropbox (");
-    root.components().any(|c| matches!(c, Component::Normal(n) if dropbox(n.to_string_lossy().to_lowercase()))).then_some("Dropbox")
 }
 
 /// The repository's common git folder (where its refs are), read from `root/.git`: the folder

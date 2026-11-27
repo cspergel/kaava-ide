@@ -319,6 +319,14 @@ As the radar plan (§5): scratch state and agent homes (`KAAVA_TEST=1`, `KAAVA_C
 **Files:** `agents/claude/resume.rs`, `worktree.rs` behind `resume_args`, `resume_check`, `isolate_args`; `repo/isolate_preflight.rs` (N13 and the `.gitignore` consent, moved); `tests/parity_agents.rs` (from `parity_claude.rs`: a table of each adapter's allowed flags and their one module).
 **Tests:** E13, E14, X7 unchanged; the guard fails on a `--last` or `latest` anywhere. **1 h.**
 
+**As built (A4, lane AP-A):**
+- `agents/mod.rs`: `ResumeMode`, `ResumeCtx { link_cwd, start_cwd, alive }`, `ResumeRefused`, `ResumeChecked` (moved from `claude/resume.rs`, which re-exports them as `Mode`, `Refused`, `Checked`), and the trait's `resume_args(mode, conv)`, `resume_check(home, conv, ctx)`, `isolate_args(name)`. Claude's delegate to `resume::args`, `resume::check` and `worktree::args`, which stay the **only** builders of `--resume`, `--fork-session` and `--worktree`.
+- `session.rs`: Resume, Fork and Choose build their argv and run their checks through `SessionManager::resumer(id)`: the tab's adapter if it resumes, else the first that does (a shell's Choose conversation… still opens Claude's picker, as before). An isolated session's flag comes from its adapter's `isolate_args`.
+- `repo/isolate_preflight.rs`: N13's neutral checks (`is_network`, `synced`), moved from `worktree.rs` unchanged; `worktree.rs` imports them, so its tests are untouched. The `.gitignore` consent stays in `worktree.rs`: its rule names Claude's own folder (`.claude/worktrees/`).
+- `tests/parity_agents.rs`, beside `parity_claude.rs` (kept, unchanged): a table of each adapter's flags and the one module that may build each; `--continue`, `--last`, `--all`, `"latest"` and `--session-id` in no code; every adapter in `ADAPTERS` must have a row, and what its `resume_args`/`isolate_args` build at run time must be only its row's flags. A self-test shows the scan catches a `--last`, a `latest` and a stray flag, and skips comments, names and tests.
+- **Mutants (each killed by `parity_agents.rs`; `parity_claude.rs` passed both):** Claude's `resume_args` appending a `--last` assembled at run time (`format!("--{}", "last")`, no literal to scan): `every_adapter_has_its_row_and_builds_only_its_rows_flags`; a `"latest"` literal in `programs.rs`: the source scan.
+- `the_seams_resume_and_isolate_flags_are_exactly_claudes` (adapter.rs) pins the seam's argv to E13's and X7's.
+
 #### Task A5: Capabilities on every surface, and the shared phase fixture
 **Files:** `compose.rs`, `radar/isolate.rs`, `review/mod.rs`, `timeline/store.rs` read `caps`; `kaava-ipc` `FEATURE_AGENTS`, `Agents`, `SessionInfo.agent`; `apps/desktop/src/state/agents.ts` (caps, `detect` by `agent`), `protocol.ts`; `tests/fixtures/agent-phases/claude.json` (from the signals research's cases), read by `agent_phases.rs` and `agents.test.ts`.
 **Tests:** P7, P11; the composer's and Interrupt's matrices unchanged. **1.5 h.**

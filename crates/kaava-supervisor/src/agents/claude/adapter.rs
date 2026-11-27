@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use kaava_ipc::Program;
 
 use crate::{
-    agents::{Adapter, Caps, LeadWords, Launch, Phase, UsageKind, WatchSet, link, tail::RecordParser},
+    agents::{Adapter, Caps, LeadWords, Launch, Phase, ResumeChecked, ResumeCtx, ResumeMode, ResumeRefused, UsageKind, WatchSet, link, tail::RecordParser},
     environment::EnvVars,
     signals::Facts,
 };
@@ -84,6 +84,18 @@ impl Adapter for Claude {
         let folder = transcript.parent().map(Path::to_path_buf);
         let children = folder.as_ref().map(|f| f.join(conv).join("subagents"));
         WatchSet { folder, children }
+    }
+
+    fn resume_args(&self, mode: ResumeMode, conv: &str) -> Option<Vec<String>> {
+        Some(super::resume::args(mode, conv))
+    }
+
+    fn resume_check(&self, home: &Path, conv: Option<&str>, ctx: &ResumeCtx<'_>) -> Result<ResumeChecked, ResumeRefused> {
+        super::resume::check(home, conv, ctx.link_cwd, ctx.start_cwd, ctx.alive)
+    }
+
+    fn isolate_args(&self, name: &str) -> Option<Vec<String>> {
+        Some(super::worktree::args(name))
     }
 }
 
@@ -196,6 +208,17 @@ mod tests {
         assert_eq!(w.folder.as_deref(), Some(home.join(r"projects\C--work").as_path()));
         assert_eq!(w.children.as_deref(), Some(home.join(r"projects\C--work\c1\subagents").as_path()));
         assert_ne!(CLAUDE.watch_set(home, "c2", &t).children, w.children, "another conversation's children");
+    }
+
+    /// The seam's flags are exactly the ones `resume.rs` and `worktree.rs` build (E13, X7).
+    #[test]
+    fn the_seams_resume_and_isolate_flags_are_exactly_claudes() {
+        let id = "475f712f-ca6b-429a-b5e9-acf779222fa9";
+        let argv = |m| CLAUDE.resume_args(m, id).unwrap();
+        assert_eq!(argv(ResumeMode::Resume), ["--resume", id]);
+        assert_eq!(argv(ResumeMode::Fork), ["--resume", id, "--fork-session"]);
+        assert_eq!(argv(ResumeMode::Choose), ["--resume"]);
+        assert_eq!(CLAUDE.isolate_args("kaava-s03-fix").unwrap(), ["--worktree", "kaava-s03-fix"]);
     }
 
     #[test]

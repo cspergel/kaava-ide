@@ -120,6 +120,54 @@ pub trait Adapter: Send + Sync + 'static {
     /// What the Spy may read of conversation `conv` whose transcript is `transcript` (under
     /// `home`): never more.
     fn watch_set(&self, home: &Path, conv: &str, transcript: &Path) -> WatchSet;
+    /// Its arguments to resume conversation `conv` by `mode`, built only in its own `resume.rs`
+    /// (P2's guard, `tests/parity_agents.rs`); `None`: not offered. Never a "continue the last
+    /// one" form.
+    fn resume_args(&self, mode: ResumeMode, conv: &str) -> Option<Vec<String>>;
+    /// The checks before conversation `conv` is resumed (a transcript, no second writer, the
+    /// folder): where to resume it, or why not.
+    fn resume_check(&self, home: &Path, conv: Option<&str>, ctx: &ResumeCtx<'_>) -> Result<ResumeChecked, ResumeRefused>;
+    /// Its own flag for an isolated session named `name`, built only in its own `worktree.rs`
+    /// (AP12); `None`: it has none, and "New isolated session" is not offered.
+    fn isolate_args(&self, name: &str) -> Option<Vec<String>>;
+}
+
+/// What a Resume runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeMode {
+    /// The conversation itself (Claude: `--resume <id>`).
+    Resume,
+    /// A new conversation from it, another writer holding it (Claude: `--resume <id>
+    /// --fork-session`).
+    Fork,
+    /// The agent's own picker, the tab not being linked (Claude: `--resume`).
+    Choose,
+}
+
+/// What a Resume's checks read beyond the agent's folder: the folder the tab's link last named,
+/// its start folder, and whether a process (its pid and creation time) is running.
+pub struct ResumeCtx<'a> {
+    pub link_cwd: Option<&'a str>,
+    pub start_cwd: Option<&'a str>,
+    pub alive: &'a dyn Fn(u32, u64) -> bool,
+}
+
+/// Why a conversation is not resumed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResumeRefused {
+    NotLinked,
+    NoTranscript,
+    /// The process `pid` holds it (alive, its creation time its own).
+    Live { pid: u32 },
+    /// The folder it would resume in is gone.
+    FolderMissing { folder: String },
+}
+
+/// A conversation that may be resumed, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeChecked {
+    pub id: String,
+    pub folder: String,
 }
 
 /// What the Spy may read of one conversation (the plan's §2.2, `Adapter::watch_set`): the one

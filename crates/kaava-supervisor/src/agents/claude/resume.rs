@@ -16,17 +16,11 @@ use std::path::Path;
 
 use super::{locate, pidfile};
 
-/// What a Resume runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    /// `claude --resume <id>`.
-    Resume,
-    /// `claude --resume <id> --fork-session`: a new conversation from this one (another writer
-    /// holds it).
-    Fork,
-    /// `claude --resume`: Claude's own picker (the tab is not linked).
-    Choose,
-}
+/// What a Resume runs, why one is refused, and where it may resume: the neutral types (the
+/// adapters plan, Task A4), by their names here. `Mode::Resume` is `claude --resume <id>`,
+/// `Mode::Fork` `claude --resume <id> --fork-session` (another writer holds it), `Mode::Choose`
+/// `claude --resume`, Claude's own picker (the tab is not linked).
+pub use crate::agents::{ResumeChecked as Checked, ResumeMode as Mode, ResumeRefused as Refused};
 
 /// Claude's arguments for `mode` (`id`: the conversation; unused by [`Mode::Choose`]).
 pub fn args(mode: Mode, id: &str) -> Vec<String> {
@@ -35,24 +29,6 @@ pub fn args(mode: Mode, id: &str) -> Vec<String> {
         Mode::Fork => vec!["--resume".into(), id.into(), "--fork-session".into()],
         Mode::Choose => vec!["--resume".into()],
     }
-}
-
-/// Why a conversation is not resumed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Refused {
-    NotLinked,
-    NoTranscript,
-    /// The process `pid` holds it (alive, its `procStart` its own).
-    Live { pid: u32 },
-    /// The folder it would resume in is gone.
-    FolderMissing { folder: String },
-}
-
-/// A conversation that may be resumed, and where.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Checked {
-    pub id: String,
-    pub folder: String,
 }
 
 /// The checks (see the module docs). `alive(pid, proc_start)`: that process is running.
