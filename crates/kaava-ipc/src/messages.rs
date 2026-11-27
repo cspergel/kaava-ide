@@ -53,9 +53,15 @@ pub struct SessionInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<crate::TabProfile>,
     /// ([`crate::FEATURE_PHONE_START`]) It was started or resumed from a phone: "Started from phone
-    /// (device)". Absent for every other tab (and from an older supervisor).
+    /// (device)". Absent for every other tab (and from an older supervisor). Boxed: rare, and every
+    /// queued message is the size of the largest (the wire is the same).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_from: Option<crate::phone_start::StartedFrom>,
+    pub started_from: Option<Box<crate::phone_start::StartedFrom>>,
+    /// The agent CLI its tab runs, when it is not Claude Code ([`crate::FEATURE_AGENTS`]):
+    /// `"codex"`, with `program` then `shell` (AP14: an old client sees a shell). Absent: Claude
+    /// (`program: claude`), or a shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// An isolated session's worktree ([`SessionInfo::worktree`]), as Claude Code makes it:
@@ -642,6 +648,20 @@ pub enum ClientMsg {
     /// profile's folder variable to it. Answered by [`ServerMsg::ProfileFolderMade`] then
     /// `profiles`, or `profile_refused`.
     ProfileFolder { profile_id: String, template_id: String },
+    // ---- Agent CLIs beside Claude Code (the adapters plan, §4; FEATURE_AGENTS) ----
+    /// Optional ([`crate::FEATURE_AGENTS`]): answered by [`ServerMsg::Agents`].
+    Agents,
+    /// Optional ([`crate::FEATURE_AGENTS`]): a new tab running agent `agent` (an id from
+    /// [`ServerMsg::Agents`]), as [`ClientMsg::Spawn`] (the same size limits and `profile`); the CLI
+    /// starts exactly as typed, with no argument. Answered by [`ServerMsg::Spawned`], or `error`.
+    SpawnAgent {
+        agent: String,
+        cwd: Option<String>,
+        cols: u16,
+        rows: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
     // ---- Push channels and the trigger feed (the phone companion plan, Part 1; crates/kaava-ipc/src/push.rs) ----
     /// Optional ([`crate::FEATURE_TRIGGERS`]): from now on, [`ServerMsg::Trigger`] for each tab's
     /// Done, Needs you (after 60 s) and Failed. Once per connection: a second one is ignored.
@@ -1061,6 +1081,9 @@ pub enum ServerMsg {
     ProfileTemplates { templates: Vec<crate::profiles::ProfileTemplate> },
     /// The reply to [`ClientMsg::ProfileFolder`]: the folder made, now the profile's.
     ProfileFolderMade { profile_id: String, path: String },
+    // ---- Agent CLIs (FEATURE_AGENTS) ----
+    /// The reply to [`ClientMsg::Agents`]: every adapter, in the order they are asked.
+    Agents { list: Vec<crate::AgentInfo> },
     // ---- Push channels and the trigger feed (FEATURE_TRIGGERS, FEATURE_PUSH) ----
     /// After [`ClientMsg::WatchTriggers`]: tab `session_id`'s trigger, at `at` (Unix ms).
     Trigger { session_id: SessionId, kind: crate::push::TriggerKind, at: u64 },

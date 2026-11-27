@@ -1,0 +1,22 @@
+{
+  "agent": "codex",
+  "source": "openai/codex 57b493a648aa44547f5debf6e3344fcd2b2af529, read not run: codex-rs/tui/src/chatwidget/status_surfaces.rs (DEFAULT_TERMINAL_TITLE_ITEMS = activity, thread-name, project-name; TERMINAL_TITLE_SPINNER_FRAMES; TERMINAL_TITLE_ACTION_REQUIRED_PREFIX and _HIDDEN; the spinner only while a task runs), codex-rs/tui/src/bottom_pane/title_setup.rs (one space after the spinner, ' | ' between other items), codex-rs/tui/src/terminal_title.rs (OSC 0). Working while the title starts with a frame, alone or then a space (or '● ' then a frame); waiting while it starts with '[ ! ] Action Required' or '[ . ] Action Required'; otherwise idle; no title: unknown. The cursor is not read. VERIFY WITH H-P1 (no recording yet). Read by tests/agent_phases.rs and apps/desktop/src/state/agents.test.ts: gate P7.",
+  "phases": "working | waiting (the supervisor's NeedsYou) | idle | unknown (the supervisor's None)",
+  "cases": [
+    { "name": "the first frame, then the thread and the project", "title": "⠋ fix-lint | shop", "cursor_hidden": false, "phase": "working" },
+    { "name": "another frame, the cursor hidden", "title": "⠹ fix-lint | shop", "cursor_hidden": true, "phase": "working" },
+    { "name": "the last frame, an unnamed thread", "title": "⠏ shop", "cursor_hidden": false, "phase": "working" },
+    { "name": "the spinner alone", "title": "⠼", "cursor_hidden": false, "phase": "working" },
+    { "name": "the microphone on, a turn running", "title": "● ⠦ shop", "cursor_hidden": false, "phase": "working" },
+    { "name": "an approval", "title": "[ ! ] Action Required | fix-lint | shop", "cursor_hidden": false, "phase": "waiting" },
+    { "name": "an approval, its blink", "title": "[ . ] Action Required | shop", "cursor_hidden": true, "phase": "waiting" },
+    { "name": "idle: the spinner left out", "title": "fix-lint | shop", "cursor_hidden": false, "phase": "idle" },
+    { "name": "idle with the cursor hidden is still idle", "title": "shop", "cursor_hidden": true, "phase": "idle" },
+    { "name": "the microphone alone is no turn", "title": "● shop", "cursor_hidden": false, "phase": "idle" },
+    { "name": "a braille glyph Codex never spins", "title": "⠐ build", "cursor_hidden": false, "phase": "idle" },
+    { "name": "Claude's spinner is not Codex's", "title": "◐ Fix", "cursor_hidden": false, "phase": "idle" },
+    { "name": "a frame with no space", "title": "⠋shop", "cursor_hidden": false, "phase": "idle" },
+    { "name": "a cleared title", "title": "", "cursor_hidden": false, "phase": "idle" },
+    { "name": "nothing said yet", "title": null, "cursor_hidden": false, "phase": "unknown" }
+  ]
+}

@@ -44,7 +44,8 @@ fn session(id: u32, key: &str, at: u64) -> SessionInfo {
         worktree: None,
         held: None,
         profile: None,
-        started_from: Some(StartedFrom { device: "Test phone".into(), at }),
+        started_from: Some(Box::new(StartedFrom { device: "Test phone".into(), at })),
+        agent: None,
     }
 }
 

@@ -1,0 +1,14 @@
+{
+  "client": [
+    { "name": "agents",      "json": { "type": "agents" } },
+    { "name": "spawn_agent", "json": { "type": "spawn_agent", "agent": "codex", "cwd": "C:\\Work\\Shop", "cols": 120, "rows": 30 } },
+    { "name": "spawn_agent_profiled", "json": { "type": "spawn_agent", "agent": "codex", "cwd": null, "cols": 80, "rows": 24, "profile": "default" } }
+  ],
+  "server": [
+    { "name": "agents", "json": { "type": "agents", "list": [
+      { "id": "claude", "label": "Claude Code", "caps": { "link": true, "transcript": true, "children": true, "composer": true, "isolate": true, "resume": true, "fork": true }, "installed": true },
+      { "id": "codex", "label": "Codex CLI", "caps": { "link": true, "transcript": false, "children": false, "composer": false, "isolate": false, "resume": true, "fork": true }, "installed": false }
+    ] } },
+    { "name": "spawned_codex", "json": { "type": "spawned", "session": { "session_id": 3, "title": "S03 · Codex CLI", "program": "shell", "alive": true, "exit_code": null, "cwd": "C:\\Work\\Shop", "agent": "codex" } } }
+  ]
+}

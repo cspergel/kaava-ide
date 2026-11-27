@@ -113,8 +113,7 @@ fn server_messages_have_the_shape_the_frontend_switches_on() {
         save_screen: None,
         worktree: None,
         held: None,
-        profile: None,
-        started_from: None,
+        profile: None, started_from: None, agent: None,
     };
     assert_eq!(
         serde_json::to_value(ServerMsg::Spawned { session: info }).unwrap(),
@@ -131,7 +130,7 @@ fn server_messages_have_the_shape_the_frontend_switches_on() {
 }
 
 fn claude_info() -> SessionInfo {
-    SessionInfo { session_id: 1, title: "S01 · Claude".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None, started_from: None }
+    SessionInfo { session_id: 1, title: "S01 · Claude".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None, started_from: None, agent: None }
 }
 
 #[test]

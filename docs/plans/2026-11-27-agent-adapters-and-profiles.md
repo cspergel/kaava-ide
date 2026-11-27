@@ -639,6 +639,44 @@ As the radar plan (§5): scratch state and agent homes (`KAAVA_TEST=1`, `KAAVA_C
 **Files:** `state/agents.ts` (`CODEX`), the launchers, the rail's lead-only card, the review's wording.
 **Tests:** P7; a Codex tab with no recorded rule is neutral. **0.75 h.**
 
+**As built (C1–C6, lane AP-C), before the recording.** H-P1 has not happened. Everything below comes from Codex's **public source**: openai/codex `57b493a648aa44547f5debf6e3344fcd2b2af529`, read, never run. Each field's file and line is in `crates/kaava-supervisor/tests/fixtures/codex/README.md`, marked "verify with H-P1". The fixtures there are synthetic. The source corrects AC §2.1 in five places:
+- the title's code default is `["activity", "thread-name", "project-name"]`;
+- the shell tool is `exec_command` with a string `cmd`;
+- `apply_patch` is a freeform `custom_tool_call`;
+- rollouts are made only at the first prompt (`deferred_creation`), and recompressed to `.jsonl.zst` after 7 days;
+- new threads may be "paginated", with prompts in `item_completed` `UserMessage` items, not `user_message`.
+
+What was built, by task:
+- **C1, `agents/codex/`:**
+  - `CODEX` is in `ADAPTERS`. On the wire it is `program: shell` with `agent: "codex"` (AP14).
+  - `resolve` takes `KAAVA_CODEX_PATH`, else a `codex.exe` on PATH. npm's `codex.cmd` resolves to **`node <dir>\node_modules\@openai\codex\bin\codex.js`**, not the package's inner `codex.exe`. This departs from §2.3: the JS launcher sets `CODEX_MANAGED_PACKAGE_ROOT` and `CODEX_MANAGED_BY_NPM`, which Codex reads for its install method, so skipping it would start a Codex unlike the one typed in Windows Terminal.
+  - `home` is `KAAVA_CODEX_HOME`, else the tab's non-empty `CODEX_HOME`, else `%USERPROFILE%\.codex`, guarded in tests.
+  - **The phase rule comes from the TUI's own title code.** Working: a spinner frame `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`, alone or then a space. Needs you: `[ ! ] Action Required` or its blink `[ . ]`. Idle: any other title. Unknown: no title. It is the same in `state/agents.ts` (`CODEX`), over the shared `agent-phases/codex.json` (15 cases).
+  - `tests/helpers/fake_codex.rs` is the fake Codex.
+- **C2, the linker:**
+  - The pure matcher is `codex/link.rs`, with K1–K10 in `tests/codex_link.rs`.
+  - The watch is `codex/watch.rs`: one names-only tree notification on `sessions\` (`DirWatch::start_tree_names`), so appends never wake it. It lists only day folders written since the earliest tab's spawn, and reads only new rollouts' first lines.
+  - It departs from "only while pending": the watch lives while any Codex tab is followed, so `/new` relinks a lone tab (K5). Idle still reads and lists nothing (P3's test).
+  - Rollouts that started before a tab's spawn, `exec` and subagent threads are never linked.
+  - Not linked after 120 s at the prompt; a later rollout still links the tab. It is 120 s, not Claude's 10 s, because the rollout comes only with the first prompt.
+- **C3, `codex/records.rs`:** produces `exec_command`, `local_shell` and legacy shell calls; one `FileEdit` per patch file, relative to `session_meta` / `turn_context` `cwd`; results by `call_id`; prompts in either history mode; `compacted`. Over `tests/fixtures/codex/*.rollout` (`tests/codex_records.rs`). **The Spy does not follow rollouts yet** (`caps.transcript` false): `SpyHub` is still Claude's, and its split is the next step.
+- **C4, `codex/resume.rs`:**
+  - It is the only builder of `resume <id>`, `fork <id>` and the bare `resume` (the picker).
+  - Only an id that is a UUID is passed, never a "most recent" flag (`parity_agents.rs`: Codex's row, and words found as built strings).
+  - Codex keeps no pid file. A live Kaava tab linked to the id is the writer (`ResumeCtx::held`); Fork skips that check.
+  - **The worktree flag is not built** (`codex/worktree.rs`, `caps.isolate` false). AP12 waits for H-P1, and `parity_claude.rs`, kept unchanged, allows that literal only in Claude's module.
+  - The composer stays off (`caps.composer` false).
+- **C5, `usage/codex.rs`:** reads `token_count` (tokens; primary and secondary `used_percent`, `window_minutes` and `resets_at` in Unix seconds; `plan_type`) and the newest limits under a home, keyed `codex:<plan>`. **Not wired to the meter yet.**
+- **C6:**
+  - Wire, behind `FEATURE_AGENTS`: `agents` → `agents { list }`, with `installed` from a file check; `spawn_agent { agent, cwd, cols, rows, profile? }`; `SessionInfo.agent`.
+  - A Codex tab's row stores `codex` as its program, so it comes back as Codex's ended tab, never continued as a shell.
+  - Desktop: `CODEX`, `kindOf`, and `offered`, so the menu shows "New Codex session" only when the supervisor says it is installed. The ended-tab Resume and Brief buttons ask `capsOf` (`link`, `transcript`).
+  - Main JS 180.31 / 190 KB.
+
+Two existing assertions changed, both by design:
+- Part A's `adapter("codex").is_none()` ("no second adapter in Part A");
+- the exact feature lists, which gain `agents`.
+
 ### Part D: Gates, docs, hands-on
 
 #### Task D1: Gates, docs and the hands-on round

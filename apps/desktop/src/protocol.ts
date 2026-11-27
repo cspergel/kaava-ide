@@ -133,6 +133,8 @@ export interface SessionInfo {
   held?: boolean;
   /** (FEATURE_PHONE_START) Started or resumed from a phone: "Started from phone (device)". */
   started_from?: { device: string; at: number };
+  /** A non-Claude agent's id (FEATURE_AGENTS): its `program` is then `shell` (AP14). */
+  agent?: string;
 }
 
 /** What there is of a restored session's last screen. */
@@ -183,6 +185,9 @@ export interface StateMsg {
 export type ClientMsg =
   | { type: 'hello'; token: string }
   | { type: 'spawn'; program: Program; cwd: string | null; cols: number; rows: number; profile?: string }
+  // Agent CLIs beside Claude (FEATURE_AGENTS).
+  | { type: 'agents' }
+  | { type: 'spawn_agent'; agent: string; cwd: string | null; cols: number; rows: number }
   | { type: 'list' }
   | { type: 'attach'; session_id: SessionId }
   | { type: 'detach'; session_id: SessionId }
@@ -235,6 +240,7 @@ export type ClientMsg =
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
   | { type: 'spawned'; session: SessionInfo }
+  | { type: 'agents'; list: Array<{ id: string; installed: boolean }> }
   | { type: 'sessions'; sessions: SessionInfo[] }
   | { type: 'attached'; session: SessionInfo; kitty_flags?: number; catch_up?: boolean; cols?: number; rows?: number }
   | { type: 'kitty'; session_id: SessionId; flags: number }
@@ -363,6 +369,7 @@ const REFUSALS: readonly string[] = ['not_linked', 'no_transcript', 'live_here',
 export const msg = {
   hello: (token: string): ClientMsg => ({ type: 'hello', token }),
   spawn: (program: Program, cwd: string | null, cols: number, rows: number, profile?: string): ClientMsg => ({ type: 'spawn', program, cwd, cols, rows, ...(profile ? { profile } : {}) }),
+  spawnAgent: (agent: string, cwd: string | null, cols: number, rows: number): ClientMsg => ({ type: 'spawn_agent', agent, cwd, cols, rows }),
   list: (): ClientMsg => ({ type: 'list' }),
   attach: (session_id: SessionId): ClientMsg => ({ type: 'attach', session_id }),
   detach: (session_id: SessionId): ClientMsg => ({ type: 'detach', session_id }),
@@ -430,7 +437,8 @@ const isSession = (v: unknown): v is SessionInfo =>
   (v.save_screen === undefined || typeof v.save_screen === 'boolean') && (v.held === undefined || typeof v.held === 'boolean') &&
   (v.worktree === undefined || (isObj(v.worktree) && typeof v.worktree.name === 'string' && typeof v.worktree.branch === 'string')) &&
   (v.profile === undefined || (isObj(v.profile) && typeof v.profile.id === 'string' && typeof v.profile.name === 'string')) &&
-  (v.started_from === undefined || (isObj(v.started_from) && typeof v.started_from.device === 'string' && isTime(v.started_from.at)));
+  (v.started_from === undefined || (isObj(v.started_from) && typeof v.started_from.device === 'string' && isTime(v.started_from.at))) &&
+  optText(v.agent);
 /** A placement as the supervisor sends one: whole numbers, a size of at least 1. */
 export const isPlacement = (v: unknown): v is WindowPlacement =>
   isObj(v) && (v.monitor === undefined || typeof v.monitor === 'string') && isI32(v.x) && isI32(v.y) &&
@@ -461,6 +469,8 @@ export function parseServerMsg(text: string): ServerMsg | null {
         : null;
     case 'spawned':
       return isSession(m.session) ? (m as ServerMsg) : null;
+    case 'agents':
+      return Array.isArray(m.list) && m.list.every((a) => isObj(a) && typeof a.id === 'string' && typeof a.installed === 'boolean') ? (m as ServerMsg) : null;
     case 'attached':
       return isSession(m.session) &&
         (m.kitty_flags === undefined || isU8(m.kitty_flags)) &&

@@ -1,0 +1,115 @@
+//! A Codex tab end to end (the adapters plan, Tasks C1, C2, C4, C6), with the fake Codex
+//! (`kaava-test-fake-codex`: no real Codex runs) and a scratch Codex home, through an in-process
+//! supervisor and its wire:
+//! - `agents` lists Codex, installed (its program resolves), with its caps;
+//! - `spawn_agent` starts it with **no argument** (P2), as `program: shell` with `agent: codex`
+//!   (AP14), labelled by its adapter; its own linker is made;
+//! - its first prompt makes its rollout, which links it (K1, live);
+//! - while it runs, its conversation is refused a Resume as held here; once it ended, Resume runs
+//!   exactly `codex resume <id>`, linked from the start, and the old tab is then held by the new;
+//!   Fork runs exactly `codex fork <id>` even while it is held.
+//!
+//! One test: it sets the supervisor's own environment (`KAAVA_CODEX_PATH`, `KAAVA_CODEX_HOME`)
+//! before anything else runs in this binary. Every wait is bounded (the client's own timeout).
+mod common;
+
+use std::{sync::Arc, time::Duration};
+
+use common::{Client, Frame};
+use kaava_ipc::{ClientMsg, LinkState, Program, ResumeMode, ResumeRefusal, ServerMsg, SessionId, SessionInfo};
+use kaava_supervisor::{
+    server::{ServerConfig, serve_with},
+    session::SessionManager,
+};
+use tokio::{net::TcpListener, sync::Notify};
+
+const FAKE: &str = env!("CARGO_BIN_EXE_kaava-test-fake-codex");
+const TOKEN: &str = "secret";
+
+/// Waits (at most 20 s) for tab `id`'s link to be `Linked`: its conversation.
+async fn linked(c: &mut Client, id: SessionId) -> String {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        match tokio::time::timeout_at(deadline, c.next()).await {
+            Ok(Frame::Msg(ServerMsg::Link { session_id, link })) if session_id == id && link.state == LinkState::Linked => return link.conversation_id.unwrap(),
+            Ok(Frame::Output(sid, data)) => c.record(sid, &data),
+            Ok(_) => {}
+            Err(_) => panic!("tab {id} not linked within 20 s; output: {}", c.output(id)),
+        }
+    }
+}
+
+async fn spawned(c: &mut Client) -> SessionInfo {
+    let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    session
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_tab_starts_as_typed_links_by_its_rollout_and_resumes_by_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, bin, work) = (dir.path().join("codex"), dir.path().join("bin"), dir.path().join("work"));
+    for d in [&home, &bin, &work] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let fake = bin.join("codex.exe");
+    std::fs::copy(FAKE, &fake).unwrap();
+    std::fs::write(format!("{}.codex-home", fake.display()), home.to_string_lossy().as_bytes()).unwrap();
+    // SAFETY: the only test in this binary, and nothing else runs yet.
+    unsafe {
+        std::env::set_var("KAAVA_CODEX_PATH", &fake);
+        std::env::set_var("KAAVA_CODEX_HOME", &home);
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    common::bundled_conpty();
+    let manager = Arc::new(SessionManager::new(1 << 20));
+    let _server = tokio::spawn(serve_with(listener, TOKEN.into(), Arc::clone(&manager), Arc::new(Notify::new()), ServerConfig::default()));
+    let mut c = Client::connect(port, TOKEN).await;
+    c.send(&ClientMsg::WatchLinks).await;
+
+    c.send(&ClientMsg::Agents).await;
+    let ServerMsg::Agents { list } = c.expect(|m| matches!(m, ServerMsg::Agents { .. })).await else { unreachable!() };
+    assert_eq!(list.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["claude", "codex"]);
+    let codex = &list[1];
+    assert!(codex.installed, "KAAVA_CODEX_PATH resolves");
+    assert_eq!((codex.label.as_str(), codex.caps.link, codex.caps.resume, codex.caps.composer, codex.caps.isolate), ("Codex CLI", true, true, false, false));
+
+    let cwd = work.to_string_lossy().into_owned();
+    c.send(&ClientMsg::SpawnAgent { agent: "codex".into(), cwd: Some(cwd.clone()), cols: 100, rows: 30, profile: None }).await;
+    let tab = spawned(&mut c).await;
+    assert_eq!((tab.program, tab.agent.as_deref(), tab.title.as_str()), (Program::Shell, Some("codex"), "S01 · Codex CLI"));
+    assert_eq!(manager.linkers(), 1, "Codex's own linker");
+    let a = tab.session_id;
+    c.attach(a).await;
+    c.output_until(a, "fake-codex argv: []").await;
+    c.output_until(a, "fake-codex ready ").await;
+
+    // Its first prompt makes its rollout: linked to that session.
+    c.send(&ClientMsg::Input { session_id: a, data: "prompt fix the lint\r".into() }).await;
+    let conv = linked(&mut c, a).await;
+    assert!(c.output(a).contains(&format!("fake-codex ready {conv}")), "linked to its own session: {}", c.output(a));
+
+    // Held while it runs.
+    c.send(&ClientMsg::ResumeCheck { session_id: a }).await;
+    let m = c.expect(|m| matches!(m, ServerMsg::ResumeRefused { .. } | ServerMsg::ResumeReady { .. })).await;
+    assert!(matches!(m, ServerMsg::ResumeRefused { reason: ResumeRefusal::LiveHere, live_session: Some(s), .. } if s == a), "{m:?}");
+
+    // Ended: resumed by its id, exactly.
+    c.send(&ClientMsg::Input { session_id: a, data: "exit\r".into() }).await;
+    c.expect(|m| matches!(m, ServerMsg::Exited { session_id, .. } if *session_id == a)).await;
+    c.send(&ClientMsg::ResumeAgent { session_id: a, mode: ResumeMode::Resume, folder: None, profile: None }).await;
+    let ServerMsg::Resumed { session: b, .. } = c.expect(|m| matches!(m, ServerMsg::Resumed { .. })).await else { unreachable!() };
+    assert_eq!(b.agent.as_deref(), Some("codex"));
+    c.attach(b.session_id).await;
+    c.output_until(b.session_id, &format!("fake-codex argv: [\"resume\", \"{conv}\"]")).await;
+    c.send(&ClientMsg::ResumeCheck { session_id: a }).await;
+    let m = c.expect(|m| matches!(m, ServerMsg::ResumeRefused { .. } | ServerMsg::ResumeReady { .. })).await;
+    assert!(matches!(m, ServerMsg::ResumeRefused { reason: ResumeRefusal::LiveHere, live_session: Some(s), .. } if s == b.session_id), "the resumed tab holds it: {m:?}");
+
+    // Fork, though it is held: a new session from it.
+    c.send(&ClientMsg::ResumeAgent { session_id: a, mode: ResumeMode::Fork, folder: None, profile: None }).await;
+    let ServerMsg::Resumed { session: f, .. } = c.expect(|m| matches!(m, ServerMsg::Resumed { .. })).await else { unreachable!() };
+    c.attach(f.session_id).await;
+    c.output_until(f.session_id, &format!("fake-codex argv: [\"fork\", \"{conv}\"]")).await;
+    manager.kill_all();
+}

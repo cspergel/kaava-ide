@@ -29,7 +29,7 @@ pub type AtPrompt = Box<dyn Fn(SessionId) -> bool + Send + Sync>;
 pub type OnStatus = Box<dyn Fn(SessionId, Option<String>, Option<String>) + Send + Sync>;
 
 /// A tab's process, as its linker follows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabProcess {
     pub id: SessionId,
     pub pid: u32,
@@ -37,6 +37,8 @@ pub struct TabProcess {
     pub proc_start: u64,
     /// When the tab was started (its link's timeout counts from it).
     pub spawned: Instant,
+    /// The folder it was started in (Codex's linker matches a rollout's `cwd` to it).
+    pub cwd: Option<String>,
 }
 
 /// An adapter's linker (see the module docs): its own thread and watches, made only while a tab
