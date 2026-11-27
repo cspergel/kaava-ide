@@ -103,6 +103,19 @@ fn main() {
     println!("fake-claude argv: {:?}", args);
     println!("fake-claude env: {:016x}", h.finish());
     println!("fake-claude cwd: {cwd}|");
+    // Sidecar `<exe>.env-dump` (the adapters plan, P5): its lines name variables; each is printed
+    // with its value (or as unset), as a CLI printing its environment would, and every name it got.
+    if let Ok(names) = std::fs::read_to_string(format!("{}.env-dump", exe.display())) {
+        let mut all: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        all.sort_by_key(|k| k.to_ascii_lowercase());
+        println!("fake-claude env-names: {}", all.join(","));
+        for name in names.lines().map(str::trim).filter(|n| !n.is_empty()) {
+            match env.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
+                Some((_, v)) => println!("fake-claude env-var {name}={v}|"),
+                None => println!("fake-claude env-var {name} unset|"),
+            }
+        }
+    }
     println!("fake-claude ready {id}");
     std::io::stdout().flush().unwrap();
     let mut status = "idle".to_string();
@@ -113,6 +126,15 @@ fn main() {
         let words: Vec<&str> = line.split_whitespace().collect();
         let t = Transcript { claude: &claude, cwd: &cwd, id: &id };
         match words.as_slice() {
+            // The agent printing a variable of its environment into its own transcript (the
+            // adapters plan, AP11: Kaava's brief of it must not keep a key).
+            ["say-env", name] => {
+                let value = std::env::var(name).unwrap_or_default();
+                t.lead(&assistant(&id, &cwd, false, None, &serde_json::json!({"type": "text", "text": format!("the token is {value}")})));
+                println!("fake-claude said-env");
+                std::io::stdout().flush().unwrap();
+                continue;
+            }
             ["agent", agent, desc @ ..] => {
                 let desc = desc.join(" ");
                 let tid = format!("toolu_{agent}");
@@ -176,6 +198,14 @@ fn main() {
                     println!("fake-claude later {state}");
                     std::io::stdout().flush().unwrap();
                 });
+                continue;
+            }
+            // A Remote Control link drawn on the screen as Claude Code draws it, an OSC 8 hyperlink
+            // (the phone companion plan, CP13). The fake never turns anything on: it only prints.
+            ["remote-link", url] => {
+                print!("\x1b]8;id=rc;{url}\x1b\\Continue in the Claude app\x1b]8;;\x1b\\\r\n");
+                println!("fake-claude remote-link");
+                std::io::stdout().flush().unwrap();
                 continue;
             }
             ["blob"] => {

@@ -1,0 +1,26 @@
+/* The project binders' UI chunk (binders/BinderUi.tsx), adopted on first use (ui/adopt-css.ts).
+   Tokens only; no motion (K11). The row's chevron and indent are the main CSS's (ui/shell.css). */
+.bnd-lines { list-style: none; margin: 0 0 var(--k-space-1); padding: 0 0 0 30px; display: grid; gap: 2px; font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
+.bnd-line { display: flex; align-items: center; gap: var(--k-space-2); min-height: 20px; white-space: nowrap; overflow: hidden; }
+.bnd-line .nm { overflow: hidden; text-overflow: ellipsis; color: var(--k-text-primary); }
+.bnd-wt { padding-left: var(--k-space-3); }
+.bnd-wt .nm { color: var(--k-text-secondary); }
+.bnd-tab { display: inline-flex; align-items: center; gap: 2px; }
+.bnd-tab .st { width: 8px; height: 8px; }
+.bnd-sub { display: grid; padding-left: var(--k-space-4); }
+.bnd-sub [aria-disabled="true"] { color: var(--k-text-muted); cursor: default; }
+.bnd-rename { padding: var(--k-space-1) var(--k-space-3); }
+.bnd-rename input { width: 100%; }
+.bnd-refused { display: grid; gap: var(--k-space-2); padding: var(--k-space-2) var(--k-space-3); color: var(--k-status-error); font-size: var(--k-fs-xs); }
+.bnd-refused .row, .bnd-all .row { display: flex; gap: var(--k-space-2); }
+.bnd-all { width: min(420px, calc(100vw - 32px)); padding: var(--k-space-3); }
+.bnd-all h2 { margin: 0 0 var(--k-space-2); font-size: inherit; }
+.bnd-all ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--k-space-2); }
+.bnd-all-row { display: flex; align-items: center; gap: var(--k-space-3); }
+.bnd-all-txt { flex: 1; min-width: 0; display: grid; }
+.bnd-all-txt .hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bnd-close { width: min(380px, calc(100vw - 32px)); padding: var(--k-space-3); display: grid; gap: var(--k-space-2); }
+.bnd-close h2 { margin: 0; font-size: inherit; }
+.bnd-close p { margin: 0; }
+.bnd-close .row { display: flex; flex-wrap: wrap; gap: var(--k-space-2); }
+.bnd-running { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--k-space-1); }

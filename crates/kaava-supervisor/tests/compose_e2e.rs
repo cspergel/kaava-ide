@@ -87,7 +87,7 @@ async fn compose(c: &mut Client, id: &str, to: &[SessionId], text: &str, hold: b
 
 /// A new Claude tab, attached, its fake ready.
 async fn spawn_claude(c: &mut Client, work: &std::path::Path) -> SessionId {
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(work.to_string_lossy().into_owned()), cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(work.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     c.attach(session.session_id).await;
     session.session_id
@@ -115,7 +115,7 @@ async fn the_composer_types_exactly_the_text_and_only_when_typing_is_safe() {
     let manager = Arc::new(SessionManager::new(1 << 20));
     let _server = tokio::spawn(serve_with(listener, TOKEN.into(), Arc::clone(&manager), Arc::new(Notify::new()), ServerConfig::default()));
     let mut c = Client::connect_raw(port).await;
-    c.send(&ClientMsg::Hello { token: TOKEN.into() }).await;
+    c.send(&ClientMsg::Hello { token: TOKEN.into(), role: None }).await;
     let ServerMsg::Welcome { features, .. } = c.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await else { unreachable!() };
     assert!(features.iter().any(|f| f == FEATURE_COMPOSE), "{features:?}");
     c.send(&ClientMsg::WatchSignals).await;

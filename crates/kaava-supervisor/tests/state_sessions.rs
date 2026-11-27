@@ -66,7 +66,7 @@ fn wait_exit(child: &mut Child) {
 /// A connection, and the features its welcome listed.
 async fn connect(ep: &Endpoint) -> (Client, Vec<String>) {
     let mut c = Client::connect_raw(ep.port).await;
-    c.send(&ClientMsg::Hello { token: ep.token.clone() }).await;
+    c.send(&ClientMsg::Hello { token: ep.token.clone(), role: None }).await;
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { features, .. }) => (c, features),
         other => panic!("expected welcome, got {other:?}"),
@@ -92,7 +92,7 @@ async fn list(c: &mut Client) -> Vec<SessionInfo> {
 }
 
 async fn spawn_shell(c: &mut Client) -> SessionInfo {
-    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 100, rows: 30, profile: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     session
 }

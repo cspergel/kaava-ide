@@ -53,6 +53,16 @@ pub const MIGRATIONS: &[&str] = &[
     // The quota forecaster's usage counts (its plan, Task 2): file 0006, step 5. The files are
     // applied in their numbers' order (0004 was never taken; neither had shipped when ordered).
     include_str!("migrations/0006_usage.sql"),
+    // Project binders (their plan, Task 1): file 0007, step 6.
+    include_str!("migrations/0007_binders.sql"),
+    // Launch profiles (the adapters plan, Task B1): file 0008, step 7.
+    include_str!("migrations/0008_profiles.sql"),
+    // The key store (the adapters plan, Task B2): file 0009, step 8.
+    include_str!("migrations/0009_secrets.sql"),
+    // Push channels (the phone companion plan, Part 1): file 0010, step 9.
+    include_str!("migrations/0010_push.sql"),
+    // The Remote Control link (the phone companion plan, Task 4): file 0011, step 10.
+    include_str!("migrations/0011_remote_link.sql"),
 ];
 
 /// The schema version this code writes.
@@ -143,6 +153,11 @@ impl Db {
         opened.version = user_version(&conn)?;
         opened.created = creating;
         conn.execute("DELETE FROM settings WHERE key = ?1", [CLEAN]).context("clear the clean-shutdown mark")?;
+        // Project binders (their plan, Task 1): the first open after migration 0007 fills them from
+        // the projects, once. A failure leaves its mark for the next open, and this one goes on.
+        if let Err(e) = crate::binders::store::fill_pending(&mut conn, now) {
+            eprintln!("state.db: could not fill the binders from the projects: {e:#}");
+        }
         let has_keys = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'keys'", [], |r| r.get::<_, u32>(0))? == 1;
         let keys = if has_keys { Some(Keys::load(&conn, wrap)?) } else { None };
         Ok((Db { conn, path: path.to_path_buf(), read_only: false, clock, keys }, opened))
@@ -167,6 +182,11 @@ impl Db {
         (self.clock)()
     }
 
+    /// What wraps keys (`None`: a read-only file): the key store's too (`state::secrets`).
+    pub fn wrap(&self) -> Option<Arc<dyn Wrap>> {
+        self.keys.as_ref().map(|k| Arc::clone(k.wrap()))
+    }
+
     /// The day keys (`None`: a read-only file).
     pub fn keys(&self) -> Option<&Keys> {
         self.keys.as_ref()
@@ -184,6 +204,10 @@ impl Db {
     /// Seals `plain` as a record of `kind` and `format` for the session `session_uuid`, under
     /// today's key (made, wrapped and stored if this is the day's first seal).
     pub fn seal(&mut self, kind: Kind, format: u32, session_uuid: &str, plain: &[u8]) -> Result<Sealed> {
+        // Live tabs' keys never reach a sealed record (AP11: a title, a command line, a brief, a
+        // label; screens and frames are masked before they are compressed).
+        let plain = super::redact::global().scrub(plain);
+        let plain = &plain[..];
         let now = self.now_ms();
         let day = keys::local_day(now);
         let keys = self.keys.as_mut().ok_or_else(|| anyhow!("state.db is read-only: nothing is sealed"))?;
@@ -384,9 +408,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut db, opened) = open(dir.path());
         assert_eq!(opened, Opened { created: true, version: LATEST, migrated_from: Some(0), ..Opened::default() });
-        // 2: the timeline; 3: the review marks; 4: the plan versions (0005); 5: the usage counts (0006).
-        assert_eq!(LATEST, 5);
-        assert_eq!(pragma::<u32>(&mut db, "user_version"), 5);
+        // 2: the timeline; 3: the review marks; 4: the plan versions (0005); 5: the usage counts (0006);
+        // 6: the project binders (0007); 7: the launch profiles (0008); 8: the key store (0009);
+        // 9: push channels (0010); 10: the Remote Control link (0011).
+        assert_eq!(LATEST, 10);
+        assert_eq!(pragma::<u32>(&mut db, "user_version"), 10);
         assert_eq!(pragma::<String>(&mut db, "journal_mode"), "wal");
         assert_eq!(pragma::<i64>(&mut db, "secure_delete"), 1, "deleted rows must be zeroed");
         assert_eq!(pragma::<i64>(&mut db, "auto_vacuum"), 2, "incremental");
@@ -397,7 +423,7 @@ mod tests {
         let tables: Vec<String> =
             db.conn().prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         // sqlite_sequence: SQLite's own, for keys' AUTOINCREMENT (a key id is never reused).
-        assert_eq!(tables, ["agent_links", "keys", "layouts", "plan_versions", "projects", "reviews", "sessions", "settings", "snapshots", "sqlite_sequence", "tabs", "timeline_frames", "timeline_git", "usage_buckets", "usage_events", "usage_files", "usage_kaava", "windows"]);
+        assert_eq!(tables, ["agent_links", "binder_roots", "binders", "keys", "layouts", "plan_versions", "profiles", "project_profiles", "projects", "push_channels", "reviews", "secrets", "sessions", "settings", "snapshots", "sqlite_sequence", "tabs", "timeline_frames", "timeline_git", "usage_buckets", "usage_events", "usage_files", "usage_kaava", "windows"]);
     }
 
     #[test]

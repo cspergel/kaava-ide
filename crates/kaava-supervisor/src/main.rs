@@ -59,6 +59,10 @@ fn main() -> Result<()> {
         state::guard::check_local(&state_dir)?;
     }
     std::fs::create_dir_all(&state_dir).with_context(|| format!("create {}", state_dir.display()))?;
+    // The log (`supervisor.log`, this process's stderr) through the redactor: a live tab's key is
+    // masked in any line before it is written (the adapters plan, AP11). Dropped last, after the
+    // runtime, so the last lines are written.
+    let _log = if matches!(cmd, Cmd::Run) { state::redact::LogFilter::install() } else { None };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let result = match cmd {
         Cmd::Run => runtime.block_on(run(&state_dir)),
@@ -135,10 +139,12 @@ async fn run(state_dir: &Path) -> Result<()> {
         Some(kaava_supervisor::usage::statusline::dir(state_dir)),
         store.clone(),
     ));
+    // The phone companion's bridge, beside this executable: started only while Phone is on.
+    let config = server::ServerConfig { bridge: kaava_supervisor::bridge_host::BridgeConfig::beside_me(state_dir.to_path_buf()).ok(), ..server::ServerConfig::default() };
     // The endpoint keeper runs alongside `serve` in this task and is dropped when `serve` returns
     // (never mid-write: its writes do not await), so it cannot bring the file back after removal.
     let result = tokio::select! {
-        result = server::serve(listener, token.into(), Arc::clone(&manager), shutdown) => result,
+        result = server::serve_with(listener, token.into(), Arc::clone(&manager), shutdown, config) => result,
         never = keep_endpoint(state_dir, &ep) => match never {},
     };
     endpoint::remove_if_owned(state_dir, pid);
@@ -172,7 +178,7 @@ async fn keep_endpoint(state_dir: &Path, ep: &Endpoint) -> Infallible {
     let changed = Arc::new(Notify::new());
     let wake = Arc::clone(&changed);
     // `notify_one` stores a permit: a change that comes before the wait below is not missed.
-    let watch = match DirWatch::start(state_dir, ENDPOINT_FALLBACK, ENDPOINT_CHECK, move || wake.notify_one()) {
+    let watch = match DirWatch::start_named("dir-watch-endpoint", state_dir, ENDPOINT_FALLBACK, ENDPOINT_CHECK, move || wake.notify_one()) {
         Ok(watch) => Some(watch),
         Err(e) => {
             eprintln!("cannot watch {} for changes ({e}); checking the endpoint file every {ENDPOINT_CHECK:?}", state_dir.display());
@@ -225,7 +231,7 @@ async fn stop(state_dir: &Path) -> Result<()> {
     // The handshake is bounded too: a listener that never answers must not hang `stop`.
     let hello = tokio::time::timeout(HELLO_WAIT, async {
         let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{}", ep.port)).await.context("connect to the supervisor")?;
-        ws.send(Message::Text(serde_json::to_string(&ClientMsg::Hello { token: ep.token.clone() })?.into())).await?;
+        ws.send(Message::Text(serde_json::to_string(&ClientMsg::Hello { token: ep.token.clone(), role: None })?.into())).await?;
         while let Some(frame) = ws.next().await {
             if let Message::Text(t) = frame? {
                 let welcomed = matches!(serde_json::from_str(t.as_str()), Ok(ServerMsg::Welcome { .. }));

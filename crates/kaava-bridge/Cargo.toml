@@ -1,0 +1,46 @@
+[package]
+name = "kaava-bridge"
+version.workspace = true
+edition.workspace = true
+# GPLv3, as the app (docs/plans/2026-11-27-phone-companion.md, CP14).
+license = "GPL-3.0-or-later"
+
+# The phone companion's PC side (the plan's §2.9, Task 5): started by the supervisor only while
+# Phone is on. Its crates were in the lock (hyper, hyper-util, http-body-util came with reqwest;
+# tokio-tungstenite is the supervisor's own), but for `httpdate` (MIT or Apache-2.0), which hyper's
+# `server` feature brings. Measured in the plan's "Task 5 as built".
+[[bin]]
+name = "kaava-bridge"
+path = "src/main.rs"
+
+[features]
+# The plaintext channel, for the bridge's own end-to-end tests only (Task 6's encrypted channel
+# isn't built yet). Compiled only with this feature AND debug assertions: a release build has no
+# such code, and refuses `--channel plaintext-test` (tests/release_refuses_plaintext.rs).
+test-plaintext = []
+
+[dependencies]
+kaava-ipc = { path = "../kaava-ipc" }
+anyhow.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# io-std: its stdin, whose end is the supervisor's stop.
+tokio = { workspace = true, features = ["io-std", "io-util"] }
+tokio-tungstenite.workspace = true
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+# The suspend and resume notices (PowerRegisterSuspendResumeNotification): a callback, no thread.
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Power", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+# Its own tests run the bridge with the test-only plaintext channel.
+kaava-bridge = { path = ".", features = ["test-plaintext"] }
+# A real supervisor, in process, for the end-to-end tests.
+kaava-supervisor = { path = "../kaava-supervisor" }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util", "process", "io-util"] }

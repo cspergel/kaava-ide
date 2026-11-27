@@ -100,7 +100,7 @@ impl World {
 
 async fn connect(ep: &Endpoint) -> Client {
     let mut c = Client::connect_raw(ep.port).await;
-    c.send(&ClientMsg::Hello { token: ep.token.clone() }).await;
+    c.send(&ClientMsg::Hello { token: ep.token.clone(), role: None }).await;
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { features, .. }) => assert!(features.iter().any(|f| f == FEATURE_WORKTREE), "{features:?}"),
         other => panic!("expected welcome, got {other:?}"),
@@ -125,7 +125,7 @@ async fn line_after(c: &mut Client, id: SessionId, prefix: &str) -> String {
 /// repository's `.gitignore` (the `worktree_ignore` right after its `spawned`, or the reply to a
 /// `list` sent after it: nothing in between).
 async fn isolated(c: &mut Client, cwd: &Path, name: Option<&str>) -> (SessionInfo, Option<String>) {
-    c.send(&ClientMsg::SpawnIsolated { cwd: cwd.to_string_lossy().into_owned(), name: name.map(str::to_owned), cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::SpawnIsolated { cwd: cwd.to_string_lossy().into_owned(), name: name.map(str::to_owned), cols: 100, rows: 30, profile: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     c.send(&ClientMsg::List).await;
     let ask = match c.expect(|m| matches!(m, ServerMsg::WorktreeIgnore { .. } | ServerMsg::Sessions { .. })).await {
@@ -156,7 +156,7 @@ async fn an_isolated_session_runs_exactly_claude_worktree_name_and_asks_about_th
     std::fs::create_dir_all(&sub).unwrap();
 
     // A plain Claude tab first: its argv and environment, to compare with.
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(app.to_string_lossy().into_owned()), cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(app.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
     let ServerMsg::Spawned { session: plain } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     c.attach(plain.session_id).await;
     let env = line_after(&mut c, plain.session_id, "fake-claude env: ").await;
@@ -190,7 +190,7 @@ async fn an_isolated_session_runs_exactly_claude_worktree_name_and_asks_about_th
     // A folder in no repository: refused by name, nothing started.
     let plain_dir = w.work.join("not-a-repo");
     std::fs::create_dir_all(&plain_dir).unwrap();
-    c.send(&ClientMsg::SpawnIsolated { cwd: plain_dir.to_string_lossy().into_owned(), name: None, cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::SpawnIsolated { cwd: plain_dir.to_string_lossy().into_owned(), name: None, cols: 100, rows: 30, profile: None }).await;
     let err = c.expect_error().await;
     assert!(err.contains("not isolated") && err.contains("no git repository"), "{err}");
     c.send(&ClientMsg::List).await;

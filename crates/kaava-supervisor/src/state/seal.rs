@@ -51,6 +51,8 @@ pub enum Kind {
     GitPoint = 7,
     /// A version of a project's plan file (the controller plan, M1.5).
     PlanVersion = 8,
+    /// A session's Remote Control link (the phone companion plan, CP13; remote_link.rs).
+    RemoteLink = 9,
 }
 
 /// A sealed record and the id of the key it is sealed under.

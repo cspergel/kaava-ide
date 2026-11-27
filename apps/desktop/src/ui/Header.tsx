@@ -1,14 +1,14 @@
 // The header row (breadcrumb: project ▾ / session, and at the right the status pill and Customize),
 // the top bar (brand, the Terminal view, the theme button, the bell and the caption buttons: the
-// window's own title bar), and the project menu the breadcrumb opens.
+// window's own title bar). The project menu the breadcrumb opens is the binders' UI chunk's
+// (binders/BinderUi.tsx).
 import type { JSX } from 'preact';
-import type { Actions, Rect, Store } from '../state/store';
+import type { Actions, Store } from '../state/store';
 import { Bell, StatusPill } from './Alerts';
 import { CaptionButtons } from './Caption';
 import { CustomizeButton, ThemeButton } from './Customize';
 import { Icon } from './icons';
-import { Popover, rectOf, type CloseReason } from './Popover';
-import { Glyph } from './StateBadge';
+import { rectOf } from './Popover';
 import { chipFacts, chipWords } from '../plan';
 
 interface Props {
@@ -51,6 +51,7 @@ export function Header(props: Props): JSX.Element {
   const { store } = props;
   const project = store.projects.value.find((p) => p.key === store.current.value);
   const session = store.sessions.value.find((s) => s.id === store.shown.value);
+  const root = session && store.binders.value?.root(session.id, session.folder);
   const open = store.overlay.value?.kind === 'projects';
   return (
     <>
@@ -71,6 +72,8 @@ export function Header(props: Props): JSX.Element {
         </button>
         {session && (
           <span class="path">
+            {/* A binder's other folder ("Shop ▾ / web"): the tab shown is not in its primary one. */}
+            {root && <span class="slash">/ {root}</span>}
             <span class="slash">/</span>
             <span>{session.title}</span>
           </span>
@@ -109,35 +112,5 @@ export function PlanChip({ store }: Props): JSX.Element | null {
     <button type="button" class="btn btn-ghost" data-plan-chip="" title={`Build Map: phase ${facts.phase} of ${facts.phases}, ${facts.name}; ${facts.done} of ${facts.tasks} tasks done`} onClick={open}>
       {chipWords(facts)}
     </button>
-  );
-}
-
-/** The breadcrumb's ▾: every shown project, with its state, to switch to. */
-export function ProjectMenu({ store, actions, anchor, onClose }: Props & { anchor: Rect; onClose: (r: CloseReason) => void }): JSX.Element {
-  const rows = new Map(store.status.value.rows.map((r) => [r.project, r]));
-  return (
-    <Popover anchor={anchor} role="menu" label="Projects" class="menu" trigger="projects" onClose={onClose}>
-      {store.projects.value.map((p) => {
-        const row = rows.get(p.key);
-        return (
-          <button
-            type="button"
-            role="menuitemradio"
-            aria-checked={p.key === store.current.value}
-            class="menu-row"
-            key={p.key}
-            data-autofocus={p.key === store.current.value ? '' : undefined}
-            onClick={() => {
-              onClose('done');
-              actions.openProject(p.key);
-            }}
-          >
-            <Glyph state={row?.state ?? 'idle'} />
-            <span class="lbl">{p.name}</span>
-            <span class="hint">{row?.counts ?? 'Idle'}</span>
-          </button>
-        );
-      })}
-    </Popover>
   );
 }

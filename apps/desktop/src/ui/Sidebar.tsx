@@ -8,12 +8,15 @@ import type { Actions, Store } from '../state/store';
 import { Icon } from './icons';
 import { rectOf } from './Popover';
 import { ProjectRow } from './ProjectRow';
+import { Part, bindersChunk } from '../binders/lazy';
+
 
 export function Sidebar({ store, actions }: { store: Store; actions: Actions }): JSX.Element {
   const current = store.current.value;
   const collapsed = store.collapsed.value;
   const rows = new Map(store.status.value.rows.map((r) => [r.project, r]));
   const open = store.overlay.value?.kind === 'pathbox';
+  const b = store.binders.value;
   return (
     <>
       <div class="side-head">
@@ -32,13 +35,28 @@ export function Sidebar({ store, actions }: { store: Store; actions: Actions }):
           <Icon name="plus" />
         </button>
       </div>
-      <ul class="projects">
+      {/* Project binders: a row's menu on a right-click, a tab dropped on a row moves there (PB3 rule 1). */}
+      <ul class="projects" onContextMenu={bindersChunk?.rowMenu} onDragOver={bindersChunk?.rowDrag} onDrop={bindersChunk?.rowDrop}>
         {store.projects.value.map((p) => (
           <li key={p.key}>
-            <ProjectRow project={p} view={rows.get(p.key)} current={p.key === current} collapsed={collapsed} onOpen={() => actions.openProject(p.key)} />
+            <ProjectRow project={p} view={rows.get(p.key)} current={p.key === current} collapsed={collapsed} onOpen={() => actions.openProject(p.key)} folders={b?.folders.get(p.key)} />
+            {/* The chevron only when something is under the row (PB9); its lines when expanded. */}
+            {b?.nested(p.key) && !collapsed && (
+              <>
+                <button type="button" class="icon-btn proj-chev" aria-expanded={b.expanded.has(p.key)} aria-label={`${p.name}: its folders`} onClick={() => bindersChunk?.toggle(p.key)}>
+                  <Icon name="chevDown" />
+                </button>
+                {b.expanded.has(p.key) && <Part n="Lines" store={store} project={p.key} />}
+              </>
+            )}
           </li>
         ))}
       </ul>
+      {b && !collapsed && (
+        <button type="button" class="btn btn-ghost" data-opens="all-projects" onClick={(e) => (store.overlay.value = { kind: 'part', part: 'AllProjects', anchor: rectOf(e.currentTarget) })}>
+          All projects…{b.closed > 0 && ` (${b.closed} closed)`}
+        </button>
+      )}
       {/* Mission Control (the controller plan, M1.7): the destination row, while the supervisor
           reads plans. Existing button classes only: the main CSS gains nothing. */}
       {store.plans.on.value && (

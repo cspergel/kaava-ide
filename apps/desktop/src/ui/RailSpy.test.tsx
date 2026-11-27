@@ -6,7 +6,8 @@
 // again; a row opens its detail over the rail only. From a real store and status model.
 import { batch } from '@preact/signals';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { childrenOf, leadOf, sameLead, spyPlace, type SpyChild, type SpyInfo } from '../spy';
+import { spyPlace, type SpyChild, type SpyInfo } from '../spy';
+import { childrenOf, leadOf, sameLead } from '../spyFeed';
 import { mount } from '../testing/render';
 import { waiting, working, world, type World } from '../testing/status-world';
 import { Rail, railCounters } from './Rail';

@@ -31,7 +31,8 @@ use std::{
 
 use kaava_ipc::{ReceiptState, ServerMsg, SessionId};
 
-use super::{clock, tail::Prompt};
+use super::clock;
+use crate::agents::record::Prompt;
 use crate::backlog::Backlog;
 
 /// A message not seen in its session's transcript this long after it was typed is `not_seen`.

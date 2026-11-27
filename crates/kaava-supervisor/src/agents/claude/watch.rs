@@ -15,22 +15,22 @@ use std::{
 };
 
 use super::{
-    link::{Change, Link},
+    link::Link,
     pid_file_name,
     pidfile::{self, Read},
 };
 use crate::dir_watch::DirWatch;
+// What the tests below name from this file (a link's change is `agents::link`'s now).
+#[cfg(test)]
+use super::link::Change;
 
 pub type SessionId = u32;
 
-/// Told each change of a tab's link (outside the watch's lock).
-pub type Report = Box<dyn Fn(SessionId, Change) + Send + Sync>;
-/// Whether a tab's terminal shows Claude at its prompt (the cursor shown, a title set).
-pub type AtPrompt = Box<dyn Fn(SessionId) -> bool + Send + Sync>;
-/// Told what each accepted read of a tab's pid file says it waits for (its `waitingFor` while its
-/// `status` is `waiting`), or nothing, and its `status` itself (`busy`, `idle`, `waiting`): the
-/// Spy's and the collision radar's (outside the watch's lock).
-pub type OnStatus = Box<dyn Fn(SessionId, Option<String>, Option<String>) + Send + Sync>;
+/// The hooks' types are the neutral linker's (`agents::link`, Task A3): `Report` is told each
+/// change of a tab's link, `AtPrompt` whether its terminal shows Claude at its prompt, and
+/// `OnStatus` what each accepted read of its pid file says it waits for (its `waitingFor` while
+/// its `status` is `waiting`) and its `status` itself (`busy`, `idle`, `waiting`).
+pub use crate::agents::link::{AtPrompt, OnStatus, Report};
 
 /// A notification that never comes (a network path) is made up for this often.
 const FALLBACK: Duration = Duration::from_secs(30);
@@ -81,7 +81,7 @@ impl PidWatch {
         let mut st = self.state.lock().unwrap();
         if !st.watches.contains_key(&dir) {
             let me = Arc::downgrade(self);
-            if let Ok(w) = DirWatch::start(&dir, FALLBACK, POLL, move || notify(&me)) {
+            if let Ok(w) = DirWatch::start_named("dir-watch-link", &dir, FALLBACK, POLL, move || notify(&me)) {
                 st.watches.insert(dir.clone(), w);
             }
         }
@@ -217,6 +217,35 @@ impl PidWatch {
                 None => self.wake.wait(st).unwrap(),
             };
         }
+    }
+}
+
+/// The pid-file watch as Claude's [`crate::agents::link::Linker`] (the adapters plan, Task A3): a
+/// tab is followed by its process's id and creation time, pending, or linked from the start for a
+/// Resume (L7).
+impl crate::agents::link::Linker for Arc<PidWatch> {
+    fn track(&self, tab: crate::agents::link::TabProcess, home: &Path, known: Option<(String, Option<String>)>) {
+        let link = match known {
+            Some((conv, cwd)) => Link::linked(tab.pid, tab.proc_start, tab.spawned, conv, cwd),
+            None => Link::new(tab.pid, tab.proc_start, tab.spawned),
+        };
+        PidWatch::track(self, tab.id, home, link);
+    }
+
+    fn untrack(&self, id: SessionId) {
+        PidWatch::untrack(self, id);
+    }
+
+    fn on_status(&self, f: OnStatus) {
+        PidWatch::on_status(self, f);
+    }
+
+    fn reads(&self) -> u64 {
+        PidWatch::reads(self)
+    }
+
+    fn stop(&self) {
+        PidWatch::stop(self);
     }
 }
 

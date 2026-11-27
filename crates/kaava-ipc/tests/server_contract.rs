@@ -9,7 +9,7 @@ fn entries(raw: &str) -> Vec<Value> {
 }
 
 fn info(session_id: u32, title: &str, program: Program, alive: bool, exit_code: Option<u32>) -> SessionInfo {
-    SessionInfo { session_id, title: title.into(), program, alive, exit_code, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None }
+    SessionInfo { session_id, title: title.into(), program, alive, exit_code, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None }
 }
 
 const KEY_1: &str = "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab";
@@ -218,6 +218,26 @@ fn server_messages_match_shared_fixture_in_both_directions() {
     // So have the timelines' switches (tests/timeline_keeps_contract.rs).
     let keeps: Value = serde_json::from_str(include_str!("../fixtures/timeline_keeps_msgs.json")).unwrap();
     for e in keeps["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
+    // So have the project binders' (tests/binders_contract.rs).
+    let binders: Value = serde_json::from_str(include_str!("../fixtures/binders_msgs.json")).unwrap();
+    for e in binders["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
+    // So have launch profiles' and the key store's (tests/profiles_contract.rs).
+    let profiles: Value = serde_json::from_str(include_str!("../fixtures/profiles_msgs.json")).unwrap();
+    for e in profiles["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
+    // So have push channels' and the trigger feed's (tests/push_contract.rs).
+    let push: Value = serde_json::from_str(include_str!("../fixtures/push_msgs.json")).unwrap();
+    for e in push["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
+    // So have the phone companion's supervisor side's (tests/bridge_contract.rs).
+    let bridge: Value = serde_json::from_str(include_str!("../fixtures/bridge_msgs.json")).unwrap();
+    for e in bridge["server"].as_array().unwrap() {
         covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
     }
     assert_eq!(covered, all_server_tags(), "every ServerMsg variant needs an entry in fixtures/server_msgs.json");

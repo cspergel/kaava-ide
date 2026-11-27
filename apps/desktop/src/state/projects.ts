@@ -58,6 +58,18 @@ export class Projects {
   private seen: ProjectKey[] = [];
   private folders = new Map<ProjectKey, string | null>();
   private shown = new Map<ProjectKey, number>();
+  private named = new Map<ProjectKey, string>();
+
+  /**
+   * The project `key` is a project binder's (the binders plan, PB1; binders/model.ts): its primary
+   * folder, and its name if the user gave it one. Added in order if new.
+   */
+  bind(key: ProjectKey, folder: string, name?: string): void {
+    if (!this.folders.has(key)) this.seen.push(key);
+    this.folders.set(key, tidy(folder));
+    if (name) this.named.set(key, name);
+    else this.named.delete(key);
+  }
 
   /** The project of `folder`, added in order if new. */
   add(folder: string | null | undefined): ProjectKey {
@@ -81,7 +93,7 @@ export class Projects {
     const clash = (k: ProjectKey): boolean => shown.some((o) => o !== k && base.get(o)!.toLowerCase() === base.get(k)!.toLowerCase());
     return shown.map((key) => {
       const folder = this.folders.get(key)!;
-      const parent = folder && clash(key) ? parentName(folder) : '';
+      const parent = folder && clash(key) && !this.named.has(key) ? parentName(folder) : '';
       return { key, folder, name: parent ? `${parent}\\${base.get(key)}` : base.get(key)! };
     });
   }
@@ -92,7 +104,7 @@ export class Projects {
 
   private baseName(key: ProjectKey): string {
     const folder = this.folders.get(key);
-    return folder ? folderName(folder) : NO_FOLDER_NAME;
+    return this.named.get(key) ?? (folder ? folderName(folder) : NO_FOLDER_NAME);
   }
 
   /** The project's last shown session, or null. */

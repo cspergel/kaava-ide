@@ -1413,6 +1413,41 @@ The owner's list after step 1, one commit each, in this order.
 - **The claude-like show into a split pane:** head 58.3, a3b83db 57.4, 4ac6539 59.3 ms. Each bin's runs fall into two groups, about 42-47 and 57-61 ms, so it is over 50 for all three alike; the K3 fix did not make the head worse.
 - **The flood:** the head 50.4 against 48.5 and 48.0. With the tour open (`-FirstLaunch`), the head's flood show is 48.9: the tour fix holds.
 
+### Why a split's show was faster with the tour open (the show-speed lane, 2026-11-27)
+
+**The question:** `split3f` and `split4f` showed 10-20 ms faster with the first-run tour open (`-FirstLaunch`). Was the tour doing something by accident that every show could get?
+
+**The cause: a cold GPU pipeline cache, not the tour.** Every harness run had a new WebView2 profile, so the GPU process compiled each Graphite (Dawn, D3D11 FXC) pipeline the first time it drew that kind of quad.
+- **The show** (traces with `gpu.dawn`, `605f8ef`, tour seen): the split's first show is the page's first draw of an image with opacity, the dimmed panes at `fx.paneDim`. Its pipeline (`PerEdgeAAQuadRenderStep + … AlphaOnlyPaintColor`) compiled for 23-27 ms during the show. Meanwhile:
+  - the GPU main thread waited about 20 ms in `FinishPaintRenderPass`;
+  - the new panes' WebGL setup waited 21 ms behind it in `CheckFramebufferStatus`. That is most of the 30 ms IntersectionObserver render task, against 14 ms with the tour open;
+  - the catch-up landed later with it.
+  - The typing pane's glow (`$1DBlur16`) compiled for another 14-23 ms near the end.
+- **The tour:** its callout rises with an opacity animation, so it compiled that same pipeline at startup. A trace of the tour opened and skipped before the show caught it doing so, and that show then compiled nothing of its own.
+- **Repeat shows:** in the same page, all pipelines are already compiled. Eight repeats came in at 33-46 ms with the tour open or closed, against 67-94 ms (traced) for the first.
+- **A profile that has run Kaava before** keeps the pipelines on disk (`GPUPersistentCache\DawnGraphiteCache`), and each loads in about 0.3 ms. A user pays the compile once per new profile, or after a WebView2 update, not once per launch. So there is nothing in the app to fix: no visible-change-free warm-up would help a returning user.
+
+**The harness fix** (`7fa72ab`): `-GpuCache warm`, the default.
+- Each bin keeps the GPU caches of its last run in `<bin>\gpu-cache`, and its next run starts with them. They are copied once the run's own WebView2 processes have exited.
+- A bin with no caches yet gets a warm-up run first. It goes under `<out>\warmup` and is never counted.
+- `-GpuCache cold`, or a bin folder's `gpu-cache-mode.txt`, measures a new profile's first launch.
+- Traces now also record `blink.user_timing` (the measures) and `gpu.dawn` (the pipeline compiles), and each run records `gpuCache`.
+
+**Measured** (`605f8ef`; same-series medians, 3 rounds each, all runs counted, the user idle):
+
+| Series | `split3f` | `split4f` | `splitc` | `splitf` |
+|---|---|---|---|---|
+| Cold, tour seen (the old harness) | 78.9 / 75.1 | 89.0 / 98.3 | 58.1 | 47.5 |
+| Cold, tour open | 69.4 | 85.2 | | |
+| Warm, tour seen (the new default) | 69.7 / 58.8 | 69.2 / 88.3 | 28.0 | 72.1 |
+| Warm, tour open | 66.7 | 74.1 | | |
+
+- **The first series** (four bins alternated) used a fixed seed cache. Warm and tour seen is level with warm and tour open: once the cache is warm, the tour gives nothing more.
+- **The second figures** come from later series with the carried-over caches, warm and cold alternated.
+- **`splitf` with warm caches:** 72.1 is 2 runs of 72-74 and one of 43.4, while cold had two of 47 and one of 99. These runs fall into two groups about one frame apart, as K3's re-measure found, so 3 rounds cannot separate the two settings here.
+- **No idle or CPU cost** (the harness fix changes no app code). `whole` uiCdp: warm 5.12, cold 4.68. K2 focused UI: 1.19 against 2.02; unfocused: 0.16 against 0.26. The split cases' uiCdp are level, within 1 point.
+- **A series run while another lane built or ran its tests** read 20-50 ms high on every show. It is not counted here. Series need a quiet machine as well as the lock.
+
 ### K7 after the bundle trim (the bundle-trim lane, 2026-11-26)
 
 **How it is measured now:** `pnpm k7` (`apps/desktop/scripts/k7.mjs`) builds into a temporary folder and prints every size, gzip level 9, in KB of 1 000 bytes, and exits 1 if one is over its budget. `src/k7.test.ts` runs the same build (about 0.5 s) in `pnpm test`. It holds the same budgets, and it checks which modules stay out of the main bundle. The budgets are: main JS (`index-*.js` alone, as the lanes measured it) ≤ 180 KB; main CSS ≤ 50 KB; each lazy chunk measured alone under its plan's cap (Collision 5, Usage 6, ReviewCard 8, Timeline 6, BuildMap 12, Start 3), or 6 KB where its plan set none. Vite's own reporter reads about 1 % higher than gzip level 9.

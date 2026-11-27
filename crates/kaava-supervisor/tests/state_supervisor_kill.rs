@@ -70,7 +70,7 @@ fn start(state: &Path) -> (Child, Endpoint) {
 
 async fn connect(ep: &Endpoint) -> Client {
     let mut c = Client::connect_raw(ep.port).await;
-    c.send(&ClientMsg::Hello { token: ep.token.clone() }).await;
+    c.send(&ClientMsg::Hello { token: ep.token.clone(), role: None }).await;
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { .. }) => c,
         other => panic!("expected welcome, got {other:?}"),
@@ -161,7 +161,7 @@ async fn killed_forty_times_under_the_agents_load_every_saved_screen_is_a_commit
         let (mut child, ep) = start(state.path());
         let mut c = connect(&ep).await;
         for cmd in load_commands() {
-            c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 160, rows: 45 }).await;
+            c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 160, rows: 45, profile: None }).await;
             let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
             c.input(session.session_id, &cmd).await;
         }

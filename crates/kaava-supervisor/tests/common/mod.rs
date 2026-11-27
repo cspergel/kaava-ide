@@ -247,7 +247,7 @@ impl Client {
 
     pub async fn connect(port: u16, token: &str) -> Self {
         let mut c = Self::connect_raw(port).await;
-        c.send(&ClientMsg::Hello { token: token.into() }).await;
+        c.send(&ClientMsg::Hello { token: token.into(), role: None }).await;
         c.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await;
         c
     }
@@ -340,7 +340,7 @@ impl Client {
 
     /// Spawns a shell session (not attached) and returns its id.
     pub async fn spawn_shell(&mut self) -> SessionId {
-        self.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 100, rows: 30 }).await;
+        self.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 100, rows: 30, profile: None }).await;
         let ServerMsg::Spawned { session } = self.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
         session.session_id
     }

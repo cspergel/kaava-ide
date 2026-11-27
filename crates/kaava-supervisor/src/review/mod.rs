@@ -71,12 +71,27 @@ pub fn mark_of(facts: &Facts, cp: Option<&marks::Checkpoint>) -> marks::Mark {
 /// Approve (RV6): writes session `id`'s checkpoint, and keeps it in `hub`. Runs no git: `HEAD` is
 /// read from the git folder's files. The reply ([`ServerMsg::Reviewed`]) and the new mark, which
 /// the caller sends in that order ([`marks::Hub::publish`]).
-pub fn approve(manager: &SessionManager, hub: &marks::Hub, id: SessionId, at: u64) -> Result<(ServerMsg, marks::Mark)> {
-    let facts = manager.review_facts(id).ok_or_else(|| anyhow!("no session {id}"))?;
+///
+/// `seen_to` (the phone companion plan, §4.1): the `window.to_at` of the review the user saw. If
+/// the transcript is not the length that review covered ([`marks::Hub::check_seen`]), nothing is
+/// written and the reply is [`ServerMsg::ReviewRefused`] (no mark). The length is read once, and
+/// the checkpoint written is that length: nothing the user didn't see is covered.
+pub fn approve(manager: &SessionManager, hub: &marks::Hub, id: SessionId, at: u64, seen_to: Option<u64>) -> Result<(ServerMsg, Option<marks::Mark>)> {
+    let Some(facts) = manager.review_facts(id) else {
+        return match seen_to {
+            Some(_) => Ok((ServerMsg::ReviewRefused { session_id: id, reason: kaava_ipc::ReviewRefusal::Unknown }, None)),
+            None => Err(anyhow!("no session {id}")),
+        };
+    };
     let key = facts.key.clone().ok_or_else(|| anyhow!("session {id} is not saved: nothing to mark"))?;
     let store = Arc::clone(manager.store().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))?);
     let transcript = facts.transcript();
     let len = transcript.as_deref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
+    if let Some(seen_to) = seen_to
+        && let Some(reason) = hub.check_seen(id, seen_to, len)
+    {
+        return Ok((ServerMsg::ReviewRefused { session_id: id, reason }, None));
+    }
     let files = facts.folder().and_then(|f| crate::repo::GitFiles::find(&f));
     let head = files.as_ref().and_then(|g| g.head());
     let cp = marks::Checkpoint { conversation_id: facts.conversation_id.clone(), transcript_offset: len, head, at };
@@ -88,7 +103,7 @@ pub fn approve(manager: &SessionManager, hub: &marks::Hub, id: SessionId, at: u6
         hub.set_stash_start(id, crate::git::stash_count(&g.common));
     }
     let mark = marks::mark(Some(&cp), &now_of(&facts, transcript.as_deref(), Some(&cp)));
-    Ok((ServerMsg::Reviewed { session_id: id, at }, mark))
+    Ok((ServerMsg::Reviewed { session_id: id, at }, Some(mark)))
 }
 
 /// Every agent session's mark, the checkpoints loaded into `hub` (one query).
@@ -117,7 +132,7 @@ pub fn spy_changed(manager: &Arc<SessionManager>, hub: &Arc<marks::Hub>, id: Ses
         return;
     }
     let Some(facts) = manager.review_facts(id) else { return };
-    if facts.program != Some(Program::Claude) {
+    if !facts.program.and_then(crate::agents::for_program).is_some_and(|a| a.caps().transcript) {
         return;
     }
     let cp = hub.checkpoint(id);
@@ -192,6 +207,7 @@ pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources:
         r
     };
     if let Some(r) = hub.cached(id, &key) {
+        hub.note_seen(id, r.window.to_at, tnow.len);
         return Ok(asked(r));
     }
     let since = cp.as_ref().map(|c| c.at);
@@ -233,6 +249,8 @@ pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources:
         stash: stash_now.map(|n| (hub.stash_start(id, n), n)),
     };
     let r = assemble::assemble(&inputs);
+    // What an Approve's `seen_to` names: this review covered the transcript at this length.
+    hub.note_seen(id, r.window.to_at, tnow.len);
     hub.cache(id, key, r.clone());
     Ok(asked(r))
 }

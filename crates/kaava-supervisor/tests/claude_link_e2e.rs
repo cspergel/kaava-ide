@@ -95,7 +95,7 @@ impl World {
 
 async fn connect(ep: &Endpoint) -> Client {
     let mut c = Client::connect_raw(ep.port).await;
-    c.send(&ClientMsg::Hello { token: ep.token.clone() }).await;
+    c.send(&ClientMsg::Hello { token: ep.token.clone(), role: None }).await;
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { features, .. }) => assert!(features.iter().any(|f| f == FEATURE_AGENT_LINK), "{features:?}"),
         other => panic!("expected welcome, got {other:?}"),
@@ -104,7 +104,7 @@ async fn connect(ep: &Endpoint) -> Client {
 }
 
 async fn spawn_claude(c: &mut Client, cwd: &Path) -> (SessionId, String) {
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(cwd.to_string_lossy().into_owned()), cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(cwd.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     c.attach(session.session_id).await;
     (session.session_id, session.key.unwrap())
@@ -266,7 +266,7 @@ fn tree(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
 
 /// Resumes session `id` with `mode`; the fresh tab's id, attached.
 async fn resume(c: &mut Client, id: SessionId, mode: kaava_ipc::ResumeMode) -> SessionId {
-    c.send(&ClientMsg::ResumeAgent { session_id: id, mode, folder: None }).await;
+    c.send(&ClientMsg::ResumeAgent { session_id: id, mode, folder: None, profile: None }).await;
     let ServerMsg::Resumed { from, session } = c.expect(|m| matches!(m, ServerMsg::Resumed { .. } | ServerMsg::ResumeRefused { .. })).await else { panic!("refused") };
     assert_eq!(from, id);
     c.attach(session.session_id).await;
@@ -331,7 +331,7 @@ async fn e13_resume_runs_exactly_claude_resume_id_in_its_folder() {
 
     // The checks run again at the spawn: the resumed tab now holds the conversation, so a second
     // Resume of the old tab is refused (never a second writer, D8).
-    c.send(&ClientMsg::ResumeAgent { session_id: id, mode: ResumeMode::Resume, folder: None }).await;
+    c.send(&ClientMsg::ResumeAgent { session_id: id, mode: ResumeMode::Resume, folder: None, profile: None }).await;
     let r = c.expect(|m| matches!(m, ServerMsg::Resumed { .. } | ServerMsg::ResumeRefused { .. })).await;
     assert_eq!(r, ServerMsg::ResumeRefused { session_id: id, reason: ResumeRefusal::LiveHere, live_session: Some(resumed), folder: None });
 

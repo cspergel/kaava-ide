@@ -82,7 +82,7 @@ async fn start() -> Server {
 async fn wrong_token_gets_unauthorized_and_is_disconnected() {
     let srv = start().await;
     let mut c = Client::connect_raw(srv.port).await;
-    c.send(&ClientMsg::Hello { token: "nope".into() }).await;
+    c.send(&ClientMsg::Hello { token: "nope".into(), role: None }).await;
     match c.next().await {
         Frame::Msg(ServerMsg::Error { message }) => assert_eq!(message, "unauthorized"),
         other => panic!("expected an unauthorized error, got {other:?}"),
@@ -121,7 +121,7 @@ async fn missing_or_malformed_tokens_are_rejected_before_any_session_access() {
         let shown = format!("{first:?}");
         let mut c = Client::connect_raw(srv.port).await;
         c.send_raw(first).await;
-        c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24 }).await;
+        c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24, profile: None }).await;
         match c.next().await {
             Frame::Msg(ServerMsg::Error { message }) => assert_eq!(message, "unauthorized", "{shown}"),
             other => panic!("{shown}: expected an unauthorized error, got {other:?}"),
@@ -152,7 +152,7 @@ async fn server_understands_every_message_of_the_shared_fixture() {
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { supervisor_version, features }) => {
             assert_eq!(supervisor_version, env!("CARGO_PKG_VERSION"));
-            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE, kaava_ipc::FEATURE_SNAPSHOT, kaava_ipc::FEATURE_SIGNALS, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE]);
+            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE, kaava_ipc::FEATURE_SNAPSHOT, kaava_ipc::FEATURE_SIGNALS, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_TRIGGERS, kaava_ipc::FEATURE_BRIDGE_ROLE, kaava_ipc::FEATURE_REMOTE_LINK]);
         }
         other => panic!("expected welcome, got {other:?}"),
     }
@@ -385,7 +385,7 @@ async fn a_spinner_turn_is_told_only_for_the_session_a_watcher_shows() {
 async fn spawn_in_missing_directory_reports_an_error() {
     let srv = start().await;
     let mut c = Client::connect(srv.port, TOKEN).await;
-    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(r"C:\no\such\dir\kaava".into()), cols: 80, rows: 24 }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(r"C:\no\such\dir\kaava".into()), cols: 80, rows: 24, profile: None }).await;
     match c.next().await {
         Frame::Msg(ServerMsg::Error { message }) => assert!(message.contains("does not exist"), "{message}"),
         other => panic!("expected an error, got {other:?}"),
@@ -401,11 +401,11 @@ async fn sessions_report_the_folder_they_run_in() {
     let srv = start().await;
     let mut c = Client::connect(srv.port, TOKEN).await;
     let asked = dir.path().to_string_lossy().into_owned();
-    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(asked.clone()), cols: 80, rows: 24 }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(asked.clone()), cols: 80, rows: 24, profile: None }).await;
     let ServerMsg::Spawned { session: a } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     assert_eq!(a.cwd.as_deref(), Some(asked.as_str()));
 
-    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24 }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24, profile: None }).await;
     let ServerMsg::Spawned { session: b } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     let home = std::env::var("USERPROFILE").unwrap();
     assert_eq!(b.cwd.as_deref(), Some(home.as_str()), "no folder asked for: the profile folder");
@@ -440,7 +440,7 @@ fn is_uuid_v4(s: &str) -> bool {
 #[tokio::test]
 async fn sessions_carry_a_key_no_other_session_or_run_shares() {
     async fn spawned(c: &mut Client) -> kaava_ipc::SessionInfo {
-        c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24 }).await;
+        c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24, profile: None }).await;
         let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
         session
     }
@@ -1675,7 +1675,7 @@ async fn browser_pages_other_than_the_kaava_webview_are_refused() {
     }
     for origin in [Some("http://tauri.localhost"), Some("https://tauri.localhost"), Some("tauri://localhost"), None] {
         let mut c = Client::try_connect(srv.port, origin).await.unwrap_or_else(|e| panic!("{origin:?}: {e}"));
-        c.send(&ClientMsg::Hello { token: TOKEN.into() }).await;
+        c.send(&ClientMsg::Hello { token: TOKEN.into(), role: None }).await;
         c.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await;
     }
 }
@@ -1734,7 +1734,7 @@ async fn only_so_many_clients_may_be_waiting_to_authenticate() {
     let deadline = Instant::now() + T;
     loop {
         if let Ok(mut c) = Client::try_connect(srv.port, None).await {
-            c.send(&ClientMsg::Hello { token: TOKEN.into() }).await;
+            c.send(&ClientMsg::Hello { token: TOKEN.into(), role: None }).await;
             c.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await;
             break;
         }
@@ -1902,7 +1902,7 @@ async fn a_huge_size_is_clamped_an_empty_one_refused_and_every_session_lives_on(
     let ServerMsg::Attached { cols, rows, .. } = d.expect(|m| matches!(m, ServerMsg::Attached { .. })).await else { unreachable!() };
     assert_eq!((cols, rows), (Some(1000), Some(500)), "the engine's size");
 
-    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: u16::MAX, rows: u16::MAX }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: u16::MAX, rows: u16::MAX, profile: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     c.attach(session.session_id).await;
     c.input(session.session_id, console_size).await;
@@ -1912,7 +1912,7 @@ async fn a_huge_size_is_clamped_an_empty_one_refused_and_every_session_lives_on(
         c.send(&ClientMsg::Resize { session_id: big, cols, rows }).await;
         let ServerMsg::Error { message } = c.expect(|m| matches!(m, ServerMsg::Error { .. })).await else { unreachable!() };
         assert!(message.starts_with(&format!("bad size {cols}x{rows}")), "{message}");
-        c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols, rows }).await;
+        c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols, rows, profile: None }).await;
         let ServerMsg::Error { message } = c.expect(|m| matches!(m, ServerMsg::Error { .. })).await else { unreachable!() };
         assert!(message.starts_with(&format!("bad size {cols}x{rows}")), "{message}");
     }
@@ -1934,7 +1934,7 @@ async fn the_usage_messages_are_served_while_the_usage_service_runs() {
     manager.start_usage(kaava_supervisor::usage::service::Config::system(Some(dir.path().join("claude")), Some(dir.path().join("statusline")), None));
     let srv = start_with_manager(TOKEN, ServerConfig::default(), manager).await;
     let mut c = Client::connect_raw(srv.port).await;
-    c.send(&ClientMsg::Hello { token: TOKEN.into() }).await;
+    c.send(&ClientMsg::Hello { token: TOKEN.into(), role: None }).await;
     let ServerMsg::Welcome { features, .. } = c.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await else { unreachable!() };
     assert_eq!(features.last().map(String::as_str), Some(kaava_ipc::FEATURE_USAGE), "appended after the last entry: {features:?}");
     c.send(&ClientMsg::WatchUsage).await;

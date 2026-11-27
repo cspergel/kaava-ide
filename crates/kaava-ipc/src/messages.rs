@@ -48,6 +48,10 @@ pub struct SessionInfo {
     /// radar plan, Task 6) until the user releases it. Absent: it doesn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<bool>,
+    /// The launch profile it started with ([`crate::FEATURE_PROFILES`]), by id and its name then.
+    /// Absent: "Your environment", the user's own, nothing added (and from an older supervisor).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<crate::TabProfile>,
 }
 
 /// An isolated session's worktree ([`SessionInfo::worktree`]), as Claude Code makes it:
@@ -189,6 +193,10 @@ pub enum ResumeRefusal {
     LiveElsewhere,
     /// The folder it would resume in (`folder`) is gone.
     FolderMissing,
+    /// The launch profile it started with is gone ([`crate::FEATURE_PROFILES`]; AP7): Resume with
+    /// another one (`resume_agent`'s `profile`), never silently without it. Sent only for a tab
+    /// that started with a profile, so a client without the feature never sees it.
+    ProfileGone,
 }
 
 /// What there is of a restored session's last screen.
@@ -255,10 +263,28 @@ pub struct TabRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMsg {
-    Hello { token: String },
+    /// `role` ([`crate::FEATURE_BRIDGE_ROLE`]; the phone companion plan, §2.9): absent for every
+    /// client but `kaava-bridge`, which says [`crate::Role::Bridge`]. That turns on the bridge's
+    /// allow-list ([`crate::bridge::rule`]) for the connection: anything else is answered `error`
+    /// [`crate::NOT_ALLOWED_FOR_ROLE`], and nothing happens.
+    Hello {
+        token: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<crate::bridge::Role>,
+    },
     /// `cols` x `rows`: at most 1000 x 500 (larger is clamped to it); 0 of either is refused
     /// (`error` "bad size ..."). The supervisor's `session::session_size`.
-    Spawn { program: Program, cwd: Option<String>, cols: u16, rows: u16 },
+    /// `profile` ([`crate::FEATURE_PROFILES`]): the launch profile's id, or
+    /// [`crate::YOUR_ENVIRONMENT`]; absent, the project's default for `cwd` (none: the user's own
+    /// environment). A profile changes the tab's environment only, never its program or arguments.
+    Spawn {
+        program: Program,
+        cwd: Option<String>,
+        cols: u16,
+        rows: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
     List,
     Attach { session_id: SessionId },
     Detach { session_id: SessionId },
@@ -346,6 +372,10 @@ pub enum ClientMsg {
         mode: ResumeMode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         folder: Option<String>,
+        /// ([`crate::FEATURE_PROFILES`]) The profile to resume with instead of the tab's own (an id,
+        /// or [`crate::YOUR_ENVIRONMENT`]): the user's choice after `profile_gone`. Absent: the tab's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
     },
     /// Optional ([`FEATURE_WORKTREE`]): a new isolated Claude session ("New isolated session"):
     /// `claude --worktree <worktree name>` in `cwd`, the project's folder, which must be in a git
@@ -359,6 +389,9 @@ pub enum ClientMsg {
         name: Option<String>,
         cols: u16,
         rows: u16,
+        /// ([`crate::FEATURE_PROFILES`]) As [`ClientMsg::Spawn`]'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
     },
     /// Optional ([`FEATURE_WORKTREE`]): the user's answer to `worktree_ignore` for the repository
     /// at `path`: `add` puts `.claude/worktrees/` in its `.gitignore`; no means never asked again
@@ -406,7 +439,17 @@ pub enum ClientMsg {
     /// now: Kaava's own mark (a checkpoint; the next review starts here). It runs no git and
     /// touches no file but `state.db`; it never commits, merges or pushes. Answered by
     /// [`ServerMsg::Reviewed`] (and a [`ServerMsg::ReviewMark`] to every watcher).
-    ReviewApprove { session_id: SessionId },
+    ///
+    /// `seen_to` (the phone companion plan, §4.1): the `window.to_at` of the review the user saw.
+    /// When given, the Approve is refused ([`ServerMsg::ReviewRefused`] `stale`) if the transcript
+    /// has grown since that review was built, or `unknown` if no such review was built for the
+    /// session in this run. Required from the bridge's role; optional (absent: as before) for
+    /// every other client.
+    ReviewApprove {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seen_to: Option<u64>,
+    },
     /// Optional ([`crate::FEATURE_REVIEW`]): from now on, [`ServerMsg::ReviewMark`] for every agent
     /// session: at once for each known, then on each change. Once per connection.
     WatchReviews,
@@ -530,6 +573,92 @@ pub enum ClientMsg {
     /// [`ServerMsg::TimelineKeeps`]. A frame is written only if its project keeps it when it is
     /// written: off holds for its live tabs at once; on, for the tabs started after.
     SetTimelineKeeps { path: String, agents: bool, shells: bool },
+    // ---- Project binders (docs/plans/2026-11-27-project-binders.md, §4; [`crate::FEATURE_BINDERS`]; binders.rs) ----
+    /// Optional ([`crate::FEATURE_BINDERS`]): from now on, [`ServerMsg::Binders`] and
+    /// [`ServerMsg::Membership`], at once and on each change. Once per connection: a later one is
+    /// answered with the whole state again, not watched twice.
+    WatchBinders,
+    /// Optional ([`crate::FEATURE_BINDERS`]): makes (`id` absent) or changes binder `id`: its
+    /// folders in order (`roots`, 1 to 16; `primary` puts one of them first), its name (absent
+    /// keeps it, `""` clears it). `move` ("Move it here"): a folder that is another binder's root
+    /// leaves it. Answered by [`ServerMsg::BinderSaved`] or [`ServerMsg::BinderRefused`].
+    SaveBinder {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        roots: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        primary: Option<String>,
+        #[serde(default, rename = "move", skip_serializing_if = "is_false")]
+        take: bool,
+    },
+    /// Optional ([`crate::FEATURE_BINDERS`]): opens or closes binder `id`. Opening answers
+    /// [`ServerMsg::BinderState`]; closing saves its screens first, releases its watches and
+    /// answers [`ServerMsg::BinderClosed`]. Closing ends nothing: the client ends a tab first if
+    /// the user chose to.
+    SetBinderOpen { id: String, open: bool },
+    /// Optional ([`crate::FEATURE_BINDERS`]): session `session_id`'s tab is in binder `binder_id`
+    /// from now on (PB3's rule 1), whatever its folder. Answered by a [`ServerMsg::Membership`]
+    /// entry, or [`ServerMsg::BinderRefused`] `unknown`.
+    MoveTab { session_id: SessionId, binder_id: String },
+    /// Optional ([`crate::FEATURE_BINDERS`]): forgets binder `id` (the record and its ended tabs;
+    /// no file is touched). Answered by [`ServerMsg::BinderForgotten`], or refused `live_tab`.
+    ForgetBinder { id: String },
+    /// Optional ([`crate::FEATURE_BINDERS`]): [`ServerMsg::Worktrees`] for binder `binder_id` at
+    /// once and on each change, until [`ClientMsg::UnwatchWorktrees`].
+    WatchWorktrees { binder_id: String },
+    /// Optional ([`crate::FEATURE_BINDERS`]): no more `worktrees` for binder `binder_id`. No reply.
+    UnwatchWorktrees { binder_id: String },
+    // ---- Launch profiles and the key store (the adapters plan, §4; FEATURE_PROFILES) ----
+    /// Optional ([`crate::FEATURE_PROFILES`]): answered by [`ServerMsg::Profiles`].
+    Profiles,
+    /// Optional: saves a profile (a new one with an empty `id`), validated first. Answered by
+    /// [`ServerMsg::ProfileSaved`] then `profiles`, or [`ServerMsg::ProfileRefused`].
+    ProfileSave { profile: crate::Profile },
+    /// Optional: deletes profile `id`. Tabs that started with it keep their environment; their
+    /// Resume asks for another. Answered by `profiles`.
+    ProfileDelete { id: String },
+    /// Optional: the default profile of the project in folder `project` (`profile_id` absent: none).
+    /// Answered by `profiles`.
+    ProjectProfile {
+        project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile_id: Option<String>,
+    },
+    /// Optional: a new key in the key store, sent once and never sent back (AP10). Answered by
+    /// [`ServerMsg::SecretSaved`] (its id and name only) then `profiles`, or `profile_refused`.
+    SecretSet { name: String, value: crate::profiles::SecretText },
+    /// Optional: deletes key `id`. Answered by `profiles`.
+    SecretDelete { id: i64 },
+    /// Optional: answered by [`ServerMsg::ProfileTemplates`].
+    ProfileTemplates,
+    /// Optional (the user's Q15): makes profile `profile_id`'s own folder under Kaava's state folder,
+    /// writes template `template_id`'s config there (the text the user was shown), and sets the
+    /// profile's folder variable to it. Answered by [`ServerMsg::ProfileFolderMade`] then
+    /// `profiles`, or `profile_refused`.
+    ProfileFolder { profile_id: String, template_id: String },
+    // ---- Push channels and the trigger feed (the phone companion plan, Part 1; crates/kaava-ipc/src/push.rs) ----
+    /// Optional ([`crate::FEATURE_TRIGGERS`]): from now on, [`ServerMsg::Trigger`] for each tab's
+    /// Done, Needs you (after 60 s) and Failed. Once per connection: a second one is ignored.
+    WatchTriggers,
+    /// Optional ([`crate::FEATURE_PUSH`]): answered by [`ServerMsg::PushChannels`], and again on
+    /// each change (a status, a save) for this connection from then on.
+    PushChannels,
+    /// Optional: changes a channel (checked first). Answered by `push_channels`, or
+    /// [`ServerMsg::PushRefused`].
+    PushSave { channel: crate::push::PushEdit },
+    /// Optional: sets (`value`) or removes (absent) one of a channel's keys in the key store, sent
+    /// once and never sent back. Answered by `push_channels`, or `push_refused`.
+    PushKey {
+        kind: crate::push::PushKind,
+        slot: crate::push::PushKeySlot,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<crate::profiles::SecretText>,
+    },
+    /// Optional: sends a test message through channel `kind`, which must be on. Answered by
+    /// `push_channels` with its new status, or `push_refused`.
+    PushTest { kind: crate::push::PushKind },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -713,6 +842,9 @@ pub enum ServerMsg {
     Review { session_id: SessionId, review: Box<crate::review::Review> },
     /// The reply to [`ClientMsg::ReviewApprove`]: the checkpoint was written at `at`.
     Reviewed { session_id: SessionId, at: u64 },
+    /// The reply to a [`ClientMsg::ReviewApprove`] with `seen_to` that was not taken: nothing was
+    /// written (the phone companion plan, §4.1).
+    ReviewRefused { session_id: SessionId, reason: crate::bridge::ReviewRefusal },
     /// After [`ClientMsg::WatchReviews`]: where agent session `session_id`'s review stands.
     /// `reviewed_at`: its last Approve (absent: never approved). `unreviewed_since`: present when
     /// there is work no Approve covers, from when (the first record after the last Approve, or the
@@ -867,4 +999,63 @@ pub enum ServerMsg {
     /// frames and git points take `bytes` (sealed, as stored) and are kept `days` after each was
     /// taken.
     TimelineKeeps { path: String, agents: bool, shells: bool, bytes: u64, days: u32 },
+    // ---- Project binders (docs/plans/2026-11-27-project-binders.md, §4; [`crate::FEATURE_BINDERS`]; binders.rs) ----
+    /// After [`ClientMsg::WatchBinders`], and on each change: every binder (at most 64), the open
+    /// ones by their place, then the closed ones, last opened first.
+    Binders { binders: Vec<crate::BinderInfo> },
+    /// After [`ClientMsg::WatchBinders`]: each session's binder. The first one lists every
+    /// session; later ones only the entries that changed.
+    Membership { entries: Vec<crate::MembershipEntry> },
+    /// The reply to [`ClientMsg::SaveBinder`]: binder `id` was made or changed.
+    BinderSaved { id: String },
+    /// The reply to a binder message that changed nothing, and why. `path`: the folder it is
+    /// about; `by`: the binder that has it (`taken`).
+    BinderRefused {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        reason: crate::BinderRefusal,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
+    /// The reply to [`ClientMsg::SetBinderOpen`] `open: true`: binder `id`'s tabs (this client's,
+    /// in order) and its sessions that can be restored, as [`ServerMsg::State`] and
+    /// [`ServerMsg::Sessions`] give them for a launch, scoped to that binder.
+    BinderState { id: String, tabs: Vec<TabRecord>, sessions: Vec<SessionInfo> },
+    /// The reply to [`ClientMsg::SetBinderOpen`] `open: false`: closed, its screens saved.
+    BinderClosed { id: String },
+    /// The reply to [`ClientMsg::ForgetBinder`].
+    BinderForgotten { id: String },
+    /// After [`ClientMsg::WatchWorktrees`], and on each change: the worktrees of binder
+    /// `binder_id`'s repositories, one entry per root that is a main checkout.
+    Worktrees { binder_id: String, repos: Vec<crate::WorktreeRepo> },
+    // ---- Launch profiles and the key store (FEATURE_PROFILES) ----
+    /// Every profile (with `used_by` and `overridden`), each project's default, and every key's
+    /// info (never a value).
+    Profiles { profiles: Vec<crate::Profile>, project_defaults: Vec<crate::ProjectProfile>, secrets: Vec<crate::SecretInfo> },
+    /// The reply to [`ClientMsg::ProfileSave`]: saved as `id`.
+    ProfileSaved { id: String },
+    /// A profile, a key or a profile folder was not saved, and why (`message` names variables,
+    /// never a value).
+    ProfileRefused { reason: crate::ProfileRefusal, message: String },
+    /// The reply to [`ClientMsg::SecretSet`]: its info. **No message carries a key's value.**
+    SecretSaved { secret: crate::SecretInfo },
+    /// The reply to [`ClientMsg::ProfileTemplates`].
+    ProfileTemplates { templates: Vec<crate::profiles::ProfileTemplate> },
+    /// The reply to [`ClientMsg::ProfileFolder`]: the folder made, now the profile's.
+    ProfileFolderMade { profile_id: String, path: String },
+    // ---- Push channels and the trigger feed (FEATURE_TRIGGERS, FEATURE_PUSH) ----
+    /// After [`ClientMsg::WatchTriggers`]: tab `session_id`'s trigger, at `at` (Unix ms).
+    Trigger { session_id: SessionId, kind: crate::push::TriggerKind, at: u64 },
+    /// Both channels as they stand (never a key, never a webhook's URL).
+    PushChannels { channels: Vec<crate::push::PushChannel> },
+    /// A push message changed nothing, and why (`message`: never a URL's path or a key).
+    PushRefused { kind: crate::push::PushKind, message: String },
+    // ---- The phone companion's supervisor side (FEATURE_REMOTE_LINK; crates/kaava-ipc/src/bridge.rs) ----
+    /// After [`ClientMsg::WatchLinks`] ([`crate::FEATURE_REMOTE_LINK`]): the Remote Control link
+    /// Claude Code drew on session `session_id`'s screen (an OSC 8 hyperlink of the shape
+    /// [`crate::bridge::remote_link_matches`] allows), at once for each known and on each change.
+    /// Kaava never turns Remote Control on: a session without one has no such message.
+    RemoteLink { session_id: SessionId, url: String },
 }

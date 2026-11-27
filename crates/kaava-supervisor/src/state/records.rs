@@ -404,6 +404,11 @@ pub(crate) fn save_layout_with(db: &mut Db, client: &str, tabs: &[TabRecord], la
     let now = db.now_ms();
     let json = serde_json::to_string(layout)?;
     let tx = db.conn().transaction()?;
+    // Project binders (their plan, Task 1): a tab's binder is the supervisor's (PB3's rule 1), kept
+    // across the client's rewrite of its rows.
+    let binders = crate::binders::store::tab_binders_of(&tx, client)?;
+    // And a closed binder's rows, which the client no longer lists (lane W-C), are kept for its reopen.
+    let closed = crate::binders::store::closed_rows_of(&tx, client)?;
     tx.execute("DELETE FROM tabs WHERE client = ?1", [client])?;
     for t in tabs {
         if let Some(path) = &t.project {
@@ -415,6 +420,8 @@ pub(crate) fn save_layout_with(db: &mut Db, client: &str, tabs: &[TabRecord], la
             params![client, t.position, t.session_key, t.project],
         )?;
     }
+    crate::binders::store::keep_tab_binders(&tx, client, &binders)?;
+    crate::binders::store::keep_closed_rows(&tx, client, &closed)?;
     between(&tx)?;
     tx.execute(
         "INSERT INTO layouts (client, project_path, json, updated_at) VALUES (?1, '', ?2, ?3)
@@ -426,8 +433,9 @@ pub(crate) fn save_layout_with(db: &mut Db, client: &str, tabs: &[TabRecord], la
 }
 
 /// The settings a client may set, and what each may hold. `tour_seen`: the first-run tour was
-/// dismissed (the desktop's src/tour), so it never opens by itself again.
-const SETTINGS: &[&str] = &["restore_mode", "retention_days", "theme", "ambient", "terminal_colours", "recent_folders", "tour_seen"];
+/// dismissed (the desktop's src/tour), so it never opens by itself again. `phone`: `on` or `off`, the
+/// phone companion's switch (its plan, CP9): `kaava-bridge` runs only while it is `on`.
+const SETTINGS: &[&str] = &["restore_mode", "retention_days", "theme", "ambient", "terminal_colours", "recent_folders", "tour_seen", "phone"];
 
 /// Refuses a setting off the allow-list, or a value it may not hold.
 pub fn check_setting(key: &str, value: &str) -> Result<()> {
@@ -437,6 +445,7 @@ pub fn check_setting(key: &str, value: &str) -> Result<()> {
     let ok = match key {
         "restore_mode" => restore_mode_of(value).is_some(),
         "retention_days" => value.parse::<u32>().is_ok_and(|d| (1..=365).contains(&d)) && !value.starts_with('+') && !value.starts_with('0'),
+        "phone" => matches!(value, "on" | "off"),
         "recent_folders" => value.len() <= 64 * 1024 && serde_json::from_str::<Vec<String>>(value).is_ok(),
         _ => !value.is_empty() && value.len() <= 64 && value.bytes().all(|b| b.is_ascii_graphic() || b == b' '),
     };
@@ -547,7 +556,7 @@ pub fn load_state(db: &mut Db, client: &str) -> Result<SavedState> {
     let layout: Option<String> = c.query_row("SELECT json FROM layouts WHERE client = ?1 AND project_path = ''", [client], |r| r.get(0)).optional()?;
     let layout = layout.and_then(|j| serde_json::from_str(&j).ok());
     let settings = {
-        let mut stmt = c.prepare("SELECT key, value FROM settings WHERE key IN ('theme', 'ambient', 'terminal_colours', 'recent_folders', 'tour_seen') ORDER BY key")?;
+        let mut stmt = c.prepare("SELECT key, value FROM settings WHERE key IN ('theme', 'ambient', 'terminal_colours', 'recent_folders', 'tour_seen', 'phone') ORDER BY key")?;
         stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<BTreeMap<_, _>>>()?
     };
     Ok(SavedState { restore_mode, retention_days, window, tabs, layout, settings })

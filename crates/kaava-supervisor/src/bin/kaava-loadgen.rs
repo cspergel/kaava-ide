@@ -24,7 +24,25 @@
 //!                                              line every 10 s, two background subagents with a tool
 //!                                              call every 2 s each, and the plugin's noise (a new
 //!                                              agent-<hex>.jsonl in the same project folder every second).
-//!                                              Claude's folder is named by a sidecar <exe>.claude-dir
+//!                                              Claude's folder is named by a sidecar <exe>.claude-dir.
+//!                                              Each stand-in edits files of its own (made-up paths under
+//!                                              C:\work\s<seed>, never written): no two collide
+//!   [--collide N]                              the radar's load (its plan's Task 0, gate X1): the edits
+//!                                              are real, in the session's folder (a git worktree), and the
+//!                                              first N stand-ins to start (by a slot each claims in Claude's
+//!                                              folder) edit one shared pool of 50 files, src\file_<k>.ts; the
+//!                                              others files of their own, own\s<slot>\file_<k>.ts. The first
+//!                                              also runs R2's build storm in its folder (400 files a second
+//!                                              under target\ and node_modules\)
+//!   [--usage]                                  the forecaster's load (gate U1): a usage record on every
+//!                                              assistant line, 5 in each noise file, and the first two
+//!                                              stand-ins each write an "other terminal" transcript (a
+//!                                              conversation no tab is linked to) with a usage line every 2 s
+//!   [--turn-every S]                           the review load (gate V1): a turn ends every S seconds (S ≥ 6):
+//!                                              its last 3 s idle (the `✳` title, the cursor shown, the pid
+//!                                              file `idle`, an end_turn record), then a prompt and work again
+//!                                              A copy started bare (below) takes these from a sidecar
+//!                                              <exe>.args
 //! kaava-loadgen light [secs] [--seed N]        status redraw once a second plus a line every 10 s
 //!                                              (an agent that is waiting or thinking)
 //! kaava-loadgen flood [secs] [--seed N]        coloured log lines as fast as the console accepts
@@ -115,23 +133,55 @@ const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '�
 const VERBS: [&str; 4] = ["Reading", "Editing", "Searching", "Writing"];
 const DIRS: [&str; 6] = ["components", "server", "lib", "routes", "hooks", "utils"];
 
+/// The frames of a second, near enough (83 ms each): a turn's length in frames is its seconds times this.
+const FRAMES_A_SECOND: u64 = 12;
+/// A turn's idle end, in seconds.
+const TURN_IDLE_SECS: u64 = 3;
+
+/// Where frame `i` is in its turn (`--turn-every`, in frames): `None` while working, `Some(true)`
+/// at the first idle frame, `Some(false)` at the other idle ones.
+fn turn_idle(i: u64, turn_frames: Option<u64>) -> Option<bool> {
+    let t = turn_frames?;
+    let idle_from = t - TURN_IDLE_SECS * FRAMES_A_SECOND;
+    let at = i % t;
+    (at >= idle_from).then_some(at == idle_from)
+}
+
 /// Produces the stream one frame at a time.
 struct Gen {
     mode: Mode,
     rng: SplitMix64,
     frame: u64,
     tokens: u64,
+    /// `--turn-every`, in frames.
+    turn_frames: Option<u64>,
 }
 
 impl Gen {
     fn new(mode: Mode, seed: u64) -> Self {
-        Self { mode, rng: SplitMix64(seed), frame: 0, tokens: 0 }
+        Self { mode, rng: SplitMix64(seed), frame: 0, tokens: 0, turn_frames: None }
+    }
+
+    /// With a turn ending every `secs` seconds (claude-transcripts' `--turn-every`).
+    fn with_turns(mut self, secs: Option<u64>) -> Self {
+        self.turn_frames = secs.map(|s| s * FRAMES_A_SECOND);
+        self
     }
 
     /// Appends the next frame's bytes to `buf`.
     fn next_frame(&mut self, buf: &mut Vec<u8>) {
         let i = self.frame;
         self.frame += 1;
+        // A turn's idle end: Claude Code's idle title and the cursor shown, once; then nothing until
+        // the next turn's first frame (a multiple of 12: its spinner title comes with it).
+        match turn_idle(i, self.turn_frames) {
+            Some(true) => {
+                let _ = write!(buf, "\x1b]0;✳ Working on the load\x07\r\x1b[2K\x1b[38;2;152;195;121m●\x1b[0m Done.\r\n\x1b[?25h");
+                return;
+            }
+            Some(false) => return,
+            None => {}
+        }
         match self.mode {
             Mode::Flood => {
                 let r = self.rng.next();
@@ -201,11 +251,25 @@ struct Args {
     burst_kib: u64,
     /// Stop after this many frames.
     frames: Option<u64>,
+    /// claude-transcripts only: what it writes beyond the Spy's load.
+    load: Load,
+}
+
+/// claude-transcripts' options (see the module docs).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Load {
+    /// `--collide N`: real edits in the session's folder, the first N stand-ins on shared files.
+    collide: Option<u32>,
+    /// `--usage`: usage records, and the other terminals' transcripts.
+    usage: bool,
+    /// `--turn-every S`: a turn ends every S seconds.
+    turn_every: Option<u64>,
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut mode = None;
     let mut limit = None;
+    let mut load = Load::default();
     let (mut seed, mut kibps, mut burst_kib, mut frames) = (0, None, 0, None);
     let mut it = args.iter();
     let num = |flag: &str, v: Option<&String>| -> Result<u64, String> {
@@ -218,6 +282,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--kibps" => kibps = Some(num("--kibps", it.next())?),
             "--burst-kib" => burst_kib = num("--burst-kib", it.next())?,
             "--frames" => frames = Some(num("--frames", it.next())?),
+            "--collide" => load.collide = Some(u32::try_from(num("--collide", it.next())?).map_err(|_| "bad --collide".to_string())?),
+            "--usage" => load.usage = true,
+            "--turn-every" => load.turn_every = Some(num("--turn-every", it.next())?),
             _ if mode.is_none() => mode = Some(Mode::parse(a).ok_or_else(|| format!("unknown mode {a:?}"))?),
             _ if limit.is_none() => limit = Some(Duration::from_secs(a.parse().map_err(|_| format!("bad secs {a:?}"))?)),
             _ => return Err(format!("unexpected argument {a:?}")),
@@ -233,7 +300,13 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     if burst_kib > 0 && kibps.is_none() {
         return Err("--burst-kib needs --kibps (an unpaced flood is all burst)".into());
     }
-    Ok(Args { mode, limit, seed, kibps, burst_kib, frames })
+    if load != Load::default() && mode != Mode::ClaudeTranscripts {
+        return Err("--collide, --usage and --turn-every apply to claude-transcripts only".into());
+    }
+    if load.turn_every.is_some_and(|s| s < 2 * TURN_IDLE_SECS) {
+        return Err(format!("--turn-every must be at least {} s (a turn's last {TURN_IDLE_SECS} s are idle)", 2 * TURN_IDLE_SECS));
+    }
+    Ok(Args { mode, limit, seed, kibps, burst_kib, frames, load })
 }
 
 /// When a paced flood that has written `written` bytes may write more: `None` while still in its
@@ -245,11 +318,16 @@ fn paced_due(written: u64, burst_kib: u64, kibps: u64, burst_end: Instant) -> Op
 
 /// The arguments to run with. A copy named after a mode (`claude-signals.exe`) started with none
 /// runs that mode until killed, seeded by `pid`: so it can stand in for a program the supervisor
-/// starts with no arguments (`KAAVA_CLAUDE_PATH`; the UI perf harness's `signals` case).
-fn stand_in_args(exe: &std::path::Path, args: &[String], pid: u32) -> Vec<String> {
+/// starts with no arguments (`KAAVA_CLAUDE_PATH`; the UI perf harness's `signals` case). `sidecar`:
+/// the text of its `<exe>.args`, if there is one: more arguments, whitespace-separated.
+fn stand_in_args(exe: &std::path::Path, args: &[String], pid: u32, sidecar: Option<&str>) -> Vec<String> {
     let stem = exe.file_stem().and_then(|s| s.to_str()).map(str::to_ascii_lowercase);
     match stem {
-        Some(mode) if args.is_empty() && Mode::parse(&mode).is_some() => vec![mode, "--seed".into(), pid.to_string()],
+        Some(mode) if args.is_empty() && Mode::parse(&mode).is_some() => {
+            let mut v = vec![mode, "--seed".into(), pid.to_string()];
+            v.extend(sidecar.unwrap_or_default().split_whitespace().map(String::from));
+            v
+        }
         _ => args.to_vec(),
     }
 }
@@ -257,25 +335,26 @@ fn stand_in_args(exe: &std::path::Path, args: &[String], pid: u32) -> Vec<String
 fn main() {
     let given: Vec<String> = std::env::args().skip(1).collect();
     let exe = std::env::current_exe().unwrap_or_default();
-    let argv = stand_in_args(&exe, &given, std::process::id());
+    let sidecar = std::fs::read_to_string(format!("{}.args", exe.display())).ok();
+    let argv = stand_in_args(&exe, &given, std::process::id(), sidecar.as_deref());
     let args = match parse_args(&argv) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("kaava-loadgen: {e}\nusage: kaava-loadgen <claude-like|light|flood> [secs] [--seed N] [--kibps N [--burst-kib N]] [--frames N]");
+            eprintln!("kaava-loadgen: {e}\nusage: kaava-loadgen <claude-like|claude-signals|claude-storm|claude-storm-held|claude-transcripts|light|flood> [secs] [--seed N] [--kibps N [--burst-kib N]] [--frames N] [--collide N] [--usage] [--turn-every S]");
             std::process::exit(2);
         }
     };
     if args.mode == Mode::ClaudeTranscripts {
         let sidecar = std::path::PathBuf::from(format!("{}.claude-dir", exe.display()));
         match std::fs::read_to_string(&sidecar) {
-            Ok(dir) => transcripts::start(std::path::PathBuf::from(dir.trim()), args.seed),
+            Ok(dir) => transcripts::start(std::path::PathBuf::from(dir.trim()), args.seed, args.load),
             Err(e) => {
                 eprintln!("kaava-loadgen: claude-transcripts needs {}: {e}", sidecar.display());
                 std::process::exit(2);
             }
         }
     }
-    let mut generator = Gen::new(args.mode, args.seed);
+    let mut generator = Gen::new(args.mode, args.seed).with_turns(args.load.turn_every);
     let mut out = std::io::stdout().lock();
     let mut buf = Vec::with_capacity(512);
     let start = Instant::now();
@@ -325,8 +404,17 @@ mod transcripts {
         session::new_key,
     };
 
-    pub fn start(claude: PathBuf, seed: u64) {
-        let _ = std::thread::Builder::new().name("transcripts".into()).spawn(move || run(&claude, seed));
+    use super::{Load, TURN_IDLE_SECS};
+
+    /// The shared pool `--collide` edits from (the radar plan's X1: "a pool of 50").
+    pub const POOL: u64 = 50;
+    /// The slots a stand-in can claim (`--collide`, `--usage`).
+    const SLOTS: u32 = 256;
+    /// R2's build storm: files written a second under `target\` and `node_modules\`.
+    const BUILD_PER_SECOND: u32 = 400;
+
+    pub fn start(claude: PathBuf, seed: u64, load: Load) {
+        let _ = std::thread::Builder::new().name("transcripts".into()).spawn(move || run(&claude, seed, load));
     }
 
     fn append(path: &Path, line: &str) {
@@ -343,39 +431,190 @@ mod transcripts {
         r.to_string()
     }
 
-    fn call(tid: &str, n: u64) -> serde_json::Value {
+    /// `--usage`: an assistant record as Claude Code writes it, with its API message's id, the
+    /// request's, the model and its usage (`n` makes the ids its own).
+    pub fn with_usage(line: &str, n: u64) -> String {
+        let Ok(mut r) = serde_json::from_str::<serde_json::Value>(line) else { return line.into() };
+        if r["type"] != "assistant" {
+            return line.into();
+        }
+        let tag = format!("{n:016x}{}", &new_key()[..8]);
+        r["requestId"] = format!("req_loadgen{tag}").into();
+        r["message"]["id"] = format!("msg_loadgen{tag}").into();
+        r["message"]["model"] = "claude-opus-5-5".into();
+        r["message"]["usage"] = serde_json::json!({"input_tokens": 3 + n % 7, "output_tokens": 40 + n % 300, "cache_creation_input_tokens": 120 + n % 50, "cache_read_input_tokens": 18_000 + n % 4000});
+        r.to_string()
+    }
+
+    /// Which files a stand-in's calls name (see the module docs): its own made-up paths, or with
+    /// `--collide`, real ones in its folder: the shared pool for the first N slots, files of its own
+    /// for the rest.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Files {
+        /// Made-up paths under `C:\work\s<seed>`: never written, never another stand-in's.
+        Own { seed: u64 },
+        /// Real files under the folder `cwd`: `src\file_<k>.ts` of the pool when `shared`, else
+        /// `own\s<slot>\file_<k>.ts`.
+        Real { cwd: String, slot: u32, shared: bool },
+    }
+
+    impl Files {
+        pub fn new(load: &Load, seed: u64, cwd: &str, slot: Option<u32>) -> Self {
+            match (load.collide, slot) {
+                (Some(n), Some(slot)) => Files::Real { cwd: cwd.trim_end_matches('\\').into(), slot, shared: slot < n },
+                _ => Files::Own { seed },
+            }
+        }
+
+        /// The file call `n` reads.
+        pub fn read(&self, n: u64) -> String {
+            match self {
+                Files::Own { seed } => format!("C:\\work\\s{seed}\\src\\file_{}.ts", n % 97),
+                Files::Real { .. } => self.edit(n),
+            }
+        }
+
+        /// The file call `n` edits.
+        pub fn edit(&self, n: u64) -> String {
+            match self {
+                Files::Own { seed } => format!("C:\\work\\s{seed}\\src\\file_{}.ts", n % 89),
+                Files::Real { cwd, shared: true, .. } => format!("{cwd}\\src\\file_{}.ts", n % POOL),
+                Files::Real { cwd, slot, shared: false } => format!("{cwd}\\own\\s{slot}\\file_{}.ts", n % POOL),
+            }
+        }
+
+        /// Whether an edit writes the file (as Claude's Edit tool does once its call is recorded).
+        pub fn written(&self) -> bool {
+            matches!(self, Files::Real { .. })
+        }
+    }
+
+    /// The call number that is an edit (`n % 3 == 1`) of pool file `k` (`n % 50 == k`).
+    pub fn edit_of(k: u64) -> u64 {
+        // n = 50 j + k, and 50 ≡ 2 (mod 3): 2 j + k ≡ 1, so j ≡ 2 (1 − k) (mod 3).
+        let j = (2 * (4 - k % 3)) % 3;
+        POOL * j + k
+    }
+
+    pub fn call(tid: &str, n: u64, files: &Files) -> serde_json::Value {
         let (name, input) = match n % 3 {
-            0 => ("Read", serde_json::json!({"file_path": format!("C:\\work\\src\\file_{}.ts", n % 97)})),
-            1 => ("Edit", serde_json::json!({"file_path": format!("C:\\work\\src\\file_{}.ts", n % 89), "old_string": "a", "new_string": "b"})),
+            0 => ("Read", serde_json::json!({"file_path": files.read(n)})),
+            1 => ("Edit", serde_json::json!({"file_path": files.edit(n), "old_string": "a", "new_string": "b"})),
             _ => ("PowerShell", serde_json::json!({"command": "cargo test -p kaava-ipc", "description": "made up"})),
         };
         serde_json::json!({"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": name, "input": input}], "stop_reason": "tool_use"})
+    }
+
+    /// Call `n`'s edit done on disk, if it is an edit of a real file: a line appended.
+    fn edit_file(n: u64, files: &Files) {
+        if n % 3 != 1 || !files.written() {
+            return;
+        }
+        let path = PathBuf::from(files.edit(n));
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        append(&path, &format!("// edit {n}"));
     }
 
     fn answer(tid: &str) -> serde_json::Value {
         serde_json::json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "is_error": false, "content": "made-up output"}]})
     }
 
-    fn run(claude: &Path, seed: u64) {
+    /// The lowest free slot under `claude\loadgen` (each stand-in claims one, so the first N to
+    /// start are told apart without talking to each other), or `None`.
+    pub fn claim_slot(claude: &Path) -> Option<u32> {
+        let dir = claude.join("loadgen");
+        std::fs::create_dir_all(&dir).ok()?;
+        (0..SLOTS).find(|k| std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(format!("slot-{k}"))).is_ok())
+    }
+
+    /// What second `tick` of a turn of `every` seconds is (`--turn-every`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Turn {
+        Working,
+        /// The turn's last call answered: an end_turn record, the pid file `idle`.
+        Ends,
+        Idle,
+        /// The next turn: a prompt, the pid file `busy`.
+        Prompt,
+    }
+
+    pub fn turn(tick: u64, every: Option<u64>) -> Turn {
+        let Some(every) = every else { return Turn::Working };
+        let at = tick % every;
+        match at {
+            0 if tick > 0 => Turn::Prompt,
+            _ if at == every - TURN_IDLE_SECS => Turn::Ends,
+            _ if at > every - TURN_IDLE_SECS => Turn::Idle,
+            _ => Turn::Working,
+        }
+    }
+
+    fn pid_file(sessions: &Path, pid: u32, id: &str, cwd: &str, proc_start: u64, status: &str) -> bool {
+        let text = format!("{{\"pid\":{pid},\"sessionId\":\"{id}\",\"cwd\":{},\"startedAt\":0,\"procStart\":\"{proc_start}\",\"version\":\"loadgen\",\"kind\":\"interactive\",\"entrypoint\":\"cli\",\"status\":\"{status}\"}}", serde_json::to_string(cwd).unwrap_or_default());
+        let tmp = sessions.join(format!("{pid}.json.tmp"));
+        std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, sessions.join(format!("{pid}.json"))).is_ok()
+    }
+
+    /// R2's build storm (scripts/repo-safety/rs_watch.py `build_writer`): files rewritten under
+    /// `target\` and `node_modules\` of `root`, [`BUILD_PER_SECOND`] a second, in tenths.
+    fn build_storm(root: PathBuf, seed: u64) {
+        let _ = std::thread::Builder::new().name("build".into()).spawn(move || {
+            let dirs = [root.join("target").join("debug").join("deps"), root.join("node_modules").join(".pnpm").join("pkg@1.0.0").join("node_modules").join("pkg")];
+            for d in &dirs {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let mut rng = super::SplitMix64(seed);
+            loop {
+                for i in 0..BUILD_PER_SECOND / 10 {
+                    let bytes: Vec<u8> = (0..32).flat_map(|_| rng.next().to_le_bytes()).collect();
+                    let _ = std::fs::write(dirs[(i % 2) as usize].join(format!("o{i}.bin")), bytes);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+    }
+
+    fn run(claude: &Path, seed: u64, load: Load) {
         let pid = std::process::id();
         let id = new_key();
         let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
         let proc_start = kaava_ipc::endpoint::process_started(pid).unwrap_or(0);
         let sessions = claude.join("sessions");
         let _ = std::fs::create_dir_all(&sessions);
-        let pid_file = format!("{{\"pid\":{pid},\"sessionId\":\"{id}\",\"cwd\":{},\"startedAt\":0,\"procStart\":\"{proc_start}\",\"version\":\"loadgen\",\"kind\":\"interactive\",\"entrypoint\":\"cli\",\"status\":\"busy\"}}", serde_json::to_string(&cwd).unwrap_or_default());
-        let tmp = sessions.join(format!("{pid}.json.tmp"));
-        if std::fs::write(&tmp, pid_file).is_err() || std::fs::rename(&tmp, sessions.join(format!("{pid}.json"))).is_err() {
+        let slot = if load.collide.is_some() || load.usage { claim_slot(claude) } else { None };
+        let files = Files::new(&load, seed, &cwd, slot);
+        if !pid_file(&sessions, pid, &id, &cwd, proc_start, "busy") {
             return;
         }
+        if load.collide.is_some() && slot == Some(0) {
+            build_storm(PathBuf::from(&cwd), seed);
+        }
+        let mut n_usage = 0u64;
+        let mut usage = |line: String| {
+            if !load.usage {
+                return line;
+            }
+            n_usage += 1;
+            with_usage(&line, n_usage)
+        };
         let project = claude.join("projects").join(folder::encode(&cwd));
         let subagents = project.join(&id).join("subagents");
         let _ = std::fs::create_dir_all(&subagents);
         let lead = project.join(format!("{id}.jsonl"));
+        // `--usage`: the first two stand-ins each also write another terminal's conversation.
+        let other = (load.usage && slot.is_some_and(|s| s < 2)).then(|| {
+            let ocwd = format!("C:\\other\\terminal{}", slot.unwrap_or(0));
+            let dir = claude.join("projects").join(folder::encode(&ocwd));
+            let _ = std::fs::create_dir_all(&dir);
+            let oid = new_key();
+            (dir.join(format!("{oid}.jsonl")), oid, ocwd)
+        });
         let agents = [format!("{:016x}", seed.wrapping_mul(31).wrapping_add(1)), format!("{:016x}", seed.wrapping_mul(31).wrapping_add(2))];
         for a in &agents {
             let tid = format!("toolu_{a}");
-            append(&lead, &record("assistant", &id, &cwd, None, serde_json::json!({"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "Agent", "input": {"description": "Made-up background work", "subagent_type": "general-purpose", "prompt": "made up"}}]})));
+            append(&lead, &usage(record("assistant", &id, &cwd, None, serde_json::json!({"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "Agent", "input": {"description": "Made-up background work", "subagent_type": "general-purpose", "prompt": "made up"}}]}))));
             let mut r: serde_json::Value = serde_json::from_str(&record("user", &id, &cwd, None, answer(&tid))).unwrap_or_default();
             r["toolUseResult"] = serde_json::json!({"isAsync": true, "status": "async_launched", "agentId": a, "description": "Made-up background work"});
             append(&lead, &r.to_string());
@@ -385,30 +624,78 @@ mod transcripts {
                 let _ = std::fs::rename(&t, &m);
             }
         }
+        // `--collide`: first, an edit of each file of its pool (a refactor's first pass), so every
+        // collision is there within seconds and then only its times change ("banners shown and
+        // static", X1); the others the same on their own files, so the two loads match.
+        if files.written() {
+            for k in 0..POOL {
+                let tid = format!("toolu_first_{k}");
+                append(&lead, &usage(record("assistant", &id, &cwd, None, call(&tid, edit_of(k), &files))));
+                edit_file(edit_of(k), &files);
+                append(&lead, &record("user", &id, &cwd, None, answer(&tid)));
+            }
+        }
         let blob = format!("{{\"type\":\"api-request-blob\",\"sessionId\":\"{id}\",\"blob\":\"{}\"}}", "x".repeat(300 * 1024));
         let mut open: Option<String> = None;
         let mut tick = 0u64;
         loop {
-            // The lead: a call on even seconds, its answer on odd ones; a turn's blob every 10 s.
-            if tick.is_multiple_of(2) {
-                let tid = format!("toolu_lead_{tick}");
-                append(&lead, &record("assistant", &id, &cwd, None, call(&tid, tick / 2)));
-                open = Some(tid);
-            } else if let Some(tid) = open.take() {
-                append(&lead, &record("user", &id, &cwd, None, answer(&tid)));
+            let phase = turn(tick, load.turn_every);
+            match phase {
+                Turn::Ends => {
+                    if let Some(tid) = open.take() {
+                        append(&lead, &record("user", &id, &cwd, None, answer(&tid)));
+                    }
+                    append(&lead, &usage(record("assistant", &id, &cwd, None, serde_json::json!({"role": "assistant", "content": [{"type": "text", "text": "Made-up summary."}], "stop_reason": "end_turn"}))));
+                    pid_file(&sessions, pid, &id, &cwd, proc_start, "idle");
+                }
+                Turn::Prompt => {
+                    append(&lead, &record("user", &id, &cwd, None, serde_json::json!({"role": "user", "content": "Made-up prompt."})));
+                    pid_file(&sessions, pid, &id, &cwd, proc_start, "busy");
+                }
+                Turn::Idle | Turn::Working => {}
             }
-            if tick.is_multiple_of(10) {
-                append(&lead, &blob);
+            // The lead, while it works: a call on even seconds, its answer on odd ones; a turn's
+            // blob every 10 s.
+            if matches!(phase, Turn::Working | Turn::Prompt) {
+                if tick.is_multiple_of(2) {
+                    let tid = format!("toolu_lead_{tick}");
+                    append(&lead, &usage(record("assistant", &id, &cwd, None, call(&tid, tick / 2, &files))));
+                    edit_file(tick / 2, &files);
+                    open = Some(tid);
+                } else if let Some(tid) = open.take() {
+                    append(&lead, &record("user", &id, &cwd, None, answer(&tid)));
+                }
+                if tick.is_multiple_of(10) {
+                    append(&lead, &blob);
+                }
             }
-            // Each subagent: a whole call every 2 s, the two a second apart.
+            // Each subagent (background work, through the lead's idle ends too): a whole call every
+            // 2 s, the two a second apart.
             let a = &agents[(tick % 2) as usize];
             let tid = format!("toolu_{a}_{tick}");
             let file = subagents.join(format!("agent-{a}.jsonl"));
-            append(&file, &record("assistant", &id, &cwd, Some(a), call(&tid, tick)));
+            append(&file, &usage(record("assistant", &id, &cwd, Some(a), call(&tid, tick, &files))));
+            edit_file(tick, &files);
             append(&file, &record("user", &id, &cwd, Some(a), answer(&tid)));
-            // The plugin's noise: another program's transcript in the same folder.
+            // The plugin's noise: another program's transcript in the same folder (`--usage`: 5
+            // usage lines in each, an SDK session's).
             let noise = project.join(format!("agent-{:07x}.jsonl", ((u64::from(pid) << 20) | tick) & 0xfff_ffff));
             append(&noise, "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"sessionId\":\"00000000-0000-4000-8000-000000000000\"}");
+            if load.usage {
+                let sid = new_key();
+                for k in 0..5 {
+                    let mut r: serde_json::Value = serde_json::from_str(&usage(record("assistant", &sid, &cwd, None, serde_json::json!({"role": "assistant", "content": [{"type": "text", "text": "made up"}]})))).unwrap_or_default();
+                    r["entrypoint"] = "sdk-ts".into();
+                    r["message"]["id"] = format!("msg_noise{tick:x}{k}{}", &sid[..8]).into();
+                    append(&noise, &r.to_string());
+                }
+            }
+            // Another terminal's conversation: a usage line every 2 s.
+            if let Some((path, oid, ocwd)) = &other
+                && tick.is_multiple_of(2)
+            {
+                append(path, &usage(record("assistant", oid, ocwd, None, serde_json::json!({"role": "assistant", "content": [{"type": "text", "text": "made up"}], "stop_reason": "end_turn"}))));
+            }
             std::thread::sleep(Duration::from_secs(1));
             tick += 1;
         }
@@ -535,11 +822,11 @@ mod tests {
     fn a_copy_named_after_a_mode_runs_that_mode_when_given_no_arguments() {
         let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let exe = std::path::Path::new(r"C:\run\standin\claude-signals.exe");
-        assert_eq!(stand_in_args(exe, &[], 4242), s(&["claude-signals", "--seed", "4242"]));
-        assert_eq!(stand_in_args(std::path::Path::new(r"C:\x\Flood.EXE"), &[], 7), s(&["flood", "--seed", "7"]), "Windows names ignore case");
-        assert_eq!(stand_in_args(exe, &s(&["light", "5"]), 4242), s(&["light", "5"]), "arguments win");
-        assert_eq!(stand_in_args(std::path::Path::new(r"C:\x\kaava-loadgen.exe"), &[], 1), s(&[]), "its own name: the default mode");
-        let parsed = parse_args(&stand_in_args(exe, &[], 9)).unwrap();
+        assert_eq!(stand_in_args(exe, &[], 4242, None), s(&["claude-signals", "--seed", "4242"]));
+        assert_eq!(stand_in_args(std::path::Path::new(r"C:\x\Flood.EXE"), &[], 7, None), s(&["flood", "--seed", "7"]), "Windows names ignore case");
+        assert_eq!(stand_in_args(exe, &s(&["light", "5"]), 4242, None), s(&["light", "5"]), "arguments win");
+        assert_eq!(stand_in_args(std::path::Path::new(r"C:\x\kaava-loadgen.exe"), &[], 1, None), s(&[]), "its own name: the default mode");
+        let parsed = parse_args(&stand_in_args(exe, &[], 9, None)).unwrap();
         assert_eq!((parsed.mode, parsed.seed, parsed.limit), (Mode::ClaudeSignals, 9, None));
     }
 
@@ -548,13 +835,13 @@ mod tests {
         let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
             parse_args(&s(&["flood", "5", "--seed", "3"])),
-            Ok(Args { mode: Mode::Flood, limit: Some(Duration::from_secs(5)), seed: 3, kibps: None, burst_kib: 0, frames: None })
+            Ok(Args { mode: Mode::Flood, limit: Some(Duration::from_secs(5)), seed: 3, kibps: None, burst_kib: 0, frames: None, load: Load::default() })
         );
-        assert_eq!(parse_args(&s(&["--seed", "4", "light"])), Ok(Args { mode: Mode::Light, limit: None, seed: 4, kibps: None, burst_kib: 0, frames: None }));
-        assert_eq!(parse_args(&s(&[])), Ok(Args { mode: Mode::ClaudeLike, limit: None, seed: 0, kibps: None, burst_kib: 0, frames: None }));
+        assert_eq!(parse_args(&s(&["--seed", "4", "light"])), Ok(Args { mode: Mode::Light, limit: None, seed: 4, kibps: None, burst_kib: 0, frames: None, load: Load::default() }));
+        assert_eq!(parse_args(&s(&[])), Ok(Args { mode: Mode::ClaudeLike, limit: None, seed: 0, kibps: None, burst_kib: 0, frames: None, load: Load::default() }));
         assert_eq!(
             parse_args(&s(&["flood", "--kibps", "384", "--burst-kib", "8192"])),
-            Ok(Args { mode: Mode::Flood, limit: None, seed: 0, kibps: Some(384), burst_kib: 8192, frames: None })
+            Ok(Args { mode: Mode::Flood, limit: None, seed: 0, kibps: Some(384), burst_kib: 8192, frames: None, load: Load::default() })
         );
         assert_eq!(parse_args(&s(&["flood", "--frames", "10000"])).map(|a| a.frames), Ok(Some(10_000)));
         assert!(parse_args(&s(&["flood", "--frames"])).is_err());
@@ -565,5 +852,143 @@ mod tests {
         assert!(parse_args(&s(&["flood", "x"])).is_err());
         assert!(parse_args(&s(&["flood", "--seed"])).is_err());
         assert!(parse_args(&s(&["flood", "1", "2"])).is_err());
+    }
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The radar's, the forecaster's and the review's loads are claude-transcripts' options only;
+    /// a turn needs room for its 3 idle seconds.
+    #[test]
+    fn transcripts_take_collide_usage_and_turn_every() {
+        let a = parse_args(&s(&["claude-transcripts", "--collide", "8", "--usage", "--turn-every", "60"])).unwrap();
+        assert_eq!(a.load, Load { collide: Some(8), usage: true, turn_every: Some(60) });
+        assert_eq!(parse_args(&s(&["claude-transcripts"])).unwrap().load, Load::default(), "the Spy's A1 load: none of them");
+        assert_eq!(parse_args(&s(&["claude-transcripts", "--collide", "0"])).unwrap().load.collide, Some(0), "real edits, none shared: X1's comparison");
+        for other in ["claude-signals", "claude-like", "flood"] {
+            for opt in [&["--collide", "2"][..], &["--usage"], &["--turn-every", "60"]] {
+                assert!(parse_args(&[s(&[other]), s(opt)].concat()).is_err(), "{other} {opt:?}");
+            }
+        }
+        assert!(parse_args(&s(&["claude-transcripts", "--turn-every", "5"])).is_err());
+        assert_eq!(parse_args(&s(&["claude-transcripts", "--turn-every", "6"])).unwrap().load.turn_every, Some(6));
+        assert!(parse_args(&s(&["claude-transcripts", "--collide"])).is_err());
+        assert!(parse_args(&s(&["claude-transcripts", "--collide", "-1"])).is_err());
+    }
+
+    /// A stand-in the supervisor starts bare takes its options from `<exe>.args`; given arguments
+    /// still win, and a copy with no sidecar runs as before.
+    #[test]
+    fn a_bare_stand_in_takes_its_options_from_its_sidecar() {
+        let exe = std::path::Path::new(r"C:\run\standin\claude-transcripts.exe");
+        let argv = stand_in_args(exe, &[], 77, Some("--collide 4\r\n--usage\n"));
+        assert_eq!(argv, s(&["claude-transcripts", "--seed", "77", "--collide", "4", "--usage"]));
+        assert_eq!(parse_args(&argv).unwrap().load, Load { collide: Some(4), usage: true, turn_every: None });
+        assert_eq!(stand_in_args(exe, &[], 77, None), s(&["claude-transcripts", "--seed", "77"]));
+        assert_eq!(stand_in_args(exe, &s(&["light"]), 77, Some("--usage")), s(&["light"]), "arguments win");
+    }
+
+    /// A1's stand-ins each edit files of their own (no collision banner from the load); with
+    /// `--collide N` the first N slots share the pool in their folder and the rest keep their own.
+    #[test]
+    fn each_stand_in_edits_its_own_files_unless_it_is_one_of_the_colliding_n() {
+        use transcripts::{Files, POOL};
+        let plain = Load::default();
+        let (a, b) = (Files::new(&plain, 101, r"C:\w", Some(0)), Files::new(&plain, 102, r"C:\w", Some(1)));
+        let edits = |f: &Files| (0..300).map(|n| f.edit(n)).collect::<std::collections::HashSet<_>>();
+        assert!(edits(&a).is_disjoint(&edits(&b)), "no file edited by two stand-ins");
+        assert!(!a.written(), "A1's edits are made up: nothing is written");
+        assert_eq!(a.edit(1), r"C:\work\s101\src\file_1.ts");
+        let collide = Load { collide: Some(2), ..Load::default() };
+        let f = |slot| Files::new(&collide, 9, r"C:\fx\wt-a\", Some(slot));
+        assert_eq!(f(0).edit(53), r"C:\fx\wt-a\src\file_3.ts");
+        assert_eq!(edits(&f(0)), edits(&f(1)), "the first N share the pool");
+        assert_eq!(edits(&f(0)).len(), POOL as usize, "a pool of 50");
+        assert!(edits(&f(2)).is_disjoint(&edits(&f(0))), "slot N and on: files of their own");
+        assert!(edits(&f(2)).is_disjoint(&edits(&f(3))));
+        assert_eq!(f(2).edit(1), r"C:\fx\wt-a\own\s2\file_1.ts");
+        assert!(f(0).written() && f(2).written(), "the radar's edits are real");
+        assert_eq!(f(0).read(4), f(0).edit(4), "reads stay in the folder");
+        assert_eq!(Files::new(&collide, 9, r"C:\w", None), Files::Own { seed: 9 }, "no slot: its own made-up files");
+    }
+
+    /// `--collide`'s first pass: one Edit call of every file of the pool, so each collision is up
+    /// at once.
+    #[test]
+    fn the_first_pass_edits_every_file_of_the_pool_once() {
+        use transcripts::{Files, POOL, call, edit_of};
+        let f = Files::new(&Load { collide: Some(8), ..Load::default() }, 1, r"C:\fx\repo", Some(3));
+        let mut seen = std::collections::HashSet::new();
+        for k in 0..POOL {
+            let c = call("t", edit_of(k), &f);
+            assert_eq!(c["content"][0]["name"], "Edit", "file {k}");
+            assert_eq!(c["content"][0]["input"]["file_path"], format!(r"C:\fx\repo\src\file_{k}.ts"));
+            seen.insert(edit_of(k));
+        }
+        assert_eq!(seen.len(), POOL as usize);
+    }
+
+    /// Slots are claimed lowest first, each once, so the first N stand-ins to start are the N.
+    #[test]
+    fn slots_are_claimed_lowest_first_each_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let claims: Vec<_> = (0..4).map(|_| transcripts::claim_slot(dir.path())).collect();
+        assert_eq!(claims, [Some(0), Some(1), Some(2), Some(3)]);
+        std::fs::remove_file(dir.path().join("loadgen").join("slot-1")).unwrap();
+        assert_eq!(transcripts::claim_slot(dir.path()), Some(1), "a freed slot is the next one claimed");
+    }
+
+    /// `--usage`: every assistant record is a usage record the forecaster's parser counts, each
+    /// with ids of its own; other records are left as they are.
+    #[test]
+    fn usage_records_parse_as_the_forecaster_reads_them() {
+        use kaava_supervisor::usage::record::{self, Record};
+        let line = r#"{"type":"assistant","sessionId":"s1","timestamp":"2026-11-26T10:00:00.000Z","entrypoint":"cli","message":{"role":"assistant","content":[]}}"#;
+        let (u1, u2) = (transcripts::with_usage(line, 1), transcripts::with_usage(line, 2));
+        let usage = |l: &str| match record::parse(l.as_bytes()) {
+            Some(Record::Usage(u)) => u,
+            other => panic!("not a usage record: {other:?}"),
+        };
+        let (a, b) = (usage(&u1), usage(&u2));
+        assert_eq!((a.session.as_str(), a.model.as_str()), ("s1", "claude-opus-5-5"));
+        assert!(a.tokens.output > 0 && a.tokens.cache_read > 0);
+        assert_ne!(a.message_id, b.message_id);
+        assert_ne!(a.request_id, b.request_id);
+        let user = r#"{"type":"user","message":{"role":"user","content":"x"}}"#;
+        assert_eq!(transcripts::with_usage(user, 3), user);
+    }
+
+    /// A turn of S seconds: work, the last call answered with an end_turn at S − 3, idle, then a
+    /// prompt at S. With no `--turn-every`, always working.
+    #[test]
+    fn a_turn_works_ends_idles_and_is_prompted_again() {
+        use transcripts::{Turn, turn};
+        let phases: Vec<_> = (0..62).map(|t| turn(t, Some(60))).collect();
+        assert_eq!(phases[0], Turn::Working, "the first turn needs no prompt");
+        assert!(phases[1..57].iter().all(|p| *p == Turn::Working));
+        assert_eq!(&phases[57..62], [Turn::Ends, Turn::Idle, Turn::Idle, Turn::Prompt, Turn::Working]);
+        assert!((0..500).all(|t| turn(t, None) == Turn::Working));
+    }
+
+    /// On the terminal, the same turn: its last 3 s (36 frames) idle, Claude Code's idle title and
+    /// the cursor shown once, then nothing; the next turn starts with its spinner title.
+    #[test]
+    fn a_turns_idle_end_shows_the_idle_title_once_then_nothing() {
+        let mut g = Gen::new(Mode::ClaudeTranscripts, 0).with_turns(Some(6));
+        let f: Vec<String> = (0..80)
+            .map(|_| {
+                let mut b = Vec::new();
+                g.next_frame(&mut b);
+                String::from_utf8(b).unwrap()
+            })
+            .collect();
+        assert!(f[35].contains("Working…"), "working until 3 s before the end");
+        assert!(f[36].starts_with("\x1b]0;✳") && f[36].ends_with("\x1b[?25h"), "{:?}", f[36]);
+        assert!(f[37..72].iter().all(String::is_empty));
+        assert!(f[72].starts_with("\x1b]0;◐") || f[72].starts_with("\x1b]0;◑"), "{:?}", f[72]);
+        assert!(f[72].contains("Working…"));
+        // Without turns, the stream is claude-transcripts' as before.
+        assert_eq!(frames(Mode::ClaudeTranscripts, 0, 80).iter().filter(|x| x.is_empty()).count(), 0);
     }
 }

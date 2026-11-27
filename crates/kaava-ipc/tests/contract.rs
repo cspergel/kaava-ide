@@ -16,9 +16,9 @@ fn placement() -> WindowPlacement {
 
 fn expected(name: &str) -> ClientMsg {
     match name {
-        "hello" => ClientMsg::Hello { token: "t0k".into() },
-        "spawn" => ClientMsg::Spawn { program: Program::Claude, cwd: Some("C:\\work".into()), cols: 120, rows: 40 },
-        "spawn_no_cwd" => ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24 },
+        "hello" => ClientMsg::Hello { token: "t0k".into(), role: None },
+        "spawn" => ClientMsg::Spawn { program: Program::Claude, cwd: Some("C:\\work".into()), cols: 120, rows: 40, profile: None },
+        "spawn_no_cwd" => ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24, profile: None },
         "list" => ClientMsg::List,
         "attach" => ClientMsg::Attach { session_id: 3 },
         "detach" => ClientMsg::Detach { session_id: 3 },
@@ -50,10 +50,10 @@ fn expected(name: &str) -> ClientMsg {
         "watch_links" => ClientMsg::WatchLinks,
         "resume_check" => ClientMsg::ResumeCheck { session_id: 3 },
         "brief" => ClientMsg::Brief { session_id: 3 },
-        "resume_agent" => ClientMsg::ResumeAgent { session_id: 3, mode: kaava_ipc::ResumeMode::Resume, folder: None },
-        "resume_agent_folder" => ClientMsg::ResumeAgent { session_id: 3, mode: kaava_ipc::ResumeMode::Fork, folder: Some("C:\\work".into()) },
-        "spawn_isolated" => ClientMsg::SpawnIsolated { cwd: r"C:\work\App".into(), name: Some("Fix the lint".into()), cols: 120, rows: 40 },
-        "spawn_isolated_unnamed" => ClientMsg::SpawnIsolated { cwd: r"C:\work\App".into(), name: None, cols: 120, rows: 40 },
+        "resume_agent" => ClientMsg::ResumeAgent { session_id: 3, mode: kaava_ipc::ResumeMode::Resume, folder: None, profile: None },
+        "resume_agent_folder" => ClientMsg::ResumeAgent { session_id: 3, mode: kaava_ipc::ResumeMode::Fork, folder: Some("C:\\work".into()), profile: None },
+        "spawn_isolated" => ClientMsg::SpawnIsolated { cwd: r"C:\work\App".into(), name: Some("Fix the lint".into()), cols: 120, rows: 40, profile: None },
+        "spawn_isolated_unnamed" => ClientMsg::SpawnIsolated { cwd: r"C:\work\App".into(), name: None, cols: 120, rows: 40, profile: None },
         "ignore_worktrees" => ClientMsg::IgnoreWorktrees { path: r"C:\work\App".into(), add: true },
         // The Spy (the Spy plan, Task 4).
         "watch_spy" => ClientMsg::WatchSpy,
@@ -113,6 +113,7 @@ fn server_messages_have_the_shape_the_frontend_switches_on() {
         save_screen: None,
         worktree: None,
         held: None,
+        profile: None,
     };
     assert_eq!(
         serde_json::to_value(ServerMsg::Spawned { session: info }).unwrap(),
@@ -129,7 +130,7 @@ fn server_messages_have_the_shape_the_frontend_switches_on() {
 }
 
 fn claude_info() -> SessionInfo {
-    SessionInfo { session_id: 1, title: "S01 · Claude".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None }
+    SessionInfo { session_id: 1, title: "S01 · Claude".into(), program: Program::Claude, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None }
 }
 
 #[test]

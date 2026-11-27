@@ -264,6 +264,8 @@ Measured in Task 0 (the baseline: the Spy plan's head with build/test facts) and
 | V11 | **Ask for changes is safe** | the controller's C1 matrix through this button: **0** bytes typed into a refused case; an ended tab → Resume, then held until Idle, never typed into the old tab | e2e with the fake Claude |
 | V12 | **UI weight** | main bundle **+ ≤ 1.0 KB** gzip JS, **+ ≤ 0.5 KB** CSS (the chevron, the Reviewed state); lazy chunks: `review` ≤ **8 KB** gzip, `timeline` ≤ **6 KB**, each measured alone; an expanded card ≤ **250** DOM nodes, K6 held; K11 (tokens only, no infinite animation) | `vite build` sizes; a DOM count test |
 
+**First figures, 2026-11-27** (the Phase 1 plan, "The harness's new gates"; 2 rounds on a PC that was not quiet: first figures, not verdicts): **V1** (`review`, a turn ending every 60 s, against `edits`, the same worktrees with no turns; 4 rounds in one series): supervisor **+0.21**, UI **+0.76** (uiCdp +0.62), no card open: **FAIL**, both. **V6** (`reviewlag`, light: the stand-ins' small reviews) cold 240 and 531 ms, a card seen before 266 ms median: **FAIL** even light. V7 and V1 with a card open are not measured yet.
+
 **The K7 cap for this plan** is V12's row, after the K7 reset the user decided (2026-11-25): its own budget, lazy chunks for everything on demand.
 
 ---
@@ -771,6 +773,8 @@ Effort is in **agent hours** (the user's note, 2026-11-25; Phase 1's Tasks 0–9
 | **A webhook** (any URL the user enters) | one POST with a JSON body the preview shows | the user's choice | covers Slack, Discord, Home Assistant and the like without a Kaava integration each |
 
 Estimate: the egress module, the content levels and preview, ntfy and the webhook: **≈ 2.5 agent hours**; Telegram and SMTP: **≈ 1 h each**. Gates N1–N5 below. Not scheduled until the user asks (question 10).
+
+**As built (2026-11-27):** ntfy and the webhook, with the trigger feed they share: `docs/plans/2026-11-27-phone-companion.md`, "Part 1 as built". Telegram and email are not built.
 
 ## B5. Step 3, Pro / hosted (design only; a decision for later)
 

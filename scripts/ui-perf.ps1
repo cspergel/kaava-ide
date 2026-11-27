@@ -32,7 +32,37 @@
              claude-transcripts.exe) also writing what a working Claude Code writes: its pid file in a
              scratch Claude folder (KAAVA_CLAUDE_CONFIG_DIR, named to the stand-in by a sidecar), a
              tool call every 2 s, a 300 KB api-request-blob line every 10 s, two subagents, and the
-             plugin's noise; the supervisor links and spies on every one
+             plugin's noise; the supervisor links and spies on every one. Each stand-in edits files of
+             its own (made-up paths), so no collision banner is up: A1 is the Spy's cost alone
+    collide  the radar's X1 (its plan's Task 0): spy's load with the stand-ins' edits real, in 2 git
+             worktrees of a scratch repository (4 sessions each, the flood's in the first), the first
+             -Collide stand-ins editing one shared pool of 50 files (kaava-loadgen claude-transcripts
+             --collide N, through the stand-in's <exe>.args), the others files of their own, and R2's
+             build storm in the first worktree. Collision banners are up, and static once every pool
+             file is dirty and touched
+    edits    X1's comparison: collide's load with --collide 0 (the same edits, git and build storm,
+             no file shared: no banner). X1 is collide against edits on one bin
+    usage    the forecaster's U1: spy's load with a usage record on every assistant line, 5 in each
+             plugin-noise file, and 2 other terminals' transcripts (--usage); Claude's projects
+             folder made before the supervisor starts, so its watch is on
+    review   the review plan's V1: spy's load in collide's 2 worktrees (each stand-in on files of its
+             own, --collide 0) with a turn ending every 60 s (--turn-every 60), so timelines take
+             their turn-end frames
+    radarlag the radar's X3: edits' load (no banner), and 5 probes: the harness has one stand-in edit
+             a new file of its worktree (written), then another; from the second's Edit line to the
+             tabs saying Collision (a frame after), then from the file's delete (clean) to their not
+             saying it
+    reviewlag the review plan's V6 (light): review's load; each of 5 probes waits for a card that
+             offers its review (a turn ended), clicks it, and times from the click to the review's
+             sections drawn (the first: its chunk loaded; a card seen before: cached)
+    buildmap the controller plan's C6 and C7: one shell in a project whose docs\BUILD-PLAN.json has 4
+             phases of 10 tasks; from the plan chip's click to the 40 cards drawn (the first open,
+             its chunk loaded, and again), the sheet's DOM; then 5 saves of the file, each flipping
+             one task's state, to that card's words changing
+    usagelag the forecaster's U7: spy's load (no usage of its own) with Claude's projects folder, and
+             5 probes each: a usage line in a linked tab's transcript, then in another terminal's;
+             from the line to the usage meter's words changing (a frame after)
+
     splitc   the split gate (Task 15): whole's load with two claude-like sessions side by side
     splitf   the same with a claude-like session and the flood side by side; each records the UI's
              CPU (to compare with whole's, the same sessions with one tab shown) and the show of
@@ -54,13 +84,22 @@
     stormq   K5's comparison: the same 20 sessions' output with no signals (claude-like in shells)
     typical  K9: 8 claude-like, the UI's memory
     echo     K8's echo latency: kaava-echo-bench --scenario flood (its idle case, then under the load; no UI)
+    echopeek the Spy's A8 and A9: echo's run with a Peek at 4 fps on the flood tab (--peek): the frames
+             a second each peek received, and (the scratch supervisor run with KAAVA_PEEK_STATS=1)
+             how long each frame held the session lock, from its stderr
     bundle   K7: the bin's built asset sizes (once per bin, not per round)
     startup  Phase 1's E4: from the desktop's launch to its kaava:first-output mark (the first output
              a shown tab drew), over one shell; with -StartupState, the scratch state folder starts
              as a copy of that folder (a prepared state.db: Task 8's restore20)
+    binders  the binders plan's W1: signals' load (8 Claude stand-ins, the flood) in the folders of
+             6 binders, two of 3 roots, one root a repository with 4 linked worktrees (a fixture of
+             scripts\repo-safety\binders_load.py, the harness's sandboxed git, made fresh each run);
+             the binders saved before the desktop starts (an older supervisor refuses them: the
+             same load, one project per folder), the shown binder switched every 10 s
     idlewake Phase 1's E2: idle's 9 shells; the scratch supervisor's context switches a second over
              -IdleWakeSeconds, from Windows' own per-thread counters (Thread\Context Switches/sec,
-             read raw, with Thread\ID Thread and ID Process: only this run's supervisor)
+             read raw, with Thread\ID Thread and ID Process: only this run's supervisor), in all
+             and per thread name (GetThreadDescription; an unnamed thread by its start, ?module+0x..)
   Every run's WebView2 profile is new, but its GPU caches (the shaders and pipelines compiled) are
   carried over from the bin's previous run (-GpuCache warm, the default; see Copy-GpuCache), as in
   a profile that has run Kaava before; -GpuCache cold measures a new profile's first launch.
@@ -156,7 +195,9 @@ param(
   [string]$StartupState = '',
   # idlewake: how long the supervisor's context switches are counted, and how often sampled.
   [int]$IdleWakeSeconds = 60,
-  [int]$IdleWakeEvery = 5
+  [int]$IdleWakeEvery = 5,
+  # collide: how many of the 8 stand-ins share the pool of files (edits: 0).
+  [ValidateRange(0, 8)][int]$Collide = 8
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -172,7 +213,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $env:PATH = (Join-
 # `-File` hands a comma list over as one string.
 $Case = @($Case | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Bin = @($Bin | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'spy', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake') -notcontains $c) { throw "unknown case $c" } }
+foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'radarlag', 'usagelag', 'reviewlag', 'buildmap', 'echopeek', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake', 'binders') -notcontains $c) { throw "unknown case $c" } }
 
 function Build-Bin {
   if (-not $Label) {
@@ -404,6 +445,39 @@ public static System.IntPtr WindowOnAMonitor(uint pid) {
 
 public static bool OnAMonitor(uint pid) { return WindowOnAMonitor(pid) != System.IntPtr.Zero; }
 '@
+# idlewake: a supervisor thread's name, read-only. The name it was given (std::thread::Builder::name
+# sets the thread's description), else where it started: `?<module>+0x<offset>` (an unnamed Rust
+# thread starts in kaava-supervisor.exe, a Windows pool thread in ntdll.dll), else empty.
+Add-Type -Namespace UiPerf -Name Threads -ErrorAction SilentlyContinue -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] struct MBI { public System.IntPtr BaseAddress, AllocationBase; public uint AllocationProtect; public System.IntPtr RegionSize; public uint State, Protect, Type; }
+[DllImport("kernel32.dll")] static extern System.IntPtr OpenThread(uint access, bool inherit, uint tid);
+[DllImport("kernel32.dll")] static extern bool CloseHandle(System.IntPtr h);
+[DllImport("kernel32.dll")] static extern int GetThreadDescription(System.IntPtr h, out System.IntPtr desc);
+[DllImport("kernel32.dll")] static extern System.IntPtr LocalFree(System.IntPtr p);
+[DllImport("kernel32.dll")] static extern System.IntPtr VirtualQueryEx(System.IntPtr proc, System.IntPtr addr, out MBI info, System.IntPtr len);
+[DllImport("ntdll.dll")] static extern int NtQueryInformationThread(System.IntPtr h, int cls, out System.IntPtr info, int len, System.IntPtr retLen);
+[DllImport("psapi.dll", CharSet = CharSet.Unicode)] static extern uint GetMappedFileNameW(System.IntPtr proc, System.IntPtr addr, System.Text.StringBuilder name, uint size);
+public static string Name(uint tid, System.IntPtr proc) {
+  // THREAD_QUERY_LIMITED_INFORMATION for the description; THREAD_QUERY_INFORMATION for the start.
+  System.IntPtr h = OpenThread(0x0800 | 0x0040, false, tid);
+  if (h == System.IntPtr.Zero) h = OpenThread(0x0800, false, tid);
+  if (h == System.IntPtr.Zero) return "";
+  try {
+    System.IntPtr d;
+    if (GetThreadDescription(h, out d) >= 0 && d != System.IntPtr.Zero) {
+      string s = Marshal.PtrToStringUni(d); LocalFree(d);
+      if (!string.IsNullOrEmpty(s)) return s;
+    }
+    System.IntPtr start;
+    // ThreadQuerySetWin32StartAddress
+    if (NtQueryInformationThread(h, 9, out start, System.IntPtr.Size, System.IntPtr.Zero) != 0 || start == System.IntPtr.Zero) return "";
+    var file = new System.Text.StringBuilder(1024);
+    MBI m;
+    if (proc == System.IntPtr.Zero || GetMappedFileNameW(proc, start, file, 1024) == 0 || VirtualQueryEx(proc, start, out m, (System.IntPtr)Marshal.SizeOf(typeof(MBI))) == System.IntPtr.Zero) return "?0x" + start.ToString("x");
+    return "?" + System.IO.Path.GetFileName(file.ToString()) + "+0x" + (start.ToInt64() - m.AllocationBase.ToInt64()).ToString("x");
+  } finally { CloseHandle(h); }
+}
+'@
 # Physical pixels, as the window itself uses (per-monitor aware v2).
 [void][UiPerf.User32]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))
 
@@ -533,6 +607,20 @@ $loads = @{
   signals = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 3 }
   # The Spy's A1: signals' load, each Claude stand-in also writing a Claude Code's files.
   spy     = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 5; StandIn = 'claude-transcripts'; ClaudeDir = $true }
+  # The radar's X1 and its comparison: spy's load, the edits real, in 2 worktrees of a scratch
+  # repository (New-CollideRepo), -Collide stand-ins (none for edits) on one shared pool.
+  collide = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; Worktrees = $true; StandInArgs = "--collide $Collide" }
+  edits   = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; Worktrees = $true; StandInArgs = '--collide 0' }
+  # The forecaster's U1: spy's load with usage records, Claude's projects folder there from the start.
+  usage   = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 5; StandIn = 'claude-transcripts'; ClaudeDir = $true; Projects = $true; StandInArgs = '--usage' }
+  # The review plan's V1: spy's load in 2 worktrees, a turn ending every 60 s.
+  review  = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; Worktrees = $true; StandInArgs = '--collide 0 --turn-every 60' }
+  # The latency probes (X3, U7): the driver writes into the stand-ins' transcripts (-ClaudeDir).
+  radarlag = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; Worktrees = $true; StandInArgs = '--collide 0' }
+  reviewlag = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; Worktrees = $true; StandInArgs = '--collide 0 --turn-every 60' }
+  # C6, C7: the plan file written into the project's folder before the load (ui-perf.mjs plan).
+  buildmap = @{ Spec = 'idle'; Sessions = 1; Wait = 3; Folders = @('plan'); Plan = $true }
+  usagelag = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 5; StandIn = 'claude-transcripts'; ClaudeDir = $true; Projects = $true }
   typical = @{ Spec = 'claude-like:8'; Sessions = 8; Wait = 3 }
   # The split gate (plan Task 15): whole's load, two panes on screen (two claude-like; one and the flood).
   splitc  = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
@@ -555,22 +643,27 @@ $loads = @{
   # Phase 1: one shell, the launch timed to its first output; idle's shells, the supervisor's wakeups.
   startup  = @{ Spec = 'idle'; Sessions = 1; Wait = 3 }
   idlewake = @{ Spec = 'idle:9'; Sessions = 9; Wait = 3 }
+  # The binders plan's W1: signals' load in W1_LOAD's folders (ui-perf-lib), its binders saved.
+  binders  = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 3; StandIn = 'claude-signals'; Binders = $true; Seconds = 60 }
 }
 
 # The context switches so far of each thread of the supervisor `$supPid` (thread id -> raw count),
 # from Windows' own Thread counters: the same data as Get-Counter
 # '\Thread(kaava-supervisor*)\Context Switches/sec', read raw. Only that process's threads, by
-# ID Process: the user's own supervisor has the same name.
-function Get-SupervisorSwitches([int]$supPid) {
+# ID Process: the user's own supervisor has the same name. With each thread's name (thread id ->
+# UiPerf.Threads::Name), so ui-perf-lib switchRate reports the switches per thread.
+function Get-SupervisorSwitches($sup) {
   $data = (New-Object Diagnostics.PerformanceCounterCategory 'Thread').ReadCategory()
   $cs = $data['Context Switches/sec']; $tid = $data['ID Thread']; $owner = $data['ID Process']
-  $out = @{}
+  $out = @{}; $names = @{}
   foreach ($name in @($cs.Keys)) {
     if (-not "$name".StartsWith('kaava-supervisor')) { continue }
-    if ($owner[$name].RawValue -ne $supPid) { continue }
-    $out["$($tid[$name].RawValue)"] = $cs[$name].RawValue
+    if ($owner[$name].RawValue -ne $sup.Id) { continue }
+    $id = [uint32]$tid[$name].RawValue
+    $out["$id"] = $cs[$name].RawValue
+    $names["$id"] = [UiPerf.Threads]::Name($id, $sup.Handle)
   }
-  return $out
+  return @{ threads = $out; names = $names }
 }
 
 # The signals case's Claude: kaava-loadgen of the tool bin copied as claude-signals.exe, which
@@ -583,11 +676,40 @@ function Get-SignalsStandIn([string]$binDir, [string]$mode = 'claude-signals') {
   return $exe
 }
 
+# collide, edits, review: a scratch repository in the run's folder, src\file_0..49.ts committed
+# (the pool), target\ and node_modules\ ignored (R2's build storm writes there), and a second
+# worktree of it on its own branch. Returns the two worktrees' folders. Its own identity and no
+# hooks, through -c: nothing of the user's git config is written or needed.
+function New-CollideRepo([string]$run) {
+  $a = Join-Path $run 'repo'
+  $b = Join-Path $run 'repo-wt-b'
+  New-Item -ItemType Directory -Force (Join-Path $a 'src') | Out-Null
+  foreach ($k in 0..49) { [IO.File]::WriteAllText((Join-Path $a "src\file_$k.ts"), "export const v$k = $k;`n") }
+  [IO.File]::WriteAllText((Join-Path $a '.gitignore'), "target/`nnode_modules/`n")
+  $git = 'git -c core.hooksPath=NUL -c core.autocrlf=false -c user.name=loadgen -c user.email=loadgen@example.invalid -c commit.gpgsign=false'
+  cmd /c "($git -C `"$a`" init -q -b main && $git -C `"$a`" add -A && $git -C `"$a`" commit -q -m fixture && $git -C `"$a`" worktree add -q -b wt-b `"$b`") >nul 2>&1"
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $b 'src\file_49.ts'))) { throw "the scratch repository was not made ($a)" }
+  return @($a, $b)
+}
+
 function Start-ScratchSupervisor([string]$binDir, [string]$state, [string]$claude = $ClaudePath) {
   $env:KAAVA_STATE_DIR = $state
   if ($claude) { $env:KAAVA_CLAUDE_PATH = $claude }
+  # The run measures its own load, not the PC's: unless the case gives it a Claude folder of its
+  # own, the supervisor gets an empty one (projects\ and sessions\ in it, as in a real one, so the
+  # usage service and the Claude link watch their folders rather than poll for them), never the
+  # user's ~\.claude, where every other Claude Code session's transcript writes
+  # would wake it (the 4a11aae round's idlewake: the usage service and its watch; 2.5 to 6.7
+  # switches a second with a few agents at work).
+  $quiet = $null
+  if (-not $env:KAAVA_CLAUDE_CONFIG_DIR) {
+    $quiet = Join-Path (Split-Path -Parent $state) 'claude-quiet'
+    New-Item -ItemType Directory -Force (Join-Path $quiet 'projects'), (Join-Path $quiet 'sessions') | Out-Null
+    $env:KAAVA_CLAUDE_CONFIG_DIR = $quiet
+  }
   # Its output in the state folder: its open line is E4's open, migrate and unwrap time.
   $sup = Start-Process -FilePath (Join-Path $binDir 'kaava-supervisor.exe') -ArgumentList 'run' -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $state 'supervisor.err') -RedirectStandardOutput (Join-Path $state 'supervisor.out')
+  if ($quiet) { Remove-Item Env:KAAVA_CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue }
   $t = [Diagnostics.Stopwatch]::StartNew()
   while (-not (Test-Path (Join-Path $state 'supervisor.json')) -and $t.Elapsed.TotalSeconds -lt 20) { Start-Sleep -Milliseconds 100 }
   if (-not (Test-Path (Join-Path $state 'supervisor.json'))) { throw "the scratch supervisor did not start ($state)" }
@@ -652,6 +774,12 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
   $outFile = Join-Path $run 'driver.out'
   try {
     $claude = if ($kase -eq 'signals') { Get-SignalsStandIn $binDir } elseif ($L.StandIn) { Get-SignalsStandIn $binDir $L.StandIn } else { $ClaudePath }
+    if ($L.StandIn) {
+      # The stand-in's options (kaava-loadgen reads <exe>.args when started bare): this case's, or
+      # none (the stand-in copy is shared by the cases, so a case without them removes the file).
+      $argsFile = "$claude.args"
+      if ($L.StandInArgs) { [IO.File]::WriteAllText($argsFile, $L.StandInArgs) } elseif (Test-Path -LiteralPath $argsFile) { Remove-Item -LiteralPath $argsFile }
+    }
     if ($L.ClaudeDir) {
       # The stand-in's Claude folder: a scratch one, the supervisor told by KAAVA_CLAUDE_CONFIG_DIR and
       # the stand-in by its sidecar (a session's environment is the user's own).
@@ -659,18 +787,32 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       New-Item -ItemType Directory -Force $claudeDir | Out-Null
       [IO.File]::WriteAllText("$claude.claude-dir", $claudeDir)
       $env:KAAVA_CLAUDE_CONFIG_DIR = $claudeDir
+      # usage: Claude's projects folder there from the start, as on a PC Claude Code has run on (the
+      # usage service watches it only if it exists when the supervisor starts).
+      if ($L.Projects) { New-Item -ItemType Directory -Force (Join-Path $claudeDir 'projects') | Out-Null }
       if (Test-Path (Join-Path $binDir 'spy-off.txt')) { $empty = Join-Path $run 'claude-empty'; New-Item -ItemType Directory -Force $empty | Out-Null; $env:KAAVA_CLAUDE_CONFIG_DIR = $empty }
     }
     $sup = Start-ScratchSupervisor $binDir $state $claude
     Remove-Item Env:KAAVA_CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
     $spec = $L.Spec -replace 'claude-like', $ClaudeMode
     if ($Cwds) { $env:UI_PERF_CWDS = $Cwds }
+    if ($L.Binders) {
+      # W1's fixture: a fresh one per run, in the repo-safety scratch root (its git is sandboxed).
+      $fx = (python (Join-Path $repo 'scripts\repo-safety\binders_load.py') "w1-$name" | ConvertFrom-Json).root
+      if (-not $fx) { throw 'the binders fixture was not made' }
+      $lib = 'file:///' + ((Join-Path $repo 'apps/desktop/scripts/ui-perf-lib.mjs') -replace '\\', '/')
+      $cwdList = node -e "import('$lib').then((l) => console.log(l.W1_LOAD.cwds.join(';')))"
+      $env:UI_PERF_CWDS = ($cwdList -split ';' | ForEach-Object { Join-Path $fx $_ }) -join ';'
+    }
     if ($L.Folders) {
       # The case's own project folders, made fresh in the run's directory.
       $folders = @($L.Folders | ForEach-Object { Join-Path $run "p\$_" })
       New-Item -ItemType Directory -Force $folders | Out-Null
       $env:UI_PERF_CWDS = $folders -join ';'
+      if ($L.Plan) { $planFile = Join-Path $folders[0] 'docs\BUILD-PLAN.json'; node $driver plan $planFile | Out-Null }
     }
+    # collide, edits, review: the sessions in the scratch repository's 2 worktrees in turn (4 each).
+    if ($L.Worktrees) { $env:UI_PERF_CWDS = (New-CollideRepo $run) -join ';' }
     # -RestoreMode: the scratch supervisor's restore mode before any session starts (Tabs: no screens
     # saved, to measure the saver's share). A bin without persistence ignores it.
     # A bin folder's restore-mode.txt overrides it for that bin (a copy of a bin in another mode).
@@ -679,6 +821,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
     # The tour seen, as after anyone's first launch (-FirstLaunch: left open). A supervisor without the
     # setting answers with an error, which the driver accepts.
     if (-not $FirstLaunch) { node $driver setting $state tour_seen 1 | Out-Null }
+    if ($L.Binders) { "  " + (node $driver binders $state $fx) }
     $ids = node $driver load $state (Get-ToolDir $binDir) $spec '160x45' $run
     Remove-Item Env:UI_PERF_CWDS, Env:KAAVA_CLAUDE_PATH -ErrorAction SilentlyContinue
     if ($LASTEXITCODE -ne 0) { throw "the load failed" }
@@ -720,7 +863,9 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       $clock = [Diagnostics.Stopwatch]::StartNew()
       $lines = [Collections.Generic.List[string]]::new()
       while ($true) {
-        $lines.Add((@{ t = $clock.Elapsed.TotalSeconds; threads = (Get-SupervisorSwitches $sup.Id) } | ConvertTo-Json -Compress))
+        $now = $clock.Elapsed.TotalSeconds
+        $seen = Get-SupervisorSwitches $sup
+        $lines.Add((@{ t = $now; threads = $seen.threads; names = $seen.names } | ConvertTo-Json -Compress))
         if ($clock.Elapsed.TotalSeconds -ge $IdleWakeSeconds) { break }
         Watch-Guard $g 'drive' ($IdleWakeEvery * 1000) $null
       }
@@ -733,10 +878,13 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       $order = if ($round % 2 -eq 1) { 'A' } else { 'B' }
       $secs = if ($kase -eq 'idle') { $IdleSeconds } elseif ($L.Seconds) { $L.Seconds } else { $Seconds }
       $layoutArgs = if ($Layout) { @('--layout', $Layout) + $(if ($LayoutAtStart) { @('--layout-reload', '1') } else { @() }) } else { @() }
-      if ($Profile -and @('whole', 'signals', 'spy', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'typical', 'storm', 'stormheld', 'stormq') -contains $kase) { $layoutArgs += @('--profile', (Join-Path $Out "$name.cpuprofile")) }
-      if ($Trace -and @('whole', 'signals', 'spy', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'typical', 'storm', 'stormheld', 'stormq') -contains $kase) { $layoutArgs += @('--trace', (Join-Path $Out "$name.trace.json")) }
+      if ($Profile -and @('whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'typical', 'storm', 'stormheld', 'stormq') -contains $kase) { $layoutArgs += @('--profile', (Join-Path $Out "$name.cpuprofile")) }
+      if ($Trace -and @('whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'typical', 'storm', 'stormheld', 'stormq') -contains $kase) { $layoutArgs += @('--trace', (Join-Path $Out "$name.trace.json")) }
       if ($kase -eq 'shots') { $layoutArgs += @('--shots', $(if ($Shots) { $Shots } else { Join-Path $run 'shots' }), '--shots-queue', '1', '--shots-look', '1') }
       $argv = @($driver, 'drive', $kase, (Join-Path $Out "$name.json"), '--port', "$Port", '--state', $state, '--desktop', "$($p.Id)", '--sessions', "$($L.Sessions)", '--order', $order, '--seconds', "$secs", '--bin', $label, '--round', "$round", '--repo', $repo, '--front', "$inFront", '--launched-at', "$launchedAt", '--gpu-cache', (Get-GpuCacheMode $binDir)) + $layoutArgs
+      # The probes write into the stand-ins' Claude folder (the run's own scratch one).
+      if ($L.ClaudeDir) { $argv += @('--claude-dir', $claudeDir) }
+      if ($L.Plan) { $argv += @('--plan-file', $planFile) }
       # The driver runs beside the guard, which keeps polling until it exits.
       $dp = Start-Process -FilePath $node -ArgumentList (Join-Args $argv) -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
       $null = $dp.Handle # without this, Windows PowerShell loses the exit code
@@ -771,24 +919,30 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
   return $verdictLine
 }
 
-function Invoke-EchoRun([string]$binDir, [string]$label, [int]$round) {
-  $name = "run-echo-$label-r$round"
+function Invoke-EchoRun([string]$binDir, [string]$label, [int]$round, [string]$kase = 'echo') {
+  $name = "run-$kase-$label-r$round"
+  # echopeek: a Peek on the flood tab, and the supervisor's times under the lock on its stderr.
+  $peek = $kase -eq 'echopeek'
   $state = Join-Path (Join-Path $Out $name) 'state'
   New-Item -ItemType Directory -Force $state | Out-Null
   $ErrorActionPreference = 'Continue'
   $text = Join-Path $Out "$name.txt"
   $sup = $null
   try {
+    if ($peek) { $env:KAAVA_PEEK_STATS = '1' }
     $sup = Start-ScratchSupervisor $binDir $state
+    Remove-Item Env:KAAVA_PEEK_STATS -ErrorAction SilentlyContinue
     # The flood scenario measures the idle case first, then under the load.
     $tools = Get-ToolDir $binDir
     $modeArgs = if ($ClaudeMode -ne 'claude-like') { @('--claude-mode', $ClaudeMode) } else { @() }
+    if ($peek) { $modeArgs += @('--peek') }
     & (Join-Path $tools 'kaava-echo-bench.exe') --scenario flood --state-dir $state --loadgen (Join-Path $tools 'kaava-loadgen.exe') @modeArgs *> $text
-    $m = node $driver echo $text --out (Join-Path $Out "$name.json") --bin $label --round $round
-    "  $m"
   } finally {
     Stop-ScratchSupervisor $binDir $state $sup
   }
+  # After the stop: the supervisor's stderr is whole (its peek line comes when the bench's connection closes).
+  $m = node $driver echo $text --out (Join-Path $Out "$name.json") --bin $label --round $round --supervisor-log (Join-Path $state 'supervisor.err')
+  "  $m"
 }
 
 $labels = @{}
@@ -822,7 +976,7 @@ for ($r = 1; $r -le $Rounds; $r++) {
         "round $r, $kase, $($labels[$b])" + $(if ($attempt -gt 1) { ", attempt $attempt" } else { '' })
         $next = 'count'
         try {
-          if ($kase -eq 'echo') { Invoke-EchoRun $b $labels[$b] $r }
+          if ($kase -eq 'echo' -or $kase -eq 'echopeek') { Invoke-EchoRun $b $labels[$b] $r $kase }
           else {
             $verdictLine = $null
             Invoke-UiRun $b $labels[$b] $kase $r $attempt | ForEach-Object { if ("$_".StartsWith('{"verdict"')) { $verdictLine = "$_" } else { $_ } }

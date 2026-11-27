@@ -90,13 +90,13 @@ async fn interrupt_types_one_esc_into_a_working_tab_and_hold_keeps_messages_back
     let manager = Arc::new(SessionManager::new(1 << 20));
     let _server = tokio::spawn(serve_with(listener, TOKEN.into(), Arc::clone(&manager), Arc::new(Notify::new()), ServerConfig::default()));
     let mut c = Client::connect_raw(port).await;
-    c.send(&ClientMsg::Hello { token: TOKEN.into() }).await;
+    c.send(&ClientMsg::Hello { token: TOKEN.into(), role: None }).await;
     let ServerMsg::Welcome { features, .. } = c.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await else { unreachable!() };
     assert!(features.iter().any(|f| f == FEATURE_INTERRUPT), "{features:?}");
     c.send(&ClientMsg::WatchSignals).await;
     c.send(&ClientMsg::WatchLinks).await;
 
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(work.to_string_lossy().into_owned()), cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(work.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     let a = session.session_id;
     c.attach(a).await;

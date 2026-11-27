@@ -125,9 +125,11 @@ export interface Actions {
   activate(session: SessionId): void;
   /**
    * A new session in the current project; `isolated` (Claude only): "New isolated session", in its
-   * own worktree (`claude --worktree <name>`).
+   * own worktree (`claude --worktree <name>`). `folder`: one of the project's folders (the binders
+   * plan, PB11: New Claude tab in ▸, New terminal in ▸); none: its primary one.
    */
-  spawn(program: Program, isolated?: boolean): void;
+  /** `profile`: a launch profile's id, or `default` (Your environment); absent: the project's default. */
+  spawn(program: Program, isolated?: boolean, folder?: string, profile?: string): void;
   /** Kills a live session (the user's own act: it raises no alert). */
   kill(session: SessionId): void;
   /** Closes a tab (killing its session first if it is live). */
@@ -257,6 +259,10 @@ export type Overlay =
   | { kind: 'session'; anchor: Rect; session: SessionId }
   /** The header's Customize: appearance and layout, only rows that work. */
   | { kind: 'customize'; anchor: Rect }
+  /** Customize → Profiles (the adapters plan, Task B4): its own chunk. */
+  | { kind: 'profiles'; anchor: Rect }
+  /** Customize → Phone and push (the phone companion plan, Part 1): its own chunk. */
+  | { kind: 'push'; anchor: Rect }
   /** The tab row's Split ▾: side by side, stacked, one session. */
   | { kind: 'split'; anchor: Rect }
   /** A split pane's ⋯: Watch only, Remove from split. */
@@ -272,7 +278,9 @@ export type Overlay =
   /** The status bar's usage segment: the usage in detail (UsageDetail, the `usage` chunk). */
   | { kind: 'usage'; anchor: Rect | null }
   /** Customize → Usage: exact limits, ceilings and thresholds (StatuslineSheet, the `usage` chunk). */
-  | { kind: 'usageSheet'; anchor: Rect | null };
+  | { kind: 'usageSheet'; anchor: Rect | null }
+  /** One of the project binders' parts (binders/BinderUi.tsx): a row's menu, All projects…, a close or a reopen. */
+  | { kind: 'part'; part: 'BinderMenu' | 'AllProjects' | 'CloseBinder' | 'ResumeAll'; anchor: Rect; project?: ProjectKey };
 
 export const EMPTY_VIEW: StatusView = {
   current: null, sessions: new Map(), rows: [], pill: '', bell: 0,
@@ -283,7 +291,30 @@ export const EMPTY_VIEW: StatusView = {
 export const counters = { render: 0, fit: 0 };
 (globalThis as { kaavaCounters?: typeof counters }).kaavaCounters = counters;
 
+/**
+ * The project binders' state the chrome reads (FEATURE_BINDERS, the binders plan; binders/Binders.ts
+ * writes it, and nothing else does). Null without the feature: a project is its folder, as before.
+ */
+export interface BindersView {
+  /** The open explicit binders' projects: sidebar rows even with no tab in them (PB7). */
+  open: readonly ProjectKey[];
+  /** How many are closed (All projects…). */
+  closed: number;
+  /** The rows expanded into their folders (PB9; collapsed by default, kept per binder). */
+  expanded: ReadonlySet<ProjectKey>;
+  /** The rows with something under them, which alone get the chevron: several folders, or a worktree with a tab. */
+  nested(project: ProjectKey): boolean;
+  /** How many folders a binder of more than one has ("3 folders · 1 needs you"). */
+  folders: ReadonlyMap<ProjectKey, number>;
+  /** A tab's folder when it is not its project's primary one, by name (the breadcrumb's "Shop ▾ / web"). */
+  root(session: SessionId, folder: string | null): string | null;
+  /** A binder's folders other than its primary one (Mission Control's sub-lines, PB13). */
+  others(project: ProjectKey): readonly string[];
+}
+
 export interface Store {
+  /** The project binders (FEATURE_BINDERS), or null. */
+  binders: Signal<BindersView | null>;
   sessions: Signal<readonly SessionFacts[]>;
   shown: Signal<SessionId | null>;
   current: Signal<ProjectKey | null>;
@@ -373,9 +404,11 @@ export function createStore(
   const model = new Projects();
   const sessions = signal<readonly SessionFacts[]>([]);
   const current = signal<ProjectKey | null>(null);
+  const binders = signal<BindersView | null>(null);
   const projects = computed(() => {
     const keys = new Set(sessions.value.map((s) => s.project));
     if (current.value !== null) keys.add(current.value);
+    for (const k of binders.value?.open ?? []) keys.add(k);
     return model.list(keys);
   });
   const status = signal<StatusView>(EMPTY_VIEW);
@@ -406,6 +439,7 @@ export function createStore(
   });
   const plans = createPlans({ states: computed(() => status.value.sessions) });
   return {
+    binders,
     composer,
     usage: createUsageSignals(signal),
     plans,

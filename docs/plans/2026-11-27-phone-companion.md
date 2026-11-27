@@ -1,0 +1,638 @@
+# The phone companion: design plan
+
+> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task by task. The free part (Tasks 1–12) is planned to task level. The Pro part (Tasks R1–R6) is planned to task level too, but waits for the user's Pro decision (question 1).
+
+**Goal:** the whole workspace on the user's phone. One screen shows every project and session (Needs you, Done, Working), the review cards (read them, Approve), the collisions, the quota meter and read-only Peek frames of any tab. The phone can take a few actions, each a visible tap that you confirm:
+- Approve;
+- Interrupt;
+- Hold;
+- compose a message;
+- **Open in Claude**, which takes you to that session's own Remote Control on claude.ai or in the Claude app.
+
+It is the planned Pro feature, but only its hosted relay is paid. Everything else is free and local.
+
+**What the companion is not.** Claude Code's Remote Control already answers *one* session from the phone: its prompts, its permission dialogs, its replies. Kaava does not rebuild that (the user, 2026-11-24 and again 2026-11-26). The companion shows the workspace and taps through to Remote Control for the session you want to answer. The user also noticed that when a local session under Remote Control is lost, claude.ai still shows where it left off and can usually pick it back up. So "Open in Claude" stays useful after Kaava's tab has gone (CP13).
+
+**The agreed order** (the review plan's Part B):
+1. **The Windows notification.** Built (the review plan's Task 9).
+2. **Push through ntfy or a webhook,** opt-in, Minimal content by default (§B4). This plan's Tasks 1–3.
+3. **The companion app:** a phone web app paired by QR, end-to-end encrypted, with a hosted relay as the paid part (§B5). Tasks 0 and 4–12 are its free part, and Tasks R1–R6 the relay. §B5's sketch said answering from the phone was out of scope. This plan keeps that for permission dialogs (Remote Control's job) and adds the five confirmed actions the user asked for, each through an existing supervisor path.
+
+The documents this builds on:
+- `docs/plans/2026-11-27-review-cards-timeline.md` ("the review plan"):
+  - Part B: §B1 (Remote Control and what it leaves out), §B2 (the principles: off by default, the preview, the content levels, coalescing, secrets in the key store, the one egress module, never through the user's subscription), §B4 (ntfy and the webhook), §B5 (the hosted sketch: a QR-paired PWA, Web Push's own encryption), §B6 (gates N1–N5);
+  - Task 5 (Approve: Kaava's own mark, no git), Task 9 (the Windows notification and its Minimal words, `osNotify.ts`).
+- `docs/plans/2026-11-26-master-controller.md` ("the controller plan"):
+  - MC1–MC3 (the composer types only a bracketed paste of the visible text, only when it's safe, and holds a Working recipient's message until its turn ends);
+  - MC5 and M1.2 (receipts from the transcript: Sent, Delivered, Started, "not seen");
+  - MC6 (who can be a recipient);
+  - M1.1's `type_checked` primitive.
+- `docs/plans/2026-11-27-collision-radar.md` ("the radar plan"): the collisions (`FEATURE_COLLISIONS`), Interrupt and Hold (`FEATURE_INTERRUPT`, Task 6), CR6 (nothing automatic).
+- `docs/plans/2026-11-27-quota-forecaster.md`: the `usage` messages and their honest labels ("from Claude Code", "est.").
+- `docs/plans/2026-11-26-agent-spy-status-bar.md` ("the Spy plan"): Peek (Task 6; `FEATURE_PEEK`, `PeekScreen`, at most 4 a second and 4 per connection).
+- `crates/kaava-ipc/src/messages.rs`: every message the bridge reuses (§2.9).
+- `apps/desktop/src/state/status.ts`: the status model, pure TypeScript. The phone runs the same file.
+- `docs/research/2026-11-24-claude-terminal-signals.md` §2: Claude Code draws the Remote Control link on screen as an **OSC 8 hyperlink** (seen with the user's `remoteControlAtStartup`). The headless engine keeps hyperlinks (`engine/cold.rs`, `engine/snapshot.rs`).
+- `docs/research/2026-11-25-persistence-privacy.md` (**P**): P1–P7, sealing.
+- The user's notes: open source and Pro (GPLv3 app; the paid part is a hosted service; never resell or proxy model access), Windows first, speed and parity as gates, estimates in agent hours, the plugin-cost warning before any real-Claude test.
+
+**The hard rules** (the user's, and the plans above):
+- **Never through the user's subscriptions.** The companion carries Kaava's own messages only. It never carries, proxies or resells model access: no Claude API traffic, no Remote Control traffic. "Open in Claude" opens claude.ai's own link in the phone's own browser or app.
+- **Kaava never runs a mutating git command** (RS N16, S1). The phone has no git actions at all.
+- **Kaava types into a terminal only under MC2,** only text the user saw. From the phone, that means only Compose (the composer's checks) and Interrupt (Esc, the radar's Working-only check).
+- **Kaava never turns Remote Control on** (the review plan's question 12): no `--remote-control`, no `/remote-control` typed.
+- **Off means off:** no process, no listener, no thread, no timer, no outside connection (gate PH1, which extends N1 and N5).
+- **No telemetry.** Kaava collects nothing about how you use it, and neither does the relay.
+- **Honest only:** the phone says what it knows and as of when ("as of 14:02, PC unreachable"), never a guess.
+
+---
+
+## 0. What Orca does, and what Kaava takes or changes
+
+Orca (stablyai/orca, MIT) has a mobile companion in beta. These notes come from its public docs, all accessed 2026-11-26: `orca.dev/docs/mobile`, `/ways-to-run`, `/remote-servers`, `/notifications` and `/telemetry`.
+
+| Orca | Kaava | Why |
+|---|---|---|
+| Pairing by a one-time code or QR. It gives a **separate, revocable token per device**, and revoking one "disconnects active clients using them". An unused code expires (the docs say both "10 minutes" and "a few minutes") | **Taken:** QR or a one-time code, one grant per device, and Revoke drops a live connection. **Changed:** the grant is the device's own public key, not a bearer token. Pairing is a key exchange with a short authentication string (CP5). The code lasts 2 minutes and works once | a token can be copied; a key in the phone's non-extractable store can't. The SAS catches a photographed QR |
+| **Orca Relay** (needs a sign-in) or **direct LAN/Tailscale**. Remote servers: "keep the server and client on a private network path you control, such as the same Tailscale tailnet"; don't expose the port | **Taken:** Tailscale as the recommended free path; nothing exposed publicly. **Changed:** the bridge listens on 127.0.0.1 only, and Tailscale Serve brings the tailnet to it. Plain LAN waits for a native app (CP6). The relay sign-in is on the PC only; the phone gets its relay credential from the PC | a browser can't run a secure web app from a bare LAN address (§2.4) |
+| **Encryption: the method is not stated** on any of the five pages | **Changed:** end to end, Noise with X25519. The relay and the push services see ciphertext and timing only (CP4) | the relay must not be able to read anything, so the claim has to be one a test can check |
+| **Push** when an agent finishes, needs input, or rings the bell. Phone push is set per server. The payload's content isn't documented | **Taken:** the push settings live on the PC, per channel. **Changed:** Web Push goes straight from the PC, encrypted to the phone (RFC 8291), with Minimal content by default (CP8) | the lock screen shows it, and Apple and Google carry it |
+| **The phone can:** reply and type free text, answer tool approvals under "Needs you", use the terminal (a key row, a Live mode that sends each key), stage, commit and resolve conflicts, start agents and workspaces, switch accounts | **Changed: read-mostly.** Five actions, each a confirmed tap through an existing supervisor message and its checks. Answering a dialog is Remote Control's job. No terminal input, no git, no spawning (CP1–CP3) | MC2 forbids keys into a permission dialog; Kaava never runs mutating git (N16); one wrong tap on a phone is easy |
+| **Chat sends queue on the phone while offline** and "send in order when it reconnects". Drafts survive a restart | **Taken:** drafts survive. **Changed:** nothing that acts is queued. A send needs a live connection and fresh state (CP7) | a message typed into a session that has moved on can land in the wrong place |
+| The server must stay awake; closing the desktop drops a direct session | **Taken, said out loud:** "PC asleep since 14:02" (the bridge's own last word before sleep) or "PC unreachable since 14:02" (CP7) | honest state |
+| Mobile blocks a host "when either side is too old" | **Taken:** a version in the channel's first message, and a clear "update the PC" or "reload the app" | |
+| **Telemetry is opt-out,** sent to PostHog Cloud (US); "Accounts, mobile/Relay, push notifications … have their own data flows" | **Changed: none.** No telemetry in the app, the bridge, the PWA or the relay (CP10) | the user's rule |
+| Native iOS and Android apps | **Changed:** a PWA first, served by the user's own PC; native later, maybe (CP11) | no App Store review, no second codebase, the same pure modules as the desktop |
+
+---
+
+## 1. Decisions (provisional; each is a question at the end)
+
+- **CP1. The workspace view, not a second Remote Control.** The phone shows the whole workspace and taps through to the session's own Remote Control to answer it. It never answers a permission dialog, never sends keys, has no terminal input and no key row.
+- **CP2. Read-mostly, and every action is a confirmed tap.** There are five actions (§2.6). Each is a button, then a sheet that names exactly what will happen, then the sheet's own named button. Each maps onto an existing supervisor message and passes the same checks as on the PC. The supervisor checks them again for the bridge's role (CP9).
+- **CP3. No git, no spawn, no close.** The phone can't run git, start or close a tab, resume or isolate. Those stay on the PC, where the preview and the checks live.
+- **CP4. End-to-end encryption that the relay can't read.** The phone and the PC speak [Noise](https://noiseprotocol.org/noise.html) (rev. 34, 2018-07-11): `Noise_XXpsk3_25519_AESGCM_SHA256` to pair, then `Noise_IK_25519_AESGCM_SHA256` for each connection.
+  - X25519, AES-GCM and SHA-256 are all in the browser's WebCrypto, so the phone needs no crypto library of its own.
+  - On the PC, the `snow` crate (Apache-2.0 or MIT; a new crate, question 13).
+  - Each connection has fresh ephemeral keys (forward secrecy). Frames are padded to size buckets. Anything that fails to decrypt closes the connection.
+  - The relay and the push services see only ciphertext, sizes (in buckets) and timing.
+- **CP5. Pairing by QR, with a key exchange and a short authentication string.** The PC shows a QR (or a 10-character code to type). It holds a one-time secret, good for 2 minutes and one use. The phone makes its own key pair, which never leaves it. The handshake proves both sides know the secret. Then both screens show the same 6 digits, and you confirm on the PC: "Pair 'Phone' (Safari, iOS)? Code 482 917 is on your phone too." A device is revoked from the PC's device list, and Revoke drops a live connection at once.
+- **CP6. Three transports, in this order:**
+  - **Tailscale** (free, recommended). The bridge listens on 127.0.0.1 only. Tailscale Serve (the user's own Tailscale) brings `https://<pc>.<tailnet>.ts.net` to it with a real certificate, and the bridge serves the PWA there too. On the same Wi-Fi, Tailscale goes direct over the LAN.
+  - **The relay** (Pro). The PC and the phone each connect out to it, and it forwards ciphertext between them.
+  - **Plain LAN without Tailscale**, only in a native app (deferred). A web app at `http://192.168.x.y` isn't a secure context, so it gets no WebCrypto, no service worker and no install. Its code could be swapped by anyone on the Wi-Fi.
+- **CP7. When the PC sleeps or can't be reached, say so, and queue nothing that acts.**
+  - The phone shows the last known workspace greyed, "as of 14:02", with "PC asleep" (the bridge's last message before sleep) or "PC unreachable" (no last word: off, asleep or offline).
+  - Every action is disabled. A draft message stays a draft on the phone and is not sent on reconnect.
+  - After a reconnect, actions come back only once fresh state has arrived, and each action carries what it was based on (§2.6), so the PC refuses a stale one.
+- **CP8. Push straight from the PC, Minimal by default.**
+  - Web Push ([RFC 8030](https://www.rfc-editor.org/rfc/rfc8030)) with the payload encrypted to the phone's subscription keys ([RFC 8291](https://www.rfc-editor.org/rfc/rfc8291)) and signed with the PC's own VAPID key ([RFC 8292](https://www.rfc-editor.org/rfc/rfc8292)). The bridge POSTs to the phone's push service (Apple's, Google's or Mozilla's) and needs no Kaava server, on the free path too.
+  - The words are §B2's Minimal ("App · S02 Done", "S03 needs you"), the same function as `osNotify.ts`. Summary and Detailed are opt-in, as in §B2.3. The triggers, coalescing and quiet hours are §B2.4–B2.5.
+  - ntfy and the webhook (Tasks 1–2) stay for people who don't use the PWA.
+- **CP9. The PC side is a separate process, `kaava-bridge.exe`.** The supervisor starts it only while **Phone** is on in Customize, and stops it when that's turned off. It connects to the supervisor like any client, but says `role: "bridge"` in its `hello`. The supervisor then accepts only the allow-list of §2.9 on that connection, so the subset is enforced in the supervisor, not just trusted to the bridge. All the companion's network code lives in the bridge's crate, so the supervisor's own egress stays `notify/egress.rs` (§B2.8).
+- **CP10. No telemetry, and a relay that keeps almost nothing.**
+  - The relay stores the account, each PC's and device's routing credential, and a monthly byte and connection count per account for billing and abuse limits.
+  - It keeps no content (it has none to read), no names and no IP addresses beyond a live connection, except for 24 hours for abuse (question 12).
+  - Neither the app nor the PWA phones home for any other reason.
+- **CP11. A PWA first, native later, maybe.** The phone app is a small Preact web app (§2.10). It reuses the desktop's pure modules (`state/status.ts`, `state/collisions.ts`, the Peek renderer and the review card's model), so a session is "Needs you" on the phone exactly when it is on the PC. A native app is a later step if the PWA falls short: iOS push, LAN without Tailscale, or keys in the Secure Enclave.
+- **CP12. The live view shows what the PC shows; push and storage show less.**
+  - Over the channel, the phone is the user's own device. It sees the review card as the PC does (Asked, Changes, Checks, Risks), the titles, and Peek's frames.
+  - Push carries Minimal words.
+  - The phone stores only the last workspace summary at Minimal level (project and chip names, states, times), so it can show something while the PC sleeps. It never stores Peek frames, reviews, titles or prompts. Unpair erases it.
+- **CP13. "Open in Claude" uses the session's own Remote Control link.**
+  - The supervisor's headless engine sees each OSC 8 hyperlink as it is drawn. A link that matches Remote Control's shape (strictly: `https`, host `claude.ai`, a `/code/` path; the exact shape is confirmed by H-P1) is kept for that session and sent as `remote_link`.
+  - The link is kept sealed with the session's rows (P2), so an ended or lost session still offers it: the user's observation that claude.ai keeps the conversation.
+  - A session with no link says "Remote Control isn't on for this session. Turn it on in Claude (`/remote-control`) on the PC." Kaava doesn't turn it on (the hard rule).
+- **CP14. Open source plus Pro.** The app, the bridge and the PWA are GPLv3 and complete without the relay. The hosted relay is the paid part. The relay's code is published under the same license and can be self-hosted (question 2).
+
+## 2. Design
+
+### 2.1 The pieces
+
+```
+ PC (Windows)                                              Phone
+ ┌──────────────────────────────┐                         ┌─────────────────────────┐
+ │ kaava-supervisor             │                         │ Kaava PWA (home screen) │
+ │  sessions, engine, review,   │                         │  status.ts, collisions, │
+ │  radar, usage, compose       │                         │  Peek renderer, cards   │
+ │        ▲ ws 127.0.0.1        │                         │  WebCrypto: Noise IK    │
+ │        │ hello role=bridge   │                         │  service worker: push   │
+ │        │ (allow-list, §2.9)  │                         └──────────▲──────────────┘
+ │ kaava-bridge (only when on)  │                                    │
+ │  Noise IK, devices, push,    │  ── Tailscale Serve (HTTPS) ───────┤  free
+ │  coalescing, PWA files       │  ── relay (WSS, ciphertext) ───────┤  Pro
+ │  listens on 127.0.0.1 only   │  ── Web Push (RFC 8291) ── push ───┘  free
+ └──────────────────────────────┘        service (Apple/Google/Mozilla)
+```
+
+### 2.2 Pairing
+
+1. **On the PC:** Customize → **Phone** → **Pair a phone**. This needs a transport that works: Tailscale Serve answering, or the relay signed in. The PC shows:
+   - the QR, which encodes `https://<origin>/#pair=v1.<secret, 16 bytes, base64url>.<transport hint>`;
+   - the same secret as a 10-character code (50 bits) for typing;
+   - "Expires in 2:00".
+
+   The secret is in the URL **fragment**, which a browser never sends to the server, so neither the Tailscale host nor the relay's static host ever sees it.
+2. **On the phone:** the camera opens the URL, and the PWA loads from the PC (Tailscale) or from the static origin (relay). On iOS, the page first asks you to add it to the Home Screen, because Web Push works only there. Whether pairing done in Safari carries over to the installed app is Task 0's question; if it doesn't, you scan again inside the installed app, using its own camera view or the typed code.
+3. **The handshake:** `Noise_XXpsk3`, with the secret (through HKDF) as the pre-shared key.
+   - Both static keys are exchanged, and both sides are authenticated by knowing the secret.
+   - A passive eavesdropper can't try codes offline (the keys come from Diffie-Hellman). An active one gets one guess per try.
+   - The PC allows **5 tries per code**, then the code is void.
+   - The phone's static key is a **non-extractable** WebCrypto key in IndexedDB (X25519; P-256 as the fallback if Task 0 finds a browser without it).
+4. **The SAS:** 6 digits from the handshake hash (`HKDF(h, "kaava-sas-v1")`), shown on both screens. The PC shows the device's name (which the phone suggests from its browser and OS, and you can edit), the time and the code, with **Pair** and **Cancel**. Nothing is shown to the phone and no device is saved until **Pair**.
+5. **Saved:** the device list gets one row, `{ id, name, static_pub, paired_at, last_seen, transport, push? }`. It is kept in the DPAPI key store (§B2.6), as is the PC's own static key and its VAPID key. The secret is erased.
+6. **Revoke:** Customize → Phone lists each device with its last connection. **Revoke** removes the row, closes a live connection within 1 s, deletes that device's push subscription, and, on the relay, revokes its routing credential. **Unpair all** also makes a new PC key, so every QR made before it is void.
+
+### 2.3 The channel
+
+- **Each connection** is `Noise_IK`, because the phone already knows the PC's static key. The PC accepts only statics in its device list. A revoked key's handshake is refused.
+- **The first message carries no action.** IK's first message can be replayed, so the PC acts on nothing until the handshake is complete, and every action needs the live session's transport keys.
+- **Frames:**
+  - a Noise transport message (≤ 65 535 bytes), with a one-byte header (more or last) for larger messages;
+  - padded to 256 B, 1 KiB, 4 KiB, 16 KiB or 64 KiB;
+  - nonces are Noise's counters, so a replayed, reordered or dropped frame fails to decrypt and closes the connection.
+- **Inside,** JSON:
+  - `hello_phone { v, app_version }` → `welcome_phone { v, pc_name, features, transport, pc: awake }`;
+  - then the subset of `ClientMsg` and `ServerMsg` as they are (§2.9), plus the companion's own few messages (§4.2).
+  - Unknown major version: "Update Kaava on the PC" or "Reload the app", and nothing more.
+- **Keepalive:** a ping every 25 s while the app is in the foreground (NATs and the relay need it). None while it's in the background: the phone closes the connection after 30 s in the background, and push takes over.
+
+### 2.4 Transports
+
+| | **Tailscale** (free, recommended) | **Relay** (Pro) | **Plain LAN** (deferred: native app) |
+|---|---|---|---|
+| Where the PWA comes from | the bridge, through Tailscale Serve: the user's own PC | a static host separate from the relay, with each release's hashes published | n/a |
+| How the phone reaches the PC | the tailnet (direct over the LAN when both are home) | both connect out to the relay over WSS | a socket to the LAN address |
+| What the middle sees | Tailscale's WireGuard; Tailscale's coordination server sees which devices exist, not traffic | ciphertext, bucketed sizes, timing, IP addresses, the account and the routing ids | n/a |
+| Needs | Tailscale on the PC and the phone; MagicDNS and HTTPS certificates enabled in the tailnet; one `tailscale serve` command | a Kaava account on the PC | a native app |
+| Push | Web Push from the PC (needs internet on both sides, not the tailnet) | the same | the same |
+
+- **Tailscale Serve.** The bridge never binds anything but 127.0.0.1, and Kaava never changes the user's Tailscale setup by itself. Customize → Phone shows the one `tailscale serve` command that points HTTPS at the bridge's loopback port, with **Copy**. Kaava runs it only if the user clicks **Run it for me** (question 3), and only then. Afterwards Kaava checks that Serve answers, read-only (`tailscale serve status --json`).
+- **The certificate is public.** Tailscale's HTTPS page (accessed 2026-11-26) says every certificate is recorded in the public Certificate Transparency logs, including machine names, and warns "Do not enable the HTTPS feature if any of your machine names contain sensitive information". The pairing sheet repeats that.
+- **Why plain LAN waits.** A page from `http://192.168.x.y` isn't a secure context. `SubtleCrypto.deriveKey` is "available only in secure contexts" (MDN, accessed 2026-11-26), and so are service workers and install. A self-signed certificate means a warning page, and service workers refuse to register behind one. Worse, anyone on the same Wi-Fi could serve the page a changed script that reads the device key. With Tailscale the phone still goes direct over the LAN, with a real certificate.
+- **The relay** (§2.11) forwards frames between a PC's routing id and its devices' ids. It can drop, delay, reorder or change frames. Each of those closes the connection (gate PH5), and none of them reveals content.
+- **The PC asleep.** The bridge registers for Windows' suspend and resume notices (`RegisterSuspendResumeNotification`; no timer). On suspend it sends `pc { asleep, at }` to every connected phone and closes. On resume it reopens its listener or relay connection, and phones reconnect. With no last word, the phone says "PC unreachable since 14:02". On the relay, the PC's routing id going offline is a fact the relay already has, and it tells the phone. Kaava never wakes the PC (deferred).
+
+### 2.5 What the phone sees
+
+```
+┌ Kaava · Desk ─────────────── ● Tailscale ┐   ┌ ‹ App · S02 Lint ─────────── Done ┐
+│ Needs you (1)                            │   │ Asked  "Fix the lint errors in…"   │
+│  App · S03 Tests   needs you · 3 min     │   │ Changes 5 files  +42 −17           │
+│        [Open in Claude]                  │   │ Checks  Tests 877 passed (14:04)   │
+│ Done (1)                                 │   │ Risks   1: also edited by S03      │
+│  App · S02 Lint    done 14:05 · review   │   │ ┌ Peek ───────────────────────┐   │
+│ Working (3)                              │   │ │ (read-only frame, 2 a sec)  │   │
+│  App · S01 Lead    working · 12 min      │   │ └─────────────────────────────┘   │
+│  Site · S01        working · 2 min       │   │ [Approve] [Message] [Open in Claude]│
+│  Site · S04 shell  (shell)  [Peek]       │   │ Interrupt · Hold  (when Working)   │
+│ Collisions (1)  App: S02 and S03, 3 files│   └────────────────────────────────────┘
+│ Quota 5 h: 62% (from Claude Code) · 16:40│
+└──────────────────────────────────────────┘
+```
+
+- **The workspace** is grouped Needs you, Done, Working, then the rest, per project, with the same chips and words as the PC. The groups and states come from `status.ts`, fed with the same messages the desktop gets. Chip numbers and project names come from the desktop's saved tabs (`load_state { client: "desktop" }`, read-only), so the phone's S02 is the PC's S02. A test holds this (PH8).
+- **A session** shows its state, its title, its review card if Done or ended (`review_open`, read only, with Approve), its collisions, its receipts, and **Peek**. Peek uses `peek_start` at 2 frames a second by default (4 at most) and stops when the view closes or the app goes to the background. One Peek at a time from a phone. Shell tabs show Peek only, and are never recipients.
+- **Collisions** use the radar's banner words (`state/collisionWords.ts`), read-only. Interrupt and Hold are offered as on the PC. **Not now** stays on the PC in this version (question 14).
+- **The quota meter** shows the forecaster's figures with their own labels ("from Claude Code", "est.").
+- **Not shown:** the Build Map, the timeline, Strategy Studio, settings. They are deferred (§9).
+
+### 2.6 Actions
+
+Every action takes two taps (the button, then the sheet's named button). It needs a live connection and state no older than the last update. It carries `based_on`, which the PC checks against now. And it is answered by the existing reply message, which the phone shows.
+
+| Action | The sheet says | Supervisor message (existing) | Checks (the same as the PC, plus) |
+|---|---|---|---|
+| **Approve** | "Approve S02's work? Covers its work up to 14:05 · 5 files · Tests 877 passed · 1 risk. Kaava's own mark: nothing is committed, merged or pushed." | `review_approve { session_id, seen_to }` → `reviewed` | the review plan's Task 5. **Plus `seen_to`** (additive, §4.1): the `to_at` of the review the phone showed. If the transcript has grown since, it's refused as `stale` ("S02 did more since you looked") |
+| **Interrupt** | "Interrupt S03? Esc stops its current turn." | `interrupt { session_id }` → `interrupted` or `interrupt_refused` | the radar's X8: a settled, Working, linked Claude tab only, checked under the session lock |
+| **Hold** / **Release** | "Hold S03? Kaava won't type more messages to it. Its current turn continues." | `set_hold { session_id, on }` → `SessionInfo.held` | the radar's Task 6 |
+| **Message** | the exact text, the recipient, and "S02 is working: Kaava will type it when its turn ends" | `compose { id, to: [one], text, hold: true }` → `receipt`s; `cancel_held` | MC2 and MC3 unchanged (a draft at the PC, Needs you, a shell or Watch only: refused and named). **Plus, from the bridge role:** one recipient; `hold` always true (no Send now); no text starting with `/`, `!` or `#` (question 8) |
+| **Open in Claude** | none: it opens a link, not an action on the PC | `remote_link { session_id, url }` (new, §4.1) | the link must match CP13's pattern; the phone opens it with the OS, so the Claude app may take it |
+
+- **Nothing that acts is queued** (CP7). If the connection drops between the tap and the reply, the phone says "Not sent: the PC didn't answer. Check S02 before trying again", and it never retries by itself.
+- **No action is automatic,** on the phone or because of it (the radar's CR6).
+- **Receipts** come from the transcript (MC5): "Sent · Delivered · Started", or "not seen in the transcript".
+
+### 2.7 Open in Claude, and the lost session
+
+- The engine sees OSC 8 links as they are drawn. A small watcher in the supervisor (`remote_link.rs`) checks each new link's URI against CP13's pattern, keeps the latest per session, and sends `remote_link` to link watchers. It costs one string check per OSC 8 link, which Claude draws rarely, and reads no file.
+- **Kept sealed** in `state.db` with the session (P2: it names a conversation), and deleted with the session's rows by Clear and by expiry.
+- **The PC uses it too:** an ended or lost Claude tab's card offers **Open in Claude** beside Resume. That answers the user's note: when the local session is lost, claude.ai still has the conversation.
+- **H-P1 confirms the shape** with one real session under Remote Control (about 2 prompts). It checks whether the link stays the same for the life of a session, and whether claude.ai picks the conversation up after its process has ended. Until then, the pattern is the narrow one above, and an unmatched link offers nothing.
+
+### 2.8 Push
+
+- **The trigger feed** (Task 3, shared with ntfy and the webhook) lives in the supervisor. It is built from the settled facts the composer already uses (Idle, Working, Needs you; exits):
+  - **Done:** settled Working, then Idle;
+  - **Needs you:** settled Needs you for 60 s (§B2.4);
+  - **Failed:** an exit with a non-zero code.
+
+  It is sent as `trigger { session_id, kind, at }`. A parity test runs the same recorded event fixtures through `status.ts` and the feed: the same Done, Needs you and Failed, at the same moments.
+- **The words** come from one function, ported from `osNotify.ts` with a test against it: "App · S02 Done", from the session's folder and the desktop's saved tabs. Coalescing (one per project per 2 minutes, 30 an hour) and quiet hours follow §B2.5. The live preview and **Send test** follow §B2.2.
+- **The send:** the phone gives the bridge its subscription (endpoint, `p256dh`, `auth`) over the channel. The bridge encrypts the payload (`aes128gcm`, RFC 8291) with a VAPID JWT signed by the PC's key and POSTs it. **Egress allow-list:** the endpoint's host must be a known push service (`*.push.apple.com`, `fcm.googleapis.com`, `updates.push.services.mozilla.com`, and the like, a list in one file), so a changed subscription can't make the PC POST anywhere else.
+- **On the phone,** the service worker shows the payload's Minimal words. A tap opens the PWA at that session. iOS needs every push to show a notification (no silent pushes), and the design has none.
+- **What the push service learns:** that a message went to this phone, when, and its size. That is stated in the opt-in text, as §B5 says.
+
+### 2.9 The PC side: the bridge and the protocol subset
+
+**`kaava-bridge.exe`** (`crates/kaava-bridge`, GPLv3):
+- Started by the supervisor when Phone turns on, with its arguments on the command line (the endpoint file's path and the state folder). It is restarted at most 3 times in 10 minutes after a crash, then reports an error in Customize. Stopped when Phone turns off.
+- It reads `supervisor.json`, says `hello { token, role: "bridge" }`, and keeps one supervisor connection. It subscribes only to what a connected phone is looking at, plus the trigger feed when push is on.
+- It serves the PWA's files (built into the binary) and the Noise channel on one loopback port, holds the device list, sends push, and coalesces.
+
+**The supervisor's allow-list for `role: "bridge"`** (enforced in `server.rs` by an exhaustive `match`, so a new variant is refused until it's listed; gate PH8):
+
+| Allowed `ClientMsg` | Why |
+|---|---|
+| `list`, `load_state { client: "desktop" }` (read only) | sessions, chips, projects |
+| `watch_signals`, `watch_links`, `watch_spy`, `spy_detail` | `status.ts`'s inputs; what each agent is doing |
+| `watch_reviews`, `review_open`, `review_close` | review cards |
+| `watch_collisions`, `touched_files` | collisions |
+| `peek_start` (the bridge caps it at 2 fps by default, 4 at most, one session per phone), `peek_stop` | Peek |
+| `watch_usage` | the quota meter |
+| `watch_triggers` (new, §4.1) | push |
+| `review_approve { seen_to }`, `interrupt`, `set_hold`, `compose` (role rules: one recipient, `hold: true`, no leading `/`, `!`, `#`), `cancel_held` | the five actions |
+
+**Refused for the role**, among them:
+- input and output: `attach`, `input`, `resize`, `focus`, `pause`, `resume`;
+- lifecycle: `spawn`, `kill`, `shutdown`, `resume_check`, `resume_agent`, `spawn_isolated`, `isolate_check`, `isolate`, `reopen`;
+- settings and storage: `save_window`, `save_layout`, `set_setting`, `flush`, `set_save_screen`, `set_project_save_screens`, `clear_saved`, `ignore_worktrees`, `set_usage_setting`, `timeline_keeps`, `set_timeline_keeps`;
+- others: `send_held`, `collision_dismiss`, `brief`, `watch_repo`, `repo_view`, the timeline's and the plan's messages, `statusline_snippet`.
+
+**Forwarded `ServerMsg`:**
+- `welcome` (its features filtered to the subset);
+- `sessions`, `spawned`, `exited`, `signals`, `activity` (coalesced), `link`, `spy`, `spy_detail`;
+- `review`, `reviewed`, `review_mark`;
+- `collision`, `collision_cleared`, `touched_files`;
+- `peek`, `receipt`, `usage`;
+- `interrupted`, `interrupt_refused`;
+- `remote_link`, `trigger`;
+- `error`, with its text reduced to a fixed reason.
+
+Binary output frames are never forwarded, and nothing else is.
+
+**Coalescing in the bridge:**
+- `activity` at most once per session per 2 s.
+- `signals` only when something besides the working glyph's alternation changes (Claude alternates `◐`/`◑` about once a second, research §2). The glyph starting or stopping is still sent, so `status.ts` still sees Working.
+- Everything else at most 2 a second per type.
+- While no phone is connected, the bridge holds no subscription but the trigger feed.
+
+**Zero cost when off:** no bridge process. The supervisor's only additions are the role check, which runs once at `hello`, and the trigger feed and remote-link watcher, which do nothing without a watcher (the feed) or are one string check per rare OSC 8 link (the watcher).
+
+### 2.10 The phone app (PWA)
+
+- **The app:** `apps/phone` (Vite and Preact with signals, as the desktop). It imports `apps/desktop/src/state/status.ts`, `collisions.ts`, `collisionWords.ts`, the Peek renderer and the review card's pure model from a shared folder, so they're never copied.
+- **It loads light:** the first screen is ≤ 120 KB gzip (gate PH11). Peek and the review card are lazy chunks.
+- **The service worker** caches the app shell, so the installed app opens while the PC is unreachable, and receives push.
+- **Updates** come only from the origin it was installed from: the PC (Tailscale) or the static host (relay).
+- **Storage:** the device key (non-extractable), the PC's public key and transport hint, the last Minimal summary (CP12), drafts, and the push subscription. **Unpair** (on the phone) or a refused handshake after Revoke erases them all.
+- **Optional app lock** (question 10): "Ask for Face ID or fingerprint to open Kaava", through WebAuthn's platform authenticator, off by default. The stolen-phone answer is Revoke on the PC.
+- **Accessibility:** large tap targets, the same status words as text (not colour alone), no motion beyond the DESIGN §11 budget.
+
+### 2.11 The relay (Pro)
+
+- **What it is:** a small server (`crates/kaava-relay`, GPLv3, self-hostable: one binary or container). It does **rooms**: a PC's routing id and its devices' ids. Each side connects out over WSS. It forwards opaque frames between them and tells a phone when the PC's side is offline.
+- **The account is on the PC only.** You sign in once in Customize → Phone (email link or passkey). The PC then mints each device's routing credential and gives it to the phone over the paired channel, so the phone never signs in. Revoke on the PC revokes the credential at the relay too.
+- **What it stores and sees:** CP10. It has no content and no key, and can't link a frame to a session.
+- **The code-origin caveat** (said in the opt-in text and the risks): a phone that loads the PWA from the static host trusts that host for its code, as with any web app. The host is kept separate from the relay. The build is reproducible, and each release's hashes are published, so a changed file can be detected. Tailscale users can install the app from their own PC and still use the relay when away (the cached app connects to the relay).
+- **Never model access:** the relay carries Kaava's frames between your own devices, and nothing else.
+
+---
+
+## 3. Gates (PH1–PH12, on top of N1–N5)
+
+Measured in Task 0 (the baseline: main with no bridge) and again in Task 12. Medians of 4 rounds, with bins alternated.
+
+| # | Gate | Budget | How |
+|---|---|---|---|
+| PH1 | **Zero cost when off** | no `kaava-bridge` process; 0 listening sockets but the supervisor's own; 0 connections beyond 127.0.0.1 (N1); supervisor wakeups and CPU equal to the baseline over the Spy plan's `spy` case; desktop main bundle **+ ≤ 0.3 KB** gzip (Customize's row and the loader; the Phone page is a lazy chunk) | the socket counter, `Get-NetTCPConnection`, `idlewake`, `vite build` |
+| PH2 | **Idle cost when paired** | phone connected, 8 agents at their prompt, 60 s: bridge **≤ 3 wakeups a minute** (the keepalive), CPU ≤ 0.05 points, supervisor + 0 wakeups; ≤ 2 KB a minute over the channel. Phone in the background or closed: the bridge **0 wakeups** (loopback listener only; relay: one keepalive a minute at most); bridge private bytes ≤ 24 MiB | the bridge's counters, `idlewake`, the byte counter |
+| PH3 | **Working cost** | 8 agents working, phone on the workspace: ≤ 1 message a second to the phone in all (the glyph's alternation filtered out); with one Peek at 2 fps: ≤ 24 KB a second | the bridge's counters |
+| PH4 | **Latency** | a PC state change → the phone's screen: p95 **≤ 1 s** over Tailscale on one Wi-Fi, **≤ 1.5 s** through the relay; an action tap → its reply shown: p95 ≤ 1 s; Needs you's 60 s → the phone's notification: measured and reported (Apple's and Google's push services aren't Kaava's), budget p95 ≤ 15 s | e2e with a headless phone stand-in (Chromium, WebKit); H-P3 on the real phone |
+| PH5 | **Relay tamper** | a test relay that flips a bit, truncates, reorders, drops, replays, injects or splices frames from another connection: **0** plaintext accepted, **0** actions run; the connection closes ("The connection was tampered with: reconnecting") and a fresh handshake succeeds | `tests/channel_tamper.rs` and the PWA's tests through the same proxy; repeated through the real relay in R5 |
+| PH6 | **Replay** | a recorded action frame replayed into the same connection or a new one: 0 run; a replayed IK first message: no action, no state sent; an action whose `based_on` is stale: refused, named | the same proxy; `seen_to` tests |
+| PH7 | **Revoked device** | after Revoke: its live connection closed **≤ 1 s**, 0 frames after; its next handshake refused; its push subscription gone (0 pushes after); on the relay, its credential refused | e2e; R5 |
+| PH8 | **The subset** | every `ClientMsg` variant sent under `role: "bridge"`: only §2.9's allowed ones accepted (an exhaustive test, so a new variant fails it until it's listed); **0** bytes into any PTY except through `compose`'s and `interrupt`'s checks; the phone's states equal the PC's over the recorded fixtures (`status.ts` both sides); the phone's chips equal the PC's | `server.rs` tests, the PTY byte counter, a parity test |
+| PH9 | **Action safety** | each action needs its two taps (a UI test per action); the composer's matrix (C1) through the bridge role, plus one recipient, `hold`, and no leading `/ ! #`; the connection dropped mid-action: "Not sent", never retried; 0 actions queued while disconnected | `apps/phone` tests; `compose.rs` matrix extended |
+| PH10 | **Privacy** | push payloads at Minimal equal the preview (N2) and hold none of the markers (N3: in a prompt, a screen, a title and a path); the test relay's full byte log holds 0 markers, and its frame sizes are only the buckets; with the companion on, connections only to the transport and the push-service allow-list (no telemetry) | golden tests, the relay log, the socket counter |
+| PH11 | **Phone app weight** | the first screen ≤ **120 KB** gzip, the PWA's shell cached; first paint on a mid-range phone over Tailscale ≤ 1.5 s (H-P3) | `vite build`; the hands-on round |
+| PH12 | **Keys at rest** | the PC's keys and device list only in the DPAPI key store (E8's grep extended); the phone's key non-extractable (a test that `exportKey` fails); Unpair and Revoke erase | tests; a key-store check |
+
+---
+
+## 4. Protocol (additive)
+
+### 4.1 Supervisor messages (behind `welcome.features`)
+
+- **`FEATURE_BRIDGE_ROLE = "bridge_role"`** (Task 4): `ClientMsg::Hello { token, role? }`. `role` is optional and absent for every client today. Its only value is `"bridge"`, which turns on §2.9's allow-list for that connection. A refused message is answered `error { message: "not allowed for this role" }`, and nothing happens.
+- **`seen_to` on `ReviewApprove`** (Task 4, behind `FEATURE_REVIEW`): `ClientMsg::ReviewApprove { session_id, seen_to? }`, plus a new `ServerMsg::ReviewRefused { session_id, reason: stale | unknown }`. The PC's own card may send it too, for the same protection.
+- **`FEATURE_REMOTE_LINK = "remote_link"`** (Task 4): `ServerMsg::RemoteLink { session_id, url }` to every `watch_links` connection, at once for each known link and on each change.
+- **`FEATURE_TRIGGERS = "triggers"`** (Task 3): `ClientMsg::WatchTriggers` → `ServerMsg::Trigger { session_id, kind: done | needs_you | failed, at }`.
+
+Every message gets fixtures, contract tests both ways, and the v1-client test, as the other plans' messages do.
+
+### 4.2 The phone's own messages (inside the channel; bridge ↔ PWA)
+
+- `hello_phone { v, app_version }` → `welcome_phone { v, pc_name, features, transport, pc: awake }`.
+- `act { id, based_on: { kind: review | state, rev }, msg }`: one of §2.6's messages. The answer is the supervisor's own reply, or `act_refused { id, reason: stale | not_allowed | not_connected }`.
+- `pc { asleep | awake, at }`.
+- `push_subscribe { endpoint, p256dh, auth, level }` and `push_unsubscribe`.
+- `ping` and `pong`.
+
+The rest is the supervisor's own `ClientMsg` and `ServerMsg` JSON, so `apps/phone` reuses the desktop's `protocol.ts` parsing.
+
+---
+
+## 5. Conventions
+
+- As the radar plan's §5: scratch state, `KAAVA_TEST=1`, `$env:CARGO_TARGET_DIR = "$env:TEMP\kaava-phone-target"`, tests that fail first and are mutation-checked.
+- **Interop vectors:** one fixture file of Noise handshakes and transport frames, made by `snow`, read by the PWA's code, and the reverse, so neither side's crypto is tested only against itself.
+- **The phone stand-in:** the PWA run headless in Chromium and WebKit (Playwright) for e2e. The real phone only at H-P0, H-P2 and H-P3.
+- **No real Claude** except H-P1, with the user's OK and the plugin cost stated first.
+- **No outside network in tests:** the push service, Tailscale Serve and the relay are local stand-ins. A test build that opens any other connection fails (PH10's counter).
+
+---
+
+## 6. Tasks
+
+### Part 1, free: ntfy and the webhook (the review plan's §B4, step 2)
+
+#### Task 1: The egress module, content levels, preview and Send test
+**Files:** `crates/kaava-supervisor/src/notify/egress.rs`, `notify/levels.rs`, `notify/channels.rs`; the key store's entries for channel secrets; Customize → Notifications & alerts (a lazy chunk); a source test (no HTTP client outside `notify/egress.rs` and `crates/kaava-bridge`).
+**Built:** §B2.1–B2.8. One HTTP client, measured as Task 9's crate was (question 13). The preview's bytes are the bytes sent. Up to 3 tries with backoff, then an error line.
+**Tests:** N1, N2, N3, N5; a local echo server. **Mutants:** a payload field beyond its level; a title at Minimal; a token in a log; a thread started while every channel is off. **1.5 h.**
+
+#### Task 2: ntfy and the webhook
+**Files:** `notify/ntfy.rs`, `notify/webhook.rs`; the Customize rows.
+**Built:** ntfy (a topic URL, optional access token in the key store, self-hosted or ntfy.sh with explicit opt-in); a webhook (any HTTPS URL, the JSON the preview shows). **Tests:** golden bodies per level; N4's rates and quiet hours. **1 h.**
+
+#### Task 3: The trigger feed
+**Files:** `crates/kaava-supervisor/src/notify/triggers.rs`, `messages.rs` (`FEATURE_TRIGGERS`), fixtures; `notify/words.rs` (ported from `osNotify.ts`).
+**Built:** §2.8's feed from the settled facts; the words. **Tests:** the parity test with `status.ts` over recorded fixtures (Done, Needs you after 60 s and not 1 ms sooner, Failed, a killed tab raising nothing); the words equal `osNotify.ts`'s. **Mutants:** Needs you at once; Done on Idle with no Working before; a killed tab raising Failed. **0.75 h.**
+
+#### Part 1 as built (2026-11-27, lane `push-channels`)
+
+- **The trigger feed** (`notify/triggers.rs`): a pure `Feed` (each call given the time) inside a `TriggerHub` that `LinkHub` owns. The session tells it each settled change (`pump_signals_for`, beside the timeline's), each exit (`record_exit`) and each kill (`kill`, `kill_all`), behind one atomic load: with no sink it keeps nothing and arms nothing (N5). **Done** = settled Working then Idle; **Needs you** = settled Needs you for 60 s, any other phase starting the wait again (a tokio timer of the runtime the sink was added in, armed only then, and aborted when the last sink goes); **Failed** = a non-zero exit Kaava didn't cause. A clean exit raises nothing (`status.ts` calls it Done; B2.4 names a turn's end). A sink added sees each live tab's phase now, silently (`watch_triggers` seeds under the sessions' lock). Sinks: the push channels, and `watch_triggers` connections (`FEATURE_TRIGGERS`, always listed: `ServerMsg::Trigger { session_id, kind, at }`), for the companion. Parity: `fixtures/trigger_parity.json`, 9 cases through the feed (`triggers.rs`) and through `status.ts` with the tab never on screen (`state/triggerParity.test.ts`).
+- **The words** (`notify/words.rs`): `osNotify.ts`'s Minimal, "App · S02 Done", "App · S03 needs you", plus "App · S04 failed"; the project is the tab's folder's last segment (`projects.ts`'s `folderName`), the chip the desktop's own, read from its saved layout's `chips` by the session's key ("a tab" when it has none). `fixtures/push_words.json` is read by both sides. **Not ported:** a binder's own name, and two same-named projects' parent folder (the words use the folder's name).
+- **Levels** (`notify/levels.rs`): built from `Facts` only (project, chip, the files the radar saw its agents edit, its latest test run's counts from the checks' book), so nothing else exists to send. Minimal: the words. Summary: "· 3 files · Tests 12 passed" (or "Tests 1 failed"). Detailed: up to 5 file names, never a folder. Risks are not in Summary or Detailed (they live in the review, built only when its card opens).
+- **ntfy** (`notify/ntfy.rs`): one POST of `{"topic","title","message"[,"priority":4 for Needs you and Failed]}` to the server URL (ntfy's "publish as JSON"); `Authorization: Bearer <token>` when a token is set. Server: `https://ntfy.sh` by default (the panel says its servers can read the messages) or the user's own; the topic is `kaava-` and 32 random hex digits, made at the first save, shown to subscribe to, with **New topic**.
+- **The webhook** (`notify/webhook.rs`): one POST, schema **`kaava.push/1`**, keys in this order: `schema`, `event` (`done` | `needs_you` | `failed` | `test`), `at` (Unix ms), `level`, `title` ("Kaava"), `text` (the whole line; Slack reads it), `content` (the same; Discord reads it), `project` and `tab` (not on a test; `tab` only with a chip), `files` (Summary+), `tests: {passed, failed}` (Summary+, when a run printed counts), `file_names` (Detailed, when any). An optional secret header (name chosen, default `Authorization`; its value a key). No HMAC: the plan names none. **The URL itself is a key** (Slack's and Discord's carry their secret in the path): a client is told its host only.
+- **Egress** (`notify/egress.rs`, the only file with an HTTP client; `tests/egress_source.rs` holds every other source file of the supervisor, `kaava-ipc`, the status line and the desktop's Rust to it, the two loopback connections that exist named): `reqwest` 0.13.5 (already in the lock through Tauri), `default-features = false`, `native-tls-no-alpn` (Windows' SChannel; no rustls, no HTTP/2, no proxy detection, no cookies). The **allow-list** is the configured URL's scheme, host and port, checked before any connection; no redirect followed, no proxy read; `https` only, plain `http` only to `127.0.0.1`, `::1` or `localhost`; no user name or password in a URL. 10 s per try.
+- **Channels** (`notify/mod.rs`, `notify/channels.rs`, migration `0010_push.sql`, step 9): **off by default**, each its own switch; settings in `push_channels` (switch, level, ntfy's server and topic, the webhook's host and header name, quiet hours), secrets only as key store ids (ntfy's token, the webhook's URL and header value, DPAPI, write-only: `push_key` sends a value once). While no channel is live there is no HTTP client, no sink, no task (`Push::running()`). Rate per channel: one per project per 2 minutes, 30 an hour (a test counts toward the hour); a repeat is dropped, not queued. **Quiet hours** (local `[from, to)`, may span midnight) drop a message. **Failure:** 3 tries (2 s, 8 s), retrying only a connection failure, a timeout, 429 or 5xx; then the channel pauses with "Failed at 14:02: HTTP 500" until it is saved, switched on again or a test goes through (it stops listening meanwhile). **Send test** only while on. Status lives in memory (no queue survives a relaunch, B2.7). Nothing here logs.
+- **Protocol** (`FEATURE_PUSH`, only with `state.db`): `push_channels` (answered at once and on each change), `push_save`, `push_key`, `push_test`; `push_channels { channels }` (each with its `preview`: the supervisor's own bytes for a Done at its level, N2), `push_refused`. Fixtures `push_msgs.json`.
+- **Desktop:** Customize → **Phone and push…** (only with `push`), the `Push` chunk (lazy, CSS `?inline` + `adoptCss`): per channel the switch, the server and topic or the URL (as its host once set), the token or header fields (password inputs, cleared on send, then "set"), Minimal / Summary / Detailed (Detailed warns), quiet hours, Send test (disabled while off), the last status, the preview. Main bundle: `push.ts` (the link) and four lines.
+- **The HTTP client's cost** (one clean `--profile release-supervisor` build of `kaava-supervisor` each, fresh targets, PC shared with other lanes): before 139.6 s, 11 056 128 bytes; after 141.3 s, 12 618 752 bytes (**+1.7 s, +1 562 624 bytes, 1.49 MiB**; 52 more crates compiled: reqwest, hyper, hyper-util, tower, native-tls, schannel, tokio-native-tls, hyper-tls and their deps, all MIT or Apache-2.0). A hand-written HTTP/1.1 POST over the `schannel` crate alone would cost far less and is the fallback if that is too much.
+- **Tests:** `notify` unit tests (words, levels, golden bodies per level for ntfy and the webhook, rates and their edges, quiet hours, the allow-list, retries, the feed and its parity); `tests/push_channels.rs` (the real `Push`, real DPAPI, a loopback server the test starts: off is zero; the bytes sent are the preview's at each level, the token in its header only; markers in folders and file paths in no body at Minimal and Summary, keys in no body, reply or database file; only the configured origin is reached, a redirect never followed; 3 tries then paused, a test lifting it; a 401 tried once; the project rate; quiet hours); `tests/push_e2e.rs` (the real supervisor process and the fake Claude: Done, Failed, a kill raising nothing, a marker typed as the prompt and printed on the screen and in the tab's folders in no body, the token in neither `state.db`, its `-wal`, `-shm` nor `supervisor.log`); `tests/egress_source.rs`; `push_contract.rs`; `Push.test.tsx`, `push.main.test.ts`, `triggerParity.test.ts`.
+- **Not built:** coalescing repeats into "3 tabs done" (dropped instead, as the Windows notification); "only while Kaava is in the background" or the PC idle (B2.4's options); Telegram and email; the bridge's Web Push (Part 2).
+
+### Part 2, free: the companion over Tailscale
+
+#### Task 0: Baseline and the phone spike (H-P0)
+**What:** the PH1–PH3 baseline; and on the user's own phone, 20 minutes:
+1. WebCrypto X25519, AES-GCM and HKDF in the phone's browser, installed and not;
+2. a page through Tailscale Serve to a loopback port on the PC;
+3. Web Push to the home-screen app from a `ts.net` origin;
+4. whether storage set in Safari carries into the installed app;
+5. the camera from the installed app.
+
+**Output:** a short note in this plan ("Spike, 2026-11-2x"); the fallbacks chosen by fact (P-256; scan again in the app). **0.75 h** (+ the user's 20 minutes).
+
+#### Task 4: The supervisor's side
+**Files:** `server.rs` (the role and its exhaustive allow-list), `compose.rs` (the bridge role's rules), `review/marks.rs` (`seen_to`), `crates/kaava-supervisor/src/remote_link.rs` (the OSC 8 watcher; sealed in `state.db` with a migration), `messages.rs`, fixtures, contract tests.
+**Tests:** PH8's every-variant test; the role's compose rules (one recipient, hold, `/ ! #`); `seen_to` (one byte past is `stale`); the link pattern (a near miss like `claude.ai.example.com`, `http:`, another path: none); kept across a relaunch, deleted by Clear. **Mutants:** a new variant allowed by default; Send now through the role; `seen_to` ignored; the link kept plain. **1.25 h.**
+
+#### Task 4 as built (2026-11-27, lane P-B)
+
+- **The protocol** (`kaava-ipc/src/bridge.rs`, fixtures first for lane P-D): `hello { token, role? }` (`role: "bridge"`; an unknown role is no hello), `review_approve { session_id, seen_to? }`, `review_refused { session_id, reason: stale | unknown }`, `remote_link { session_id, url }`; `FEATURE_BRIDGE_ROLE` and `FEATURE_REMOTE_LINK`, always listed. The phone channel's own messages (§4.2) are typed there too: `hello_phone`, `act { id, based_on { kind: review | state, rev }, msg }`, `ping`; `welcome_phone`, `phone_refused { update_pc | reload_app }`, `act_refused { stale | not_allowed | not_connected }`, **`rev { session_id, rev }`** (added: what `based_on: state` names, the bridge's per-session revision), `pc { state, at }`, `pong`. `push_subscribe` is left to Task 10. Fixtures: `bridge_allow.json` (one message of every `ClientMsg` variant and its rule), `bridge_msgs.json` (with the link and compose rule cases, for the PWA's own tests), `phone_msgs.json`.
+- **The allow-list** (`bridge::rule`, an exhaustive `match` with no wildcard, called by `server.rs`'s `Conn::role_allows` before every message): 15 reads (§2.9's), 5 actions, 60 refused; then the role's rules: `load_state` for `desktop` only, Approve only with `seen_to`, `compose` with one recipient, `hold: true`, no text starting (after white space) with `/`, `!` or `#`. A refusal is `error` "not allowed for this role" (with `: one_recipient`, `must_hold`, `command`, `seen_to` or `desktop` for the role's rules) and does nothing; an allowed action then goes through every check it has for any client. `send_held`, `collision_dismiss` and `set_setting` are among the refused.
+- **`seen_to`** (`review/marks.rs`): each review built is noted with the transcript's length it covered (the newest 8 per session, memory only, kept when the card closes). Approve with `seen_to` reads the length once; any difference (one byte) is `stale`, a time no review had is `unknown`, and nothing is written; otherwise the checkpoint is that length. The PC's card may send it too; without it nothing changed.
+- **The Remote Control link** (`remote_link.rs`, `vt.rs`): the output scanner keeps OSC 8 (one string check per link, `bridge::remote_link_matches`: `https`, host exactly `claude.ai`, no port or user, a path under `/code/` with something after it, no `..`, visible ASCII, at most 2048 bytes; a text cut at the scanner's 1024 is no link). Only a Claude tab's. A new link goes to every `watch_links` connection (and every known one at a `watch_links`), and is kept **sealed** (kind 9) in `sessions.remote_link_sealed` (**migration 0011, step 10**). Restored at a relaunch; deleted by Clear (one tab or all), by expiry with the title, and resealed with the title.
+- **Tests:** `kaava-ipc/tests/bridge_contract.rs` (round trips, the v1 client unchanged, the allow-list against an exhaustive match and serde's own tag list); `tests/bridge_role.rs` (every variant over a real connection: 60 refused with that error alone, 20 taken, no output frame, the session untouched; the role's rules and their boundary; the token still needed); `review_marks.rs` (in process: `unknown` writes nothing, its own review is taken; end to end with the fake Claude: `stale` after the transcript grew, then taken; the link sent, a near miss not, not plain in `state.db`, back after a relaunch, gone after Clear); unit tests in `vt.rs`, `remote_link.rs`, `marks.rs`, `bridge.rs`. **Mutants (15, all caught):** a refused variant read; the role check skipped; Send now; a command; two recipients; Approve without `seen_to`; `seen_to` ignored; growth taken; the link plain; a near-miss host; `http`; Clear leaving the link; the link not restored; a cut link taken; another client's `load_state`.
+- **Not built:** the PC card's **Open in Claude** (Task 11); the H-P1 check of the link's real shape.
+
+#### Task 5: `kaava-bridge`
+**Files:** `crates/kaava-bridge/` (lifecycle, the supervisor client, the subset filter, coalescing, the power notices); the supervisor's start and stop of it (`bridge_host.rs`); the parity source test (the bridge's argv fixed; no other spawn).
+**Tests:** PH1 (off: no process, 0 sockets); PH2 and PH3's counters; the glyph filter (Working still seen by `status.ts`); restarts capped; `pc asleep` on a simulated suspend. **Mutants:** a subscription kept with no phone; the glyph's alternation forwarded; an `output` frame forwarded; the bridge left running when Phone is off. **1.5 h.**
+
+#### Task 5 as built (2026-11-27, lane P-B)
+
+- **The lifecycle** (`kaava-supervisor/src/bridge_host.rs`): the setting **`phone`** (`on` | `off`, in `set_setting`'s allow-list and sent in `state`; refused for the bridge's own role) starts or stops `kaava-bridge.exe`, found beside the supervisor's executable. Off is nothing: no process, task, thread or port. At start the supervisor starts it only if `phone` was left `on`. Its argv is fixed, `--state <state folder>`; stdin is a pipe the supervisor holds, stdout and stderr null, `CREATE_NO_WINDOW`. Stopped by closing that pipe (the bridge exits at EOF, so it also ends with a crashed supervisor), then killed by its handle after 2 s; stopped with the supervisor. A crash is restarted at most 3 times in 10 minutes, then Phone pauses with "kaava-bridge stopped 4 times in 10 minutes" (`BridgeHost::failed`, for Customize in Task 11) until it is turned on again. tokio's `process` feature is added to the supervisor (no new crate).
+- **The bridge** (`crates/kaava-bridge`, GPLv3): one current-thread runtime; listens on **127.0.0.1 only** (`--port`, 0 by default until Task 7 fixes one for Tailscale Serve) and writes `bridge.json` (`pid`, `port`) to the state folder. One port serves the PWA's files (a placeholder `index.html` until lane P-D's app, with a strict CSP, `nosniff`, `no-referrer`) and `/channel`, a WebSocket of channel frames (a page's `Origin` must name the host it was sent to; at most 4 phones; frames at most 65 535 bytes).
+- **The channel is behind a trait** (`channel.rs`: `Channel { open, seal, ready }`, `ChannelKind`). The default, `noise`, is `NotBuilt` until Task 6: every `/channel` connection gets 503, while the app's files are still served. **The plaintext channel is test-only:** it exists only with the `test-plaintext` feature and debug assertions. A release build started with `--channel plaintext-test` exits 2 ("for tests only") before it listens. `tests/release_refuses_plaintext.rs` builds the release binary with the feature on to prove it.
+- **The relay** (`relay.rs`, pure; `phone.rs` runs it): `hello_phone` first. Another version gets `phone_refused` (`update_pc` if the phone is newer, `reload_app` if older), then the channel closes. Then **one supervisor connection per phone** with `role: "bridge"`, opened at its hello and closed with it. While no phone is connected there is no connection and no subscription. This differs from §2.9's one shared connection: it gives the same zero cost with no fan-out to keep. Without a supervisor, the welcome lists no features.
+  - **Reads** go on as they are. `load_state` is always the desktop's. Peek runs at 2 fps by default, 4 at most, one session at a time.
+  - **Actions** go only inside `act`, and only when all of these hold:
+    - the handshake is complete (`ready`);
+    - the supervisor connection is live, else `not_connected`, never queued;
+    - the role's compose rules pass;
+    - for `based_on: state`, the target session's `rev` is current, else `stale`. `rev` is bumped by each forwarded `sessions` change, `spawned`, `exited` and `signals`.
+  - **Approve** goes with `seen_to` = `based_on.rev` (review).
+  - **Anything else** is answered `error` "not allowed for this role".
+- **To the phone:** only §2.9's list, plus `review_refused` and `state`:
+  - `forwarded` is an exhaustive match, so a new `ServerMsg` is dropped until it is listed;
+  - `state` goes without its window and settings;
+  - `error` is reduced to "not allowed for this role[: why]" or "the PC refused this";
+  - output frames are dropped;
+  - a `signals` that only turns the spinner glyph (or repeats) is dropped, while Working's start and stop still go.
+
+  Event-driven only: the bridge has no timer or keepalive of its own, and the phone pings.
+- **Suspend** (`power.rs`): `PowerRegisterSuspendResumeNotification` with a callback, so no thread. On suspend every phone gets `pc { asleep, at }` and its channel closes. The listener stays open, and phones connect again after resume.
+- **Tests:**
+  - `kaava-bridge`: `relay.rs` unit tests (versions, reads and actions, freshness, never queued, `seen_to`, compose rules, the glyph filter, forwarding and error reduction, revs, Peek); `tests/bridge_e2e.rs` (an in-process supervisor, the real bridge binary, a phone stand-in on loopback: the welcome, the sessions and their rev, an action answered by the supervisor's checks, a stale one refused, input and kill refused, the app's files and CSP, the supervisor connection gone with the phone, the bridge gone with its stdin; without a supervisor `not_connected` and nothing sent later; the default channel's 503; netstat showing 127.0.0.1 only; a stand-in supervisor's output frame never reaching the phone); `tests/suspend.rs`; `tests/release_refuses_plaintext.rs`.
+  - `kaava-supervisor`: `tests/bridge_host.rs`, with a stand-in bridge (`kaava-test-fake-bridge`):
+    - off is no start;
+    - on starts it once, with the fixed argv;
+    - off stops it;
+    - crash, restart ×3, then paused, and on again;
+    - the setting from a client, refused from the role, kept for the next run, and off kept off;
+    - the bridge ends with the supervisor.
+
+    `tests/bridge_source.rs`: only `bridge_host.rs` starts it, with that argv; the bridge starts no process and binds only 127.0.0.1.
+  - **Mutants (16, all caught):** the supervisor connection kept with no phone; the glyph's turn forwarded; a PC-only message forwarded; an output frame forwarded (it survived the real-supervisor tests, since the role can't attach, and is caught by the stand-in supervisor's test, added for it); the bridge left running when Phone is off; restarts not capped; a release build with plaintext; a stale action; an action with no supervisor; an action before the handshake; the bridge outliving its stdin; binding every address; an action outside `act`; another argv; Phone started at a run with it off; no last word before sleep.
+- **The cost** (one clean `cargo build --release -p kaava-bridge`, a fresh target, the PC shared with other lanes): **27 s, 55 crates compiled, a 3 868 672-byte binary (3.69 MiB)**; the supervisor and the desktop gain no crate (the supervisor only tokio's `process` feature, not measured separately). **One new crate:** `httpdate` 1.0.3 (MIT or Apache-2.0, a few hundred lines; hyper's `server` feature needs it for `Date`), counted in the figures above. Everything else was in the lock: hyper 1.12, hyper-util, http-body-util, tokio-tungstenite and windows-sys. tokio's `process` feature adds `signal-hook-registry` to the lock, but it is built for Unix only (MIT or Apache-2.0).
+- **Not built:**
+  - Task 6's channel;
+  - Task 7's fixed port and Serve check;
+  - push (Task 10);
+  - "everything else at most 2 a second per type", and `activity`'s 2 s, since the bridge never pauses and so never gets `activity`;
+  - PH2 and PH3's counters;
+  - the release packaging of `kaava-bridge.exe` beside the supervisor (`prepare-supervisor.mjs`). Until it is packaged, Phone in a release desktop pauses with "could not start".
+
+#### Task 6: Pairing and the channel
+**Files:** `kaava-bridge/src/noise.rs` (`snow`), `pair.rs`, `devices.rs` (the key store); `apps/phone/src/channel/` (Noise over WebCrypto); the interop vectors; `tests/channel_tamper.rs` with the tamper proxy.
+**Built:** §2.2 and §2.3. **Tests:** the vectors both ways; 5 tries then void; 2 minutes then void; one use; the SAS equal on both sides and no device saved before **Pair**; PH5, PH6, PH7; PH12. **Mutants:** an action accepted in IK's first message; the nonce check skipped; a revoked key accepted; the secret logged; the phone key extractable. **2 h.**
+
+#### Task 7: The Tailscale transport
+**Files:** `kaava-bridge/src/serve.rs` (the loopback HTTPS-behind-Serve listener, the PWA's files, a strict CSP), `tailscale.rs` (the read-only `tailscale serve status --json` check, and the command text for Copy, or Run it on the user's click); Customize → Phone's transport row.
+**Tests:** binds 127.0.0.1 only (a test that lists the sockets); the command text exact; Run only on the click; "Serve isn't set up" when the check fails. **0.75 h.**
+
+#### Task 8: The PWA's views
+**Files:** `apps/phone/` (Vite, Preact, the service worker, the manifest), the shared folder for `status.ts`, `collisions.ts`, `collisionWords.ts`, the Peek renderer and the card's model; the workspace, session, review, collision and quota views; the offline view.
+**Tests:** the views over the desktop's fixtures; the same states and chips as the desktop's (PH8's parity); "as of 14:02" with the PC asleep or unreachable; Peek stopped in the background; PH11's size. **2 h.**
+
+#### Task 8 as built (2026-11-27, lane P-D, `companion-d`)
+
+- **Where:** `apps/phone`, its own package and lockfile (the desktop's Preact, signals, Vite and Vitest versions; no new dependency). No shared folder was moved: `src/shared.ts` imports the desktop's pure modules where they live (`state/status.ts`, `agents.ts`, `projects.ts`, `chips.ts`, `persist.ts`, `restore.ts`, `protocol.ts`, the collision and usage words; `state/review.ts` and `ui/PeekScreen.ts` in lazy chunks), with Vite's `dedupe` keeping one Preact and one signals. The desktop's only change: main.ts's `sessionSignals` moved to `state/agents.ts`, so both sides turn a `signals` message into the status model's facts the same way.
+- **The model** (`src/model.ts`, pure): the desktop's `StatusModel`, fed the events main.ts feeds it, with nothing ever on screen (the phone can't know which tab the PC shows); chips from the saved layout in the desktop's restore order (`planRestore`), then the lowest free; the channel's close never turns a session Failed. Groups: Needs you, Failed, Done, Working, the rest. Keeps each session's `rev` and the open review's `to_at` for Task 9's `based_on`.
+- **The channel's messages** (`src/bridge.ts`): held to P-B's `phone_msgs.json` both ways, and every ask the phone sends is a `read` in `bridge_allow.json`. `phone_refused` and a version mismatch say the one thing to do.
+- **Screens:** the workspace (groups, collisions in the radar's queue words, project rows, the quota in the forecaster's words), a session (state, the collision banner's words, the review read-only, Peek at 2 fps, one at a time, stopped in the background and when the screen closes), "PC asleep since 14:02 · as of 14:00" or "PC unreachable since", greyed. The offline summary (CP12) keeps project, chip, state and time only. A service worker keeps the shell (this origin's GETs only); a CSP of `connect-src 'self'` and nothing else. `dev.html` drives the views over an in-memory channel.
+- **PH11:** first screen 29.6 KB gzip, held to 60 KB (`pnpm size`, `src/size.test.ts`); the review chunk 3.1 KB, Peek 1.7 KB (8 KB each).
+- **PH8's parity:** `apps/desktop/src/phoneParity.main.test.ts`, the same messages through the real main.ts and the phone's model, every tab's chip and accessible name and every project row compared after each step. Not compared, because the phone can't know them: the tab the PC shows with its window focused (Idle there, Done on the phone), the PC's own kills (the phone sees only the exit), and a session gone from a later list (the PC keeps its tab, ended; the phone forgets it).
+
+#### Task 9: The PWA's actions
+**Files:** `apps/phone/src/actions/` (the sheets, `act` with `based_on`, the receipts, Open in Claude).
+**Tests:** PH9 (two taps each; offline disabled; a drop mid-action says "Not sent" and doesn't retry; a draft kept and not sent on reconnect); stale refusals worded. **Mutants:** one tap enough; a queued action sent on reconnect; Approve without `seen_to`; Open in Claude with an unmatched link. **1.25 h.**
+
+#### Task 10: Web Push from the PC
+**Files:** `kaava-bridge/src/push.rs` (VAPID, RFC 8291, the host allow-list), the service worker's `push` and `notificationclick`; the words from Task 3.
+**Tests:** RFC 8291's own test vector; the allow-list (an endpoint elsewhere is refused, no connection made); Minimal words equal the preview; a revoked device gets none; coalescing. **1 h.**
+
+#### Task 11: Customize → Phone on the desktop
+**Files:** `apps/desktop/src/ui/Phone.tsx` (a lazy chunk): the switch (off by default), the transport row, **Pair a phone** (the QR, the code, the timer, the SAS sheet), the device list (last seen, Revoke, Unpair all), the push level and its preview; the ended card's **Open in Claude**.
+**Tests:** off by default; the chunk not loaded until opened; the QR's URL with the secret in the fragment only; the SAS sheet's words; Revoke's confirmation; PH1's bundle budget. **1 h.**
+
+#### Task 12: Gates, docs and the hands-on rounds
+PH1–PH12, 4 rounds alternated; DESIGN §7 and §13 (the companion); `docs/ROADMAP.md`; "As built" notes.
+- **H-P1 (with the user's OK):** one real Claude session with Remote Control on, about 2 prompts in an excluded `%TEMP%\kaava-claude-tests` folder. It checks the link's shape, whether it's stable, and the lost-session pickup.
+- **H-P2, the first pairing:** a real phone; the QR, the SAS, Pair; Revoke and pair again.
+- **H-P3, a real phone test:**
+  - on Wi-Fi, then on cellular data through Tailscale: the workspace, a review, Approve, a message with its receipts, Interrupt, Hold, Peek, Open in Claude;
+  - the PC put to sleep: "PC asleep", actions disabled; then woken;
+  - a push on the lock screen in Minimal words.
+
+**1.5 h** (+ about 1 h of measuring wall clock, + the user's time for H-P1 to H-P3).
+
+### Part 3, Pro: the relay (after the Pro decision)
+
+#### Task R1: The relay server
+**Files:** `crates/kaava-relay/` (rooms, WSS, forwarding, the PC-offline notice, rate limits, CP10's storage, no logging of frames); a container file.
+**Tests:** forwarding only within a room; a credential for another room refused; rate limits; memory per connection; nothing written but the account, credentials and counters. **2 h.**
+
+#### Task R2: The relay transport
+**Files:** `kaava-bridge/src/relay.rs` (outbound WSS, reconnect with backoff, the PC's routing id), `apps/phone/src/channel/relay.ts`; the QR's relay hint.
+**Tests:** the same channel tests as Task 6 through a local relay; reconnect after a network drop; "PC unreachable" from the relay's notice. **1 h.**
+
+#### Task R3: The account and device credentials
+**Files:** Customize → Phone's sign-in (PC only), `kaava-bridge/src/account.rs` (the session in the key store), credentials minted per device and revoked with it; the entitlement check at the relay.
+**Tests:** a phone never signs in; Revoke revokes at the relay; sign-out stops the relay transport and leaves Tailscale working. **1 h.**
+
+#### Task R4: The static origin and the privacy page
+**Files:** the PWA's build for the static host (separate from the relay), the reproducible build and its published hashes, a draft privacy page (what the relay and the push services learn; no telemetry).
+**Tests:** two clean builds give the same hashes; the CSP allows only the relay. **0.75 h.**
+
+#### Task R5: Relay security and load
+PH5–PH7 through the real relay binary; 100 rooms, each with a PC and 2 phones, idle and working; the relay's byte log (PH10). **1 h.**
+
+#### Task R6: Deploy and the away-from-home round (H-P4)
+Hosting, the domain, the deploy, and the real phone on cellular data with no Tailscale. **0.75 h** (+ the user's hosting and domain decisions).
+
+---
+
+## 7. Size, order and parallel work
+
+| Task | What | Agent hours | Depends on | Lane |
+|---|---|---|---|---|
+| 1 | egress, levels, preview | 1.5 | — | P-A |
+| 2 | ntfy, webhook | 1 | 1 | P-A |
+| 3 | trigger feed | 0.75 | — | P-A |
+| | **Part 1 (B4), free** | **3.25** | | |
+| 0 | baseline, phone spike | 0.75 | **H-P0** | P-B |
+| 4 | supervisor side | 1.25 | — | P-B |
+| 5 | `kaava-bridge` | 1.5 | 4 | P-B |
+| 6 | pairing, channel | 2 | 0 (the fallbacks) | P-C |
+| 7 | Tailscale transport | 0.75 | 5, 6 | P-C |
+| 8 | PWA views | 2 | 4's fixtures | P-D |
+| 9 | PWA actions | 1.25 | 6, 8 | P-D |
+| 10 | Web Push | 1 | 3, 6 | P-C |
+| 11 | Customize → Phone | 1 | 6's pairing messages | P-D |
+| 12 | gates, docs, hands-on | 1.5 (+ ~1 h wall clock) | all; **H-P1–H-P3** | last |
+| | **Part 2 (companion over Tailscale), free** | **13** | | |
+| R1 | relay server | 2 | the Pro decision | P-R |
+| R2 | relay transport | 1 | R1, 6 | P-R |
+| R3 | account, credentials | 1 | R1 | P-R |
+| R4 | static origin, privacy page | 0.75 | 8 | P-R |
+| R5 | relay security, load | 1 | R2, R3 | P-R |
+| R6 | deploy, H-P4 | 0.75 | all R | last |
+| | **Part 3 (relay), Pro** | **6.5** | | |
+| | **Total** | **≈ 22.75** (free 16.25, Pro 6.5) | | |
+
+- **Four parallel worktrees for the free part:**
+  - **P-A**, notifications: 1 → 2, with 3 beside them;
+  - **P-B**, the PC side: 0 → 4 → 5;
+  - **P-C**, crypto and transport: 6 → 7 → 10;
+  - **P-D**, the phone: 8 → 9, then 11.
+
+  With four agents, about 5 agent hours elapse before Task 12. The relay is one lane after the decision, about 4 hours elapsed with two agents (R1 and R4 at once).
+- **Part 1 is useful alone** (ntfy on the phone), and the companion needs only its Task 3. Part 2 can start with Tasks 0, 4 and 8 before Part 1 is done.
+- **Merge friction:** `messages.rs` and its fixtures (append-only blocks, as before); `server.rs`'s hello; `compose.rs`'s role rule; one `state.db` migration (numbered at merge); the shared state modules moved into a folder both apps import (one move, in Task 8, with the desktop's tests unchanged).
+
+**Human checkpoints:**
+- **H-Q:** the questions below, before Task 4.
+- **H-P0:** the phone spike (Task 0), about 20 minutes on the user's phone.
+- **H-P1:** the Remote Control recording, about 2 real prompts, only with the user's OK and the plugin cost stated first.
+- **H-P2:** the first pairing, on a real phone.
+- **H-P3:** the real phone test: home Wi-Fi, cellular data through Tailscale, the PC asleep, push on the lock screen.
+- **Pro:** the Pro decision and pricing (question 1), a domain and hosting, then H-P4 away from home with no Tailscale.
+- **Measuring windows:** Tasks 0 and 12 need a quiet PC (about 1 h each), serialized with the other plans' measuring.
+
+---
+
+## 8. Risks
+
+1. **The App Store question.** A PWA needs no store review, which is one reason it comes first. A native app later would face Apple's review of an app that controls another computer (remote-desktop-style apps are allowed, but review is unpredictable), plus a paid developer account and a second codebase. *Mitigation:* the PWA proves the design first; native only if the PWA falls short (CP11); the relay and the protocol don't change for it.
+2. **PWA push on iOS.** Web Push works only for a web app added to the Home Screen, since iOS 16.4 (WebKit, 2023-02-16). Every push must show a notification. Apple's handling of Home Screen web apps in the EU changed in early 2024, when it was first removed in a beta and then restored. Safari's storage rules have evicted website data before (home-screen apps count their own days of use). *Mitigation:* Task 0 checks on the user's phone; ntfy (Task 2) as the fallback channel; the app works without push (live view only); a native app is the last resort.
+3. **Tailscale dependence.** The free path needs Tailscale on both devices, MagicDNS and HTTPS certificates on, and a `tailscale serve` set-up. That means another account, a third party in the path (its coordination server sees the devices), and machine names in the public certificate logs. *Mitigation:* the content is end-to-end over the top of it, so Tailscale sees no Kaava content; the pairing sheet states the certificate-log warning; the relay is the alternative; a self-hosted relay is free; plain LAN comes with a native app.
+4. **The code-origin caveat.** A web app is only as trustworthy as the host that serves its code. *Mitigation:* the user's own PC serves it on the free path; on the relay path, a separate static host, reproducible builds, and published hashes; said plainly in the opt-in text.
+5. **A stolen, unlocked phone.** It can take the five actions. *Mitigation:* none of them is destructive (Approve is a mark, Hold and Release reverse, a message waits for the turn's end with receipts, Interrupt stops a turn); every one needs two taps; Revoke on the PC drops it within 1 s; the optional app lock (question 10).
+6. **The Remote Control link's shape changes,** or claude.ai stops picking up lost sessions. *Mitigation:* the strict pattern offers nothing rather than a wrong link; H-P1 pins it to a version; the lost-session pickup is shown as "may continue on claude.ai", never promised.
+7. **The phone's state drifts from the PC's.** *Mitigation:* the same `status.ts` and the parity test (PH8); `based_on` on every action.
+8. **Battery and data on the phone.** *Mitigation:* the bridge's coalescing (PH3), Peek at 2 fps only while shown, no keepalive in the background, push for the rest.
+9. **New crates and a new binary** (`snow`, an HTTP client, a TLS stack, P-256 for VAPID). *Mitigation:* measured before they're added (question 13); in the bridge's own binary, so the desktop's and the supervisor's sizes don't move.
+10. **The relay costs money to run** before anyone pays. *Mitigation:* it is small (forwarding only), it waits for the Pro decision, and the free path doesn't need it.
+
+## 9. Deferred
+
+| What | Why | Where |
+|---|---|---|
+| Answering a permission dialog or a question from the phone | Remote Control's job; MC2 forbids keys into a dialog | not planned (Remote Control) |
+| Terminal input, a key row, Live mode | the composer's checks are the only typing path | not planned |
+| Git from the phone | N16, S1 | not planned |
+| Starting, closing, resuming or isolating a tab from the phone | they need the PC's preview and checks | later, if asked, each as a confirmed action through its existing message |
+| "Not now" on a collision, "Send now", messages to many | kept on the PC for v1 (questions 8 and 14) | after H-P3 |
+| The Build Map, the timeline, the brief on the phone | read-only and possible, but not the first need | after H-P3 |
+| Plain LAN without Tailscale | no secure context in a browser | a native app |
+| Native iOS and Android apps | App Store review, a second codebase | if the PWA falls short |
+| Waking the PC from the phone | Wake-on-LAN doesn't cross the tailnet or the relay simply | not planned |
+| Several PCs on one phone | one PC first; the device list already allows it | later |
+| Telegram and email (B4) | after ntfy and the webhook (the review plan's question 10) | Part 1's follow-up, about 1 h each |
+
+---
+
+## Questions for the user
+
+Each has a recommended answer. The plan follows it until told otherwise.
+
+1. **Pro pricing.** *Yours to set.* The plan assumes one flat monthly price per account, with no per-device or per-message metering, because metering would make the relay count and keep more. Build the relay only after the free path has been in use for a while.
+2. **Is the relay self-hostable?** *Recommended: yes.* Publish its code under the app's GPLv3 as one binary or container. What's paid is the hosted convenience. It costs little, because the relay holds nothing worth protecting. It's also the best proof that the relay can't read anything.
+3. **Tailscale as the recommended free path,** with Kaava showing the `tailscale serve` command to copy, or running it only on your click. *Recommended: yes.* It gives a real HTTPS certificate, goes direct on your Wi-Fi, and needs no Kaava server. Its cost is a Tailscale account and machine names in the public certificate logs, which the pairing sheet states.
+4. **Plain LAN without Tailscale only in a later native app.** *Recommended: yes.* A browser can't run the app securely from a bare LAN address.
+5. **The bridge as a separate process,** started by the supervisor only while Phone is on, with the subset enforced by the supervisor. *Recommended: yes.* Off is then truly zero, and the network code stays out of the supervisor.
+6. **What the live view shows:** the review card, titles and Peek, as on the PC, over the encrypted channel; push and the offline summary at Minimal. *Recommended: yes.* The alternative, Summary only on the phone, hides what you'd need to decide on Approve.
+7. **Push straight from the PC through Web Push,** with Apple's, Google's or Mozilla's push service carrying ciphertext. *Recommended: yes.* ntfy and the webhook stay for people without the PWA.
+8. **Messages from the phone:** one recipient, waiting for the turn to end, no slash, `!` or `#` commands, and no Send now. *Recommended: yes.* Messages to many and Send now stay on the PC for v1.
+9. **Open in Claude** uses the session's own Remote Control link, read from its screen. Kaava never turns Remote Control on, and keeps the last link sealed so an ended or lost session still opens on claude.ai. *Recommended: yes,* with H-P1 (about 2 real prompts, the plugin cost stated first) to confirm the link's shape.
+10. **An app lock on the phone** (Face ID or fingerprint to open). *Recommended: optional, off by default.* Revoke on the PC is the answer to a lost phone, and no action is destructive.
+11. **The relay sign-in on the PC only;** the phone gets its credential from the PC. *Recommended: yes.* Orca asks for a sign-in on the phone; Kaava doesn't need one.
+12. **What the relay keeps:** the account, routing credentials, monthly counts; IP addresses only for 24 hours, for abuse; no content (it has none). *Recommended: yes.*
+13. **New crates** (`snow`; an HTTP client and TLS for push and the relay; P-256 for VAPID; a QR encoder in the desktop's lazy chunk), measured as the notification plugin was. *Recommended: accept each if the bridge's clean build grows ≤ +10 s and its binary ≤ +2 MB;* the desktop and the supervisor don't grow.
+14. **Collisions on the phone are read-only** (with Interrupt and Hold), and Not now stays on the PC for v1. *Recommended: yes.*
+15. **The free and Pro line:** everything but the hosted relay is free: pairing, Tailscale, Web Push, the PWA, ntfy and the webhook. *Recommended: yes,* as the open-core note says.
+
+**Decided 2026-11-27** (the user, answering the list): every question takes its recommended answer, except Q1 (pricing), which the user asked for help with. **Proposed, not final:**
+- **Free:** everything local, plus the companion over Tailscale.
+- **Pro:** $5 a month or $48 a year. It covers the hosted relay, push from anywhere, and later encrypted sync.
+- **Founding supporters:** $36 a year, locked for life, for the first few hundred.
+- **Team (later):** about $12 a seat a month.
+- **No metering.** Until the relay exists, a sponsors page.
+
+**The basis:** the relay only forwards ciphertext, so its cost is pennies a user a month. Termius Pro is about $10 a month (Team $20 a seat). Tailscale's paid personal tier is reported at about $5 a month (unconfirmed).

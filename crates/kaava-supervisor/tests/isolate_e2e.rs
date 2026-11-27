@@ -56,7 +56,7 @@ async fn linked_and_idle(c: &mut Client, id: SessionId) {
 }
 
 async fn spawn_claude(c: &mut Client, cwd: &std::path::Path) -> SessionId {
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(cwd.to_string_lossy().into_owned()), cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(cwd.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     c.attach(session.session_id).await;
     linked_and_idle(c, session.session_id).await;
@@ -101,7 +101,7 @@ async fn isolate_starts_exactly_claude_worktree_and_hands_it_the_edited_prompt()
     let manager = Arc::new(SessionManager::new(1 << 20));
     let _server = tokio::spawn(serve_with(listener, TOKEN.into(), Arc::clone(&manager), Arc::new(Notify::new()), ServerConfig::default()));
     let mut c = Client::connect_raw(port).await;
-    c.send(&ClientMsg::Hello { token: TOKEN.into() }).await;
+    c.send(&ClientMsg::Hello { token: TOKEN.into(), role: None }).await;
     let ServerMsg::Welcome { features, .. } = c.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await else { unreachable!() };
     assert!(features.iter().any(|f| f == FEATURE_ISOLATE), "{features:?}");
     c.send(&ClientMsg::WatchSignals).await;

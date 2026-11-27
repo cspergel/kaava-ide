@@ -4,9 +4,15 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   G7_ORDERS,
+  W1_LOAD,
+  w1RowNames,
+  w1SaveBinders,
+  w1Switches,
   K4_LOAD,
   K4_ORDER,
   K5_FOLDERS,
+  SPY_CASES,
+  buildPlanJson,
   claudeLikeText,
   k4Case,
   loadFolders,
@@ -15,6 +21,10 @@ import {
   guardNext,
   guardRun,
   idleGate,
+  latencyFrom,
+  p95,
+  probePair,
+  probeRecord,
   median,
   metricDeltas,
   parseEcho,
@@ -22,10 +32,13 @@ import {
   parsePortOwners,
   cdpOwnedBy,
   parseLoadSpec,
+  parsePeek,
+  textOf,
   startupMs,
   startupParts,
   supervisorOpenMs,
   summarize,
+  switchMeasures,
   switchRate,
   verdict,
 } from './ui-perf-lib.mjs';
@@ -128,7 +141,28 @@ describe('switchRate', () => {
   const s = (t, threads) => ({ t, threads });
   it('counts each thread between the samples it is in, a second', () => {
     const r = switchRate([s(0, { 10: 100, 11: 5 }), s(30, { 10: 130, 11: 5 }), s(60, { 10: 160, 11: 35 })]);
-    expect(r).toEqual({ perSecond: 1.5, switches: 90, seconds: 60 });
+    expect({ perSecond: r.perSecond, switches: r.switches, seconds: r.seconds }).toEqual({ perSecond: 1.5, switches: 90, seconds: 60 });
+  });
+  it('splits the count by thread name, threads of one name summed, most first', () => {
+    const n = (t, threads, names) => ({ t, threads, names });
+    const names = { 10: 'pty-reader', 11: 'pty-reader', 12: 'usage', 13: 'radar' };
+    const r = switchRate([n(0, { 10: 0, 11: 0, 12: 0, 13: 4 }, names), n(10, { 10: 3, 11: 2, 12: 20, 13: 4 }, names), n(20, { 10: 4, 11: 2, 12: 30, 13: 4 }, names)]);
+    expect(r.switches).toBe(36);
+    expect(r.byThread).toEqual([
+      { name: 'usage', threads: 1, switches: 30, perSecond: 1.5 },
+      { name: 'pty-reader', threads: 2, switches: 6, perSecond: 0.3 },
+      { name: 'radar', threads: 1, switches: 0, perSecond: 0 },
+    ]);
+    // The per-thread rates add up to the total.
+    expect(r.byThread.reduce((a, g) => a + g.switches, 0)).toBe(r.switches);
+  });
+  it('a thread no sample names is its id; a name seen in any sample is kept', () => {
+    const r = switchRate([{ t: 0, threads: { 7: 0, 8: 0 } }, { t: 5, threads: { 7: 5, 8: 1 }, names: { 8: '?ntdll.dll' } }]);
+    expect(r.byThread.map((g) => g.name)).toEqual(['tid 7', '?ntdll.dll']);
+  });
+  it("switchMeasures: the total and each thread name's rate, for the summary's medians", () => {
+    const r = switchRate([{ t: 0, threads: { 1: 0, 2: 0 }, names: { 1: 'usage', 2: 'radar' } }, { t: 10, threads: { 1: 7, 2: 0 } }]);
+    expect(switchMeasures(r)).toEqual({ 'E2.supervisorSwitchesPerSec': 0.7, 'E2.thread.usage': 0.7, 'E2.thread.radar': 0 });
   });
   it('a thread that starts or ends between samples counts while it is seen', () => {
     const r = switchRate([s(0, { 10: 100 }), s(10, { 10: 110, 12: 3 }), s(20, { 12: 8 })]);
@@ -295,6 +329,195 @@ describe('parseEcho', () => {
       { name: 'idle', n: 500, p50: 0.31, p95: 0.52, p99: 0.9, max: 2.1 },
       { name: 'flood', n: 500, p50: 1.2, p95: 6, p99: 14.5, max: 30 },
     ]);
+  });
+});
+
+describe('the Spy cases and their loads (scripts/ui-perf.ps1)', () => {
+  const ps1 = readFileSync(new URL('../../../scripts/ui-perf.ps1', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const drv = readFileSync(new URL('./ui-perf.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const load = (kase) => ps1.match(new RegExp(`^  ${kase} += @\\{([^\\n]*)\\}$`, 'm'))?.[1] ?? '';
+  it('name each case on the Spy load for its gate, and every one is a case of the harness with the transcripts stand-in', () => {
+    expect(SPY_CASES).toEqual({ spy: 'A1', collide: 'X1', edits: 'X1e', usage: 'U1', review: 'V1' });
+    const cases = ps1.match(/foreach \(\$c in \$Case\) \{ if \(@\(([^)]*)\)/)[1];
+    for (const kase of Object.keys(SPY_CASES)) {
+      expect([kase, cases.includes(`'${kase}'`)]).toEqual([kase, true]);
+      expect([kase, load(kase)]).toEqual([kase, expect.stringContaining("Spec = 'claude-session:8,flood'; Sessions = 9;")]);
+      expect([kase, load(kase)]).toEqual([kase, expect.stringContaining("StandIn = 'claude-transcripts'; ClaudeDir = $true")]);
+    }
+  });
+  it("A1 (spy) gives its stand-ins no options: each edits files of its own, so no banner from the radar is in the Spy's cost", () => {
+    expect(load('spy')).not.toContain('StandInArgs');
+    expect(load('spy')).not.toContain('Worktrees');
+  });
+  it('collide shares the pool among -Collide stand-ins in the 2 worktrees; edits is the same load with none shared; usage and review their own options', () => {
+    expect(load('collide')).toContain('Worktrees = $true; StandInArgs = "--collide $Collide"');
+    expect(load('edits')).toContain("Worktrees = $true; StandInArgs = '--collide 0'");
+    expect(load('usage')).toContain("Projects = $true; StandInArgs = '--usage'");
+    expect(load('review')).toContain("Worktrees = $true; StandInArgs = '--collide 0 --turn-every 60'");
+    expect(ps1).toContain('[ValidateRange(0, 8)][int]$Collide = 8');
+  });
+  it("writes the stand-in's <exe>.args for its case, or removes one an earlier case left, before the supervisor can start a stand-in", () => {
+    const write = ps1.indexOf('if ($L.StandInArgs) { [IO.File]::WriteAllText($argsFile, $L.StandInArgs) } elseif (Test-Path -LiteralPath $argsFile) { Remove-Item -LiteralPath $argsFile }');
+    expect(write).toBeGreaterThan(0);
+    expect(ps1.indexOf('$argsFile = "$claude.args"')).toBeLessThan(write);
+    expect(ps1.indexOf('$sup = Start-ScratchSupervisor $binDir $state $claude')).toBeGreaterThan(write);
+  });
+  it("makes the usage case's projects folder and the worktrees' repository before the supervisor and the load", () => {
+    const projects = ps1.indexOf("if ($L.Projects) { New-Item -ItemType Directory -Force (Join-Path $claudeDir 'projects') | Out-Null }");
+    const start = ps1.indexOf('$sup = Start-ScratchSupervisor $binDir $state $claude');
+    expect([projects > 0, start > projects]).toEqual([true, true]);
+    const cwds = ps1.indexOf("if ($L.Worktrees) { $env:UI_PERF_CWDS = (New-CollideRepo $run) -join ';' }");
+    expect([cwds > 0, ps1.indexOf('$ids = node $driver load $state') > cwds]).toEqual([true, true]);
+  });
+  it("makes its scratch repository in the run's folder with its own identity and no hooks, and fails a run whose repository is not whole", () => {
+    const fn = ps1.slice(ps1.indexOf('function New-CollideRepo('), ps1.indexOf('function Start-ScratchSupervisor('));
+    expect(fn).toContain("$a = Join-Path $run 'repo'");
+    expect(fn).toContain("$b = Join-Path $run 'repo-wt-b'");
+    expect(fn).toContain("$git = 'git -c core.hooksPath=NUL -c core.autocrlf=false -c user.name=loadgen -c user.email=loadgen@example.invalid -c commit.gpgsign=false'");
+    for (const op of fn.matchAll(/\$git -C `"(\$\w+)`"/g)) expect(op[1]).toBe('$a');
+    expect(fn).not.toMatch(/git (config|push|remote)/);
+    expect(fn).toMatch(/throw "the scratch repository was not made/);
+    // 50 files: the loadgen's pool (src\file_<k>.ts), and the build storm's folders ignored.
+    expect(fn).toContain('foreach ($k in 0..49)');
+    expect(fn).toContain('"target/`nnode_modules/`n"');
+  });
+  it('the driver measures every Spy case alike, under its gate, and waits for collide\'s banners before the sample', () => {
+    expect(drv).toContain("kase === 'signals' || kase in SPY_CASES || kase in SPLIT_CASES || kase === 'floodone'");
+    expect(drv).toContain('M[`${g}.supervisor`] = sup?.cpuPct;');
+    expect(drv).toContain("else if (kase in SPY_CASES) M[`${SPY_CASES[kase]}.uiCdp`] = sum;");
+    const wait = drv.indexOf("if (kase === 'collide') result.bannersBefore = await waitFor(page");
+    expect([wait > 0, drv.indexOf('const [s, mid] = await Promise.all([sample(kase, seconds)', wait) > wait]).toEqual([true, true]);
+    for (const kase of Object.keys(SPY_CASES)) for (const sw of ['$Profile', '$Trace']) expect([kase, sw, new RegExp(`if \\(\\${sw} -and @\\([^)]*'${kase}'`).test(ps1)]).toEqual([kase, sw, true]);
+  });
+  it('echopeek: the scratch supervisor alone gets KAAVA_PEEK_STATS, the bench --peek, and the bench output is read after the supervisor stopped', () => {
+    const fn = ps1.slice(ps1.indexOf('function Invoke-EchoRun('), ps1.indexOf('$labels = @{}'));
+    const set = fn.indexOf("if ($peek) { $env:KAAVA_PEEK_STATS = '1' }");
+    const start = fn.indexOf('$sup = Start-ScratchSupervisor $binDir $state');
+    const unset = fn.indexOf('Remove-Item Env:KAAVA_PEEK_STATS -ErrorAction SilentlyContinue');
+    expect([set > 0, start > set, unset > start]).toEqual([true, true, true]);
+    expect(fn).toContain("if ($peek) { $modeArgs += @('--peek') }");
+    const stop = fn.indexOf('Stop-ScratchSupervisor $binDir $state $sup');
+    const parse = fn.indexOf("--supervisor-log (Join-Path $state 'supervisor.err')");
+    expect([stop > 0, parse > stop]).toEqual([true, true]);
+    expect(ps1).toContain("if ($kase -eq 'echo' -or $kase -eq 'echopeek') { Invoke-EchoRun $b $labels[$b] $r $kase }");
+  });
+});
+
+describe('the latency probes (X3, U7)', () => {
+  it('latencyFrom: from the write to the first change at or after it that passes, never an earlier one', () => {
+    const ev = [{ t: 90, v: 1 }, { t: 120, v: 0 }, { t: 180, v: 2 }, { t: 250, v: 3 }];
+    expect(latencyFrom(ev, 100, (v) => v > 0)).toBe(80);
+    expect(latencyFrom(ev, 100, (v) => v === 0)).toBe(20);
+    expect(latencyFrom(ev, 180, (v) => v > 1)).toBe(0);
+    expect(latencyFrom(ev, 300, (v) => v > 0), 'none came: null, not 0').toBeNull();
+    expect(latencyFrom([], 0, () => true)).toBeNull();
+  });
+  it('p95 is nearest-rank, and a probe that never showed counts as the slowest', () => {
+    expect(p95([5, 1, 3, 2, 4])).toBe(5);
+    expect(p95(Array.from({ length: 100 }, (_, i) => i + 1))).toBe(95);
+    expect(p95([1, null, 2])).toBe(Infinity);
+    expect(() => p95([])).toThrow();
+  });
+  it('probePair: two stand-ins\' lead transcripts in one folder, never a subagent\'s, the noise or a file of another folder', () => {
+    const u = (n) => `${String(n).repeat(8)}-1111-4111-8111-111111111111.jsonl`;
+    expect(probePair([{ name: 'C--b', files: [u(2), 'agent-0012abc.jsonl', u(1)] }, { name: 'C--a', files: [u(3), 'x.json'] }])).toEqual({ folder: 'C--b', a: u(1), b: u(2) });
+    expect(probePair([{ name: 'C--a', files: [u(3), 'agent-0000001.jsonl'] }, { name: 'C--b', files: [u(4)] }])).toBeNull();
+    expect(probePair([])).toBeNull();
+  });
+  it('probeRecord: an Edit call and its result share the tool id; a usage line has its ids and output tokens; the transcript\'s own conversation and folder', () => {
+    const who = { conv: 'c0ffee00-0000-4000-8000-000000000001', cwd: 'C:\\fx\\repo', tag: 1002, at: '2026-11-27T00:00:00.000Z' };
+    const edit = JSON.parse(probeRecord('edit', { ...who, file: 'C:\\fx\\repo\\probe\\p1-0.ts' }));
+    const result = JSON.parse(probeRecord('result', who));
+    expect(edit).toMatchObject({ type: 'assistant', sessionId: who.conv, cwd: who.cwd, isSidechain: false, message: { content: [{ type: 'tool_use', name: 'Edit', input: { file_path: 'C:\\fx\\repo\\probe\\p1-0.ts' } }] } });
+    expect(result.message.content[0].tool_use_id).toBe(edit.message.content[0].id);
+    expect(result).toMatchObject({ type: 'user', sessionId: who.conv });
+    const usage = JSON.parse(probeRecord('usage', { ...who, tokens: 200_000 }));
+    expect(usage).toMatchObject({ type: 'assistant', requestId: 'req_probe_1002', message: { id: 'msg_probe_1002', model: 'claude-opus-5-5', usage: { output_tokens: 200_000 } } });
+    expect(edit.uuid).toMatch(/^00000000-0000-4000-8000-\d{12}$/);
+    expect(() => probeRecord('nope', who)).toThrow();
+  });
+  it('the harness runs them on loads whose own lines change nothing watched, and hands the driver the Claude folder', () => {
+    const ps1 = readFileSync(new URL('../../../scripts/ui-perf.ps1', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    expect(ps1).toContain("radarlag = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; Worktrees = $true; StandInArgs = '--collide 0' }");
+    expect(ps1).toContain("usagelag = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 5; StandIn = 'claude-transcripts'; ClaudeDir = $true; Projects = $true }");
+    expect(ps1).toContain("if ($L.ClaudeDir) { $argv += @('--claude-dir', $claudeDir) }");
+    const drv = readFileSync(new URL('./ui-perf.mjs', import.meta.url), 'utf8');
+    expect(drv).toContain("} else if (kase === 'radarlag' || kase === 'usagelag') {");
+    // Only the run's own scratch folder is written: the probes' files live under its projects and its worktree.
+    const probe = drv.slice(drv.indexOf("} else if (kase === 'radarlag' || kase === 'usagelag') {"), drv.indexOf("} else if (kase === 'idle') {"));
+    const writes = [...probe.matchAll(/(appendFileSync|writeFileSync|unlinkSync|mkdirSync)\((lead\(pair\.[ab]\)|path\.dirname\(file\)|[^,()]+)/g)].map((w) => w[2].trim());
+    expect(writes.length).toBeGreaterThan(5);
+    for (const w of writes) expect(['lead(pair.a)', 'lead(pair.b)', 'file', 'path.dirname(file)', 'other', 'otherFile'], w).toContain(w);
+  });
+});
+
+describe('the buildmap case (C6, C7)', () => {
+  it("the plan is C6's 4 phases of 10 tasks in the Build Map's schema, and each flip changes task 1.1's state alone", () => {
+    const plan = JSON.parse(buildPlanJson());
+    expect(plan.schema).toBe('kaava.build-plan/1');
+    expect(plan.phases.map((p) => p.id)).toEqual(['1', '2', '3', '4']);
+    expect(plan.tasks).toHaveLength(40);
+    expect(new Set(plan.tasks.map((t) => t.id)).size).toBe(40);
+    for (const t of plan.tasks) expect(['done', 'working', 'not_started']).toContain(t.state);
+    for (const t of plan.tasks) expect(plan.phases.map((p) => p.id)).toContain(t.phase);
+    const diff = (a, b) => JSON.parse(a).tasks.filter((t, i) => t.state !== JSON.parse(b).tasks[i].state).map((t) => t.id);
+    expect(diff(buildPlanJson({ flip: 1 }), buildPlanJson({ flip: 2 }))).toEqual(['1.1']);
+    expect(diff(buildPlanJson({ flip: 2 }), buildPlanJson({ flip: 3 }))).toEqual(['1.1']);
+    expect(buildPlanJson({ flip: 2 })).toBe(buildPlanJson());
+  });
+  it("writes the plan into the case's project folder before the load, and hands the driver its path", () => {
+    const ps1 = readFileSync(new URL('../../../scripts/ui-perf.ps1', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    expect(ps1).toContain("buildmap = @{ Spec = 'idle'; Sessions = 1; Wait = 3; Folders = @('plan'); Plan = $true }");
+    const write = ps1.indexOf("if ($L.Plan) { $planFile = Join-Path $folders[0] 'docs\\BUILD-PLAN.json'; node $driver plan $planFile | Out-Null }");
+    expect([write > 0, ps1.indexOf('$ids = node $driver load $state') > write]).toEqual([true, true]);
+    expect(ps1).toContain("if ($L.Plan) { $argv += @('--plan-file', $planFile) }");
+    const drv = readFileSync(new URL('./ui-perf.mjs', import.meta.url), 'utf8');
+    expect(drv).toMatch(/^else if \(cmd === 'plan'\) \{$/m);
+    const kase = drv.slice(drv.indexOf("} else if (kase === 'buildmap') {"), drv.indexOf("} else if (kase === 'radarlag' || kase === 'usagelag') {"));
+    // It writes nothing but the plan file it was given.
+    expect([...kase.matchAll(/(writeFileSync|appendFileSync|unlinkSync|mkdirSync)\(([^,]+),/g)].map((m) => m[2])).toEqual(['file']);
+  });
+});
+
+describe('textOf (the bench output Windows PowerShell wrote)', () => {
+  it('reads UTF-16LE with its byte-order mark, and UTF-8 with or without one, the same', () => {
+    const text = '[idle] x\n  echo     n=3  p50 0.24 ms  p95 0.48 ms  p99 1.15 ms  max 4.12 ms\n';
+    const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+    expect(textOf(utf16)).toBe(text);
+    expect(textOf(Buffer.from(`\uFEFF${text}`, 'utf8'))).toBe(text);
+    expect(textOf(Buffer.from(text, 'utf8'))).toBe(text);
+    expect(textOf(text)).toBe(text);
+    expect(parseEcho(utf16)).toEqual([{ name: 'idle', n: 3, p50: 0.24, p95: 0.48, p99: 1.15, max: 4.12 }]);
+    expect(parsePeek(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('  peek     1 peeks: 3.82 frames/s each (41 frames in 10.7 s)', 'utf16le')])).client).toEqual({ peeks: 1, framesPerSecondEach: 3.82, frames: 41, seconds: 10.7 });
+  });
+});
+
+describe('parsePeek (gate A8)', () => {
+  const bench = [
+    '[flood] 1 visible + 8 claude-like + 1 flood hidden, each flood peeked at 4 fps, all on this connection',
+    '  echo     n=500  p50 0.20 ms  p95 0.31 ms  p99 2.10 ms  max 5.00 ms',
+    '  client   3% of one core over 30.2 s',
+    '  peek     1 peeks: 3.97 frames/s each (120 frames in 30.2 s)',
+  ].join('\r\n');
+  const log = [
+    'usage: a setting could not be saved (x)',
+    'peek: 131 frames; a frame under the session lock p50 85.0 us, p99 412.5 us, max 610.0 us (the last 131), 131 sent in all',
+    'peek: 131 frames; its grid copied p50 40.0 us, p99 90.0 us, max 120.0 us (the last 131), 131 sent in all',
+  ].join('\n');
+  it('reads the frames the client received and the time under the lock the supervisor reported, in ms', () => {
+    expect(parsePeek(bench, log)).toEqual({
+      client: { peeks: 1, framesPerSecondEach: 3.97, frames: 120, seconds: 30.2 },
+      lock: { frames: 131, p50Ms: 0.085, p99Ms: 0.4125, maxMs: 0.61, kept: 131 },
+      copy: { frames: 131, p50Ms: 0.04, p99Ms: 0.09, maxMs: 0.12, kept: 131 },
+    });
+  });
+  it('a run without a peek, or a supervisor that reported nothing, is null for that part, not 0', () => {
+    expect(parsePeek('[flood] x\n  echo     n=1  p50 1 ms  p95 1 ms  p99 1 ms  max 1 ms', '')).toEqual({ client: null, lock: null, copy: null });
+    expect(parsePeek(bench).lock).toBeNull();
+  });
+  it('takes the last report when there are several (each close of the last peek writes one)', () => {
+    const two = `${log}\npeek: 9 frames; a frame under the session lock p50 1.0 us, p99 2.0 us, max 3.0 us (the last 9), 140 sent in all`;
+    expect(parsePeek(bench, two).lock).toEqual({ frames: 9, p50Ms: 0.001, p99Ms: 0.002, maxMs: 0.003, kept: 9 });
   });
 });
 
@@ -619,5 +842,49 @@ describe('the driver commands', () => {
   it('an unknown command is the usage', () => {
     const r = spawnSync(process.execPath, [fileURLToPath(new URL('./ui-perf.mjs', import.meta.url)), 'nonsense'], { encoding: 'utf8', timeout: 20_000 });
     expect(r.stderr).toContain('usage:');
+  });
+});
+
+// ---- Project binders (Task 0: gate W1's load) ----
+
+describe('W1, the binders load', () => {
+  it('spreads the signals load over 6 binders, two of 3 roots, every session in one of them', () => {
+    expect(W1_LOAD.binders).toHaveLength(6);
+    expect(W1_LOAD.binders.filter((b) => b.roots.length === 3)).toHaveLength(2);
+    const jobs = parseLoadSpec(W1_LOAD.spec);
+    expect(jobs).toHaveLength(9);
+    expect(W1_LOAD.cwds).toHaveLength(jobs.length);
+    const roots = W1_LOAD.binders.flatMap((b) => b.roots);
+    const within = (cwd) => roots.filter((r) => cwd === r || cwd.startsWith(`${r}\\`)).length;
+    for (const cwd of W1_LOAD.cwds) expect(within(cwd), cwd).toBeGreaterThan(0);
+    // Each binder has a tab, so each switch has something to show.
+    for (const b of W1_LOAD.binders) expect(W1_LOAD.cwds.some((c) => b.roots.some((r) => c === r || c.startsWith(`${r}\\`))), b.name).toBe(true);
+    // The repository's 4 linked worktrees, one of them Claude Code's, with a tab in it.
+    expect(W1_LOAD.worktrees.claude.length + W1_LOAD.worktrees.linked.length).toBe(4);
+    expect(W1_LOAD.cwds).toContain(`${W1_LOAD.worktrees.repo}\\.claude\\worktrees\\${W1_LOAD.worktrees.claude[0]}`);
+    // No root is another's: one folder, one binder.
+    expect(new Set(roots.map((r) => r.toLowerCase())).size).toBe(roots.length);
+  });
+
+  it('switches every 10 s through every binder, ending where it started', () => {
+    expect(w1Switches(0)).toEqual([]);
+    expect(w1Switches(9.999)).toEqual([]);
+    expect(w1Switches(10)).toEqual(['Mono']);
+    expect(w1Switches(60)).toEqual(['Mono', 'Notes', 'Lab', 'Site', 'Tools', 'Shop']);
+    expect(w1Switches(70)).toHaveLength(7);
+    expect(new Set(W1_LOAD.order)).toEqual(new Set(W1_LOAD.binders.map((b) => b.name)));
+  });
+
+  it("clicks a binder's row, or its primary folder's on a build before binders", () => {
+    expect(w1RowNames('Shop')).toEqual(['Shop', 'api']);
+    expect(w1RowNames('Mono')).toEqual(['Mono', 'core']);
+    expect(w1RowNames('Notes')).toEqual(['Notes', 'notes']);
+    expect(() => w1RowNames('Nope')).toThrow(/no binder/);
+  });
+
+  it('saves each binder with its roots under the fixture, the primary first', () => {
+    const m = w1SaveBinders('C:\\fx');
+    expect(m).toHaveLength(6);
+    expect(m[0]).toEqual({ type: 'save_binder', name: 'Shop', roots: ['C:\\fx\\shop\\api', 'C:\\fx\\shop\\web', 'C:\\fx\\shop\\infra'] });
   });
 });

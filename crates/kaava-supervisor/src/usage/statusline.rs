@@ -224,7 +224,7 @@ pub fn sweep(dir: &Path, now: SystemTime) -> usize {
 /// Calls `wake` when a file in `dir` is written (made first if missing: it is Kaava's own folder).
 pub fn watch(dir: &Path, wake: impl Fn() + Send + 'static) -> io::Result<DirWatch> {
     std::fs::create_dir_all(dir)?;
-    DirWatch::start(dir, Duration::from_secs(3600), Duration::from_secs(10), wake)
+    DirWatch::start_named("dir-watch-statusline", dir, Duration::from_secs(3600), Duration::from_secs(10), wake)
 }
 
 #[cfg(test)]

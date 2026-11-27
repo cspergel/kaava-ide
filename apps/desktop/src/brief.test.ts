@@ -18,6 +18,8 @@ async function app(): Promise<FakeSocket> {
 }
 
 const panel = (): HTMLElement | null => document.querySelector('.brief[role="dialog"]');
+/** The panel is drawn from its own chunk (ui/mount.tsx `LazyBrief`): waited for, at most 1 s. */
+const shown = (): Promise<HTMLElement> => vi.waitFor(() => panel() ?? Promise.reject(new Error('no brief yet')), { timeout: 1000 });
 const headings = (): string[] => [...(panel()?.querySelectorAll('h3') ?? [])].map((h) => h.textContent ?? '');
 const tabs = (): HTMLButtonElement[] => [...document.querySelectorAll<HTMLButtonElement>('#tabs button.tab')];
 
@@ -52,6 +54,7 @@ describe('the brief', () => {
     const ws = await app();
     expect(panel()).toBeNull();
     ws.receive({ type: 'brief', session_id: 1, brief: FULL });
+    await shown();
     expect(headings()).toEqual(['Last prompt', 'In flight', 'Files touched', 'Compaction', 'Git']);
     const text = panel()!.textContent!;
     expect(text).toContain('interrupted: outcome unknown');
@@ -66,6 +69,7 @@ describe('the brief', () => {
   it('says when no conversation was saved, with what git says', async () => {
     const ws = await app();
     ws.receive({ type: 'brief', session_id: 1, brief: { saved: false, git: { branch_now: 'main', log: [] } } });
+    await shown();
     expect(headings()).toEqual(['Git']);
     expect(panel()!.textContent).toContain('No conversation was saved for this tab');
     expect(panel()!.textContent).toContain('No commit since the tab started.');
@@ -73,8 +77,27 @@ describe('the brief', () => {
 
   it('drops a brief that is not one', async () => {
     const ws = await app();
+    // The panel's chunk loaded first (a brief opened and closed), so a brief taken would show at once.
+    ws.receive({ type: 'brief', session_id: 1, brief: FULL });
+    (await shown()).querySelector<HTMLButtonElement>('button')!.click();
+    expect(panel()).toBeNull();
     ws.receive({ type: 'brief', session_id: 1, brief: { saved: 'yes' } });
     ws.receive({ type: 'brief', session_id: 1, brief: { saved: true, files: [1, 2] } });
     expect(panel()).toBeNull();
+  });
+
+  it('is a dialog: it takes the keyboard when it opens; Esc closes it and gives the keyboard back to the terminal', async () => {
+    const ws = await app();
+    tabs()[1].click(); // the live tab shown: its terminal has the keyboard
+    const terminal = document.activeElement;
+    expect(terminal?.tagName).toBe('TEXTAREA');
+    ws.receive({ type: 'brief', session_id: 1, brief: FULL });
+    const p = await shown();
+    expect(document.activeElement?.textContent).toBe('Close');
+    p.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(panel(), 'another key leaves it open').not.toBeNull();
+    p.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(panel()).toBeNull();
+    expect(document.activeElement).toBe(terminal);
   });
 });

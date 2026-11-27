@@ -134,7 +134,7 @@ impl PlanHub {
     }
 
     fn fs(&self) -> &Arc<FsWatcher> {
-        self.fs.get_or_init(|| Arc::new(FsWatcher::new()))
+        self.fs.get_or_init(|| Arc::new(FsWatcher::named("fs-watch-plan")))
     }
 
     /// `backlog` watches folder `path`'s plan from now on: sent what is known now (if it was read
@@ -328,7 +328,7 @@ impl PlanHub {
 
     /// The folder's watch: on `docs\`'s own entries, or (no `docs\` yet) on the folder's.
     fn arm(&self, key: &str, folder: &Path) -> Option<(WatchId, bool)> {
-        let opts = Options { recursive: false, buffer: Some(4096) };
+        let opts = Options { recursive: false, buffer: Some(4096), ..Options::default() };
         let me = self.me.clone();
         let k = key.to_owned();
         let on = move |bits| {
@@ -345,8 +345,10 @@ impl PlanHub {
                 return Some((id, true));
             }
         }
+        // Waiting for `docs\` to appear: a folder's names only, so the folder's own files (a home
+        // folder's, written many times a minute by the tools there) wake nothing.
         let classify = Box::new(|rel: &str| if rel.eq_ignore_ascii_case("docs") { DOCS } else { 0 });
-        self.fs().add_with(folder, opts, classify, Box::new(on)).ok().map(|id| (id, false))
+        self.fs().add_with(folder, Options { folders_only: true, ..opts }, classify, Box::new(on)).ok().map(|id| (id, false))
     }
 
     /// Reads folder `key`'s plan file and tells its watchers what changed.
@@ -638,6 +640,31 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!((gone.0.len(), gone.0[0]), (VERSIONS_KEPT, now - 1000 + 3), "the oldest are the ones dropped");
         assert!(gone.1.is_empty(), "Clear all kept a version");
+    }
+
+    /// No `docs` yet, and the folder's own files written over and over (a home folder, where Claude
+    /// Code writes `.claude.json` many times a minute): Windows sends the watch nothing, so its
+    /// thread never wakes. The 4a11aae round's sessions ran in the home folder, and this watch's
+    /// thread woke about once every 9 s. A `docs` made later is still found.
+    #[test]
+    fn a_folder_waiting_for_docs_is_not_woken_by_its_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = PlanHub::new(None, Arc::new(|_: &Path| None));
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        hub.watch(&dir.path().to_string_lossy(), &b).unwrap();
+        next_plan(&b);
+        let events = || hub.fs().counters().events.load(std::sync::atomic::Ordering::SeqCst);
+        let before = events();
+        for i in 0..20 {
+            std::fs::write(dir.path().join(".claude.json"), format!("{{\"n\": {i}}}")).unwrap();
+            std::fs::write(dir.path().join(format!("note-{i}.txt")), "x").unwrap();
+        }
+        std::thread::sleep(DEBOUNCE * 3);
+        assert_eq!(events() - before, 0, "the folder's own files woke its watch");
+        std::fs::create_dir(dir.path().join("docs")).unwrap();
+        std::fs::write(dir.path().join("docs").join("BUILD-PLAN.md"), PLAN_V1).unwrap();
+        assert_eq!(next_plan(&b)["plan"]["title"], "Offline");
+        hub.stop();
     }
 
     /// Another file in `docs` wakes nothing: no read.

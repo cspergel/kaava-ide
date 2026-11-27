@@ -830,7 +830,7 @@ mod tests {
     use tokio::sync::mpsc::{error::TryRecvError, unbounded_channel};
 
     fn info(id: SessionId, alive: bool) -> SessionInfo {
-        SessionInfo { session_id: id, title: format!("S{id:02} · Shell"), program: Program::Shell, alive, exit_code: (!alive).then_some(2), cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None }
+        SessionInfo { session_id: id, title: format!("S{id:02} · Shell"), program: Program::Shell, alive, exit_code: (!alive).then_some(2), cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None }
     }
 
     /// A lane of session `id` with an empty replay, its `Attached` and replay already taken.

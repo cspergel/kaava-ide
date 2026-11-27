@@ -1,14 +1,16 @@
 // One `render()` per static container of index.html. The chrome reads the store and calls
 // actions; it never renders into #panes or #tabs (main.ts's), so it can never re-create an
 // xterm.js host, take focus from a terminal's textarea, or reflow a terminal.
-import { BriefPanel } from './Brief';
 import { render, type ComponentType, type JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
+import { signal } from '@preact/signals';
 import type { Actions, Rect, Store } from '../state/store';
 import { launchers } from '../state/agents';
 import { AttentionQueue, Toast } from './Alerts';
 import { CustomizeMenu } from './Customize';
-import { Header, ProjectMenu, TopBar } from './Header';
+import { Header, TopBar } from './Header';
+// Project binders' menus and dialogs (the binders plan): the UI chunk's parts.
+import { Part } from '../binders/lazy';
 import { Popover, type CloseReason } from './Popover';
 import { PathBox, Sidebar } from './Sidebar';
 import { Rail } from './Rail';
@@ -59,6 +61,20 @@ export function ClaudeHint({ store, actions }: Props): JSX.Element | null {
       </button>
     </div>
   );
+}
+
+type BriefComponent = typeof import('./Brief').BriefPanel;
+const brief = signal<BriefComponent | null>(null);
+
+/**
+ * The recovery brief (Phase 1, Task 12), from its own chunk, loaded when the first brief comes
+ * (then kept): nothing of it is in the main bundle while none has opened (the binders plan, W11).
+ */
+export function LazyBrief({ store, actions }: Props): JSX.Element | null {
+  const C = brief.value;
+  if (store.brief.value === null) return null;
+  if (!C) void import('./Brief').then((m) => (brief.value = m.BriefPanel));
+  return C ? <C store={store} actions={actions} /> : null;
 }
 
 type RepoDetailComponent = typeof import('./RepoDetail').RepoDetail;
@@ -167,6 +183,27 @@ function LazySpyDetail(props: SpyDetailProps): JSX.Element | null {
   return Detail ? <Detail {...props} /> : null;
 }
 
+type ProfilesProps = Props & { anchor: Rect; onClose: (r: CloseReason) => void };
+/** Customize → Profiles, from its chunk the first time it opens (the adapters plan, Task B4). */
+function LazyProfiles(props: ProfilesProps): JSX.Element | null {
+  const [C, setC] = useState<ComponentType<ProfilesProps> | null>(null);
+  useEffect(() => {
+    let live = true;
+    void import('./Profiles').then((m) => live && setC(() => m.Profiles));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return C ? <C {...props} /> : null;
+}
+
+/** Customize → Phone and push, from its chunk the first time it opens (the phone companion plan, Part 1). */
+function LazyPush(props: ProfilesProps): JSX.Element | null {
+  const [C, setC] = useState<ComponentType<ProfilesProps> | null>(null);
+  useEffect(() => void import('./Push').then((m) => setC(() => m.Push)), []);
+  return C ? <C {...props} /> : null;
+}
+
 /**
  * The overlay layer: the toast, and the one open popover. Closing one with Esc (or its close
  * button) gives the keyboard back to the terminal; a click outside leaves focus where it went.
@@ -182,12 +219,15 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       <Toast store={store} actions={actions} />
       {/* The usage toast (QF6), from the chunk that raised it: only while no session's toast is up. */}
       {usageChunk && store.usage.toast.value && !store.status.value.toast && <usageChunk.UsageToast store={store} actions={actions} />}
-      <BriefPanel store={store} />
+      <LazyBrief store={store} actions={actions} />
       <LazyBoard store={store} actions={actions} />
       {o?.kind === 'queue' && <AttentionQueue store={store} actions={actions} overlay={o} onClose={close} key="queue" />}
-      {o?.kind === 'projects' && <ProjectMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="projects" />}
+      {o?.kind === 'projects' && <Part n="ProjectMenu" store={store} actions={actions} anchor={o.anchor} onClose={close} key="projects" />}
+      {o?.kind === 'part' && <Part n={o.part} store={store} actions={actions} anchor={o.anchor} project={o.project} PathBox={PathBox} onClose={close} key={o.part} />}
       {o?.kind === 'new' && <NewSessionMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="new" />}
       {o?.kind === 'customize' && <CustomizeMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="customize" />}
+      {o?.kind === 'profiles' && <LazyProfiles store={store} actions={actions} anchor={o.anchor} onClose={close} key="profiles" />}
+      {o?.kind === 'push' && <LazyPush store={store} actions={actions} anchor={o.anchor} onClose={close} key="push" />}
       {o?.kind === 'split' && <SplitMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="split" />}
       {o?.kind === 'pane' && <PaneMenu store={store} actions={actions} anchor={o.anchor} pane={o.pane} onClose={close} key={`pane-${o.pane}`} />}
       {o?.kind === 'tab' && <TabMenu store={store} actions={actions} anchor={o.anchor} session={o.session} onClose={close} key={`tab-${o.session}`} />}

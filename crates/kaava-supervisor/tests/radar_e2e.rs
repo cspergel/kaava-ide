@@ -33,7 +33,7 @@ const FAKE: &str = env!("CARGO_BIN_EXE_kaava-test-fake-claude");
 const TOKEN: &str = "secret";
 
 async fn spawn_claude(c: &mut Client, cwd: &Path) -> SessionId {
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(cwd.to_string_lossy().into_owned()), cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(cwd.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     c.attach(session.session_id).await;
     c.output_until(session.session_id, "fake-claude ready ").await;
@@ -86,7 +86,7 @@ async fn the_radar_live() {
     let manager = Arc::new(SessionManager::new(1 << 20));
     let _server = tokio::spawn(serve_with(listener, TOKEN.into(), Arc::clone(&manager), Arc::new(Notify::new()), ServerConfig::default()));
     let mut c = Client::connect_raw(port).await;
-    c.send(&ClientMsg::Hello { token: TOKEN.into() }).await;
+    c.send(&ClientMsg::Hello { token: TOKEN.into(), role: None }).await;
     match c.expect(|m| matches!(m, ServerMsg::Welcome { .. })).await {
         ServerMsg::Welcome { features, .. } => assert!(features.iter().any(|f| f == FEATURE_COLLISIONS), "{features:?}"),
         _ => unreachable!(),
