@@ -1,6 +1,6 @@
 # The master controller: research and phased plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task by task. Phase M1 is planned to task level. M2 and M3 are planned to scope, to be detailed after M1's hands-on round.
+> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task by task. Phases M1 and M2 are planned to task level (M2 on 2026-11-27, before M1's hands-on round H-M1: its points that wait on H-M1 are marked **[H-M1]**). M3 is planned to scope.
 
 **Goal:** direct several agents from one place, as the user described: *"the goal is obviously to use agents and have a master controller"* (2026-11-25). Three surfaces from the chosen mockup (`planning docs/mockups/ChatGPT Image Nov 22, 2026, 11_53_13 AM.png`) and DESIGN §3, §5 and §7d:
 - **The "To: / Mode:" composer** (DESIGN calls it the team message field): send one message to one agent, to several, or to all of a project's Claude tabs, and see each delivery land.
@@ -223,6 +223,8 @@ Summoned only (DESIGN row 2): **Message team** in the terminal strip, **Ctrl+Shi
 
 **The user's model preference (2026-11-25):** for workflows, Strategy Studio presets, playbooks and the composer's modes, use **Opus at different effort levels**, not Haiku. For example: low for quick checks and reviews, medium for most building, high or max for planning and hard debugging. A step's model and effort apply in one of two ways: the preset starts its tab with Claude's own model and effort flags, an explicit user choice like `--worktree`; or the composer types `/model` and `/effort` into the session. Kaava never edits Claude's config.
 
+**Superseded 2026-11-27** (the user's rules, restated for M2): neither way. `claude` starts exactly as typed, with no model or effort flag, and Kaava never types `/model` or `/effort`; it only suggests them. A step's model and effort are hints (MC16).
+
 ## Part 3: Phased plan
 
 ### Gates (C1–C10, on top of the Spy plan's and Phase 1's)
@@ -337,18 +339,365 @@ C1–C10 and the Spy plan's K gates; DESIGN §3, §5, §7d and §14 updated with
 
 **M1 total: ≈ 9.75 agent hours.**
 
-### Phase M2: playbooks, the timeline, isolation (scope; detailed after H-M1)
+### Phase M2: playbooks, the Build Map timeline, isolation (detailed 2026-11-27, before H-M1)
 
-| Step | What | Agent hours |
-|---|---|---|
-| M2.1 | The timeline strip and scrubbing (versions from `state.db` and the file's git history); task completions, test runs, commits and revisions on real time | 1.5 |
-| M2.2 | Evidence richer on cards: files changed per task (commits), the stale rule tuned from H-M1 | 0.75 |
-| M2.3 | The adapter for Kaava's own `docs/plans/*.md` (dogfood) | 0.75 |
-| M2.4 | Multi-step playbooks: the plan preview, gates (Kaava waits for the step's recipient to settle Done, then for the user's OK), the runner as a pure state machine in the supervisor | 2 |
-| M2.5 | Strategy Studio (Steps · Text), saved playbooks in `state.db`, Copy for native definitions (MC9) | 1.5 |
-| M2.6 | "New isolated session": `claude --worktree <name>` on a click, from the composer and from playbook steps; the checkout chip (DESIGN §7c) | 1 |
-| M2.7 | Claude's permission mode from Mode (Shift+Tab, read back from the transcript's `permission-mode` records), **only if** a recording (needs the user's OK) shows it can be read back reliably | 1 + a recording |
-| | **M2 total** | **≈ 8.5** |
+**Status:** planned to task level on 2026-11-27, before the user's hands-on round H-M1. Every point that depends on H-M1's findings is marked **[H-M1]** and says what is assumed until then; "What H-M1 must tell us" (after the risks) lists them in one place. Lane M-C (the Build Map's timeline, evidence and the dogfood adapter) and the pure cores of lane M-A can start before H-M1.
+
+**What M2 can use now** (built since the M2 scope was written):
+- **M1:** the composer and `type_checked` (MC2, MC3), receipts (Sent, Delivered, Started, "not seen"), the Start chips (`state/playbooks.ts`, each with its Opus effort hint), "Start a new Claude tab for this" (MC7), the plan reader with sealed `plan_versions` and the `LogRecent` commit evidence, the board, Mission Control.
+- **The review plan:** review cards with Approve (RV6's checkpoint) and `WatchReviews` → `ReviewMark`; the session timeline strip (the `Timeline` chunk, `timeline_at`, frames and git points); the supervisor's turn-end hook (`SaveTimers::take_frame`).
+- **The radar plan:** Hold (`SessionManager::is_held`, left there for M2's runner), Interrupt, and **Isolate rung 3** (`isolate_check` / `isolate`: exactly `claude --worktree kaava-s<NN>`, the prompt held until the new tab is linked and Idle, `Isolated` only from evidence, CR8's watch).
+- **The forecaster:** the `usage` messages, QF6's warnings and QF7's suggestions.
+- **Binders:** a project is a binder of roots; **New Claude tab in ▸** per root; the Build Map from the primary root (PB13); Mission Control's rows per binder.
+- **Adapters and profiles:** `caps.composer`; launch profiles chosen per tab, environment only (AP5–AP7).
+- **The phone companion:** the bridge role's allow-list (CP9) and `Trigger`s.
+- **The Spy's checks** (its Task 11, `checks/book.rs`): tests and builds per worktree, for the Build Map's evidence.
+
+#### M2 decisions (provisional; each is a question at the end)
+
+- **MC11. A playbook is a short list of composer sends, and every send is a click.**
+  - A playbook has 1–6 steps. A step is a recipient, a Mode, a text (with `{goal}`), an Opus effort hint and a "ready when" condition.
+  - Running one never types by itself. A step that becomes ready shows **Send ▸**, which fills the composer with that step's To, Mode and text, as a Start chip does. The user's Enter sends it, under MC2 and MC3 unchanged.
+  - **Run plan** in the preview is the click for step 1 only.
+  - This is the user's rule, "nothing automatic acts without a visible click", taken literally: the M2 scope's "gates" become every step boundary. Chaining steps without a click is not in M2 (question 1).
+- **MC12. "Ready when" comes from evidence, never from an assumption.** The conditions:
+  - **now:** ready at once (parallel steps).
+  - **after step N finishes:** every recipient of step N has a Started receipt for it, has then settled Idle (or Done), **and** the Spy shows no child of it still running. **[H-M1]** Background subagents can outlive the lead's turn (§1.1). Until H-M1 shows otherwise, "turn ended and no children running" is taken as the honest "finished".
+  - **after you Approve step N's review:** the review card's Approve (RV6) for each of step N's recipients, after the step was sent.
+  - **after plan tasks are done:** the named tasks of the plan file read `done`, and none is marked stale (MC10). **[H-M1]** Usable only if leads keep the plan current. Until then it is offered in Studio but used by no built-in.
+
+  A turn can end on a question ("Shall I go on?"). The step still counts as finished, and its card says "S01 ended its turn: read it before you send the next step", with **Open**. **[H-M1]** How often this happens decides whether "finished" needs more than the turn end.
+
+  Ready is a calm word, never a Needs-you item. Send stays available before a step is ready, as **Send anyway**.
+- **MC13. The runner is a pure state machine in the supervisor.**
+  - It is fed by events the supervisor already has: the signals poll's settled states, receipts, the Spy's children, `ReviewMark`, plan messages, `Isolated` and Hold.
+  - It has no thread and no timer of its own. It never calls `type_checked`: it only says which step is ready, and the composer sends. So every safety rule stays in one place.
+  - Runs are kept in `state.db`, so they survive a UI reload and a supervisor restart, and a second window or the phone sees the same run.
+- **MC14. The recipients a step can name:**
+  - **the lead:** the project's Claude tab with the lowest chip, as Start's chips use;
+  - **the tab an earlier step used** ("same as step 1");
+  - **a tab you pick** in the preview;
+  - **a new Claude tab** (MC7's path);
+  - **a new isolated session** (`claude --worktree kaava-r<NN>-<step>`, MC15).
+
+  At most 4 recipients per step and 4 new tabs per run. Never a shell, a Watch-only pane, or an agent whose adapter lacks `caps.composer`. In a binder of several folders, a new tab starts in the primary root unless the step names another root.
+- **MC15. Isolation is the radar's Isolate, reused.**
+  - **A new isolated session step** takes Isolate rung 3's spawn path: `worktree.rs`'s preflight and refusals, exactly `claude --worktree <name>`, and the step's text held until the tab is linked and Idle. The composer gets the same as **…in its own worktree** (MC7's M2 promise).
+  - **Before a run,** the preview warns when two steps that may edit would run at once in tabs that share one copy: "② and ③ would both work in the shared copy at once. Give each its own copy?" One click turns them into isolated steps for this run. It is a warning; nothing is changed for you.
+  - **During a run,** a collision's Isolate works as built. When `Isolated { session_id, new_session_id }` arrives for a tab the run's later steps name, the run asks once: "Send S03's next steps to S05 instead?" (a click).
+  - **Hold** (CR5) holds the run's steps for that tab: they show "Held", and Send is disabled until Release.
+  - Isolate's upper rungs (Claude moves itself; end, then resume in its own worktree) plug in through its `RUNGS` after H-X1. Nothing here changes for them.
+- **MC16. Model and effort are hints, never typed.**
+  - Each step names the Opus effort it suits (low, medium, high or max), shown on the step as "suits /effort high": the user's model preference, Opus at different efforts, never Haiku.
+  - Kaava never types `/effort` or `/model`, and never adds `--model` or `--effort`. `claude` starts exactly as typed; an isolated step adds only `--worktree <name>`, the user's own choice in the playbook. Never `--continue`.
+  - A step that starts a new tab may name one of the user's own **launch profiles** (the adapters plan, AP5: environment only). Without one, the tab gets the project's default profile, as any new tab does.
+  - This replaces the 2026-11-25 note above Part 3 ("the preset starts its tab with Claude's own model and effort flags … or the composer types `/model` and `/effort`").
+- **MC17. Strategy Studio is two tabs and a list.**
+  - DESIGN §5's 500 px sheet, as §2.3 sketched it: **Steps** (one row per step: recipient, Mode, effort, ready when; Alt+↑/↓ reorders) and **Text** (the playbook as JSON, schema `kaava.playbook/1`, for copy and paste; no new parser crate).
+  - **Dry run** is the preview with every refusal shown; it sends nothing. **Save** stores the playbook in `state.db`.
+  - Dropped from DESIGN §5: **Team** and **Rules** (native config Kaava won't write, MC9), **Guards** ("Retry 2×, then escalate": nothing retries by itself), **When** (triggers, deferred), and **Describe a change** (Kaava would have to run a model). **Copy** for native definitions stays (MC9).
+- **MC18. The Build Map's timeline is the plan's history on real time.**
+  - One strip under the board (DESIGN §7d, 112 px) shows:
+    - ◇ plan versions: from `plan_versions`, and for older ones the file's git history;
+    - ● task completions;
+    - | commits naming a task id;
+    - ○ test and build results from the Spy's checks;
+    - ▸ run steps sent;
+    - ✓ reviews approved.
+  - Dragging the scrubber shows the board as it stood at a version, built from that version's stored plan. **Live** returns to now.
+  - The history is read once, when the strip opens. Scrubbing spawns nothing.
+- **MC19. One active run per project; runs sealed and kept 7 days; saved playbooks plain.**
+  - A run's goal and step texts are the user's words. They are sealed (a new `Kind::Run`), expire with the screens (7 days), and are cleared by Clear all.
+  - Saved playbooks are the user's own templates. They are kept plain, as settings and binder names are (PB6), so that they outlive the day keys. Customize → Saved playbooks lists them, and the user can delete any.
+- **MC20. Mode stays a template. Claude's permission mode is shown, never switched.**
+  - The M2 scope's M2.7 (Shift+Tab from Mode) is dropped. It would be Kaava changing a Claude setting by keystroke.
+  - Instead, each recipient's current permission mode is read from its transcript (the `permission-mode` records and each user record's `permissionMode`, C§3) and shown on the step and on the To chip ("plan mode"). A "Plan first" step to a tab in auto mode says so. The user switches with Shift+Tab, as always.
+
+#### M2 design
+
+##### Playbooks: the preview, the run strip and Studio
+
+**Where a playbook starts:**
+- **Start ▾:** the five chips stay one-step. Under them, **Saved** shows up to two playbooks and **All playbooks…**.
+- The palette's **Playbooks** group, Customize → Saved playbooks, and Studio.
+
+Choosing a multi-step playbook opens the preview.
+
+**The plan preview** (DESIGN §5's 540 px, above the composer; lazy chunk `Run`):
+
+```
+┌ Build a feature · 3 steps ───────────────────────────────────────────── ✕ ┐
+│ Goal  [offline reading, with resume where the user left off           ]   │
+│ 1  ① S01 Lead       Plan first   suits /effort high    now                │
+│    "Plan offline reading … in docs/BUILD-PLAN.md, then wait for my OK."   │
+│ 2  ① S01 Lead       Delegate     suits /effort medium  after 1 finishes   │
+│    "Start phase 1 with subagents; keep docs/BUILD-PLAN.md current."       │
+│ 3  ✚ new tab        Review       suits /effort low     after you approve 2│
+│    "Review the changes for offline reading … Don't edit."                 │
+│ What the prompts ask for: plan first · subagents · no edits in step 3     │
+│ Starts 1 new tab · 5h 62% · resets 16:40 (from Claude Code)               │
+│ ⚠ S01 is in auto mode; step 1 asks it to plan first.                      │
+│                 [Cancel] [Edit in Studio] [Save as playbook] [Run plan]   │
+└───────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Run plan** fills the composer with step 1 (MC11). Enter sends it, as any message. Nothing else starts.
+- **Refusals** are shown per step, as Dry run shows them: "no lead tab in this project", "S02 is a shell", "not a git repository: no isolated session", or `worktree.rs`'s preflight ("a OneDrive folder").
+- **The quota line** is the forecaster's segment, unchanged. Kaava doesn't forecast what a playbook will cost: it can't know.
+- **The envelope** describes what the prompts ask for, never a setting (§2.3).
+
+**The run strip** (one line under the stage, where the receipt row lives; shown only while the project has a run; in the `Run` chunk). **[H-M1]** The place follows H-M1's verdict on the receipt row (M1's question 14).
+
+```
+▸ Build a feature · step 2 of 3 · Ready: ① S01 finished step 1 at 14:22   [Send ▸] [Skip] [Open] ⋯  ✕
+```
+
+- **Expanded** (a click, or ↓): every step with its state and receipts, and the evidence for "ready" in its tooltip ("S01's turn ended 14:22; no subagents running").
+  - The states: waiting, ready, sent (then the receipts' Delivered and Started), finished, approved, skipped, held, refused.
+- **⋯:** Edit the remaining steps (Studio, for this run only), Retarget a step, End run.
+- **When a step becomes ready:**
+  - the strip's word turns "Ready", with the one-time highlight (none under reduced motion);
+  - the bell gets one quiet line;
+  - if Windows notifications are on, Minimal words ("App · step 2 ready").
+
+  Never a Needs-you item, and never a toast that takes focus.
+- **Mission Control's row and the Build Map's header** gain "Run: step 2 of 3 · ready" for a project with a run.
+
+**Strategy Studio** (500 px sheet, Ctrl+Shift+Y; lazy chunk `Studio`):
+- §2.3's sketch, with **Steps · Text**. A step row's recipient, Mode, effort and ready-when are compact native selects.
+- The Text tab is a `<textarea>` of the JSON. The supervisor checks it whole on Save: an error names its line, and nothing is half-saved.
+- The built-ins are read-only there, with **Duplicate**.
+
+**The playbook format** (`kaava.playbook/1`):
+
+```json
+{
+  "schema": "kaava.playbook/1",
+  "name": "Build a feature",
+  "steps": [
+    { "id": "plan", "to": "lead", "mode": "plan", "effort": "high", "when": "now",
+      "text": "Plan {goal} as phases and tasks in docs/BUILD-PLAN.md, then wait for my go-ahead." },
+    { "id": "build", "to": "step:plan", "mode": "delegate", "effort": "medium", "when": "finished:plan",
+      "text": "Start phase 1 with subagents, and keep docs/BUILD-PLAN.md current." },
+    { "id": "review", "to": "new", "mode": "review", "effort": "low", "when": "approved:build",
+      "text": "Review the changes for {goal} for correctness, security and tests. Don't edit." }
+  ]
+}
+```
+
+- **`to`:** `lead`, `step:<id>`, `pick`, `new` or `new_isolated`. The new ones take `count` (1–4), and optionally `root` (a binder root's index) and `profile` (a launch profile's id).
+- **`when`:** `now`, `finished:<id>`, `approved:<id>`, or `tasks:<id>,<id>…` (plan task ids).
+- **Substitutions:** `{goal}` (the preview's goal) and `{branch:<id>}` (the branch of an isolated step's worktree, once its link shows it). Nothing else.
+- **Checking:** unknown fields are ignored. An unknown `to` or `when` refuses the playbook whole, named.
+- **Caps:** 6 steps, 4 recipients a step, 4 new tabs a run, 4 000 characters a text, 64 saved playbooks.
+
+**The built-ins** (multi-step, under the five one-step chips). **[H-M1]** Their steps and words are drafts until H-M1 shows how a real lead answers the one-step chips.
+
+| Playbook | Steps (recipient · Mode · effort · ready when) |
+|---|---|
+| Build a feature | ① lead · Plan first · high · now → the same tab · Delegate · medium · after 1 finishes → a new tab · Review · low · after you approve 2 |
+| Fix an issue | ① lead · Plan first · high · now ("reproduce it with a failing test, then stop") → the same tab · Ask · medium · after 1 finishes ("fix it; show the test passing") |
+| Review & QA, three lenses | three new tabs · Review · low · now (correctness, security, tests; each "don't edit") |
+
+Plan & delegate's fan-out, one isolated session per plan task, waits for H-M1 (question 7).
+
+##### Isolation in playbooks (MC15)
+
+- **One spawn path.** `SessionManager::isolate`'s rung 3 is factored into `spawn_isolated(root, name, held_text)`, used by Isolate, the composer's **…in its own worktree** and isolated steps.
+  - Names are `kaava-r<NN>-<step id>`, checked against the repository's worktrees (the binders' `worktrees.rs` read) and refused if taken.
+- **The shared-copy warning** in the preview. It shows when:
+  - two steps can run at once (both `now`, or both after the same step);
+  - each goes to a different existing tab in the same worktree;
+  - and at least one of them is not a Review step.
+
+  It offers **Isolate both steps** (their `to` becomes `new_isolated`, for this run only) and **Keep**.
+- **Evidence afterwards.** An isolated step's tab is "own copy" only from its link (Isolate's `evidence`). Its review card says "in its own copy" (RV3). L3 overlaps between a run's isolated tabs show on their review cards, as built.
+- **Retarget.** On `Isolated` for a tab that later steps name, the strip asks once (MC15), through `RunRetarget`.
+
+##### The Build Map timeline (MC18)
+
+**Sources,** read when the strip first opens for a plan, then appended live:
+- `plan_versions` (Kaava's own, sealed): all kept, up to 200.
+- **The file's git history,** for versions from before Kaava watched:
+  - `git log --format=%H %ct -n 50 -- docs/BUILD-PLAN.md`, then `git cat-file blob <hash>:docs/BUILD-PLAN.md` for each;
+  - at most 50 commits and 1 MB each, parsed by `build_plan.rs` and never stored;
+  - two new read-only calls in `git.rs`, `Call::PathLog` and `Call::BlobAt`, each with its S1 probe.
+- **Task completions:** the first version in which a task reads `done`.
+- **Commits:** the `LogRecent` evidence already read, matched to task ids.
+- **Checks:** the Spy's checks for the primary root (tests and builds, with their results).
+- **Runs:** steps sent and finished, from the `Run` messages, merged in the desktop. No new timeline kind goes on the wire, so the session timeline's clients are untouched.
+- **Reviews:** the Approve times of the plan's owner tabs, from `ReviewMark`.
+
+**Scrubbing.** The board at a version is `boardView` over that version's plan, with evidence filtered to before its time: "Viewing the build as of Nov 23, 3:10 pm". A version is asked for once (`plan_version`, as the revision banner does) and kept (32 at most).
+
+**Cost.** The strip lives in the `BuildMap` chunk. It is drawn on open and on an event, with at most 120 slots on real time (folded as the session strip's 40 are), and no timer.
+
+##### Evidence and the dogfood adapter
+
+The M2 scope's evidence and dogfood steps, unchanged in intent:
+- **Files changed per task:** for each commit that names the task (already listed), `git diff-tree --no-commit-id --numstat -r <hash>` (plumbing, read-only), when the task detail opens only, at most 20 commits, cached by hash.
+- **Checks for the task's owner:** the owner tab's runs from the Spy's checks ("Tests 877 passed · 14:02"), stale after its later edits (the review card's rule).
+- **"Reviewed in Kaava"** (RV6), when the owner tab's review was approved after the task's last state change.
+- **Peek** from the task detail (M1.6's gap), opened on the owner tab.
+- **The stale rule's 10 minutes,** tuned from H-M1. **[H-M1]**
+- **Kaava's own plans as a source** (M1's question 5, decided yes):
+  - a per-project setting: "Plan file: `docs/BUILD-PLAN.md` · Kaava plans (`docs/plans/*.md`)";
+  - the adapter reads each plan's task headings (`### Task N:`, `#### Task A1:`, `#### M1.1:`) and phase headings (`### Phase M2`, `### Part A`);
+  - a task is **done** when an "As built" paragraph sits under its heading, labelled "As built note found", the only evidence it has; every other task is "not started", never guessed as working;
+  - each plan is a group of columns, newest plan first; read-only, through the same non-recursive watch, on `docs\plans\`.
+
+MC1–MC10 are unchanged. M1's chips, composer and board are unchanged except where named here.
+
+#### M2 gates (C11–C20, on top of C1–C10)
+
+Measured in M2.0 (the baseline: main with M1, the radar and the review plan) and again in M2.10, with Phase 1's harness: medians of 4 rounds, bins alternated. Points are % of one core.
+
+| # | Gate | Budget | How |
+|---|---|---|---|
+| C11 | **Never types without a click** | the runner's module calls no write (a source test: no `type_checked`, `compose` or `send_input` in `playbooks/`); across the run matrix, the bytes typed are exactly the steps the user sent, each equal to the composer's text; **0** bytes for a ready step not clicked, a held tab, or a refused step | `playbooks/run.rs` tests; e2e with the fake Claude |
+| C12 | **Ready is honest** | **0** false "ready" across the matrix: Sent with no Started; a turn end while a child runs; a turn end from before the send; an Approve from before the send; a plan task done in an unreadable plan; a stale task. Every "ready" names its evidence | unit tests over event fixtures |
+| C13 | **Idle costs nothing** | a run waiting at a step, 8 idle stand-ins, 60 s: **0** runner wakeups beyond the events it is given, 0 timers, 0 threads added; the UI 0 frames with the strip shown (K2) | the runner's counters; `idlewake`; fake timers |
+| C14 | **CPU** | the `spy` case with a run active: supervisor ≤ baseline **+ 0.05**; UI **+ 0.0** with the strip hidden, ≤ **+ 0.1** shown | `ui-perf.ps1 -Case spy -Rounds 4` with a run stand-in |
+| C15 | **New tabs start as typed** | argv exactly `[claude]` for a new step (E14) and `[claude, "--worktree", <name>]` for an isolated one (X7); a profile adds only its own variables (P2); **0** mutating git commands (the spawn log); X7's refusals; the held text typed only once the tab is linked and Idle | e2e with the fake Claude printing argv; the parity test extended |
+| C16 | **Hold and retarget** | a held tab's step: Send disabled, and a `Compose` to it held (CR5); after `Isolated`, no step goes to the new tab without the retarget click | e2e |
+| C17 | **Timeline: read-only and fast** | S1 across `PathLog` and `BlobAt`, with S1p's stale-file trap; the plan file's hash unchanged (C9); the strip open with 50 git versions: p95 ≤ **300 ms** cold, ≤ **50 ms** cached; a scrub → the board shown p95 ≤ **50 ms** with **0** git spawns; ≤ 120 slots | `s1.py`; CDP marks `kaava:plantimeline` |
+| C18 | **Parsers never invent** | `kaava.playbook/1` and the Kaava-plans adapter, over fixtures and a fuzz pass: never a panic; a bad playbook refused whole, with its line; **0** tasks invented; "done" only with an As built note; a 1 MB plan in ≤ 20 ms (release) | `playbook.rs`, `kaava_plans.rs` tests |
+| C19 | **Privacy** | a marker string in a goal and a step text: **0** plaintext occurrences (UTF-8, UTF-16LE) in `state.db`, `-wal`, `-shm` and `supervisor.log` for runs; gone after Clear all and after expiry (E8's grep) | `state_privacy.rs` extended |
+| C20 | **Bundle** | main **+ ≤ 0.5 KB** gzip JS (main is at 179.95 of K7's 190 KB), **+ 0** CSS; lazy chunks measured alone: `Run` (the preview and the strip) ≤ **6 KB**, `Studio` ≤ **8 KB**; the `BuildMap` chunk ≤ **+ 4 KB** for the timeline and evidence; K6, K11 held | `pnpm k7` |
+
+#### M2 protocol (additive; behind `welcome.features`)
+
+**`FEATURE_PLAYBOOKS = "playbooks"`** (M2.2), offered only with `persist` (its rows are in `state.db`):
+- **Playbooks:** `ClientMsg::Playbooks` → `ServerMsg::Playbooks { list: [{ id, name, steps, builtin, updated }] }`; `PlaybookSave { playbook }` → the list, or an `error` naming the field and line; `PlaybookDelete { id }`.
+- **The preview:** `ClientMsg::RunCheck { project, playbook_id | playbook, goal, picks: [{ step, session_id }] }` → `ServerMsg::RunPlan { plan_id, steps: [{ id, to: [Recipient], mode, effort, when, text, permission_mode?, refused?: { reason, detail? } }], shared_copy: [{ steps, worktree }] }`.
+  - `Recipient`: `{ session_id }` or `{ new: { root, profile?, isolated?: { name, branch } } }`.
+- **Starting:** `ClientMsg::RunStart { plan_id, isolate_steps?: [id] }` → `ServerMsg::Run { run_id, project, name, steps: [StepState] }`. It types nothing; the client then fills the composer with step 1.
+- **Sending a step:** the composer's own `Compose { id: "run-<run_id>-<step>", … }`; the runner links a send to its step by that id, and the receipts are the composer's. A step to a new tab first sends `RunSpawn { run_id, step }`: plain `claude`, or `claude --worktree <name>`; then `spawned`, and `Run` with the new session ids. The composer's message to it is held as MC7's.
+- **Changing a run:** `ClientMsg::RunSkip { run_id, step }`, `RunRetarget { run_id, step, from, to }`, `RunEnd { run_id }`.
+- **Watching:** `ClientMsg::WatchRuns` → `ServerMsg::Run` at once for each active run and on each change (at most 2 a second), and `ServerMsg::RunEnded { run_id, reason: done | ended | cleared }`.
+- `StepState`: `{ id, state: waiting | ready | sent | finished | approved | skipped | held | refused, sessions: [SessionId], ready_since?, evidence?: { kind: turn_end | approved | tasks, at, detail } }`.
+
+**`FEATURE_PLAN_HISTORY = "plan_history"`** (M2.6): `ClientMsg::PlanHistory { path }` → `ServerMsg::PlanHistory { path, versions: [{ at, source: seen | git, rev? }] }`; `plan_version` takes `rev` in place of `at` for a git version (only with this feature).
+
+**`FEATURE_PLAN_SOURCE = "plan_source"`** (M2.8): `ClientMsg::SetPlanSource { path, source: build_plan | kaava_plans }`; `plan` gains `source`.
+
+**`FEATURE_PERMISSION_MODE = "permission_mode"`** (M2.9): `SessionInfo.permission_mode?`, sent only when the transcript has shown one. Claude's known values pass through; anything else is `other`, never guessed.
+
+**The bridge** (CP9): `watch_runs` joins the bridge role's read-only allow-list. No run action does (question 14).
+
+**Schema:** one migration, the next free number at merge (`0010_playbooks.sql` on today's main): `playbooks (id, name, body, created, updated)`, plain; `runs (id, project, started_at, ended_at, state, body_sealed)`, sealed as `Kind::Run = 10` (append only; never renumber). Runs expire after 7 days in Phase 1's daily pass; Clear all deletes them.
+
+Every message gets fixtures, contract tests both ways, and the v1-client test, as every plan.
+
+#### M2 tasks
+
+Conventions as M1's and the review plan's §5: scratch state and Claude folders, `KAAVA_TEST=1`, tests seen failing first and mutation-checked, existing assertions kept, **no real Claude** outside the hands-on round, an "As built" note per task.
+
+##### M2.0: Baseline, and a fake Claude that writes a transcript
+The fake Claude writes a minimal transcript (a `user` record per prompt, `queue-operation` while `busy`, a child's meta file on `child <n>` and its end on `child-end <n>`) under `KAAVA_CLAUDE_CONFIG_DIR`, so receipts reach Delivered and Started end to end (M1.2's "Not built") and the runner's e2e sees children. Baseline C13 and C14. **0.75 h.**
+
+##### M2.1: The playbook format
+**Files:** `crates/kaava-supervisor/src/playbooks/format.rs` (pure: parse, check, substitute), `crates/kaava-ipc/src/playbooks.rs`, `fixtures/playbook_*.json`; `apps/desktop/src/state/playbookSteps.ts` (Studio's step model and its JSON writer).
+**Built:** `kaava.playbook/1` as §M2 design; the built-ins as data, in the supervisor only (Start's one-step chips stay where they are). One parser, in the supervisor; a shared fixture proves the desktop writes what it accepts.
+**Tests:** C18's half; the caps at their boundaries; `{goal}` substituted once, never recursively. **Mutants:** an unknown `to` taken; a text over the cap kept; a half-checked playbook saved; `{goal}` inside the goal expanded again. **0.75 h.**
+
+##### M2.2: The runner, its storage and the `playbooks` messages
+**Files:** `playbooks/run.rs` (the pure state machine: events in, step states out), `playbooks/hub.rs` (one per supervisor; fed from the signals poll, the receipts, the Spy watch, the review marks, the plan watch and Isolate's link hub; no thread), the migration, `seal.rs` (`Kind::Run`), `messages.rs`, `server.rs`.
+**Built:** MC12, MC13 and MC19; `RunCheck`'s refusals (MC14); a send linked to its step by id; restart: runs read back, step states recomputed from fresh events, never assumed.
+**Tests:** C11, C12, C13, C19; the conditions' matrix with fake clocks; a restart mid-run. **Mutants:** ready on Sent; ready with a child running; an Approve from before the send counted; the runner calling `compose`; a timer armed while waiting; the goal stored plain; two active runs in a project. **2 h.**
+
+##### M2.3: New and isolated step tabs, the shared-copy warning, retarget and Hold
+**Files:** `session.rs` (`spawn_isolated`, factored out of `isolate`), `radar/isolate.rs` (calls it), `playbooks/run.rs` (`RunSpawn`, `RunRetarget`), `compose.ts` / `Composer.tsx` (**…in its own worktree**).
+**Built:** MC14 and MC15. A step's profile through `SpawnAgent { profile }`.
+**Tests:** C15, C16; Isolate's own tests unchanged. **Mutants:** an isolated step with an extra flag; a taken name accepted; a retarget without the click; a held tab's step sent; the warning missing for two edit steps in one copy, or shown for two Review steps. **1.25 h.**
+
+##### M2.4: The plan preview and the run strip
+**Files:** `ui/RunPreview.tsx`, `ui/RunStrip.tsx`, `state/runs.ts` (one lazy chunk `Run`), `ui/Start.tsx` (the Saved row), `ui/MissionControl.tsx` and the Build Map header (the run line), `main.ts`.
+**Built:** §M2 design's preview and strip; Send ▸ fills the composer (To, Mode, text, caret); the bell line on ready; the quota line from `usage`; the permission-mode warning (M2.9's field, once there). **[H-M1]** The strip's place and words.
+**Tests:** keyboard path (Start → a saved playbook → the preview → Run plan → Enter); nothing sent on Run plan alone; Send anyway; refusals shown; C20's chunk. **Mutants:** Run plan sending; Send ▸ sending without Enter; a ready step raised as Needs you; the strip drawn with no run. **1.5 h.**
+
+##### M2.5: Strategy Studio
+**Files:** `ui/Studio.tsx` (lazy chunk `Studio`), `state/playbookSteps.ts`, Customize → Saved playbooks, the palette's Playbooks group, `appkeys.ts` (Ctrl+Shift+Y).
+**Built:** MC17: Steps · Text, Dry run, Save, Duplicate, Delete, Copy for a native subagent definition (text only, MC9).
+**Tests:** Steps and Text agree both ways; a bad Text names its line and saves nothing; Dry run sends nothing; the built-ins read-only. **Mutants:** Save with an error; Dry run sending; a built-in edited in place; Ctrl+Shift+Y not taken. **1.25 h.**
+
+##### M2.6: The Build Map timeline
+**Files:** `git.rs` (`Call::PathLog`, `Call::BlobAt`, with S1 probes and `harness.py static`'s S1c list), `plan_watch.rs` (`PlanHistory`), `state/buildmap.ts` (the board at a version), `ui/BuildMapTimeline.tsx` (in the `BuildMap` chunk).
+**Built:** MC18 and §M2 design's sources, scrubbing and cost.
+**Tests:** C17; the board as of a version (a task added later absent, a done task back to working); a git version unreadable → skipped and said; Live. **Mutants:** a git spawn per scrub; the plan file written; a version parsed twice; the strip ticking. **1.75 h.**
+
+##### M2.7: Richer evidence on cards
+**Files:** `git.rs` (`Call::CommitNumstat`: `diff-tree --numstat`), `plan_watch.rs`, `state/buildmap.ts`, `ui/BuildMap.tsx` (the task detail, Peek).
+**Built:** §M2 design's files per task, checks, "reviewed in Kaava", Peek; the stale minutes as a constant H-M1 sets. **[H-M1]**
+**Tests:** numstat only at the detail's open, cached; checks stale after an edit; never "verified". **Mutants:** numstat at every plan read; a check from another worktree shown; "reviewed" before the last state change. **0.75 h.**
+
+##### M2.8: Kaava's own plans as a source
+**Files:** `crates/kaava-supervisor/src/kaava_plans.rs` (pure), `plan_watch.rs`, the project setting.
+**Built:** §M2 design's adapter, over this repository's `docs/plans/*.md` as fixtures.
+**Tests:** C18's half; the controller plan itself read as M1.0–M1.8 done and M2's tasks not started; a heading inside a code fence ignored. **Mutants:** "done" without an As built note; a fenced heading taken; another file in `docs\plans\` waking a read. **0.75 h.**
+
+##### M2.9: The permission mode, shown
+**Files:** `agents/claude/tail.rs` (the `permission-mode` record and `permissionMode`, appended to the prefilter), `session.rs` (`SessionInfo.permission_mode`), the To chip and the step's line.
+**Built:** MC20. **Tests:** fixtures for each known value; an unknown one `other`; nothing typed (a source test: no Shift+Tab byte sequence anywhere in `compose.rs`). **Mutants:** a guessed mode; Shift+Tab sent. **0.5 h.**
+
+##### M2.10: Gates, docs and the hands-on round
+C11–C20 with M2.0's harness; DESIGN §5 and §7d updated with MC11–MC20 (after the user's answers); `docs/ROADMAP.md`; As built notes.
+**Hands-on (H-M2,** real Claude, the user's account, about 10 prompts in the excluded test folders; the plugin's side cost stated first):
+1. Run **Build a feature** on a small repo: step 1 from Run plan and Enter only; step 2 turns Ready only once the lead's turn and its subagents have ended.
+2. A turn that ends on a question: the strip says to read it first.
+3. Approve the lead's review: step 3's new tab starts plain, and the text goes in once it's ready.
+4. Two parallel steps in one shared copy: the warning, then Isolate both steps: two `claude --worktree` tabs, "own copy" on each.
+5. A collision mid-run, Isolate from the banner, then the retarget question.
+6. Hold a tab: its step can't be sent until Release.
+7. Scrub the Build Map's timeline back to an older version, and Live.
+
+**1.25 h** (+ about 1 h of measuring wall clock).
+
+**M2 total: ≈ 12.5 agent hours** (the scope said 8.5: it grows by the fake Claude's transcript, the isolation step and its retarget, and the shown permission mode; M2.7's Shift+Tab hour is dropped).
+
+#### M2 order, lanes and checkpoints
+
+| Lane | Tasks | Agent hours | Starts |
+|---|---|---|---|
+| **M-A** (the runner, supervisor) | M2.0 → M2.1 → M2.2 → M2.3 | 4.75 | now: the pure cores; M2.2's condition set is a table that H-M1 may change |
+| **M-B** (the UI) | M2.4 → M2.5, then M2.9 | 3.25 | after M2.1, on M2.2's fixtures; M2.4's place and words after H-M1 |
+| **M-C** (the Build Map) | M2.8 → M2.7 → M2.6 | 3.25 | now; only M2.7's stale minutes wait for H-M1 |
+| last | M2.10 | 1.25 | all |
+
+- With three agents, about **5 agent hours** elapsed before M2.10.
+- **Merge friction:** `messages.rs` and its fixtures; one migration, numbered at merge; `seal.rs`'s `Kind` gains one value; `tail.rs`'s prefilter (append only); `session.rs`'s `isolate` with the radar's lane (M2.3 only refactors it, its tests unchanged).
+- **Human checkpoints:**
+  - **H-M1** (M1.8), before M2.4's UI and the built-ins are final. Its findings fill every **[H-M1]** point.
+  - **H-Q2:** the M2 questions below.
+  - **H-M2:** the hands-on round at M2.10.
+  - Measuring windows: M2.0 and M2.10 need a quiet PC (about 1 h each), serialized with the other plans' measuring.
+  - **H-X1** stays optional: Isolate's upper rungs, if recorded, apply to isolated steps without changes here.
+
+#### M2 risks
+
+1. **A step's text answers the agent's question.** A turn that ends on "Shall I go on?" makes the next step read as the answer. *Mitigation:* every step is a click; the strip says the turn ended and offers Open; the step's text is visible and editable in the composer.
+2. **"Finished" is wrong:** background subagents still running, or a lead that ends its turn saying it will continue. *Mitigation:* the children clause; the evidence shown on every Ready; Send anyway and waiting are both the user's.
+3. **Playbooks grow into an orchestrator.** *Mitigation:* no step without a click, 6 steps, no retry, no branching, no triggers; MC9.
+4. **Isolated steps multiply worktrees** (a full checkout each, dependencies installed again). *Mitigation:* at most 4 new tabs a run; the preview says how many it starts and that each is a full checkout; Kaava never removes a worktree (N9, N10), and binders list them.
+5. **Isolated workers can't update the lead's plan:** their copy of `docs/BUILD-PLAN.md` is in their own worktree. *Mitigation:* the Build Map reads the primary root only and says so; the owner tab's state is the evidence; plan-task fan-out waits for H-M1.
+6. **Quota burn** from parallel Opus sessions. *Mitigation:* the preview's quota line and new-tab count; effort hints; QF6 and QF7 unchanged.
+7. **Git history on a huge repository.** *Mitigation:* 50 commits, read when the strip opens only, at idle priority, cached; C17.
+8. **Saved playbooks hold the user's words in plain text.** *Mitigation:* question 8; Delete in Customize; runs sealed.
+9. **Claude Code's behaviour changes** (turn ends, queued input, the transcript's mode records). *Mitigation:* receipts and evidence make a failure visible; fixtures pinned to a version.
+10. **The main bundle** is at 179.95 of 190 KB. *Mitigation:* everything new is lazy; C20.
+
+#### What H-M1 must tell us
+
+| H-M1 finding | What it decides |
+|---|---|
+| Do sends to one and to several tabs reach Delivered and Started with real Claude, and how often is a message "not seen"? | whether MC12's "finished" can rest on the Started receipt |
+| Does a lead's turn end while its background subagents still run, and does the rail show them until they end? | MC12's children clause, and whether it is enough |
+| How often does a turn end on a question? | MC12's note; question 1 |
+| Does "Build a feature" make the lead write `docs/BUILD-PLAN.md` and keep it current, in the schema? | the `tasks:` condition; the built-ins; question 7's fan-out |
+| Did the stale mark ("Working? · idle since") fire when it should, at 10 minutes? | M2.7's stale minutes; question 16 |
+| Do the Mode templates' words work (does "Plan first" make the lead wait)? | the built-ins' texts; question 6 |
+| Is the receipt row under the field the right place (M1's question 14)? | the run strip's place; question 12 |
+| Did any typed message land in a dialog or a draft (risk 1 of M1)? | whether Send anyway stays offered on a step |
 
 ### Phase M3: teams and the wider view (scope)
 
@@ -360,7 +709,7 @@ C1–C10 and the Spy plan's K gates; DESIGN §3, §5, §7d and §14 updated with
 | M3.4 | Relay through Claude's cross-session messaging: "Ask S01 to tell @api-worker …" as a Mode, for sessions Kaava didn't start | 0.5 |
 | | **M3 total** | **≈ 3.75** |
 
-**Total for all three phases: ≈ 22 agent hours** (M1 9.75, M2 8.5, M3 3.75), on top of the Spy plan's 14.5.
+**Total for all three phases: ≈ 26 agent hours** (M1 9.75, M2 12.5, M3 3.75), on top of the Spy plan's 14.5.
 
 ### Order, parallel work and checkpoints
 
@@ -370,7 +719,8 @@ C1–C10 and the Spy plan's K gates; DESIGN §3, §5, §7d and §14 updated with
   - **H-Q** before M1: the design questions below (MC1–MC10 and the sketches).
   - **The K7 budget** (the Spy plan's question 1).
   - **H-M1** at M1.8: the hands-on round.
-  - **H-M2.7**: a recording of Shift+Tab mode switching, only if Mode should change Claude's own mode.
+  - **H-M2.7** (a recording of Shift+Tab mode switching): dropped with M2's MC20; Mode stays a template, and the permission mode is shown, never switched.
+  - **H-Q2** and **H-M2**: M2's questions and hands-on round (see "M2 order, lanes and checkpoints").
   - **H-M3.1**: depends on the user turning agent teams on (the Spy plan's H2).
 
 ---
@@ -398,6 +748,11 @@ C1–C10 and the Spy plan's K gates; DESIGN §3, §5, §7d and §14 updated with
 | Agent Room, Agent Mesh | DESIGN §13 | later |
 | Merging a branch from the board | the Review Packet's job; never automatic (RS N16) | with the Review Packet |
 | Triggers (on a commit, on a schedule) | needs the M2 runner and the user's view on unattended typing | after M2 |
+| Unattended steps (a step typed when the previous finishes, with no click) | the user's rule: nothing automatic acts without a visible click (MC11) | after H-M2, only if the user asks |
+| "Custom: just describe it" with **Draft** (DESIGN §5) | Kaava would have to run a model, or have a session write a file Kaava then reads | not planned; the user can paste a playbook's JSON into Studio's Text tab |
+| Branching, retries and failure policies in playbooks | nothing retries by itself; each step is the user's click (MC17) | not planned |
+| Sending a run's step from the phone | CP3 (no spawn from the phone) and CP2's confirmed sheet; read-only first | after H-M2 |
+| Switching Claude's permission mode from Mode (Shift+Tab) | a Claude setting changed by keystroke (MC20) | not planned |
 | Other agent CLIs as recipients | the adapter seam is ready; Claude first | the agent adapters step |
 | Posting to Claude's inbox pipe | needs a token Claude gives only to its own children; undocumented for outside callers | never, unless Claude documents it |
 
@@ -423,3 +778,24 @@ Each has a recommended answer; the plan follows the recommendation until told ot
 12. **Kaava starts `claude` for a message only on a click** ("Start a new Claude tab for this"; in M2 "…in its own worktree"). *Recommended: yes;* no playbook step ever starts a session without that click.
 13. **Mission Control in M1** is a single list of projects with plans and attention; Agent Room later. *Recommended: yes.*
 14. **The sketches** above (composer, Studio, board): do the layouts match what you pictured? In particular, should the receipt row stay under the field (as sketched) or appear as a toast?
+
+## Questions for the user, phase M2 (2026-11-27)
+
+Each has a recommended answer; the plan follows it until told otherwise. **[H-M1]** marks a question whose answer depends on what the hands-on round H-M1 shows: its recommendation is provisional until then.
+
+1. **Every step is a click (MC11).** A playbook fills the composer with the next step when it is ready, and your Enter sends it; Run plan sends step 1 only. *Recommended: yes, for all of M2.* Steps that go on by themselves, without a click, are not built; ask again after H-M2 if you want them. **[H-M1]** If H-M1 shows that turn ends are reliable and rarely end on a question, this can be asked again then.
+2. **What "finished" means (MC12):** the step's recipient got it (Started), its turn ended, and none of its subagents is still running. *Recommended: yes.* **[H-M1]** whether background subagents outlive the turn, and whether the rail shows them until they end.
+3. **"After plan tasks are done" as a condition** (MC12). *Recommended: offered in Studio, and used by no built-in until H-M1 shows that leads keep `docs/BUILD-PLAN.md` current.* **[H-M1]**
+4. **Effort and model are hints only (MC16).** Kaava never types `/effort` or `/model` and never adds a flag. A step that opens a new tab may name one of your own launch profiles. *Recommended: yes.* Should a ready step also offer to put `/effort high` in the composer (sent only on your Enter, as the forecaster's Lower effort… does)? *Recommended: no, a hint only,* so Kaava never prepares a Claude command for you.
+5. **Isolation (MC15):** a "new isolated session" step is Isolate's rung 3 (`claude --worktree`). The preview warns when two steps would edit one shared copy at once, with one click to isolate both. After an Isolate mid-run, Kaava asks once before sending that tab's next steps to the new one. *Recommended: yes.*
+6. **The built-in multi-step playbooks:** Build a feature (plan → build → a new tab's review), Fix an issue (reproduce → fix), and Review & QA with three lenses (three new tabs). The five one-step chips stay as they are. *Recommended: yes, as drafts.* **[H-M1]** Their words and steps are settled from how a real lead answered the one-step chips.
+7. **Plan & delegate's fan-out:** one isolated session per plan task, each told to do its task. *Recommended: not in M2's built-ins.* Isolated workers can't update the lead's plan file, so the board would lag. **[H-M1]** whether the lead's plans are good enough to hand out.
+8. **Where runs and playbooks are kept (MC19):** a run's goal and step texts sealed and kept 7 days, as screens are; saved playbooks plain, like settings, so they outlive the day keys. *Recommended: yes.* The alternative, sealing playbooks too, loses them after 7 days.
+9. **Studio's Text tab is JSON** (`kaava.playbook/1`), not YAML (MC17). *Recommended: JSON:* no new parser crate, and it matches the plan file's JSON block.
+10. **Studio drops Team, Rules, Guards, When and "Describe a change",** and DESIGN §5's "Custom: just describe it" with Draft is deferred (MC17). *Recommended: yes,* "not so large": the rest described native config, retries, or a model Kaava would have to run.
+11. **The permission mode is shown, never switched (MC20).** The M2 scope's Shift+Tab step is dropped. *Recommended: yes.*
+12. **The run strip's place:** one line under the stage, where the receipt row is, shown only while a run is active. *Recommended: yes.* **[H-M1]** If the receipt row felt wrong there, the strip moves with it (or into the Build Map's header).
+13. **One active run per project.** *Recommended: yes.* Two runs in one project would wait on the same tabs.
+14. **The phone sees runs, read-only.** No step is sent from the phone in M2 (CP3: no spawning from the phone). *Recommended: yes.*
+15. **The Build Map timeline's sources (MC18),** including the plan file's git history (at most 50 commits, read-only, when the strip opens). *Recommended: yes.*
+16. **The stale mark's 10 minutes** (MC10). *Recommended: keep 10 until H-M1 says otherwise.* **[H-M1]**
