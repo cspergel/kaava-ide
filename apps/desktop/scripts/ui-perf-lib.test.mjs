@@ -4,6 +4,10 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   G7_ORDERS,
+  W1_LOAD,
+  w1RowNames,
+  w1SaveBinders,
+  w1Switches,
   K4_LOAD,
   K4_ORDER,
   K5_FOLDERS,
@@ -593,5 +597,49 @@ describe('the driver commands', () => {
   it('an unknown command is the usage', () => {
     const r = spawnSync(process.execPath, [fileURLToPath(new URL('./ui-perf.mjs', import.meta.url)), 'nonsense'], { encoding: 'utf8', timeout: 20_000 });
     expect(r.stderr).toContain('usage:');
+  });
+});
+
+// ---- Project binders (Task 0: gate W1's load) ----
+
+describe('W1, the binders load', () => {
+  it('spreads the signals load over 6 binders, two of 3 roots, every session in one of them', () => {
+    expect(W1_LOAD.binders).toHaveLength(6);
+    expect(W1_LOAD.binders.filter((b) => b.roots.length === 3)).toHaveLength(2);
+    const jobs = parseLoadSpec(W1_LOAD.spec);
+    expect(jobs).toHaveLength(9);
+    expect(W1_LOAD.cwds).toHaveLength(jobs.length);
+    const roots = W1_LOAD.binders.flatMap((b) => b.roots);
+    const within = (cwd) => roots.filter((r) => cwd === r || cwd.startsWith(`${r}\\`)).length;
+    for (const cwd of W1_LOAD.cwds) expect(within(cwd), cwd).toBeGreaterThan(0);
+    // Each binder has a tab, so each switch has something to show.
+    for (const b of W1_LOAD.binders) expect(W1_LOAD.cwds.some((c) => b.roots.some((r) => c === r || c.startsWith(`${r}\\`))), b.name).toBe(true);
+    // The repository's 4 linked worktrees, one of them Claude Code's, with a tab in it.
+    expect(W1_LOAD.worktrees.claude.length + W1_LOAD.worktrees.linked.length).toBe(4);
+    expect(W1_LOAD.cwds).toContain(`${W1_LOAD.worktrees.repo}\\.claude\\worktrees\\${W1_LOAD.worktrees.claude[0]}`);
+    // No root is another's: one folder, one binder.
+    expect(new Set(roots.map((r) => r.toLowerCase())).size).toBe(roots.length);
+  });
+
+  it('switches every 10 s through every binder, ending where it started', () => {
+    expect(w1Switches(0)).toEqual([]);
+    expect(w1Switches(9.999)).toEqual([]);
+    expect(w1Switches(10)).toEqual(['Mono']);
+    expect(w1Switches(60)).toEqual(['Mono', 'Notes', 'Lab', 'Site', 'Tools', 'Shop']);
+    expect(w1Switches(70)).toHaveLength(7);
+    expect(new Set(W1_LOAD.order)).toEqual(new Set(W1_LOAD.binders.map((b) => b.name)));
+  });
+
+  it("clicks a binder's row, or its primary folder's on a build before binders", () => {
+    expect(w1RowNames('Shop')).toEqual(['Shop', 'api']);
+    expect(w1RowNames('Mono')).toEqual(['Mono', 'core']);
+    expect(w1RowNames('Notes')).toEqual(['Notes', 'notes']);
+    expect(() => w1RowNames('Nope')).toThrow(/no binder/);
+  });
+
+  it('saves each binder with its roots under the fixture, the primary first', () => {
+    const m = w1SaveBinders('C:\\fx');
+    expect(m).toHaveLength(6);
+    expect(m[0]).toEqual({ type: 'save_binder', name: 'Shop', roots: ['C:\\fx\\shop\\api', 'C:\\fx\\shop\\web', 'C:\\fx\\shop\\infra'] });
   });
 });

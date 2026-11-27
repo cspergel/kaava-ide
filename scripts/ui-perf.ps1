@@ -58,6 +58,11 @@
     startup  Phase 1's E4: from the desktop's launch to its kaava:first-output mark (the first output
              a shown tab drew), over one shell; with -StartupState, the scratch state folder starts
              as a copy of that folder (a prepared state.db: Task 8's restore20)
+    binders  the binders plan's W1: signals' load (8 Claude stand-ins, the flood) in the folders of
+             6 binders, two of 3 roots, one root a repository with 4 linked worktrees (a fixture of
+             scripts\repo-safety\binders_load.py, the harness's sandboxed git, made fresh each run);
+             the binders saved before the desktop starts (an older supervisor refuses them: the
+             same load, one project per folder), the shown binder switched every 10 s
     idlewake Phase 1's E2: idle's 9 shells; the scratch supervisor's context switches a second over
              -IdleWakeSeconds, from Windows' own per-thread counters (Thread\Context Switches/sec,
              read raw, with Thread\ID Thread and ID Process: only this run's supervisor)
@@ -165,7 +170,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $env:PATH = (Join-
 # `-File` hands a comma list over as one string.
 $Case = @($Case | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Bin = @($Bin | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'spy', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake') -notcontains $c) { throw "unknown case $c" } }
+foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'spy', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake', 'binders') -notcontains $c) { throw "unknown case $c" } }
 
 function Build-Bin {
   if (-not $Label) {
@@ -548,6 +553,8 @@ $loads = @{
   # Phase 1: one shell, the launch timed to its first output; idle's shells, the supervisor's wakeups.
   startup  = @{ Spec = 'idle'; Sessions = 1; Wait = 3 }
   idlewake = @{ Spec = 'idle:9'; Sessions = 9; Wait = 3 }
+  # The binders plan's W1: signals' load in W1_LOAD's folders (ui-perf-lib), its binders saved.
+  binders  = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 3; StandIn = 'claude-signals'; Binders = $true; Seconds = 60 }
 }
 
 # The context switches so far of each thread of the supervisor `$supPid` (thread id -> raw count),
@@ -628,6 +635,14 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
     Remove-Item Env:KAAVA_CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
     $spec = $L.Spec -replace 'claude-like', $ClaudeMode
     if ($Cwds) { $env:UI_PERF_CWDS = $Cwds }
+    if ($L.Binders) {
+      # W1's fixture: a fresh one per run, in the repo-safety scratch root (its git is sandboxed).
+      $fx = (python (Join-Path $repo 'scripts\repo-safety\binders_load.py') "w1-$name" | ConvertFrom-Json).root
+      if (-not $fx) { throw 'the binders fixture was not made' }
+      $lib = 'file:///' + ((Join-Path $repo 'apps/desktop/scripts/ui-perf-lib.mjs') -replace '\\', '/')
+      $cwdList = node -e "import('$lib').then((l) => console.log(l.W1_LOAD.cwds.join(';')))"
+      $env:UI_PERF_CWDS = ($cwdList -split ';' | ForEach-Object { Join-Path $fx $_ }) -join ';'
+    }
     if ($L.Folders) {
       # The case's own project folders, made fresh in the run's directory.
       $folders = @($L.Folders | ForEach-Object { Join-Path $run "p\$_" })
@@ -642,6 +657,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
     # The tour seen, as after anyone's first launch (-FirstLaunch: left open). A supervisor without the
     # setting answers with an error, which the driver accepts.
     if (-not $FirstLaunch) { node $driver setting $state tour_seen 1 | Out-Null }
+    if ($L.Binders) { "  " + (node $driver binders $state $fx) }
     $ids = node $driver load $state (Get-ToolDir $binDir) $spec '160x45' $run
     Remove-Item Env:UI_PERF_CWDS, Env:KAAVA_CLAUDE_PATH -ErrorAction SilentlyContinue
     if ($LASTEXITCODE -ne 0) { throw "the load failed" }
