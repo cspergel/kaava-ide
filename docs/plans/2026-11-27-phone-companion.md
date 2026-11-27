@@ -550,3 +550,12 @@ Each has a recommended answer. The plan follows it until told otherwise.
 13. **New crates** (`snow`; an HTTP client and TLS for push and the relay; P-256 for VAPID; a QR encoder in the desktop's lazy chunk), measured as the notification plugin was. *Recommended: accept each if the bridge's clean build grows ≤ +10 s and its binary ≤ +2 MB;* the desktop and the supervisor don't grow.
 14. **Collisions on the phone are read-only** (with Interrupt and Hold), and Not now stays on the PC for v1. *Recommended: yes.*
 15. **The free and Pro line:** everything but the hosted relay is free: pairing, Tailscale, Web Push, the PWA, ntfy and the webhook. *Recommended: yes,* as the open-core note says.
+
+**Decided 2026-11-27** (the user, answering the list): every question takes its recommended answer, except Q1 (pricing), which the user asked for help with. **Proposed, not final:**
+- **Free:** everything local, plus the companion over Tailscale.
+- **Pro:** $5 a month or $48 a year. It covers the hosted relay, push from anywhere, and later encrypted sync.
+- **Founding supporters:** $36 a year, locked for life, for the first few hundred.
+- **Team (later):** about $12 a seat a month.
+- **No metering.** Until the relay exists, a sponsors page.
+
+**The basis:** the relay only forwards ciphertext, so its cost is pennies a user a month. Termius Pro is about $10 a month (Team $20 a seat). Tailscale's paid personal tier is reported at about $5 a month (unconfirmed).
