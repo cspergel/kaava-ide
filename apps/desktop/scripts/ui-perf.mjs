@@ -39,7 +39,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { G7_ORDERS, K4_LOAD, K4_ORDER, SPY_CASES, buildPlanJson, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, latencyFrom, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePeek, parsePortOwners, probePair, probeRecord, startupMs, startupParts, summarize, supervisorOpenMs, switchRate } from './ui-perf-lib.mjs';
+import { G7_ORDERS, K4_LOAD, K4_ORDER, SPY_CASES, W1_LOAD, w1RowNames, w1SaveBinders, w1Switches, buildPlanJson, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, latencyFrom, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePeek, parsePortOwners, probePair, probeRecord, startupMs, startupParts, summarize, supervisorOpenMs, switchRate } from './ui-perf-lib.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const [cmd, ...rest] = process.argv.slice(2);
@@ -849,6 +849,29 @@ async function drive(kase, out, f) {
       M['K9.uiPrivateMaxMiB'] = ui ? MiB(ui.privateMax) : Number.NaN;
       M['K9.ui'] = ui?.cpuPct;
     }
+  } else if (kase === 'binders') {
+    // Gate W1 (the binders plan): signals' load over 6 binders (W1_LOAD), the shown binder switched
+    // every 10 s by a click on its row (a build before binders: its primary folder's row). The
+    // UI's and the supervisor's CPU over the sample, and each switch's kaava:project.
+    result.rows = await page.evaluate(`[...document.querySelectorAll('#sidebar [data-project]')].map((r) => r.querySelector('.name')?.textContent ?? '')`);
+    const clicks = (async () => {
+      const out = [];
+      for (const to of w1Switches(seconds)) {
+        await sleep(W1_LOAD.switchMs);
+        const names = JSON.stringify(w1RowNames(to));
+        const hit = await page.evaluate(`(() => { performance.clearMeasures('kaava:project'); const rows = [...document.querySelectorAll('#sidebar [data-project]')]; for (const n of ${names}) { const r = rows.find((x) => x.querySelector('.name')?.textContent === n); if (r) { r.click(); return n; } } return null; })()`);
+        await sleep(500);
+        const shows = await page.evaluate(`performance.getEntriesByName('kaava:project').map((e) => +e.duration.toFixed(1))`);
+        out.push({ to, row: hit, ms: shows[0] ?? null });
+      }
+      return out;
+    })();
+    const [s, switches] = await Promise.all([sample(kase, seconds), clicks]);
+    result.sample = s;
+    result.switches = switches;
+    M['W1.ui'] = group(s, 'UI')?.cpuPct;
+    M['W1.supervisor'] = group(s, 'Supervisor')?.cpuPct;
+    M['W1.switchesClicked'] = switches.filter((x) => x.row).length;
   } else {
     throw new Error(`unknown case ${kase}`);
   }
@@ -918,6 +941,21 @@ else if (cmd === 'plan') {
   // The buildmap case's plan file (ui-perf-lib buildPlanJson), its folder made.
   mkdirSync(path.dirname(f._[0]), { recursive: true });
   writeFileSync(f._[0], buildPlanJson());
+}
+else if (cmd === 'binders') {
+  // Gate W1's binders (ui-perf.ps1 -Case binders): one save_binder each (W1_LOAD), their roots under
+  // the fixture `root`. A supervisor before binders answers each with an error, accepted: the same
+  // load is then spread over the same folders, one project each (the baseline).
+  const [state, root] = f._;
+  const { ws, send, waitMsg } = await supervisorSocket(state);
+  const answers = [];
+  for (const m of w1SaveBinders(root)) {
+    send(m);
+    const a = await waitMsg((x) => x.type === 'binder_saved' || x.type === 'binder_refused' || x.type === 'error');
+    answers.push(a.type === 'binder_saved' ? 'saved' : a.type === 'error' ? 'unsupported' : `refused ${a.reason}`);
+  }
+  console.log(JSON.stringify({ binders: answers }));
+  ws.close();
 }
 else if (cmd === 'drive') await drive(f._[0], f._[1], f);
 else if (cmd === 'bundle' || cmd === 'echo') {

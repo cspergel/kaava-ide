@@ -220,6 +220,11 @@ fn server_messages_match_shared_fixture_in_both_directions() {
     for e in keeps["server"].as_array().unwrap() {
         covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
     }
+    // So have the project binders' (tests/binders_contract.rs).
+    let binders: Value = serde_json::from_str(include_str!("../fixtures/binders_msgs.json")).unwrap();
+    for e in binders["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
     assert_eq!(covered, all_server_tags(), "every ServerMsg variant needs an entry in fixtures/server_msgs.json");
 }
 

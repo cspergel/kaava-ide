@@ -116,6 +116,35 @@ pub fn folder(root: &Path, name: &str) -> PathBuf {
     root.join(".claude").join("worktrees").join(name)
 }
 
+/// Claude Code's worktree that holds `folder`, by its path alone (the binders plan, PB12):
+/// `<repo>\.claude\worktrees\<name>`, or a folder inside it, gives `<repo>`. The names compare as
+/// NTFS does (any case) and are kept as spelled; a `worktrees` folder anywhere else (not in `.claude`) is no worktree's,
+/// and neither is `.claude\worktrees` itself. The innermost one, if two are nested.
+pub fn worktree_home(folder: &Path) -> Option<crate::agents::Home> {
+    let parts: Vec<Component> = folder.components().collect();
+    let named = |c: &Component, n: &str| matches!(c, Component::Normal(s) if s.to_string_lossy().eq_ignore_ascii_case(n));
+    let at = (0..parts.len().saturating_sub(2)).rev().find(|&i| named(&parts[i], ".claude") && named(&parts[i + 1], "worktrees") && matches!(parts[i + 2], Component::Normal(_)))?;
+    let repo: PathBuf = parts[..at].iter().collect();
+    if !repo.has_root() {
+        return None; // a relative folder: no repository to name
+    }
+    let name = parts[at + 2].as_os_str().to_string_lossy().into_owned();
+    Some(crate::agents::Home { top: parts[..at + 3].iter().collect(), repo, name })
+}
+
+/// Claude Code as a [`crate::agents::WorktreeHome`]: [`worktree_home`].
+pub struct Homes;
+
+impl crate::agents::WorktreeHome for Homes {
+    fn worktree_home(&self, folder: &Path) -> Option<crate::agents::Home> {
+        worktree_home(folder)
+    }
+
+    fn agent(&self) -> &'static str {
+        "claude-code"
+    }
+}
+
 /// The checks and the name for session `id`'s worktree, from the folder `cwd` and the user's
 /// `words` (see the module docs). `env`: the session's environment (where OneDrive is).
 pub fn plan(cwd: &Path, id: u32, words: &str, env: Option<&EnvVars>) -> Result<Plan, Refused> {
@@ -280,6 +309,21 @@ mod tests {
         assert_eq!(args("kaava-s02-lint"), ["--worktree", "kaava-s02-lint"]);
         assert_eq!(branch("kaava-s02-lint"), "worktree-kaava-s02-lint");
         assert_eq!(info("kaava-s02"), Worktree { name: "kaava-s02".into(), branch: "worktree-kaava-s02".into() });
+    }
+
+    /// PB12: Claude Code's worktree folder names its repository; a `worktrees` folder elsewhere, or
+    /// `.claude\worktrees` itself, names none.
+    #[test]
+    fn worktree_home_is_claudes_folder_rule_and_nothing_else() {
+        let home = |p: &str| worktree_home(Path::new(p)).map(|h| (h.repo.to_string_lossy().into_owned(), h.name, h.top.to_string_lossy().into_owned()));
+        let want = |repo: &str, name: &str, top: &str| Some((repo.to_owned(), name.to_owned(), top.to_owned()));
+        assert_eq!(home(r"C:\Work\Shop\api\.claude\worktrees\kaava-s03"), want(r"C:\Work\Shop\api", "kaava-s03", r"C:\Work\Shop\api\.claude\worktrees\kaava-s03"));
+        assert_eq!(home(r"C:\Work\Shop\api\.claude\worktrees\kaava-s03\src\deep"), want(r"C:\Work\Shop\api", "kaava-s03", r"C:\Work\Shop\api\.claude\worktrees\kaava-s03"), "a folder inside it");
+        assert_eq!(home(r"c:\work\shop\api\.CLAUDE\Worktrees\x"), want(r"c:\work\shop\api", "x", r"c:\work\shop\api\.CLAUDE\Worktrees\x"), "any case, as spelled");
+        assert_eq!(home(r"C:\a\.claude\worktrees\outer\.claude\worktrees\inner"), want(r"C:\a\.claude\worktrees\outer", "inner", r"C:\a\.claude\worktrees\outer\.claude\worktrees\inner"), "the innermost");
+        for no in [r"C:\Work\Shop\api\worktrees\x", r"C:\Work\worktrees\.claude\x", r"C:\Work\Shop\api\.claude\worktrees", r"C:\Work\Shop\api\.claude\x\worktrees\y", r"C:\Work\Shop\api", r".claude\worktrees\x"] {
+            assert_eq!(home(no), None, "{no}");
+        }
     }
 
     #[test]

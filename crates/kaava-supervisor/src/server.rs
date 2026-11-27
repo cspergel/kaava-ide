@@ -129,6 +129,8 @@ pub struct ServerConfig {
     /// test prove the check is applied without binding outside loopback (which makes Windows
     /// Defender Firewall prompt for every rebuilt test binary). `None` everywhere else.
     pub checked_addr: Option<SocketAddr>,
+    /// Test hook (project binders): the server's binders hub, once it is made.
+    pub binders_hub: Option<Arc<Mutex<Option<Arc<crate::binders::hub::Hub>>>>>,
 }
 
 impl Default for ServerConfig {
@@ -143,6 +145,7 @@ impl Default for ServerConfig {
             max_unauthenticated: MAX_UNAUTHENTICATED,
             backlogs: None,
             checked_addr: None,
+            binders_hub: None,
         }
     }
 }
@@ -165,9 +168,10 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
     let kitty = matches!(host, Some(ConsoleHost::Bundled(_)));
     // The review's marks are rows in `state.db`: offered only with it (the review cards plan, Task 5).
     // So is the timeline (its frames and git points are rows there too).
-    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_TIMELINE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE]
+    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_TIMELINE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_BINDERS]
         .into_iter()
-        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE)))
+        // Project binders are rows in `state.db` too (their plan, PB6).
+        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS)))
         .map(String::from)
         .collect()
 }
@@ -270,6 +274,30 @@ struct Shared {
     timeline: Arc<crate::timeline::hub::Hub>,
     /// The Build Map's plan files watched ([`kaava_ipc::FEATURE_PLAN`]; the controller plan, M1.5).
     plans: Arc<crate::plan_watch::PlanHub>,
+    /// Project binders ([`kaava_ipc::FEATURE_BINDERS`]; their plan, Task 4): only with `state.db`.
+    binders: Option<Arc<crate::binders::hub::Hub>>,
+}
+
+/// The binders' hub (their plan, Task 4), told by the manager when a session starts or is removed,
+/// weakly, so it goes with the server.
+fn binders_hub(manager: &Arc<SessionManager>, repos: &Arc<crate::repo::watch::RepoHub>) -> Option<Arc<crate::binders::hub::Hub>> {
+    let store = Arc::clone(manager.store()?);
+    let m = Arc::downgrade(manager);
+    let hub = crate::binders::hub::Hub::new(store, Arc::new(move || m.upgrade().map(|m| m.list_with_restored()).unwrap_or_default()));
+    let h = Arc::downgrade(&hub);
+    manager.binders_on(Arc::new(move || {
+        if let Some(h) = h.upgrade() {
+            h.sessions_changed();
+        }
+    }));
+    // A repository's worktrees changed (the repo watcher's `worktrees\` entries): read again.
+    let h = Arc::downgrade(&hub);
+    repos.on_worktrees(Arc::new(move |common: &std::path::Path| {
+        if let Some(h) = h.upgrade() {
+            h.worktrees_notice(common);
+        }
+    }));
+    Some(hub)
 }
 
 /// The repo hub, its status leaving Claude Code's worktrees out where the user said no to the
@@ -376,7 +404,11 @@ pub async fn serve_with(
     let reviews = review_hub(&manager);
     let timeline = timeline_hub(&manager, &repos);
     let plans = crate::plan_watch::PlanHub::new(manager.store().cloned(), Arc::new(crate::plan_watch::git_log));
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans });
+    let binders = binders_hub(&manager, &repos);
+    if let (Some(hook), Some(hub)) = (&config.binders_hub, &binders) {
+        *hook.lock().unwrap() = Some(Arc::clone(hub));
+    }
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, binders });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -455,7 +487,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     // Single writer task: it alone sends, what the backlog holds, in the backlog's order.
     let writer = tokio::spawn(write_loop(Arc::clone(&backlog), sink));
     let (prepared_tx, mut prepared_rx) = unbounded_channel();
-    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_spy: false, watching_reviews: false, watching_collisions: false, watching_usage: false, preparing: HashMap::new(), prepared_tx };
+    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_spy: false, watching_reviews: false, watching_collisions: false, watching_usage: false, preparing: HashMap::new(), prepared_tx, client: None };
     let mut check = tokio::time::interval(conn.shared.config.resync_check_every);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -488,6 +520,9 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     }
     conn.shared.repos.forget(&conn.backlog);
     conn.shared.timeline.forget(&conn.backlog);
+    if let Some(b) = &conn.shared.binders {
+        b.forget(&conn.backlog);
+    }
     conn.shared.manager.peek_forget(conn.peek_key());
     conn.backlog.finish(); // the writer sends what is left (control messages), then stops
     drop(conn);
@@ -532,6 +567,8 @@ struct Conn {
     preparing: HashMap<SessionId, bool>,
     /// Where that work says it is done.
     prepared_tx: tokio::sync::mpsc::UnboundedSender<SessionId>,
+    /// The client it named in `load_state` (project binders: a reopened binder's tabs are its).
+    client: Option<String>,
 }
 
 /// A session waiting to be resynced.
@@ -721,6 +758,7 @@ impl Conn {
                 records::check_client(&client)?;
                 let store = Arc::clone(manager.store().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))?);
                 self.state_client = true;
+                self.client = Some(client.clone());
                 let backlog = Arc::clone(&self.backlog);
                 tokio::spawn(async move {
                     let reply = match store.exec_async(move |db| records::load_state(db, &client)).await {
@@ -746,6 +784,10 @@ impl Conn {
                 records::check_client(&client)?;
                 records::check_layout(&tabs, &layout)?;
                 self.store()?.submit(move |db| log_failure("the layout", records::save_layout(db, &client, &tabs, &layout)));
+                // Project binders: the tabs moved this run keep their binder in their new rows.
+                if let Some(b) = &self.shared.binders {
+                    b.tabs_saved();
+                }
             }
             ClientMsg::SetSetting { key, value } => {
                 records::check_setting(&key, &value)?;
@@ -952,6 +994,32 @@ impl Conn {
             // state thread; the frame writer checks them again at each write.
             ClientMsg::TimelineKeeps { path } => self.timeline_keeps(path, None)?,
             ClientMsg::SetTimelineKeeps { path, agents, shells } => self.timeline_keeps(path, Some((agents, shells)))?,
+            // Project binders (their plan, §4; FEATURE_BINDERS; binders/hub.rs): the record is
+            // the state thread's, so each request waits on a blocking thread, never this one.
+            ClientMsg::WatchBinders => self.binders()?.watch(&self.backlog),
+            ClientMsg::SaveBinder { id, name, roots, primary, take } => {
+                let req = crate::binders::store::SaveRequest { id, name, roots, primary, take };
+                self.binders_reply(move |b| Some(b.save(req)))?;
+            }
+            ClientMsg::SetBinderOpen { id, open } => {
+                let client = self.client.clone().unwrap_or_else(|| "desktop".into());
+                let manager = Arc::clone(manager);
+                // Closing saves the screens first (§2.6): the binder's latest are kept.
+                self.binders_reply(move |b| {
+                    Some(b.set_open(&id, open, &client, || {
+                        if let Err(e) = manager.flush() {
+                            eprintln!("binders: the screens could not be saved before a close: {e:#}");
+                        }
+                    }))
+                })?;
+            }
+            ClientMsg::MoveTab { session_id, binder_id } => self.binders_reply(move |b| b.move_tab(session_id, &binder_id))?,
+            ClientMsg::ForgetBinder { id } => self.binders_reply(move |b| Some(b.forget_binder(&id)))?,
+            ClientMsg::WatchWorktrees { binder_id } => {
+                let backlog = Arc::clone(&self.backlog);
+                self.binders_reply(move |b| Some(b.watch_worktrees(&backlog, &binder_id)))?;
+            }
+            ClientMsg::UnwatchWorktrees { binder_id } => self.binders()?.unwatch_worktrees(&self.backlog, &binder_id),
             ClientMsg::Flush => {
                 self.store()?;
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
@@ -986,6 +1054,23 @@ impl Conn {
     /// The state database, for a persistence message: an error if it is not open.
     fn store(&self) -> Result<&Arc<crate::state::Store>> {
         self.shared.manager.store().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))
+    }
+
+    /// The binders' hub (project binders: only with `state.db`).
+    fn binders(&self) -> Result<&Arc<crate::binders::hub::Hub>> {
+        self.shared.binders.as_ref().ok_or_else(|| anyhow!("binders are not available: the state database is not open"))
+    }
+
+    /// Runs `f` on a blocking thread (it waits on the state thread) and sends its reply, if any,
+    /// to this connection.
+    fn binders_reply(&self, f: impl FnOnce(&crate::binders::hub::Hub) -> Option<ServerMsg> + Send + 'static) -> Result<()> {
+        let (hub, backlog) = (Arc::clone(self.binders()?), Arc::clone(&self.backlog));
+        tokio::task::spawn_blocking(move || {
+            if let Some(reply) = f(&hub) {
+                backlog.send(reply);
+            }
+        });
+        Ok(())
     }
 
     /// `timeline_keeps` (`set`: `set_timeline_keeps` first): answered with the project's switches
@@ -1280,8 +1365,8 @@ mod tests {
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders"]);
     }
 
     #[test]

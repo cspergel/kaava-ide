@@ -519,3 +519,51 @@ export function idleGate(idleMs, waitedMs, { needMs, maxWaitMs }) {
   if (idleMs >= needMs) return 'go';
   return waitedMs >= maxWaitMs ? 'skip' : 'wait';
 }
+
+// ---- Project binders (docs/plans/2026-11-27-project-binders.md, Task 0: gate W1's load) ----
+
+/**
+ * W1's `binders` load: the signals load (8 Claude stand-ins, then the flood) spread over 6
+ * binders, two of them of 3 roots, one root a repository with 4 linked worktrees (made by
+ * scripts/repo-safety/binders_load.py with the harness's sandboxed git: one Claude-made, one
+ * locked, one detached, one deleted by hand). `cwds`: each session's folder, in the spec's order
+ * (relative to the fixture's root); `binders`: each binder's name and roots, the primary first;
+ * `order`: the binders shown in turn, one every `switchMs`, from Shop (the first tab's).
+ */
+export const W1_LOAD = {
+  spec: 'claude-session:8,flood',
+  binders: [
+    { name: 'Shop', roots: ['shop\\api', 'shop\\web', 'shop\\infra'] },
+    { name: 'Mono', roots: ['mono\\core', 'mono\\ui', 'mono\\docs'] },
+    { name: 'Notes', roots: ['notes'] },
+    { name: 'Lab', roots: ['lab'] },
+    { name: 'Site', roots: ['site'] },
+    { name: 'Tools', roots: ['tools'] },
+  ],
+  cwds: ['shop\\api', 'shop\\api\\.claude\\worktrees\\kaava-w1', 'shop\\web', 'mono\\core', 'mono\\ui', 'notes', 'lab', 'site', 'tools'],
+  worktrees: { repo: 'shop\\api', claude: ['kaava-w1'], linked: ['wt\\api-fix', 'wt\\api-old', 'wt\\api-gone'] },
+  order: ['Mono', 'Notes', 'Lab', 'Site', 'Tools', 'Shop'],
+  switchMs: 10_000,
+};
+
+/**
+ * The rows to click for binder `name`, in the order to look for them: the binder's own row (a build
+ * with binders), else its primary folder's (a build before them, which shows one row per folder).
+ */
+export function w1RowNames(name) {
+  const b = W1_LOAD.binders.find((x) => x.name === name);
+  if (!b) throw new Error(`no binder ${name} in W1's load`);
+  const primary = b.roots[0].split('\\').pop();
+  return primary === name ? [name] : [name, primary];
+}
+
+/** The binders shown over a sample of `seconds`, one every W1_LOAD.switchMs (the first after one wait). */
+export function w1Switches(seconds) {
+  const n = Math.floor((seconds * 1000) / W1_LOAD.switchMs);
+  return Array.from({ length: Math.max(0, n) }, (_, i) => W1_LOAD.order[i % W1_LOAD.order.length]);
+}
+
+/** W1's `save_binder` messages, its roots under `root` (the fixture's). */
+export function w1SaveBinders(root) {
+  return W1_LOAD.binders.map((b) => ({ type: 'save_binder', name: b.name, roots: loadFolders(b.roots, root) }));
+}

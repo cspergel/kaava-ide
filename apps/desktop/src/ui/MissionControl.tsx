@@ -11,6 +11,7 @@ import { close, Sheet, type Props } from './BuildMap';
 import { Chip } from './Chip';
 import { Icon } from './icons';
 import { Glyph } from './StateBadge';
+import { folderKey, folderName, type ProjectKey } from '../state/projects';
 
 /** How often it rendered (tests' counter). */
 export const missionCounters = { mission: 0 };
@@ -22,6 +23,12 @@ export function MissionControl(props: Props): JSX.Element {
   missionCounters.mission++;
   const { store } = props;
   const plans = store.plans.byProject.value;
+  // A project binder's other folders that have a plan (the binders plan, PB13): a sub-line each, under its row.
+  const subLines = (key: ProjectKey): JSX.Element[] =>
+    (store.binders.value?.others(key) ?? []).flatMap((root) => {
+      const facts = chipFacts(plans.get(folderKey(root))?.plan);
+      return facts ? [<span class="mc-sub" key={root} title={root}>{`└ ${folderName(root)} · ${chipWords(facts)}`}</span>] : [];
+    });
   const rows = new Map(store.status.value.rows.map((r) => [r.project, r]));
   const withPlan = store.projects.value.filter((p) => plans.get(p.key)?.plan);
   // Read and found without a plan: each a way in to its Build Map's empty state (Create a build
@@ -62,6 +69,7 @@ export function MissionControl(props: Props): JSX.Element {
                     ))}
                   </span>
                 </button>
+                {subLines(p.key)}
               </li>
             );
           })}
@@ -76,6 +84,7 @@ export function MissionControl(props: Props): JSX.Element {
                 <span class="mc-name">{p.name}</span>
                 <span class="mc-counts">No plan · Create</span>
               </button>
+              {subLines(p.key)}
             </li>
           ))}
         </ul>

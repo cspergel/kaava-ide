@@ -9,6 +9,7 @@ import type { Actions, Rect, Store } from '../state/store';
 import { Icon } from './icons';
 import { projectName } from './names';
 import { Popover, rectOf, type CloseReason } from './Popover';
+import { Part } from '../binders/lazy';
 
 interface Props {
   store: Store;
@@ -117,6 +118,8 @@ export function SessionMenu({ store, actions, anchor, session, onClose }: Props 
           </button>
         </>
       )}
+      {/* Project binders: Move to project ▸ (PB3 rule 1). */}
+      {store.binders.value && <Part n="MoveTo" store={store} session={session} onClose={onClose} />}
     </Popover>
   );
 }
@@ -177,6 +180,8 @@ export function NewSessionMenu({ store, actions, anchor, onClose }: Props & { an
           <span class="hint">own copy</span>
         </button>
       )}
+      {/* A project binder's other folders (PB11): New Claude tab in ▸, New terminal in ▸. */}
+      {store.binders.value?.folders.has(project!) && <Part n="RootSpawns" store={store} actions={actions} onClose={onClose} />}
     </Popover>
   );
 }

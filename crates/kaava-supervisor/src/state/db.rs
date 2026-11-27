@@ -53,6 +53,8 @@ pub const MIGRATIONS: &[&str] = &[
     // The quota forecaster's usage counts (its plan, Task 2): file 0006, step 5. The files are
     // applied in their numbers' order (0004 was never taken; neither had shipped when ordered).
     include_str!("migrations/0006_usage.sql"),
+    // Project binders (their plan, Task 1): file 0007, step 6.
+    include_str!("migrations/0007_binders.sql"),
 ];
 
 /// The schema version this code writes.
@@ -143,6 +145,11 @@ impl Db {
         opened.version = user_version(&conn)?;
         opened.created = creating;
         conn.execute("DELETE FROM settings WHERE key = ?1", [CLEAN]).context("clear the clean-shutdown mark")?;
+        // Project binders (their plan, Task 1): the first open after migration 0007 fills them from
+        // the projects, once. A failure leaves its mark for the next open, and this one goes on.
+        if let Err(e) = crate::binders::store::fill_pending(&mut conn, now) {
+            eprintln!("state.db: could not fill the binders from the projects: {e:#}");
+        }
         let has_keys = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'keys'", [], |r| r.get::<_, u32>(0))? == 1;
         let keys = if has_keys { Some(Keys::load(&conn, wrap)?) } else { None };
         Ok((Db { conn, path: path.to_path_buf(), read_only: false, clock, keys }, opened))
@@ -384,9 +391,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut db, opened) = open(dir.path());
         assert_eq!(opened, Opened { created: true, version: LATEST, migrated_from: Some(0), ..Opened::default() });
-        // 2: the timeline; 3: the review marks; 4: the plan versions (0005); 5: the usage counts (0006).
-        assert_eq!(LATEST, 5);
-        assert_eq!(pragma::<u32>(&mut db, "user_version"), 5);
+        // 2: the timeline; 3: the review marks; 4: the plan versions (0005); 5: the usage counts (0006);
+        // 6: the project binders (0007).
+        assert_eq!(LATEST, 6);
+        assert_eq!(pragma::<u32>(&mut db, "user_version"), 6);
         assert_eq!(pragma::<String>(&mut db, "journal_mode"), "wal");
         assert_eq!(pragma::<i64>(&mut db, "secure_delete"), 1, "deleted rows must be zeroed");
         assert_eq!(pragma::<i64>(&mut db, "auto_vacuum"), 2, "incremental");
@@ -397,7 +405,7 @@ mod tests {
         let tables: Vec<String> =
             db.conn().prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         // sqlite_sequence: SQLite's own, for keys' AUTOINCREMENT (a key id is never reused).
-        assert_eq!(tables, ["agent_links", "keys", "layouts", "plan_versions", "projects", "reviews", "sessions", "settings", "snapshots", "sqlite_sequence", "tabs", "timeline_frames", "timeline_git", "usage_buckets", "usage_events", "usage_files", "usage_kaava", "windows"]);
+        assert_eq!(tables, ["agent_links", "binder_roots", "binders", "keys", "layouts", "plan_versions", "projects", "reviews", "sessions", "settings", "snapshots", "sqlite_sequence", "tabs", "timeline_frames", "timeline_git", "usage_buckets", "usage_events", "usage_files", "usage_kaava", "windows"]);
     }
 
     #[test]

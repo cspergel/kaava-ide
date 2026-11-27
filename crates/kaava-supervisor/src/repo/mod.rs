@@ -69,9 +69,42 @@ pub struct Filter {
     pub ignored_top: Vec<String>,
     /// This is a watch on a git folder, not on a worktree.
     pub git_only: bool,
+    /// The repository's common git folder, when this watch sees it: its path relative to the
+    /// watched folder (`\`-separated, "" for the folder itself) and as it is. Its `worktrees\`
+    /// entries are told to the binders ([`Filter::worktrees_change`]; the binders plan, §2.3).
+    pub worktrees: Option<(String, PathBuf)>,
+}
+
+/// Whether `rel` (relative to a common git folder) is one of the `worktrees\` entries the binders
+/// read (the binders plan, §2.3): the folder itself, a worktree's own folder (made or removed), or
+/// its `HEAD`, `locked` or `gitdir`.
+pub fn worktrees_entry(rel: &str) -> bool {
+    let mut p = rel.split('\\');
+    if !p.next().is_some_and(|f| f.eq_ignore_ascii_case("worktrees")) {
+        return false;
+    }
+    match (p.next(), p.next(), p.next()) {
+        (None, ..) | (Some(_), None, _) => true,
+        (Some(_), Some(f), None) => ["HEAD", "locked", "gitdir"].iter().any(|n| f.eq_ignore_ascii_case(n)),
+        _ => false,
+    }
 }
 
 impl Filter {
+    /// The common git folder whose worktrees an event at `rel` (relative to the watched folder)
+    /// changed, if it is one of [`worktrees_entry`]'s. Its bits ([`Filter::classify`]) are not
+    /// changed by it: such an event alone runs no status.
+    pub fn worktrees_change(&self, rel: &str) -> Option<&Path> {
+        let (at, common) = self.worktrees.as_ref()?;
+        let inner = if at.is_empty() {
+            rel
+        } else {
+            let head = rel.get(..at.len()).filter(|h| h.eq_ignore_ascii_case(at))?;
+            rel[head.len()..].strip_prefix('\\')?
+        };
+        worktrees_entry(inner).then_some(common.as_path())
+    }
+
     /// The bits of an event at `rel` (relative to the watched folder, `\`-separated), or 0 to drop
     /// it.
     pub fn classify(&self, rel: &str) -> u32 {
@@ -268,15 +301,26 @@ impl Place {
     /// The worktree's own git folder relative to `base`, `\`-separated ("" if it is `base`), if it
     /// is inside it.
     pub fn git_dir_in(&self, base: &Path) -> Option<String> {
-        let (g, b) = (fold(&self.git_dir), fold(base));
-        if g == b {
-            return Some(String::new());
-        }
-        let rest = g.strip_prefix(&b)?.strip_prefix('\\')?;
-        // Its own spelling (case as git printed it); `None` where lower case changed a length.
-        let own = self.git_dir.to_string_lossy().replace('/', "\\");
-        own.get(own.len().checked_sub(rest.len())?..).map(str::to_owned)
+        rel_in(&self.git_dir, base)
     }
+
+    /// The common git folder relative to `base`, as [`Self::git_dir_in`] tells the worktree's own.
+    pub fn common_in(&self, base: &Path) -> Option<String> {
+        rel_in(&self.common, base)
+    }
+}
+
+/// `p` relative to `base`, `\`-separated ("" if it is `base`), if it is inside it: its own
+/// spelling (case as given), `None` where lower case changed a length.
+fn rel_in(p: &Path, base: &Path) -> Option<String> {
+    let (g, b) = (fold(p), fold(base));
+    if g == b {
+        return Some(String::new());
+    }
+    let rest = g.strip_prefix(&b)?.strip_prefix('\\')?;
+    // Its own spelling (case as git printed it); `None` where lower case changed a length.
+    let own = p.to_string_lossy().replace('/', "\\");
+    own.get(own.len().checked_sub(rest.len())?..).map(str::to_owned)
 }
 
 /// Where a folder's repository is, found from the files alone (no spawn): for Approve, which runs
@@ -373,6 +417,32 @@ mod tests {
 
     fn main_checkout() -> Filter {
         Filter { git_inside: Some(".git".into()), ignored_top: vec!["dist".into()], ..Default::default() }
+    }
+
+    /// The binders plan, §2.3: a worktree made, removed, locked or moved to another `HEAD` is told
+    /// with its repository's common folder, from a main checkout's watch and from a common folder's;
+    /// nothing else in `worktrees\` is, and the bits (so the statuses) are what they were.
+    #[test]
+    fn the_worktrees_entries_are_told_with_their_common_folder() {
+        let common = PathBuf::from(r"C:\Work\App\.git");
+        let main = Filter { worktrees: Some((".git".into(), common.clone())), ..main_checkout() };
+        for yes in [".git\\worktrees", ".git\\worktrees\\wt1", ".git\\worktrees\\wt1\\HEAD", ".GIT\\worktrees\\wt1\\locked", ".git\\Worktrees\\wt1\\gitdir"] {
+            assert_eq!(main.worktrees_change(yes), Some(common.as_path()), "{yes}");
+            assert_eq!(main.classify(yes), main_checkout().classify(yes), "{yes}: its bits changed");
+        }
+        for no in [".git\\worktrees\\wt1\\index", ".git\\worktrees\\wt1\\logs\\HEAD", ".git\\HEAD", ".git\\refs\\heads\\x", "src\\worktrees\\x\\HEAD", "worktrees\\wt1\\HEAD", ".gitx\\worktrees\\a"] {
+            assert_eq!(main.worktrees_change(no), None, "{no}");
+        }
+        assert_eq!(main_checkout().worktrees_change(".git\\worktrees\\wt1\\HEAD"), None, "no common folder in sight");
+        let on_common = Filter { git_only: true, common_own: Some("worktrees\\wt1".into()), worktrees: Some((String::new(), common.clone())), ..Default::default() };
+        assert_eq!(on_common.worktrees_change("worktrees\\wt2\\HEAD"), Some(common.as_path()), "another worktree's");
+        assert_eq!(on_common.worktrees_change("worktrees\\wt1\\locked"), Some(common.as_path()), "its own");
+        assert_eq!(on_common.worktrees_change("refs\\heads\\x"), None);
+        assert_eq!(on_common.classify("worktrees\\wt2\\HEAD"), 0, "still no status for another worktree's");
+        let p = Place::parse("C:/work/App\nC:/work/App/.git\nC:/work/App/.git\n").unwrap();
+        assert_eq!(p.common_in(Path::new(r"C:\work\app")).as_deref(), Some(".git"));
+        assert_eq!(p.common_in(Path::new(r"C:\work\App\.git")).as_deref(), Some(""));
+        assert_eq!(p.common_in(Path::new(r"C:\elsewhere")), None);
     }
 
     #[test]

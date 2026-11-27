@@ -89,6 +89,11 @@ pub type ChangeHook = Arc<dyn Fn(&Path, &RepoState) + Send + Sync>;
 /// said no to the `.gitignore` line (`session.rs`'s `worktrees_unignored`).
 pub type Hides = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 
+/// Told the common git folder of each `worktrees\` change a watch sees (a linked worktree made,
+/// removed, locked, or moved to another `HEAD`: [`super::worktrees_entry`]), on the watch's thread:
+/// the binders' worktree lists (their plan, §2.3). Such a change alone runs no status.
+pub type WorktreesHook = Arc<dyn Fn(&Path) + Send + Sync>;
+
 /// The hub's clock (see the module docs); tests shorten it.
 #[derive(Debug, Clone)]
 pub struct Timing {
@@ -207,6 +212,7 @@ struct Core {
     on_status: Mutex<Option<StatusHook>>,
     on_path: std::sync::OnceLock<PathHook>,
     on_change: std::sync::OnceLock<ChangeHook>,
+    on_worktrees: std::sync::OnceLock<WorktreesHook>,
     /// The build and test runs seen (the Spy plan, Task 11).
     checks: std::sync::OnceLock<Arc<crate::checks::book::Book>>,
 }
@@ -330,7 +336,7 @@ impl RepoHub {
     }
 
     pub fn with(git: Arc<dyn Git>, hides: Hides, timing: Timing) -> Self {
-        let core = Arc::new(Core { hub: Mutex::default(), cv: Condvar::new(), git, hides, timing, stats: Stats::default(), on_status: Mutex::default(), on_path: std::sync::OnceLock::new(), on_change: std::sync::OnceLock::new(), checks: std::sync::OnceLock::new() });
+        let core = Arc::new(Core { hub: Mutex::default(), cv: Condvar::new(), git, hides, timing, stats: Stats::default(), on_status: Mutex::default(), on_path: std::sync::OnceLock::new(), on_change: std::sync::OnceLock::new(), on_worktrees: std::sync::OnceLock::new(), checks: std::sync::OnceLock::new() });
         Self { core, fs: Arc::new(FsWatcher::new()) }
     }
 
@@ -353,6 +359,12 @@ impl RepoHub {
     /// second hook is ignored).
     pub fn on_change(&self, hook: ChangeHook) {
         let _ = self.core.on_change.set(hook);
+    }
+
+    /// From now on, `hook` is told each `worktrees\` change's common git folder
+    /// ([`WorktreesHook`]). Set once (a second hook is ignored), before the first watch starts.
+    pub fn on_worktrees(&self, hook: WorktreesHook) {
+        let _ = self.core.on_worktrees.set(hook);
     }
 
     /// From now on, each state's build and test facts come from `book`, and each worktree change
@@ -758,15 +770,19 @@ impl Core {
                     None => {
                         let (core, k, f) = (Arc::clone(self), key.clone(), root_filter.clone());
                         let (seen, root) = (Arc::clone(self), place.root.clone());
-                        let classify: Classify = Box::new(move |rel: &str| seen.kept(&root, rel, f.classify(rel)));
+                        let classify: Classify = Box::new(move |rel: &str| seen.kept(&root, &f, rel, f.classify(rel)));
                         if let Ok(id) = fs.add(&place.root, classify, Box::new(move |bits| core.event(&k, None, bits))) {
                             ids.push(id);
                         }
                     }
                 }
                 if let Some((dir, filter)) = common {
-                    let (core, k) = (Arc::clone(self), key.clone());
-                    if let Ok(id) = fs.add(&dir, Box::new(move |rel: &str| filter.classify(rel)), Box::new(move |bits| core.event(&k, None, bits))) {
+                    let (core, k, seen) = (Arc::clone(self), key.clone(), Arc::clone(self));
+                    let classify: Classify = Box::new(move |rel: &str| {
+                        seen.heard(&filter, rel);
+                        filter.classify(rel)
+                    });
+                    if let Ok(id) = fs.add(&dir, classify, Box::new(move |bits| core.event(&k, None, bits))) {
                         ids.push(id);
                     }
                 }
@@ -804,14 +820,26 @@ impl Core {
     }
 
     /// A root watch's event at `rel` (relative to `root`) classified as `bits`: a worktree file's
-    /// change is told to the path hook. `bits`, as they were.
-    fn kept(&self, root: &Path, rel: &str, bits: u32) -> u32 {
+    /// change is told to the path hook, and a `worktrees\` change to the worktrees hook
+    /// ([`Self::heard`]). `bits`, as they were.
+    fn kept(&self, root: &Path, filter: &Filter, rel: &str, bits: u32) -> u32 {
         if bits & super::WORKTREE != 0
             && let Some(h) = self.on_path.get()
         {
             h(root, rel);
         }
+        self.heard(filter, rel);
         bits
+    }
+
+    /// An event at `rel` of a watch with `filter`: a `worktrees\` change of the common git folder
+    /// it sees is told to the worktrees hook (the binders plan, §2.3), its bits untouched.
+    fn heard(&self, filter: &Filter, rel: &str) {
+        if let Some(h) = self.on_worktrees.get()
+            && let Some(common) = filter.worktrees_change(rel)
+        {
+            h(common);
+        }
     }
 
     /// The root's filter, and the common git folder's watch for a worktree whose own is elsewhere
@@ -819,10 +847,12 @@ impl Core {
     fn filters(&self, place: &Place) -> (Filter, Option<(PathBuf, Filter)>) {
         let ignored_top = self.ignored_top(&place.root);
         let git_inside = place.git_dir_in(&place.root);
-        let root = Filter { git_inside: git_inside.clone(), ignored_top, ..Default::default() };
+        // The common git folder's `worktrees\`, where this watch sees it (the binders plan, §2.3).
+        let sees = |base: &Path| place.common_in(base).map(|at| (at, place.common.clone()));
+        let root = Filter { git_inside: git_inside.clone(), ignored_top, worktrees: sees(&place.root), ..Default::default() };
         let common = git_inside.is_none().then(|| match place.git_dir_in(&place.common) {
-            Some(own) => (place.common.clone(), Filter { git_only: true, common_own: Some(own), ..Default::default() }),
-            None => (place.git_dir.clone(), Filter { git_only: true, common_own: Some(String::new()), ..Default::default() }),
+            Some(own) => (place.common.clone(), Filter { git_only: true, common_own: Some(own), worktrees: sees(&place.common), ..Default::default() }),
+            None => (place.git_dir.clone(), Filter { git_only: true, common_own: Some(String::new()), worktrees: sees(&place.git_dir), ..Default::default() }),
         });
         (root, common)
     }
@@ -833,11 +863,11 @@ impl Core {
         let (f, prefix, seen, top) = (filter.clone(), rel.to_owned(), Arc::clone(self), root.to_path_buf());
         let classify: Classify = Box::new(move |p: &str| {
             if prefix.is_empty() {
-                seen.kept(&top, p, f.classify(p))
+                seen.kept(&top, &f, p, f.classify(p))
             } else {
                 let full = format!("{prefix}\\{p}");
                 let bits = f.classify(&full);
-                seen.kept(&top, &full, bits)
+                seen.kept(&top, &f, &full, bits)
             }
         });
         let (core, k, path) = (Arc::clone(self), key.to_owned(), rel.to_owned());

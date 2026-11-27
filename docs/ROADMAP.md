@@ -65,6 +65,13 @@ Order agreed with the user. **R** marks a research step that must finish before 
   - Still open: the hands-on round (`docs/hands-on/phase1.md`), and one combined K-series round of the look's gates on the final main.
   - Built alongside: each project's own split and preset, three- and four-pane splits, and New isolated session (Claude Code's own `claude --worktree`).
 - **R: project model.** How Paradev/Superset, VS Code workspaces and Zed model projects, worktrees and tasks. Keep it light, then design binders.
+  - **Researched on 2026-11-26** in `docs/research/2026-11-27-project-model.md` (VS Code, Zed, JetBrains, Paradev, Conductor, Orca, Windows Terminal). Agent-first tools group each repository's worktrees under it. Several folders in one unit is an ordered list of roots. Layout is kept per unit and swapped whole. Worktree setup scripts and shared-folder links are out for Kaava (N6, N15).
+  - **Planned** in `docs/plans/2026-11-27-project-binders.md`:
+    - every project is a binder: one or more folders, its repositories' worktrees (read from git's own files, no git run), its tabs and its layout;
+    - open or closed, with a closed one costing nothing;
+    - gates W1–W12, about 11 agent hours.
+
+    Its questions are for the user.
 - **Project binders, tabs and splits, layout restore.** Layout restore includes the window's size and position: the hands-on test found these aren't remembered across a relaunch. Two-pane split exists (the Kaava look); three and four panes and the arrangement saved per project come here. *Built since:* the window's size and position (Phase 1 Task 5), the tabs and layout (Task 6), three- and four-pane splits, and each project's own split and preset; binders are still to come.
 
 ## 4. After Phase 1: seeing and steering many agents (built 2026-11-26)
@@ -117,6 +124,18 @@ The user's words: "we should be able to work with all major providers and distri
 - **Agent adapters.** Status signals, session recovery and transcripts, Spy, worktree creation and the Build Map lead role sit behind one adapter interface, with Claude Code as the first adapter. Adding Codex, Gemini CLI and others means writing an adapter plus recording its signals (as the Kaava look's Task 3 does for Claude).
 - **R: launch profiles.** Providers and distributors (Anthropic, AWS Bedrock, Google Vertex, OpenRouter, local models such as Ollama) are mostly chosen by how an agent CLI is started. A profile sets a tab's start environment, like Windows Terminal profiles, per tab or per project. Kaava never edits the agents' own config files.
 - **Key store.** API keys are encrypted at rest with DPAPI and passed only to the tab whose profile needs them. They are never written into a project, a log or a snapshot.
+- **Researched and planned on 2026-11-26.**
+  - The research is `docs/research/2026-11-27-agent-clis-and-providers.md`: ten CLIs and the provider variables per CLI. It also covers Orca's approach, which Kaava doesn't adopt: hooks written into each CLI's config, and an answer to the OSC 7501 probe.
+  - The plan is `docs/plans/2026-11-27-agent-adapters-and-profiles.md`, about 25 agent hours:
+    - Part A puts Claude behind the adapter seam, with no change of behaviour;
+    - Part B is launch profiles and the key store;
+    - Part C is **Codex CLI as the second adapter**.
+
+    Its questions for the user are at the end.
+  - Found along the way:
+    - Codex can't be pointed at another provider by environment alone, so its profiles use a `CODEX_HOME` folder the user prepares.
+    - Claude's own settings `env` block beats a tab's environment, so the profile editor warns.
+    - The supervisor applies Claude's title rule to every session (`timeline/capture.rs`). Part A fixes that.
 
 ## Alongside, low priority
 - **kaava-native** (separate private repo): M1 is one live tab from the supervisor in a GPUI window, built against the tagged protocol.

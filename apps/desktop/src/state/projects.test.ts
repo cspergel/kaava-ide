@@ -117,3 +117,31 @@ describe('the recent folders (kaava.projects.recent)', () => {
     expect(loadRecent(s)).toEqual([]);
   });
 });
+
+describe('a project binder (the binders plan, PB1): its primary folder, and its own name', () => {
+  it("a binder's project is named as the user named it, else after its primary folder; it keeps its place", () => {
+    const p = new Projects();
+    const a = p.add('C:\\Work\\Notes');
+    p.bind('binder:shop', 'C:\\Work\\Shop\\api', 'Shop');
+    p.bind(a, 'C:\\Work\\Notes');
+    expect(p.list([a, 'binder:shop'])).toEqual([
+      { key: a, folder: 'C:\\Work\\Notes', name: 'Notes' },
+      { key: 'binder:shop', folder: 'C:\\Work\\Shop\\api', name: 'Shop' },
+    ]);
+    expect(p.get('binder:shop')).toEqual({ key: 'binder:shop', folder: 'C:\\Work\\Shop\\api', name: 'Shop' });
+  });
+
+  it('a name the user gave is never told apart by its parent folder; a folder name still is', () => {
+    const p = new Projects();
+    p.bind('binder:x', 'C:\\Work\\api', 'api');
+    const b = p.add('D:\\Other\\api');
+    expect(p.list(['binder:x', b]).map((i) => i.name)).toEqual(['api', 'Other\\api']);
+  });
+
+  it('a name taken away again gives the folder its name back', () => {
+    const p = new Projects();
+    p.bind('binder:x', 'C:\\Work\\api', 'Shop');
+    p.bind('binder:x', 'C:\\Work\\api');
+    expect(p.get('binder:x')?.name).toBe('api');
+  });
+});
