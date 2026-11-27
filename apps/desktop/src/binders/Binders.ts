@@ -15,7 +15,7 @@ import { paneOf, removePaneAt, type Split } from '../split';
 import type { Layout, Rect, SessionFacts, Store } from '../state/store';
 import { planRestore } from '../restore';
 import type { LayoutRecord } from '../state/persist';
-import { folderKey, type ProjectKey } from '../state/projects';
+import { folderKey, folderName, type ProjectKey } from '../state/projects';
 import { BinderModel, binderKey, layoutEntries, rootIndex, rootName, saveLayouts, type BinderLayout } from './model';
 import { bindersMsg, parseBindersMsg, type BindersClientMsg, type BinderRecord, type BindersServerMsg } from './proto';
 
@@ -87,6 +87,7 @@ export function start(h: Host): Promise<void> {
 
 /** A welcome without the feature (an older supervisor): binders are gone, projects are folders again. */
 export function stop(): void {
+  host?.store.plans.more([]);
   host?.store.binders.value && (host.store.binders.value = null);
   host = null;
   model.clear();
@@ -146,6 +147,8 @@ function apply(h: Host, m: BindersServerMsg): void {
 /** Each open binder's project is told its primary folder and its name (the sidebar's row). */
 function bindAll(h: Host): void {
   for (const b of model.open()) h.store.model.bind(binderKey(b), b.roots[0].path, b.name);
+  // Their other folders' plans are watched too, each by its folder's key (PB13: Mission Control's sub-lines).
+  h.store.plans.more(model.open().flatMap((b) => b.roots.slice(1).map((r) => ({ key: folderKey(r.path), folder: r.path, name: folderName(r.path) }))));
 }
 
 /** A binder's key changed (it was made explicit): what main.ts keeps by it moves with it, once. Whether a tab moved. */
@@ -212,6 +215,7 @@ function publish(h: Host): void {
     nested: (key) => model.nested(tabs()).has(key),
     folders: new Map(model.open().filter((b) => b.roots.length > 1).map((b) => [binderKey(b), b.roots.length])),
     root: (id, folder) => rootName(model.binderOf(id), model.members.get(id), folder),
+    others: (key) => model.byKey(key)?.roots.slice(1).map((r) => r.path) ?? [],
   };
 }
 

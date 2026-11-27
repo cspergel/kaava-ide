@@ -161,6 +161,20 @@ export function binderLines(b: BinderRecord, tabs: readonly LineTab[], members: 
 }
 
 /**
+ * PB11's composer fill: one `/add-dir` line (Claude Code's own command) per root of the binder
+ * but the one the tab works in (the innermost that holds `folder`, its folder or its worktree's),
+ * a path with a space quoted. Kaava never adds `--add-dir`; the user sends these, or not.
+ */
+export function addDirLines(b: BinderRecord, folder: string | null): string {
+  const paths = b.roots.map((r) => r.path);
+  const own = rootIndex(paths, folder);
+  return paths
+    .filter((_, i) => i !== own)
+    .map((p) => `/add-dir ${/\s/.test(p) ? `"${p}"` : p}`)
+    .join('\n');
+}
+
+/**
  * The breadcrumb's root (§2.4, "Shop ▾ / web"): a tab's folder's name when it is in one of its
  * binder's roots that is not the primary; null otherwise (the primary, a worktree, one folder).
  */

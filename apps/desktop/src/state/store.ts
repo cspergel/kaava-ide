@@ -303,6 +303,8 @@ export interface BindersView {
   folders: ReadonlyMap<ProjectKey, number>;
   /** A tab's folder when it is not its project's primary one, by name (the breadcrumb's "Shop ▾ / web"). */
   root(session: SessionId, folder: string | null): string | null;
+  /** A binder's folders other than its primary one (Mission Control's sub-lines, PB13). */
+  others(project: ProjectKey): readonly string[];
 }
 
 export interface Store {

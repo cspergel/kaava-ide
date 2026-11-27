@@ -23,7 +23,7 @@ import { chipColour } from '../state/chips';
 import { adoptCss } from '../ui/adopt-css';
 import css from './binders.css?inline';
 import * as glue from './Binders';
-import { binderKey, binderLines } from './model';
+import { addDirLines, binderKey, binderLines } from './model';
 import type { BinderRecord } from './proto';
 
 adoptCss('binders', css);
@@ -330,14 +330,37 @@ export function RootSpawns({ store, actions, onClose }: Props & { onClose: (r: C
   );
 }
 
-/** The tab's ⋯ menu's Move to project ▸ (§2.4): every other open project. */
+/**
+ * The composer's fill for PB11 (Give this session the project's other folders…): offered for a
+ * linked Claude tab that is Idle, in a binder of more than one folder, while the composer is wired.
+ * Choosing it opens the composer to that tab with the lines in its field; nothing is sent until Enter (MC2).
+ */
+function addDirFill(store: Store, session: SessionId): string | null {
+  const s = store.sessions.value.find((x) => x.id === session);
+  const b = s && glue.binderAt(s.project);
+  if (!s || !b || b.roots.length < 2 || s.program !== 'claude' || !s.alive || s.link !== 'linked' || !store.composer.ready.value) return null;
+  if (store.status.value.sessions.get(session)?.state !== 'idle') return null;
+  const wt = glue.model.members.get(session)?.worktree?.path;
+  return addDirLines(b, wt ?? s.folder) || null;
+}
+
+/** The tab's ⋯ menu's Move to project ▸ (§2.4), and PB11's composer fill: every other open project. */
 export function MoveTo({ store, session, onClose }: { store: Store; session: SessionId; onClose: (r: CloseReason) => void }): JSX.Element | null {
   const [open, setOpen] = useState(false);
   const here = store.sessions.value.find((s) => s.id === session)?.project;
   const others = store.projects.value.filter((p) => p.key !== here && glue.binderAt(p.key));
-  if (others.length === 0) return null;
+  const fill = addDirFill(store, session);
+  if (others.length === 0 && !fill) return null;
   return (
     <>
+      {fill && (
+        <>
+          <div class="menu-sep" />
+          <button type="button" role="menuitem" class="menu-row" title={fill} onClick={() => (onClose('done'), store.composer.askFor(session), (store.composer.text.value = fill))}>
+            <span class="lbl">Give this session the project’s other folders…</span>
+          </button>
+        </>
+      )}
       <div class="menu-sep" />
       <button type="button" role="menuitem" class="menu-row" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span class="lbl">Move to project</span>

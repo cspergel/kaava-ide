@@ -2,7 +2,7 @@
 // of a layout, the rows' chevrons and nested lines.
 import { describe, expect, it } from 'vitest';
 import type { LayoutRecord, SplitRecord } from '../state/persist';
-import { BinderModel, binderKey, binderLines, idOfKey, inside, layoutEntries, readBinderLayouts, rootIndex, rootName, saveLayouts, type BinderLayout } from './model';
+import { BinderModel, addDirLines, binderKey, binderLines, idOfKey, inside, layoutEntries, readBinderLayouts, rootIndex, rootName, saveLayouts, type BinderLayout } from './model';
 import type { BinderRecord, MembershipEntry } from './proto';
 
 const SHOP: BinderRecord = { id: 'shop', name: 'Shop', explicit: true, open: true, position: 0, roots: [{ path: 'C:\\Work\\Shop\\api' }, { path: 'C:\\Work\\Shop\\web' }] };
@@ -153,5 +153,17 @@ describe('the layout record (PB10)', () => {
   it('reads each binder entry that reads, and leaves out one that does not', () => {
     expect(readBinderLayouts({ a: { preset: 'focus', split: { arrangement: 'nine' } }, b: 'x', c: { expanded: 'yes' }, d: { shown: 'k', expanded: true } })).toEqual({ a: { preset: 'focus' }, d: { shown: 'k', expanded: true } });
     expect(readBinderLayouts(undefined)).toEqual({});
+  });
+});
+
+describe("PB11's composer fill", () => {
+  const SPACED: BinderRecord = { ...SHOP, roots: [...SHOP.roots, { path: 'C:\\My Work\\infra' }] };
+  it("one /add-dir line per folder but the tab's own, the primary among them when the tab is elsewhere; a path with a space quoted", () => {
+    expect(addDirLines(SPACED, 'C:\\Work\\Shop\\api\\src')).toBe('/add-dir C:\\Work\\Shop\\web\n/add-dir "C:\\My Work\\infra"');
+    expect(addDirLines(SPACED, 'C:\\Work\\Shop\\web')).toBe('/add-dir C:\\Work\\Shop\\api\n/add-dir "C:\\My Work\\infra"');
+  });
+  it("a worktree's tab counts as its repository's folder; a binder of one folder gives none", () => {
+    expect(addDirLines(SHOP, 'C:\\Work\\Shop\\api\\.claude\\worktrees\\x')).toBe('/add-dir C:\\Work\\Shop\\web');
+    expect(addDirLines(NOTES, 'C:\\Work\\Notes')).toBe('');
   });
 });

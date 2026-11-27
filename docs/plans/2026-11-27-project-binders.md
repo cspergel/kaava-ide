@@ -474,6 +474,16 @@ As the radar (§5):
 
 **Mutants:** the fill sent on choosing; offered while Working; the primary root among the lines; a binder's second plan lost. **0.75 h.**
 
+**As built (lane W-C, Task 8; desktop only):**
+- **Room for it.** The Spy's feed (`spyFeed` and its helpers) moved from `spy.ts` to a chunk of its own, `spyFeed.ts` (0.96 KB), loaded with the first `spy`; every `spy` waits on that one promise, so their order holds. Main JS fell to 179.30 KB.
+  - Preact's `batch` is handed in from `main.ts`. A lazy chunk that imports `@preact/signals`, or `protocol.ts`, makes the build split Preact's hooks out of the main bundle (`k7.test.ts` holds that).
+- **Give this session the project's other folders…** is a row of the tab's ⋯ menu (the UI chunk's `MoveTo` part). It is offered for a live, linked Claude tab that is Idle, in a binder of more than one folder, while the composer is wired.
+  - Choosing it opens the composer to that tab with one `/add-dir <path>` line per folder but the tab's own (a worktree's tab counts as its repository's), quoted when the path has a space (`model.ts` `addDirLines`).
+  - Nothing is sent until Enter (MC2). Kaava adds no flag.
+- **The Build Map chip.** `state/plans.ts` took a `plan` by its folder's key, so an explicit binder's chip and map had none. It now finds the project watching that folder, so the chip is the primary folder's plan, whichever folder the shown tab is in.
+- **Mission Control.** It has one row per binder, as the sidebar does. Each other folder with a plan has a sub-line: "└ web · Phase 1/2 · 0/1", in the Build Map chunk. Those folders are watched through `plans.more` (the binders' glue gives each open binder's other folders), each by its folder's key.
+- **Tests:** `binders.plan.main.test.ts` (4), `model.test.ts` (`addDirLines`), `spy.main.test.ts` (a `spy` through main.ts, in order) and `spy.test.ts` (one batch). 12 mutants: 11 killed. One is equivalent: the binder's folder count check, since a one-folder binder gives no lines and so no row anyway.
+
 ### Task 9: The resumed isolated session, and the tab's worktree marker
 **Files:** `session.rs` (`SessionInfo.worktree` for a tab whose folder is a linked worktree: name and branch from §2.3), `main.ts` (the marker from it), tests.
 **Built:** Phase 1's "Deferred" row: a Resume of an isolated tab lands in its repository's binder (M7) and shows "own copy · <branch>".
