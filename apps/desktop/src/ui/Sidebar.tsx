@@ -36,7 +36,7 @@ export function Sidebar({ store, actions }: { store: Store; actions: Actions }):
         </button>
       </div>
       {/* Project binders: a row's menu on a right-click, a tab dropped on a row moves there (PB3 rule 1). */}
-      <ul class="projects" onContextMenu={b ? bindersChunk?.rowMenu : undefined} onDragOver={b ? bindersChunk?.rowDrag : undefined} onDrop={b ? bindersChunk?.rowDrop : undefined}>
+      <ul class="projects" onContextMenu={bindersChunk?.rowMenu} onDragOver={bindersChunk?.rowDrag} onDrop={bindersChunk?.rowDrop}>
         {store.projects.value.map((p) => (
           <li key={p.key}>
             <ProjectRow project={p} view={rows.get(p.key)} current={p.key === current} collapsed={collapsed} onOpen={() => actions.openProject(p.key)} folders={b?.folders.get(p.key)} />

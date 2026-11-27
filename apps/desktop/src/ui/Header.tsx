@@ -51,6 +51,7 @@ export function Header(props: Props): JSX.Element {
   const { store } = props;
   const project = store.projects.value.find((p) => p.key === store.current.value);
   const session = store.sessions.value.find((s) => s.id === store.shown.value);
+  const root = session && store.binders.value?.root(session.id, session.folder);
   const open = store.overlay.value?.kind === 'projects';
   return (
     <>
@@ -72,7 +73,7 @@ export function Header(props: Props): JSX.Element {
         {session && (
           <span class="path">
             {/* A binder's other folder ("Shop ▾ / web"): the tab shown is not in its primary one. */}
-            {store.binders.value?.root(session.id, session.folder) && <span class="slash">/ {store.binders.value.root(session.id, session.folder)}</span>}
+            {root && <span class="slash">/ {root}</span>}
             <span class="slash">/</span>
             <span>{session.title}</span>
           </span>

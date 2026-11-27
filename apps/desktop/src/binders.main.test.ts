@@ -129,6 +129,16 @@ describe("a tab's project is its binder's", () => {
     expect(visibleTabs()).toEqual([3]);
   });
 
+  it('a nested folder in an implicit binder of its own is a row of its own, as without binders: never grouped under its parent', async () => {
+    const SUB: BinderRecord = { id: 'sub', explicit: false, open: true, position: 2, roots: [{ path: `${NOTES}\\sub` }] };
+    await boot({ binders: [NOTES_B, SUB], entries: [{ ...entry(3, 'notes'), via: 'own' }, { ...entry(5, 'sub'), via: 'own' }], sessions: [session(3, NOTES), session(5, `${NOTES}\\sub`)] });
+    expect(rows().map((r) => r.dataset.project)).toEqual(['c:\\work\\notes', 'c:\\work\\notes\\sub']);
+    expect(rowNames()).toEqual(['Notes', 'sub']);
+    expect(document.querySelector('#sidebar .proj-chev'), 'nothing under either row').toBeNull();
+    row('c:\\work\\notes').click();
+    expect(visibleTabs()).toEqual([3]);
+  });
+
   it("a membership change moves the tab, its state with it; the tab on screen is followed into its project", async () => {
     const ws = await boot(SHOP_WORLD);
     row('c:\\work\\notes').click();

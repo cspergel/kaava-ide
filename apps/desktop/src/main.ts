@@ -41,7 +41,7 @@ import { LAYOUT_KEY, WATCH_NOTICE_MS, counters, createStore, storedLayout, type 
 import { RECENT_KEY, loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/projects';
 import type { SessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
-import { FEATURE_SPY, spyFeed, spyMsg, type SpyServerMsg } from './spy';
+import { FEATURE_SPY, spyMsg, type SpyServerMsg } from './spy';
 import { FEATURE_COMPOSE, FEATURE_REVIEW, reviewMsg, takeReview } from './review';
 // The timeline (FEATURE_TIMELINE; the review cards plan, Task 8): its chunk's link.
 import { FEATURE_TIMELINE, keepsLink, timelineLink } from './timeline';
@@ -49,7 +49,7 @@ import { FEATURE_TIMELINE, keepsLink, timelineLink } from './timeline';
 import { FEATURE_INTERRUPT, FEATURE_USAGE } from './usage';
 import { suggestLowerEffort } from './state/usage-signals';
 import { loadUsage } from './ui/usage-lazy';
-import { effect } from '@preact/signals';
+import { batch, effect } from '@preact/signals';
 import { FEATURE_COLLISIONS, NO_COLLISIONS, collisionFeed, collisionMsg, hasBanner, type Banner, type CollisionActions } from './state/collisions';
 import type { CollisionStrips } from './ui/collisionStrip';
 import { loadRadar } from './ui/radar-lazy';
@@ -2420,15 +2420,16 @@ void connect('launch');
 // ---- The Spy (the Spy plan, Task 5): what each linked Claude tab's agents are doing. ----
 // spyFeed paces the store's updates: a state change within 250 ms, counts and calls once a second
 // for every session together (each update repaints the rail). A child that did not change keeps
-// its object, so the rail does not render it again.
-const takeSpy = spyFeed(store, (id) => tabs.has(id));
+// its object, so the rail does not render it again. Its chunk loads with the first `spy` (each
+// `spy` waits for it in order: one promise).
+const takeSpy = import('./spyFeed').then((m) => m.spyFeed(store, (id) => tabs.has(id), undefined, batch));
 
 function spyIn(m: SpyServerMsg): void {
   if (m.type === 'spy_detail') {
     store.spyDetail.value = { session: m.session_id, child: m.child, tools: m.tools };
     return;
   }
-  takeSpy(m.session_id, m.spy);
+  void takeSpy.then((take) => take(m.session_id, m.spy));
 }
 
 // ---- The review cards (the review cards plan, Task 7; review.ts): a Done or ended agent card ----

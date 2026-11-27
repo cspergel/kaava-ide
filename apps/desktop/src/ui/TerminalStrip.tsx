@@ -181,7 +181,7 @@ export function NewSessionMenu({ store, actions, anchor, onClose }: Props & { an
         </button>
       )}
       {/* A project binder's other folders (PB11): New Claude tab in ▸, New terminal in ▸. */}
-      {project !== null && store.binders.value?.folders.has(project) && <Part n="RootSpawns" store={store} actions={actions} onClose={onClose} />}
+      {store.binders.value?.folders.has(project!) && <Part n="RootSpawns" store={store} actions={actions} onClose={onClose} />}
     </Popover>
   );
 }
