@@ -300,6 +300,27 @@ As the radar (§5):
 **Files:** `kaava-loadgen` (sessions spread over folders, with a fixture repository and 4 linked worktrees made by the harness's sandboxed git), `ui-perf.ps1` / `ui-perf.mjs` (`-Case binders`; the `projects` case gains the 3-root grid switch), this plan ("Baseline").
 **Built:** W1's load; the baseline W1, W2, W3, W5, W10, W11. **0.75 h.**
 
+**As built (lane W-A): the load only; nothing measured yet** (the quiet round is scheduled separately):
+- **`ui-perf.ps1 -Case binders`:** signals' load (`claude-session:8,flood`, the `claude-signals` stand-in) over 60 s, its sessions in W1's folders, the shown binder switched every 10 s by a click on its row. A build before binders has no binder row, so the click falls back to the primary folder's row (`w1RowNames`). Measures: `W1.ui`, `W1.supervisor`, `W1.switchesClicked`, and each switch's `kaava:project`.
+- **The layout** is `ui-perf-lib.mjs` `W1_LOAD`. Six binders: Shop (`shop\api`, `shop\web`, `shop\infra`), Mono (`mono\core`, `mono\ui`, `mono\docs`), and Notes, Lab, Site and Tools. The 9 sessions sit in `shop\api`, its Claude worktree `kaava-w1`, `shop\web`, `mono\core`, `mono\ui`, `notes`, `lab`, `site` and `tools` (the flood). Every binder has a tab.
+- **The binders are saved before the desktop starts,** by `ui-perf.mjs binders <state> <root>`, one `save_binder` each. A supervisor before binders answers with an error, which is accepted, so the baseline runs the same load over the same folders, one project per folder.
+- **The fixture** is `scripts/repo-safety/binders_load.py <tag>`, made fresh per run under `%TEMP%\kaava-repo-safety\fixtures\binders-<tag>`. It uses the harness's sandboxed git (`rs_common.git`: no inherited `GIT_*`, a sandbox global config, refused outside the scratch root). `shop\api` is a repository with 4 linked worktrees:
+  - Claude Code's `.claude\worktrees\kaava-w1`;
+  - `wt\api-fix`, locked;
+  - `wt\api-old`, detached;
+  - `wt\api-gone`, its folder deleted by hand, so it is prunable.
+
+  It was built once to check it against `git worktree list --porcelain`, then removed with `--remove`. Kaava itself runs no git.
+- **Tests:** 4 vitest cases in `ui-perf-lib.test.mjs`:
+  - every session is in a binder, and every binder has a tab;
+  - there are two 3-root binders;
+  - the 10 s switch boundary;
+  - the fallback row;
+  - the roots are under the fixture.
+
+  **Mutants (5, all killed):** the switches rounded up; no fallback row; a binder with no tab; roots not under the fixture; one 3-root binder only.
+- **Not built:** the `projects` case's 3-root grid switch (W3's fourth case) needs a binder row in the sidebar (lane W-C's Task 6), so it is left for Task 10.
+
 ### Task 1: The record
 **Files:** `crates/kaava-supervisor/src/state/migrations/00NN_binders.sql`, `state/records.rs` (binders, roots, `tabs.binder_id`, the first-open fill from `projects`), `state/db.rs` (`MIGRATIONS`).
 **Built:** §2.1, its caps, PB4's uniqueness, Forget's refusal.
@@ -377,6 +398,45 @@ As the radar (§5):
 - a v1 client sees none of it.
 
 **Mutants:** the whole membership list resent on every change; a closed binder still watched; reopen answering every session; the feature's messages sent to a connection without it. **1 h.**
+
+**As built (lane W-A), in two commits:**
+
+**The protocol, written first** (`crates/kaava-ipc/src/binders.rs`, `fixtures/binders_msgs.json`: 10 client and 19 server entries; `tests/binders_contract.rs`, both ways; `server_contract.rs`'s every-variant count includes them).
+- §4's messages are as written. Every variant sits in its own block at the end of its enum.
+- **`BinderRefusal` gains `unknown`** (no binder, or no session, of that id).
+- **`SaveBinder`'s `move` is `take` in Rust,** since `move` is a keyword (`#[serde(rename = "move")]`).
+- **`TabRecord` is unchanged** (no `binder` field). A tab's binder reaches the client through `membership`, restored sessions included. The supervisor keeps it across `save_layout` (Task 1), so a protocol-v1 client's save loses nothing.
+- **Mutants (6, all killed):** `move` sent as `take`; a root's `missing: false` sent; the worktree counts optional (the test first missed it, and was split per field); the refusal words camel-cased; an unknown `via` read as `own`; the fixture left out of the every-variant count.
+
+**The wiring** (`binders/hub.rs`; `server.rs`; `session.rs`).
+- **`FEATURE_BINDERS` is listed last in `features()`,** with `state.db` only.
+- **The hub owns the record's cache, the membership and the watchers.**
+  - One thread, parked on a condition variable while nothing is due, so there is no timer when idle.
+  - A change (a session started or removed, through `SessionManager::binders_on`, a hook called from `start_process` and the removal of an ended session) wakes it for one pass. The pass runs lane W-B's `membership::Index::pass` over every session, restored ones included, and makes rule 4's implicit binders.
+  - Each watcher gets the whole list if it changed, and the entries that changed, one send per 500 ms at most. A new watcher gets the whole state at once.
+- **The requests run on a blocking thread** (each waits on the state thread) and answer their connection only:
+  - `save_binder` checks M12 with membership's `check_save` against the live tabs, then saves through `store::save`;
+  - `set_binder_open` closes after the manager's `flush`, releases the binder's worktree watches and answers `binder_closed`. Opening answers `binder_state`: this connection's `load_state` client's tabs in that binder, and its restored sessions. Nothing is started;
+  - `move_tab` sets rule 1. A move made before the tab has a row is written again after the next `save_layout`, so it outlives a restart;
+  - `forget_binder` is refused while a live session is in the binder;
+  - `watch_worktrees` uses a reader handed in by `Hub::use_worktree_reader` (lane W-B's Task 3). Until one is, it answers an error. A closed binder takes no worktree watch.
+- **Decided while building** (a doubt for the morning):
+  - **an implicit binder's folder is taken without asking** when it is added to a project (`store::save`), since it is nothing but the folder a tab was opened in. Only an explicit binder answers `taken`;
+  - **a session in its implicit binder's own folder reads `via: own`,** not `root`.
+- **Tests (`tests/binders_e2e.rs`, 8, real shells, no Claude, every wait bounded):**
+  - two roots with a tab each, then a third root: one `binders` and no `membership`; a fourth root (another tab's folder): that entry alone;
+  - a shell in `api\.claude\worktrees\kaava-s03` is in Shop `via: worktree`;
+  - a tab moved before its row exists stays after the roots change and after a restart;
+  - close, then reopen: exactly the binder's tabs and restored sessions, and none started;
+  - closing saves the screens first (a tab's output from just before is in its saved screen); a closed binder has 0 worktree watches and refuses a new one;
+  - idle: no pass, no send, at most one wakeup in 3 s (a condition variable may wake once by itself; W2's minute is Task 10's);
+  - a new watcher is sent the whole state at once;
+  - a connection that never watched is sent nothing;
+  - the refusals `taken` (naming the binder), `live_tab` (a folder, and Forget), `unknown` and `missing`;
+  - eight spawns are coalesced to at most one message per 500 ms.
+
+  `server.rs`'s feature-list test gains `binders` (the only existing assertion changed).
+- **Mutants (17, all killed):** the whole membership resent; a closed binder still watched; reopen answering every session; every connection made a watcher; no pace; a 200 ms timer while idle; rule 1 ignored; a move lost at the layout save; no implicit binder; `own` said `root`; binders listed without `state.db`; M12 unchecked; Forget ignoring a live session; a new watcher not sent the state (it survived at first, and the idle test gained the late watcher); an implicit binder's folder answered `taken` (`store.rs`'s new test); the reopened binder's tabs unfiltered; no flush before close.
 
 ### Task 5: The desktop's model
 **Files:** `apps/desktop/src/state/projects.ts` (a project is a binder; implicit ones keyed as today; `ProjectInfo` gains `binder`, `roots`, `explicit`), `state/store.ts`, `state/persist.ts` (PB10's `binders`; an explicit binder's entry moved from `projects` once), `restore.ts` (`planRestore` scoped to one binder's tabs), `main.ts` (`enterProject` → `enterBinder`; the tab's project from `membership` when the feature is listed, else by folder as today), `protocol.ts`; tests.

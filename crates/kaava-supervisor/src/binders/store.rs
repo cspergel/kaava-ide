@@ -199,7 +199,10 @@ fn save_in(tx: &Transaction, req: &SaveRequest, now: i64, probe: &dyn Fn(&str) -
             Probe::Missing => return Ok(Err(Refusal::Missing { path: r.path.clone() })),
         }
         if let Some(by) = owner_of(tx, &r.key)?.filter(|by| Some(by.as_str()) != mine) {
-            if !req.take {
+            // An implicit binder is nothing but the folder it was made for (a tab was opened
+            // there): adding that folder to a project takes it without asking (Task 4).
+            let explicit: bool = tx.query_row("SELECT explicit FROM binders WHERE id = ?1", [&by], |r| r.get(0))?;
+            if !req.take && explicit {
                 return Ok(Err(Refusal::Taken { path: r.path.clone(), by }));
             }
             taken.push((r.clone(), by));
@@ -516,6 +519,21 @@ mod tests {
         assert_eq!(get(&mut db, &shop).unwrap(), None);
         assert_eq!(binder_of(&mut db, UUIDS[1]), Some(notes.clone()));
         assert_eq!(binder_of(&mut db, UUIDS[0]), Some(notes));
+    }
+
+    /// An implicit binder (a folder a tab was opened in) is taken without asking: adding its folder
+    /// to a project moves the folder and its tabs, and the implicit binder goes.
+    #[test]
+    fn an_implicit_binders_folder_is_taken_without_asking() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(dir.path());
+        let notes = implicit(&mut db, r"C:\Notes", &nothing_live).unwrap().unwrap();
+        tab(&mut db, UUIDS[0], "exited", 0, None);
+        set_tab_binder(&mut db, UUIDS[0], Some(&notes)).unwrap();
+        let shop = new(&mut db, &[r"C:\Shop", r"c:\notes"]).unwrap();
+        assert_eq!(keys(&get(&mut db, &shop).unwrap().unwrap()), [r"C:\Shop", r"c:\notes"], "spelled as the request has it");
+        assert_eq!(get(&mut db, &notes).unwrap(), None);
+        assert_eq!(binder_of(&mut db, UUIDS[0]), Some(shop));
     }
 
     #[test]

@@ -2290,6 +2290,8 @@ pub struct SessionManager {
     /// Isolate's latest plan per session (the radar plan, Task 7), and the plans' counter.
     isolate_plans: Mutex<HashMap<SessionId, IsolatePlanned>>,
     isolate_seq: std::sync::atomic::AtomicU64,
+    /// Project binders (their plan, Task 4): told when a session starts or is removed.
+    binders_hook: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
     /// Tests: run between a composer check and its write, `sessions` locked (C1's race test).
     #[cfg(test)]
     between: Mutex<Option<BetweenHook>>,
@@ -2339,6 +2341,7 @@ impl SessionManager {
             policy,
             isolate_plans: Mutex::default(),
             isolate_seq: std::sync::atomic::AtomicU64::new(0),
+            binders_hook: std::sync::OnceLock::new(),
             #[cfg(test)]
             between: Mutex::default(),
         }
@@ -2683,6 +2686,7 @@ impl SessionManager {
                 let mut s = Session::restored(old_info, size.0, size.1);
                 s.store = self.store.clone();
                 self.sessions.lock().unwrap().insert(id, s);
+                self.binders_changed();
                 if let Some(before) = before {
                     store.submit(move |db| log_failure("an undone continue", records::session_reopen_undone(db, &key, &before)));
                 }
@@ -3237,6 +3241,7 @@ impl SessionManager {
                     // successful spawn.
                     let _ = handles.kill();
                 }
+                self.binders_changed();
                 Ok(info)
             }
             Err(e) => {
@@ -3248,6 +3253,7 @@ impl SessionManager {
                 if let (Some(store), Some(key), true) = (&self.store, info.key, forget_row) {
                     store.submit(move |db| log_failure("a session that did not start", records::session_removed(db, &key)));
                 }
+                self.binders_changed();
                 Err(e)
             }
         }
@@ -3778,6 +3784,8 @@ impl SessionManager {
                     if let Some(Session { store: Some(store), info: SessionInfo { key: Some(key), .. }, .. }) = removed {
                         store.submit(move |db| log_failure("a removed session", records::session_removed(db, &key)));
                     }
+                    drop(map);
+                    self.binders_changed();
                     return Ok(());
                 }
             }
@@ -3882,6 +3890,20 @@ impl SessionManager {
             self.sessions.lock().unwrap().values().filter(|s| !s.is_starting() && (restored || s.info.restored.is_none())).map(|s| s.info.clone()).collect();
         v.sort_by_key(|s| s.session_id);
         v
+    }
+
+    // ---- Project binders (their plan, Task 4) ----
+
+    /// `hook` is called (on the thread that changed it, no lock held) each time a session starts
+    /// or is removed: the binders' membership pass is due. Set once.
+    pub fn binders_on(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.binders_hook.set(hook);
+    }
+
+    fn binders_changed(&self) {
+        if let Some(h) = self.binders_hook.get() {
+            h();
+        }
     }
 }
 

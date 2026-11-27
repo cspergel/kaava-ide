@@ -1,0 +1,553 @@
+//! The binders' wiring (docs/plans/2026-11-27-project-binders.md, §4; Task 4): the binders kept in
+//! `state.db` ([`super::store`]), each session's binder ([`super::membership`]), and the
+//! connections that watch them ([`kaava_ipc::FEATURE_BINDERS`]).
+//!
+//! - **One thread, parked while nothing is due:** a change (a session started or removed, a binder
+//!   saved, opened, closed or forgotten, a tab moved) marks the state dirty and wakes it. It runs
+//!   one membership pass over every session, makes the implicit binders rule 4 asks for, and sends
+//!   each watcher the whole binders list if it changed and the membership entries that changed.
+//!   At most one such send every [`PACE`] (2 a second in all); none while nothing changes, and no
+//!   timer then (gate W2).
+//! - **A new watcher** is sent the whole state at once: the binders and every session's entry.
+//! - **Requests** ([`Hub::save`], [`Hub::set_open`], [`Hub::move_tab`], [`Hub::forget`]) run on the
+//!   caller's thread (a blocking one: each waits on the state thread) and answer that connection
+//!   only.
+//! - **Closing** saves the screens first (the caller's flush), then marks the binder closed and
+//!   releases its worktree watches: a closed binder has none (W2).
+//! - **Worktrees** are read by a reader handed in ([`Hub::use_worktree_reader`]: lane W-B's Task 3
+//!   reads them from the repository's own files, no git run). Until one is, `watch_worktrees` says
+//!   so.
+//!
+//! Membership uses the record's own binders and the Claude adapter's worktree folder rule. Nothing
+//! here reads a project's files but [`store::probe`] (is a new folder there?) and each root's
+//! presence when the list is sent (`missing`).
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Condvar, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+use kaava_ipc::{BinderInfo, BinderRefusal, BinderRootInfo, BinderVia, MemberWorktree, MembershipEntry, ServerMsg, SessionId, SessionInfo, TabRecord, WorktreeRepo};
+
+use super::{
+    membership::{self, Facts, Index, Member, Via},
+    record::{Binder, BinderId, Refusal},
+    store::{self, SaveRequest},
+};
+use crate::{agents::claude::worktree::Homes, backlog::Backlog, state::Store};
+
+/// The least time between two sends of a change to the watchers (2 a second in all, §4).
+pub const PACE: Duration = Duration::from_millis(500);
+
+/// Every session the supervisor has, restored ones included (the manager's `list_with_restored`).
+pub type Sessions = Arc<dyn Fn() -> Vec<SessionInfo> + Send + Sync>;
+
+/// Reads the linked worktrees of the repository whose main checkout is the folder given (`None`:
+/// the folder is no repository's main checkout). Lane W-B's Task 3.
+pub type WorktreeReader = Arc<dyn Fn(&str) -> Option<WorktreeRepo> + Send + Sync>;
+
+/// What the hub has done, for tests and gate W2.
+#[derive(Debug, Default)]
+pub struct Counters {
+    /// Membership passes run.
+    pub passes: AtomicU64,
+    /// Messages sent to watchers by the thread (not replies).
+    pub sends: AtomicU64,
+    /// Times the thread woke.
+    pub wakeups: AtomicU64,
+}
+
+/// A binder's worktree watchers.
+type Watched = (BinderId, Vec<Weak<Backlog>>);
+
+/// A session's entry as last sent.
+type Entries = HashMap<SessionId, MembershipEntry>;
+
+#[derive(Default)]
+struct Inner {
+    /// Connections that sent `watch_binders`, and those still to be sent the whole state.
+    watchers: Vec<Weak<Backlog>>,
+    fresh: Vec<Weak<Backlog>>,
+    /// The record, as last read.
+    binders: Vec<Binder>,
+    /// Each tab's own binder (PB3's rule 1), by session key.
+    tab_binders: HashMap<String, BinderId>,
+    /// The tabs moved this run, by session key: written again after each `save_layout`, so a move
+    /// made before the tab had a row outlives a restart.
+    moved: HashMap<String, BinderId>,
+    /// Membership as last computed, and the list as last sent.
+    last: HashMap<SessionId, Member>,
+    entries: Entries,
+    sent_list: Option<Vec<BinderInfo>>,
+    dirty: bool,
+    /// No send before this (the pace).
+    next_send: Option<Instant>,
+    /// `watch_worktrees` watchers, by binder.
+    worktrees: HashMap<BinderId, Vec<Weak<Backlog>>>,
+    stop: bool,
+}
+
+struct Core {
+    store: Arc<Store>,
+    sessions: Sessions,
+    reader: Mutex<Option<WorktreeReader>>,
+    inner: Mutex<Inner>,
+    wake: Condvar,
+    counters: Counters,
+}
+
+/// The binders' hub: one per supervisor, shared by its connections.
+pub struct Hub {
+    core: Arc<Core>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        self.core.inner.lock().unwrap().stop = true;
+        self.core.wake.notify_all();
+        if let Some(t) = self.thread.lock().unwrap().take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn same(a: &Weak<Backlog>, b: &Arc<Backlog>) -> bool {
+    std::ptr::eq(a.as_ptr(), Arc::as_ptr(b))
+}
+
+fn wire_via(v: Via) -> BinderVia {
+    match v {
+        Via::Tab => BinderVia::Tab,
+        Via::Root => BinderVia::Root,
+        Via::Worktree => BinderVia::Worktree,
+        Via::Own => BinderVia::Own,
+    }
+}
+
+/// A refusal as `binder_refused` says it.
+pub fn refused(id: Option<&str>, r: &Refusal) -> ServerMsg {
+    let (reason, path, by) = match r {
+        Refusal::Missing { path } => (BinderRefusal::Missing, Some(path.clone()), None),
+        Refusal::NotAFolder { path } => (BinderRefusal::NotAFolder, Some(path.clone()), None),
+        Refusal::Taken { path, by } => (BinderRefusal::Taken, Some(path.clone()), Some(by.clone())),
+        Refusal::TooMany => (BinderRefusal::TooMany, None, None),
+        Refusal::Empty => (BinderRefusal::Empty, None, None),
+        Refusal::LiveTab { path } => (BinderRefusal::LiveTab, path.clone(), None),
+        Refusal::Unknown => (BinderRefusal::Unknown, None, None),
+    };
+    ServerMsg::BinderRefused { id: id.map(str::to_owned), reason, path, by }
+}
+
+/// The binders as `binders` lists them, each root's presence looked at now.
+fn infos(binders: &[Binder]) -> Vec<BinderInfo> {
+    binders
+        .iter()
+        .map(|b| BinderInfo {
+            id: b.id.clone(),
+            name: b.name.clone(),
+            explicit: b.explicit,
+            open: b.open,
+            position: b.position,
+            roots: b.roots.iter().map(|r| BinderRootInfo { path: r.path.clone(), repo: None, missing: !std::path::Path::new(&r.path).is_dir() }).collect(),
+            last_opened_at: b.last_opened_at.and_then(|t| u64::try_from(t).ok()),
+        })
+        .collect()
+}
+
+fn index(binders: &[Binder]) -> Index {
+    Index::new(binders.iter().map(|b| (b.id.as_str(), b.roots.iter().map(|r| r.path.as_str()))))
+}
+
+impl Core {
+    /// The record and the tabs' own binders, read again.
+    fn reload(&self) {
+        match self.store.exec(|db| Ok((store::list(db)?, store::tab_binders(db)?))) {
+            Ok((binders, tabs)) => {
+                let mut g = self.inner.lock().unwrap();
+                g.binders = binders;
+                g.tab_binders = tabs;
+            }
+            Err(e) => eprintln!("binders: could not read the record: {e:#}"),
+        }
+    }
+
+    fn changed(&self) {
+        self.inner.lock().unwrap().dirty = true;
+        self.wake.notify_all();
+    }
+
+    /// Each session's entry (rule 4's implicit binders made as needed), and the binders after.
+    fn place(&self, sessions: &[SessionInfo]) -> (Vec<(SessionId, Member)>, Vec<Binder>) {
+        let mut made = false;
+        loop {
+            let (binders, tabs, mut last) = {
+                let g = self.inner.lock().unwrap();
+                (g.binders.clone(), g.tab_binders.clone(), g.last.clone())
+            };
+            let ix = index(&binders);
+            let facts: Vec<Facts> = sessions
+                .iter()
+                .map(|s| Facts { session_id: s.session_id, start: s.cwd.as_deref().unwrap_or(""), tab_binder: s.key.as_deref().and_then(|k| tabs.get(k)).map(String::as_str) })
+                .collect();
+            // Rule 4: a binder of its own for each folder no binder holds (once per pass).
+            let own: Vec<String> = facts.iter().filter(|f| !f.start.is_empty()).filter(|f| ix.resolve(f.start, f.tab_binder, &Homes).binder.is_none()).map(|f| f.start.to_owned()).collect();
+            if !own.is_empty() && !made {
+                made = true;
+                let in_use: Vec<String> = last.values().filter_map(|m| m.binder.clone()).collect();
+                let r = self.store.exec(move |db| {
+                    for folder in &own {
+                        let used = |id: &str| in_use.iter().any(|u| u == id);
+                        if let Err(why) = store::implicit(db, folder, &used)? {
+                            eprintln!("binders: no binder for a folder ({why:?})");
+                        }
+                    }
+                    Ok(())
+                });
+                if let Err(e) = r {
+                    eprintln!("binders: could not make implicit binders: {e:#}");
+                }
+                self.reload();
+                continue;
+            }
+            let changed = ix.pass(&facts, &mut last, &Homes);
+            self.inner.lock().unwrap().last = last;
+            return (changed, binders);
+        }
+    }
+
+    /// `m` as a `membership` entry: an implicit binder's own folder reads as `own`.
+    fn entry(id: SessionId, m: &Member, binders: &[Binder]) -> Option<MembershipEntry> {
+        let binder = m.binder.clone()?;
+        let implicit = binders.iter().any(|b| b.id == binder && !b.explicit);
+        let via = if m.via == Via::Root && implicit { BinderVia::Own } else { wire_via(m.via) };
+        Some(MembershipEntry { session_id: id, binder_id: binder, via, worktree: m.worktree.as_ref().map(|w| MemberWorktree { path: w.path.clone(), branch: w.branch.clone() }) })
+    }
+
+    /// One pass: compute, then send what changed to the watchers, and everything to new ones.
+    fn pass(&self) {
+        self.counters.passes.fetch_add(1, Ordering::Relaxed);
+        let sessions = (self.sessions)();
+        let (_, binders) = self.place(&sessions);
+        let mut g = self.inner.lock().unwrap();
+        let mut entries: Entries = HashMap::new();
+        for s in &sessions {
+            if let Some(e) = g.last.get(&s.session_id).and_then(|m| Self::entry(s.session_id, m, &binders)) {
+                entries.insert(s.session_id, e);
+            }
+        }
+        let mut changed: Vec<MembershipEntry> = entries.iter().filter(|(id, e)| g.entries.get(id) != Some(e)).map(|(_, e)| e.clone()).collect();
+        changed.sort_by_key(|e| e.session_id);
+        let list = infos(&binders);
+        let list_changed = g.sent_list.as_ref() != Some(&list);
+        let fresh = std::mem::take(&mut g.fresh);
+        g.watchers.retain(|w| w.strong_count() > 0);
+        let mut sends = 0;
+        for w in g.watchers.iter().filter_map(Weak::upgrade) {
+            if fresh.iter().any(|f| same(f, &w)) {
+                continue;
+            }
+            if list_changed {
+                w.send(ServerMsg::Binders { binders: list.clone() });
+                sends += 1;
+            }
+            if !changed.is_empty() {
+                w.send(ServerMsg::Membership { entries: changed.clone() });
+                sends += 1;
+            }
+        }
+        let mut all: Vec<MembershipEntry> = entries.values().cloned().collect();
+        all.sort_by_key(|e| e.session_id);
+        for w in fresh.iter().filter_map(Weak::upgrade) {
+            w.send(ServerMsg::Binders { binders: list.clone() });
+            w.send(ServerMsg::Membership { entries: all.clone() });
+            sends += 2;
+        }
+        self.counters.sends.fetch_add(sends, Ordering::Relaxed);
+        g.entries = entries;
+        g.sent_list = Some(list);
+    }
+
+    fn run(self: Arc<Self>) {
+        let mut g = self.inner.lock().unwrap();
+        loop {
+            if g.stop {
+                return;
+            }
+            let due = g.dirty || !g.fresh.is_empty();
+            if !due {
+                g = self.wake.wait(g).unwrap();
+                self.counters.wakeups.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            // A new watcher is answered at once; a change waits for the pace.
+            if g.fresh.is_empty()
+                && let Some(t) = g.next_send
+            {
+                let now = Instant::now();
+                if now < t {
+                    g = self.wake.wait_timeout(g, t - now).unwrap().0;
+                    self.counters.wakeups.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+            }
+            let was_dirty = std::mem::replace(&mut g.dirty, false);
+            drop(g);
+            self.pass();
+            g = self.inner.lock().unwrap();
+            if was_dirty {
+                g.next_send = Some(Instant::now() + PACE);
+            }
+        }
+    }
+}
+
+impl Hub {
+    /// The hub over `store`, its sessions from `sessions`. Its thread starts parked.
+    pub fn new(store: Arc<Store>, sessions: Sessions) -> Arc<Self> {
+        let core = Arc::new(Core { store, sessions, reader: Mutex::default(), inner: Mutex::default(), wake: Condvar::new(), counters: Counters::default() });
+        core.reload();
+        let c = Arc::clone(&core);
+        let thread = std::thread::Builder::new().name("kaava-binders".into()).spawn(move || c.run()).ok();
+        Arc::new(Self { core, thread: Mutex::new(thread) })
+    }
+
+    pub fn counters(&self) -> &Counters {
+        &self.core.counters
+    }
+
+    /// Lane W-B's worktree reader (Task 3).
+    pub fn use_worktree_reader(&self, reader: WorktreeReader) {
+        *self.core.reader.lock().unwrap() = Some(reader);
+    }
+
+    /// The sessions changed (one started or was removed): a pass is due.
+    pub fn sessions_changed(&self) {
+        self.core.changed();
+    }
+
+    /// `watch_binders`: the whole state to `backlog` at once, then each change.
+    pub fn watch(&self, backlog: &Arc<Backlog>) {
+        let mut g = self.core.inner.lock().unwrap();
+        if !g.watchers.iter().any(|w| same(w, backlog)) {
+            g.watchers.push(Arc::downgrade(backlog));
+        }
+        g.fresh.push(Arc::downgrade(backlog));
+        drop(g);
+        self.core.wake.notify_all();
+    }
+
+    /// A connection ended: it watches nothing any more.
+    pub fn forget(&self, backlog: &Arc<Backlog>) {
+        let mut g = self.core.inner.lock().unwrap();
+        g.watchers.retain(|w| !same(w, backlog));
+        g.fresh.retain(|w| !same(w, backlog));
+        for list in g.worktrees.values_mut() {
+            list.retain(|w| !same(w, backlog));
+        }
+        g.worktrees.retain(|_, l| !l.is_empty());
+    }
+
+    /// The live sessions, as membership's facts need them.
+    fn live(&self) -> Vec<SessionInfo> {
+        (self.core.sessions)().into_iter().filter(|s| s.alive).collect()
+    }
+
+    /// `save_binder` (§4): checked against the live tabs (a folder removed that a live tab is in
+    /// through it is refused, M12), then kept. The reply for the caller.
+    pub fn save(&self, req: SaveRequest) -> ServerMsg {
+        let live = self.live();
+        let (binders, tabs) = {
+            let g = self.core.inner.lock().unwrap();
+            (g.binders.clone(), g.tab_binders.clone())
+        };
+        let ix = index(&binders);
+        let facts: Vec<Facts> = live
+            .iter()
+            .map(|s| Facts { session_id: s.session_id, start: s.cwd.as_deref().unwrap_or(""), tab_binder: s.key.as_deref().and_then(|k| tabs.get(k)).map(String::as_str) })
+            .collect();
+        let roots: Vec<&str> = req.roots.iter().map(String::as_str).collect();
+        // Membership decides which live tab a removed folder would take out (`move` assumed: a
+        // taken folder is the store's to refuse, naming its binder).
+        if let Err(membership::Refused::LiveTab { path, .. }) = ix.check_save(req.id.as_deref(), &roots, true, &facts, &Homes) {
+            return refused(req.id.as_deref(), &Refusal::LiveTab { path: Some(path) });
+        }
+        let id = req.id.clone();
+        let out = self.core.store.exec(move |db| store::save(db, &req, &store::probe, &|_| false));
+        match out {
+            Ok(Ok(saved)) => {
+                self.core.reload();
+                self.core.changed();
+                ServerMsg::BinderSaved { id: saved }
+            }
+            Ok(Err(why)) => refused(id.as_deref(), &why),
+            Err(e) => ServerMsg::Error { message: format!("save_binder failed: {e:#}") },
+        }
+    }
+
+    /// `set_binder_open` (§2.6). Opening answers the binder's tabs (`client`'s) and restorable
+    /// sessions; closing calls `flush` first (the screens saved), releases its worktree watches and
+    /// answers `binder_closed`.
+    pub fn set_open(&self, id: &str, open: bool, client: &str, flush: impl FnOnce()) -> ServerMsg {
+        if !open {
+            flush();
+        }
+        let key = id.to_owned();
+        match self.core.store.exec(move |db| store::set_open(db, &key, open)) {
+            Ok(Ok(())) => {}
+            Ok(Err(why)) => return refused(Some(id), &why),
+            Err(e) => return ServerMsg::Error { message: format!("set_binder_open failed: {e:#}") },
+        }
+        self.core.reload();
+        self.core.changed();
+        if !open {
+            self.core.inner.lock().unwrap().worktrees.remove(id);
+            return ServerMsg::BinderClosed { id: id.to_owned() };
+        }
+        let sessions = (self.core.sessions)();
+        let (binders, tabs_own) = {
+            let g = self.core.inner.lock().unwrap();
+            (g.binders.clone(), g.tab_binders.clone())
+        };
+        let ix = index(&binders);
+        let mine: Vec<&SessionInfo> = sessions
+            .iter()
+            .filter(|s| ix.resolve(s.cwd.as_deref().unwrap_or(""), s.key.as_deref().and_then(|k| tabs_own.get(k)).map(String::as_str), &Homes).binder.as_deref() == Some(id))
+            .collect();
+        let keys: Vec<String> = mine.iter().filter_map(|s| s.key.clone()).collect();
+        let client = client.to_owned();
+        let tabs: Vec<TabRecord> = match self.core.store.exec(move |db| crate::state::records::load_state(db, &client)) {
+            Ok(st) => st.tabs.into_iter().filter(|t| keys.contains(&t.session_key)).collect(),
+            Err(e) => return ServerMsg::Error { message: format!("set_binder_open failed: {e:#}") },
+        };
+        let restored: Vec<SessionInfo> = mine.into_iter().filter(|s| s.restored.is_some()).cloned().collect();
+        ServerMsg::BinderState { id: id.to_owned(), tabs, sessions: restored }
+    }
+
+    /// `move_tab`: session `session_id`'s tab is in binder `binder` from now on (PB3's rule 1).
+    /// `None` when done (the change goes out as a `membership` entry), else the refusal.
+    pub fn move_tab(&self, session_id: SessionId, binder: &str) -> Option<ServerMsg> {
+        let known = self.core.inner.lock().unwrap().binders.iter().any(|b| b.id == binder);
+        let key = (self.core.sessions)().into_iter().find(|s| s.session_id == session_id).and_then(|s| s.key);
+        let (true, Some(key)) = (known, key) else { return Some(refused(Some(binder), &Refusal::Unknown)) };
+        let (k, b) = (key.clone(), binder.to_owned());
+        if let Err(e) = self.core.store.exec(move |db| store::set_tab_binder(db, &k, Some(&b))) {
+            return Some(ServerMsg::Error { message: format!("move_tab failed: {e:#}") });
+        }
+        // A session with no tab row yet (one not saved by a layout) keeps it here meanwhile.
+        {
+            let mut g = self.core.inner.lock().unwrap();
+            g.tab_binders.insert(key.clone(), binder.to_owned());
+            g.moved.insert(key, binder.to_owned());
+        }
+        self.core.changed();
+        None
+    }
+
+    /// A client saved its tabs (`save_layout`, handed to the state thread just before): the tabs
+    /// moved this run are written again after it, in order, so each has its binder in its row.
+    pub fn tabs_saved(&self) {
+        let moved: Vec<(String, BinderId)> = self.core.inner.lock().unwrap().moved.iter().map(|(k, b)| (k.clone(), b.clone())).collect();
+        if moved.is_empty() {
+            return;
+        }
+        self.core.store.submit(move |db| {
+            for (k, b) in &moved {
+                if let Err(e) = store::set_tab_binder(db, k, Some(b)) {
+                    eprintln!("binders: a moved tab's binder could not be kept: {e:#}");
+                }
+            }
+        });
+    }
+
+    /// `forget_binder`: refused while a live session is in it.
+    pub fn forget_binder(&self, id: &str) -> ServerMsg {
+        let live = self.live();
+        let (binders, tabs) = {
+            let g = self.core.inner.lock().unwrap();
+            (g.binders.clone(), g.tab_binders.clone())
+        };
+        let ix = index(&binders);
+        let in_it: Vec<String> =
+            live.iter().filter(|s| ix.resolve(s.cwd.as_deref().unwrap_or(""), s.key.as_deref().and_then(|k| tabs.get(k)).map(String::as_str), &Homes).binder.as_deref() == Some(id)).filter_map(|s| s.key.clone()).collect();
+        let key = id.to_owned();
+        match self.core.store.exec(move |db| store::forget(db, &key, &in_it)) {
+            Ok(Ok(())) => {
+                self.core.reload();
+                {
+                    let mut g = self.core.inner.lock().unwrap();
+                    g.tab_binders.retain(|_, b| b != id);
+                    g.moved.retain(|_, b| b != id);
+                    g.worktrees.remove(id);
+                }
+                self.core.changed();
+                ServerMsg::BinderForgotten { id: id.to_owned() }
+            }
+            Ok(Err(why)) => refused(Some(id), &why),
+            Err(e) => ServerMsg::Error { message: format!("forget_binder failed: {e:#}") },
+        }
+    }
+
+    /// `watch_worktrees`: binder `id`'s repositories' worktrees, at once (and on each change, when
+    /// the reader's repository watch says so: [`Self::worktrees_changed`]).
+    pub fn watch_worktrees(&self, backlog: &Arc<Backlog>, id: &str) -> ServerMsg {
+        let Some(binder) = self.core.inner.lock().unwrap().binders.iter().find(|b| b.id == id).cloned() else { return refused(Some(id), &Refusal::Unknown) };
+        if !binder.open {
+            // A closed binder has no watch (W2): it is reopened first.
+            return ServerMsg::Error { message: "that project is closed".into() };
+        }
+        let Some(reader) = self.core.reader.lock().unwrap().clone() else { return ServerMsg::Error { message: "worktrees are not read yet".into() } };
+        {
+            let mut g = self.core.inner.lock().unwrap();
+            let list = g.worktrees.entry(id.to_owned()).or_default();
+            if !list.iter().any(|w| same(w, backlog)) {
+                list.push(Arc::downgrade(backlog));
+            }
+        }
+        ServerMsg::Worktrees { binder_id: id.to_owned(), repos: binder.roots.iter().filter_map(|r| reader(&r.path)).collect() }
+    }
+
+    /// `unwatch_worktrees`.
+    pub fn unwatch_worktrees(&self, backlog: &Arc<Backlog>, id: &str) {
+        let mut g = self.core.inner.lock().unwrap();
+        if let Some(list) = g.worktrees.get_mut(id) {
+            list.retain(|w| !same(w, backlog));
+            if list.is_empty() {
+                g.worktrees.remove(id);
+            }
+        }
+    }
+
+    /// How many `watch_worktrees` watches are held, over every binder (gate W2: a closed binder
+    /// holds none).
+    pub fn worktree_watches(&self) -> usize {
+        self.core.inner.lock().unwrap().worktrees.values().map(Vec::len).sum()
+    }
+
+    /// Whether binder `id` has a worktree watch.
+    pub fn watches_worktrees(&self, id: &str) -> bool {
+        self.core.inner.lock().unwrap().worktrees.contains_key(id)
+    }
+
+    /// The worktrees of a repository changed (the reader's watch): every watched binder's list is
+    /// read and sent again.
+    pub fn worktrees_changed(&self) {
+        let Some(reader) = self.core.reader.lock().unwrap().clone() else { return };
+        let (watched, binders): (Vec<Watched>, Vec<Binder>) = {
+            let g = self.core.inner.lock().unwrap();
+            (g.worktrees.iter().map(|(k, v)| (k.clone(), v.clone())).collect(), g.binders.clone())
+        };
+        for (id, list) in watched {
+            let Some(b) = binders.iter().find(|b| b.id == id) else { continue };
+            let msg = ServerMsg::Worktrees { binder_id: id.clone(), repos: b.roots.iter().filter_map(|r| reader(&r.path)).collect() };
+            for w in list.iter().filter_map(Weak::upgrade) {
+                w.send(msg.clone());
+            }
+        }
+    }
+}
