@@ -57,7 +57,7 @@ pub struct Facts {
 /// own checks (a repository, not synced or networked, a short enough root) are `worktree::plan`'s,
 /// mapped by [`refused`].
 pub fn check(f: &Facts) -> Result<(), IsolateRefusal> {
-    if f.program != Program::Claude {
+    if !crate::agents::for_program(f.program).is_some_and(|a| a.caps().isolate) {
         return Err(IsolateRefusal::NotClaude);
     }
     if !f.alive {
