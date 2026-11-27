@@ -64,26 +64,30 @@ describe('the playbooks', () => {
 });
 
 describe('Start', () => {
-  it('offers the five chips and a new tab', async () => {
+  it('offers the five chips, then the planning presets (a project not surveyed: new), and a new tab', async () => {
     const { w, root } = setup();
     w.store.composer.summon();
     const items = await openStart(root);
-    expect(items.map((i) => text(i.querySelector('.lbl')))).toEqual(['Build a feature', 'Fix an issue', 'Refactor', 'Plan & delegate', 'Review & QA', 'Start a new Claude tab for this']);
+    expect(items.map((i) => text(i.querySelector('.lbl')))).toEqual([
+      'Build a feature', 'Fix an issue', 'Refactor', 'Plan & delegate', 'Review & QA',
+      'Map this project', 'Pick up where we left off', 'Plan the next milestone', 'Stabilize',
+      'Start a new Claude tab for this',
+    ]);
   });
 
   it('names each row whole in its title, and brings its own CSS (the rows wrap: start.css)', async () => {
     const { w, root } = setup();
     w.store.composer.summon();
     const items = await openStart(root);
-    expect(items.map((i) => i.title)).toEqual([
+    expect(items.slice(0, 5).map((i) => i.title)).toEqual([
       'Build a feature: Delegate · suits /effort medium',
       'Fix an issue: Plan first · suits /effort high',
       'Refactor: Plan first · suits /effort medium',
       'Plan & delegate: Delegate · suits /effort high',
       'Review & QA: Review · suits /effort low',
-      'Start a new Claude tab for this: sends once it is ready',
     ]);
-    for (const i of items) expect(i.title.endsWith(text(i.querySelector('.hint'))), i.title).toBe(true);
+    expect(items.at(-1)!.title).toBe('Start a new Claude tab for this: sends once it is ready');
+    for (const i of items) expect(i.title, 'its name and its description, whole').toBe(`${text(i.querySelector('.lbl'))}: ${text(i.querySelector('.hint'))}`);
     expect(document.querySelector('style[data-kaava="start"]'), 'adopted, as a lazy chunk must (adopt-css.ts)').not.toBeNull();
     expect(readFileSync(path.join((import.meta as unknown as { dirname: string }).dirname, 'Start.tsx'), 'utf8')).toContain("import css from './start.css?inline';");
   });
@@ -104,6 +108,33 @@ describe('Start', () => {
       for (const c2 of cleanup) c2();
       cleanup = [];
     }
+  });
+
+  // Planning presets for an existing project (main 7b208a3): an existing project with a plan to
+  // import has 11 rows, the most Start holds. Each is named whole; a preset (no words needed) fills
+  // no placeholder and leaves no empty goal, and Send is not refused for it.
+  it('with all 11 rows (an existing project with a plan to import): each named whole; a preset has no placeholder and sends', async () => {
+    const { w, root, sent, field } = setup();
+    const key = w.store.current.peek()!;
+    w.store.plans.connect(() => {}, ['plan', 'plan_survey']);
+    w.store.plans.sync(w.store.projects.value);
+    w.store.plans.take({ type: 'plan_survey', path: w.store.model.get(key)!.folder!, existing: true, history: true, files: [{ path: 'ROADMAP.md', bytes: 900 }, { path: 'CHANGELOG.md', bytes: 4000 }] });
+    w.store.composer.summon();
+    const items = await openStart(root);
+    expect(items.length).toBe(11);
+    expect(items.map((i) => text(i.querySelector('.lbl'))).slice(0, 5)).toEqual(['Map this project', 'Import my existing plan', 'Pick up where we left off', 'Plan the next milestone', 'Stabilize']);
+    for (const i of items) expect(i.title).toBe(`${text(i.querySelector('.lbl'))}: ${text(i.querySelector('.hint'))}`);
+    expect(document.querySelectorAll('[role="menu"][aria-label="Start"] .menu-sep').length, 'the presets, the chips, the new tab').toBe(2);
+    for (let n = 0; n < 5; n++) {
+      // Open from the second on (the first time it is open already).
+      (n === 0 ? items : await openStart(root))[n].click();
+      const v = field().value;
+      expect(PLACEHOLDER.test(v), `${n}: a placeholder in a preset`).toBe(false);
+      expect(v, `${n}: an empty goal`).not.toMatch(/ {2}|‹undefined›/);
+      expect([field().selectionStart, field().selectionEnd], `${n}: the caret at its end`).toEqual([v.length, v.length]);
+      expect(w.store.composer.blocked.value, `${n}: Send refused`).toBeNull();
+    }
+    expect(sent, 'nothing sent by choosing').toEqual([]);
   });
 
   it('refuses to send while the placeholder is there, and sends once typing replaced it', async () => {
@@ -145,7 +176,7 @@ describe('Start', () => {
     const { w, root, sent, field } = setup();
     w.store.composer.summon();
     const items = await openStart(root);
-    items[5].click();
+    items[items.length - 1].click();
     expect(w.actions.spawn.mock.calls, 'a plain Claude tab: no isolation, no flag').toEqual([['claude']]);
     expect(w.store.composer.blocked.value).toBe('The new Claude tab is starting…');
     // Its tab appears (main.ts's `spawned`).

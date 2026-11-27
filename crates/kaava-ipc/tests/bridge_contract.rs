@@ -132,11 +132,13 @@ fn variant(m: &ClientMsg) -> usize {
         M::StartOptions => 85, M::StartSession(_) => 86, M::ResumeSession(_) => 87,
         // Playbooks and their runs (the controller plan, M2.2): every one refused.
         M::Playbooks => 88, M::PlaybookSave { .. } => 89, M::PlaybookDelete { .. } => 90, M::RunCheck { .. } => 91, M::RunStart { .. } => 92, M::RunSpawn { .. } => 93, M::RunSkip { .. } => 94, M::RunRetarget { .. } => 95, M::RunEnd { .. } => 96, M::WatchRuns => 97,
+        // A project folder's planning files (planning presets for an existing project): refused.
+        M::PlanSurvey { .. } => 98,
         // Kaava's conversation picker (the resume-ux lane): refused.
-        M::Conversations { .. } => 98, M::ResumeIn { .. } => 99,
+        M::Conversations { .. } => 99, M::ResumeIn { .. } => 100,
     }
 }
-const VARIANTS: usize = 100;
+const VARIANTS: usize = 101;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {

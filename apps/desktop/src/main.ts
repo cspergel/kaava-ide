@@ -2167,6 +2167,7 @@ function onServer(m: ServerMsg): void {
     case 'plan_version':
     case 'plan_history':
     case 'plan_task_files':
+    case 'plan_survey':
       store.plans.take(m);
       break;
     case 'flushed':

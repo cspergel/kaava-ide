@@ -608,6 +608,7 @@ export function parseServerMsg(text: string): ServerMsg | null {
     case 'plan_version':
     case 'plan_history':
     case 'plan_task_files':
+    case 'plan_survey':
       return parsePlanMsg(m);
     // The radar's actions (FEATURE_INTERRUPT): state/radarActions.ts.
     case 'interrupted':

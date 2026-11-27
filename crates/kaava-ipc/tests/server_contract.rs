@@ -216,6 +216,11 @@ fn server_messages_match_shared_fixture_in_both_directions() {
     for e in plan_m2["server"].as_array().unwrap() {
         covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
     }
+    // So has the planning files survey (tests/plan_survey_contract.rs).
+    let survey: Value = serde_json::from_str(include_str!("../fixtures/plan_survey_msgs.json")).unwrap();
+    for e in survey["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
     // So have the radar's actions (tests/radar_actions_contract.rs).
     let actions: Value = serde_json::from_str(include_str!("../fixtures/radar_actions_msgs.json")).unwrap();
     for e in actions["server"].as_array().unwrap() {

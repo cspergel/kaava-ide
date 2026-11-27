@@ -27,11 +27,16 @@ interface Props {
   actions: Actions;
 }
 
+type PresetsComponent = typeof import('./PlanPresets').PlanPresets;
+const presets = signal<PresetsComponent | null>(null);
+
 /**
- * The current project has no session yet (or its last one was closed). "Resume a conversation…"
- * (Kaava's picker) only when its folder has Claude conversations: asked once each time it shows.
+ * The current project has no session yet (or its last one was closed). Read and found without a
+ * plan, it also offers the planning presets (their own chunk, loaded when first shown); and
+ * "Resume a conversation…" (Kaava's picker) only when its folder has Claude conversations: asked
+ * once each time it shows.
  */
-function Empty({ store, actions }: Props): JSX.Element | null {
+export function Empty({ store, actions }: Props): JSX.Element | null {
   const empty = store.shown.value === null && store.current.value !== null;
   const folder = empty ? (store.model.get(store.current.value!)?.folder ?? null) : null;
   const ok = store.conversationsOk.value;
@@ -39,7 +44,11 @@ function Empty({ store, actions }: Props): JSX.Element | null {
     if (folder && ok) actions.listConversations(folder);
   }, [folder, ok]);
   if (!empty) return null;
-  const project = store.projects.value.find((p) => p.key === store.current.value);
+  const key = store.current.value!;
+  const project = store.projects.value.find((p) => p.key === key);
+  const read = store.plans.byProject.value.get(key);
+  const P = read && !read.plan ? presets.value : null;
+  if (read && !read.plan && !P) void import('./PlanPresets').then((m) => (presets.value = m.PlanPresets));
   const c = store.conversations.value;
   const some = ok && folder !== null && c?.cwd === folder && c.list.length > 0;
   return (
@@ -57,6 +66,7 @@ function Empty({ store, actions }: Props): JSX.Element | null {
           </button>
         )}
       </span>
+      {P && <P store={store} actions={actions} project={key} spawn />}
     </div>
   );
 }

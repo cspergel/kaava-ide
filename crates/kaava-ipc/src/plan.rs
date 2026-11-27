@@ -200,3 +200,23 @@ pub struct TaskFile {
     pub removed: Option<u32>,
     pub commits: u32,
 }
+
+// ---- Planning presets for an existing project (the controller plan, "Decided 2026-11-27 (the
+// user): planning presets for existing projects") ----
+
+/// In `features`: the supervisor understands [`crate::ClientMsg::PlanSurvey`] (answered by
+/// [`crate::ServerMsg::PlanSurvey`]): which common planning files a project folder already has,
+/// read-only, by name and size.
+pub const FEATURE_PLAN_SURVEY: &str = "plan_survey";
+/// The most `docs/plans/*.md` files a survey lists (the newest by name; the rest are counted).
+pub const SURVEY_PLANS_MAX: usize = 12;
+
+/// One planning file a survey found: its path relative to the folder (`/`-separated), its size in
+/// bytes, and for a README the heading of its roadmap section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurveyFile {
+    pub path: String,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+}
