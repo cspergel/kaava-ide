@@ -1,0 +1,45 @@
+{
+  "about": "Pairing a phone (crates/kaava-ipc/src/phone_pair.rs; the phone companion plan, Task 6): the desktop's messages and the supervisor's, and the supervisor's pipe to the bridge (control). tests/phone_pair_contract.rs round-trips each; apps/desktop/src/ui/Phone.test.tsx reads the server ones. The secrets here are made up.",
+  "client": [
+    { "name": "phone_devices", "json": { "type": "phone_devices" } },
+    { "name": "pair_start", "json": { "type": "pair_start" } },
+    { "name": "pair_confirm", "json": { "type": "pair_confirm", "offer_id": "po-0123456789abcdef", "name": "iPhone (Safari)" } },
+    { "name": "pair_cancel", "json": { "type": "pair_cancel", "offer_id": "po-0123456789abcdef" } },
+    { "name": "phone_revoke", "json": { "type": "phone_revoke", "device_id": "ph-0123456789abcdef" } },
+    { "name": "phone_unpair_all", "json": { "type": "phone_unpair_all" } }
+  ],
+  "server": [
+    { "name": "phone_devices", "json": { "type": "phone_devices", "devices": [ { "id": "ph-0123456789abcdef", "name": "iPhone (Safari)", "suite": "x25519", "paired_at": 1764166920000, "last_seen": 1764167000000 }, { "id": "ph-fedcba9876543210", "name": "Pixel", "suite": "p256", "paired_at": 1764166930000 } ] } },
+    { "name": "phone_devices_empty", "json": { "type": "phone_devices", "devices": [] } },
+    { "name": "pair_offer", "json": { "type": "pair_offer", "offer_id": "po-0123456789abcdef", "secret": "pc3hxgTOHIqP9Rw3ZkwZ9A", "code": "ABCDEFGHJK", "expires_at": 1764167040000, "port": 51234 } },
+    { "name": "pair_offer_no_port", "json": { "type": "pair_offer", "offer_id": "po-0123456789abcdef", "secret": "pc3hxgTOHIqP9Rw3ZkwZ9A", "code": "ABCDEFGHJK", "expires_at": 1764167040000, "port": null } },
+    { "name": "pair_pending", "json": { "type": "pair_pending", "offer_id": "po-0123456789abcdef", "sas": "482917", "name": "iPhone (Safari)", "suite": "x25519", "until": 1764167100000 } },
+    { "name": "pair_ended", "json": { "type": "pair_ended", "offer_id": "po-0123456789abcdef", "reason": "paired" } },
+    { "name": "pair_ended_tries", "json": { "type": "pair_ended", "offer_id": "po-0123456789abcdef", "reason": "tries" } },
+    { "name": "pair_refused", "json": { "type": "pair_refused", "reason": "off" } },
+    { "name": "pair_refused_offer", "json": { "type": "pair_refused", "reason": "name", "offer_id": "po-0123456789abcdef" } }
+  ],
+  "control": [
+    { "name": "keys", "to_bridge": true, "json": { "t": "keys", "x25519": "c2VjcmV0LWtleS14MjU1MTktMDEyMzQ1Njc4OWFiY2Q", "p256": "c2VjcmV0LWtleS1wMjU2LTAxMjM0NTY3ODlhYmNkZWZn" } },
+    { "name": "keys_none", "to_bridge": true, "json": { "t": "keys" } },
+    { "name": "devices", "to_bridge": true, "json": { "t": "devices", "devices": [ { "id": "ph-0123456789abcdef", "name": "iPhone (Safari)", "suite": "x25519", "public": "cHVibGljLWtleS0wMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Ng" } ] } },
+    { "name": "pair_start", "to_bridge": true, "json": { "t": "pair_start", "offer_id": "po-0123456789abcdef" } },
+    { "name": "pair_confirm", "to_bridge": true, "json": { "t": "pair_confirm", "offer_id": "po-0123456789abcdef", "device": { "id": "ph-0123456789abcdef", "name": "iPhone (Safari)", "suite": "x25519", "public": "cHVibGljLWtleS0wMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Ng" } } },
+    { "name": "pair_cancel", "to_bridge": true, "json": { "t": "pair_cancel", "offer_id": "po-0123456789abcdef" } },
+    { "name": "keys_made", "to_bridge": false, "json": { "t": "keys_made", "x25519": "c2VjcmV0LWtleS14MjU1MTktMDEyMzQ1Njc4OWFiY2Q", "p256": "c2VjcmV0LWtleS1wMjU2LTAxMjM0NTY3ODlhYmNkZWZn" } },
+    { "name": "offer", "to_bridge": false, "json": { "t": "offer", "offer_id": "po-0123456789abcdef", "secret": "pc3hxgTOHIqP9Rw3ZkwZ9A", "code": "ABCDEFGHJK", "expires_at": 1764167040000 } },
+    { "name": "pending", "to_bridge": false, "json": { "t": "pending", "offer_id": "po-0123456789abcdef", "sas": "482917", "name": "iPhone (Safari)", "suite": "x25519", "public": "cHVibGljLWtleS0wMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Ng", "until": 1764167100000 } },
+    { "name": "ended", "to_bridge": false, "json": { "t": "ended", "offer_id": "po-0123456789abcdef", "reason": "cancelled" } },
+    { "name": "seen", "to_bridge": false, "json": { "t": "seen", "device_id": "ph-0123456789abcdef", "at": 1764167000000 } }
+  ],
+  "phone": [
+    { "name": "pair_wait", "json": { "type": "pair_wait" } },
+    { "name": "paired", "json": { "type": "paired", "device_id": "ph-0123456789abcdef", "pc_name": "DESK" } },
+    { "name": "pair_refused", "json": { "type": "pair_refused", "reason": "expired" } }
+  ],
+  "strict": [
+    { "type": "pair_ended", "offer_id": "po-1", "reason": "maybe" },
+    { "type": "pair_refused", "reason": "later" },
+    { "type": "pair_pending", "offer_id": "po-1", "sas": "482917", "name": "x", "suite": "ed25519", "until": 1 }
+  ]
+}

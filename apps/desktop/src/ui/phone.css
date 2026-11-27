@@ -1,0 +1,24 @@
+/* Customize → Phone (ui/Phone.tsx, its own chunk): the menu's own classes, plus the pairing sheet
+   (the QR, the code, the six digits) and the paired phones. Tokens only; the QR is black on white
+   in either theme, as a scanner needs. */
+.phone { width: 440px; max-height: min(80vh, calc(100vh - var(--pop-y, 8px) - 8px)); overflow-y: auto; }
+.phone .ph-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-3); padding: var(--k-space-2) var(--k-space-5); font-size: var(--k-fs-sm); }
+.phone .ph-row input { flex: 1 1 200px; min-width: 0; }
+.phone .ph-pair { padding-bottom: var(--k-space-3); }
+.phone .ph-qr { display: block; width: 220px; height: 220px; margin: var(--k-space-3) auto; border-radius: var(--k-radius-sm); }
+.phone .ph-code-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--k-space-3); padding: var(--k-space-2) var(--k-space-5); }
+.phone .ph-code-label { font-size: var(--k-fs-sm); color: var(--k-text-secondary); }
+.phone .ph-code { font: var(--k-fw-semibold) var(--k-fs-lg) var(--k-font-mono); letter-spacing: 0.08em; color: var(--k-text-primary); user-select: all; }
+.phone .ph-sas-q { padding: var(--k-space-3) var(--k-space-5); color: var(--k-text-primary); }
+.phone .ph-sas { font-family: var(--k-font-mono); font-size: var(--k-fs-lg); letter-spacing: 0.08em; }
+.phone .ph-said { color: var(--k-text-primary); }
+.phone .ph-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-3); padding: var(--k-space-2) var(--k-space-5); }
+.phone .ph-go, .phone .ph-cancel {
+  min-height: 28px; padding: 0 var(--k-space-5); border-radius: var(--k-radius-md); cursor: pointer; font: inherit;
+  border: 1px solid var(--k-border-default); background: var(--k-surface-2); color: var(--k-text-primary);
+}
+.phone .ph-go { border-color: var(--k-border-accent); background: var(--k-accent-quiet); font-weight: var(--k-fw-semibold); }
+.phone .ph-go:disabled { opacity: 0.55; cursor: default; }
+.phone .ph-device { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-3); padding: var(--k-space-2) var(--k-space-5); }
+.phone .ph-device .lbl { flex: 1 1 auto; color: var(--k-text-primary); }
+.phone .ph-device .hint { font-size: var(--k-fs-xs); color: var(--k-text-muted); }

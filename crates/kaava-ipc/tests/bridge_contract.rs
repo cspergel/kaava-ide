@@ -134,9 +134,11 @@ fn variant(m: &ClientMsg) -> usize {
         M::Playbooks => 88, M::PlaybookSave { .. } => 89, M::PlaybookDelete { .. } => 90, M::RunCheck { .. } => 91, M::RunStart { .. } => 92, M::RunSpawn { .. } => 93, M::RunSkip { .. } => 94, M::RunRetarget { .. } => 95, M::RunEnd { .. } => 96, M::WatchRuns => 97,
         // A project folder's planning files (planning presets for an existing project): refused.
         M::PlanSurvey { .. } => 98,
+        // Pairing and the device list (Task 6): the desktop's alone, every one refused.
+        M::PhoneDevices => 99, M::PairStart => 100, M::PairConfirm { .. } => 101, M::PairCancel { .. } => 102, M::PhoneRevoke { .. } => 103, M::PhoneUnpairAll => 104,
     }
 }
-const VARIANTS: usize = 99;
+const VARIANTS: usize = 105;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {
@@ -172,7 +174,7 @@ fn the_allow_list_holds_every_variant_and_only_the_plans_subset_is_allowed() {
     assert_eq!(named(Rule::Read), reads.map(String::from).into_iter().collect());
     // Start from phone's two (the plan's "Decided 2026-11-27: start from phone"): through the supervisor's own checks.
     assert_eq!(named(Rule::Act), ["review_approve", "interrupt", "set_hold", "compose", "cancel_held", "start_session", "resume_session"].map(String::from).into_iter().collect());
-    for refused in ["hello", "attach", "input", "resize", "focus", "pause", "resume", "spawn", "spawn_isolated", "resume_agent", "resume_check", "reopen", "isolate", "kill", "shutdown", "send_held", "collision_dismiss", "set_setting", "save_layout", "clear_saved", "isolate", "push_key", "secret_set"] {
+    for refused in ["hello", "attach", "input", "resize", "focus", "pause", "resume", "spawn", "spawn_isolated", "resume_agent", "resume_check", "reopen", "isolate", "kill", "shutdown", "send_held", "collision_dismiss", "set_setting", "save_layout", "clear_saved", "isolate", "push_key", "secret_set", "phone_devices", "pair_start", "pair_confirm", "pair_cancel", "phone_revoke", "phone_unpair_all"] {
         assert!(named(Rule::Refused).contains(refused), "{refused}");
     }
 }

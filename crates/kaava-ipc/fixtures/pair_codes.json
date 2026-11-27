@@ -1,0 +1,24 @@
+{
+  "about": "The typed pairing code as each side reads it (crates/kaava-ipc/src/phone_pair.rs normalize_code; apps/phone/src/channel/pairing.ts normalizeCode): Crockford's base 32, case ignored, O read as 0, I and L as 1, spaces and hyphens skipped; null unless exactly 10 characters of the alphabet are left. And the QR's fragment (pairing.ts parseFragment).",
+  "codes": [
+    { "typed": "ABCDE-FGHJK", "code": "ABCDEFGHJK" },
+    { "typed": "abcde fghjk", "code": "ABCDEFGHJK" },
+    { "typed": " 0o1il 23456 ", "code": "0011123456" },
+    { "typed": "ZZZZZZZZZZ", "code": "ZZZZZZZZZZ" },
+    { "typed": "ABCDEFGHJ", "code": null },
+    { "typed": "ABCDEFGHJKM", "code": null },
+    { "typed": "ABCDEFGHJU", "code": null },
+    { "typed": "ABCDE_FGHJ", "code": null },
+    { "typed": "ABCDÉFGHJK", "code": null },
+    { "typed": "", "code": null }
+  ],
+  "fragments": [
+    { "hash": "#pair=v1.pc3hxgTOHIqP9Rw3ZkwZ9A.ts", "secret": "a5cde1c604ce1c8a8ff51c37664c19f4", "hint": "ts" },
+    { "hash": "#pair=v1.pc3hxgTOHIqP9Rw3ZkwZ9A", "secret": "a5cde1c604ce1c8a8ff51c37664c19f4", "hint": null },
+    { "hash": "#pair=v2.pc3hxgTOHIqP9Rw3ZkwZ9A.ts", "secret": null, "hint": null },
+    { "hash": "#pair=v1.pc3hxgTOHIqP9Rw3ZkwZ9.ts", "secret": null, "hint": null },
+    { "hash": "#pair=v1.pc3hxgTOHIqP9Rw3ZkwZ9A+.ts", "secret": null, "hint": null },
+    { "hash": "#other=1", "secret": null, "hint": null },
+    { "hash": "", "secret": null, "hint": null }
+  ]
+}

@@ -294,7 +294,9 @@ struct Shared {
     /// `watch_triggers` connections and their sinks' tokens ([`kaava_ipc::FEATURE_TRIGGERS`]).
     trigger_watch: std::sync::Mutex<Vec<(std::sync::Weak<Backlog>, u64)>>,
     /// `kaava-bridge.exe`, run only while the `phone` setting is `on` (the phone companion plan, Task 5).
-    bridge: crate::bridge_host::BridgeHost,
+    bridge: Arc<crate::bridge_host::BridgeHost>,
+    /// Pairing a phone and the paired devices (phone_pair.rs, Task 6): only with `state.db`.
+    pairing: Option<Arc<crate::phone_pair::Hub>>,
     /// Start from phone (phone_start.rs): the rate limit, the options' watchers, the desktops.
     starts: crate::phone_start::Hub,
 }
@@ -457,13 +459,19 @@ pub async fn serve_with(
         features.push(kaava_ipc::FEATURE_PHONE_START.into());
     }
     // The phone companion's bridge: started now only if Phone was left on (off: nothing at all).
-    let bridge = crate::bridge_host::BridgeHost::new(config.bridge.clone());
+    // Pairing (phone_pair.rs) hears what it says over its pipes, and keeps the devices in state.db.
+    let (bridge_events, events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let bridge = Arc::new(crate::bridge_host::BridgeHost::with_events(config.bridge.clone(), bridge_events));
+    let pairing = manager.store().map(|store| crate::phone_pair::Hub::start(Arc::clone(store), Arc::clone(&bridge), config.bridge.as_ref().map(|b| b.state_dir.clone()), events_rx));
+    if pairing.is_some() {
+        features.push(kaava_ipc::FEATURE_PHONE_PAIR.into());
+    }
     if let Some(store) = manager.store()
         && store.exec(|db| records::load_state(db, "")).is_ok_and(|s| s.settings.get("phone").is_some_and(|v| v == "on"))
     {
         bridge.set_on(true);
     }
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, starts: crate::phone_start::Hub::default() });
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, starts: crate::phone_start::Hub::default() });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -599,6 +607,10 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
         crate::notify::Host::unwatch_triggers(&*conn.shared.manager, t);
     }
     conn.shared.starts.forget(&conn.backlog);
+    // Pairing: its watch goes, and an offer it asked for ends (its secret goes with it).
+    if let Some(p) = &conn.shared.pairing {
+        p.forget(&conn.backlog);
+    }
     conn.backlog.finish(); // the writer sends what is left (control messages), then stops
     drop(conn);
     let _ = writer.await;
@@ -807,6 +819,14 @@ impl Conn {
             // Start from phone (phone_start.rs): its own block. The options to anyone who asks (off:
             // nothing); the two starts from the bridge's role only, through the spawn paths' own checks.
             ClientMsg::StartOptions => self.start_options(),
+            // Pairing a phone and the paired devices (phone_pair.rs, Task 6): the desktop's alone
+            // (the bridge's role was refused each above), only with state.db.
+            ClientMsg::PhoneDevices => self.pairing()?.watch(&self.backlog),
+            ClientMsg::PairStart => self.pairing()?.pair_start(&self.backlog),
+            ClientMsg::PairConfirm { offer_id, name } => self.pairing()?.pair_confirm(&self.backlog, offer_id, name),
+            ClientMsg::PairCancel { offer_id } => self.pairing()?.pair_cancel(&self.backlog, &offer_id),
+            ClientMsg::PhoneRevoke { device_id } => self.pairing()?.revoke(&self.backlog, device_id),
+            ClientMsg::PhoneUnpairAll => self.pairing()?.unpair_all(&self.backlog),
             // Playbooks and their runs (the controller plan, M2.2; FEATURE_PLAYBOOKS; playbooks/):
             // nothing here types. The preview and a step's new tabs read files and start processes:
             // off this thread, a spawn under the spawn guard as every spawn is.
@@ -1328,6 +1348,11 @@ impl Conn {
     }
 
     /// The push channels (only with `state.db`: their settings and keys live there).
+    /// Pairing (phone_pair.rs), only with `state.db`.
+    fn pairing(&self) -> Result<&Arc<crate::phone_pair::Hub>> {
+        self.shared.pairing.as_ref().ok_or_else(|| anyhow!("pairing is not available: the state database is not open"))
+    }
+
     fn push(&self) -> Result<&Arc<crate::notify::Push>> {
         self.shared.push.as_ref().ok_or_else(|| anyhow!("push channels are not available: the state database is not open"))
     }

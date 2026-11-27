@@ -99,6 +99,12 @@
     { "rule": "refused",  "json": {"type": "run_skip", "run_id": "r1", "step": "review"} },
     { "rule": "refused",  "json": {"type": "run_retarget", "run_id": "r1", "from": 3, "to": 5} },
     { "rule": "refused",  "json": {"type": "run_end", "run_id": "r1"} },
-    { "rule": "refused",  "json": {"type": "watch_runs"} }
+    { "rule": "refused",  "json": {"type": "watch_runs"} },
+    { "rule": "refused",  "json": {"type": "phone_devices"} },
+    { "rule": "refused",  "json": {"type": "pair_start"} },
+    { "rule": "refused",  "json": {"type": "pair_confirm", "offer_id": "po-1", "name": "iPhone"} },
+    { "rule": "refused",  "json": {"type": "pair_cancel", "offer_id": "po-1"} },
+    { "rule": "refused",  "json": {"type": "phone_revoke", "device_id": "ph-1"} },
+    { "rule": "refused",  "json": {"type": "phone_unpair_all"} }
   ]
 }

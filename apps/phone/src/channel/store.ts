@@ -1,0 +1,94 @@
+// The phone's pairing, kept (the phone companion plan, §2.10, PH12; Task 6): its device id, its
+// static key (a non-extractable WebCrypto key: IndexedDB keeps the CryptoKey object itself, never
+// its bytes), the PC's public key and name. Nothing else: no workspace, no code, no secret. Unpair
+// on the phone, or a handshake the PC refuses (Revoke), erases it.
+//
+// Task 0's spike: the user's browser says storage "may be cleared". Then this is gone, and the phone
+// pairs again (seconds, with a new code from the PC); the PC lists the old device, to revoke.
+import type { Bytes, KeyPair, Suite } from './noise';
+
+export interface Pairing {
+  v: 1;
+  deviceId: string;
+  suite: Suite;
+  key: KeyPair;
+  pcPublic: Bytes;
+  pcName: string;
+  pairedAt: number;
+}
+
+export interface PairingStore {
+  load(): Promise<Pairing | null>;
+  save(p: Pairing): Promise<void>;
+  clear(): Promise<void>;
+}
+
+const DB = 'kaava-phone';
+const STORE = 'pairing';
+const KEY = 'pc';
+
+function request<T>(r: IDBRequest<T>): Promise<T> {
+  return new Promise((ok, fail) => {
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => fail(r.error);
+  });
+}
+
+function open(idb: IDBFactory): Promise<IDBDatabase> {
+  const r = idb.open(DB, 1);
+  r.onupgradeneeded = () => r.result.createObjectStore(STORE);
+  return request(r);
+}
+
+const valid = (p: unknown): p is Pairing => {
+  const o = p as Partial<Pairing> | null;
+  return !!o && o.v === 1 && typeof o.deviceId === 'string' && (o.suite === 'x25519' || o.suite === 'p256') && o.pcPublic instanceof Uint8Array && !!o.key && o.key.privateKey instanceof CryptoKey;
+};
+
+/** The pairing in this origin's IndexedDB (null if none, or IndexedDB is unavailable). */
+export function indexedDbStore(idb: IDBFactory | undefined = globalThis.indexedDB): PairingStore {
+  const withStore = async <T,>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> => {
+    if (!idb) throw new Error('no IndexedDB');
+    const db = await open(idb);
+    try {
+      return await request(f(db.transaction(STORE, mode).objectStore(STORE)));
+    } finally {
+      db.close();
+    }
+  };
+  return {
+    load: async () => {
+      try {
+        const p = await withStore('readonly', (s) => s.get(KEY));
+        return valid(p) ? p : null;
+      } catch {
+        return null;
+      }
+    },
+    save: async (p) => {
+      await withStore('readwrite', (s) => s.put(p, KEY));
+    },
+    clear: async () => {
+      try {
+        await withStore('readwrite', (s) => s.delete(KEY));
+      } catch {
+        // Nothing kept, nothing to erase.
+      }
+    },
+  };
+}
+
+/** In memory: the tests, and a browser without IndexedDB (then pairing lasts the page). */
+export function memoryStore(): PairingStore & { value: Pairing | null } {
+  const s = {
+    value: null as Pairing | null,
+    load: async () => s.value,
+    save: async (p: Pairing) => {
+      s.value = p;
+    },
+    clear: async () => {
+      s.value = null;
+    },
+  };
+  return s;
+}

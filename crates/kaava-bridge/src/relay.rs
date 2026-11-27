@@ -173,7 +173,14 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::RunPlan { .. }
         | M::Run { .. }
         | M::RunEnded { .. }
-        | M::RunRefused { .. } => false,
+        | M::RunRefused { .. }
+        // Pairing and the device list (Task 6): the desktop's alone, and never asked for by the
+        // role; a pairing secret never reaches a phone this way.
+        | M::PhoneDevices { .. }
+        | M::PairOffer { .. }
+        | M::PairPending { .. }
+        | M::PairEnded { .. }
+        | M::PairRefused { .. } => false,
     }
 }
 

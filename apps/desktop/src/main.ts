@@ -1550,6 +1550,7 @@ function onState(m: StateMsg): void {
   }
   // The recent folders are the supervisor's from now on (or once it has what was just sent).
   phoneStartLink.allowed.value = m.settings.phone_start === 'on';
+  phoneStartLink.phoneOn.value = m.settings.phone === 'on';
   const recent = m.settings.recent_folders ?? move.settings.find(([k]) => k === 'recent_folders')?.[1];
   if (recent !== undefined) {
     keptRecent = recent;
@@ -1843,6 +1844,7 @@ function onServer(m: ServerMsg): void {
       if (features.includes('agents')) send({ type: 'agents' });
       pushLink.on = features.includes('push');
       phoneStartLink.on = features.includes(FEATURE_PHONE_START);
+      phoneStartLink.pairOn = features.includes('phone_pair');
       store.isolation.value = features.includes(FEATURE_WORKTREE);
       reviewFeatures();
       repoWatch.reset(features.includes(FEATURE_REPO));
@@ -2114,7 +2116,7 @@ async function connect(via: Via): Promise<void> {
       const m = parseServerMsg(ev.data);
       if (m) onServer(m);
       // Project binders' messages are the chunk's (FEATURE_BINDERS; binders/proto.ts checks them).
-      else if (!bindersChunk?.take(ev.data) && !profilesLink.take?.(ev.data) && !pushLink.take?.(ev.data)) console.warn('ignoring a malformed control message');
+      else if (!bindersChunk?.take(ev.data) && !profilesLink.take?.(ev.data) && !pushLink.take?.(ev.data) && !phoneStartLink.take?.(ev.data)) console.warn('ignoring a malformed control message');
       return;
     }
     // The payload is a view into the frame: no copy, no per-byte work. Frames for a session with
@@ -2385,6 +2387,7 @@ actions.peek = peekUi;
   profilesLink.send = (m) => send(m as unknown as ClientMsg);
   pushLink.send = profilesLink.send;
   phoneStartLink.send = (key, value) => send(msg.setSetting(key, value));
+  phoneStartLink.raw = profilesLink.send;
   timelineLink.theme = props.theme;
   timelineLink.avoid = avoid;
   const layer = document.createElement('div');

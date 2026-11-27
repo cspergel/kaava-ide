@@ -26,10 +26,12 @@ describe('the phone app, built', () => {
     expect(overBudget({ ...m, chunks: { ...m.chunks, X: BUDGETS.chunk + 1 } })).toEqual([`X ${((BUDGETS.chunk + 1) / 1000).toFixed(2)} KB > ${(BUDGETS.chunk / 1000).toFixed(2)} KB`]);
   });
 
-  it('loads the review and Peek views, and the start sheet, only when opened', () => {
-    expect(Object.keys(m.chunks).sort()).toEqual(['PeekPanel', 'ReviewPanel', 'StartSheet']);
+  it('loads the review and Peek views, the start sheet, the pairing screen, the scanner and its decoder only when opened', () => {
+    expect(Object.keys(m.chunks).sort()).toEqual(['PairScreen', 'PeekPanel', 'QrScan', 'ReviewPanel', 'StartSheet', 'decode']);
     const first = ['index', ...m.statics.index].flatMap((c) => m.modules[c]);
-    for (const lazy of ['apps/desktop/src/state/review.ts', 'apps/desktop/src/ui/PeekScreen.ts', 'apps/phone/src/ui/ReviewPanel.tsx', 'apps/phone/src/ui/PeekPanel.tsx', 'apps/phone/src/ui/StartSheet.tsx']) expect(first).not.toContain(lazy);
+    for (const lazy of ['apps/desktop/src/state/review.ts', 'apps/desktop/src/ui/PeekScreen.ts', 'apps/phone/src/ui/ReviewPanel.tsx', 'apps/phone/src/ui/PeekPanel.tsx', 'apps/phone/src/ui/StartSheet.tsx', 'apps/phone/src/ui/PairScreen.tsx', 'apps/phone/src/ui/QrScan.tsx', 'apps/phone/src/qr/decode.ts']) expect(first).not.toContain(lazy);
+    // The channel itself is in the first screen: a kept pairing connects at once.
+    expect(first).toContain('apps/phone/src/channel/noise.ts');
   });
 
   it("runs the desktop's own modules, from where they live, and one copy of Preact and signals", () => {
@@ -53,8 +55,16 @@ describe('no network but the bridge (this origin)', () => {
     expect(CSP.match(/https?:|wss?:|\*/g)).toBeNull();
   });
 
-  it('the app code opens no connection of any kind: no fetch, XHR, socket, event source or beacon', () => {
-    for (const [f, js] of appJs()) expect([f, js.match(/\bfetch\(|XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts|RTCPeerConnection/g)]).toEqual([f, null]);
+  it("the app code opens one connection, the channel's WebSocket to this origin's /channel, and nothing else: no fetch, XHR, event source or beacon", () => {
+    const sockets: string[] = [];
+    for (const [f, js] of appJs()) {
+      expect([f, js.match(/\bfetch\(|XMLHttpRequest|EventSource|sendBeacon|importScripts|RTCPeerConnection/g)]).toEqual([f, null]);
+      for (const _ of js.matchAll(/new WebSocket\(/g)) sockets.push(f);
+      // Its URL is built from this page's own location (channel/link.ts channelUrl), never a literal.
+      if (js.includes('new WebSocket(')) expect(js).toMatch(/\/channel`/);
+    }
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]).toMatch(/^assets\/index-/);
   });
 
   it("names no other origin anywhere in the built files (but Preact's XML namespaces, which are names, not requests)", () => {

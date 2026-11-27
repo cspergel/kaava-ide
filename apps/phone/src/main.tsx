@@ -1,12 +1,16 @@
-// The phone app's entry (the phone companion plan, Task 8). The channel (Task 6) is not built yet,
-// so the app opens on the last workspace it kept (CP12's Minimal summary), said to be unconnected;
-// the dev page (dev.html) drives the same views through an in-memory channel.
+// The phone app's entry (the phone companion plan, Tasks 8 and 6). It opens on the last workspace it
+// kept (CP12's Minimal summary), then pairs or connects (channel/run.ts): the QR's link pairs at
+// once, a kept pairing connects with its key, and with neither the pairing screen asks for the
+// typed code or a scan. The dev page (dev.html) drives the same views through an in-memory channel.
 //
-// No network here: the app opens no connection of its own (the real channel will be the bridge's,
-// on this same origin; the page's Content-Security-Policy allows nothing else, vite.config.ts).
+// Its only network is the bridge's channel on this same origin (`/channel`, channel/link.ts): the
+// page's Content-Security-Policy allows nothing else (vite.config.ts).
 import { render } from 'preact';
 import '../../../docs/design/tokens.css';
 import './styles.css';
+import { browserSocket } from './channel/link';
+import { createLink } from './channel/run';
+import { indexedDbStore } from './channel/store';
 import { createPhone, documentVisibility } from './phone';
 import { loadSummary, type KeyValue } from './summary';
 import { App } from './ui/App';
@@ -21,7 +25,20 @@ function storage(): KeyValue | null {
 
 const kept = storage();
 const phone = createPhone({ storage: kept, visibility: documentVisibility(document) });
-render(<App phone={phone} summary={kept ? loadSummary(kept) : null} />, document.getElementById('app')!);
+const link = createLink(phone, {
+  open: browserSocket(location),
+  store: indexedDbStore(),
+  userAgent: navigator.userAgent,
+  fragment: { read: () => location.hash, clear: () => history.replaceState(null, '', location.pathname + location.search) },
+  hidden: () => document.visibilityState === 'hidden',
+  onVisible: (fn) => {
+    document.addEventListener('visibilitychange', fn);
+    return () => document.removeEventListener('visibilitychange', fn);
+  },
+});
+const camera = !!navigator.mediaDevices?.getUserMedia;
+render(<App phone={phone} summary={kept ? loadSummary(kept) : null} link={link} camera={camera} />, document.getElementById('app')!);
+void link.start();
 
 // The service worker caches the app shell (public/sw.js), so the installed app opens while the PC
 // can't be reached. Only in a secure context (Tailscale Serve's https), where it is allowed.

@@ -32,6 +32,19 @@ tokio-tungstenite.workspace = true
 hyper = { version = "1", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 http-body-util = "0.1"
+# The phone's channel (the plan's CP4, Task 6): Noise through `snow` (Apache-2.0 or MIT), with
+# RustCrypto's AES-GCM, SHA-256, curve25519-dalek and P-256 (Task 0's fallback for a browser
+# without X25519) and the OS's random numbers. Not its `std` feature: that would bring ring and
+# BLAKE2, which nothing here uses. ChaCha20-Poly1305 is compiled but never chosen: snow 0.10.0
+# imports the AEAD traits only with it, so AES-GCM alone does not build.
+snow = { version = "=0.10.0", default-features = false, features = ["use-aes-gcm", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-p256", "use-getrandom"] }
+# The pairing PSK and the SAS (§2.2), and a P-256 private key's check, from the crates snow uses.
+hkdf = "0.12"
+sha2 = "0.10"
+p256 = { version = "0.13", default-features = false, features = ["arithmetic"] }
+getrandom = { version = "0.3", features = ["std"] }
+zeroize = "1"
+base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 # The suspend and resume notices (PowerRegisterSuspendResumeNotification): a callback, no thread.
