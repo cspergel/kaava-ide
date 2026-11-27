@@ -21,7 +21,9 @@
 //       project row in turn, into --shots DIR). Every case also counts the DOM (K6) and reads the
 //       window's size.
 //   node ui-perf.mjs bundle <distdir> [--out F --bin L --round N]   K7: the assets' sizes (raw, gzip)
-//   node ui-perf.mjs echo <bench output> [--out F --bin L --round N] K8: the echo bench's percentiles
+//   node ui-perf.mjs echo <bench output> [--out F --bin L --round N] [--supervisor-log F]
+//       K8: the echo bench's percentiles; with a --peek run, A8's frames a second per peek and (from
+//       the scratch supervisor's stderr, KAAVA_PEEK_STATS=1) the frame under the session lock
 //   node ui-perf.mjs guard <guard.tsv> --out F [--run run.json] [--max-front-ms 200] [--attempt N --retries N]
 //       the foreground guard's verdict on one run (ui-perf-lib guardRun), written to F and into
 //       run.json (when the driver wrote one) as `guard`; prints it with what to do next
@@ -33,10 +35,10 @@
 //   drive's startup case (Phase 1's E4) takes --launched-at <Unix ms>: the launch, as ui-perf.ps1
 //       timed it
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { G7_ORDERS, K4_LOAD, K4_ORDER, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePortOwners, startupMs, startupParts, summarize, supervisorOpenMs, switchRate } from './ui-perf-lib.mjs';
+import { G7_ORDERS, K4_LOAD, K4_ORDER, SPY_CASES, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, latencyFrom, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePeek, parsePortOwners, probePair, probeRecord, startupMs, startupParts, summarize, supervisorOpenMs, switchRate } from './ui-perf-lib.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const [cmd, ...rest] = process.argv.slice(2);
@@ -225,6 +227,25 @@ async function waitTabs(page, n, ms = 60_000) {
   }
   throw new Error(`the page shows fewer than ${n} tabs after ${ms} ms`);
 }
+
+/** Polls `expr` in the page until `ok(value)`, at most `ms`; the last value (checked by the caller). */
+async function waitFor(page, expr, ok, ms) {
+  const end = Date.now() + ms;
+  let v = await page.evaluate(expr);
+  while (!ok(v) && Date.now() < end) {
+    await sleep(500);
+    v = await page.evaluate(expr);
+  }
+  return v;
+}
+
+/** What the Spy cases' loads put on screen (SPY_CASES). */
+const SHOWN_FACTS = `(() => ({
+  banners: document.querySelectorAll('.coll').length,
+  collisionTabs: [...document.querySelectorAll('#tabs button.tab')].filter((b) => /Collision/.test(b.textContent)).length,
+  usageMeter: document.querySelector('[data-opens="usage"] .t')?.textContent ?? null,
+  tabStates: [...document.querySelectorAll('#tabs button.tab')].map((b) => b.dataset.state ?? ''),
+}))()`;
 
 async function domCount(page) {
   const { root } = await page.call('DOM.getDocument', { depth: -1, pierce: true });
@@ -474,6 +495,90 @@ async function drive(kase, out, f) {
     M[`K5.${kase}.stateChangesPerSecond`] = +(states / elapsed).toFixed(2);
     M[`K5.${kase}.projects`] = result.rows;
     result.tabStates = await page.evaluate(`[...document.querySelectorAll('#tabs button.tab')].map((b) => b.dataset.state ?? '')`);
+  } else if (kase === 'radarlag' || kase === 'usagelag') {
+    // The latency probes, on a load whose own lines change nothing watched (radarlag: edits' load,
+    // each stand-in on files of its own, no banner; usagelag: spy's, no usage records). The harness
+    // writes a line into a stand-in's lead transcript (probeRecord) and the page notes, a frame
+    // after each change, the wall clock and what it watches (WATCH): the tabs saying Collision, or
+    // the usage meter's words. ms from the write to the first change (latencyFrom), each probe.
+    const claude = f['claude-dir'];
+    if (!claude) throw new Error(`${kase} needs --claude-dir (the stand-ins' Claude folder)`);
+    const projects = path.join(claude, 'projects');
+    const listing = () => readdirSync(projects).map((name) => ({ name, files: readdirSync(path.join(projects, name)) }));
+    let pair = null;
+    for (const end = Date.now() + 60_000; Date.now() < end && !(pair = probePair(listing())); ) await sleep(1000);
+    if (!pair) throw new Error(`no two stand-ins' transcripts in one folder of ${projects}`);
+    const lead = (name) => path.join(projects, pair.folder, name);
+    const first = (name) => JSON.parse(readFileSync(lead(name), 'utf8').split('\n')[0]);
+    const [A, B] = [first(pair.a), first(pair.b)].map((r) => ({ conv: r.sessionId, cwd: r.cwd }));
+    const watch = kase === 'radarlag' ? `document.querySelectorAll('#tabs button.tab[data-collision]').length` : `document.querySelector('[data-opens="usage"] .t')?.textContent ?? null`;
+    await page.evaluate(`(() => {
+      const w = { events: [], last: undefined };
+      window.__uiPerfWatch = w;
+      const look = () => { const v = ${watch}; if (v !== w.last) { w.last = v; requestAnimationFrame(() => w.events.push({ t: Date.now(), v })); } };
+      look();
+      new MutationObserver(look).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['data-collision'] });
+      return 1;
+    })()`);
+    const events = () => page.evaluate('window.__uiPerfWatch.events');
+    const until = async (t0, ok, ms) => {
+      for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
+        const lag = latencyFrom(await events(), t0, ok);
+        if (lag !== null) return lag;
+      }
+      return null;
+    };
+    const probes = Number(f.probes ?? 5);
+    const tag = (k, n) => Number(f.round ?? 1) * 1000 + k * 10 + n;
+    result.probes = [];
+    await sleep(5000);
+    if (kase === 'radarlag') {
+      // X3: session A edits a new file of its worktree (written: an untracked file is dirty, so the
+      // radar keeps it); 3 s later B edits it: from B's line to the tabs saying Collision. Then the
+      // file goes (clean again): from its delete to the tabs no longer saying it.
+      for (let k = 0; k < probes; k++) {
+        const file = path.join(A.cwd, 'probe', `p${f.round ?? 1}-${k}.ts`);
+        mkdirSync(path.dirname(file), { recursive: true });
+        appendFileSync(lead(pair.a), probeRecord('edit', { ...A, file, tag: tag(k, 1) }) + '\n');
+        writeFileSync(file, `// probe ${k}\n`);
+        appendFileSync(lead(pair.a), probeRecord('result', { ...A, tag: tag(k, 1) }) + '\n');
+        await sleep(3000);
+        const before = (await page.evaluate(watch)) ?? 0;
+        const t0 = Date.now();
+        appendFileSync(lead(pair.b), probeRecord('edit', { ...B, file, tag: tag(k, 2) }) + '\n');
+        appendFileSync(file, '// and B\n');
+        appendFileSync(lead(pair.b), probeRecord('result', { ...B, tag: tag(k, 2) }) + '\n');
+        const bannerMs = await until(t0, (v) => v > before, 10_000);
+        await sleep(2000);
+        const up = (await page.evaluate(watch)) ?? 0;
+        const t1 = Date.now();
+        unlinkSync(file);
+        const clearMs = await until(t1, (v) => v < up, 15_000);
+        result.probes.push({ file, before, up, bannerMs, clearMs });
+        (M['X3.bannerMs'] ??= []).push(bannerMs ?? Number.NaN);
+        (M['X3.clearMs'] ??= []).push(clearMs ?? Number.NaN);
+        await sleep(3000);
+      }
+    } else {
+      // U7: a usage line in a linked tab's transcript (the Spy's tail hands it over), then one in
+      // another terminal's (the projects watch, 2 s coalescing): from the line to the meter's words
+      // changing.
+      const other = path.join(projects, 'C--other-probe');
+      mkdirSync(other, { recursive: true });
+      const otherFile = path.join(other, `00000000-0000-4000-8000-${String(Number(f.round ?? 1)).padStart(12, '0')}.jsonl`);
+      for (let k = 0; k < probes; k++) {
+        for (const [name, file, who] of [['linkedMs', lead(pair.a), A], ['otherMs', otherFile, { conv: '00000000-0000-4000-8000-0000000000ff', cwd: 'C:\\other\\probe' }]]) {
+          const before = await page.evaluate(watch);
+          const t0 = Date.now();
+          appendFileSync(file, probeRecord('usage', { ...who, tag: tag(k, name === 'linkedMs' ? 1 : 2), tokens: 200_000 }) + '\n');
+          const ms = await until(t0, (v) => v !== before, 10_000);
+          result.probes.push({ name, before, ms });
+          (M[`U7.${name}`] ??= []).push(ms ?? Number.NaN);
+          await sleep(4000);
+        }
+      }
+    }
+    result.watched = await events();
   } else if (kase === 'idle') {
     // Focused: the window is never brought to the front (the user works in other windows on this
     // PC, and their keys would land in it); CDP's focus emulation makes the page focused instead,
@@ -543,7 +648,7 @@ async function drive(kase, out, f) {
       await shot('look-light-customize');
     }
     result.rows = rows;
-  } else if (kase === 'whole' || kase === 'typical' || kase === 'signals' || kase === 'spy' || kase in SPLIT_CASES || kase === 'floodone') {
+  } else if (kase === 'whole' || kase === 'typical' || kase === 'signals' || kase in SPY_CASES || kase in SPLIT_CASES || kase === 'floodone') {
     if (kase === 'floodone') {
       // The split gate's one-tab case for splitf's sessions: the flood shown alone.
       await page.evaluate(`document.querySelectorAll('#tabs button.tab')[8].click(); 1`);
@@ -581,10 +686,12 @@ async function drive(kase, out, f) {
       M[`K3.${kase}`] = shows.length > 0 ? Math.max(...shows.map((s) => s.ms)) : Number.NaN;
       await sleep(Number(f['split-settle'] ?? 10) * 1000);
     }
-    const marks0 = kase === 'signals' || kase === 'spy' ? await page.evaluate(MARK_COUNTS) : null;
-    // spy: how often a rail card changed its size over the sample (each change moves every card
-    // under it, so the rail is laid out and repainted whole), from a ResizeObserver on the cards.
-    if (kase === 'spy') await page.evaluate(CARD_RESIZES);
+    // collide: the banners up before the sample (the load's first pass makes them within seconds).
+    if (kase === 'collide') result.bannersBefore = await waitFor(page, `document.querySelectorAll('.coll').length`, (n) => n > 0, 60_000);
+    const marks0 = kase === 'signals' || kase in SPY_CASES ? await page.evaluate(MARK_COUNTS) : null;
+    // The Spy's cases: how often a rail card changed its size over the sample (each change moves
+    // every card under it, so the rail is laid out and repainted whole), from a ResizeObserver on the cards.
+    if (kase in SPY_CASES) await page.evaluate(CARD_RESIZES);
     // --profile FILE: the page's JavaScript CPU profile over the sample (a .cpuprofile, for DevTools).
     if (f.profile) {
       await page.call('Profiler.enable');
@@ -608,7 +715,7 @@ async function drive(kase, out, f) {
       result.processCpuPct = Object.fromEntries(Object.keys(t1).map((k) => [k, +((100 * (t1[k] - (t0[k] ?? 0))) / elapsed).toFixed(2)]));
       const sum = +Object.values(result.processCpuPct).reduce((a, x) => a + x, 0).toFixed(2);
       if (kase === 'signals') M['K1s.uiCdp'] = sum;
-      else if (kase === 'spy') M['A1.uiCdp'] = sum;
+      else if (kase in SPY_CASES) M[`${SPY_CASES[kase]}.uiCdp`] = sum;
       else if (kase === 'whole') M['K1.uiCdp'] = sum;
       else if (kase in SPLIT_CASES || kase === 'floodone') M[`${kase}.uiCdp`] = sum;
       else M['K9.uiCdp'] = sum;
@@ -628,15 +735,22 @@ async function drive(kase, out, f) {
       M['K1s.rendersPerSecond'] = +(((marks1['kaava:render'] ?? 0) - (marks0['kaava:render'] ?? 0)) / seconds).toFixed(2);
       result.working = await page.evaluate(`document.querySelectorAll('#tabs button.tab[data-state="working"]').length`);
       result.claudeTabs = await page.evaluate(`[...document.querySelectorAll('#tabs button.tab .label')].filter((l) => /Claude/.test(l.textContent)).length`);
-    } else if (kase === 'spy') {
+    } else if (kase in SPY_CASES) {
       // The Spy's A1: signals' load with each stand-in writing a Claude Code's files, the supervisor
       // spying on all 8 (each with 2 subagents). Compare with signals' K1s, the same load unspied.
+      // The same measures for the loads on top of it (SPY_CASES): the radar's (X1, and its
+      // comparison X1e), the forecaster's (U1) and the review's (V1).
+      const g = SPY_CASES[kase];
       const marks1 = await page.evaluate(MARK_COUNTS);
-      M['A1.ui'] = ui?.cpuPct;
-      M['A1.supervisor'] = sup?.cpuPct;
-      M['A1.rendersPerSecond'] = +(((marks1['kaava:render'] ?? 0) - (marks0['kaava:render'] ?? 0)) / seconds).toFixed(2);
+      M[`${g}.ui`] = ui?.cpuPct;
+      M[`${g}.supervisor`] = sup?.cpuPct;
+      M[`${g}.rendersPerSecond`] = +(((marks1['kaava:render'] ?? 0) - (marks0['kaava:render'] ?? 0)) / seconds).toFixed(2);
       result.children = await page.evaluate(`document.querySelectorAll('.kids li').length`);
       result.cardResizesPerSecond = +((await page.evaluate('window.__uiPerfCardResizes?.n ?? null')) / seconds).toFixed(2);
+      // What the load put on screen: the collision banners (and the tabs that say Collision), the
+      // usage meter's text, the tabs shown Working and idle.
+      Object.assign(result, await page.evaluate(SHOWN_FACTS));
+      M[`${g}.banners`] = result.banners;
     } else if (kase in SPLIT_CASES || kase === 'floodone') {
       M[`${kase}.ui`] = ui?.cpuPct;
       M[`${kase}.supervisor`] = sup?.cpuPct;
@@ -723,7 +837,12 @@ else if (cmd === 'bundle' || cmd === 'echo') {
     const echo = parseEcho(readFileSync(f._[0], 'utf8'));
     const measures = {};
     for (const e of echo) for (const p of ['p50', 'p95', 'p99']) measures[`K8.echo.${e.name}.${p}`] = e[p];
-    r = { echo, measures };
+    // --peek runs (the echopeek case): gate A8's frames a second per peek, and the frame under the
+    // session lock from the scratch supervisor's stderr (--supervisor-log).
+    const peek = parsePeek(readFileSync(f._[0], 'utf8'), f['supervisor-log'] && existsSync(f['supervisor-log']) ? readFileSync(f['supervisor-log'], 'utf8') : '');
+    if (peek.client) measures['A8.peekFpsEach'] = peek.client.framesPerSecondEach;
+    if (peek.lock) Object.assign(measures, { 'A8.lockP50Ms': peek.lock.p50Ms, 'A8.lockP99Ms': peek.lock.p99Ms, 'A8.lockMaxMs': peek.lock.maxMs });
+    r = { echo, peek, measures };
   }
   const run = { case: cmd, bin: f.bin ?? 'bin', round: Number(f.round ?? 1), at: new Date().toISOString(), ...r };
   if (f.out) writeFileSync(f.out, JSON.stringify(run, null, 2));
