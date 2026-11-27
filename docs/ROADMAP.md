@@ -113,7 +113,8 @@ Built on main, before their gates and hands-on rounds. Each plan's "As built" no
 - **The quiet measuring round:** each plan's baseline and gates (the Spy's Task 13 remainder, the review plan's V1–V12, the radar's X1–X10, the forecaster's U1–U12, the controller's C1–C10), on a quiet PC, serialized.
 - **Review cards: the local OS notification** (Task 9). It needs a crate decision: `tauri-plugin-notification` or the `windows` crate's WinRT bindings, measured first.
 - **Collision radar: Isolate's rungs 1–2** (Claude moves itself; end, then resume in its own worktree). They need the recording **H-X1** (about 8 real prompts in the excluded test folders).
-- **Master controller, M2 and M3,** as scoped in its plan. M2 is detailed after H-M1.
+- **Master controller, M2** (detailed 2026-11-27, before H-M1; the points that wait on H-M1 are marked in the plan): multi-step playbooks on the composer, where every step is a click (the plan preview, a one-line run strip, a compact Strategy Studio with Steps · Text); "new isolated session" steps through the radar's Isolate; the Build Map's timeline with the plan file's history; richer task evidence; Kaava's own `docs/plans/*.md` as a plan source; the permission mode shown, never switched. Gates C11–C20, about 12.5 agent hours in three lanes. Its 16 questions are for the user.
+- **Master controller, M3,** as scoped in its plan.
 - **Project binders** (see Phase 1's "R: project model").
 - **Multi-provider adapters** (the next section).
 - **Launch prep:** parked.
