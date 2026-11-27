@@ -21,6 +21,8 @@ pub mod instance;
 // Push channels and the trigger feed (the phone companion plan, Part 1).
 pub mod notify;
 pub mod peek;
+// Playbooks and their runs (the controller plan, M2.1-M2.3).
+pub mod playbooks;
 // Starting a session from the phone (the phone companion plan, "Decided 2026-11-27: start from phone").
 pub mod phone_start;
 // The Build Map's plan files watched (the controller plan, M1.5).

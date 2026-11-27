@@ -617,7 +617,14 @@ impl Bench {
                     // Start from phone (the phone companion plan).
                     | ServerMsg::StartOptions(_)
                     | ServerMsg::PhoneStarted { .. }
-                    | ServerMsg::StartRefused { .. } => {}
+                    | ServerMsg::StartRefused { .. }
+                    // Playbooks and their runs (the controller plan, M2.2).
+                    | ServerMsg::Playbooks { .. }
+                    | ServerMsg::PlaybookRefused { .. }
+                    | ServerMsg::RunPlan { .. }
+                    | ServerMsg::Run { .. }
+                    | ServerMsg::RunEnded { .. }
+                    | ServerMsg::RunRefused { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

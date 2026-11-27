@@ -165,7 +165,14 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::ProfileFolderMade { .. }
         | M::Agents { .. }
         | M::PushChannels { .. }
-        | M::PushRefused { .. } => false,
+        | M::PushRefused { .. }
+        // Playbooks and their runs (the controller plan, M2.2): the PC's alone for now.
+        | M::Playbooks { .. }
+        | M::PlaybookRefused { .. }
+        | M::RunPlan { .. }
+        | M::Run { .. }
+        | M::RunEnded { .. }
+        | M::RunRefused { .. } => false,
     }
 }
 

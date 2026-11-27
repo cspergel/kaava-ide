@@ -130,9 +130,11 @@ fn variant(m: &ClientMsg) -> usize {
         // The Build Map's timeline, a task's files and its source (the controller plan, M2.6-M2.8).
         M::PlanHistory { .. } => 82, M::PlanTaskFiles { .. } => 83, M::SetPlanSource { .. } => 84,
         M::StartOptions => 85, M::StartSession(_) => 86, M::ResumeSession(_) => 87,
+        // Playbooks and their runs (the controller plan, M2.2): every one refused.
+        M::Playbooks => 88, M::PlaybookSave { .. } => 89, M::PlaybookDelete { .. } => 90, M::RunCheck { .. } => 91, M::RunStart { .. } => 92, M::RunSpawn { .. } => 93, M::RunSkip { .. } => 94, M::RunRetarget { .. } => 95, M::RunEnd { .. } => 96, M::WatchRuns => 97,
     }
 }
-const VARIANTS: usize = 88;
+const VARIANTS: usize = 98;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {

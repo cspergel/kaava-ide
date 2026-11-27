@@ -1,0 +1,463 @@
+//! The playbook format, `kaava.playbook/1` (the controller plan, M2.1): pure, one parser, in the
+//! supervisor. A playbook is 1-6 steps; each step a recipient (`to`), a Mode, an Opus effort hint,
+//! a "ready when" condition and a text (with `{goal}`).
+//!
+//! **Checked whole:** unknown fields are ignored; anything else wrong (the JSON, a field's type, an
+//! unknown `to` or `when`, a cap passed, a step named before it is defined) refuses the playbook
+//! whole, with the line it is on. Nothing is half-taken.
+//!
+//! **Substitutions:** `{goal}` (the preview's goal), put in once: the goal's own text is never read
+//! for another (`str::replace` scans the step's text only); `{branch:<id>}` (an isolated step's
+//! worktree branch), put in once its tab is started. Nothing else.
+
+use kaava_ipc::playbooks::{Effort, MAX_GOAL, MAX_PLAYBOOK_BYTES, MAX_PLAYBOOK_NAME, MAX_RUN_NEW_TABS, MAX_STEP_RECIPIENTS, MAX_STEP_TEXT, MAX_STEPS, PLAYBOOK_SCHEMA, PlaybookStep, StepMode};
+use serde::Deserialize;
+
+/// The longest step id (its compose id is `run-<12>-<id>`: well inside the composer's 64).
+pub const MAX_STEP_ID: usize = 16;
+/// The most plan tasks a `tasks:` condition names.
+pub const MAX_TASKS: usize = 20;
+/// The longest plan task id a `tasks:` condition names.
+pub const MAX_TASK_ID: usize = 32;
+
+/// A step's recipient (MC14).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum To {
+    /// The project's Claude tab with the lowest chip.
+    Lead,
+    /// The tabs an earlier step used.
+    Step(String),
+    /// A tab the user picks in the preview.
+    Pick,
+    /// `count` new Claude tabs (MC7's path), each isolated (`claude --worktree <name>`, MC15) or not.
+    New { count: u8, isolated: bool },
+}
+
+/// A step's "ready when" (MC12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum When {
+    Now,
+    Finished(String),
+    Approved(String),
+    Tasks(Vec<String>),
+}
+
+/// One checked step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub id: String,
+    pub to: To,
+    pub mode: StepMode,
+    pub effort: Effort,
+    pub when: When,
+    pub text: String,
+    /// The folder its new tabs start in (absent: the project's).
+    pub root: Option<String>,
+    /// The launch profile its new tabs start with (absent: the project's default).
+    pub profile: Option<String>,
+}
+
+/// A checked playbook.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Playbook {
+    pub name: String,
+    pub steps: Vec<Step>,
+}
+
+/// Why a playbook was refused: where (1-based), when it is the text, and what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormatError {
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+    pub message: String,
+}
+
+impl std::fmt::Display for FormatError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.line {
+            Some(l) => write!(f, "line {l}: {}", self.message),
+            None => f.write_str(&self.message),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RawPlaybook {
+    schema: String,
+    name: String,
+    steps: Vec<RawStep>,
+}
+
+#[derive(Deserialize)]
+struct RawStep {
+    id: String,
+    to: String,
+    mode: StepMode,
+    effort: String,
+    when: String,
+    text: String,
+    #[serde(default)]
+    count: Option<u8>,
+    #[serde(default)]
+    root: Option<String>,
+    #[serde(default)]
+    profile: Option<String>,
+}
+
+impl To {
+    /// The word the format uses for it.
+    pub fn word(&self) -> String {
+        match self {
+            To::Lead => "lead".into(),
+            To::Step(id) => format!("step:{id}"),
+            To::Pick => "pick".into(),
+            To::New { isolated: false, .. } => "new".into(),
+            To::New { isolated: true, .. } => "new_isolated".into(),
+        }
+    }
+}
+
+impl When {
+    /// The word the format uses for it.
+    pub fn word(&self) -> String {
+        match self {
+            When::Now => "now".into(),
+            When::Finished(id) => format!("finished:{id}"),
+            When::Approved(id) => format!("approved:{id}"),
+            When::Tasks(ids) => format!("tasks:{}", ids.join(",")),
+        }
+    }
+
+    /// The step it waits on, if any.
+    pub fn step(&self) -> Option<&str> {
+        match self {
+            When::Finished(id) | When::Approved(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
+/// The step as the wire lists it.
+pub fn wire_step(s: &Step) -> PlaybookStep {
+    let count = match s.to {
+        To::New { count, .. } => Some(count),
+        _ => None,
+    };
+    PlaybookStep { id: s.id.clone(), to: s.to.word(), mode: s.mode, effort: s.effort, when: s.when.word(), text: s.text.clone(), count, root: s.root.clone(), profile: s.profile.clone() }
+}
+
+fn effort(word: &str) -> Option<Effort> {
+    Some(match word {
+        "low" => Effort::Low,
+        "medium" => Effort::Medium,
+        "high" => Effort::High,
+        "max" => Effort::Max,
+        _ => return None,
+    })
+}
+
+fn step_id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_STEP_ID && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && id.as_bytes()[0].is_ascii_lowercase()
+}
+
+fn task_id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_TASK_ID && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// The 1-based line of the first `needle` in `text` at or after byte `from` (`None`: not found).
+fn line_of(text: &str, needle: &str, from: usize) -> Option<(u32, usize)> {
+    let at = text.get(from..)?.find(needle)? + from;
+    Some((text[..at].matches('\n').count() as u32 + 1, at))
+}
+
+/// Parses and checks playbook `text` (see the module docs).
+pub fn parse(text: &str) -> Result<Playbook, FormatError> {
+    let bad = |line: Option<u32>, message: String| FormatError { line, column: None, message };
+    if text.len() > MAX_PLAYBOOK_BYTES {
+        return Err(bad(None, format!("the playbook is {} bytes; at most {MAX_PLAYBOOK_BYTES}", text.len())));
+    }
+    let raw: RawPlaybook = serde_json::from_str(text).map_err(|e| FormatError { line: u32::try_from(e.line()).ok().filter(|&l| l > 0), column: u32::try_from(e.column()).ok().filter(|&c| c > 0), message: e.to_string() })?;
+    let top = |needle: &str| line_of(text, needle, 0).map(|(l, _)| l);
+    if raw.schema != PLAYBOOK_SCHEMA {
+        return Err(bad(top("\"schema\""), format!("schema must be {PLAYBOOK_SCHEMA:?}, not {:?}", raw.schema)));
+    }
+    let name = raw.name.trim().to_owned();
+    if name.is_empty() || name.chars().count() > MAX_PLAYBOOK_NAME || name.chars().any(char::is_control) {
+        return Err(bad(top("\"name\""), format!("the name must be 1 to {MAX_PLAYBOOK_NAME} characters, with no control character")));
+    }
+    if raw.steps.is_empty() || raw.steps.len() > MAX_STEPS {
+        return Err(bad(top("\"steps\""), format!("a playbook has 1 to {MAX_STEPS} steps, not {}", raw.steps.len())));
+    }
+    let mut steps: Vec<Step> = Vec::with_capacity(raw.steps.len());
+    let mut new_tabs = 0usize;
+    // Where each step's text starts (its id's string), so an error names its line.
+    let mut cursor = 0usize;
+    for (i, r) in raw.steps.into_iter().enumerate() {
+        let here = line_of(text, &format!("\"{}\"", r.id), cursor).or_else(|| line_of(text, "\"id\"", cursor));
+        if let Some((_, at)) = here {
+            cursor = at + 1;
+        }
+        let line = here.map(|(l, _)| l);
+        let ctx = |what: String| bad(line, format!("step {} ({:?}): {what}", i + 1, r.id));
+        if !step_id_ok(&r.id) {
+            return Err(ctx(format!("an id is 1 to {MAX_STEP_ID} of a-z 0-9 _, starting with a letter")));
+        }
+        if steps.iter().any(|s| s.id == r.id) {
+            return Err(ctx("another step has this id".into()));
+        }
+        let earlier = |id: &str| steps.iter().any(|s| s.id == id);
+        let isolated = r.to == "new_isolated";
+        let to = match r.to.as_str() {
+            "lead" => To::Lead,
+            "pick" => To::Pick,
+            "new" | "new_isolated" => {
+                let count = r.count.unwrap_or(1);
+                if count == 0 || usize::from(count) > MAX_STEP_RECIPIENTS {
+                    return Err(ctx(format!("count is 1 to {MAX_STEP_RECIPIENTS}, not {count}")));
+                }
+                new_tabs += usize::from(count);
+                To::New { count, isolated }
+            }
+            other => match other.strip_prefix("step:") {
+                Some(id) if earlier(id) => To::Step(id.to_owned()),
+                Some(id) => return Err(ctx(format!("to names step {id:?}, which is not an earlier step"))),
+                None => return Err(ctx(format!("unknown to {other:?}: lead, step:<id>, pick, new or new_isolated"))),
+            },
+        };
+        if r.count.is_some() && !matches!(to, To::New { .. }) {
+            return Err(ctx("count is only for new and new_isolated".into()));
+        }
+        let Some(effort) = effort(&r.effort) else { return Err(ctx(format!("unknown effort {:?}: low, medium, high or max", r.effort))) };
+        let when = match r.when.split_once(':') {
+            None if r.when == "now" => When::Now,
+            Some(("finished", id)) if earlier(id) => When::Finished(id.to_owned()),
+            Some(("approved", id)) if earlier(id) => When::Approved(id.to_owned()),
+            Some(("finished" | "approved", id)) => return Err(ctx(format!("when names step {id:?}, which is not an earlier step"))),
+            Some(("tasks", ids)) => {
+                let ids: Vec<String> = ids.split(',').map(|t| t.trim().to_owned()).collect();
+                if ids.len() > MAX_TASKS || !ids.iter().all(|t| task_id_ok(t)) {
+                    return Err(ctx(format!("tasks: names 1 to {MAX_TASKS} plan task ids, each 1 to {MAX_TASK_ID} of A-Z a-z 0-9 . _ -")));
+                }
+                When::Tasks(ids)
+            }
+            _ => return Err(ctx(format!("unknown when {:?}: now, finished:<id>, approved:<id> or tasks:<id>,…", r.when))),
+        };
+        let n = r.text.chars().count();
+        if r.text.trim().is_empty() || n > MAX_STEP_TEXT {
+            return Err(ctx(format!("a text is 1 to {MAX_STEP_TEXT} characters, not {n}")));
+        }
+        // The composer's own rule (one rule, in one place): no control character but tabs and newlines.
+        crate::compose::paste(&r.text).map_err(ctx)?;
+        if let Some(root) = &r.root
+            && (root.trim().is_empty() || root.chars().count() > 260 || !std::path::Path::new(root).is_absolute() || !matches!(to, To::New { .. }))
+        {
+            return Err(ctx("root is an absolute folder of 260 characters at most, for new tabs only".into()));
+        }
+        if let Some(p) = &r.profile
+            && (p.is_empty() || p.len() > 64 || !matches!(to, To::New { .. }))
+        {
+            return Err(ctx("profile is a launch profile's id, for new tabs only".into()));
+        }
+        steps.push(Step { id: r.id, to, mode: r.mode, effort, when, text: r.text, root: r.root, profile: r.profile });
+    }
+    if new_tabs > MAX_RUN_NEW_TABS {
+        return Err(bad(top("\"steps\""), format!("the steps start {new_tabs} new tabs; a run starts {MAX_RUN_NEW_TABS} at most")));
+    }
+    Ok(Playbook { name, steps })
+}
+
+/// Step text `text` with `{goal}` put in, once: the goal's own text is never read for another.
+pub fn with_goal(text: &str, goal: &str) -> String {
+    text.replace("{goal}", goal)
+}
+
+/// Text `text` with `{branch:<id>}` put in for each step whose branch is known.
+pub fn with_branches(text: &str, branch_of: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("{branch:") {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        match tail.find('}').map(|end| (&tail[8..end], end)) {
+            Some((id, end)) if step_id_ok(id) => {
+                match branch_of(id) {
+                    Some(b) => out.push_str(&b),
+                    None => out.push_str(&tail[..=end]),
+                }
+                rest = &tail[end + 1..];
+            }
+            _ => {
+                out.push_str("{branch:");
+                rest = &tail[8..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A goal's checks: 0 to [`MAX_GOAL`] characters, no control character but newlines and tabs.
+pub fn goal_ok(goal: &str) -> Result<(), String> {
+    if goal.chars().count() > MAX_GOAL {
+        return Err(format!("a goal is {MAX_GOAL} characters at most"));
+    }
+    if goal.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')) {
+        return Err("a goal holds no control character".into());
+    }
+    Ok(())
+}
+
+/// The built-in playbooks (the plan's table; drafts until H-M1 settles their words, [H-M1]): their
+/// ids and text. Read-only; Studio duplicates them.
+pub const BUILTINS: &[(&str, &str)] = &[
+    (
+        "builtin:build-feature",
+        r#"{"schema": "kaava.playbook/1", "name": "Build a feature", "steps": [
+  {"id": "plan", "to": "lead", "mode": "plan", "effort": "high", "when": "now",
+   "text": "Plan {goal} as phases and tasks in docs/BUILD-PLAN.md, then wait for my go-ahead."},
+  {"id": "build", "to": "step:plan", "mode": "delegate", "effort": "medium", "when": "finished:plan",
+   "text": "Start phase 1 with subagents, and keep docs/BUILD-PLAN.md current."},
+  {"id": "review", "to": "new", "mode": "review", "effort": "low", "when": "approved:build",
+   "text": "Review the changes for {goal} for correctness, security and tests. Don't edit."}
+]}"#,
+    ),
+    (
+        "builtin:fix-issue",
+        r#"{"schema": "kaava.playbook/1", "name": "Fix an issue", "steps": [
+  {"id": "repro", "to": "lead", "mode": "plan", "effort": "high", "when": "now",
+   "text": "Reproduce {goal} with a failing test, then stop."},
+  {"id": "fix", "to": "step:repro", "mode": "ask", "effort": "medium", "when": "finished:repro",
+   "text": "Fix it; show the test passing."}
+]}"#,
+    ),
+    (
+        "builtin:review-qa",
+        r#"{"schema": "kaava.playbook/1", "name": "Review & QA, three lenses", "steps": [
+  {"id": "correctness", "to": "new", "mode": "review", "effort": "low", "when": "now",
+   "text": "Review {goal} for correctness. Don't edit."},
+  {"id": "security", "to": "new", "mode": "review", "effort": "low", "when": "now",
+   "text": "Review {goal} for security. Don't edit."},
+  {"id": "tests", "to": "new", "mode": "review", "effort": "low", "when": "now",
+   "text": "Review {goal}'s tests: what is missing or weak. Don't edit."}
+]}"#,
+    ),
+];
+
+/// Built-in `id`'s playbook.
+pub fn builtin(id: &str) -> Option<Playbook> {
+    BUILTINS.iter().find(|(i, _)| *i == id).map(|(_, t)| parse(t).expect("a built-in playbook parses"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(step: &str) -> String {
+        format!(r#"{{"schema": "kaava.playbook/1", "name": "P", "steps": [{step}]}}"#)
+    }
+
+    const PLAN: &str = r#"{"id": "plan", "to": "lead", "mode": "plan", "effort": "high", "when": "now", "text": "Plan {goal}."}"#;
+
+    #[test]
+    fn the_built_ins_parse_and_say_what_the_plan_says() {
+        let b = builtin("builtin:build-feature").unwrap();
+        assert_eq!(b.name, "Build a feature");
+        assert_eq!(b.steps.iter().map(|s| (s.id.as_str(), s.to.word(), s.when.word())).collect::<Vec<_>>(), [("plan", "lead".into(), "now".into()), ("build", "step:plan".into(), "finished:plan".into()), ("review", "new".into(), "approved:build".into())]);
+        assert_eq!(builtin("builtin:fix-issue").unwrap().steps.len(), 2);
+        let qa = builtin("builtin:review-qa").unwrap();
+        assert!(qa.steps.iter().all(|s| s.mode == StepMode::Review && s.when == When::Now && s.to == To::New { count: 1, isolated: false }));
+        // No built-in uses `tasks:` until H-M1 shows leads keep the plan current (Q3).
+        assert!(BUILTINS.iter().all(|(_, t)| !t.contains("tasks:")));
+        assert!(builtin("builtin:nothing").is_none());
+    }
+
+    #[test]
+    fn an_unknown_to_or_when_refuses_the_playbook_whole_with_its_line() {
+        let text = "{\"schema\": \"kaava.playbook/1\", \"name\": \"P\", \"steps\": [\n".to_owned() + PLAN + ",\n" + r#"{"id": "two", "to": "everyone", "mode": "ask", "effort": "low", "when": "now", "text": "hi"}"# + "\n]}";
+        let e = parse(&text).unwrap_err();
+        assert_eq!(e.line, Some(3), "{e}");
+        assert!(e.message.contains("unknown to \"everyone\""), "{e}");
+        let e = parse(&one(r#"{"id": "a", "to": "lead", "mode": "ask", "effort": "low", "when": "later", "text": "hi"}"#)).unwrap_err();
+        assert!(e.message.contains("unknown when"), "{e}");
+        // A step named before it is defined, or not at all.
+        let e = parse(&one(r#"{"id": "a", "to": "step:a", "mode": "ask", "effort": "low", "when": "now", "text": "hi"}"#)).unwrap_err();
+        assert!(e.message.contains("not an earlier step"), "{e}");
+        let e = parse(&one(r#"{"id": "a", "to": "lead", "mode": "ask", "effort": "low", "when": "finished:b", "text": "hi"}"#)).unwrap_err();
+        assert!(e.message.contains("not an earlier step"), "{e}");
+        // An unknown effort, mode or schema; bad JSON with its line and column.
+        assert!(parse(&one(r#"{"id": "a", "to": "lead", "mode": "ask", "effort": "huge", "when": "now", "text": "hi"}"#)).is_err());
+        assert!(parse(&one(r#"{"id": "a", "to": "lead", "mode": "shout", "effort": "low", "when": "now", "text": "hi"}"#)).is_err());
+        assert!(parse(&one(PLAN).replace("playbook/1", "playbook/2")).is_err());
+        let e = parse("{\n  \"schema\": \"kaava.playbook/1\",\n  \"name\": \"P\"\n  \"steps\": []}").unwrap_err();
+        assert_eq!((e.line, e.column.is_some()), (Some(4), true), "{e}");
+        // Unknown fields are ignored.
+        assert!(parse(&one(&PLAN.replace("\"text\"", "\"colour\": \"gold\", \"text\""))).is_ok());
+    }
+
+    #[test]
+    fn the_caps_hold_at_their_boundaries() {
+        let step = |id: usize| format!(r#"{{"id": "s{id}", "to": "lead", "mode": "ask", "effort": "low", "when": "now", "text": "hi"}}"#);
+        let steps = |n: usize| (0..n).map(step).collect::<Vec<_>>().join(",");
+        assert_eq!(parse(&one(&steps(MAX_STEPS))).unwrap().steps.len(), MAX_STEPS);
+        assert!(parse(&one(&steps(MAX_STEPS + 1))).is_err(), "7 steps");
+        assert!(parse(r#"{"schema": "kaava.playbook/1", "name": "P", "steps": []}"#).is_err(), "no step");
+        // A text of 4 000 characters, and one more.
+        let text = |n: usize| one(&format!(r#"{{"id": "a", "to": "lead", "mode": "ask", "effort": "low", "when": "now", "text": "{}"}}"#, "é".repeat(n)));
+        assert!(parse(&text(MAX_STEP_TEXT)).is_ok());
+        assert!(parse(&text(MAX_STEP_TEXT + 1)).is_err(), "a text over the cap kept");
+        // 4 new tabs in a run, and 5.
+        let new = |count: u8| one(&format!(r#"{{"id": "a", "to": "new_isolated", "count": {count}, "mode": "review", "effort": "low", "when": "now", "text": "hi"}}"#));
+        assert!(matches!(parse(&new(4)).unwrap().steps[0].to, To::New { count: 4, isolated: true }));
+        assert!(parse(&new(5)).is_err());
+        assert!(parse(&new(0)).is_err());
+        let two = one(&format!("{},{}", r#"{"id": "a", "to": "new", "count": 3, "mode": "review", "effort": "low", "when": "now", "text": "hi"}"#, r#"{"id": "b", "to": "new", "count": 2, "mode": "review", "effort": "low", "when": "now", "text": "hi"}"#));
+        assert!(parse(&two).unwrap_err().message.contains("5 new tabs"));
+        // Ids: 16 of a-z 0-9 _, and 17; a repeat.
+        let id = |id: &str| one(&format!(r#"{{"id": "{id}", "to": "lead", "mode": "ask", "effort": "low", "when": "now", "text": "hi"}}"#));
+        assert!(parse(&id(&"a".repeat(MAX_STEP_ID))).is_ok());
+        assert!(parse(&id(&"a".repeat(MAX_STEP_ID + 1))).is_err());
+        assert!(parse(&id("Plan")).is_err() && parse(&id("1a")).is_err() && parse(&id("a-b")).is_err());
+        assert!(parse(&one(&format!("{PLAN},{PLAN}"))).unwrap_err().message.contains("another step"));
+        // The composer's rule on control characters; a count on a step to an existing tab.
+        assert!(parse(&one(r#"{"id": "a", "to": "lead", "mode": "ask", "effort": "low", "when": "now", "text": "hi\u0007"}"#)).is_err());
+        assert!(parse(&one(r#"{"id": "a", "to": "lead", "count": 1, "mode": "ask", "effort": "low", "when": "now", "text": "hi"}"#)).is_err());
+        // tasks: ids.
+        assert_eq!(parse(&one(r#"{"id": "a", "to": "lead", "mode": "ask", "effort": "low", "when": "tasks:1.1, 2.3", "text": "hi"}"#)).unwrap().steps[0].when, When::Tasks(vec!["1.1".into(), "2.3".into()]));
+        assert!(parse(&one(r#"{"id": "a", "to": "lead", "mode": "ask", "effort": "low", "when": "tasks:", "text": "hi"}"#)).is_err());
+    }
+
+    #[test]
+    fn the_goal_is_put_in_once_never_again_inside_itself() {
+        assert_eq!(with_goal("Plan {goal}, then {goal}.", "offline reading"), "Plan offline reading, then offline reading.");
+        assert_eq!(with_goal("Plan {goal}.", "my {goal} here"), "Plan my {goal} here.", "the goal's own text read for another");
+        assert_eq!(with_goal("No goal.", "x"), "No goal.");
+        assert_eq!(with_branches("Merge {branch:fix} into {branch:other} and {branch:", |id| (id == "fix").then(|| "worktree-kaava-r01-fix".into())), "Merge worktree-kaava-r01-fix into {branch:other} and {branch:");
+        assert!(goal_ok(&"g".repeat(MAX_GOAL)).is_ok());
+        assert!(goal_ok(&"g".repeat(MAX_GOAL + 1)).is_err());
+        assert!(goal_ok("a\u{1b}b").is_err());
+    }
+
+    /// A cut-and-flip pass over a built-in: never a panic, and whatever parses holds every cap.
+    #[test]
+    fn a_broken_playbook_never_panics_and_never_passes_a_cap() {
+        let base = BUILTINS[0].1.as_bytes();
+        let mut seed = 0x2545_f491u32;
+        for cut in 0..base.len() {
+            let _ = std::str::from_utf8(&base[..cut]).map(parse);
+        }
+        for _ in 0..2000 {
+            let mut b = base.to_vec();
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let i = seed as usize % b.len();
+            b[i] = (seed >> 8) as u8;
+            if let Ok(t) = std::str::from_utf8(&b)
+                && let Ok(p) = parse(t)
+            {
+                assert!(!p.steps.is_empty() && p.steps.len() <= MAX_STEPS);
+                assert!(p.steps.iter().all(|s| step_id_ok(&s.id) && s.text.chars().count() <= MAX_STEP_TEXT));
+            }
+        }
+    }
+}

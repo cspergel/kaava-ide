@@ -1010,7 +1010,12 @@ pub struct SpyHub {
     /// Each Claude tab's Claude folder and process start (Unix ms), from its spawn.
     tabs: Mutex<HashMap<SessionId, (PathBuf, Option<u64>)>>,
     on_change: Mutex<Option<ChangeHook>>,
+    /// Told each tab's state as published (the playbook runner's children and permission mode).
+    on_state: Mutex<Option<StateHook>>,
 }
+
+/// What [`SpyHub::on_state`] is told: a tab and its state as published.
+pub type StateHook = Arc<dyn Fn(SessionId, &SpyState) + Send + Sync>;
 
 impl SpyHub {
     pub fn new() -> Arc<Self> {
@@ -1021,7 +1026,7 @@ impl SpyHub {
                     h.publish(id, state);
                 }
             }));
-            SpyHub { watch, last: Mutex::default(), listeners: Mutex::default(), tabs: Mutex::default(), on_change: Mutex::default() }
+            SpyHub { watch, last: Mutex::default(), listeners: Mutex::default(), tabs: Mutex::default(), on_change: Mutex::default(), on_state: Mutex::default() }
         })
     }
 
@@ -1079,7 +1084,16 @@ impl SpyHub {
         *self.on_change.lock().unwrap() = Some(hook);
     }
 
+    /// From now on, `hook` is told each tab's state as it is published (the playbook runner's).
+    pub fn on_state(&self, hook: StateHook) {
+        *self.on_state.lock().unwrap() = Some(hook);
+    }
+
     fn publish(&self, id: SessionId, state: SpyState) {
+        let hook = self.on_state.lock().unwrap().clone();
+        if let Some(h) = hook {
+            h(id, &state);
+        }
         self.last.lock().unwrap().insert(id, state.clone());
         {
             let mut listeners = self.listeners.lock().unwrap();

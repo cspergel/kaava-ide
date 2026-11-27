@@ -177,9 +177,11 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
         // The Build Map's timeline, evidence and sources, and the shown permission mode (the
         // controller plan, M2.6-M2.9).
         .chain([kaava_ipc::FEATURE_PLAN_HISTORY, kaava_ipc::FEATURE_PLAN_FILES, kaava_ipc::FEATURE_PLAN_SOURCE, kaava_ipc::FEATURE_PERMISSION_MODE])
+        // Playbooks and their runs (the controller plan, M2.2).
+        .chain([kaava_ipc::FEATURE_PLAYBOOKS])
         // Project binders are rows in `state.db` too (their plan, PB6), and so are launch profiles
-        // and the key store (the adapters plan, Task B3).
-        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES)))
+        // and the key store (the adapters plan, Task B3), and playbooks and runs (MC19).
+        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PLAYBOOKS)))
         .map(String::from)
         .collect()
 }
@@ -429,6 +431,13 @@ pub async fn serve_with(
     let reviews = review_hub(&manager);
     let timeline = timeline_hub(&manager, &repos);
     let plans = crate::plan_watch::PlanHub::new(manager.store().cloned(), Arc::new(crate::plan_watch::Git));
+    // The playbook runner's `tasks:` condition (the controller plan, M2.2): each plan read, weakly.
+    let runs = Arc::downgrade(manager.runs());
+    plans.on_plan(Arc::new(move |key: &str, msg: &ServerMsg| {
+        if let Some(r) = runs.upgrade() {
+            r.plan(key, msg);
+        }
+    }));
     let binders = binders_hub(&manager, &repos);
     if let (Some(hook), Some(hub)) = (&config.binders_hub, &binders) {
         *hook.lock().unwrap() = Some(Arc::clone(hub));
@@ -796,6 +805,64 @@ impl Conn {
             // Start from phone (phone_start.rs): its own block. The options to anyone who asks (off:
             // nothing); the two starts from the bridge's role only, through the spawn paths' own checks.
             ClientMsg::StartOptions => self.start_options(),
+            // Playbooks and their runs (the controller plan, M2.2; FEATURE_PLAYBOOKS; playbooks/):
+            // nothing here types. The preview and a step's new tabs read files and start processes:
+            // off this thread, a spawn under the spawn guard as every spawn is.
+            ClientMsg::Playbooks => {
+                self.store()?;
+                self.blocking(move |m| crate::playbooks::ops::list(&m));
+            }
+            ClientMsg::PlaybookSave { id, text } => {
+                self.store()?;
+                anyhow::ensure!(text.len() <= kaava_ipc::playbooks::MAX_PLAYBOOK_BYTES, "playbook_save: {} bytes at most", kaava_ipc::playbooks::MAX_PLAYBOOK_BYTES);
+                self.blocking(move |m| crate::playbooks::ops::save(&m, id, text));
+            }
+            ClientMsg::PlaybookDelete { id } => {
+                self.store()?;
+                self.blocking(move |m| crate::playbooks::ops::delete(&m, id));
+            }
+            ClientMsg::RunCheck { project, playbook_id, playbook, goal, picks } => {
+                self.store()?;
+                crate::playbooks::format::goal_ok(&goal).map_err(|e| anyhow!("run_check: {e}"))?;
+                anyhow::ensure!(!project.trim().is_empty() && picks.len() <= kaava_ipc::playbooks::MAX_STEPS, "run_check: a project folder, and a pick per step at most");
+                self.blocking(move |m| match crate::playbooks::ops::playbook_of(&m, playbook_id.as_deref(), playbook.as_deref()) {
+                    Ok(p) => crate::playbooks::ops::check(&m, &project, &p, &goal, &picks),
+                    Err(refused) => *refused,
+                });
+            }
+            ClientMsg::RunStart { plan_id, isolate_steps } => {
+                self.store()?;
+                self.blocking(move |m| crate::playbooks::ops::start(&m, &plan_id, &isolate_steps));
+            }
+            ClientMsg::RunSpawn { run_id, step, cols, rows } => {
+                let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
+                let sink = Arc::clone(&self.backlog);
+                let (cols, rows) = (cols.unwrap_or(120), rows.unwrap_or(30));
+                self.blocking(move |m| {
+                    let reply = crate::playbooks::ops::spawn(&m, &run_id, &step, cols, rows, &sink);
+                    drop(guard);
+                    reply
+                });
+            }
+            ClientMsg::RunSkip { run_id, step } => {
+                let reply = match manager.runs().skip(&run_id, &step) {
+                    Ok(info) => ServerMsg::Run { run: Box::new(info) },
+                    Err(reason) => ServerMsg::RunRefused { reason, run_id: Some(run_id), step: Some(step), detail: None },
+                };
+                self.backlog.send(reply);
+            }
+            ClientMsg::RunRetarget { run_id, from, to, step, keep } => {
+                self.backlog.send(crate::playbooks::ops::retarget(manager, &run_id, from, to, step.as_deref(), keep));
+            }
+            ClientMsg::RunEnd { run_id } => {
+                if let Err(reason) = manager.runs().end(&run_id) {
+                    self.backlog.send(ServerMsg::RunRefused { reason, run_id: Some(run_id), step: None, detail: None });
+                }
+            }
+            ClientMsg::WatchRuns => {
+                self.store()?;
+                manager.runs().watch(&self.backlog);
+            }
             ClientMsg::StartSession(req) => self.phone_start(move |m, l, now| crate::phone_start::start(m, l, req, now))?,
             ClientMsg::ResumeSession(req) => self.phone_start(move |m, l, now| crate::phone_start::resume(m, l, req, now))?,
             // Launch profiles and the key store (the adapters plan, §4; FEATURE_PROFILES): each on the
@@ -1019,6 +1086,7 @@ impl Conn {
             ClientMsg::ReviewApprove { session_id, seen_to } => {
                 self.store()?;
                 let (manager, backlog, hub) = (Arc::clone(manager), Arc::clone(&self.backlog), Arc::clone(&self.shared.reviews));
+                let runs = Arc::clone(manager.runs());
                 tokio::spawn(async move {
                     let at = crate::agents::claude::clock::now_ms();
                     let hub2 = Arc::clone(&hub);
@@ -1029,6 +1097,8 @@ impl Conn {
                             backlog.send(m);
                             if let Some(mark) = mark {
                                 hub.publish(session_id, mark);
+                                // A run's `approved:` steps (the controller plan, MC12).
+                                runs.approved(session_id, at);
                             }
                         }
                         Ok(Err(e)) => _ = backlog.send(ServerMsg::Error { message: format!("review_approve: {e:#}") }),
@@ -1235,6 +1305,15 @@ impl Conn {
     }
 
     /// The state database, for a persistence message: an error if it is not open.
+    /// `f`'s reply to this connection, `f` run off the runtime (it reads files or starts processes).
+    fn blocking(&self, f: impl FnOnce(Arc<SessionManager>) -> ServerMsg + Send + 'static) {
+        let (manager, backlog) = (Arc::clone(&self.shared.manager), Arc::clone(&self.backlog));
+        tokio::spawn(async move {
+            let reply = tokio::task::spawn_blocking(move || f(manager)).await;
+            backlog.send(reply.unwrap_or_else(|e| ServerMsg::Error { message: format!("playbooks failed: {e}") }));
+        });
+    }
+
     fn store(&self) -> Result<&Arc<crate::state::Store>> {
         self.shared.manager.store().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))
     }
@@ -1652,8 +1731,8 @@ mod tests {
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "triggers", "bridge_role", "remote_link", "agents", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks"]);
     }
 
     #[test]

@@ -107,6 +107,8 @@ pub fn run(db: &mut Db) -> Result<Expired> {
         let cutoff = db.now_ms() - i64::from(crate::timeline::store::days(db)) * DAY_MS;
         db.conn().execute("DELETE FROM plan_versions WHERE seen_at < ?1", [cutoff])?
     };
+    // The playbook runs (the controller plan, MC19): 7 days after each was last written.
+    let frames = frames + crate::playbooks::store::expire(db, db.now_ms() - crate::playbooks::hub::RUN_KEEP_DAYS as i64 * DAY_MS)?;
 
     // 4. The space back, and no old frame left in the WAL.
     if out != Expired::default() || frames > 0 {
@@ -253,6 +255,8 @@ pub fn clear_all(db: &mut Db) -> Result<()> {
         // The quota forecaster's usage counts (its plan, §4: Clear all clears these too).
         crate::usage::buckets::clear(c)?;
         c.execute("DELETE FROM plan_versions", [])?;
+        // The playbook runs (MC19); saved playbooks are the user's templates and stay.
+        c.execute("DELETE FROM runs", [])?;
         c.execute("UPDATE sessions SET title_sealed = NULL, cmdline_sealed = NULL, remote_link_sealed = NULL", [])?;
         c.execute("UPDATE agent_links SET brief_sealed = NULL, brief_at = NULL", [])?;
         c.execute("DELETE FROM keys", [])?;
