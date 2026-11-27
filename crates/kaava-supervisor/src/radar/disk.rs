@@ -110,6 +110,28 @@ impl Disk {
         noted
     }
 
+    /// An edit call of file `id` at `at` (its record's time) was read after a change it explains
+    /// was judged: the Spy read the transcript more than [`SETTLE`] after the write (a loaded
+    /// machine, a big record before it). That change was the session's own write, not L2: its
+    /// note is taken back (the latest of its changes; one of several, a count less). Whether a
+    /// note changed.
+    pub fn explained_late(ix: &mut TouchIndex, id: u64, at: u64) -> bool {
+        let Some(d) = ix.entry_by_id(id).and_then(|e| e.disk) else { return false };
+        if d.at.abs_diff(at) > WINDOW {
+            return false;
+        }
+        ix.disk_note(id, |d| {
+            if let Some(x) = d {
+                if x.count <= 1 {
+                    *d = None;
+                } else {
+                    x.count -= 1;
+                }
+            }
+        });
+        true
+    }
+
     /// Changes awaiting judgement.
     pub fn len(&self) -> usize {
         self.pending.len()

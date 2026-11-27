@@ -156,7 +156,12 @@ impl Radar {
             match t {
                 Touched::Edit { child, id, path, cwd, at } => {
                     if let Some(key) = PathKey::new(path, cwd.as_deref()) {
-                        st.index.edit_called(session, child.as_deref(), id.as_deref(), &key, at.unwrap_or(now));
+                        let at = at.unwrap_or(now);
+                        st.index.edit_called(session, child.as_deref(), id.as_deref(), &key, at);
+                        // A change of it judged L2 before this call was read: its own write.
+                        if let Some(file) = st.index.id_of(&key) {
+                            Disk::explained_late(&mut st.index, file, at);
+                        }
                     }
                 }
                 Touched::Done { child, id, at, failed } => st.index.edit_done(session, child.as_deref(), id, at.unwrap_or(now), *failed),
@@ -611,6 +616,38 @@ mod tests {
         assert!(most < 25, "the burst took {took:?}: too long for this test to have teeth");
         let m = until(&b, |m| matches!(m, ServerMsg::Collision { files, more, .. } if files.len() as u32 + more == 25));
         assert!(matches!(m, ServerMsg::Collision { .. }));
+        radar.stop();
+    }
+
+    /// A session's own write is never left as L2 when the Spy reads its edit call late (more than
+    /// SETTLE after the write: the `edits` and `review` loads' false "changed while ② worked"
+    /// banners): the change judged unexplained, then the call that explains it read, and the
+    /// banner goes, with no status needed. A call far from the change explains nothing.
+    #[test]
+    fn a_late_edit_call_takes_its_own_write_back_from_l2() {
+        let (radar, now, b) = world();
+        for s in [2, 3] {
+            radar.claude_tab(s, false);
+            radar.linked(s, Some(r"C:\Repo"));
+            radar.activity(s, Some("busy"));
+        }
+        radar.touched(2, &edit(r"C:\Repo\src\a.rs", "t1", 900_000), 0);
+        // 2's next write of it, its call not read yet; judged SETTLE later: L2, 3 the suspect.
+        now.store(1_000_000, Ordering::SeqCst);
+        radar.disk_changed(r"C:\Repo", r"src\a.rs");
+        now.store(1_000_000 + disk::SETTLE + 1, Ordering::SeqCst);
+        radar.activity(2, Some("idle"));
+        radar.activity(2, Some("busy"));
+        let ServerMsg::Collision { id, level, .. } = until(&b, |m| matches!(m, ServerMsg::Collision { .. })) else { unreachable!() };
+        assert_eq!(level, CollisionLevel::ChangedUnder, "the false banner, as the old code left it");
+        // A call of it long after the write explains nothing: still up.
+        radar.touched(2, &edit(r"C:\Repo\src\a.rs", "t3", 1_000_000 + 10_000), 0);
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(b.take_control().iter().all(|t| !t.contains("collision_cleared")), "a far call took the note back");
+        // The late call of the write itself (its record's time 50 ms before the change): taken back.
+        radar.touched(2, &edit(r"C:\Repo\src\a.rs", "t2", 999_950), 0);
+        let m = until(&b, |m| matches!(m, ServerMsg::CollisionCleared { .. }));
+        assert_eq!(m, ServerMsg::CollisionCleared { id, reason: ClearReason::Clean });
         radar.stop();
     }
 

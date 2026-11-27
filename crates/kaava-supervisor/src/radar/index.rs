@@ -436,6 +436,12 @@ impl TouchIndex {
         self.find(h, folded).map(|_| h)
     }
 
+    /// The id of the file `key` names, if touched (not counted: the caller has just counted it).
+    pub fn id_of(&self, key: &PathKey) -> Option<u64> {
+        let h = hash(&key.folded);
+        self.find(h, &key.folded).map(|_| h)
+    }
+
     pub fn entry_by_id(&self, id: u64) -> Option<Entry<'_>> {
         self.find_id(id).map(|i| self.view(i, id))
     }
