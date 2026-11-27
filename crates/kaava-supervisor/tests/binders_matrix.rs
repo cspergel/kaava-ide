@@ -306,3 +306,54 @@ fn m18_a_shell_and_a_claude_tab_in_one_worktree_are_together() {
     assert_eq!(all[0].1, all[1].1, "same binder, same worktree");
     assert_eq!(all[0].1, member(Some("shop"), Via::Worktree, Some((FIX, Some("fix")))));
 }
+
+// ---- Lane W-A: implicit binders hold their own folder only (the user's answer to question 2) ----
+
+/// A binder as the record keeps it, explicit or implicit (rule 4's, made for a tab's folder).
+fn kept(id: &str, explicit: bool, roots: &[&str]) -> kaava_supervisor::binders::record::Binder {
+    use kaava_supervisor::binders::record::{Binder, BinderRoot};
+    Binder { id: id.into(), name: None, explicit, open: true, position: Some(0), roots: roots.iter().map(|r| BinderRoot::new(r).unwrap()).collect(), created_at: 0, last_opened_at: None }
+}
+
+/// M19: a folder inside an implicit binder's folder is not in it: a tab in `C:\Work\app` gets a
+/// binder of its own, as a one-folder project does today, while one in `C:\Work` itself is
+/// `C:\Work`'s (the boundary).
+#[test]
+fn m19_a_folder_nested_under_an_implicit_binders_folder_is_its_own() {
+    let ix = Index::of(&[kept("work", false, &[r"C:\Work"])]);
+    assert_eq!(at(&ix, r"C:\Work\app"), member(None, Via::Own, None));
+    assert_eq!(at(&ix, r"C:\Work\app\src"), member(None, Via::Own, None));
+    assert_eq!(at(&ix, r"c:\work\"), member(Some("work"), Via::Root, None), "its own folder, however spelled");
+    // The same through `with_implicit` (the matrix's own binders).
+    let ix = Index::new([("work", [r"C:\Work"])]).with_implicit(&["work"]);
+    assert_eq!(at(&ix, r"C:\Work\app"), member(None, Via::Own, None));
+}
+
+/// M20: the same folder under an explicit binder's root (one the user made) is in it: rule 2's
+/// innermost match is for the user's binders.
+#[test]
+fn m20_a_folder_nested_under_an_explicit_binders_root_is_in_it() {
+    let ix = Index::of(&[kept("work", true, &[r"C:\Work"])]);
+    assert_eq!(at(&ix, r"C:\Work\app"), member(Some("work"), Via::Root, None));
+    assert_eq!(at(&ix, r"C:\Work\app\src"), member(Some("work"), Via::Root, None));
+    // An explicit outer root holds a folder past an implicit inner one; the inner holds its own.
+    let ix = Index::of(&[kept("mono", true, &[r"C:\Work\Mono"]), kept("pkg", false, &[r"C:\Work\Mono\pkg"])]);
+    assert_eq!(at(&ix, r"C:\Work\Mono\pkg\src"), member(Some("mono"), Via::Root, None));
+    assert_eq!(at(&ix, r"C:\Work\Mono\pkg"), member(Some("pkg"), Via::Root, None));
+}
+
+/// M21: a repository's worktrees show under its project even when that project is implicit (the
+/// plan's PB1 "a repository's worktrees show under its project", M7): rule 3 maps them to the main
+/// checkout, which the implicit binder holds exactly. A folder inside the checkout that is no
+/// worktree is still its own.
+#[test]
+fn m21_an_implicit_binder_of_the_main_checkout_holds_its_worktrees_only() {
+    let ix = Index::of(&[kept("api", false, &[API])]).with_linked(index_linked_facts());
+    assert_eq!(at(&ix, S03), member(Some("api"), Via::Worktree, Some((S03, Some("worktree-kaava-s03")))));
+    assert_eq!(at(&ix, &format!(r"{S03}\src")), member(Some("api"), Via::Worktree, Some((S03, Some("worktree-kaava-s03")))));
+    assert_eq!(at(&ix, FIX), member(Some("api"), Via::Worktree, Some((FIX, Some("fix")))));
+    assert_eq!(at(&ix, &format!(r"{API}\src")), member(None, Via::Own, None), "inside the checkout, no worktree");
+    // An implicit binder of a folder inside the checkout holds no worktree of the repository.
+    let ix = Index::of(&[kept("src", false, &[&format!(r"{API}\src")])]).with_linked(index_linked_facts());
+    assert_eq!(at(&ix, &format!(r"{FIX}\src")).binder, None);
+}

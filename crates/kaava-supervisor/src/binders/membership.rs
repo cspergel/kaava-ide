@@ -10,11 +10,16 @@
 //!    changed;
 //! 2. **the innermost root** that holds the folder, compared by CR4's keys ([`record::root_key`]:
 //!    any case, `/` or `\`, `\\?\`, `.` and `..`): `via: root`. One folder belongs to one binder
-//!    (PB4), and nested roots are allowed: the innermost wins;
+//!    (PB4), and nested roots are allowed: the innermost wins. **Only an explicit binder's root
+//!    holds the folders inside it;** an implicit binder's (one rule 4 made for a tab's folder)
+//!    holds that folder exactly, so a one-folder project behaves as today: a tab in `C:\Work\app`
+//!    never joins `C:\Work`'s implicit binder (the user's answer to question 2);
 //! 3. **a worktree of a root's repository:** the folder is in a linked worktree (known from its
 //!    `.git` file), or in the agent's own worktree folder before that file exists
 //!    (`<repo>\.claude\worktrees\<name>`). The folder is then placed as the same folder of the
-//!    repository's main checkout would be, by rule 2: `via: worktree`. A worktree inside a root
+//!    repository's main checkout would be, by rule 2: `via: worktree`. An implicit binder holds the
+//!    worktrees of its repository only when its root is exactly the main checkout's folder (the
+//!    plan's "a repository's worktrees show under its project", PB1, M7). A worktree inside a root
 //!    (Claude Code's, inside its repository) is the worktree's, not the root's, unless the root is
 //!    itself inside the worktree;
 //! 4. otherwise **a new implicit binder** for that folder (the store's `implicit`): `via: own`.
@@ -99,6 +104,8 @@ pub struct Index {
     binders: Vec<(BinderId, Vec<BinderRoot>)>,
     /// A root's lookup key: its binder and its place in that binder's roots.
     roots: HashMap<String, (usize, usize)>,
+    /// Per binder (as `binders`): it is implicit, so its roots hold their own folder only (rule 2).
+    implicit: Vec<bool>,
     /// A linked worktree's lookup key: its folder and facts.
     linked: HashMap<String, (Folder, Linked)>,
 }
@@ -123,7 +130,20 @@ struct Wt {
 impl Index {
     /// The binders as the record keeps them ([`super::store::list`]).
     pub fn of(binders: &[Binder]) -> Self {
-        Self::new(binders.iter().map(|b| (b.id.as_str(), b.roots.iter().map(|r| r.path.as_str()))))
+        let mut ix = Self::new(binders.iter().map(|b| (b.id.as_str(), b.roots.iter().map(|r| r.path.as_str()))));
+        ix.implicit = binders.iter().map(|b| !b.explicit).collect();
+        ix
+    }
+
+    /// This index with the binders `ids` implicit (their roots hold their own folder only). A
+    /// binder [`Self::new`] makes is explicit.
+    pub fn with_implicit(mut self, ids: &[&str]) -> Self {
+        self.implicit = self.binders.iter().map(|(b, _)| ids.contains(&b.as_str())).collect();
+        self
+    }
+
+    fn is_implicit(&self, b: usize) -> bool {
+        self.implicit.get(b).copied().unwrap_or(false)
     }
 
     /// The binders as `(id, roots)`, in order. A root that is no absolute path, or that an earlier
@@ -171,8 +191,13 @@ impl Index {
     }
 
     /// The innermost root that holds the folder of lookup key `key`: its binder's index and the root.
-    fn root_of(&self, key: &str) -> Option<(usize, &BinderRoot)> {
-        ancestors(key).find_map(|a| self.roots.get(a)).map(|&(b, i)| (b, &self.binders[b].1[i]))
+    /// An implicit binder's root holds only the folder `own` (rule 2: the tab's own folder; rule 3:
+    /// the repository's main checkout); an explicit binder's, every folder inside it.
+    fn root_of(&self, key: &str, own: &str) -> Option<(usize, &BinderRoot)> {
+        ancestors(key)
+            .filter_map(|a| self.roots.get(a).map(|&(b, i)| (a, b, i)))
+            .find(|&(a, b, _)| !self.is_implicit(b) || a == own)
+            .map(|(_, b, i)| (b, &self.binders[b].1[i]))
     }
 
     /// The innermost worktree that holds `f`: a known linked one, or the agent's own.
@@ -204,14 +229,14 @@ impl Index {
             return (member(Some(b), Via::Tab), None);
         }
         let Some(f) = f else { return (member(None, Via::Own), None) };
-        let root = self.root_of(&f.key);
+        let root = self.root_of(&f.key, &f.key);
         if let Some(w) = &wt
             && root.is_none_or(|(_, r)| w.top.key.len() > lookup(&r.key).len())
             && let Some(main) = w.main.as_deref().and_then(folder)
         {
             let rel = path_key::rel_to(&f.path, &w.top.path);
-            let mapped = if rel.is_empty() { main.key } else { format!("{}\\{}", main.key, path_key::fold(rel)) };
-            if let Some((b, r)) = self.root_of(&mapped) {
+            let mapped = if rel.is_empty() { main.key.clone() } else { format!("{}\\{}", main.key, path_key::fold(rel)) };
+            if let Some((b, r)) = self.root_of(&mapped, &main.key) {
                 return (member(Some(b), Via::Worktree), Some(r));
             }
         }

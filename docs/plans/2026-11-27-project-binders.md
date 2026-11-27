@@ -359,6 +359,9 @@ As the radar (§5):
 | M16 | A subst or mapped drive spelling of a root | its own key (no resolution; named in the risks) |
 | M17 | 64 binders × 16 roots, 64 sessions | bounded; one pass ≤ 1 ms |
 | M18 | A shell tab and a Claude tab in one worktree | both in Shop, same worktree |
+| M19 | A tab in `C:\Work\app` when `C:\Work` has only an implicit binder (rule 4's) | a new implicit binder of its own, `own`, as today (question 2); a tab in `C:\Work` itself is `C:\Work`'s |
+| M20 | The same folder when `C:\Work` is an explicit binder's root | that binder, `root` (rule 2's innermost match is for the user's binders); an explicit outer root holds a folder past an implicit inner one |
+| M21 | A worktree of a repository whose main checkout has only an implicit binder | that binder, `worktree` (PB1: "a repository's worktrees show under its project"; M7); a folder inside the checkout that is no worktree is its own |
 
 **Mutants:** the outermost root winning; the case-sensitive key; rule 3 skipped (M6 a new project); a moved tab re-resolved on a root change; the adapter's rule applied to a plain folder named `worktrees`. **Gate:** W6. **1 h.**
 
@@ -435,6 +438,17 @@ As the radar (§5):
 - **Decided while building** (a doubt for the morning):
   - **an implicit binder's folder is taken without asking** when it is added to a project (`store::save`), since it is nothing but the folder a tab was opened in. Only an explicit binder answers `taken`;
   - **a session in its implicit binder's own folder reads `via: own`,** not `root`.
+- **Implicit binders hold their own folder only** (the user's decision on question 2, after the first report; `membership.rs`'s `root_of`, `Index::of` carrying the record's `explicit`):
+  - **Rule 2's inside and innermost match is for explicit binders' roots only.** An implicit binder (rule 4's, made for a tab's folder) holds exactly that folder. So a tab in `C:\Work\app` never joins `C:\Work`'s implicit binder: it gets one of its own, as a one-folder project does today (M19). Under an explicit root, the tab joins that binder (M20).
+  - **Rule 3 follows the plan rather than the stricter reading** ("only when the main checkout's folder belongs to an explicit binder"). PB1 says "a repository's worktrees show under its project", and M7 says the same. So an implicit binder whose root is exactly the main checkout's folder holds that repository's worktrees, and any folder inside them (M21). An implicit binder of a folder inside the checkout holds none, and neither does a plain folder inside the checkout that is no worktree. If the stricter reading is wanted, it is one argument in `decide`: `root_of(&mapped, "")`, the mutant Q2-5 below.
+  - **Matrix cases M19–M21** (`tests/binders_matrix.rs`, its own block). They fail on the old rule.
+  - **`binders_e2e.rs` waits for the entries it expects** (`collect_entries`: until they come, bounded at 15 s, then 700 ms more) instead of a fixed 1.5 s window. Under the whole workspace's load, one run's pass came later than the window. The windows that assert nothing comes stay fixed.
+  - **Mutants (5, all killed):**
+    - the old rule (an implicit root holds every folder inside it);
+    - the record's `explicit` not carried into the index;
+    - an explicit root treated as exact-only;
+    - rule 3 matched on the mapped folder instead of the main checkout;
+    - rule 3 never for an implicit binder.
 - **Tests (`tests/binders_e2e.rs`, 8, real shells, no Claude, every wait bounded):**
   - two roots with a tab each, then a third root: one `binders` and no `membership`; a fourth root (another tab's folder): that entry alone;
   - a shell in `api\.claude\worktrees\kaava-s03` is in Shop `via: worktree`;

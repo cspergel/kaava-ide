@@ -118,6 +118,19 @@ async fn collect(c: &mut Client, for_: Duration) -> Vec<ServerMsg> {
     out
 }
 
+/// Every message until entries for each of `ids` have come (bounded: 15 s), then 700 ms more, so a
+/// loaded machine's slower pass is waited for and anything sent after it is still seen.
+async fn collect_entries(c: &mut Client, ids: &[SessionId]) -> Vec<ServerMsg> {
+    let end = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut all = Vec::new();
+    while !ids.iter().all(|id| entry_of(&entries(&all), *id).is_some()) {
+        assert!(tokio::time::Instant::now() < end, "no entry for {ids:?} within 15 s: {all:?}");
+        all.extend(collect(c, Duration::from_millis(200)).await);
+    }
+    all.extend(collect(c, Duration::from_millis(700)).await);
+    all
+}
+
 /// The membership entries `msgs` carry, by session.
 fn entries(msgs: &[ServerMsg]) -> Vec<MembershipEntry> {
     msgs.iter().filter_map(|m| if let ServerMsg::Membership { entries } = m { Some(entries.clone()) } else { None }).flatten().collect()
@@ -142,7 +155,7 @@ async fn a_root_added_sends_the_list_and_only_the_entries_it_changes() {
     let (b, _) = spawn_in(&mut c, &p(&work, "web")).await;
     let (n, _) = spawn_in(&mut c, &p(&work, "notes")).await;
     c.send(&ClientMsg::WatchBinders).await;
-    let first = collect(&mut c, Duration::from_millis(1500)).await;
+    let first = collect_entries(&mut c, &[a, b, n]).await;
     let ServerMsg::Binders { binders } = first.iter().find(|m| matches!(m, ServerMsg::Binders { .. })).expect("the list at once") else { unreachable!() };
     let es = entries(&first);
     assert_eq!((entry_of(&es, a).unwrap().binder_id.as_str(), entry_of(&es, a).unwrap().via), (shop.as_str(), BinderVia::Root));
@@ -161,7 +174,7 @@ async fn a_root_added_sends_the_list_and_only_the_entries_it_changes() {
 
     // The notes folder joins Shop (its implicit binder is taken without asking): that tab alone.
     save(&mut c, Some(&shop), None, &[p(&work, "api"), p(&work, "web"), p(&work, "infra"), p(&work, "notes")]).await;
-    let after = collect(&mut c, Duration::from_millis(1500)).await;
+    let after = collect_entries(&mut c, &[n]).await;
     let es = entries(&after);
     assert_eq!(es.iter().map(|e| (e.session_id, e.binder_id.as_str(), e.via)).collect::<Vec<_>>(), [(n, shop.as_str(), BinderVia::Root)]);
     srv.stop().await;
@@ -179,7 +192,7 @@ async fn a_worktree_tab_is_grouped_under_its_repositorys_binder() {
     let wt = p(&work, r"api\.claude\worktrees\kaava-s03");
     let (w, _) = spawn_in(&mut c, &wt).await;
     c.send(&ClientMsg::WatchBinders).await;
-    let es = entries(&collect(&mut c, Duration::from_millis(1500)).await);
+    let es = entries(&collect_entries(&mut c, &[w]).await);
     let e = entry_of(&es, w).expect("an entry");
     assert_eq!((e.binder_id.as_str(), e.via), (shop.as_str(), BinderVia::Worktree));
     assert!(e.worktree.as_ref().is_some_and(|x| x.path.eq_ignore_ascii_case(&wt)), "{e:?}");
@@ -201,10 +214,10 @@ async fn close_and_reopen_answer_exactly_the_binders_tabs_and_a_moved_tab_stays(
         let (b, kb) = spawn_in(&mut c, &p(&work, "notes")).await;
         let (m, km) = spawn_in(&mut c, &p(&work, "notes")).await;
         c.send(&ClientMsg::WatchBinders).await;
-        collect(&mut c, Duration::from_millis(1200)).await;
+        collect_entries(&mut c, &[a, b, m]).await;
         // Moved before its tab has a row: kept once the layout is saved.
         c.send(&ClientMsg::MoveTab { session_id: m, binder_id: shop.clone() }).await;
-        let es = entries(&collect(&mut c, Duration::from_millis(1200)).await);
+        let es = entries(&collect_entries(&mut c, &[m]).await);
         assert_eq!(entry_of(&es, m).map(|e| (e.binder_id.as_str(), e.via)), Some((shop.as_str(), BinderVia::Tab)));
         let tabs = vec![
             TabRecord { position: 0, session_key: ka.clone(), project: Some(p(&work, "api")) },
@@ -296,9 +309,9 @@ async fn an_idle_supervisor_does_no_binder_work() {
     let srv = start(state.path()).await;
     let (mut c, _) = connect(srv.port).await;
     save(&mut c, None, Some("Shop"), &[p(&work, "api")]).await;
-    spawn_in(&mut c, &p(&work, "api")).await;
+    let (id, _) = spawn_in(&mut c, &p(&work, "api")).await;
     c.send(&ClientMsg::WatchBinders).await;
-    collect(&mut c, Duration::from_millis(1500)).await;
+    collect_entries(&mut c, &[id]).await;
     let hub = srv.hub();
     let n = |h: &Hub| {
         let k = h.counters();
@@ -337,7 +350,7 @@ async fn a_client_that_does_not_watch_is_sent_none_of_it() {
     let notes = save(&mut c, None, Some("Notes"), &[p(&work, "notes")]).await;
     c.send(&ClientMsg::MoveTab { session_id: a, binder_id: notes }).await;
     save(&mut c, Some(&shop), None, &[p(&work, "api"), p(&work, "web")]).await;
-    let watched = collect(&mut c, Duration::from_millis(1500)).await;
+    let watched = collect_entries(&mut c, &[a]).await;
     assert!(watched.iter().any(|m| matches!(m, ServerMsg::Membership { .. })), "the watcher heard nothing: {watched:?}");
     let heard = collect(&mut v1, Duration::from_millis(500)).await;
     let binders: Vec<&ServerMsg> = heard
@@ -429,7 +442,7 @@ async fn linked_worktrees_are_read_and_sent_again_when_one_is_added() {
     let shop = save(&mut c, None, Some("Shop"), std::slice::from_ref(&root)).await;
     let (w, _) = spawn_in(&mut c, &fix.to_string_lossy()).await;
     c.send(&ClientMsg::WatchBinders).await;
-    let es = entries(&collect(&mut c, Duration::from_millis(1500)).await);
+    let es = entries(&collect_entries(&mut c, &[w]).await);
     let e = entry_of(&es, w).expect("an entry");
     assert_eq!((e.binder_id.as_str(), e.via), (shop.as_str(), BinderVia::Worktree), "{e:?}");
     assert_eq!(e.worktree.as_ref().and_then(|x| x.branch.as_deref()), Some("wt-fix"));
