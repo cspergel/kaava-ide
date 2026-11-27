@@ -1,5 +1,7 @@
 pub mod agents;
 pub mod backlog;
+// Project binders (docs/plans/2026-11-27-project-binders.md).
+pub mod binders;
 // The Build Map's plan file (the controller plan, M1.5).
 pub mod build_plan;
 // Build and test facts from runs the tabs made (the Spy plan, Task 11).

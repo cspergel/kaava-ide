@@ -1,0 +1,12 @@
+//! Project binders (docs/plans/2026-11-27-project-binders.md): a project is a binder, one saved
+//! unit of folders, the worktrees of their repositories, the tabs working in them and a layout.
+//! Kept in `state.db` only (PB6), never in a repository (N6). Binders run no git command and write
+//! nothing under any root.
+//!
+//! - [`record`]: the shared types (a binder, a root and its CR4 key, a refusal, PB3's [`record::Via`]).
+//! - [`store`]: their rows in `state.db` (Task 1).
+
+pub mod record;
+pub mod store;
+
+// ---- Lane W-B's modules (the plan's Tasks 2 and 3): `membership`, `worktrees` ----
