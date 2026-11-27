@@ -14,7 +14,7 @@ const T0: u64 = 1_795_694_400_000;
 const H: u64 = 60 * MIN;
 
 fn ev(at_ms: u64, session: &str, attribution: Attribution, model: &str, tokens: Tokens) -> UsageEvent {
-    UsageEvent { at_ms, session: session.into(), attribution, model: model.into(), tokens }
+    UsageEvent::new(at_ms, session.into(), attribution, model.into(), tokens)
 }
 
 fn out(n: u64) -> Tokens {

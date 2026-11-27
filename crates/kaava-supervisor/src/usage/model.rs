@@ -58,6 +58,16 @@ pub struct UsageEvent {
     pub attribution: Attribution,
     pub model: String,
     pub tokens: Tokens,
+    /// Its cost at API prices ([`prices::cost`]), worked out once ([`Self::new`]): a model run
+    /// looks at every event of the day several times.
+    pub cost_eq: Option<f64>,
+}
+
+impl UsageEvent {
+    pub fn new(at_ms: u64, session: String, attribution: Attribution, model: String, tokens: Tokens) -> Self {
+        let cost_eq = if tokens.total() == 0 { Some(0.0) } else { prices::cost(&model, &tokens) };
+        Self { at_ms, session, attribution, model, tokens, cost_eq }
+    }
 }
 
 /// Which window a limit hit names (`apiErrorParams.rate_limit_info.rateLimitType`).
@@ -284,10 +294,7 @@ pub struct Model {
 /// An event's cost at API prices; `None` for a model the table lacks. Nothing costs nothing, so a
 /// `<synthetic>` message (Claude Code's own, zero usage) never makes a window "unpriced".
 fn cost_of(e: &UsageEvent) -> Option<f64> {
-    if e.tokens.total() == 0 {
-        return Some(0.0);
-    }
-    prices::cost(&e.model, &e.tokens)
+    e.cost_eq
 }
 
 /// An event counted in `unit`: dollars (an unpriced model's as nothing) or tokens.

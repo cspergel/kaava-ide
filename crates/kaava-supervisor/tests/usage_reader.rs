@@ -350,10 +350,10 @@ fn the_projects_watch_names_only_the_transcripts_the_spy_does_not_read() {
     let projects = projects_with_fixtures(dir.path());
     let folder = projects.join("C--Users-USER-scratch-u");
     let tracked = Arc::new(Mutex::new(HashSet::from([MAIN.to_owned()])));
-    let changed = Arc::new(Mutex::new(HashSet::new()));
+    let changed = Arc::new(Mutex::new(std::collections::HashMap::new()));
     let (tx, rx) = mpsc::channel();
     let tx = Mutex::new(tx);
-    let w = ProjectsWatch::start(&projects, Arc::clone(&tracked), Arc::clone(&changed), move |bits| {
+    let w = ProjectsWatch::start(&projects, Arc::clone(&tracked), Arc::clone(&changed), Default::default(), Duration::from_secs(2), move |bits| {
         let _ = tx.lock().unwrap().send(bits);
     })
     .unwrap();
@@ -368,12 +368,12 @@ fn the_projects_watch_names_only_the_transcripts_the_spy_does_not_read() {
     // A plugin's transcript: named.
     append(folder.join("0b6f1c8e-sdk.jsonl"));
     assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap() & 1, 1);
-    assert_eq!(*changed.lock().unwrap(), HashSet::from([r"C--Users-USER-scratch-u\0b6f1c8e-sdk.jsonl".to_owned()]));
+    assert_eq!(changed.lock().unwrap().keys().cloned().collect::<HashSet<_>>(), HashSet::from([r"C--Users-USER-scratch-u\0b6f1c8e-sdk.jsonl".to_owned()]));
     // The tab ended: its transcript is the watch's again.
     tracked.lock().unwrap().clear();
     append(folder.join(format!("{MAIN}.jsonl")));
     assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap() & 1, 1);
-    assert!(changed.lock().unwrap().contains(&format!(r"C--Users-USER-scratch-u\{MAIN}.jsonl")));
+    assert!(changed.lock().unwrap().contains_key(&format!(r"C--Users-USER-scratch-u\{MAIN}.jsonl")));
     let (events, kept) = w.counts();
     assert!(events > kept && kept >= 2, "{events} events, {kept} kept");
     drop(w);

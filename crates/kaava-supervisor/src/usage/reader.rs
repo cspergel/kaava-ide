@@ -77,9 +77,14 @@ pub struct Reader {
     files: HashMap<(u32, u64), FileState>,
     paths: HashMap<PathBuf, (u32, u64)>,
     dedupe: Dedupe,
-    /// The last day's messages, in the order read (see [`Self::events`]).
+    /// The last day's messages, oldest first (see [`Self::events`]).
     events: Vec<Counted>,
     sorted: bool,
+    /// Those counted since [`Self::take_fresh`].
+    fresh: Vec<Counted>,
+    /// Bumped when the events were put in order again (after [`Self::restore`]): a copy of them
+    /// kept by their new ones alone is to be made again.
+    pub rev: u64,
     hits: Vec<Hit>,
     new_hits: Vec<Hit>,
     pub pending: Pending,
@@ -125,8 +130,15 @@ impl Reader {
         if !self.sorted {
             self.events.sort_by_key(|e| e.at_ms);
             self.sorted = true;
+            self.rev += 1;
         }
         &self.events
+    }
+
+    /// The events counted since the last call, as they came ([`Self::rev`] says when they are
+    /// not enough: the whole list changed).
+    pub fn take_fresh(&mut self) -> Vec<Counted> {
+        std::mem::take(&mut self.fresh)
     }
 
     /// Every limit hit known.
@@ -297,10 +309,12 @@ impl Reader {
                     let minute = i64::try_from(u.at_ms / 60_000).unwrap_or(i64::MAX);
                     self.pending.add(BucketKey { minute, conversation: u.session.clone(), model: u.model.clone(), entry: u.entry }, &tokens);
                     if u.at_ms >= self.keep_from_ms {
-                        if self.events.last().is_some_and(|l| l.at_ms > u.at_ms) {
-                            self.sorted = false;
-                        }
-                        self.events.push(Counted { at_ms: u.at_ms, conversation: u.session, model: u.model, entry: u.entry, tokens });
+                        // In time order as it comes (nearly always at the end): the events stay
+                        // sorted, and the service's own copy can take the new ones alone.
+                        let c = Counted { at_ms: u.at_ms, conversation: u.session, model: u.model, entry: u.entry, tokens };
+                        let at = self.events.partition_point(|e| e.at_ms <= c.at_ms);
+                        self.fresh.push(c.clone());
+                        self.events.insert(at, c);
                     }
                 }
             }
@@ -323,11 +337,16 @@ pub fn transcript_of(rel: &str) -> Option<&str> {
 }
 
 /// The changed transcripts' paths, relative to `projects/`, the watch's filter kept since they were
-/// last taken.
-pub type Changed = std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>;
+/// last taken: when the watch first named each, and whether it was quiet then ([`QUIET`]).
+pub type Changed = std::sync::Arc<std::sync::Mutex<HashMap<String, (std::time::Instant, bool)>>>;
 /// The conversations the Spy reads (linked tabs'): their files never wake the usage watch (the
 /// Spy's tail hands their usage over).
 pub type Tracked = std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>;
+/// When each transcript (relative to `projects/`) was last read by the service: a change of one not
+/// read within the coalescing is a quiet file's ([`QUIET`]), read soon instead of with the others.
+pub type Recent = std::sync::Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>;
+/// The watch's bit for a change of a quiet transcript: one not read within `quiet_for`.
+pub const QUIET: u32 = 1 << 1;
 
 /// The one watch on Claude's `projects/` folder, recursive, for every transcript the Spy doesn't
 /// read (another terminal's, a plugin's): `ReadDirectoryChangesW`, which names each change, so its
@@ -341,17 +360,19 @@ pub struct ProjectsWatch {
 
 impl ProjectsWatch {
     /// Watches `projects`: each transcript changed that `tracked` doesn't name goes into `changed`,
-    /// then `wake` is called with the read's bits (1, and [`crate::repo::fs_watch::OVERFLOW`] when
-    /// Windows lost count: a full look is then due).
-    pub fn start(projects: &Path, tracked: Tracked, changed: Changed, wake: impl Fn(u32) + Send + 'static) -> io::Result<Self> {
+    /// then `wake` is called with the read's bits (1; [`QUIET`] too when one of them was not read
+    /// within `quiet_for` by `recent`; and [`crate::repo::fs_watch::OVERFLOW`] when Windows lost
+    /// count: a full look is then due).
+    pub fn start(projects: &Path, tracked: Tracked, changed: Changed, recent: Recent, quiet_for: Duration, wake: impl Fn(u32) + Send + 'static) -> io::Result<Self> {
         let fs = crate::repo::fs_watch::FsWatcher::named("fs-watch-usage");
         let classify: crate::repo::fs_watch::Classify = Box::new(move |rel: &str| {
             let Some(conv) = transcript_of(rel) else { return 0 };
             if tracked.lock().unwrap().contains(conv) {
                 return 0;
             }
-            changed.lock().unwrap().insert(rel.to_owned());
-            1
+            let quiet = recent.lock().unwrap().get(rel).is_none_or(|at| at.elapsed() >= quiet_for);
+            changed.lock().unwrap().entry(rel.to_owned()).or_insert((std::time::Instant::now(), quiet));
+            if quiet { 1 | QUIET } else { 1 }
         });
         let id = fs.add(projects, classify, Box::new(wake))?;
         Ok(Self { fs, id })

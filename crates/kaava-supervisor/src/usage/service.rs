@@ -8,6 +8,13 @@
 //! - **One wake per coalesced read:** another terminal's Claude appends to its transcript many
 //!   times a second. The first change wakes the thread, which arms the read; the changes after it,
 //!   until that read, only join the set it takes ([`UsageHub::read_armed`]), and wake nothing.
+//! - **One read per file per [`COALESCE`], a quiet file's soon** (the plan's §2.4): a transcript
+//!   read within the last [`COALESCE`] waits for that much after its read; one that was quiet (not
+//!   read for that long: a new conversation, a terminal back at work) is read [`DEBOUNCE`] after
+//!   its change, and its change wakes the thread when the read armed is more than [`EARLY_GAP`]
+//!   away ([`super::reader::QUIET`]). Reads are at least [`EARLY_GAP`] apart, and each takes every
+//!   file due within [`EARLY_GAP`] of it, so files read together stay together (U7: another
+//!   terminal's first line after a quiet spell is on the meter in about half a second, not 2).
 //! - **The model runs on a change only**, at most every [`MODEL_EVERY`]; a `usage` goes to the
 //!   watchers when what it says changed, at most every [`SEND_EVERY`]. A `watch_usage` is answered
 //!   at once by a model run as of then (the popover's way to have the reset and idle facts now).
@@ -20,11 +27,11 @@
 //! - **The thread runs below normal priority:** the first scan never competes with sessions.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -35,7 +42,7 @@ use super::{
     attrib::{ENDED, Links},
     buckets::{self, HitRow},
     model::{self, Attribution, HitWindow, LearnedCeiling, LimitHit, UsageEvent, UserCeiling},
-    reader::{Changed, ProjectsWatch, Reader, SpyUsage, Tracked, scan_list},
+    reader::{Changed, ProjectsWatch, QUIET, Reader, Recent, SpyUsage, Tracked, scan_list},
     statusline::{self, Exact, Kind},
 };
 use crate::{backlog::Backlog, dir_watch::DirWatch, repo::fs_watch::OVERFLOW, state::Store};
@@ -48,6 +55,9 @@ pub const SEND_EVERY: Duration = Duration::from_secs(1);
 pub const COALESCE: Duration = Duration::from_secs(2);
 /// From a watch's notification to the read.
 pub const DEBOUNCE: Duration = Duration::from_millis(100);
+/// The least time between two reads of the other transcripts, and how close to a read a file's own
+/// due time must be for that read to take it.
+pub const EARLY_GAP: Duration = Duration::from_millis(500);
 /// The most time counts wait in memory while usage flows.
 pub const FLUSH_EVERY: Duration = Duration::from_secs(60);
 /// Files the first scan reads per pass of the loop (between passes, the live inputs are served).
@@ -77,6 +87,15 @@ pub struct Counters {
     /// the pass that took it to the deadline the thread then waited for (U7's "within a second"
     /// as the service decided it; a loaded machine's late wake-up is not in it).
     pub held_ms: AtomicU64,
+    /// The longest the schedule held a quiet transcript's change before its read, in ms: from the
+    /// watch naming the change to the time the read was armed for (U7 for another terminal).
+    pub quiet_held_ms: AtomicU64,
+    /// The last quiet reads: each file (relative to `projects/`) and how long it was held, in ms.
+    pub quiet_reads: Mutex<VecDeque<(String, u64)>>,
+    /// Events made for the model one by one (each once), and the times all of them were made
+    /// again (a link changed, the reader's list put in order again).
+    pub mapped: AtomicU64,
+    pub remaps: AtomicU64,
 }
 
 /// Where the service looks.
@@ -120,9 +139,13 @@ pub struct UsageHub {
     wake: Condvar,
     tracked: Tracked,
     changed: Changed,
-    /// A read of the other transcripts is armed: a change the watch names before it joins
-    /// `changed`, which that read takes, without waking the thread.
-    read_armed: Arc<AtomicBool>,
+    /// A read of the other transcripts is armed, for this time (ms after `epoch`, plus 1; 0: none):
+    /// a change the watch names before it joins `changed`, which that read takes, without waking
+    /// the thread, unless it is a quiet file's and the read is more than [`EARLY_GAP`] away.
+    read_armed: Arc<AtomicU64>,
+    epoch: Instant,
+    /// Each other transcript's last read ([`super::reader::Recent`]).
+    recent: Recent,
     pub counters: Counters,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -160,7 +183,7 @@ fn model_settings(s: &UsageSettings) -> model::Settings {
 impl UsageHub {
     /// Starts the service's thread.
     pub fn start(cfg: Config) -> Arc<Self> {
-        let hub = Arc::new(Self { inbox: Mutex::default(), wake: Condvar::new(), tracked: Tracked::default(), changed: Changed::default(), read_armed: Arc::default(), counters: Counters::default(), thread: Mutex::default() });
+        let hub = Arc::new(Self { inbox: Mutex::default(), wake: Condvar::new(), tracked: Tracked::default(), changed: Changed::default(), read_armed: Arc::default(), epoch: Instant::now(), recent: Recent::default(), counters: Counters::default(), thread: Mutex::default() });
         let me = Arc::downgrade(&hub);
         let spawned = std::thread::Builder::new().name("usage".into()).spawn(move || {
             below_normal_priority();
@@ -216,10 +239,16 @@ impl UsageHub {
     }
 
     fn watch_woke(&self, bits: u32) {
-        // The read armed takes this change too (`changed`, filled before this call): no wake. An
-        // overflow always wakes (a full look is due).
-        if bits & OVERFLOW == 0 && self.read_armed.load(Ordering::SeqCst) {
-            return;
+        // The read armed takes this change too (`changed`, filled before this call): no wake,
+        // unless a quiet file's change could be read sooner than it. An overflow always wakes (a
+        // full look is due).
+        let armed = self.read_armed.load(Ordering::SeqCst);
+        if bits & OVERFLOW == 0 && armed != 0 {
+            let now = u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let soon = armed - 1 <= now.saturating_add(EARLY_GAP.as_millis() as u64);
+            if bits & QUIET == 0 || soon {
+                return;
+            }
         }
         self.post(|i| i.watch_bits |= bits);
     }
@@ -271,7 +300,9 @@ struct Worker {
     links: Links,
     tracked: Tracked,
     changed: Changed,
-    read_armed: Arc<AtomicBool>,
+    read_armed: Arc<AtomicU64>,
+    epoch: Instant,
+    recent: Recent,
     /// Each open tab's conversations, its current one last.
     tab_convs: HashMap<SessionId, Vec<String>>,
     wire_settings: UsageSettings,
@@ -281,7 +312,9 @@ struct Worker {
     last_sent: Option<Instant>,
     last_run: Option<Instant>,
     dirty: bool,
-    pending_rel: HashSet<String>,
+    /// The other transcripts changed and not read yet: when the watch first named each change, and
+    /// whether the file was quiet then.
+    pending_rel: HashMap<String, (Instant, bool)>,
     read_due: Option<Instant>,
     last_other_read: Option<Instant>,
     scan: VecDeque<PathBuf>,
@@ -292,6 +325,15 @@ struct Worker {
     /// The last timed wait: when it was armed, and its deadline.
     armed: Option<(Instant, Instant)>,
     answers: u64,
+    quiet_held_ms: u64,
+    quiet_reads: VecDeque<(String, u64)>,
+    /// The model's events, kept between runs ([Self::model_events]), and the reader's and the
+    /// links' revisions they were made at.
+    mapped: Vec<UsageEvent>,
+    mapped_rev: Option<(u64, u64)>,
+    links_rev: u64,
+    counters_mapped: u64,
+    counters_remaps: u64,
     _projects_watch: Option<ProjectsWatch>,
     _exact_watch: Option<DirWatch>,
 }
@@ -332,7 +374,7 @@ impl Worker {
         let projects = cfg.claude.as_ref().map(|c| c.join("projects"));
         let weak = Arc::downgrade(hub);
         let projects_watch = projects.as_deref().filter(|p| p.is_dir()).and_then(|p| {
-            ProjectsWatch::start(p, Arc::clone(&hub.tracked), Arc::clone(&hub.changed), move |bits| {
+            ProjectsWatch::start(p, Arc::clone(&hub.tracked), Arc::clone(&hub.changed), Arc::clone(&hub.recent), COALESCE, move |bits| {
                 if let Some(h) = weak.upgrade() {
                     h.watch_woke(bits);
                 }
@@ -358,6 +400,8 @@ impl Worker {
             tracked: Arc::clone(&hub.tracked),
             changed: Arc::clone(&hub.changed),
             read_armed: Arc::clone(&hub.read_armed),
+            epoch: hub.epoch,
+            recent: Arc::clone(&hub.recent),
             tab_convs: HashMap::new(),
             wire_settings,
             learned,
@@ -366,7 +410,7 @@ impl Worker {
             last_sent: None,
             last_run: None,
             dirty: true,
-            pending_rel: HashSet::new(),
+            pending_rel: HashMap::new(),
             read_due: None,
             last_other_read: None,
             scan,
@@ -375,6 +419,13 @@ impl Worker {
             dirty_since: None,
             armed: None,
             answers: 0,
+            quiet_held_ms: 0,
+            quiet_reads: VecDeque::new(),
+            mapped: Vec::new(),
+            mapped_rev: None,
+            links_rev: 0,
+            counters_mapped: 0,
+            counters_remaps: 0,
             _projects_watch: projects_watch,
             _exact_watch: exact_watch,
         }
@@ -395,7 +446,7 @@ impl Worker {
                 return;
             }
             let now = Instant::now();
-            self.take(inbox, now);
+            self.take(inbox);
             self.read_due_files(now);
             self.scan_slice();
             self.note_hits();
@@ -405,7 +456,17 @@ impl Worker {
             h.counters.reads.store(self.reader.reads, Ordering::Relaxed);
             h.counters.bytes.store(self.reader.bytes, Ordering::Relaxed);
             h.counters.answers.store(self.answers, Ordering::Relaxed);
+            h.counters.quiet_held_ms.store(self.quiet_held_ms, Ordering::Relaxed);
+            if !self.quiet_reads.is_empty() {
+                h.counters.quiet_reads.lock().unwrap().extend(self.quiet_reads.drain(..));
+                let mut q = h.counters.quiet_reads.lock().unwrap();
+                while q.len() > 16 {
+                    q.pop_front();
+                }
+            }
             self.maybe_run(&h, now, false);
+            h.counters.mapped.store(self.counters_mapped, Ordering::Relaxed);
+            h.counters.remaps.store(self.counters_remaps, Ordering::Relaxed);
             self.flush_if_due(&h, now);
             // Sleep until the next thing due, or a wake.
             let next = self.next_due();
@@ -427,7 +488,7 @@ impl Worker {
         }
     }
 
-    fn take(&mut self, inbox: Inbox, now: Instant) {
+    fn take(&mut self, inbox: Inbox) {
         for ev in inbox.links {
             match ev {
                 LinkEv::Linked(tab, conv) => {
@@ -445,6 +506,7 @@ impl Worker {
                     if self.links.kaava.insert(conv.clone()) {
                         self.reader.pending.kaava.push((conv, i64::try_from((self.cfg.now_ms)()).unwrap_or(0)));
                     }
+                    self.links_rev += 1;
                     self.dirty = true;
                 }
                 LinkEv::Ended(tab) => {
@@ -452,6 +514,7 @@ impl Worker {
                         self.links.open.remove(&conv);
                         self.tracked.lock().unwrap().remove(&conv);
                     }
+                    self.links_rev += 1;
                     self.dirty = true;
                 }
             }
@@ -487,12 +550,8 @@ impl Worker {
             }
         }
         if inbox.watch_bits != 0 {
-            self.pending_rel.extend(self.changed.lock().unwrap().drain());
-            if !self.pending_rel.is_empty() && self.read_due.is_none() {
-                let earliest = self.last_other_read.map_or(now, |l| l + COALESCE);
-                self.read_due = Some(earliest.max(now + DEBOUNCE));
-                self.read_armed.store(true, Ordering::SeqCst);
-            }
+            self.take_changed();
+            self.schedule_read();
         }
         if inbox.exact
             && let Some(d) = self.cfg.statusline.clone()
@@ -510,21 +569,65 @@ impl Worker {
         }
     }
 
-    fn read_due_files(&mut self, now: Instant) {
-        if self.read_due.is_none_or(|d| d > now) {
-            return;
+    /// The changes the watch named since the last take join the pending ones (a file's first
+    /// change pending keeps its time).
+    fn take_changed(&mut self) {
+        let named: Vec<(String, (Instant, bool))> = self.changed.lock().unwrap().drain().collect();
+        for (rel, first) in named {
+            self.pending_rel.entry(rel).or_insert(first);
         }
+    }
+
+    /// When pending file `rel`, first taken at `at`, is due: [`DEBOUNCE`] after its change, and
+    /// [`COALESCE`] after its last read.
+    fn due_of(&self, recent: &HashMap<String, Instant>, rel: &str, at: Instant) -> Instant {
+        let due = at + DEBOUNCE;
+        recent.get(rel).map_or(due, |r| due.max(*r + COALESCE))
+    }
+
+    /// Arms the next read: the earliest pending file's due time, [`EARLY_GAP`] after the last read
+    /// at least.
+    fn schedule_read(&mut self) {
+        let recent = self.recent.lock().unwrap();
+        let first = self.pending_rel.iter().map(|(rel, (at, _))| self.due_of(&recent, rel, *at)).min();
+        drop(recent);
+        self.read_due = first.map(|d| self.last_other_read.map_or(d, |l| d.max(l + EARLY_GAP)));
+        let armed = self.read_due.map_or(0, |d| u64::try_from(d.saturating_duration_since(self.epoch).as_millis()).unwrap_or(u64::MAX - 1) + 1);
+        self.read_armed.store(armed, Ordering::SeqCst);
+    }
+
+    fn read_due_files(&mut self, now: Instant) {
+        let Some(armed_for) = self.read_due.filter(|d| *d <= now) else { return };
         self.read_due = None;
         self.last_other_read = Some(now);
         // Disarmed before the take: a change named after it wakes the thread for the next read.
-        self.read_armed.store(false, Ordering::SeqCst);
-        self.pending_rel.extend(self.changed.lock().unwrap().drain());
-        let Some(projects) = self.projects.clone() else { return };
-        for rel in std::mem::take(&mut self.pending_rel) {
-            if self.reader.read_file(&projects.join(&rel)).unwrap_or(false) {
+        self.read_armed.store(0, Ordering::SeqCst);
+        self.take_changed();
+        // Every file due by then (a quiet one, or one read COALESCE ago, give or take EARLY_GAP).
+        let recent = self.recent.lock().unwrap();
+        let due: Vec<(String, Instant, bool)> = self.pending_rel.iter().filter(|(rel, (at, _))| self.due_of(&recent, rel, *at) <= now + EARLY_GAP).map(|(rel, (at, quiet))| (rel.clone(), *at, *quiet)).collect();
+        drop(recent);
+        let projects = self.projects.clone();
+        for (rel, at, quiet) in due {
+            self.pending_rel.remove(&rel);
+            if quiet {
+                let held = u64::try_from(armed_for.saturating_duration_since(at).as_millis()).unwrap_or(u64::MAX);
+                self.quiet_held_ms = self.quiet_held_ms.max(held);
+                self.quiet_reads.push_back((rel.clone(), held));
+                if self.quiet_reads.len() > 16 {
+                    self.quiet_reads.pop_front();
+                }
+            }
+            if let Some(p) = &projects
+                && self.reader.read_file(&p.join(&rel)).unwrap_or(false)
+            {
                 self.dirty = true;
             }
+            self.recent.lock().unwrap().insert(rel, now);
         }
+        // A file not read for COALESCE is quiet again: forgotten.
+        self.recent.lock().unwrap().retain(|_, at| now.saturating_duration_since(*at) < COALESCE);
+        self.schedule_read();
     }
 
     fn scan_slice(&mut self) {
@@ -566,16 +669,40 @@ impl Worker {
         }
     }
 
+    /// The model's events, as of now, taken out of `self.mapped` (put them back with
+    /// [`Self::put_events`]). Kept between runs: only the events counted since the last run are
+    /// made (attributed, priced) and put in their place by time; all of them again only when the
+    /// links changed or the reader's list was put in order again (U1: a run took every event of
+    /// the day, attributed and priced each four times over, once a second while usage flowed).
     fn model_events(&mut self) -> Vec<UsageEvent> {
+        let mut mapped = std::mem::take(&mut self.mapped);
         let links = &self.links;
-        self.reader
-            .events()
-            .iter()
-            .map(|e| {
-                let (attribution, session) = links.of(&e.conversation, e.entry);
-                UsageEvent { at_ms: e.at_ms, session, attribution, model: e.model.clone(), tokens: e.tokens }
-            })
-            .collect()
+        let map = |e: &super::reader::Counted| {
+            let (attribution, session) = links.of(&e.conversation, e.entry);
+            UsageEvent::new(e.at_ms, session, attribution, e.model.clone(), e.tokens)
+        };
+        let fresh = self.reader.take_fresh();
+        self.reader.events(); // in order first (a restore's): that bumps its revision
+        let rev = (self.reader.rev, self.links_rev);
+        if self.mapped_rev != Some(rev) {
+            mapped = self.reader.events().iter().map(map).collect();
+            self.mapped_rev = Some(rev);
+            self.counters_remaps += 1;
+        } else {
+            let from = self.reader.keep_from_ms;
+            mapped.drain(..mapped.partition_point(|e| e.at_ms < from));
+            for c in &fresh {
+                let e = map(c);
+                let at = mapped.partition_point(|x| x.at_ms <= e.at_ms);
+                mapped.insert(at, e);
+            }
+        }
+        self.counters_mapped += fresh.len() as u64;
+        mapped
+    }
+
+    fn put_events(&mut self, events: Vec<UsageEvent>) {
+        self.mapped = events;
     }
 
     /// Runs the model as of now (see [`wire`]).
@@ -602,6 +729,7 @@ impl Worker {
         let m = model::run(&model::Inputs { now_ms, events: &events, exact_5h: &p5, exact_7d: &p7, hits: &hits, learned: self.learned, sessions_exact: &sessions_exact, settings: &settings });
         // The one one-shot: when the pace turns idle.
         self.idle_at_ms = (!m.five_hour.idle).then(|| events.iter().filter(|e| e.at_ms <= now_ms).map(|e| e.at_ms).max()).flatten().map(|t| t + model::IDLE_MS);
+        self.put_events(events);
         wire(&m, now_ms, &self.exact, &self.wire_settings)
     }
 
@@ -1038,6 +1166,102 @@ mod tests {
         // About a second of writes: one read at once, one 2 s after it, a model run and its
         // message after each. The old code made a pass for each write the watch named (40 here).
         assert!(woke <= 12, "{woke} passes of the loop for {WRITES} writes");
+    }
+
+    /// U7 for another terminal: while one transcript keeps the coalesced read busy (a plugin's, a
+    /// streaming terminal's), a quiet one's first line is read within about half a second of the
+    /// watch naming it, not at the busy one's next read (up to COALESCE later), and the busy one
+    /// is still read no more than about once per COALESCE.
+    #[test]
+    fn a_quiet_transcript_is_read_soon_while_a_busy_one_keeps_the_coalescing() {
+        let w = world("2026-11-26T10:08:00.000Z", None, None);
+        w.hub.watch(&w.b, false);
+        until(&w.b, |u| u.five_hour.level_tokens == MAIN_TOKENS + SDK_TOKENS);
+        let busy = w.folder.join("9c0d-busy.jsonl");
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = {
+            let (busy, stop) = (busy.clone(), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                let mut i = 0u64;
+                while !stop.load(Ordering::SeqCst) {
+                    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&busy).unwrap();
+                    f.write_all(line("9c0d-busy", &format!("msg_b{i}"), "2026-11-26T10:04:30.000Z", "cli", 0).as_bytes()).unwrap();
+                    i += 1;
+                    drop(f);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                i
+            })
+        };
+        // The busy file is being read on its cadence: wait for one of its reads, and for its next
+        // change to arm the read after it (COALESCE on), then write the quiet one (the old
+        // schedule woke nothing for it and read it with the busy one, about 1.7 s later).
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let r0 = w.hub.counters.reads.load(Ordering::SeqCst);
+        while w.hub.counters.reads.load(Ordering::SeqCst) < r0 + 2 {
+            assert!(Instant::now() < deadline, "the busy file was never read");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let r1 = w.hub.counters.reads.load(Ordering::SeqCst);
+        while w.hub.counters.reads.load(Ordering::SeqCst) == r1 {
+            assert!(Instant::now() < deadline, "the busy file was never read again");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::write(w.folder.join("5e1f-quiet.jsonl"), line("5e1f-quiet", "msg_q", "2026-11-26T10:04:31.000Z", "cli", 1_000_000)).unwrap();
+        until(&w.b, |u| u.five_hour.level_tokens > MAIN_TOKENS + SDK_TOKENS + 1_000_000);
+        // The quiet file's own hold (the busy one's can be a quiet read too, when a loaded machine
+        // starved its reads past COALESCE).
+        let held = w.hub.counters.quiet_reads.lock().unwrap().iter().rev().find(|(rel, _)| rel.ends_with("5e1f-quiet.jsonl")).map(|(_, ms)| *ms);
+        assert!(held.is_some_and(|ms| ms <= 1_200), "the quiet file's change was held {held:?} ms before its read");
+        // And the busy one still coalesced: over 3 s of writes 10 a second, about one read each
+        // COALESCE (give or take EARLY_GAP), not one per write.
+        let r2 = w.hub.counters.reads.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_secs(3));
+        stop.store(true, Ordering::SeqCst);
+        let writes = writer.join().unwrap();
+        let reads = w.hub.counters.reads.load(Ordering::SeqCst) - r2;
+        assert!(writes > 20 && reads <= 3, "{reads} reads of the busy file over 3 s of {writes} writes");
+    }
+
+    /// U1: a model run makes (attributes and prices) only the events counted since the last one;
+    /// the day's others are kept from run to run, and made again only when a link changes. The
+    /// old service made every event of the day at each run, once a second while usage flowed
+    /// (the `usage` case's model was most of the service's 0.27 % of a core, and growing with the
+    /// day). Out of order or not, the totals are the same.
+    #[test]
+    fn a_model_run_makes_only_the_new_events() {
+        let w = world("2026-11-26T10:08:00.000Z", None, None);
+        w.hub.watch(&w.b, false);
+        until(&w.b, |u| u.five_hour.level_tokens == MAIN_TOKENS + SDK_TOKENS);
+        w.hub.linked(3, MAIN);
+        until(&w.b, |u| !u.sessions.is_empty());
+        std::thread::sleep(Duration::from_millis(300));
+        let c = &w.hub.counters;
+        let (mapped, remaps, runs) = (c.mapped.load(Ordering::SeqCst), c.remaps.load(Ordering::SeqCst), c.runs.load(Ordering::SeqCst));
+        let path = w.folder.join(format!("{MAIN}.jsonl"));
+        let mut tail = Tail::new(path.clone(), MAIN);
+        tail.read().unwrap();
+        const LINES: u64 = 12;
+        for i in 0..LINES {
+            // Every other line earlier than the one before it (two terminals' clocks, a late record).
+            let at = if i % 2 == 0 { "2026-11-26T10:05:00.000Z" } else { "2026-11-26T10:04:00.000Z" };
+            std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(line(MAIN, &format!("msg_n{i}"), at, "cli", 1).as_bytes()).unwrap();
+            let b = tail.read().unwrap();
+            w.hub.spy(vec![SpyUsage { path: path.clone(), identity: tail.identity(), span: b.usage_span, restarted: false, records: b.usage }]);
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        until(&w.b, |u| u.five_hour.level_tokens == MAIN_TOKENS + SDK_TOKENS + 2 * LINES);
+        std::thread::sleep(Duration::from_millis(1_200));
+        let ran = c.runs.load(Ordering::SeqCst) - runs;
+        assert!(ran >= 3, "only {ran} model runs: this test has no teeth");
+        assert_eq!(c.mapped.load(Ordering::SeqCst) - mapped, LINES, "each new event made once, over {ran} runs");
+        assert_eq!(c.remaps.load(Ordering::SeqCst), remaps, "no link changed: nothing made again");
+        // A link change makes them all again, once.
+        w.hub.ended(3);
+        until(&w.b, |u| u.sessions.is_empty());
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(c.remaps.load(Ordering::SeqCst), remaps + 1);
     }
 
     /// A burst of usage makes at most one message a second, and the last says all of it.
