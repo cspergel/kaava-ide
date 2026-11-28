@@ -31,7 +31,7 @@ use std::{
 
 use kaava_ipc::{
     agent_files::{AGENT_FILES_DIR, AgentFilesRefusal, FileAction},
-    cos::{ArchitectModel, ArchitectPick, CosRole, HEARTBEAT_MINUTES, Leeway, role_text},
+    cos::{ArchitectModel, ArchitectPick, CosRole, HEARTBEAT_MINUTES, LeadModels, Leeway, SMART_DEFAULT_MODELS, SMART_MODELS, SMART_TIERS, role_text},
     playbooks::{Effort, TeamSpec},
     project_model::DiffLine,
 };
@@ -140,7 +140,7 @@ fn effort_word(e: Option<Effort>) -> Option<&'static str> {
 /// tweak, if it has them.
 struct Agent<'a> {
     name: String,
-    label: &'a str,
+    label: std::borrow::Cow<'a, str>,
     parent: &'a str,
     lead: bool,
     model: Option<&'a str>,
@@ -149,6 +149,9 @@ struct Agent<'a> {
     children: Vec<(String, &'a str)>,
     role: Option<CosRole>,
     notes: Option<&'a str>,
+    /// A Smart team lead's (Part S): its allowlist and its tier agents' names, each with its model
+    /// and effort.
+    smart: Option<(Vec<&'static str>, Vec<(String, &'static str, Effort)>)>,
 }
 
 /// A scout's tools (§4.3): it reads, and writes only the pack (its body says where; the collision
@@ -226,7 +229,7 @@ fn role_body(a: &Agent, role: CosRole, team: &TeamSpec) -> String {
             "folder" => folder.clone(),
             "integration" => cos.and_then(|c| c.integration.clone()).unwrap_or_else(|| "the lead's branch".into()),
             "name" => a.name.clone(),
-            "area" => area_of(a.label),
+            "area" => area_of(&a.label),
             "total" => team.limits.total.to_string(),
             "parallel" => team.limits.parallel.to_string(),
             "n" => cos.and_then(|c| c.heartbeat_min).unwrap_or(HEARTBEAT_MINUTES).to_string(),
@@ -241,11 +244,40 @@ fn role_body(a: &Agent, role: CosRole, team: &TeamSpec) -> String {
         let list: Vec<String> = a.children.iter().map(|(n, l)| format!("{n} ({})", line(l))).collect();
         t.push_str(&format!("\nYour implementers: {}. Start each by name, one per ready ticket.\n", list.join(", ")));
     }
+    models_text(a, &mut t);
     if let Some(n) = a.notes.map(str::trim).filter(|n| !n.is_empty()) {
         let lines: Vec<String> = n.lines().map(|l| format!("- {}", line(l))).filter(|l| l != "- ").collect();
         t.push_str(&format!("\nAccepted brief tweaks (follow them):\n{}\n", lines.join("\n")));
     }
     t
+}
+
+/// A team lead's models section (Part S, §S.1 and §S.2; `fixtures/cos_roles.md`'s `models:`
+/// sections): Fixed says to start each agent by name with no model or effort of its own; Smart is
+/// the routing brief, its allowlist and its tier agents filled in. Nothing for any other agent.
+fn models_text(a: &Agent, t: &mut String) {
+    if !a.lead {
+        return;
+    }
+    let text = match &a.smart {
+        None => role_text("models: fixed").unwrap_or_default().to_owned(),
+        Some((allowed, tiers)) => {
+            let tiers: Vec<String> = tiers.iter().map(|(n, m, e)| format!("{n} ({m}, {})", effort_word(Some(*e)).unwrap_or_default())).collect();
+            fill(role_text("models: smart").unwrap_or_default(), |k| match k {
+                "allowed" => Some(allowed.join(", ")),
+                "tiers" => Some(if tiers.is_empty() { "none (no model of the allowlist has one)".to_owned() } else { tiers.join(", ") }),
+                _ => None,
+            })
+        }
+    };
+    t.push_str(&format!("\n{text}\n"));
+}
+
+/// A Smart lead's allowlist: its own aliases of [`SMART_MODELS`] (cheapest first, once each), or
+/// [`SMART_DEFAULT_MODELS`] when it names none.
+pub fn allowlist(n: &kaava_ipc::playbooks::TeamNode) -> Vec<&'static str> {
+    let mine: Vec<&'static str> = SMART_MODELS.into_iter().filter(|m| n.allowed.iter().any(|a| a.trim().eq_ignore_ascii_case(m))).collect();
+    if mine.is_empty() { SMART_DEFAULT_MODELS.to_vec() } else { mine }
 }
 
 /// The team's files (see the module docs): the definitions in the tree's order, then `.gitignore`.
@@ -271,8 +303,19 @@ pub fn render(team: &TeamSpec, isolate: bool) -> Vec<Wanted> {
         // A team lead without a tab is a subagent of the lead: its own file, named before its subagents.
         let own = (t > 0 && !n.tab).then(|| name_for(&n.label));
         let children: Vec<String> = n.subagents.iter().map(|s| name_for(s)).collect();
+        // A Smart team lead (Part S): its implementers' files leave the model to its per-call
+        // choice (`model: inherit`, no effort), and its tier agents set a model and an effort each.
+        let smart = own.is_some() && n.models == Some(LeadModels::Smart);
+        let mut tiers: Vec<(String, &'static str, Effort)> = Vec::new();
+        if smart {
+            let allowed = allowlist(n);
+            for (m, e) in SMART_TIERS.into_iter().filter(|(m, _)| allowed.contains(m)) {
+                tiers.push((name_for(&format!("{} {m} {}", n.label, effort_word(Some(e)).unwrap_or_default())), m, e));
+            }
+        }
         if let Some(name) = own {
-            agents.push(Agent { name, label: &n.label, parent: &team.lead.label, lead: true, model: n.model.as_deref(), effort: n.effort, color, children: children.iter().cloned().zip(n.subagents.iter().map(String::as_str)).collect(), role: n.role, notes: n.notes.as_deref() });
+            let s = smart.then(|| (allowlist(n), tiers.clone()));
+            agents.push(Agent { name, label: n.label.as_str().into(), parent: &team.lead.label, lead: true, model: n.model.as_deref(), effort: n.effort, color, children: children.iter().cloned().zip(n.subagents.iter().map(String::as_str)).collect(), role: n.role, notes: n.notes.as_deref(), smart: s });
         }
         for (i, name) in children.into_iter().enumerate() {
             // Its own pick first, then the node's defaults for its subagents.
@@ -285,7 +328,12 @@ pub fn render(team: &TeamSpec, isolate: bool) -> Vec<Wanted> {
             } else {
                 (p.and_then(|p| p.model.as_deref()).or(n.subagent_model.as_deref()), p.and_then(|p| p.effort).or(n.subagent_effort))
             };
-            agents.push(Agent { name, label: &n.subagents[i], parent: &n.label, lead: false, model, effort, color, children: Vec::new(), role, notes: p.and_then(|p| p.notes.as_deref()) });
+            let (model, effort) = if smart && role != Some(CosRole::Architect) { (Some("inherit"), None) } else { (model, effort) };
+            agents.push(Agent { name, label: n.subagents[i].as_str().into(), parent: &n.label, lead: false, model, effort, color, children: Vec::new(), role, notes: p.and_then(|p| p.notes.as_deref()), smart: None });
+        }
+        for (name, m, e) in tiers {
+            let label = format!("{} {m} {}", line(&n.label), effort_word(Some(e)).unwrap_or_default());
+            agents.push(Agent { name, label: label.into(), parent: &n.label, lead: false, model: Some(m), effort: Some(e), color, children: Vec::new(), role: Some(CosRole::Implementer), notes: None, smart: None });
         }
     }
     let total = team.limits.total;
@@ -293,9 +341,9 @@ pub fn render(team: &TeamSpec, isolate: bool) -> Vec<Wanted> {
     let mut out: Vec<Wanted> = agents
         .iter()
         .map(|a| {
-            let (label, parent, team_name) = (line(a.label), line(a.parent), line(&team.name));
+            let (label, parent, team_name) = (line(&a.label), line(a.parent), line(&team.name));
             let description = if let Some(r) = a.role {
-                role_description(r, a.label, &team.name)
+                role_description(r, &a.label, &team.name)
             } else if a.lead {
                 format!("{}: a team lead in the Kaava team \"{}\", started by {}. Use it for the {} part of the work; it starts its own subagents.", a.label, team.name, a.parent, a.label)
             } else {
@@ -689,7 +737,7 @@ mod tests {
     use super::*;
 
     fn node(label: &str, subs: &[&str]) -> TeamNode {
-        TeamNode { label: label.into(), model: None, effort: None, subagent_model: None, subagent_effort: None, subagents: subs.iter().map(|s| (*s).to_owned()).collect(), picks: Vec::new(), tab: false, worktree: false, role: None, notes: None }
+        TeamNode { label: label.into(), model: None, effort: None, subagent_model: None, subagent_effort: None, subagents: subs.iter().map(|s| (*s).to_owned()).collect(), picks: Vec::new(), tab: false, worktree: false, role: None, notes: None, models: None, budget: None, allowed: vec![] }
     }
 
     fn team() -> TeamSpec {
@@ -1194,5 +1242,71 @@ mod tests {
         let plain = file_of(&render(&t, false), "kaava-supervisor-impl-2");
         assert!(plain.contains("You are supervisor impl 2, a subagent in the Kaava team"), "{plain}");
         assert!(!front(&plain).contains(&"isolation: worktree"), "a subagent with no role: as the check asks");
+    }
+
+    fn smart_team(allowed: &[&str]) -> TeamSpec {
+        let mut t = cos_team();
+        t.teams[0].models = Some(LeadModels::Smart);
+        t.teams[0].allowed = allowed.iter().map(|s| (*s).to_owned()).collect();
+        t.teams[0].picks[0].model = Some("opus".into());
+        t.teams[0].picks[0].effort = Some(Effort::High);
+        t
+    }
+
+    /// Part S, §S.1-§S.2 (SM4): a Smart team lead's file carries the routing brief with its
+    /// allowlist and its tier agents; its implementers leave the model to its per-call choice
+    /// (`model: inherit`, no effort, whatever their row said); each tier agent sets its model and
+    /// effort in its file (the file's effort is applied: recorded 2026-11-28), only for an allowed
+    /// model, in its own worktree. Nothing names the effort variable or a settings key.
+    #[test]
+    fn a_smart_lead_gets_the_routing_brief_inherit_implementers_and_its_tiers() {
+        let files = render(&smart_team(&["haiku", "sonnet"]), false);
+        let lead = file_of(&files, "kaava-supervisor-lead");
+        let want = role_text("models: smart").unwrap().split("{allowed}").next().unwrap();
+        assert!(lead.contains(want), "{lead}");
+        assert!(lead.contains("Use only these models: haiku, sonnet."), "{lead}");
+        assert!(lead.contains("kaava-supervisor-lead-haiku-low (haiku, low), kaava-supervisor-lead-sonnet-medium (sonnet, medium)."), "{lead}");
+        assert!(!lead.contains(role_text("models: fixed").unwrap()), "Smart is not also Fixed");
+        for name in ["kaava-supervisor-impl-1", "kaava-supervisor-impl-2"] {
+            let f = file_of(&files, name);
+            let fr = front(&f);
+            assert!(fr.contains(&"model: \"inherit\"") && !fr.iter().any(|l| l.starts_with("effort:")), "{name}: {f}");
+            assert!(fr.contains(&"isolation: worktree"), "{name}");
+        }
+        let haiku = file_of(&files, "kaava-supervisor-lead-haiku-low");
+        assert!(front(&haiku).contains(&"model: \"haiku\"") && front(&haiku).contains(&"effort: low") && front(&haiku).contains(&"isolation: worktree"), "{haiku}");
+        assert!(body(&haiku).trim_start().starts_with(role_text("implementer").unwrap().lines().next().unwrap()), "a tier is an implementer: {haiku}");
+        assert!(front(&file_of(&files, "kaava-supervisor-lead-sonnet-medium")).contains(&"effort: medium"));
+        assert!(!files.iter().any(|w| w.file.contains("opus")), "opus is not allowed: no opus tier");
+        for f in &files {
+            for never in ["CLAUDE_CODE_EFFORT_LEVEL", "availableModels", "deniedModels"] {
+                assert!(!f.text.contains(never), "{}: names {never}", f.file);
+            }
+        }
+        // The default allowlist: haiku, sonnet, opus; Fable only when picked.
+        let files = render(&smart_team(&[]), false);
+        assert!(file_of(&files, "kaava-supervisor-lead").contains("Use only these models: haiku, sonnet, opus."));
+        assert_eq!(files.iter().filter(|w| w.file.starts_with("kaava-supervisor-lead-")).count(), 4, "haiku low, sonnet medium, opus medium, opus high");
+        assert!(file_of(&render(&smart_team(&["fable", "haiku"]), false), "kaava-supervisor-lead").contains("Use only these models: haiku, fable."), "cheapest first, as SMART_MODELS");
+    }
+
+    /// Fixed (the default, §S.1): the lead's brief says to start each agent by name with no model
+    /// or effort of its own; its implementers keep their own model and effort; no tier files.
+    #[test]
+    fn a_fixed_lead_starts_agents_by_name_and_keeps_their_models() {
+        let mut t = smart_team(&["haiku"]);
+        t.teams[0].models = Some(LeadModels::Fixed);
+        let files = render(&t, false);
+        let lead = file_of(&files, "kaava-supervisor-lead");
+        assert!(lead.contains(role_text("models: fixed").unwrap()) && !lead.contains("Models are Smart"), "{lead}");
+        assert!(front(&file_of(&files, "kaava-supervisor-impl-1")).contains(&"model: \"opus\""));
+        assert!(front(&file_of(&files, "kaava-supervisor-impl-1")).contains(&"effort: high"));
+        assert!(!files.iter().any(|w| w.file.starts_with("kaava-supervisor-lead-")), "no tier files");
+        t.teams[0].models = None;
+        assert_eq!(render(&t, false), files, "absent is Fixed");
+        // A Smart lead in a tab of its own has no file: nothing of Smart is written.
+        t.teams[0].models = Some(LeadModels::Smart);
+        t.teams[0].tab = true;
+        assert!(!render(&t, false).iter().any(|w| w.text.contains("Models are Smart")));
     }
 }

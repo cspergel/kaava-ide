@@ -225,6 +225,10 @@ pub struct LeadReport {
     /// Lines skipped (not JSON, no kind, too long), counted, never guessed.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub bad_lines: u32,
+    /// ([`FEATURE_SMART`]) What the lead started, over its whole file, as its `spawned` entries
+    /// say: absent when it has reported none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spend: Option<LeadSpend>,
 }
 
 /// What is wrong with a ticket file's front matter (flagged, never fixed).
@@ -428,6 +432,8 @@ pub enum OfferSource {
     Retro,
     /// Kaava's own trigger, read from evidence.
     Evidence,
+    /// ([`FEATURE_SMART`]) The routing ledger: a Smart lead's choices against their outcomes.
+    Ledger,
     #[serde(other)]
     Unknown,
 }
@@ -446,6 +452,8 @@ pub enum OfferTrigger {
     Cap,
     /// A scout wrote outside the pack.
     ScoutOutside,
+    /// ([`FEATURE_SMART`]) A routing choice the ledger has enough samples against.
+    Routing,
     #[serde(other)]
     Unknown,
 }
@@ -468,6 +476,14 @@ pub struct Offer {
     /// The retro file, relative to the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// ([`FEATURE_SMART`]) The one lead a brief tweak is for (its agent name); absent: every node
+    /// of `role`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<String>,
+    /// ([`FEATURE_SMART`]) The brief's line Accept adds (through the agent-files preview, one
+    /// Approve, Undo); absent: `text` is the line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Whether a ticket's branch is in the integration branch (`rev-list --count <integration>..<branch>`).
@@ -670,6 +686,113 @@ impl Leeway {
             Leeway::Goal => "leeway: goal",
         }
     }
+}
+
+// ---- Smart mode (the plan's Part S) ----
+
+/// In [`crate::ServerMsg::Welcome`]'s `features`, with [`FEATURE_COS`] (Part S, decided 2026-11-28):
+/// a team lead may be Smart (`TeamNode::models`), its agent file then carrying the routing brief
+/// and its tier files; [`LeadReport::spend`] sums its `spawned`; offers may come from the routing
+/// ledger ([`OfferSource::Ledger`]); and [`crate::ClientMsg::SpawnFacts`] reads a tab's Agent calls
+/// once, on request.
+pub const FEATURE_SMART: &str = "smart";
+
+/// A team lead's models (§S.1): Fixed (the default: each agent's model and effort are in its file,
+/// started by name with no `model` or `effort`) or Smart (the lead picks per spawn, by its routing
+/// brief). Strict: it decides what the lead's brief says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeadModels {
+    Fixed,
+    Smart,
+}
+
+/// The model aliases a Smart lead's allowlist may name (the Agent tool's `model`), cheapest first.
+pub const SMART_MODELS: [&str; 4] = ["haiku", "sonnet", "opus", "fable"];
+/// The allowlist when the user named none: Fable only when picked.
+pub const SMART_DEFAULT_MODELS: [&str; 3] = ["haiku", "sonnet", "opus"];
+/// The tier agents a Smart lead's files hold, cheapest first, as (model, effort). The file's
+/// `effort` is applied (recorded 2026-11-28: Sonnet at low and at max gave 530 and 1 588 output
+/// tokens), while the Agent tool's per-call `effort` is not yet recorded, so a lead sets effort by
+/// starting the tier agent. Only those whose model the allowlist holds are written.
+pub const SMART_TIERS: [(&str, crate::playbooks::Effort); 5] = [
+    ("haiku", crate::playbooks::Effort::Low),
+    ("sonnet", crate::playbooks::Effort::Medium),
+    ("opus", crate::playbooks::Effort::Medium),
+    ("opus", crate::playbooks::Effort::High),
+    ("fable", crate::playbooks::Effort::High),
+];
+/// The largest token budget a lead may have.
+pub const MAX_BUDGET_TOKENS: u64 = 1_000_000_000;
+/// The budget's two marks, in percent (decided 2026-11-28): amber, then red.
+pub const BUDGET_WARN_PCT: u64 = 80;
+pub const BUDGET_OVER_PCT: u64 = 100;
+/// The most models a [`LeadSpend`] lists (the rest are counted as `other`).
+pub const MAX_SPEND_MODELS: usize = 8;
+/// The most Agent calls a [`crate::ServerMsg::SpawnFacts`] carries.
+pub const MAX_SPAWN_FACTS: usize = 64;
+
+/// How many agents of one model a lead started.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCount {
+    /// The model folded to its alias (`haiku`, `sonnet`, `opus`, `fable`) when it names one, else
+    /// `other`; `unknown` when the entry named none.
+    pub model: String,
+    pub n: u32,
+}
+
+/// A lead's spawns over its whole report file (§S.4): each distinct spawn once (its ticket, role,
+/// model, effort and try), its newest entry counting.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeadSpend {
+    pub agents: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelCount>,
+    /// The lead's own `spend.tokens` where it gave one, else the sum of its spawns' tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    /// An estimate: the lead said so, or a spawn's tokens are missing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub est: bool,
+    pub passed: u32,
+    pub failed: u32,
+    /// Spawns that were a retry (`retried`, or `tries` 2 or more).
+    pub retried: u32,
+}
+
+/// One Agent call, as a transcript says it ([`crate::ServerMsg::SpawnFacts`]): read on request only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpawnFact {
+    /// Its call's id (Claude's `tool_use` id).
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The call's own `model` and `effort`, when it passed them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The result's `resolvedModel`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
+    /// The result's `totalTokens` (a background start has none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    /// The result's `status` (`completed`, `async_launched`), as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// 1: the tab's own call; 2: a subagent's (a team lead's implementer).
+    pub depth: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+}
+
+/// A model's alias, when `m` names one (`claude-opus-5-5` → `opus`).
+pub fn model_alias(m: &str) -> Option<&'static str> {
+    let l = m.to_ascii_lowercase();
+    SMART_MODELS.into_iter().find(|a| l.contains(a))
 }
 
 fn is_zero(n: &u32) -> bool {

@@ -87,6 +87,8 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0020_cos.sql"),
     // The same Approve's write in a Chief of Staff lead's worktree (its E2E fixes): file 0021, step 20.
     include_str!("migrations/0021_agent_files_mirror.sql"),
+    // Smart mode's routing ledger (the Chief of Staff plan, Part S): file 0022, step 21.
+    include_str!("migrations/0022_routing_ledger.sql"),
 ];
 
 /// The schema version this code writes.
@@ -438,9 +440,9 @@ mod tests {
         // 12: playbooks and their runs (0013); 13: project models and the approved settings writes (0014).; 14: the phone's keys and paired devices (0015); 15: the settings writes' undo (0016);
         // 16: the phone's push subscriptions and VAPID key (0017); 17: the approved agent files (0018);
         // 18: the settings write on an agent files write's Approve (0019); 19: the Chief of Staff (0020);
-        // 20: a lead worktree's agent files write on the same Approve (0021).
-        assert_eq!(LATEST, 20);
-        assert_eq!(pragma::<u32>(&mut db, "user_version"), 20);
+        // 20: a lead worktree's agent files write on the same Approve (0021); 21: the routing ledger (0022).
+        assert_eq!(LATEST, 21);
+        assert_eq!(pragma::<u32>(&mut db, "user_version"), 21);
         assert_eq!(pragma::<String>(&mut db, "journal_mode"), "wal");
         assert_eq!(pragma::<i64>(&mut db, "secure_delete"), 1, "deleted rows must be zeroed");
         assert_eq!(pragma::<i64>(&mut db, "auto_vacuum"), 2, "incremental");
@@ -451,7 +453,7 @@ mod tests {
         let tables: Vec<String> =
             db.conn().prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         // sqlite_sequence: SQLite's own, for keys' AUTOINCREMENT (a key id is never reused).
-        assert_eq!(tables, ["agent_file_entries", "agent_file_writes", "agent_links", "binder_roots", "binders", "claude_setting_writes", "cos_folders", "cos_offers", "cos_runs", "keys", "layouts", "phone_devices", "phone_keys", "phone_push", "phone_starts", "phone_vapid", "plan_versions", "playbooks", "profiles", "project_models", "project_profiles", "projects", "push_channels", "reviews", "runs", "secrets", "sessions", "settings", "snapshots", "sqlite_sequence", "tabs", "timeline_frames", "timeline_git", "usage_buckets", "usage_events", "usage_files", "usage_kaava", "windows"]);
+        assert_eq!(tables, ["agent_file_entries", "agent_file_writes", "agent_links", "binder_roots", "binders", "claude_setting_writes", "cos_folders", "cos_offers", "cos_runs", "keys", "layouts", "phone_devices", "phone_keys", "phone_push", "phone_starts", "phone_vapid", "plan_versions", "playbooks", "profiles", "project_models", "project_profiles", "projects", "push_channels", "reviews", "routing_ledger", "runs", "secrets", "sessions", "settings", "snapshots", "sqlite_sequence", "tabs", "timeline_frames", "timeline_git", "usage_buckets", "usage_events", "usage_files", "usage_kaava", "windows"]);
     }
 
     #[test]

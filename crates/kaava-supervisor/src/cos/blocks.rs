@@ -120,7 +120,7 @@ pub fn offer(text: &str, file: &str) -> Result<Offer, BlockError> {
     if id.is_empty() || id.len() > 64 || id.contains(['\n', '\r', ':']) || o.text.trim().is_empty() {
         return Err(BlockError { line: Some(at), message: "an offer needs an id (no ':') and a text".into() });
     }
-    Ok(Offer { id: id.to_owned(), at: o.at.map(|s| cap(s.trim(), 32)), kind: o.kind, source: OfferSource::Retro, trigger: None, role: o.role.map(|s| cap(s.trim(), 64)), text: cap(o.text.trim(), 600), file: Some(file.to_owned()) })
+    Ok(Offer { id: id.to_owned(), at: o.at.map(|s| cap(s.trim(), 32)), kind: o.kind, source: OfferSource::Retro, trigger: None, role: o.role.map(|s| cap(s.trim(), 64)), text: cap(o.text.trim(), 600), file: Some(file.to_owned()), lead: None, note: None })
 }
 
 fn cap(s: &str, max: usize) -> String {

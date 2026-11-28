@@ -38,6 +38,8 @@ pub mod link;
 pub mod local_settings;
 pub mod locate;
 pub mod pidfile;
+// Smart mode's drill-down: a tab's Agent calls, read once on request (the Chief of Staff plan, Part S).
+pub mod spawns;
 // The composer's receipts from the transcript (the controller plan, M1.2).
 pub mod receipts;
 // Claude's record parser (Task A2), read by the neutral tailer.

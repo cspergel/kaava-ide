@@ -157,9 +157,11 @@ fn variant(m: &ClientMsg) -> usize {
         M::OsNotifyStatus { .. } => 119, M::OsNotifyShortcut { .. } => 120,
         // The Chief of Staff (its plan, §5): refused by default, every one.
         M::CosFolder { .. } => 121, M::SetCosFolder { .. } => 122, M::WatchCos { .. } => 123, M::UnwatchCos { .. } => 124, M::QuestionsReply { .. } => 125, M::OfferDismiss { .. } => 126,
+        // Smart mode's drill-down (Part S): refused.
+        M::SpawnFacts { .. } => 127,
     }
 }
-const VARIANTS: usize = 127;
+const VARIANTS: usize = 128;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {

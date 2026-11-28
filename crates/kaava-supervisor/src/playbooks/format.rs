@@ -463,6 +463,7 @@ fn check_cos(t: &TeamSpec) -> Result<(), String> {
             Some(_) => return Err(format!("{what}: a team lead's role is team_lead")),
         }
         notes_ok(&what, &n.notes)?;
+        smart_ok(t, i, &what, n)?;
         for (k, p) in n.picks.iter().enumerate() {
             let sub = format!("{what}, subagent {}", k + 1);
             match p.role {
@@ -504,6 +505,41 @@ fn check_cos(t: &TeamSpec) -> Result<(), String> {
                 return Err(format!("the heartbeat is {HEARTBEAT_MIN_MINUTES} to {MAX_HEARTBEAT_MIN} minutes"));
             }
         }
+    }
+    Ok(())
+}
+
+/// Smart mode's part of the checks (Part S, decided 2026-11-28): Smart only on a Chief of Staff
+/// team lead (`team_lead`) that is a subagent of the lead (its agent file carries the routing
+/// brief), in a team with agent files (so no tab gets `CLAUDE_CODE_EFFORT_LEVEL`, SM4); an
+/// allowlist of [`kaava_ipc::cos::SMART_MODELS`] only, each once; a budget of 1 to
+/// [`kaava_ipc::cos::MAX_BUDGET_TOKENS`] tokens.
+fn smart_ok(t: &TeamSpec, i: usize, what: &str, n: &kaava_ipc::playbooks::TeamNode) -> Result<(), String> {
+    use kaava_ipc::cos::{LeadModels, MAX_BUDGET_TOKENS, SMART_MODELS};
+    if n.models == Some(LeadModels::Smart) {
+        if i == 0 || n.role != Some(CosRole::TeamLead) {
+            return Err(format!("{what}: Smart models are for a Chief of Staff team lead (team_lead)"));
+        }
+        if n.tab {
+            return Err(format!("{what}: a Smart team lead is a subagent of the lead (its agent file carries the routing brief), not a tab of its own"));
+        }
+        if !t.agent_files {
+            return Err(format!("{what}: Smart models need per-agent models (agent files)"));
+        }
+    }
+    if n.allowed.len() > SMART_MODELS.len() {
+        return Err(format!("{what}: the allowlist names {} models at most", SMART_MODELS.len()));
+    }
+    for (k, m) in n.allowed.iter().enumerate() {
+        if !SMART_MODELS.iter().any(|a| a.eq_ignore_ascii_case(m.trim())) {
+            return Err(format!("{what}: the allowlist names {}, not {m:?}", SMART_MODELS.join(", ")));
+        }
+        if n.allowed[..k].iter().any(|o| o.trim().eq_ignore_ascii_case(m.trim())) {
+            return Err(format!("{what}: the allowlist names {m} twice"));
+        }
+    }
+    if n.budget.is_some_and(|b| b == 0 || b > MAX_BUDGET_TOKENS) {
+        return Err(format!("{what}: a budget is 1 to {MAX_BUDGET_TOKENS} tokens"));
     }
     Ok(())
 }
@@ -782,7 +818,7 @@ mod tests {
 
     fn team(teams: usize, tabs: usize, subagents: usize, label: usize, total: u16, parallel: u16) -> TeamSpec {
         use kaava_ipc::playbooks::{TeamLimits, TeamNode};
-        let node = |l: String, tab: bool| TeamNode { label: l, model: Some("opus".into()), effort: Some(Effort::Medium), subagent_model: Some("opus".into()), subagent_effort: Some(Effort::Low), subagents: (0..subagents).map(|k| format!("s{k}")).collect(), picks: Vec::new(), tab, worktree: tab, role: None, notes: None };
+        let node = |l: String, tab: bool| TeamNode { label: l, model: Some("opus".into()), effort: Some(Effort::Medium), subagent_model: Some("opus".into()), subagent_effort: Some(Effort::Low), subagents: (0..subagents).map(|k| format!("s{k}")).collect(), picks: Vec::new(), tab, worktree: tab, role: None, notes: None, models: None, budget: None, allowed: vec![] };
         TeamSpec { name: "T".into(), lead: node("L".repeat(label), true), teams: (0..teams).map(|k| node(format!("t{k}"), k < tabs)).collect(), limits: TeamLimits { total, parallel }, agent_files: false, architect: None, leeway: None, cos: None }
     }
 
@@ -897,6 +933,35 @@ mod tests {
         t.teams[0].picks = vec![SubagentPick { role: Some(CosRole::Implementer), ..Default::default() }];
         t.cos = Some(CosTeam { folder: "docs/cos/offline-reading".into(), integration: Some("worktree-kaava-cos-offline".into()), heartbeat_min: None, fixed: None });
         t
+    }
+
+    /// Part S (SM4): Smart only on a Chief of Staff team lead that is a subagent, in a team with
+    /// agent files (so no tab of it gets `CLAUDE_CODE_EFFORT_LEVEL`); an allowlist of the four
+    /// aliases, each once; a budget of 1 to a billion tokens.
+    #[test]
+    fn smart_models_are_checked_whole() {
+        use kaava_ipc::cos::{LeadModels, MAX_BUDGET_TOKENS};
+        let with = |f: &dyn Fn(&mut TeamSpec)| {
+            let mut t = cos_team();
+            t.teams[0].models = Some(LeadModels::Smart);
+            f(&mut t);
+            check_team(&t)
+        };
+        assert_eq!(with(&|_| {}), Ok(()));
+        assert_eq!(with(&|t| (t.teams[0].allowed = vec!["haiku".into(), "Sonnet".into()], t.teams[0].budget = Some(MAX_BUDGET_TOKENS)).1), Ok(()));
+        assert!(with(&|t| t.agent_files = false).unwrap_err().contains("need per-agent models"));
+        assert!(with(&|t| t.teams[0].tab = true).unwrap_err().contains("not a tab of its own"));
+        assert!(with(&|t| t.teams[0].role = None).unwrap_err().contains("Chief of Staff team lead"));
+        assert!(with(&|t| t.lead.models = Some(LeadModels::Smart)).unwrap_err().contains("Chief of Staff team lead"));
+        assert!(with(&|t| t.teams[0].allowed = vec!["gpt-5".into()]).unwrap_err().contains("not \"gpt-5\""));
+        assert!(with(&|t| t.teams[0].allowed = vec!["haiku".into(), "HAIKU".into()]).unwrap_err().contains("twice"));
+        assert!(with(&|t| t.teams[0].budget = Some(0)).unwrap_err().contains("a budget is 1 to"));
+        assert!(with(&|t| t.teams[0].budget = Some(MAX_BUDGET_TOKENS + 1)).unwrap_err().contains("a budget is 1 to"));
+        // Fixed (the default) needs none of it.
+        let mut t = cos_team();
+        t.agent_files = false;
+        t.teams[0].models = Some(LeadModels::Fixed);
+        assert_eq!(check_team(&t), Ok(()));
     }
 
     /// Roles where they make sense, one architect, a goal folder for any role; the architect never

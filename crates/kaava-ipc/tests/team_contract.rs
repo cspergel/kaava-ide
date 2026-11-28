@@ -14,7 +14,7 @@ fn entries(side: &str) -> Vec<(String, Value)> {
 }
 
 fn node(label: &str) -> TeamNode {
-    TeamNode { label: label.into(), model: None, effort: None, subagent_model: None, subagent_effort: None, subagents: vec![], picks: vec![], tab: false, worktree: false, role: None, notes: None }
+    TeamNode { label: label.into(), model: None, effort: None, subagent_model: None, subagent_effort: None, subagents: vec![], picks: vec![], tab: false, worktree: false, role: None, notes: None, models: None, budget: None, allowed: vec![] }
 }
 
 fn opus(label: &str, effort: Effort, sub: Effort) -> TeamNode {
