@@ -16,6 +16,7 @@ use std::{
 };
 
 use common::{Client, Frame};
+use common::guard::{self, StopOnDrop};
 use kaava_ipc::{ClientMsg, Endpoint, FEATURE_TIMELINE, Program, ServerMsg, SessionId, TimelineKind, endpoint};
 use scratch_git::Repo;
 
@@ -28,13 +29,6 @@ struct World {
     state: PathBuf,
     claude: PathBuf,
     fake: PathBuf,
-}
-
-struct StopOnDrop(PathBuf);
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        let _ = Command::new(EXE).arg("stop").env("KAAVA_STATE_DIR", &self.0).env("KAAVA_TEST", "1").stdin(Stdio::null()).output();
-    }
 }
 
 impl World {
@@ -62,6 +56,7 @@ impl World {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        guard::started(&self.state, child.id());
         let deadline = Instant::now() + START;
         loop {
             if let Some(ep) = endpoint::read_live(&self.state)

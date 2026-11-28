@@ -16,6 +16,7 @@ use std::{
 };
 
 use common::{Client, Frame};
+use common::guard::{self, StopOnDrop};
 use kaava_ipc::{ClientMsg, Endpoint, FEATURE_REVIEW, LinkState, Program, ServerMsg, SessionId, endpoint};
 use kaava_supervisor::{
     git,
@@ -202,13 +203,6 @@ struct World {
     fake: PathBuf,
 }
 
-struct StopOnDrop(PathBuf);
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        let _ = Command::new(EXE).arg("stop").env("KAAVA_STATE_DIR", &self.0).env("KAAVA_TEST", "1").stdin(Stdio::null()).output();
-    }
-}
-
 impl World {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -234,6 +228,7 @@ impl World {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        guard::started(&self.state, child.id());
         let deadline = Instant::now() + START;
         loop {
             if let Some(ep) = endpoint::read_live(&self.state)

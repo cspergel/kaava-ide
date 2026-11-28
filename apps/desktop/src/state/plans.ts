@@ -55,6 +55,11 @@ export interface Plans {
    * plan PB13: Mission Control's sub-lines), each by its folder's key; binders/Binders.ts sets them.
    */
   more(folders: readonly ProjectInfo[]): void;
+  /**
+   * Mission Control's wider view (the controller plan, M3.3): the other projects Kaava has opened
+   * (the recent folders), watched only while it is open; ui/MissionControl.tsx sets them, and [] on close.
+   */
+  wide(folders: readonly ProjectInfo[]): void;
   take(m: PlanServerMsg): void;
   /** Asks for version `at` of a project's plan (once; `rev`: a git version). */
   askVersion(project: ProjectKey, at: number, rev?: string): void;
@@ -92,6 +97,7 @@ export function createPlans(src: Sources): Plans {
   const watched = new Map<ProjectKey, string>();
   let wanted: readonly ProjectInfo[] = [];
   let others: readonly ProjectInfo[] = [];
+  let wider: readonly ProjectInfo[] = [];
   const asked = new Set<string>();
   /** A board opened surveys its projects again (a planning file made since is named). */
   const resurvey = (): void => {
@@ -121,7 +127,7 @@ export function createPlans(src: Sources): Plans {
   });
   const apply = (): void => {
     const want = new Map<ProjectKey, string>();
-    if (on.peek() && send) for (const p of [...wanted, ...others]) if (p.folder) want.set(p.key, p.folder);
+    if (on.peek() && send) for (const p of [...wanted, ...others, ...wider]) if (p.folder) want.set(p.key, p.folder);
     for (const [k, folder] of watched) {
       if (!want.has(k)) {
         if (send && on.peek()) send(planMsg.unwatch(folder));
@@ -167,6 +173,10 @@ export function createPlans(src: Sources): Plans {
     },
     more(folders) {
       others = folders;
+      apply();
+    },
+    wide(folders) {
+      wider = folders;
       apply();
     },
     take(m) {

@@ -11,6 +11,7 @@ use std::{
 };
 
 use common::{Client, Frame, Proc, process_tree};
+use common::guard::{self, StopOnDrop};
 use kaava_ipc::{ClientMsg, Endpoint, FEATURE_PERSIST, Program, ServerMsg, SessionInfo, TabRecord, endpoint};
 use serde_json::json;
 
@@ -19,14 +20,6 @@ const START: Duration = Duration::from_secs(15);
 
 fn stop(state: &Path) -> std::process::Output {
     Command::new(EXE).arg("stop").env("KAAVA_STATE_DIR", state).env("KAAVA_TEST", "1").stdin(Stdio::null()).output().unwrap()
-}
-
-/// Never leave a supervisor behind, even when an assertion fails.
-struct StopOnDrop(PathBuf);
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        let _ = stop(&self.0);
-    }
 }
 
 /// A supervisor of its own on `state`, as a test runs one; its stderr appended to
@@ -42,6 +35,7 @@ fn start(state: &Path) -> (Child, Endpoint) {
         .stderr(log)
         .spawn()
         .unwrap();
+    guard::started(state, child.id());
     let deadline = Instant::now() + START;
     loop {
         if let Some(ep) = endpoint::read_live(state)

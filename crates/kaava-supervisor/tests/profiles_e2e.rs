@@ -21,6 +21,7 @@ use std::{
 };
 
 use common::{Client, Frame};
+use common::guard::{self, StopOnDrop};
 use kaava_ipc::{ClientMsg, Endpoint, FEATURE_PROFILES, Profile, ProfileRefusal, ProfileVar, Program, ResumeMode, ResumeRefusal, SecretText, ServerMsg, SessionId, SessionInfo, TabProfile, TabRecord, YOUR_ENVIRONMENT, endpoint};
 
 const EXE: &str = env!("CARGO_BIN_EXE_kaava-supervisor");
@@ -32,13 +33,6 @@ const MARKER: &str = "sk-kaava-e2e-MARKER-7f3a9c21d4e8";
 
 fn stop(state: &Path) -> std::process::Output {
     Command::new(EXE).arg("stop").env("KAAVA_STATE_DIR", state).env("KAAVA_TEST", "1").stdin(Stdio::null()).output().unwrap()
-}
-
-struct StopOnDrop(PathBuf);
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        let _ = stop(&self.0);
-    }
 }
 
 /// A scratch world: a state folder, a Claude folder, the fake copied beside its sidecars, and a
@@ -78,6 +72,7 @@ impl World {
             .stderr(log)
             .spawn()
             .unwrap();
+        guard::started(&self.state, child.id());
         let deadline = Instant::now() + START;
         loop {
             if let Some(ep) = endpoint::read_live(&self.state)

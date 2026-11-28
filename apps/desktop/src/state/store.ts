@@ -227,6 +227,11 @@ export interface Actions {
    * a setting, the sheet's snippet; the radar plan's Interrupt and Hold (FEATURE_INTERRUPT).
    */
   usageSend?(m: UsageClientMsg): void;
+  /**
+   * Team controls' Interrupt (the controller plan, M3.2), after its own two taps: `interrupt` (Esc)
+   * to each session, as the radar's Interrupt sends it, only to a supervisor that lists FEATURE_INTERRUPT.
+   */
+  interruptMany?(sessions: readonly SessionId[]): void;
   /** Lower effort…: the composer to this one tab with `/effort low` in the field, shown and editable; nothing is sent. */
   lowerEffort?(session: SessionId): void;
   /** Puts `text` on the clipboard, exactly. */

@@ -49,6 +49,8 @@ describe('K7: the built bundle', () => {
     ['src/state/playbookSteps.ts', "Studio's step model and tree (M2.5)"],
     ['src/ui/TeamBuilder.tsx', 'Team Builder (2026-11-27)'],
     ['src/state/teams.ts', "Team Builder's tree, check and prompts (2026-11-27)"],
+    ['src/ui/TeamControls.tsx', "a running team's Interrupt… and Stop… (M3.2)"],
+    ['src/state/teamControls.ts', "team controls' members and reach (M3.2)"],
     ['src/ui/StartPresets.tsx', "Start's presets (M2.4)"],
     ['src/ui/PlanPresets.tsx', 'the planning presets (planning presets for an existing project)'],
     ['src/state/playbooks.ts', "the chips' and the presets' words"],

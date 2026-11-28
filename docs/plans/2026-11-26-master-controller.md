@@ -922,6 +922,26 @@ C11–C20 with M2.0's harness; DESIGN §5 and §7d updated with MC11–MC20 (aft
 | M3.4 | Relay through Claude's cross-session messaging: "Ask S01 to tell @api-worker …" as a Mode, for sessions Kaava didn't start | 0.5 |
 | | **M3 total** | **≈ 3.75** |
 
+**As built, M3.2 (2026-11-27, branch `robust-m3`): team controls.** A running team is a project's active run: the live Claude tabs its steps went to (`state/teamControls.ts` `members`, once each, in chip order). No new message, so the bridge's lists are unchanged (114 variants, 25 taken, 89 refused).
+- **Where:** Mission Control's row of a project with a run (after its run line), and **Team Builder's running view**: a "Running: <run>" line at the top of the sheet while its project has a run. Both use `ui/TeamControls.tsx`, a shared lazy chunk of 1.01 KB gzip.
+- **Two taps, naming who:** **Interrupt…** and **Stop…** open a confirmation that names each member as a checkbox (all ticked: one agent or a chosen set). The second tap says who it reaches ("Interrupt S03", "Stop S02 and S03") and does it. Cancel does nothing.
+- **Interrupt** is offered only while a member works, and to a supervisor that lists `interrupt`. It reaches only Working tabs (an idle one is shown "(not working)" and can't be ticked) and sends `interrupt` (Esc, one byte) per tab, the radar's message through the send primitive's own rule: the supervisor still refuses one that isn't Working. `Actions.interruptMany` (main.ts) asks no further question: the two taps were the confirmation.
+- **Stop** closes each tab through `Actions.close`, the user's own close (`kill` for a live one).
+- **No Pause:** Claude has none.
+- **Tests:** `state/teamControls.test.ts` (3: the members, ended, shell and other tabs left out; whom each reaches, at one and none; the names), `ui/MissionControl.test.tsx` (+4: offered on a run's row only, Interrupt only while one works; the first tap sends nothing, the second exactly the chosen Working one, Cancel nothing, a member that stopped working not offered; Stop closes the chosen, never `kill` or `interrupt` from the chrome; no Interrupt without the feature), `ui/TeamBuilder.test.tsx` (+1: the running view and both controls), `teamControls.main.test.ts` (3, the real main.ts: nothing on the first tap, then exactly `interrupt 3`; Stop's `kill 2`, `kill 3`; no `interrupt` without the feature).
+
+**As built, M3.3 (2026-11-27, branch `robust-m3`): Mission Control across projects.** Kaava is one window per instance (the single-instance plugin), so "every window's projects" are every project Kaava has open or has opened: the shown ones, then the recent folders (`kaava.projects.recent`, kept in storage that every window of the app shares), each once.
+- **One board,** Mission Control's sheet as before, in the `BuildMap` chunk (**9.46 KB** gzip of 12, +0.41). Each row shows its chip, now with **the current phase's name** (`.mc-phase`), its attention and its tabs.
+- **Attention first:** the order is the tabs' state as before, or the current phase's own marks when they ask more: a task that `needs_you` (Needs you) or `failed` (Failed), counted as "1 task needs you". So a project with no tab open still sorts by what its lead marked. Ties keep the sidebar's order, the recent projects after it.
+- **No idle cost:** the recent folders' plans are watched (`Plans.wide`) only while the sheet is open, and let go when it closes.
+- **A recent project's row** opens it as the path box does (`openFolder`), then its Build Map. A recent folder read without a plan is counted, not offered.
+- **Tests:** `ui/MissionControl.test.tsx` (+2: the recent projects listed once each, watched on open and let go on close; the order by the current phase's marks; the phase's name; the count; a recent row's click; a shown row's opens no folder).
+- **K7:** main JS 184.15 → **184.19** KB gzip (+0.04: `interruptMany` and `Plans.wide`); main CSS +0; TeamBuilder 7.57 KB (+0.08). `k7.test.ts` holds `TeamControls.tsx` and `state/teamControls.ts` out of the main bundle.
+- **Mutants, by hand** (25 run, 25 killed):
+  - **M3.2:** main's `interruptMany` sending nothing, or asking the radar's question; the first tap doing it (Interrupt and Stop); Stop killing instead of closing; the choice ignored; Interrupt without the feature, or with none working; who not named; Interrupt reaching idle tabs; ended or other tabs in the team; no controls on the row; no running view.
+  - **M3.3:** the recent folders left out, or not deduped; never watched; kept watched after close; `wide` ignored by the plans; the plan's attention ignored, or taken from the whole plan; no phase name; a recent row opening no folder; a shown row opening one; the attention order ignored.
+- **Not built:** projects of another Kaava install, or ones it never opened. The team's members by their labels (the run's steps name only `lead` and the team step ids).
+
 **Total for all three phases: ≈ 26 agent hours** (M1 9.75, M2 12.5, M3 3.75), on top of the Spy plan's 14.5.
 
 ### Order, parallel work and checkpoints

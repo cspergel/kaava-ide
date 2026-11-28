@@ -3,30 +3,24 @@
 //! the visible one. A benchmark, so ignored; it fails if the run fails or is over budget. Run:
 //!
 //!   cargo test -p kaava-supervisor --release --test perf_echo -- --ignored --nocapture
-use std::{
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-};
+#[path = "common/guard.rs"]
+mod guard;
 
+use std::{path::Path, process::Command};
+
+use guard::StopOnDrop;
 use kaava_ipc::launcher::{DEFAULT_READY_TIMEOUT, ensure_supervisor};
 
 const SUPERVISOR: &str = env!("CARGO_BIN_EXE_kaava-supervisor");
 const BENCH: &str = env!("CARGO_BIN_EXE_kaava-echo-bench");
 const LOADGEN: &str = env!("CARGO_BIN_EXE_kaava-loadgen");
 
-/// Never leave the benchmark's supervisor behind, even when the run fails.
-struct StopOnDrop(PathBuf);
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        let _ = Command::new(SUPERVISOR).arg("stop").env("KAAVA_STATE_DIR", &self.0).stdin(Stdio::null()).status();
-    }
-}
-
 /// Runs the benchmark against a supervisor of its own; it fails if a gate does.
 fn bench(args: &[&str]) {
     let state = tempfile::tempdir().unwrap();
-    ensure_supervisor(state.path(), Path::new(SUPERVISOR), DEFAULT_READY_TIMEOUT).expect("supervisor starts");
     let _stop = StopOnDrop(state.path().to_path_buf());
+    let ep = ensure_supervisor(state.path(), Path::new(SUPERVISOR), DEFAULT_READY_TIMEOUT).expect("supervisor starts");
+    guard::started(state.path(), ep.pid);
     let status = Command::new(BENCH)
         .arg("--state-dir")
         .arg(state.path())

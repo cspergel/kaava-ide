@@ -235,3 +235,30 @@ describe('Describe', () => {
     expect(sent.map((m) => m.type), 'nothing saved or run').toEqual(['team_reply']);
   });
 });
+
+// M3.2: the running team's controls in Team Builder's running view.
+describe("Team Builder's running view", () => {
+  const RUN = (runFixtures.server.find((e) => e.name === 'run')!.json as unknown as { run: { steps: Array<{ sessions: number[] }> } }).run;
+  it('shows the project\'s running team with Interrupt… and Stop…, two taps each, naming who; none without a run', async () => {
+    const { w, s } = await open();
+    expect(s.querySelector('[aria-label="Running team"]')).toBeNull();
+    w.store.plans.connect(vi.fn(), ['plan', 'interrupt']);
+    w.feed(working(2));
+    take(JSON.stringify({ type: 'run', run: { ...RUN, name: 'Opus team', project: 'C:\\Work\\App', steps: RUN.steps.map((x, i) => ({ ...x, sessions: i === 0 ? [1, 2] : x.sessions })) } }));
+    await vi.waitFor(() => s.querySelector('[aria-label="Running team"]') ?? Promise.reject(new Error('no running view')));
+    const run = q(s, '[aria-label="Running team"]');
+    expect(run.textContent).toContain('Running: Opus team');
+    byRole(run, 'button', 'Interrupt…')[0].click();
+    expect(w.actions.interruptMany).not.toHaveBeenCalled();
+    const ask = q(run, '[role="group"]');
+    expect(ask.getAttribute('aria-label')).toBe('Interrupt Opus team');
+    expect(ask.textContent).toContain('S01 (not working)');
+    byRole(ask, 'button', 'Interrupt S02')[0].click();
+    expect(w.actions.interruptMany).toHaveBeenCalledExactlyOnceWith([2]);
+    byRole(run, 'button', 'Stop…')[0].click();
+    expect(w.actions.close).not.toHaveBeenCalled();
+    byRole(q(run, '[role="group"]'), 'button', 'Stop S01 and S02')[0].click();
+    expect(w.actions.close.mock.calls).toEqual([[1], [2]]);
+    expect(sent.map((m) => m.type), 'nothing typed or sent by the sheet itself').toEqual([]);
+  });
+});

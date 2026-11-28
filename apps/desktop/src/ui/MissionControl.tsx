@@ -12,6 +12,7 @@
 // first presets (saved first, then the built-ins), and **Presets…**, which opens Strategy Studio
 // for the project.
 import type { JSX } from 'preact';
+import { useEffect } from 'preact/hooks';
 import { chipFacts, chipWords } from '../plan';
 import { runsLink } from '../runs';
 import { bind, current, openPreset, openTeam, presetsFor, sendable, sendStep } from '../state/runs';
@@ -21,6 +22,7 @@ import { Chip } from './Chip';
 import { Icon } from './icons';
 import { PlanPresets } from './PlanPresets';
 import { Glyph } from './StateBadge';
+import { TeamControls } from './TeamControls';
 import { folderKey, folderName, type ProjectInfo, type ProjectKey } from '../state/projects';
 
 bind(runsLink);
@@ -66,6 +68,7 @@ function RunRow({ store, actions, p }: Props & { p: ProjectInfo }): JSX.Element 
       <button type="button" class="btn" title="Team Builder: a lead, team leads and their subagents" onClick={() => openTeam(p.key, folder)}>
         Team…
       </button>
+      {run && <TeamControls store={store} actions={actions} run={run} />}
     </p>
   );
 }
@@ -76,10 +79,50 @@ export const missionCounters = { mission: 0 };
 /** Attention first: Needs you, then Failed, Done, Working, Idle. */
 const ORDER: readonly RowState[] = ['needsYou', 'failed', 'done', 'working', 'idle'];
 
+type Plan = Record<string, unknown> | undefined;
+type Task = { phase?: unknown; state?: unknown };
+
+/**
+ * What a plan's current phase asks for (M3.3): its tasks that need you, or failed, by the lead's
+ * own marks, so a project with no tab open shows its attention too.
+ */
+function asks(plan: Plan): { state: RowState; n: number } | null {
+  const facts = chipFacts(plan);
+  if (!facts) return null;
+  const phase = (plan!.phases as Array<{ id?: unknown }>).filter((x) => x && typeof x === 'object')[facts.phase - 1]?.id;
+  const tasks = (plan!.tasks as Task[]).filter((t) => t && typeof t === 'object' && t.phase === phase);
+  for (const [mark, state] of [['needs_you', 'needsYou'], ['failed', 'failed']] as const) {
+    const n = tasks.filter((t) => t.state === mark).length;
+    if (n > 0) return { state, n };
+  }
+  return null;
+}
+
+const askWords = (a: { state: RowState; n: number }): string => (a.state === 'needsYou' ? `${a.n} task${a.n === 1 ? ' needs' : 's need'} you` : `${a.n} task${a.n === 1 ? '' : 's'} failed`);
+
+/** Every project Kaava has open or has opened (M3.3): the shown ones, then the recent folders not among them. */
+function everyProject(store: Props['store']): { list: ProjectInfo[]; shown: ReadonlySet<ProjectKey> } {
+  const list = [...store.projects.value];
+  const shown = new Set(list.map((p) => p.key));
+  for (const folder of store.recent.value) {
+    const key = folderKey(folder);
+    if (!list.some((p) => p.key === key)) list.push({ key, folder, name: folderName(folder) });
+  }
+  return { list, shown };
+}
+
 export function MissionControl(props: Props): JSX.Element {
   missionCounters.mission++;
-  const { store } = props;
+  const { store, actions } = props;
   const plans = store.plans.byProject.value;
+  const { list, shown } = everyProject(store);
+  // The recent folders' plans are read while the sheet is open, and let go when it closes (no idle cost).
+  const wide = list.filter((p) => !shown.has(p.key));
+  const wideKey = wide.map((p) => p.key).join('|');
+  useEffect(() => {
+    store.plans.wide(wide);
+    return () => store.plans.wide([]);
+  }, [wideKey]);
   // A project binder's other folders that have a plan (the binders plan, PB13): a sub-line each, under its row.
   const subLines = (key: ProjectKey): JSX.Element[] =>
     (store.binders.value?.others(key) ?? []).flatMap((root) => {
@@ -87,13 +130,25 @@ export function MissionControl(props: Props): JSX.Element {
       return facts ? [<span class="mc-sub" key={root} title={root}>{`└ ${folderName(root)} · ${chipWords(facts)}`}</span>] : [];
     });
   const rows = new Map(store.status.value.rows.map((r) => [r.project, r]));
-  const withPlan = store.projects.value.filter((p) => plans.get(p.key)?.plan);
+  const withPlan = list.filter((p) => plans.get(p.key)?.plan);
   // Read and found without a plan: each a way in to its Build Map's empty state (Create a build
-  // plan). A project not read yet (no folder, or its `plan` not come) is counted, not offered.
+  // plan). A project not read yet (no folder, or its `plan` not come) is counted, not offered; a
+  // recent one read without a plan is counted too (opening it reaches its empty state).
   const noPlan = store.projects.value.filter((p) => plans.has(p.key) && !plans.get(p.key)!.plan);
-  const without = store.projects.value.length - withPlan.length;
-  // A stable sort: projects of the same attention keep the sidebar's order.
-  const sorted = [...withPlan].sort((a, b) => ORDER.indexOf(rows.get(a.key)?.state ?? 'idle') - ORDER.indexOf(rows.get(b.key)?.state ?? 'idle'));
+  const without = list.filter((p) => shown.has(p.key) || plans.has(p.key)).length - withPlan.length;
+  // Its tabs' state, or its plan's current phase's, whichever asks more.
+  const attention = (p: ProjectInfo): RowState => {
+    const a = asks(plans.get(p.key)?.plan)?.state ?? 'idle';
+    const t = rows.get(p.key)?.state ?? 'idle';
+    return ORDER.indexOf(a) < ORDER.indexOf(t) ? a : t;
+  };
+  // A stable sort: projects of the same attention keep the sidebar's order, the recent ones after.
+  const sorted = [...withPlan].sort((a, b) => ORDER.indexOf(attention(a)) - ORDER.indexOf(attention(b)));
+  // A recent project's row opens it (as the path box does), then its Build Map.
+  const openMap = (p: ProjectInfo): void => {
+    if (!shown.has(p.key) && p.folder) actions.openFolder(p.folder);
+    store.plans.openMap(p.key);
+  };
   return (
     <Sheet {...props} label="Mission Control">
       <header class="bm-head">
@@ -108,15 +163,18 @@ export function MissionControl(props: Props): JSX.Element {
         <ul class="mc-list">
           {sorted.map((p) => {
             const row = rows.get(p.key);
-            const facts = chipFacts(plans.get(p.key)!.plan);
+            const plan = plans.get(p.key)!.plan;
+            const facts = chipFacts(plan);
+            const a = asks(plan);
             const tabs = store.sessions.value.filter((s) => s.project === p.key && s.alive);
             return (
               <li key={p.key}>
-                <button type="button" class="mc-row" data-project={p.key} onClick={() => store.plans.openMap(p.key)}>
-                  <Glyph state={row?.state ?? 'idle'} />
+                <button type="button" class="mc-row" data-project={p.key} title={p.folder ?? undefined} onClick={() => openMap(p)}>
+                  <Glyph state={attention(p)} />
                   <span class="mc-name">{p.name}</span>
                   <span class="mc-chip">{facts ? chipWords(facts) : 'No phases'}</span>
-                  <span class="mc-counts">{row?.counts ?? 'Idle'}</span>
+                  {facts?.name && <span class="mc-phase">{facts.name}</span>}
+                  <span class="mc-counts">{row?.counts ?? (a ? askWords(a) : shown.has(p.key) ? 'Idle' : 'No tab open')}</span>
                   <span class="mc-tabs">
                     {tabs.map((s) => (
                       <span key={s.id} class="mc-tab" title={store.status.value.sessions.get(s.id)?.label}>

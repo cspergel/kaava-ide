@@ -9,6 +9,8 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest, http::HeaderValue},
 };
 
+pub mod guard;
+
 pub const T: Duration = Duration::from_secs(30);
 
 /// Runs this process's sessions under the vendored ConPTY, as the supervisor exe does with the
