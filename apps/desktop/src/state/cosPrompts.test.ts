@@ -5,7 +5,8 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/cos_msgs.json';
 import type { Leeway, QuestionsReply, TeamSpec } from '../runs';
-import { answerText, buildPrompt, confirmText, folderOk, interviewPrompt, LEEWAY, LOOK_NOWHERE, planSkeleton, QUESTIONS_EXAMPLE, rootOf, rootOfGoal, skillsFound, slugOf, specPhase, TICKET_TEMPLATE } from './cosPrompts';
+import { agentNames, answerText, buildPrompt, confirmText, folderOk, interviewPrompt, LEEWAY, LOOK_NOWHERE, planSkeleton, QUESTIONS_EXAMPLE, REVIEW_EXAMPLE, rootOf, rootOfGoal, skillsFound, slugOf, specPhase, TICKET_TEMPLATE } from './cosPrompts';
+import { shapeFromGraph } from './teamShape';
 
 const roles = readFileSync('../../crates/kaava-ipc/fixtures/cos_roles.md', 'utf8').replace(/\r\n/g, '\n');
 const section = (key: string): string => roles.split('\n## ').find((p) => p.startsWith(`${key}\n`))!.slice(key.length + 1).trim();
@@ -21,6 +22,17 @@ const team = (leeway?: Leeway): TeamSpec => ({
   ...(leeway ? { leeway } : {}),
   cos: { folder: 'docs/cos/offline-reading', integration: 'worktree-kaava-cos-offline-reading' },
 });
+
+/** A 3-ticket plan (two ready, one after both), shaped as the sheet shapes it. */
+const PLAN3 = {
+  phases: [{ id: 'S1', name: 'x', spec: 'docs/cos/g/spec.md' }],
+  tasks: [
+    { id: 'T01', phase: 'S1', name: 'a', state: 'not_started', after: [], area: 'main', size: 'S' },
+    { id: 'T02', phase: 'S1', name: 'b', state: 'not_started', after: [], area: 'main', size: 'S' },
+    { id: 'T03', phase: 'S1', name: 'c', state: 'not_started', after: ['T01', 'T02'], area: 'main', size: 'S' },
+  ],
+};
+const shaped = (): TeamSpec => shapeFromGraph({ plan: PLAN3, slug: 'g', root: 'docs/cos', live: 1, cap: 8, leeway: 'plan' })!.spec;
 
 describe('the interview', () => {
   it("asks for rounds, recommendations a yes accepts, and one kaava-questions block in the reader's shape", () => {
@@ -83,10 +95,10 @@ describe('the interview', () => {
   });
 
   it('has the scouts write the pack before the first implementer, and wait for them', () => {
-    const t = buildPrompt(team('plan'), 'S1');
-    const scouts = t.indexOf('start the scouts (kaava-scout)');
+    const t = buildPrompt(shaped(), 'S1');
+    const scouts = t.indexOf('start the scouts (kaava-scout-1 and kaava-scout-2)');
     expect(scouts).toBeGreaterThan(0);
-    expect(scouts).toBeLessThan(t.indexOf('start one implementer'));
+    expect(scouts).toBeLessThan(t.indexOf('start one per ready ticket'));
     expect(t).toContain('Start no implementer while a section its ticket names is missing');
   });
 
@@ -105,7 +117,7 @@ describe('the build prompt', () => {
   it('says the folder, the phase, the integration branch, the limits and the report file', () => {
     const t = buildPrompt(team('plan'), 'S1');
     expect(t).toContain('Build the spec in docs/cos/offline-reading through its tickets in docs/BUILD-PLAN.md (phase S1). Work on worktree-kaava-cos-offline-reading');
-    expect(t).toContain('within 12 agents out and 4 at once');
+    expect(t).toContain('within 12 agents out and 4 implementers at once');
     expect(t).toContain('docs/cos/offline-reading/reports/kaava-lead.jsonl');
     expect(t).toContain('at most every 10 minutes');
     expect(t).toContain('Never merge into main, never push');
@@ -115,7 +127,7 @@ describe('the build prompt', () => {
   it("names the project's own Chief of Staff folder everywhere, never the default (a non-default folder works)", () => {
     const own = { ...team('plan'), cos: { folder: 'notes/chief/offline-reading' } };
     const t = buildPrompt(own, 'S1');
-    expect(t).toContain('refresh notes/chief/context/');
+    expect(t).toContain('write notes/chief/context/ yourself');
     expect(t).toContain('Keep notes/chief/log/');
     expect(t).toContain('into notes/chief/log/retros/');
     expect(interviewPrompt('x', [], 'notes/chief')).toContain('Read notes/chief/log/index.md first');
@@ -150,5 +162,72 @@ describe('the build prompt', () => {
     expect(specPhase({ phases: [{ id: '1' }, { id: 'S2', spec: 'x' }, { id: '3' }] })).toBe('S2');
     expect(specPhase({ phases: [{ id: '1' }, { id: '2' }] })).toBe('2');
     expect(specPhase(undefined)).toBeUndefined();
+  });
+});
+
+// E2E run 2 (2026-11-28, the plan's "E2E run 2 fixes"): the prompts named agents that weren't
+// files, never asked for the review, counted the cap so a normal run needed a budget ack, told the
+// lead to write the pack the scouts write, and doubled a goal's period.
+describe('E2E run 2: the prompts', () => {
+  it("names each agent as the approved team's files are named (agent_files.rs render), never a constant", () => {
+    // The Rust test's tree (agent_files.rs `a_name_is_kaava_and_a_slug_unique_in_the_team…`).
+    const rust: TeamSpec = {
+      name: 'Shop',
+      lead: { label: 'Lead', subagents: ['API', 'api', '日本', '', 'A.P.I'], tab: true },
+      teams: [{ label: 'Backend lead', subagents: ['API', 'Database'] }],
+      limits: { total: 8, parallel: 3 },
+    };
+    expect(agentNames(rust).map((a) => a.name)).toEqual(['kaava-api', 'kaava-api-2', 'kaava-agent', 'kaava-agent-2', 'kaava-a-p-i', 'kaava-backend-lead', 'kaava-api-3', 'kaava-database']);
+    const t = buildPrompt(shaped(), 'S1');
+    for (const n of ['kaava-scout-1 and kaava-scout-2', 'have kaava-merger merge', 'Use kaava-architect only', 'kaava-impl-1 and kaava-impl-2', 'start kaava-reviewer-standards and kaava-reviewer-spec']) expect(t).toContain(n);
+    expect(t).not.toMatch(/kaava-scout[^-]/);
+    // The architect removed in Team Builder: never named.
+    const s = shaped();
+    const at = s.lead.subagents.indexOf('Architect');
+    const none = { ...s, lead: { ...s.lead, subagents: s.lead.subagents.filter((_, i) => i !== at), picks: s.lead.picks!.filter((_, i) => i !== at) } };
+    expect(buildPrompt(none, 'S1')).not.toContain('kaava-architect');
+  });
+
+  it('has the lead run the reviewers at the end, with the review block the reader takes', () => {
+    const t = buildPrompt(shaped(), 'S1');
+    expect(t.indexOf('At the end, once every ticket is merged')).toBeGreaterThan(t.indexOf('Then loop'));
+    expect(t).toContain('```kaava-review block in this shape');
+    expect(t).toContain(REVIEW_EXAMPLE);
+    // crates/kaava-supervisor/src/cos/blocks.rs `RawReview`: axis, findings (severity, file, line, text), summary.
+    const b = JSON.parse(REVIEW_EXAMPLE) as { axis: string; summary: string; findings: Record<string, unknown>[] };
+    expect(Object.keys(b).sort()).toEqual(['axis', 'findings', 'summary']);
+    expect(Object.keys(b.findings[0]).sort()).toEqual(['file', 'line', 'severity', 'text']);
+    expect(b.summary).toMatch(/^<verdict first/);
+    for (const k of ['reviewer_standards', 'reviewer_spec']) expect(section(k)).toMatch(/"summary" \(your verdict first[^)]*\) and "findings", each with "severity" \(high, medium or low\), "file", "line" and "text"/);
+    expect(t.length).toBeLessThanOrEqual(4000);
+  });
+
+  it('counts agents out so a normal 3-ticket run fits the shaped total: no budget ack for it', () => {
+    const s = shaped();
+    const t = buildPrompt(s, 'S1');
+    expect(t).toContain('the merger and each reviewer once however many merges');
+    expect(t).toContain(`${s.limits.parallel} implementers at once`);
+    // By the prompt's rule: 3 implementer runs, the scouts, the architect, the merger once, 2 reviewers.
+    const roles = agentNames(s).map((a) => a.role);
+    const count = (r: string): number => roles.filter((x) => x === r).length;
+    expect(3 + count('scout') + count('architect') + 1 + 2).toBe(s.limits.total);
+  });
+
+  it("doesn't tell the lead to write the pack the scouts write", () => {
+    const c = confirmText('docs/cos/g', [], 'plan');
+    expect(c).toContain("leave it to the scouts, whom the build prompt starts; don't write it yourself");
+    expect(confirmText('docs/cos/g', [], 'plan', false)).not.toContain('leave it to the scouts');
+    expect(c.length).toBeLessThanOrEqual(2200);
+  });
+
+  it("keeps a goal's own end mark: no double period", () => {
+    expect(interviewPrompt('run the tickets in parallel.')).toContain('this goal: run the tickets in parallel. You coordinate');
+    expect(interviewPrompt('ship it!')).toContain('this goal: ship it! You coordinate');
+    expect(interviewPrompt('ship it')).toContain('this goal: ship it. You coordinate');
+    for (const p of [interviewPrompt('a.'), confirmText('docs/cos/g'), buildPrompt(shaped(), 'S1')]) expect(p).not.toMatch(/[^.]\.\.(?!\.)/);
+  });
+
+  it('keeps the "look nothing up outside this project" line in every prompt', () => {
+    for (const p of [interviewPrompt('x'), confirmText('docs/cos/g'), buildPrompt(shaped(), 'S1')]) expect(p).toContain(LOOK_NOWHERE);
   });
 });

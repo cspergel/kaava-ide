@@ -77,6 +77,9 @@ pub struct Reader {
     claude: PathBuf,
     conversation: String,
     cwd: Option<String>,
+    /// The tab's own worktree (an isolated session's), when it is another folder than `cwd`: its
+    /// transcript is in that folder's project folder while it runs (E2E run 2: receipts "not seen").
+    own: Option<String>,
     lead: Option<Tail>,
     metas: HashMap<String, (u64, SystemTime)>,
     tails: HashMap<String, Tail>,
@@ -145,6 +148,7 @@ impl Reader {
             claude: claude.to_path_buf(),
             conversation: conversation.to_owned(),
             cwd,
+            own: None,
             lead: None,
             metas: HashMap::new(),
             tails: HashMap::new(),
@@ -242,6 +246,27 @@ impl Reader {
         }
     }
 
+    /// The tab's own worktree (see the field): its project folder is looked in and watched too.
+    pub fn set_own(&mut self, own: Option<String>) {
+        if own.is_some() && own != self.own {
+            self.own = own;
+            self.searched = false;
+        }
+    }
+
+    /// The project folders the transcript may be in, before it is found: the tab's folder's, then
+    /// its own worktree's (each once).
+    fn candidates(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        for c in [self.cwd.as_deref(), self.own.as_deref()].into_iter().flatten() {
+            let p = self.claude.join("projects").join(folder::encode(c));
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        out
+    }
+
     /// The lead's transcript's size and write time now, if it is there (one stat; none before it
     /// is found).
     fn stat_lead(&self) -> Option<(u64, SystemTime)> {
@@ -269,6 +294,24 @@ impl Reader {
     /// one it will be in, if that exists). Never one inside the conversation's own `<id>/`: a handle
     /// there would stop Claude moving it (a worktree's exit, gate A5).
     pub fn folders(&self) -> Vec<(PathBuf, Watch)> {
+        // Not found yet, with a worktree of its own: each candidate folder that is there, and
+        // `projects/` for one not made yet (E2E run 2: the transcript was under the worktree's).
+        if self.lead.is_none() && self.own.is_some() {
+            let mut out = Vec::new();
+            let mut missing = false;
+            for p in self.candidates() {
+                self.stats.set(self.stats.get() + 1);
+                if p.is_dir() {
+                    out.push((p, Watch::Tree));
+                } else {
+                    missing = true;
+                }
+            }
+            if missing && self.claude.join("projects").is_dir() {
+                out.push((self.claude.join("projects"), Watch::NewFolders));
+            }
+            return out;
+        }
         let project = match &self.lead {
             Some(t) => self.watch_set(t.path()).folder,
             None => self.cwd.as_deref().map(|c| self.claude.join("projects").join(folder::encode(c))),
@@ -308,8 +351,10 @@ impl Reader {
     /// Finds the transcript: where the tab's folder says first; the search of every project
     /// folder only once, or when it vanished from where it was (moved).
     fn locate(&mut self) {
-        let fast = self.cwd.as_deref().map(|c| self.claude.join("projects").join(folder::encode(c)).join(format!("{}.jsonl", self.conversation)));
-        let found = match fast.filter(|p| p.is_file()) {
+        // Where the tab's folder says, then its own worktree's (a stat each: no search).
+        let name = format!("{}.jsonl", self.conversation);
+        let fast = self.candidates().into_iter().map(|d| d.join(&name)).find(|p| p.is_file());
+        let found = match fast {
             Some(p) => Some(p),
             None if !self.searched => {
                 self.searched = true;
@@ -675,17 +720,25 @@ impl SpyWatch {
     /// Spies on tab `id`'s conversation `conversation` from now on (a new conversation replaces
     /// the one it had: `/clear` starts with no children, S7).
     pub fn follow(self: &Arc<Self>, id: SessionId, claude: &Path, conversation: &str, cwd: Option<String>, process_start: Option<u64>) {
+        self.follow_in(id, claude, conversation, cwd, None, process_start);
+    }
+
+    /// [`Self::follow`], with the tab's own worktree `own` (an isolated tab's: see [`Reader::set_own`]).
+    pub fn follow_in(self: &Arc<Self>, id: SessionId, claude: &Path, conversation: &str, cwd: Option<String>, own: Option<String>, process_start: Option<u64>) {
         let mut st = self.state.lock().unwrap();
         let mut old = None;
         match st.tracked.get_mut(&id) {
             Some(t) if t.reader.conversation() == conversation => {
                 t.reader.set_cwd(cwd);
+                t.reader.set_own(own);
                 t.hint = hint::ALL;
                 t.due.get_or_insert_with(Instant::now);
                 t.noticed.get_or_insert_with(Instant::now);
             }
             _ => {
-                old = st.tracked.insert(id, Tracked::new(Reader::new(claude, conversation, cwd, process_start)));
+                let mut r = Reader::new(claude, conversation, cwd, process_start);
+                r.set_own(own);
+                old = st.tracked.insert(id, Tracked::new(r));
                 if let Some(o) = &old {
                     st.reads_done += o.reader.reads();
                 }
@@ -1102,6 +1155,8 @@ pub struct SpyHub {
     listeners: Mutex<Vec<Arc<Backlog>>>,
     /// Each Claude tab's Claude folder and process start (Unix ms), from its spawn.
     tabs: Mutex<HashMap<SessionId, (PathBuf, Option<u64>)>>,
+    /// Each isolated tab's own worktree folder (see [`SpyHub::own_worktree`]).
+    own: Mutex<HashMap<SessionId, String>>,
     on_change: Mutex<Option<ChangeHook>>,
     /// Told each tab's state as published (the playbook runner's children and permission mode).
     on_state: Mutex<Option<StateHook>>,
@@ -1119,7 +1174,7 @@ impl SpyHub {
                     h.publish(id, state);
                 }
             }));
-            SpyHub { watch, last: Mutex::default(), listeners: Mutex::default(), tabs: Mutex::default(), on_change: Mutex::default(), on_state: Mutex::default() }
+            SpyHub { watch, last: Mutex::default(), listeners: Mutex::default(), tabs: Mutex::default(), own: Mutex::default(), on_change: Mutex::default(), on_state: Mutex::default() }
         })
     }
 
@@ -1128,10 +1183,20 @@ impl SpyHub {
         self.tabs.lock().unwrap().insert(id, (claude.to_path_buf(), filetime_ms(proc_start)));
     }
 
+    /// Isolated tab `id`'s own worktree folder (`claude --worktree`): while it runs, its transcript
+    /// may be under that folder's project folder rather than its link's (the Chief of Staff's E2E
+    /// run 2: a worktree lead's receipts said "not seen in the transcript"). Told before its link.
+    pub fn own_worktree(&self, id: SessionId, dir: Option<String>) {
+        if let Some(d) = dir {
+            self.own.lock().unwrap().insert(id, d);
+        }
+    }
+
     /// Tab `id`'s link: conversation `conversation`, in `cwd`.
     pub fn linked(&self, id: SessionId, conversation: &str, cwd: Option<String>) {
         let Some((claude, start)) = self.tabs.lock().unwrap().get(&id).cloned() else { return };
-        self.watch.follow(id, &claude, conversation, cwd, start);
+        let own = self.own.lock().unwrap().get(&id).cloned();
+        self.watch.follow_in(id, &claude, conversation, cwd, own, start);
     }
 
     pub fn waiting(&self, id: SessionId, what: Option<String>) {
@@ -1323,6 +1388,36 @@ mod tests {
         let before = r.stats();
         let _ = r.folders();
         assert_eq!(r.stats(), before + 1, "the folder is looked at once its transcript is not seen");
+    }
+
+    /// E2E run 2 (2026-11-28): a worktree lead's receipts stayed "Sent · not seen in the
+    /// transcript". Its link named the folder it was started from, its transcript was made later
+    /// under its worktree's project folder, and the reader, having searched once before it existed,
+    /// watched and looked only in the link's. With the tab's own worktree known, that folder is
+    /// watched (or `projects/` until it is made) and looked in, and its prompts are read.
+    #[test]
+    fn a_worktree_tabs_transcript_made_later_under_its_worktrees_folder_is_found_and_read() {
+        let claude = tempfile::tempdir().unwrap();
+        let (cwd, own) = (r"C:\work\App", r"C:\work\App\.claude\worktrees\kaava-s03-cos-g");
+        let main = claude.path().join("projects").join(folder::encode(cwd));
+        std::fs::create_dir_all(&main).unwrap();
+        let mut r = Reader::new(claude.path(), "c", Some(cwd.into()), None);
+        r.set_own(Some(own.into()));
+        r.refresh_parts(true, false);
+        assert!(r.transcript().is_none());
+        assert_eq!(r.folders(), vec![(main.clone(), Watch::Tree), (claude.path().join("projects"), Watch::NewFolders)], "the worktree's folder isn't made yet: projects/ for it");
+        let dir = claude.path().join("projects").join(folder::encode(own));
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = r#"{"type":"user","sessionId":"c","timestamp":"2026-11-28T10:00:00.000Z","message":{"role":"user","content":"ack B01"}}"#;
+        std::fs::write(dir.join("c.jsonl"), format!("{line}\n")).unwrap();
+        assert_eq!(r.folders(), vec![(main, Watch::Tree), (dir.clone(), Watch::Tree)]);
+        r.refresh_parts(true, false);
+        assert_eq!(r.transcript(), Some(dir.join("c.jsonl").as_path()), "found where the worktree's transcript is");
+        let said = r.take_prompts();
+        assert_eq!(said.iter().map(|p| p.hash).collect::<Vec<_>>(), [crate::agents::record::prompt_hash("ack B01")], "its prompt is read for the receipts");
+        // No worktree of its own: as before, the link's folder only.
+        let plain = Reader::new(claude.path(), "c", Some(cwd.into()), None);
+        assert_eq!(plain.folders().len(), 1);
     }
 
     #[test]

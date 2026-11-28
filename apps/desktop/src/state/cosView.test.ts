@@ -4,7 +4,8 @@
 // true`; Effect only from 2 runs), the pack's freshness per ticket, the log's lint, the citation count.
 import { describe, expect, it } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/cos_msgs.json';
-import { acks, checkCos, citeWords, cosOf, effectWords, fillAt, goalOf, leadNow, leadWords, lintWords, say, scouted, type LeadReport } from './cosView';
+import { acks, checkCos, citeWords, cosOf, effectWords, fillAt, goalOf, leadNow, leadWords, lintWords, say, scouted, WAITS, type LeadReport } from './cosView';
+import { LEEWAY } from './cosPrompts';
 
 const raw = (name: string): Record<string, unknown> => (fixtures.server.find((e) => e.name === name)!.json as { cos: Record<string, unknown> }).cos;
 const COS = checkCos(raw('cos'))!;
@@ -105,6 +106,20 @@ describe('leeway (CS13)', () => {
     expect(acks(g).cards.map((c) => [c.lead, c.id, c.kind])).toEqual([['kaava-supervisor-lead', 'R12', 'scope']]);
     const later = { ...g, reports: [{ ...g.reports[0], recent: [...g.reports[0].recent, { ...g.reports[0].recent[2], ack: false }] }] };
     expect(acks(later).cards).toEqual([]);
+  });
+  // E2E run 2 (2026-11-28): a budget request (B01) had no card: "ack B01" had to be typed.
+  it('makes a card for every line with an id whose kind waits at the level, R*, B* and the rest', () => {
+    const g = COS.goals[0];
+    const base = g.reports[0].recent[0];
+    const line = (kind: (typeof base)['kind'], id: string) => ({ ...base, kind, id, ack: false, outcome: kind });
+    const recent = [line('budget', 'B01'), line('replan', 'R02'), line('scope', 'S03'), line('outside', 'O04'), line('done', 'D05')];
+    const at = (level: 'ask' | 'plan' | 'goal') => acks({ ...g, reports: [{ ...g.reports[0], recent }] }, level).cards.map((c) => c.id);
+    expect(at('ask')).toEqual(['B01', 'R02', 'S03', 'O04']);
+    expect(at('plan')).toEqual(['B01', 'S03', 'O04']);
+    expect(at('goal')).toEqual(['B01', 'O04']);
+    for (const [lv, kinds] of Object.entries(WAITS)) expect([...kinds].sort()).toEqual([...LEEWAY[lv as 'ask'].waits].sort());
+    // Answered (a later line carries its id without ack): no card.
+    expect(acks({ ...g, reports: [{ ...g.reports[0], recent: [...recent, line('heartbeat', 'B01')] }] }, 'goal').cards.map((c) => c.id)).toEqual(['O04']);
   });
   it('shows a line that went ahead without its Acknowledge', () => {
     const g = COS.goals[0];

@@ -4,6 +4,7 @@
 // on the sheet; Check sends exactly the run's dry run and starts nothing; Launch only after it, and
 // typing nothing (the lead's instructions fill the composer for the user's Enter); Describe asks
 // Claude through the composer and loads the reply's team; Save keeps the team as a preset; no timer.
+import { options } from 'preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/team_msgs.json';
 import runFixtures from '../../../../crates/kaava-ipc/fixtures/playbooks_msgs.json';
@@ -64,6 +65,27 @@ const labels = (s: HTMLElement): string[] => [...s.querySelectorAll<HTMLInputEle
 const checks = (s: HTMLElement): string => q(s, 'ul[aria-label="Protection check"]').textContent ?? '';
 
 describe('the sheet', () => {
+  // E2E run 2 (2026-11-28): several selects changed in one render tick kept only the last edit.
+  it('keeps every edit made in one render tick (functional updates)', async () => {
+    const { s } = await open({ preset: 'opus' });
+    const was = options.debounceRendering;
+    const queued: Array<() => void> = [];
+    options.debounceRendering = (cb) => void queued.push(cb);
+    try {
+      choose(q(s, 'select[aria-label="The lead: model"]'), 'sonnet');
+      choose(q(s, 'select[aria-label="The lead: effort"]'), 'low');
+      input(q(s, 'input[aria-label="Team name"]'), 'Two at once');
+      choose(q(s, 'select[aria-label="The lead: subagents\' effort"]'), 'xhigh');
+    } finally {
+      options.debounceRendering = was;
+    }
+    for (const f of queued) f();
+    expect(q<HTMLSelectElement>(s, 'select[aria-label="The lead: model"]').value).toBe('sonnet');
+    expect(q<HTMLSelectElement>(s, 'select[aria-label="The lead: effort"]').value).toBe('low');
+    expect(q<HTMLInputElement>(s, 'input[aria-label="Team name"]').value).toBe('Two at once');
+    expect(q<HTMLSelectElement>(s, 'select[aria-label="The lead: subagents\' effort"]').value).toBe('xhigh');
+  });
+
   it('opens on the Opus preset: the lead Opus at high, its subagents Opus at medium, and says why high is a hint', async () => {
     const { s } = await open({ preset: 'opus' });
     expect(q<HTMLSelectElement>(s, 'select[aria-label="The lead: model"]').value).toBe('opus');

@@ -85,11 +85,11 @@ export function CosFoot(p: CosProps): JSX.Element | null {
   const [note, setNote] = useState<string | null>(null);
   if (!cos) return null;
   const lead = leadTab(store, project, p.cosPlan.integration);
-  const { cards, mismatches } = acks(goalOf(cos, p.cosPlan.folder));
+  const level = cos.settings.leeway ?? 'ask';
+  const { cards, mismatches } = acks(goalOf(cos, p.cosPlan.folder), level);
   const offers = cos.offers.filter((o) => !gone.has(o.id));
   const offer = offers[0];
   const effect = cos.effect.map(effectWords).filter((w): w is string => w !== null);
-  const level = cos.settings.leeway ?? 'ask';
   const hide = (id: string): void => setGone(new Set(gone).add(id));
   const accept = (o: Offer): void => {
     if (o.kind !== 'brief_tweak') return fill(store, say.offer(o.text), lead);

@@ -150,14 +150,15 @@ describe('a tab shows its session state (glyph, and the word for Needs you and F
 });
 
 describe('the status bar', () => {
-  it('counts the live sessions and those at work, and has the layout switcher', () => {
+  // E2E run 2 (2026-11-28): "2 sessions" with 3 tabs open (one ended).
+  it('counts every tab open, names the ended ones and those at work, and has the layout switcher', () => {
     const w = world({ Alpha: [1, 2], Beta: [3] });
     const root = strip(w);
     expect(text(root.querySelector('.counts'))).toBe('3 sessions');
     w.feed(working(3));
     expect(text(root.querySelector('.counts'))).toBe('3 sessions · 1 working');
     w.store.sessions.value = w.store.sessions.peek().map((s) => ({ ...s, alive: s.id !== 1 }));
-    expect(text(root.querySelector('.counts'))).toBe('2 sessions · 1 working');
+    expect(text(root.querySelector('.counts'))).toBe('3 sessions · 1 ended · 1 working');
     const buttons = [...root.querySelectorAll<HTMLButtonElement>('[data-layout-option]')];
     expect(buttons.map((b) => [text(b), b.getAttribute('aria-pressed')])).toEqual([
       ['Focus', 'false'],

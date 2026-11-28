@@ -256,6 +256,48 @@ describe('the Chief of Staff sheet, after the E2E run', () => {
     expect(compose, 'nothing typed').toEqual([]);
   });
 
+  // E2E run 2 (2026-11-28): after Resume the lead link was lost, the sheet said the trust error,
+  // and the picker offered only "New Claude tab".
+  it("offers every Claude tab of the project and its worktrees: a resumed one, a claude typed in a shell, a working one", async () => {
+    const { w, s } = await open();
+    const base = w.store.sessions.peek()[0];
+    const wt = 'C:\\Work\\App\\.claude\\worktrees\\kaava-s01-cos-g';
+    w.store.sessions.value = [
+      { ...base, id: 1, before: true }, // a Resume reused this tab
+      { ...base, id: 3, chip: 3, folder: wt, project: 'c:\\work\\app\\.claude\\worktrees\\kaava-s01-cos-g' },
+      { ...base, id: 4, chip: 4, program: 'shell' },
+      { ...base, id: 5, chip: 5, program: 'shell' },
+      { ...base, id: 6, chip: 6, folder: 'C:\\Work\\Other', project: 'c:\\work\\other' },
+      { ...base, id: 7, chip: 7, folder: 'C:\\Work\\App-old', project: 'c:\\work\\app-old' },
+    ];
+    w.feed({ type: 'spawned', session: 4, project: w.key('App'), program: 'shell' }, { type: 'signals', session: 4, signals: { title: '✳ Claude Code', cursorHidden: false } });
+    w.feed({ type: 'spawned', session: 5, project: w.key('App'), program: 'shell' }, { type: 'signals', session: 5, signals: { title: 'Windows PowerShell', cursorHidden: false } });
+    w.feed({ type: 'spawned', session: 3, project: w.key('App'), program: 'claude' }, working(3));
+    const opts = [...q<HTMLSelectElement>(s, 'select[aria-label="Lead"]').options].map((o) => [o.value, o.textContent]);
+    expect(opts.map(([v]) => v)).toEqual(['1', '4', '3', '0']);
+    expect(opts[2][1]).toMatch(/\(working\)$/);
+  });
+
+  it('says the trust error only for a lead that ended before its first round; after one, offers its Resume', async () => {
+    const { w, s } = await open();
+    input(q(s, 'input[aria-label="Goal"]'), GOAL);
+    byRole(s, 'button', 'Fill the composer')[0].click();
+    take(JSON.stringify(server('questions_reply')));
+    w.store.sessions.value = w.store.sessions.value.map((f) => (f.id === 1 ? { ...f, alive: false, exitCode: 0 } : f));
+    const alert = await vi.waitFor(() => s.querySelector<HTMLElement>('section[aria-label="The lead ended"]') ?? Promise.reject(new Error('no message yet')));
+    expect(alert.textContent).not.toContain('trust');
+    expect(alert.textContent).toContain('Resume its conversation to go on');
+    byRole(alert, 'button', 'Resume the lead')[0].click();
+    expect(w.actions.resume).toHaveBeenCalledWith(1, false);
+    // The Resume came: the link follows it to the new tab, and the sheet is the lead's again.
+    w.store.cos.resumed(1, 9, 'k-new');
+    w.store.sessions.value = [...w.store.sessions.value, { ...w.store.sessions.value[0], id: 9, key: 'k-new', alive: true, exitCode: null, chip: 9 }];
+    await vi.waitFor(() => expect(s.querySelector('section[aria-label="The lead ended"]')).toBeNull());
+    const link = w.store.cos.leads(w.key('App')).find((l) => l.lead === 'kaava-lead');
+    expect(link?.session_id).toBe(9);
+    expect(link?.loaded, "the sheet's own relink keeps the Resume's mark (Team Builder's Load the team reads it)").toBeTypeOf('number');
+  });
+
   it('shows its own steps without a Studio run, and opens below the Build Map header (B12, B11)', async () => {
     const { w, s } = await open();
     expect(s.classList.contains('cos-sheet')).toBe(true);

@@ -184,12 +184,12 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
     if (drag?.s !== undefined) {
       const next = reparent(spec, drag, t);
       if (next) setSpec(next);
-    } else if (drag && t >= 0 && drag.t >= 0) setSpec(dropTeam(spec, drag.t, t));
+    } else if (drag && t >= 0 && drag.t >= 0) setSpec((x) => dropTeam(x, drag.t, t));
     setDrag(null);
   };
   const node = (n: TeamNode, t: number): JSX.Element => {
     const who = t < 0 ? 'The lead' : n.label || `Team lead ${t + 1}`;
-    const set = (patch: Partial<TeamNode>): void => setSpec(setNode(spec, t, patch));
+    const set = (patch: Partial<TeamNode>): void => setSpec((x) => setNode(x, t, patch));
     const tabbed = t < 0 || n.tab === true;
     // With agent files the lead's effort is the project's effortLevel (the flow's Approve), never a hint.
     const viaFiles = t < 0 && spec.agent_files === true;
@@ -207,11 +207,11 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
         onKeyDown={(e) => t >= 0 && (e.target as HTMLElement).closest('.tb-sub') === null && keyMove(e, { t })}
       >
         <div class="st-row">
-          <input class="grow" aria-label={`${who}: label`} maxLength={MAX_TEAM_LABEL} value={n.label} onInput={(e) => setSpec(rename(spec, { t }, e.currentTarget.value))} />
+          <input class="grow" aria-label={`${who}: label`} maxLength={MAX_TEAM_LABEL} value={n.label} onInput={(e) => { const v = e.currentTarget.value; setSpec((x) => rename(x, { t }, v)); }} />
           {sel(`${who}: model`, n.model ?? '', models(n.model), (m) => set({ model: m || undefined }), tabbed ? 'Its tab starts with it (ANTHROPIC_MODEL)' : 'The lead is asked to start it with it')}
           {sel(`${who}: effort`, n.effort ?? 'medium', efforts, (v) => set({ effort: v as Effort }))}
           {t >= 0 && (
-            <button type="button" class="icon-btn" aria-label={`Remove ${who}`} onClick={() => setSpec(remove(spec, { t }))}>
+            <button type="button" class="icon-btn" aria-label={`Remove ${who}`} onClick={() => setSpec((x) => remove(x, { t }))}>
               <Icon name="x" />
             </button>
           )}
@@ -251,12 +251,12 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
         <ol class="tb-subs" aria-label={`${who}: subagents`}>
           {n.subagents.map((s, i) => (
             <li class="tb-sub" key={`s${t}.${i}`} draggable onDragStart={(e) => (e.stopPropagation(), setDrag({ t, s: i }))} onDragEnd={() => setDrag(null)} onKeyDown={(e) => keyMove(e, { t, s: i })}>
-              <input class="grow" aria-label={`${who}: subagent ${i + 1}`} maxLength={MAX_TEAM_LABEL} value={s} onInput={(e) => setSpec(rename(spec, { t, s: i }, e.currentTarget.value))} />
+              <input class="grow" aria-label={`${who}: subagent ${i + 1}`} maxLength={MAX_TEAM_LABEL} value={s} onInput={(e) => { const v = e.currentTarget.value; setSpec((x) => rename(x, { t, s: i }, v)); }} />
               {roleOf(n, i) && <span class="st-note">{ROLE_WORD[roleOf(n, i)!]}</span>}
-              {roleOf(n, i) === 'architect' && sel('The architect: model and effort', architectKey(spec), ARCHITECT_PICKS, (v) => setSpec(setArchitect(spec, v)), "Your pick: written as its agent file's model and effort, on Approve")}
-              {spec.agent_files && roleOf(n, i) !== 'architect' && sel(`${who}: subagent ${i + 1} model`, pickOf(n, i).model ?? '', [THEIRS, ...models(pickOf(n, i).model).filter(([v]) => v)], (m) => setSpec(setPick(spec, { t, s: i }, { model: m || undefined })))}
-              {spec.agent_files && roleOf(n, i) !== 'architect' && sel(`${who}: subagent ${i + 1} effort`, pickOf(n, i).effort ?? '', [THEIRS, ...efforts], (v) => setSpec(setPick(spec, { t, s: i }, { effort: (v || undefined) as Effort | undefined })))}
-              <button type="button" class="icon-btn" aria-label={`Remove ${s || `subagent ${i + 1}`}`} onClick={() => setSpec(remove(spec, { t, s: i }))}>
+              {roleOf(n, i) === 'architect' && sel('The architect: model and effort', architectKey(spec), ARCHITECT_PICKS, (v) => setSpec((x) => setArchitect(x, v)), "Your pick: written as its agent file's model and effort, on Approve")}
+              {spec.agent_files && roleOf(n, i) !== 'architect' && sel(`${who}: subagent ${i + 1} model`, pickOf(n, i).model ?? '', [THEIRS, ...models(pickOf(n, i).model).filter(([v]) => v)], (m) => setSpec((x) => setPick(x, { t, s: i }, { model: m || undefined })))}
+              {spec.agent_files && roleOf(n, i) !== 'architect' && sel(`${who}: subagent ${i + 1} effort`, pickOf(n, i).effort ?? '', [THEIRS, ...efforts], (v) => setSpec((x) => setPick(x, { t, s: i }, { effort: (v || undefined) as Effort | undefined })))}
+              <button type="button" class="icon-btn" aria-label={`Remove ${s || `subagent ${i + 1}`}`} onClick={() => setSpec((x) => remove(x, { t, s: i }))}>
                 <Icon name="x" />
               </button>
             </li>
@@ -264,7 +264,7 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
         </ol>
         {n.subagents.length < MAX_TEAM_SUBAGENTS && (
           <p class="st-row">
-            <button type="button" class="btn" onClick={() => setSpec(addSub(spec, t))}>
+            <button type="button" class="btn" onClick={() => setSpec((x) => addSub(x, t))}>
               + subagent
             </button>
           </p>
@@ -278,7 +278,7 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
   const phase = specPhase(plan) ?? '1';
   const lead = open.lead ?? tabs[0]?.id;
   const setLeeway = (l: Leeway): void => {
-    setSpec({ ...spec, leeway: l });
+    setSpec((x) => ({ ...x, leeway: l }));
     // The project's default from now on (Kaava's setting; a first run starts at Ask).
     if (cos) runsLink.send?.({ type: 'set_cos_folder', project: folder, folder: cos.folder.split('/').slice(0, -1).join('/') || DEFAULT_ROOT, leeway: l });
   };
@@ -288,10 +288,13 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
       if (s) setSpec(s.spec);
       setNote(s ? `Shaped from phase ${s.phase}: ${s.tickets} tickets, widest ready frontier ${s.widest}${s.large.length ? `; split first: ${s.large.join(', ')}` : ''}${s.cycles.length ? `; a cycle: ${s.cycles.join(', ')}` : ''}. Edit it, then preview the files.` : 'No open tickets in docs/BUILD-PLAN.md to shape a team from.');
     });
-  const fillBuild = (): void => {
+  // The build step (E2E run 2: Load the team first), its own chunk.
+  const [Build, setBuild] = useState<typeof import('./CosBuild') | null>(null);
+  useEffect(() => void (cos && !Build && import('./CosBuild').then((m) => setBuild(() => m))), [!!cos]);
+  const fillBuild = (to = lead): void => {
     const c = store.composer;
     const t = buildPrompt(spec, phase, loop ? { turns: 100 } : undefined);
-    c.play({ mode: 'ask', text: t, caret: [t.length, t.length], ...(lead ? { to: [lead] } : {}) });
+    c.play({ mode: 'ask', text: t, caret: [t.length, t.length], ...(to ? { to: [to] } : {}) });
     c.summon();
     // The lead's "no reports yet" grace counts from here, not from its pick (B9).
     store.cos.started(open.project, Date.now());
@@ -315,7 +318,7 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
     >
       <header class="st-head">
         <h2>Team Builder</h2>
-        <input aria-label="Team name" maxLength={80} value={spec.name} onInput={(e) => setSpec({ ...spec, name: e.currentTarget.value })} />
+        <input aria-label="Team name" maxLength={80} value={spec.name} onInput={(e) => { const v = e.currentTarget.value; setSpec((x) => ({ ...x, name: v })); }} />
         <button type="button" class="icon-btn" aria-label="Close Team Builder" onClick={() => close(props)}>
           <Icon name="x" />
         </button>
@@ -391,7 +394,7 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
           </ol>
           <p class="st-row">
             {spec.teams.length < MAX_TEAM_LEADS && (
-              <button type="button" class="btn" onClick={() => setSpec(addTeam(spec))}>
+              <button type="button" class="btn" onClick={() => setSpec((x) => addTeam(x))}>
                 + team lead
               </button>
             )}
@@ -406,11 +409,11 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
           <p class="st-row">
             <label>
               {'Send out at most '}
-              <input type="number" aria-label="Most agents in all" min={1} max={MAX_TEAM_AGENTS} value={spec.limits.total} onInput={(e) => setSpec(setLimits(spec, Number(e.currentTarget.value), spec.limits.parallel))} />
+              <input type="number" aria-label="Most agents in all" min={1} max={MAX_TEAM_AGENTS} value={spec.limits.total} onInput={(e) => { const v = Number(e.currentTarget.value); setSpec((x) => setLimits(x, v, x.limits.parallel)); }} />
               {' agents, '}
             </label>
             <label>
-              <input type="number" aria-label="Most agents at once" min={1} max={spec.limits.total} value={spec.limits.parallel} onInput={(e) => setSpec(setLimits(spec, spec.limits.total, Number(e.currentTarget.value)))} />
+              <input type="number" aria-label="Most agents at once" min={1} max={spec.limits.total} value={spec.limits.parallel} onInput={(e) => { const v = Number(e.currentTarget.value); setSpec((x) => setLimits(x, x.limits.total, v)); }} />
               {' at once'}
             </label>
             <label title="Kept in this window only. A first guess: half this PC's logical processors.">
@@ -438,7 +441,7 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
           <li class="st-warn" key={w.kind}>
             {warningWords(w)}
             {w.kind === 'shared_tree' && (
-              <button type="button" class="btn" onClick={() => setSpec(w.teams.reduce((s, t) => setNode(s, t, { worktree: true }), spec))}>
+              <button type="button" class="btn" onClick={() => setSpec((x) => w.teams.reduce((s, t) => setNode(s, t, { worktree: true }), x))}>
                 Own worktree for each
               </button>
             )}
@@ -490,9 +493,7 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
           Save
         </button>
         {cos ? (
-          <button type="button" class="btn btn-quiet" disabled={blocked} title="Puts the lead's build prompt in the composer (after you approve the agent files): your Enter sends it" onClick={fillBuild}>
-            Fill the build prompt
-          </button>
+          Build && <Build.CosBuild store={store} actions={actions} project={open.project} folder={folder} lead={lead} disabled={blocked} fill={fillBuild} />
         ) : (
           <button type="button" class="btn btn-quiet" disabled={!dry || blocked} title={dry ? "Starts the lead's tab and puts its instructions in the composer" : 'Check first'} onClick={() => dry && startRun(store, dry, isolate ? (dry.shared_copy ?? []).flatMap((c) => c.steps) : [])}>
             Launch

@@ -317,19 +317,28 @@ export interface AckCard {
   at?: number;
 }
 
+/** The report kinds that wait for the user at each level (crates/kaava-ipc/src/cos.rs `Leeway::waiting`). */
+export const WAITS: Record<Leeway, readonly ReportKind[]> = {
+  ask: ['replan', 'scope', 'reroute', 'budget', 'outside', 'phase'],
+  plan: ['scope', 'budget', 'outside'],
+  goal: ['budget', 'outside'],
+};
+
 /**
- * The lines waiting for the user's Acknowledge: only a line that says `"ack": true` with an `id`
- * (CS13), and not one a later line of its lead carries again without `ack`. The mismatches: lines
- * the level says wait and that went ahead (shown, never hidden).
+ * The lines waiting for the user's Acknowledge (CS13): a line with an `id` that says `"ack": true`,
+ * or whose kind waits at the level `level` (E2E run 2: a `budget` line, B01, had to be answered by
+ * typing "ack B01" in the terminal), and not one a later line of its lead carries again without
+ * `ack`. The mismatches: lines the level says wait and that went ahead (shown, never hidden).
  */
-export function acks(g: CosGoal | undefined): { cards: AckCard[]; mismatches: AckCard[] } {
+export function acks(g: CosGoal | undefined, level?: Leeway): { cards: AckCard[]; mismatches: AckCard[] } {
   const cards: AckCard[] = [];
   const mismatches: AckCard[] = [];
+  const waits = level ? WAITS[level] : [];
   for (const r of g?.reports ?? []) {
     r.recent.forEach((l, i) => {
       const c = { lead: r.lead, id: l.id ?? '', kind: l.kind, outcome: l.outcome ?? '', ...(l.at !== undefined ? { at: l.at } : {}) };
       if (l.mismatch) mismatches.push(c);
-      if (l.ack && l.id && !r.recent.slice(i + 1).some((x) => x.id === l.id && !x.ack)) cards.push(c);
+      if ((l.ack || waits.includes(l.kind)) && l.id && !r.recent.slice(i + 1).some((x) => x.id === l.id && !x.ack)) cards.push(c);
     });
   }
   return { cards, mismatches };

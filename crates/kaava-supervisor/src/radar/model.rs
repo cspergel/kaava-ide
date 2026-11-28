@@ -83,12 +83,21 @@ pub struct Facts {
     /// Isolated in its own worktree (`root`: `claude --worktree`, or moved there) since then (Unix
     /// ms).
     pub isolated_since: Option<u64>,
+    /// Its own worktree's folder, absolute and folded (`claude --worktree`'s, or the one a Resume
+    /// started in): an edit inside it is its own copy's, never CR8's "outside", whatever root the
+    /// index found for it or for its cwd (the Chief of Staff's E2E run 2).
+    pub own_dir: Option<String>,
 }
 
 impl Default for Facts {
     fn default() -> Self {
-        Self { activity: Activity::Idle, root: None, isolated_since: None }
+        Self { activity: Activity::Idle, root: None, isolated_since: None, own_dir: None }
     }
+}
+
+/// Whether the folded path `path` is folder `dir` (folded) or inside it.
+fn within(path: &str, dir: &str) -> bool {
+    path.strip_prefix(dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
 }
 
 /// The model's inputs.
@@ -250,7 +259,8 @@ pub fn collisions(inp: &Inputs) -> Outcome {
             let f = facts(t.session);
             let (Some(since), Some(own)) = (f.isolated_since, f.root) else { continue };
             let same_repo = e.root().and_then(|r| ix.roots().get(r)).zip(ix.roots().get(own)).is_some_and(|(x, y)| x.repo == y.repo);
-            if t.last_at >= since && e.root() != Some(own) && same_repo {
+            let its_own = f.own_dir.as_deref().is_some_and(|d| within(&fold(&ix.full_path(e)), d));
+            if t.last_at >= since && e.root() != Some(own) && same_repo && !its_own {
                 add((Level::EditedOutside, e.root(), t.session, t.session), key, vec![by(t)], t.first_at.max(since), !expired(t.session), expired(t.session), None);
             }
         }

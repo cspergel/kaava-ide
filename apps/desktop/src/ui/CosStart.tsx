@@ -65,7 +65,15 @@ export interface CosDraft {
   team?: TeamSpec;
   confirmed?: number;
   approved?: number;
+  /** When a round of questions was first read: a lead that ends after it isn't untrusted (E2E run 2). */
+  round?: number;
 }
+
+/** A Claude tab, or a shell tab whose title starts with a glyph and a space, as Claude Code's does (a claude typed there). */
+const isClaude = (f: { program: string }, title?: string): boolean => f.program === 'claude' || (f.program === 'shell' && /^[^\p{L}\p{N}\s] /u.test(title ?? ''));
+const norm = (f: string): string => f.replace(/[\\/]+/g, '\\').replace(/\\$/, '').toLowerCase();
+/** Folder `f` is the project `root`, or inside one of its worktrees (`<root>\.claude\worktrees\…`). */
+const inTree = (f: string | null, root: string): boolean => !!f && (norm(f) === norm(root) || norm(f).startsWith(`${norm(root)}\\.claude\\worktrees\\`));
 
 /** Each project's draft, kept while this window lives (module state of the lazy chunk). */
 export const cosDrafts = new Map<ProjectKey, CosDraft>();
@@ -93,14 +101,17 @@ function Sheet({ store, actions }: Props): JSX.Element {
   const link = runsLink;
   const c = store.composer;
   const project = open.project;
-  const tabs = store.sessions.value.filter((f) => f.program === 'claude' && f.alive && !f.before && f.project === project).sort((a, b) => a.chip - b.chip);
-  const idle = tabs.filter((t) => store.status.value.sessions.get(t.id)?.state !== 'working');
+  // The lead's candidates (E2E run 2): every live Claude tab in the project or one of its worktrees
+  // (a resumed tab too, and a claude typed in a shell tab, told by its title's glyph), idle first.
+  const tabs = store.sessions.value.filter((f) => f.alive && isClaude(f, store.status.value.sessions.get(f.id)?.title) && (f.project === project || inTree(f.folder, open.folder))).sort((a, b) => a.chip - b.chip);
+  const working = (t: { id: number }): boolean => store.status.value.sessions.get(t.id)?.state === 'working';
+  const idle = [...tabs.filter((t) => !working(t)), ...tabs.filter(working)];
   // The project's saved settings, as its `cos` message says (watched while the sheet is open).
   useEffect(() => store.cos.view(project, open.folder), []);
   const saved = store.cos.byProject.value.get(project) as { folder?: string; settings?: { leeway?: Leeway; heartbeat_min?: number }; goals?: unknown[] } | undefined;
   const baseRoot = saved?.folder ?? DEFAULT_ROOT;
   const baseLeeway = saved?.settings?.leeway ?? 'ask';
-  const fresh = (): CosDraft => ({ goal: '', typed: null, pick: idle[0]?.id ?? NEW, skills: false, chosen: null, lead: null, after: 0 });
+  const fresh = (): CosDraft => ({ goal: '', typed: null, pick: tabs.find((t) => !working(t))?.id ?? NEW, skills: false, chosen: null, lead: null, after: 0 });
   const [d, setDraft] = useState<CosDraft>(() => cosDrafts.get(project) ?? fresh());
   const set = (patch: Partial<CosDraft>): void => {
     const next = { ...(cosDrafts.get(project) ?? d), ...patch };
@@ -122,17 +133,19 @@ function Sheet({ store, actions }: Props): JSX.Element {
   // A new tab for the lead: it is the composer's recipient once it appears (MC7).
   const asked = d.lead === NEW && !c.awaitingTab.value ? c.to.value[0] : undefined;
   useEffect(() => void (asked && set({ lead: asked })), [asked]);
-  // The lead's tab: by its key first (its id changes with a supervisor restart), else its id.
+  // The lead's tab: by its key first (its id changes with a supervisor restart), else the link a
+  // Resume moved (E2E run 2: a new id and key), else its id.
   const byKey = d.leadKey ? store.sessions.value.find((f) => f.key === d.leadKey)?.id : undefined;
-  const id = byKey ?? (d.lead && d.lead !== NEW ? d.lead : 0);
+  const moved = d.lead !== null ? store.cos.leads(project).find((l) => l.lead === LEAD_NAME)?.session_id : undefined;
+  const id = byKey ?? (moved !== undefined && store.sessions.value.some((f) => f.id === moved && f.alive) ? moved : undefined) ?? (d.lead && d.lead !== NEW ? d.lead : 0);
   const leadTab = store.sessions.value.find((f) => f.id === id);
   useEffect(() => void (leadTab?.key && leadTab.key !== d.leadKey && set({ leadKey: leadTab.key })), [leadTab?.key]);
   // The lead's tab, for the Build Map's lead lines and fills (its grace starts at the build prompt: B9).
   useEffect(() => {
     if (!id) return;
     const ls = store.cos.leads(project);
-    const since = ls.find((l) => l.lead === LEAD_NAME && l.session_id === id)?.since;
-    store.cos.setLeads(project, [{ lead: LEAD_NAME, session_id: id, ...(leadTab?.key ? { key: leadTab.key } : {}), ...(since !== undefined ? { since } : {}) }, ...ls.filter((l) => l.lead !== LEAD_NAME)]);
+    const was = ls.find((l) => l.lead === LEAD_NAME && l.session_id === id);
+    store.cos.setLeads(project, [{ lead: LEAD_NAME, session_id: id, ...(leadTab?.key ? { key: leadTab.key } : {}), ...(was?.since !== undefined ? { since: was.since } : {}), ...(was?.loaded !== undefined ? { loaded: was.loaded } : {}) }, ...ls.filter((l) => l.lead !== LEAD_NAME)]);
   }, [id, leadTab?.key]);
   // B1: the lead's tab ended (Claude exits at once in a folder it hasn't trusted).
   const dead = id > 0 && (!leadTab || !leadTab.alive);
@@ -146,6 +159,8 @@ function Sheet({ store, actions }: Props): JSX.Element {
     was.current = state;
   }, [state, id]);
   const reply = link.questions.value?.session_id === id ? link.questions.value : null;
+  // A round was read (E2E run 2): a lead that ends after it is no untrusted folder.
+  useEffect(() => void (reply?.block && !d.round && set({ round: Date.now() })), [reply?.block]);
   // Reopened at the interview with no round read in this window: read the newest once (a read, no typing).
   const reopened = useRef(d.lead !== null && d.after > 0);
   useEffect(() => {
@@ -183,7 +198,7 @@ function Sheet({ store, actions }: Props): JSX.Element {
   const live = store.sessions.value.filter((f) => f.program === 'claude' && f.alive && !f.before).length;
   const shape = id ? shapeFromGraph({ plan, slug, root: r, integration: leadTab?.worktree, live, cap: cap(), leeway, ...(saved?.settings?.heartbeat_min ? { heartbeat: saved.settings.heartbeat_min } : {}) }) : null;
   const who = id ? tabWord(store, id) : 'the new tab';
-  const confirm = confirmText(folder, use, leeway);
+  const confirm = confirmText(folder, use, leeway, !d.team || [d.team.lead, ...d.team.teams].some((n) => n.picks?.some((p) => p.role === 'scout')));
   const since = store.cos.leads(project).find((l) => l.lead === LEAD_NAME)?.since;
   const running = Array.isArray(plan?.tasks) && (plan.tasks as Array<{ state?: unknown }>).some((t) => t.state === 'working');
   const steps = `Interview ${d.confirmed || reply?.block?.done ? '✓' : '…'} · Team approved ${d.approved ? '✓' : '…'} · Build ${running ? 'running' : since ? `prompt filled ${clockTime(since)}` : '…'}`;
@@ -219,7 +234,7 @@ function Sheet({ store, actions }: Props): JSX.Element {
             <span class="st-note">Lead</span>
             <select aria-label="Lead" value={d.pick} onChange={(e) => set({ pick: Number(e.currentTarget.value) })}>
               {idle.map((t) => (
-                <option value={t.id} key={t.id}>{`${tabWord(store, t.id)} (idle)`}</option>
+                <option value={t.id} key={t.id}>{`${tabWord(store, t.id)} (${working(t) ? 'working' : 'idle'})`}</option>
               ))}
               <option value={NEW}>New Claude tab in its own worktree</option>
             </select>
@@ -247,6 +262,15 @@ function Sheet({ store, actions }: Props): JSX.Element {
             </button>
           </footer>
         </>
+      ) : dead && (d.round || d.confirmed) ? (
+        <section class="st-step" aria-label="The lead ended" role="alert">
+          <p class="st-warn">{`${who} ended${exit != null ? ` (exit ${exit})` : ''}. Resume its conversation to go on: Kaava's Resume, in the folder it was recorded in (its own worktree).`}</p>
+          <p class="st-row">
+            <button type="button" class="btn btn-quiet" onClick={() => actions.resume(id, false)}>
+              Resume the lead
+            </button>
+          </p>
+        </section>
       ) : dead ? (
         <section class="st-step" aria-label="The lead ended" role="alert">
           <p class="st-warn">{`${who} ended${exit != null ? ` (exit ${exit})` : ''} before the interview. Claude needs you to trust this folder first: open a plain Claude tab here and accept its question (Kaava never accepts it for you), then try again.`}</p>

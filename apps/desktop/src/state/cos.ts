@@ -29,6 +29,8 @@ export interface CosLeadTab {
   since?: number;
   /** Its session's stable key (never sent): the link is found again by it after a restart. */
   key?: string;
+  /** When a Resume of it came up (never sent): the agent files approved before then are loaded (E2E run 2). */
+  loaded?: number;
 }
 
 /** Where the lead links are kept in this browser (a convenience: none, and they are only lost). */
@@ -64,6 +66,11 @@ export interface Cos {
   leads(project: ProjectKey): readonly CosLeadTab[];
   /** The build prompt was filled for `project`'s first lead at `at`: its grace starts (B9). */
   started(project: ProjectKey, at: number): void;
+  /**
+   * Tab `from` was resumed as session `to` (its key `key`): every lead link to it follows, marked
+   * `loaded` (E2E run 2: a Resume took a new id and key, and the link was lost).
+   */
+  resumed(from: number, to: number, key?: string): void;
   /** Not now, or Never for this (`never`). */
   dismiss(project: ProjectKey, id: string, never: boolean): void;
   connect(send: ((m: CosClientMsg) => void) | null, features: readonly string[]): void;
@@ -156,6 +163,15 @@ export function createCos(clock: () => number = Date.now, src: CosSources = {}):
     started(project, at) {
       const ls = leadTabs.get(project);
       if (ls?.[0]) leadTabs.set(project, [{ ...ls[0], since: at }, ...ls.slice(1)]);
+    },
+    resumed(from, to, key) {
+      for (const [k, ls] of leadTabs) {
+        if (!ls.some((l) => l.session_id === from)) continue;
+        leadTabs.set(k, ls.map((l) => (l.session_id === from ? { ...l, session_id: to, loaded: clock(), ...(key ? { key } : {}) } : l)));
+        const v = views.get(k);
+        if (v) watch(k, v.folder);
+      }
+      keep();
     },
     dismiss(project, id, never) {
       const v = views.get(project);

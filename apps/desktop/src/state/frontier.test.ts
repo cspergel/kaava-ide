@@ -7,6 +7,7 @@ import fixtures from '../../../../crates/kaava-ipc/fixtures/cos_msgs.json';
 import { checkPlan, type Plan } from './buildmap';
 import { checkCos } from './cosView';
 import { checkFrontier, graphView, v2Tasks, type GraphCtx } from './frontier';
+import { shapeFromGraph } from './teamShape';
 
 const PLAN_MSG = fixtures.server.find((e) => e.name === 'plan_v2')!.json as unknown as { plan: Record<string, unknown>; frontier: unknown };
 const COS = checkCos((fixtures.server.find((e) => e.name === 'cos')!.json as { cos: unknown }).cos)!;
@@ -69,8 +70,27 @@ describe('the columns', () => {
 
   it("flags the graph's problems, and never fixes them", () => {
     const g = view();
-    expect(g.check).toBe('Graph: 6 tickets, 2 areas, widest ready frontier 1; 1 cycle');
+    expect(g.check).toBe('Graph: 6 tickets, 2 areas, widest ready frontier 2; 1 cycle');
     expect(g.flags).toEqual(['Cycle: T05 → T06 → T05 (never Ready)', 'T04 is after T09, which is no ticket of the plan', 'T03 is used twice', "T05's ticket file is missing", 'T04 is size L: to be split']);
+  });
+});
+
+// E2E run 2 (2026-11-28): the Build Map said "widest ready frontier 1" while the sheet said 2 and
+// Ready showed 2 (two areas, one ready ticket each: the supervisor's per-area widths, maxed).
+describe('E2E run 2: one widest frontier', () => {
+  it("says the sheet's number: the phase's open graph, whatever the areas", () => {
+    const shape = shapeFromGraph({ plan: PLAN_MSG.plan, slug: 'g', root: 'docs/cos', live: 0, cap: 8, leeway: 'ask' })!;
+    expect(view().check).toContain(`widest ready frontier ${shape.widest}`);
+    const two = checkPlan({ ...PLAN_MSG.plan, tasks: [
+      { id: 'A1', phase: 'S1', name: 'a', state: 'not_started', after: [], area: 'api' },
+      { id: 'B1', phase: 'S1', name: 'b', state: 'not_started', after: [], area: 'ui' },
+      { id: 'C1', phase: 'S1', name: 'c', state: 'not_started', after: ['A1', 'B1'], area: 'ui' },
+    ] })!;
+    const areas = { ...fr, ready: ['A1', 'B1'], blocked: [{ task: 'C1', waits: ['A1', 'B1'] }], cycles: [], areas: [{ area: 'api', tasks: 1, widest: 1 }, { area: 'ui', tasks: 2, widest: 1 }] };
+    const g = graphView(two, v2Tasks(two)!, areas, ctx());
+    expect(g.ready).toEqual(['A1', 'B1']);
+    expect(g.check).toContain('widest ready frontier 2');
+    expect(shapeFromGraph({ plan: { ...PLAN_MSG.plan, tasks: two.tasks }, slug: 'g', root: 'docs/cos', live: 0, cap: 8, leeway: 'ask' })!.widest).toBe(2);
   });
 });
 
