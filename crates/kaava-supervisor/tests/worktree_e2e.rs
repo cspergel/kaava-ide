@@ -18,19 +18,12 @@ use std::{
 };
 
 use common::{Client, Frame};
+use common::guard::{self, StopOnDrop};
 use kaava_ipc::{ClientMsg, Endpoint, FEATURE_WORKTREE, Program, ServerMsg, SessionId, SessionInfo, TabRecord, Worktree, endpoint};
 
 const EXE: &str = env!("CARGO_BIN_EXE_kaava-supervisor");
 const FAKE: &str = env!("CARGO_BIN_EXE_kaava-test-fake-claude");
 const START: Duration = Duration::from_secs(15);
-
-/// Stops the world's supervisor even when an assertion fails (its sessions, the fakes, end with it).
-struct StopOnDrop(PathBuf);
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        let _ = Command::new(EXE).arg("stop").env("KAAVA_STATE_DIR", &self.0).env("KAAVA_TEST", "1").stdin(Stdio::null()).output();
-    }
-}
 
 /// A scratch world: a state folder, a Claude folder, the fake beside its sidecar, and a work folder.
 struct World {
@@ -74,6 +67,7 @@ impl World {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        guard::started(&self.state, child.id());
         let deadline = Instant::now() + START;
         loop {
             if let Some(ep) = endpoint::read_live(&self.state)

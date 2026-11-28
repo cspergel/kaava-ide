@@ -15,12 +15,13 @@ mod common;
 
 use std::{
     collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
+    path::Path,
     process::{Child, Command, Stdio},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use common::{Client, Frame, Proc, process_tree};
+use common::guard::{self, StopOnDrop};
 use kaava_ipc::{ClientMsg, Endpoint, Program, ServerMsg, endpoint};
 use kaava_supervisor::state::{Db, snapshots, system_clock};
 
@@ -28,18 +29,6 @@ const EXE: &str = env!("CARGO_BIN_EXE_kaava-supervisor");
 const LOADGEN: &str = env!("CARGO_BIN_EXE_kaava-loadgen");
 const ROUNDS: usize = 40;
 const START: Duration = Duration::from_secs(15);
-
-fn stop(state: &Path) {
-    let _ = Command::new(EXE).arg("stop").env("KAAVA_STATE_DIR", state).env("KAAVA_TEST", "1").stdin(Stdio::null()).output();
-}
-
-/// Never leave a supervisor behind, even when an assertion fails.
-struct StopOnDrop(PathBuf);
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        stop(&self.0);
-    }
-}
 
 /// A supervisor of its own on `state`, its stderr (the commit log among it) appended to
 /// `supervisor.log` there.
@@ -55,6 +44,7 @@ fn start(state: &Path) -> (Child, Endpoint) {
         .stderr(log)
         .spawn()
         .unwrap();
+    guard::started(state, child.id());
     let deadline = Instant::now() + START;
     loop {
         if let Some(ep) = endpoint::read_live(state)

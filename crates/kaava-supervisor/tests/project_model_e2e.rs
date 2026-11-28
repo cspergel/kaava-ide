@@ -22,6 +22,7 @@ use std::{
 };
 
 use common::{Client, Frame};
+use common::guard::{self, StopOnDrop};
 use kaava_ipc::{
     ClientMsg, Endpoint, FEATURE_PROJECT_MODEL, Profile, ProfileVar, Program, ServerMsg, SessionId, SessionInfo, endpoint,
     project_model::{ClaudeSettingKey, GitIgnore, ProjectModelRefusal, SettingPreview},
@@ -33,13 +34,6 @@ const START: Duration = Duration::from_secs(15);
 
 fn stop(state: &Path) -> std::process::Output {
     Command::new(EXE).arg("stop").env("KAAVA_STATE_DIR", state).env("KAAVA_TEST", "1").stdin(Stdio::null()).output().unwrap()
-}
-
-struct StopOnDrop(PathBuf);
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        let _ = stop(&self.0);
-    }
 }
 
 /// A scratch world: state, a home whose `.claude` is the scratch Claude folder, the fake beside
@@ -90,6 +84,7 @@ impl World {
             .stderr(log)
             .spawn()
             .unwrap();
+        guard::started(&self.state, child.id());
         let deadline = Instant::now() + START;
         loop {
             if let Some(ep) = endpoint::read_live(&self.state)

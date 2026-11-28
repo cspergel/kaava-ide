@@ -6,13 +6,14 @@
 mod common;
 
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Output, Stdio},
     sync::{Arc, Barrier, Mutex},
     time::Duration,
 };
 
 use common::{Client, live_children};
+use common::guard::{self, StopOnDrop};
 use kaava_ipc::{
     ClientMsg, ServerMsg, endpoint,
     launcher::{DEFAULT_READY_TIMEOUT, ensure_supervisor},
@@ -24,14 +25,6 @@ static SERIAL: Mutex<()> = Mutex::new(());
 
 fn stop(state: &Path) -> Output {
     Command::new(EXE).arg("stop").env("KAAVA_STATE_DIR", state).stdin(Stdio::null()).output().unwrap()
-}
-
-/// Never leave an orphaned supervisor behind, even when an assertion fails.
-struct StopOnDrop(PathBuf);
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        let _ = stop(&self.0);
-    }
 }
 
 fn supervisors() -> Vec<u32> {
@@ -55,6 +48,9 @@ fn concurrent_launches_end_with_exactly_one_reachable_supervisor() {
         })
         .collect();
     let results: Vec<_> = launchers.into_iter().map(|l| l.join().unwrap()).collect();
+    for ep in results.iter().flatten() {
+        guard::started(state.path(), ep.pid);
+    }
     let ep = results[0].clone().expect("supervisor starts");
     for r in &results {
         assert_eq!(r, &Ok(ep.clone()), "every launcher must get the same supervisor");
@@ -90,6 +86,7 @@ fn a_launcher_that_cannot_read_the_endpoint_file_still_finds_the_running_supervi
     let state = tempfile::tempdir().unwrap();
     let _guard = StopOnDrop(state.path().to_path_buf());
     let ep = ensure_supervisor(state.path(), Path::new(EXE), DEFAULT_READY_TIMEOUT).expect("supervisor starts");
+    guard::started(state.path(), ep.pid);
 
     // Reads fail with a sharing violation while this is open; deleting or replacing it would not.
     let blocker = std::fs::OpenOptions::new()

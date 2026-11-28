@@ -12,13 +12,14 @@
 mod common;
 
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use common::{Client, Frame};
+use common::guard::{self, StopOnDrop};
 use kaava_ipc::{ClientMsg, Endpoint, FEATURE_PUSH, FEATURE_TRIGGERS, Program, PushEdit, PushKeySlot, PushKind, PushLevel, SecretText, ServerMsg, SessionId, TriggerKind, endpoint};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -34,13 +35,6 @@ const TOKEN: &str = "tk-KAAVA-E2E-TOKEN-9c2e7a";
 
 fn stop(state: &Path) -> std::process::Output {
     Command::new(EXE).arg("stop").env("KAAVA_STATE_DIR", state).env("KAAVA_TEST", "1").stdin(Stdio::null()).output().unwrap()
-}
-
-struct StopOnDrop(PathBuf);
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        let _ = stop(&self.0);
-    }
 }
 
 /// The loopback ntfy: answers 200 and keeps each request's head and body.
@@ -100,6 +94,7 @@ fn start(state: &Path, fake: &Path, claude: &Path) -> (Child, Endpoint) {
         .stderr(log)
         .spawn()
         .unwrap();
+    guard::started(state, child.id());
     let deadline = Instant::now() + START;
     loop {
         if let Some(ep) = endpoint::read_live(state)

@@ -7,12 +7,16 @@ mod common;
 use std::{
     io::Read,
     net::TcpListener,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
 
-use common::{Client, Entry, Proc, descendants, process_tree};
+use common::{
+    Client, Entry, Proc, descendants,
+    guard::{self, StopOnDrop},
+    process_tree,
+};
 use futures_util::{SinkExt, StreamExt};
 use kaava_ipc::{ClientMsg, Endpoint, Program, ServerMsg, endpoint, launcher::ensure_supervisor};
 use tokio_tungstenite::tungstenite::Message;
@@ -25,12 +29,11 @@ fn stop(state: &Path) -> Output {
     Command::new(EXE).arg("stop").env("KAAVA_STATE_DIR", state).stdin(Stdio::null()).output().unwrap()
 }
 
-/// Never leave an orphaned supervisor behind, even when an assertion fails.
-struct StopOnDrop(PathBuf);
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        let _ = stop(&self.0);
-    }
+/// Its own supervisor on `state`, started as the desktop app starts it, and recorded for the guard.
+fn ensure(state: &Path) -> Endpoint {
+    let ep = ensure_supervisor(state, Path::new(EXE), START).expect("supervisor starts");
+    guard::started(state, ep.pid);
+    ep
 }
 
 fn is_console_host(name: &str) -> bool {
@@ -109,7 +112,7 @@ async fn detached_supervisor_keeps_sessions_across_clients_and_stops_on_request(
     let state = tempfile::tempdir().unwrap();
     let _guard = StopOnDrop(state.path().to_path_buf());
 
-    let ep = ensure_supervisor(state.path(), Path::new(EXE), START).expect("supervisor starts");
+    let ep = ensure(state.path());
     let again = ensure_supervisor(state.path(), Path::new(EXE), START).unwrap();
     assert_eq!(again, ep, "second ensure must reuse the running supervisor");
     assert_eq!(endpoint::read(state.path()), Some(ep.clone()), "the endpoint comes from the file");
@@ -170,7 +173,7 @@ async fn the_real_binarys_sessions_run_under_the_openconsole_beside_it() {
     let beside = std::fs::canonicalize(Path::new(EXE).parent().unwrap()).unwrap();
     assert!(beside.join("OpenConsole.exe").is_file() && beside.join("conpty.dll").is_file(), "build.rs put no bundle in {}", beside.display());
 
-    let ep = ensure_supervisor(state.path(), Path::new(EXE), START).expect("supervisor starts");
+    let ep = ensure(state.path());
     let mut c = Client::connect(ep.port, &ep.token).await;
     shell_session(&mut c).await;
     let tree = process_tree(ep.pid);
@@ -213,7 +216,7 @@ fn unknown_command_fails() {
 async fn run_while_a_supervisor_is_alive_exits_and_leaves_it_alone() {
     let state = tempfile::tempdir().unwrap();
     let _guard = StopOnDrop(state.path().to_path_buf());
-    let ep = ensure_supervisor(state.path(), Path::new(EXE), START).expect("supervisor starts");
+    let ep = ensure(state.path());
 
     let mut second = Command::new(EXE)
         .arg("run")
@@ -224,6 +227,7 @@ async fn run_while_a_supervisor_is_alive_exits_and_leaves_it_alone() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    guard::started(state.path(), second.id());
     let status = wait_with_timeout(&mut second, Duration::from_secs(10)).expect("a second `run` must exit, not serve");
     let mut err = String::new();
     second.stderr.take().unwrap().read_to_string(&mut err).unwrap();
@@ -256,6 +260,7 @@ fn run_replaces_the_endpoint_of_a_supervisor_that_died() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    guard::started(state.path(), child.id());
     let deadline = Instant::now() + START;
     let ep = loop {
         if let Some(ep) = endpoint::read_live(state.path()) {
@@ -280,7 +285,7 @@ fn launcher_starts_a_new_supervisor_when_the_recorded_one_died() {
     let stale = Endpoint { port: squatter.local_addr().unwrap().port(), token: "old".into(), pid: dead_pid(), started: 1 };
     endpoint::write(state.path(), &stale).unwrap();
 
-    let ep = ensure_supervisor(state.path(), Path::new(EXE), START).expect("supervisor starts");
+    let ep = ensure(state.path());
     assert_ne!(ep, stale);
     assert_eq!(endpoint::read(state.path()), Some(ep.clone()), "the new supervisor replaced the stale file");
     assert!(process_tree(ep.pid).first().is_some_and(|p| p.name.eq_ignore_ascii_case("kaava-supervisor.exe")));
@@ -290,7 +295,7 @@ fn launcher_starts_a_new_supervisor_when_the_recorded_one_died() {
 async fn ctrl_c_and_ctrl_break_on_the_supervisors_console_do_not_stop_it() {
     let state = tempfile::tempdir().unwrap();
     let _guard = StopOnDrop(state.path().to_path_buf());
-    let ep = ensure_supervisor(state.path(), Path::new(EXE), START).expect("supervisor starts");
+    let ep = ensure(state.path());
     let supervisor = Proc::open(ep.pid, "kaava-supervisor.exe").unwrap();
     let mut c = Client::connect(ep.port, &ep.token).await;
     // Starting a session clears the supervisor's inherited ignore-Ctrl+C flag (sessions need it
@@ -326,6 +331,8 @@ async fn closing_the_supervisors_console_shuts_it_down_gracefully() {
     cmd.env("KAAVA_TEST", "1");
     cmd.cwd(state.path());
     let child = console.spawn(&cmd).unwrap();
+    // SAFETY: the child's handle, open while it lives.
+    guard::started(state.path(), unsafe { windows_sys::Win32::System::Threading::GetProcessId(child.as_raw_handle()) });
     let exited = |ms: u32| unsafe { WaitForSingleObject(child.as_raw_handle(), ms) == WAIT_OBJECT_0 };
     // Drain the console's output (it blocks otherwise), answering its startup cursor query as a
     // terminal does: the program does not run until it is answered (when the host asks it).
@@ -372,7 +379,7 @@ async fn closing_the_supervisors_console_shuts_it_down_gracefully() {
 fn a_running_supervisor_restores_its_endpoint_file() {
     let state = tempfile::tempdir().unwrap();
     let _guard = StopOnDrop(state.path().to_path_buf());
-    let ep = ensure_supervisor(state.path(), Path::new(EXE), START).expect("supervisor starts");
+    let ep = ensure(state.path());
     let supervisor = Proc::open(ep.pid, "kaava-supervisor.exe").unwrap();
 
     std::fs::remove_file(endpoint::endpoint_path(state.path())).unwrap();
@@ -398,7 +405,7 @@ fn a_running_supervisor_restores_its_endpoint_file() {
 fn a_deleted_endpoint_file_is_back_at_once() {
     let state = tempfile::tempdir().unwrap();
     let _guard = StopOnDrop(state.path().to_path_buf());
-    let ep = ensure_supervisor(state.path(), Path::new(EXE), START).expect("supervisor starts");
+    let ep = ensure(state.path());
     for round in 1..=3 {
         std::fs::remove_file(endpoint::endpoint_path(state.path())).unwrap();
         let deleted = Instant::now();
@@ -416,7 +423,7 @@ fn a_deleted_endpoint_file_is_back_at_once() {
 fn a_failed_rewrite_is_retried_without_a_change_to_wait_for() {
     let state = tempfile::tempdir().unwrap();
     let _guard = StopOnDrop(state.path().to_path_buf());
-    let ep = ensure_supervisor(state.path(), Path::new(EXE), START).expect("supervisor starts");
+    let ep = ensure(state.path());
     // `endpoint::write` cannot clear its temp file while a directory has that name.
     let blocker = state.path().join("supervisor.json.tmp");
     std::fs::create_dir(&blocker).unwrap();
@@ -600,4 +607,79 @@ fn process_tree_does_not_follow_a_reused_parent_pid() {
     let mut tree = descendants(&all, 10);
     tree.sort_unstable();
     assert_eq!(tree, [10, 11, 12]);
+}
+
+/// Ends `pid` if it is still one of this test's supervisors: the cleanup of a test whose guard
+/// failed it, so that even a failing run of it leaves nothing behind.
+fn end_if_left(pid: u32, at: u64) {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess},
+    };
+    if guard::running(pid, at) {
+        // SAFETY: a handle opened and closed here.
+        unsafe {
+            let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if !h.is_null() {
+                TerminateProcess(h, 1);
+                CloseHandle(h);
+            }
+        }
+    }
+}
+
+/// The guard on a panic. A test that panics in its scope leaves no supervisor of its state folder
+/// running: one `stop` can reach is stopped gracefully (its endpoint file removed, as `stop` does);
+/// one `stop` can't (its file deleted and its rewrite blocked: `stop` says "not running") is ended
+/// by the pid it started, as a test leaking it once locked the exe for the next build. A pid
+/// recorded there that isn't this test's supervisor exe is left alone.
+#[test]
+fn a_test_that_panics_leaves_no_supervisor_of_its_state_folder_running() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let panicked = |f: &mut dyn FnMut()| catch_unwind(AssertUnwindSafe(f)).is_err();
+
+    // Reachable: stopped through `stop`.
+    let state = tempfile::tempdir().unwrap();
+    let mut ran = None;
+    assert!(panicked(&mut || {
+        let _guard = StopOnDrop(state.path().to_path_buf());
+        let ep = ensure(state.path());
+        ran = Some((ep.pid, ep.started));
+        panic!("a deliberate panic, inside the guard's scope");
+    }));
+    let (pid, at) = ran.take().expect("the supervisor started");
+    let left = guard::running(pid, at);
+    end_if_left(pid, at);
+    assert!(!left, "the supervisor (pid {pid}) outlived its panicking test");
+    assert!(!endpoint::endpoint_path(state.path()).exists(), "not stopped through `stop`: its endpoint file is still there");
+
+    // Unreachable by `stop`: ended by its pid.
+    let state = tempfile::tempdir().unwrap();
+    assert!(panicked(&mut || {
+        let _guard = StopOnDrop(state.path().to_path_buf());
+        let ep = ensure(state.path());
+        ran = Some((ep.pid, ep.started));
+        std::fs::create_dir(state.path().join("supervisor.json.tmp")).unwrap();
+        std::fs::remove_file(endpoint::endpoint_path(state.path())).unwrap();
+        let out = stop(state.path());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("not running"), "`stop` still reaches it: the test has no teeth");
+        panic!("a deliberate panic, inside the guard's scope");
+    }));
+    let (pid, at) = ran.take().expect("the supervisor started");
+    let left = guard::running(pid, at);
+    end_if_left(pid, at);
+    assert!(!left, "the supervisor (pid {pid}) that `stop` can't reach outlived its panicking test");
+
+    // Not a supervisor: a pid recorded on the folder whose image is another exe.
+    let state = tempfile::tempdir().unwrap();
+    let mut other = Command::new(r"C:\Windows\System32\PING.EXE").args(["-n", "60", "127.0.0.1"]).stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
+    assert!(panicked(&mut || {
+        let _guard = StopOnDrop(state.path().to_path_buf());
+        guard::started(state.path(), other.id());
+        panic!("a deliberate panic, inside the guard's scope");
+    }));
+    let alive = other.try_wait().unwrap().is_none();
+    let _ = other.kill();
+    let _ = other.wait();
+    assert!(alive, "the guard ended a process that is not its supervisor");
 }
