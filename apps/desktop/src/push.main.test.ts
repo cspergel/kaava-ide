@@ -24,7 +24,7 @@ async function customize(features: string[]): Promise<{ ws: Awaited<ReturnType<t
   const ws = await startApp(features);
   ws.receive({ type: 'state', restore_mode: 'tabs', retention_days: 7, tabs: [], settings: {} });
   document.querySelector<HTMLButtonElement>('[data-opens="customize"]')!.click();
-  await vi.waitFor(() => document.querySelector('[data-os-notify]') ?? Promise.reject(new Error('no menu')), { timeout: 5000, interval: 5 });
+  await vi.waitFor(() => document.querySelector('[data-clear-saved]') ?? Promise.reject(new Error('no menu')), { timeout: 5000, interval: 5 });
   return { ws, row: document.querySelector<HTMLButtonElement>('[data-opens="push"]') };
 }
 

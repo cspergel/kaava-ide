@@ -9,20 +9,18 @@ build = "build.rs"
 name = "kaava-supervisor"
 path = "src/main.rs"
 
-# PROTOTYPE, not product code (docs/plans/2026-11-27-review-cards-timeline.md, Task 9, "Measured
-# 2026-11-28"): a Windows toast shown by the supervisor, two ways, for the crate question. Both
-# features are off by default and used only by examples/toast_probe.rs; nothing in src/ changes, so
-# main's build, tests and size budgets are unchanged.
+# The review cards plan's Task 9 probe (examples/toast_probe.rs, "Measured 2026-11-28"): off by
+# default and outside every default build (`required-features`); `cargo run --example toast_probe
+# --features proto-toast-winrt` measures the toast's threads and idle again. The toast itself is
+# product code now (src/notify/toast.rs, win_toast.rs), on `windows` below.
 [features]
-# Option B: the `windows` crate's own WinRT toast (the 0.62.2 already in Cargo.lock).
-proto-toast-winrt = ["dep:windows"]
-# Option A without Tauri: the plugin's own toast crate (already in Cargo.lock through the plugin).
-proto-toast-crate = ["dep:tauri-winrt-notification"]
+proto-toast-winrt = []
 
 [[example]]
 name = "toast_probe"
 path = "examples/toast_probe.rs"
 test = false
+required-features = ["proto-toast-winrt"]
 
 # Test-only helpers (each a [[bin]] so integration tests get CARGO_BIN_EXE_*).
 [[bin]]
@@ -153,7 +151,9 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 
 [target.'cfg(windows)'.dependencies]
 # Win32_Security_Cryptography: DPAPI and CNG, for state.db's sealed records (src/state/seal.rs).
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Environment", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading"] }
-# PROTOTYPE only (the proto-toast-* features above): optional, off by default.
-windows = { version = "=0.62.2", optional = true, features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
-tauri-winrt-notification = { version = "=0.8.1", optional = true }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Environment", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_NetworkManagement_IpHelper"] }
+# The Windows notification (docs/plans/2026-11-27-review-cards-timeline.md, Task 9, "Decided
+# 2026-11-28": option B): the WinRT toast and the Start-menu shortcut (IShellLinkW, IPropertyStore).
+# The 0.62.2 already in Cargo.lock (through tauri): nothing new to the lock. The DLLs it adds
+# (build.rs) are delay-loaded: none is loaded until the first toast or the shortcut's panel.
+windows = { version = "=0.62.2", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Foundation", "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem"] }

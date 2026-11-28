@@ -2,7 +2,9 @@
 //! machine is `src/notify/egress.rs`. No other source file of the supervisor, its protocol crate or
 //! the desktop's Rust side names an HTTP client, opens a socket to anywhere, or resolves a name.
 //! The two loopback connections that exist are named here, file by file: `kaava-supervisor stop`
-//! (to the running supervisor, `ws://127.0.0.1`) and the echo bench (to a local supervisor).
+//! (to the running supervisor, `ws://127.0.0.1`) and the echo bench (to a local supervisor); and
+//! the Windows notification's test of its connection-owner lookup (`notify/win_toast.rs`, in its
+//! `#[cfg(test)]` module only: a listener on 127.0.0.1:0 and a connection to it).
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +12,7 @@ use std::path::{Path, PathBuf};
 const NEEDLES: &[&str] = &["reqwest", "hyper", "ureq", "TcpStream::connect", "UdpSocket", "connect_async", "WinHttp", "InternetOpen", "ToSocketAddrs", "lookup_host", "native_tls", "schannel", "tauri_plugin_http"];
 
 /// The loopback ones, by file and needle.
-const ALLOWED: &[(&str, &str)] = &[("kaava-supervisor/src/main.rs", "connect_async"), ("kaava-supervisor/src/bin/kaava-echo-bench.rs", "TcpStream::connect")];
+const ALLOWED: &[(&str, &str)] = &[("kaava-supervisor/src/main.rs", "connect_async"), ("kaava-supervisor/src/bin/kaava-echo-bench.rs", "TcpStream::connect"), ("kaava-supervisor/src/notify/win_toast.rs", "TcpStream::connect")];
 
 /// The one file allowed an HTTP client.
 const EGRESS: &str = "kaava-supervisor/src/notify/egress.rs";

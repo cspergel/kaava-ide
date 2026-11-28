@@ -195,14 +195,25 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
             <span class="lbl">Clear saved screens…</span>
           </button>
           <div class="menu-note">Kaava’s saved screens are encrypted. Claude Code keeps its own transcripts.</div>
-          {/* The Windows notification (the review cards plan, Task 9): off unless turned on here. */}
-          <div class="menu-sep" />
-          <button type="button" role="menuitemcheckbox" class="menu-row" data-os-notify="" aria-checked={store.osNotify.value} onClick={() => (store.osNotify.value = !store.osNotify.peek())}>
-            <Icon name="bell" />
-            <span class="lbl">Windows notifications</span>
-            <span class="hint">{store.osNotify.value ? 'Done and Needs you, in the background' : 'Off'}</span>
-            <Check on={store.osNotify.value} />
-          </button>
+          {/* The Windows notification (the review cards plan, Task 9): the supervisor shows it, off
+              unless turned on here; Windows shows it only once the Start-menu shortcut is made. */}
+          {store.osNotifyOk.value && (
+            <>
+              <div class="menu-sep" />
+              <button type="button" role="menuitemcheckbox" class="menu-row" data-os-notify="" aria-checked={store.osNotify.value} onClick={() => actions.setOsNotify?.(!store.osNotify.peek())}>
+                <Icon name="bell" />
+                <span class="lbl">Windows notifications</span>
+                <span class="hint">{store.osNotify.value ? 'Done and Needs you, window open or closed' : 'Off'}</span>
+                <Check on={store.osNotify.value} />
+              </button>
+              <button type="button" role="menuitem" class="menu-row" data-opens="win-notify" onClick={() => (store.overlay.value = { kind: 'winNotify', anchor })}>
+                <span class="lbl">{store.osShortcut.value?.shortcut.ours ? 'Windows notifications shortcut…' : 'Turn on Windows notifications…'}</span>
+              </button>
+              {store.osNotify.value && store.osShortcut.value !== null && !store.osShortcut.value.shortcut.ours && (
+                <div class="menu-note" data-os-notify-missing="">Windows won’t show them until the Start-menu shortcut is made.</div>
+              )}
+            </>
+          )}
           {pushLink.on && (
             <button type="button" role="menuitem" class="menu-row" data-opens="push" onClick={() => (store.overlay.value = { kind: 'push', anchor })}>
               <span class="lbl">Phone and push…</span>

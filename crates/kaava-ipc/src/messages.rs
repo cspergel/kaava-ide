@@ -919,6 +919,16 @@ pub enum ClientMsg {
     /// still as it was read; then the preview's `effortLevel` change. Answered by `agent_files`, or
     /// `agent_files_refused`.
     AgentFilesWrite { token: String, files: Vec<crate::agent_files::ApprovedFile> },
+    // ---- The Windows notification, shown by the supervisor ([`crate::FEATURE_OS_NOTIFY`]; os_notify.rs) ----
+    /// Optional ([`crate::FEATURE_OS_NOTIFY`]): the switch and the Start-menu shortcut for the
+    /// desktop whose bundle identifier is `identifier` (its toasts' AppUserModelID, kept by the
+    /// supervisor for the toasts it shows while no desktop is connected). Answered by
+    /// [`ServerMsg::OsNotify`]; an identifier that isn't Kaava's is an `error`.
+    OsNotifyStatus { identifier: String },
+    /// Optional ([`crate::FEATURE_OS_NOTIFY`]): makes (`create`) or removes the Start-menu shortcut
+    /// for `identifier`, only on the user's click. Remove removes only a shortcut whose target and
+    /// AppUserModelID are Kaava's. Answered by [`ServerMsg::OsNotify`], or an `error` with why.
+    OsNotifyShortcut { identifier: String, create: bool },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -1539,4 +1549,17 @@ pub enum ServerMsg {
     AgentFilesPreview { preview: Box<crate::agent_files::AgentFilesPreview> },
     /// Why agent files were not previewed or written (`message` in words).
     AgentFilesRefused { reason: crate::agent_files::AgentFilesRefusal, message: String },
+    // ---- The Windows notification, shown by the supervisor ([`crate::FEATURE_OS_NOTIFY`]) ----
+    /// The reply to [`ClientMsg::OsNotifyStatus`] and [`ClientMsg::OsNotifyShortcut`]: whether the
+    /// switch is on, and the shortcut Windows needs before it shows Kaava's toasts. `message`: why
+    /// the change asked for was not made (the shortcut as it is follows).
+    OsNotify {
+        on: bool,
+        shortcut: crate::os_notify::OsShortcut,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    /// A Kaava toast was clicked while on screen: open session `session_id`'s tab (and come to the
+    /// front, as Windows allows after that click). Sent only to desktop connections.
+    NotifyOpen { session_id: SessionId },
 }

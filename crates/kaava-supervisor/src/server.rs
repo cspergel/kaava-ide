@@ -134,6 +134,12 @@ pub struct ServerConfig {
     /// Where `kaava-bridge.exe` is, for the `phone` setting (the phone companion plan, Task 5).
     /// `None`: Phone can't be turned on (an in-process server that doesn't ask for it).
     pub bridge: Option<crate::bridge_host::BridgeConfig>,
+    /// Test hook (the Windows notification): the folder its Start-menu shortcut goes in, and the
+    /// desktop exe it points at. `None`: the user's Start menu's Programs and the exe beside the
+    /// supervisor. Tests give a temporary folder: never the real Start menu.
+    pub start_menu: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// Test hook: Windows, faked, for the toasts (`None`: Windows itself).
+    pub toast_os: Option<Arc<dyn crate::notify::toast::Os>>,
 }
 
 impl Default for ServerConfig {
@@ -150,6 +156,8 @@ impl Default for ServerConfig {
             checked_addr: None,
             binders_hub: None,
             bridge: None,
+            start_menu: None,
+            toast_os: None,
         }
     }
 }
@@ -301,6 +309,26 @@ struct Shared {
     phone_push: Option<Arc<crate::phone_push::Hub>>,
     /// Start from phone (phone_start.rs): the rate limit, the options' watchers, the desktops.
     starts: crate::phone_start::Hub,
+    /// The Windows notification (notify/toast.rs; the review cards plan, Task 9): on Windows with
+    /// `state.db`. Off (no sink, no notifier) unless the `os_notify` setting is on.
+    toasts: Option<Arc<crate::notify::toast::Toasts>>,
+}
+
+/// The Windows notification's toasts, with their switch and the desktop's identifier as kept.
+fn os_toasts(manager: &Arc<SessionManager>, config: &ServerConfig) -> Option<Arc<crate::notify::toast::Toasts>> {
+    let store = Arc::clone(manager.store()?);
+    let os: Arc<dyn crate::notify::toast::Os> = match &config.toast_os {
+        Some(os) => Arc::clone(os),
+        #[cfg(windows)]
+        None => Arc::new(crate::notify::win_toast::WinOs { desktop: config.start_menu.as_ref().map(|(_, exe)| exe.clone()).or_else(crate::notify::shortcut::desktop_exe) }),
+        #[cfg(not(windows))]
+        None => return None,
+    };
+    let (on, id) = store.exec(|db| Ok((records::os_notify_on(db)?, records::os_notify_app_id(db)?))).map_err(|e| eprintln!("Windows notifications could not load their setting ({e:#}); they stay off")).ok()?;
+    let toasts = crate::notify::toast::Toasts::new(Arc::clone(manager) as Arc<dyn crate::notify::Host>, Some(store), os);
+    toasts.set_app_id(id);
+    toasts.set_on(on);
+    Some(toasts)
 }
 
 /// The binders' hub (their plan, Task 4), told by the manager when a session starts or is removed,
@@ -492,7 +520,12 @@ pub async fn serve_with(
     if phone_push.is_some() {
         features.push(kaava_ipc::FEATURE_PHONE_PUSH.into());
     }
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default() });
+    // The Windows notification (the review cards plan, Task 9): off (no sink) unless `os_notify` is on.
+    let toasts = os_toasts(&manager, &config);
+    if toasts.is_some() {
+        features.push(kaava_ipc::FEATURE_OS_NOTIFY.into());
+    }
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default(), toasts });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -535,6 +568,9 @@ pub async fn serve_with(
 }
 
 async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Arc<Shared>) -> Result<()> {
+    // Its two ends: a desktop's process is the one at the other end (the Windows notification's
+    // "not while Kaava is in the foreground"), looked up only when a toast is due.
+    let ends = stream.peer_addr().ok().zip(stream.local_addr().ok());
     let ws_config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE_BYTES)).max_frame_size(Some(MAX_MESSAGE_BYTES));
     let hello = async {
         let ws = accept_hdr_async_with_config(stream, check_origin, Some(ws_config)).await?;
@@ -575,7 +611,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     // Single writer task: it alone sends, what the backlog holds, in the backlog's order.
     let writer = tokio::spawn(write_loop(Arc::clone(&backlog), sink));
     let (prepared_tx, mut prepared_rx) = unbounded_channel();
-    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_spy: false, watching_reviews: false, watching_collisions: false, watching_usage: false, preparing: HashMap::new(), prepared_tx, client: None, role };
+    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_spy: false, watching_reviews: false, watching_collisions: false, watching_usage: false, preparing: HashMap::new(), prepared_tx, client: None, role, ends };
     let mut check = tokio::time::interval(conn.shared.config.resync_check_every);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -628,6 +664,9 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
         crate::notify::Host::unwatch_triggers(&*conn.shared.manager, t);
     }
     conn.shared.starts.forget(&conn.backlog);
+    if let Some(t) = &conn.shared.toasts {
+        t.forget(&conn.backlog);
+    }
     // Pairing: its watch goes, and an offer it asked for ends (its secret goes with it).
     if let Some(p) = &conn.shared.pairing {
         p.forget(&conn.backlog);
@@ -679,6 +718,8 @@ struct Conn {
     client: Option<String>,
     /// The role its `hello` said ([`Conn::role_allows`]); `None` for every client but the bridge.
     role: Option<kaava_ipc::Role>,
+    /// Its peer's address and ours (the Windows notification's foreground check).
+    ends: Option<(SocketAddr, SocketAddr)>,
 }
 
 /// A session waiting to be resynced.
@@ -1107,6 +1148,10 @@ impl Conn {
                 // A desktop (not the bridge): told of each start from the phone, to make its tab.
                 if self.role.is_none() {
                     self.shared.starts.desktop(&self.backlog);
+                    // And a toast's click opens its tab there; its process holds back toasts while in front.
+                    if let (Some(t), Some((peer, local)), "desktop") = (&self.shared.toasts, self.ends, client.as_str()) {
+                        t.desktop(&self.backlog, peer, local);
+                    }
                 }
                 let backlog = Arc::clone(&self.backlog);
                 tokio::spawn(async move {
@@ -1146,6 +1191,12 @@ impl Conn {
                     if let Some(p) = &self.shared.phone_push {
                         p.set_phone(value == "on");
                     }
+                }
+                // Windows notifications' switch: listened for at once, or no more.
+                if key == kaava_ipc::OS_NOTIFY_SETTING
+                    && let Some(t) = &self.shared.toasts
+                {
+                    t.set_on(value == "on");
                 }
                 // Screens are saved only under the restore mode that restores them.
                 if key == "restore_mode" {
@@ -1381,6 +1432,10 @@ impl Conn {
             // state thread; the frame writer checks them again at each write.
             ClientMsg::TimelineKeeps { path } => self.timeline_keeps(path, None)?,
             ClientMsg::SetTimelineKeeps { path, agents, shells } => self.timeline_keeps(path, Some((agents, shells)))?,
+            // The Windows notification's shortcut (FEATURE_OS_NOTIFY; notify/shortcut.rs): read, or
+            // made or removed on the user's click, on a blocking thread (COM, a file).
+            ClientMsg::OsNotifyStatus { identifier } => self.os_notify(identifier, None)?,
+            ClientMsg::OsNotifyShortcut { identifier, create } => self.os_notify(identifier, Some(create))?,
             // Project binders (their plan, §4; FEATURE_BINDERS; binders/hub.rs): the record is
             // the state thread's, so each request waits on a blocking thread, never this one.
             ClientMsg::WatchBinders => self.binders()?.watch(&self.backlog),
@@ -1446,6 +1501,46 @@ impl Conn {
             let reply = tokio::task::spawn_blocking(move || f(manager)).await;
             backlog.send(reply.unwrap_or_else(|e| ServerMsg::Error { message: format!("playbooks failed: {e}") }));
         });
+    }
+
+    /// The Windows notification's state for the desktop `identifier` (kept as its toasts'
+    /// AppUserModelID), after making (`Some(true)`) or removing (`Some(false)`) its shortcut.
+    fn os_notify(&self, identifier: String, change: Option<bool>) -> Result<()> {
+        use crate::notify::shortcut;
+        let toasts = Arc::clone(self.shared.toasts.as_ref().ok_or_else(|| anyhow!("Windows notifications aren't available from this supervisor"))?);
+        if !kaava_ipc::os_notify::identifier_ok(&identifier) {
+            bail!("not Kaava's identifier: {identifier:?}");
+        }
+        let store = Arc::clone(self.store()?);
+        let start_menu = self.shared.config.start_menu.clone();
+        let backlog = Arc::clone(&self.backlog);
+        tokio::spawn(async move {
+            if toasts.app_id().as_deref() != Some(identifier.as_str()) {
+                toasts.set_app_id(Some(identifier.clone()));
+                let id = identifier.clone();
+                store.submit(move |db| log_failure("the desktop's identifier", records::set_os_notify_app_id(db, &id)));
+            }
+            let reply = tokio::task::spawn_blocking(move || {
+                let (dir, exe) = match start_menu {
+                    Some(d) => d,
+                    None => (shortcut::programs_dir().ok_or("the Start menu's folder isn't known")?, shortcut::desktop_exe().ok_or("the desktop exe isn't known")?),
+                };
+                let plan = shortcut::plan(&dir, &exe, &identifier).ok_or("not Kaava's identifier")?;
+                let message = match change {
+                    Some(true) => shortcut::create(&plan).err(),
+                    Some(false) => shortcut::remove(&plan).err(),
+                    None => None,
+                };
+                Ok::<_, &str>(ServerMsg::OsNotify { on: toasts.on(), shortcut: shortcut::status(&plan), message })
+            })
+            .await;
+            backlog.send(match reply {
+                Ok(Ok(m)) => m,
+                Ok(Err(e)) => ServerMsg::Error { message: format!("os_notify: {e}") },
+                Err(e) => ServerMsg::Error { message: format!("os_notify failed: {e}") },
+            });
+        });
+        Ok(())
     }
 
     fn store(&self) -> Result<&Arc<crate::state::Store>> {

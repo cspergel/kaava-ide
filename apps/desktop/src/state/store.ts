@@ -9,7 +9,7 @@
 // trailing; one timer, armed only while something changes), and not at all for an event that only
 // turned a title's spinner glyph (`titleOf`). Output frames never touch the store.
 import { computed, signal, type ReadonlySignal, type Signal } from '@preact/signals';
-import type { BriefInfo, Conversation, Program, RestoreMode } from '../protocol';
+import type { BriefInfo, Conversation, OsShortcut, Program, RestoreMode } from '../protocol';
 import type { ToolNow } from '../spy';
 import type { RepoState } from '../repo';
 import type { ReviewMark } from '../review';
@@ -200,6 +200,13 @@ export interface Actions {
   spyDetail(session: SessionId, child: string): void;
   /** Customize → Show the tour: the first-run tour from stop 1, whether or not it was seen (src/tour). */
   showTour?(): void;
+  // ---- The Windows notification (FEATURE_OS_NOTIFY; the review cards plan, Task 9). Optional, as below. ----
+  /** Customize's switch: the supervisor's `os_notify` setting. */
+  setOsNotify?(on: boolean): void;
+  /** Asks the supervisor for the switch and the shortcut again (the panel opens). */
+  osNotifyStatus?(): void;
+  /** The panel's Create (`true`) or Remove shortcut (`false`): only on the user's click. */
+  osNotifyShortcut?(create: boolean): void;
   // ---- The review cards (FEATURE_REVIEW; review.ts; the review cards plan, Task 7). Optional, so
   // a chrome without them (another lane's test double) still type-checks; main.ts has them all. ----
   /** Expands a Done or ended card's review in place (RV1: the terminal shown stays); one at a time. */
@@ -289,6 +296,8 @@ export type Overlay =
   | { kind: 'projectModel'; anchor: Rect; folder?: string }
   /** Customize → Phone and push (the phone companion plan, Part 1): its own chunk. */
   | { kind: 'push'; anchor: Rect }
+  /** Customize → Turn on Windows notifications… (the review cards plan, Task 9): its own chunk. */
+  | { kind: 'winNotify'; anchor: Rect }
   /** Customize → Phone (the phone companion plan, start from phone): its own chunk. */
   | { kind: 'phone'; anchor: Rect }
   /** The tab row's Split ▾: side by side, stacked, one session. */
@@ -376,8 +385,12 @@ export interface Store {
   terminalLight: Signal<boolean>;
   /** The hint about Claude Code's own colours was dismissed (`kaava.claudeHint`). */
   claudeHintDismissed: Signal<boolean>;
-  /** Customize → Windows notifications (`kaava.osNotify`, off by default; osNotify.ts). */
+  /** Customize → Windows notifications: the supervisor's `os_notify` setting (off unless set). */
   osNotify: Signal<boolean>;
+  /** The supervisor shows Windows notifications (FEATURE_OS_NOTIFY): Customize has the row. */
+  osNotifyOk: Signal<boolean>;
+  /** Their Start-menu shortcut as the supervisor last said (null until asked), and why a change wasn't made. */
+  osShortcut: Signal<{ shortcut: OsShortcut; message: string | null } | null>;
   /** Quit Kaava… → End all sessions and quit is under way (the supervisor is stopping). */
   quitting: Signal<boolean>;
   /** Quit Kaava's one-time note shows (the launch after the first close with sessions running). */
@@ -508,6 +521,8 @@ export function createStore(
     terminalLight: signal(false),
     claudeHintDismissed: signal(opts.claudeHintDismissed ?? false),
     osNotify: signal(false),
+    osNotifyOk: signal(false),
+    osShortcut: signal<{ shortcut: OsShortcut; message: string | null } | null>(null),
     quitting: signal(false),
     quitNote: signal(false),
     narrow,

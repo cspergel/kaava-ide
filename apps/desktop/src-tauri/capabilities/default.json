@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: it may find or start the supervisor, read Windows' caret blink setting and the Windows Terminal font (read-only), open http(s) links in the default browser, and, from its own title bar, move, minimize, maximize and close the window, follow whether it is maximized, and open its system menu (a right-click on the title bar); show Windows' folder picker, modal to it, for the path box's Browse…; place itself where it was last, once, at launch; say when the supervisor has saved its screens as Windows ends the session; and show a Windows notification (its click brings the window up at that tab).",
+  "description": "Main window: it may find or start the supervisor, read Windows' caret blink setting and the Windows Terminal font (read-only), open http(s) links in the default browser, and, from its own title bar, move, minimize, maximize and close the window, follow whether it is maximized, and open its system menu (a right-click on the title bar); show Windows' folder picker, modal to it, for the path box's Browse…; place itself where it was last, once, at launch; say when the supervisor has saved its screens as Windows ends the session; read its own bundle identifier and the tab its launch was started to open; and come to the front when a Windows notification (the supervisor's) is clicked.",
   "windows": ["main"],
   "permissions": [
     "allow-ensure-supervisor",
@@ -12,6 +12,8 @@
     "allow-pick-folder",
     "allow-place-window",
     "allow-end-session-flushed",
+    "allow-launch-info",
+    "allow-bring-to-front",
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",
     "core:window:allow-minimize",
@@ -20,7 +22,6 @@
     "core:window:allow-is-maximized",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
-    "notification:allow-notify",
     {
       "identifier": "opener:allow-open-url",
       "allow": [{ "url": "http://*" }, { "url": "https://*" }]

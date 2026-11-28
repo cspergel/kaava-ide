@@ -178,6 +178,9 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::AgentFiles { .. }
         | M::AgentFilesPreview { .. }
         | M::AgentFilesRefused { .. }
+        // The Windows notification's shortcut and a toast's click: the PC's alone.
+        | M::OsNotify { .. }
+        | M::NotifyOpen { .. }
         | M::Agents { .. }
         | M::PushChannels { .. }
         | M::PushRefused { .. }

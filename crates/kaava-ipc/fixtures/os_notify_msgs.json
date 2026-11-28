@@ -1,0 +1,13 @@
+{
+  "client": [
+    { "name": "os_notify_status",        "json": { "type": "os_notify_status", "identifier": "ai.kaava.desktop" } },
+    { "name": "os_notify_create",        "json": { "type": "os_notify_shortcut", "identifier": "ai.kaava.desktop.g7test", "create": true } },
+    { "name": "os_notify_remove",        "json": { "type": "os_notify_shortcut", "identifier": "ai.kaava.desktop", "create": false } }
+  ],
+  "server": [
+    { "name": "os_notify_missing",       "json": { "type": "os_notify", "on": true, "shortcut": { "path": "C:\\Users\\someone\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Kaava.lnk", "target": "C:\\Kaava\\kaava-desktop.exe", "app_id": "ai.kaava.desktop", "exists": false, "ours": false } } },
+    { "name": "os_notify_made",          "json": { "type": "os_notify", "on": false, "shortcut": { "path": "C:\\Users\\someone\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Kaava (test).lnk", "target": "C:\\Kaava\\kaava-desktop.exe", "app_id": "ai.kaava.desktop.g7test", "exists": true, "ours": true } } },
+    { "name": "os_notify_refused",       "json": { "type": "os_notify", "on": true, "shortcut": { "path": "C:\\Users\\someone\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Kaava.lnk", "target": "C:\\Kaava\\kaava-desktop.exe", "app_id": "ai.kaava.desktop", "exists": true, "ours": false }, "message": "C:\\Users\\someone\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Kaava.lnk isn't the shortcut Kaava made (another target or id): left as it is" } },
+    { "name": "notify_open",            "json": { "type": "notify_open", "session_id": 3 } }
+  ]
+}

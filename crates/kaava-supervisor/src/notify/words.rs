@@ -4,7 +4,7 @@
 //! `folderName`); the tab's chip is the desktop's own number for it, read from its saved layout
 //! (`chips`, by the session's key). Never a title, a prompt, a path or screen text.
 //!
-//! `fixtures/push_words.json` holds the cases both sides read (`osNotify.test.ts` too), so the
+//! `fixtures/push_words.json` holds the cases both sides read (`ui/Push.test.tsx` too), so the
 //! two can't drift apart.
 
 use kaava_ipc::TriggerKind;
@@ -77,7 +77,8 @@ pub fn file_name(path: &str) -> String {
 mod tests {
     use super::*;
 
-    /// The cases `osNotify.test.ts` reads too: the same words on both sides.
+    /// The cases `ui/Push.test.tsx` reads too: the same words on both sides. (Since 2026-11-28 the
+    /// Windows notification itself is shown with these, by `toast.rs`.)
     #[test]
     fn the_words_are_the_desktop_notifications_words() {
         let raw: serde_json::Value = serde_json::from_str(include_str!("../../../kaava-ipc/fixtures/push_words.json")).unwrap();

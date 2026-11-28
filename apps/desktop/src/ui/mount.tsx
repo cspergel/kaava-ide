@@ -296,6 +296,13 @@ function LazyPush(props: ProfilesProps): JSX.Element | null {
   return C ? <C {...props} /> : null;
 }
 
+/** Customize → Turn on Windows notifications…, from its chunk the first time it opens (the review cards plan, Task 9). */
+function LazyWinNotify(props: ProfilesProps): JSX.Element | null {
+  const [C, setC] = useState<ComponentType<ProfilesProps> | null>(null);
+  useEffect(() => void import('./WinNotify').then((m) => setC(() => m.WinNotify)), []);
+  return C ? <C {...props} /> : null;
+}
+
 /** Customize → Phone, from its chunk the first time it opens (the phone companion plan, start from phone). */
 function LazyPhone(props: ProfilesProps): JSX.Element | null {
   const [C, setC] = useState<ComponentType<ProfilesProps> | null>(null);
@@ -344,6 +351,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       {o?.kind === 'profiles' && <LazyProfiles store={store} actions={actions} anchor={o.anchor} onClose={close} key="profiles" />}
       {o?.kind === 'projectModel' && <LazyProjectModel store={store} actions={actions} anchor={o.anchor} folder={o.folder} onClose={close} key={`model-${o.folder ?? ''}`} />}
       {o?.kind === 'push' && <LazyPush store={store} actions={actions} anchor={o.anchor} onClose={close} key="push" />}
+      {o?.kind === 'winNotify' && <LazyWinNotify store={store} actions={actions} anchor={o.anchor} onClose={close} key="win-notify" />}
       {o?.kind === 'phone' && <LazyPhone store={store} actions={actions} anchor={o.anchor} onClose={close} key="phone" />}
       {o?.kind === 'split' && <SplitMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="split" />}
       {o?.kind === 'pane' && <PaneMenu store={store} actions={actions} anchor={o.anchor} pane={o.pane} onClose={close} key={`pane-${o.pane}`} />}

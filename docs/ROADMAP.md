@@ -89,7 +89,7 @@ Built on main, before their gates and hands-on rounds. Each plan's "As built" no
   - Ask for changes and Resume and send, through the composer;
   - the timeline strip with sealed screen frames and git points.
 
-  Not built: the transcript steps track. Task 9, the Windows notification, waits on the new-crate decision. Part B (remote notifications) is a design, not scheduled.
+  Not built: the transcript steps track. Part B (remote notifications) is a design, not scheduled. Task 9, the Windows notification, is built in the supervisor (decided 2026-11-28: the `windows` crate's WinRT toast, shown with the window closed too; `tauri-plugin-notification` removed from the desktop); Windows shows it once the user makes the Start-menu shortcut from Customize. Its hand checks (a real toast, a click) are the plan's.
 - **Collision radar** (`docs/plans/2026-11-27-collision-radar.md`). Built:
   - the touch index, at 3.77 MiB for 20 × 2 000 files (X5 met);
   - disk changes against it (L2), the model and its matrix, and the `collisions` messages;
@@ -135,7 +135,7 @@ Built on main, before their gates and hands-on rounds. Each plan's "As built" no
     - U7's status-line half: `statuslag`.
 
     `ui-perf.ps1` now takes `%TEMP%\kaava-measure.lock` and stops when it's held. `-ProfiledPair` (two bins) adds each run's CPU per thread, the WebView2 GPU and compositor threads included, for V1 UI's +0.51. The test- and bench-based gates run with their plans' own suites.
-- **Review cards: the local OS notification** (Task 9). It needs a crate decision: `tauri-plugin-notification` or the `windows` crate's WinRT bindings, measured first.
+- **Review cards: the local OS notification** (Task 9): built in the supervisor (decided 2026-11-28, option B). Waits on its hand checks: the Start-menu shortcut made by the user's click, a real toast, a click with the window open and with it closed.
 - **Collision radar: Isolate's rungs 1–2** (Claude moves itself; end, then resume in its own worktree). They need the recording **H-X1** (about 8 real prompts in the excluded test folders).
 - **Master controller, M2** (detailed 2026-11-27, before H-M1; the points that wait on H-M1 are marked in the plan): multi-step playbooks on the composer, where every step is a click (the plan preview, a one-line run strip, a compact Strategy Studio with Steps · Text); "new isolated session" steps through the radar's Isolate; the Build Map's timeline with the plan file's history; richer task evidence; Kaava's own `docs/plans/*.md` as a plan source; the permission mode shown, never switched. Gates C11–C20, about 12.5 agent hours in three lanes. Its 16 questions are for the user.
 - **Master controller, M3,** as scoped in its plan.

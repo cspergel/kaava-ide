@@ -21,7 +21,7 @@ import '@xterm/xterm/css/xterm.css';
 import './design/tokens.css';
 import './styles.css';
 import { shownTheme, storedAmbient, storedTheme, type Theme } from './design/theme';
-import { FEATURE_AGENT_LINK, FEATURE_CONVERSATIONS, type BriefInfo, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type StateMsg, type TabRecord, type WindowPlacement } from './protocol';
+import { FEATURE_AGENT_LINK, FEATURE_CONVERSATIONS, FEATURE_OS_NOTIFY, type BriefInfo, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type StateMsg, type TabRecord, type WindowPlacement } from './protocol';
 import { PlacementSaver, Placer } from './placement';
 import { pasteText, rightClickAction } from './clipboard';
 import { chromeKey, stepTab, type AppAction } from './appkeys';
@@ -275,35 +275,34 @@ document.addEventListener('keydown', (ev) => {
   store.overlay.value = { kind: 'quit', anchor: at ? rectOf(at) : null };
 });
 /**
- * The Windows notification (the review cards plan, Task 9; osNotify.ts): off unless Customize turns
- * it on (`kaava.osNotify`); its chunk loads, and runs, only while on. Shown by the notification
- * plugin, the session id as its id; a click brings the window up (lib.rs) and opens that tab.
+ * The Windows notification (the review cards plan, Task 9, "Decided 2026-11-28"): the supervisor
+ * shows it, the window open or not (its `os_notify` setting, off unless Customize turns it on), so
+ * nothing of it runs here. This build's identifier (its toasts' AppUserModelID) is told to the
+ * supervisor at each welcome (`os_notify_status`); a click reaches this window as `notify_open`, as
+ * a second launch's `kaava://notify-open`, or as this launch's own `--open-session` (launch_info).
  */
-const OS_NOTIFY_KEY = 'kaava.osNotify';
-try {
-  store.osNotify.value = localStorage.getItem(OS_NOTIFY_KEY) === 'on';
-} catch {
-  /* storage unavailable: off */
-}
-let notifyStop: (() => void) | null = null;
-effect(() => {
-  const on = store.osNotify.value;
-  remember(OS_NOTIFY_KEY, on ? 'on' : 'off');
-  if (!on) return void (notifyStop?.(), (notifyStop = null));
-  void import('./osNotify').then((m) => {
-    if (!store.osNotify.peek() || notifyStop) return;
-    notifyStop = m.startNotify({
-      status: store.status,
-      sessions: store.sessions,
-      projects: store.projects,
-      focused: () => document.hasFocus(),
-      now: Date.now,
-      show: (n) => void invoke('plugin:notification|notify', { options: { id: n.session_id, title: n.title, body: n.body } }).catch(warnWindow),
-      effect,
-    });
-  });
+const OLD_OS_NOTIFY_KEY = 'kaava.osNotify';
+const launch = invoke<{ identifier: string; open: number | null } | null>('launch_info').catch((err: unknown) => (warnWindow(err), null));
+/** The tab this launch was started to open, until the sessions are there. */
+let launchOpen: number | null = null;
+void launch.then((l) => {
+  launchOpen = l?.open ?? null;
+  openLaunched();
 });
+/** Opens the launch's tab once it exists (the first `sessions` after a welcome). */
+function openLaunched(): void {
+  if (launchOpen === null || !tabs.has(launchOpen)) return;
+  actions.activate(launchOpen);
+  launchOpen = null;
+}
 appWindow?.listen<number>('kaava://notify-open', (e) => actions.activate(e.payload)).catch(warnWindow);
+/** Tells this connection's supervisor this build's identifier; it answers `os_notify`. */
+function askOsNotify(): void {
+  const ws = socket;
+  void launch.then((l) => {
+    if (ws === socket && store.osNotifyOk.peek() && typeof l?.identifier === 'string') send(msg.osNotifyStatus(l.identifier));
+  });
+}
 
 /** Stores a preference; storage that throws leaves it for this run. */
 function remember(key: string, value: string): void {
@@ -1661,6 +1660,18 @@ function onState(m: StateMsg): void {
     store.quitNote.value = true;
     rememberQuitNote('seen');
   }
+  // The Windows notification's switch is the supervisor's; an older build's (this window's
+  // storage) is moved once, and goes.
+  store.osNotify.value = m.settings.os_notify === 'on';
+  const oldOsNotify = features.includes(FEATURE_OS_NOTIFY) ? local.get(OLD_OS_NOTIFY_KEY) : null;
+  if (oldOsNotify !== null) {
+    if (oldOsNotify === 'on' && m.settings.os_notify === undefined) actions.setOsNotify?.(true);
+    try {
+      localStorage.removeItem(OLD_OS_NOTIFY_KEY);
+    } catch {
+      /* storage unavailable */
+    }
+  }
   const move = migrate(local, m);
   for (const [k, v] of move.settings) send(msg.setSetting(k, v));
   for (const k of move.remove) {
@@ -1973,6 +1984,10 @@ function onServer(m: ServerMsg): void {
       offered.value = [];
       if (features.includes('agents')) send({ type: 'agents' });
       pushLink.on = features.includes('push');
+      // The Windows notification: the supervisor is told this build's identifier, and answers the
+      // switch and the shortcut (`os_notify`).
+      store.osNotifyOk.value = features.includes(FEATURE_OS_NOTIFY);
+      if (store.osNotifyOk.peek()) askOsNotify();
       phoneStartLink.on = features.includes(FEATURE_PHONE_START);
       phoneStartLink.pairOn = features.includes('phone_pair');
       phoneStartLink.serveOn = features.includes('phone_serve');
@@ -2005,6 +2020,16 @@ function onServer(m: ServerMsg): void {
       break;
     case 'sessions':
       restore(m.sessions);
+      openLaunched(); // a click on a Windows notification started this launch for one of them
+      break;
+    case 'os_notify':
+      store.osNotify.value = m.on;
+      store.osShortcut.value = { shortcut: m.shortcut, message: m.message ?? null };
+      break;
+    case 'notify_open':
+      // A click on a Windows notification: the window comes up (as Windows allows) at that tab.
+      invoke('bring_to_front').catch(warnWindow);
+      actions.activate(m.session_id);
       break;
     case 'agents':
       offered.value = m.list.filter((a) => a.installed && a.id !== 'claude').map((a) => a.id);
@@ -2472,6 +2497,18 @@ const actions: Actions = {
     document.documentElement.dataset.ambient = on ? 'on' : 'off';
     remember(AMBIENT_KEY, on ? 'on' : 'off'); // the paint cache
     if (keepsState() && link === 'open') send(msg.setSetting('ambient', on ? 'on' : 'off'));
+  },
+  setOsNotify: (on) => {
+    if (!store.osNotifyOk.peek() || link !== 'open') return;
+    store.osNotify.value = on;
+    send(msg.setSetting('os_notify', on ? 'on' : 'off'));
+  },
+  osNotifyStatus: () => askOsNotify(),
+  osNotifyShortcut: (create) => {
+    const ws = socket;
+    void launch.then((l) => {
+      if (ws === socket && link === 'open' && typeof l?.identifier === 'string') send(msg.osNotifyShortcut(l.identifier, create));
+    });
   },
   setRestoreMode: (mode) => {
     if (store.restoreMode.peek() === null || store.restoreMode.peek() === mode) return;

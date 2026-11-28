@@ -127,6 +127,25 @@ class ScanATree(unittest.TestCase):
     def test_s1_coverage_of_the_real_wrapper(self):
         self.assertEqual(rs_static.s1_coverage().status, "PASS", rs_static.s1_coverage().details)
 
+    def test_s5t_allows_only_the_approved_shortcut_writers(self):
+        notify = self.src / "notify"
+        notify.mkdir(parents=True, exist_ok=True)
+        good = ("fn plan() {}\nfn write_link() { link.Save(&p, true)?; }\nfn remove_link() { std::fs::remove_file(&p)?; }\n"
+                "#[cfg(test)]\nmod tests { fn t() { std::fs::write(&p, b\"x\").unwrap(); } }\n")
+        (notify / "shortcut.rs").write_text(good, encoding="utf-8")
+        r = rs_static.s5_shortcut(root=self.root)
+        self.assertEqual(r.status, "PASS", r.details)
+        (notify / "shortcut.rs").write_text(good.replace("fn plan() {}", "fn plan() { std::fs::write(&p, b\"x\")?; }"), encoding="utf-8")
+        self.assertEqual(rs_static.s5_shortcut(root=self.root).status, "FAIL", "a write in another function")
+        (notify / "shortcut.rs").write_text(good, encoding="utf-8")
+        (self.src / "elsewhere.rs").write_text("use windows::Win32::UI::Shell::IShellLinkW;\n", encoding="utf-8")
+        r = rs_static.s5_shortcut(root=self.root)
+        self.assertEqual(r.status, "FAIL")
+        self.assertIn("names IShellLinkW", " ".join(r.details))
+
+    def test_s5t_of_the_real_module(self):
+        self.assertEqual(rs_static.s5_shortcut().status, "PASS", rs_static.s5_shortcut().details)
+
     def test_s7_catches_a_registry_write(self):
         self.assertEqual(rs_static.s7(root=self.root, exes=[]).status, "PASS")
         (self.src / "x.rs").write_text('fn f() { run("powershell", "Add-MpPreference -ExclusionPath C:\\\\x"); }\n',

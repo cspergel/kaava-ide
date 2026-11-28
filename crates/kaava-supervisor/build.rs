@@ -25,8 +25,19 @@ const FILES: [(&str, &str); 2] = [
     ("OpenConsole.exe", "b17e48b07ef153b420f0a6e178bacd31fb4c3390e21ae746586213fc0719a775"),
 ];
 
+/// The DLLs only the Windows notification uses (src/notify/toast.rs, win_toast.rs, shortcut.rs):
+/// delay-loaded into the supervisor's binary, so an idle supervisor (the notification off, the
+/// shortcut's panel never opened) loads none of them; each loads on its first call.
+const DELAY_LOADED: &[&str] = &["combase.dll", "api-ms-win-core-winrt-l1-1-0.dll", "ole32.dll", "oleaut32.dll", "propsys.dll", "shell32.dll", "user32.dll", "iphlpapi.dll"];
+
 fn main() {
     width_table();
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        for dll in DELAY_LOADED {
+            println!("cargo:rustc-link-arg-bin=kaava-supervisor=/DELAYLOAD:{dll}");
+        }
+        println!("cargo:rustc-link-arg-bin=kaava-supervisor=delayimp.lib");
+    }
     // The vendored binaries are x64 only (vendor/conpty/<version>/x64).
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     if arch != "x86_64" {

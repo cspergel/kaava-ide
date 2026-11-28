@@ -18,9 +18,15 @@ pub mod channels;
 pub mod egress;
 pub mod levels;
 pub mod ntfy;
+// The Windows notification, shown by the supervisor (the review cards plan, Task 9): the toasts,
+// their Windows side, and the Start-menu shortcut that names them.
+pub mod shortcut;
+pub mod toast;
 pub mod triggers;
 pub mod webhook;
 pub mod webpush;
+#[cfg(windows)]
+pub mod win_toast;
 pub mod words;
 
 use std::{

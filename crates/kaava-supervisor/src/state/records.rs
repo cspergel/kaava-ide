@@ -459,8 +459,9 @@ pub(crate) fn save_layout_with(db: &mut Db, client: &str, tabs: &[TabRecord], la
 /// plan, "Decided 2026-11-27: start from phone"; off unless set): the desktop's alone, never the bridge's.
 /// `quit_note`: `due` or `seen`, Quit Kaava's one-time note (the Phase 1 plan, "Decided 2026-11-27
 /// (the user): Quit Kaava"): `due` once the window was closed while sessions ran, `seen` once the
-/// next launch showed it.
-const SETTINGS: &[&str] = &["restore_mode", "retention_days", "theme", "ambient", "terminal_colours", "recent_folders", "tour_seen", "phone", "phone_start", "quit_note"];
+/// next launch showed it. `os_notify`: `on` or `off`, Customize → Windows notifications (the review
+/// cards plan, Task 9; off unless set): the supervisor shows them, the window open or not.
+const SETTINGS: &[&str] = &["restore_mode", "retention_days", "theme", "ambient", "terminal_colours", "recent_folders", "tour_seen", "phone", "phone_start", "quit_note", "os_notify"];
 
 /// Refuses a setting off the allow-list, or a value it may not hold.
 pub fn check_setting(key: &str, value: &str) -> Result<()> {
@@ -470,7 +471,7 @@ pub fn check_setting(key: &str, value: &str) -> Result<()> {
     let ok = match key {
         "restore_mode" => restore_mode_of(value).is_some(),
         "retention_days" => value.parse::<u32>().is_ok_and(|d| (1..=365).contains(&d)) && !value.starts_with('+') && !value.starts_with('0'),
-        "phone" | "phone_start" => matches!(value, "on" | "off"),
+        "phone" | "phone_start" | "os_notify" => matches!(value, "on" | "off"),
         "quit_note" => matches!(value, "due" | "seen"),
         "recent_folders" => value.len() <= 64 * 1024 && serde_json::from_str::<Vec<String>>(value).is_ok(),
         _ => !value.is_empty() && value.len() <= 64 && value.bytes().all(|b| b.is_ascii_graphic() || b == b' '),
@@ -538,6 +539,29 @@ pub fn session_worktrees(db: &mut Db, keep: impl Fn(&str) -> bool) -> Result<BTr
     Ok(kept)
 }
 
+/// The supervisor's own record of the desktop's bundle identifier (the review cards plan, Task 9):
+/// its toasts' AppUserModelID, for the toasts shown while no desktop is connected. Never a
+/// client's setting (off the allow-list); set only from `os_notify_status`, checked.
+const OS_NOTIFY_APP_ID: &str = "os_notify_app_id";
+
+/// The desktop's identifier, as last told (`None`: never told, or no longer one Kaava takes).
+pub fn os_notify_app_id(db: &mut Db) -> Result<Option<String>> {
+    Ok(own_setting(db, OS_NOTIFY_APP_ID)?.filter(|id| kaava_ipc::os_notify::identifier_ok(id)))
+}
+
+/// Keeps the desktop's identifier (refused unless it is one Kaava takes).
+pub fn set_os_notify_app_id(db: &mut Db, id: &str) -> Result<()> {
+    if !kaava_ipc::os_notify::identifier_ok(id) {
+        bail!("not Kaava's identifier");
+    }
+    put_own_setting(db, OS_NOTIFY_APP_ID, id.to_owned())
+}
+
+/// Whether Windows notifications are on (the `os_notify` setting; off unless set).
+pub fn os_notify_on(db: &mut Db) -> Result<bool> {
+    Ok(own_setting(db, "os_notify")?.as_deref() == Some("on"))
+}
+
 /// The repositories whose user said no to the ignore rule.
 pub fn worktrees_unignored(db: &mut Db) -> Result<Vec<String>> {
     Ok(own_setting(db, UNIGNORED)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
@@ -582,7 +606,7 @@ pub fn load_state(db: &mut Db, client: &str) -> Result<SavedState> {
     let layout: Option<String> = c.query_row("SELECT json FROM layouts WHERE client = ?1 AND project_path = ''", [client], |r| r.get(0)).optional()?;
     let layout = layout.and_then(|j| serde_json::from_str(&j).ok());
     let settings = {
-        let mut stmt = c.prepare("SELECT key, value FROM settings WHERE key IN ('theme', 'ambient', 'terminal_colours', 'recent_folders', 'tour_seen', 'phone', 'phone_start', 'quit_note') ORDER BY key")?;
+        let mut stmt = c.prepare("SELECT key, value FROM settings WHERE key IN ('theme', 'ambient', 'terminal_colours', 'recent_folders', 'tour_seen', 'phone', 'phone_start', 'quit_note', 'os_notify') ORDER BY key")?;
         stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<BTreeMap<_, _>>>()?
     };
     Ok(SavedState { restore_mode, retention_days, window, tabs, layout, settings })
@@ -798,6 +822,29 @@ mod tests {
         let settings = load_state(&mut db, "desktop").unwrap().settings;
         assert_eq!(settings.get("quit_note").map(String::as_str), Some("seen"));
         assert_eq!(settings.len(), 1, "one row");
+    }
+
+    /// Windows notifications' switch (the review cards plan, Task 9): `on` or `off`, off unless set,
+    /// given back with the state; the desktop's identifier is the supervisor's own, never in it.
+    #[test]
+    fn os_notify_is_on_or_off_and_the_identifier_is_kept_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _) = open(dir.path());
+        assert!(!os_notify_on(&mut db).unwrap(), "off unless set");
+        for bad in ["", "On", "1", "yes"] {
+            assert!(set_setting(&mut db, "os_notify", bad).is_err(), "{bad:?}");
+        }
+        set_setting(&mut db, "os_notify", "on").unwrap();
+        assert!(os_notify_on(&mut db).unwrap());
+        assert_eq!(load_state(&mut db, "desktop").unwrap().settings.get("os_notify").map(String::as_str), Some("on"));
+        set_setting(&mut db, "os_notify", "off").unwrap();
+        assert!(!os_notify_on(&mut db).unwrap());
+        assert_eq!(os_notify_app_id(&mut db).unwrap(), None);
+        assert!(set_os_notify_app_id(&mut db, "com.other.app").is_err());
+        set_os_notify_app_id(&mut db, "ai.kaava.desktop.g7test").unwrap();
+        assert_eq!(os_notify_app_id(&mut db).unwrap().as_deref(), Some("ai.kaava.desktop.g7test"));
+        assert!(set_setting(&mut db, "os_notify_app_id", "ai.kaava.desktop").is_err(), "not a client's setting");
+        assert!(!load_state(&mut db, "desktop").unwrap().settings.contains_key("os_notify_app_id"));
     }
 
     #[test]

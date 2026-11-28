@@ -152,9 +152,12 @@ fn variant(m: &ClientMsg) -> usize {
         // Per-agent subagent files ("Decided 2026-11-28"): an approval is the user's at the PC,
         // every one refused.
         M::AgentFiles { .. } => 116, M::AgentFilesPreview { .. } => 117, M::AgentFilesWrite { .. } => 118,
+        // The Windows notification's switch and Start-menu shortcut (Task 9, "Decided 2026-11-28"):
+        // the PC's alone, refused.
+        M::OsNotifyStatus { .. } => 119, M::OsNotifyShortcut { .. } => 120,
     }
 }
-const VARIANTS: usize = 119;
+const VARIANTS: usize = 121;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {
@@ -192,7 +195,7 @@ fn the_allow_list_holds_every_variant_and_only_the_plans_subset_is_allowed() {
     assert_eq!(named(Rule::Act), ["review_approve", "interrupt", "set_hold", "compose", "cancel_held", "start_session", "resume_session"].map(String::from).into_iter().collect());
     // Web Push (Task 10): the phone's own subscription, and nothing else is the role's own.
     assert_eq!(named(Rule::Own), ["phone_push".to_owned()].into_iter().collect());
-    for refused in ["hello", "attach", "input", "resize", "focus", "pause", "resume", "spawn", "spawn_isolated", "resume_agent", "resume_check", "reopen", "isolate", "kill", "shutdown", "send_held", "collision_dismiss", "set_setting", "save_layout", "clear_saved", "isolate", "push_key", "secret_set", "project_model_set", "claude_setting_preview", "claude_setting_write", "conversations", "resume_in", "phone_devices", "pair_start", "pair_confirm", "pair_cancel", "phone_revoke", "phone_unpair_all", "phone_serve", "phone_push_test", "agent_files", "agent_files_preview", "agent_files_write"] {
+    for refused in ["hello", "attach", "input", "resize", "focus", "pause", "resume", "spawn", "spawn_isolated", "resume_agent", "resume_check", "reopen", "isolate", "kill", "shutdown", "send_held", "collision_dismiss", "set_setting", "save_layout", "clear_saved", "isolate", "push_key", "secret_set", "project_model_set", "claude_setting_preview", "claude_setting_write", "conversations", "resume_in", "phone_devices", "pair_start", "pair_confirm", "pair_cancel", "phone_revoke", "phone_unpair_all", "phone_serve", "phone_push_test", "agent_files", "agent_files_preview", "agent_files_write", "os_notify_status", "os_notify_shortcut"] {
         assert!(named(Rule::Refused).contains(refused), "{refused}");
     }
 }

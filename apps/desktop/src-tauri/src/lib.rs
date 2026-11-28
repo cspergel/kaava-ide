@@ -306,35 +306,52 @@ async fn end_session_flushed() {
     FLUSHED.done();
 }
 
-/// The tab a click on a Kaava notification opens: a click on its body (`tap`) gives the session id
-/// it was shown with (the page shows it as the notification's id); anything else, none.
-fn opened(action: &str, id: Option<i32>) -> Option<u32> {
-    if action != "tap" {
+/// The start argument a click on a Windows notification starts Kaava with while no window is open
+/// (the supervisor shows them: crates/kaava-supervisor/src/notify/toast.rs, `OPEN_ARG`).
+const OPEN_ARG: &str = "--open-session";
+
+/// The tab a launch's arguments ask to open: `--open-session <id>`, a session id and nothing else;
+/// anything else, none.
+fn open_session_arg<S: AsRef<str>>(args: &[S]) -> Option<u32> {
+    let i = args.iter().position(|a| a.as_ref() == OPEN_ARG)?;
+    let id = args.get(i + 1)?.as_ref();
+    if id.is_empty() || id.len() > 10 || !id.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    id.and_then(|id| u32::try_from(id).ok())
+    id.parse().ok()
 }
 
-/// The Windows notification (docs/plans/2026-11-27-review-cards-timeline.md, Task 9; Part B §B3)
-/// is shown by `tauri-plugin-notification` (a WinRT toast): the page calls the plugin's `notify`
-/// (`notification:allow-notify`, nothing else of the plugin) with the session id as the
-/// notification's id, and decides when (Done or Needs you, its window not focused) and the words
-/// (Minimal: no prompt, title or path). This registers the click handler: with it, the plugin
-/// follows each one shown for its click.
-/// A click on a Kaava notification brings the window up (as a second launch does) and tells the
-/// page which tab (`kaava://notify-open`, the session id). Only a click: a dismissal says nothing.
-fn notify_clicks(app: &AppHandle) {
-    use tauri_plugin_notification::NotificationExt;
-    let handle = app.clone();
-    let registered = app.notification().on_action(move |a| {
-        let Some(session) = opened(a.action_id(), a.notification().map(|n| n.id())) else { return };
-        focus_main_window(&handle);
-        if let Some(window) = handle.get_webview_window(MAIN_WINDOW) {
-            let _ = window.emit("kaava://notify-open", session);
-        }
-    });
-    if let Err(e) = registered {
-        eprintln!("could not follow notification clicks: {e}");
+/// This launch's tab to open, taken once by the page ([`launch_info`]).
+#[derive(Default)]
+struct LaunchOpen(Mutex<Option<u32>>);
+
+/// What the page asks once it runs: this build's bundle identifier (the Windows notification's
+/// AppUserModelID, told to the supervisor) and the tab this launch was started to open, once.
+#[derive(Serialize)]
+struct LaunchInfo {
+    identifier: String,
+    open: Option<u32>,
+}
+
+#[tauri::command]
+fn launch_info(app: AppHandle, open: tauri::State<'_, LaunchOpen>) -> LaunchInfo {
+    LaunchInfo { identifier: app.config().identifier.clone(), open: open.0.lock().unwrap_or_else(|e| e.into_inner()).take() }
+}
+
+/// A Windows notification was clicked (the supervisor's `notify_open`): the window comes up, as far
+/// as Windows lets it (the supervisor passed on what the click granted).
+#[tauri::command]
+fn bring_to_front(app: AppHandle) {
+    focus_main_window(&app);
+}
+
+/// A second launch: this window comes up, and opens the tab it was started for (if any).
+fn second_launch(app: &AppHandle, argv: &[String]) {
+    focus_main_window(app);
+    if let Some(session) = open_session_arg(argv)
+        && let Some(window) = app.get_webview_window(MAIN_WINDOW)
+    {
+        let _ = window.emit("kaava://notify-open", session);
     }
 }
 
@@ -496,16 +513,13 @@ mod stdio {
 pub fn run() {
     let app = tauri::Builder::default()
         // First: a second Kaava focuses this window and exits before it builds anything.
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| focus_main_window(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| second_launch(app, &argv)))
         .plugin(tauri_plugin_opener::init())
-        // The Windows notification (notify_clicks; the review cards plan, Task 9).
-        .plugin(tauri_plugin_notification::init())
         .manage(Placing::default())
-        .invoke_handler(tauri::generate_handler![ensure_supervisor, find_supervisor, caret_blink, terminal_font, system_menu, pick_folder, place_window, end_session_flushed])
-        .setup(|app| {
-            notify_clicks(app.handle());
-            Ok(open_main_window(app.handle())?)
-        })
+        // A click on a Windows notification while no window was open (the supervisor shows them).
+        .manage(LaunchOpen(Mutex::new(open_session_arg(&std::env::args().collect::<Vec<_>>()))))
+        .invoke_handler(tauri::generate_handler![ensure_supervisor, find_supervisor, caret_blink, terminal_font, system_menu, pick_folder, place_window, end_session_flushed, launch_info, bring_to_front])
+        .setup(|app| Ok(open_main_window(app.handle())?))
         .build(tauri::generate_context!());
     let app = match app {
         Ok(app) => app,
@@ -916,16 +930,32 @@ mod tests {
     use super::*;
     use kaava_supervisor::server::ALLOWED_ORIGINS;
 
-    /// Only a click on the notification's body opens a tab: the one it was shown for.
+    /// A launch from a notification's click (`--open-session <id>`, as the supervisor starts it)
+    /// opens that tab; any other launch opens none.
     #[test]
-    fn a_click_opens_the_tab_it_was_shown_for_and_nothing_else_does() {
-        assert_eq!(opened("tap", Some(2)), Some(2));
-        assert_eq!(opened("tap", Some(0)), Some(0));
-        assert_eq!(opened("tap", Some(i32::MAX)), Some(i32::MAX as u32));
-        assert_eq!(opened("tap", Some(-1)), None);
-        assert_eq!(opened("tap", None), None);
-        assert_eq!(opened("later", Some(2)), None);
-        assert_eq!(opened("dismiss", Some(2)), None);
+    fn a_launch_opens_the_tab_its_argument_names_and_nothing_else_does() {
+        assert_eq!(OPEN_ARG, kaava_supervisor::notify::toast::OPEN_ARG, "the supervisor starts it with this");
+        let args = |a: &[&str]| open_session_arg(a);
+        assert_eq!(args(&["kaava-desktop.exe", "--open-session", "3"]), Some(3));
+        assert_eq!(args(&["C:\\Kaava\\kaava-desktop.exe", "--open-session", "0"]), Some(0));
+        assert_eq!(args(&["kaava-desktop.exe", "--open-session", "4294967295"]), Some(u32::MAX));
+        for bad in [
+            &["kaava-desktop.exe"][..],
+            &["kaava-desktop.exe", "--open-session"],
+            &["kaava-desktop.exe", "--open-session", ""],
+            &["kaava-desktop.exe", "--open-session", "-1"],
+            &["kaava-desktop.exe", "--open-session", "+3"],
+            &["kaava-desktop.exe", "--open-session", "3x"],
+            &["kaava-desktop.exe", "--open-session", "4294967296"],
+            &["kaava-desktop.exe", "--open-session=3"],
+            &["kaava-desktop.exe", "3"],
+        ] {
+            assert_eq!(args(bad), None, "{bad:?}");
+        }
+        // As the toast's launch argument says it (the supervisor's own round trip).
+        let launch = kaava_supervisor::notify::toast::toast_xml("App · S03 Done", 3);
+        let id = kaava_supervisor::notify::toast::launch_session(launch.split('"').nth(1).unwrap()).unwrap();
+        assert_eq!(args(&["kaava-desktop.exe", OPEN_ARG, &id.to_string()]), Some(3));
     }
 
     /// The page reads the font's fields where they always were, and the scheme beside them.
@@ -1096,16 +1126,17 @@ mod tests {
         let capability: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
         let mut own: Vec<&str> = capability["permissions"].as_array().unwrap().iter().filter_map(|p| p.as_str()).filter(|p| p.starts_with("allow-")).collect();
         own.sort_unstable();
-        assert_eq!(own, ["allow-caret-blink", "allow-end-session-flushed", "allow-ensure-supervisor", "allow-find-supervisor", "allow-pick-folder", "allow-place-window", "allow-system-menu", "allow-terminal-font"]);
+        assert_eq!(own, ["allow-bring-to-front", "allow-caret-blink", "allow-end-session-flushed", "allow-ensure-supervisor", "allow-find-supervisor", "allow-launch-info", "allow-pick-folder", "allow-place-window", "allow-system-menu", "allow-terminal-font"]);
     }
 
-    /// Of the notification plugin, the page may only show a notification (the Windows notification,
-    /// the review cards plan's Task 9): no permission prompt, listener, channel or removal.
+    /// The notification plugin is gone (the supervisor shows Windows notifications, the review cards
+    /// plan's Task 9, "Decided 2026-11-28"): no permission of it is left for the page.
     #[test]
-    fn the_page_may_only_show_a_notification_of_the_plugins_commands() {
+    fn the_page_has_no_notification_plugin_permission() {
         let capability: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
         let plugin: Vec<&str> = capability["permissions"].as_array().unwrap().iter().filter_map(|p| p.as_str()).filter(|p| p.starts_with("notification:")).collect();
-        assert_eq!(plugin, ["notification:allow-notify"]);
+        assert!(plugin.is_empty(), "{plugin:?}");
+        assert!(!include_str!("../Cargo.toml").contains("tauri-plugin-notification"));
     }
 
     /// Alt+Space opens the window's system menu, as in Windows Terminal (its `openSystemMenu`):

@@ -211,6 +211,9 @@ export type ClientMsg =
   | { type: 'save_window'; client: string; placement: WindowPlacement }
   | { type: 'save_layout'; client: string; tabs: TabRecord[]; layout: unknown }
   | { type: 'set_setting'; key: string; value: string }
+  // The Windows notification (FEATURE_OS_NOTIFY): this build's identifier, and the shortcut it needs.
+  | { type: 'os_notify_status'; identifier: string }
+  | { type: 'os_notify_shortcut'; identifier: string; create: boolean }
   | { type: 'flush' }
   | { type: 'set_save_screen'; session_id: SessionId; on: boolean }
   | { type: 'set_project_save_screens'; path: string; on: boolean }
@@ -263,6 +266,10 @@ export type ServerMsg =
   /** (FEATURE_PHONE_START) A tab started (or resumed: `from`) from a phone: the desktop makes its tab. */
   | { type: 'phone_started'; session: SessionInfo; from?: SessionId }
   | { type: 'worktree_ignore'; path: string }
+  /** (FEATURE_OS_NOTIFY) The switch and the Start-menu shortcut; `message`: why a change wasn't made. */
+  | { type: 'os_notify'; on: boolean; shortcut: OsShortcut; message?: string }
+  /** (FEATURE_OS_NOTIFY) A Windows notification was clicked: open that tab. */
+  | { type: 'notify_open'; session_id: SessionId }
   | { type: 'brief'; session_id: SessionId; brief: BriefInfo }
   | { type: 'conversations'; cwd: string; conversations: Conversation[] }
   // The Spy (spy.ts).
@@ -339,6 +346,24 @@ export const FEATURE_PERSIST = 'persist';
 export const FEATURE_AGENT_LINK = 'agent_link';
 /** `welcome.features`: Kaava's conversation picker (`conversations`, `resume_in`, `resume_agent`'s `conversation`). */
 export const FEATURE_CONVERSATIONS = 'conversations';
+/**
+ * The supervisor shows Windows notifications (the review cards plan, Task 9, "Decided 2026-11-28";
+ * crates/kaava-ipc/src/os_notify.rs): the `os_notify` setting, `os_notify_status`,
+ * `os_notify_shortcut`; it sends `os_notify` and `notify_open`.
+ */
+export const FEATURE_OS_NOTIFY = 'os_notify';
+
+/** The Start-menu shortcut that gives Kaava's toasts their AppUserModelID (`os_notify`). */
+export interface OsShortcut {
+  /** The `.lnk` file, in full. */
+  path: string;
+  /** The desktop exe it points at. */
+  target: string;
+  app_id: string;
+  exists: boolean;
+  /** It points at `target` with `app_id`: Kaava's own, and the only kind Remove removes. */
+  ours: boolean;
+}
 /** One conversation of a project folder (kaava-ipc conversations.rs): its prompt is for the picker only. */
 export interface Conversation {
   id: string;
@@ -414,6 +439,10 @@ export const msg = {
   saveWindow: (client: string, placement: WindowPlacement): ClientMsg => ({ type: 'save_window', client, placement }),
   saveLayout: (client: string, tabs: TabRecord[], layout: unknown): ClientMsg => ({ type: 'save_layout', client, tabs, layout }),
   setSetting: (key: string, value: string): ClientMsg => ({ type: 'set_setting', key, value }),
+  /** (FEATURE_OS_NOTIFY) The switch and the shortcut for this build (`identifier`, its toasts' id). */
+  osNotifyStatus: (identifier: string): ClientMsg => ({ type: 'os_notify_status', identifier }),
+  /** (FEATURE_OS_NOTIFY) Makes (`create`) or removes the Start-menu shortcut: only on the user's click. */
+  osNotifyShortcut: (identifier: string, create: boolean): ClientMsg => ({ type: 'os_notify_shortcut', identifier, create }),
   flush: (): ClientMsg => ({ type: 'flush' }),
   setSaveScreen: (session_id: SessionId, on: boolean): ClientMsg => ({ type: 'set_save_screen', session_id, on }),
   setProjectSaveScreens: (path: string, on: boolean): ClientMsg => ({ type: 'set_project_save_screens', path, on }),
@@ -534,6 +563,14 @@ export function parseServerMsg(text: string): ServerMsg | null {
       return isSession(m.session) && (m.from === undefined || isId(m.from)) ? (m as ServerMsg) : null;
     case 'worktree_ignore':
       return typeof m.path === 'string' ? (m as ServerMsg) : null;
+    case 'os_notify': {
+      const s = m.shortcut as Record<string, unknown> | null;
+      return typeof m.on === 'boolean' && isObj(s) && typeof s.path === 'string' && typeof s.target === 'string' && typeof s.app_id === 'string' && typeof s.exists === 'boolean' && typeof s.ours === 'boolean' && optText(m.message)
+        ? (m as ServerMsg)
+        : null;
+    }
+    case 'notify_open':
+      return isId(m.session_id) ? (m as ServerMsg) : null;
     case 'brief': {
       const b = m.brief as Record<string, unknown> | null;
       const g = isObj(b) ? (b.git as Record<string, unknown> | undefined) : undefined;

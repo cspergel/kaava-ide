@@ -1,0 +1,7 @@
+/* Customize → Turn on Windows notifications… (ui/WinNotify.tsx, its own chunk): the menu's own
+   classes, plus the file's path shown whole. Tokens only. */
+.win-notify { width: 480px; max-height: min(80vh, calc(100vh - var(--pop-y, 8px) - 8px)); overflow-y: auto; }
+.win-notify .wn-note { padding: var(--k-space-2) var(--k-space-5); color: var(--k-text-muted); font-size: var(--k-fs-sm); overflow-wrap: anywhere; }
+.win-notify .wn-path { display: block; margin-top: var(--k-space-1); font-family: var(--k-font-mono); color: var(--k-text-primary); user-select: all; overflow-wrap: anywhere; }
+.win-notify .wn-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-3); padding: var(--k-space-2) var(--k-space-5); }
+.win-notify .wn-alert { color: var(--k-text-primary); font-weight: 600; }

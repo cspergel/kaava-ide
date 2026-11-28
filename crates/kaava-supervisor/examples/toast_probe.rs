@@ -4,10 +4,8 @@
 //!
 //! - `--features proto-toast-winrt`: option B, the `windows` crate's WinRT
 //!   `ToastNotificationManager` directly (`b` below);
-//! - `--features proto-toast-crate`: option A's own toast crate, `tauri-winrt-notification`, which
-//!   `tauri-plugin-notification` shows its toasts through (the plugin itself needs a Tauri app, so
-//!   it can't live in the supervisor);
-//! - neither: the baseline for the size delta (the same probe, no toast code).
+//! - (option A's own toast crate, `tauri-winrt-notification`, was measured here too, behind a
+//!   `proto-toast-crate` feature that went with the decision, 2026-11-28.)
 //!
 //! Modes (`cargo run -p kaava-supervisor --example toast_probe --features ... -- <mode>`):
 //! - `idle [seconds]`: threads and per-thread CPU cycles before and after making the toast notifier (B: the
@@ -17,7 +15,8 @@
 //!   threads before and after. Never takes the foreground (a toast doesn't; nothing here makes a
 //!   window or activates one).
 //!
-//! Not wired into the supervisor: the user picks the crate first.
+//! The decision (2026-11-28) was B, and it is product code now (src/notify/toast.rs and
+//! win_toast.rs); this probe stays for measuring again, built only with its feature.
 
 #![allow(clippy::print_stdout)]
 
@@ -25,7 +24,7 @@ use std::{collections::HashMap, time::Duration};
 
 /// Windows PowerShell's AppUserModelID: the id an unpackaged program borrows to get a toast shown
 /// (what `tauri-plugin-notification` does when run from `target\debug` or `target\release`).
-#[cfg_attr(not(any(feature = "proto-toast-winrt", feature = "proto-toast-crate")), allow(dead_code))]
+#[cfg_attr(not(feature = "proto-toast-winrt"), allow(dead_code))]
 const POWERSHELL: &str = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
 /// The desktop's Tauri identifier (tauri.conf.json): the id an installed Kaava would use.
 #[cfg_attr(not(feature = "proto-toast-winrt"), allow(dead_code))]
@@ -131,15 +130,7 @@ fn idle(secs: u64) {
         drop(notifier);
         idle_window(&format!("{secs} s idle, notifier dropped"), secs);
     }
-    #[cfg(all(windows, feature = "proto-toast-crate"))]
-    {
-        // The crate makes nothing until `show`: building a toast is plain data.
-        let toast = tauri_winrt_notification::Toast::new(POWERSHELL).title("Kaava").text1("Kaava test notification");
-        report("after building a crate toast (not shown)", &t0, &threads());
-        idle_window(&format!("{secs} s idle, crate toast built, nothing pending"), secs);
-        drop(toast);
-    }
-    #[cfg(not(any(feature = "proto-toast-winrt", feature = "proto-toast-crate")))]
+    #[cfg(not(feature = "proto-toast-winrt"))]
     idle_window(&format!("{secs} s idle, no toast code (baseline)"), secs);
 }
 
@@ -181,27 +172,7 @@ fn show(id: &str) {
         t2.remove(&me);
         report("12 s after show, toast dropped", &t0, &t2);
     }
-    #[cfg(all(windows, feature = "proto-toast-crate"))]
-    {
-        let r = tauri_winrt_notification::Toast::new(id)
-            .title("Kaava")
-            .text1("Kaava test notification")
-            .on_activated(|a| {
-                println!("event: activated {a:?}");
-                Ok(())
-            })
-            .on_dismissed(|r| {
-                println!("event: dismissed {r:?}");
-                Ok(())
-            })
-            .show();
-        println!("crate show({id}): {r:?}");
-        std::thread::sleep(Duration::from_secs(12));
-        let mut t2 = threads();
-        t2.remove(&me);
-        report("12 s after show", &t0, &t2);
-    }
-    #[cfg(not(any(feature = "proto-toast-winrt", feature = "proto-toast-crate")))]
+    #[cfg(not(feature = "proto-toast-winrt"))]
     {
         let _ = (id, t0);
         println!("show needs a proto-toast-* feature");

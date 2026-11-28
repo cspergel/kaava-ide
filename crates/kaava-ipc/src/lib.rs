@@ -129,6 +129,10 @@ pub use phone_start::{
 // Kaava's own conversation picker (its own block: the resume-ux lane).
 pub mod conversations;
 pub use conversations::{Conversation, FEATURE_CONVERSATIONS, MAX_CONVERSATIONS};
+// The Windows notification, shown by the supervisor (its own block: the review cards plan, Task 9,
+// "Decided 2026-11-28").
+pub mod os_notify;
+pub use os_notify::{FEATURE_OS_NOTIFY, OS_NOTIFY_SETTING, OsShortcut};
 // Pairing a phone, the paired devices, and the supervisor's pipe to the bridge (their own block:
 // the phone companion plan, §2.2, Task 6).
 pub mod phone_pair;

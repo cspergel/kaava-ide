@@ -403,6 +403,53 @@ def s5_static(root: Path = REPO) -> Result:
                   details=details, numbers={"hits": len(hits), "allowed": len(allowed)})
 
 
+# ---------------------------------------------------------------- S5t
+# The Windows notification's Start-menu shortcut (the review cards plan, Task 9, "Decided
+# 2026-11-28", the user): the supervisor writes one file, `<Start menu>\Programs\<name>.lnk`, only on
+# the user's click, through shell-link COM (IShellLinkW, IPropertyStore, IPersistFile::Save) and
+# removes only that one. S5t holds it: in notify/shortcut.rs only `write_link` and `remove_link`
+# write (a filesystem call of S5's list, or the COM `.Save(`); and no other supervisor file names the
+# shell-link COM types, the Start menu's known folder or the AppUserModelID key, so nothing else can
+# write there. (S7's token list doesn't flag shell-link COM: it is a file write, no registry call.)
+SHORTCUT_MODULE = "crates/kaava-supervisor/src/notify/shortcut.rs"
+SHORTCUT_WRITERS = {"write_link", "remove_link"}
+SHORTCUT_WRITES = S5_WRITES + [".Save("]
+SHORTCUT_TOKENS = ["IShellLinkW", "IPersistFile", "ShellLink", "FOLDERID_Programs", "PKEY_AppUserModel_ID", "Start Menu"]
+
+
+def s5_shortcut(root: Path = REPO) -> Result:
+    crit = (f"In {SHORTCUT_MODULE}'s non-test code only {', '.join(sorted(SHORTCUT_WRITERS))} write "
+            f"({', '.join(SHORTCUT_WRITES)}); no other supervisor source names {', '.join(SHORTCUT_TOKENS)}")
+    p = root / SHORTCUT_MODULE
+    if not p.exists():
+        return Result("S5t", "Only the approved functions write the Start-menu shortcut (static)", "SKIP", crit, needs=SHORTCUT_MODULE)
+    hits, allowed = [], []
+    code, _ = rust_scan(p.read_text(encoding="utf-8", errors="replace"))
+    for t in SHORTCUT_WRITES:
+        for m in re.finditer(re.escape(t), code):
+            fn = enclosing_fn(code, m.start())
+            where = f"{SHORTCUT_MODULE}:{code.count(chr(10), 0, m.start()) + 1}: {t} (in fn {fn})"
+            (allowed if fn in SHORTCUT_WRITERS else hits).append(where)
+    src = root / "crates" / "kaava-supervisor" / "src"
+    files = 0
+    for q in sorted(src.rglob("*.rs")):
+        rel = q.relative_to(root).as_posix()
+        if rel == SHORTCUT_MODULE:
+            continue
+        files += 1
+        other, lits = rust_scan(q.read_text(encoding="utf-8", errors="replace"))
+        text = other + "\n".join(t for _, t in lits)
+        for t in SHORTCUT_TOKENS:
+            if t in text:
+                hits.append(f"{rel}: names {t}")
+    ok = not hits and bool(allowed)
+    details = [f"{files} other supervisor files scanned"] + hits[:20] + [f"allowed (the user's decision: the Start-menu shortcut): {a}" for a in allowed]
+    if not allowed:
+        details.append("no write found in the approved functions: has the module moved?")
+    return Result("S5t", "Only the approved functions write the Start-menu shortcut (static)", "PASS" if ok else "FAIL", crit,
+                  details=details, numbers={"hits": len(hits), "allowed": len(allowed)})
+
+
 WRAPPER_FLAGS = ["--no-optional-locks", "gc.auto=0", "maintenance.auto=false", "GIT_TERMINAL_PROMPT",
                  "core.fsmonitor=false", "--exec-path"]
 
