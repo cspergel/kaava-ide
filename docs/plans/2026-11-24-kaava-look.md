@@ -1542,3 +1542,22 @@ The chrome (Tasks 5–12) can start before Task 3 ends: the status model's fallb
 - **K3 revised:** each case's median show ≤ **60 ms** and ≤ the older bins' median **+ 5 ms** in the same series. Every bin's claude-like show falls in two groups (about 42-47 and 57-61 ms) whatever the code, so a 50 ms cap on a 4-round median passes or fails by which group the rounds land in. Single shows over 60 ms are still reported.
 
 **Decided 2026-11-27** (the user): the K7 main-JS budget is **190 KB** gzip (was 180; main was at 179.95). Per-plan caps and lazy chunks stay the rule; the headroom is for the next features, not a reason to stop lazy-loading.
+
+**Measured 2026-11-28 (quiet round)** (main `bf1b317`, bin `perftest-bf1b317`; conditions as in the Spy plan's Task 13, "Measured 2026-11-28 (quiet round)"; 4 rounds, tour seen, GPU caches warm, the bins alternated, the order flipped each round):
+
+| Case | Budget | `a3b83db-hw` | `4ac6539-hw` | Head `bf1b317` | Verdict |
+|---|---|---|---|---|---|
+| K3 `splitc` (a claude-like tab into a split pane) | median ≤ 60 ms and ≤ the older bins' + 5 | 32.4 (29.8-36.3) | 32.9 (27.4-35.3) | **31.5** (30.0-33.9) | **PASS** |
+| K3 `splitf` (the flood into a split pane) | the same | 44.3 (39.7-47.7) | 43.4 (41.8-46.6) | **43.7** (41.6-49.8) | **PASS** |
+| `split3c` (One + two, claude-like) | ≤ 70 ms; ≤ the older bin + 5 | | 41.6 (40.0-45.8) | **45.2** (41.5-47.6), +3.6 | **PASS** |
+| `split3f` (One + two, with the flood) | ≤ 70; + 5 | | 55.2 (54.1-59.6) | **59.3** (55.9-61.6), +4.1 | **PASS** |
+| `split4c` (the grid, claude-like) | ≤ 80; + 5 | | 50.2 (45.9-56.7) | **52.3** (46.0-57.7), +2.1 | **PASS** |
+| `split4f` (the grid, with the flood) | ≤ 80; + 5 | | 67.2 (64.2-74.5) | **69.9** (68.0-72.6), +2.7 | **PASS** |
+
+- **Every bin showed faster than in earlier rounds,** older bins included:
+  - the claude-like show by about 20 ms (53-58 at `4a11aae`);
+  - the flood by about 4 ms;
+  - `split3f` and `split4f` by 15-17 ms (76.4 and 84.9 at `4a11aae`).
+- **No single counted K3 show was over 60 ms.** The only ones near it (56 and 59.6) were warm-up runs, not counted. The bimodal 42-47 / 57-61 ms groups didn't appear, with every bin's GPU caches warm from its own earlier runs.
+- **The pane CPU** (uiCdp, head against `4ac6539-hw`): `split3c` 4.47 against 4.52; `split4c` 4.82 against 4.80; `split3f` 25.20 against 24.82; `split4f` 25.55 against 25.33. All level.
+- **Results:** `%TEMP%\kaava-quiet\perf-k3`, `perf-panes`.

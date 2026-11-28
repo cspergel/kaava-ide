@@ -110,7 +110,30 @@ Built on main, before their gates and hands-on rounds. Each plan's "As built" no
   - Phase 1's (`docs/hands-on/phase1.md`);
   - the Spy's H3, the tour's O4 and the forecaster's H-U2;
   - **H-V2** (review cards), **H-X2** (the radar, including whether Interrupt's lone Esc works under ConPTY with the real Claude) and **H-M1** (the controller). The steps are in `docs/hands-on/features-2026-11-26.md`.
-- **The quiet measuring round:** each plan's baseline and gates (the Spy's Task 13 remainder, the review plan's V1–V12, the radar's X1–X10, the forecaster's U1–U12, the controller's C1–C10), on a quiet PC, serialized.
+- **The quiet measuring round: done 2026-11-28 on `bf1b317`.** Each plan's gate table has its "Measured 2026-11-28 (quiet round)" section.
+  - **Pass:**
+    - A2, K2, A8, A9, K6, K7;
+    - V2 (supervisor half), V12;
+    - X2 (no banner), X3, X10;
+    - U2, U7, U12;
+    - C5, C6, C7, C10, C20;
+    - K3 and the 3- and 4-pane shows.
+  - **Fail (recorded, not fixed):**
+    - **A1:** supervisor +0.50 against +0.4 (the Spy's thread); UI +0.72 against +0.7 (uiCdp +0.46).
+    - **U1:** supervisor +0.57 and UI +0.85 (the Spy reading usage-laden lines, the usage thread, and the meter's once-a-second update).
+    - **X1:** supervisor +0.15 against +0.1. Static banners are still re-sent with each edit: 16.8 `collision` messages a second.
+    - **V1:** UI +0.51 against +0.0, not on the page's main thread; a profiled pair should tell.
+    - **V6 (light):** cold p95 310 against 300 ms; "seen before" p95 267 against 50.
+  - **Still unmeasured** (no harness case yet):
+    - C13 and C14 (need a playbook-run stand-in);
+    - C17 and V7 (no probe);
+    - V1 with a card open;
+    - X2 with an active banner;
+    - V6 at the gate's own fixture;
+    - A8's grid;
+    - U7's status-line half.
+
+    The test- and bench-based gates run with their plans' own suites.
 - **Review cards: the local OS notification** (Task 9). It needs a crate decision: `tauri-plugin-notification` or the `windows` crate's WinRT bindings, measured first.
 - **Collision radar: Isolate's rungs 1–2** (Claude moves itself; end, then resume in its own worktree). They need the recording **H-X1** (about 8 real prompts in the excluded test folders).
 - **Master controller, M2** (detailed 2026-11-27, before H-M1; the points that wait on H-M1 are marked in the plan): multi-step playbooks on the composer, where every step is a click (the plan preview, a one-line run strip, a compact Strategy Studio with Steps · Text); "new isolated session" steps through the radar's Isolate; the Build Map's timeline with the plan file's history; richer task evidence; Kaava's own `docs/plans/*.md` as a plan source; the permission mode shown, never switched. Gates C11–C20, about 12.5 agent hours in three lanes. Its 16 questions are for the user.

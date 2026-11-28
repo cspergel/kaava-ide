@@ -244,6 +244,17 @@ Summoned only (DESIGN row 2): **Message team** in the terminal strip, **Ctrl+Shi
 
 **First figures, 2026-11-27** (the Phase 1 plan, "The harness's new gates"; 2 rounds on a PC that was not quiet: first figures, not verdicts): **C6** (`buildmap`) the first open 26.6 ms (its chunk loaded then), again 4.1 ms, the sheet 510 nodes: PASS (the re-render after a change is not measured). **C7** a save to the board changed p95 971 ms: PASS, close.
 
+**Measured 2026-11-28 (quiet round)** (main `bf1b317`, bin `perftest-bf1b317`; conditions as in the Spy plan's Task 13, "Measured 2026-11-28 (quiet round)"; `buildmap` 4 runs; the idle cases alternated with `0b4b474-hw`):
+
+| # | Case | Budget | Measured | Verdict |
+|---|---|---|---|---|
+| C5 | `idle` (composer, Build Map and Mission Control closed) and `idlewake` | 0 chrome frames; the plan watch wakes only on a change | unfocused 0 frames, 0 recalcs, 0 layouts; `plan-watch` and `fs-watch-plan` 0 wakeups in 60 s | **PASS** (each surface open but idle: not measured) |
+| C6 | `buildmap`, 4 phases × 10 tasks | first render ≤ 50 ms; DOM ≤ 900 | first open **30.6** ms (30.0-30.9, its chunk loaded then), again **4.4**; the sheet **537** nodes | **PASS** (the re-render after a change, ≤ 16 ms: not measured) |
+| C7 | `buildmap`, 20 saves | the board changed p95 ≤ 1 s | median **346**, p95 **362** ms (most 591) | **PASS** |
+| C10 | `pnpm k7` | Build Map ≤ 12 KB, Start ≤ 3 KB | BuildMap **9.45**, Start **1.31** (Studio 6.58 against its revised 12) | **PASS** |
+
+**Not measured:** C1-C4, C8 and C9 (their tests).
+
 ### Phase M1 (the MVP): one message to many, and a board that tells the truth
 
 **Depends on, from the Spy plan:** Task 2 (the tailer, for receipts), Task 4 (the Spy watch), Task 9 (the filtered watcher, for the plan file), Task 10 (`git.rs` extended, for commits). Tasks M1.1 and M1.2 can start before them.
@@ -575,6 +586,16 @@ Measured in M2.0 (the baseline: main with M1, the radar and the review plan) and
 | C18 | **Parsers never invent** | `kaava.playbook/1` and the Kaava-plans adapter, over fixtures and a fuzz pass: never a panic; a bad playbook refused whole, with its line; **0** tasks invented; "done" only with an As built note; a 1 MB plan in ≤ 20 ms (release) | `playbook.rs`, `kaava_plans.rs` tests |
 | C19 | **Privacy** | a marker string in a goal and a step text: **0** plaintext occurrences (UTF-8, UTF-16LE) in `state.db`, `-wal`, `-shm` and `supervisor.log` for runs; gone after Clear all and after expiry (E8's grep) | `state_privacy.rs` extended |
 | C20 | **Bundle** | main **+ ≤ 0.5 KB** gzip JS (main is at 179.95 of K7's 190 KB), **+ 0** CSS; lazy chunks measured alone: `Run` (the preview and the strip) ≤ **6 KB**, `Studio` ≤ **8 KB**; the `BuildMap` chunk ≤ **+ 4 KB** for the timeline and evidence; K6, K11 held | `pnpm k7` |
+
+**Measured 2026-11-28 (quiet round)** (main `bf1b317`; see C1-C10's "Measured 2026-11-28 (quiet round)"):
+- **C20** (`pnpm k7`): **PASS.**
+  - `runs` 3.27 KB and `RunStrip` 1.45 KB (the Run preview and strip, ≤ 6 KB).
+  - `Studio` 6.58 KB (≤ 8).
+  - `BuildMap` 9.45 KB (M1's 5.63 + 4 = 9.63).
+  - Main JS 184.21 KB is within K7's 190. The main bundle's +0.5 KB share can't be told apart from the other features merged since M2 (binders, profiles, phone).
+- **C13** (a run waiting, 8 idle stand-ins, `idlewake`) and **C14** (`spy` with a run active): **not measured.** The harness has no run stand-in: no case starts a playbook run, so these baselines are still open. The supervisor's idle total without a run is 0.057 a second (the playbooks hub has no thread of its own).
+- **C17** (the plan timeline's 300 / 50 ms): **not measured.** There is no `kaava:plantimeline` probe in the harness.
+- **C11, C12, C15, C16, C18 and C19:** their tests, not this round.
 
 #### M2 protocol (additive; behind `welcome.features`)
 

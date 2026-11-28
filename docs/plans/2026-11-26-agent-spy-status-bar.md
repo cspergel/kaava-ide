@@ -559,6 +559,30 @@ a folder deleted is `GONE`; a missing folder refused. Mutants killed: the filter
 - **B3:** median 0.37 % (0.28-0.56), every run under 1 %: **PASS**.
 - **K7:** main JS 179.75 / 180 KB: **PASS**.
 
+**Measured 2026-11-28 (quiet round)** (main `bf1b317`, the bin `perftest-bf1b317` built with the harness's identifier; 00:52-05:00 EST, one series at a time under `%TEMP%\kaava-measure.lock`)
+- **The PC:** each series started at under 10 % CPU over 10 s. Other processes used about 1.5-2.5 % of the PC throughout (an RGB lighting app, Task Manager). From 01:41 a screen-recorder app of the user's also used a steady 0.4 of a core. That was left alone; the runs it overlapped are marked in each plan.
+- **Foreground:** 0 ms in front, 0 ms on a monitor, no input; every run was counted (none retried or skipped).
+- **Method:** medians of 4 rounds, with the bins alternated. The A1 baseline is `0b4b474-hw`, with the head's tools for both bins.
+- **Extra runs for the failures:** 1 round with `-Trace`, and 1 round with a read-only sampler of the supervisor's CPU per thread name.
+- **Results:** `%TEMP%\kaava-quiet` (`perf-a1`, `perf-idle`, `perf-echo`, `perf-trace-*`, `supthreads-*.jsonl`).
+
+| # | Case | Budget | Baseline `0b4b474-hw` | Head `bf1b317` | Verdict |
+|---|---|---|---|---|---|
+| A1 supervisor | `spy`, Spy counts and calls at 2 s | ≤ +0.4 | 3.00 (2.83-3.72) | **3.50** (3.33-3.90), **+0.50**. Paired: +0.18, +0.50, +0.26, +0.73. The trace rounds +0.83, +0.15; the named round +0.78 | **FAIL** |
+| A1 UI | the same | ≤ +0.7 | 4.55 (4.16-5.20); uiCdp 4.73 | **5.27** (4.63-5.56), **+0.72**; uiCdp 5.19 (**+0.46**). Paired: +0.83, +0.88, +1.12, −0.57 | **FAIL by 0.02** (perf-sample); uiCdp is under the budget |
+| A2 / E2 | `idlewake`, 9 shells, 60 s | switches ≤ baseline + 1 | 0.049 a second (0.048-0.065) | **0.057** (0.049-0.097). Every feature thread (usage, repo hub, plan watch, statusline, binders, saver) at **0** | **PASS** |
+| K2 | `idle`, 9 shells | unfocused 0 frames | focused 0.91, unfocused 0.16 | focused **0.68**, unfocused **0.13**: 0 frames, recalcs, layouts, fits and renders | **PASS** |
+| A8 | `echopeek`, a Peek at 4 fps on the flood tab | ≤ 4 frames a second; the frame under the lock ≤ 0.5 ms | | **3.82** frames a second (3.82-3.91); the grid's copy p99 **0.04** ms. The whole hold of the lock, including the engine's settle of the flood's output, p99 5.88 ms | **PASS** |
+| A9 | the same runs' echo | idle p95 ≤ 1, p99 ≤ 5; flood p95 ≤ 15, p99 ≤ 50 ms | | idle **0.28 / 0.33**; flood **0.16 / 0.30** | **PASS** |
+| K6 | chrome DOM in every UI case | ≤ 1 500 | 565 | **914** under `spy`; the most is 990, under `collide` | **PASS** |
+| K7 | `pnpm k7` | main JS ≤ 190 KB; CSS ≤ 50 KB; each chunk within its cap | | main JS **184.21**; CSS **46.29**; every chunk within its cap. Collision is at 5.00 / 5.00, Binders 5.77 / 6, Usage 5.44 / 6 | **PASS** |
+
+- **A1, likely cause.**
+  - **The supervisor:** the Spy's own thread. The named round shows `claude-spy` at 0.34 % of a core under `spy` (0.45-0.75 under the heavier loads), with the runtime up 0.08. The baseline has no Spy. The readers are level (`pty-reader` 2.1-2.4 in both bins).
+  - **The UI:** the rail's updates. The trace shows 18.4 ms a second of the renderer's main thread under `spy`. At 2 s, the page's own CPU (uiCdp, +0.46) is under the budget, and the perf-sample figure is over by 0.02.
+  - Trace: `perf-trace-cpu\run-spy-perftest-bf1b317-r1.trace.json`.
+- **Not measured this round:** A3-A7 and A10 (their tests); A8's grid (not built in the harness); R1-R10 (repo safety's own benches); K5; K11.
+
 ---
 
 ## Size

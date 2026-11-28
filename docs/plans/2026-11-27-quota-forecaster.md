@@ -189,6 +189,22 @@ Measured in Task 0 (the baseline: the Spy plan's head) and again in Task 8; medi
 
 **Fixed since** (branch `sup-gates`, `c5e8ec5`; the Phase 1 plan, "The supervisor's gates"): **U1** supervisor **+0.07** (4 rounds; the usage thread 0.26 → 0.19 % of a core: the model's events kept between runs and priced once, the Spy's batches joining a run already held, no wake each); **U7** another terminal's p95 **509** ms (one read per file per 2 s, a quiet file's 100 ms after its change).
 
+**Measured 2026-11-28 (quiet round)** (main `bf1b317`, bin `perftest-bf1b317`; conditions as in the Spy plan's Task 13, "Measured 2026-11-28 (quiet round)"; 4 rounds, `usage` and `spy` in one series on the head; `usagelag` 4 runs of 5 probes each):
+
+| # | Case | Budget | Measured | Verdict |
+|---|---|---|---|---|
+| U1 supervisor | `usage` against `spy` | ≤ +0.2 | 4.17 (4.13-4.32) against 3.60 (3.38-4.29): **+0.57**. The named round: 3.98 against 3.46 (+0.52) | **FAIL** |
+| U1 UI | the same | ≤ +0.05 | 5.60 (4.91-6.24) against 4.75 (4.42-4.99): **+0.85**; uiCdp 5.42 against 4.91 (+0.51) | **FAIL** |
+| U2 | `idlewake`, 60 s with no transcript growing | 0 reads, 0 runs | the `usage` and `fs-watch-usage` threads 0; the statusline watch 0 | **PASS** (the supervisor half; its counters are the test hook's) |
+| U7 | `usagelag`, 20 probes each | linked p95 ≤ 1 s; other files p95 ≤ 2 s | linked median 111, p95 **182** ms; another terminal's median 266, p95 **409** ms | **PASS**, both (the status-line half: not built) |
+| U12 | `pnpm k7` | `Usage` ≤ 6 KB | **5.44** | **PASS** |
+
+- **U1, likely cause:**
+  - **The supervisor:** two threads. In the named round, `usage` is at 0.21 % of a core. `claude-spy` is at 0.75, against 0.34 under `spy`: the Spy reads the same transcripts, whose assistant lines now carry usage records, and the plugin-noise files carry 5 usage lines each. The c5e8ec5 fix took the model runs down; reading the usage lines is what remains.
+  - **The page:** the once-a-second `usage` message (1.6 KiB a second) and the meter it redraws. In the trace, the renderer's main thread is 21.3 ms a second against 18.4 under `spy`, with paint 0.6 → 1.2 and layout 0.8 → 1.2 ms a second.
+  - Trace: `perf-trace-cpu\run-usage-perftest-bf1b317-r1.trace.json`.
+- **Not measured:** U3-U6 and U8-U11 (their benches and tests).
+
 ---
 
 ## 4. Protocol (additive; behind `welcome.features`)

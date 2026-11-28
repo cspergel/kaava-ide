@@ -270,6 +270,20 @@ Measured in Task 0 (the baseline: the Spy plan's head with build/test facts) and
 
 **The UI's third pass, 2026-11-27** (the Phase 1 plan, "The UI's regressions, a third pass"): a turn-end wave costs the page little (2.3 ms a second more of its main thread over 15 s). The review load has radar banners of its own (L2s that come and go), made cheap by the radar's fix. **V1** (2 rounds, head and fix in one series): head +1.96, fixed **−0.06** (uiCdp +0.28): PASS within the noise; its cause on the head is not pinned down further, so worth a quiet repeat.
 
+**Measured 2026-11-28 (quiet round)** (main `bf1b317`, bin `perftest-bf1b317`; the conditions, foreground record and folders are in the Spy plan's Task 13, "Measured 2026-11-28 (quiet round)"; 4 rounds, `review` and `edits` in one series on the head):
+
+| # | Case | Budget | Measured | Verdict |
+|---|---|---|---|---|
+| V1 supervisor | `review` against `edits`, no card open | ≤ +0.15 | `review` 4.17 (4.08-7.12) against `edits` 4.97 (4.86-5.15): **−0.80**. The named round: 4.87 against 4.92 | **PASS** |
+| V1 UI | the same | +0.0 | `review` 5.92 (4.16-6.94) against `edits` 5.41 (5.33-5.77): **+0.51**; uiCdp 5.62 against 5.25 (+0.37). The extra rounds: −0.31 (trace) and +0.60 (named) | **FAIL** |
+| V2 | `idlewake`, 9 shells, 60 s (supervisor half) | 0 wakeups from timelines | `kaava-saver` and `kaava-timeline-git` at 0; the supervisor in all 0.057 a second | **PASS** (a card expanded and idle: not measured) |
+| V6 (light) | `reviewlag`, 4 runs × (1 cold + 4 "seen before") | cold p95 ≤ 300 ms; cached ≤ 50 ms | cold 309.5, 64.5, 77.1, 310 (median 193, p95 **310**); seen before median 65.4, p95 **267** | **FAIL**: cold by 10 ms, cached clearly |
+| V12 | `pnpm k7` | `ReviewCard` ≤ 8 KB, `Timeline` ≤ 6 KB | ReviewCard **5.82**, Timeline **2.54** (`timeline` 1.78); main within K7 | **PASS** |
+
+- **V1 UI, likely cause:** the trace doesn't show it on the page's main thread. `review` and `edits` each spend 21.1 ms a second there, with timeline renders at 0.08-0.12 a second. The case's own spread (4.16-6.94) is as wide as the effect, and the extra rounds disagree (−0.31, +0.60). So it is probably the compositor and GPU processes or noise, not JS. A profiled pair would tell. Round 4's `review` ran as the screen recorder started (01:41). Trace: `perf-trace-cpu\run-review-perftest-bf1b317-r1.trace.json`.
+- **V6, likely cause:** the two 310 ms colds are each run's first card, with the review chunk loaded then. "Seen before" is still not the cached path in this load: a stand-in's transcript grows every second, and its length is in the cache key. The gate's own case (a 64 MiB transcript, the *large* fixture) is still not in the harness.
+- **Not measured:** V3, V4, V5 and V7-V11 (their benches and tests; V7 has no probe); V1 with a card open.
+
 **The K7 cap for this plan** is V12's row, after the K7 reset the user decided (2026-11-25): its own budget, lazy chunks for everything on demand.
 
 ---

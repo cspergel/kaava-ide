@@ -190,6 +190,23 @@ Measured in Task 0 (the baseline: the Spy plan's head with the repo watcher) and
 
 **The UI's third pass, 2026-11-27** (the Phase 1 plan, "The UI's regressions, a third pass"): the banners hopped between pairs and files with every edit in a shared pool (the latest pair chosen each write), the hidden panes' banners were redrawn with every write, and each message was compared as JSON. Now a banner keeps its pair and the file it names first while they still collide at the strongest level (the latest pair is chosen when it first shows, when its pair clears, or when a stronger one comes), a hidden pane's banner is drawn when shown, and a collision is compared field by field. **X1** (2 rounds, head and fix in one series): head +0.76, fixed **−0.21** (uiCdp −0.32): **PASS**. Found, not fixed: `edits`' and `review`'s own L2 banners (a stand-in's own write judged unexplained), which make X1's baseline noisy.
 
+**Measured 2026-11-28 (quiet round)** (main `bf1b317`, bin `perftest-bf1b317`; conditions as in the Spy plan's Task 13, "Measured 2026-11-28 (quiet round)"; 4 rounds, `collide` and `edits` in one series on the head; `radarlag` 4 runs of 5 probes):
+
+| # | Case | Budget | Measured | Verdict |
+|---|---|---|---|---|
+| X1 supervisor | `collide` against `edits` | ≤ +0.1 | 5.12 (4.60-5.75) against 4.97 (4.86-5.15): **+0.15** | **FAIL** |
+| X1 UI | the same, 8 banners up, static (0 strips made or dropped, 0 fits) | ≤ +0.1 | 5.36 (4.73-6.63) against 5.41 (5.33-5.77): **−0.05**; uiCdp 5.63 against 5.25 (+0.38) | **PASS** by perf-sample; over by uiCdp |
+| X2 | `idlewake` (no banner up) | 0 radar wakeups | 0 from the radar and the repo hub | **PASS** without a banner; with an active banner: not measured (no idle case with one) |
+| X3 | `radarlag`, 20 probes | banner p95 ≤ 1 s; cleared p95 ≤ 2.5 s | banner median 465, p95 **728** ms; cleared median 1058, p95 **1503** ms | **PASS**, both |
+| X10 | `pnpm k7` | `Collision` ≤ 5 KB | **5.00 / 5.00** | **PASS**, at the cap |
+
+- **X1, likely cause:** collisions keep flowing while the banners stand still.
+  - **The supervisor:** the named round shows the `radar` thread at 0.21 % of a core under `collide`, against 0.05 under `edits`. That is the +0.15.
+  - **The page:** the trace shows **16.8 `collision` messages a second, 118 KiB a second**, under `collide` (none under `edits`). The renderer's main thread is 23.7 ms a second, against 21.1, with `FunctionCall` up 0.9 ms a second.
+  - So a static set of banners is re-sent (and re-compared) with each edit in the pool.
+  - Trace: `perf-trace-cpu\run-collide-perftest-bf1b317-r1.trace.json`.
+- **Not measured:** X4-X9 (their tests and benches).
+
 ---
 
 ## 4. Protocol (additive; behind `welcome.features`)
