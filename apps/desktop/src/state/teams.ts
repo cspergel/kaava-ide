@@ -17,7 +17,7 @@
 //   written into an approved Claude Code subagent file (ui/AgentFiles.tsx), and the team's tabs
 //   start without `CLAUDE_CODE_EFFORT_LEVEL` (`agent_files` on each step).
 // - **The lead's interview prompt** fills the composer at launch; the user's Enter sends it.
-import type { Effort, PlaybookInfo, SubagentPick, TeamNode, TeamSpec } from '../runs';
+import type { CosRole, Effort, PlaybookInfo, SubagentPick, TeamNode, TeamSpec } from '../runs';
 
 /** The caps (crates/kaava-ipc/src/playbooks.rs). */
 export const MAX_TEAM_LEADS = 6;
@@ -83,8 +83,8 @@ export const pickOf = (n: TeamNode, s: number): SubagentPick => n.picks?.[s] ?? 
 
 /** `n` with `picks` (padded by index), trailing empty ones dropped, and no `picks` at all when none is left. */
 function withPicks(n: TeamNode, picks: SubagentPick[]): TeamNode {
-  const out = picks.map((p) => ({ ...(p.model ? { model: p.model } : {}), ...(p.effort ? { effort: p.effort } : {}) }));
-  while (out.length > 0 && !out[out.length - 1].model && !out[out.length - 1].effort) out.pop();
+  const out = picks.map((p): SubagentPick => ({ ...(p.model ? { model: p.model } : {}), ...(p.effort ? { effort: p.effort } : {}), ...(p.role ? { role: p.role } : {}), ...(p.notes ? { notes: p.notes } : {}) }));
+  while (out.length > 0 && Object.keys(out[out.length - 1]).length === 0) out.pop();
   const { picks: _, ...rest } = n;
   return out.length > 0 ? { ...rest, picks: out } : rest;
 }
@@ -263,6 +263,52 @@ export function stepOf(spec: TeamSpec, t: number): string | undefined {
 /** A saved team's tree, from its playbook (none: not a team). */
 export const fromInfo = (p: PlaybookInfo | undefined): TeamSpec | null => (p?.team ? structuredClone(p.team) : null);
 
+// ---- The Chief of Staff's roles in the tree (docs/plans/2026-11-28-chief-of-staff-teams.md, §2.3b, §4) ----
+
+/** Subagent `s` of node `n`'s role, if it has one. */
+export const roleOf = (n: TeamNode, s: number): CosRole | undefined => n.picks?.[s]?.role;
+
+/** Whether the team has any Chief of Staff role. */
+export const hasRoles = (spec: TeamSpec): boolean => [spec.lead, ...spec.teams].some((n) => n.role !== undefined || (n.picks ?? []).some((p) => p.role !== undefined));
+
+/** A role's words in the tree. */
+export const ROLE_WORD: Record<CosRole, string> = {
+  architect: 'architect',
+  scout: 'scout · read-only',
+  team_lead: 'team lead',
+  implementer: 'implementer · own worktree',
+  merger: 'merger',
+  reviewer_standards: 'review · Standards',
+  reviewer_spec: 'review · Spec',
+};
+
+/** The architect's chip (§2.3a, the user's pick): Opus at high, xhigh or max, or Fable; nothing lower is offered. */
+export const ARCHITECT_PICKS: ReadonlyArray<[string, string]> = [['opus:high', 'Opus · high'], ['opus:xhigh', 'Opus · xhigh'], ['opus:max', 'Opus · max'], ['fable', 'Fable']];
+export const architectKey = (spec: TeamSpec): string => (spec.architect?.model === 'fable' ? 'fable' : `opus:${spec.architect?.effort ?? 'high'}`);
+export function setArchitect(spec: TeamSpec, key: string): TeamSpec {
+  const [model, effort] = key.split(':');
+  if (model === 'fable') return { ...spec, architect: { model: 'fable' } };
+  return ['high', 'xhigh', 'max'].includes(effort) ? { ...spec, architect: { model: 'opus', effort: effort as Effort } } : spec;
+}
+
+/** The protection check's Chief of Staff items (§2.3b): what the roles need, flagged, never fixed. */
+export type CosWarning = { kind: 'cos_files' } | { kind: 'mergers'; n: number };
+
+export function cosWarnings(spec: TeamSpec): CosWarning[] {
+  if (!hasRoles(spec)) return [];
+  const out: CosWarning[] = [];
+  // Without agent files no role body is written: no implementer in its own worktree, no scout's tools.
+  if (!spec.agent_files) out.push({ kind: 'cos_files' });
+  const n = [spec.lead, ...spec.teams].reduce((k, x) => k + (x.picks ?? []).filter((p) => p.role === 'merger').length, 0);
+  if (n !== 1) out.push({ kind: 'mergers', n });
+  return out;
+}
+
+const cosWarningWords = (w: CosWarning): string =>
+  w.kind === 'cos_files'
+    ? "The roles' briefs are their agent files (implementers in their own worktrees, scouts read-only): turn on Per-agent models, then preview and approve them."
+    : `${w.n === 0 ? 'No merger' : `${w.n} mergers`}: one kaava-merger merges each ticket, one at a time.`;
+
 // ---- The protection check (read-only) ----
 
 export interface Facts {
@@ -279,7 +325,8 @@ export type Warning =
   | { kind: 'shared_tree'; labels: string[]; teams: number[] }
   | { kind: 'parallel'; live: number; tabs: number; parallel: number; cap: number }
   | { kind: 'too_long'; chars: number }
-  | { kind: 'labels' };
+  | { kind: 'labels' }
+  | CosWarning;
 
 /** The new tabs a launch starts: the lead's, and each team lead's own. */
 export const newTabs = (spec: TeamSpec): number => 1 + spec.teams.filter((t) => t.tab).length;
@@ -301,6 +348,8 @@ export function check(spec: TeamSpec, f: Facts, goal = ''): Warning[] {
   if (chars > MAX_TEXT) out.push({ kind: 'too_long', chars });
   const labels = [spec.lead, ...spec.teams].flatMap((n) => [n.label, ...n.subagents]);
   if (!spec.name.trim() || labels.some((l) => !l.trim())) out.push({ kind: 'labels' });
+  // A Chief of Staff team's: its roles need their agent files, and one merger (teamShape.ts).
+  out.push(...cosWarnings(spec));
   return out;
 }
 
@@ -317,6 +366,8 @@ export function warningWords(w: Warning): string {
       return `The instructions are ${w.chars} characters; a message is ${MAX_TEXT} at most. Shorten the labels.`;
     case 'labels':
       return 'Every node needs a label, and the team a name.';
+    default:
+      return cosWarningWords(w);
   }
 }
 

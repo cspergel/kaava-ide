@@ -211,7 +211,7 @@ describe("Start's presets", () => {
     const { w, root, sent } = await withPresets('C:\\Work\\Alpha');
     w.store.composer.summon();
     const items = await openStart(root);
-    expect(items.map((i) => text(i.querySelector('.lbl')))).toEqual(['Three reviews', 'Build a feature', 'Fix an issue', 'Refactor', 'Plan & delegate', 'Review & QA', 'Map this project', 'Pick up where we left off', 'Plan the next milestone', 'Stabilize', 'Fix an issue', 'Opus lead + Opus team', 'Team Builder…', 'Edit presets…', 'Start a new Claude tab for this']);
+    expect(items.map((i) => text(i.querySelector('.lbl')))).toEqual(['Three reviews', 'Build a feature', 'Fix an issue', 'Refactor', 'Plan & delegate', 'Review & QA', 'Map this project', 'Pick up where we left off', 'Plan the next milestone', 'Stabilize', 'Fix an issue', 'Opus lead + Opus team', 'Chief of Staff…', 'Team Builder…', 'Edit presets…', 'Start a new Claude tab for this']);
     items[0].click();
     expect(runsLink.studio.value).toEqual({ project: w.key('Alpha'), folder: 'C:\\Work\\Alpha', id: 'pb-0a1b2c3d4e5f', preview: true });
     expect(sent).toEqual([]);

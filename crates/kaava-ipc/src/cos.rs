@@ -595,6 +595,70 @@ pub struct ArchitectPick {
     pub effort: Option<crate::playbooks::Effort>,
 }
 
+/// The longest goal folder, integration branch or review fixed point a [`CosTeam`] names.
+pub const MAX_COS_PATH: usize = 200;
+/// The longest brief tweak (`TeamNode::notes`, `SubagentPick::notes`), in characters.
+pub const MAX_NOTES: usize = 600;
+/// The longest role body once filled (§4), in characters, before its brief tweak.
+pub const MAX_ROLE_BODY: usize = 2000;
+
+/// The goal a Chief of Staff team builds ([`crate::playbooks::TeamSpec::cos`]): what the role
+/// bodies' placeholders are filled with. No goal text: the goal is in the lead's interview and the
+/// spec, never in a file Kaava writes or a row it keeps (CS12).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CosTeam {
+    /// The goal's folder, relative to the project, `/`-separated (`docs/cos/offline-reading`).
+    pub folder: String,
+    /// The integration branch (the lead's worktree branch); absent: "the lead's branch".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integration: Option<String>,
+    /// Minutes between a lead's heartbeats (absent: [`HEARTBEAT_MINUTES`]; at least
+    /// [`HEARTBEAT_MIN_MINUTES`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heartbeat_min: Option<u32>,
+    /// The reviewers' fixed point (`git diff <fixed>...HEAD`); absent: `main`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<String>,
+}
+
+/// `fixtures/cos_roles.md`: the role bodies and the leeway levels' lines (§4.3), the one text the
+/// supervisor's renderer fills (through [`role_text`]).
+pub const ROLE_BODIES: &str = include_str!("../fixtures/cos_roles.md");
+
+/// The body under the heading `## <key>` of [`ROLE_BODIES`] (`architect`, `leeway: plan`), trimmed.
+pub fn role_text(key: &str) -> Option<&'static str> {
+    ROLE_BODIES.split("\n## ").skip(1).find_map(|part| {
+        let (head, body) = part.split_once('\n')?;
+        (head.trim() == key).then(|| body.trim())
+    })
+}
+
+impl CosRole {
+    /// Its heading in [`ROLE_BODIES`].
+    pub fn key(self) -> &'static str {
+        match self {
+            CosRole::Architect => "architect",
+            CosRole::Scout => "scout",
+            CosRole::TeamLead => "team_lead",
+            CosRole::Implementer => "implementer",
+            CosRole::Merger => "merger",
+            CosRole::ReviewerStandards => "reviewer_standards",
+            CosRole::ReviewerSpec => "reviewer_spec",
+        }
+    }
+}
+
+impl Leeway {
+    /// Its heading in [`ROLE_BODIES`].
+    pub fn key(self) -> &'static str {
+        match self {
+            Leeway::Ask => "leeway: ask",
+            Leeway::Plan => "leeway: plan",
+            Leeway::Goal => "leeway: goal",
+        }
+    }
+}
+
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }

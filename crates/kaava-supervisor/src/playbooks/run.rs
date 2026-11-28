@@ -12,6 +12,10 @@
 //!   its last subagent ended: a lead told of a background subagent's end takes another turn.
 //! - `approved:<id>`: every tab step `<id>` was sent to was Approved (RV6) after the send.
 //! - `tasks:<ids>`: the project's plan file, read whole and readable now, says each task `done`.
+//! - `questions_done:<id>` (the Chief of Staff's preset): every tab step `<id>` was sent to wrote a
+//!   `kaava-questions` block with `"done": true`, read after the send (the questions reader's).
+//! - `team_approved`: the user approved the project's agent files since the run started.
+//! - `reviews_read`: both review files of the project's goal were read since the run started.
 //!
 //! Order is by the hub's own sequence numbers (one per event, under its lock), never by clocks:
 //! "after the send" is a sequence number greater than the send's. A finished or approved tab stays
@@ -137,6 +141,12 @@ pub enum WhenRun {
     FinishedAll(Vec<String>),
     Approved(String),
     Tasks(Vec<String>),
+    /// The Chief of Staff's preset (§2.8): that step's tabs wrote a done `kaava-questions` block.
+    QuestionsDone(String),
+    /// The team's agent files approved since the run started.
+    TeamApproved,
+    /// Both review files read since the run started.
+    ReviewsRead,
 }
 
 impl From<&When> for WhenRun {
@@ -147,6 +157,9 @@ impl From<&When> for WhenRun {
             When::Finished(s) => Self::FinishedAll(s.clone()),
             When::Approved(s) => Self::Approved(s.clone()),
             When::Tasks(t) => Self::Tasks(t.clone()),
+            When::QuestionsDone(s) => Self::QuestionsDone(s.clone()),
+            When::TeamApproved => Self::TeamApproved,
+            When::ReviewsRead => Self::ReviewsRead,
         }
     }
 }
@@ -159,6 +172,9 @@ impl WhenRun {
             Self::FinishedAll(s) => format!("finished:{}", s.join(",")),
             Self::Approved(s) => format!("approved:{s}"),
             Self::Tasks(t) => format!("tasks:{}", t.join(",")),
+            Self::QuestionsDone(s) => format!("questions_done:{s}"),
+            Self::TeamApproved => "team_approved".into(),
+            Self::ReviewsRead => "reviews_read".into(),
         }
     }
 }
@@ -226,6 +242,13 @@ pub struct World {
     pub tabs: HashMap<SessionId, TabNow>,
     /// By the project's folder key.
     pub plans: HashMap<String, PlanNow>,
+    /// Tabs whose newest `kaava-questions` block said `"done": true`, when it was read (the
+    /// sequence number and the time): `questions_done:<id>`'s facts.
+    pub questions: HashMap<SessionId, (Seq, u64)>,
+    /// By the project's folder key: when the user last approved its agent files (`team_approved`).
+    pub team_approved: HashMap<String, u64>,
+    /// By the project's folder key: when both review files were last read whole (`reviews_read`).
+    pub reviews: HashMap<String, u64>,
 }
 
 /// The chip a tab is shown by.
@@ -494,6 +517,16 @@ impl Run {
                 at: p.at,
                 detail: format!("{} {} done in {}", if ids.len() == 1 { "task" } else { "tasks" }, ids.join(", "), p.file.as_deref().unwrap_or("the plan file")),
             }),
+            WhenRun::QuestionsDone(id) => self.step_index(id).filter(|&j| j < i).and_then(|j| {
+                // Every tab step `id` was sent to wrote its done block after that send.
+                let sent = &self.steps[j].sent;
+                let seen: Option<Vec<u64>> = sent.iter().map(|x| x.tab.id.and_then(|t| world.questions.get(&t)).filter(|(seq, _)| *seq > x.seq).map(|(_, at)| *at)).collect();
+                let at = seen.filter(|s| !s.is_empty())?.into_iter().max().unwrap_or(0);
+                let who: Vec<String> = sent.iter().filter_map(|x| x.tab.id.map(chip)).collect();
+                Some(Evidence { kind: EvidenceKind::Questions, at, detail: format!("{}'s interview is done: confirm it in the questions panel", who.join(", ")) })
+            }),
+            WhenRun::TeamApproved => world.team_approved.get(&crate::plan_watch::key_of(&self.project)).filter(|&&at| at >= self.started_at).map(|&at| Evidence { kind: EvidenceKind::TeamApproved, at, detail: "you approved the team's agent files".into() }),
+            WhenRun::ReviewsRead => world.reviews.get(&crate::plan_watch::key_of(&self.project)).filter(|&&at| at >= self.started_at).map(|&at| Evidence { kind: EvidenceKind::Reviews, at, detail: "both reviews are written (Standards and Spec)".into() }),
         };
         match evidence {
             Some(e) => (StepStateKind::Ready, Some(e), None),
@@ -756,6 +789,42 @@ mod tests {
         assert_eq!(v.steps[1].evidence.as_ref().unwrap().detail, "tasks 1.1, 1.2 done in docs/BUILD-PLAN.md");
         t.world.plans.get_mut(&key).unwrap().readable = false;
         assert_eq!(t.states()[1], Waiting, "a plan task done in an unreadable plan");
+    }
+
+    /// The Chief of Staff's preset (§2.8): the spec waits for a done questions block read after the
+    /// interview's send (one from before never counts); the build for an Approve of the agent files
+    /// since the run started; `reviews_read` for both reviews since then.
+    #[test]
+    fn the_chief_of_staffs_conditions_come_from_evidence_after_the_send() {
+        let mut t = T::new(run_of("builtin:cos", &[&[4]]));
+        assert_eq!(t.states(), [Ready, Waiting, Waiting, Waiting]);
+        let s = t.next();
+        t.world.questions.insert(4, (s, 50)); // a done block from before the send
+        t.send("interview", 4);
+        assert_eq!(t.states()[1], Waiting, "a block read before the send counted");
+        let s = t.next();
+        t.world.questions.insert(4, (s, 6000));
+        let v = t.view();
+        assert_eq!((v.steps[1].state, v.steps[1].evidence.as_ref().map(|e| (e.kind, e.at))), (Ready, Some((EvidenceKind::Questions, 6000))));
+        let key = crate::plan_watch::key_of("C:\\work");
+        t.world.team_approved.insert(key.clone(), 999); // before the run started (1000)
+        t.send("spec", 4);
+        assert_eq!(t.states()[2], Waiting, "an Approve from before the run counted");
+        t.world.team_approved.insert(key.clone(), 7000);
+        let v = t.view();
+        assert_eq!((v.steps[2].state, v.steps[2].evidence.as_ref().map(|e| e.kind)), (Ready, Some(EvidenceKind::TeamApproved)));
+        // reviews_read, on a step of its own.
+        let mut run = run_of("builtin:cos", &[&[4]]);
+        run.steps[1].when = WhenRun::ReviewsRead;
+        let mut t = T::new(run);
+        t.send("interview", 4);
+        assert_eq!(t.states()[1], Waiting);
+        t.world.reviews.insert(key.clone(), 500);
+        assert_eq!(t.states()[1], Waiting, "reviews from before the run");
+        t.world.reviews.insert(key, 8000);
+        let v = t.view();
+        assert_eq!((v.steps[1].state, v.steps[1].evidence.as_ref().map(|e| e.kind)), (Ready, Some(EvidenceKind::Reviews)));
+        assert_eq!(v.steps[1].when, "reviews_read");
     }
 
     /// The retarget question: asked once for the steps not sent that name the isolated tab;

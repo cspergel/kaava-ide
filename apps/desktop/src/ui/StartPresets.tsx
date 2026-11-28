@@ -7,7 +7,7 @@
 // opens it.
 import type { JSX } from 'preact';
 import { runsLink, type PlaybookInfo } from '../runs';
-import { bind, folderOf, openPreset, openTeam, presetsFor } from '../state/runs';
+import { bind, folderOf, openCos, openPreset, openTeam, presetsFor } from '../state/runs';
 import type { Store } from '../state/store';
 
 bind(runsLink);
@@ -47,6 +47,10 @@ export function StartPresets({ store, onClose, part }: Props): JSX.Element | nul
       <button type="button" role="menuitem" class="menu-row" title="Opus lead + Opus team: the lead on Opus at high, its subagents on Opus at medium" onClick={() => team('opus')}>
         <span class="lbl">Opus lead + Opus team</span>
         <span class="hint">Team Builder · the lead asks you first</span>
+      </button>
+      <button type="button" role="menuitem" class="menu-row" title="Chief of Staff…: a goal, an interview, then a team shaped from the tickets" onClick={() => (openCos(project, folder), onClose('done'))}>
+        <span class="lbl">Chief of Staff…</span>
+        <span class="hint">interview, spec, tickets, team</span>
       </button>
       <button type="button" role="menuitem" class="menu-row" title="Team Builder…: a lead, team leads and their subagents" onClick={() => team()}>
         <span class="lbl">Team Builder…</span>

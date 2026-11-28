@@ -11,6 +11,7 @@
 //! worktree branch), put in once its tab is started. Nothing else.
 
 use kaava_ipc::playbooks::{Effort, MAX_GOAL, MAX_TEAM_AGENTS, MAX_TEAM_LABEL, MAX_TEAM_LEADS, MAX_TEAM_SUBAGENTS, MAX_TEAM_TABS, TEAM_SCHEMA, TeamSpec, MAX_PLAYBOOK_BYTES, MAX_PLAYBOOK_NAME, MAX_RUN_NEW_TABS, MAX_STEP_RECIPIENTS, MAX_STEP_TEXT, MAX_STEPS, PLAYBOOK_SCHEMA, PlaybookStep, StepMode};
+use kaava_ipc::cos::{ArchitectModel, CosRole, HEARTBEAT_MIN_MINUTES, MAX_COS_PATH, MAX_NOTES};
 use serde::Deserialize;
 
 /// The longest step id (its compose id is `run-<12>-<id>`: well inside the composer's 64).
@@ -42,6 +43,13 @@ pub enum When {
     Finished(Vec<String>),
     Approved(String),
     Tasks(Vec<String>),
+    /// The Chief of Staff's preset (§2.8): step `<id>`'s tab wrote a `kaava-questions` block with
+    /// `"done": true` after it was sent (`questions_done:<id>`).
+    QuestionsDone(String),
+    /// The user approved the team's agent files after the run started (`team_approved`).
+    TeamApproved,
+    /// Both review files of the team's goal folder were read (`reviews_read`).
+    ReviewsRead,
 }
 
 /// One checked step.
@@ -153,6 +161,9 @@ impl When {
             When::Finished(ids) => format!("finished:{}", ids.join(",")),
             When::Approved(id) => format!("approved:{id}"),
             When::Tasks(ids) => format!("tasks:{}", ids.join(",")),
+            When::QuestionsDone(id) => format!("questions_done:{id}"),
+            When::TeamApproved => "team_approved".into(),
+            When::ReviewsRead => "reviews_read".into(),
         }
     }
 }
@@ -277,6 +288,10 @@ pub fn parse(text: &str) -> Result<Playbook, FormatError> {
         let Some(effort) = effort(&r.effort) else { return Err(ctx(format!("unknown effort {:?}: low, medium, high, xhigh or max", r.effort))) };
         let when = match r.when.split_once(':') {
             None if r.when == "now" => When::Now,
+            None if r.when == "team_approved" => When::TeamApproved,
+            None if r.when == "reviews_read" => When::ReviewsRead,
+            Some(("questions_done", id)) if earlier(id) => When::QuestionsDone(id.to_owned()),
+            Some(("questions_done", id)) => return Err(ctx(format!("when names step {id:?}, which is not an earlier step"))),
             Some(("finished", ids)) => {
                 let ids: Vec<String> = ids.split(',').map(|t| t.trim().to_owned()).collect();
                 if let Some(id) = ids.iter().find(|id| !earlier(id)) {
@@ -296,7 +311,7 @@ pub fn parse(text: &str) -> Result<Playbook, FormatError> {
                 }
                 When::Tasks(ids)
             }
-            _ => return Err(ctx(format!("unknown when {:?}: now, finished:<id>, approved:<id> or tasks:<id>,…", r.when))),
+            _ => return Err(ctx(format!("unknown when {:?}: now, finished:<id>, approved:<id>, tasks:<id>,…, questions_done:<id>, team_approved or reviews_read", r.when))),
         };
         let n = r.text.chars().count();
         if r.text.trim().is_empty() || n > MAX_STEP_TEXT {
@@ -406,6 +421,90 @@ pub fn check_team(t: &TeamSpec) -> Result<(), String> {
     if l.parallel == 0 || l.parallel > l.total || l.total > MAX_TEAM_AGENTS {
         return Err(format!("the limits are 1 <= parallel <= total <= {MAX_TEAM_AGENTS}, not {} in parallel of {}", l.parallel, l.total));
     }
+    check_cos(t)
+}
+
+/// The longest heartbeat a team asks for, in minutes.
+pub const MAX_HEARTBEAT_MIN: u32 = 120;
+
+/// A goal folder: relative to the project, `/`-separated, each part 1 or more of A-Z a-z 0-9 . _ -
+/// and never `.` or `..`.
+pub fn cos_folder_ok(f: &str) -> bool {
+    !f.is_empty() && f.len() <= MAX_COS_PATH && f.split('/').all(|p| !p.is_empty() && p != "." && p != ".." && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+}
+
+/// A branch or commit a brief names (`git diff <fixed>...HEAD`): A-Z a-z 0-9 . _ / -, not starting
+/// with `-`, no `..`.
+pub fn cos_ref_ok(r: &str) -> bool {
+    !r.is_empty() && r.len() <= MAX_COS_PATH && !r.starts_with('-') && !r.contains("..") && r.bytes().all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+}
+
+/// The Chief of Staff's part of a team's checks (§2.3a, §4): roles where they make sense (the lead
+/// has none, a team lead node only `team_lead`, a subagent any but that), at most one architect, a
+/// goal folder for any role; the architect Opus at high or above, or Fable, never lower; brief
+/// tweaks at most [`MAX_NOTES`] characters with no control character but newlines.
+fn check_cos(t: &TeamSpec) -> Result<(), String> {
+    let notes_ok = |what: &str, n: &Option<String>| -> Result<(), String> {
+        match n {
+            Some(n) if n.chars().count() > MAX_NOTES || n.chars().any(|c| c.is_control() && c != '\n') => Err(format!("{what}: a brief tweak is {MAX_NOTES} characters at most, with no control character but newlines")),
+            _ => Ok(()),
+        }
+    };
+    let mut roles = 0usize;
+    let mut architects = 0usize;
+    if t.lead.role.is_some() {
+        return Err("the lead is the Chief of Staff's own tab: it has no role file".into());
+    }
+    for (i, n) in std::iter::once(&t.lead).chain(&t.teams).enumerate() {
+        let what = if i == 0 { "the lead".to_owned() } else { format!("team lead {i}") };
+        match n.role {
+            None => {}
+            Some(CosRole::TeamLead) if i > 0 => roles += 1,
+            Some(_) => return Err(format!("{what}: a team lead's role is team_lead")),
+        }
+        notes_ok(&what, &n.notes)?;
+        for (k, p) in n.picks.iter().enumerate() {
+            let sub = format!("{what}, subagent {}", k + 1);
+            match p.role {
+                None => {}
+                Some(CosRole::TeamLead) => return Err(format!("{sub}: team_lead is a team lead node's role, not a subagent's")),
+                Some(r) => {
+                    roles += 1;
+                    architects += usize::from(r == CosRole::Architect);
+                }
+            }
+            notes_ok(&sub, &p.notes)?;
+        }
+    }
+    if architects > 1 {
+        return Err(format!("a team has one architect at most, not {architects}"));
+    }
+    if let Some(a) = t.architect
+        && a.effort.is_some_and(|e| !matches!(e, Effort::High | Effort::Xhigh | Effort::Max))
+    {
+        let model = match a.model {
+            ArchitectModel::Opus => "Opus",
+            ArchitectModel::Fable => "Fable",
+        };
+        return Err(format!("the architect is Opus at high, xhigh or max, or Fable: never {model} at {}", a.effort.and_then(effort_word).unwrap_or("an unknown effort")));
+    }
+    match &t.cos {
+        None if roles > 0 => return Err("a team with roles needs its goal's folder (cos)".into()),
+        None => {}
+        Some(c) => {
+            if !cos_folder_ok(&c.folder) {
+                return Err(format!("the goal's folder is relative to the project, /-separated, {MAX_COS_PATH} characters at most of A-Z a-z 0-9 . _ - (no . or .. part)"));
+            }
+            for (what, r) in [("the integration branch", &c.integration), ("the review's fixed point", &c.fixed)] {
+                if r.as_deref().is_some_and(|r| !cos_ref_ok(r)) {
+                    return Err(format!("{what} is a branch or commit: {MAX_COS_PATH} characters at most of A-Z a-z 0-9 . _ / -, not starting with -, no .."));
+                }
+            }
+            if c.heartbeat_min.is_some_and(|m| !(HEARTBEAT_MIN_MINUTES..=MAX_HEARTBEAT_MIN).contains(&m)) {
+                return Err(format!("the heartbeat is {HEARTBEAT_MIN_MINUTES} to {MAX_HEARTBEAT_MIN} minutes"));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -502,6 +601,21 @@ pub const BUILTINS: &[(&str, &str)] = &[
    "text": "Review {goal} for security. Don't edit."},
   {"id": "tests", "to": "new", "mode": "review", "effort": "low", "when": "now",
    "text": "Review {goal}'s tests: what is missing or weak. Don't edit."}
+]}"#,
+    ),
+    (
+        // The Chief of Staff's preset (docs/plans/2026-11-28-chief-of-staff-teams.md, §2.8): each
+        // send a click; shaping the team is Team Builder's (nothing sent), its Approve the gate.
+        "builtin:cos",
+        r#"{"schema": "kaava.playbook/1", "name": "Spec → tickets → parallel build", "steps": [
+  {"id": "interview", "to": "lead", "mode": "ask", "effort": "high", "when": "now",
+   "text": "You are the Chief of Staff for this goal: {goal}. You coordinate; you delegate work to fresh-context subagents by pointer (files, commits, sections), never by pasting. First, interview me in rounds to settle the design. Keep a design tree; each round ask only the questions whose prerequisites are settled, numbered, each with your recommended answer worded so that \"yes\" accepts it. Look facts up yourself (start a read-only subagent if needed); ask me only for decisions. End each round with one ```kaava-questions block in this shape: {\"round\": 1, \"questions\": [{\"n\": 1, \"q\": \"…\", \"recommended\": \"…\", \"why\": \"…\"}], \"done\": false, \"summary\": null}. When nothing is left to decide, send the block with \"done\": true and a short summary, and wait for my confirmation. Change no file until I confirm. Read docs/cos/log/index.md first if it exists."},
+  {"id": "spec", "to": "step:interview", "mode": "plan", "effort": "high", "when": "questions_done:interview",
+   "text": "Confirmed. Write the spec and the tickets as agreed: spec.md, contracts.md and one ticket per file in tickets/, in the goal's folder under docs/cos/, and the task graph as a phase in docs/BUILD-PLAN.md (schema kaava.build-plan/2: a task per ticket, after as the blocking edges, area and size). Then stop for my review."},
+  {"id": "build", "to": "step:interview", "mode": "delegate", "effort": "high", "when": "team_approved",
+   "text": "The team's agent files are approved (.claude/agents/kaava/). Build the spec through its tickets in docs/BUILD-PLAN.md, on this worktree's branch: it is the integration branch. Loop: compute the ready frontier (not_started tickets whose after are all done); start one implementer per ready ticket by its agent name, within the team's limits; each works in its own worktree. When one reports done, have kaava-merger merge its branch, one merge at a time; set the ticket's state, merged and tries in the plan; recompute the frontier. Before the first implementer, have the scouts write or refresh docs/cos/context/. Report at each milestone in the goal's reports/ folder, one file per lead. Never merge into main, never push, and ask me before anything outside the spec."},
+  {"id": "review", "to": "step:interview", "mode": "review", "effort": "medium", "when": "finished:build",
+   "text": "Run the two-axis review: start kaava-review-standards and kaava-review-spec in parallel, each on a fresh context, on the integration branch's diff from main. Each writes its file in the goal's reviews/ folder. Then report outcome first."}
 ]}"#,
     ),
 ];
@@ -669,7 +783,7 @@ mod tests {
     fn team(teams: usize, tabs: usize, subagents: usize, label: usize, total: u16, parallel: u16) -> TeamSpec {
         use kaava_ipc::playbooks::{TeamLimits, TeamNode};
         let node = |l: String, tab: bool| TeamNode { label: l, model: Some("opus".into()), effort: Some(Effort::Medium), subagent_model: Some("opus".into()), subagent_effort: Some(Effort::Low), subagents: (0..subagents).map(|k| format!("s{k}")).collect(), picks: Vec::new(), tab, worktree: tab, role: None, notes: None };
-        TeamSpec { name: "T".into(), lead: node("L".repeat(label), true), teams: (0..teams).map(|k| node(format!("t{k}"), k < tabs)).collect(), limits: TeamLimits { total, parallel }, agent_files: false, architect: None, leeway: None }
+        TeamSpec { name: "T".into(), lead: node("L".repeat(label), true), teams: (0..teams).map(|k| node(format!("t{k}"), k < tabs)).collect(), limits: TeamLimits { total, parallel }, agent_files: false, architect: None, leeway: None, cos: None }
     }
 
     /// The team's caps at their boundaries and one past each; a worktree needs a tab; efforts known.
@@ -701,7 +815,7 @@ mod tests {
     #[test]
     fn a_subagents_own_pick_is_checked_and_agent_files_are_for_new_tabs() {
         use kaava_ipc::playbooks::SubagentPick;
-        let pick = |m: Option<&str>, e: Option<Effort>| SubagentPick { model: m.map(str::to_owned), effort: e };
+        let pick = |m: Option<&str>, e: Option<Effort>| SubagentPick { model: m.map(str::to_owned), effort: e, ..Default::default() };
         let mut t = team(0, 0, 2, 1, 2, 1);
         t.lead.picks = vec![pick(Some("haiku"), Some(Effort::Xhigh)), pick(None, None)];
         assert_eq!(check_team(&t), Ok(()), "one each, at the limit");
@@ -770,5 +884,93 @@ mod tests {
                 assert!(p.steps.iter().all(|s| step_id_ok(&s.id) && s.text.chars().count() <= MAX_STEP_TEXT));
             }
         }
+    }
+
+    // ---- The Chief of Staff (docs/plans/2026-11-28-chief-of-staff-teams.md; CS-B3, CS-B4) ----
+
+    fn cos_team() -> TeamSpec {
+        use kaava_ipc::{cos::CosTeam, playbooks::SubagentPick};
+        let mut t = team(1, 0, 2, 5, 8, 3);
+        t.agent_files = true;
+        t.lead.picks = vec![SubagentPick { role: Some(CosRole::Architect), ..Default::default() }, SubagentPick { role: Some(CosRole::Scout), ..Default::default() }];
+        t.teams[0].role = Some(CosRole::TeamLead);
+        t.teams[0].picks = vec![SubagentPick { role: Some(CosRole::Implementer), ..Default::default() }];
+        t.cos = Some(CosTeam { folder: "docs/cos/offline-reading".into(), integration: Some("worktree-kaava-cos-offline".into()), heartbeat_min: None, fixed: None });
+        t
+    }
+
+    /// Roles where they make sense, one architect, a goal folder for any role; the architect never
+    /// below Opus at high; the folder, the branches, the heartbeat and the tweaks within their caps.
+    #[test]
+    fn a_chief_of_staff_team_is_checked_whole() {
+        use kaava_ipc::cos::{ArchitectModel, ArchitectPick};
+        assert_eq!(check_team(&cos_team()), Ok(()));
+        let with = |f: &dyn Fn(&mut TeamSpec)| {
+            let mut t = cos_team();
+            f(&mut t);
+            check_team(&t)
+        };
+        assert!(with(&|t| t.lead.role = Some(CosRole::TeamLead)).unwrap_err().contains("no role file"));
+        assert!(with(&|t| t.teams[0].role = Some(CosRole::Scout)).unwrap_err().contains("a team lead's role is team_lead"));
+        assert!(with(&|t| t.lead.picks[1].role = Some(CosRole::TeamLead)).unwrap_err().contains("not a subagent's"));
+        assert!(with(&|t| t.lead.picks[1].role = Some(CosRole::Architect)).unwrap_err().contains("one architect at most"));
+        assert!(with(&|t| t.cos = None).unwrap_err().contains("needs its goal's folder"));
+        for bad in ["", "/docs/cos", "docs//cos", "docs/../x", "./docs", "C:\\docs", "docs/cos x", &"a".repeat(MAX_COS_PATH + 1)] {
+            assert!(with(&|t| t.cos.as_mut().unwrap().folder = bad.to_owned()).unwrap_err().contains("goal's folder"), "{bad:?}");
+        }
+        for bad in ["-x", "a..b", "a b", "a;b"] {
+            assert!(with(&|t| t.cos.as_mut().unwrap().integration = Some(bad.to_owned())).unwrap_err().contains("integration branch"), "{bad:?}");
+            assert!(with(&|t| t.cos.as_mut().unwrap().fixed = Some(bad.to_owned())).unwrap_err().contains("fixed point"), "{bad:?}");
+        }
+        assert_eq!(with(&|t| t.cos.as_mut().unwrap().heartbeat_min = Some(HEARTBEAT_MIN_MINUTES)), Ok(()));
+        assert_eq!(with(&|t| t.cos.as_mut().unwrap().heartbeat_min = Some(MAX_HEARTBEAT_MIN)), Ok(()));
+        assert!(with(&|t| t.cos.as_mut().unwrap().heartbeat_min = Some(HEARTBEAT_MIN_MINUTES - 1)).unwrap_err().contains("heartbeat"));
+        assert!(with(&|t| t.cos.as_mut().unwrap().heartbeat_min = Some(MAX_HEARTBEAT_MIN + 1)).unwrap_err().contains("heartbeat"));
+        // The architect: Opus at high, xhigh or max (or no effort: high), or Fable; nothing lower.
+        for (model, effort) in [(ArchitectModel::Opus, None), (ArchitectModel::Opus, Some(Effort::High)), (ArchitectModel::Opus, Some(Effort::Xhigh)), (ArchitectModel::Opus, Some(Effort::Max)), (ArchitectModel::Fable, None), (ArchitectModel::Fable, Some(Effort::High))] {
+            assert_eq!(with(&|t| t.architect = Some(ArchitectPick { model, effort })), Ok(()), "{model:?} {effort:?}");
+        }
+        for (model, effort) in [(ArchitectModel::Opus, Effort::Medium), (ArchitectModel::Opus, Effort::Low), (ArchitectModel::Fable, Effort::Low), (ArchitectModel::Opus, Effort::Unknown)] {
+            assert!(with(&|t| t.architect = Some(ArchitectPick { model, effort: Some(effort) })).unwrap_err().contains("never"), "{model:?} {effort:?}");
+        }
+        // Brief tweaks: at most MAX_NOTES characters, newlines only.
+        assert_eq!(with(&|t| t.teams[0].picks[0].notes = Some("a\nb".into())), Ok(()));
+        assert!(with(&|t| t.teams[0].picks[0].notes = Some("x".repeat(MAX_NOTES + 1))).unwrap_err().contains("brief tweak"));
+        assert!(with(&|t| t.teams[0].notes = Some("bell\u{7}".into())).unwrap_err().contains("brief tweak"));
+        // A kaava-team block with roles reads through the one parser too.
+        let block = serde_json::to_string(&serde_json::json!({"schema": TEAM_SCHEMA, "name": "C", "lead": {"label": "Lead", "subagents": ["Arch"], "picks": [{"role": "architect"}], "tab": true}, "limits": {"total": 2, "parallel": 1}, "agent_files": true, "cos": {"folder": "docs/cos/g"}, "architect": {"model": "fable"}, "leeway": "plan"})).unwrap();
+        assert_eq!(parse_team(&block).unwrap().lead.picks[0].role, Some(CosRole::Architect));
+    }
+
+    /// The three new conditions read and write back as written; a `questions_done:` names an earlier
+    /// step only.
+    #[test]
+    fn the_chief_of_staffs_conditions_parse() {
+        let two = |when: &str| format!(r#"{{"schema": "kaava.playbook/1", "name": "P", "steps": [{PLAN}, {{"id": "b", "to": "step:plan", "mode": "ask", "effort": "low", "when": "{when}", "text": "go"}}]}}"#);
+        for (w, want) in [("questions_done:plan", When::QuestionsDone("plan".into())), ("team_approved", When::TeamApproved), ("reviews_read", When::ReviewsRead)] {
+            let p = parse(&two(w)).unwrap();
+            assert_eq!(p.steps[1].when, want);
+            assert_eq!(p.steps[1].when.word(), w);
+        }
+        assert!(parse(&two("questions_done:b")).unwrap_err().message.contains("not an earlier step"));
+        assert!(parse(&two("questions_done:zzz")).unwrap_err().message.contains("not an earlier step"));
+        assert!(parse(&two("team_approved:x")).unwrap_err().message.contains("unknown when"));
+    }
+
+    /// The preset (§2.8): the interview, then the spec at the interview's done block, the build at
+    /// the team's Approve, the review after the build; each one click, nothing typed by Kaava.
+    #[test]
+    fn the_chief_of_staff_preset_says_what_the_plan_says() {
+        let p = builtin("builtin:cos").unwrap();
+        assert_eq!(p.name, "Spec → tickets → parallel build");
+        let ids: Vec<&str> = p.steps.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["interview", "spec", "build", "review"]);
+        assert_eq!(p.steps.iter().map(|s| s.when.clone()).collect::<Vec<_>>(), [When::Now, When::QuestionsDone("interview".into()), When::TeamApproved, When::Finished(vec!["build".into()])]);
+        assert_eq!(p.steps[0].to, To::Lead);
+        assert!(p.steps[1..].iter().all(|s| s.to == To::Step("interview".into())), "one lead, its own tab");
+        let interview = &p.steps[0].text;
+        assert!(interview.contains("{goal}") && interview.contains("```kaava-questions") && interview.contains("\"done\": true") && interview.contains("Change no file until I confirm"));
+        assert!(p.steps.iter().all(|s| !s.text.contains("/model") && !s.text.contains("/effort") && !s.text.contains("/goal")), "no command");
+        assert!(p.steps[2].text.contains("Never merge into main, never push"));
     }
 }

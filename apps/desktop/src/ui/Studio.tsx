@@ -29,7 +29,7 @@ import { runsLink, type PlannedStep, type PlaybookStep, type Recipient, type Stu
 import { actsAlone, modeWord } from '../state/permissionMode';
 import { addStep, depths, dropOn, EFFORTS, describeRequest, fixRequest, fromInfo, fromJson, MAX_STEPS, MODES, moveStep, removeStep, setStep, toChoices, toJson, whenChoices, type Draft } from '../state/playbookSteps';
 import { CARET, startRows, type Playbook } from '../state/playbooks';
-import { askReply, bind, deletePreset, dryRun, MODE_WORD, openPreset, openTeam, presetsFor, refusalWords, savePreset, startRun, tabWord, whenWords } from '../state/runs';
+import { askReply, bind, deletePreset, dryRun, MODE_WORD, openCos, openPreset, openTeam, presetsFor, refusalWords, savePreset, startRun, tabWord, whenWords } from '../state/runs';
 import type { Actions, Store } from '../state/store';
 import { adoptCss } from './adopt-css';
 import { Icon } from './icons';
@@ -182,6 +182,7 @@ function Sheet(props: Props & { open: StudioOpen }): JSX.Element {
     ...list.map((p): [string, string, () => void] => [p.id, `${p.name}${p.builtin ? ' (built-in)' : p.team ? ' (team)' : ''} · ${p.steps.length} step${p.steps.length === 1 ? '' : 's'}`, () => openPreset(open.project, folder, p, false)]),
     ...startRows(store.plans.surveys.value.get(open.project)).rows.map((p): [string, string, () => void] => [`chip:${p.id}`, `${p.label} · 1 step`, () => load(chipDraft(p, folder))]),
     ['team:opus', 'Opus lead + Opus team · Team Builder', () => openTeam(open.project, folder, 'opus')],
+    ['cos', 'Chief of Staff… · interview, spec, tickets, team', () => openCos(open.project, folder)],
   ];
   const who = (r: Recipient): string => {
     if (r.new) return r.new.isolated ? `a new isolated session (${r.new.isolated.name})` : 'a new Claude tab';

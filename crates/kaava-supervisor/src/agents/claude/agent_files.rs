@@ -31,6 +31,7 @@ use std::{
 
 use kaava_ipc::{
     agent_files::{AGENT_FILES_DIR, AgentFilesRefusal, FileAction},
+    cos::{ArchitectModel, ArchitectPick, CosRole, HEARTBEAT_MINUTES, Leeway, role_text},
     playbooks::{Effort, TeamSpec},
     project_model::DiffLine,
 };
@@ -135,7 +136,8 @@ fn effort_word(e: Option<Effort>) -> Option<&'static str> {
 }
 
 /// One subagent to write: its role, its parent's label, its model and effort, its team's colour,
-/// and (a team lead's) its own subagents' names and labels.
+/// and (a team lead's) its own subagents' names and labels; and its Chief of Staff role and brief
+/// tweak, if it has them.
 struct Agent<'a> {
     name: String,
     label: &'a str,
@@ -145,6 +147,99 @@ struct Agent<'a> {
     effort: Option<Effort>,
     color: &'static str,
     children: Vec<(String, &'a str)>,
+    role: Option<CosRole>,
+    notes: Option<&'a str>,
+}
+
+/// A scout's tools (§4.3): it reads, and writes only the pack (its body says where; the collision
+/// radar's touch index is the check, after the fact: a tool list can't restrict paths).
+pub const SCOUT_TOOLS: &str = "Read, Grep, Glob, Write";
+
+/// `text` with each `{key}` that `value` knows replaced, in one pass: a value's own text is never
+/// read for another placeholder.
+fn fill(text: &str, value: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut rest = text;
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        match tail.find('}').and_then(|end| value(&tail[1..end]).map(|v| (v, end))) {
+            Some((v, end)) => {
+                out.push_str(&v);
+                rest = &tail[end + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A team lead's area, from its label (`Supervisor lead` → `Supervisor`).
+fn area_of(label: &str) -> String {
+    let l = line(label);
+    let cut = l.len().checked_sub(5).filter(|&c| l.is_char_boundary(c) && l[c..].eq_ignore_ascii_case(" lead"));
+    cut.map_or(l.clone(), |c| l[..c].trim().to_owned())
+}
+
+/// The architect's model and effort as its file says them (§2.3a): the team's pick, else Opus at
+/// high; Fable's effort only when one was picked.
+fn architect_of(team: &TeamSpec) -> (&'static str, Option<Effort>) {
+    match team.architect {
+        Some(ArchitectPick { model: ArchitectModel::Fable, effort }) => ("fable", effort),
+        Some(ArchitectPick { model: ArchitectModel::Opus, effort }) => ("opus", Some(effort.unwrap_or(Effort::High))),
+        None => ("opus", Some(Effort::High)),
+    }
+}
+
+/// A role's description (what Claude Code delegates by) for agent `label` in team `team`.
+fn role_description(role: CosRole, label: &str, team: &str) -> String {
+    match role {
+        CosRole::Architect => format!("{label}: the architect of the Kaava team \"{team}\". It writes the spec, the contracts and the ticket briefs, then is done. Use it only for cross-cutting design, real ambiguity or a high blast radius."),
+        CosRole::Scout => format!("{label}: a context scout of the Kaava team \"{team}\". It reads the code and writes only the context pack's named sections. Use it before implementers start, or to refresh a stale section."),
+        CosRole::TeamLead => format!("{label}: a team lead of the Kaava team \"{team}\". It owns its area's tickets and starts its implementers, one per ticket."),
+        CosRole::Implementer => format!("{label}: an implementer of the Kaava team \"{team}\". It implements one ticket, test first, in its own worktree."),
+        CosRole::Merger => format!("{label}: the merger of the Kaava team \"{team}\". It merges one named branch at a time into the integration branch."),
+        CosRole::ReviewerStandards => format!("{label}: the Standards reviewer of the Kaava team \"{team}\". It reviews the integration branch's diff against the repo's documented standards, at the end."),
+        CosRole::ReviewerSpec => format!("{label}: the Spec reviewer of the Kaava team \"{team}\". It reviews the integration branch's diff against the spec and its tickets, at the end."),
+    }
+}
+
+/// Agent `a`'s role body (§4.3, `fixtures/cos_roles.md`), its placeholders filled from the team;
+/// a team lead's implementers by name; its brief tweak last.
+fn role_body(a: &Agent, role: CosRole, team: &TeamSpec) -> String {
+    let cos = team.cos.as_ref();
+    let leeway = role_text(team.leeway.unwrap_or(Leeway::Ask).key()).unwrap_or_default();
+    let folder = cos.map_or_else(|| kaava_ipc::cos::DEFAULT_FOLDER.to_owned(), |c| c.folder.clone());
+    let body = fill(role_text(role.key()).unwrap_or_default(), |k| {
+        Some(match k {
+            "goal" => format!("the goal in {folder}"),
+            "folder" => folder.clone(),
+            "integration" => cos.and_then(|c| c.integration.clone()).unwrap_or_else(|| "the lead's branch".into()),
+            "name" => a.name.clone(),
+            "area" => area_of(a.label),
+            "total" => team.limits.total.to_string(),
+            "parallel" => team.limits.parallel.to_string(),
+            "n" => cos.and_then(|c| c.heartbeat_min).unwrap_or(HEARTBEAT_MINUTES).to_string(),
+            "fixed" => cos.and_then(|c| c.fixed.clone()).unwrap_or_else(|| "main".into()),
+            "leeway" => leeway.to_owned(),
+            _ => return None,
+        })
+    });
+    let mut t = body;
+    t.push('\n');
+    if role == CosRole::TeamLead && !a.children.is_empty() {
+        let list: Vec<String> = a.children.iter().map(|(n, l)| format!("{n} ({})", line(l))).collect();
+        t.push_str(&format!("\nYour implementers: {}. Start each by name, one per ready ticket.\n", list.join(", ")));
+    }
+    if let Some(n) = a.notes.map(str::trim).filter(|n| !n.is_empty()) {
+        let lines: Vec<String> = n.lines().map(|l| format!("- {}", line(l))).filter(|l| l != "- ").collect();
+        t.push_str(&format!("\nAccepted brief tweaks (follow them):\n{}\n", lines.join("\n")));
+    }
+    t
 }
 
 /// The team's files (see the module docs): the definitions in the tree's order, then `.gitignore`.
@@ -171,14 +266,20 @@ pub fn render(team: &TeamSpec, isolate: bool) -> Vec<Wanted> {
         let own = (t > 0 && !n.tab).then(|| name_for(&n.label));
         let children: Vec<String> = n.subagents.iter().map(|s| name_for(s)).collect();
         if let Some(name) = own {
-            agents.push(Agent { name, label: &n.label, parent: &team.lead.label, lead: true, model: n.model.as_deref(), effort: n.effort, color, children: children.iter().cloned().zip(n.subagents.iter().map(String::as_str)).collect() });
+            agents.push(Agent { name, label: &n.label, parent: &team.lead.label, lead: true, model: n.model.as_deref(), effort: n.effort, color, children: children.iter().cloned().zip(n.subagents.iter().map(String::as_str)).collect(), role: n.role, notes: n.notes.as_deref() });
         }
         for (i, name) in children.into_iter().enumerate() {
             // Its own pick first, then the node's defaults for its subagents.
             let p = n.picks.get(i);
-            let model = p.and_then(|p| p.model.as_deref()).or(n.subagent_model.as_deref());
-            let effort = p.and_then(|p| p.effort).or(n.subagent_effort);
-            agents.push(Agent { name, label: &n.subagents[i], parent: &n.label, lead: false, model, effort, color, children: Vec::new() });
+            let role = p.and_then(|p| p.role);
+            let (model, effort) = if role == Some(CosRole::Architect) {
+                // The architect's model is the user's pick (the chip), never its row's.
+                let (m, e) = architect_of(team);
+                (Some(m), e)
+            } else {
+                (p.and_then(|p| p.model.as_deref()).or(n.subagent_model.as_deref()), p.and_then(|p| p.effort).or(n.subagent_effort))
+            };
+            agents.push(Agent { name, label: &n.subagents[i], parent: &n.label, lead: false, model, effort, color, children: Vec::new(), role, notes: p.and_then(|p| p.notes.as_deref()) });
         }
     }
     let total = team.limits.total;
@@ -187,7 +288,9 @@ pub fn render(team: &TeamSpec, isolate: bool) -> Vec<Wanted> {
         .iter()
         .map(|a| {
             let (label, parent, team_name) = (line(a.label), line(a.parent), line(&team.name));
-            let description = if a.lead {
+            let description = if let Some(r) = a.role {
+                role_description(r, a.label, &team.name)
+            } else if a.lead {
                 format!("{}: a team lead in the Kaava team \"{}\", started by {}. Use it for the {} part of the work; it starts its own subagents.", a.label, team.name, a.parent, a.label)
             } else {
                 format!("{}: a subagent of {} in the Kaava team \"{}\". Use it for the {} part of {}'s work.", a.label, a.parent, team.name, a.label, a.parent)
@@ -204,10 +307,18 @@ pub fn render(team: &TeamSpec, isolate: bool) -> Vec<Wanted> {
                 t.push_str(&format!("effort: {e}\n"));
             }
             t.push_str(&format!("color: {}\n", a.color));
-            if isolate {
+            if a.role == Some(CosRole::Scout) {
+                t.push_str(&format!("tools: {SCOUT_TOOLS}\n"));
+            }
+            // An implementer always works in its own worktree (§2.3b); the others as the check asks.
+            if isolate || a.role == Some(CosRole::Implementer) {
                 t.push_str("isolation: worktree\n");
             }
             t.push_str("---\n\n");
+            if let Some(r) = a.role {
+                t.push_str(&role_body(a, r, team));
+                return Wanted { file: format!("{}.md", a.name), agent: Some(a.name.clone()), text: t };
+            }
             if a.lead {
                 t.push_str(&format!("You are {label}, a team lead in the Kaava team \"{team_name}\", started by {parent} as a subagent.\n\n"));
                 if a.children.is_empty() {
@@ -585,8 +696,8 @@ mod tests {
         backend.effort = Some(Effort::High);
         backend.subagent_model = Some("sonnet".into());
         backend.subagent_effort = Some(Effort::Low);
-        backend.picks = vec![SubagentPick { model: Some("haiku".into()), effort: Some(Effort::Xhigh) }];
-        TeamSpec { name: "Shop".into(), lead, teams: vec![backend], limits: TeamLimits { total: 8, parallel: 3 }, agent_files: true, architect: None, leeway: None }
+        backend.picks = vec![SubagentPick { model: Some("haiku".into()), effort: Some(Effort::Xhigh), ..Default::default() }];
+        TeamSpec { name: "Shop".into(), lead, teams: vec![backend], limits: TeamLimits { total: 8, parallel: 3 }, agent_files: true, architect: None, leeway: None, cos: None }
     }
 
     fn known_of(p: &Plan) -> HashMap<String, String> {
@@ -831,7 +942,7 @@ mod tests {
         approve(p.path(), &render(&team(), false), &mut known);
         let mut t = team();
         t.teams[0].subagents = vec!["API".into()];
-        t.teams[0].picks = vec![SubagentPick { model: Some("opus".into()), effort: None }];
+        t.teams[0].picks = vec![SubagentPick { model: Some("opus".into()), effort: None, ..Default::default() }];
         let plan = approve(p.path(), &render(&t, false), &mut known);
         let acts: Vec<(String, FileAction)> = plan.changes.iter().map(|c| (c.file.clone(), c.action)).collect();
         assert_eq!(acts, [("kaava-backend-lead.md".into(), FileAction::Replace), ("kaava-api.md".into(), FileAction::Replace), ("kaava-database.md".into(), FileAction::Remove)]);
@@ -921,5 +1032,147 @@ mod tests {
         forged.changes[0].file = r"..\x.md".into();
         assert_eq!(write_files_approved(&forged, &[], || Ok(())).unwrap_err().0, AgentFilesRefusal::BadTeam);
         assert!(!p.path().join(".claude").exists());
+    }
+
+    // ---- The Chief of Staff's roles (docs/plans/2026-11-28-chief-of-staff-teams.md, §4; CS-B3, CS-B6) ----
+
+    fn role(r: CosRole, model: Option<&str>, effort: Option<Effort>) -> SubagentPick {
+        SubagentPick { model: model.map(str::to_owned), effort, role: Some(r), notes: None }
+    }
+
+    /// A shaped team (§2.3b): the lead's architect, scout, merger and reviewers; one team lead with
+    /// two implementers.
+    fn cos_team() -> TeamSpec {
+        let mut lead = node("Chief of Staff", &["Architect", "Scout 1", "Merger", "Reviewer standards", "Reviewer spec"]);
+        lead.tab = true;
+        lead.subagent_model = Some("opus".into());
+        lead.subagent_effort = Some(Effort::Medium);
+        lead.picks = vec![role(CosRole::Architect, Some("haiku"), Some(Effort::Low)), role(CosRole::Scout, Some("sonnet"), Some(Effort::Low)), role(CosRole::Merger, Some("opus"), Some(Effort::Low)), role(CosRole::ReviewerStandards, None, None), role(CosRole::ReviewerSpec, None, None)];
+        let mut sup = node("Supervisor lead", &["supervisor impl 1", "supervisor impl 2"]);
+        sup.model = Some("opus".into());
+        sup.effort = Some(Effort::High);
+        sup.subagent_model = Some("opus".into());
+        sup.subagent_effort = Some(Effort::Medium);
+        sup.role = Some(CosRole::TeamLead);
+        sup.picks = vec![role(CosRole::Implementer, None, None), role(CosRole::Implementer, None, None)];
+        let cos = kaava_ipc::cos::CosTeam { folder: "docs/cos/offline-reading".into(), integration: Some("worktree-kaava-cos-offline-reading".into()), heartbeat_min: Some(15), fixed: None };
+        TeamSpec { name: "Chief of Staff · offline-reading".into(), lead, teams: vec![sup], limits: TeamLimits { total: 12, parallel: 4 }, agent_files: true, architect: None, leeway: Some(Leeway::Plan), cos: Some(cos) }
+    }
+
+    fn file_of(files: &[Wanted], name: &str) -> String {
+        files.iter().find(|w| w.agent.as_deref() == Some(name)).unwrap_or_else(|| panic!("{name} in {:?}", files.iter().map(|w| &w.file).collect::<Vec<_>>())).text.clone()
+    }
+
+    fn front(text: &str) -> Vec<&str> {
+        text.lines().skip(1).take_while(|l| *l != "---").collect()
+    }
+
+    fn body(text: &str) -> &str {
+        text.split_once("\n---\n").expect("a body after the frontmatter").1
+    }
+
+    /// The architect's file says the user's pick (Opus at high by default, xhigh or max as raised,
+    /// or Fable), never its row's own model: CS-B5's "the architect model not written".
+    #[test]
+    fn the_architects_model_is_the_users_pick_never_its_rows() {
+        let mut t = cos_team();
+        let a = file_of(&render(&t, false), "kaava-architect");
+        assert!(front(&a).contains(&"model: \"opus\"") && front(&a).contains(&"effort: high"), "{a}");
+        assert!(!a.contains("haiku") && !a.contains("effort: low"), "the row's own pick is never written: {a}");
+        t.architect = Some(ArchitectPick { model: ArchitectModel::Opus, effort: Some(Effort::Max) });
+        let a = file_of(&render(&t, false), "kaava-architect");
+        assert!(front(&a).contains(&"model: \"opus\"") && front(&a).contains(&"effort: max"), "{a}");
+        t.architect = Some(ArchitectPick { model: ArchitectModel::Fable, effort: None });
+        let a = file_of(&render(&t, false), "kaava-architect");
+        assert!(front(&a).contains(&"model: \"fable\""), "{a}");
+        assert!(!front(&a).iter().any(|l| l.starts_with("effort:")), "Fable has an effort only when one was picked: {a}");
+        assert!(body(&a).contains("docs/cos/offline-reading/spec.md") && body(&a).contains("contracts.md"), "{a}");
+    }
+
+    /// A scout gets exactly the read-only tools and Write (CS-B5's "a scout with Edit"); an
+    /// implementer always its own worktree, even when the check found no shared tree (CS-B5's "a
+    /// shaped implementer without a worktree"); nobody else gets a tool list.
+    #[test]
+    fn a_scout_reads_and_an_implementer_works_in_its_own_worktree() {
+        let files = render(&cos_team(), false);
+        let s = file_of(&files, "kaava-scout-1");
+        let tools: Vec<&str> = front(&s).into_iter().filter(|l| l.starts_with("tools:")).collect();
+        assert_eq!(tools, ["tools: Read, Grep, Glob, Write"], "{s}");
+        for bad in ["Edit", "Bash", "MultiEdit", "NotebookEdit"] {
+            assert!(!tools[0].contains(bad), "{bad}");
+        }
+        assert!(body(&s).contains("only under docs/cos/context/"), "{s}");
+        for name in ["kaava-supervisor-impl-1", "kaava-supervisor-impl-2"] {
+            let i = file_of(&files, name);
+            assert!(front(&i).contains(&"isolation: worktree"), "{i}");
+            assert!(body(&i).contains("(worktree-kaava-cos-offline-reading)"), "the integration branch filled in: {i}");
+        }
+        for name in ["kaava-architect", "kaava-merger", "kaava-reviewer-standards", "kaava-reviewer-spec", "kaava-supervisor-lead"] {
+            let f = file_of(&files, name);
+            assert!(!front(&f).iter().any(|l| l.starts_with("tools:") || l.starts_with("isolation:")), "{name}: {f}");
+        }
+    }
+
+    /// Each role's body is its fixture text with every placeholder filled (none left), at most
+    /// 2 000 characters, naming no command; a team lead names its implementers.
+    #[test]
+    fn every_role_body_is_the_fixtures_text_filled_in() {
+        let files = render(&cos_team(), false);
+        let known = ["{goal}", "{folder}", "{integration}", "{name}", "{area}", "{total}", "{parallel}", "{n}", "{fixed}", "{leeway}"];
+        for (name, role) in [("kaava-architect", CosRole::Architect), ("kaava-scout-1", CosRole::Scout), ("kaava-merger", CosRole::Merger), ("kaava-reviewer-standards", CosRole::ReviewerStandards), ("kaava-reviewer-spec", CosRole::ReviewerSpec), ("kaava-supervisor-lead", CosRole::TeamLead), ("kaava-supervisor-impl-1", CosRole::Implementer)] {
+            let b = body(&file_of(&files, name)).trim().to_owned();
+            assert!(known.iter().all(|k| !b.contains(k)), "{name}: a placeholder left: {b}");
+            assert!(b.chars().count() <= kaava_ipc::cos::MAX_ROLE_BODY, "{name}: {} characters", b.chars().count());
+            assert!(!b.contains("/model") && !b.contains("/effort"), "{name}");
+            // The fixture's first line, filled in, starts the body.
+            let first = role_text(role.key()).unwrap().lines().next().unwrap();
+            let head = first.split('{').next().unwrap();
+            assert!(b.starts_with(head), "{name}: {b}");
+        }
+        let lead = body(&file_of(&files, "kaava-supervisor-lead")).trim().to_owned();
+        assert!(lead.starts_with("You are the team lead for the Supervisor area, kaava-supervisor-lead."), "{lead}");
+        assert!(lead.contains("docs/cos/offline-reading/reports/kaava-supervisor-lead.jsonl") && lead.contains("every 15 minutes") && lead.contains("within 12 agents out and 4 at once"), "{lead}");
+        assert!(lead.contains("Your implementers: kaava-supervisor-impl-1 (supervisor impl 1), kaava-supervisor-impl-2 (supervisor impl 2)."), "{lead}");
+        let rv = body(&file_of(&files, "kaava-reviewer-spec")).to_owned();
+        assert!(rv.contains("git diff main...HEAD") && rv.contains("docs/cos/offline-reading/reviews/spec.md"), "{rv}");
+        // The goal's own words are never in a file Kaava writes (CS12): only its folder.
+        assert!(!files.iter().any(|w| w.text.contains("{goal}")));
+    }
+
+    /// CS13: each leeway level renders exactly its own section into the architect's and each team
+    /// lead's body, and only theirs; no level set reads as Ask (a project's first run).
+    #[test]
+    fn each_leeway_level_is_written_into_the_briefs_that_decide() {
+        let mut t = cos_team();
+        for (level, key) in [(Some(Leeway::Ask), "leeway: ask"), (Some(Leeway::Plan), "leeway: plan"), (Some(Leeway::Goal), "leeway: goal"), (None, "leeway: ask")] {
+            t.leeway = level;
+            let files = render(&t, false);
+            let want = role_text(key).unwrap();
+            for name in ["kaava-architect", "kaava-supervisor-lead"] {
+                let b = file_of(&files, name);
+                assert!(b.contains(want), "{name} at {level:?}: {b}");
+                for other in ["leeway: ask", "leeway: plan", "leeway: goal"].into_iter().filter(|k| *k != key) {
+                    assert!(!b.contains(role_text(other).unwrap()), "{name} at {level:?} also says {other}");
+                }
+            }
+            for name in ["kaava-scout-1", "kaava-merger", "kaava-supervisor-impl-1"] {
+                assert!(!file_of(&files, name).contains("Leeway is"), "{name}: no level of its own");
+            }
+        }
+    }
+
+    /// An accepted brief tweak is its role body's addendum, one line each, after the body; a node
+    /// or subagent without a role keeps today's generic body.
+    #[test]
+    fn a_brief_tweak_is_an_addendum_and_no_role_keeps_the_generic_body() {
+        let mut t = cos_team();
+        t.teams[0].picks[0].notes = Some("Run the crate's tests, not the workspace's.\nKeep commits small.".into());
+        let i = file_of(&render(&t, false), "kaava-supervisor-impl-1");
+        assert!(i.ends_with("\nAccepted brief tweaks (follow them):\n- Run the crate's tests, not the workspace's.\n- Keep commits small.\n"), "{i}");
+        assert!(!file_of(&render(&t, false), "kaava-supervisor-impl-2").contains("Accepted brief tweaks"));
+        t.teams[0].picks[1].role = None;
+        let plain = file_of(&render(&t, false), "kaava-supervisor-impl-2");
+        assert!(plain.contains("You are supervisor impl 2, a subagent in the Kaava team"), "{plain}");
+        assert!(!front(&plain).contains(&"isolation: worktree"), "a subagent with no role: as the check asks");
     }
 }

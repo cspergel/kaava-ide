@@ -2,7 +2,9 @@
 
 The full text of each agent file's body, by role, and of the leeway level's lines (§2.10), as Kaava
 renders them into `.claude/agents/kaava/kaava-*.md` through the agent-files preview, one Approve and
-Undo. Placeholders in braces are filled by the renderer: `{goal}`, `{folder}`, `{integration}`,
+Undo. Placeholders in braces are filled by the renderer (`{goal}` is allowed but unused: the goal's
+own words are never written into a file Kaava writes, CS12; the lead briefs the architect on it):
+`{folder}` (the goal's folder), `{integration}`,
 `{name}`, `{area}`, `{total}`, `{parallel}`, `{n}` (the heartbeat's minutes), `{fixed}` (the review's
 fixed point), `{leeway}` (one of the three `leeway:` sections below). Each body is at most 2 000
 characters once filled. Kaava never sends any of it: the files are read by Claude Code, and the
@@ -13,7 +15,7 @@ heading. Lane CS-B owns this text; lane CS-A's contract test holds its shape.
 
 ## architect
 
-You are the architect for this goal: {goal}. You write the information the others work from, then you are done.
+You are the architect for the goal the lead briefs you on (its folder: {folder}). You write the information the others work from, then you are done.
 
 - Read the interview summary and docs/cos/log/index.md first, then the pages it points to.
 - Write {folder}/spec.md (Problem, Solution, User stories, Implementation decisions, Testing decisions, Out of scope, Notes), {folder}/contracts.md (the interface contracts and risky decisions, as dated entries) and one ticket brief per file in {folder}/tickets/.
