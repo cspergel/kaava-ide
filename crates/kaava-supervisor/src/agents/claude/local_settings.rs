@@ -48,13 +48,27 @@ pub struct Plan {
     pub old_value: Option<String>,
     pub new_value: Option<String>,
     pub diff: Vec<DiffLine>,
+    /// The file is deleted instead ([`plan_undo`] only: the undo of the write that created it,
+    /// which leaves it holding only `{}`).
+    pub remove: bool,
 }
 
 impl Plan {
     /// Whether it would change nothing.
     pub fn unchanged(&self) -> bool {
-        self.before.as_deref() == Some(self.after.as_slice()) || (self.before.is_none() && self.new_value.is_none())
+        !self.remove && (self.before.as_deref() == Some(self.after.as_slice()) || (self.before.is_none() && self.new_value.is_none()))
     }
+}
+
+/// A recorded write, as an undo needs it (`state::project_models`): the file's bytes before it
+/// (`None`: there was no file) and right after it, the key's value it wrote (JSON text), and
+/// whether that write created the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded {
+    pub before: Option<Vec<u8>>,
+    pub after: Vec<u8>,
+    pub after_value: Option<String>,
+    pub created: bool,
 }
 
 /// Claude's own folders a project-local file must never be in: the user's `~/.claude`, and any
@@ -366,7 +380,52 @@ pub fn plan(project: &Path, key: &str, value: Option<&str>, homes: &[PathBuf]) -
     }
     let mut after = bom.to_vec();
     after.extend_from_slice(after_text.as_bytes());
-    Ok(Plan { project: project.to_path_buf(), file, key: key.into(), diff: diff(&text, &after_text), before, after, old_value, new_value })
+    Ok(Plan { project: project.to_path_buf(), file, key: key.into(), diff: diff(&text, &after_text), before, after, old_value, new_value, remove: false })
+}
+
+/// The file's text (without a byte order mark), lossy: for a diff only.
+fn shown_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(split_bom(bytes).0).into_owned()
+}
+
+/// Key `key` of the JSON object in `bytes`, as JSON text (`None`: absent, or not an object).
+fn value_in(bytes: &[u8], key: &str) -> Option<Value> {
+    serde_json::from_slice::<Value>(split_bom(bytes).0).ok()?.get(key).cloned()
+}
+
+/// The exact change undoing the recorded write `rec` would make to the project's
+/// `.claude/settings.local.json` (reads only; [`write_approved`] writes it, as any plan):
+/// - **The file existed before:** it goes back to exactly its bytes from before, and only if it is
+///   still byte for byte what that write left. Changed since: refused, and left as it is.
+/// - **That write created it:** only `key` is removed (the file may have gained other keys since),
+///   and only while `key` still holds the value that write gave it. If the file then holds only
+///   `{}`, the plan deletes it ([`Plan::remove`]): Kaava made it, its record says so.
+pub fn plan_undo(project: &Path, key: &str, rec: &Recorded, homes: &[PathBuf]) -> Result<Plan, Refused> {
+    let file = locate(project, homes)?;
+    let now = read_now(&file)?;
+    let changed = || (ProjectModelRefusal::Stale, format!("{} changed since Kaava's change, so it can't be undone: Kaava leaves it as it is", file.display()));
+    if !rec.created {
+        let Some(before) = &rec.before else { return Err((ProjectModelRefusal::Stale, "that change's record doesn't keep the file it changed".into())) };
+        if now.as_deref() != Some(rec.after.as_slice()) {
+            return Err(changed());
+        }
+        let old_value = value_in(&rec.after, key).map(|v| v.to_string());
+        let new_value = value_in(before, key).map(|v| v.to_string());
+        let diff = diff(&shown_text(&rec.after), &shown_text(before));
+        return Ok(Plan { project: project.to_path_buf(), file, key: key.into(), before: now, after: before.clone(), old_value, new_value, diff, remove: false });
+    }
+    let Some(bytes) = &now else { return Err(changed()) };
+    let wrote = rec.after_value.as_deref().and_then(|v| serde_json::from_str::<Value>(v).ok());
+    if wrote.is_none() || value_in(bytes, key) != wrote {
+        return Err(changed());
+    }
+    let mut p = plan(project, key, None, homes)?;
+    let left: Option<Value> = serde_json::from_slice(split_bom(&p.after).0).ok();
+    if left.as_ref().and_then(Value::as_object).is_some_and(serde_json::Map::is_empty) {
+        p.remove = true;
+        p.diff = diff(&shown_text(bytes), "");
+    }
+    Ok(p)
 }
 
 /// Writes the approved `plan`: only if the file is still exactly as the plan read it (and still
@@ -385,6 +444,11 @@ pub fn write_approved(plan: &Plan, homes: &[PathBuf]) -> Result<bool, Refused> {
         return Ok(false);
     }
     let failed = |e: io::Error| (ProjectModelRefusal::WriteFailed, format!("{} wasn't written: {e}", file.display()));
+    if plan.remove {
+        // An undo of the write that made it (`plan_undo`): the file only, never its folder.
+        fs::remove_file(&file).map_err(failed)?;
+        return Ok(true);
+    }
     let dir = file.parent().expect("in .claude");
     if !dir.exists() {
         fs::create_dir(dir).map_err(failed)?;
@@ -446,6 +510,113 @@ mod tests {
         assert_eq!(after(p.path(), None), "{}");
         put(p.path(), b"{}");
         assert_eq!(after(p.path(), Some("low")), "{\n  \"effortLevel\": \"low\"\n}");
+    }
+
+    /// An approved write, made, and recorded as `state::project_models` records it.
+    fn approve(p: &Path, value: Option<&str>) -> Recorded {
+        let plan = plan(p, "effortLevel", value, &[]).unwrap();
+        assert!(write_approved(&plan, &[]).unwrap());
+        Recorded { created: plan.before.is_none(), before: plan.before, after: plan.after, after_value: plan.new_value }
+    }
+
+    fn undone(p: &Path, rec: &Recorded) -> Plan {
+        let plan = plan_undo(p, "effortLevel", rec, &[]).unwrap();
+        assert!(write_approved(&plan, &[]).unwrap(), "written");
+        plan
+    }
+
+    /// Undo puts back exactly the bytes from before, not an edit that reads the same: `{ }` stays
+    /// `{ }` (removing the member again would give `{}`), a byte order mark, CRLF and a tight
+    /// separator come back as they were. The plan writes nothing until approved.
+    #[test]
+    fn an_undo_restores_the_files_exact_bytes_from_before() {
+        let p = project();
+        for before in [&b"{ }"[..], b"\xef\xbb\xbf{\r\n\t\"model\":\"opus\",\r\n\t\"effortLevel\":\"low\"\r\n}", br#"{"a":1}"#, b"{\n  \"effortLevel\": \"high\",\n  \"env\": {}\n}\n"] {
+            let f = put(p.path(), before);
+            let rec = approve(p.path(), Some("xhigh"));
+            assert!(!rec.created);
+            let plan = plan_undo(p.path(), "effortLevel", &rec, &[]).unwrap();
+            assert_eq!(fs::read(&f).unwrap(), rec.after, "a plan writes nothing");
+            assert_eq!((plan.after.as_slice(), plan.remove, plan.old_value.as_deref()), (before, false, Some("\"xhigh\"")));
+            assert!(plan.diff.iter().any(|l| l.op == "-" && l.text.contains("xhigh")), "{:?}", plan.diff);
+            assert!(write_approved(&plan, &[]).unwrap());
+            assert_eq!(fs::read(&f).unwrap(), before, "exactly the bytes from before");
+        }
+    }
+
+    /// Changed since Kaava's write, even by whitespace alone: refused, left as it is. And changed
+    /// between the undo's preview and its approval: refused too, theirs kept.
+    #[test]
+    fn an_undo_is_refused_once_the_file_changed_since() {
+        let p = project();
+        let f = put(p.path(), b"{\"effortLevel\": \"low\"}");
+        let rec = approve(p.path(), Some("high"));
+        for theirs in [&b"{\"effortLevel\": \"high\", \"model\": \"opus\"}"[..], b"{\"effortLevel\":  \"high\"}", b"{\"effortLevel\": \"high\"}\n"] {
+            fs::write(&f, theirs).unwrap();
+            let (reason, message) = plan_undo(p.path(), "effortLevel", &rec, &[]).unwrap_err();
+            assert_eq!(reason, ProjectModelRefusal::Stale, "{message}");
+            assert!(message.contains("changed since"), "{message}");
+            assert_eq!(fs::read(&f).unwrap(), theirs);
+        }
+        fs::remove_file(&f).unwrap();
+        assert_eq!(plan_undo(p.path(), "effortLevel", &rec, &[]).unwrap_err().0, ProjectModelRefusal::Stale, "deleted since");
+        // As Kaava left it: the undo is planned; then changed before it is approved.
+        fs::write(&f, &rec.after).unwrap();
+        let plan = plan_undo(p.path(), "effortLevel", &rec, &[]).unwrap();
+        fs::write(&f, b"{}").unwrap();
+        assert_eq!(write_approved(&plan, &[]).unwrap_err().0, ProjectModelRefusal::Stale);
+        assert_eq!(fs::read(&f).unwrap(), b"{}");
+        // A record that says the file was there but kept no bytes of it: refused.
+        let broken = Recorded { before: None, created: false, ..rec };
+        assert_eq!(plan_undo(p.path(), "effortLevel", &broken, &[]).unwrap_err().0, ProjectModelRefusal::Stale);
+    }
+
+    /// The write that created the file: undo removes only its key. Nothing else in it: the file is
+    /// deleted (its folder kept). Keys added since: they stay, and so does the file. Its key
+    /// changed since: refused.
+    #[test]
+    fn undoing_the_write_that_created_the_file_removes_only_its_key_and_then_an_empty_file() {
+        let p = project();
+        let f = p.path().join(".claude").join(FILE);
+        let rec = approve(p.path(), Some("high"));
+        assert!(rec.created && rec.before.is_none());
+        let plan = plan_undo(p.path(), "effortLevel", &rec, &[]).unwrap();
+        assert!(plan.remove && !plan.unchanged());
+        assert_eq!(plan.diff.iter().map(|l| format!("{}{}", l.op, l.text)).collect::<Vec<_>>(), ["-{", "-  \"effortLevel\": \"high\"", "-}"]);
+        assert!(f.exists(), "a plan writes nothing");
+        assert!(write_approved(&plan, &[]).unwrap());
+        assert!(!f.exists(), "Kaava made it, and it would hold only {{}}: deleted");
+        assert!(p.path().join(".claude").is_dir(), "the folder is kept");
+        // Another key added since: only Kaava's goes, the file stays.
+        let rec = approve(p.path(), Some("high"));
+        fs::write(&f, b"{\n  \"effortLevel\": \"high\",\n  \"model\": \"opus\"\n}\n").unwrap();
+        let plan = undone(p.path(), &rec);
+        assert!(!plan.remove);
+        assert_eq!(fs::read(&f).unwrap(), b"{\n  \"model\": \"opus\"\n}\n");
+        // Its key changed since (or gone): refused, left as it is.
+        fs::remove_file(&f).unwrap();
+        let rec = approve(p.path(), Some("high"));
+        for theirs in [&b"{\"effortLevel\": \"low\"}"[..], b"{\"model\": \"opus\"}"] {
+            fs::write(&f, theirs).unwrap();
+            assert_eq!(plan_undo(p.path(), "effortLevel", &rec, &[]).unwrap_err().0, ProjectModelRefusal::Stale);
+            assert_eq!(fs::read(&f).unwrap(), theirs);
+        }
+    }
+
+    /// A file that held only `{}` before Kaava's write is not Kaava's: undo puts `{}` back and
+    /// keeps the file, though it holds nothing.
+    #[test]
+    fn a_file_kaava_did_not_create_is_never_deleted() {
+        let p = project();
+        let f = put(p.path(), b"{}");
+        let rec = approve(p.path(), Some("low"));
+        let plan = undone(p.path(), &rec);
+        assert!(!plan.remove);
+        assert_eq!(fs::read(&f).unwrap(), b"{}", "kept, as it was");
+        // The same file as if Kaava had created it: deleted. The record alone decides.
+        fs::write(&f, &rec.after).unwrap();
+        undone(p.path(), &Recorded { created: true, before: None, ..rec });
+        assert!(!f.exists());
     }
 
     /// A file that doesn't exist: made with the one key; removing from none changes nothing.

@@ -1,10 +1,14 @@
-/* A project's Model and Effort (ui/ProjectModel.tsx, its own chunk): the menu's own classes, a
-   few rows of fields, and the approval's diff. Tokens only. */
-.pmodel { width: 520px; max-height: 80vh; overflow-y: auto; }
+/* A project's Model and Effort (ui/ProjectModel.tsx, its own chunk): a compact picker in the menu's
+   own classes, the effort's Fixed / Adjustable / Unset beside it, and the approval's diff right
+   under it. Tokens only. */
+.pmodel { width: 400px; max-height: 80vh; overflow-y: auto; }
 .pmodel .pf-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-3); padding: var(--k-space-2) var(--k-space-5); }
 .pmodel .pf-row select, .pmodel .pf-row input { flex: 1 1 auto; min-width: 0; }
-.pmodel .pm-how { display: flex; flex-direction: column; gap: var(--k-space-2); margin: 0; padding: var(--k-space-2) var(--k-space-5); border: 0; }
+.pmodel .pm-how { display: inline-flex; gap: var(--k-space-1); }
+.pmodel .pm-how .btn { height: 26px; padding: 0 var(--k-space-3); font-size: var(--k-fs-xs); }
 .pmodel .pm-warn { color: var(--k-text-primary); font-weight: 600; }
+.pmodel .pm-last { padding: 0; }
+.pmodel .pm-approve { margin: var(--k-space-2) var(--k-space-3); border-top: 1px solid var(--k-border-default); }
 .pmodel code { font-family: var(--k-font-mono); overflow-wrap: anywhere; }
 .pmodel .pm-diff {
   margin: var(--k-space-2) var(--k-space-5); padding: var(--k-space-3); overflow-x: auto;

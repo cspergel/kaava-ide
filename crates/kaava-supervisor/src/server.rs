@@ -913,7 +913,12 @@ impl Conn {
             // which only a token from a preview the user was shown can make.
             ClientMsg::ProjectModels { project } => self.profiles_reply(move |store, _| Ok(vec![crate::project_model::reply(store, project.as_deref())?]))?,
             ClientMsg::ProjectModelSet { project, model, effort } => self.profiles_reply(move |store, _| crate::project_model::set(store, project, model, effort))?,
-            ClientMsg::ClaudeSettingPreview { project, key, value } => self.profiles_reply(move |_, _| Ok(vec![crate::project_model::preview(project, key, value)]))?,
+            ClientMsg::ClaudeSettingPreview { project, key, value, undo } => self.profiles_reply(move |store, _| {
+                Ok(vec![match undo {
+                    Some(id) => crate::project_model::undo_preview(store, project, key, value, id)?,
+                    None => crate::project_model::preview(project, key, value),
+                }])
+            })?,
             ClientMsg::ClaudeSettingWrite { token } => self.profiles_reply(move |store, _| crate::project_model::write(store, &token))?,
             ClientMsg::List => {
                 let sessions = if self.state_client { manager.list_with_restored() } else { manager.list() };

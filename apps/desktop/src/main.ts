@@ -1931,6 +1931,8 @@ function onServer(m: ServerMsg): void {
       features = m.features ?? [];
       profilesLink.on = features.includes(FEATURE_PROFILES);
       modelLink.on = features.includes(FEATURE_PROJECT_MODEL);
+      // The chips' words (each project's model and effort): every project with a setting.
+      if (modelLink.on) send({ type: 'project_models' } as unknown as ClientMsg);
       offered.value = [];
       if (features.includes('agents')) send({ type: 'agents' });
       pushLink.on = features.includes('push');

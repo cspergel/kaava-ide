@@ -8,6 +8,7 @@ import type { Actions, Store } from '../state/store';
 import { Icon } from './icons';
 import { rectOf } from './Popover';
 import { ProjectRow } from './ProjectRow';
+import { ModelChip } from './ModelChip';
 import { Part, bindersChunk } from '../binders/lazy';
 
 
@@ -40,6 +41,8 @@ export function Sidebar({ store, actions }: { store: Store; actions: Actions }):
         {store.projects.value.map((p) => (
           <li key={p.key}>
             <ProjectRow project={p} view={rows.get(p.key)} current={p.key === current} collapsed={collapsed} onOpen={() => actions.openProject(p.key)} folders={b?.folders.get(p.key)} />
+            {/* Its model and effort, beside the row (never inside its button): a click opens the picker. */}
+            {!collapsed && <ModelChip store={store} folder={p.folder} at="row" />}
             {/* The chevron only when something is under the row (PB9); its lines when expanded. */}
             {b?.nested(p.key) && !collapsed && (
               <>

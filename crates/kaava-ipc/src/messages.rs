@@ -709,11 +709,18 @@ pub enum ClientMsg {
     /// Optional: the exact change setting `key` to `value` (absent: removing it) would make to the
     /// project's `.claude/settings.local.json`. Nothing is written. Answered by
     /// [`ServerMsg::ClaudeSettingPreview`], or `project_model_refused`.
+    ///
+    /// With `undo`, the id of the last write Kaava made to that file (one its record says can be
+    /// undone), the change is that write's undoing instead, and `value` must be absent: the file's
+    /// bytes from before it, exactly; or, for a file that write created, the key removed, and the
+    /// file deleted if then it holds only `{}`. Approved and written as any other preview.
     ClaudeSettingPreview {
         project: String,
         key: crate::project_model::ClaudeSettingKey,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        undo: Option<i64>,
     },
     /// Optional: the user approved the preview `token` names: written exactly as shown, if the
     /// file is still as it was read. Answered by [`ServerMsg::ClaudeSettingWritten`] then

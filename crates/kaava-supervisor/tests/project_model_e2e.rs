@@ -182,7 +182,7 @@ async fn set(c: &mut Client, project: &Path, model: Option<&str>, effort: Option
 }
 
 async fn preview(c: &mut Client, project: &Path, value: Option<&str>) -> Result<SettingPreview, (ProjectModelRefusal, String)> {
-    c.send(&ClientMsg::ClaudeSettingPreview { project: s(project), key: ClaudeSettingKey::EffortLevel, value: value.map(str::to_owned) }).await;
+    c.send(&ClientMsg::ClaudeSettingPreview { project: s(project), key: ClaudeSettingKey::EffortLevel, value: value.map(str::to_owned), undo: None }).await;
     match c.expect(|m| matches!(m, ServerMsg::ClaudeSettingPreview { .. } | ServerMsg::ProjectModelRefused { .. })).await {
         ServerMsg::ClaudeSettingPreview { preview } => Ok(preview),
         ServerMsg::ProjectModelRefused { reason, message } => Err((reason, message)),
@@ -326,5 +326,97 @@ async fn only_an_approved_preview_writes_the_projects_local_settings_and_never_a
     assert_eq!(reason, ProjectModelRefusal::NotProjectLocal);
     assert!(!w.claude.join("settings.local.json").exists());
     assert_eq!(std::fs::read(w.claude.join("settings.json")).unwrap(), b"{\"model\": \"haiku\"}");
+    w.stop(child);
+}
+
+async fn undo_preview(c: &mut Client, project: &Path, id: i64) -> Result<SettingPreview, (ProjectModelRefusal, String)> {
+    c.send(&ClientMsg::ClaudeSettingPreview { project: s(project), key: ClaudeSettingKey::EffortLevel, value: None, undo: Some(id) }).await;
+    match c.expect(|m| matches!(m, ServerMsg::ClaudeSettingPreview { .. } | ServerMsg::ProjectModelRefused { .. })).await {
+        ServerMsg::ClaudeSettingPreview { preview } => Ok(preview),
+        ServerMsg::ProjectModelRefused { reason, message } => Err((reason, message)),
+        _ => unreachable!(),
+    }
+}
+
+/// The write's record, and whether the `project_models` after it lists it as undoable.
+async fn approved(c: &mut Client, token: &str) -> (kaava_ipc::project_model::SettingWrite, bool) {
+    let ServerMsg::ClaudeSettingWritten { write } = approve(c, token).await else { panic!("not written") };
+    let ServerMsg::ProjectModels { writes, .. } = c.expect(|m| matches!(m, ServerMsg::ProjectModels { .. })).await else { unreachable!() };
+    let undoable = writes.iter().find(|w| w.id == write.id).expect("listed").undoable;
+    (write, undoable)
+}
+
+/// "Undo last change", live: a preview, then Approve with its token, as any change. The file goes
+/// back to exactly its bytes from before; a file the write created is deleted; a file changed
+/// since is refused and left as it is; an undo is not undone, and an earlier change can't be.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_last_change_restores_the_exact_bytes_only_with_approval() {
+    let w = World::new();
+    let _stop = StopOnDrop(w.state.clone());
+    let (child, ep) = w.start();
+    let mut c = connect(&ep).await;
+
+    // A file that was there, in a spacing Kaava's own edit would not give back.
+    let kept = w.work.join("kept");
+    let local = kept.join(".claude").join("settings.local.json");
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    let before = b"{ \"permissions\" :{ \"allow\": [] } }".to_vec();
+    std::fs::write(&local, &before).unwrap();
+    let p = preview(&mut c, &kept, Some("high")).await.unwrap();
+    let (first, undoable) = approved(&mut c, &p.token).await;
+    assert!(undoable, "the last change can be undone");
+    let p = preview(&mut c, &kept, Some("low")).await.unwrap();
+    let (second, _) = approved(&mut c, &p.token).await;
+    let after = std::fs::read(&local).unwrap();
+    // Only the last change: the first can't be undone now.
+    let (reason, message) = undo_preview(&mut c, &kept, first.id).await.unwrap_err();
+    assert_eq!(reason, ProjectModelRefusal::Stale, "{message}");
+    assert!(message.contains("only the last change"), "{message}");
+    // The undo's preview writes nothing, says what it undoes, and needs its own token.
+    let u = undo_preview(&mut c, &kept, second.id).await.unwrap();
+    assert_eq!((u.undo, u.removes, u.creates), (Some(second.id), false, false));
+    assert!(u.diff.iter().any(|l| l.op == "-" && l.text.contains("\"low\"")) && u.diff.iter().any(|l| l.op == "+" && l.text.contains("\"high\"")), "{:?}", u.diff);
+    assert_eq!(std::fs::read(&local).unwrap(), after, "a preview writes nothing");
+    assert!(matches!(approve(&mut c, &format!("{}x", u.token)).await, ServerMsg::ProjectModelRefused { reason: ProjectModelRefusal::Stale, .. }));
+    assert_eq!(std::fs::read(&local).unwrap(), after);
+    let (undone, undoable) = approved(&mut c, &u.token).await;
+    assert_eq!((undone.undoes, undone.before.as_deref(), undone.after.as_deref(), undoable), (Some(second.id), Some("\"low\""), Some("\"high\""), false));
+    // The undo is the last change now: neither it nor the one it undid is undone again.
+    assert_eq!(undo_preview(&mut c, &kept, undone.id).await.unwrap_err().0, ProjectModelRefusal::Stale);
+    assert_eq!(undo_preview(&mut c, &kept, second.id).await.unwrap_err().0, ProjectModelRefusal::Stale);
+    // Its token is spent.
+    assert!(matches!(approve(&mut c, &u.token).await, ServerMsg::ProjectModelRefused { reason: ProjectModelRefusal::Stale, .. }));
+    // A new change, undone: exactly the bytes the user had.
+    std::fs::write(&local, &before).unwrap();
+    let p = preview(&mut c, &kept, Some("medium")).await.unwrap();
+    let (third, _) = approved(&mut c, &p.token).await;
+    let u = undo_preview(&mut c, &kept, third.id).await.unwrap();
+    approved(&mut c, &u.token).await;
+    assert_eq!(std::fs::read(&local).unwrap(), before, "exactly the bytes from before");
+
+    // Changed since: refused, left as it is.
+    let p = preview(&mut c, &kept, Some("xhigh")).await.unwrap();
+    let (fourth, _) = approved(&mut c, &p.token).await;
+    let theirs = b"{ \"permissions\" :{ \"allow\": [\"Bash(ls)\"] }, \"effortLevel\": \"xhigh\" }";
+    std::fs::write(&local, theirs).unwrap();
+    let (reason, message) = undo_preview(&mut c, &kept, fourth.id).await.unwrap_err();
+    assert_eq!(reason, ProjectModelRefusal::Stale);
+    assert!(message.contains("changed since"), "{message}");
+    assert_eq!(std::fs::read(&local).unwrap(), theirs);
+
+    // A file Kaava created: the undo deletes it (its folder stays), after Approve only.
+    let fresh = w.work.join("fresh");
+    std::fs::create_dir_all(&fresh).unwrap();
+    let made = fresh.join(".claude").join("settings.local.json");
+    let p = preview(&mut c, &fresh, Some("high")).await.unwrap();
+    assert!(p.creates);
+    let (write, _) = approved(&mut c, &p.token).await;
+    // Another project's change is not this one's to undo.
+    assert_eq!(undo_preview(&mut c, &kept, write.id).await.unwrap_err().0, ProjectModelRefusal::Stale);
+    let u = undo_preview(&mut c, &fresh, write.id).await.unwrap();
+    assert!(u.removes, "Kaava made it, and it would hold only {{}}");
+    assert!(made.exists(), "a preview deletes nothing");
+    approved(&mut c, &u.token).await;
+    assert!(!made.exists() && fresh.join(".claude").is_dir());
     w.stop(child);
 }
