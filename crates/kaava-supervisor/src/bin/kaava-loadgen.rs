@@ -41,6 +41,16 @@
 //!   [--turn-every S]                           the review load (gate V1): a turn ends every S seconds (S ≥ 6):
 //!                                              its last 3 s idle (the `✳` title, the cursor shown, the pid
 //!                                              file `idle`, an end_turn record), then a prompt and work again
+//!   [--idle-after S]                           the idle loads (gates X2, C13; V6's fixture): works S seconds
+//!                                              (with --collide, after its first pass), then ends its turn
+//!                                              (the `✳` title, the cursor shown, the pid file `idle`, an
+//!                                              end_turn record) and stays at its prompt: nothing more on the
+//!                                              terminal or on disk. No subagents and no build storm, so
+//!                                              nothing of it changes while it waits
+//!   [--prefill-mib N]                          V6's fixture: before its first call, its transcript is filled
+//!                                              to N MiB (tool calls and their answers, each Edit naming one
+//!                                              of 200 files, src\d<0|1>\f<k>.rs under its folder, the
+//!                                              files review_load.py leaves dirty; nothing is written to them)
 //!                                              A copy started bare (below) takes these from a sidecar
 //!                                              <exe>.args
 //! kaava-loadgen light [secs] [--seed N]        status redraw once a second plus a line every 10 s
@@ -155,11 +165,13 @@ struct Gen {
     tokens: u64,
     /// `--turn-every`, in frames.
     turn_frames: Option<u64>,
+    /// `--idle-after`, in frames: the frame that ends the one turn.
+    idle_from: Option<u64>,
 }
 
 impl Gen {
     fn new(mode: Mode, seed: u64) -> Self {
-        Self { mode, rng: SplitMix64(seed), frame: 0, tokens: 0, turn_frames: None }
+        Self { mode, rng: SplitMix64(seed), frame: 0, tokens: 0, turn_frames: None, idle_from: None }
     }
 
     /// With a turn ending every `secs` seconds (claude-transcripts' `--turn-every`).
@@ -168,10 +180,29 @@ impl Gen {
         self
     }
 
+    /// With its one turn ending at `secs` seconds (claude-transcripts' `--idle-after`).
+    fn with_idle_after(mut self, secs: Option<u64>) -> Self {
+        self.idle_from = secs.map(|s| s * FRAMES_A_SECOND);
+        self
+    }
+
+    /// Past the end of its one turn (`--idle-after`): it draws nothing more.
+    fn parked(&self) -> bool {
+        self.idle_from.is_some_and(|f| self.frame > f)
+    }
+
     /// Appends the next frame's bytes to `buf`.
     fn next_frame(&mut self, buf: &mut Vec<u8>) {
         let i = self.frame;
         self.frame += 1;
+        if let Some(f) = self.idle_from
+            && i >= f
+        {
+            if i == f {
+                let _ = write!(buf, "\x1b]0;✳ Working on the load\x07\r\x1b[2K\x1b[38;2;152;195;121m●\x1b[0m Done.\r\n\x1b[?25h");
+            }
+            return;
+        }
         // A turn's idle end: Claude Code's idle title and the cursor shown, once; then nothing until
         // the next turn's first frame (a multiple of 12: its spinner title comes with it).
         match turn_idle(i, self.turn_frames) {
@@ -264,6 +295,10 @@ struct Load {
     usage: bool,
     /// `--turn-every S`: a turn ends every S seconds.
     turn_every: Option<u64>,
+    /// `--idle-after S`: the turn ends at S seconds, and the stand-in waits at its prompt from then on.
+    idle_after: Option<u64>,
+    /// `--prefill-mib N`: the transcript filled to N MiB before the first call.
+    prefill_mib: Option<u64>,
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -285,6 +320,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--collide" => load.collide = Some(u32::try_from(num("--collide", it.next())?).map_err(|_| "bad --collide".to_string())?),
             "--usage" => load.usage = true,
             "--turn-every" => load.turn_every = Some(num("--turn-every", it.next())?),
+            "--idle-after" => load.idle_after = Some(num("--idle-after", it.next())?),
+            "--prefill-mib" => load.prefill_mib = Some(num("--prefill-mib", it.next())?),
             _ if mode.is_none() => mode = Some(Mode::parse(a).ok_or_else(|| format!("unknown mode {a:?}"))?),
             _ if limit.is_none() => limit = Some(Duration::from_secs(a.parse().map_err(|_| format!("bad secs {a:?}"))?)),
             _ => return Err(format!("unexpected argument {a:?}")),
@@ -301,7 +338,13 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         return Err("--burst-kib needs --kibps (an unpaced flood is all burst)".into());
     }
     if load != Load::default() && mode != Mode::ClaudeTranscripts {
-        return Err("--collide, --usage and --turn-every apply to claude-transcripts only".into());
+        return Err("--collide, --usage, --turn-every, --idle-after and --prefill-mib apply to claude-transcripts only".into());
+    }
+    if load.idle_after.is_some() && load.turn_every.is_some() {
+        return Err("--idle-after and --turn-every don't go together (one turn, or many)".into());
+    }
+    if load.prefill_mib.is_some_and(|n| n == 0 || n > transcripts::PREFILL_MAX_MIB) {
+        return Err(format!("--prefill-mib must be 1 to {}", transcripts::PREFILL_MAX_MIB));
     }
     if load.turn_every.is_some_and(|s| s < 2 * TURN_IDLE_SECS) {
         return Err(format!("--turn-every must be at least {} s (a turn's last {TURN_IDLE_SECS} s are idle)", 2 * TURN_IDLE_SECS));
@@ -354,7 +397,7 @@ fn main() {
             }
         }
     }
-    let mut generator = Gen::new(args.mode, args.seed).with_turns(args.load.turn_every);
+    let mut generator = Gen::new(args.mode, args.seed).with_turns(args.load.turn_every).with_idle_after(args.load.idle_after);
     let mut out = std::io::stdout().lock();
     let mut buf = Vec::with_capacity(512);
     let start = Instant::now();
@@ -363,6 +406,11 @@ fn main() {
     loop {
         if args.limit.is_some_and(|l| start.elapsed() >= l) || args.frames.is_some_and(|n| generator.frame >= n) {
             break;
+        }
+        // `--idle-after`: at its prompt for good, nothing to draw.
+        if generator.parked() {
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
         }
         buf.clear();
         generator.next_frame(&mut buf);
@@ -412,6 +460,12 @@ mod transcripts {
     const SLOTS: u32 = 256;
     /// R2's build storm: files written a second under `target\` and `node_modules\`.
     const BUILD_PER_SECOND: u32 = 400;
+    /// The most `--prefill-mib` fills (V6's fixture is 64).
+    pub const PREFILL_MAX_MIB: u64 = 256;
+    /// The files `--prefill-mib`'s calls name: review_load.py's 200 dirty files.
+    pub const PREFILL_FILES: u64 = 200;
+    /// Each prefilled answer's made-up output, in bytes (about 8 KB a call and its answer).
+    const PREFILL_ANSWER: usize = 8000;
 
     pub fn start(claude: PathBuf, seed: u64, load: Load) {
         let _ = std::thread::Builder::new().name("transcripts".into()).spawn(move || run(&claude, seed, load));
@@ -538,6 +592,51 @@ mod transcripts {
         Idle,
         /// The next turn: a prompt, the pid file `busy`.
         Prompt,
+        /// `--idle-after`: past its one turn, at its prompt for good: nothing more is written.
+        Parked,
+    }
+
+    /// What second `tick` is under `load`: `--idle-after`'s one turn (then [`Turn::Parked`]), or
+    /// `--turn-every`'s.
+    pub fn phase_of(tick: u64, load: &Load) -> Turn {
+        match load.idle_after {
+            Some(s) if tick == s => Turn::Ends,
+            Some(s) if tick > s => Turn::Parked,
+            _ => turn(tick, load.turn_every),
+        }
+    }
+
+    /// `--prefill-mib`'s file for call `k`: one of [`PREFILL_FILES`] under `cwd`.
+    pub fn prefill_file(cwd: &str, k: u64) -> String {
+        let k = k % PREFILL_FILES;
+        format!("{}\\src\\d{}\\f{}.rs", cwd.trim_end_matches('\\'), k / 100, k % 100)
+    }
+
+    /// `--prefill-mib`: the lead's transcript `lead` filled to `mib` MiB with calls and their answers
+    /// (a Read, an Edit of [`prefill_file`], a command, in turn), the made-up output the same for
+    /// every seed. Returns the calls written.
+    pub fn prefill(lead: &Path, id: &str, cwd: &str, mib: u64) -> u64 {
+        let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(lead) else { return 0 };
+        let mut w = std::io::BufWriter::with_capacity(1 << 20, f);
+        let output = "made-up output ".repeat(PREFILL_ANSWER / 15);
+        let (want, mut wrote, mut k) = (mib * 1024 * 1024, 0u64, 0u64);
+        while wrote < want {
+            let tid = format!("toolu_prefill_{k}");
+            let (name, input) = match k % 3 {
+                0 => ("Read", serde_json::json!({"file_path": prefill_file(cwd, k / 3)})),
+                1 => ("Edit", serde_json::json!({"file_path": prefill_file(cwd, k / 3), "old_string": "a", "new_string": "b"})),
+                _ => ("PowerShell", serde_json::json!({"command": "cargo test", "description": "made up"})),
+            };
+            let call = record("assistant", id, cwd, None, serde_json::json!({"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": name, "input": input}], "stop_reason": "tool_use"}));
+            let answer = record("user", id, cwd, None, serde_json::json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "is_error": false, "content": output}]}));
+            if writeln!(w, "{call}\n{answer}").is_err() {
+                break;
+            }
+            wrote += (call.len() + answer.len() + 2) as u64;
+            k += 1;
+        }
+        let _ = w.flush();
+        k
     }
 
     pub fn turn(tick: u64, every: Option<u64>) -> Turn {
@@ -588,7 +687,8 @@ mod transcripts {
         if !pid_file(&sessions, pid, &id, &cwd, proc_start, "busy") {
             return;
         }
-        if load.collide.is_some() && slot == Some(0) {
+        // R2's build storm, but not for a stand-in that goes idle (`--idle-after`: nothing changes then).
+        if load.collide.is_some() && slot == Some(0) && load.idle_after.is_none() {
             build_storm(PathBuf::from(&cwd), seed);
         }
         let mut n_usage = 0u64;
@@ -603,6 +703,9 @@ mod transcripts {
         let subagents = project.join(&id).join("subagents");
         let _ = std::fs::create_dir_all(&subagents);
         let lead = project.join(format!("{id}.jsonl"));
+        if let Some(mib) = load.prefill_mib {
+            prefill(&lead, &id, &cwd, mib);
+        }
         // `--usage`: the first two stand-ins each also write another terminal's conversation.
         let other = (load.usage && slot.is_some_and(|s| s < 2)).then(|| {
             let ocwd = format!("C:\\other\\terminal{}", slot.unwrap_or(0));
@@ -611,7 +714,9 @@ mod transcripts {
             let oid = new_key();
             (dir.join(format!("{oid}.jsonl")), oid, ocwd)
         });
-        let agents = [format!("{:016x}", seed.wrapping_mul(31).wrapping_add(1)), format!("{:016x}", seed.wrapping_mul(31).wrapping_add(2))];
+        // Two background subagents, but none for a stand-in that goes idle (`--idle-after`: at its
+        // prompt, nothing of it runs).
+        let agents: Vec<String> = if load.idle_after.is_some() { Vec::new() } else { vec![format!("{:016x}", seed.wrapping_mul(31).wrapping_add(1)), format!("{:016x}", seed.wrapping_mul(31).wrapping_add(2))] };
         for a in &agents {
             let tid = format!("toolu_{a}");
             append(&lead, &usage(record("assistant", &id, &cwd, None, serde_json::json!({"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "Agent", "input": {"description": "Made-up background work", "subagent_type": "general-purpose", "prompt": "made up"}}]}))));
@@ -639,8 +744,11 @@ mod transcripts {
         let mut open: Option<String> = None;
         let mut tick = 0u64;
         loop {
-            let phase = turn(tick, load.turn_every);
+            let phase = phase_of(tick, &load);
             match phase {
+                Turn::Parked => loop {
+                    std::thread::sleep(Duration::from_secs(3600));
+                },
                 Turn::Ends => {
                     if let Some(tid) = open.take() {
                         append(&lead, &record("user", &id, &cwd, None, answer(&tid)));
@@ -653,6 +761,12 @@ mod transcripts {
                     pid_file(&sessions, pid, &id, &cwd, proc_start, "busy");
                 }
                 Turn::Idle | Turn::Working => {}
+            }
+            // `--idle-after`: its one turn has ended; at its prompt from here, nothing more written.
+            if phase == Turn::Ends && load.idle_after.is_some() {
+                std::thread::sleep(Duration::from_secs(1));
+                tick += 1;
+                continue;
             }
             // The lead, while it works: a call on even seconds, its answer on odd ones; a turn's
             // blob every 10 s.
@@ -671,12 +785,13 @@ mod transcripts {
             }
             // Each subagent (background work, through the lead's idle ends too): a whole call every
             // 2 s, the two a second apart.
-            let a = &agents[(tick % 2) as usize];
-            let tid = format!("toolu_{a}_{tick}");
-            let file = subagents.join(format!("agent-{a}.jsonl"));
-            append(&file, &usage(record("assistant", &id, &cwd, Some(a), call(&tid, tick, &files))));
-            edit_file(tick, &files);
-            append(&file, &record("user", &id, &cwd, Some(a), answer(&tid)));
+            if let Some(a) = agents.get((tick % 2) as usize) {
+                let tid = format!("toolu_{a}_{tick}");
+                let file = subagents.join(format!("agent-{a}.jsonl"));
+                append(&file, &usage(record("assistant", &id, &cwd, Some(a), call(&tid, tick, &files))));
+                edit_file(tick, &files);
+                append(&file, &record("user", &id, &cwd, Some(a), answer(&tid)));
+            }
             // The plugin's noise: another program's transcript in the same folder (`--usage`: 5
             // usage lines in each, an SDK session's).
             let noise = project.join(format!("agent-{:07x}.jsonl", ((u64::from(pid) << 20) | tick) & 0xfff_ffff));
@@ -863,7 +978,7 @@ mod tests {
     #[test]
     fn transcripts_take_collide_usage_and_turn_every() {
         let a = parse_args(&s(&["claude-transcripts", "--collide", "8", "--usage", "--turn-every", "60"])).unwrap();
-        assert_eq!(a.load, Load { collide: Some(8), usage: true, turn_every: Some(60) });
+        assert_eq!(a.load, Load { collide: Some(8), usage: true, turn_every: Some(60), ..Load::default() });
         assert_eq!(parse_args(&s(&["claude-transcripts"])).unwrap().load, Load::default(), "the Spy's A1 load: none of them");
         assert_eq!(parse_args(&s(&["claude-transcripts", "--collide", "0"])).unwrap().load.collide, Some(0), "real edits, none shared: X1's comparison");
         for other in ["claude-signals", "claude-like", "flood"] {
@@ -884,7 +999,7 @@ mod tests {
         let exe = std::path::Path::new(r"C:\run\standin\claude-transcripts.exe");
         let argv = stand_in_args(exe, &[], 77, Some("--collide 4\r\n--usage\n"));
         assert_eq!(argv, s(&["claude-transcripts", "--seed", "77", "--collide", "4", "--usage"]));
-        assert_eq!(parse_args(&argv).unwrap().load, Load { collide: Some(4), usage: true, turn_every: None });
+        assert_eq!(parse_args(&argv).unwrap().load, Load { collide: Some(4), usage: true, ..Load::default() });
         assert_eq!(stand_in_args(exe, &[], 77, None), s(&["claude-transcripts", "--seed", "77"]));
         assert_eq!(stand_in_args(exe, &s(&["light"]), 77, Some("--usage")), s(&["light"]), "arguments win");
     }
@@ -990,5 +1105,69 @@ mod tests {
         assert!(f[72].contains("Working…"));
         // Without turns, the stream is claude-transcripts' as before.
         assert_eq!(frames(Mode::ClaudeTranscripts, 0, 80).iter().filter(|x| x.is_empty()).count(), 0);
+    }
+
+    /// `--idle-after S` (X2, C13, V6's fixture): S seconds of work, then the turn's idle end once
+    /// on the terminal and nothing after it, the stand-in parked; on disk, an end at S and nothing
+    /// from S + 1 on. Only for claude-transcripts, and not with `--turn-every`.
+    #[test]
+    fn idle_after_works_once_then_waits_at_its_prompt_for_good() {
+        let mut g = Gen::new(Mode::ClaudeTranscripts, 0).with_idle_after(Some(2));
+        let f: Vec<String> = (0..60)
+            .map(|_| {
+                let mut b = Vec::new();
+                g.next_frame(&mut b);
+                String::from_utf8(b).unwrap()
+            })
+            .collect();
+        assert!(f[..24].iter().all(|x| x.contains("Working…")), "2 s of work");
+        assert!(f[24].starts_with("\x1b]0;✳") && f[24].ends_with("\x1b[?25h"), "{:?}", f[24]);
+        assert!(f[25..].iter().all(String::is_empty), "nothing after its end");
+        assert!(g.parked());
+        let mut fresh = Gen::new(Mode::ClaudeTranscripts, 0).with_idle_after(Some(2));
+        assert!(!fresh.parked());
+        (0..25).for_each(|_| fresh.next_frame(&mut Vec::new()));
+        assert!(fresh.parked(), "parked once its end is drawn");
+        assert!(!Gen::new(Mode::ClaudeTranscripts, 0).parked());
+
+        use transcripts::{Turn, phase_of};
+        let load = Load { idle_after: Some(5), ..Load::default() };
+        let phases: Vec<_> = (0..9).map(|t| phase_of(t, &load)).collect();
+        assert_eq!(phases, [Turn::Working, Turn::Working, Turn::Working, Turn::Working, Turn::Working, Turn::Ends, Turn::Parked, Turn::Parked, Turn::Parked]);
+        assert_eq!(phase_of(0, &Load { idle_after: Some(0), ..Load::default() }), Turn::Ends, "idle at once");
+        let turns = Load { turn_every: Some(60), ..Load::default() };
+        assert!((0..200).all(|t| phase_of(t, &turns) == transcripts::turn(t, Some(60))), "without it, --turn-every's turns");
+
+        assert_eq!(parse_args(&s(&["claude-transcripts", "--idle-after", "10"])).unwrap().load.idle_after, Some(10));
+        assert!(parse_args(&s(&["claude-signals", "--idle-after", "10"])).is_err());
+        assert!(parse_args(&s(&["claude-transcripts", "--idle-after", "10", "--turn-every", "60"])).is_err());
+        assert!(parse_args(&s(&["claude-transcripts", "--idle-after"])).is_err());
+    }
+
+    /// `--prefill-mib N` (V6's fixture): the transcript at least N MiB before the first call, every
+    /// line a record, each Edit naming one of the 200 dirty files of review_load.py's fixture.
+    #[test]
+    fn prefill_fills_the_transcript_with_calls_on_the_fixtures_dirty_files() {
+        use transcripts::{PREFILL_FILES, prefill, prefill_file};
+        let dir = tempfile::tempdir().unwrap();
+        let lead = dir.path().join("lead.jsonl");
+        let calls = prefill(&lead, "s1", r"C:\fx\large", 1);
+        let text = std::fs::read_to_string(&lead).unwrap();
+        assert!(text.len() as u64 >= 1024 * 1024 && (text.len() as u64) < 1024 * 1024 + 20_000, "{}", text.len());
+        let lines: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).expect("a record")).collect();
+        assert_eq!(lines.len() as u64, 2 * calls);
+        let edits: std::collections::HashSet<String> = lines
+            .iter()
+            .filter(|r| r["message"]["content"][0]["name"] == "Edit")
+            .map(|r| r["message"]["content"][0]["input"]["file_path"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(edits.iter().all(|p| p.starts_with(r"C:\fx\large\src\d")), "{edits:?}");
+        assert_eq!(prefill_file(r"C:\fx\large\", 0), r"C:\fx\large\src\d0\f0.rs");
+        assert_eq!(prefill_file(r"C:\fx\large", 199), r"C:\fx\large\src\d1\f99.rs");
+        assert_eq!(prefill_file(r"C:\fx\large", PREFILL_FILES), prefill_file(r"C:\fx\large", 0));
+        assert_eq!(parse_args(&s(&["claude-transcripts", "--prefill-mib", "64"])).unwrap().load.prefill_mib, Some(64));
+        assert!(parse_args(&s(&["claude-transcripts", "--prefill-mib", "0"])).is_err());
+        assert!(parse_args(&s(&["claude-transcripts", "--prefill-mib", "100000"])).is_err());
+        assert!(parse_args(&s(&["flood", "--prefill-mib", "1"])).is_err());
     }
 }

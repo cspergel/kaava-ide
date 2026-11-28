@@ -125,16 +125,16 @@ Built on main, before their gates and hands-on rounds. Each plan's "As built" no
     - **V1:** UI +0.51 against +0.0, not on the page's main thread; a profiled pair should tell.
     - **V6 (light):** cold p95 310 against 300 ms; "seen before" p95 267 against 50.
   - **Fixed since, awaiting re-measure (branch `worktree-agent-ac8921a7b9f1507dc`, 2026-11-28):** X1 (a collision is sent again only when what it says changes), V6 (a card seen in the last minute drawn from the page's copy at once; the card's chunk fetched in idle time), U1 (the meter redrawn only when its words change; a usage line parsed once by the Spy), A1 (one stat per lead read, not three). Each plan's "Fixed since, 2026-11-28" says how.
-  - **Still unmeasured** (no harness case yet):
-    - C13 and C14 (need a playbook-run stand-in);
-    - C17 and V7 (no probe);
-    - V1 with a card open;
-    - X2 with an active banner;
-    - V6 at the gate's own fixture;
-    - A8's grid;
-    - U7's status-line half.
+  - **Still unmeasured** (harness cases added 2026-11-28, not run yet; each plan's gate table names its case):
+    - C13 and C14: `runidle`, and `spyrun` / `spyrunstrip` / `spyrunoff` (a playbook-run stand-in: `ui-perf.mjs run`);
+    - C17 and V7: `plantimeline` and `reviewscrub` (probes timed in the page; git spawns from the scratch supervisor's `KAAVA_GIT_STATS=1` lines);
+    - V1 with a card open: `reviewcard`;
+    - X2 with an active banner: `idlebanner`;
+    - V6 at the gate's own fixture: `reviewbig` (`scripts/repo-safety/review_load.py`);
+    - A8's grid: `peekgrid`;
+    - U7's status-line half: `statuslag`.
 
-    The test- and bench-based gates run with their plans' own suites.
+    `ui-perf.ps1` now takes `%TEMP%\kaava-measure.lock` and stops when it's held. `-ProfiledPair` (two bins) adds each run's CPU per thread, the WebView2 GPU and compositor threads included, for V1 UI's +0.51. The test- and bench-based gates run with their plans' own suites.
 - **Review cards: the local OS notification** (Task 9). It needs a crate decision: `tauri-plugin-notification` or the `windows` crate's WinRT bindings, measured first.
 - **Collision radar: Isolate's rungs 1–2** (Claude moves itself; end, then resume in its own worktree). They need the recording **H-X1** (about 8 real prompts in the excluded test folders).
 - **Master controller, M2** (detailed 2026-11-27, before H-M1; the points that wait on H-M1 are marked in the plan): multi-step playbooks on the composer, where every step is a click (the plan preview, a one-line run strip, a compact Strategy Studio with Steps · Text); "new isolated session" steps through the radar's Isolate; the Build Map's timeline with the plan file's history; richer task evidence; Kaava's own `docs/plans/*.md` as a plan source; the permission mode shown, never switched. Gates C11–C20, about 12.5 agent hours in three lanes. Its 16 questions are for the user.

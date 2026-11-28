@@ -174,7 +174,7 @@ Measured in Task 0 (the baseline: the Spy plan's head with the repo watcher) and
 | # | Gate | Budget | How |
 |---|---|---|---|
 | X1 | **CPU, whole app,** the Spy plan's `spy` case plus edits: 8 Claude stand-ins in 2 shared worktrees, each editing a file every 2 s from a pool of 50 (so collisions happen), with R2's build storm in one | supervisor ≤ baseline **+ 0.1** points; UI ≤ **+ 0.1** with banners shown and static | `ui-perf.ps1 -Case collide -Rounds 4` (new case) |
-| X2 | **Idle costs nothing** | 8 stand-ins at their prompt, 60 s, with an active collision banner: **0** radar wakeups, 0 timers, 0 git spawns; UI 0 frames (K2) | the radar's counters; `idlewake` |
+| X2 | **Idle costs nothing** | 8 stand-ins at their prompt, 60 s, with an active collision banner: **0** radar wakeups, 0 timers, 0 git spawns; UI 0 frames (K2) | the radar's counters; `idlewake`; harness case: `idlebanner` (collide's stand-ins at their prompt after their edits, banners up: the UI's 10 s, then the switches and git spawns) |
 | X3 | **Latency** | the second session's `Edit` line written → the banner drawn: p95 ≤ **1 s** (the Spy's A3 500 ms + the model + one render); a file reported clean → the banner gone p95 ≤ **2.5 s** (R3's 2 s + render) | e2e with the fake Claude and a UI mark |
 | X4 | **The detection matrix** (Task 4) | **0 false L1** across the matrix; every L1 case found; L2 only where specified | unit tests; the e2e cases |
 | X5 | **Memory** | 20 sessions × 2 000 touched files: the index ≤ **4 MiB**; supervisor private bytes ≤ 130 MiB (G5) | `kaava-echo-bench --scenario agents` with the index filled |

@@ -225,9 +225,15 @@ export function parseEcho(text) {
  * and the gate each one's measures are named for: the Spy's A1 (each stand-in on files of its own),
  * the radar's X1 (`collide`: the edits real, in 2 shared worktrees, stand-ins sharing a pool) and
  * its comparison X1e (`edits`: the same edits, none shared), the forecaster's U1 (`usage`) and the
- * review's V1 (`review`: a turn ending every 60 s).
+ * review's V1 (`review`: a turn ending every 60 s; `reviewcard`, V1c: the same with one card open
+ * and live), and the controller's C14 (spy's load in two project folders: `spyrun` with a playbook
+ * run active in the project not shown, so its strip is hidden; `spyrunstrip`, C14s, the run in the
+ * shown project, its strip shown; `spyrunoff`, C14o, no run: their comparison).
  */
-export const SPY_CASES = { spy: 'A1', collide: 'X1', edits: 'X1e', usage: 'U1', review: 'V1' };
+export const SPY_CASES = { spy: 'A1', collide: 'X1', edits: 'X1e', usage: 'U1', review: 'V1', reviewcard: 'V1c', spyrun: 'C14', spyrunstrip: 'C14s', spyrunoff: 'C14o' };
+
+/** What C14's cases need on screen: the run strip shown (`true`), hidden (`false`), or no run (`null`). */
+export const RUN_STRIP = { spyrun: false, spyrunstrip: true, spyrunoff: null, runidle: true };
 
 /**
  * The latency probes (radarlag: the radar's X3; usagelag: the forecaster's U7): the harness writes
@@ -535,9 +541,9 @@ export function switchRate(samples) {
  * The `idlewake` run's measures: the total a second (E2's gate), and each thread name's own rate
  * (`E2.thread.<name>`), so the summary gives every thread's median over the rounds.
  */
-export function switchMeasures(rate) {
-  const measures = { 'E2.supervisorSwitchesPerSec': rate.perSecond };
-  for (const g of rate.byThread ?? []) measures[`E2.thread.${g.name}`] = g.perSecond;
+export function switchMeasures(rate, gate = 'E2') {
+  const measures = { [`${gate}.supervisorSwitchesPerSec`]: rate.perSecond };
+  for (const g of rate.byThread ?? []) measures[`${gate}.thread.${g.name}`] = g.perSecond;
   return measures;
 }
 
@@ -596,4 +602,109 @@ export function w1Switches(seconds) {
 /** W1's `save_binder` messages, its roots under `root` (the fixture's). */
 export function w1SaveBinders(root) {
   return W1_LOAD.binders.map((b) => ({ type: 'save_binder', name: b.name, roots: loadFolders(b.roots, root) }));
+}
+
+// ---- The cases added for the 2026-11-28 round's unmeasured gates ----
+
+/**
+ * The playbook run stand-in (the controller plan's C13 and C14): a playbook of two steps to the
+ * project's lead, the first ready at once (`when: now`) and the second waiting on the first's turn
+ * (`finished:first`). The harness starts it (`run_check`, then `run_start`) and never sends a step,
+ * so the run waits at step 1 for the user's Send for as long as the case runs, and nothing is typed.
+ */
+export const RUN_PLAYBOOK = JSON.stringify({
+  schema: 'kaava.playbook/1',
+  name: 'Harness run',
+  steps: [
+    { id: 'first', to: 'lead', mode: 'plan', effort: 'low', when: 'now', text: 'Made-up first step for {goal}.' },
+    { id: 'second', to: 'step:first', mode: 'delegate', effort: 'low', when: 'finished:first', text: 'Made-up second step.' },
+  ],
+});
+
+/** The preview of the run stand-in in project folder `project` (answered by `run_plan`). */
+export function runCheckMsg(project) {
+  return { type: 'run_check', project, playbook: RUN_PLAYBOOK, goal: 'the harness' };
+}
+
+/**
+ * Git processes the scratch supervisor started from `from` to `to` (Unix ms, `to` not included):
+ * its stderr's `git spawn <ms> <call>` lines (`KAAVA_GIT_STATS=1`, crates/kaava-supervisor
+ * git.rs `spawn_line`). `{ n, calls }`: the count, and the calls by name.
+ */
+export function gitSpawnsBetween(log, from, to) {
+  const calls = {};
+  let n = 0;
+  for (const m of textOf(log).matchAll(/^git spawn (\d+) (\w+)\s*$/gm)) {
+    const at = Number(m[1]);
+    if (at < from || at >= to) continue;
+    n++;
+    calls[m[2]] = (calls[m[2]] ?? 0) + 1;
+  }
+  return { n, calls };
+}
+
+/**
+ * U7's status-line half: what Claude Code gives a status-line command on stdin (the fields
+ * kaava-statusline keeps; made-up values), for session `session` with the 5-hour window at `pct`
+ * percent, resetting at `resetsAt` (Unix seconds), and the 7-day window at half that.
+ */
+export function statuslineInput({ session, pct, resetsAt }) {
+  return JSON.stringify({
+    session_id: session,
+    model: { id: 'claude-opus-5-5', display_name: 'Opus' },
+    rate_limits: { five_hour: { used_percentage: pct, resets_at: resetsAt }, seven_day: { used_percentage: pct / 2, resets_at: resetsAt + 6 * 86400 } },
+    context_window: { used_percentage: 12, context_window_size: 200000 },
+    cost: { total_cost_usd: 0.5 },
+  });
+}
+
+/** C17's 50 plan versions (plan_load.py commits them in this order): version k flips task 1.1 k times. */
+export function planVersions(n = 50) {
+  return Array.from({ length: n }, (_, k) => buildPlanJson({ flip: k }));
+}
+
+/**
+ * The profiled pair's per-thread CPU (ui-perf.ps1 -ProfiledPair): samples of every thread's CPU time
+ * (100 ns ticks, Windows' Thread\% Processor Time read raw) of the run's processes, `{ t, threads:
+ * { '<pid>:<tid>': ticks }, names: { '<pid>:<tid>': '<process>/<thread>' } }`, `t` in seconds. The
+ * same arithmetic as switchRate (a thread counts between the samples it is in); in % of one core,
+ * in all and per `<process>/<thread>` name, most first.
+ */
+export function threadCpu(samples) {
+  const r = switchRate(samples);
+  const pct = (ticksPerSecond) => +(ticksPerSecond / 1e5).toFixed(3);
+  return {
+    pct: pct(r.switches / r.seconds),
+    seconds: r.seconds,
+    byThread: r.byThread.map((g) => ({ name: g.name, threads: g.threads, pct: pct(g.switches / r.seconds) })),
+  };
+}
+
+/**
+ * The profiled pair's measures: `T.all` and `T.<process>/<thread>` (% of one core), and per
+ * process kind (`T.<process>`: the threads before the `/` summed), so the summary gives each
+ * median per bin.
+ */
+export function threadMeasures(cpu) {
+  const m = { 'T.all': cpu.pct };
+  const kinds = {};
+  for (const g of cpu.byThread) {
+    m[`T.${g.name}`] = g.pct;
+    const kind = g.name.split('/')[0];
+    kinds[kind] = +((kinds[kind] ?? 0) + g.pct).toFixed(3);
+  }
+  for (const [k, v] of Object.entries(kinds)) m[`T.${k}`] = v;
+  return m;
+}
+
+/**
+ * The kind of a WebView2 process from its command line (Chromium's `--type=`): `gpu`, `renderer`,
+ * `utility` (the network and storage services among them), `crashpad`, or `browser` (none).
+ */
+export function webviewKind(commandLine) {
+  const t = /--type=([\w-]+)/.exec(commandLine ?? '')?.[1];
+  if (!t) return 'browser';
+  if (t === 'gpu-process') return 'gpu';
+  if (t === 'crashpad-handler') return 'crashpad';
+  return t;
 }

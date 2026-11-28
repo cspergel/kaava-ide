@@ -12,6 +12,15 @@ import {
   K4_ORDER,
   K5_FOLDERS,
   SPY_CASES,
+  RUN_PLAYBOOK,
+  RUN_STRIP,
+  gitSpawnsBetween,
+  planVersions,
+  runCheckMsg,
+  statuslineInput,
+  threadCpu,
+  threadMeasures,
+  webviewKind,
   buildPlanJson,
   claudeLikeText,
   k4Case,
@@ -337,7 +346,7 @@ describe('the Spy cases and their loads (scripts/ui-perf.ps1)', () => {
   const drv = readFileSync(new URL('./ui-perf.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const load = (kase) => ps1.match(new RegExp(`^  ${kase} += @\\{([^\\n]*)\\}$`, 'm'))?.[1] ?? '';
   it('name each case on the Spy load for its gate, and every one is a case of the harness with the transcripts stand-in', () => {
-    expect(SPY_CASES).toEqual({ spy: 'A1', collide: 'X1', edits: 'X1e', usage: 'U1', review: 'V1' });
+    expect(SPY_CASES).toEqual({ spy: 'A1', collide: 'X1', edits: 'X1e', usage: 'U1', review: 'V1', reviewcard: 'V1c', spyrun: 'C14', spyrunstrip: 'C14s', spyrunoff: 'C14o' });
     const cases = ps1.match(/foreach \(\$c in \$Case\) \{ if \(@\(([^)]*)\)/)[1];
     for (const kase of Object.keys(SPY_CASES)) {
       expect([kase, cases.includes(`'${kase}'`)]).toEqual([kase, true]);
@@ -892,5 +901,107 @@ describe('W1, the binders load', () => {
     const m = w1SaveBinders('C:\\fx');
     expect(m).toHaveLength(6);
     expect(m[0]).toEqual({ type: 'save_binder', name: 'Shop', roots: ['C:\\fx\\shop\\api', 'C:\\fx\\shop\\web', 'C:\\fx\\shop\\infra'] });
+  });
+});
+
+describe("the 2026-11-28 round's unmeasured gates (C13, C14, C17, V1c, V6, V7, X2, A8's grid, U7's status line)", () => {
+  const ps1 = readFileSync(new URL('../../../scripts/ui-perf.ps1', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const drv = readFileSync(new URL('./ui-perf.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const load = (kase) => ps1.match(new RegExp(`^  ${kase} += @\\{([^\\n]*)\\}$`, 'm'))?.[1] ?? '';
+  const NEW = ['runidle', 'spyrun', 'spyrunstrip', 'spyrunoff', 'reviewcard', 'reviewscrub', 'reviewbig', 'idlebanner', 'peekgrid', 'statuslag', 'plantimeline'];
+  it('every new case is a case of the harness with a load, and a case of the driver', () => {
+    const cases = ps1.match(/foreach \(\$c in \$Case\) \{ if \(@\(([^)]*)\)/)[1];
+    for (const kase of NEW) {
+      expect([kase, cases.includes(`'${kase}'`)]).toEqual([kase, true]);
+      expect([kase, load(kase).length > 0]).toEqual([kase, true]);
+      // The driver's own branch, or the Spy cases' (SPY_CASES).
+      expect([kase, drv.includes(`'${kase}'`) || kase in SPY_CASES]).toEqual([kase, true]);
+    }
+  });
+  it('the run stand-in: two steps to the lead, the first ready at once, the second on its turn; never a send', () => {
+    const p = JSON.parse(RUN_PLAYBOOK);
+    expect(p.schema).toBe('kaava.playbook/1');
+    expect(p.steps.map((s) => [s.id, s.to, s.when])).toEqual([
+      ['first', 'lead', 'now'],
+      ['second', 'step:first', 'finished:first'],
+    ]);
+    expect(runCheckMsg('C:\\run\\p\\runp')).toEqual({ type: 'run_check', project: 'C:\\run\\p\\runp', playbook: RUN_PLAYBOOK, goal: 'the harness' });
+    const run = drv.slice(drv.indexOf("else if (cmd === 'run')"), drv.indexOf("else if (cmd === 'plan')"));
+    expect(run).toContain("type: 'run_start'");
+    expect(run).not.toMatch(/'compose'|'input'|run_spawn/);
+    expect(RUN_STRIP).toEqual({ spyrun: false, spyrunstrip: true, spyrunoff: null, runidle: true });
+  });
+  it("C14's three cases are spy's load in the same two folders, the run in the project not shown, the shown one, or none", () => {
+    for (const kase of ['spyrun', 'spyrunstrip', 'spyrunoff']) expect([kase, load(kase)]).toEqual([kase, expect.stringContaining("Folders = @('runp', 'other')")]);
+    expect(load('spyrun')).toContain("Run = 'other'");
+    expect(load('spyrunstrip')).toContain("Run = 'runp'");
+    expect(load('spyrunoff')).not.toContain('Run =');
+    expect(load('spy')).not.toContain('Folders');
+  });
+  it('the idle cases (C13, X2) wait at their prompt (--idle-after), count the switches after the driver, and count git spawns', () => {
+    expect(load('runidle')).toContain("Spec = 'claude-session:8'");
+    expect(load('runidle')).toContain("StandInArgs = '--idle-after 5'");
+    expect(load('runidle')).toContain("Wake = 'C13'");
+    expect(load('idlebanner')).toContain("Spec = 'claude-session:8'");
+    expect(load('idlebanner')).toContain('Worktrees = $true; StandInArgs = "--collide $Collide --idle-after 10"');
+    expect(load('idlebanner')).toContain("Wake = 'X2'");
+    for (const kase of ['idlebanner', 'reviewscrub', 'reviewbig', 'plantimeline', 'runidle']) expect([kase, load(kase)]).toEqual([kase, expect.stringContaining('GitStats = $true')]);
+  });
+  it("V6's own fixture: one stand-in, its transcript 64 MiB, at its prompt in review_load.py's large repository", () => {
+    expect(load('reviewbig')).toContain("Spec = 'claude-session:1'");
+    expect(load('reviewbig')).toContain("StandInArgs = '--prefill-mib 64 --idle-after 8'");
+    expect(load('reviewbig')).toContain('Large = $true');
+  });
+  it('gitSpawnsBetween: the lines in the window only, by call, from either encoding', () => {
+    const log = ['peek: 3 frames', 'git spawn 1000 Status', 'git spawn 1500 Blobs', 'git spawn 2000 Status', 'git spawn 999 Head', 'git spawn x Status'].join('\r\n');
+    expect(gitSpawnsBetween(log, 1000, 2000)).toEqual({ n: 2, calls: { Status: 1, Blobs: 1 } });
+    expect(gitSpawnsBetween(log, 0, 1e13).n).toBe(4);
+    expect(gitSpawnsBetween(Buffer.from('\ufeffgit spawn 5 Head\r\n', 'utf16le'), 0, 10)).toEqual({ n: 1, calls: { Head: 1 } });
+    expect(gitSpawnsBetween('', 0, 10)).toEqual({ n: 0, calls: {} });
+  });
+  it("statuslineInput: the fields kaava-statusline keeps, the 5-hour window at the probe's percent", () => {
+    const v = JSON.parse(statuslineInput({ session: 'abc-1', pct: 37, resetsAt: 1_800_000_000 }));
+    expect(v.session_id).toBe('abc-1');
+    expect(v.rate_limits.five_hour).toEqual({ used_percentage: 37, resets_at: 1_800_000_000 });
+    expect(v.rate_limits.seven_day.used_percentage).toBe(18.5);
+  });
+  it("planVersions: 50 versions of the buildmap case's plan, task 1.1 flipping each version", () => {
+    const v = planVersions();
+    expect(v).toHaveLength(50);
+    const state = (k) => JSON.parse(v[k]).tasks.find((t) => t.id === '1.1').state;
+    expect([state(0), state(1), state(2), state(49)]).toEqual(['done', 'not_started', 'done', 'not_started']);
+    expect(new Set(v).size).toBe(2);
+  });
+  it('threadCpu: % of a core from 100 ns ticks, per process and thread name; threadMeasures sums each process kind', () => {
+    const names = { '1:10': 'gpu/CrGpuMain', '1:11': 'gpu/VizCompositorThread', '2:20': 'renderer/CrRendererMain' };
+    const cpu = threadCpu([
+      { t: 0, threads: { '1:10': 0, '1:11': 0, '2:20': 0 }, names },
+      { t: 10, threads: { '1:10': 1e6, '1:11': 5e5, '2:20': 2e6 } },
+    ]);
+    expect(cpu.pct).toBe(3.5);
+    expect(cpu.byThread).toEqual([
+      { name: 'renderer/CrRendererMain', threads: 1, pct: 2 },
+      { name: 'gpu/CrGpuMain', threads: 1, pct: 1 },
+      { name: 'gpu/VizCompositorThread', threads: 1, pct: 0.5 },
+    ]);
+    expect(threadMeasures(cpu)).toEqual({ 'T.all': 3.5, 'T.renderer/CrRendererMain': 2, 'T.gpu/CrGpuMain': 1, 'T.gpu/VizCompositorThread': 0.5, 'T.renderer': 2, 'T.gpu': 1.5 });
+  });
+  it("webviewKind: Chromium's --type, the GPU process as gpu, none as the browser", () => {
+    expect(webviewKind('"msedgewebview2.exe" --embedded-browser-webview=1 --user-data-dir=C:\\x')).toBe('browser');
+    expect(webviewKind('msedgewebview2.exe --type=gpu-process --gpu-preferences=x')).toBe('gpu');
+    expect(webviewKind('msedgewebview2.exe --type=renderer --x')).toBe('renderer');
+    expect(webviewKind('msedgewebview2.exe --type=utility --utility-sub-type=network.mojom.NetworkService')).toBe('utility');
+    expect(webviewKind('msedgewebview2.exe --type=crashpad-handler')).toBe('crashpad');
+    expect(webviewKind(null)).toBe('browser');
+  });
+  it("switchMeasures names its measures for the case's gate (C13, X2), E2 by default", () => {
+    const r = switchRate([{ t: 0, threads: { 1: 0 }, names: { 1: 'radar' } }, { t: 10, threads: { 1: 0 } }]);
+    expect(switchMeasures(r, 'X2')).toEqual({ 'X2.supervisorSwitchesPerSec': 0, 'X2.thread.radar': 0 });
+    expect(Object.keys(switchMeasures(r))).toEqual(['E2.supervisorSwitchesPerSec', 'E2.thread.radar']);
+  });
+  it('the measure lock is taken before anything is built or measured, and -ProfiledPair needs exactly two bins', () => {
+    const lock = ps1.indexOf('$script:MeasureLock = Enter-MeasureLock');
+    expect([lock > 0, lock < ps1.indexOf('if ($Bin.Count -eq 0) { $Bin = @(Build-Bin')]).toEqual([true, true]);
+    expect(ps1).toMatch(/if \(\$ProfiledPair -and \$Bin\.Count -ne 2\) \{ throw/);
   });
 });

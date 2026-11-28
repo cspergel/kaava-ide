@@ -28,6 +28,13 @@
 //       the foreground guard's verdict on one run (ui-perf-lib guardRun), written to F and into
 //       run.json (when the driver wrote one) as `guard`; prints it with what to do next
 //   node ui-perf.mjs plan <file>             the buildmap case's docs\BUILD-PLAN.json (4 phases of 10 tasks)
+//   node ui-perf.mjs planversions <dir>      plantimeline's 50 plan versions, for plan_load.py to commit
+//   node ui-perf.mjs run <statedir> <project>  the playbook run stand-in (C13, C14): RUN_PLAYBOOK's
+//       preview and start in <project>, nothing sent or typed; prints the run, or `unsupported`
+//   node ui-perf.mjs threads <threads.jsonl> --merge <run.json>   -ProfiledPair: the run's CPU per
+//       thread (ui-perf-lib threadCpu), added to the run as T.* measures
+//   switches also takes --gate G (the measures' prefix), --merge 1 (into --out's run) and
+//       --supervisor-log F --from MS --to MS (the git spawns in that window, KAAVA_GIT_STATS)
 //   node ui-perf.mjs summary <outdir>          medians and ranges of every counted run in <outdir>,
 //                                              and every run's foreground time and guard verdict
 //   node ui-perf.mjs switches <switches.jsonl> --out F [--bin L --round N]
@@ -39,7 +46,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { G7_ORDERS, K4_LOAD, K4_ORDER, SPY_CASES, W1_LOAD, w1RowNames, w1SaveBinders, w1Switches, buildPlanJson, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, latencyFrom, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePeek, parsePortOwners, probePair, probeRecord, startupMs, startupParts, summarize, supervisorOpenMs, switchMeasures, switchRate } from './ui-perf-lib.mjs';
+import { G7_ORDERS, K4_LOAD, K4_ORDER, RUN_STRIP, SPY_CASES, W1_LOAD, gitSpawnsBetween, planVersions, runCheckMsg, statuslineInput, threadCpu, threadMeasures, w1RowNames, w1SaveBinders, w1Switches, buildPlanJson, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, latencyFrom, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePeek, parsePortOwners, probePair, probeRecord, startupMs, startupParts, summarize, supervisorOpenMs, switchMeasures, switchRate } from './ui-perf-lib.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const [cmd, ...rest] = process.argv.slice(2);
@@ -78,8 +85,8 @@ async function supervisorSocket(state) {
     throw new Error('no reply from the supervisor');
   };
   send({ type: 'hello', token: ep.token });
-  await waitMsg((m) => m.type === 'welcome');
-  return { ep, ws, send, waitMsg };
+  const welcome = await waitMsg((m) => m.type === 'welcome');
+  return { ep, ws, send, waitMsg, welcome };
 }
 
 async function load(state, bindir, spec, size, rundir) {
@@ -312,6 +319,114 @@ const STRIP_FLASHES = `(() => {
   new MutationObserver((ms) => { for (const m of ms) { for (const n of m.addedNodes) if (strip(n)) c.up++; for (const n of m.removedNodes) if (strip(n)) c.down++; } }).observe(document.body, { subtree: true, childList: true });
   return 0;
 })()`;
+
+/**
+ * Opens the first rail card that offers its review (a Claude tab whose turn ended: "Review …"); the
+ * card's session id, or null when none offers one yet (nothing clicked then).
+ */
+const OPEN_REVIEW = `(() => {
+  const b = [...document.querySelectorAll('.rail .card-open[aria-expanded="false"]')].find((x) => (x.getAttribute('aria-label') ?? '').startsWith('Review '));
+  if (!b) return null;
+  b.click();
+  return b.closest('[data-session-card]')?.getAttribute('data-session-card') ?? 'card';
+})()`;
+
+/**
+ * Watches `expr` in the page: a frame after each change, the wall clock and the value (`{ t, v }`),
+ * as the latency probes do. Returns `events()` and `until(t0, ok, ms)`: the ms from `t0` to the
+ * first change at or after it that passes `ok` (latencyFrom), or null after `ms`.
+ */
+async function watchPage(page, expr, name) {
+  await page.evaluate(`(() => {
+    const w = { events: [], last: undefined };
+    window[${JSON.stringify(name)}] = w;
+    const look = () => { const v = ${expr}; if (v !== w.last) { w.last = v; requestAnimationFrame(() => w.events.push({ t: Date.now(), v })); } };
+    look();
+    new MutationObserver(look).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+    return 1;
+  })()`);
+  const events = () => page.evaluate(`window[${JSON.stringify(name)}].events`);
+  const until = async (t0, ok, ms) => {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
+      const lag = latencyFrom(await events(), t0, ok);
+      if (lag !== null) return lag;
+    }
+    return null;
+  };
+  return { events, until };
+}
+
+/**
+ * Counts the supervisor's `peek` frames to the page by session, from its WebSocket's frames (the
+ * Network domain on only while counting, never over a CPU sample): `count(seconds)` →
+ * `{ total, bySession: { id: frames } }`.
+ */
+function peekFrames(page) {
+  let counts = null;
+  page.on('Network.webSocketFrameReceived', (p) => {
+    if (!counts || p.response.opcode !== 1 || !p.response.payloadData.startsWith('{"type":"peek"')) return;
+    const id = /"session_id":(\d+)/.exec(p.response.payloadData)?.[1] ?? '?';
+    counts[id] = (counts[id] ?? 0) + 1;
+  });
+  return async (seconds) => {
+    await page.call('Network.enable');
+    counts = {};
+    await sleep(seconds * 1000);
+    const bySession = counts;
+    counts = null;
+    await page.call('Network.disable');
+    return { total: Object.values(bySession).reduce((a, n) => a + n, 0), bySession };
+  };
+}
+
+/** The scratch supervisor's stderr (its `git spawn` lines with KAAVA_GIT_STATS=1), or ''. */
+function supervisorLog(state) {
+  try {
+    return readFileSync(path.join(state, 'supervisor.err'));
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Sends key `key` to the slider `sel` and times, in the page, from the keydown to `shown(slider)`
+ * true with the slider's value changed (a frame after); `{ ms, now }`, ms null after 3 s.
+ */
+const SCRUB = (sel, key, shown) => `(async () => {
+  const s = document.querySelector(${JSON.stringify(sel)});
+  if (!s) return null;
+  s.focus();
+  const before = s.getAttribute('aria-valuenow');
+  const done = () => s.isConnected && s.getAttribute('aria-valuenow') !== null && s.getAttribute('aria-valuenow') !== before && (${shown})(s);
+  const t0 = performance.now();
+  s.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true, cancelable: true }));
+  if (!done()) await new Promise((ok) => { const o = new MutationObserver(() => { if (done()) { o.disconnect(); ok(); } }); o.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true }); setTimeout(() => { o.disconnect(); ok(); }, 3000); });
+  await new Promise((ok) => requestAnimationFrame(() => ok()));
+  return { ms: done() ? +(performance.now() - t0).toFixed(1) : null, now: Number(s.getAttribute('aria-valuenow')), max: Number(s.getAttribute('aria-valuemax')) };
+})()`;
+
+/**
+ * A scrub of `probes` steps across a slider (`sel`): End first, then one event at a time, left to
+ * the start and back. Each step's `{ key, ms, now }`; the wall clock at its start and end, for
+ * the git spawns in between.
+ */
+async function scrub(page, sel, shown, probes) {
+  const steps = [];
+  const from = Date.now();
+  let dir = -1;
+  let at = await page.evaluate(SCRUB(sel, 'End', shown));
+  if (at) steps.push({ key: 'End', ...at });
+  for (let k = 0; at && k < probes; k++) {
+    if (at.now <= 0) dir = 1;
+    if (at.now >= at.max) dir = -1;
+    const key = dir < 0 ? 'ArrowLeft' : 'ArrowRight';
+    at = await page.evaluate(SCRUB(sel, key, shown));
+    if (at) steps.push({ key, ...at });
+    await sleep(300);
+  }
+  await sleep(1000);
+  return { steps, from, to: Date.now() };
+}
 
 async function window10s(page, seconds) {
   await page.evaluate(RAF_COUNTER);
@@ -677,6 +792,188 @@ async function drive(kase, out, f) {
       }
     }
     result.watched = await events();
+  } else if (kase === 'runidle' || kase === 'idlebanner') {
+    // The idle gates' UI half (K2's 0 frames): C13 (runidle: 8 stand-ins at their prompt, a playbook
+    // run waiting at step 1 in the shown project, so its strip is shown) and X2 (idlebanner: the
+    // same stand-ins after their colliding edits, a collision banner up and nothing changing). The
+    // page left unfocused, as idle's second half: over 10 s, animation frames asked for, style
+    // recalcs, layouts, task time, fits and renders. ui-perf.ps1 then counts the supervisor's
+    // switches with no driver (switches --merge adds them to this run).
+    const gate = kase === 'runidle' ? 'C13' : 'X2';
+    if (kase === 'runidle') {
+      result.runStrip = await waitFor(page, `document.querySelector('.run-strip') !== null`, (v) => v, 30_000);
+      if (!result.runStrip) throw new Error('no run strip shown: the run stand-in did not start, so C13 measures nothing');
+      result.runLine = await page.evaluate(`document.querySelector('.run-strip .rs-line')?.textContent ?? null`);
+    } else {
+      result.bannersDrawn = await waitFor(page, `document.querySelectorAll('.coll').length`, (n) => n > 0, 60_000);
+      if (!result.bannersDrawn) throw new Error('no collision banner drawn: X2 measures nothing');
+    }
+    await sleep(5000);
+    const w = await window10s(page, 10);
+    result.window = w;
+    for (const k of ['raf', 'RecalcStyleCount', 'LayoutCount', 'TaskDuration']) if (typeof w[k] === 'number') M[`${gate}.ui.${k}`] = w[k];
+    M[`${gate}.ui.fits`] = w.marks['kaava:fit'] ?? 0;
+    M[`${gate}.ui.renders`] = w.marks['kaava:render'] ?? 0;
+    Object.assign(result, await page.evaluate(SHOWN_FACTS));
+    M[`${gate}.banners`] = result.banners;
+    M[`${gate}.working`] = result.tabStates.filter((s) => s === 'working').length;
+  } else if (kase === 'reviewscrub') {
+    // The review plan's V7: review's load (a turn ending every 60 s). A card that offers its review
+    // is opened and its timeline strip read; then a scrub (End, then one event at a time with the
+    // arrow keys, as the strip's slider takes them): from each keydown to the popover's step and
+    // frame shown (its time the cursor's, its screen drawn or said to be missing, its git line not
+    // "Reading…"), a frame after. With the supervisor's git spawns over the scrub (KAAVA_GIT_STATS).
+    result.card = await waitFor(page, OPEN_REVIEW, (v) => v !== null, 150_000);
+    if (!result.card) throw new Error('no card offered its review: no stand-in ended a turn');
+    result.events = await waitFor(page, `Number(document.querySelector('.tl-strip')?.getAttribute('aria-valuemax') ?? -1) + 1`, (n) => n >= 3, 30_000);
+    if (result.events < 3) throw new Error(`the timeline strip has ${result.events} events: nothing to scrub`);
+    await sleep(2000);
+    const shown = `(s) => { const pop = document.querySelector('.tl-pop'); if (!pop) return false; const word = pop.querySelector('.pk-head .word')?.textContent ?? '\\u0000'; return (s.getAttribute('aria-valuetext') ?? '').endsWith(word) && !pop.querySelector('[aria-label$="waiting for its screen"]') && !/Reading/.test(pop.querySelector('.tl-git')?.textContent ?? 'Reading'); }`;
+    const sc = await scrub(page, '.tl-strip', shown, Number(f.probes ?? 20));
+    result.scrub = sc.steps;
+    M['V7.scrubMs'] = sc.steps.map((x) => x.ms ?? Number.NaN);
+    const spawns = gitSpawnsBetween(supervisorLog(f.state), sc.from, sc.to);
+    result.gitSpawns = spawns;
+    M['V7.gitSpawns'] = spawns.n;
+    M['V7.slots'] = await page.evaluate(`document.querySelectorAll('.tl-strip .tl-g').length`);
+  } else if (kase === 'reviewbig') {
+    // The review plan's V6 at its own fixture: one stand-in at its prompt (its one turn ended, so its
+    // card offers its review and its transcript no longer grows), its transcript 64 MiB, its folder
+    // review_load.py's large repository (50 000 files, 200 dirty). Each probe clicks the card, times
+    // in the page from the click to the review's shell (`.review`) and to its sections drawn (a
+    // frame after), then closes it; the first is cold, the rest the cached path. The git spawns of
+    // each probe (KAAVA_GIT_STATS): the gate's "4 git spawns" cold, none cached.
+    const PROBE = `(async () => {
+      const b = [...document.querySelectorAll('.rail .card-open[aria-expanded="false"]')].find((x) => (x.getAttribute('aria-label') ?? '').startsWith('Review '));
+      if (!b) return null;
+      const t0 = performance.now();
+      let shell = null;
+      b.click();
+      const drawn = () => { if (shell === null && document.querySelector('.review')) shell = +(performance.now() - t0).toFixed(1); return document.querySelector('.review .rv-sec[data-sec="changes"]') !== null; };
+      if (!drawn()) await new Promise((ok) => { const o = new MutationObserver(() => { if (drawn()) { o.disconnect(); ok(); } }); o.observe(document.body, { subtree: true, childList: true }); setTimeout(() => { o.disconnect(); ok(); }, 15000); });
+      await new Promise((ok) => requestAnimationFrame(() => ok()));
+      const ms = drawn() ? +(performance.now() - t0).toFixed(1) : null;
+      const files = document.querySelectorAll('.review .rv-sec[data-sec="changes"] li').length;
+      document.querySelector('.rail .card-open[aria-expanded="true"]')?.click();
+      return { ms, shell, files };
+    })()`;
+    const ready = await waitFor(page, `[...document.querySelectorAll('.rail .card-open[aria-expanded="false"]')].some((x) => (x.getAttribute('aria-label') ?? '').startsWith('Review '))`, (v) => v, 180_000);
+    if (!ready) throw new Error("the stand-in's card never offered its review");
+    await sleep(3000);
+    result.probes = [];
+    for (let k = 0; k < Number(f.probes ?? 5); k++) {
+      const t0 = Date.now();
+      const p = await page.evaluate(PROBE);
+      if (!p) throw new Error('the card no longer offers its review');
+      await sleep(1500);
+      const spawns = gitSpawnsBetween(supervisorLog(f.state), t0, Date.now());
+      const kind = k === 0 ? 'cold' : 'cached';
+      result.probes.push({ kind, ...p, gitSpawns: spawns });
+      (M[`V6.${kind}Ms`] ??= []).push(p.ms ?? Number.NaN);
+      (M[`V6.${kind}ShellMs`] ??= []).push(p.shell ?? Number.NaN);
+      (M[`V6.${kind}GitSpawns`] ??= []).push(spawns.n);
+      await sleep(1500);
+    }
+  } else if (kase === 'peekgrid') {
+    // The Spy plan's A8, the grid's half: whole's load with the shown project's preview grid on (the
+    // tab row's Previews: 3 tiles of its other terminals at 2 fps). The UI's CPU over the sample with
+    // the grid open (compare with whole's K1.ui, the same load without it: ≤ +0.5), then each tile's
+    // frames a second over 10 s (the Network domain on only then), then the grid closed and 10 s more
+    // (0 frames).
+    const on = await page.evaluate(`(() => { const b = document.querySelector('.previews-btn'); if (!b) return null; if (b.getAttribute('aria-pressed') !== 'true') b.click(); return true; })()`);
+    if (!on) throw new Error('no Previews button: this build has no preview grid');
+    result.tiles = await waitFor(page, `document.querySelectorAll('.pk-grid .pk-tile').length`, (n) => n >= 3, 20_000);
+    if (result.tiles < 3) throw new Error(`the grid shows ${result.tiles} tiles, not 3`);
+    await sleep(5000);
+    const t0 = await processTimes(f.port).catch(() => null);
+    const at0 = performance.now();
+    const [s, mid] = await Promise.all([sample(kase, seconds), (async () => { await sleep(Math.max(0, (seconds - 10) / 2) * 1000); return window10s(page, 10); })()]);
+    const t1 = await processTimes(f.port).catch(() => null);
+    const elapsed = (performance.now() - at0) / 1000;
+    result.sample = s;
+    result.window = mid;
+    M['A8g.ui'] = group(s, 'UI')?.cpuPct;
+    M['A8g.supervisor'] = group(s, 'Supervisor')?.cpuPct;
+    if (t0 && t1) {
+      result.processCpuPct = Object.fromEntries(Object.keys(t1).map((k) => [k, +((100 * (t1[k] - (t0[k] ?? 0))) / elapsed).toFixed(2)]));
+      M['A8g.uiCdp'] = +Object.values(result.processCpuPct).reduce((a, x) => a + x, 0).toFixed(2);
+    }
+    if (f.trace) result.trace = await trace(page, f.trace, Number(f['trace-seconds'] ?? 5));
+    const count = peekFrames(page);
+    const open = await count(10);
+    result.tileIds = await page.evaluate(`[...document.querySelectorAll('.pk-grid .pk-tile')].map((t) => t.getAttribute('data-tile'))`);
+    result.framesOpen = open;
+    const fps = result.tileIds.map((id) => (open.bySession[id] ?? 0) / 10);
+    M['A8g.tileFpsMax'] = fps.length > 0 ? Math.max(...fps) : Number.NaN;
+    M['A8g.tileFpsMin'] = fps.length > 0 ? Math.min(...fps) : Number.NaN;
+    M['A8g.tiles'] = result.tileIds.length;
+    await page.evaluate(`document.querySelector('.previews-btn')?.click(); 1`);
+    await sleep(2000);
+    result.tilesAfterClose = await page.evaluate(`document.querySelectorAll('.pk-grid .pk-tile').length`);
+    result.framesClosed = await count(10);
+    M['A8g.framesAfterClose'] = result.framesClosed.total;
+  } else if (kase === 'statuslag') {
+    // The forecaster's U7, its status-line half: usagelag's load; each probe runs the bin's own
+    // kaava-statusline.exe as Claude Code would run it (Claude's status-line JSON on stdin, made-up
+    // values) with --dir the scratch supervisor's samples folder, the 5-hour window at a new percent
+    // each time; from the command's start (its own run, U8's ≤ 15 ms, included) to the usage meter's
+    // words changing (a frame after).
+    const exe = path.join(f.bindir ?? '', 'kaava-statusline.exe');
+    if (!f.bindir || !existsSync(exe)) throw new Error(`no kaava-statusline.exe in the bin (${f.bindir}): a build without the status-line half`);
+    const dir = path.join(f.state, 'usage', 'statusline');
+    const { events, until } = await watchPage(page, `document.querySelector('[data-opens="usage"] .t')?.textContent ?? null`, '__uiPerfStatus');
+    await sleep(5000);
+    result.probes = [];
+    const session = `probe-statusline-${Number(f.round ?? 1)}`;
+    const resetsAt = Math.floor(Date.now() / 1000) + 3 * 3600;
+    for (let k = 0; k < Number(f.probes ?? 5); k++) {
+      const before = await page.evaluate(`document.querySelector('[data-opens="usage"] .t')?.textContent ?? null`);
+      const pct = 12 + 9 * k;
+      const t0 = Date.now();
+      const r = spawnSync(exe, ['--dir', dir], { input: statuslineInput({ session, pct, resetsAt }), windowsHide: true });
+      const ms = await until(t0, (v) => v !== before, 10_000);
+      result.probes.push({ pct, before, ms, exit: r.status });
+      (M['U7.statuslineMs'] ??= []).push(ms ?? Number.NaN);
+      await sleep(3000);
+    }
+    result.watched = await events();
+  } else if (kase === 'plantimeline') {
+    // The controller plan's C17: one shell in a project whose docs\BUILD-PLAN.json has 50 git versions
+    // (plan_load.py). From the plan chip's click to the Build Map's timeline strip drawn with every
+    // version (a frame after): the first open cold (the history read; the Build Map chunk loaded
+    // then too), the next 4 cached. Then a scrub across the strip (End, then one event at a time):
+    // from each keydown to the board of that point drawn (its 40 cards), with the supervisor's git
+    // spawns over the scrub (KAAVA_GIT_STATS: 0 wanted) and the strip's glyphs (≤ 120 slots).
+    const versions = Number(f.versions ?? 50);
+    const chip = await waitFor(page, `document.querySelector('[data-plan-chip=""]') !== null`, (v) => v, 30_000);
+    if (!chip) throw new Error(`no plan chip: ${await page.evaluate(`document.querySelector('[data-plan-chip]')?.outerHTML ?? 'none'`)}`);
+    const OPEN = `(async () => {
+      const t0 = performance.now();
+      document.querySelector('[data-plan-chip=""]').click();
+      const s = () => document.querySelector('.bm-tl-strip');
+      const drawn = () => s() !== null && s().querySelectorAll('.bm-tl-g').length > 0 && Number(s().getAttribute('aria-valuemax')) + 1 >= ${versions};
+      if (!drawn()) await new Promise((ok) => { const o = new MutationObserver(() => { if (drawn()) { o.disconnect(); ok(); } }); o.observe(document.body, { subtree: true, childList: true, attributes: true }); setTimeout(() => { o.disconnect(); ok(); }, 10000); });
+      await new Promise((ok) => requestAnimationFrame(() => ok()));
+      return drawn() ? +(performance.now() - t0).toFixed(1) : null;
+    })()`;
+    const CLOSE = `(() => { document.querySelector('[aria-label="Close the Build Map"]')?.click(); return document.querySelectorAll('.bm-card').length; })()`;
+    M['C17.coldMs'] = (await page.evaluate(OPEN)) ?? Number.NaN;
+    for (let k = 0; k < 4; k++) {
+      await page.evaluate(CLOSE);
+      await sleep(1500);
+      (M['C17.cachedMs'] ??= []).push((await page.evaluate(OPEN)) ?? Number.NaN);
+    }
+    await sleep(1000);
+    result.events = await page.evaluate(`Number(document.querySelector('.bm-tl-strip')?.getAttribute('aria-valuemax') ?? -1) + 1`);
+    M['C17.events'] = result.events;
+    M['C17.slots'] = await page.evaluate(`document.querySelectorAll('.bm-tl-strip .bm-tl-g').length`);
+    const shown = `() => document.querySelectorAll('.bm-card').length >= 40`;
+    const sc = await scrub(page, '.bm-tl-strip', shown, Number(f.probes ?? 20));
+    result.scrub = sc.steps;
+    M['C17.scrubMs'] = sc.steps.map((x) => x.ms ?? Number.NaN);
+    const spawns = gitSpawnsBetween(supervisorLog(f.state), sc.from, sc.to);
+    result.gitSpawns = spawns;
+    M['C17.scrubGitSpawns'] = spawns.n;
   } else if (kase === 'idle') {
     // Focused: the window is never brought to the front (the user works in other windows on this
     // PC, and their keys would land in it); CDP's focus emulation makes the page focused instead,
@@ -784,6 +1081,20 @@ async function drive(kase, out, f) {
       M[`K3.${kase}`] = shows.length > 0 ? Math.max(...shows.map((s) => s.ms)) : Number.NaN;
       await sleep(Number(f['split-settle'] ?? 10) * 1000);
     }
+    // reviewcard (V1 with a card open): the first card that offers its review opened before the
+    // sample, its review drawn, and kept open and live through it (its stand-in works on).
+    if (kase === 'reviewcard') {
+      result.card = await waitFor(page, OPEN_REVIEW, (v) => v !== null, 150_000);
+      if (!result.card) throw new Error('no card offered its review: no stand-in ended a turn');
+      result.reviewDrawn = await waitFor(page, `document.querySelector('.review .rv-sec[data-sec="changes"]') !== null`, (v) => v, 15_000);
+      await sleep(5000);
+    }
+    // C14's cases: the run strip as the case needs it (RUN_STRIP: shown, hidden, or no run at all).
+    if (kase in RUN_STRIP) {
+      const want = RUN_STRIP[kase];
+      result.runStrip = await waitFor(page, `document.querySelector('.run-strip') !== null`, (v) => want === null || v === want, want ? 30_000 : 5000);
+      if (want !== null && result.runStrip !== want) throw new Error(`the run strip is ${result.runStrip ? 'shown' : 'not shown'}; ${kase} needs it ${want ? 'shown' : 'hidden'}`);
+    }
     // collide: the banners up before the sample (the load's first pass makes them within seconds).
     if (kase === 'collide') result.bannersBefore = await waitFor(page, `document.querySelectorAll('.coll').length`, (n) => n > 0, 60_000);
     const marks0 = kase === 'signals' || kase in SPY_CASES ? await page.evaluate(MARK_COUNTS) : null;
@@ -857,6 +1168,12 @@ async function drive(kase, out, f) {
       result.fits = (marks1['kaava:fit'] ?? 0) - (marks0['kaava:fit'] ?? 0);
       M[`${g}.stripsUp`] = result.stripsUp;
       M[`${g}.fits`] = result.fits;
+      if (kase === 'reviewcard') {
+        result.cardOpenAfter = await page.evaluate(`document.querySelector('.rail .card-open[aria-expanded="true"]') !== null`);
+        result.timelineShown = await page.evaluate(`document.querySelector('.tl-strip') !== null`);
+        M['V1c.cardOpen'] = result.cardOpenAfter ? 1 : 0;
+      }
+      if (kase in RUN_STRIP) M[`${g}.runStrip`] = (await page.evaluate(`document.querySelector('.run-strip') !== null`)) ? 1 : 0;
     } else if (kase in SPLIT_CASES || kase === 'floodone') {
       M[`${kase}.ui`] = ui?.cpuPct;
       M[`${kase}.supervisor`] = sup?.cpuPct;
@@ -958,6 +1275,40 @@ else if (cmd === 'setting') {
   await waitMsg((m) => m.type === 'sessions' || m.type === 'error');
   ws.close();
 }
+else if (cmd === 'run') {
+  // The playbook run stand-in (C13, C14; ui-perf.ps1 runs it once the load is up, before the
+  // desktop): RUN_PLAYBOOK's preview in project folder `project`, then its start, which types
+  // nothing; no step is ever sent. Prints the run's id and its steps' states, or why there is none
+  // (a supervisor without playbooks: `unsupported`, accepted, so an older bin runs the same load).
+  const [state, project] = f._;
+  const { ws, send, waitMsg, welcome } = await supervisorSocket(state);
+  let out;
+  if (!(welcome.features ?? []).includes('playbooks')) out = { run: 'unsupported' };
+  else {
+    // The lead (the project's live Claude tab) may still be starting: the preview is asked again
+    // while it says there is none, for up to 20 s.
+    let plan = null;
+    for (const end = Date.now() + 20_000; !plan && Date.now() < end; ) {
+      send(runCheckMsg(project));
+      const m = await waitMsg((x) => ['run_plan', 'run_refused', 'playbook_refused', 'error'].includes(x.type));
+      if (m.type !== 'run_plan') throw new Error(`the run's preview was refused: ${JSON.stringify(m)}`);
+      if (m.steps.some((s) => s.refused)) await sleep(1000);
+      else plan = m;
+    }
+    if (!plan) throw new Error(`the run's preview kept a refused step: no lead in ${project}?`);
+    send({ type: 'run_start', plan_id: plan.plan_id });
+    const run = await waitMsg((x) => x.type === 'run' || x.type === 'run_refused' || x.type === 'error');
+    if (run.type !== 'run') throw new Error(`the run did not start: ${JSON.stringify(run)}`);
+    out = { run: run.run.run_id, project, steps: run.run.steps.map((s) => `${s.id} ${s.state}`) };
+  }
+  console.log(JSON.stringify(out));
+  ws.close();
+}
+else if (cmd === 'planversions') {
+  // C17's plan versions (ui-perf-lib planVersions), one file each, for plan_load.py to commit in turn.
+  mkdirSync(f._[0], { recursive: true });
+  planVersions(Number(f.versions ?? 50)).forEach((text, k) => writeFileSync(path.join(f._[0], `v${String(k + 1).padStart(3, '0')}.json`), text));
+}
 else if (cmd === 'plan') {
   // The buildmap case's plan file (ui-perf-lib buildPlanJson), its folder made.
   mkdirSync(path.dirname(f._[0]), { recursive: true });
@@ -1002,10 +1353,34 @@ else if (cmd === 'bundle' || cmd === 'echo') {
 else if (cmd === 'switches') {
   const samples = readFileSync(f._[0], 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim()).map((l) => JSON.parse(l));
   const rate = switchRate(samples);
-  const run = { case: 'idlewake', bin: f.bin ?? 'bin', round: Number(f.round ?? 1), at: new Date().toISOString(), switches: rate, measures: switchMeasures(rate) };
+  // --gate: the measures' prefix (E2 for idlewake; C13, X2 for the idle cases, whose driver has
+  // already written the run: --merge adds these to its measures). --supervisor-log with --from and
+  // --to (Unix ms): the git spawns over the count (KAAVA_GIT_STATS).
+  const gate = f.gate ?? 'E2';
+  const measures = switchMeasures(rate, gate);
+  let spawns = null;
+  if (f['supervisor-log'] && existsSync(f['supervisor-log'])) {
+    spawns = gitSpawnsBetween(readFileSync(f['supervisor-log']), Number(f.from ?? 0), Number(f.to ?? Number.MAX_SAFE_INTEGER));
+    measures[`${gate}.gitSpawns`] = spawns.n;
+  }
+  const base = f.merge && f.out && existsSync(f.out) ? JSON.parse(readFileSync(f.out, 'utf8')) : { case: 'idlewake', bin: f.bin ?? 'bin', round: Number(f.round ?? 1), at: new Date().toISOString() };
+  const run = { ...base, switches: rate, gitSpawns: spawns, measures: { ...(base.measures ?? {}), ...measures } };
   if (f.out) writeFileSync(f.out, JSON.stringify(run, null, 2));
   // The total, then each thread name that switched (most first; xN: N threads of that name).
   console.log(JSON.stringify({ perSecond: rate.perSecond, byThread: rate.byThread.filter((g) => g.switches > 0).map((g) => `${g.name}${g.threads > 1 ? ` x${g.threads}` : ''} ${g.perSecond}`) }));
+}
+else if (cmd === 'threads') {
+  // -ProfiledPair: the run's per-thread CPU (ui-perf-lib threadCpu) from ui-perf.ps1's samples of
+  // its processes' threads, merged into the run's JSON (--merge FILE) as `threads` and T.* measures.
+  const samples = readFileSync(f._[0], 'utf8').replace(/^﻿/, '').split(/\r?\n/).filter((l) => l.trim()).map((l) => JSON.parse(l));
+  const cpu = threadCpu(samples);
+  if (f.merge && existsSync(f.merge)) {
+    const run = JSON.parse(readFileSync(f.merge, 'utf8'));
+    run.threads = cpu;
+    run.measures = { ...(run.measures ?? {}), ...threadMeasures(cpu) };
+    writeFileSync(f.merge, JSON.stringify(run, null, 2));
+  }
+  console.log(JSON.stringify({ pct: cpu.pct, top: cpu.byThread.slice(0, 8).map((g) => `${g.name}${g.threads > 1 ? ` x${g.threads}` : ''} ${g.pct}`) }));
 }
 else if (cmd === 'guard') {
   const g = guardRun(parseGuardLog(readFileSync(f._[0], 'utf8')), { maxFrontMs: Number(f['max-front-ms'] ?? 200) });
