@@ -54,6 +54,7 @@ const optRole = (v: unknown): boolean => v === undefined || ROLES.includes(v as 
 const pickOk = (p: unknown): boolean => isObj(p) && optStr(p.model) && optStr(p.effort) && optRole(p.role) && optStr(p.notes);
 const nodeOk = (n: unknown): n is TeamNode =>
   isObj(n) && isStr(n.label) && optStr(n.model) && optStr(n.effort) && optStr(n.subagent_model) && optStr(n.subagent_effort) && Array.isArray(n.subagents) && n.subagents.every(isStr) && optBool(n.tab) && optBool(n.worktree) && optRole(n.role) && optStr(n.notes) &&
+  (n.models === undefined || n.models === 'fixed' || n.models === 'smart') && optNum(n.budget) && (n.allowed === undefined || (Array.isArray(n.allowed) && n.allowed.every(isStr))) &&
   (n.picks === undefined || (Array.isArray(n.picks) && n.picks.length <= n.subagents.length && n.picks.every(pickOk)));
 /** The Chief of Staff's fields of a team: strict words (each decides a brief). */
 const cosOk = (t: Record<string, unknown>): boolean =>
@@ -191,6 +192,10 @@ export function take(raw: string): boolean {
     case 'agent_files_preview':
     case 'agent_files_refused':
       l.files.value = m as AgentFilesReply;
+      break;
+    // Smart mode's drill-down (FEATURE_SMART): read once on the click; the Spend view checks it.
+    case 'spawn_facts':
+      l.spawns.value = m;
       break;
     case 'run_refused': {
       if (!isStr(m.reason) || !optStr(m.detail)) break;

@@ -262,3 +262,45 @@ describe("Team Builder's running view", () => {
     expect(sent.map((m) => m.type), 'nothing typed or sent by the sheet itself').toEqual([]);
   });
 });
+
+describe('Smart mode (the Chief of Staff plan, Part S)', () => {
+  const shaped = {
+    name: 'Chief of Staff · g',
+    lead: { label: 'Chief of Staff', subagents: [], tab: true },
+    teams: [{ label: 'Supervisor lead', subagents: ['impl 1'], role: 'team_lead' as const, picks: [{ role: 'implementer' as const }] }],
+    limits: { total: 8, parallel: 3 },
+    agent_files: true,
+    cos: { folder: 'docs/cos/g' },
+  };
+  async function openShaped(features: string[]) {
+    connectRuns((m) => sent.push(m), features);
+    await vi.dynamicImportSettled();
+    take(JSON.stringify(runFixtures.server.find((e) => e.name === 'playbooks')!.json));
+    const w = world({ App: [1] });
+    const m = mount(<Overlays store={w.store} actions={w.actions} />);
+    unmount = m.unmount;
+    runsLink.team.value = { project: w.key('App'), folder: 'C:\\Work\\App', shaped };
+    const s = await vi.waitFor(() => document.querySelector<HTMLElement>('section.team') ?? Promise.reject(new Error('no sheet yet')), { timeout: 5000, interval: 5 });
+    await vi.dynamicImportSettled();
+    return s;
+  }
+
+  it("shows a team lead's Models: Fixed · Smart (Fixed by default) and keeps Smart in the tree it saves", async () => {
+    const s = await openShaped(['playbooks', 'agent_files', 'smart']);
+    const sel = await vi.waitFor(() => s.querySelector<HTMLSelectElement>('select[aria-label="Supervisor lead: models"]') ?? Promise.reject(new Error('no chip yet')), { timeout: 5000, interval: 5 });
+    expect(sel.value).toBe('fixed');
+    choose(sel, 'smart');
+    expect(s.querySelector('input[aria-label="Supervisor lead: token budget"]')).not.toBeNull();
+    sent = [];
+    byRole(s, 'button', 'Save')[0].click();
+    const save = sent.find((m) => m.type === 'playbook_save');
+    expect(save, JSON.stringify(sent)).toBeDefined();
+    expect(JSON.parse(String(save!.text)).team.teams[0].models).toBe('smart');
+    expect(sent.some((m) => m.type === 'input' || m.type === 'compose'), 'nothing typed').toBe(false);
+  });
+
+  it('shows no Smart chip when the supervisor does not list smart', async () => {
+    const s = await openShaped(['playbooks', 'agent_files']);
+    expect(s.querySelector('select[aria-label="Supervisor lead: models"]')).toBeNull();
+  });
+});

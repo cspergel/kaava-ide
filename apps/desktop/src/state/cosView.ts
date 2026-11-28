@@ -105,6 +105,9 @@ export interface Offer {
   role?: string;
   text: string;
   file?: string;
+  /** A routing ledger's offer (Part S): its one lead, and the brief's line Accept adds. */
+  lead?: string;
+  note?: string;
 }
 export interface MergeCheck {
   task: string;
@@ -218,7 +221,7 @@ export function checkCos(raw: unknown): CosState | null {
   const goals = list(raw.goals, goal);
   const offers = list(raw.offers, (o) => {
     const kind = isObj(o) ? known(o.kind, ['brief_tweak', 'environment', 'convention', 'unknown'] as const, 'unknown') : null;
-    return isObj(o) && kind && str(o.id) && str(o.text) && str(o.source) && opt(o.at, str) && opt(o.trigger, str) && opt(o.role, str) && opt(o.file, str) ? ({ ...o, kind } as Offer) : null;
+    return isObj(o) && kind && str(o.id) && str(o.text) && str(o.source) && opt(o.at, str) && opt(o.trigger, str) && opt(o.role, str) && opt(o.file, str) && opt(o.lead, str) && opt(o.note, str) ? ({ ...o, kind } as Offer) : null;
   });
   const merges = list(raw.merges, (m) => (isObj(m) && str(m.task) && str(m.branch) && str(m.integration) && opt(m.ahead, n) ? (m as unknown as MergeCheck) : null));
   const effect = list(raw.effect, (e) =>

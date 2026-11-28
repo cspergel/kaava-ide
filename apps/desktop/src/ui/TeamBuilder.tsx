@@ -22,6 +22,8 @@
 // - **Describe:** the user's words go to a Claude tab as a request for a `kaava-team` block (their
 //   Enter sends it); the reply is read read-only from the transcript and loaded into the tree.
 // - **Save** keeps the team for this project as a preset (the playbook storage, the tree beside it).
+// - **Smart mode** (Part S): a Chief of Staff team lead's Models: Fixed · Smart, budget and allowlist, in a
+//   chunk of its own (ui/SmartLead.tsx).
 // - **Per-agent models…** (optional, "Decided 2026-11-28"): a guided flow in a chunk of its own
 //   (ui/AgentFiles.tsx) that explains, turns on a model and effort per subagent, previews the
 //   subagent files Kaava would write, and writes them only on Approve.
@@ -39,6 +41,7 @@ import { adoptCss } from './adopt-css';
 import { Icon } from './icons';
 import { rectOf } from './Popover';
 import type { Props as FilesProps } from './AgentFiles';
+import type { Props as SmartProps } from './SmartLead';
 import { TeamControls } from './TeamControls';
 import { folderKey } from '../state/projects';
 import studioCss from './studio.css?inline';
@@ -108,6 +111,10 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
   const [waiting, setWaiting] = useState<{ session: number; after: number } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [Files, setFiles] = useState<ComponentType<FilesProps> | null>(null);
+  // Smart mode's row per Chief of Staff team lead (Part S): its own chunk, loaded once one is in the tree.
+  const [Smart, setSmart] = useState<ComponentType<SmartProps> | null>(null);
+  const leads = runsLink.smartOn.value && spec.teams.some((n) => n.role === 'team_lead');
+  useEffect(() => void (leads && !Smart && import('./SmartLead').then((m) => setSmart(() => m.SmartLead))), [leads]);
   const root = useRef<HTMLElement>(null);
   const was = useRef<string | undefined>(undefined);
   const reply = runsLink.reply.value;
@@ -238,6 +245,7 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
             {t < 0 ? '' : '.'}
           </p>
         )}
+        {Smart && t >= 0 && n.role === 'team_lead' && <Smart node={n} files={spec.agent_files === true} set={set} />}
         {viaFiles && n.effort && <p class="st-note">{n.effort === 'max' ? 'Max is no settings level: type /effort max in its tab (Kaava never types it).' : `${cap1(n.effort)} goes into the project's effortLevel when you approve the agent files.`}</p>}
         {!tabbed && <p class="st-note">{spec.agent_files ? 'A subagent of the lead: its model and effort are in its approved agent file.' : "A subagent of the lead: its model and effort are asked in the lead's instructions, not set."}</p>}
         <ol class="tb-subs" aria-label={`${who}: subagents`}>

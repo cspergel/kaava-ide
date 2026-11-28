@@ -69,6 +69,10 @@ describe('K7: the built bundle', () => {
     ['src/state/cosView.ts', "the Chief of Staff's message checked, and its words"],
     ['src/ui/cosFill.ts', "the Chief of Staff's composer fills"],
     ['src/ui/ReviewAxes.tsx', "the review card's two axes"],
+    // Smart mode (the Chief of Staff plan, Part S): Team Builder's row, the Spend view, their model.
+    ['src/ui/SmartLead.tsx', "Team Builder's Models: Fixed · Smart, budget and allowlist"],
+    ['src/ui/CosSpend.tsx', "the Build Map's Spend view"],
+    ['src/state/spend.ts', "Smart mode's spend, budgets and drill-down words"],
   ];
   it.each(lazy)('keeps %s (%s) out of the main bundle', (id) => {
     expect(m.modules.index).not.toContain(id);
@@ -76,7 +80,7 @@ describe('K7: the built bundle', () => {
   });
 
   it("keeps the signals, the protocol and the main module out of the Chief of Staff's chunks", () => {
-    for (const name of ['CosBoard', 'BuildMapGraph', 'CosLog', 'cosFill']) {
+    for (const name of ['CosBoard', 'BuildMapGraph', 'CosLog', 'cosFill', 'CosSpend', 'SmartLead', 'spend']) {
       expect(m.modules[name], `${name} is built`).toBeDefined();
       expect(m.modules[name].filter((id) => /@preact[\\/]signals|src\/(protocol|main)\.ts|src\/state\/cos\.ts/.test(id)), name).toEqual([]);
     }
