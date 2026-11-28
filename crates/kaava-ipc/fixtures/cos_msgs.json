@@ -1,0 +1,131 @@
+{
+  "client": [
+    { "name": "cos_folder", "json": { "type": "cos_folder", "project": "C:\\Work\\App" } },
+    { "name": "set_cos_folder", "json": { "type": "set_cos_folder", "project": "C:\\Work\\App", "folder": "docs/cos", "leeway": "plan", "heartbeat_min": 10 } },
+    { "name": "set_cos_folder_only", "json": { "type": "set_cos_folder", "project": "C:\\Work\\App", "folder": "notes/cos" } },
+    { "name": "watch_cos", "json": { "type": "watch_cos", "project": "C:\\Work\\App", "leads": [{ "lead": "kaava-lead", "session_id": 1 }, { "lead": "kaava-desktop-lead", "session_id": 4 }] } },
+    { "name": "watch_cos_plain", "json": { "type": "watch_cos", "project": "C:\\Work\\App" } },
+    { "name": "unwatch_cos", "json": { "type": "unwatch_cos", "project": "C:\\Work\\App" } },
+    { "name": "questions_reply", "json": { "type": "questions_reply", "session_id": 1, "after": 1795700000000 } },
+    { "name": "offer_dismiss_never", "json": { "type": "offer_dismiss", "project": "C:\\Work\\App", "id": "tries:T04", "never": true } },
+    { "name": "offer_dismiss_not_now", "json": { "type": "offer_dismiss", "project": "C:\\Work\\App", "id": "R3" } }
+  ],
+  "server": [
+    { "name": "cos", "json": { "type": "cos", "cos": {
+      "project": "C:\\Work\\App",
+      "folder": "docs/cos",
+      "found": true,
+      "settings": { "leeway": "plan", "heartbeat_min": 10 },
+      "at": 1795700400000,
+      "goals": [{
+        "slug": "offline-reading",
+        "spec": "docs/cos/offline-reading/spec.md",
+        "contracts": true,
+        "tickets": [
+          { "file": "docs/cos/offline-reading/tickets/01-schema.md", "id": "T01", "report": true, "cites": ["interfaces#cache", "commands"] },
+          { "file": "docs/cos/offline-reading/tickets/02-cache-schema.md", "id": "T02", "report": true },
+          { "file": "docs/cos/offline-reading/tickets/03-stray.md", "id": "T99", "issue": "not_in_plan" },
+          { "file": "docs/cos/offline-reading/tickets/04-notes.md", "issue": "no_id" }
+        ],
+        "missing": ["T05"],
+        "reports": [
+          {
+            "lead": "kaava-supervisor-lead",
+            "file": "docs/cos/offline-reading/reports/kaava-supervisor-lead.jsonl",
+            "last_at": 1795700131000,
+            "state": "fresh",
+            "running": 2,
+            "out": 5,
+            "recent": [
+              { "at": 1795699800000, "kind": "started", "ticket": "T02", "outcome": "Started T02 on opus medium.", "running": 1, "out": 3 },
+              { "at": 1795700131000, "kind": "done", "ticket": "T02", "outcome": "Merged a1b2c3d; 6 tests added, all pass.", "decisions": ["T07 needs a migration: OK?"], "running": 2, "out": 5,
+                "spawned": [{ "role": "implementer", "ticket": "T02", "model": "opus", "effort": "medium", "outcome": "pass", "tries": 1 }],
+                "spend": { "est": true } },
+              { "at": 1795700131000, "kind": "scope", "outcome": "T07 grows a migration.", "id": "R12", "ack": true },
+              { "at": 1795700131000, "kind": "replan", "outcome": "Split T08 in two.", "id": "R13" },
+              { "kind": "other", "outcome": "A kind this build doesn't know." }
+            ],
+            "bad_lines": 1
+          },
+          { "lead": "kaava-desktop-lead", "file": "docs/cos/offline-reading/reports/kaava-desktop-lead.jsonl", "last_at": 1795697860000, "state": "late", "running": 1 },
+          { "lead": "kaava-lead", "state": "ended_no_final" },
+          { "lead": "kaava-docs-lead", "state": "none" }
+        ],
+        "reviews": {
+          "standards": {
+            "file": "docs/cos/offline-reading/reviews/standards.md",
+            "at": 1795700300000,
+            "findings": [
+              { "severity": "high", "file": "src/cache.rs", "line": 40, "text": "unwrap on a file read." },
+              { "severity": "low", "text": "A helper name says nothing." }
+            ],
+            "summary": "Two findings; one blocks."
+          },
+          "spec": { "file": "docs/cos/offline-reading/reviews/spec.md", "error": { "line": 12, "message": "no ```kaava-review block" } }
+        }
+      }],
+      "log": { "index": true, "pages": 4, "undated": 1, "orphans": 1, "dangling": 0, "unlinked_strikes": 1, "present_tense": 2, "retros": 1 },
+      "pack": { "sections": [
+        { "name": "interfaces", "rev": "a1b2c3d", "at": "2026-11-28", "claims": 12, "cited": 5, "freshness": "stale", "stale_files": ["src/cache.rs", "src/net.rs"], "stale": 2 },
+        { "name": "commands", "rev": "a1b2c3d", "at": "2026-11-28", "claims": 3, "cited": 1, "freshness": "fresh" },
+        { "name": "pitfalls", "claims": 0, "cited": 0, "freshness": "unchecked" }
+      ] },
+      "offers": [
+        { "id": "tries:T04", "kind": "environment", "source": "evidence", "trigger": "tries", "text": "T04 needed 3 tries; ask the lead for a retro?" },
+        { "id": "R3", "at": "2026-11-28", "kind": "brief_tweak", "source": "retro", "role": "implementer", "text": "implementers: run the crate's tests, not the workspace's", "file": "docs/cos/log/retros/2026-11-28-tests.md" }
+      ],
+      "merges": [
+        { "task": "T01", "branch": "worktree-agent-a1", "integration": "cos/offline-reading", "ahead": 0 },
+        { "task": "T02", "branch": "worktree-agent-a2", "integration": "cos/offline-reading", "ahead": 2 },
+        { "task": "T03", "branch": "worktree-agent-a3", "integration": "cos/offline-reading" }
+      ],
+      "effect": [
+        { "level": "plan", "runs": 3, "median_merge_ms": 2280000, "tickets": 21, "tokens": 2940000, "est": true, "reworked": 2, "findings": 5 }
+      ]
+    } } },
+    { "name": "cos_empty", "json": { "type": "cos", "cos": {
+      "project": "C:\\Work\\New", "folder": "docs/cos", "settings": { "heartbeat_min": 10 }, "at": 1795700400000,
+      "log": { "pages": 0, "undated": 0, "orphans": 0, "dangling": 0, "unlinked_strikes": 0, "present_tense": 0 },
+      "pack": {}
+    } } },
+    { "name": "questions_reply", "json": { "type": "questions_reply", "session_id": 1, "text": "{ \"round\": 2, … }", "at": 1795700100000,
+      "block": { "round": 2, "questions": [
+        { "n": 1, "q": "Keep the cache on disk?", "recommended": "Yes, under the app's data folder.", "why": "It must survive a restart." },
+        { "n": 2, "q": "Resume a half-read page?", "recommended": "Yes, by its scroll offset." }
+      ] } } },
+    { "name": "questions_reply_done", "json": { "type": "questions_reply", "session_id": 1, "text": "{ \"done\": true, … }", "at": 1795700200000,
+      "block": { "round": 3, "done": true, "summary": "Disk cache, keyed by URL; resume by offset." } } },
+    { "name": "questions_reply_error", "json": { "type": "questions_reply", "session_id": 1, "text": "{ \"round\": 2,", "at": 1795700100000, "line": 1, "column": 13, "message": "EOF while parsing an object at line 1 column 13" } },
+    { "name": "questions_reply_none", "json": { "type": "questions_reply", "session_id": 1 } },
+    { "name": "plan_v2", "json": {
+      "type": "plan", "path": "C:\\Work\\App", "file": "docs/BUILD-PLAN.md", "seen_at": 1795700000000, "versions": [1795700000000], "source": "build_plan",
+      "plan": {
+        "title": "Offline reading",
+        "v2": true,
+        "cos": { "folder": "docs/cos/offline-reading", "integration": "cos/offline-reading" },
+        "phases": [{ "id": "S1", "name": "Offline reading (spec)", "spec": "docs/cos/offline-reading/spec.md" }],
+        "tasks": [
+          { "id": "T01", "phase": "S1", "name": "Schema", "state": "done", "area": "supervisor", "size": "S", "ticket": "docs/cos/offline-reading/tickets/01-schema.md", "tries": 1, "merged": "a1b2c3d" },
+          { "id": "T02", "phase": "S1", "name": "Cache schema", "does": "keeps pages", "state": "working", "after": ["T01"], "area": "supervisor", "size": "M",
+            "ticket": "docs/cos/offline-reading/tickets/02-cache-schema.md", "owner": "kaava-supervisor-lead", "branch": "worktree-agent-a2",
+            "context": ["interfaces#cache", "commands#tests"], "model": "opus", "effort": "medium", "tries": 1 },
+          { "id": "T03", "phase": "S1", "name": "Reader", "state": "not_started", "after": ["T01"], "area": "desktop", "size": "M" },
+          { "id": "T04", "phase": "S1", "name": "Resume", "state": "not_started", "after": ["T02", "T09"], "area": "desktop", "size": "L" },
+          { "id": "T05", "phase": "S1", "name": "Loop A", "state": "not_started", "after": ["T06"] },
+          { "id": "T06", "phase": "S1", "name": "Loop B", "state": "not_started", "after": ["T05"] }
+        ],
+        "dropped": 1,
+        "duplicates": ["T03"]
+      },
+      "frontier": {
+        "ready": ["T03"],
+        "blocked": [{ "task": "T04", "waits": ["T02", "T09"] }, { "task": "T05", "waits": ["T06"] }, { "task": "T06", "waits": ["T05"] }],
+        "cycles": [["T05", "T06"]],
+        "dangling": [{ "task": "T04", "after": "T09" }],
+        "duplicates": ["T03"],
+        "areas": [{ "area": "supervisor", "tasks": 2, "widest": 1 }, { "area": "desktop", "tasks": 2, "widest": 1 }, { "tasks": 2, "widest": 0 }],
+        "large": ["T04"]
+      }
+    } }
+  ]
+}

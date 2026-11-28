@@ -29,18 +29,18 @@ fn client(name: &str) -> ClientMsg {
 }
 
 fn task(id: &str, name: &str, state: TaskState) -> PlanTask {
-    PlanTask { id: id.into(), phase: "1".into(), name: name.into(), does: None, fits: None, state, owner: None, after: vec![] }
+    PlanTask::new(id, "1", name, state)
 }
 
 fn server(name: &str) -> ServerMsg {
-    let empty = BuildPlan { title: None, phases: vec![], tasks: vec![], revisions: vec![], dropped: 0 };
+    let empty = BuildPlan::default();
     match name {
         "plan_m2" => ServerMsg::Plan {
             path: APP.into(),
             file: Some("docs/plans".into()),
             plan: Some(Box::new(BuildPlan {
                 title: Some("Kaava plans (docs/plans, 1 file)".into()),
-                phases: vec![PlanPhase { id: "1".into(), name: "The sample plan · Phase M2: playbooks".into(), goal: Some("docs/plans/2026-11-27-sample.md".into()) }],
+                phases: vec![PlanPhase { id: "1".into(), name: "The sample plan · Phase M2: playbooks".into(), goal: Some("docs/plans/2026-11-27-sample.md".into()), spec: None }],
                 tasks: vec![task("M2.0", "Fake Claude", TaskState::Done), task("M2.1", "Format", TaskState::NotStarted)],
                 ..empty
             })),
@@ -50,6 +50,7 @@ fn server(name: &str) -> ServerMsg {
             commits: vec![TaskCommits { task: "M2.0".into(), commits: vec![PlanCommit { hash: REV.into(), subject: "feat: M2.0 the fake".into(), at: Some(1_795_690_000_000) }], more: 0 }],
             source: Some(PlanSource::KaavaPlans),
             changed: vec![TaskSince { task: "M2.0".into(), at: 1_795_700_000_000 }, TaskSince { task: "M2.1".into(), at: 1_795_700_000_000 }],
+            frontier: None,
         },
         "plan_history" => ServerMsg::PlanHistory {
             path: APP.into(),

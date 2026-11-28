@@ -95,7 +95,7 @@ fn parse_json(text: &str, first_line: u32) -> Result<BuildPlan, PlanError> {
     let mut phases: Vec<PlanPhase> = Vec::new();
     for p in list("phases") {
         match (id(p.get("id")), text_of(p.get("name"))) {
-            (Some(id), Some(name)) if phases.len() < PHASES_MAX && !phases.iter().any(|q| q.id == id) => phases.push(PlanPhase { id, name, goal: text_of(p.get("goal")) }),
+            (Some(id), Some(name)) if phases.len() < PHASES_MAX && !phases.iter().any(|q| q.id == id) => phases.push(PlanPhase { id, name, goal: text_of(p.get("goal")), spec: None }),
             _ => dropped += 1,
         }
     }
@@ -110,7 +110,7 @@ fn parse_json(text: &str, first_line: u32) -> Result<BuildPlan, PlanError> {
             continue;
         }
         let after = t.get("after").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| id(Some(x))).take(AFTER_MAX).collect()).unwrap_or_default();
-        tasks.push(PlanTask { id: tid, phase, name, does: text_of(t.get("does")), fits: text_of(t.get("fits")), state: state_of(t.get("state")), owner: id(t.get("owner")), after });
+        tasks.push(PlanTask { does: text_of(t.get("does")), fits: text_of(t.get("fits")), owner: id(t.get("owner")), after, ..PlanTask::new(tid, phase, name, state_of(t.get("state"))) });
     }
     let revisions = list("revisions")
         .iter()
@@ -118,7 +118,7 @@ fn parse_json(text: &str, first_line: u32) -> Result<BuildPlan, PlanError> {
         .take(REVISIONS_MAX)
         .map(|r| PlanRevision { at: text_of(r.get("at")), by: text_of(r.get("by")), summary: text_of(r.get("summary")), reason: text_of(r.get("reason")) })
         .collect();
-    Ok(BuildPlan { title: text_of(o.get("title")), phases, tasks, revisions, dropped })
+    Ok(BuildPlan { title: text_of(o.get("title")), phases, tasks, revisions, dropped, ..BuildPlan::default() })
 }
 
 /// A task's state word; anything else (or none) is unknown.
@@ -265,7 +265,7 @@ Some words, and a block in another language first:
         assert!(parse_file(b"# no plan here", true).is_err());
         assert!(parse_file(b"[1, 2]", false).is_err());
         assert_eq!(parse_file(b"{\"phases\": [\xff]}", false).unwrap_err().line, Some(1));
-        assert_eq!(parse_file(b"{}", false).unwrap(), BuildPlan { title: None, phases: vec![], tasks: vec![], revisions: vec![], dropped: 0 }, "an empty plan is a plan");
+        assert_eq!(parse_file(b"{}", false).unwrap(), BuildPlan::default(), "an empty plan is a plan");
     }
 
     /// Nothing invented: a task without an id, a phase or a name, or with a repeated id, is dropped

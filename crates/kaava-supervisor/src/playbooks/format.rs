@@ -668,8 +668,8 @@ mod tests {
 
     fn team(teams: usize, tabs: usize, subagents: usize, label: usize, total: u16, parallel: u16) -> TeamSpec {
         use kaava_ipc::playbooks::{TeamLimits, TeamNode};
-        let node = |l: String, tab: bool| TeamNode { label: l, model: Some("opus".into()), effort: Some(Effort::Medium), subagent_model: Some("opus".into()), subagent_effort: Some(Effort::Low), subagents: (0..subagents).map(|k| format!("s{k}")).collect(), picks: Vec::new(), tab, worktree: tab };
-        TeamSpec { name: "T".into(), lead: node("L".repeat(label), true), teams: (0..teams).map(|k| node(format!("t{k}"), k < tabs)).collect(), limits: TeamLimits { total, parallel }, agent_files: false }
+        let node = |l: String, tab: bool| TeamNode { label: l, model: Some("opus".into()), effort: Some(Effort::Medium), subagent_model: Some("opus".into()), subagent_effort: Some(Effort::Low), subagents: (0..subagents).map(|k| format!("s{k}")).collect(), picks: Vec::new(), tab, worktree: tab, role: None, notes: None };
+        TeamSpec { name: "T".into(), lead: node("L".repeat(label), true), teams: (0..teams).map(|k| node(format!("t{k}"), k < tabs)).collect(), limits: TeamLimits { total, parallel }, agent_files: false, architect: None, leeway: None }
     }
 
     /// The team's caps at their boundaries and one past each; a worktree needs a tab; efforts known.

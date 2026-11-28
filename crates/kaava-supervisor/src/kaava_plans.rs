@@ -213,7 +213,7 @@ pub fn parse(files: &[(String, Vec<u8>)]) -> BuildPlan {
                         Some((_, _, text)) => cap(&format!("{label} · {text}")),
                         None => label.clone(),
                     };
-                    phases.push(PlanPhase { id: pid.clone(), name: pname, goal: Some(format!("{DIR}/{name}")) });
+                    phases.push(PlanPhase { id: pid.clone(), name: pname, goal: Some(format!("{DIR}/{name}")), spec: None });
                     mine.push((key, pid.clone()));
                     pid
                 }
@@ -223,10 +223,10 @@ pub fn parse(files: &[(String, Vec<u8>)]) -> BuildPlan {
                 continue;
             }
             let id = if shared.contains(&f.id) { format!("{} ({short})", f.id) } else { f.id.clone() };
-            tasks.push(PlanTask { id, phase: pid, name: f.name.clone(), does: None, fits: None, state: if f.done { TaskState::Done } else { TaskState::NotStarted }, owner: None, after: vec![] });
+            tasks.push(PlanTask::new(id, pid, f.name.clone(), if f.done { TaskState::Done } else { TaskState::NotStarted }));
         }
     }
-    BuildPlan { title: Some(format!("Kaava plans ({DIR}, {} file{})", scanned.len(), if scanned.len() == 1 { "" } else { "s" })), phases, tasks, revisions: vec![], dropped }
+    BuildPlan { title: Some(format!("Kaava plans ({DIR}, {} file{})", scanned.len(), if scanned.len() == 1 { "" } else { "s" })), phases, tasks, dropped, ..BuildPlan::default() }
 }
 
 #[cfg(test)]
