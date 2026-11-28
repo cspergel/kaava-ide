@@ -128,6 +128,8 @@
     { "rule": "refused",  "json": {"type": "unwatch_cos", "project": "C:\\Work\\App"} },
     { "rule": "refused",  "json": {"type": "questions_reply", "session_id": 3, "after": 1795700000000} },
     { "rule": "refused",  "json": {"type": "offer_dismiss", "project": "C:\\Work\\App", "id": "R3", "never": true} },
-    { "rule": "refused",  "json": {"type": "spawn_facts", "session_id": 3} }
+    { "rule": "refused",  "json": {"type": "spawn_facts", "session_id": 3} },
+    { "rule": "refused",  "json": {"type": "watch_agent_teams"} },
+    { "rule": "refused",  "json": {"type": "unwatch_agent_teams"} }
   ]
 }

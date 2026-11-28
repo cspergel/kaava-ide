@@ -1,0 +1,13 @@
+{
+  "_fixture": "assumed, to confirm by recording",
+  "name": "kaava-demo",
+  "description": "Offline reading",
+  "createdAt": 1795700000000,
+  "leadAgentId": "team-lead@kaava-demo",
+  "leadSessionId": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab",
+  "members": [
+    { "agentId": "team-lead@kaava-demo", "name": "team-lead", "agentType": "team-lead" },
+    { "agentId": "researcher@kaava-demo", "name": "researcher", "agentType": "general-purpose", "model": "sonnet", "color": "blue" },
+    { "agentId": "api-worker@kaava-demo", "name": "api-worker", "agentType": "general-purpose" }
+  ]
+}

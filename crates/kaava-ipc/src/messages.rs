@@ -983,6 +983,15 @@ pub enum ClientMsg {
     /// its result's model and tokens), read once on this request and never watched (the Spend
     /// view's drill-down; SM1). Answered by [`ServerMsg::SpawnFacts`]. Types nothing.
     SpawnFacts { session_id: SessionId },
+    // ---- Agent teams, when the user runs them (the controller plan, M3.1; agent_teams.rs) ----
+    /// Optional ([`crate::agent_teams::FEATURE_AGENT_TEAMS`]): this connection watches the live
+    /// agent teams in Claude's folder, read-only; answered at once by [`ServerMsg::AgentTeams`] and
+    /// again at each change. Nothing is watched while Claude's `teams` folder is missing (checked
+    /// again at each `watch_agent_teams`). Types nothing.
+    WatchAgentTeams,
+    /// Optional: the connection no longer watches the agent teams; the last watcher gone, every
+    /// watch stops.
+    UnwatchAgentTeams,
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -1660,5 +1669,12 @@ pub enum ServerMsg {
         more: u32,
         #[serde(default, skip_serializing_if = "is_false")]
         found: bool,
+    },
+    /// The live agent teams ([`crate::agent_teams::FEATURE_AGENT_TEAMS`]), whole, to each
+    /// `watch_agent_teams` connection: at its watch and after each change. Their task status "can
+    /// lag" (Claude's own words); the files' format is assumed until a recording confirms it.
+    AgentTeams {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        teams: Vec<crate::agent_teams::AgentTeam>,
     },
 }

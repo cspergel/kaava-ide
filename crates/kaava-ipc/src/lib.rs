@@ -145,3 +145,6 @@ pub mod cos;
 pub use cos::{FEATURE_COS, FEATURE_COS_WORKTREE, FEATURE_SMART};
 pub mod phone_serve;
 pub use phone_serve::{FEATURE_PHONE_SERVE, ServeFailure, ServeState, serve_command, tailnet_host};
+// Claude Code's agent teams, read-only, when the user runs them (the controller plan, M3.1).
+pub mod agent_teams;
+pub use agent_teams::FEATURE_AGENT_TEAMS;

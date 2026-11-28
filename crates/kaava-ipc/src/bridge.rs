@@ -226,7 +226,10 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::QuestionsReply { .. }
         | M::OfferDismiss { .. }
         // Smart mode's drill-down (Part S): a read of a PC tab's transcripts, the PC's alone.
-        | M::SpawnFacts { .. } => Rule::Refused,
+        | M::SpawnFacts { .. }
+        // Agent teams (the controller plan, M3.1): a read of Claude's folder, the PC's alone.
+        | M::WatchAgentTeams
+        | M::UnwatchAgentTeams => Rule::Refused,
     }
 }
 

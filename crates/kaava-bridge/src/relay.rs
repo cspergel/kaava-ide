@@ -155,6 +155,8 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::QuestionsReply { .. }
         // Smart mode's drill-down (Part S): the PC's alone.
         | M::SpawnFacts { .. }
+        // Agent teams (the controller plan, M3.1): a read of the PC's Claude folder, its alone.
+        | M::AgentTeams { .. }
         | M::IsolatePlan { .. }
         | M::IsolateRefused { .. }
         | M::Isolated { .. }

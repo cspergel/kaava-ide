@@ -621,6 +621,7 @@ impl Bench {
                     | ServerMsg::Cos { .. }
                     | ServerMsg::QuestionsReply { .. }
                     | ServerMsg::SpawnFacts { .. }
+                    | ServerMsg::AgentTeams { .. }
                     | ServerMsg::Agents { .. }
                     // Push channels and the trigger feed (the phone companion plan, Part 1).
                     | ServerMsg::Trigger { .. }
