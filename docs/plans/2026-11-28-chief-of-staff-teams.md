@@ -623,6 +623,15 @@ The contract comes first: lane A's **CS-A0** lands the fixture (`fixtures/cos_ms
    - a team lead subagent can start its own implementers (the depth of 3).
    - how `/goal`'s verdicts appear in the transcript (for showing the goal's state).
 
+   **Recorded 2026-11-28** (Claude Code 2.1.330, `claude -p --setting-sources project,local --no-session-persistence --strict-mcp-config`, a scratch repo in the excluded test folder; about 9 short prompts on Haiku and Sonnet):
+   - **`tools` is applied.** A `kaava-scout` file with `tools: Read, Grep, Glob`, asked to create a file with Write, answered "MISSING TOOL Write" and no file was made.
+   - **Nesting works.** A `kaava-teamlead` subagent (Sonnet) started `kaava-heron`, which answered. The run's `modelUsage` shows Haiku, so the nested subagent ran on **its own file's** model.
+   - **The concurrency cap works.** With `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=1`, three parallel Agent calls gave one run and two refusals: "Concurrent subagent limit reached. You can run 1 subagents at once."
+   - **Token counts come back.** The Agent tool's result carries `totalTokens`; the result record's `modelUsage` lists output tokens per model.
+   - **`/goal` in a headless run.** A synthetic assistant message says "Goal set: <condition>", then the model's own turns say when it is met (3 turns for a condition already true). Under Git Bash, a leading `/goal` is rewritten to a Windows path unless `MSYS_NO_PATHCONV=1`; Kaava's composer fill isn't affected.
+   - **Still open: whether the file's `effort` is applied.** The comparison run was spoiled because custom subagents start in the background, so the lead finished before the subagent answered. Redo it with `background: false` in the test files.
+   - **Learned:** custom subagents start in the background by default, so a lead's turn can end before its subagents report. That supports leads reporting by milestone lines rather than Kaava waiting on turns.
+
 ### As built: the joint lane (2026-11-28, on main `240c7b9`, lanes CS-A, CS-B and CS-C merged)
 
 The joint lane wired the seams the three lanes left. Each seam has a test that fails without it: each was checked by hand-mutating the wiring and watching the test fail.
