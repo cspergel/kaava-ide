@@ -60,6 +60,11 @@ export interface Plans {
    * (the recent folders), watched only while it is open; ui/MissionControl.tsx sets them, and [] on close.
    */
   wide(folders: readonly ProjectInfo[]): void;
+  /**
+   * Project `project`'s plan is read in `folder` from now on (null: its own folder again): a Chief
+   * of Staff lead writes it in its own worktree (the E2E fixes, B2; state/cos.ts `onRoot`).
+   */
+  redirect(project: ProjectKey, folder: string | null): void;
   take(m: PlanServerMsg): void;
   /** Asks for version `at` of a project's plan (once; `rev`: a git version). */
   askVersion(project: ProjectKey, at: number, rev?: string): void;
@@ -99,6 +104,8 @@ export function createPlans(src: Sources): Plans {
   let others: readonly ProjectInfo[] = [];
   let wider: readonly ProjectInfo[] = [];
   const asked = new Set<string>();
+  /** Projects whose plan is read elsewhere (a lead's worktree), by project. */
+  const redirects = new Map<ProjectKey, string>();
   /** A board opened surveys its projects again (a planning file made since is named). */
   const resurvey = (): void => {
     for (const id of [...asked]) if (id.startsWith('survey:')) asked.delete(id);
@@ -127,9 +134,9 @@ export function createPlans(src: Sources): Plans {
   });
   const apply = (): void => {
     const want = new Map<ProjectKey, string>();
-    if (on.peek() && send) for (const p of [...wanted, ...others, ...wider]) if (p.folder) want.set(p.key, p.folder);
+    if (on.peek() && send) for (const p of [...wanted, ...others, ...wider]) if (p.folder) want.set(p.key, redirects.get(p.key) ?? p.folder);
     for (const [k, folder] of watched) {
-      if (!want.has(k)) {
+      if (want.get(k) !== folder) {
         if (send && on.peek()) send(planMsg.unwatch(folder));
         watched.delete(k);
       }
@@ -177,6 +184,12 @@ export function createPlans(src: Sources): Plans {
     },
     wide(folders) {
       wider = folders;
+      apply();
+    },
+    redirect(project, folder) {
+      if ((redirects.get(project) ?? null) === folder) return;
+      if (folder) redirects.set(project, folder);
+      else redirects.delete(project);
       apply();
     },
     take(m) {

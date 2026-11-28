@@ -80,6 +80,8 @@ export interface SessionFacts {
   chip: number;
   /** An isolated session's branch (its own worktree, Claude Code's: `worktree-kaava-s02-…`). */
   worktree?: string;
+  /** Its stable key (the supervisor's, the same across its runs, unlike `id`). */
+  key?: string;
 }
 
 /**
@@ -501,7 +503,8 @@ export function createStore(
     composer,
     usage: createUsageSignals(signal),
     plans,
-    cos: createCos(),
+    // A lead link follows its session key (B6); a lead's worktree moves its plan's watch (B2).
+    cos: createCos(Date.now, { sessions, onRoot: (k, root) => plans.redirect(k, root) }),
     repos,
     repoFolder: signal<string | null>(null),
     repoOf: (folder) => (folder === null ? undefined : repos.value.get(folder)),

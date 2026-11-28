@@ -13,3 +13,5 @@
 .team .tb-checks { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--k-space-1); }
 .team .tb-checks .btn { margin-left: var(--k-space-2); }
 .team .tb-prompt summary { cursor: pointer; color: var(--k-text-muted); font-size: var(--k-fs-xs); }
+/* The Chief of Staff sheet opens below the Build Map's header (its title, chips and close stay in view: the E2E fixes, B11). */
+.studio.cos-sheet { top: 136px; max-height: calc(100vh - 184px); }

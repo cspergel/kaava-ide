@@ -3,9 +3,9 @@
 //
 // - **Start:** the goal, the folder (a Kaava setting, `set_cos_folder`: nothing is written to disk),
 //   the lead (an idle Claude tab, or a new one in its own worktree: exactly
-//   `claude --worktree kaava-cos-<slug>`, started on the click), and the project's skills (Use them
-//   rewrites the prompts only). **Fill the composer** puts the interview prompt there, addressed to
-//   the lead; nothing is sent until the user's Enter (R2).
+//   `claude --worktree kaava-s<NN>-cos-<slug>`, started on the click), and the project's skills (Use
+//   them rewrites the prompts only). **Fill the composer** puts the interview prompt there,
+//   addressed to the lead; nothing is sent until the user's Enter (R2).
 // - **The interview:** the questions panel (ui/Questions.tsx), read after each of the lead's turns.
 // - **Shape the team:** once the plan has the spec's tickets, Team Builder opens with the team
 //   shaped from the graph (state/teamShape.ts), for the user to edit, preview and approve.
@@ -14,15 +14,26 @@
 //   folder yet) starts at Ask (question 9). The lead's tab is told to the Build Map's views
 //   (`cos.setLeads`), so their lead lines and composer fills reach that tab.
 //
+// The E2E fixes (2026-11-28; the plan's "As built"):
+// - **Nothing is lost on close** (B4): the sheet's state (the goal, the lead, the round, the team
+//   shaped and edited in Team Builder) is kept per project for this window (`cosDrafts`); reopening
+//   resumes at its step. The interview prompt is filled again only after an explicit **Start over**.
+// - **A lead that ended** (B1): a new worktree lead in a folder Claude hasn't trusted exits at once.
+//   The sheet says so, offers a plain Claude tab in the project (the user accepts the trust there;
+//   Kaava never does) and **Try again**, and the composer is no longer addressed to the dead tab.
+// - **Its own steps** (B12): Interview, Team approved, Build, from what the sheet and its links saw.
+//
 // No timer: a turn's end, a click or a message moves it on.
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { runsLink, type Leeway } from '../runs';
+import { runsLink, type Leeway, type TeamSpec } from '../runs';
 import { askQuestions, bind, tabWord } from '../state/runs';
 import { confirmText, DEFAULT_ROOT, folderOk, interviewPrompt, LEAD_NAME, LEEWAY, rootOf, skillsFound, slugOf } from '../state/cosPrompts';
 import { shapeFromGraph } from '../state/teamShape';
+import type { ProjectKey } from '../state/projects';
 import type { Actions, Store } from '../state/store';
 import { adoptCss } from './adopt-css';
+import { clockTime } from './names';
 import { Icon } from './icons';
 import { Questions } from './Questions';
 import studioCss from './studio.css?inline';
@@ -36,6 +47,28 @@ interface Props {
 }
 
 const NEW = 0;
+
+/** The sheet's state for one project (B4): what the user chose, and how far the run got. */
+export interface CosDraft {
+  goal: string;
+  typed: string | null;
+  pick: number;
+  skills: boolean;
+  chosen: Leeway | null;
+  /** The lead's tab (NEW: asked for, not there yet; null: not started). */
+  lead: number | null;
+  /** Its session key: found again after a restart (B6). */
+  leadKey?: string;
+  /** When the interview prompt was filled (its rounds are read from then). */
+  after: number;
+  /** The team shaped, as last edited in Team Builder (not approved yet). */
+  team?: TeamSpec;
+  confirmed?: number;
+  approved?: number;
+}
+
+/** Each project's draft, kept while this window lives (module state of the lazy chunk). */
+export const cosDrafts = new Map<ProjectKey, CosDraft>();
 
 /** What this PC runs comfortably: Team Builder's number (kept in this browser), else half its processors. */
 function cap(): number {
@@ -59,98 +92,138 @@ function Sheet({ store, actions }: Props): JSX.Element {
   const open = runsLink.cos.value!;
   const link = runsLink;
   const c = store.composer;
-  const tabs = store.sessions.value.filter((f) => f.program === 'claude' && f.alive && !f.before && f.project === open.project).sort((a, b) => a.chip - b.chip);
+  const project = open.project;
+  const tabs = store.sessions.value.filter((f) => f.program === 'claude' && f.alive && !f.before && f.project === project).sort((a, b) => a.chip - b.chip);
   const idle = tabs.filter((t) => store.status.value.sessions.get(t.id)?.state !== 'working');
   // The project's saved settings, as its `cos` message says (watched while the sheet is open).
-  useEffect(() => store.cos.view(open.project, open.folder), []);
-  const saved = store.cos.byProject.value.get(open.project) as { folder?: string; settings?: { leeway?: Leeway; heartbeat_min?: number }; goals?: unknown[] } | undefined;
+  useEffect(() => store.cos.view(project, open.folder), []);
+  const saved = store.cos.byProject.value.get(project) as { folder?: string; settings?: { leeway?: Leeway; heartbeat_min?: number }; goals?: unknown[] } | undefined;
   const baseRoot = saved?.folder ?? DEFAULT_ROOT;
   const baseLeeway = saved?.settings?.leeway ?? 'ask';
-  const [goal, setGoal] = useState('');
-  const [typed, setRoot] = useState<string | null>(null);
-  const root = typed ?? baseRoot;
-  const [pick, setPick] = useState(idle[0]?.id ?? NEW);
-  const [skills, setSkills] = useState(false);
-  const [chosen, setLeeway] = useState<Leeway | null>(null);
+  const fresh = (): CosDraft => ({ goal: '', typed: null, pick: idle[0]?.id ?? NEW, skills: false, chosen: null, lead: null, after: 0 });
+  const [d, setDraft] = useState<CosDraft>(() => cosDrafts.get(project) ?? fresh());
+  const set = (patch: Partial<CosDraft>): void => {
+    const next = { ...(cosDrafts.get(project) ?? d), ...patch };
+    cosDrafts.set(project, next);
+    setDraft(next);
+  };
+  const root = d.typed ?? baseRoot;
   // A project's first run (no goal in its folder yet) starts at Ask; later ones at the saved level.
-  const leeway = chosen ?? (saved?.goals?.length ? baseLeeway : 'ask');
-  const [lead, setLead] = useState<number | null>(null);
-  const [after, setAfter] = useState(0);
+  const leeway = d.chosen ?? (saved?.goals?.length ? baseLeeway : 'ask');
   const was = useRef<string | undefined>(undefined);
-  const survey = store.plans.surveys.value.get(open.project) as { skills?: unknown } | undefined;
+  const survey = store.plans.surveys.value.get(project) as { skills?: unknown } | undefined;
   const found = skillsFound(Array.isArray(survey?.skills) ? survey.skills.filter((s): s is string => typeof s === 'string') : []);
-  const use = skills ? found : [];
-  const slug = slugOf(goal);
+  const use = d.skills ? found : [];
+  const slug = slugOf(d.goal);
   const r = rootOf(root);
   const folder = `${r}/${slug}`;
   const ok = slug.length > 0 && folderOk(r);
-  useEffect(() => store.plans.askSurvey(open.project), []);
+  useEffect(() => store.plans.askSurvey(project), []);
   // A new tab for the lead: it is the composer's recipient once it appears (MC7).
-  const asked = lead === NEW && !c.awaitingTab.value ? c.to.value[0] : undefined;
-  useEffect(() => void (asked && setLead(asked)), [asked]);
-  const id = lead && lead !== NEW ? lead : 0;
-  // The lead's tab, for the Build Map's lead lines and fills (since: its "no reports yet" grace).
+  const asked = d.lead === NEW && !c.awaitingTab.value ? c.to.value[0] : undefined;
+  useEffect(() => void (asked && set({ lead: asked })), [asked]);
+  // The lead's tab: by its key first (its id changes with a supervisor restart), else its id.
+  const byKey = d.leadKey ? store.sessions.value.find((f) => f.key === d.leadKey)?.id : undefined;
+  const id = byKey ?? (d.lead && d.lead !== NEW ? d.lead : 0);
+  const leadTab = store.sessions.value.find((f) => f.id === id);
+  useEffect(() => void (leadTab?.key && leadTab.key !== d.leadKey && set({ leadKey: leadTab.key })), [leadTab?.key]);
+  // The lead's tab, for the Build Map's lead lines and fills (its grace starts at the build prompt: B9).
   useEffect(() => {
-    if (id) store.cos.setLeads(open.project, [{ lead: LEAD_NAME, session_id: id, since: Date.now() }, ...store.cos.leads(open.project).filter((l) => l.lead !== LEAD_NAME)]);
-  }, [id]);
+    if (!id) return;
+    const ls = store.cos.leads(project);
+    const since = ls.find((l) => l.lead === LEAD_NAME && l.session_id === id)?.since;
+    store.cos.setLeads(project, [{ lead: LEAD_NAME, session_id: id, ...(leadTab?.key ? { key: leadTab.key } : {}), ...(since !== undefined ? { since } : {}) }, ...ls.filter((l) => l.lead !== LEAD_NAME)]);
+  }, [id, leadTab?.key]);
+  // B1: the lead's tab ended (Claude exits at once in a folder it hasn't trusted).
+  const dead = id > 0 && (!leadTab || !leadTab.alive);
+  useEffect(() => {
+    if (dead && c.to.peek().includes(id)) c.remove(id);
+  }, [dead, id]);
   const state = id ? store.status.value.sessions.get(id)?.state : undefined;
   // The lead's turn ended since the last fill: its newest block is read (an event, never a timer).
   useEffect(() => {
-    if (id && was.current === 'working' && state !== 'working') askQuestions(id, after);
+    if (id && was.current === 'working' && state !== 'working') askQuestions(id, d.after);
     was.current = state;
   }, [state, id]);
   const reply = link.questions.value?.session_id === id ? link.questions.value : null;
+  // Reopened at the interview with no round read in this window: read the newest once (a read, no typing).
+  const reopened = useRef(d.lead !== null && d.after > 0);
+  useEffect(() => {
+    if (!reopened.current || !id || dead) return;
+    reopened.current = false;
+    if (!reply) askQuestions(id, d.after);
+  }, [id]);
+  // B12: the team approved since this run began (the agent files' last write, not an undo).
+  const files = link.files.value as { type?: string; project?: string; writes?: Array<{ at: number; undoes?: number }> } | null;
+  const w0 = files?.type === 'agent_files' && files.project === open.folder ? files.writes?.[0] : undefined;
+  useEffect(() => void (w0 && w0.undoes === undefined && d.after && w0.at >= d.after && !d.approved && set({ approved: w0.at })), [w0?.at]);
   const fill = (text: string, to: number): void => {
     c.play({ mode: 'ask', text, caret: [text.length, text.length], to: to ? [to] : [] });
     c.summon();
-    setAfter(Date.now());
+    set({ after: Date.now(), ...(text === confirm ? { confirmed: Date.now() } : {}) });
   };
   const start = (): void => {
     // Kaava's settings (state.db): the folder, and the level once the user raised it past Ask.
     if (r !== baseRoot || leeway !== baseLeeway) link.send?.({ type: 'set_cos_folder', project: open.folder, folder: r, leeway });
-    setLead(pick);
-    fill(interviewPrompt(goal, use, r), pick);
-    // Exactly `claude --worktree kaava-cos-<slug>` (the supervisor builds it), on this click.
-    if (pick === NEW) c.newTab(() => link.send?.({ type: 'spawn_isolated', cwd: open.folder, name: `kaava-cos-${slug}`.slice(0, 48), cols: 120, rows: 32 }));
+    set({ lead: d.pick, leadKey: undefined, confirmed: undefined, approved: undefined, team: undefined });
+    fill(interviewPrompt(d.goal, use, r), d.pick);
+    // Exactly `claude --worktree kaava-s<NN>-cos-<slug>` (the supervisor builds it), on this click.
+    if (d.pick === NEW) c.newTab(() => link.send?.({ type: 'spawn_isolated', cwd: open.folder, name: `cos-${slug}`, cols: 120, rows: 32 }));
   };
   const close = (): void => {
     link.cos.value = null;
     actions.focusTerminal();
   };
-  const plan = store.plans.byProject.value.get(open.project)?.plan;
-  const leadTab = store.sessions.value.find((f) => f.id === id);
+  const over = (): void => {
+    cosDrafts.delete(project);
+    store.cos.setLeads(project, store.cos.leads(project).filter((l) => l.lead !== LEAD_NAME));
+    setDraft(fresh());
+  };
+  const plan = store.plans.byProject.value.get(project)?.plan;
   const live = store.sessions.value.filter((f) => f.program === 'claude' && f.alive && !f.before).length;
   const shape = id ? shapeFromGraph({ plan, slug, root: r, integration: leadTab?.worktree, live, cap: cap(), leeway, ...(saved?.settings?.heartbeat_min ? { heartbeat: saved.settings.heartbeat_min } : {}) }) : null;
   const who = id ? tabWord(store, id) : 'the new tab';
+  const confirm = confirmText(folder, use, leeway);
+  const since = store.cos.leads(project).find((l) => l.lead === LEAD_NAME)?.since;
+  const running = Array.isArray(plan?.tasks) && (plan.tasks as Array<{ state?: unknown }>).some((t) => t.state === 'working');
+  const steps = `Interview ${d.confirmed || reply?.block?.done ? '✓' : '…'} · Team approved ${d.approved ? '✓' : '…'} · Build ${running ? 'running' : since ? `prompt filled ${clockTime(since)}` : '…'}`;
+  const toShape = (): void => {
+    if (!shape) return;
+    link.cos.value = null;
+    // Team Builder's edits come back here (B4): the shaped team survives closing either sheet.
+    link.team.value = { project, folder: open.folder, shaped: d.team ?? shape.spec, lead: id, keep: (s) => cosDrafts.has(project) && cosDrafts.set(project, { ...cosDrafts.get(project)!, team: s }) };
+  };
+  const exit = leadTab?.exitCode;
   return (
-    <section class="studio team" role="dialog" aria-label={`Chief of Staff · ${store.projects.value.find((p) => p.key === open.project)?.name ?? open.folder}`} tabIndex={-1} onKeyDown={(e) => e.key === 'Escape' && (e.stopPropagation(), close())}>
+    <section class="studio team cos-sheet" role="dialog" aria-label={`Chief of Staff · ${store.projects.value.find((p) => p.key === project)?.name ?? open.folder}`} tabIndex={-1} onKeyDown={(e) => e.key === 'Escape' && (e.stopPropagation(), close())}>
       <header class="st-head">
         <h2>Chief of Staff</h2>
+        {d.lead !== null && <span class="st-note" aria-label="Steps">{steps}</span>}
         <button type="button" class="icon-btn" aria-label="Close Chief of Staff" onClick={close}>
           <Icon name="x" />
         </button>
       </header>
-      {lead === null ? (
+      {d.lead === null ? (
         <>
           <p class="st-row">
-            <input class="grow" aria-label="Goal" maxLength={600} placeholder="The goal, e.g. add offline reading with resume" value={goal} onInput={(e) => setGoal(e.currentTarget.value)} />
+            <input class="grow" aria-label="Goal" maxLength={600} placeholder="The goal, e.g. add offline reading with resume" value={d.goal} onInput={(e) => set({ goal: e.currentTarget.value })} />
           </p>
           <p class="st-row">
             <label>
               {'Folder '}
-              <input aria-label="Folder" value={root} onInput={(e) => setRoot(e.currentTarget.value)} />
+              <input aria-label="Folder" value={root} onInput={(e) => set({ typed: e.currentTarget.value })} />
             </label>
             <span class="st-note">{ok ? `${folder}/ (spec, tickets, reports, reviews; the log and the pack beside it). Written by the agents; Kaava only reads it.` : 'A folder in the project, and a goal.'}</span>
           </p>
           <p class="st-row">
             <span class="st-note">Lead</span>
-            <select aria-label="Lead" value={pick} onChange={(e) => setPick(Number(e.currentTarget.value))}>
+            <select aria-label="Lead" value={d.pick} onChange={(e) => set({ pick: Number(e.currentTarget.value) })}>
               {idle.map((t) => (
                 <option value={t.id} key={t.id}>{`${tabWord(store, t.id)} (idle)`}</option>
               ))}
               <option value={NEW}>New Claude tab in its own worktree</option>
             </select>
-            <select aria-label="Leeway" title="How much the architect and leads may decide alone: a project's first run starts at Ask" value={leeway} onChange={(e) => setLeeway(e.currentTarget.value as Leeway)}>
+            <select aria-label="Leeway" title="How much the architect and leads may decide alone: a project's first run starts at Ask" value={leeway} onChange={(e) => set({ chosen: e.currentTarget.value as Leeway })}>
               {(Object.keys(LEEWAY) as Leeway[]).map((l) => (
                 <option value={l} key={l}>{`Leeway: ${LEEWAY[l].words}`}</option>
               ))}
@@ -160,12 +233,12 @@ function Sheet({ store, actions }: Props): JSX.Element {
             <p class="st-row">
               <span class="st-note">{`Found in this project: ${found.join(', ')} skills`}</span>
               <label>
-                <input type="checkbox" checked={skills} onChange={(e) => setSkills(e.currentTarget.checked)} /> Use them
+                <input type="checkbox" checked={d.skills} onChange={(e) => set({ skills: e.currentTarget.checked })} /> Use them
               </label>
             </p>
           )}
           <footer class="st-foot">
-            <span class="st-note">{pick === NEW ? `Starts claude --worktree kaava-cos-${slug || '…'} on this click` : 'Nothing is sent until your Enter'}</span>
+            <span class="st-note">{d.pick === NEW ? `Starts claude --worktree kaava-s‹NN›-cos-${slug.slice(0, 26).replace(/-+$/, '') || '…'} on this click` : 'Nothing is sent until your Enter'}</span>
             <button type="button" class="btn" onClick={close}>
               Cancel
             </button>
@@ -174,13 +247,28 @@ function Sheet({ store, actions }: Props): JSX.Element {
             </button>
           </footer>
         </>
+      ) : dead ? (
+        <section class="st-step" aria-label="The lead ended" role="alert">
+          <p class="st-warn">{`${who} ended${exit != null ? ` (exit ${exit})` : ''} before the interview. Claude needs you to trust this folder first: open a plain Claude tab here and accept its question (Kaava never accepts it for you), then try again.`}</p>
+          <p class="st-row">
+            <button type="button" class="btn btn-quiet" onClick={() => actions.spawn('claude', false, open.folder)}>
+              Open a plain Claude tab here
+            </button>
+            <button type="button" class="btn" onClick={() => set({ lead: null, leadKey: undefined })}>
+              Try again
+            </button>
+          </p>
+        </section>
       ) : (
         <>
-          <Questions who={who} reply={reply} fill={(t) => fill(t, id)} confirm={confirmText(folder, use)} read={() => id && askQuestions(id, after)} />
+          <Questions who={who} reply={reply} fill={(t) => fill(t, id)} confirm={confirm} read={() => id && askQuestions(id, d.after)} />
           <footer class="st-foot">
             <span class="st-note">{shape ? `Graph: ${shape.tickets} tickets, widest ready frontier ${shape.widest}${shape.cycles.length ? `; a cycle: ${shape.cycles.join(', ')}` : ''}${shape.large.length ? `; split first: ${shape.large.join(', ')}` : ''}` : 'Shape the team once the tickets are in docs/BUILD-PLAN.md'}</span>
-            <button type="button" class="btn btn-quiet" disabled={!shape} onClick={() => shape && ((link.cos.value = null), (link.team.value = { project: open.project, folder: open.folder, shaped: shape.spec, lead: id }))}>
-              Shape the team
+            <button type="button" class="btn" title="A new goal: the interview prompt can be filled again" onClick={over}>
+              Start over
+            </button>
+            <button type="button" class="btn btn-quiet" disabled={!shape} onClick={toShape}>
+              {d.team ? 'Back to the team' : 'Shape the team'}
             </button>
           </footer>
         </>

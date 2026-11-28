@@ -14,6 +14,7 @@ pub mod log;
 pub mod pack;
 pub mod questions;
 pub mod reports;
+pub mod roots;
 pub mod watch;
 
 use std::{
@@ -237,6 +238,7 @@ pub fn build(i: &Inputs<'_>, cache: &mut Cache) -> (CosState, Vec<Run>) {
         offers: vec![],
         merges: vec![],
         effect: i.effect.clone(),
+        root: None,
     };
     if !state.found {
         return (state, Vec::new());

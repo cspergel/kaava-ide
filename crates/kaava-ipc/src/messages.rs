@@ -913,12 +913,23 @@ pub enum ClientMsg {
         undo: Option<i64>,
         #[serde(default, skip_serializing_if = "is_false")]
         effort_only: bool,
+        /// ([`crate::FEATURE_COS_WORKTREE`]) The team's lead tab, with `team`: when it works in its
+        /// own worktree of this project, the same files are previewed for that worktree's
+        /// `.claude/agents/kaava/` too (`mirror`), written on the same Approve, undone by the same Undo.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lead: Option<SessionId>,
     },
     /// Optional: the user approved the preview `token` names, and `files` are the texts they were
     /// shown, every changed file's: written only if they are exactly the preview's and every file is
     /// still as it was read; then the preview's `effortLevel` change. Answered by `agent_files`, or
     /// `agent_files_refused`.
-    AgentFilesWrite { token: String, files: Vec<crate::agent_files::ApprovedFile> },
+    /// `mirror_files` ([`crate::FEATURE_COS_WORKTREE`]): the texts shown for the preview's `mirror`.
+    AgentFilesWrite {
+        token: String,
+        files: Vec<crate::agent_files::ApprovedFile>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mirror_files: Vec<crate::agent_files::ApprovedFile>,
+    },
     // ---- The Windows notification, shown by the supervisor ([`crate::FEATURE_OS_NOTIFY`]; os_notify.rs) ----
     /// Optional ([`crate::FEATURE_OS_NOTIFY`]): the switch and the Start-menu shortcut for the
     /// desktop whose bundle identifier is `identifier` (its toasts' AppUserModelID, kept by the

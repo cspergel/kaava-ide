@@ -122,6 +122,7 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
   const target = waiting ? waiting.session || (store.composer.awaitingTab.value ? NEW_TAB : (store.composer.to.value[0] ?? NEW_TAB)) : NEW_TAB;
   const state = target ? store.status.value.sessions.get(target)?.state : undefined;
   useEffect(() => root.current?.focus(), []);
+  useEffect(() => open.keep?.(spec), [spec]);
   // Describe's tab ended its turn after the request: its reply is read (an event, never a timer).
   useEffect(() => {
     if (waiting && target && was.current === 'working' && state !== 'working') askTeamReply(target, waiting.after);
@@ -284,6 +285,8 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
     const t = buildPrompt(spec, phase, loop ? { turns: 100 } : undefined);
     c.play({ mode: 'ask', text: t, caret: [t.length, t.length], ...(lead ? { to: [lead] } : {}) });
     c.summon();
+    // The lead's "no reports yet" grace counts from here, not from its pick (B9).
+    store.cos.started(open.project, Date.now());
     setNote("The build prompt is in the composer, for the lead: your Enter sends it.");
   };
   const envWords = (env: ReadonlyArray<{ name: string; value?: string }> | undefined): string => (env ?? []).map((l) => (l.value === undefined ? `${l.name} taken out` : `${l.name}=${l.value}`)).join(' · ');
@@ -391,7 +394,7 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
               </button>
             )}
           </p>
-          {Files && <Files link={runsLink} folder={folder} spec={spec} isolate={warnings.some((w) => w.kind === 'shared_tree')} onSpec={setSpec} onClose={() => setFiles(null)} />}
+          {Files && <Files link={runsLink} folder={folder} spec={spec} isolate={warnings.some((w) => w.kind === 'shared_tree')} lead={cos && lead} onSpec={setSpec} onClose={() => setFiles(null)} />}
           <p class="st-row">
             <label>
               {'Send out at most '}

@@ -161,11 +161,29 @@ describe('the Graph view', () => {
     re.click();
     expect(s.w.store.composer.text.value).toBe('Re-scout these context pack sections: interfaces. Have the scouts refresh them in docs/cos/context/ at the integration tip.');
     expect([...s.w.store.composer.to.value]).toEqual([1]);
-    // S01 is not working (idle) and T03 is ready.
+    // S01 is not working (idle) and T03 is ready; but no build prompt yet (the team not approved): no Nudge (B9).
+    await reopen(s);
+    await until(() => s.root.querySelector('.cg-leads li'), 'leads');
+    expect(button(s.root, 'Nudge the lead')).toBeUndefined();
+    s.w.store.cos.started(s.w.key('App'), Date.now());
     await reopen(s);
     const nudge = await until(() => button(s.root, 'Nudge the lead'), 'Nudge');
     nudge.click();
     expect(s.w.store.composer.text.value).toBe('T03 is ready (its blockers merged). Start it within the limits.');
+    expect(s.compose).not.toHaveBeenCalled();
+  });
+
+  // The E2E run (2026-11-28): the lead skipped the scouts and started implementers with an empty pack.
+  it("says the scouts haven't run when tickets started with no pack, and Ask the lead fills the composer only", async () => {
+    const s = setup();
+    s.w.store.cos.setLeads(s.w.key('App'), [{ lead: 'kaava-lead', session_id: 1 }]);
+    const g = await open(s);
+    s.w.store.cos.take({ type: 'cos', cos: { ...COS.cos, pack: { sections: [] } } } as CosMsg);
+    const warn = await until(() => [...g.querySelectorAll<HTMLElement>('.cg-nudge')].find((p) => p.textContent?.startsWith("Scouts haven't run yet")), 'the warning');
+    expect(warn.textContent).toContain('started with the context pack at 0/6');
+    button(warn, 'Ask the lead to run the scouts')!.click();
+    expect(s.w.store.composer.text.value).toBe('Re-scout these context pack sections: modules, interfaces, conventions, rules, commands, pitfalls. Have the scouts refresh them in docs/cos/context/ at the integration tip.');
+    expect([...s.w.store.composer.to.value]).toEqual([1]);
     expect(s.compose).not.toHaveBeenCalled();
   });
 

@@ -1053,6 +1053,7 @@ function syncSessions(): void {
       alive: t.view.info.alive && !t.orphan, exitCode: t.view.info.exit_code, orphan: t.orphan,
       saveScreen: t.view.info.save_screen !== false, chip: t.chip, link: links.get(t.view.info.session_id), before: beforeOf.has(t.view.info.session_id),
       ...(t.view.info.worktree ? { worktree: t.view.info.worktree.branch } : {}),
+      ...(t.view.info.key ? { key: t.view.info.key } : {}),
       ...(t.view.info.restored?.screen === 'saved' && t.view.info.restored.saved_at != null ? { savedAt: t.view.info.restored.saved_at } : {}),
     }),
   );

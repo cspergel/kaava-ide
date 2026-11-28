@@ -2,7 +2,7 @@
 // The Chief of Staff sheet and its questions panel (docs/plans/2026-11-28-chief-of-staff-teams.md,
 // §2.1, §2.2, §2.3b; CS-B1, CS-B4, CS-B5, CS1): every prompt only fills the composer and nothing is
 // sent until the user's Enter; the folder is a setting; a new lead is exactly
-// `claude --worktree kaava-cos-<slug>` on the click; each round is read when the lead's turn ends;
+// `claude --worktree kaava-s<NN>-cos-<slug>` on the click; each round is read when the lead's turn ends;
 // Shape the team opens Team Builder with the team shaped from the plan. The supervisor's messages
 // are the contract's fixture.
 import { readFileSync } from 'node:fs';
@@ -16,6 +16,7 @@ import { confirmText, interviewPrompt } from '../state/cosPrompts';
 import { take } from '../state/runs';
 import { byRole, mount } from '../testing/render';
 import { working, world } from '../testing/status-world';
+import { cosDrafts } from './CosStart';
 import { Overlays } from './mount';
 
 const server = (name: string): Record<string, unknown> => fixtures.server.find((e) => e.name === name)!.json as Record<string, unknown>;
@@ -34,6 +35,7 @@ beforeEach(async () => {
 afterEach(() => {
   unmount?.();
   unmount = null;
+  cosDrafts.clear();
   connectRuns(null, []);
 });
 
@@ -71,18 +73,19 @@ describe('the Chief of Staff sheet', () => {
     expect(sent, 'the default folder and level: no setting written').toEqual([]);
   });
 
-  it('starts a new lead as exactly claude --worktree kaava-cos-<slug>, on the click; the folder is a setting', async () => {
+  it('starts a new lead as exactly claude --worktree kaava-s<NN>-cos-<slug>, on the click; the folder is a setting', async () => {
     const { w, s, compose } = await open();
     input(q(s, 'input[aria-label="Goal"]'), GOAL);
     input(q(s, 'input[aria-label="Folder"]'), 'notes\\cos\\');
     choose(q(s, 'select[aria-label="Lead"]'), '0');
     choose(q(s, 'select[aria-label="Leeway"]'), 'plan');
-    expect(s.textContent).toContain('Starts claude --worktree kaava-cos-add-offline-reading-with-resume on this click');
+    // The supervisor names it kaava-s<NN>-<the words as a slug, 30 at most> (worktree.rs): the words are cos-<slug>.
+    expect(s.textContent).toContain('Starts claude --worktree kaava-s‹NN›-cos-add-offline-reading-with-r on this click');
     expect(sent).toEqual([]);
     byRole(s, 'button', 'Fill the composer')[0].click();
     expect(sent).toEqual([
       { type: 'set_cos_folder', project: 'C:\\Work\\App', folder: 'notes/cos', leeway: 'plan' },
-      { type: 'spawn_isolated', cwd: 'C:\\Work\\App', name: 'kaava-cos-add-offline-reading-with-resume', cols: 120, rows: 32 },
+      { type: 'spawn_isolated', cwd: 'C:\\Work\\App', name: 'cos-add-offline-reading-with-resume', cols: 120, rows: 32 },
     ]);
     expect([w.store.composer.text.value, w.store.composer.awaitingTab.value]).toEqual([interviewPrompt(GOAL, [], 'notes/cos'), true]);
     expect(w.store.composer.text.value).toContain('Read notes/cos/log/index.md first');
@@ -196,6 +199,92 @@ describe('the Chief of Staff sheet', () => {
     expect(w.store.composer.text.value).toContain('Leeway is Plan, then go');
     expect(compose, 'nothing typed').toEqual([]);
     expect(sent).toEqual([]);
+  });
+});
+
+// The E2E run of 2026-11-28 (the plan's "E2E fixes"): what it found in the sheet.
+describe('the Chief of Staff sheet, after the E2E run', () => {
+  const sheet = () => vi.waitFor(() => document.querySelector<HTMLElement>('section[aria-label^="Chief of Staff"]') ?? Promise.reject(new Error('no sheet yet')), { timeout: 5000, interval: 5 });
+
+  it('keeps its state when closed: it reopens at its step, and fills the interview again only after Start over (B4)', async () => {
+    const { w, s } = await open();
+    input(q(s, 'input[aria-label="Goal"]'), GOAL);
+    byRole(s, 'button', 'Fill the composer')[0].click();
+    byRole(s, 'button', 'Close Chief of Staff')[0].click();
+    w.store.composer.text.value = '';
+    runsLink.cos.value = { project: w.key('App'), folder: 'C:\\Work\\App' };
+    let again = await sheet();
+    expect(byRole(again, 'button', 'Fill the composer'), 'no second fill: the interview goes on').toEqual([]);
+    expect(again.textContent).toContain("Waiting for S01's first round");
+    expect(w.store.composer.text.value, 'nothing filled on reopening').toBe('');
+    // Its round is read again once (a read: no block was kept in this window), never right after a fill.
+    await vi.waitFor(() => expect(sent.filter((m) => m.type === 'questions_reply')).toMatchObject([{ session_id: 1 }]));
+    // The team shaped and edited in Team Builder comes back as edited.
+    w.store.plans.byProject.value = new Map([[w.key('App'), server('plan_v2') as unknown as PlanMsg]]);
+    await vi.waitFor(() => expect((byRole(again, 'button', 'Shape the team')[0] as HTMLButtonElement).disabled).toBe(false));
+    byRole(again, 'button', 'Shape the team')[0].click();
+    const t = runsLink.team.value!;
+    t.keep!({ ...t.shaped!, name: 'Edited team' });
+    runsLink.team.value = null;
+    runsLink.cos.value = { project: w.key('App'), folder: 'C:\\Work\\App' };
+    again = await sheet();
+    byRole(again, 'button', 'Back to the team')[0].click();
+    expect(runsLink.team.value!.shaped!.name).toBe('Edited team');
+    runsLink.team.value = null;
+    // Start over: the start step again, the lead link let go.
+    runsLink.cos.value = { project: w.key('App'), folder: 'C:\\Work\\App' };
+    again = await sheet();
+    byRole(again, 'button', 'Start over')[0].click();
+    await vi.waitFor(() => expect(byRole(again, 'button', 'Fill the composer').length).toBe(1));
+    expect(w.store.cos.leads(w.key('App'))).toEqual([]);
+  });
+
+  it('says so when a new lead ended at once (an untrusted folder), offers a plain tab and Try again, and stops addressing it (B1)', async () => {
+    const { w, s, compose } = await open();
+    input(q(s, 'input[aria-label="Goal"]'), GOAL);
+    byRole(s, 'button', 'Fill the composer')[0].click();
+    expect(w.store.composer.to.value).toEqual([1]);
+    w.store.sessions.value = w.store.sessions.value.map((f) => (f.id === 1 ? { ...f, alive: false, exitCode: 1 } : f));
+    const alert = await vi.waitFor(() => s.querySelector<HTMLElement>('section[aria-label="The lead ended"]') ?? Promise.reject(new Error('no message yet')));
+    expect(alert.textContent).toContain('S01 ended (exit 1) before the interview. Claude needs you to trust this folder first');
+    expect(alert.textContent).toContain('Kaava never accepts it for you');
+    expect(w.store.composer.to.value, 'the composer is no longer addressed to the dead tab').toEqual([]);
+    byRole(alert, 'button', 'Open a plain Claude tab here')[0].click();
+    expect(w.actions.spawn).toHaveBeenCalledWith('claude', false, 'C:\\Work\\App');
+    byRole(alert, 'button', 'Try again')[0].click();
+    await vi.waitFor(() => expect(q<HTMLInputElement>(s, 'input[aria-label="Goal"]').value).toBe(GOAL));
+    expect(compose, 'nothing typed').toEqual([]);
+  });
+
+  it('shows its own steps without a Studio run, and opens below the Build Map header (B12, B11)', async () => {
+    const { w, s } = await open();
+    expect(s.classList.contains('cos-sheet')).toBe(true);
+    // Its stylesheet (adopted with the sheet) puts it below the Build Map's header row.
+    expect(readFileSync('src/ui/team.css', 'utf8')).toContain('.studio.cos-sheet { top: 136px;');
+    input(q(s, 'input[aria-label="Goal"]'), GOAL);
+    byRole(s, 'button', 'Fill the composer')[0].click();
+    const steps = () => q(s, '[aria-label="Steps"]').textContent;
+    expect(steps()).toBe('Interview … · Team approved … · Build …');
+    take(JSON.stringify(server('questions_reply_done')));
+    byRole(s, 'button', 'Confirm')[0].click();
+    expect(steps()).toBe('Interview ✓ · Team approved … · Build …');
+    runsLink.files.value = { type: 'agent_files', project: 'C:\\Work\\App', files: [], writes: [{ id: 4, files: [], at: Date.now() + 1, undoable: true }] };
+    await vi.waitFor(() => expect(steps()).toBe('Interview ✓ · Team approved ✓ · Build …'));
+    w.store.cos.started(w.key('App'), Date.now());
+    runsLink.files.value = { ...runsLink.files.value };
+    await vi.waitFor(() => expect(steps()).toMatch(/^Interview ✓ · Team approved ✓ · Build prompt filled \d{1,2}:\d\d( [AP]M)?$/));
+  });
+
+  it('keeps the lead by its session key: after a restart renumbers the tabs it is still that tab (B6)', async () => {
+    const { w, s } = await open();
+    w.store.sessions.value = w.store.sessions.value.map((f) => ({ ...f, key: `key-${f.id}` }));
+    input(q(s, 'input[aria-label="Goal"]'), GOAL);
+    byRole(s, 'button', 'Fill the composer')[0].click();
+    await vi.waitFor(() => expect(w.store.cos.leads(w.key('App'))[0]).toMatchObject({ session_id: 1, key: 'key-1' }));
+    // The supervisor restarted: the lead's session is id 2 now, and id 1 is another tab.
+    w.store.sessions.value = w.store.sessions.value.map((f) => ({ ...f, key: f.id === 1 ? 'key-other' : 'key-1' }));
+    await vi.waitFor(() => expect(s.textContent).toContain("Waiting for S02's first round"));
+    expect(w.store.cos.leads(w.key('App'))[0]).toMatchObject({ session_id: 2, key: 'key-1' });
   });
 });
 

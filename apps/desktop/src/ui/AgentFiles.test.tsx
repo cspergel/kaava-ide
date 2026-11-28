@@ -98,6 +98,29 @@ describe('the per-agent models flow', () => {
     expect(sent.at(-1)).toEqual(client('agent_files_write'));
   });
 
+  // The E2E run (2026-11-28): a Chief of Staff lead in its own worktree couldn't find the approved
+  // files. Its team's preview names the lead, and shows the worktree's same files on the same Approve.
+  it("names a Chief of Staff team's lead, shows its worktree's same files, and Approve sends those texts too", async () => {
+    const w = world({ Shop: [1, 2] });
+    unmount = mount(<Overlays store={w.store} actions={w.actions} />).unmount;
+    const shaped = { name: 'Chief of Staff · g', lead: { label: 'Chief of Staff', subagents: ['Merger'], picks: [{ role: 'merger' as const }], tab: true }, teams: [], limits: { total: 4, parallel: 2 }, agent_files: true, leeway: 'ask' as const, cos: { folder: 'docs/cos/g' } };
+    runsLink.team.value = { project: w.key('Shop'), folder: FOLDER, shaped, lead: 2 };
+    const s = await vi.waitFor(() => document.querySelector<HTMLElement>('section.team') ?? Promise.reject(new Error('no sheet yet')), { timeout: 5000, interval: 5 });
+    byRole(s, 'button', 'Per-agent models…')[0].click();
+    const f = await vi.waitFor(() => s.querySelector<HTMLElement>('section[aria-label="Per-agent models"]') ?? Promise.reject(new Error('no flow yet')), { timeout: 5000, interval: 5 });
+    byRole(f, 'button', 'Preview files')[0].click();
+    expect(sent.at(-1)).toMatchObject({ type: 'agent_files_preview', project: FOLDER, lead: 2 });
+    const base = server('agent_files_preview') as { type: string; preview: { token: string; files: Array<{ file: string; text: string }> } };
+    const wt = `${FOLDER}\\.claude\\worktrees\\kaava-s02-cos-g\\.claude\\agents\\kaava`;
+    take(JSON.stringify({ ...base, preview: { ...base.preview, mirror: { folder: wt, files: base.preview.files } } }));
+    const shown = q(s, 'section[aria-label="Per-agent models"]');
+    expect(shown.textContent).toContain(`And the same in the lead's own worktree, ${wt}`);
+    expect(shown.textContent).toContain("kaava-researcher.md · new · the lead's worktree");
+    byRole(shown, 'button', 'Approve')[0].click();
+    const texts = base.preview.files.map((x) => ({ file: x.file, text: x.text }));
+    expect(sent.at(-1)).toEqual({ type: 'agent_files_write', token: base.preview.token, files: texts, mirror_files: texts });
+  });
+
   it('after a write: Kaava\'s files and the settings outcome, and Undo is a preview of the last write undone', async () => {
     const { s } = await open();
     byRole(q(s, 'section[aria-label="Per-agent models"]'), 'button', 'Use per-agent models')[0].click();

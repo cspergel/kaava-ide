@@ -177,11 +177,11 @@ async fn the_chief_of_staff_preset_turns_ready_from_the_blocks_the_approve_and_t
         "teams": [], "limits": { "total": 4, "parallel": 2 }, "agent_files": true
     }))
     .unwrap();
-    c.send(&ClientMsg::AgentFilesPreview { project: project.clone(), team: Some(Box::new(team)), isolate: false, undo: None, effort_only: false }).await;
+    c.send(&ClientMsg::AgentFilesPreview { project: project.clone(), team: Some(Box::new(team)), isolate: false, undo: None, effort_only: false, lead: None }).await;
     let ServerMsg::AgentFilesPreview { preview } = c.expect(|m| matches!(m, ServerMsg::AgentFilesPreview { .. } | ServerMsg::AgentFilesRefused { .. })).await else { panic!("the preview was refused") };
     assert_eq!(run_now(&mut c).await.steps[2].state, StepStateKind::Waiting, "a preview made the build ready");
     let files: Vec<ApprovedFile> = preview.files.iter().map(|f| ApprovedFile { file: f.file.clone(), text: f.text.clone() }).collect();
-    c.send(&ClientMsg::AgentFilesWrite { token: preview.token.clone(), files }).await;
+    c.send(&ClientMsg::AgentFilesWrite { token: preview.token.clone(), files, mirror_files: vec![] }).await;
     c.expect(|m| matches!(m, ServerMsg::AgentFiles { .. })).await;
     let run = run_now(&mut c).await;
     assert_eq!(run.steps[2].state, StepStateKind::Ready);

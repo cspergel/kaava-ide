@@ -28,6 +28,26 @@ pub fn record(db: &mut Db, project: &str, entries: &[Entry], undoes: Option<i64>
     Ok(AgentFilesWrite { id, project: project.into(), files: entries.iter().map(|e| e.file.clone()).collect(), at: at.max(0) as u64, undoable: undoes.is_none(), undoes })
 }
 
+/// Records the write in folder `folder` (a Chief of Staff lead's worktree) made on the same Approve
+/// as project write `of` (migration 0021): its own row, under `folder`, naming `of`. `undoes`: the
+/// worktree's write it undid. Its id.
+pub fn record_mirror(db: &mut Db, folder: &str, entries: &[Entry], undoes: Option<i64>, of: i64) -> Result<i64> {
+    let at = db.now_ms();
+    let tx = db.conn().unchecked_transaction()?;
+    tx.execute("INSERT INTO agent_file_writes (project, at, undoes, mirror_of) VALUES (?1, ?2, ?3, ?4)", params![folder, at, undoes, of]).context("record a lead worktree's agent files write")?;
+    let id = tx.last_insert_rowid();
+    for e in entries {
+        tx.execute("INSERT INTO agent_file_entries (write_id, file, before, after_sha) VALUES (?1, ?2, ?3, ?4)", params![id, e.file.to_lowercase(), e.before, e.after_sha]).context("record an agent file")?;
+    }
+    tx.commit().context("record a lead worktree's agent files write")?;
+    Ok(id)
+}
+
+/// The worktree write made on the same Approve as project write `of`: its id and its folder.
+pub fn mirror_of(db: &mut Db, of: i64) -> Result<Option<(i64, String)>> {
+    Ok(db.conn().query_row("SELECT id, project FROM agent_file_writes WHERE mirror_of = ?1 ORDER BY id DESC LIMIT 1", [of], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+}
+
 /// The hash of each file's bytes after the last write Kaava recorded for it in project `project`
 /// (by its name, lower case); a file that write removed is not listed.
 pub fn known(db: &mut Db, project: &str) -> Result<HashMap<String, String>> {

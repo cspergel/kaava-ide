@@ -190,10 +190,10 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
         // A project folder's planning files (planning presets for an existing project).
         .chain([kaava_ipc::FEATURE_PLAN_SURVEY])
         // The Chief of Staff (its plan, §5): its settings and dismissals are rows in `state.db`.
-        .chain([kaava_ipc::FEATURE_COS])
+        .chain([kaava_ipc::FEATURE_COS, kaava_ipc::FEATURE_COS_WORKTREE])
         // Project binders are rows in `state.db` too (their plan, PB6), and so are launch profiles
         // and the key store (the adapters plan, Task B3), and playbooks and runs (MC19).
-        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PROJECT_MODEL && *f != kaava_ipc::FEATURE_AGENT_FILES && *f != kaava_ipc::FEATURE_PLAYBOOKS && *f != kaava_ipc::FEATURE_COS)))
+        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PROJECT_MODEL && *f != kaava_ipc::FEATURE_AGENT_FILES && *f != kaava_ipc::FEATURE_PLAYBOOKS && *f != kaava_ipc::FEATURE_COS && *f != kaava_ipc::FEATURE_COS_WORKTREE)))
         .map(String::from)
         .collect()
 }
@@ -404,10 +404,26 @@ fn repo_hub(manager: &Arc<SessionManager>) -> Arc<crate::repo::watch::RepoHub> {
     hub
 }
 
+/// The project folder `project`'s place in lead tab `id`'s own worktree (`claude --worktree`), from
+/// what the session manager knows of the tab: its start folder, its worktree's name and the folder
+/// its link names (`cos::roots::worktree_root`). None: the tab works in no worktree of the
+/// project's repository.
+fn lead_root(manager: &SessionManager, project: &std::path::Path, id: SessionId) -> Option<std::path::PathBuf> {
+    let info = manager.list_with_restored().into_iter().find(|s| s.session_id == id)?;
+    let link = manager.run_tabs().into_iter().find(|t| t.id == id).and_then(|t| t.folder);
+    crate::cos::roots::worktree_root(project, info.cwd.as_deref().map(std::path::Path::new), link.as_deref().map(std::path::Path::new), info.worktree.as_ref().map(|w| w.name.as_str()))
+}
+
 /// The Chief of Staff's hub (its plan, §5): a lead's tab state from the session manager, weakly.
 fn cos_hub(manager: &Arc<SessionManager>) -> Arc<crate::cos::watch::CosHub> {
     use crate::cos::reports::TabState;
     let hub = crate::cos::watch::CosHub::new(manager.store().cloned(), Arc::new(crate::cos::Git));
+    // A lead in its own worktree: the plan and the folder are read there (the E2E fixes, B2).
+    let m = Arc::downgrade(manager);
+    hub.use_roots(Arc::new(move |project, leads| {
+        let m = m.upgrade()?;
+        leads.iter().find_map(|l| lead_root(&m, project, l.session_id))
+    }));
     let m = Arc::downgrade(manager);
     hub.use_tabs(Arc::new(move || {
         let Some(m) = m.upgrade() else { return Vec::new() };
@@ -1071,10 +1087,14 @@ impl Conn {
             // A team's subagent files (FEATURE_AGENT_FILES): written only with a preview's token and
             // exactly the texts that preview showed.
             ClientMsg::AgentFiles { project } => self.profiles_reply(move |store, _| Ok(vec![crate::agent_files::reply(store, &project, None)?]))?,
-            ClientMsg::AgentFilesPreview { project, team, isolate, undo, effort_only } => self.profiles_reply(move |store, _| Ok(vec![crate::agent_files::preview(store, project, team.map(|t| *t), isolate, undo, effort_only)?]))?,
+            // A team with its lead in its own worktree: the same files there too (the E2E fixes, B3).
+            ClientMsg::AgentFilesPreview { project, team, isolate, undo, effort_only, lead } => {
+                let mirror = lead.filter(|_| team.is_some()).and_then(|id| lead_root(manager, std::path::Path::new(project.trim()), id));
+                self.profiles_reply(move |store, _| Ok(vec![crate::agent_files::preview_with(store, project, team.map(|t| *t), isolate, undo, effort_only, mirror)?]))?
+            }
             // A team's preview written is the playbook runner's `team_approved` fact (the Chief of
             // Staff's preset, §2.8): the user's Approve, never Kaava's.
-            ClientMsg::AgentFilesWrite { token, files } => self.profiles_reply(team_approved(manager.runs(), move |store, approved| crate::agent_files::write(store, &token, &files, approved)))?,
+            ClientMsg::AgentFilesWrite { token, files, mirror_files } => self.profiles_reply(team_approved(manager.runs(), move |store, approved| crate::agent_files::write(store, &token, &files, &mirror_files, approved)))?,
             // The Chief of Staff (its plan, §5; FEATURE_COS; cos/): every read off this thread; the
             // only writes are Kaava's own rows in state.db (never a file in the project: R3).
             ClientMsg::CosFolder { project } => {
@@ -2062,8 +2082,8 @@ mod tests {
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "cos"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "cos"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "cos", "cos_worktree"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "cos", "cos_worktree"]);
     }
 
     #[test]

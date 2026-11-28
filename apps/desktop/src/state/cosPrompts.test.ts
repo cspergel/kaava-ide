@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/cos_msgs.json';
 import type { Leeway, QuestionsReply, TeamSpec } from '../runs';
-import { answerText, buildPrompt, confirmText, folderOk, interviewPrompt, LEEWAY, QUESTIONS_EXAMPLE, rootOf, rootOfGoal, skillsFound, slugOf, specPhase } from './cosPrompts';
+import { answerText, buildPrompt, confirmText, folderOk, interviewPrompt, LEEWAY, LOOK_NOWHERE, planSkeleton, QUESTIONS_EXAMPLE, rootOf, rootOfGoal, skillsFound, slugOf, specPhase, TICKET_TEMPLATE } from './cosPrompts';
 
 const roles = readFileSync('../../crates/kaava-ipc/fixtures/cos_roles.md', 'utf8').replace(/\r\n/g, '\n');
 const section = (key: string): string => roles.split('\n## ').find((p) => p.startsWith(`${key}\n`))!.slice(key.length + 1).trim();
@@ -29,7 +29,7 @@ describe('the interview', () => {
     expect(t).toContain('```kaava-questions block in this shape: ' + QUESTIONS_EXAMPLE);
     expect(JSON.parse(QUESTIONS_EXAMPLE)).toEqual({ round: 1, questions: [{ n: 1, q: '…', recommended: '…', why: '…' }], done: false, summary: null });
     expect(t).toContain('"done": true');
-    expect(t).toContain('Change no file until I confirm.');
+    expect(t).toContain('Change no file until I confirm');
     expect(t).not.toContain('grilling');
     expect(interviewPrompt('x', ['grilling'])).toContain('Use your grilling skill for the rounds');
     for (const p of [t, confirmText('docs/cos/x'), buildPrompt(team('goal'), 'S1', { turns: 50 })]) expect(p).not.toMatch(/\/model|\/effort/);
@@ -47,8 +47,47 @@ describe('the interview', () => {
     expect(c.startsWith('Confirmed. Write the spec and the tickets as agreed')).toBe(true);
     expect(c).toContain('docs/cos/offline-reading/tickets/');
     expect(c).toContain('kaava.build-plan/2');
-    expect(confirmText('d', ['to-spec', 'to-tickets', 'tdd'])).toContain('Use your to-spec and to-tickets skills');
+    expect(confirmText('d/x', ['to-spec', 'to-tickets', 'tdd'])).toContain('Use your to-spec and to-tickets skills');
     expect(skillsFound(['tdd', 'mattpocock:to-tickets', 'other', 'to-ticketsx'])).toEqual(['to-tickets', 'tdd']);
+  });
+
+  // The E2E run (2026-11-28): "schema kaava.build-plan/2" alone sent the lead searching the user's
+  // home and Kaava's source. The Confirm carries every format inline, and says to look nowhere else.
+  it('carries the v2 skeleton, the ticket template and the folder layout inline, and says to look nothing up outside', () => {
+    const c = confirmText('docs/cos/offline-reading');
+    for (const p of [c, interviewPrompt('x'), buildPrompt(team('plan'), 'S1')]) expect(p).toContain(LOOK_NOWHERE);
+    // The skeleton parses, is v2, and has one phase with its spec and one task with the v2 fields.
+    const json = c.split('in this shape: ')[1].split('. A task per ticket')[0];
+    const plan = JSON.parse(json) as { schema: string; phases: Record<string, unknown>[]; tasks: Record<string, unknown>[] };
+    expect(plan.schema).toBe('kaava.build-plan/2');
+    expect(plan.phases).toEqual([{ id: 'S1', name: '… (spec)', spec: 'docs/cos/offline-reading/spec.md' }]);
+    expect(Object.keys(plan.tasks[0])).toEqual(expect.arrayContaining(['ticket', 'after', 'area', 'size', 'state']));
+    expect(planSkeleton('docs/cos/g')).toBe(JSON.stringify(JSON.parse(planSkeleton('docs/cos/g'))));
+    // The ticket file's front matter and its four sections, and the folder's layout.
+    expect(c).toContain(TICKET_TEMPLATE);
+    for (const s of ['## Goal', '## Acceptance', '## Out of scope', '## Report', 'after: []', 'size: S']) expect(c).toContain(s);
+    for (const f of ['docs/cos/offline-reading/spec.md', 'docs/cos/offline-reading/contracts.md', 'docs/cos/offline-reading/reports/', 'docs/cos/log/', 'docs/cos/context/']) expect(c).toContain(f);
+    // Sane sizes: the Confirm stays a short message.
+    expect(c.length).toBeLessThanOrEqual(2200);
+    expect(interviewPrompt('a goal').length).toBeLessThanOrEqual(1400);
+    expect(buildPrompt(team('plan'), 'S1').length).toBeLessThanOrEqual(4000);
+  });
+
+  it("stops for a review at Ask, once at Plan, then go, and not at Goal-level", () => {
+    expect(confirmText('d/x', [], 'ask')).toContain('Then stop for my review');
+    expect(confirmText('d/x')).toContain('Then stop for my review');
+    expect(confirmText('d/x', [], 'plan')).toContain('stop once for my review');
+    const g = confirmText('d/x', [], 'goal');
+    expect(g).not.toMatch(/Then stop/);
+    expect(g).toContain("Don't stop for a review");
+  });
+
+  it('has the scouts write the pack before the first implementer, and wait for them', () => {
+    const t = buildPrompt(team('plan'), 'S1');
+    const scouts = t.indexOf('start the scouts (kaava-scout)');
+    expect(scouts).toBeGreaterThan(0);
+    expect(scouts).toBeLessThan(t.indexOf('start one implementer'));
+    expect(t).toContain('Start no implementer while a section its ticket names is missing');
   });
 
   it('slugs a goal as the supervisor slugs a label, and checks a folder as the team check does', () => {

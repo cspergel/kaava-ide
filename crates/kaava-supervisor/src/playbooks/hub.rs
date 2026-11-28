@@ -95,6 +95,20 @@ pub struct RunHub {
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
     /// Events that reached a run (C13's counter: none without one).
     wakes: AtomicU64,
+    /// The Chief of Staff facts logged, newest last ([`FACTS_KEPT`] at most; the tests' record).
+    facts: Mutex<Vec<String>>,
+}
+
+/// The Chief of Staff facts' log lines kept for the tests.
+const FACTS_KEPT: usize = 16;
+
+/// The supervisor log's line for a Chief of Staff fact (the plan's E2E fixes, B12): its name and,
+/// for `questions_done`, the tab's id; never a path, a goal or any other text of the user's.
+pub fn fact_line(fact: &str, session: Option<SessionId>) -> String {
+    match session {
+        Some(id) => format!("cos: {fact} (session {id})"),
+        None => format!("cos: {fact}"),
+    }
 }
 
 impl Default for RunHub {
@@ -116,7 +130,21 @@ impl RunHub {
 
     /// A hub whose time (Unix ms) is `clock`'s (tests).
     pub fn with_clock(clock: Box<dyn Fn() -> u64 + Send + Sync>) -> Self {
-        Self { st: Mutex::default(), active: AtomicUsize::new(0), store: OnceLock::new(), clock, wakes: AtomicU64::new(0) }
+        Self { st: Mutex::default(), active: AtomicUsize::new(0), store: OnceLock::new(), clock, wakes: AtomicU64::new(0), facts: Mutex::default() }
+    }
+
+    /// One line in the supervisor log for a fact that just became true (seen once per new value).
+    fn log_fact(&self, line: String) {
+        eprintln!("{line}");
+        let mut f = self.facts.lock().unwrap();
+        f.push(line);
+        let over = f.len().saturating_sub(FACTS_KEPT);
+        f.drain(..over);
+    }
+
+    /// The Chief of Staff facts logged so far, newest last (tests).
+    pub fn facts_logged(&self) -> Vec<String> {
+        self.facts.lock().unwrap().clone()
     }
 
     /// Whether a run is active (one atomic load).
@@ -318,6 +346,7 @@ impl RunHub {
         st.seq += 1;
         let seq = st.seq;
         st.world.questions.insert(id, (seq, at));
+        self.log_fact(fact_line("questions_done", Some(id)));
         if self.active() {
             self.wakes.fetch_add(1, Ordering::Relaxed);
             self.touch_tab(&mut st, id);
@@ -327,21 +356,22 @@ impl RunHub {
     /// The user approved folder `key`'s agent files at `at` (`agent_files_write` written):
     /// `team_approved`'s fact.
     pub fn team_approved(&self, key: &str, at: u64) {
-        self.project_fact(key, at, |w| &mut w.team_approved);
+        self.project_fact("team_approved", key, at, |w| &mut w.team_approved);
     }
 
     /// Both review files of folder `key`'s goal were read whole at `at` (the cos reader):
     /// `reviews_read`'s fact.
     pub fn reviews_read(&self, key: &str, at: u64) {
-        self.project_fact(key, at, |w| &mut w.reviews);
+        self.project_fact("reviews_read", key, at, |w| &mut w.reviews);
     }
 
-    fn project_fact(&self, key: &str, at: u64, map: impl Fn(&mut super::run::World) -> &mut HashMap<String, u64>) {
+    fn project_fact(&self, fact: &str, key: &str, at: u64, map: impl Fn(&mut super::run::World) -> &mut HashMap<String, u64>) {
         let mut st = self.st.lock().unwrap();
         if map(&mut st.world).get(key) == Some(&at) {
             return;
         }
         map(&mut st.world).insert(key.to_owned(), at);
+        self.log_fact(fact_line(fact, None));
         if self.active() {
             let key = key.to_owned();
             self.touch(&mut st, |r| crate::plan_watch::key_of(&r.project) == key);
@@ -616,6 +646,20 @@ mod tests {
     use crate::playbooks::format;
 
     const MARKER: &str = "kaava-m2-marker-c19-7f3a";
+
+    /// The E2E run (2026-11-28) couldn't tell from the supervisor log whether the preset's facts
+    /// fired: each new one is one line, once, with no path or text of the user's.
+    #[test]
+    fn each_new_chief_of_staff_fact_is_one_log_line_without_the_users_text() {
+        let hub = RunHub::default();
+        hub.questions_done(3, 10);
+        hub.questions_done(3, 10); // the same read again: no new line
+        hub.team_approved(r"c:\users\someone\secret-project", 11);
+        hub.team_approved(r"c:\users\someone\secret-project", 11);
+        hub.reviews_read(r"c:\users\someone\secret-project", 12);
+        assert_eq!(hub.facts_logged(), ["cos: questions_done (session 3)", "cos: team_approved", "cos: reviews_read"]);
+        assert!(hub.facts_logged().iter().all(|l| !l.contains("secret") && !l.contains('\\')));
+    }
 
     fn hub_at(clock: Arc<AtomicU64>) -> RunHub {
         RunHub::with_clock(Box::new(move || clock.load(Ordering::SeqCst)))

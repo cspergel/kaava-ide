@@ -11,7 +11,12 @@
 //   the event clock when it renders (state/cosView.ts `leadNow`), never ticked.
 // - **Kaava writes nothing in the folder** (R3): the only things sent are the watch, its end, and an
 //   offer's dismissal (Not now, Never for this: a row in `state.db`).
-import { batch, signal, type Signal } from '@preact/signals';
+// - **The lead link survives a supervisor restart** (the E2E fixes, B6): each lead tab is kept by
+//   its session key too (stable across runs, unlike its id and chip), and found again by it; kept
+//   in this browser as a convenience.
+// - **A lead in its own worktree** (B2): a `cos` that says it was read in `root` tells `onRoot`, so
+//   the project's plan is watched there too (state/plans.ts `redirect`).
+import { batch, effect, signal, type ReadonlySignal, type Signal } from '@preact/signals';
 import { folderKey, type ProjectKey } from './projects';
 
 export const FEATURE_COS = 'cos';
@@ -20,9 +25,14 @@ export const FEATURE_COS = 'cos';
 export interface CosLeadTab {
   lead: string;
   session_id: number;
-  /** When the client picked it (never sent): its "no reports yet" grace starts there. */
+  /** When the build prompt was filled for it (never sent): its "no reports yet" grace starts there. */
   since?: number;
+  /** Its session's stable key (never sent): the link is found again by it after a restart. */
+  key?: string;
 }
+
+/** Where the lead links are kept in this browser (a convenience: none, and they are only lost). */
+const LEADS_KEY = 'kaava.cos.leads';
 
 export type CosClientMsg =
   | { type: 'watch_cos'; project: string; leads?: CosLeadTab[] }
@@ -52,13 +62,22 @@ export interface Cos {
   /** The leads' tabs the client knows for `project` (the Chief of Staff sheet's pick): sent with the watch. */
   setLeads(project: ProjectKey, leads: readonly CosLeadTab[]): void;
   leads(project: ProjectKey): readonly CosLeadTab[];
+  /** The build prompt was filled for `project`'s first lead at `at`: its grace starts (B9). */
+  started(project: ProjectKey, at: number): void;
   /** Not now, or Never for this (`never`). */
   dismiss(project: ProjectKey, id: string, never: boolean): void;
   connect(send: ((m: CosClientMsg) => void) | null, features: readonly string[]): void;
   take(m: CosMsg): void;
 }
 
-export function createCos(clock: () => number = Date.now): Cos {
+export interface CosSources {
+  /** The tabs, with their session keys: a lead link is found again by its key. */
+  sessions?: ReadonlySignal<readonly { id: number; key?: string }[]>;
+  /** A `cos` read in `root` (a lead's worktree; null: in the project itself). */
+  onRoot?: (project: ProjectKey, root: string | null) => void;
+}
+
+export function createCos(clock: () => number = Date.now, src: CosSources = {}): Cos {
   const on = signal(false);
   const byProject = signal<ReadonlyMap<ProjectKey, Record<string, unknown>>>(new Map());
   const now = signal(clock());
@@ -66,10 +85,38 @@ export function createCos(clock: () => number = Date.now): Cos {
   /** Open views per project, and the folder each watches. */
   const views = new Map<ProjectKey, { n: number; folder: string }>();
   const leadTabs = new Map<ProjectKey, readonly CosLeadTab[]>();
+  try {
+    const kept = JSON.parse(localStorage.getItem(LEADS_KEY) ?? '{}') as Record<string, { lead: string; key: string }[]>;
+    for (const [k, ls] of Object.entries(kept)) if (Array.isArray(ls)) leadTabs.set(k, ls.filter((l) => typeof l?.lead === 'string' && typeof l.key === 'string').map((l) => ({ lead: l.lead, key: l.key, session_id: 0 })));
+  } catch {
+    /* none kept */
+  }
+  const keep = (): void => {
+    try {
+      const out: Record<string, { lead: string; key: string }[]> = {};
+      for (const [k, ls] of leadTabs) out[k] = ls.filter((l) => l.key).map((l) => ({ lead: l.lead, key: l.key! }));
+      localStorage.setItem(LEADS_KEY, JSON.stringify(out));
+    } catch {
+      /* kept for this window only */
+    }
+  };
   const watch = (k: ProjectKey, folder: string): void => {
-    const leads = leadTabs.get(k) ?? [];
+    const leads = (leadTabs.get(k) ?? []).filter((l) => l.session_id > 0);
     if (send && on.peek()) send({ type: 'watch_cos', project: folder, ...(leads.length ? { leads: leads.map(({ lead, session_id }) => ({ lead, session_id })) } : {}) });
   };
+  // A lead link follows its session's key: after a supervisor restart its tab has another id.
+  if (src.sessions)
+    effect(() => {
+      const ids = new Map(src.sessions!.value.filter((s) => s.key).map((s) => [s.key!, s.id]));
+      for (const [k, ls] of leadTabs) {
+        const moved = ls.map((l) => (l.key && ids.has(l.key) && ids.get(l.key) !== l.session_id ? { ...l, session_id: ids.get(l.key)! } : l));
+        if (moved.some((l, i) => l !== ls[i])) {
+          leadTabs.set(k, moved);
+          const v = views.get(k);
+          if (v) watch(k, v.folder);
+        }
+      }
+    });
   const forget = (k: ProjectKey): void => {
     if (!byProject.peek().has(k)) return;
     const b = new Map(byProject.peek());
@@ -100,10 +147,16 @@ export function createCos(clock: () => number = Date.now): Cos {
     },
     setLeads(project, leads) {
       leadTabs.set(project, leads);
+      keep();
       const v = views.get(project);
       if (v) watch(project, v.folder); // sent again, it replaces `leads`
     },
-    leads: (project) => leadTabs.get(project) ?? [],
+    // A link not found again yet (its key unseen since a restart) names no tab.
+    leads: (project) => (leadTabs.get(project) ?? []).filter((l) => l.session_id > 0),
+    started(project, at) {
+      const ls = leadTabs.get(project);
+      if (ls?.[0]) leadTabs.set(project, [{ ...ls[0], since: at }, ...ls.slice(1)]);
+    },
     dismiss(project, id, never) {
       const v = views.get(project);
       if (send && on.peek() && v) send({ type: 'offer_dismiss', project: v.folder, id, ...(never ? { never } : {}) });
@@ -119,6 +172,7 @@ export function createCos(clock: () => number = Date.now): Cos {
       let key = folderKey(m.cos.project);
       for (const [k, v] of views) if (folderKey(v.folder) === key) key = k;
       if (!views.has(key)) return; // its last view closed meanwhile
+      src.onRoot?.(key, typeof m.cos.root === 'string' ? m.cos.root : null);
       batch(() => {
         byProject.value = new Map(byProject.peek()).set(key, m.cos);
         now.value = clock();

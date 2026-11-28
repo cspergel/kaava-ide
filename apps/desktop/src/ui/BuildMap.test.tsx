@@ -203,7 +203,8 @@ describe('the board', () => {
     const older = { ...(FULL.plan as Record<string, unknown>), tasks: (FULL.plan!.tasks as Record<string, unknown>[]).slice(0, 6).map((t) => (t.id === '1.2' ? { ...t, state: 'not_started' } : t)) };
     w.store.plans.take({ type: 'plan_version', path: 'C:\\Work\\App', at: 1795600000000, plan: older });
     const banner = root.querySelector('.bm-banner')!;
-    expect(banner.textContent).toContain('by S01: 2.5 added Reason: found in review');
+    // The revision's `by` is the plan's own claim (the E2E run saw it name the wrong tab): said as the plan's.
+    expect(banner.textContent).toContain('· its revision says by S01: 2.5 added Reason: found in review');
     [...banner.querySelectorAll('button')].find((b) => b.textContent === 'Show changes')!.click();
     expect([...root.querySelectorAll('.bm-changes li')].map((l) => l.textContent)).toEqual(['1.2 Not started → Working', '2.5 added: Odd']);
     expect(card(root, '1.2').dataset.changed).toBe('');

@@ -23,6 +23,17 @@
 //! - Stop using them ([`preview`] with `undo` and `effort_only`): only that `effortLevel` back; the
 //!   files and their record (and so their Undo) stay as they are.
 //!
+//! **A Chief of Staff lead in its own worktree** (the plan's "E2E fixes, 2026-11-28", B3): a
+//! session in `.claude/worktrees/<name>` that started before the Approve didn't see the files
+//! written into the main checkout's `.claude/agents/kaava/` ("agent type … was not found"), most
+//! likely because Claude Code reloads agent files from the session's own project folder only. So a
+//! team preview that names its `lead` ([`preview_with`]) plans the identical files for the lead
+//! worktree's `.claude/agents/kaava/` too, with the same checks (a file Kaava didn't write refuses
+//! it, a committed file refuses it); they are shown in the same preview, written by the same
+//! `write_files_approved` inside the project's own all-or-nothing write, recorded as a write of
+//! that folder naming the project's (`state::agent_files::record_mirror`), and put back by the
+//! same Undo. If the worktree is gone by the Undo, only the project's files go back, with a note.
+//!
 //! **The two undo records.** The settings write that puts `effortLevel` back is recorded as the
 //! undo of the Approve's settings write, and an undo is never undone, so afterwards the project's
 //! Model and effort dialog offers no Undo for the file (it can't flip `effortLevel` back to the
@@ -41,7 +52,7 @@ use std::{
 use anyhow::Result;
 use kaava_ipc::{
     ServerMsg,
-    agent_files::{AgentFileChange, AgentFilesPreview, AgentFilesRefusal, ApprovedFile},
+    agent_files::{AgentFileChange, AgentFilesPreview, AgentFilesRefusal, ApprovedFile, MirrorPreview},
     playbooks::{Effort, TeamSpec},
     project_model::{ClaudeSettingKey, GitIgnore},
 };
@@ -107,6 +118,19 @@ struct Pending {
     undo: Option<i64>,
     /// Only the lead's effortLevel back (Stop using them): the files' record is left as it is.
     effort_only: bool,
+    /// The same change in the lead's own worktree: the worktree write it undoes (for an Undo), and
+    /// its plan.
+    mirror: Option<(Option<i64>, Plan)>,
+}
+
+/// A plan's changes as the preview shows them.
+fn shown_changes(plan: &Plan) -> Vec<AgentFileChange> {
+    plan.changes.iter().map(|c| AgentFileChange { file: c.file.clone(), agent: c.agent.clone(), action: c.action, text: c.after.as_deref().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default(), diff: c.diff.clone() }).collect()
+}
+
+/// A refusal about the lead's worktree, said so.
+fn in_worktree((reason, message): files::Refused) -> ServerMsg {
+    refused(reason, format!("in the lead's worktree: {message}"))
 }
 
 /// The previews shown, by token: a write needs one, once.
@@ -162,8 +186,17 @@ fn setting_for(project: &str, effort: Option<Effort>) -> (Option<kaava_ipc::proj
 /// `agent_files_preview`: team `team`'s files (or, with `undo`, that write's undoing), the exact
 /// change held under a new token for the user's answer. Nothing is written.
 pub fn preview(store: &Arc<Store>, project: String, team: Option<TeamSpec>, isolate: bool, undo: Option<i64>, effort_only: bool) -> Result<ServerMsg> {
+    preview_with(store, project, team, isolate, undo, effort_only, None)
+}
+
+/// [`preview`], and for a team, the same files in `mirror` too: the project's place in its lead's
+/// own worktree (`cos::roots::worktree_root`; see the module docs). An Undo finds its worktree
+/// write from the record.
+pub fn preview_with(store: &Arc<Store>, project: String, team: Option<TeamSpec>, isolate: bool, undo: Option<i64>, effort_only: bool, mirror: Option<PathBuf>) -> Result<ServerMsg> {
     let project = project.trim().to_owned();
     let at = Path::new(&project);
+    let mut gone = false;
+    let mut mirrored: Option<(Option<i64>, Plan)> = None;
     let (plan, setting, note) = match (team, undo) {
         (Some(team), None) => {
             if let Err(why) = crate::playbooks::format::check_team(&team) {
@@ -171,10 +204,19 @@ pub fn preview(store: &Arc<Store>, project: String, team: Option<TeamSpec>, isol
             }
             let p = project.clone();
             let known = store.exec(move |db| rows::known(db, &p))?;
-            let plan = match files::plan(at, &files::render(&team, isolate), &known, &homes()) {
+            let rendered = files::render(&team, isolate);
+            let plan = match files::plan(at, &rendered, &known, &homes()) {
                 Ok(p) => p,
                 Err((reason, message)) => return Ok(refused(reason, message)),
             };
+            if let Some(m) = mirror.filter(|m| plain_key(m) != plain_key(at)) {
+                let k = m.to_string_lossy().into_owned();
+                let known = store.exec(move |db| rows::known(db, &k))?;
+                match files::plan(&m, &rendered, &known, &homes()) {
+                    Ok(p) => mirrored = Some((None, p)),
+                    Err(why) => return Ok(in_worktree(why)),
+                }
+            }
             let (setting, note) = setting_for(&project, team.lead.effort);
             (plan, setting, note)
         }
@@ -192,6 +234,21 @@ pub fn preview(store: &Arc<Store>, project: String, team: Option<TeamSpec>, isol
                 Ok(p) => p,
                 Err((reason, message)) => return Ok(refused(reason, message)),
             };
+            // The same Approve's write in the lead's worktree: back too, while it is as left.
+            if !effort_only && let Some((mid, folder)) = store.exec(move |db| rows::mirror_of(db, id))? {
+                if Path::new(&folder).is_dir() {
+                    let f = folder.clone();
+                    match store.exec(move |db| rows::undo_of(db, &f, mid))? {
+                        rows::UndoOf::Ready(e) => match files::plan_undo(Path::new(&folder), &e, &homes()) {
+                            Ok(p) => mirrored = Some((Some(mid), p)),
+                            Err(why) => return Ok(in_worktree(why)),
+                        },
+                        _ => return Ok(refused(AgentFilesRefusal::Stale, "the lead's worktree's agent files changed since that Approve: Kaava leaves every file as it is")),
+                    }
+                } else {
+                    gone = true;
+                }
+            }
             // The lead's effortLevel that same Approve wrote, back as it was before it, in the same
             // preview: all or nothing, so a conflicting change refuses the whole undo.
             let (setting, note) = match setting.map(|s| crate::project_model::restore_preview(store, &project, s)).transpose()? {
@@ -210,17 +267,35 @@ pub fn preview(store: &Arc<Store>, project: String, team: Option<TeamSpec>, isol
         Ok(g) => g,
         Err(message) => return Ok(refused(AgentFilesRefusal::Committed, message)),
     };
+    if let Some((_, m)) = &mirrored
+        && let Err(message) = git_state(&m.project, m)
+    {
+        return Ok(refused(AgentFilesRefusal::Committed, format!("in the lead's worktree: {message}")));
+    }
+    let note = match (gone, note) {
+        (false, n) => n,
+        (true, None) => Some(GONE.to_owned()),
+        (true, Some(n)) => Some(format!("{n}; {GONE}")),
+    };
     let (token, expires_at) = (crate::session::new_key(), now_ms() + PREVIEW_TTL.as_millis() as u64);
-    let changes = plan.changes.iter().map(|c| AgentFileChange { file: c.file.clone(), agent: c.agent.clone(), action: c.action, text: c.after.as_deref().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default(), diff: c.diff.clone() }).collect();
-    let preview = AgentFilesPreview { token: token.clone(), project: project.clone(), folder: plan.dir.display().to_string(), files: changes, unchanged: plan.unchanged.clone(), setting_note: note, undo, git, expires_at, setting };
+    let mirror = mirrored.as_ref().map(|(_, m)| MirrorPreview { folder: m.dir.display().to_string(), files: shown_changes(m), unchanged: m.unchanged.clone() });
+    let preview = AgentFilesPreview { token: token.clone(), project: project.clone(), folder: plan.dir.display().to_string(), files: shown_changes(&plan), unchanged: plan.unchanged.clone(), setting_note: note, undo, git, expires_at, setting, mirror };
     let mut pending = PENDING.lock().unwrap();
     let now = now_ms();
     pending.retain(|p| p.expires_at > now);
     while pending.len() >= MAX_PENDING {
         pending.remove(0);
     }
-    pending.push(Pending { token, expires_at, project, setting: preview.setting.as_ref().map(|s| s.token.clone()), plan, undo, effort_only: effort_only && undo.is_some() });
+    pending.push(Pending { token, expires_at, project, setting: preview.setting.as_ref().map(|s| s.token.clone()), plan, undo, effort_only: effort_only && undo.is_some(), mirror: mirrored });
     Ok(ServerMsg::AgentFilesPreview { preview: Box::new(preview) })
+}
+
+/// An Undo's note when the lead's worktree is gone.
+const GONE: &str = "the lead's worktree is gone, so only the project's files go back";
+
+/// A folder as a key (its case and its slashes).
+fn plain_key(p: &Path) -> String {
+    crate::plan_watch::key_of(&p.to_string_lossy())
 }
 
 /// Whether `sent` is exactly the plan's changed files and texts (a removal's text empty), each once.
@@ -233,12 +308,12 @@ fn matches(plan: &Plan, sent: &[ApprovedFile]) -> bool {
 }
 
 /// `agent_files_write`: the user approved the preview `token` names, and `sent` are the texts they
-/// were shown. Written exactly as shown (`write_files_approved`, which checks every file is
-/// unchanged), recorded, then the preview's settings change; answered with a fresh `agent_files`.
-/// A token is good once. `approved` is then the project whose team the user approved by it: a
-/// team's preview written whole (not an Undo, not Stop using them), the playbook runner's
-/// `team_approved` fact.
-pub fn write(store: &Arc<Store>, token: &str, sent: &[ApprovedFile], approved: &mut Option<String>) -> Result<Vec<ServerMsg>> {
+/// were shown (`mirror_sent`: those of its lead worktree's files). Written exactly as shown
+/// (`write_files_approved`, which checks every file is unchanged), recorded, then the preview's
+/// settings change; answered with a fresh `agent_files`. A token is good once. `approved` is then
+/// the project whose team the user approved by it: a team's preview written whole (not an Undo,
+/// not Stop using them), the playbook runner's `team_approved` fact.
+pub fn write(store: &Arc<Store>, token: &str, sent: &[ApprovedFile], mirror_sent: &[ApprovedFile], approved: &mut Option<String>) -> Result<Vec<ServerMsg>> {
     *approved = None;
     let taken = {
         let mut pending = PENDING.lock().unwrap();
@@ -249,27 +324,37 @@ pub fn write(store: &Arc<Store>, token: &str, sent: &[ApprovedFile], approved: &
     if p.expires_at <= now_ms() {
         return Ok(vec![stale()]);
     }
-    if !matches(&p.plan, sent) {
+    if !matches(&p.plan, sent) || !p.mirror.as_ref().map_or(mirror_sent.is_empty(), |(_, m)| matches(m, mirror_sent)) {
         return Ok(vec![refused(AgentFilesRefusal::Mismatch, "the files sent are not exactly the ones shown: nothing was written; preview again")]);
     }
-    // The files, then (once they are as shown) the lead's effortLevel as previewed with them, by
-    // the approved settings write with its own token: if that refuses, the files go back as they
-    // were, so the Approve is all or nothing.
+    // The files, then (once they are as shown) the lead worktree's same files, then the lead's
+    // effortLevel as previewed with them, by the approved settings write with its own token: if
+    // one refuses, the files go back as they were, so the Approve is all or nothing.
     let mut written: Option<(Option<i64>, String)> = None;
+    let mut mirror_wrote = false;
     let wrote = files::write_files_approved(&p.plan, &homes(), || {
-        let Some(t) = &p.setting else { return Ok(()) };
-        let failed = |message: String| (AgentFilesRefusal::Stale, format!("the project's effortLevel wasn't changed, so nothing was: {message}; preview again"));
-        match crate::project_model::write(store, t).map_err(|e| failed(e.to_string()))?.into_iter().next() {
-            Some(ServerMsg::ClaudeSettingWritten { write }) => {
-                let now = write.after.as_deref().map_or("unset", |v| v.trim_matches('"')).to_owned();
-                written = Some((Some(write.id), format!("effortLevel is now {now} in {}", write.file)));
+        let mut lead = || {
+            let Some(t) = &p.setting else { return Ok(()) };
+            let failed = |message: String| (AgentFilesRefusal::Stale, format!("the project's effortLevel wasn't changed, so nothing was: {message}; preview again"));
+            match crate::project_model::write(store, t).map_err(|e| failed(e.to_string()))?.into_iter().next() {
+                Some(ServerMsg::ClaudeSettingWritten { write }) => {
+                    let now = write.after.as_deref().map_or("unset", |v| v.trim_matches('"')).to_owned();
+                    written = Some((Some(write.id), format!("effortLevel is now {now} in {}", write.file)));
+                    Ok(())
+                }
+                Some(ServerMsg::ProjectModelRefused { message, .. }) => Err(failed(message)),
+                _ => {
+                    written = Some((None, "effortLevel was already as shown".to_owned()));
+                    Ok(())
+                }
+            }
+        };
+        match &p.mirror {
+            Some((_, m)) => {
+                mirror_wrote = files::write_files_approved(m, &homes(), lead).map_err(|(r, message)| (r, format!("in the lead's worktree: {message}")))?;
                 Ok(())
             }
-            Some(ServerMsg::ProjectModelRefused { message, .. }) => Err(failed(message)),
-            _ => {
-                written = Some((None, "effortLevel was already as shown".to_owned()));
-                Ok(())
-            }
+            None => lead(),
         }
     });
     let wrote = match wrote {
@@ -280,10 +365,18 @@ pub fn write(store: &Arc<Store>, token: &str, sent: &[ApprovedFile], approved: &
     *approved = (p.undo.is_none() && !p.effort_only).then(|| p.project.clone());
     // Recorded when a file changed, or when only the effortLevel did (its Undo is this record's);
     // never for Stop using them, which leaves the files' record, and its Undo, as they are.
-    if wrote || (setting_id.is_some() && !p.effort_only) {
-        let entries: Vec<Entry> = p.plan.changes.iter().map(|c| Entry { file: c.file.clone(), before: c.before.clone(), after_sha: c.after.as_deref().map(files::sha) }).collect();
+    if wrote || mirror_wrote || (setting_id.is_some() && !p.effort_only) {
+        let entries = |plan: &Plan| -> Vec<Entry> { plan.changes.iter().map(|c| Entry { file: c.file.clone(), before: c.before.clone(), after_sha: c.after.as_deref().map(files::sha) }).collect() };
+        let main = entries(&p.plan);
+        let mirror = p.mirror.as_ref().filter(|_| mirror_wrote).map(|(undoes, m)| (m.project.to_string_lossy().into_owned(), entries(m), *undoes));
         let (project, undo) = (p.project.clone(), p.undo);
-        store.exec(move |db| rows::record(db, &project, &entries, undo, setting_id))?;
+        store.exec(move |db| {
+            let w = rows::record(db, &project, &main, undo, setting_id)?;
+            if let Some((folder, e, undoes)) = mirror {
+                rows::record_mirror(db, &folder, &e, undoes, w.id)?;
+            }
+            Ok(())
+        })?;
     }
     Ok(vec![reply(store, &p.project, setting)?])
 }
@@ -311,13 +404,13 @@ mod tests {
 
     /// `write` where the approval is not what is tested.
     fn write3(store: &Arc<Store>, token: &str, sent: &[ApprovedFile]) -> Result<Vec<ServerMsg>> {
-        write(store, token, sent, &mut None)
+        write(store, token, sent, &[], &mut None)
     }
 
     /// `write`, and the project it says was approved.
     fn write_team(store: &Arc<Store>, token: &str, sent: &[ApprovedFile]) -> Result<(Vec<ServerMsg>, Option<String>)> {
         let mut approved = Some("not told".to_owned());
-        write(store, token, sent, &mut approved).map(|r| (r, approved))
+        write(store, token, sent, &[], &mut approved).map(|r| (r, approved))
     }
 
     fn shown(m: ServerMsg) -> AgentFilesPreview {
@@ -386,6 +479,70 @@ mod tests {
         PENDING.lock().unwrap().iter_mut().filter(|x| x.token == later.token).for_each(|x| x.expires_at = 0);
         assert_eq!(refusal(&write3(&store, &later.token, &approved(&later)).unwrap()), AgentFilesRefusal::Stale);
         assert!(!folder.join("kaava-writer.md").exists());
+    }
+
+    /// The E2E run (2026-11-28): the lead, in its own worktree since before the Approve, couldn't
+    /// find the files written into the main checkout. The same Approve writes the identical files
+    /// into the lead's worktree too: shown in the same preview, written all or nothing, the same
+    /// refusals, and put back by the same Undo.
+    #[test]
+    fn a_lead_in_its_own_worktree_gets_the_same_files_on_the_same_approve_and_undo() {
+        let _turn = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let project = tempfile::tempdir().unwrap();
+        let at = project.path().display().to_string();
+        let wt = project.path().join(".claude").join("worktrees").join("kaava-s01-cos-g");
+        std::fs::create_dir_all(&wt).unwrap();
+        let (main, theirs) = (project.path().join(".claude").join("agents").join("kaava"), wt.join(".claude").join("agents").join("kaava"));
+        let mut t = team();
+        t.lead.effort = Some(Effort::Max); // no settings line: the files alone
+        let p = shown(preview_with(&store, at.clone(), Some(t.clone()), false, None, false, Some(wt.clone())).unwrap());
+        let m = p.mirror.clone().expect("the worktree's files in the same preview");
+        assert_eq!(m.folder, theirs.display().to_string());
+        assert_eq!(m.files, p.files, "the identical files");
+        assert!(!theirs.exists() && !main.exists(), "a preview writes nothing");
+        // The worktree's texts must come back too, exactly: else nothing is written anywhere.
+        assert_eq!(refusal(&write3(&store, &p.token, &approved(&p)).unwrap()), AgentFilesRefusal::Mismatch);
+        assert!(!theirs.exists() && !main.exists());
+        let p = shown(preview_with(&store, at.clone(), Some(t.clone()), false, None, false, Some(wt.clone())).unwrap());
+        let mirror_sent: Vec<ApprovedFile> = p.mirror.as_ref().unwrap().files.iter().map(|f| ApprovedFile { file: f.file.clone(), text: f.text.clone() }).collect();
+        let (r, approved_of) = {
+            let mut a = None;
+            (write(&store, &p.token, &approved(&p), &mirror_sent, &mut a).unwrap(), a)
+        };
+        assert_eq!(approved_of.as_deref(), Some(at.as_str()));
+        for f in &p.files {
+            assert_eq!(std::fs::read_to_string(main.join(&f.file)).unwrap(), f.text);
+            assert_eq!(std::fs::read_to_string(theirs.join(&f.file)).unwrap(), f.text, "{} in the worktree", f.file);
+        }
+        assert_eq!(std::fs::read_to_string(theirs.join(".gitignore")).unwrap(), files::GITIGNORE_TEXT, "the folder's own .gitignore there too");
+        let [ServerMsg::AgentFiles { writes, .. }] = &r[..] else { panic!("{r:?}") };
+        assert_eq!(writes.len(), 1, "the project's list shows its own write: {writes:?}");
+        // A file Kaava didn't write in the worktree refuses the next preview, as in the project.
+        let mut t2 = t.clone();
+        t2.lead.subagents.push("Writer".into());
+        std::fs::write(theirs.join("kaava-writer.md"), "mine").unwrap();
+        let r2 = preview_with(&store, at.clone(), Some(t2), false, None, false, Some(wt.clone())).unwrap();
+        assert!(matches!(&r2, ServerMsg::AgentFilesRefused { reason: AgentFilesRefusal::Foreign, message } if message.starts_with("in the lead's worktree")), "{r2:?}");
+        std::fs::remove_file(theirs.join("kaava-writer.md")).unwrap();
+        // One Undo: both folders back as they were (gone: they were made by that Approve).
+        let undo = shown(preview(&store, at.clone(), None, false, Some(writes[0].id), false).unwrap());
+        let um = undo.mirror.clone().expect("the worktree's undo in the same preview");
+        assert!(um.files.iter().all(|f| f.action == FileAction::Remove) && um.files.len() == p.files.len());
+        let mirror_back: Vec<ApprovedFile> = um.files.iter().map(|f| ApprovedFile { file: f.file.clone(), text: f.text.clone() }).collect();
+        write(&store, &undo.token, &approved(&undo), &mirror_back, &mut None).unwrap();
+        assert!(!main.exists() && !theirs.exists(), "both folders back as they were");
+        // Approved again, then the worktree removed (Claude's own exit): the Undo puts back the project's files and says so.
+        let p = shown(preview_with(&store, at.clone(), Some(t), false, None, false, Some(wt.clone())).unwrap());
+        let mirror_sent: Vec<ApprovedFile> = p.mirror.as_ref().unwrap().files.iter().map(|f| ApprovedFile { file: f.file.clone(), text: f.text.clone() }).collect();
+        let r = write(&store, &p.token, &approved(&p), &mirror_sent, &mut None).unwrap();
+        let [ServerMsg::AgentFiles { writes, .. }] = &r[..] else { panic!("{r:?}") };
+        std::fs::remove_dir_all(&wt).unwrap();
+        let undo = shown(preview(&store, at.clone(), None, false, Some(writes[0].id), false).unwrap());
+        assert!(undo.mirror.is_none() && undo.setting_note.as_deref().is_some_and(|n| n.contains("worktree is gone")), "{undo:?}");
+        write3(&store, &undo.token, &approved(&undo)).unwrap();
+        assert!(!main.exists());
     }
 
     /// `team_approved`'s fact: a team's preview written is an approval of the project's team; a

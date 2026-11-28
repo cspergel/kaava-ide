@@ -15,6 +15,7 @@ const fr = checkFrontier(PLAN_MSG.frontier)!;
 const clock = (at: number): string => new Date(at).toISOString().slice(11, 16);
 const ctx = (over: Partial<GraphCtx> = {}): GraphCtx => ({ cos: COS, goal: COS.goals[0], now: COS.at, clock, ...over });
 const view = (p: Plan = plan, over: Partial<GraphCtx> = {}) => graphView(p, v2Tasks(p)!, fr, ctx(over));
+type COS_LINE = (typeof COS.goals)[number]['reports'][number]['recent'][number];
 const ids = (g: ReturnType<typeof view>) => Object.fromEntries(g.columns.map((c) => [c.id, c.cards.map((k) => k.id)]));
 
 describe('the columns', () => {
@@ -41,6 +42,29 @@ describe('the columns', () => {
     const g = view(p);
     expect(ids(g)).toMatchObject({ review: ['A'], running: ['B'] });
     expect(g.columns[1].cards[0]).toMatchObject({ failed: true, glyph: 'failed', meta: 'tries 2' });
+  });
+
+  // The E2E run (2026-11-28): a ticket whose newest report line says blocked (running 0) showed in
+  // Running because the plan still said working.
+  it("puts a ticket whose lead's newest line about it says blocked in Blocked, never Running", () => {
+    const p = checkPlan({ ...PLAN_MSG.plan, tasks: [{ id: 'B1', phase: 'S1', name: 'b', state: 'working', owner: 'kaava-lead' }, { id: 'B2', phase: 'S1', name: 'c', state: 'working' }] })!;
+    const line = (ticket: string, kind: string, at: number) => ({ kind, ticket, at, decisions: [], spawned: [], ack: false, mismatch: false }) as COS_LINE;
+    const lead = { lead: 'kaava-lead', state: 'fresh' as const, running: 0, final_seen: false, bad_lines: 0, last_at: 3, recent: [line('B1', 'started', 1), line('B2', 'blocked', 2), line('B1', 'blocked', 3)] };
+    const g = view(p, { goal: { ...COS.goals[0], reports: [lead] } });
+    expect(ids(g)).toMatchObject({ running: [], blocked: ['B1', 'B2'] });
+    expect(g.columns[2].cards[0]).toMatchObject({ sub: "blocked · kaava-lead's report", stale: 'Blocked? · the report says blocked, the plan says working' });
+    // A later line about it (it started again) puts it back in Running.
+    const again = { ...lead, recent: [...lead.recent, line('B1', 'retry', 4)] };
+    expect(ids(view(p, { goal: { ...COS.goals[0], reports: [again] } })).running).toEqual(['B1']);
+  });
+
+  it("warns that the scouts haven't run when tickets started with no pack section, and only then", () => {
+    expect(view().noScouts).toBeNull(); // the fixture's pack has 3 sections
+    const bare = { ...COS, pack: [] };
+    expect(view(plan, { cos: bare }).noScouts).toBe("Scouts haven't run yet: 2 tickets started with the context pack at 0/6.");
+    const fresh = checkPlan({ ...PLAN_MSG.plan, tasks: [{ id: 'A', phase: 'S1', name: 'a', state: 'not_started' }] })!;
+    expect(view(fresh, { cos: bare }).noScouts).toBeNull();
+    expect(view(plan, { cos: null }).noScouts).toBeNull();
   });
 
   it("flags the graph's problems, and never fixes them", () => {

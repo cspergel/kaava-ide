@@ -208,13 +208,17 @@ fn the_only_agent_files_write_is_the_approved_one() {
         }
     }
     assert!(found.is_empty(), "{found:#?}");
-    assert_eq!(calls.len(), 2, "{calls:#?}");
-    assert!(calls.iter().any(|c| c.starts_with("agent_files.rs:")), "{calls:#?}");
-    assert!(calls.iter().any(|c| c.starts_with("server.rs:") && c.contains("ClientMsg::AgentFilesWrite { token, files }")), "{calls:#?}");
+    // Two calls in `agent_files::write`: the project's files, and (the E2E fixes, 2026-11-28) the
+    // same files in the team's lead's own worktree, inside the first's all-or-nothing write.
+    assert_eq!(calls.len(), 3, "{calls:#?}");
+    assert_eq!(calls.iter().filter(|c| c.starts_with("agent_files.rs:")).count(), 2, "{calls:#?}");
+    assert!(calls.iter().any(|c| c.starts_with("server.rs:") && c.contains("ClientMsg::AgentFilesWrite { token, files")), "{calls:#?}");
     let af = std::fs::read_to_string(src.join("agent_files.rs")).unwrap();
     let body = body_of(&af, "write");
     let (take, check, write) = (body.find("p.token == token").expect("the token's plan"), body.find("matches(&p.plan, sent)").expect("the texts checked"), body.find("write_files_approved(&p.plan").expect("the plan's write"));
     assert!(take < check && check < write, "the write must come after the token and the texts are checked:\n{body}");
+    let (mirror_check, mirror_write) = (body.find("matches(m, mirror_sent)").expect("the mirror's texts checked"), body.find("write_files_approved(m,").expect("the mirror's write"));
+    assert!(take < mirror_check && mirror_check < write && write < mirror_write, "the mirror is written only inside the checked, approved write:\n{body}");
     assert!(body.find("expires_at").is_some_and(|e| e < write), "an expired token must not write:\n{body}");
     let pure = std::fs::read_to_string(src.join("agents/claude/agent_files.rs")).unwrap();
     let locate = body_of(&pure, "locate");

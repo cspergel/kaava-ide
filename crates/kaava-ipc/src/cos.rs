@@ -29,6 +29,14 @@ use crate::SessionId;
 /// v2 task fields and `frontier`.
 pub const FEATURE_COS: &str = "cos";
 
+/// In [`crate::ServerMsg::Welcome`]'s `features`, with [`FEATURE_COS`] (the E2E fixes of
+/// 2026-11-28): a Chief of Staff lead working in its own worktree (`claude --worktree`) is followed
+/// there. [`crate::ClientMsg::WatchCos`] reads the plan and the folder in the worktree of the first
+/// lead tab that has one ([`CosState::root`]), and [`crate::ClientMsg::AgentFilesPreview`] takes the
+/// team's `lead`, whose worktree gets the same approved agent files
+/// ([`crate::agent_files::AgentFilesPreview::mirror`]), on the same Approve and Undo.
+pub const FEATURE_COS_WORKTREE: &str = "cos_worktree";
+
 /// The folder when the project has none set (§3.0), relative to the project, `/`-separated.
 pub const DEFAULT_FOLDER: &str = "docs/cos";
 /// The fence of the interview's block (§3.3), in the lead's reply.
@@ -531,6 +539,11 @@ pub struct CosState {
     pub merges: Vec<MergeCheck>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effect: Vec<LeewayEffect>,
+    /// ([`FEATURE_COS_WORKTREE`]) The folder the plan and the Chief of Staff folder were read in,
+    /// when it is not `project`: the same place in a lead tab's own worktree (`claude --worktree`),
+    /// where that lead writes them. Absent: read in `project`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
 }
 
 /// A lead's tab, as the client knows it (the Chief of Staff sheet's pick): its report state then

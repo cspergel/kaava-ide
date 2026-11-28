@@ -119,6 +119,8 @@ export interface Graph {
   flags: string[];
   /** "Scouts: pack 6/6 sections, 1 stale". */
   scouts: string | null;
+  /** Implementers started (a ticket past Ready) with no pack section yet: the scouts were skipped. */
+  noScouts: string | null;
   ready: string[];
 }
 
@@ -178,9 +180,12 @@ export function graphView(plan: Plan, tasks: V2Task[], fr: Frontier, ctx: GraphC
     return undefined;
   };
   const card = (t: V2Task): GraphCard => {
-    const col: ColumnId = t.state === 'done' ? 'merged' : t.state === 'in_review' ? 'review' : RUNNING.has(t.state) ? 'running' : t.state === 'not_started' && ready.has(t.id) ? 'ready' : 'blocked';
-    const waits = blocked.get(t.id);
     const about = lastAbout(t.id);
+    // The E2E run (2026-11-28): a ticket whose lead's newest line about it says `blocked` is Blocked,
+    // whatever state the plan still says (its lead may not have updated it yet): never Running.
+    const reportBlocked = about?.kind === 'blocked' && t.state !== 'done' && t.state !== 'in_review';
+    const col: ColumnId = t.state === 'done' ? 'merged' : t.state === 'in_review' ? 'review' : reportBlocked ? 'blocked' : RUNNING.has(t.state) ? 'running' : t.state === 'not_started' && ready.has(t.id) ? 'ready' : 'blocked';
+    const waits = blocked.get(t.id);
     const m = merges.get(t.id);
     const evidence: string[] = [];
     let stale: string | undefined;
@@ -188,10 +193,11 @@ export function graphView(plan: Plan, tasks: V2Task[], fr: Frontier, ctx: GraphC
     if (m?.ahead === 0) evidence.push('merged, confirmed');
     else if (m?.ahead !== undefined) evidence.push(`${m.branch}: ${m.ahead} commit${m.ahead === 1 ? '' : 's'} not in ${m.integration}`);
     if (t.state === 'done' && m?.ahead !== undefined && m.ahead > 0) stale = `Merged? · ${t.id}'s branch has ${m.ahead} commit${m.ahead === 1 ? '' : 's'} not in ${m.integration}`;
+    else if (reportBlocked && t.state !== 'not_started') stale = `Blocked? · the report says blocked, the plan says ${t.state.replace('_', ' ')}`;
     else if (t.state === 'working' && t.owner && states.get(t.owner) === 'late') stale = 'Working? · report late';
     else if (about?.kind === 'done' && t.state !== 'done') stale = `Done? · the report says done, the plan says ${t.state.replace('_', ' ')}`;
     const sub =
-      col === 'blocked' ? (waits ? `← ${waits.join(', ')}` : t.state === 'unknown' ? 'state unknown' : 'not in the frontier') : col === 'merged' ? (t.merged ?? '') : t.area ? `· ${t.area}` : '';
+      col === 'blocked' ? (waits ? `← ${waits.join(', ')}` : reportBlocked ? `blocked · ${about!.r.lead}'s report` : t.state === 'unknown' ? 'state unknown' : 'not in the frontier') : col === 'merged' ? (t.merged ?? '') : t.area ? `· ${t.area}` : '';
     const meta = [t.model && `${t.model}${t.effort ? `·${t.effort}` : ''}`, t.tries !== undefined && `tries ${t.tries}`, about?.at !== undefined && `report ${ctx.clock(about.at)}`].filter(Boolean).join(' · ');
     const glyph = t.state === 'failed' ? 'failed' : t.state === 'needs_you' ? 'needsYou' : col === 'running' ? 'working' : col === 'merged' || col === 'review' ? 'done' : 'idle';
     return { id: t.id, name: t.name, col, glyph, sub, meta, ...(t.owner ? { owner: t.owner } : {}), failed: t.state === 'failed', scout: scouted(t.context, pack), ...(stale ? { stale } : {}), evidence, context: t.context };
@@ -227,5 +233,8 @@ export function graphView(plan: Plan, tasks: V2Task[], fr: Frontier, ctx: GraphC
   const check = `Graph: ${tasks.length} ticket${tasks.length === 1 ? '' : 's'}, ${areas} area${areas === 1 ? '' : 's'}, widest ready frontier ${widest}; ${fr.cycles.length ? `${fr.cycles.length} cycle${fr.cycles.length === 1 ? '' : 's'}` : 'no cycles'}`;
   const staleN = pack.filter((p) => p.freshness === 'stale').length;
   const scouts = ctx.cos ? `Scouts: pack ${pack.length}/${PACK_SECTIONS} sections${staleN ? `, ${staleN} stale` : ''}` : null;
-  return { ...(phase ? { phase } : {}), phases, columns, leads, check, flags, scouts, ready: cards.filter((c) => c.col === 'ready').map((c) => c.id) };
+  // The E2E run (2026-11-28): the lead skipped the scouts. Said plainly, never fixed by Kaava.
+  const started = cards.filter((c) => c.col === 'running' || c.col === 'review' || c.col === 'merged').length;
+  const noScouts = ctx.cos && pack.length === 0 && started > 0 ? `Scouts haven't run yet: ${started} ticket${started === 1 ? '' : 's'} started with the context pack at 0/${PACK_SECTIONS}.` : null;
+  return { ...(phase ? { phase } : {}), phases, columns, leads, check, flags, scouts, noScouts, ready: cards.filter((c) => c.col === 'ready').map((c) => c.id) };
 }

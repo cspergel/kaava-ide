@@ -135,6 +135,7 @@ fn full() -> CosState {
         ],
         merges: vec![merge("T01", "worktree-agent-a1", Some(0)), merge("T02", "worktree-agent-a2", Some(2)), merge("T03", "worktree-agent-a3", None)],
         effect: vec![LeewayEffect { level: Leeway::Plan, runs: 3, median_merge_ms: Some(2_280_000), tickets: 21, tokens: Some(2_940_000), est: true, reworked: 2, findings: 5 }],
+        root: None,
     }
 }
 
@@ -189,6 +190,7 @@ fn server(name: &str) -> ServerMsg {
                 offers: vec![],
                 merges: vec![],
                 effect: vec![],
+                root: None,
             }),
         },
         "questions_reply" => {

@@ -85,6 +85,8 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0019_agent_files_effort.sql"),
     // The Chief of Staff's settings, dismissed offers and finished runs: file 0020, step 19.
     include_str!("migrations/0020_cos.sql"),
+    // The same Approve's write in a Chief of Staff lead's worktree (its E2E fixes): file 0021, step 20.
+    include_str!("migrations/0021_agent_files_mirror.sql"),
 ];
 
 /// The schema version this code writes.
@@ -435,9 +437,10 @@ mod tests {
         // 9: push channels (0010); 10: the Remote Control link (0011); 11: starts from the phone (0012);
         // 12: playbooks and their runs (0013); 13: project models and the approved settings writes (0014).; 14: the phone's keys and paired devices (0015); 15: the settings writes' undo (0016);
         // 16: the phone's push subscriptions and VAPID key (0017); 17: the approved agent files (0018);
-        // 18: the settings write on an agent files write's Approve (0019); 19: the Chief of Staff (0020).
-        assert_eq!(LATEST, 19);
-        assert_eq!(pragma::<u32>(&mut db, "user_version"), 19);
+        // 18: the settings write on an agent files write's Approve (0019); 19: the Chief of Staff (0020);
+        // 20: a lead worktree's agent files write on the same Approve (0021).
+        assert_eq!(LATEST, 20);
+        assert_eq!(pragma::<u32>(&mut db, "user_version"), 20);
         assert_eq!(pragma::<String>(&mut db, "journal_mode"), "wal");
         assert_eq!(pragma::<i64>(&mut db, "secure_delete"), 1, "deleted rows must be zeroed");
         assert_eq!(pragma::<i64>(&mut db, "auto_vacuum"), 2, "incremental");

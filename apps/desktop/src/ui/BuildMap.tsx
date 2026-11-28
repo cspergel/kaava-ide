@@ -257,7 +257,8 @@ function BuildMap(props: Props & { project: string }): JSX.Element {
             <div class="bm-banner" role="status">
               <span>
                 ◇ Plan updated {clockTime(seen!)}
-                {last?.by ? ` by ${last.by}` : ''}: {last?.summary ?? (older ? `${changes.length} change${changes.length === 1 ? '' : 's'}` : 'a new version')}
+                {/* The plan's own word (its revision's `by`), never Kaava's attribution: the E2E fixes, B8. */}
+                {last?.by ? ` · its revision says by ${last.by}` : ''}: {last?.summary ?? (older ? `${changes.length} change${changes.length === 1 ? '' : 's'}` : 'a new version')}
                 {last?.reason ? ` Reason: ${last.reason}` : ''}
               </span>
               {older && changes.length > 0 && (

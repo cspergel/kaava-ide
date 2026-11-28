@@ -53,10 +53,11 @@ fn client(name: &str) -> ClientMsg {
             isolate: true,
             undo: None,
             effort_only: false,
+            lead: None,
         },
-        "agent_files_undo" => ClientMsg::AgentFilesPreview { project: SHOP.into(), team: None, isolate: false, undo: Some(4), effort_only: false },
-        "agent_files_effort_back" => ClientMsg::AgentFilesPreview { project: SHOP.into(), team: None, isolate: false, undo: Some(4), effort_only: true },
-        "agent_files_write" => ClientMsg::AgentFilesWrite { token: TOKEN.into(), files: vec![ApprovedFile { file: "kaava-researcher.md".into(), text: TEXT.into() }, ApprovedFile { file: "kaava-old.md".into(), text: String::new() }] },
+        "agent_files_undo" => ClientMsg::AgentFilesPreview { project: SHOP.into(), team: None, isolate: false, undo: Some(4), effort_only: false, lead: None },
+        "agent_files_effort_back" => ClientMsg::AgentFilesPreview { project: SHOP.into(), team: None, isolate: false, undo: Some(4), effort_only: true, lead: None },
+        "agent_files_write" => ClientMsg::AgentFilesWrite { token: TOKEN.into(), files: vec![ApprovedFile { file: "kaava-researcher.md".into(), text: TEXT.into() }, ApprovedFile { file: "kaava-old.md".into(), text: String::new() }], mirror_files: vec![] },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
@@ -96,6 +97,7 @@ fn server(name: &str) -> ServerMsg {
                 undo: Some(4),
                 git: GitIgnore::Ignored,
                 expires_at: 1_795_700_400_000,
+                mirror: None,
             }),
         },
         "agent_files_preview" => ServerMsg::AgentFilesPreview {
@@ -125,6 +127,7 @@ fn server(name: &str) -> ServerMsg {
                 undo: None,
                 git: GitIgnore::NotIgnored,
                 expires_at: 1_795_700_400_000,
+                mirror: None,
             }),
         },
         "agent_files_refused" => ServerMsg::AgentFilesRefused { reason: AgentFilesRefusal::Foreign, message: r"C:\Work\Shop\.claude\agents\kaava\kaava-api.md is there and Kaava didn't write it".into() },

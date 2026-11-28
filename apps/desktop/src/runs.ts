@@ -109,6 +109,8 @@ export interface TeamOpen {
   /** A team the Chief of Staff sheet shaped from the plan, and its lead's tab. */
   shaped?: TeamSpec;
   lead?: number;
+  /** Told each edit of the tree: the Chief of Staff sheet keeps the shaped team (its E2E fixes, B4). */
+  keep?: (spec: TeamSpec) => void;
 }
 
 /** The Chief of Staff sheet (ui/CosStart.tsx), open for a project. */

@@ -91,6 +91,22 @@ pub struct AgentFilesPreview {
     pub git: GitIgnore,
     /// When the token stops being good (Unix ms).
     pub expires_at: u64,
+    /// ([`crate::FEATURE_COS_WORKTREE`]) The same change in the team's lead's own worktree (its
+    /// `.claude/agents/kaava/`): a Claude session there picks up new agent files from its own
+    /// folder, not the main checkout's. Written on the same Approve, undone by the same Undo, all
+    /// or nothing. Absent: no lead worktree (or, for an Undo, the worktree is gone: `setting_note`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<MirrorPreview>,
+}
+
+/// [`AgentFilesPreview::mirror`]: the lead worktree's folder and its files' change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirrorPreview {
+    /// The folder's full path (`<worktree>\.claude\agents\kaava`).
+    pub folder: String,
+    pub files: Vec<AgentFileChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchanged: Vec<String>,
 }
 
 /// A file's approved text, as the client sends it back: it must be exactly the preview's.

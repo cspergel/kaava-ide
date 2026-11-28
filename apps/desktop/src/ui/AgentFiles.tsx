@@ -14,6 +14,9 @@
 //    effortLevel that same Approve wrote, both back in one preview, all or nothing.
 // 5. **Stop using them** keeps the files; while the effortLevel still holds the lead's effort
 //    (`effort_back`), it offers a preview of only that put back.
+// 6. **A Chief of Staff lead in its own worktree** (`lead`; the plan's E2E fixes, B3): the same files
+//    for that worktree's `.claude/agents/kaava/` too, in the same preview (`mirror`), on the same
+//    Approve and Undo: a session there sees new agent files only in its own folder.
 //
 // Its link and its words come in as props (types only from runs.ts): a lazy chunk never imports
 // `@preact/signals`, the protocol, or the module that loads it. No timer.
@@ -43,6 +46,7 @@ interface Preview {
   setting_note?: string;
   undo?: number;
   git: string;
+  mirror?: { folder: string; files: FileChange[]; unchanged?: string[] };
 }
 interface Write {
   id: number;
@@ -56,6 +60,8 @@ export interface Props {
   spec: TeamSpec;
   /** The protection check found a shared working tree: each definition runs in a worktree of its own. */
   isolate: boolean;
+  /** A Chief of Staff team's lead tab: its own worktree gets the same files. */
+  lead?: number;
   onSpec: (s: TeamSpec) => void;
   onClose: () => void;
 }
@@ -110,6 +116,17 @@ export function AgentFiles(p: Props): JSX.Element {
             {diffOf(f.diff, `${f.file}: the change`)}
           </details>
         ))}
+        {preview.mirror && (
+          <>
+            <p class="st-note">{`And the same in the lead's own worktree, ${preview.mirror.folder}: a session there picks up new agent files only from its own folder.`}</p>
+            {preview.mirror.files.map((f) => (
+              <details key={`w${f.file}`}>
+                <summary>{`${f.file} · ${ACTION[f.action] ?? f.action} · the lead's worktree`}</summary>
+                {diffOf(f.diff, `${f.file} in the lead's worktree: the change`)}
+              </details>
+            ))}
+          </>
+        )}
         {preview.unchanged && preview.unchanged.length > 0 && <p class="st-note">{`Already as shown: ${preview.unchanged.join(', ')}`}</p>}
         {preview.setting && (
           <details open>
@@ -123,8 +140,8 @@ export function AgentFiles(p: Props): JSX.Element {
           <button
             type="button"
             class="btn btn-quiet"
-            disabled={preview.files.length === 0 && !preview.setting}
-            onClick={() => send({ type: 'agent_files_write', token: preview.token, files: preview.files.map((f) => ({ file: f.file, text: f.text })) })}
+            disabled={preview.files.length === 0 && !preview.setting && !preview.mirror?.files.length}
+            onClick={() => send({ type: 'agent_files_write', token: preview.token, files: preview.files.map((f) => ({ file: f.file, text: f.text })), ...(preview.mirror ? { mirror_files: preview.mirror.files.map((f) => ({ file: f.file, text: f.text })) } : {}) })}
           >
             Approve
           </button>
@@ -173,7 +190,7 @@ export function AgentFiles(p: Props): JSX.Element {
       {mine.length > 0 && <p class="st-note">{`Kaava's files here now: ${mine.join(', ')}`}</p>}
       {state && typeof state.setting === 'string' && <p class="st-note">{state.setting}</p>}
       <p class="st-row">
-        <button type="button" class="btn btn-quiet" onClick={() => send({ type: 'agent_files_preview', project: folder, team: spec, ...(p.isolate ? { isolate: true } : {}) })}>
+        <button type="button" class="btn btn-quiet" onClick={() => send({ type: 'agent_files_preview', project: folder, team: spec, ...(p.isolate ? { isolate: true } : {}), ...(p.lead ? { lead: p.lead } : {}) })}>
           Preview files
         </button>
         {writes[0]?.undoable && (

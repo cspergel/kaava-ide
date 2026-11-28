@@ -52,14 +52,57 @@ export function rootOfGoal(folder: string): string {
   return i > 0 ? f.slice(0, i) : DEFAULT_ROOT;
 }
 
+/**
+ * The E2E run of 2026-11-28 (the plan's "E2E fixes"): a prompt that only named Kaava's formats sent
+ * the lead looking for them in the user's home and in Kaava's own source. Every prompt now says
+ * this, and carries the formats it needs inline.
+ */
+export const LOOK_NOWHERE = "Look nothing up outside this project: everything you need about Kaava's formats is in this message.";
+
 /** §4.1: the lead's interview prompt. `skills`: the ones found and chosen (Use them); `root`: the Chief of Staff folder. */
 export function interviewPrompt(goal: string, skills: readonly string[] = [], root = DEFAULT_ROOT): string {
   const use = skills.includes('grilling') ? ' Use your grilling skill for the rounds, in the format below.' : '';
   return [
     `You are the Chief of Staff for this goal: ${goal.trim()}. You coordinate; you delegate work to fresh-context subagents by pointer (files, commits, sections), never by pasting.`,
-    `First, interview me in rounds to settle the design.${use} Keep a design tree; each round ask only the questions whose prerequisites are settled, numbered, each with your recommended answer worded so that "yes" accepts it. Look facts up yourself (start a read-only subagent if needed); ask me only for decisions.`,
-    `End each round with one \`\`\`kaava-questions block in this shape: ${QUESTIONS_EXAMPLE}. When nothing is left to decide, send the block with "done": true and a short summary, and wait for my confirmation. Change no file until I confirm.`,
-    `Read ${root}/log/index.md first if it exists.`,
+    `First, interview me in rounds to settle the design.${use} Keep a design tree; each round ask only the questions whose prerequisites are settled, numbered, each with your recommended answer worded so that "yes" accepts it. Look facts up in this project yourself (start a read-only subagent if needed); ask me only for decisions.`,
+    `End each round with one \`\`\`kaava-questions block in this shape: ${QUESTIONS_EXAMPLE}. When nothing is left to decide, send the block with "done": true and a short summary, and wait for my confirmation. Change no file until I confirm: my confirmation brings the file formats.`,
+    `${LOOK_NOWHERE} Read ${root}/log/index.md first if it exists.`,
+  ].join('\n\n');
+}
+
+/** The ticket file's template (§3.2), as the Confirm shows it. */
+export const TICKET_TEMPLATE = '---\nid: T01\ntitle: …\narea: …\nsize: S\nafter: []\ncontext: [interfaces#…]\n---\n## Goal\n## Acceptance\n## Out of scope\n## Report';
+
+/** A compact `kaava.build-plan/2` skeleton (§3.1) for goal folder `folder`: one phase with its spec, one task. */
+export function planSkeleton(folder: string): string {
+  return JSON.stringify({
+    schema: 'kaava.build-plan/2',
+    title: '…',
+    cos: { folder, integration: '<your branch>' },
+    phases: [{ id: 'S1', name: '… (spec)', spec: `${folder}/spec.md` }],
+    tasks: [{ id: 'T01', phase: 'S1', name: '…', does: '…', state: 'not_started', after: [], area: '…', size: 'S', ticket: `${folder}/tickets/01-….md`, context: ['interfaces#…'] }],
+    revisions: [{ at: '<ISO time>', by: LEAD_NAME, summary: 'tickets written' }],
+  });
+}
+
+/** When the Confirm says to stop (§2.10): at Ask and at Plan, then go, once for the spec and the tickets; at Goal-level, not. */
+const STOP: Record<Leeway, string> = {
+  ask: 'Then stop for my review of the spec and the tickets.',
+  plan: 'Then stop once for my review of the spec and the tickets; after my OK you go on within your leeway.',
+  goal: "Don't stop for a review: when they are written, say so, and wait for the build prompt (I approve the team in Kaava first).",
+};
+
+/** The panel's Confirm (§2.2 step 5), and with the skills chosen (§2.9): the formats inline, the stop by leeway. */
+export function confirmText(folder: string, skills: readonly string[] = [], leeway: Leeway = 'ask'): string {
+  const use = skills.filter((s) => s === 'to-spec' || s === 'to-tickets');
+  const how = use.length > 0 ? ` Use your ${use.join(' and ')} skill${use.length > 1 ? 's' : ''} for them, in the formats below.` : '';
+  const root = rootOfGoal(folder);
+  return [
+    `Confirmed. Write the spec and the tickets as agreed.${how} ${LOOK_NOWHERE}`,
+    `The files: ${folder}/spec.md (Problem, Solution, User stories, Implementation decisions, Testing decisions, Out of scope, Notes); ${folder}/contracts.md (dated decisions); ${folder}/tickets/NN-slug.md, one tracer-bullet ticket each; later ${folder}/reports/ (with a .gitignore of *) and ${folder}/reviews/. Beside them: ${root}/log/ (index.md and dated pages) and ${root}/context/ (the scouts' pack: modules, interfaces, conventions, rules, commands, pitfalls .md).`,
+    `A ticket file:\n${TICKET_TEMPLATE}`,
+    `The task graph: the first \`\`\`json block of docs/BUILD-PLAN.md (start the file if there is none; else keep what is there, add the phase and its tasks, and set "schema" to kaava.build-plan/2), in this shape: ${planSkeleton(folder)}. A task per ticket; after lists the ids it waits on; state is not_started, working, needs_you, in_review, done (merged) or failed; size S (under an hour), M (one context window) or L (split it).`,
+    STOP[leeway],
   ].join('\n\n');
 }
 
@@ -78,13 +121,6 @@ export function answerText(block: NonNullable<QuestionsReply['block']>, answers:
       return a.yes && !words ? `${q.n}. yes` : a.yes ? `${q.n}. yes: ${words}` : `${q.n}. no${words ? `: ${words}` : ''}`;
     })
     .join('\n');
-}
-
-/** The panel's Confirm (§2.2 step 5), and with the skills chosen (§2.9). */
-export function confirmText(folder: string, skills: readonly string[] = []): string {
-  const use = skills.filter((s) => s === 'to-spec' || s === 'to-tickets');
-  const how = use.length > 0 ? ` Use your ${use.join(' and ')} skill${use.length > 1 ? 's' : ''} for them, in the format below.` : '';
-  return `Confirmed. Write the spec and the tickets as agreed: ${folder}/spec.md, ${folder}/contracts.md and one ticket per file in ${folder}/tickets/, and the task graph as a new phase in docs/BUILD-PLAN.md (schema kaava.build-plan/2: a task per ticket with its ticket file, after as the blocking edges, area and size).${how} Then stop for my review.`;
 }
 
 /** §2.10: each level's words, what the leads may do alone, and the report kinds that wait (cos.rs `Leeway::waiting`). */
@@ -117,9 +153,9 @@ export function buildPrompt(spec: TeamSpec, phase: string, loop?: GoalLoop, skil
   const tdd = skills.includes('implement-spec') ? ' (as your implement-spec skill does)' : '';
   const goal = loop && level !== 'ask' ? `/goal every ticket of phase ${phase} in docs/BUILD-PLAN.md is done and the project's tests pass, or stop after ${loop.turns} turns\n\n` : '';
   return `${goal}${[
-    `Build the spec in ${folder} through its tickets in docs/BUILD-PLAN.md (phase ${phase}). Work on ${integration}: it is the integration branch.`,
-    `Loop${tdd}: compute the ready frontier (not_started tickets whose after are all done); start one implementer per ready ticket by its agent name, within ${total} agents out and ${parallel} at once; each works in its own worktree. When one reports done, have kaava-merger merge its branch into the integration branch, one merge at a time; set the ticket's state, merged and tries in the plan; recompute the frontier.`,
-    `Before the first implementer, have the scouts write or refresh ${root}/context/ (the sections named in the tickets). Use kaava-architect only for cross-cutting design, ambiguity or a high blast radius.`,
+    `Build the spec in ${folder} through its tickets in docs/BUILD-PLAN.md (phase ${phase}). Work on ${integration}: it is the integration branch. ${LOOK_NOWHERE}`,
+    `First, before any implementer: start the scouts (kaava-scout) to write or refresh ${root}/context/, one file per section the tickets name (each starting <!-- kaava-pack rev=<commit> at=<date> -->), and wait for them. Start no implementer while a section its ticket names is missing; Kaava's Build Map shows it.`,
+    `Then loop${tdd}: compute the ready frontier (not_started tickets whose after are all done); start one implementer per ready ticket by its agent name, within ${total} agents out and ${parallel} at once; each works in its own worktree. When one reports done, have kaava-merger merge its branch into the integration branch, one merge at a time; set the ticket's state, merged and tries in the plan; recompute the frontier. Use kaava-architect only for cross-cutting design, ambiguity or a high blast radius.`,
     `Leeway is ${l.words}: ${l.may}. For ${l.waits.join(', ')}, write the report line with "ack": true and an "id", and stop that branch of work until I send "ack <id>" or "no <id>: …".`,
     `Report: append a line to ${folder}/reports/${LEAD_NAME}.jsonl at each started, done, failed, blocked or retry, and a heartbeat at most every ${n} minutes while work runs (shape: ${REPORT_EXAMPLE}); your team leads do the same in their own files.`,
     `Keep ${root}/log/ (dated claims; superseded, never rewritten; query it before briefing). Run a short retro after about 1 in 5 subagent sessions, failures first, into ${root}/log/retros/.`,

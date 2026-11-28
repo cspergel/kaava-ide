@@ -42,6 +42,23 @@ describe('the plans watched', () => {
     expect(send.mock.calls.slice(1)).toEqual([[{ type: 'plan_version', path: 'C:\\Work\\App', at: 5 }]]);
   });
 
+  // The E2E run (2026-11-28): the lead wrote its plan in its own worktree; the Build Map read the main checkout's.
+  it("reads a project's plan in its lead's worktree while told so, under the project's key, and back again", () => {
+    const { p, send } = setup();
+    const wt = 'C:\\Work\\App\\.claude\\worktrees\\kaava-s01-cos-g';
+    p.sync([proj('App')]);
+    p.connect(send, ['plan']);
+    send.mockClear();
+    p.redirect('c:\\work\\app', wt);
+    p.redirect('c:\\work\\app', wt); // told again: nothing more
+    expect(send.mock.calls).toEqual([[{ type: 'unwatch_plan', path: 'C:\\Work\\App' }], [{ type: 'watch_plan', path: wt }]]);
+    p.take({ type: 'plan', path: wt, versions: [] });
+    expect([...p.byProject.value.keys()]).toEqual(['c:\\work\\app']);
+    send.mockClear();
+    p.redirect('c:\\work\\app', null);
+    expect(send.mock.calls).toEqual([[{ type: 'unwatch_plan', path: wt }], [{ type: 'watch_plan', path: 'C:\\Work\\App' }]]);
+  });
+
   it('a closed link forgets the watches; the next welcome watches again', () => {
     const { p, send } = setup();
     p.sync([proj('App')]);

@@ -12,6 +12,10 @@
 //!   an idle folder costs nothing (CS5: no timer; lateness is computed when a message is built).
 //! - **HEAD:** the repo watcher's change of a project's worktree ([`CosHub::repo_changed`]) arms a
 //!   build, so the pack's freshness follows HEAD (one `diff-tree` per pack rev and HEAD: CS7).
+//! - **A lead in its own worktree** (the E2E fixes, 2026-11-28; `cos::roots`): when a lead tab the
+//!   client names works in a worktree of the project (`claude --worktree`), the plan and the folder
+//!   are read, and watched, at the project's place in that worktree ([`Watched::root`]), where the
+//!   lead writes them; the settings stay the project's. Read-only, the same watches, 0 idle wakeups.
 
 use std::{
     collections::HashMap,
@@ -41,6 +45,10 @@ pub const SETTLE: Duration = Duration::from_millis(100);
 /// The least time between two builds of one project: 2 a second at most.
 pub const MIN_GAP: Duration = Duration::from_millis(500);
 
+/// A build due: the project's key, its folder, where it is read (a lead's worktree), whether its
+/// watches are made again, and the old ones.
+type Due = (String, PathBuf, Option<PathBuf>, bool, Vec<WatchId>);
+
 /// The build starts kept for the tests.
 const STARTS_KEPT: usize = 64;
 
@@ -64,8 +72,14 @@ pub type TabsFn = Arc<dyn Fn() -> Vec<(SessionId, TabState)> + Send + Sync>;
 /// playbook runner's `reviews_read` fact).
 pub type ReviewsFn = Arc<dyn Fn(&str, u64) + Send + Sync>;
 
+/// The folder to read project `project` in, given its leads' tabs: the project's place in the first
+/// lead tab's own worktree that has one (`cos::roots::worktree_root`), or none (the project itself).
+pub type RootsFn = Arc<dyn Fn(&Path, &[CosLeadTab]) -> Option<PathBuf> + Send + Sync>;
+
 struct Watched {
     project: PathBuf,
+    /// Where the plan and the folder are read: a lead's worktree (none: `project`).
+    root: Option<PathBuf>,
     listeners: Vec<(Arc<Backlog>, Vec<CosLeadTab>)>,
     watches: Vec<WatchId>,
     /// When the next build is due.
@@ -100,6 +114,7 @@ pub struct CosHub {
     git: Arc<dyn CosGit>,
     tabs: OnceLock<TabsFn>,
     reviews: OnceLock<ReviewsFn>,
+    roots: OnceLock<RootsFn>,
 }
 
 /// The project's plan, read now (its first plan file that parses), or none.
@@ -125,7 +140,17 @@ pub fn reviews_at(goals: &[kaava_ipc::cos::CosGoal]) -> Option<u64> {
 
 impl CosHub {
     pub fn new(store: Option<Arc<Store>>, git: Arc<dyn CosGit>) -> Arc<Self> {
-        Arc::new_cyclic(|me| CosHub { me: me.clone(), st: Mutex::default(), wake: Condvar::new(), fs: OnceLock::new(), store, git, tabs: OnceLock::new(), reviews: OnceLock::new() })
+        Arc::new_cyclic(|me| CosHub { me: me.clone(), st: Mutex::default(), wake: Condvar::new(), fs: OnceLock::new(), store, git, tabs: OnceLock::new(), reviews: OnceLock::new(), roots: OnceLock::new() })
+    }
+
+    /// From now on, where a watched project is read comes from `roots` (set once).
+    pub fn use_roots(&self, roots: RootsFn) {
+        let _ = self.roots.set(roots);
+    }
+
+    /// Where `project` is read now (tests: its lead's worktree, or none).
+    pub fn root_of(&self, project: &str) -> Option<PathBuf> {
+        self.st.lock().unwrap().projects.get(&key_of(project)).and_then(|w| w.root.clone())
     }
 
     /// From now on, a lead's tab state comes from `tabs` (set once).
@@ -149,14 +174,18 @@ impl CosHub {
     }
 
     /// Builds project `project`'s state with `cache` and the leads `leads` (and records the runs it
-    /// finds that `recorded` doesn't hold).
-    fn build_with(&self, key: &str, project: &Path, leads: &[CosLeadTab], cache: &mut Cache, recorded: &mut Vec<String>) -> CosState {
+    /// finds that `recorded` doesn't hold), read in `root` (a lead's worktree) when there is one.
+    fn build_with(&self, key: &str, project: &Path, root: Option<&Path>, leads: &[CosLeadTab], cache: &mut Cache, recorded: &mut Vec<String>) -> CosState {
         let (settings, hidden, effect) = self.settings(key);
-        let plan = plan_of(project);
+        let at = root.unwrap_or(project);
+        let plan = plan_of(at);
         let tabs: Vec<(SessionId, TabState)> = self.tabs.get().map(|f| f()).unwrap_or_default();
         let tab = |id: SessionId| Some(tabs.iter().find(|(i, _)| *i == id).map_or(TabState::Ended, |(_, s)| *s));
-        let inputs = Inputs { project, settings: &settings, plan: plan.as_ref(), leads, tab: &tab, now: crate::agents::clock::now_ms(), hidden: &hidden, effect, git: self.git.as_ref() };
-        let (state, runs) = super::build(&inputs, cache);
+        let inputs = Inputs { project: at, settings: &settings, plan: plan.as_ref(), leads, tab: &tab, now: crate::agents::clock::now_ms(), hidden: &hidden, effect, git: self.git.as_ref() };
+        let (mut state, runs) = super::build(&inputs, cache);
+        // The project's own message, saying where it was read.
+        state.project = project.to_string_lossy().into_owned();
+        state.root = root.map(|r| r.to_string_lossy().into_owned());
         if let (Some(f), Some(at)) = (self.reviews.get(), reviews_at(&state.goals)) {
             f(key, at);
         }
@@ -182,7 +211,7 @@ impl CosHub {
         let p = PathBuf::from(project);
         let mut cache = Cache::default();
         let mut recorded = Vec::new();
-        ServerMsg::Cos { cos: Box::new(self.build_with(&key_of(project), &p, &[], &mut cache, &mut recorded)) }
+        ServerMsg::Cos { cos: Box::new(self.build_with(&key_of(project), &p, None, &[], &mut cache, &mut recorded)) }
     }
 
     /// `backlog` watches project `project`'s folder from now on (`leads`: its leads' tabs): sent
@@ -193,6 +222,8 @@ impl CosHub {
         anyhow::ensure!(leads.len() <= MAX_LEAD_TABS, "watch_cos: {MAX_LEAD_TABS} leads at most");
         let key = key_of(project);
         self.prune();
+        // Where its lead writes (no lock held: the session manager is asked).
+        let root = self.roots.get().and_then(|f| f(Path::new(project), &leads));
         let mut st = self.st.lock().unwrap();
         let mine = st.projects.values().filter(|w| w.listeners.iter().any(|(b, _)| Arc::ptr_eq(b, backlog))).count();
         let now = Instant::now();
@@ -205,11 +236,16 @@ impl CosHub {
                         w.listeners.push((Arc::clone(backlog), leads));
                     }
                 }
+                if w.root != root {
+                    // Read somewhere else now: the watches are made there.
+                    w.root = root;
+                    w.rearm = true;
+                }
                 w.due = Some(now);
             }
             None => {
                 anyhow::ensure!(mine < MAX_WATCHED_COS, "watch_cos: {MAX_WATCHED_COS} projects at most");
-                st.projects.insert(key, Watched { project: PathBuf::from(project), listeners: vec![(Arc::clone(backlog), leads)], watches: vec![], due: Some(now), rearm: true, last_built: None, cache: Cache::default(), recorded: vec![] });
+                st.projects.insert(key, Watched { project: PathBuf::from(project), root, listeners: vec![(Arc::clone(backlog), leads)], watches: vec![], due: Some(now), rearm: true, last_built: None, cache: Cache::default(), recorded: vec![] });
             }
         }
         self.start(&mut st);
@@ -273,7 +309,8 @@ impl CosHub {
     /// in it is built again (coalesced as a file change is).
     pub fn repo_changed(&self, root: &Path) {
         let r = key_of(&root.to_string_lossy());
-        let keys: Vec<String> = self.st.lock().unwrap().projects.keys().filter(|k| **k == r || k.starts_with(&format!("{r}\\"))).cloned().collect();
+        let under = |k: &str| k == r || k.starts_with(&format!("{r}\\"));
+        let keys: Vec<String> = self.st.lock().unwrap().projects.iter().filter(|(k, w)| under(k) || w.root.as_ref().is_some_and(|x| under(&key_of(&x.to_string_lossy())))).map(|(k, _)| k.clone()).collect();
         for k in keys {
             self.changed(&k, FILE);
         }
@@ -346,7 +383,7 @@ impl CosHub {
     /// while none is due). False when the hub has stopped.
     fn step(&self) -> bool {
         let now = Instant::now();
-        let due: Vec<(String, PathBuf, bool, Vec<WatchId>)> = {
+        let due: Vec<Due> = {
             let mut st = self.st.lock().unwrap();
             if st.stop {
                 return false;
@@ -357,7 +394,7 @@ impl CosHub {
                     w.due = None;
                     w.last_built = Some(now);
                     let rearm = std::mem::take(&mut w.rearm);
-                    due.push((k.clone(), w.project.clone(), rearm, if rearm { std::mem::take(&mut w.watches) } else { Vec::new() }));
+                    due.push((k.clone(), w.project.clone(), w.root.clone(), rearm, if rearm { std::mem::take(&mut w.watches) } else { Vec::new() }));
                 }
             }
             if due.is_empty() {
@@ -373,13 +410,13 @@ impl CosHub {
             st.starts.drain(..over);
             due
         };
-        for (key, project, rearm, old) in due {
+        for (key, project, root, rearm, old) in due {
             if rearm {
                 for id in old {
                     self.fs().remove(id);
                 }
                 let folder = self.settings(&key).0.folder;
-                let armed = self.arm(&key, &project, &folder);
+                let armed = self.arm(&key, root.as_deref().unwrap_or(&project), &folder);
                 let mut st = self.st.lock().unwrap();
                 match st.projects.get_mut(&key) {
                     Some(w) => w.watches = armed,
@@ -392,12 +429,12 @@ impl CosHub {
                     }
                 }
             }
-            self.build_and_send(&key, &project);
+            self.build_and_send(&key, &project, root.as_deref());
         }
         true
     }
 
-    fn build_and_send(&self, key: &str, project: &Path) {
+    fn build_and_send(&self, key: &str, project: &Path, root: Option<&Path>) {
         // The cache is taken out while the build reads (no lock held over the files), then put back.
         let (mut cache, mut recorded, leads) = {
             let mut st = self.st.lock().unwrap();
@@ -412,7 +449,7 @@ impl CosHub {
             }
             (std::mem::take(&mut w.cache), std::mem::take(&mut w.recorded), leads)
         };
-        let state = self.build_with(key, project, &leads, &mut cache, &mut recorded);
+        let state = self.build_with(key, project, root, &leads, &mut cache, &mut recorded);
         let mut st = self.st.lock().unwrap();
         st.builds += 1;
         let Some(w) = st.projects.get_mut(key) else { return };
@@ -586,6 +623,47 @@ mod tests {
         assert_eq!(next_due(base, Some(base), Some(base)), base);
         assert_eq!(next_due(base, None, None), base + SETTLE);
         assert_eq!(next_due(base, None, Some(base)), base + MIN_GAP);
+    }
+
+    /// The E2E run (2026-11-28): the lead wrote its plan and folder in its own worktree while Kaava
+    /// read the main checkout's. A lead tab in a worktree moves the reads (and the watches) there;
+    /// the message stays the project's, and says where it was read.
+    #[test]
+    fn a_lead_in_its_own_worktree_is_read_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, state) = (dir.path().join("proj"), dir.path().join("state"));
+        let wt = project.join(".claude").join("worktrees").join("kaava-s01-cos-g");
+        let reports = wt.join("docs").join("cos").join("g").join("reports");
+        std::fs::create_dir_all(&reports).unwrap();
+        std::fs::create_dir_all(project.join("docs")).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        append(&reports.join("kaava-lead.jsonl"), "{\"kind\":\"started\",\"ticket\":\"T01\"}\n");
+        let hub = CosHub::new(Some(Arc::new(Store::open(&state).unwrap())), Arc::new(NoGit));
+        let to = wt.clone();
+        hub.use_roots(Arc::new(move |_, leads: &[CosLeadTab]| leads.iter().any(|l| l.session_id == 7).then(|| to.clone())));
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        let path = project.to_string_lossy().into_owned();
+        hub.watch(&path, vec![], &b).unwrap();
+        let v = next(&b, Duration::from_secs(5));
+        assert_eq!((v["cos"]["found"].as_bool(), v["cos"]["root"].as_str()), (None, None), "the main checkout has no folder");
+        hub.watch(&path, vec![CosLeadTab { lead: "kaava-lead".into(), session_id: 7 }], &b).unwrap();
+        let v = next(&b, Duration::from_secs(5));
+        assert_eq!(v["cos"]["project"].as_str(), Some(path.as_str()), "still the project's message");
+        assert_eq!(v["cos"]["root"].as_str(), Some(wt.to_string_lossy().as_ref()));
+        assert_eq!(v["cos"]["goals"][0]["reports"][0]["recent"][0]["ticket"], "T01", "read in the worktree");
+        assert_eq!(hub.root_of(&path), Some(wt.clone()));
+        // Watched there: a line appended in the worktree reaches the watcher.
+        let until = Instant::now() + Duration::from_secs(8);
+        loop {
+            append(&reports.join("kaava-lead.jsonl"), "{\"kind\":\"done\",\"ticket\":\"T01\"}\n");
+            std::thread::sleep(Duration::from_millis(300));
+            if msgs(&b).last().is_some_and(|v| v["cos"]["goals"][0]["reports"][0]["recent"].as_array().is_some_and(|a| a.iter().any(|l| l["kind"] == "done"))) {
+                break;
+            }
+            assert!(Instant::now() < until, "the worktree's report line never arrived");
+        }
+        hub.unwatch(&path, &b);
+        hub.stop();
     }
 
     /// A goal's reviews are the runner's fact only when both are there and read whole.

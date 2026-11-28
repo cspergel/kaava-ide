@@ -94,6 +94,7 @@ export function GraphView(p: GraphProps): JSX.Element {
     },
   });
   const lead = leadTab(store, project, pc.integration);
+  const named = store.cos.leads(project)[0];
   // Its state (the Nudge's "the lead is Idle"): that tab's, else the tab the composer would pick (the project's Claude tab with the lowest chip).
   const fallback = store.sessions.value.filter((s) => s.project === project && s.program === 'claude' && s.alive).sort((a, b) => a.chip - b.chip)[0]?.id;
   const leadState = states.get(lead ?? fallback ?? -1)?.state;
@@ -142,7 +143,16 @@ export function GraphView(p: GraphProps): JSX.Element {
           </section>
         ))}
       </div>
-      {g.ready.length > 0 && (leadState === 'idle' || leadState === 'done') && (
+      {g.noScouts && (
+        <p class="cg-nudge bm-stale" role="status">
+          {g.noScouts}
+          <button type="button" class="btn" onClick={() => fill(store, say.rescout(lane, ['modules', 'interfaces', 'conventions', 'rules', 'commands', 'pitfalls']), lead)}>
+            Ask the lead to run the scouts
+          </button>
+        </p>
+      )}
+      {/* Nudge only once the build is under way: the named lead's grace starts at the build prompt (none before the team is approved). */}
+      {g.ready.length > 0 && (leadState === 'idle' || leadState === 'done') && (named === undefined || named.since !== undefined) && (
         <p class="cg-nudge">
           {`${g.ready.join(', ')} ready while the lead is idle.`}
           <button type="button" class="btn" onClick={() => fill(store, say.nudge(g.ready), lead)}>
