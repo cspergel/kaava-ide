@@ -929,6 +929,43 @@ pub enum ClientMsg {
     /// for `identifier`, only on the user's click. Remove removes only a shortcut whose target and
     /// AppUserModelID are Kaava's. Answered by [`ServerMsg::OsNotify`], or an `error` with why.
     OsNotifyShortcut { identifier: String, create: bool },
+    // ---- The Chief of Staff (docs/plans/2026-11-28-chief-of-staff-teams.md, §5; FEATURE_COS; cos.rs) ----
+    /// Optional ([`crate::FEATURE_COS`]): project `project`'s Chief of Staff folder as it stands,
+    /// once. Answered by [`ServerMsg::Cos`]. Reads only.
+    CosFolder { project: String },
+    /// Optional: the project's Chief of Staff settings (Kaava's, in `state.db`; nothing is written
+    /// in the project): its folder (relative to the project, under it), and, when given, the
+    /// leeway level and the heartbeat's minutes (absent: unchanged). Answered by `cos`.
+    SetCosFolder {
+        project: String,
+        folder: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leeway: Option<crate::cos::Leeway>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heartbeat_min: Option<u32>,
+    },
+    /// Optional: [`ServerMsg::Cos`] at once, then on each change of the folder's files (at most 2 a
+    /// second). `leads`: the leads' tabs the client knows, so a lead's report state follows its tab
+    /// too. Sent again, it replaces `leads`. At most [`crate::cos::MAX_WATCHED_COS`] projects.
+    WatchCos {
+        project: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        leads: Vec<crate::cos::CosLeadTab>,
+    },
+    /// Optional: no more `cos` for `project` on this connection.
+    UnwatchCos { project: String },
+    /// Optional (the questions panel, §2.2): the newest `kaava-questions` block Claude wrote in
+    /// session `session_id` at or after `after` (Unix ms), read-only from its transcript. Answered
+    /// by [`ServerMsg::QuestionsReply`]. Types nothing.
+    QuestionsReply { session_id: SessionId, after: u64 },
+    /// Optional: offer `id` dismissed: Not now, or Never for this (`never`). Kept in `state.db`.
+    /// Answered by `cos` to every watcher of the project.
+    OfferDismiss {
+        project: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        never: bool,
+    },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -1224,6 +1261,11 @@ pub enum ServerMsg {
         /// Since when each task's state has been what it is ([`crate::plan::FEATURE_PLAN_FILES`]).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         changed: Vec<crate::plan::TaskSince>,
+        /// The graph's frontier ([`crate::FEATURE_COS`]; the Chief of Staff plan, §5), computed by
+        /// the supervisor so every client agrees. Absent from an older supervisor, and for a plan
+        /// with no tasks.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frontier: Option<Box<crate::plan::PlanFrontier>>,
     },
     /// The reply to [`ClientMsg::PlanVersion`]: that version, opened (none: not kept, or not
     /// readable any more). `rev`: as asked.
@@ -1562,4 +1604,27 @@ pub enum ServerMsg {
     /// A Kaava toast was clicked while on screen: open session `session_id`'s tab (and come to the
     /// front, as Windows allows after that click). Sent only to desktop connections.
     NotifyOpen { session_id: SessionId },
+    // ---- The Chief of Staff (FEATURE_COS; crates/kaava-ipc/src/cos.rs) ----
+    /// After [`ClientMsg::CosFolder`], [`ClientMsg::WatchCos`] (and at each change), or a setting:
+    /// what the folder holds, read-only (boxed: one of the larger messages).
+    Cos { cos: Box<crate::cos::CosState> },
+    /// The reply to [`ClientMsg::QuestionsReply`]: the block's `text` and when it was written
+    /// (`at`), none yet without them; the round (`block`) once it parsed whole and within the
+    /// limits, else its error's `line`, `column` and `message` (the panel then says to answer in
+    /// the tab).
+    QuestionsReply {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block: Option<Box<crate::cos::QuestionsBlock>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        column: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
 }

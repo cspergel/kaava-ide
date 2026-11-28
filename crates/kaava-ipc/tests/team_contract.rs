@@ -14,7 +14,7 @@ fn entries(side: &str) -> Vec<(String, Value)> {
 }
 
 fn node(label: &str) -> TeamNode {
-    TeamNode { label: label.into(), model: None, effort: None, subagent_model: None, subagent_effort: None, subagents: vec![], picks: vec![], tab: false, worktree: false }
+    TeamNode { label: label.into(), model: None, effort: None, subagent_model: None, subagent_effort: None, subagents: vec![], picks: vec![], tab: false, worktree: false, role: None, notes: None }
 }
 
 fn opus(label: &str, effort: Effort, sub: Effort) -> TeamNode {
@@ -47,6 +47,8 @@ fn server(name: &str) -> ServerMsg {
                 ],
                 limits: TeamLimits { total: 8, parallel: 3 },
                 agent_files: true,
+                architect: None,
+                leeway: None,
             })),
             line: None,
             column: None,
@@ -62,7 +64,7 @@ fn server(name: &str) -> ServerMsg {
                 builtin: false,
                 updated: 1_795_700_000_000,
                 project: Some(r"C:\Work\App".into()),
-                team: Some(Box::new(TeamSpec { name: "Opus lead + Opus team".into(), lead: opus("Lead", Effort::High, Effort::Medium), teams: vec![], limits: TeamLimits { total: 6, parallel: 3 }, agent_files: false })),
+                team: Some(Box::new(TeamSpec { name: "Opus lead + Opus team".into(), lead: opus("Lead", Effort::High, Effort::Medium), teams: vec![], limits: TeamLimits { total: 6, parallel: 3 }, agent_files: false, architect: None, leeway: None })),
             }],
         },
         "run_plan" => {
