@@ -133,6 +133,51 @@ describe('the sheet', () => {
     (root.querySelector('[data-profile="DeepSeek"]')!.querySelector('button') as HTMLButtonElement).click();
     expect(spawn).toHaveBeenCalledWith('claude', false, undefined, '5d0e3c1b-2a4f-4e6d-9b8c-7a6f5e4d3c2b');
   });
+
+  it('a shell with a key asks in the sheet (never window.confirm), starts on OK alone, and once', async () => {
+    const blocking = vi.fn(() => {
+      throw new Error('a blocking dialog');
+    });
+    vi.stubGlobal('confirm', blocking);
+    localStorage.clear();
+    try {
+      const { w, root } = await setup();
+      const spawn = vi.spyOn(w.actions, 'spawn');
+      const shell = { id: 'sh-1', name: 'Keyed shell', agent: 'shell', set: [{ name: 'TOKEN', secret_id: 3 }], unset: [] };
+      take(JSON.stringify({ ...fx('server', 'profiles'), profiles: [shell] }));
+      const newTab = async (): Promise<void> => {
+        await vi.waitFor(() => expect(root.querySelector('[data-profile="Keyed shell"]')).not.toBeNull(), { timeout: 2000 });
+        (root.querySelector('[data-profile="Keyed shell"]')!.querySelector('button') as HTMLButtonElement).click();
+      };
+      const warning = (): HTMLElement | null => root.querySelector('[data-shell-warning]');
+      await newTab();
+      await vi.waitFor(() => expect(warning()).not.toBeNull(), { timeout: 2000 });
+      expect(warning()!.textContent!.trim()).toBe('This shell and everything it runs can read the profile’s key. Start it?');
+      expect(document.activeElement, 'its words have the focus, not a button').toBe(warning());
+      expect(spawn).not.toHaveBeenCalled();
+      // Esc is its Cancel: back to the list, nothing started.
+      warning()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await vi.waitFor(() => expect(warning()).toBeNull(), { timeout: 2000 });
+      expect(spawn).not.toHaveBeenCalled();
+      await newTab();
+      await vi.waitFor(() => expect(warning()).not.toBeNull(), { timeout: 2000 });
+      button(root, 'Cancel').click();
+      await vi.waitFor(() => expect(warning()).toBeNull(), { timeout: 2000 });
+      expect(spawn).not.toHaveBeenCalled();
+      await newTab();
+      await vi.waitFor(() => expect(warning()).not.toBeNull(), { timeout: 2000 });
+      button(root, 'OK').click();
+      expect(spawn).toHaveBeenCalledWith('shell', false, undefined, 'sh-1');
+      // Asked once: the next one starts at once.
+      w.store.overlay.value = { kind: 'profiles', anchor: { left: 0, top: 0, right: 10, bottom: 10 } };
+      await newTab();
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(blocking).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      localStorage.clear();
+    }
+  });
 });
 
 describe('the main protocol', () => {

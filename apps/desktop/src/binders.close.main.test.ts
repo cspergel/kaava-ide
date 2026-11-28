@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeSocket, startApp, stubApp } from './testing/fake-socket';
 import type { SessionInfo } from './protocol';
+import { answer } from './testing/ask';
 import type { BinderRecord, MembershipEntry } from './binders/proto';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async (cmd: string) => (cmd === 'caret_blink' ? 530 : { port: 1, token: 'tok' })) }));
@@ -219,12 +220,12 @@ describe('reopen', () => {
     const ws = await boot([session(3, NOTES)], [entry(3, 'notes')], [SHOP, NOTES_B, OLD]);
     await openOld(ws);
     ws.receive({ ...reopened });
-    vi.stubGlobal('confirm', vi.fn(() => false));
     (await waitFor(() => button('Resume all (2)'), 'Resume all')).click();
     const checks = (): unknown[] => ws.sent.filter((m) => m.type === 'resume_check');
     expect(checks(), 'one at a time').toEqual([{ type: 'resume_check', session_id: 12 }]);
     ws.receive({ type: 'resume_refused', session_id: 12, reason: 'live_elsewhere', live_session: 40 });
-    expect(confirm, 'the refusal is said (a fork offered)').toHaveBeenCalledTimes(1);
+    expect(await answer('cancel'), 'the refusal is said (a fork offered)').toMatch(/^This conversation is open in another terminal/);
+    expect(ws.sent.some((m) => m.type === 'resume_agent'), 'its fork declined').toBe(false);
     expect(checks()).toEqual([{ type: 'resume_check', session_id: 12 }, { type: 'resume_check', session_id: 13 }]);
     ws.receive({ type: 'resume_ready', session_id: 13, folder: 'D:\\Old', start_folder: true });
     expect(ws.sent.at(-1)).toEqual({ type: 'resume_agent', session_id: 13, mode: 'resume' });

@@ -22,6 +22,8 @@ export interface PopoverProps {
   trigger: string;
   /** Above its trigger instead of under it (the status bar's), no taller than the room above. */
   up?: boolean;
+  /** A question's dialog: Tab and Shift+Tab go round its own controls, never out of it. */
+  trap?: boolean;
   onClose: (reason: CloseReason) => void;
   children: ComponentChildren;
 }
@@ -53,7 +55,7 @@ export function place(anchor: Rect | null, align: 'start' | 'end', vw: number, u
   return { '--pop-y': `${anchor.bottom + 6}px`, '--pop-x': x, [align === 'end' ? 'right' : 'left']: x };
 }
 
-export function Popover({ anchor, align = 'start', role, label, class: cls, trigger, up = false, onClose, children }: PopoverProps): JSX.Element {
+export function Popover({ anchor, align = 'start', role, label, class: cls, trigger, up = false, trap = false, onClose, children }: PopoverProps): JSX.Element {
   const ref = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -74,6 +76,14 @@ export function Popover({ anchor, align = 'start', role, label, class: cls, trig
       e.preventDefault();
       e.stopPropagation();
       onClose('escape');
+      return;
+    }
+    if (trap && e.key === 'Tab') {
+      const f = [...ref.current!.querySelectorAll<HTMLElement>('button:not([disabled]), input, select')];
+      if (!f.length) return;
+      e.preventDefault();
+      const i = f.indexOf(document.activeElement as HTMLElement);
+      f[e.shiftKey ? (i <= 0 ? f.length - 1 : i - 1) : (i + 1) % f.length].focus();
       return;
     }
     if (role !== 'menu' || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End')) return;

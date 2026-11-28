@@ -37,7 +37,7 @@ import { SLICE_BYTES, sliceAtLineEnds } from './slices';
 import { visibilityStep } from './visibility';
 import { FEATURE_REPO, RepoWatch } from './repo';
 import { loseContexts, releaseAllBut, type WebglOps } from './webgl';
-import { LAYOUT_KEY, WATCH_NOTICE_MS, counters, createStore, storedLayout, type Actions, type Layout, type Rect, type SessionFacts, type SplitPaneView } from './state/store';
+import { LAYOUT_KEY, WATCH_NOTICE_MS, counters, createStore, storedLayout, type Actions, type Layout, type Ask, type AskChoice, type Rect, type SessionFacts, type SplitPaneView } from './state/store';
 import { RECENT_KEY, loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/projects';
 import { kindOf, offered, sessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
@@ -350,8 +350,43 @@ let socketToken: string | null = null;
 let features: readonly string[] = [];
 /** This connection sent `watch_signals` (once per connection). */
 let watching = false;
-/** Whether this supervisor tracks kitty keyboard flags: only then are they answered and used. */
-const confirmed = (q: string): boolean => typeof window.confirm === 'function' && window.confirm(q);
+/**
+ * Questions asked in the page (ui/Ask.tsx), one at a time, in turn: never window.confirm, alert or
+ * prompt, which block the page (and every call into the WebView) until answered. `then` runs once,
+ * with the answer; an action runs on 'ok' alone. An answer opens no popover of its own.
+ */
+const asking: Array<Ask & { at?: Rect | null }> = [];
+let asked = 0;
+const showAsk = (): void => {
+  const q = asking[0];
+  if (q) store.overlay.value = { kind: 'ask', anchor: q.at ?? null, ask: q, n: ++asked };
+};
+function ask(label: string, text: string, then?: (choice: AskChoice, value: string) => void, more?: Partial<Ask> & { at?: Rect | null }): void {
+  const q: Ask & { at?: Rect | null } = {
+    label,
+    text,
+    ...more,
+    answer: (choice, value) => {
+      const i = asking.indexOf(q);
+      if (i < 0) return;
+      asking.splice(i, 1);
+      then?.(choice, value);
+    },
+  };
+  asking.push(q);
+  if (store.overlay.peek()?.kind !== 'ask') showAsk();
+}
+/** Yes or no: `yes` on OK alone. */
+const confirmed = (text: string, yes: () => void, at?: Rect | null): void => ask('Kaava asks', text, (c) => c === 'ok' && yes(), { at });
+/** Where a question about a tab's Resume goes: by the strip's Resume, when it shows. */
+const byResume = (): Rect | null => {
+  const b = document.querySelector('#strip button.resume');
+  return b ? rectOf(b) : null;
+};
+// The next question once the one before it (or any popover) has gone.
+effect(() => {
+  if (store.overlay.value === null) showAsk();
+});
 
 /** The conversation picked in Kaava's picker for each ended tab, until its Resume runs (a refusal's way out resends it). */
 const picked = new Map<SessionId, string>();
@@ -383,12 +418,12 @@ function refusedResume(id: SessionId, reason: string, live?: SessionId, folder?:
     const open = live === undefined ? undefined : tabs.get(live);
     if (open) activate(open);
   } else if (reason === 'live_elsewhere') {
-    if (confirmed('This conversation is open in another terminal. Fork it into a new conversation instead?')) again('fork');
+    confirmed('This conversation is open in another terminal. Fork it into a new conversation instead?', () => again('fork'), byResume());
   } else if (reason === 'profile_gone') {
     // Its launch profile was deleted (AP7): never resumed without one unasked.
-    if (confirmed('Its launch profile is gone. Resume it with your own environment?')) send({ type: 'resume_agent', session_id: id, mode: 'resume', profile: 'default', ...(conv ? { conversation: conv } : {}) });
+    confirmed('Its launch profile is gone. Resume it with your own environment?', () => send({ type: 'resume_agent', session_id: id, mode: 'resume', profile: 'default', ...(conv ? { conversation: conv } : {}) }), byResume());
   } else if (reason === 'folder_missing') {
-    if (start && confirmed(`${folder ?? 'Its folder'} is gone. Resume in ${start}?`)) again('resume', start);
+    if (start) confirmed(`${folder ?? 'Its folder'} is gone. Resume in ${start}?`, () => again('resume', start), byResume());
   } else send(msg.brief(id)); // nothing to resume: the brief says what there is
 }
 
@@ -400,11 +435,11 @@ function refusedIn(reason: string, live?: SessionId, folder?: string): void {
     const open = live === undefined ? undefined : tabs.get(live);
     if (open) activate(open);
   } else if (reason === 'live_elsewhere') {
-    if (confirmed('This conversation is open in another terminal. Fork it into a new conversation instead?')) {
+    confirmed('This conversation is open in another terminal. Fork it into a new conversation instead?', () => {
       const size = measure();
       send(msg.resumeIn(p.cwd, p.conversation, 'fork', size.cols, size.rows));
-    }
-  } else if (typeof window.alert === 'function') window.alert(reason === 'folder_missing' ? `${folder ?? 'Its folder'} is gone: not resumed.` : 'Nothing to resume: that conversation has no transcript.');
+    });
+  } else ask('Not resumed', reason === 'folder_missing' ? `${folder ?? 'Its folder'} is gone: not resumed.` : 'Nothing to resume: that conversation has no transcript.', undefined, { cancel: null });
 }
 
 /**
@@ -1579,12 +1614,18 @@ function spawn(kind: string, isolated = false, folder?: string, profile?: string
  * first (none is fine); a cancel starts nothing. A refusal comes back as an `error` naming why.
  */
 function spawnIsolated(cwd: string): void {
-  if (!cwd || link !== 'open' || !features.includes(FEATURE_WORKTREE) || typeof window.prompt !== 'function') return;
-  const name = window.prompt('New isolated session: Claude Code works in its own worktree of this repository, on a branch of its own.\n\nA short name for it (optional):', '');
-  if (name === null) return;
-  store.recent.value = pushRecent(storage, cwd);
-  const { cols, rows } = measure();
-  send(msg.spawnIsolated(cwd, name.trim(), cols, rows));
+  if (!cwd || link !== 'open' || !features.includes(FEATURE_WORKTREE)) return;
+  ask(
+    'New isolated session',
+    'New isolated session: Claude Code works in its own worktree of this repository, on a branch of its own.\n\nA short name for it (optional):',
+    (c, name) => {
+      if (c !== 'ok' || link !== 'open') return;
+      store.recent.value = pushRecent(storage, cwd);
+      const { cols, rows } = measure();
+      send(msg.spawnIsolated(cwd, name.trim(), cols, rows));
+    },
+    { input: '' },
+  );
 }
 
 /**
@@ -2102,7 +2143,7 @@ function onServer(m: ServerMsg): void {
       // "New isolated session" refused (no repository, a synced or network folder…): said, and
       // nothing about the connection changes.
       if (m.message.startsWith('not isolated:')) {
-        if (typeof window.alert === 'function') window.alert(`No isolated session: ${m.message.slice(14)}.`);
+        ask('No isolated session', `No isolated session: ${m.message.slice(14)}.`, undefined, { cancel: null });
         break;
       }
       if (awaitingState) {
@@ -2121,7 +2162,8 @@ function onServer(m: ServerMsg): void {
       break;
     case 'resume_ready':
       // One click in the tab's own folder; asked first when it resumes elsewhere.
-      if (m.start_folder || confirmed(`Resume in ${m.folder}?`)) send(msg.resumeAgent(m.session_id, 'resume'));
+      if (m.start_folder) send(msg.resumeAgent(m.session_id, 'resume'));
+      else confirmed(`Resume in ${m.folder}?`, () => send(msg.resumeAgent(m.session_id, 'resume')), byResume());
       break;
     case 'resume_refused':
       refusedResume(m.session_id, m.reason, m.live_session, m.folder);
@@ -2141,11 +2183,14 @@ function onServer(m: ServerMsg): void {
       // edit to the user's repository: asked, once per repository (the supervisor asks no more
       // after either answer), once the new tab is drawn. Never changed without a yes.
       const path = m.path;
-      afterFrames(2, () => {
-        if (typeof window.confirm !== 'function') return;
-        const add = window.confirm(`Claude Code keeps isolated sessions in .claude/worktrees/ inside ${path}.\n\nAdd .claude/worktrees/ to that repository's .gitignore, so they don't show as untracked files?\n\nOK adds that one line. Cancel leaves .gitignore as it is; Kaava won't ask again for this repository.`);
-        send(msg.ignoreWorktrees(path, add));
-      });
+      // Unanswered (a click elsewhere): nothing sent, so it can be asked again.
+      afterFrames(2, () =>
+        ask(
+          'Isolated sessions in .gitignore',
+          `Claude Code keeps isolated sessions in .claude/worktrees/ inside ${path}.\n\nAdd .claude/worktrees/ to that repository's .gitignore, so they don't show as untracked files?\n\nOK adds that one line. Cancel leaves .gitignore as it is; Kaava won't ask again for this repository.`,
+          (c) => c !== 'dismiss' && link === 'open' && send(msg.ignoreWorktrees(path, c === 'ok')),
+        ),
+      );
       break;
     }
     case 'brief': {
@@ -2538,8 +2583,8 @@ const actions: Actions = {
       send(msg.clearSaved(id));
       return;
     }
-    const ok = typeof window.confirm === 'function' && window.confirm('Clear every saved screen? The tabs stay; their last screens are deleted.');
-    if (ok) send(msg.clearSaved());
+    const at = document.querySelector('[data-clear-saved]');
+    confirmed('Clear every saved screen? The tabs stay; their last screens are deleted.', () => link === 'open' && send(msg.clearSaved()), at ? rectOf(at) : null);
   },
   feed: (event) => store.feed(event),
   // The collision radar (state/collisions.ts): Not now is the supervisor's to clear (it answers

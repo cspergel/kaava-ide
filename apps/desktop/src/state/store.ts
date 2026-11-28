@@ -281,7 +281,26 @@ export type QueueTab = 'needsYou' | 'finished' | 'working';
  * the attention queue (from the pill, the bell or a toast's View, at an item), the project menu,
  * or the folder path box.
  */
+/** How an in-page question (ui/Ask.tsx) was answered: its OK, its Cancel (or Esc), or neither (a click elsewhere, another popover). */
+export type AskChoice = 'ok' | 'cancel' | 'dismiss';
+
+/**
+ * A question asked in the page, never with window.confirm, alert or prompt (they block the page,
+ * and the WebView with it). `cancel` null: a notice with OK alone. `input`: a text field, its first
+ * value (a prompt's). `answer` runs once.
+ */
+export interface Ask {
+  label: string;
+  text: string;
+  ok?: string;
+  cancel?: string | null;
+  input?: string;
+  answer: (choice: AskChoice, value: string) => void;
+}
+
 export type Overlay =
+  /** A question (ui/Ask.tsx, its own chunk): main.ts's `ask`, one at a time. */
+  | { kind: 'ask'; anchor: Rect | null; ask: Ask; n: number }
   | { kind: 'queue'; anchor: Rect | null; tab: QueueTab; at?: SessionId }
   | { kind: 'projects'; anchor: Rect }
   | { kind: 'pathbox'; anchor: Rect }
