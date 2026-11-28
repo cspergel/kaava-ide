@@ -265,6 +265,83 @@ pub fn undo_preview(store: &Arc<Store>, project: String, key: ClaudeSettingKey, 
     Ok(hold(project, key, None, plan, Some(id)))
 }
 
+/// Putting the project's `effortLevel` back as it was before settings write `id`, the one an agent
+/// files Approve made for the lead's effort (`agent_files`: its Undo, and Stop using them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Restore {
+    /// The exact change, held under its own token as any preview (an undo of `id`: its record says
+    /// so, and an undo is never undone, so the Model and effort dialog can't flip it back).
+    Shown(SettingPreview),
+    /// `effortLevel` is already as it was before (put back from Model and effort, or by hand).
+    AlreadyBack,
+    /// It can't be put back, in words: it holds another value now than that write left, or the
+    /// file can't be changed.
+    Refused(String),
+}
+
+/// Write `id`'s record, and the key's value before it, after it and now (parsed JSON; `None`:
+/// absent). `None`: no such write in project `project`.
+type EffortNow = (rows::Written, Option<serde_json::Value>, Option<serde_json::Value>, Option<serde_json::Value>);
+fn effort_now(store: &Arc<Store>, project: &str, id: i64) -> Result<Option<EffortNow>> {
+    let Some(w) = store.exec(move |db| rows::written(db, id))?.filter(|w| w.project == project) else { return Ok(None) };
+    let parse = |t: &Option<String>| t.as_deref().and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok());
+    let (before, after) = (parse(&w.before), parse(&w.after));
+    let now = local_settings::read_value(Path::new(project), ClaudeSettingKey::EffortLevel.json_key());
+    Ok(Some((w, before, after, now)))
+}
+
+/// Whether `effortLevel` still holds what settings write `id` gave it, and that differs from what
+/// was there before: what [`restore_preview`] would show a change for. Reads only.
+pub fn restorable(store: &Arc<Store>, project: &str, id: i64) -> Result<bool> {
+    Ok(effort_now(store, project.trim(), id)?.is_some_and(|(_, before, after, now)| now == after && now != before))
+}
+
+/// The value as words: `high`, or `unset`.
+fn words(v: &Option<serde_json::Value>) -> String {
+    v.as_ref().map_or_else(|| "unset".to_owned(), |v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+}
+
+/// The exact change putting `effortLevel` back as it was before settings write `id` (absent stays
+/// absent), by its value: only while the key still holds exactly what that write gave it (the
+/// file's other keys may have changed since). Held under a new token as any preview, as the undo
+/// of `id`, so [`write`] records it as one. Nothing is written.
+pub fn restore_preview(store: &Arc<Store>, project: &str, id: i64) -> Result<Restore> {
+    let project = project.trim().to_owned();
+    let Some((w, before, after, now)) = effort_now(store, &project, id)? else { return Ok(Restore::Refused("Kaava has no record of that change to the project's effortLevel".into())) };
+    if now == before {
+        return Ok(Restore::AlreadyBack);
+    }
+    if now != after {
+        return Ok(Restore::Refused(format!(
+            "the project's effortLevel is {} now, not {} as that Approve left it, so Kaava can't put it back to {}: it leaves the files and the setting as they are (change effortLevel in the project's Model and effort, then Undo again)",
+            words(&now),
+            words(&after),
+            words(&before)
+        )));
+    }
+    let (at, key) = (Path::new(&project), ClaudeSettingKey::EffortLevel);
+    let plan = match &before {
+        // That write made the file: the key goes, and the file too if nothing else is in it.
+        None if w.created == Some(true) => local_settings::plan_undo(at, key.json_key(), &local_settings::Recorded { before: None, after: Vec::new(), after_value: w.after.clone(), created: true }, &homes()),
+        None => local_settings::plan(at, key.json_key(), None, &homes()),
+        Some(serde_json::Value::String(s)) => local_settings::plan(at, key.json_key(), Some(s), &homes()),
+        Some(other) => return Ok(Restore::Refused(format!("the project's effortLevel was {other} before, which isn't a value Kaava writes back"))),
+    };
+    let plan = match plan {
+        Ok(p) => p,
+        Err((_, message)) => return Ok(Restore::Refused(message)),
+    };
+    if plan.file.display().to_string() != w.file {
+        return Ok(Restore::Refused("that change was to another file".into()));
+    }
+    let value = before.as_ref().and_then(serde_json::Value::as_str).map(str::to_owned);
+    Ok(match hold(project, key, value, plan, Some(id)) {
+        ServerMsg::ClaudeSettingPreview { preview } => Restore::Shown(preview),
+        ServerMsg::ProjectModelRefused { message, .. } => Restore::Refused(message),
+        other => Restore::Refused(format!("{other:?}")),
+    })
+}
+
 /// Git's word on `plan`'s file (a committed one refused), then the plan held under a new token for
 /// the user's answer, and shown.
 fn hold(project: String, key: ClaudeSettingKey, value: Option<String>, plan: Plan, undo: Option<i64>) -> ServerMsg {

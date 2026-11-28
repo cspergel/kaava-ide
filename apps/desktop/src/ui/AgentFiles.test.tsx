@@ -110,6 +110,36 @@ describe('the per-agent models flow', () => {
     take(JSON.stringify(server('agent_files_refused')));
     expect(q(s, 'section[aria-label="Per-agent models"] [role="alert"]').textContent).toContain("is there and Kaava didn't write it");
   });
+
+  it("Undo's preview shows the files and the lead's effortLevel line together, and Approve sends exactly the token and the texts shown", async () => {
+    const { s } = await open();
+    byRole(q(s, 'section[aria-label="Per-agent models"]'), 'button', 'Use per-agent models')[0].click();
+    take(JSON.stringify(server('agent_files')));
+    byRole(q(s, 'section[aria-label="Per-agent models"]'), 'button', 'Undo last change…')[0].click();
+    expect(sent.at(-1)).toEqual(client('agent_files_undo'));
+    take(JSON.stringify(server('agent_files_undo_preview')));
+    const shown = q(s, 'section[aria-label="Per-agent models"]');
+    expect(shown.textContent).toContain("every file back exactly as it was before Kaava's last change, and the lead's effortLevel with them,");
+    expect(shown.textContent).toContain('kaava-researcher.md · removed');
+    expect(shown.textContent).toContain("settings.local.json · the lead's effort, back as it was");
+    expect(q(shown, 'pre[aria-label="The settings change"]').textContent).toBe('-  "effortLevel": "high"\n+  "effortLevel": "low"\n');
+    const before = sent.length;
+    byRole(shown, 'button', 'Approve')[0].click();
+    const preview = server('agent_files_undo_preview').preview as { token: string; files: Array<{ file: string; text: string }> };
+    expect(sent.slice(before), 'one message: the files token; the settings change rides on it').toEqual([{ type: 'agent_files_write', token: preview.token, files: [{ file: 'kaava-researcher.md', text: '' }] }]);
+  });
+
+  it('Stop using them offers to put the effortLevel back, as a preview of only that', async () => {
+    const { s } = await open();
+    byRole(q(s, 'section[aria-label="Per-agent models"]'), 'button', 'Use per-agent models')[0].click();
+    take(JSON.stringify(server('agent_files')));
+    byRole(q(s, 'section[aria-label="Per-agent models"]'), 'button', 'Stop using them')[0].click();
+    const f = await vi.waitFor(() => (byRole(q(s, 'section[aria-label="Per-agent models"]'), 'button', 'Put effortLevel back…').length ? q(s, 'section[aria-label="Per-agent models"]') : Promise.reject(new Error('no offer yet'))), { timeout: 5000, interval: 5 });
+    expect(f.textContent).toContain("The project's effortLevel still holds the lead's effort from the agent files.");
+    const before = sent.length;
+    byRole(f, 'button', 'Put effortLevel back…')[0].click();
+    expect(sent.slice(before)).toEqual([client('agent_files_effort_back')]);
+  });
 });
 
 const client = (name: string): unknown => fixtures.client.find((e) => e.name === name)!.json;

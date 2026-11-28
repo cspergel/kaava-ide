@@ -487,7 +487,11 @@ fn read_now(p: &Path) -> Result<Option<Vec<u8>>, Refused> {
 /// folder still passes [`locate`]), and then exactly the plan's bytes, each through a temporary file
 /// beside it and a rename. Makes the folder (and `.claude\agents`) if it isn't there. If one write
 /// fails, the files already changed are put back as they were. `Ok(false)`: nothing to change.
-pub fn write_files_approved(plan: &Plan, homes: &[PathBuf]) -> Result<bool, Refused> {
+///
+/// `then` runs once every file is as the plan says (also when none changes): the rest of the same
+/// Approve (the lead's `effortLevel`, written through its own approved write). If it fails, every
+/// file is put back as it was and its refusal is the answer: all or nothing.
+pub fn write_files_approved(plan: &Plan, homes: &[PathBuf], then: impl FnOnce() -> Result<(), Refused>) -> Result<bool, Refused> {
     let dir = locate(&plan.project, homes)?;
     if dir != plan.dir {
         return Err((AgentFilesRefusal::Stale, "the folder is not the one shown: preview again".into()));
@@ -501,9 +505,11 @@ pub fn write_files_approved(plan: &Plan, homes: &[PathBuf]) -> Result<bool, Refu
         }
     }
     if plan.changes.is_empty() {
+        then()?;
         return Ok(false);
     }
     let failed = |p: &Path, e: io::Error| (AgentFilesRefusal::WriteFailed, format!("{} wasn't written: {e}", p.display()));
+    let made = !dir.exists();
     if plan.changes.iter().any(|c| c.after.is_some()) {
         fs::create_dir_all(&dir).map_err(|e| failed(&dir, e))?;
         // Made just now through no link: checked again before a byte goes in.
@@ -535,6 +541,17 @@ pub fn write_files_approved(plan: &Plan, homes: &[PathBuf]) -> Result<bool, Refu
             }
             return Err(failed(&path, e));
         }
+    }
+    if let Err(why) = then() {
+        // The rest of the Approve wasn't made: every file back as it was, newest first.
+        for done in plan.changes.iter().rev() {
+            let _ = put(&dir.join(&done.file), done.before.as_deref());
+        }
+        if made {
+            // The folder this write made, empty again (`remove_dir` takes only an empty one).
+            let _ = fs::remove_dir(&dir);
+        }
+        return Err(why);
     }
     if plan.tidy && fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_none()) {
         // An undo that left Kaava's folder empty: the folder only (never `.claude\agents`).
@@ -689,7 +706,7 @@ mod tests {
     /// Approved and written, as the coordinator records it: the plan's hashes become `known`.
     fn approve(p: &Path, wanted: &[Wanted], known: &mut HashMap<String, String>) -> Plan {
         let plan = plan(p, wanted, known, &[]).unwrap();
-        assert!(write_files_approved(&plan, &[]).unwrap() || plan.changes.is_empty());
+        assert!(write_files_approved(&plan, &[], || Ok(())).unwrap() || plan.changes.is_empty());
         for c in &plan.changes {
             match &c.after {
                 Some(a) => known.insert(c.file.to_lowercase(), sha(a)),
@@ -707,7 +724,7 @@ mod tests {
         assert!(!p.path().join(".claude").exists(), "a plan writes nothing");
         assert_eq!(plan.changes.len(), wanted.len());
         assert!(plan.changes.iter().all(|c| c.action == FileAction::Create && c.diff.iter().all(|l| l.op == "+")));
-        assert!(write_files_approved(&plan, &[]).unwrap());
+        assert!(write_files_approved(&plan, &[], || Ok(())).unwrap());
         for w in &wanted {
             assert_eq!(fs::read(dir(p.path()).join(&w.file)).unwrap(), w.text.as_bytes(), "{}", w.file);
         }
@@ -715,11 +732,51 @@ mod tests {
         names.sort();
         assert_eq!(names.len(), wanted.len(), "no temporary file left: {names:?}");
         // The same plan again: the files are no longer as it read them.
-        assert_eq!(write_files_approved(&plan, &[]).unwrap_err().0, AgentFilesRefusal::Stale);
+        assert_eq!(write_files_approved(&plan, &[], || Ok(())).unwrap_err().0, AgentFilesRefusal::Stale);
         // Unchanged since: nothing to do.
         let again = super::plan(p.path(), &wanted, &known_of(&plan), &[]).unwrap();
         assert!(again.changes.is_empty() && again.unchanged.len() == wanted.len());
-        assert!(!write_files_approved(&again, &[]).unwrap());
+        assert!(!write_files_approved(&again, &[], || Ok(())).unwrap());
+    }
+
+    /// The rest of the Approve (`then`) runs after the files, also when none changes; when it
+    /// fails, every file is back as it was (the folder it made gone too) and its refusal answers.
+    #[test]
+    fn when_the_rest_of_the_approve_fails_every_file_goes_back() {
+        let p = project();
+        let wanted = render(&team(), false);
+        let first = plan(p.path(), &wanted, &HashMap::new(), &[]).unwrap();
+        let no = || Err((AgentFilesRefusal::Stale, "the settings file changed".to_owned()));
+        assert_eq!(write_files_approved(&first, &[], no).unwrap_err().1, "the settings file changed");
+        assert!(!dir(p.path()).exists(), "the folder it made is gone again");
+        let mut ran = false;
+        assert!(write_files_approved(&first, &[], || {
+            ran = dir(p.path()).join(&wanted[0].file).exists();
+            Ok(())
+        })
+        .unwrap());
+        assert!(ran, "after the files are written");
+        // A replacement and a removal, then a refusal: both back byte for byte.
+        let mut t = team();
+        t.lead.subagents = vec!["Writer".into()];
+        let next = plan(p.path(), &render(&t, true), &known_of(&first), &[]).unwrap();
+        assert!(next.changes.iter().any(|c| c.action == FileAction::Remove) && next.changes.iter().any(|c| c.action == FileAction::Replace));
+        assert!(write_files_approved(&next, &[], no).is_err());
+        for w in &wanted {
+            assert_eq!(fs::read(dir(p.path()).join(&w.file)).unwrap(), w.text.as_bytes(), "{} back", w.file);
+        }
+        assert!(!dir(p.path()).join("kaava-writer.md").exists());
+        // Nothing to change: `then` still runs, and its refusal answers.
+        let same = plan(p.path(), &wanted, &known_of(&first), &[]).unwrap();
+        assert!(same.changes.is_empty());
+        let mut ran = false;
+        assert!(!write_files_approved(&same, &[], || {
+            ran = true;
+            Ok(())
+        })
+        .unwrap());
+        assert!(ran);
+        assert!(write_files_approved(&same, &[], no).is_err());
     }
 
     #[test]
@@ -762,7 +819,7 @@ mod tests {
         t.teams[0].picks.clear();
         let shown = plan(p.path(), &render(&t, false), &known, &[]).unwrap();
         fs::write(d.join("kaava-api.md"), "theirs").unwrap();
-        assert_eq!(write_files_approved(&shown, &[]).unwrap_err().0, AgentFilesRefusal::Stale);
+        assert_eq!(write_files_approved(&shown, &[], || Ok(())).unwrap_err().0, AgentFilesRefusal::Stale);
         assert_eq!(fs::read_to_string(d.join("kaava-api.md")).unwrap(), "theirs");
     }
 
@@ -811,7 +868,7 @@ mod tests {
         // Undo the second: every file exactly as it was, the one it removed back, the one it made gone.
         let undo = plan_undo(p.path(), &entries(&second), &[]).unwrap();
         assert!(d.join("kaava-writer.md").exists(), "a plan writes nothing");
-        assert!(write_files_approved(&undo, &[]).unwrap());
+        assert!(write_files_approved(&undo, &[], || Ok(())).unwrap());
         let mut now: Vec<(String, Vec<u8>)> = fs::read_dir(&d).unwrap().map(|e| e.unwrap()).map(|e| (e.file_name().into_string().unwrap(), fs::read(e.path()).unwrap())).collect();
         let mut was = before_second.clone();
         now.sort();
@@ -830,7 +887,7 @@ mod tests {
         fs::write(&api, &bytes).unwrap();
         let undo = plan_undo(p.path(), &undo_first, &[]).unwrap();
         assert!(undo.changes.iter().all(|c| c.action == FileAction::Remove));
-        assert!(write_files_approved(&undo, &[]).unwrap());
+        assert!(write_files_approved(&undo, &[], || Ok(())).unwrap());
         assert!(!d.exists(), "Kaava's folder goes when an undo empties it");
         assert!(p.path().join(".claude").join("agents").is_dir(), "never .claude\\agents");
     }
@@ -845,7 +902,7 @@ mod tests {
         // An approved plan, then the folder is Claude's: refused when written.
         let p = project();
         let ok = plan(p.path(), &render(&team(), false), &HashMap::new(), &[]).unwrap();
-        assert_eq!(write_files_approved(&ok, &[p.path().join(".claude")]).unwrap_err().0, AgentFilesRefusal::NotProjectLocal);
+        assert_eq!(write_files_approved(&ok, &[p.path().join(".claude")], || Ok(())).unwrap_err().0, AgentFilesRefusal::NotProjectLocal);
         assert!(!p.path().join(".claude").exists());
         // `.claude\agents` a junction elsewhere: a link, refused.
         let linked = project();
@@ -862,7 +919,7 @@ mod tests {
         assert_eq!(plan(p.path(), &bad, &HashMap::new(), &[]).unwrap_err().0, AgentFilesRefusal::BadTeam);
         let mut forged = ok.clone();
         forged.changes[0].file = r"..\x.md".into();
-        assert_eq!(write_files_approved(&forged, &[]).unwrap_err().0, AgentFilesRefusal::BadTeam);
+        assert_eq!(write_files_approved(&forged, &[], || Ok(())).unwrap_err().0, AgentFilesRefusal::BadTeam);
         assert!(!p.path().join(".claude").exists());
     }
 }

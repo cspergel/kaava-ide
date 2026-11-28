@@ -81,6 +81,8 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0017_phone_push.sql"),
     // Team Builder's approved subagent files ("Decided 2026-11-28"): file 0018, step 17.
     include_str!("migrations/0018_agent_files.sql"),
+    // One Undo for the agent files and the lead's effortLevel: file 0019, step 18.
+    include_str!("migrations/0019_agent_files_effort.sql"),
 ];
 
 /// The schema version this code writes.
@@ -430,9 +432,10 @@ mod tests {
         // 6: the project binders (0007); 7: the launch profiles (0008); 8: the key store (0009);
         // 9: push channels (0010); 10: the Remote Control link (0011); 11: starts from the phone (0012);
         // 12: playbooks and their runs (0013); 13: project models and the approved settings writes (0014).; 14: the phone's keys and paired devices (0015); 15: the settings writes' undo (0016);
-        // 16: the phone's push subscriptions and VAPID key (0017); 17: the approved agent files (0018).
-        assert_eq!(LATEST, 17);
-        assert_eq!(pragma::<u32>(&mut db, "user_version"), 17);
+        // 16: the phone's push subscriptions and VAPID key (0017); 17: the approved agent files (0018);
+        // 18: the settings write on an agent files write's Approve (0019).
+        assert_eq!(LATEST, 18);
+        assert_eq!(pragma::<u32>(&mut db, "user_version"), 18);
         assert_eq!(pragma::<String>(&mut db, "journal_mode"), "wal");
         assert_eq!(pragma::<i64>(&mut db, "secure_delete"), 1, "deleted rows must be zeroed");
         assert_eq!(pragma::<i64>(&mut db, "auto_vacuum"), 2, "incremental");

@@ -5,13 +5,20 @@
       "team": { "name": "Shop", "lead": { "label": "Lead", "model": "opus", "effort": "high", "subagent_model": "opus", "subagent_effort": "medium", "subagents": ["Researcher"], "picks": [{ "model": "haiku", "effort": "low" }], "tab": true },
         "teams": [], "limits": { "total": 6, "parallel": 3 }, "agent_files": true } } },
     { "name": "agent_files_undo", "json": { "type": "agent_files_preview", "project": "C:\\Work\\Shop", "undo": 4 } },
+    { "name": "agent_files_effort_back", "json": { "type": "agent_files_preview", "project": "C:\\Work\\Shop", "undo": 4, "effort_only": true } },
     { "name": "agent_files_write", "json": { "type": "agent_files_write", "token": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab",
       "files": [{ "file": "kaava-researcher.md", "text": "---\nname: kaava-researcher\n---\n" }, { "file": "kaava-old.md", "text": "" }] } }
   ],
   "server": [
     { "name": "agent_files", "json": { "type": "agent_files", "project": "C:\\Work\\Shop", "files": [".gitignore", "kaava-researcher.md"],
       "writes": [{ "id": 4, "project": "C:\\Work\\Shop", "files": [".gitignore", "kaava-researcher.md"], "at": 1795700100000, "undoable": true }],
-      "setting": "effortLevel is now high in C:\\Work\\Shop\\.claude\\settings.local.json" } },
+      "setting": "effortLevel is now high in C:\\Work\\Shop\\.claude\\settings.local.json", "effort_back": 4 } },
+    { "name": "agent_files_undo_preview", "json": { "type": "agent_files_preview", "preview": { "token": "2b6f2c1e-8d1a-4c3e-9f00-1234567890ab", "project": "C:\\Work\\Shop", "folder": "C:\\Work\\Shop\\.claude\\agents\\kaava",
+      "files": [
+        { "file": "kaava-researcher.md", "agent": "kaava-researcher", "action": "remove", "text": "", "diff": [{ "op": "-", "text": "---" }] }
+      ],
+      "setting": { "token": "3b6f2c1e-8d1a-4c3e-9f00-1234567890ab", "project": "C:\\Work\\Shop", "file": "C:\\Work\\Shop\\.claude\\settings.local.json", "key": "effortLevel", "value": "low", "diff": [{ "op": "-", "text": "  \"effortLevel\": \"high\"" }, { "op": "+", "text": "  \"effortLevel\": \"low\"" }], "undo": 9, "git": "ignored", "expires_at": 1795700400000 },
+      "undo": 4, "git": "ignored", "expires_at": 1795700400000 } } },
     { "name": "agent_files_preview", "json": { "type": "agent_files_preview", "preview": { "token": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab", "project": "C:\\Work\\Shop", "folder": "C:\\Work\\Shop\\.claude\\agents\\kaava",
       "files": [
         { "file": "kaava-researcher.md", "agent": "kaava-researcher", "action": "create", "text": "---\nname: kaava-researcher\n---\n", "diff": [{ "op": "+", "text": "---" }, { "op": "+", "text": "name: kaava-researcher" }, { "op": "+", "text": "---" }] },
