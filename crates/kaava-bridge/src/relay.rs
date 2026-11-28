@@ -189,7 +189,9 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::PairOffer { .. }
         | M::PairPending { .. }
         | M::PairEnded { .. }
-        | M::PairRefused { .. } => false,
+        | M::PairRefused { .. }
+        // The Tailscale check (Task 7): the desktop's alone.
+        | M::PhoneServe { .. } => false,
     }
 }
 

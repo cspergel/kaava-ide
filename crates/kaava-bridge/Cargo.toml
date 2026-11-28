@@ -13,6 +13,12 @@ license = "GPL-3.0-or-later"
 name = "kaava-bridge"
 path = "src/main.rs"
 
+# A stand-in `tailscale` for the bridge's own tests (Task 7's Serve check): no test runs the real one.
+[[bin]]
+name = "kaava-test-fake-tailscale"
+path = "tests/helpers/fake_tailscale.rs"
+test = false
+
 [features]
 # The plaintext channel, for the bridge's own end-to-end tests only (Task 6's encrypted channel
 # isn't built yet). Compiled only with this feature AND debug assertions: a release build has no
@@ -26,8 +32,9 @@ bytes.workspace = true
 futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# io-std: its stdin, whose end is the supervisor's stop.
-tokio = { workspace = true, features = ["io-std", "io-util"] }
+# io-std: its stdin, whose end is the supervisor's stop. process: the read-only Tailscale check
+# (tailscale.rs, Task 7), the only process the bridge starts.
+tokio = { workspace = true, features = ["io-std", "io-util", "process"] }
 tokio-tungstenite.workspace = true
 hyper = { version = "1", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }

@@ -25,7 +25,8 @@
 //! These stay strict, so an unknown value still fails its message:
 //! - every refusal, which a client must act on as told: [`ResumeRefusal`], [`IsolateRefusal`],
 //!   [`BinderRefusal`], [`ProfileRefusal`], [`ReviewRefusal`], [`ComposeRefusal`],
-//!   [`PhoneRefusal`], [`ActRefusal`], [`StartRefusal`] (start from phone), and [`ReceiptReason`] (also
+//!   [`PhoneRefusal`], [`ActRefusal`], [`StartRefusal`] (start from phone), [`ServeState`] and
+//!   [`ServeFailure`] (the Tailscale check's words), and [`ReceiptReason`] (also
 //!   `interrupt_refused`'s reason). Start from phone's options ([`StartOptions`]) are structs whose unknown
 //!   fields are ignored; its starts ([`StartSession`], [`ResumeSession`]) refuse any field they don't name;
 //! - what a client sends and the supervisor acts on: [`ResumeMode`], [`Role`] (an unknown role is
@@ -129,3 +130,6 @@ pub use conversations::{Conversation, FEATURE_CONVERSATIONS, MAX_CONVERSATIONS};
 // the phone companion plan, §2.2, Task 6).
 pub mod phone_pair;
 pub use phone_pair::{BridgeDevice, DeviceInfo, FEATURE_PHONE_PAIR, FromBridge, PairEnd, PairRefusal, SecretB64, Suite, ToBridge};
+// The Tailscale transport's read-only check (its own block: the same plan, Task 7).
+pub mod phone_serve;
+pub use phone_serve::{FEATURE_PHONE_SERVE, ServeFailure, ServeState, serve_command, tailnet_host};

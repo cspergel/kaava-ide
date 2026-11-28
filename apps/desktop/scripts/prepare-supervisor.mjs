@@ -25,6 +25,9 @@ import {
   installSupervisor,
   missingConpty,
   commandBuildArgs,
+  commandEnv,
+  phoneBuildArgs,
+  phoneWebDir,
   SIDE_COMMANDS,
   stopWarning,
   supervisorExe,
@@ -118,7 +121,8 @@ function install() {
  * and fails the script: run it again.
  */
 function prepareCommand(name) {
-  const r = spawnSync('cargo', [...commandBuildArgs(name, release), ...(process.stderr.isTTY ? ['--color', 'always'] : [])], { cwd: root, stdio: 'inherit' });
+  const webDir = name === 'kaava-bridge' ? buildPhoneWeb() : null;
+  const r = spawnSync('cargo', [...commandBuildArgs(name, release), ...(process.stderr.isTTY ? ['--color', 'always'] : [])], { cwd: root, stdio: 'inherit', env: commandEnv(name, process.env, webDir) });
   if (r.error || r.status !== 0) {
     console.error(`prepare-supervisor: could not build ${name} (see above).`);
     return false;
@@ -134,6 +138,28 @@ function prepareCommand(name) {
   if (i.ok && i.copied.length > 0) console.error(`prepare-supervisor: installed ${i.copied.join(', ')} in ${path.dirname(exe)}`);
   if (!i.ok) console.error(`prepare-supervisor: could not install ${i.file}: ${i.error}`);
   return i.ok;
+}
+
+/**
+ * Builds the phone app (apps/phone, its own vite) into phoneWebDir, for kaava-bridge to embed (the
+ * phone companion plan, Task 7). Its folder, or null if it can't be built (no `pnpm install` in
+ * apps/phone yet, or the build failed): the bridge is then built with its placeholder page, and
+ * this says so. Sessions don't need it.
+ */
+function buildPhoneWeb() {
+  const phone = path.join(root, 'apps', 'phone');
+  const vite = path.join(phone, 'node_modules', 'vite', 'bin', 'vite.js');
+  if (!existsSync(vite)) {
+    console.error('prepare-supervisor: the phone app is not installed (run `pnpm install` in apps/phone): kaava-bridge is built without it.');
+    return null;
+  }
+  const out = phoneWebDir(root, process.env);
+  const r = spawnSync(process.execPath, phoneBuildArgs(vite, out), { cwd: phone, stdio: 'inherit', env: { ...process.env, NODE_ENV: 'production' } });
+  if (r.error || r.status !== 0) {
+    console.error('prepare-supervisor: could not build the phone app (see above): kaava-bridge is built without it.');
+    return null;
+  }
+  return out;
 }
 
 /** Every side command, in order, stopping at the first that fails. */

@@ -42,7 +42,7 @@ fn alive(pid: u32) -> bool {
 }
 
 fn host(state: &Path) -> BridgeHost {
-    BridgeHost::new(Some(BridgeConfig { exe: FAKE.into(), state_dir: state.to_path_buf() }))
+    BridgeHost::new(Some(BridgeConfig { exe: FAKE.into(), state_dir: state.to_path_buf(), env: Vec::new() }))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -102,7 +102,7 @@ async fn the_phone_setting_starts_and_stops_the_bridge_and_is_kept_for_the_next_
         let port = listener.local_addr().unwrap().port();
         let manager = Arc::new(SessionManager::new(1 << 20).with_store(store).unwrap());
         let shutdown = Arc::new(Notify::new());
-        let config = ServerConfig { bridge: Some(BridgeConfig { exe: FAKE.into(), state_dir: state.clone() }), ..ServerConfig::default() };
+        let config = ServerConfig { bridge: Some(BridgeConfig { exe: FAKE.into(), state_dir: state.clone(), env: Vec::new() }), ..ServerConfig::default() };
         let task = tokio::spawn(serve_with(listener, TOKEN.into(), Arc::clone(&manager), Arc::clone(&shutdown), config));
         (port, manager, shutdown, task)
     };

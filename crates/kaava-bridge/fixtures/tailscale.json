@@ -1,0 +1,83 @@
+{
+  "about": "What `tailscale status --json` (ipnstate.Status) and `tailscale serve status --json` (ipn.ServeConfig) print, in the shapes Tailscale documents and its source defines (ipn/ipnstate/ipnstate.go, ipn/serve.go): only the fields the check reads, plus a few it ignores. Synthetic names; the bridge's port is 41234. Read by src/tailscale.rs's tests and by the stand-in tailscale (tests/helpers/fake_tailscale.rs).",
+  "status_running": {
+    "Version": "1.90.0-t0000000-g0000000",
+    "TUN": true,
+    "BackendState": "Running",
+    "AuthURL": "",
+    "TailscaleIPs": ["100.64.0.1", "fd7a:115c:a1e0::1"],
+    "Self": { "ID": "n0000000000000", "PublicKey": "nodekey:0000", "HostName": "pc", "DNSName": "pc.example-tailnet.ts.net.", "OS": "windows", "TailscaleIPs": ["100.64.0.1"], "Online": true },
+    "Health": [],
+    "MagicDNSSuffix": "example-tailnet.ts.net",
+    "CurrentTailnet": { "Name": "example-tailnet", "MagicDNSSuffix": "example-tailnet.ts.net", "MagicDNSEnabled": true },
+    "CertDomains": ["pc.example-tailnet.ts.net"],
+    "Peer": {},
+    "User": {}
+  },
+  "status_no_certs": {
+    "BackendState": "Running",
+    "Self": { "HostName": "pc", "DNSName": "pc.example-tailnet.ts.net.", "Online": true },
+    "CurrentTailnet": { "Name": "example-tailnet", "MagicDNSSuffix": "example-tailnet.ts.net", "MagicDNSEnabled": true },
+    "CertDomains": null
+  },
+  "status_needs_login": {
+    "BackendState": "NeedsLogin",
+    "AuthURL": "",
+    "Self": { "HostName": "pc", "DNSName": "", "Online": false },
+    "CurrentTailnet": null,
+    "CertDomains": null
+  },
+  "status_stopped": {
+    "BackendState": "Stopped",
+    "Self": { "HostName": "pc", "DNSName": "pc.example-tailnet.ts.net.", "Online": false },
+    "CertDomains": null
+  },
+  "status_no_magicdns": {
+    "BackendState": "Running",
+    "Self": { "HostName": "pc", "DNSName": "pc.", "Online": true },
+    "CurrentTailnet": { "Name": "example-tailnet", "MagicDNSSuffix": "example-tailnet.ts.net", "MagicDNSEnabled": false },
+    "CertDomains": null
+  },
+  "status_not_ts_net": {
+    "BackendState": "Running",
+    "Self": { "HostName": "pc", "DNSName": "pc.example-tailnet.ts.net.evil.example.", "Online": true },
+    "CertDomains": ["pc.example-tailnet.ts.net.evil.example"]
+  },
+  "serve_null": null,
+  "serve_empty": {},
+  "serve_ready": {
+    "TCP": { "443": { "HTTPS": true } },
+    "Web": { "pc.example-tailnet.ts.net:443": { "Handlers": { "/": { "Proxy": "http://127.0.0.1:41234" } } } }
+  },
+  "serve_ready_localhost": {
+    "TCP": { "443": { "HTTPS": true } },
+    "Web": { "pc.example-tailnet.ts.net:443": { "Handlers": { "/": { "Proxy": "http://localhost:41234" } } } }
+  },
+  "serve_foreground": {
+    "Foreground": {
+      "f00d": {
+        "TCP": { "443": { "HTTPS": true } },
+        "Web": { "pc.example-tailnet.ts.net:443": { "Handlers": { "/": { "Proxy": "http://127.0.0.1:41234" } } } }
+      }
+    }
+  },
+  "serve_other_port": {
+    "TCP": { "443": { "HTTPS": true } },
+    "Web": { "pc.example-tailnet.ts.net:443": { "Handlers": { "/": { "Proxy": "http://127.0.0.1:41235" } } } }
+  },
+  "serve_subpath": {
+    "TCP": { "443": { "HTTPS": true } },
+    "Web": { "pc.example-tailnet.ts.net:443": { "Handlers": { "/kaava": { "Proxy": "http://127.0.0.1:41234" } } } }
+  },
+  "serve_other_host": {
+    "TCP": { "443": { "HTTPS": true } },
+    "Web": { "other.example-tailnet.ts.net:443": { "Handlers": { "/": { "Proxy": "http://127.0.0.1:41234" } } } }
+  },
+  "serve_no_tcp": {
+    "Web": { "pc.example-tailnet.ts.net:443": { "Handlers": { "/": { "Proxy": "http://127.0.0.1:41234" } } } }
+  },
+  "serve_8443": {
+    "TCP": { "8443": { "HTTPS": true } },
+    "Web": { "pc.example-tailnet.ts.net:8443": { "Handlers": { "/": { "Proxy": "http://127.0.0.1:41234" } } } }
+  }
+}

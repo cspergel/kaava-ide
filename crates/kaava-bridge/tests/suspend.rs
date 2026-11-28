@@ -35,9 +35,9 @@ async fn connected(port: u16) -> Ws {
 async fn a_suspend_tells_every_phone_the_pc_is_asleep_and_closes_and_a_phone_comes_back_after_it() {
     let dir = tempfile::tempdir().unwrap();
     let (tx, _) = broadcast::channel(4);
-    let cfg = Arc::new(Config { state_dir: dir.path().into(), channel: channel::by_name("plaintext-test", kaava_bridge::devices::Pc::new(kaava_bridge::devices::now_ms).0).unwrap(), pc_name: "Desk".into(), transport: kaava_ipc::Transport::Tailscale, power: tx.clone() });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    let cfg = Arc::new(Config { state_dir: dir.path().into(), channel: channel::by_name("plaintext-test", kaava_bridge::devices::Pc::new(kaava_bridge::devices::now_ms).0).unwrap(), pc_name: "Desk".into(), transport: kaava_ipc::Transport::Tailscale, power: tx.clone(), serve: kaava_bridge::port::ServeInfo::unsaved(port) });
     tokio::spawn(kaava_bridge::serve::serve(listener, cfg));
     let (mut a, mut b) = (connected(port).await, connected(port).await);
     // A resume is no last word: nothing is sent for it.

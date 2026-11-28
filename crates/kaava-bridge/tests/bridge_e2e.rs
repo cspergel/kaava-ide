@@ -178,7 +178,7 @@ async fn a_phone_sees_the_workspace_acts_only_through_the_supervisors_checks_and
     // The PWA's files, from the same loopback port, with their policy.
     let (status, headers, body) = http_get(b.port, "/").await;
     assert!(status.starts_with("HTTP/1.1 200"), "{status}");
-    assert!(headers.to_ascii_lowercase().contains("content-security-policy: default-src 'self'"), "{headers}");
+    assert!(headers.to_ascii_lowercase().contains("content-security-policy: default-src 'none'; script-src 'self';"), "{headers}");
     assert!(body.contains("Kaava"));
     assert!(http_get(b.port, "/nope").await.0.starts_with("HTTP/1.1 404"));
 

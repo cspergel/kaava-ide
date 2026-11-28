@@ -15,6 +15,9 @@
 //! - **Revoke** deletes the row and sends the bridge the list without it: the bridge closes that
 //!   device's connection at once. **Unpair all** deletes every device and the PC's keys; the bridge
 //!   makes new ones, so every offer and pairing made before is void.
+//! - **The Tailscale check** (Task 7): a desktop asks ([`Hub::serve_check`]); the running bridge
+//!   runs it, read-only, and its answer goes to every connection that asked since the last one.
+//!   With Phone off nothing is checked: the answer is `off`. Never on a timer.
 //! - Nothing here logs, and no secret is in an error.
 
 use std::{
@@ -23,7 +26,7 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
-use kaava_ipc::{BridgeDevice, FromBridge, PairEnd, PairRefusal, ServerMsg, Suite, ToBridge, phone_pair::MAX_DEVICES};
+use kaava_ipc::{BridgeDevice, FromBridge, PairEnd, PairRefusal, ServeState, ServerMsg, Suite, ToBridge, phone_pair::MAX_DEVICES};
 use tokio::sync::mpsc;
 
 use crate::{
@@ -45,6 +48,8 @@ struct Offer {
 struct Inner {
     watchers: Vec<Weak<Backlog>>,
     offer: Option<Offer>,
+    /// The connections waiting for the Tailscale check the bridge is running.
+    serve_waiting: Vec<Weak<Backlog>>,
 }
 
 /// What the server shares for pairing.
@@ -139,13 +144,21 @@ impl Hub {
                 };
                 let _ = self.bridge.send(&ToBridge::Keys { x25519, p256 });
                 self.publish().await;
+                // A check asked for while it was starting (Phone just turned on).
+                let waiting = !self.inner.lock().unwrap().serve_waiting.is_empty();
+                if waiting && !self.bridge.send(&ToBridge::ServeCheck) {
+                    self.serve_answer(ServeState::Off, None, None);
+                }
             }
             BridgeEvent::Stopped => {
                 let id = self.inner.lock().unwrap().offer.as_ref().map(|o| o.id.clone());
                 if let Some(id) = id {
                     self.end_offer(&id, PairEnd::Failed);
                 }
+                // A check in flight has no bridge to answer it: Phone is off (or paused).
+                self.serve_answer(ServeState::Off, None, None);
             }
+            BridgeEvent::Said(FromBridge::Serve { serve, port, moved_from }) => self.serve_answer(serve, Some(port), moved_from),
             BridgeEvent::Said(FromBridge::KeysMade { x25519, p256 }) => {
                 let _ = self
                     .store
@@ -345,11 +358,42 @@ impl Hub {
         });
     }
 
+    /// `phone_serve`: the Tailscale check, run by the bridge now (read-only). With no bridge, `off`
+    /// at once. A check asked for while one runs waits for that one's answer.
+    pub fn serve_check(&self, b: &Arc<Backlog>) {
+        if !self.bridge.is_on() {
+            b.send(ServerMsg::PhoneServe { serve: ServeState::Off, port: None, moved_from: None });
+            return;
+        }
+        let first = {
+            let mut i = self.inner.lock().unwrap();
+            i.serve_waiting.retain(|w| w.strong_count() > 0);
+            let first = i.serve_waiting.is_empty();
+            if !i.serve_waiting.iter().any(|w| same(w, b)) {
+                i.serve_waiting.push(Arc::downgrade(b));
+            }
+            first
+        };
+        // Phone was just turned on and the bridge isn't up yet: its start asks (`Started`).
+        if first && self.bridge.running() && !self.bridge.send(&ToBridge::ServeCheck) {
+            self.serve_answer(ServeState::Off, None, None);
+        }
+    }
+
+    /// The check's answer, to every connection waiting for it.
+    fn serve_answer(&self, serve: ServeState, port: Option<u16>, moved_from: Option<u16>) {
+        let waiting: Vec<_> = std::mem::take(&mut self.inner.lock().unwrap().serve_waiting).iter().filter_map(Weak::upgrade).collect();
+        for b in waiting {
+            b.send(ServerMsg::PhoneServe { serve: serve.clone(), port, moved_from });
+        }
+    }
+
     /// A connection ended: its watch goes, and its offer.
     pub fn forget(&self, b: &Arc<Backlog>) {
         let offer = {
             let mut i = self.inner.lock().unwrap();
             i.watchers.retain(|w| w.strong_count() > 0 && !same(w, b));
+            i.serve_waiting.retain(|w| w.strong_count() > 0 && !same(w, b));
             i.offer.as_ref().filter(|o| same(&o.owner, b) || o.owner.strong_count() == 0).map(|o| o.id.clone())
         };
         if let Some(id) = offer {

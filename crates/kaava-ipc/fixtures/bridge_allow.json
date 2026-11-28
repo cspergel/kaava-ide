@@ -112,6 +112,7 @@
     { "rule": "refused",  "json": {"type": "pair_confirm", "offer_id": "po-1", "name": "iPhone"} },
     { "rule": "refused",  "json": {"type": "pair_cancel", "offer_id": "po-1"} },
     { "rule": "refused",  "json": {"type": "phone_revoke", "device_id": "ph-1"} },
-    { "rule": "refused",  "json": {"type": "phone_unpair_all"} }
+    { "rule": "refused",  "json": {"type": "phone_unpair_all"} },
+    { "rule": "refused",  "json": {"type": "phone_serve"} }
   ]
 }

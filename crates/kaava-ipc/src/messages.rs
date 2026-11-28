@@ -865,6 +865,11 @@ pub enum ClientMsg {
     /// Optional: removes every device and makes new PC keys, so every QR and pairing made before is
     /// void. Answered by `phone_devices`.
     PhoneUnpairAll,
+    // ---- The Tailscale transport (the same plan, Task 7; FEATURE_PHONE_SERVE; phone_serve.rs) ----
+    /// Optional ([`crate::FEATURE_PHONE_SERVE`]): checks Tailscale Serve now, read-only (Customize →
+    /// Phone opened, or its Check again; never on a timer). Answered by [`ServerMsg::PhoneServe`].
+    /// The desktop's alone (refused for the bridge).
+    PhoneServe,
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -1433,5 +1438,16 @@ pub enum ServerMsg {
         reason: crate::phone_pair::PairRefusal,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         offer_id: Option<String>,
+    },
+    // ---- The Tailscale transport (FEATURE_PHONE_SERVE; crates/kaava-ipc/src/phone_serve.rs) ----
+    /// After [`ClientMsg::PhoneServe`]: what the check found. `port`, the bridge's loopback port
+    /// (none while Phone is off); `moved_from`, the port it had before, when that was taken and the
+    /// bridge chose another (Serve must be pointed at the new one).
+    PhoneServe {
+        serve: crate::phone_serve::ServeState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moved_from: Option<u16>,
     },
 }

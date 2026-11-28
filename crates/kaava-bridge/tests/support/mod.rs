@@ -45,9 +45,15 @@ pub struct Bridge {
 impl Bridge {
     /// Starts the bridge on `state`, and waits for its `bridge.json`.
     pub async fn start(state: &Path) -> Bridge {
+        Self::start_with(state, &[]).await
+    }
+
+    /// As [`Self::start`], with variables added to its environment (the Tailscale stand-in's).
+    pub async fn start_with(state: &Path, env: &[(String, String)]) -> Bridge {
         let _ = std::fs::remove_file(state.join(kaava_bridge::BRIDGE_FILE));
         let mut child = tokio::process::Command::new(BRIDGE)
             .args(["--state", &state.to_string_lossy()])
+            .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -65,6 +71,17 @@ impl Bridge {
             }
             assert!(Instant::now() < end, "no bridge.json in time");
             tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// Stops it as the supervisor does (its stdin closes), and waits for it to exit; killed by its
+    /// own handle if it hasn't within [`T`].
+    pub async fn stop(self) {
+        let Bridge { mut child, stdin, .. } = self;
+        drop(stdin);
+        if tokio::time::timeout(T, child.wait()).await.is_err() {
+            let _ = child.kill().await;
+            panic!("the bridge outlived its stdin");
         }
     }
 

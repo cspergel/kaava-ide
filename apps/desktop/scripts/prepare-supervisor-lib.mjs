@@ -98,6 +98,28 @@ export function commandBuildArgs(name, release) {
 }
 
 /**
+ * Where the phone app (apps/phone) is built before it is built into kaava-bridge (the phone
+ * companion plan, Task 7: the bridge serves the app itself through Tailscale Serve):
+ * `<target>/kaava-phone-web`, beside cargo's own output, never in the repo.
+ */
+export function phoneWebDir(root, env) {
+  return path.win32.join(targetDir(root, env), 'kaava-phone-web');
+}
+
+/** The node arguments that build the phone app into `out` with its own vite (`viteBin`), run in apps/phone. */
+export function phoneBuildArgs(viteBin, out) {
+  return [viteBin, 'build', '--outDir', out, '--emptyOutDir', '--logLevel', 'warn'];
+}
+
+/**
+ * The environment a side command is built with: kaava-bridge gets KAAVA_PHONE_WEB (its build.rs
+ * embeds every file there; without it, a placeholder page), the others the environment as it is.
+ */
+export function commandEnv(name, env, webDir) {
+  return name === 'kaava-bridge' && webDir ? { ...env, KAAVA_PHONE_WEB: webDir } : env;
+}
+
+/**
  * Copies each of `names` (INSTALLED unless given) from `fromDir` to `toDir`, skipping a file already there byte for byte
  * (a running supervisor locks its exe, and its sessions their OpenConsole.exe: an install with
  * nothing new succeeds while they run). A file that differs is removed, then copied: replaced, not

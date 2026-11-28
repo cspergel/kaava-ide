@@ -48,12 +48,17 @@ impl Drop for Supervisor {
 }
 
 async fn supervisor(state: &Path) -> Supervisor {
+    supervisor_with(state, Vec::new()).await
+}
+
+/// As [`supervisor`], with variables added to the bridge's environment (the Tailscale stand-in's).
+async fn supervisor_with(state: &Path, env: Vec<(String, String)>) -> Supervisor {
     let store = Arc::new(Store::open(state).unwrap());
     let manager = Arc::new(SessionManager::new(1 << 20).with_store(Arc::clone(&store)).unwrap());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let shutdown = Arc::new(Notify::new());
-    let config = ServerConfig { bridge: Some(BridgeConfig { exe: support::BRIDGE.into(), state_dir: state.to_path_buf() }), ..ServerConfig::default() };
+    let config = ServerConfig { bridge: Some(BridgeConfig { exe: support::BRIDGE.into(), state_dir: state.to_path_buf(), env }), ..ServerConfig::default() };
     tokio::spawn(serve_with(listener, TOKEN.into(), Arc::clone(&manager), Arc::clone(&shutdown), config));
     let pid = std::process::id();
     kaava_ipc::endpoint::write(state, &Endpoint { port, token: TOKEN.into(), pid, started: kaava_ipc::endpoint::process_started(pid).unwrap() }).unwrap();
@@ -274,5 +279,80 @@ async fn the_offer_belongs_to_its_desktop_closing_it_cancels_and_the_role_is_ref
     tokio::time::sleep(Duration::from_millis(500)).await;
     let key = PhoneKey::new(Suite::X25519);
     assert!(pair(port, &key, Mode::Code, code.as_bytes(), "x").await.is_err(), "an offer outlived its desktop");
+    drop(s);
+}
+
+/// The Tailscale check through the supervisor (Task 7): off while Phone is off; on, the bridge runs
+/// it (read-only, through a stand-in `tailscale`) and every desktop that asked gets the answer, from
+/// one run; the bridge's role may not ask.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_serve_check_goes_through_the_supervisor_to_the_bridge_and_back_only_while_phone_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = tempfile::tempdir().unwrap();
+    let fixture: serde_json::Value = serde_json::from_str(include_str!("../fixtures/tailscale.json")).unwrap();
+    std::fs::write(fake.path().join("status.json"), fixture["status_running"].to_string()).unwrap();
+    std::fs::write(fake.path().join("serve.json"), fixture["serve_empty"].to_string()).unwrap();
+    // A slow Serve read, so two desktops' asks meet one run.
+    std::fs::write(fake.path().join("sleep_ms"), "1000").unwrap();
+    let env = vec![
+        ("KAAVA_TEST".into(), "1".into()),
+        ("KAAVA_TAILSCALE".into(), env!("CARGO_BIN_EXE_kaava-test-fake-tailscale").into()),
+        ("KAAVA_FAKE_TS".into(), fake.path().to_string_lossy().into_owned()),
+    ];
+    let s = supervisor_with(dir.path(), env).await;
+    let mut desk = Desktop::connect(s.port).await;
+    let serve = |m: &ServerMsg| matches!(m, ServerMsg::PhoneServe { .. });
+    desk.send(&ClientMsg::PhoneServe).await;
+    assert_eq!(desk.expect(serve).await, ServerMsg::PhoneServe { serve: kaava_ipc::ServeState::Off, port: None, moved_from: None });
+    let calls = || std::fs::read_to_string(fake.path().join("calls.log")).unwrap_or_default();
+    assert_eq!(calls(), "", "a check ran with Phone off");
+
+    // Asked right as Phone turns on (Customize does): answered once the bridge is up, not `off`.
+    let _ = std::fs::remove_file(dir.path().join(kaava_bridge::BRIDGE_FILE));
+    desk.send(&ClientMsg::SetSetting { key: "phone".into(), value: "on".into() }).await;
+    desk.send(&ClientMsg::PhoneServe).await;
+    let port = bridge_port(dir.path()).await;
+    let mut other = Desktop::connect(s.port).await;
+    other.send(&ClientMsg::PhoneServe).await;
+    let want = ServerMsg::PhoneServe {
+        serve: kaava_ipc::ServeState::NotSetUp { host: "pc.example-tailnet.ts.net".into(), command: format!("tailscale serve --bg {port}"), serving: None, https: true },
+        port: Some(port),
+        moved_from: None,
+    };
+    assert_eq!(desk.expect(serve).await, want);
+    assert_eq!(other.expect(serve).await, want);
+    assert_eq!(calls(), "status --json\nserve status --json\n", "one run, read-only, for both");
+
+    // The bridge's role may not ask.
+    let (mut b, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}", s.port)).await.unwrap();
+    b.send(Message::Text(serde_json::to_string(&ClientMsg::Hello { token: TOKEN.into(), role: Some(kaava_ipc::Role::Bridge) }).unwrap().into())).await.unwrap();
+    b.send(Message::Text(serde_json::to_string(&ClientMsg::PhoneServe).unwrap().into())).await.unwrap();
+    let end = tokio::time::Instant::now() + T;
+    loop {
+        match tokio::time::timeout_at(end, b.next()).await.expect("answered in time") {
+            Some(Ok(Message::Text(t))) => match serde_json::from_str::<ServerMsg>(t.as_str()).unwrap() {
+                ServerMsg::Welcome { .. } => {}
+                ServerMsg::Error { message } => {
+                    assert_eq!(message, kaava_ipc::NOT_ALLOWED_FOR_ROLE);
+                    break;
+                }
+                other => panic!("the role was answered {other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(calls().lines().count(), 2, "the role's ask ran a check");
+
+    // Off again: the bridge stops, and the check is off.
+    desk.send(&ClientMsg::SetSetting { key: "phone".into(), value: "off".into() }).await;
+    let end = Instant::now() + T;
+    loop {
+        desk.send(&ClientMsg::PhoneServe).await;
+        if let ServerMsg::PhoneServe { serve: kaava_ipc::ServeState::Off, .. } = desk.expect(serve).await {
+            break;
+        }
+        assert!(Instant::now() < end, "Phone off still checked");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     drop(s);
 }

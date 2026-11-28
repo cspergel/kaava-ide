@@ -624,6 +624,77 @@ The rest is the supervisor's own `ClientMsg` and `ServerMsg` JSON, so `apps/phon
 **Files:** `kaava-bridge/src/serve.rs` (the loopback HTTPS-behind-Serve listener, the PWA's files, a strict CSP), `tailscale.rs` (the read-only `tailscale serve status --json` check, and the command text for Copy, or Run it on the user's click); Customize → Phone's transport row.
 **Tests:** binds 127.0.0.1 only (a test that lists the sockets); the command text exact; Run only on the click; "Serve isn't set up" when the check fails. **0.75 h.**
 
+#### Task 7 as built (2026-11-27, lane `phone-tailscale`)
+
+- **Changed from the plan: no Run it for me.** The user's rule for this lane: Kaava never runs a command that changes Tailscale, only reads. It shows the one command, with **Copy**. Question 3's "or running it only on your click" is dropped.
+- **The fixed port** (`kaava-bridge/src/port.rs`):
+  - The first start picks a free port at random in 20000–44999 (below Windows' dynamic range; 32 tries, then one from the OS) and saves it in `bridge-serve.json` in the state folder. Every later start binds the same port.
+  - A saved port that is taken (3 tries, 150 ms apart) is replaced by a new one, which is saved. The old one is kept as `moved_from`, so the check says "Port 40000 was taken, so Kaava now uses 41234: point Serve at it again." It is cleared once the check finds Serve ready on the new port, and kept across restarts until then.
+  - `--port` still overrides it for tests and saves nothing. 127.0.0.1 only, as before; `bridge.json` is unchanged.
+- **The check** (`kaava-bridge/src/tailscale.rs`; `kaava-ipc/src/phone_serve.rs`, `FEATURE_PHONE_SERVE`, listed with pairing):
+  - It runs exactly two commands, with fixed argvs: `tailscale status --json` and, only if Tailscale is connected with a `ts.net` name, `tailscale serve status --json`. Both are read-only status commands (tailscale.com/kb/1080/cli, tailscale.com/kb/1242/tailscale-serve). The fields read are those of `ipnstate.Status` (`BackendState`, `Self.DNSName` with its trailing dot, `CertDomains`) and `ipn.ServeConfig` (`TCP["443"].HTTPS`, `Web["<name>:443"].Handlers["/"].Proxy`, and `Foreground`).
+  - Each command is bounded at 5 s, killed by its handle after that, with no window and no stdin. One check runs at a time: an ask that comes while one runs gets that one's answer.
+  - **Ready** needs `https://<name>/` proxied to `http://127.0.0.1:<port>` (or `localhost`), the bridge's own port exactly.
+  - Where `tailscale` is found: `tailscale.exe` on `PATH`, else `%ProgramFiles%\Tailscale\`. A test names a stand-in with `KAAVA_TAILSCALE`, read only with `KAAVA_TEST=1`. With `KAAVA_TEST=1` and no stand-in named, Tailscale is "not installed", so no test can run the real one.
+  - It runs **only when asked**: the desktop sends `phone_serve` when Customize → Phone opens with Phone on, when Phone is turned on, and on **Check again**. There is no timer, nothing runs at the bridge's start, and a phone can't trigger it. The supervisor (`phone_pair.rs` `serve_check`) asks the bridge over its pipe (`serve_check` → `serve`) and answers every desktop waiting. With Phone off the answer is `off` and nothing runs. An ask that comes while the bridge is starting is sent once it is up.
+  - **`phone_serve` is refused for the bridge's role** (`bridge::rule`: 113 variants, 23 taken, 90 refused).
+  - The states and their words (Customize → Phone):
+    - `not_installed`: "Tailscale not installed", with a **tailscale.com/download** button that opens the page in the browser (`actions.openUrl`; nothing is downloaded);
+    - `not_running {backend?}`: Tailscale isn't connected, or its service didn't answer;
+    - `no_name`: no MagicDNS name;
+    - `not_set_up {host, command, serving?, https}`: "Serve not set up: run this once in a terminal on this PC, then Check again", then the command, `tailscale serve --bg <port>` (the docs' own form), with **Copy**. It also says what Serve sends there now, and that Tailscale may ask to turn on HTTPS certificates;
+    - `ready {url, foreground}`: "Ready at https://<pc>.<tailnet>.ts.net";
+    - `failed {timeout | exit | unreadable}`.
+- **Pairing fills in the address:** once the check says ready, the QR's address is the Ready URL, shown with **Another address…**, which brings back the typed field (the fallback; remembered as before).
+- **The bridge's origin rules** (`serve.rs`):
+  - A request's `Host` must be `127.0.0.1:<port>` or `localhost:<port>`, or the PC's own `ts.net` name (optionally with `:443`) as the last check read it. The name is saved with the port, so it is let in after a restart without a check. Any other host gets 403, the page included, so a name that resolves to 127.0.0.1 (DNS rebinding) reaches nothing.
+  - A page's `Origin` must equal that host, `https` for the `ts.net` name and `http` for loopback.
+  - Tailscale Serve keeps the incoming `Host` for a TCP backend (`ipn/ipnlocal/serve.go`: `r.Out.Host = r.In.Host`), so the browser's `Origin` and the `Host` the bridge sees agree.
+  - The CSP header is now the phone app's own policy (`apps/phone/vite.config.ts`, held to it by a test) plus `frame-ancestors 'none'`: `default-src 'none'`, with no `unsafe-inline` left.
+- **The phone app is built into the bridge** (`kaava-bridge/build.rs`):
+  - `prepare-supervisor.mjs` builds `apps/phone` with its own vite into `<target>/kaava-phone-web` and builds the bridge with `KAAVA_PHONE_WEB` naming that folder. Every file in it is embedded with `include_bytes!`, and any file type outside a short list fails the build.
+  - Without the variable (`cargo build` or `cargo test`), only a placeholder page is embedded, which says so. If `apps/phone` has no `node_modules`, the script says so and builds the placeholder.
+  - Files are served at their exact paths only, with their types, the CSP, `nosniff`, `no-referrer` and `no-cache`.
+- **Tests:**
+  - **`kaava-bridge/tests/serve_e2e.rs`**: the real bridge binary and the stand-in `kaava-test-fake-tailscale` (`tests/helpers/fake_tailscale.rs`), which prints `fixtures/tailscale.json`'s documented shapes and logs every argv. It checks:
+    - no command at start or while idle (1.5 s each), and only the two read-only argvs after asks;
+    - the exact command for the bridge's port, Ready, and one port off (the boundary) not Ready;
+    - the `ts.net` name refused before a check, then let in for the page and a WebSocket upgrade (101). Six other hosts or origins get 403, including `http://` for the name, a look-alike name and another PC's name;
+    - after a restart, the same port and the name still let in, with no check run;
+    - a taken port picked again with `moved_from` named, kept after a restart, and cleared at Ready;
+    - not installed, not connected (Serve never read), the service down, and a 20 s hang cut off at 5 s.
+  - **`pairing_e2e.rs`**: the check through the real supervisor:
+    - `off` with nothing run;
+    - asked right as Phone turns on, and answered once the bridge is up;
+    - two desktops answered by one run;
+    - the role refused.
+  - **Unit tests:** `tailscale.rs` (every fixture state; `null`, `{}` and blank all mean nothing served; the proxy-target boundary), `port.rs`, `serve.rs` (hosts, origins, the CSP against the app's, exact paths) and `phone_serve.rs` (the `ts.net` name rule).
+  - **Contract and source tests:**
+    - `kaava-ipc/tests/phone_serve_contract.rs` and `fixtures/serve_msgs.json`;
+    - `bridge_contract.rs` and `bridge_role.rs` at 113 variants;
+    - `bridge_source.rs`: only `tailscale.rs` starts a process, its argv comes only from `Read`, and the two argvs are unchanged.
+  - **The desktop:**
+    - `ui/Phone.test.tsx`: every fixture state read and look-alikes refused; asked on open and on Check again, never in 30 fake minutes; each state's words; Copy copies the exact command and sends nothing; the download link opens only on its click; Ready fills in the QR with the typed fallback; not asked with Phone off or by an older supervisor;
+    - `prepare-supervisor.test.mjs`: the app's build folder and `KAAVA_PHONE_WEB`.
+  - The headless phone, `apps/phone/e2e/pairing.py`, still passes against the bridge with the app built in and the new origin rules.
+- **Sizes:**
+  - the desktop's main JS is 183.13 KB (of 190). The `Phone` chunk went from 4.30 to 4.70 KB, and the Tailscale row is its own chunk, `PhoneServe`, at 1.71 KB (of 6 each; with the row inside it, `Phone` was 5.71);
+  - the phone app is unchanged (first screen 39.11 KB of 60);
+  - the bridge's release binary (`cargo build --release`, the PC shared with other lanes) is 5 677 568 bytes with the placeholder and 5 826 560 with the phone app built in (+148 992). It gains no crate, only tokio's `process` feature, already in the lock.
+- **Mutants** (16, each made by hand, run against its tests, then restored; all caught. One survived the first round, "the desktop polls every 5 s", because the test faked its timers after the panel had set its own; the test now fakes them first):
+  - a mutating command run instead of `serve status`, or beside the reads (`serve --bg`);
+  - the wrong port served (any proxy port taken), or the wrong port in the command;
+  - a non-`ts.net` origin accepted, another `*.ts.net` host accepted, `http` accepted for the name, or a look-alike name taken as the PC's;
+  - the port changing across a restart, or the move forgotten at a restart;
+  - a background poll in the bridge, or in the desktop;
+  - the role allowed to check;
+  - a check asked while the bridge starts answered `off`;
+  - the CSP loosened;
+  - the QR address not filled in when ready.
+- **Not built:**
+  - a notice outside Customize when the port moved (the check says it when the panel opens);
+  - Tailscale Services (`serve get-config --all`) and Funnel, which are not used.
+
 #### Task 8: The PWA's views
 **Files:** `apps/phone/` (Vite, Preact, the service worker, the manifest), the shared folder for `status.ts`, `collisions.ts`, `collisionWords.ts`, the Peek renderer and the card's model; the workspace, session, review, collision and quota views; the offline view.
 **Tests:** the views over the desktop's fixtures; the same states and chips as the desktop's (PH8's parity); "as of 14:02" with the PC asleep or unreachable; Peek stopped in the background; PH11's size. **2 h.**

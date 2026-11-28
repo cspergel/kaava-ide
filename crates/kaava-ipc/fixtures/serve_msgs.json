@@ -1,0 +1,29 @@
+{
+  "about": "The Tailscale transport's check (crates/kaava-ipc/src/phone_serve.rs; the phone companion plan, Task 7): the desktop's ask, the supervisor's answer in each state, and the supervisor's pipe to the bridge. tests/phone_serve_contract.rs round-trips each; apps/desktop/src/ui/Phone.test.tsx reads the server ones. Synthetic names.",
+  "client": [
+    { "name": "phone_serve", "json": { "type": "phone_serve" } }
+  ],
+  "server": [
+    { "name": "off", "json": { "type": "phone_serve", "serve": { "state": "off" } } },
+    { "name": "not_installed", "json": { "type": "phone_serve", "serve": { "state": "not_installed" }, "port": 41234 } },
+    { "name": "not_running", "json": { "type": "phone_serve", "serve": { "state": "not_running", "backend": "NeedsLogin" }, "port": 41234 } },
+    { "name": "not_running_no_service", "json": { "type": "phone_serve", "serve": { "state": "not_running" }, "port": 41234 } },
+    { "name": "no_name", "json": { "type": "phone_serve", "serve": { "state": "no_name", "name": "pc" }, "port": 41234 } },
+    { "name": "not_set_up", "json": { "type": "phone_serve", "serve": { "state": "not_set_up", "host": "pc.example-tailnet.ts.net", "command": "tailscale serve --bg 41234", "https": true }, "port": 41234 } },
+    { "name": "not_set_up_moved", "json": { "type": "phone_serve", "serve": { "state": "not_set_up", "host": "pc.example-tailnet.ts.net", "command": "tailscale serve --bg 41234", "serving": "http://127.0.0.1:40000", "https": false }, "port": 41234, "moved_from": 40000 } },
+    { "name": "ready", "json": { "type": "phone_serve", "serve": { "state": "ready", "url": "https://pc.example-tailnet.ts.net", "foreground": false }, "port": 41234 } },
+    { "name": "ready_foreground", "json": { "type": "phone_serve", "serve": { "state": "ready", "url": "https://pc.example-tailnet.ts.net", "foreground": true }, "port": 41234 } },
+    { "name": "failed", "json": { "type": "phone_serve", "serve": { "state": "failed", "reason": "timeout" }, "port": 41234 } }
+  ],
+  "control": [
+    { "name": "serve_check", "to_bridge": true, "json": { "t": "serve_check" } },
+    { "name": "serve", "to_bridge": false, "json": { "t": "serve", "serve": { "state": "ready", "url": "https://pc.example-tailnet.ts.net", "foreground": false }, "port": 41234 } },
+    { "name": "serve_moved", "to_bridge": false, "json": { "t": "serve", "serve": { "state": "failed", "reason": "unreadable" }, "port": 41234, "moved_from": 40000 } }
+  ],
+  "strict": [
+    { "type": "phone_serve", "serve": { "state": "maybe" } },
+    { "type": "phone_serve", "serve": { "state": "failed", "reason": "later" } },
+    { "type": "phone_serve", "serve": { "state": "ready" } },
+    { "type": "phone_serve" }
+  ]
+}

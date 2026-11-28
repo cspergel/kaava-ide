@@ -1936,6 +1936,7 @@ function onServer(m: ServerMsg): void {
       pushLink.on = features.includes('push');
       phoneStartLink.on = features.includes(FEATURE_PHONE_START);
       phoneStartLink.pairOn = features.includes('phone_pair');
+      phoneStartLink.serveOn = features.includes('phone_serve');
       store.isolation.value = features.includes(FEATURE_WORKTREE);
       store.conversationsOk.value = features.includes(FEATURE_CONVERSATIONS);
       reviewFeatures();
@@ -2482,6 +2483,7 @@ const actions: Actions = {
     suggestLowerEffort(store.composer, id);
   },
   copyText: (text) => void navigator.clipboard.writeText(text).catch((err: unknown) => console.warn('could not copy', err)),
+  openUrl: (url) => void openUrl(url).catch((err: unknown) => console.warn('could not open the link', err)),
   askForChanges: (id, resume) => {
     // Never a shell: the card offers it on agent tabs only, and the composer's own checks (MC2) hold.
     if (store.review.ask.peek() && tabs.get(id)?.view.info.program === 'claude') openComposer?.(id, resume);

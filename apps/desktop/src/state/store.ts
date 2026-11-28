@@ -229,6 +229,8 @@ export interface Actions {
   lowerEffort?(session: SessionId): void;
   /** Puts `text` on the clipboard, exactly. */
   copyText?(text: string): void;
+  /** Opens an https link in the default browser (a fixed one Kaava shows, such as Tailscale's download page). */
+  openUrl?(url: string): void;
 }
 
 /** The review cards' state (main.ts writes it; the rail and the card's chunk read it). */

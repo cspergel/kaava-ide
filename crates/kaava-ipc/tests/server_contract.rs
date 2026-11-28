@@ -276,6 +276,11 @@ fn server_messages_match_shared_fixture_in_both_directions() {
     for e in pairing["server"].as_array().unwrap() {
         covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
     }
+    // So has the Tailscale check's (tests/phone_serve_contract.rs).
+    let serve: Value = serde_json::from_str(include_str!("../fixtures/serve_msgs.json")).unwrap();
+    for e in serve["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
     // So have the conversation picker's (tests/conversations_contract.rs).
     let conversations: Value = serde_json::from_str(include_str!("../fixtures/conversations_msgs.json")).unwrap();
     for e in conversations["server"].as_array().unwrap() {

@@ -22,3 +22,6 @@
 .phone .ph-device { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-3); padding: var(--k-space-2) var(--k-space-5); }
 .phone .ph-device .lbl { flex: 1 1 auto; color: var(--k-text-primary); }
 .phone .ph-device .hint { font-size: var(--k-fs-xs); color: var(--k-text-muted); }
+.phone .ph-cmd { display: flex; align-items: center; gap: var(--k-space-3); padding: var(--k-space-2) var(--k-space-5); }
+.phone .ph-cmd code { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-family: var(--k-font-mono); color: var(--k-text-primary); user-select: all; }
+.phone .ph-row code { font-family: var(--k-font-mono); overflow-wrap: anywhere; color: var(--k-text-primary); }

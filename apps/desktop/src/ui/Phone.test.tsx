@@ -8,11 +8,13 @@
 // is not taken.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/pair_msgs.json';
+import serveFixtures from '../../../../crates/kaava-ipc/fixtures/serve_msgs.json';
 import { mount } from '../testing/render';
 import { world } from '../testing/status-world';
 import { phoneStartLink } from '../phoneStart';
 import { Overlays } from './mount';
 import { originOk, pairUrl, parsePairMsg, phonePair, take } from './phonePair';
+import { parseServeMsg, takeServe } from './PhoneServe';
 import { qrPath } from './phoneQr';
 
 const fx = (name: string): Record<string, unknown> => fixtures.server.find((e) => e.name === name)!.json as Record<string, unknown>;
@@ -22,18 +24,20 @@ let unmounts: (() => void)[] = [];
 afterEach(() => {
   for (const u of unmounts) u();
   unmounts = [];
-  Object.assign(phoneStartLink, { on: false, pairOn: false, send: null, raw: null, take: null });
+  Object.assign(phoneStartLink, { on: false, pairOn: false, serveOn: false, send: null, raw: null, take: null });
   phoneStartLink.phoneOn.value = false;
   phonePair.step.value = null;
   phonePair.devices.value = null;
+  phonePair.serve.value = null;
   localStorage.clear();
+  vi.useRealTimers();
 });
 
-async function open(phoneOn = true) {
+async function open(phoneOn = true, serveOn = false) {
   const w = world({ App: [1] });
   const raw = vi.fn();
   const set = vi.fn();
-  Object.assign(phoneStartLink, { pairOn: true, raw, send: set });
+  Object.assign(phoneStartLink, { pairOn: true, serveOn, raw, send: set });
   phoneStartLink.phoneOn.value = phoneOn;
   const m = mount(<Overlays store={w.store} actions={w.actions} />);
   unmounts.push(m.unmount);
@@ -140,5 +144,97 @@ describe('Customize → Phone', () => {
     await vi.waitFor(() => p.q('[data-unpair-all-confirm]') ?? Promise.reject(new Error('no confirm')));
     p.q<HTMLButtonElement>('[data-unpair-all-confirm]')!.click();
     expect(p.raw).toHaveBeenLastCalledWith({ type: 'phone_unpair_all' });
+  });
+});
+
+// ---- Tailscale (Task 7): the read-only Serve check, in words, with the command to copy ----
+const serveFx = (name: string): string => JSON.stringify(serveFixtures.server.find((e) => e.name === name)!.json);
+const PC_URL = 'https://pc.example-tailnet.ts.net';
+
+describe('the Tailscale check', () => {
+  it('reads every state of the fixture and refuses what does not check', () => {
+    for (const e of serveFixtures.server) expect([e.name, parseServeMsg(JSON.stringify(e.json))?.serve.state]).toEqual([e.name, e.json.serve.state]);
+    for (const bad of serveFixtures.strict) expect(parseServeMsg(JSON.stringify(bad))).toBeNull();
+    const ready = serveFixtures.server.find((e) => e.name === 'ready')!.json;
+    // Not a ts.net name, not https, or a command that is not the one: not taken.
+    for (const url of ['https://evil.example', 'http://pc.example-tailnet.ts.net', 'https://pc.example-tailnet.ts.net.evil.example', 'https://pc.ts.net'])
+      expect(parseServeMsg(JSON.stringify({ ...ready, serve: { ...ready.serve, url } })), url).toBeNull();
+    const notSetUp = serveFixtures.server.find((e) => e.name === 'not_set_up')!.json;
+    for (const command of ['tailscale serve reset', 'tailscale serve --bg 41234; calc', 'tailscale up'])
+      expect(parseServeMsg(JSON.stringify({ ...notSetUp, serve: { ...notSetUp.serve, command } })), command).toBeNull();
+  });
+
+  it('is asked for on open and on Check again only, never on a timer', async () => {
+    // Every interval and timeout the panel sets from here on is a fake one, run below for 30 minutes
+    // (vi.waitFor keeps real ones of its own).
+    vi.useFakeTimers({ toFake: ['setInterval', 'setTimeout'] });
+    const p = await open(true, true);
+    // Asked once the row's chunk is in (its answer is read only then).
+    await vi.waitFor(() => (vi.advanceTimersByTime(20), p.q('[data-serve="checking"]') ?? Promise.reject(new Error('no row'))));
+    expect(p.q('[data-serve="checking"]')!.textContent).toContain('Checking Tailscale');
+    expect(p.sent()).toEqual(['phone_devices', 'phone_serve']);
+    takeServe(serveFx('not_installed'));
+    await vi.waitFor(() => (vi.advanceTimersByTime(20), p.q('[data-serve="not_installed"]') ?? Promise.reject(new Error('not shown'))));
+    for (let i = 0; i < 30; i++) vi.advanceTimersByTime(60_000);
+    vi.useRealTimers();
+    expect(p.sent()).toEqual(['phone_devices', 'phone_serve']);
+    p.q<HTMLButtonElement>('[data-serve-check]')!.click();
+    expect(p.sent()).toEqual(['phone_devices', 'phone_serve', 'phone_serve']);
+  });
+
+  it('says not installed, with the download link opened only on its click', async () => {
+    const p = await open(true, true);
+    takeServe(serveFx('not_installed'));
+    await vi.waitFor(() => p.q('[data-serve="not_installed"]') ?? Promise.reject(new Error('not shown')));
+    expect(p.q('[data-serve] [role="status"]')!.textContent).toMatch(/^Tailscale not installed\./);
+    expect(p.w.actions.openUrl).not.toHaveBeenCalled();
+    p.q<HTMLButtonElement>('[data-serve-download]')!.click();
+    expect(p.w.actions.openUrl).toHaveBeenCalledWith('https://tailscale.com/download');
+    expect(p.q('[data-serve-command]')).toBeNull();
+  });
+
+  it('says Serve is not set up with the exact command and Copy, and names a moved port', async () => {
+    const p = await open(true, true);
+    takeServe(serveFx('not_set_up'));
+    await vi.waitFor(() => p.q('[data-serve-command]') ?? Promise.reject(new Error('no command')));
+    expect(p.q('[data-serve] [role="status"]')!.textContent).toMatch(/^Serve not set up: run this once/);
+    expect(p.q('[data-serve-command]')!.textContent).toBe('tailscale serve --bg 41234');
+    p.q<HTMLButtonElement>('[data-serve-copy]')!.click();
+    expect(p.w.actions.copyText).toHaveBeenCalledWith('tailscale serve --bg 41234');
+    // Copy is all: nothing is sent to run it.
+    expect(p.sent()).toEqual(['phone_devices', 'phone_serve']);
+    takeServe(serveFx('not_set_up_moved'));
+    await vi.waitFor(() => (p.root.textContent?.includes('Port 40000 was taken, so Kaava now uses 41234') ? true : Promise.reject(new Error('no move'))));
+    expect(p.root.textContent).toContain('to http://127.0.0.1:40000 now');
+    expect(p.root.textContent).toContain('HTTPS certificates');
+  });
+
+  it('once ready, fills in the QR address itself, with a typed one as the fallback', async () => {
+    const p = await open(true, true);
+    takeServe(serveFx('ready'));
+    await vi.waitFor(() => p.q('[data-serve="ready"]') ?? Promise.reject(new Error('not ready')));
+    expect(p.q('[data-serve] [role="status"]')!.textContent).toBe(`Ready at ${PC_URL}.`);
+    p.q<HTMLButtonElement>('[data-pair-start]')!.click();
+    take(JSON.stringify(fx('pair_offer')));
+    await vi.waitFor(() => p.q('svg.ph-qr path') ?? Promise.reject(new Error('no QR')), { timeout: 5000, interval: 5 });
+    expect(p.q('[data-pair-origin]')!.textContent).toBe(PC_URL);
+    expect(p.q('.ph-pair input[type="url"]')).toBeNull();
+    expect(p.q('svg.ph-qr path')!.getAttribute('d')).toBe(qrPath(`${PC_URL}/#pair=v1.${SECRET}.ts`).d);
+    // The fallback: another address, typed.
+    p.q<HTMLButtonElement>('[data-pair-manual]')!.click();
+    await vi.waitFor(() => p.q('.ph-pair input[type="url"]') ?? Promise.reject(new Error('no field')));
+    input(p.q<HTMLInputElement>('.ph-pair input[type="url"]')!, 'https://desk.tail1234.ts.net');
+    await vi.waitFor(() => (p.q('svg.ph-qr path')?.getAttribute('d') === qrPath(`https://desk.tail1234.ts.net/#pair=v1.${SECRET}.ts`).d ? true : Promise.reject(new Error('old QR'))), { timeout: 5000, interval: 5 });
+  });
+
+  it('is not asked for while Phone is off, nor by a supervisor without it', async () => {
+    const off = await open(false, true);
+    expect(off.sent()).toEqual(['phone_devices']);
+    expect(off.q('[data-serve]')).toBeNull();
+    for (const u of unmounts) u();
+    unmounts = [];
+    const old = await open(true, false);
+    expect(old.sent()).toEqual(['phone_devices']);
+    expect(old.q('[data-serve]')).toBeNull();
   });
 });

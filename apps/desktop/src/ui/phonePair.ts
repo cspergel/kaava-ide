@@ -7,6 +7,7 @@
 // The secret and the code live only in the `offer` step: any other step drops them, so they leave
 // the page with the sheet. Never logged.
 import { signal } from '@preact/signals';
+import type { Serve } from './PhoneServe';
 
 export type Suite = 'x25519' | 'p256';
 export interface Device {
@@ -127,11 +128,17 @@ export function endWords(reason: PairEnd | PairRefusal): string {
   }
 }
 
-/** The chunk's state: the devices, and the pairing sheet's step (null: closed). */
+/** The chunk's state: the devices, the pairing sheet's step (null: closed), and the last Tailscale check ('checking' while one runs). */
 export const phonePair = {
   devices: signal<Device[] | null>(null),
   step: signal<Step | null>(null),
+  serve: signal<Serve | 'checking' | null>(null),
 };
+
+/** The address the phone opens, once the check says Serve is ready. */
+export function readyUrl(s: Serve | 'checking' | null): string | null {
+  return s !== null && s !== 'checking' && s.serve.state === 'ready' ? s.serve.url : null;
+}
 
 /** Takes one message into the state; whether it was a pairing message. */
 export function take(raw: string): boolean {

@@ -2,7 +2,9 @@
 //! Task 5). A separate process the supervisor starts only while Phone is on (`bridge_host.rs` in
 //! the supervisor) and stops when it turns off: off is no process, no port, no thread.
 //!
-//! - [`serve`]: one port on 127.0.0.1 only: the PWA's files, and the phone's channel.
+//! - [`serve`]: one port on 127.0.0.1 only: the PWA's files, and the phone's channel; [`port`]
+//!   keeps that port the same across restarts (Tailscale Serve points at it).
+//! - [`tailscale`]: the read-only Tailscale Serve check, run only when the supervisor asks.
 //! - [`channel`]: the channel behind a trait: [`noise`]'s Noise, pairing with [`pair`]'s offers,
 //!   then each paired device's connection ([`devices`]: the keys and the device list, given by the
 //!   supervisor). The bridge's own tests can also use a plaintext channel that exists only in a
@@ -20,10 +22,12 @@ pub mod devices;
 pub mod noise;
 pub mod pair;
 pub mod phone;
+pub mod port;
 pub mod power;
 pub mod relay;
 pub mod serve;
 pub mod supervisor;
+pub mod tailscale;
 
 use std::path::PathBuf;
 
@@ -45,6 +49,8 @@ pub struct Config {
     pub transport: kaava_ipc::Transport,
     /// The power notices, to every phone.
     pub power: broadcast::Sender<Power>,
+    /// The loopback port, and the PC's `ts.net` name as the last Serve check read it.
+    pub serve: port::ServeInfo,
 }
 
 /// The file the bridge writes in the state folder once it listens: `{ "pid", "port" }`.

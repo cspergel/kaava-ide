@@ -76,7 +76,8 @@ impl Pc {
         (self.clock)()
     }
 
-    fn tell(&self, m: FromBridge) {
+    /// One line to the supervisor.
+    pub fn tell(&self, m: FromBridge) {
         let _ = self.events.send(m);
     }
 
@@ -150,6 +151,8 @@ impl Pc {
                 self.ended(end);
                 self.deadline.notify_one();
             }
+            // The Tailscale check runs beside the listener (main.rs), not here.
+            ToBridge::ServeCheck => {}
         }
     }
 

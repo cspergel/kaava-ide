@@ -8,6 +8,9 @@ import {
   buildArgs,
   builtExe,
   commandBuildArgs,
+  commandEnv,
+  phoneBuildArgs,
+  phoneWebDir,
   SIDE_COMMANDS,
   installSupervisor,
   STATUSLINE_INSTALLED,
@@ -108,6 +111,31 @@ describe('supervisorExe', () => {
     expect(supervisorExe(root, { CARGO_TARGET_DIR: 'D:\\scratch\\t' }, false)).toBe('D:\\scratch\\t\\debug\\kaava-supervisor.exe');
     expect(supervisorExe(root, { CARGO_TARGET_DIR: 'out' }, true)).toBe('C:\\repo\\out\\release\\kaava-supervisor.exe');
     expect(supervisorExe(root, { CARGO_TARGET_DIR: '' }, false)).toBe('C:\\repo\\target\\debug\\kaava-supervisor.exe');
+  });
+});
+
+describe('the phone app in the bridge (the phone companion plan, Task 7)', () => {
+  const root = 'C:\\repo';
+  it('is built beside cargo\'s output, never in the repo, and named to kaava-bridge alone', () => {
+    expect(phoneWebDir(root, {})).toBe('C:\\repo\\target\\kaava-phone-web');
+    expect(phoneWebDir(root, { CARGO_TARGET_DIR: 'D:\\t' })).toBe('D:\\t\\kaava-phone-web');
+    expect(phoneBuildArgs('C:\\repo\\apps\\phone\\node_modules\\vite\\bin\\vite.js', 'D:\\t\\kaava-phone-web')).toEqual([
+      'C:\\repo\\apps\\phone\\node_modules\\vite\\bin\\vite.js',
+      'build',
+      '--outDir',
+      'D:\\t\\kaava-phone-web',
+      '--emptyOutDir',
+      '--logLevel',
+      'warn',
+    ]);
+    expect(commandEnv('kaava-bridge', { A: '1' }, 'D:\\t\\kaava-phone-web')).toEqual({ A: '1', KAAVA_PHONE_WEB: 'D:\\t\\kaava-phone-web' });
+    expect(commandEnv('kaava-statusline', { A: '1' }, 'D:\\t\\kaava-phone-web')).toEqual({ A: '1' });
+    // Not built (no install yet): the bridge's placeholder, nothing named.
+    expect(commandEnv('kaava-bridge', { A: '1' }, null)).toEqual({ A: '1' });
+  });
+  it('is what the bridge\'s build.rs reads', () => {
+    const build = readFileSync(new URL('../../../crates/kaava-bridge/build.rs', import.meta.url), 'utf8');
+    expect(build).toContain('env::var_os("KAAVA_PHONE_WEB")');
   });
 });
 

@@ -1,5 +1,10 @@
 // Customize → Phone (the phone companion plan; a lazy chunk, loaded the first time it opens):
 // - **Phone**, the companion's switch (off by default): `kaava-bridge` runs only while it is on;
+// - **Tailscale** (Task 7): the read-only Serve check, in words ("Tailscale not installed", "Serve not
+//   set up: run …" with Copy, "Ready at https://<pc>.<tailnet>.ts.net"), asked for when the panel
+//   opens, when Phone turns on and on Check again, never on a timer. Kaava never runs a command that
+//   changes Tailscale: it shows the one to run. Once Serve is ready, the QR's address is filled in
+//   (a typed one stays as the fallback);
 // - **Pair a phone** (Task 6, §2.2, CP5): the QR (its own chunk) and the typed code, with the time
 //   left; then the six digits the phone shows too, the name, and **Pair** or **Cancel**. Nothing is
 //   paired before Pair. The secret and the code are shown only here, only while the offer lives;
@@ -9,16 +14,30 @@
 // - "Allow starting sessions from my phone" (start from phone), off by default.
 // The phone's bridge can't change any of this: the supervisor refuses these messages from its role.
 import type { JSX } from 'preact';
+import { signal } from '@preact/signals';
 import { useEffect, useState } from 'preact/hooks';
 import css from './phone.css?inline';
 import { adoptCss } from './adopt-css';
 import { Popover, type CloseReason } from './Popover';
 import type { Actions, Rect, Store } from '../state/store';
 import { PHONE_SETTING, PHONE_START_SETTING, phoneStartLink } from '../phoneStart';
-import { countdown, endWords, formatCode, formatSas, originOk, pairUrl, phonePair, take, type Device } from './phonePair';
+import { countdown, endWords, formatCode, formatSas, originOk, pairUrl, phonePair, readyUrl, take, type Device } from './phonePair';
 
 adoptCss('phone', css);
-phoneStartLink.take = take;
+/** The Tailscale row's chunk, once loaded (its messages are read only then: it is loaded before the first check is asked for). */
+let serveChunk: typeof import('./PhoneServe') | null = null;
+const serveLoaded = signal(false);
+phoneStartLink.take = (raw) => take(raw) || (serveChunk?.takeServe(raw) ?? false);
+
+/** Loads the Tailscale row's chunk, then asks for the check. */
+function loadServe(then: () => void): void {
+  if (serveChunk) return then();
+  void import('./PhoneServe').then((m) => {
+    serveChunk = m;
+    serveLoaded.value = true;
+    then();
+  });
+}
 
 /** The address the phone opens (Tailscale Serve's), remembered in this window only. */
 const ORIGIN_KEY = 'kaava.phone.origin';
@@ -45,18 +64,28 @@ export function setAllowed(on: boolean): void {
   phoneStartLink.send?.(PHONE_START_SETTING, on ? 'on' : 'off');
 }
 
-/** Turns Phone on or off: the bridge starts or stops. */
+/** Asks for the Tailscale check now (read-only; the bridge runs it). */
+export function checkServe(): void {
+  if (!phoneStartLink.serveOn) return;
+  phonePair.serve.value = 'checking';
+  loadServe(() => send({ type: 'phone_serve' }));
+}
+
+/** Turns Phone on or off: the bridge starts or stops. On, Tailscale is checked once it is up. */
 export function setPhone(on: boolean): void {
   phoneStartLink.phoneOn.value = on;
   phoneStartLink.send?.(PHONE_SETTING, on ? 'on' : 'off');
+  if (on) checkServe();
+  else phonePair.serve.value = null;
 }
 
-export function Phone({ anchor, onClose }: { store: Store; actions: Actions; anchor: Rect; onClose: (r: CloseReason) => void }): JSX.Element {
+export function Phone({ actions, anchor, onClose }: { store: Store; actions: Actions; anchor: Rect; onClose: (r: CloseReason) => void }): JSX.Element {
   const on = phoneStartLink.allowed.value;
   const phoneOn = phoneStartLink.phoneOn.value;
   const pair = phoneStartLink.pairOn;
   useEffect(() => {
     if (pair) send({ type: 'phone_devices' });
+    if (pair && phoneOn) checkServe();
     return () => {
       // The sheet's offer goes with it.
       const s = phonePair.step.peek();
@@ -74,7 +103,14 @@ export function Phone({ anchor, onClose }: { store: Store; actions: Actions; anc
             <span class="hint">{phoneOn ? 'On' : 'Off'}</span>
             <span class="mark">{phoneOn ? '✓' : ''}</span>
           </button>
-          {phoneOn ? <Pairing /> : <div class="menu-note">Off: nothing runs and nothing listens. Turn it on to pair a phone.</div>}
+          {phoneOn ? (
+            <>
+              {phoneStartLink.serveOn && serveLoaded.value && serveChunk ? <serveChunk.ServeRow actions={actions} onCheck={checkServe} /> : null}
+              <Pairing />
+            </>
+          ) : (
+            <div class="menu-note">Off: nothing runs and nothing listens. Turn it on to pair a phone.</div>
+          )}
           <Devices />
         </>
       ) : null}
@@ -135,7 +171,11 @@ function Pairing(): JSX.Element {
 }
 
 function Offer({ secret, code, offerId, left }: { secret: string; code: string; offerId: string; left: string }): JSX.Element {
-  const [origin, setOrigin] = useState(loadOrigin());
+  const ready = readyUrl(phonePair.serve.value);
+  const [typed, setTyped] = useState(loadOrigin());
+  const [manual, setManual] = useState(false);
+  // The address Serve is ready at, filled in; a typed one only as the fallback.
+  const origin = ready && !manual ? ready : typed;
   const [qr, setQr] = useState<{ size: number; d: string } | null>(null);
   const ok = originOk(origin);
   useEffect(() => {
@@ -148,26 +188,36 @@ function Offer({ secret, code, offerId, left }: { secret: string; code: string; 
   }, [ok, origin, secret]);
   return (
     <div class="ph-pair" data-pair-offer="">
-      <label class="ph-row">
-        <span>The address the phone opens</span>
-        <input
-          type="url"
-          value={origin}
-          placeholder="https://your-pc.your-tailnet.ts.net"
-          spellcheck={false}
-          onInput={(e) => {
-            setOrigin(e.currentTarget.value);
-            if (originOk(e.currentTarget.value)) saveOrigin(e.currentTarget.value);
-          }}
-        />
-      </label>
+      {ready && !manual ? (
+        <div class="ph-row">
+          <span>The phone opens</span>
+          <code data-pair-origin="">{ready}</code>
+          <button type="button" class="ph-cancel" data-pair-manual="" onClick={() => setManual(true)}>
+            Another address…
+          </button>
+        </div>
+      ) : (
+        <label class="ph-row">
+          <span>The address the phone opens</span>
+          <input
+            type="url"
+            value={typed}
+            placeholder="https://your-pc.your-tailnet.ts.net"
+            spellcheck={false}
+            onInput={(e) => {
+              setTyped(e.currentTarget.value);
+              if (originOk(e.currentTarget.value)) saveOrigin(e.currentTarget.value);
+            }}
+          />
+        </label>
+      )}
       {qr ? (
         <svg class="ph-qr" viewBox={`0 0 ${qr.size} ${qr.size}`} role="img" aria-label="The pairing QR: scan it with the phone's camera" shape-rendering="crispEdges">
           <rect width={qr.size} height={qr.size} fill="#fff" />
           <path d={qr.d} fill="#000" />
         </svg>
       ) : (
-        <div class="menu-note">{ok || !origin ? 'Type the address above for a QR, or type the code on the phone.' : 'An https address, with nothing after the host.'}</div>
+        <div class="menu-note">{ok || !origin ? 'Set up Tailscale Serve above (or type its address) for a QR, or type the code on the phone.' : 'An https address, with nothing after the host.'}</div>
       )}
       <div class="ph-code-row">
         <span class="ph-code-label">Or type on the phone</span>

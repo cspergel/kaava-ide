@@ -636,7 +636,8 @@ impl Bench {
                     | ServerMsg::PairOffer { .. }
                     | ServerMsg::PairPending { .. }
                     | ServerMsg::PairEnded { .. }
-                    | ServerMsg::PairRefused { .. } => {}
+                    | ServerMsg::PairRefused { .. }
+                    | ServerMsg::PhoneServe { .. } => {}
                 },
                 Message::Close(_) => bail!("the supervisor closed the connection"),
                 _ => {}

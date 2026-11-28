@@ -180,6 +180,9 @@ pub enum ToBridge {
     PairConfirm { offer_id: String, device: BridgeDevice },
     /// Cancel on the PC.
     PairCancel { offer_id: String },
+    /// Check Tailscale Serve now (Task 7; read-only): answered by [`FromBridge::Serve`]. A check
+    /// asked for while one runs is answered by that one.
+    ServeCheck,
 }
 
 /// The bridge to the supervisor: one JSON line on its stdout.
@@ -197,6 +200,14 @@ pub enum FromBridge {
     Ended { offer_id: String, reason: PairEnd },
     /// Device `device_id` connected (its handshake done) at `at` (Unix ms).
     Seen { device_id: String, at: u64 },
+    /// What a [`ToBridge::ServeCheck`] found, with the bridge's port and, when its saved port was
+    /// taken and it chose another, the old one.
+    Serve {
+        serve: crate::phone_serve::ServeState,
+        port: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moved_from: Option<u16>,
+    },
 }
 
 /// An id of the shape offers and devices use: 1 to [`MAX_OFFER_ID`] of `A-Z a-z 0-9 - _ .`.

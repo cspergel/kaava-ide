@@ -44,12 +44,16 @@ const MAX_LINE: usize = 64 * 1024;
 pub struct BridgeConfig {
     pub exe: PathBuf,
     pub state_dir: PathBuf,
+    /// Variables added to its environment: none in the app. A test names its Tailscale stand-in
+    /// here (`KAAVA_TEST=1` and `KAAVA_TAILSCALE`; `kaava-bridge/src/tailscale.rs`), so no test
+    /// ever runs the real `tailscale`.
+    pub env: Vec<(String, String)>,
 }
 
 impl BridgeConfig {
     /// `kaava-bridge.exe` beside this supervisor's own executable.
     pub fn beside_me(state_dir: PathBuf) -> std::io::Result<Self> {
-        Ok(Self { exe: std::env::current_exe()?.with_file_name("kaava-bridge.exe"), state_dir })
+        Ok(Self { exe: std::env::current_exe()?.with_file_name("kaava-bridge.exe"), state_dir, env: Vec::new() })
     }
 }
 
@@ -158,7 +162,7 @@ impl Drop for BridgeHost {
 
 fn spawn(config: &BridgeConfig) -> std::io::Result<tokio::process::Child> {
     let mut c = tokio::process::Command::new(&config.exe);
-    c.arg("--state").arg(&config.state_dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+    c.arg("--state").arg(&config.state_dir).envs(config.env.iter().map(|(k, v)| (k, v))).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     #[cfg(windows)]
     c.creation_flags(CREATE_NO_WINDOW);
     c.spawn()

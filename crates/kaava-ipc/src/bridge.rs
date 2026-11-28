@@ -193,7 +193,9 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::PairConfirm { .. }
         | M::PairCancel { .. }
         | M::PhoneRevoke { .. }
-        | M::PhoneUnpairAll => Rule::Refused,
+        | M::PhoneUnpairAll
+        // The Tailscale check (Task 7): the desktop's alone; a phone learns nothing of the PC's set-up.
+        | M::PhoneServe => Rule::Refused,
     }
 }
 

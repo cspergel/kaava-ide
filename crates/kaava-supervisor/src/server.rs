@@ -465,6 +465,8 @@ pub async fn serve_with(
     let pairing = manager.store().map(|store| crate::phone_pair::Hub::start(Arc::clone(store), Arc::clone(&bridge), config.bridge.as_ref().map(|b| b.state_dir.clone()), events_rx));
     if pairing.is_some() {
         features.push(kaava_ipc::FEATURE_PHONE_PAIR.into());
+        // The Tailscale check (Task 7), asked of the bridge through the same hub.
+        features.push(kaava_ipc::FEATURE_PHONE_SERVE.into());
     }
     if let Some(store) = manager.store()
         && store.exec(|db| records::load_state(db, "")).is_ok_and(|s| s.settings.get("phone").is_some_and(|v| v == "on"))
@@ -832,6 +834,8 @@ impl Conn {
             ClientMsg::PairCancel { offer_id } => self.pairing()?.pair_cancel(&self.backlog, &offer_id),
             ClientMsg::PhoneRevoke { device_id } => self.pairing()?.revoke(&self.backlog, device_id),
             ClientMsg::PhoneUnpairAll => self.pairing()?.unpair_all(&self.backlog),
+            // The Tailscale check (Task 7): read-only, run by the bridge, only when asked.
+            ClientMsg::PhoneServe => self.pairing()?.serve_check(&self.backlog),
             // Playbooks and their runs (the controller plan, M2.2; FEATURE_PLAYBOOKS; playbooks/):
             // nothing here types. The preview and a step's new tabs read files and start processes:
             // off this thread, a spawn under the spawn guard as every spawn is.
